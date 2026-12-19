@@ -5226,6 +5226,15 @@
                                 </span>
                                 <span>{{ t('settings.xt.override.label') }}</span>
                             </label>
+                            <label class="form-hint" x-show="xReply.owner_override?.active" x-cloak>
+                                <span class="toggle">
+                                    <input type="checkbox" id="xr-unrestricted" :checked="!!xReply.owner_override?.unrestricted"
+                                           :disabled="xOverrideBusy || !xReply.can_edit_subjects"
+                                           @click.prevent="xToggleOwnerOverride(true)">
+                                    <span class="toggle-slider"></span>
+                                </span>
+                                <span>{{ t('settings.xt.unrestricted') }}</span>
+                            </label>
                             <p id="xr-owner-override-hint" class="form-hint">{{ t('settings.xt.override.hint') }}</p>
                             <p class="form-hint" x-show="!xReply.can_edit_subjects" x-cloak>{{ t('settings.xt.override.admin_only') }}</p>
                             <p class="form-hint" x-show="xReply.can_edit_subjects && !xOverrideOn() && !xReply.owner_override?.account_ready" x-cloak>{{ t('settings.xt.override.needs_account') }}</p>
@@ -5395,7 +5404,7 @@
                     <div class="form-group">
                         <label for="xr-day">{{ t('settings.xt.max_day') }}</label>
                         <input id="xr-day" type="number" class="form-input"
-                               x-model.number="xReply.max_replies_per_day" min="0" max="50">
+                               x-model.number="xReply.max_replies_per_day" min="0" :max="xReply.owner_override?.unrestricted ? 500 : 50">
                     </div>
                     <div class="form-group">
                         <label for="xr-target">{{ t('settings.xt.max_account') }}</label>

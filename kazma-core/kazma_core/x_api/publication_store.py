@@ -326,6 +326,12 @@ class _PublicationStore:
             for end in times:
                 if due_at <= end < due_at + 86400 and bisect.bisect_right(times, end) - bisect.bisect_right(times, end - 86400) > cap:
                     raise PublicationPolicyError(f"{label} cap reached ({cap}), including reply reservations.")
+        if metadata.get("thread_person") and metadata.get("thread_root") and not metadata.get("approval_actor"):
+            replies = sum(meta.get("thread_person") == metadata["thread_person"]
+                          and meta.get("thread_root") == metadata["thread_root"] and abs(at - due_at) < 3600
+                          for at, meta in prior)
+            if replies >= 5:
+                raise PublicationPolicyError("Thread limit reached · بلغ الحوار حد الردود")
         cooldown = limits.get("cooldown", 0)
         if cooldown and metadata.get("reply_conversation") and not metadata.get("operator_summon"):
             if any(meta.get("reply_conversation") == metadata["reply_conversation"] and abs(at - due_at) < cooldown for at, meta in prior):

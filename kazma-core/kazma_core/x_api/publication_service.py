@@ -279,6 +279,8 @@ def _reserve(cfg: XConfig, *, text: str, reply_to_id: str, due_at: float,
         # Under the owner's override the cap counts the person who asked, and
         # one person's reply pauses nobody else in the thread.
         override = active_override() is not None
+        metadata.update(thread_person=rec.recipient.get("recipient"),
+                        thread_root=(rec.decision.get("summon_context") or {}).get("conversation_id"))
         metadata.update(reply_target=rec.summoner if override else rec.target_handle,
                         reply_conversation="" if override else rec.parent_id,
                         operator_summon=get_reply_config().is_trusted_summoner(rec.summoner))

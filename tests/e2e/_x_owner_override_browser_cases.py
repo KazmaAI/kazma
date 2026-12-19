@@ -208,6 +208,18 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             assert banner.locator("a").get_attribute("href") == "/settings?tab=x#xr-owner-override"
             _shot(page, f"x-override-banner-{language}")
 
+            _open_x_settings(page, language)
+            page.locator("#xr-unrestricted + .toggle-slider").click()
+            dialog.wait_for(state="visible")
+            assert t("settings.xt.unrestricted_limits", language) in dialog.inner_text()
+            assert not _stored().get("unrestricted")
+            with page.expect_response("**/api/x/reply/owner-override") as response:
+                dialog.locator("button", has_text=t("settings.xt.override.confirm_yes", language)).click()
+            assert response.value.ok and _stored()["unrestricted"]
+            _by_sidebar(page, "/x")
+            banner.wait_for(state="visible")
+            assert t("settings.xt.unrestricted", language) in banner.inner_text()
+
             # Control: a switch that skips its dialog is found by the same check.
             _turned_off()
             page.goto(harness.base + "/dashboard", wait_until="domcontentloaded")

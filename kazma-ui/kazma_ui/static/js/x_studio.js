@@ -1572,7 +1572,7 @@ function xStudioPage() {
         bits.push(this.t('x_studio.policy_hold'));
       } else if (entry.owner_override) {
         // A reply the owner's override released without a release evaluation.
-        bits.push(this.t('x_studio.owner_override'));
+        bits.push(entry.unrestricted ? this.t('settings.xt.unrestricted') : this.t('x_studio.owner_override'));
       } else if (entry.status && entry.status !== 'success') {
         bits.push(String(entry.status).toUpperCase());
       }

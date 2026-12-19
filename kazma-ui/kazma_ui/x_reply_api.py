@@ -19,6 +19,8 @@ summon per iteration — is slow, rate-capped, and irreversible.
 
 from __future__ import annotations
 
+from kazma_core.x_api.owner_override import reply_limit
+
 import asyncio
 import logging
 import time
@@ -81,6 +83,8 @@ class _OwnerOverrideBody(BaseModel):
 
     enabled: StrictBool
     confirm: StrictBool = False
+    unrestricted: StrictBool = False
+    unrestricted_version: str = Field(default="", max_length=64)
     acknowledgement: str = Field(default="", max_length=64)
 
 
@@ -514,6 +518,7 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
                 "checks": r.decision.get("checks", []),
                 # Released for automatic publishing by the owner's override,
                 # not by an evaluation: the row says "owner override".
+                "unrestricted": (r.decision.get("owner_override") or {}).get("unrestricted") is True,
                 "owner_override": isinstance(r.decision.get("owner_override"), dict),
                 "effective_policy": r.decision.get("effective_policy", {}),
                 "context": r.decision.get("context", {}),
@@ -700,7 +705,7 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
             ("connectors.x.reply.trigger", body.trigger.strip(), _CATEGORY),
             (
                 "connectors.x.reply.max_replies_per_day",
-                max(0, min(50, int(body.max_replies_per_day))),
+                max(0, min(await asyncio.to_thread(reply_limit), int(body.max_replies_per_day))),
                 _CATEGORY,
             ),
             (
@@ -1269,20 +1274,21 @@ def x_reply_owner_override(body: _OwnerOverrideBody, request: Request) -> JSONRe
     from kazma_core.errors import refusal_message
     from kazma_core.tenant_context import tenant_scope
     from kazma_core.x_api.governance import unreadable_errors
-    from kazma_core.x_api.owner_override import ACKNOWLEDGEMENT_VERSION, OverrideRefused, set_override
+    from kazma_core.x_api.owner_override import ACKNOWLEDGEMENT_VERSION, UNRESTRICTED_VERSION, OverrideRefused, set_override
     from kazma_ui.auth import require_admin
 
     refused = require_admin(request)
     if refused is not None:
         return refused
-    if body.enabled and (body.confirm is not True or body.acknowledgement != ACKNOWLEDGEMENT_VERSION):
+    if body.enabled and (body.confirm is not True or body.acknowledgement != ACKNOWLEDGEMENT_VERSION
+                         or (body.unrestricted and body.unrestricted_version != UNRESTRICTED_VERSION)):
         return JSONResponse({"ok": False, "code": "confirm_required",
                              "error": "Read and confirm the override's warning on the X settings page first."},
                             status_code=400)
     actor = _actor(request)
     try:
         with tenant_scope(x_tenant_id()):
-            set_override(enabled=body.enabled, actor=actor)
+            set_override(enabled=body.enabled, actor=actor, unrestricted=body.unrestricted)
     except OverrideRefused as exc:
         return JSONResponse({"ok": False, "code": exc.code, "error": refusal_message(exc)}, status_code=409)
     except unreadable_errors() as exc:  # the settings store could not be written: nothing changed

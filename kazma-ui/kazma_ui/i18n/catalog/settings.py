@@ -119,6 +119,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     # (settings_integrations.js xToggleOwnerOverride, x_api.owner_override).
     # The confirm_* words are versioned: change them, change
     # owner_override.ACKNOWLEDGEMENT_VERSION and the page's copy of it.
+    "settings.xt.unrestricted": {"en": "Unrestricted", "ar": "بلا قيود"},
+    "settings.xt.unrestricted_review": {
+        "en": "Reply automatically even to comments, emoji, threats, complaints, press, legal, privacy and data loss reports. Conflicting positions get a neutral reply. After a rewrite, failed stance, target, context or evidence checks can pass. Missing notes allow general knowledge. Swearing, politics and harsh criticism can pass. You can set up to 500 replies a day.",
+        "ar": "ترد كاظمه تلقائيًا حتى على التعليقات والرموز والتهديدات والشكاوى واستفسارات الصحافة والقانون والخصوصية وفقدان البيانات. تلتزم الحياد عند تعارض المواقف. بعد إعادة الصياغة قد ترسل الرد رغم فشل فحص الموقف أو المقصود أو السياق أو الدليل. تستعين بمعرفتها العامة عند غياب الملاحظات. قد يمرّ السب والسياسة والنقد الحاد. يمكنك ضبط الحد حتى ٥٠٠ رد يوميًا."},
+    "settings.xt.unrestricted_limits": {
+        "en": "Threats or wishes of harm, group slurs and harassment of a private person trigger up to three rewrites, then your review. Unavailable safety checks are retried. Self-harm and a sixth reply to one person in a thread within an hour wait for you. Stop requests, one reply per mention, pauses, shutdown switches, daily caps and X’s length and posting limits still apply.",
+        "ar": "إذا تضمّن الرد تهديدًا أو تمنّي الأذى أو إهانة جماعة أو مضايقة فرد، تعيد كاظمه الصياغة حتى ثلاث مرات ثم تنتظر مراجعتك. تعيد الفحص إذا تعذّر. تنتظر قرارك عند ذكر إيذاء النفس وقبل الرد السادس للشخص نفسه في الحوار خلال ساعة. تظل طلبات التوقف والرد الواحد لكل إشارة والإيقاف المؤقت ومفاتيح التعطيل والحدود اليومية وحدود الطول والنشر في إكس سارية."},
     "settings.xt.override.label": {"en": "Owner override: reply to everyone automatically (my own risk)", "ar": "تجاوز المالك: الرد على الجميع تلقائيًا (على مسؤوليتي)"},
     "settings.xt.override.hint": {"en": "Clears Kazma’s own limits: the release evaluation, drafts-only jobs and subjects, the wording a request needs, the follower and thread limits, and checks that could not decide. X’s rules, STOP requests, the safety check, your pauses and the daily caps still apply.", "ar": "يتجاوز حدود كاظمه نفسها: تقييم الإصدار، والمهام والمواضيع التي تسمح بالمسودات فقط، والصياغة المطلوبة للطلب، وحدّ المتابعين والانتظار بين الردود، والفحوص التي لم تُحسم. تبقى سارية قواعد إكس وطلبات التوقف وفحص السلامة وإيقافاتك والحدود اليومية."},
     "settings.xt.override.admin_only": {"en": "Only the administrator can change this.", "ar": "لا يغيّر هذا إلا المسؤول."},

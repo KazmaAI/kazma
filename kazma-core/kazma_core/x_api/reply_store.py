@@ -872,6 +872,21 @@ class XReplyStore:
                     conn.rollback()
                 conn.close()
 
+    def thread_limit(self, recipient: str, conversation: str) -> bool:
+        if not recipient or not conversation:
+            return False
+        with self._lock:
+            conn = self._connect()
+            try:
+                return conn.execute(
+                    "SELECT 1 FROM x_replies WHERE tenant_id=? AND status=? AND updated_at>? "
+                    "AND json_extract(recipient_json,'$.recipient')=? "
+                    "AND json_extract(decision_json,'$.summon_context.conversation_id')=? LIMIT 1 OFFSET 4",
+                    (x_tenant_id(), STATUS_POSTED, time.time() - 3600, recipient, conversation),
+                ).fetchone() is not None
+            finally:
+                conn.close()
+
     def last_reply_in_thread(self, parent_id: str) -> float:
         """Epoch of the most recent POSTED reply under *parent_id*, or 0.0."""
         with self._lock:
