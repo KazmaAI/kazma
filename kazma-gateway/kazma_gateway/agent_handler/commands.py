@@ -2437,31 +2437,11 @@ async def _x_read_command(sub: str, cfg: Any, _send: Any) -> bool:
         if not rows:
             await _send("No summons recorded yet.")
             return True
-        lines = ["*Recent summons*\n"]
+        from kazma_core.x_api.review_card import presentation
+
         for r in rows:
-            if r.danger_id:
-                await _send(r.danger_card(), review=(r.summon_id, r.approval_token, r.danger_id))
-                continue
-            mark = {
-                "posted": "✅", "awaiting_approval": "⏳",
-                "skipped": "⏭️", "failed": "❌",
-            }.get(r.status, "•")
-            lines.append(
-                f"{mark} `{r.summon_id}` {r.status}"
-                + (f" — {r.subject_id}" if r.subject_id else "")
-                + "".join(f"\n   {why['en']} · {why['ar']} {why['url']}" for why in r.reasons())
-                + (f"\n   {r.draft_text}" if r.draft_text else "")
-                + (f"\n   /x approve {r.summon_id} {r.approval_token}" if r.status == "awaiting_approval" and r.draft_text else "")
-                + (f"\n   /x deny {r.summon_id} {r.approval_token}" if r.status == "awaiting_approval" and r.draft_text else "")
-                + (f"\n   /x retry {r.summon_id} {r.approval_token}"
-                   if r.status in ("failed", "skipped", "retry_pending", "awaiting_approval") and not r.decision.get("escalation") else "")
-                + f"\n   /x delete {r.summon_id} {r.approval_token}"
-            )
-            if r.status == "awaiting_approval" and r.draft_text and not r.decision.get("escalation"):
-                card = lines.pop()
-                await _send(card, review=(r.summon_id, r.approval_token))
-        if len(lines) > 1:
-            await _send("\n".join(lines))
+            card, review = await asyncio.to_thread(presentation, r)
+            await _send(card, review=review)
         return True
 
     return False
@@ -2477,6 +2457,23 @@ def _x_draft(res: Any) -> str:
     """A held reply as ``/x retry`` and ``/x roast`` show it."""
     return (f"📝 *Draft* (subject: `{res.subject_id}`)\n\n{res.draft}{_x_notice(res)}\n\n"
             f"Post it: `/x approve {res.summon_id} {res.approval_token}`")
+
+
+async def _x_show_review(result: Any, send: Any) -> None:
+    from kazma_core.x_api.reply_store import get_reply_store
+    from kazma_core.x_api.review_card import presentation
+
+    def current():
+        return get_reply_store().get(result.summon_id)
+
+    rec = await asyncio.to_thread(current)
+    if rec is None or rec.approval_token != result.approval_token:
+        from kazma_core.x_api.governance import REVIEW_ACTIONS
+
+        await send(REVIEW_ACTIONS["stale"])
+        return
+    card, review = await asyncio.to_thread(presentation, rec)
+    await send(card, review=review)
 
 
 async def _x_press(msg: IncomingMessage, manager: Any, action: str, rest: str, send: Any) -> None:
@@ -2509,7 +2506,7 @@ async def _x_press(msg: IncomingMessage, manager: Any, action: str, rest: str, s
     if not edited:
         await send(message)
     if result.action == "awaiting_approval" and result.draft:
-        await send(_x_draft(result), review=(result.summon_id, result.approval_token))
+        await _x_show_review(result, send)
 
 
 async def _try_x_command(
@@ -2654,7 +2651,7 @@ async def _try_x_command(
             res = await retry_summon(fields[0], actor=f"{msg.platform}:{msg.sender_id}",
                                      approval_token=fields[1])
             if res.action == "awaiting_approval":
-                await _send(_x_draft(res))
+                await _x_show_review(res, _send)
             elif res.ok and res.action == "posted":
                 await _send(f"✅ Posted.\n{res.url or res.tweet_id}")
             else:
@@ -2753,7 +2750,7 @@ async def _try_x_command(
                 recipient_facts=who,
             )
             if res.action == "awaiting_approval":
-                await _send(_x_draft(res))
+                await _x_show_review(res, _send)
             elif res.action == "posted":
                 await _send(f"✅ Posted.\n{res.url}")
             else:

@@ -157,7 +157,12 @@ async def _loop(poll_interval: float | None) -> None:
                 if poll_interval is None:
                     wait = float(cfg.poll_interval_s)
                 if cfg.can_draft():
+                    from kazma_core.x_api.reply import recheck_incoming
+                    from kazma_core.x_api.reply_store import get_reply_store
+
+                    started = time.time()
                     rows = await poll_once(cfg=cfg)
+                    await recheck_incoming(await asyncio.to_thread(get_reply_store), before=started)
                     wait = _quiet_interval(wait)
                     if poll_interval is None:
                         wait = await asyncio.to_thread(_active_interval, wait, active=bool(rows))

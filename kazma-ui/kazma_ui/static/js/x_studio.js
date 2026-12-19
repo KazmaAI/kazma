@@ -666,7 +666,10 @@ function xStudioPage() {
       if (this.tab === 'today') await this.loadConversations();
       if (this.tab === 'threads') await this.loadThreads();
       if (this.tab === 'conversations') {
+        const ident = new URL(window.location.href).searchParams.get('summon');
+        if (ident) this.conversationQuery = ident;
         await this.loadConversations();
+        if (ident) this.$nextTick(() => document.getElementById('xs-row-' + ident)?.focus());
         await this.loadSubjects();
       }
     },

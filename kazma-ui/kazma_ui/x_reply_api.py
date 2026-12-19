@@ -599,13 +599,18 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
         rows = page.pop("rows")
         people = {r.summon_id: recipient_facts(r).get("recipient", "") for r in rows}
         opt_outs = get_reply_store().opt_outs(set(people.values()) - {""})
+        from kazma_ui.auth import admin_decision
+
         may_lift = _may_lift(request)
+        may_clear = request is not None and admin_decision(request) == "ok"
         from kazma_core.x_api.publication_store import get_publication_store
 
         out = []
         for r in rows:
-            can_approve = bool(r.draft_text) and (r.status == "awaiting_approval" or
-                                                  (r.status == "failed" and r.publish_outcome in ("rejected", "not_sent")))
+            from kazma_core.x_api.review_card import actions
+
+            available = actions(r)
+            can_approve = available["approve"]
             duplicate = get_publication_store().duplicate_post(r.draft_text) if can_approve else {}
             original = str(duplicate.get("tweet_id") or "")
             out.append({
@@ -630,11 +635,10 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
                 "status": r.status,
                 "can_approve": can_approve,
                 "final_safety": r.decision.get("final_safety"),
-                "can_retry": not r.decision.get("escalation") and (
-                    r.status in ("skipped", "failed", "awaiting_approval", "retry_pending") or
-                    (r.status == "drafting" and r.updated_at <= time.time() - 600)),
+                "can_retry": available["retry"],
                 "escalation": r.decision.get("escalation"),
                 "danger_id": r.danger_id,
+                "can_clear": may_clear and bool(r.danger_id) and r.status == "awaiting_approval",
                 "needs_reconciliation": r.status in ("sending", "outcome_unknown"),
                 "can_archive": r.can_archive,
                 "subject": r.subject_id,

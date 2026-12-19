@@ -490,15 +490,16 @@ class XReplyStore:
                 if not row or row["revision"] != int(revision) or row["status"] != STATUS_AWAITING or row["archived_at"] is not None:
                     return False
                 rec = ReplyRecord(row)
-                if rec.danger_id:
-                    notice["review"] = (rec.summon_id, rec.approval_token, rec.danger_id)
-                elif rec.draft_text and rec.draft_text in notice["message"] and rec.approval_token in notice["message"]:
-                    notice["review"] = (rec.summon_id, rec.approval_token)
-                return True
             finally:
                 if conn.in_transaction:
                     conn.rollback()
                 conn.close()
+        from kazma_core.x_api.review_card import presentation
+        from kazma_core.tenant_context import tenant_scope
+
+        with tenant_scope(rec.tenant_id):
+            notice["message"], notice["review"] = presentation(rec)
+        return True
 
     def claim_notification(self, *, owner: str) -> dict[str, Any] | None:
         from kazma_core.x_api.notifications import claim
@@ -552,7 +553,15 @@ class XReplyStore:
                     row = conn.execute("SELECT * FROM x_replies WHERE summon_id = ? AND tenant_id = ?", (str(summon_id), x_tenant_id())).fetchone()
                     rec = ReplyRecord(row)
                     case = rec.decision.get("escalation")
-                    if rec.danger_id:
+                    if rec.decision.get("unchecked"):
+                        # The write transaction serializes concurrent arrivals.
+                        # Recoveries probe before changing any held revision.
+                        account = rec.recipient.get("account_id", "")
+                        if len(self._unchecked(conn, float("inf"), account)) > 1:
+                            conn.commit()
+                            return
+                        message = format_operator_card("X", "warning", rec.reason)
+                    elif rec.danger_id:
                         message = rec.danger_card()
                     elif case:
                         message = format_operator_card(
@@ -566,6 +575,10 @@ class XReplyStore:
                             "X", "info", f"X reply needs review — {rec.subject_id}",
                             f"Source: https://x.com/i/web/status/{rec.parent_id}\n"
                             f"{rec.reason}\n\n{rec.draft_text}\n\n{approval}")
+                    if len(message) > 1800:
+                        from kazma_core.x_api.review_card import inbox
+
+                        message = format_operator_card("X", "info", inbox(rec))
                     enqueue(conn, tenant=row["tenant_id"], key=f"reply:{summon_id}:{rec.revision}", message=message)
                 conn.commit()
             finally:
@@ -1106,6 +1119,30 @@ class XReplyStore:
 
     def is_conversation_closed(self, conversation_id: str) -> bool:
         return self.thread_permission(conversation_id) == "closed"
+
+    @staticmethod
+    def _unchecked(conn: sqlite3.Connection, before: float, account: str) -> list[sqlite3.Row]:
+        return conn.execute(
+            "SELECT * FROM x_replies WHERE tenant_id = ? AND archived_at IS NULL AND retired_at IS NULL "
+            "AND status = ? AND updated_at < ? AND CASE WHEN json_valid(decision_json) "
+            "THEN json_extract(decision_json, '$.unchecked') = 1 ELSE 0 END "
+            "AND CASE WHEN json_valid(recipient_json) THEN coalesce(json_extract(recipient_json, '$.account_id'), '') "
+            "ELSE '' END = ? ORDER BY updated_at, id LIMIT 4",
+            (x_tenant_id(), STATUS_AWAITING, before, account),
+        ).fetchall()
+
+    def unchecked(self, before: float) -> list[ReplyRecord]:
+        from kazma_core.x_api.config import get_x_config
+
+        account = get_x_config().account_id
+        if not account:
+            return []
+        with self._lock:
+            conn = self._connect()
+            try:
+                return [ReplyRecord(row) for row in self._unchecked(conn, before, account)]
+            finally:
+                conn.close()
 
     def recent(self, limit: int = 20) -> list[ReplyRecord]:
         """Newest mention on X first — not last time we touched the row.

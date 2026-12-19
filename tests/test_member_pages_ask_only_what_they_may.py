@@ -132,6 +132,8 @@ HANDLER_SOMETIMES_ADMIN: dict[str, str] = {
     "/api/dashboard/status": "only an admin sees the install's cost breaker and silence timer",
     "/api/memory/graph/clear": "another space's graph needs the admin; the caller's own is theirs",
     "/api/swarm/templates": "GET lists the templates for every role; only POST is the admin's",
+    "/api/x/reply/conversations": "the Inbox reports whether this viewer can clear a danger hold",
+    "/api/x/reply/retry": "only an administrator can clear a danger hold before retrying",
     "/api/x/reply": "GET reports whether this caller may edit subjects; other methods on this path do not ask",
 }
 
