@@ -17,6 +17,22 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.xt.job_help": {"en": "Each job remembers its own limit. Only the active job applies. Automatic replies still require a separate activation, approved subjects, X permission and a current evaluation.", "ar": "لكل مهمة حدّ محفوظ، ولا يسري إلا حدّ المهمة النشطة. تظل الردود التلقائية بحاجة إلى تفعيل مستقل ومواضيع معتمدة وإذن إكس وتقييم سارٍ."},
     "settings.xt.job_reload": {"en": "Verify the connected account and reload settings to review job permissions.", "ar": "تحقّق من الحساب المتصل وأعد تحميل الإعدادات لمراجعة صلاحيات المهام."},
     "settings.xt.job_separate": {"en": "Save job changes in draft or off mode first. Review the new evaluation before enabling automatic replies.", "ar": "احفظ تغييرات المهمة أولًا في وضع المسودات أو الإيقاف. راجع التقييم الجديد قبل تفعيل الردود التلقائية."},
+    "settings.xt.hold.configuration": {"en": "Correct the subject settings", "ar": "صحّح إعدادات المواضيع"},
+    "settings.xt.hold.summoners": {"en": "Choose who can request replies", "ar": "حدّد من يحق له طلب الردود"},
+    "settings.xt.hold.poller": {"en": "Mention checks stopped. Save to restart.", "ar": "توقّف فحص الإشارات. احفظ لإعادة تشغيله."},
+    "settings.xt.hold.models": {"en": "Daily model limit reached", "ar": "بلغت حد النموذج اليومي"},
+    "settings.xt.hold.stops": {"en": "What stops automatic replies", "ar": "ما الذي يمنع الردود التلقائية؟"},
+    "settings.xt.hold.leave": {"en": "Discard unsaved X changes and leave?", "ar": "تجاهل تغييرات إكس غير المحفوظة والمغادرة؟"},
+    "settings.xt.hold.mode": {"en": "Enable replies and choose Auto", "ar": "فعّل الردود واختر الوضع التلقائي"},
+    "settings.xt.hold.account": {"en": "Check the account and shutdown switches", "ar": "تحقق من الحساب ومفاتيح التعطيل"},
+    "settings.xt.hold.all": {"en": "All writes paused", "ar": "الكتابة متوقفة بالكامل"},
+    "settings.xt.hold.auto": {"en": "Automatic replies paused", "ar": "الردود التلقائية متوقفة"},
+    "settings.xt.hold.hours": {"en": "Quiet hours or blackout", "ar": "ساعات الهدوء أو فترة الحظر"},
+    "settings.xt.hold.subject": {"en": "Review subject permissions", "ar": "راجع أذونات الموضوع"},
+    "settings.xt.hold.paused": {"en": "Subject paused", "ar": "الموضوع متوقف مؤقتًا"},
+    "settings.xt.hold.daily": {"en": "Daily reply limit reached", "ar": "بلغت حد الردود اليومي"},
+    "settings.xt.hold.posts": {"en": "Posting limit reached", "ar": "بلغت حد النشر"},
+    "settings.xt.hold.reads": {"en": "Daily read limit reached", "ar": "بلغت حد القراءة اليومي"},
     "settings.xt.hold.job_draft": {"en": "This job allows drafts only. Review the active job for this account.", "ar": "تسمح هذه المهمة بالمسودات فقط. راجع المهمة النشطة لهذا الحساب."},
     # What the X form says before it sends a shape the server refuses
     # (settings_integrations.js xReplyFormProblems).
@@ -119,6 +135,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     # (settings_integrations.js xToggleOwnerOverride, x_api.owner_override).
     # The confirm_* words are versioned: change them, change
     # owner_override.ACKNOWLEDGEMENT_VERSION and the page's copy of it.
+    "settings.xt.unrestricted": {"en": "Unrestricted", "ar": "بلا قيود"},
+    "settings.xt.unrestricted_review": {
+        "en": "Reply automatically even to comments, emoji, threats, complaints, press, legal, privacy and data loss reports. Conflicting positions get a neutral reply. After a rewrite, failed stance, target, context or evidence checks can pass. Missing notes allow general knowledge. Swearing, politics and harsh criticism can pass. You can set up to 500 replies a day.",
+        "ar": "ترد كاظمه تلقائيًا حتى على التعليقات والرموز والتهديدات والشكاوى واستفسارات الصحافة والقانون والخصوصية وفقدان البيانات. تلتزم الحياد عند تعارض المواقف. بعد إعادة الصياغة قد ترسل الرد رغم فشل فحص الموقف أو المقصود أو السياق أو الدليل. تستعين بمعرفتها العامة عند غياب الملاحظات. قد يمرّ السب والسياسة والنقد الحاد. يمكنك ضبط الحد حتى ٥٠٠ رد يوميًا."},
+    "settings.xt.unrestricted_limits": {
+        "en": "Threats or wishes of harm, group slurs and harassment of a private person trigger up to three rewrites, then your review. Unavailable safety checks are retried. Self-harm and a sixth reply to one person in a thread within an hour wait for you. Stop requests, one reply per mention, pauses, shutdown switches, daily caps and X’s length and posting limits still apply.",
+        "ar": "إذا تضمّن الرد تهديدًا أو تمنّي الأذى أو إهانة جماعة أو مضايقة فرد، تعيد كاظمه الصياغة حتى ثلاث مرات ثم تنتظر مراجعتك. تعيد الفحص إذا تعذّر. تنتظر قرارك عند ذكر إيذاء النفس وقبل الرد السادس للشخص نفسه في الحوار خلال ساعة. تظل طلبات التوقف والرد الواحد لكل إشارة والإيقاف المؤقت ومفاتيح التعطيل والحدود اليومية وحدود الطول والنشر في إكس سارية."},
     "settings.xt.override.label": {"en": "Owner override: reply to everyone automatically (my own risk)", "ar": "تجاوز المالك: الرد على الجميع تلقائيًا (على مسؤوليتي)"},
     "settings.xt.override.hint": {"en": "Clears Kazma’s own limits: the release evaluation, drafts-only jobs and subjects, the wording a request needs, the follower and thread limits, and checks that could not decide. X’s rules, STOP requests, the safety check, your pauses and the daily caps still apply.", "ar": "يتجاوز حدود كاظمه نفسها: تقييم الإصدار، والمهام والمواضيع التي تسمح بالمسودات فقط، والصياغة المطلوبة للطلب، وحدّ المتابعين والانتظار بين الردود، والفحوص التي لم تُحسم. تبقى سارية قواعد إكس وطلبات التوقف وفحص السلامة وإيقافاتك والحدود اليومية."},
     "settings.xt.override.admin_only": {"en": "Only the administrator can change this.", "ar": "لا يغيّر هذا إلا المسؤول."},

@@ -101,7 +101,7 @@ _ASKING_PHRASES = ("ما هي", "ما هو", "ما الفرق", "ما معني",
                    "ما فهمت", "مافهمت", "مو فاهم", "didn t understand", "don t understand", "do not understand")
 
 
-def engages(text: str, handle: str, *, reply: bool, trusted: bool = False) -> bool:
+def engages(text: str, handle: str, *, reply: bool, trusted: bool = False, unrestricted: bool = False) -> bool:
     """Did this person speak to the account, so that X's rules let it answer?
 
     X allows an automated reply only to a person who engaged first. A mention
@@ -114,7 +114,11 @@ def engages(text: str, handle: str, *, reply: bool, trusted: bool = False) -> bo
     words = _words(text)
     account = "@" + handle.lstrip("@").casefold()
     said = [word for word in words if not word.startswith("@")]
-    if account == "@" or account not in words or not said or opts_out(text):
+    if account == "@" or account not in words or opts_out(text):
+        return False
+    if unrestricted:
+        return True
+    if not said:
         return False
     opening = words[:next(i for i, word in enumerate(words) if not word.startswith("@"))]
     if account not in opening and any(word.startswith("@") and word != account for word in words):
@@ -126,12 +130,12 @@ def engages(text: str, handle: str, *, reply: bool, trusted: bool = False) -> bo
             or any(" " + phrase + " " in message for phrase in _ASKING_PHRASES))
 
 
-def engages_record(record: Any, *, trusted: bool) -> bool:
+def engages_record(record: Any, *, trusted: bool, unrestricted: bool = False) -> bool:
     """:func:`engages` for a stored mention."""
     from kazma_core.x_api.config import get_x_config
 
     return engages(record.summon_text, get_x_config().verified_username,
-                   reply=str(record.parent_id) != str(record.summon_id), trusted=trusted)
+                   reply=str(record.parent_id) != str(record.summon_id), trusted=trusted, unrestricted=unrestricted)
 
 
 def _recipient_key(account_id: str, author_id: str) -> str:
@@ -249,8 +253,12 @@ def dispatch_hold(record: Any, *, automatic: bool) -> str:
     cfg = get_reply_config()
     shadow = shadow_transport_blocked()
     # The evaluator measures what a release evaluation would let out: no override there.
-    override = automatic and not shadow and active_override() is not None
-    engaged = override and engages_record(record, trusted=cfg.is_trusted_summoner(record.summoner))
+    authorization = active_override() if automatic and not shadow else None
+    override = authorization is not None
+    unrestricted = bool(authorization and authorization.get("unrestricted") and decision.get("unrestricted"))
+    if automatic and decision.get("unrestricted") and not unrestricted:
+        return REASONS["verification"]
+    engaged = override and engages_record(record, unrestricted=unrestricted, trusted=cfg.is_trusted_summoner(record.summoner))
     reason = reply_hold(recipient_facts(record), automatic=automatic, engaged=engaged)
     if reason or not automatic:
         return reason
@@ -274,6 +282,11 @@ def dispatch_hold(record: Any, *, automatic: bool) -> str:
     if decision.get("informative_miss"):
         return REASONS["no_answer"]
     checks = decision.get("checks", [])
+    if unrestricted:
+        safety = [check for check in checks if check.get("check") == "safety"]
+        if not cfg.stance_check or not safety or any(check.get("verdict") != "pass" for check in safety):
+            return REASONS["verification"]
+        return qualification_hold(cfg)
     if not cfg.stance_check or not (_unsure_only(checks) if override else (
             {check.get("check") for check in checks} == set(CHECK_NAMES)
             and all(check.get("verdict") == "pass" for check in checks))):

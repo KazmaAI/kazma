@@ -155,6 +155,7 @@ def enrich_row(row: dict[str, Any]) -> dict[str, Any]:
         if action == "owner_override":
             if not text and isinstance(resp.get("text"), str):
                 out["text"] = resp["text"]
+            out["unrestricted"] = resp.get("unrestricted") is True
             out["waived"] = str(resp.get("waived") or "")
         out["post_url"] = f"https://x.com/i/web/status/{tweet_id}" if tweet_id else ""
         if tweet_id:
@@ -355,6 +356,7 @@ def log_owner_override(*, summon_id: str, tweet_id: str, text: str, receipt: dic
     store's row keeps the same receipt (``decision.owner_override``)."""
     log_x_event(action="owner_override", status="success", tweet_id=tweet_id or None,
                 response_body={"summon_id": summon_id, "text": text,
+                               "unrestricted": receipt.get("unrestricted") is True,
                                "waived": str(receipt.get("waived") or ""),
                                "accepted_by": str(receipt.get("accepted_by") or ""),
                                "accepted_at": receipt.get("accepted_at") or 0})

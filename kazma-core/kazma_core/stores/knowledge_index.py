@@ -172,7 +172,7 @@ def _judge(query: str, candidates: list[KnowledgeHit], sims: dict[str, float],
     evidence: it compares chunks of different libraries on one scale, where
     the fusion ranked each library's best chunk alike.
     """
-    from kazma_core.memory.query_terms import content_terms, coverage
+    from kazma_core.memory.query_terms import content_terms, coverage, without_prefix
 
     if not candidates:
         return []
@@ -183,12 +183,18 @@ def _judge(query: str, candidates: list[KnowledgeHit], sims: dict[str, float],
         background = 0.0
         cov_weight, floor, strong, gap = 1.0, _WORDS_ONLY_FLOOR, 1.0, _WORDS_ONLY_GAP
     terms = content_terms(query)
+    # coverage already accepts the conjunction on a passage word. A question
+    # can carry it instead. Keep the original denominator and exact matches.
+    bare_terms = [without_prefix(term, "وف") or term for term in terms]
     scored: list[tuple[KnowledgeHit, float]] = []
     for hit in candidates:
         sim = sims.get(hit.chunk_id)
         lift = sim - background if sim is not None else 0.0
-        cov = coverage(terms, f"{hit.document_title}\n{hit.content}", asked=query)
-        scored.append((hit, lift + cov_weight * cov))
+        passage = f"{hit.document_title}\n{hit.content}"
+        cov = coverage(terms, passage, asked=query)
+        if bare_terms != terms and cov < 1:
+            cov = max(cov, coverage(bare_terms, passage, asked=query))
+        scored.append((hit, round(lift + cov_weight * cov, 12)))
     passing = [row for row in scored if row[1] >= floor]
     if not passing:
         return []

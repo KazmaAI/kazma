@@ -453,3 +453,15 @@ def test_health_words_exist_in_english_and_arabic():
     guide = Path("docs/docs/guide/x-auto-reply.md").read_text(encoding="utf-8")
     assert "Mention polling reads up to three pages" in guide
     assert "البث المرشّح يبقى متوقفاً" in guide
+
+
+def test_active_mentions_preserve_the_last_reads(monkeypatch):
+    from kazma_core.x_api import ai_budget, mentions_fire
+
+    budget = {"limits": {"max_daily_reads": 500}, "read_usage": {"calls": 10}}
+    monkeypatch.setattr(ai_budget, "budget_status", lambda: budget)
+    monkeypatch.setattr(mentions_fire, "_pages_this_poll", 1)
+    assert mentions_fire._active_interval(600) == 150
+    assert mentions_fire._active_interval(60) == 60
+    budget["read_usage"]["calls"] = 498
+    assert mentions_fire._active_interval(600) == 600

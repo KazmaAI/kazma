@@ -383,6 +383,14 @@ function xStudioPage() {
       if (actions[section]) return this[actions[section]]();
     },
 
+    manualCheck: 0,
+
+    nextMentionCheck() {
+      const loop = this.health?.loops?.mentions;
+      if (!loop?.running || !loop.last_cycle_at || !loop.interval) return '—';
+      return this.convWhen(loop.last_cycle_at + loop.interval);
+    },
+
     async loadConversations(opts) {
       const poll = !!(opts && opts.poll);
       this.convLoading = true;
@@ -392,8 +400,10 @@ function xStudioPage() {
           const pdata = await resp.json().catch(function () { return {}; });
           if (!resp.ok || pdata.ok === false) {
             window.showToast(pdata.error || this.t('x_studio.poll_failed'), 'error');
-          } else if (pdata.message) {
-            window.showToast(pdata.message, 'success');
+          } else {
+            this.manualCheck = pdata.checked_at || this.manualCheck;
+            await this.loadHealth();
+            if (pdata.message) window.showToast(pdata.message, 'success');
           }
         }
         const more = !!(opts && opts.more);
@@ -508,6 +518,7 @@ function xStudioPage() {
       if (!id || this.convBusy) return;
       this.convBusy = id;
       const revision = row.approval_token || '';
+      const edited = kind === 'approve' && row.edited !== undefined ? row.edited.trim() : undefined;
       const remoteDelete = kind === 'delete' && !!row.tweet_id;
       const issue = kind === 'deny' ? row.issue || '' : '';
       try {
@@ -518,7 +529,7 @@ function xStudioPage() {
             : (kind === 'delete'
               ? (remoteDelete ? this.t('x_studio.confirm_delete_on_x') : this.t('x_studio.confirm_remove_log'))
               : this.t('x_studio.confirm_discard')),
-          message: kind === 'approve' ? [this._reviewMessage({text: row.reply || '', reply_to_id: row.reply_to_id || id,
+          message: kind === 'approve' ? [this._reviewMessage({text: edited ?? row.reply ?? '', reply_to_id: row.reply_to_id || id,
             expected_account_id: this.status.verified_account_id || '—'}), this._notice(row)].filter(Boolean).join('\n') : kind === 'delete'
             ? [row.reply || row.reason || id, remoteDelete ? this.t('x_studio.removes_tweet') + ' ' + row.tweet_id : '',
                this.t('x_studio.archive_hint')].filter(Boolean).join('\n\n')
@@ -530,7 +541,7 @@ function xStudioPage() {
         if (!ok) return;
       }
         const resp = await this._mutating('POST', '/api/x/reply/' + kind,
-          { summon_id: id, approval_token: revision, ...(issue ? {issue} : {}) });
+          { summon_id: id, approval_token: revision, edited, ...(issue ? {issue} : {}) });
         const data = await resp.json().catch(function () { return {}; });
         if (resp.ok && data.ok === true) {
           const msg = kind === 'approve' && data.url
@@ -1252,7 +1263,7 @@ function xStudioPage() {
       if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
       const source = emergency ? { ...this.status.governance, pause_all: true } : this.controls;
       if (!source) return;
-      const { revision, review_before, start, end, permission_account, permission_at,
+      const { revision, review_before, start, end, permission_account, permission_at, rules_version,
         disclosure_confirmed, permission, disclosure, account, ...controls } = source;
       const body = { expected_revision: revision, controls };
       this.controlsBusy = true;
@@ -1264,6 +1275,7 @@ function xStudioPage() {
             return;
           }
           body.permission_account = permission ? account : '';
+          if (permission) body.rules_version = '2026-12-19';
           body.disclosure_confirmed = !!disclosure;
           controls.statement = controls.statement.trim();
           controls.statement_account = controls.statement ? account : '';
@@ -1302,7 +1314,7 @@ function xStudioPage() {
         this.status.can_post = false;
         this.controls = null;
         window.showToast(this.t('x_studio.controls_saved'), 'success');
-        await this.loadStatus();
+        await Promise.all([this.loadStatus(), this.loadQualification()]);
       } catch (e) {
         this.controlsError = String(e.message || this.t('common.request_failed'));
       } finally { this.controlsBusy = false; }
@@ -1572,7 +1584,7 @@ function xStudioPage() {
         bits.push(this.t('x_studio.policy_hold'));
       } else if (entry.owner_override) {
         // A reply the owner's override released without a release evaluation.
-        bits.push(this.t('x_studio.owner_override'));
+        bits.push(entry.unrestricted ? this.t('settings.xt.unrestricted') : this.t('x_studio.owner_override'));
       } else if (entry.status && entry.status !== 'success') {
         bits.push(String(entry.status).toUpperCase());
       }

@@ -5155,6 +5155,7 @@
 
                 </div>
                 <div x-show="!xSetupStep || xSetupStep === 'limits'" x-cloak>
+                {% with holds='xReply.reply_holds' %}{% include 'components/x_reply_holds.html' %}{% endwith %}
                 <div id="xr-job-permissions" class="form-group">
                     <label for="xr-active-job">{{ t('settings.xt.job_active') }}</label>
                     <select id="xr-active-job" class="form-input" x-model="xJobActive" :disabled="!xEditorialReady()"
@@ -5191,6 +5192,11 @@
                         {# Why auto cannot be chosen now, and what to do next. #}
                         <p id="xr-auto-why" class="form-hint" x-show="!!xAutoBlock()" x-cloak>
                             <span x-text="xAutoBlockText()"></span>
+                            <button type="button" class="btn btn-secondary btn-sm" x-show="xAutoBlock() === 'job_changed'"
+                                    :disabled="!!xReplySaving" @click="if (xReply.mode === 'auto') xReply.mode = 'draft'; saveXReply()">{{ t('settings.xt.save') }}</button>
+                            <button type="button" class="btn btn-secondary btn-sm" x-show="xAutoBlock() === 'job_draft'"
+                                    @click="xJobLimits[xJobActive] = 'qualified'; if (xReply.mode === 'auto') xReply.mode = 'draft'; saveXReply()">{{ t('settings.xt.job_limit_qualified') }}</button>
+                            <a href="#xr-active-job" x-show="xAutoBlock() === 'choose_job'">{{ t('settings.xt.job_choose_first') }}</a>
                             <button type="button" class="btn btn-ghost btn-sm" x-show="xAutoBlock() === 'setup'" x-cloak
                                     @click="xSetupVisit('')">{{ t('settings.xt.advanced_form') }}</button>
                             <a href="/x?tab=datasets" x-show="xAutoBlock() === 'job_draft'" x-cloak>{{ t('settings.xt.qualification_link') }}</a>
@@ -5225,6 +5231,15 @@
                                     <span class="toggle-slider"></span>
                                 </span>
                                 <span>{{ t('settings.xt.override.label') }}</span>
+                            </label>
+                            <label class="form-hint" x-show="xReply.owner_override?.active" x-cloak>
+                                <span class="toggle">
+                                    <input type="checkbox" id="xr-unrestricted" :checked="!!xReply.owner_override?.unrestricted"
+                                           :disabled="xOverrideBusy || !xReply.can_edit_subjects"
+                                           @click.prevent="xToggleOwnerOverride(true)">
+                                    <span class="toggle-slider"></span>
+                                </span>
+                                <span>{{ t('settings.xt.unrestricted') }}</span>
                             </label>
                             <p id="xr-owner-override-hint" class="form-hint">{{ t('settings.xt.override.hint') }}</p>
                             <p class="form-hint" x-show="!xReply.can_edit_subjects" x-cloak>{{ t('settings.xt.override.admin_only') }}</p>
@@ -5308,7 +5323,7 @@
 
                 <label class="toggle-row">
                     <span class="toggle">
-                        <input type="checkbox" x-model="xReply.stance_check">
+                        <input type="checkbox" id="xr-check" x-model="xReply.stance_check">
                         <span class="toggle-slider"></span>
                     </span>
                     <span>{{ t('settings.xt.stance') }}</span>
@@ -5395,7 +5410,7 @@
                     <div class="form-group">
                         <label for="xr-day">{{ t('settings.xt.max_day') }}</label>
                         <input id="xr-day" type="number" class="form-input"
-                               x-model.number="xReply.max_replies_per_day" min="0" max="50">
+                               x-model.number="xReply.max_replies_per_day" min="0" :max="xReply.owner_override?.unrestricted ? 500 : 50">
                     </div>
                     <div class="form-group">
                         <label for="xr-target">{{ t('settings.xt.max_account') }}</label>
@@ -5582,7 +5597,7 @@
                                     <input :id="'xr-exclusions-' + i" class="form-input" :value="(s.exclusions || []).join(', ')" @input="s.exclusions = _xSplit($event.target.value, false)">
                                 </div>
                                 <label class="checkbox-label"><input type="checkbox" x-model="s.allow_draft"> {{ t('settings.xt.allow_draft') }}</label>
-                                <label class="checkbox-label"><input type="checkbox" x-model="s.allow_auto"> {{ t('settings.xt.allow_auto') }}</label>
+                                <label class="checkbox-label"><input type="checkbox" :id="'xr-allow-' + i" x-model="s.allow_auto"> {{ t('settings.xt.allow_auto') }}</label>
                                 <p class="form-hint">{{ t('settings.xt.auto_checks_hint') }}</p>
                                 <div class="form-group">
                                     <label :for="'xr-evidence-' + i">{{ t('settings.xt.evidence') }}</label>

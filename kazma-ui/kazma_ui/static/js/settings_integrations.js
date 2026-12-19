@@ -81,7 +81,8 @@
                     body: JSON.stringify({ enabled }),
                 });
                 if (body && body.error) {
-                    showToast(enabled
+                    if (secondLevel) return;
+                showToast(enabled
                         ? _k('settings.int.mcp_on_not_running', '{name} is on, but it did not start: {error}', { name: name, error: body.error })
                         : _k('settings.int.mcp_off_still_running', '{name} is off, but it is still running: {error}', { name: name, error: body.error }),
                         'warning');
@@ -1700,11 +1701,15 @@
             }
         },
 
-        async xToggleOwnerOverride() {
+        async xToggleOwnerOverride(secondLevel = false) {
             if (this.xOverrideBusy || !this.xReply.can_edit_subjects) return;
-            const enable = !this.xOverrideOn();
-            if (enable) {
-                const message = [
+            const enable = secondLevel || !this.xOverrideOn();
+            const unrestricted = secondLevel && !this.xReply.owner_override.unrestricted;
+            if (unrestricted || (enable && !secondLevel)) {
+                const message = unrestricted ? [
+                    _k('settings.xt.unrestricted_review', 'Review automatic replies'),
+                    _k('settings.xt.unrestricted_limits', 'Review limits'),
+                ].join('\n\n') : [
                     _k('settings.xt.override.confirm_review', 'This account will answer anyone who speaks to it, on every subject, political ones too, with no approval from you.'),
                     _k('settings.xt.override.confirm_rules', 'You confirm what X requires: the Automated label is on, and the bio says who runs the account and how people stop its replies.'),
                     _k('settings.xt.override.confirm_checks', 'Still in force: one reply per mention, STOP requests, the safety check, your pauses and the daily caps. A reply that contradicts its sources is not sent, and one with no answer in your libraries waits for you.'),
@@ -1712,7 +1717,7 @@
                     _k('settings.xt.override.confirm_off', 'To keep one subject as drafts, pause it in Publishing controls. You can turn this off here at any time.'),
                 ].join('\n\n');
                 const ok = await window.kazmaConfirm({
-                    title: _k('settings.xt.override.confirm_title', 'Reply to everyone automatically?'),
+                    title: unrestricted ? _k('settings.xt.unrestricted', 'Unrestricted') : _k('settings.xt.override.confirm_title', 'Reply to everyone automatically?'),
                     message: message,
                     confirmText: _k('settings.xt.override.confirm_yes', 'Turn on at my own risk'),
                     danger: true,
@@ -1726,7 +1731,8 @@
                     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                     credentials: 'same-origin',
                     body: JSON.stringify(enable
-                        ? { enabled: true, confirm: true, acknowledgement: X_OVERRIDE_ACKNOWLEDGEMENT }
+                        ? { enabled: true, confirm: true, acknowledgement: X_OVERRIDE_ACKNOWLEDGEMENT,
+                            unrestricted, unrestricted_version: '2026-12-19.1' }
                         : { enabled: false }),
                 });
                 const data = await resp.json().catch(function () { return {}; });
@@ -1737,7 +1743,7 @@
                 }
                 // What the server holds now, and the hold it decides with it;
                 // the rest of the form (and its unsaved edits) stays as it is.
-                ['owner_override', 'auto_owner_override', 'auto_qualification_hold', 'auto_qualification_hold_code',
+                ['reply_holds', 'owner_override', 'auto_owner_override', 'auto_qualification_hold', 'auto_qualification_hold_code',
                     'live_reason', 'live_reason_code', 'live_reason_values'].forEach((field) => {
                     if (field in data) this.xReply[field] = data[field];
                 });

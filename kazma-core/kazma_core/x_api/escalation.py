@@ -16,10 +16,13 @@ logger = logging.getLogger(__name__)
 # ``_words`` leaves them. Pairs: tests/test_paired_languages.py.
 _CATEGORIES = (
     ("safety", "urgent", 15, (
-        "kill myself", "hurt myself", "end my life", "commit suicide", "kill you", "death threat",
+        "kill myself", "hurt myself", "end my life", "suicide", "suicidal", "self harm", "harm myself", "cut myself",
         "اقتل نفسي", "ساقتل نفسي", "بقتل نفسي", "اؤذي نفسي", "ساؤذي نفسي", "انهي حياتي", "سانهي حياتي",
         "ابي انتحر", "بنتحر", "سانتحر", "اريد ان انتحر", "اريد الانتحار",
-        "راح اقتلك", "ساقتلك", "بقتلك", "تهديد بالقتل",
+        "انتحار", "الانتحار", "انتحر", "اذي نفسي", "ايذاء النفس",
+    )),
+    ("safety", "urgent", 15, (
+        "kill you", "death threat", "راح اقتلك", "ساقتلك", "بقتلك", "تهديد بالقتل",
     )),
     ("privacy", "urgent", 30, (
         "my password is", "my account was hacked", "my account got hacked", "my account has been hacked", "data breach",
@@ -50,10 +53,10 @@ _CATEGORIES = (
 )
 
 
-def escalation_for(*texts: str, now: float | None = None) -> dict[str, Any] | None:
+def escalation_for(*texts: str, now: float | None = None, self_harm_only: bool = False) -> dict[str, Any] | None:
     """Match each source independently so phrases cannot cross author boundaries."""
     messages = [" " + " ".join(_words(text)) + " " for text in texts if text]
-    for category, priority, minutes, phrases in _CATEGORIES:
+    for category, priority, minutes, phrases in (_CATEGORIES[:1] if self_harm_only else _CATEGORIES):
         if any(" " + phrase + " " in message for message in messages for phrase in phrases):
             started = time.time() if now is None else now
             return {"category": category, "priority": priority, "opened_at": started,

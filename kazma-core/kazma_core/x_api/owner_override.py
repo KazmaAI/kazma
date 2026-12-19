@@ -72,6 +72,11 @@ OVERRIDE_KEY = "connectors.x.reply.owner_override"
 #: override accepted under other words no longer holds. The page sends the
 #: version it showed (``settings_integrations.js`` ``X_OVERRIDE_ACKNOWLEDGEMENT``).
 ACKNOWLEDGEMENT_VERSION = "2026-12-19"
+UNRESTRICTED_VERSION = "2026-12-19.1"
+
+
+def reply_limit() -> int:
+    return 500 if (active_override() or {}).get("unrestricted") else 50
 
 #: The holds a release evaluation clears.
 EVALUATION_HOLDS: tuple[str, ...] = (
@@ -113,7 +118,9 @@ def _normalize_record(value: Any) -> dict[str, Any] | None:
     """The stored record in its one shape, or None for anything else (a
     record of another shape is no override)."""
     if not isinstance(value, dict) or set(value) - {"enabled", "accepted_by", "accepted_at", "account_id",
-                                                    "acknowledgement"}:
+                                                    "acknowledgement", "unrestricted", "unrestricted_version"}:
+        return None
+    if type(value.get("unrestricted", False)) is not bool:
         return None
     enabled, by, at = value.get("enabled"), value.get("accepted_by", ""), value.get("accepted_at", 0)
     account, ack = value.get("account_id", ""), value.get("acknowledgement", "")
@@ -124,7 +131,9 @@ def _normalize_record(value: Any) -> dict[str, Any] | None:
                                                                        (account.isascii() and account.isdigit())):
         return None
     return {"enabled": enabled, "accepted_by": by, "accepted_at": float(at), "account_id": account,
-            "acknowledgement": ack}
+            "acknowledgement": ack,
+            "unrestricted": enabled and value.get("unrestricted") is True
+            and value.get("unrestricted_version") == UNRESTRICTED_VERSION}
 
 
 def _stored_record() -> dict[str, Any] | None:
@@ -212,6 +221,7 @@ def override_state() -> dict[str, Any]:
     return {
         "enabled": bool(stored.get("enabled")),
         "active": reason == "",
+        "unrestricted": not reason and stored.get("unrestricted", False),
         "reason": reason,
         "accepted_by": stored.get("accepted_by", "") if stored.get("enabled") else "",
         "accepted_at": stored.get("accepted_at", 0.0) if stored.get("enabled") else 0.0,
@@ -221,7 +231,7 @@ def override_state() -> dict[str, Any]:
     }
 
 
-def set_override(*, enabled: bool, actor: str) -> dict[str, Any]:
+def set_override(*, enabled: bool, actor: str, unrestricted: bool = False) -> dict[str, Any]:
     """Turn the override on (for the X account verified now) or off, as
     *actor* decided, and answer :func:`override_state`. The route asks the
     admin and the acknowledgement first. Writes settings: call in a thread.
@@ -240,7 +250,9 @@ def set_override(*, enabled: bool, actor: str) -> dict[str, Any]:
                                   "the override is bound to the verified account.")
         if not who:
             raise OverrideRefused("no_actor", "The override needs the name of the person accepting it.")
-        record = {"enabled": True, "accepted_by": who, "accepted_at": time.time(), "account_id": account,
+        if unrestricted and (active_override() or {}).get("account_id") != account:
+            raise OverrideRefused("override_required", "Enable the owner override first.")
+        record = {"unrestricted": unrestricted, "unrestricted_version": UNRESTRICTED_VERSION, "enabled": True, "accepted_by": who, "accepted_at": time.time(), "account_id": account,
                   "acknowledgement": ACKNOWLEDGEMENT_VERSION}
     else:
         record = {"enabled": False, "accepted_by": "", "accepted_at": 0.0, "account_id": "", "acknowledgement": ""}
@@ -252,6 +264,6 @@ def receipt(waived: str) -> dict[str, Any]:
     """What a reply released by the override keeps of it: the hold it waived,
     who accepted the override and when. Reads settings: call in a thread."""
     record = active_override() or {}
-    return {"waived": waived, "accepted_by": record.get("accepted_by", ""),
+    return {"unrestricted": record.get("unrestricted", False), "waived": waived, "accepted_by": record.get("accepted_by", ""),
             "accepted_at": record.get("accepted_at", 0.0), "account_id": record.get("account_id", ""),
             "acknowledgement": record.get("acknowledgement", "")}
