@@ -5196,7 +5196,7 @@
                                     :disabled="!!xReplySaving" @click="if (xReply.mode === 'auto') xReply.mode = 'draft'; saveXReply()">{{ t('settings.xt.save') }}</button>
                             <button type="button" class="btn btn-secondary btn-sm" x-show="xAutoBlock() === 'job_draft'" x-cloak
                                     @click="xJobLimits[xJobActive] = 'qualified'; if (xReply.mode === 'auto') xReply.mode = 'draft'; saveXReply()">{{ t('settings.xt.job_limit_qualified') }}</button>
-                            <a href="#xr-active-job" x-show="xAutoBlock() === 'choose_job'">{{ t('settings.xt.job_choose_first') }}</a>
+                            <a href="#xr-active-job" x-show="xAutoBlock() === 'choose_job'" x-cloak>{{ t('settings.xt.job_choose_first') }}</a>
                             <button type="button" class="btn btn-ghost btn-sm" x-show="xAutoBlock() === 'setup'" x-cloak
                                     @click="xSetupVisit('')">{{ t('settings.xt.advanced_form') }}</button>
                             <a href="/x?tab=datasets" x-show="xAutoBlock() === 'job_draft'" x-cloak>{{ t('settings.xt.qualification_link') }}</a>
