@@ -5835,7 +5835,8 @@
                                 <div style="padding:6px 0;border-bottom:1px solid var(--border);">
                                     <strong x-text="tOr('x_studio.status_' + r.status, r.status)"></strong>
                                     <span translate="no" style="color:var(--text-tertiary);" x-text="r.subject ? ' · ' + r.subject : ''"></span>
-                                    <div style="color:var(--text-secondary);" translate="no" x-text="r.draft || r.reason"></div>
+                                    <div style="color:var(--text-secondary);" translate="no" x-text="r.draft"></div>
+                                    <div dir="auto" x-text="r.reasons?.map(why => why[document.documentElement.lang] || why.en).join(' · ') || r.reason"></div>
                                 </div>
                             </template>
                         </div>

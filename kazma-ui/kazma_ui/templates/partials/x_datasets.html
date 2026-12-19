@@ -120,7 +120,7 @@
               <div><label for="xd-summon-id">{{ t('x_dataset.summon_id') }}</label><input id="xd-summon-id" class="form-input" x-model="form.case.summon.id" autocomplete="off" maxlength="300"></div>
               <div><label for="xd-summoner">{{ t('x_dataset.summoner') }}</label><input id="xd-summoner" class="form-input" x-model="form.case.summon.author" autocomplete="off" maxlength="300"></div>
               <div><label for="xd-conversation">{{ t('x_dataset.conversation') }}</label><input id="xd-conversation" class="form-input" x-model="form.case.summon.conversation_id" autocomplete="off" maxlength="300"></div>
-              <div><label for="xd-followers">{{ t('x_dataset.followers') }}</label><input id="xd-followers" type="number" min="0" class="form-input" x-model="form.followers"></div>
+              <div><label for="xd-followers">{{ t('x_dataset.followers') }}</label><input id="xd-followers" type="number" min="0" max="10000000000" class="form-input" x-model="form.followers"></div>
             </div>
             <label for="xd-summon-text">{{ t('x_dataset.summon_text') }}</label><textarea id="xd-summon-text" class="form-input" x-model="form.case.summon.text" rows="2" maxlength="32000"></textarea>
             <details><summary>{{ t('x_dataset.completeness') }}</summary>

@@ -196,8 +196,14 @@ class ReplyRecord:
         self.decision = _json_object(stored["decision_json"])
         self.recipient = _json_object(stored.get("recipient_json"))
 
+    def reasons(self) -> list[dict[str, Any]]:
+        from kazma_core.x_api.governance import explain
+
+        return explain(self.status, self.reason, updated=self.updated_at, now=time.time())
+
     def to_dict(self) -> dict[str, Any]:
         return {
+            "reasons": self.reasons(),
             "id": self.id,
             "summon_id": self.summon_id,
             "parent_id": self.parent_id,
@@ -830,7 +836,7 @@ class XReplyStore:
                 conn.execute("BEGIN IMMEDIATE")
                 row = conn.execute(
                     "SELECT * FROM x_replies WHERE summon_id = ? AND tenant_id = ? "
-                    "AND archived_at IS NULL AND (status IN (?, ?, ?) OR (status = ? AND updated_at < ?))",
+                    "AND archived_at IS NULL AND (status IN (?, ?, ?) OR (status = ? AND updated_at <= ?))",
                     (str(summon_id), x_tenant_id(), STATUS_SKIPPED, STATUS_FAILED, STATUS_AWAITING,
                      STATUS_DRAFTING, time.time() - 600),
                 ).fetchone()

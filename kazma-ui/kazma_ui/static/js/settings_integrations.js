@@ -1997,7 +1997,7 @@
                 });
                 const data = await response.json();
                 if (!response.ok || !data.ok) {
-                    this.xReplyProblems = window.kazmaErrorLines(data);
+                    this.xReplyProblems = response.status === 409 ? [root.t('settings.xt.stale_settings')] : window.kazmaErrorLines(data);
                     throw new Error(this.xReplyProblems[0] || 'Invalid policy file.');
                 }
                 this.xReply.subjects = data.subjects;
@@ -2221,7 +2221,7 @@
                     body:JSON.stringify({expected_revision:this.xReply.settings_revision, limits_only:true, ...fields})});
                 const data = await resp.json();
                 if (!resp.ok || !data.ok) {
-                    this.xReplyProblems = window.kazmaErrorLines(data);
+                    this.xReplyProblems = resp.status === 409 ? [root.t('settings.xt.stale_settings')] : window.kazmaErrorLines(data);
                     return;
                 }
                 const saved = JSON.parse(this.xReplySavedSignature);
@@ -2319,7 +2319,7 @@
                 });
                 const data = await resp.json().catch(function () { return {}; });
                 if (!resp.ok || data.ok !== true) {
-                    const lines = window.kazmaErrorLines(data);
+                    const lines = resp.status === 409 ? [root.t('settings.xt.stale_settings')] : window.kazmaErrorLines(data);
                     // The server could not read what this page sent: a tab
                     // opened before an update sends the old form.
                     if (resp.status === 422 && root.KazmaBuildWatch && typeof root.KazmaBuildWatch.outdated === 'function' &&

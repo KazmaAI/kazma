@@ -631,7 +631,7 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
                 "final_safety": r.decision.get("final_safety"),
                 "can_retry": not r.decision.get("escalation") and (
                     r.status in ("skipped", "failed", "awaiting_approval", "retry_pending") or
-                    (r.status == "drafting" and r.updated_at < time.time() - 600)),
+                    (r.status == "drafting" and r.updated_at <= time.time() - 600)),
                 "escalation": r.decision.get("escalation"),
                 "danger_id": r.danger_id,
                 "needs_reconciliation": r.status in ("sending", "outcome_unknown"),
@@ -646,13 +646,8 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
                 "effective_policy": r.decision.get("effective_policy", {}),
                 "context": r.decision.get("context", {}),
                 "models": r.decision.get("models", []),
-                "reason": (
-                    r.reason
-                    or (
-                        "Stuck while drafting — the model call never finished. Retry."
-                        if r.status == "drafting" else ""
-                    )
-                ),
+                "reason": r.reason,
+                "reasons": r.reasons(),
                 "tweet_id": r.tweet_id,
                 "url": (
                     f"https://x.com/i/web/status/{r.tweet_id}"

@@ -958,12 +958,18 @@
                     :value="c.reply" @input="c.edited = $event.target.value"></textarea>
           </div>
         </template>
-        <div class="xs-turn" x-show="!c.escalation && !c.reply && c.reason" x-cloak>
+        <template x-for="why in (c.reasons || [])">
+          <div class="xs-turn">
+            <a x-show="why.url" :href="why.url" x-text="why[document.documentElement.lang] || why.en"></a>
+            <span x-show="!why.url" dir="auto" x-text="why[document.documentElement.lang] || why.en"></span>
+          </div>
+        </template>
+        <div class="xs-turn" x-show="!c.reasons?.length && !c.escalation && !c.reply && c.reason" x-cloak>
           <span class="who">{{ t('x_studio.kazma_no_reply') }}</span>
           <span class="what" translate="no" style="color:var(--text-muted);" translate="no" :dir="textDir(c.reason)" x-text="c.reason"></span>
         </div>
         <div class="foot">
-          <span class="xs-meta" x-show="c.reason && c.reply" x-cloak translate="no" :dir="textDir(c.reason)" x-text="c.reason"></span>
+          <span class="xs-meta" x-show="!c.reasons?.length && c.reason && c.reply" x-cloak translate="no" :dir="textDir(c.reason)" x-text="c.reason"></span>
           <span class="badge badge-neutral xs-pill" x-show="c.objective" x-cloak>{{ t('x_studio.objective_badge') }}</span>
           <span class="badge badge-neutral xs-pill" x-show="(c.effective_policy || {}).side !== undefined && !c.objective" x-text="tOr('settings.xt.side_' + ((c.effective_policy || {}).side || 'written'), '')" x-cloak></span>
           <span class="badge badge-neutral xs-pill" x-show="(c.effective_policy || {}).mood" x-text="tOr('settings.xt.mood_' + ((c.effective_policy || {}).mood || 'professional'), '')" x-cloak></span>
@@ -1016,7 +1022,8 @@
             <div class="xs-turn">
               <span class="who" x-text="t('x_studio.attempt').replace('{number}', entry.attempt_no)"></span>
               <div class="what" :dir="textDir(entry.record.draft)">
-                <p translate="no" x-text="entry.record.draft || entry.record.reason"></p>
+                <p translate="no" dir="auto" x-text="entry.record.draft"></p>
+                <p dir="auto" x-text="entry.record.reasons?.map(why => why[document.documentElement.lang] || why.en).join(' · ') || entry.record.reason"></p>
                 <span class="badge badge-neutral" x-show="entry.issue" x-text="entry.issue ? t('x_studio.issue_' + entry.issue) : ''"></span>
                 <span class="xs-meta" x-text="entry.event + ' · ' + (entry.actor || '') + ' · ' + entry.record.status + ' · ' + convWhen(entry.created_at)"></span>
                 <template x-for="check in (entry.record.decision.checks || [])" :key="check.check">

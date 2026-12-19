@@ -255,7 +255,7 @@ async def _rail_error(
         last = await asyncio.to_thread(store.last_reply_in_thread, parent_id)
         if last and (now - last) < cfg.cooldown_per_thread_s:
             wait = int(cfg.cooldown_per_thread_s - (now - last))
-            return f"thread cooldown — {wait}s left"
+            return f"[x.cooldown] thread cooldown — {wait}s left"
 
     # A roast aimed at a large account is banter; the same text aimed at
     # someone with forty followers is pointing a bot at a stranger. Only
@@ -269,7 +269,7 @@ async def _rail_error(
         and target_followers < cfg.min_target_followers
     ):
         return (
-            f"@{target_handle} has {target_followers} followers, below the "
+            f"[x.floor] @{target_handle} has {target_followers} followers, below the "
             f"{cfg.min_target_followers} floor for unsolicited replies"
         )
     return None
@@ -1444,6 +1444,8 @@ async def _handle_summon_claimed(
     if any(not item.allow_draft for item in subjects):
         await asyncio.to_thread(store.mark_skipped, summon_id, "Drafting is disabled for this subject.")
         return SummonResult(False, "skipped", reason="Drafting is disabled for this subject.", summon_id=summon_id, parent_id=parent_id)
+    from kazma_core.x_api.governance import hold_together
+
     auto_hold = ""
     if mode == MODE_AUTO:
         from kazma_core.x_api.governance import Action, hold_reason
@@ -1562,7 +1564,7 @@ async def _handle_summon_claimed(
             except DraftFailed:
                 revised = ""
             if screen_draft(revised, screen_subject, maximum=maximum, unrestricted=True):
-                mode, auto_hold = MODE_DRAFT, feedback
+                mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, feedback)
             else:
                 draft = revised
         safety = await reply_safety(draft)
@@ -1580,7 +1582,7 @@ async def _handle_summon_claimed(
             safety = await reply_safety(draft)
         checks = (safety,)
         if safety.verdict != "pass":
-            mode, auto_hold = MODE_DRAFT, safety.reason
+            mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, safety.reason)
     elif pure_miss:
         checks: tuple = ()
     else:
@@ -1599,11 +1601,11 @@ async def _handle_summon_claimed(
     check_data = tuple(check.to_dict() for check in checks)
     routing = routed.to_dict()
     if await asyncio.to_thread(publications.duplicate_post, draft, summon_id):
-        mode, auto_hold = MODE_DRAFT, REASONS["duplicate_reply"]
+        mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["duplicate_reply"])
     facts = (summon_context or {}).get("recipient_facts") or {}
     if mode == MODE_AUTO and await asyncio.to_thread(
             store.thread_limit, facts.get("recipient"), (summon_context or {}).get("conversation_id")):
-        mode, auto_hold = MODE_DRAFT, REASONS["thread_limit"]
+        mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["thread_limit"])
     decision = {"unrestricted": unrestricted, "routing": routing, "checks": list(check_data), "context": context.to_dict(), "evidence": grounding.to_dict(),
                 "summon_context": summon_context or {},
                 "models": list(current_x_models()), "subject_id": shown_id, "subject_revision": subject.revision,
@@ -1621,6 +1623,7 @@ async def _handle_summon_claimed(
     if not unrestricted and any(check.check == "safety" for check in failures):
         # X's rules need this one. Every other check advises: the owner decides
         # (2026-12-19: "there is no any approve even the draft is solid").
+        reason = hold_together(auto_hold, reason)
         await asyncio.to_thread(store.mark_failed, summon_id, reason)
         return SummonResult(False, "failed", reason=reason, draft=draft, subject_id=shown_id,
                             parent_id=parent_id, summon_id=summon_id, checks=check_data, context=context.to_dict(),
@@ -1628,20 +1631,20 @@ async def _handle_summon_claimed(
     if failures:
         from kazma_core.x_api.governance import REASONS
 
-        mode, auto_hold = MODE_DRAFT, f"{REASONS['check_failed']} {reason}"
+        mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, f"{REASONS['check_failed']} {reason}")
     if informative_miss:
         # The fixed line answered a person on 2026-12-19: it never goes out by itself.
         from kazma_core.x_api.governance import REASONS
 
-        mode, auto_hold = MODE_DRAFT, auto_hold or REASONS["no_answer"]
+        mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["no_answer"])
     unsure = [check.check for check in checks if check.verdict != "pass"]
     if unsure and not (override and "safety" not in unsure):
         mode = MODE_DRAFT
-        auto_hold = auto_hold or (
+        auto_hold = hold_together(auto_hold,
             f"One or more verification checks are unavailable ({', '.join(unsure)}). Review before approving.")
     if not approval_basis:
         mode = MODE_DRAFT
-        auto_hold = "The account or model binding is unavailable or changed. Verify Settings, then retry and review a fresh draft."
+        auto_hold = hold_together(auto_hold, REASONS["pipeline"])
     if mode == MODE_AUTO:
         fresh_cfg = await asyncio.to_thread(_stance.get_reply_config)
         auto_hold = ("Reply policy changed during verification; review this draft again." if fresh_cfg != cfg

@@ -19,8 +19,8 @@ function xDatasetPage() {
       const label = input.id && document.querySelector('label[for="' + input.id + '"]');
       const field = label ? label.textContent.trim() : this.t('edit');
       this.notice = '';
-      this.showSaveError(this.t('invalid_field').replace('{field}', field)
-        + ' ' + (input.validationMessage || this.t('request_failed')));
+      const hint = input.id === 'xd-followers' ? this.t('follower_range') : this.t('request_failed');
+      this.showSaveError(this.t('invalid_field').replace('{field}', field) + ' ' + hint);
     },
     signature() { return JSON.stringify({form: this.form, reviewed: this.reviewed, critical: this.critical}); },
     get dirty() { return !!this.form && this.signature() !== this._saved; },

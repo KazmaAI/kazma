@@ -2449,7 +2449,7 @@ async def _x_read_command(sub: str, cfg: Any, _send: Any) -> bool:
             lines.append(
                 f"{mark} `{r.summon_id}` {r.status}"
                 + (f" — {r.subject_id}" if r.subject_id else "")
-                + (f"\n   {r.reason[:120]}" if r.reason else "")
+                + "".join(f"\n   {why['en']} · {why['ar']} {why['url']}" for why in r.reasons())
                 + (f"\n   {r.draft_text}" if r.draft_text else "")
                 + (f"\n   /x approve {r.summon_id} {r.approval_token}" if r.status == "awaiting_approval" and r.draft_text else "")
                 + (f"\n   /x deny {r.summon_id} {r.approval_token}" if r.status == "awaiting_approval" and r.draft_text else "")
