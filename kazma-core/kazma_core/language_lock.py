@@ -39,6 +39,16 @@ _QUOTED_MATERIAL = (
 )
 
 
+def language_by_words(text: str) -> str:
+    """``'ar'`` or ``'en'`` by which has more words in *text*, Arabic when they
+    are even, or ``""`` with no words: "شنو Harbor؟" is an Arabic question,
+    however long the name. Handles and links are not words."""
+    words = [word for word in (text or "").split() if not word.startswith("@") and "://" not in word]
+    arabic = sum(bool(_ARABIC_RE.search(word)) for word in words)
+    latin = sum(bool(_LATIN_RE.search(word)) and not _ARABIC_RE.search(word) for word in words)
+    return "" if not arabic and not latin else "ar" if arabic >= latin else "en"
+
+
 def detect_user_language(text: str) -> str:
     """Return ``'ar'``, ``'en'``, ``'mixed'``, or ``'unknown'``.
 

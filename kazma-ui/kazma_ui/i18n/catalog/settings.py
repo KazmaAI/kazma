@@ -169,7 +169,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.xt.style_title": {"en": "Reply language and expression", "ar": "لغة الرد وأسلوب التعبير"},
     "settings.xt.style_defaults_hint": {"en": "Default for X drafts and replies. Each subject can override it. Test changes before saving; automatic reply qualification must match the effective settings.", "ar": "إعداد افتراضي لمسودات X وردوده، ويمكن تخصيصه لكل موضوع. اختبر التغييرات قبل الحفظ؛ يجب أن يطابق تأهيل الرد الآلي الإعدادات الفعلية."},
     "settings.xt.style_language": {"en": "Reply language", "ar": "لغة الرد"},
-    "settings.xt.style_source": {"en": "Match the original post", "ar": "مطابقة لغة المنشور الأصلي"},
+    "settings.xt.style_source": {"en": "Match the person being answered", "ar": "لغة الشخص الذي يُرد عليه"},
     "settings.xt.style_en": {"en": "English", "ar": "الإنجليزية"},
     "settings.xt.style_ar": {"en": "Arabic", "ar": "العربية"},
     "settings.xt.style_dialect": {"en": "Dialect (optional)", "ar": "اللهجة (اختياري)"},

@@ -1231,6 +1231,16 @@ def _match_text(parent_text: str, summon_text: str) -> str:
     return f"{parent}\n{summon}"
 
 
+def _in_their_language(subject: Subject, summon_text: str) -> Subject:
+    """*subject* with its language set to the mention's own when the style says
+    to match (``source``): an Arabic mention under an English post got an
+    English draft (2026-12-19). A mention with no words keeps the post's."""
+    from kazma_core.language_lock import language_by_words
+
+    spoken = language_by_words(summon_text) if subject.reply_style.get("language") == "source" else ""
+    return replace(subject, reply_style={**subject.reply_style, "language": spoken}) if spoken else subject
+
+
 def _asked_in(summon_text: str, parent_text: str) -> str:
     """The text whose language a reply to this mention is in: the person's own
     words, and the post only when the mention holds none."""
@@ -1360,7 +1370,7 @@ async def _handle_summon_claimed(
 
     from kazma_core.x_api.reply_style import CONTRACT_VERSION, bind_style, effective_mood
 
-    subjects = tuple(bind_style(item, cfg) for item in subjects)
+    subjects = tuple(_in_their_language(bind_style(item, cfg), summon_text) for item in subjects)
     subject = subjects[0]
     shown_id = _shown_subject_id(subjects)
     if any(not item.allow_draft for item in subjects):
