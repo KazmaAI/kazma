@@ -1,4 +1,62 @@
 <section id="xs-panel-today" role="tabpanel" aria-labelledby="xs-tab-today" x-show="tab === 'today'" x-cloak>
+  <template x-if="qualification?.readiness">
+    <div class="xa-home">
+      <section class="xa-mode">
+        <div>
+          <h2 x-text="t('settings.xt.' + qualification.readiness.mode)"></h2>
+          <p x-show="qualification.automatic">{{ t('settings.xt.ready') }}</p>
+          <template x-for="hold in (qualification.readiness.mode === 'off' ? qualification.readiness.stops.slice(0,1) : [...qualification.readiness.stops, ...qualification.readiness.audience])">
+            <a :href="hold.url" x-text="t(hold.key) + (hold.subject ? ' · ' + hold.subject : '')"></a>
+          </template>
+          <p x-show="qualification.readiness.next">{{ t('settings.xt.next_budget') }} <bdi x-text="fmtWhen(qualification.readiness.next * 1000)"></bdi></p>
+        </div>
+        <a class="btn btn-secondary" href="/settings?tab=x&amp;section=mode">{{ t('settings.xt.editor_mode') }}</a>
+      </section>
+      <div class="xa-stats">
+      {% for key, anchor in [('daily','xr-day'),('posts','x-max-day'),('monthly','x-max-month')] %}
+        <a class="card" href="/settings?tab=x&amp;section=limits#{{ anchor }}">
+          <strong dir="ltr" x-text="(qualification.capacity.{{ key }}.used + qualification.capacity.{{ key }}.reserved) + ' / ' + (qualification.capacity.{{ key }}.limit || '∞')"></strong>
+          {{ t('settings.xt.' + key) }}
+          <small x-show="qualification.capacity.{{ key }}.reserved">{{ t('settings.xt.reserved') }} <bdi x-text="qualification.capacity.{{ key }}.reserved"></bdi></small>
+        </a>
+      {% endfor %}
+      </div>
+      <div class="xa-panes">
+        <section class="card xs-card">
+          <h2>{{ t('settings.xt.inbox') }}</h2>
+          <p x-show="loadStates.conversations?.at && !loadStates.conversations.error && !conversations.length">{{ t('settings.xt.no_recent') }}</p>
+          <template x-for="row in conversations.slice(0,5)" :key="row.summon_id">
+            <div class="xa-line">
+              <div>
+                <bdi x-text="row.summoner ? '@' + row.summoner : row.target"></bdi>
+                <small x-text="convWhen(row.at)"></small>
+                <p x-show="row.reasons?.length" x-text="(row.reasons || []).map(why => why[document.documentElement.lang] || why.en).join(' · ')"></p>
+                <p dir="auto" translate="no" x-text="(row.summon || row.said || '').slice(0,110)"></p>
+              </div>
+              <button type="button" class="btn btn-sm" :class="row.can_approve ? 'btn-primary' : 'btn-secondary'"
+                      @click="focusConversation(row)" x-text="row.can_approve ? t('settings.xt.open_review') : row.status === 'posted' ? t('x_studio.status_posted') : t('settings.xt.why')"></button>
+            </div>
+          </template>
+        </section>
+        <section class="card xs-card">
+          <h2>{{ t('settings.xt.subjects') }}</h2>
+          <p x-show="!qualification.subjects.length">{{ t('settings.xt.none_set') }}</p>
+          <template x-for="(s,i) in qualification.subjects.slice(0,5)" :key="s.id">
+            <div class="xa-line">
+              <bdi x-text="s.target || s.id"></bdi>
+              <a class="btn btn-secondary btn-sm" :href="'/settings?tab=x&section=subjects#xr-target-' + i">{{ t('settings.xt.edit') }}</a>
+            </div>
+          </template>
+          <template x-for="hold in qualification.readiness.subjects">
+            <a :href="hold.url" x-text="t(hold.key) + ' · ' + hold.subject"></a>
+          </template>
+          {% for section in ['subjects','voice','publishing'] %}
+          <a class="btn btn-secondary" href="/settings?tab=x&amp;section={{ section }}">{{ t('settings.xt.editor_' + section) }}</a>
+          {% endfor %}
+        </section>
+      </div>
+    </div>
+  </template>
   <div class="card xs-card">
     <div class="xs-actions">
       <h2>{{ t('x_studio.briefing') }}</h2>

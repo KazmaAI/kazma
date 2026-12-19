@@ -20,11 +20,11 @@ def _render(language: str, settings: bool) -> str:
                                            FileSystemLoader(UI / "templates")]), autoescape=True)
     if settings:
         source = (UI / "templates/settings.html").read_text(encoding="utf-8")
-        section = source[source.index('    <div class="x-controls"'):].split("    {% endif %}", 1)[0]
+        section = source[source.index('    <div class="x-controls"'):].split("\n    {% endif %}", 1)[0]
         # The page's own macro: the section words a failed list with it.
         retry = source[source.index("{% macro list_retry("):].split("{% endmacro %}", 1)[0] + "{% endmacro %}"
         template = env.from_string(retry + """{% from 'components/x_reply_style.html' import style_controls with context %}
-            <div id="settings-root" class="settings-shell" x-data="settingsStub()">""" + section + "</div>")
+            <div id="settings-root" class="settings-shell" x-data="settingsStub()"><div class="settings-content">""" + section + "</div></div>")
     else:
         template = env.get_template("x_studio.html")
     body = template.render(t=lambda key: t(key, language), lang=lambda: language,
@@ -162,7 +162,7 @@ def test_nothing_is_called_empty_before_its_read_or_after_a_failed_one():
 
             page = _open(browser, language, width, True, errors, _READS)
             vm = "Alpine.$data(document.querySelector('#settings-root'))"
-            page.evaluate(f"{vm}.xSetupStep = ''")
+            page.evaluate(f"{vm}.xSetupStep = ''; {vm}.xSection = 'account'")
             page.evaluate(f"() => {{ window.reading = {vm}.loadXStatus(); }}")
             none = [page.get_by_text(t("settings.x_not_configured", language), exact=True),
                     page.locator("#xr-api-section").get_by_text("0 / 0", exact=True)]
@@ -298,6 +298,7 @@ def test_job_switch_preserves_limits_and_cannot_activate_auto_on_save():
                         mode:'draft',jobs,editorial:{account:'123',notes:[]}})};
                 };
                 vm.xSetupStep = '';
+                vm.xSection = 'job';
                 await vm.loadXReply();
             }""")
             active, limit = page.locator("#xr-active-job"), page.locator("#xr-job-limit")
@@ -341,6 +342,7 @@ def test_a_failed_library_read_is_said_and_retried_in_place():
                     return original(url, opts);
                 };
                 vm.xSetupStep = '';
+                vm.xSection = 'subjects';
                 vm.xReply.subjects = [{id:'hours',target:'Harbor',side:'informative',match:['harbor'],
                     allow_draft:true,libraries:['approved'],reply_style:{}}];
                 vm.xReplyOpen = 0;
@@ -383,8 +385,10 @@ def test_notes_require_an_unchanged_review_before_save():
                         editorial:{account:'123',notes}})};
                 };
                 vm.xSetupStep = '';
+                vm.xSection = 'subjects';
                 await vm.loadXReply();
             }""")
+            page.wait_for_function("() => new Promise(done => Alpine.nextTick(() => done(true)))")
             page.locator("#xr-notes summary").click()
             page.locator("#xr-notes button").last.click()
             page.locator("#xr-notes select").select_option("correction")
@@ -792,13 +796,19 @@ def test_auto_says_why_it_is_greyed_and_a_refused_save_reads_in_words():
             link = held.get_by_role("link", name=t("settings.xt.qualification_link", language), exact=True)
             assert link.get_attribute("href") == "/x?tab=datasets"
             # Choosing a job greys auto until the change is saved, and says so.
+            page.locator(".xr-menu button").nth(4).click()
             page.locator("#xr-active-job").select_option("support")
+            page.locator(".xr-menu button").nth(0).click()
             why.wait_for()
             assert auto.is_disabled()
             assert why.locator("span").text_content() == t("settings.xt.auto_block.job_changed", language)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
 
             # A refused save reads as words in the page's language.
+            page.evaluate("vm._xLeave = async () => false")
+            page.evaluate("vm.loadXReply()")
+            assert page.evaluate("vm.xJobActive") == "support"
+            page.evaluate("vm._xLeave = async () => true")
             page.evaluate("vm.loadXReply()")
             why.wait_for(state="hidden")
             page.evaluate("vm.xReply.trigger = '#ask'")

@@ -307,7 +307,7 @@ def test_composer_survives_reload_and_mobile_bilingual_layout():
                     assert not page.locator("#xd-reviewed").is_checked()
                     assert page.evaluate("() => document.documentElement.scrollWidth <= innerWidth + 1")
                     assert not page_problems(page, "/x", errors)
-                    page.goto(harness.base + "/settings?tab=x", wait_until="domcontentloaded")
+                    page.goto(harness.base + "/settings?tab=x&section=subjects", wait_until="domcontentloaded")
                     _settle(page)
                     page.get_by_role("button", name="Coffee sourcing", exact=True).click()
                     page.locator("#xr-mood-0").wait_for()
@@ -328,7 +328,9 @@ def test_composer_survives_reload_and_mobile_bilingual_layout():
                     page.locator("#xr-mood-1").wait_for()
                     assert page.locator("#xr-mood-1").input_value() == "dry"
                     assert page.locator("#xr-side-1").input_value() == "against"
+                    page.locator(".xr-menu button").nth(3).click()
                     language_freedom = page.locator("#xr-style-global-uncensored")
+                    language_freedom.wait_for(state="visible")
                     assert not language_freedom.is_checked()
                     language_freedom.focus()
                     page.keyboard.press("Space")
@@ -336,6 +338,7 @@ def test_composer_survives_reload_and_mobile_bilingual_layout():
                     page.locator("#xr-style-global-profanity").select_option("strong")
                     language_freedom.uncheck()
                     assert page.locator("#xr-style-global-profanity").input_value() == "none"
+                    page.locator(".xr-menu button").nth(2).click()
                     target = "Browser policy " + language
                     page.get_by_role("button", name="+ Add subject" if language == "en" else "+ إضافة موضوع", exact=True).click()
                     # The new card asks for a human target; its stable ID stays advanced.

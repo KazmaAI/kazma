@@ -141,6 +141,11 @@ function xStudioPage() {
       return name === 'threads' || this.tabs.includes(name) ? name : '';
     },
 
+    focusConversation(row) {
+      this.selectTab('conversations');
+      this.$nextTick(() => document.getElementById('xs-row-' + row.summon_id)?.focus());
+    },
+
     selectTab(name) {
       name = this.requestedPanel(name);
       if (!name) return;
@@ -150,6 +155,7 @@ function xStudioPage() {
       // Not awaited: each loader catches its own failure and shows it on its panel.
       if (name === 'today' || name === 'insights') void this.loadBriefing();
       if (name === 'insights') { void this.loadHealth(); void this.loadQualification(); }
+      if (name === 'today') { void this.loadConversations(); void this.loadQualification(); }
       if (name === 'calendar') void this.loadQueue();
       if (name === 'activity') { void this.loadOperations(); void this.loadAudit(); }
       if (name === 'threads') void this.loadThreads();
@@ -652,6 +658,7 @@ function xStudioPage() {
         this.$watch('campaign', () => this.queueComposerSave());
       }
       this.onInput();
+      if (this.tab === 'today') await this.loadConversations();
       if (this.tab === 'threads') await this.loadThreads();
       if (this.tab === 'conversations') {
         await this.loadConversations();
@@ -1833,3 +1840,9 @@ function xStudioPage() {
 }
 
 window.xStudioPage = xStudioPage;
+window.xPublishingEditor = function () {
+  return Object.assign(xStudioPage(), {
+    async init() { await this.loadStatus(); if (!this._destroyed) this.editControls(); },
+    destroy() { this._destroyed = true; },
+  });
+};

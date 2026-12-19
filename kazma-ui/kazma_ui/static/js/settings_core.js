@@ -655,6 +655,7 @@
         xReplyRoleBindings: {},
         xSetupStep: '',
         xSubjectsOnly: false,
+        xSection: '',
         xSetupJob: 'custom',
         xJobActive: '',
         xJobLimits: {},

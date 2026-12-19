@@ -357,6 +357,13 @@ def _payload() -> dict[str, Any]:
 
         room = capacity(cfg, xcfg)
         limits = ranges(bool(owner_override.get("unrestricted")))
+        limited_values = {}
+        for name in limits:
+            prefix = "connectors.x." if name.startswith("max_posts") else "connectors.x.reply."
+            saved = get_config_store().get(x_config_key(prefix + name))
+            current = getattr(xcfg if name.startswith("max_posts") else cfg, name)
+            if type(saved) is int and saved != current:
+                limited_values[name] = {"saved": saved, "effective": current}
         reply_holds = _reply_holds(cfg, xcfg, owner_override["active"], room)
         if not hold_code:
             from kazma_core.x_api.governance import Action, hold_reason, load_policy
@@ -373,15 +380,15 @@ def _payload() -> dict[str, Any]:
             waived_code = ""
     live_code, live_values = _live_status(cfg, xcfg, hold_code=hold_code, override=owner_override["active"])
 
-    return {
+    result = {
         "ok": True,
         "reply_holds": reply_holds,
-        "capacity": room, "limit_ranges": limits,
+        "capacity": room, "limit_ranges": limits, "limited_values": limited_values,
         "settings_revision": settings_revision,
         "max_posts_per_day": xcfg.max_posts_per_day,
         "max_posts_per_month": xcfg.max_posts_per_month,
         "enabled": cfg.enabled,
-        "mode": cfg.mode,
+        "mode": cfg.mode if cfg.enabled else "off",
         "ai": ai,
         "ai_options": ai_options,
         "ai_roles": list(X_MODEL_ROLES),
@@ -433,13 +440,31 @@ def _payload() -> dict[str, Any]:
         "live_reason_code": live_code,
         "live_reason_values": live_values,
     }
+    result["readiness"] = _readiness(result)
+    return result
+
+
+def _readiness(shown: dict[str, Any]) -> dict[str, Any]:
+    mode = shown["mode"] if shown["enabled"] else "off"
+    stops, audience, subjects = [], [], []
+    for row in shown["reply_holds"]:
+        code = row["key"].rsplit(".", 1)[-1]
+        if code in ("trigger", "allowlist"):
+            audience.append(row)
+        elif code in ("subject", "paused"):
+            subjects.append(row)
+        else:
+            stops.append(row)
+    ready = mode == "auto" and not stops and shown["live_reason_code"] in ("live", "voice_only")
+    return {"mode": mode, "automatic": ready, "stops": stops, "audience": audience, "subjects": subjects,
+            "next": max((v["next"] for v in shown["capacity"].values()), default=0)}
 
 
 # The English of each live-status code. The page words the same codes from
 # its catalog (settings.xt.reason.<code>); a code added here needs both.
 _LIVE_TEXT: dict[str, str] = {
     "connector_not_ready": "The X connector is not posting-ready — save and test the credentials above.",
-    "disabled": "Auto-reply is OFF. Nothing will happen on X until you enable it and press Save.",
+    "disabled": "Auto-reply is OFF. Choose Draft or Auto and apply changes.",
     "mode_off": "Mode is 'off'. Pick draft or auto, then press Save.",
     "policy_errors": "Subject policy needs correction before drafting: {errors}",
     "no_summoners": "No trusted handles saved, so nobody can summon it.",
@@ -733,6 +758,8 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
         mode = (body.mode or MODE_OFF).strip().lower()
         if mode not in (MODE_OFF, MODE_DRAFT, MODE_AUTO):
             mode = MODE_OFF
+        if not body.enabled:
+            mode = MODE_OFF
         if body.enabled and mode == MODE_OFF:
             return JSONResponse(
                 {
@@ -855,7 +882,7 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
         if references is not None:
             items.append(("connectors.x.drafting.reference_files", references, _CATEGORY))
         if body.job_review is not None:
-            if body.expected_revision is None or mode == MODE_AUTO:
+            if body.expected_revision is None or body.mode.strip().lower() == MODE_AUTO:
                 return JSONResponse({"ok": False, "error": "Save job changes in draft or off mode first."}, status_code=409)
             try:
                 limits = await asyncio.to_thread(jobs.approve, body.job_review, revision)
@@ -886,10 +913,14 @@ def _limit_items(body: ReplyConfigBody) -> list[tuple[str, Any, str]]:
     values = confirmed()
     items = []
     for name, (low, high) in maxima.items():
-        if name not in body.model_fields_set and (body.limits_only or name.startswith("max_posts")):
+        if name not in body.model_fields_set:
             continue
-        if name == "max_replies_per_target_per_day" and body.max_replies_per_day:
-            high = min(high, body.max_replies_per_day)
+        if name == "max_replies_per_target_per_day":
+            from kazma_core.x_api.stance import get_reply_config
+
+            daily = (body.max_replies_per_day if "max_replies_per_day" in body.model_fields_set
+                     else get_reply_config().max_replies_per_day)
+            high = min(high, daily or high)
         value = getattr(body, name)
         if type(value) is not int or not low <= value <= high:
             raise ValueError(f"{name} · {low}–{high}")
@@ -1363,8 +1394,9 @@ def x_qualification_status() -> JSONResponse:
 
     shown = _payload()
     # Whether a reply can go out by itself now: the page never says "on" while one is held.
-    automatic = shown["mode"] == "auto" and shown["live_reason_code"] in ("live", "voice_only")
-    return JSONResponse({"ok": True, **qualification_status(), "automatic": automatic, "reply_holds": shown["reply_holds"]})
+    return JSONResponse({"ok": True, **qualification_status(), "automatic": shown["readiness"]["automatic"],
+                         "readiness": shown["readiness"], "reply_holds": shown["reply_holds"],
+                         "capacity": shown["capacity"], "subjects": shown["subjects"]})
 
 
 @protected_router.put("/qualification", dependencies=[Depends(_csrf)])
@@ -1425,5 +1457,5 @@ def x_reply_owner_override(body: _OwnerOverrideBody, request: Request) -> JSONRe
         logger.warning("[x_reply_api] the override was saved; its new hold could not be read", exc_info=True)
         return JSONResponse({"ok": True})
     return JSONResponse({"ok": True, **{field: payload[field] for field in (
-        "saved_filters", "settings_revision", "reply_holds", "owner_override", "auto_owner_override", "auto_qualification_hold", "auto_qualification_hold_code",
+        "readiness", "limited_values", "limit_ranges", "capacity", "saved_filters", "settings_revision", "reply_holds", "owner_override", "auto_owner_override", "auto_qualification_hold", "auto_qualification_hold_code",
         "live_reason", "live_reason_code", "live_reason_values")}})

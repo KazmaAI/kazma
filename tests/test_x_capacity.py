@@ -73,3 +73,37 @@ async def test_trusted_and_other_parent_still_count_the_asker(auto):  # noqa: F8
     reason = await _rail_error(cfg, parent_id="new", target_handle="unrelated", target_followers=10,
                                summoner="sam", trusted=True)
     assert "[x.daily]" in reason and "[x.person]" in reason
+
+
+async def test_legacy_limits_need_a_new_choice(monkeypatch):
+    from kazma_core.config_store import get_config_store
+    from kazma_core.x_api import config, owner_override, stance
+    from kazma_core.x_api.account_binding import credential_revision
+
+    credentials = config.XCredentials("consumer", "consumer-secret", "access", "access-secret")
+    monkeypatch.setattr(config, "_load_credentials", lambda: credentials)
+    store = get_config_store()
+    store.set("connectors.x.account", {"id": "123", "username": "demo", "verified_at": time.time(),
+                                       "credential_revision": credential_revision(credentials)})
+    assert config.get_x_config().max_posts_per_day == 8
+    store.set("connectors.x.max_posts_per_day", 250)
+    store.set("connectors.x.max_posts_per_month", 5000)
+    owner_override.set_override(enabled=True, actor="owner")
+    owner_override.set_override(enabled=True, actor="owner", unrestricted=True)
+    assert config.get_x_config().max_posts_per_day == 50
+    assert config.get_x_config().max_posts_per_month == 500
+    response = await x_reply_save(ReplyConfigBody(expected_revision=0, limits_only=True,
+                                   max_posts_per_day=500, max_posts_per_month=15000,
+                                   max_replies_per_day=500, max_replies_per_target_per_day=500))
+    assert response.status_code == 200
+    assert config.get_x_config().max_posts_per_day == 500
+    assert config.get_x_config().max_posts_per_month == 15000
+    assert stance.get_reply_config().max_replies_per_target_per_day == 500
+    owner_override.set_override(enabled=False, actor="owner")
+    assert config.get_x_config().max_posts_per_day == 50
+    assert config.get_x_config().max_posts_per_month == 500
+    assert store.get("connectors.x.max_posts_per_day") == 500
+    response = await x_reply_save(ReplyConfigBody(expected_revision=1, trigger="please"))
+    assert response.status_code == 200
+    assert store.get("connectors.x.reply.max_replies_per_day") == 500
+    assert store.get("connectors.x.reply.max_replies_per_target_per_day") == 500

@@ -73,6 +73,7 @@ def _open_x(page, base: str, tab_label: str) -> None:
     page.locator("a.nav-link[href='/settings']").first.click()
     page.wait_for_function("location.pathname === '/settings'", timeout=20000)
     page.locator("nav.settings-nav").get_by_role("tab", name=tab_label, exact=True).click()
+    page.locator(".xr-menu button").nth(6).click()
     page.locator("#xr-api-section").wait_for(state="visible", timeout=20000)
     page.wait_for_function(
         "(document.querySelector('#xr-api-section strong') || {}).innerText !== '0 / 0'", timeout=20000)

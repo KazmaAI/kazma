@@ -1104,14 +1104,66 @@
             }
         },
 
-        xSetupStart(requested) {
-            this.xSubjectsOnly = new URL(root.location.href).searchParams.get('section') === 'subjects-only';
+        xSetupStart(requested, incoming) {
+            const url = new URL(root.location.href);
+            const section = incoming || url.searchParams.get('section');
+            this.xSubjectsOnly = section === 'subjects-only';
+            const anchor = url.hash.slice(1);
+            const known = ['mode','limits','subjects','voice','job','publishing','account'];
+            const redirected = url.searchParams.has('x_oauth') ? 'account' : '';
+            this.xSection = this.xSubjectsOnly ? 'subjects' : this.xDestination(anchor) ||
+                (known.includes(section) ? section : redirected || 'mode');
+            if (anchor) this.xFocus(anchor);
             if (this.xSetupSteps.includes(requested)) this.xSetupStep = requested;
+        },
+
+        xDestination(anchor) {
+            if (!anchor) return '';
+            if (/^(x-max|xr-(day|target$|floor|cooldown|poll|budget))/.test(anchor)) return 'limits';
+            if (/^xr-(allow|subject|target-|refs|notes)/.test(anchor)) return 'subjects';
+            if (/^xr-(style|ai|model|voice|length)/.test(anchor)) return 'voice';
+            if (/^xr-(job|active|policy|summoners|trigger|open|close)/.test(anchor)) return 'job';
+            if (/^(x-account|x-api|xr-api|xr-connection)/.test(anchor)) return 'account';
+            return 'mode';
+        },
+
+        xFocus(id) {
+            const dest = this.xDestination(id);
+            if (id !== 'xr-section-title' && dest && !this.xSetupStep && !this.xSubjectsOnly) this.xSection = dest;
+            if (id === 'xr-section-title') {
+                const button = document.activeElement;
+                this.$nextTick(() => {
+                    if (button === document.activeElement) document.getElementById(id)?.focus({preventScroll:true});
+                });
+                return;
+            }
+            const match = /^xr-(?:target|allow)-(\d+)$/.exec(id);
+            if (match) this.xReplyOpen = Number(match[1]);
+            this.$nextTick(() => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                for (let node = el.parentElement; node; node = node.parentElement)
+                    if (node.tagName === 'DETAILS') node.open = true;
+                el.scrollIntoView({block:'center'});
+                el.focus({preventScroll:true});
+            });
+        },
+
+        xSelectSection(name) {
+            this.xSection = name;
+            const url = new URL(root.location.href);
+            url.searchParams.set('tab','x');
+            url.searchParams.set('section',name);
+            url.searchParams.delete('setup');
+            url.hash = '';
+            root.history.replaceState(root.history.state, '', url);
+            this.xFocus('xr-section-title');
         },
 
         xSetupVisit(step) {
             if (step && !this.xSetupSteps.includes(step)) return;
             this.xSetupStep = step;
+            if (!step) this.xSelectSection('mode');
             const url = new URL(root.location.href);
             url.searchParams.set('tab', 'x');
             if (step) url.searchParams.set('setup', step);
@@ -1593,6 +1645,8 @@
                     this.xReplyPolicyStaged = false;
                     this.xReplySavedSignature = this.xReplySettingsSnapshot();
                     this.xReplyLoaded = true;
+                    const anchor = root.location?.hash?.slice(1);
+                    if (anchor && this.xSection) this.xFocus(anchor);
                 }
             } catch (e) {
                 showToast(_k('settings.int.failed_to_load_auto_reply', 'Failed to load auto-reply settings: ') + e.message, 'error');
@@ -1687,7 +1741,7 @@
         // Saved as auto and released by the override: where the hold would
         // show, the page says it is on.
         xReplyAutoOverride() {
-            return this.xReplySavedMode() === 'auto' && !!this.xReply.auto_owner_override;
+            return this.xReplySavedMode() === 'auto' && !!this.xReply.auto_owner_override && this.xReply.readiness?.automatic !== false;
         },
 
         // Stored on, but not holding now: why, in the page's language.
@@ -1770,12 +1824,12 @@
                     }
                     this.xReplySavedSignature = JSON.stringify(baseline);
                 }
-                ['saved_filters', 'settings_revision', 'reply_holds', 'owner_override', 'auto_owner_override', 'auto_qualification_hold', 'auto_qualification_hold_code',
+                ['readiness', 'limited_values', 'limit_ranges', 'capacity', 'saved_filters', 'settings_revision', 'reply_holds', 'owner_override', 'auto_owner_override', 'auto_qualification_hold', 'auto_qualification_hold_code',
                     'live_reason', 'live_reason_code', 'live_reason_values'].forEach((field) => {
                     if (field in data) this.xReply[field] = data[field];
                 });
                 showToast(enable
-                    ? _k('settings.xt.override.turned_on', 'Kazma now replies to everyone by itself.')
+                    ? _k('settings.xt.override.turned_on', 'Review rules saved. Reply mode and audience still apply.')
                     : _k('settings.xt.override.turned_off', 'The override is off. Kazma’s own limits apply again.'),
                     enable ? 'warning' : 'success');
             } catch (e) {
@@ -1798,7 +1852,7 @@
                 case 'connector_not_ready':
                     return _k('settings.xt.reason.connector_not_ready', 'The X connector is not posting-ready — save and test the credentials above.');
                 case 'disabled':
-                    return _k('settings.xt.reason.disabled', 'Auto-reply is OFF. Nothing will happen on X until you enable it and press Save.');
+                    return _k('settings.xt.reason.disabled', 'Auto-reply is OFF. Choose Draft or Auto and apply changes.');
                 case 'mode_off':
                     return _k('settings.xt.reason.mode_off', "Mode is 'off'. Pick draft or auto, then press Save.");
                 case 'policy_errors':
@@ -2182,7 +2236,8 @@
         xLimitFields() {
             const keys = ['max_posts_per_day','max_posts_per_month','max_replies_per_day',
                 'max_replies_per_target_per_day','cooldown_per_thread_s','min_target_followers','poll_interval_s'];
-            return Object.fromEntries(keys.filter(k => k in this.xReply).map(k => {
+            return Object.fromEntries(keys.filter(k => k in this.xReply &&
+                this.xReply.limited_values?.[k]?.effective !== this.xReply[k]).map(k => {
                 const raw = this.xReply[k];
                 return [k, typeof raw === 'string' && /^[0-9]+$/.test(raw) ? Number(raw) : raw];
             }));

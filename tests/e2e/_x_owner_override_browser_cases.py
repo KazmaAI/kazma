@@ -83,7 +83,10 @@ def _replies_go_out(monkeypatch) -> None:
 
     with tenant_scope("default"):
         get_config_store().set("connectors.x.reply.mode", "auto", category="connectors")
-    monkeypatch.setattr(x_reply_api, "_live_status", lambda *_a, **_k: ("live", {"mode": "auto", "n": 1}))
+        get_config_store().set("connectors.x.reply.enabled", True, category="connectors")
+        get_config_store().set("connectors.x.reply.summoner_policy", "anyone", category="connectors")
+    monkeypatch.setattr(x_reply_api, "_poller_running", lambda: True)
+    monkeypatch.setattr("kazma_core.x_api.config.XConfig.can_post", lambda self: True)
 
 
 def _turned_off() -> None:
@@ -161,6 +164,7 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             assert not switch.is_checked()
 
             assert t("settings.xt.hold.stops", language) in page.locator("#settings-root").inner_text()
+            page.locator(".xr-menu button").nth(1).click()
             interval = page.locator("#xr-poll")
             previous = interval.input_value()
             interval.fill("901")
@@ -170,6 +174,7 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             assert t("settings.xt.hold.leave", language) in leave.inner_text()
             leave.locator("button", has_text=t("common.cancel", language)).click()
             interval.fill(previous)
+            page.locator(".xr-menu button").nth(0).click()
             # The switch opens Kazma's own dialog, saying plainly what changes.
             assert asks_first(page) == []
             dialog = page.locator(_DIALOG)

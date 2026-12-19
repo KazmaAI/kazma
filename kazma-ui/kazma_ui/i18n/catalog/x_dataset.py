@@ -122,7 +122,7 @@ TRANSLATIONS = {
     "x_dataset.discard_edits": {"en": "Discard Edits", "ar": "تجاهل التعديلات"},
     "x_dataset.file_large": {"en": "Import limit is 2 MB. Split larger collections.", "ar": "حد الاستيراد 2 ميغابايت. قسّم المجموعات الأكبر."},
     "x_dataset.request_failed": {"en": "Could not save or load the dataset. Retry after checking the connection.", "ar": "تعذر حفظ المجموعة أو تحميلها. تحقق من الاتصال ثم أعد المحاولة."},
-    "settings.xt.control_title": {"en": "X Control Room", "ar": "غرفة تحكم X"},
+    "settings.xt.control_title": {"en": "X Agent", "ar": "وكيل إكس"},
     "settings.xt.control_intro": {"en": "Configure the account, models and subject policies here. Create, review and evaluate real cases in the dataset workspace.", "ar": "اضبط الحساب والنماذج وسياسات المواضيع هنا. أنشئ الحالات الحقيقية وراجعها وقيّمها في مساحة مجموعات التقييم."},
     "settings.xt.open_studio": {"en": "Open X Studio", "ar": "فتح استوديو X"},
     "settings.xt.open_datasets": {"en": "Manage Evaluation Datasets", "ar": "إدارة مجموعات التقييم"},
