@@ -467,6 +467,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "x_studio.pause_all": {"en": "Pause all X writes", "ar": "إيقاف كل إجراءات الكتابة على إكس"},
     # The owner's override of the release qualification (x_api.owner_override):
     # the banner's link, and the mark on a reply it released.
+    "x_studio.duplicate_reply": {"en": "Already used or reserved. Edit before approval.", "ar": "سبق استخدام الرد أو حجزه. عدّله قبل الموافقة."},
+    "x_studio.edit_reply": {"en": "Edit reply", "ar": "تعديل الرد"},
     "x_studio.override_turn_off": {"en": "Turn it off in Settings → X", "ar": "أوقفه من الإعدادات → إكس"},
     "x_studio.owner_override": {"en": "owner override", "ar": "تجاوز المالك"},
     "x_studio.writes_paused": {"en": "All X writes paused", "ar": "كل إجراءات الكتابة على إكس متوقفة"},

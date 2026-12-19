@@ -1000,6 +1000,13 @@
           </div>
         </template>
         <p class="xs-meta" x-show="c.opt_out && c.opt_out.state === 'lifted'" x-text="optOutLifted(c)" x-cloak></p>
+        <div x-show="c.can_approve" x-cloak>
+          <p x-show="c.duplicate" class="notice tone-warning">{{ t('x_studio.duplicate_reply') }}
+            <a x-show="c.duplicate_url" :href="c.duplicate_url" target="_blank" rel="noopener">{{ t('x_studio.open_on_x') }}</a>
+          </p>
+          <textarea class="form-input" dir="auto" aria-label="{{ t('x_studio.edit_reply') }}"
+                    :value="c.reply" @input="c.edited = $event.target.value"></textarea>
+        </div>
         <div class="xs-turn" x-show="!c.escalation && !c.reply && c.reason" x-cloak>
           <span class="who">{{ t('x_studio.kazma_no_reply') }}</span>
           <span class="what" translate="no" style="color:var(--text-muted);" translate="no" :dir="textDir(c.reason)" x-text="c.reason"></span>
@@ -1025,7 +1032,7 @@
             <button class="btn btn-secondary btn-sm" @click="loadHistory(c)" :aria-expanded="!!c.historyOpen">{{ t('x_studio.history') }}</button>
             <button class="btn btn-primary btn-sm"
                     x-show="c.can_approve" x-cloak
-                    :disabled="convBusy === c.summon_id || !!c.issue"
+                    :disabled="convBusy === c.summon_id || !!c.issue || (!!c.duplicate && (!c.edited || c.edited.trim() === c.reply))"
                     @click="convAction('approve', c)">{{ t('common.approve') }}</button>
             <select class="form-select" style="width:auto;max-width:100%" x-show="!c.escalation && c.status === 'awaiting_approval'" x-cloak
                     x-model="c.issue" :disabled="convBusy === c.summon_id" aria-label="{{ t('x_studio.issue_optional') }}">

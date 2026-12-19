@@ -1486,6 +1486,15 @@ async def _handle_summon_claimed(
             line = informative_miss_line(_asked_in(summon_text, parent_text))
             draft = _with_miss_line(draft, line, screen_subject, maximum)
             informative_miss = True
+    from kazma_core.x_api.publication_store import get_publication_store
+
+    publications = await asyncio.to_thread(get_publication_store)
+    if override and not pure_miss and await asyncio.to_thread(publications.duplicate_post, draft, summon_id):
+        writing["revision_note"] = "Already used. Change the wording and approach: " + draft
+        try:
+            draft = await _fitting_draft(maximum, **writing)
+        except DraftFailed:
+            logger.warning("[x-reply] duplicate rewrite unavailable; keeping original for review")
     screen = screen_draft(draft, screen_subject, maximum=maximum, unrestricted=unrestricted)
     if screen:
         await asyncio.to_thread(store.mark_failed, summon_id, screen)
@@ -1546,6 +1555,8 @@ async def _handle_summon_claimed(
         informative_miss = informative_miss or missed
     check_data = tuple(check.to_dict() for check in checks)
     routing = routed.to_dict()
+    if await asyncio.to_thread(publications.duplicate_post, draft, summon_id):
+        mode, auto_hold = MODE_DRAFT, "Already used. Edit before approval. · سبق استخدام الرد. عدّله قبل الموافقة."
     facts = (summon_context or {}).get("recipient_facts") or {}
     if mode == MODE_AUTO and await asyncio.to_thread(
             store.thread_limit, facts.get("recipient"), (summon_context or {}).get("conversation_id")):
@@ -1876,7 +1887,8 @@ async def _learn_recipient(store: Any, rec: Any) -> None:
         await asyncio.to_thread(store.keep_recipient, rec.summon_id, facts)
 
 
-async def approve_summon(summon_id: str, *, approval_token: str = "", actor: str = "operator") -> SummonResult:
+async def approve_summon(summon_id: str, *, approval_token: str = "", actor: str = "operator",
+                         edited: str | None = None) -> SummonResult:
     """Publish a draft that was held for approval.
 
     The stored draft is what posts — not anything the caller passes in.
@@ -1921,11 +1933,18 @@ async def approve_summon(summon_id: str, *, approval_token: str = "", actor: str
     if hold:
         # Asked here too, so the draft keeps waiting instead of failing.
         return SummonResult(False, "failed", reason=hold, parent_id=rec.parent_id, summon_id=summon_id)
-    if not await asyncio.to_thread(store.claim_approval, summon_id, expected_updated_at=rec.updated_at, expected_revision=rec.revision, actor=actor):
+    from kazma_core.x_api.publication_store import get_publication_store
+
+    approved_text = rec.draft_text if edited is None else edited.strip()
+    publications = await asyncio.to_thread(get_publication_store)
+    if not approved_text or await asyncio.to_thread(publications.duplicate_post, approved_text):
+        return SummonResult(False, "failed", reason="Enter a different reply · اكتب ردًا مختلفًا", summon_id=summon_id)
+    if not await asyncio.to_thread(store.claim_approval, summon_id, expected_updated_at=rec.updated_at,
+                                   expected_revision=rec.revision, actor=actor, edited=approved_text if edited is not None else None):
         return SummonResult(False, "skipped", reason="approval changed or another action claimed it",
                             parent_id=rec.parent_id, summon_id=summon_id)
     ok, payload = await publish_x_post(
-        text=rec.draft_text,
+        text=approved_text,
         reply_to_id=reply_target_id(rec.summon_id, rec.parent_id),
         idempotency_key=_send_key(summon_id, rec.revision), origin="reply",
         metadata={"summon_id": summon_id, "approval_actor": actor, "approval_revision": rec.revision},
@@ -1934,13 +1953,13 @@ async def approve_summon(summon_id: str, *, approval_token: str = "", actor: str
         err = str(payload.get("error") or "publish failed")
         outcome = payload.get("outcome", "unknown")
         await asyncio.to_thread(store.mark_publish_failure, summon_id, err, outcome=outcome)
-        return SummonResult(False, "outcome_unknown" if outcome == "unknown" else "failed", reason=err, draft=rec.draft_text,
+        return SummonResult(False, "outcome_unknown" if outcome == "unknown" else "failed", reason=err, draft=approved_text,
                             subject_id=rec.subject_id, parent_id=rec.parent_id,
                             summon_id=summon_id)
     tweet_id = str(payload.get("tweet_id") or "")
     await asyncio.to_thread(store.mark_posted, summon_id, tweet_id=tweet_id)
     return SummonResult(
-        True, "posted", draft=rec.draft_text, subject_id=rec.subject_id,
+        True, "posted", draft=approved_text, subject_id=rec.subject_id,
         tweet_id=tweet_id, url=str(payload.get("url") or ""), parent_id=rec.parent_id,
         summon_id=summon_id, notice=await asyncio.to_thread(source_age_notice, rec.decision),
     )

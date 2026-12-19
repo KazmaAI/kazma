@@ -508,6 +508,7 @@ function xStudioPage() {
       if (!id || this.convBusy) return;
       this.convBusy = id;
       const revision = row.approval_token || '';
+      const edited = kind === 'approve' && row.edited !== undefined ? row.edited.trim() : undefined;
       const remoteDelete = kind === 'delete' && !!row.tweet_id;
       const issue = kind === 'deny' ? row.issue || '' : '';
       try {
@@ -518,7 +519,7 @@ function xStudioPage() {
             : (kind === 'delete'
               ? (remoteDelete ? this.t('x_studio.confirm_delete_on_x') : this.t('x_studio.confirm_remove_log'))
               : this.t('x_studio.confirm_discard')),
-          message: kind === 'approve' ? [this._reviewMessage({text: row.reply || '', reply_to_id: row.reply_to_id || id,
+          message: kind === 'approve' ? [this._reviewMessage({text: edited ?? row.reply ?? '', reply_to_id: row.reply_to_id || id,
             expected_account_id: this.status.verified_account_id || '—'}), this._notice(row)].filter(Boolean).join('\n') : kind === 'delete'
             ? [row.reply || row.reason || id, remoteDelete ? this.t('x_studio.removes_tweet') + ' ' + row.tweet_id : '',
                this.t('x_studio.archive_hint')].filter(Boolean).join('\n\n')
@@ -530,7 +531,7 @@ function xStudioPage() {
         if (!ok) return;
       }
         const resp = await this._mutating('POST', '/api/x/reply/' + kind,
-          { summon_id: id, approval_token: revision, ...(issue ? {issue} : {}) });
+          { summon_id: id, approval_token: revision, edited, ...(issue ? {issue} : {}) });
         const data = await resp.json().catch(function () { return {}; });
         if (resp.ok && data.ok === true) {
           const msg = kind === 'approve' && data.url

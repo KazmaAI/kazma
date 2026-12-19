@@ -557,7 +557,8 @@ class XReplyStore:
              json.dumps(record, ensure_ascii=False), time.time()),
         )
 
-    def claim_approval(self, summon_id: str, *, expected_updated_at: float, expected_revision: int, actor: str = "operator") -> bool:
+    def claim_approval(self, summon_id: str, *, expected_updated_at: float, expected_revision: int, actor: str = "operator",
+                       edited: str | None = None) -> bool:
         """Atomically bind approval to the exact stored revision and own its send."""
         with self._lock:
             conn = self._connect()
@@ -566,14 +567,17 @@ class XReplyStore:
                 before = conn.execute("SELECT * FROM x_replies WHERE summon_id = ? AND tenant_id = ? AND revision = ?",
                                       (str(summon_id), x_tenant_id(), expected_revision)).fetchone()
                 cur = conn.execute(
-                    "UPDATE x_replies SET status = ?, updated_at = ?, revision = revision + 1 "
+                    "UPDATE x_replies SET status = ?, draft_text = COALESCE(?, draft_text), updated_at = ?, revision = revision + 1 "
                     "WHERE summon_id = ? AND tenant_id = ? AND updated_at = ? AND revision = ? "
                     "AND (status = ? OR (status = ? AND publish_outcome IN ('rejected', 'not_sent'))) "
                     "AND archived_at IS NULL",
-                    (STATUS_SENDING, time.time(), str(summon_id), x_tenant_id(), expected_updated_at, expected_revision,
+                    (STATUS_SENDING, edited, time.time(), str(summon_id), x_tenant_id(), expected_updated_at, expected_revision,
                      STATUS_AWAITING, STATUS_FAILED),
                 )
                 if cur.rowcount == 1:
+                    if edited is not None:
+                        self._snapshot(conn, before, "edited", actor)
+                        before = {**dict(before), "draft_text": edited}
                     self._snapshot(conn, before, "approved", actor)
                 conn.commit()
                 return cur.rowcount == 1

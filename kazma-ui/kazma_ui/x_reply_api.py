@@ -187,6 +187,10 @@ class SummonIdBody(BaseModel):
     approval_token: str = Field(default="", max_length=64)
 
 
+class _ApproveBody(SummonIdBody):
+    edited: str | None = Field(default=None, max_length=25000)
+
+
 class _DenyBody(SummonIdBody):
     issue: ReviewIssue = ""
 
@@ -484,11 +488,17 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
         people = {r.summon_id: recipient_facts(r).get("recipient", "") for r in rows}
         opt_outs = get_reply_store().opt_outs(set(people.values()) - {""})
         may_lift = _may_lift(request)
+        from kazma_core.x_api.publication_store import get_publication_store
+
         out = []
         for r in rows:
             can_approve = bool(r.draft_text) and (r.status == "awaiting_approval" or
                                                   (r.status == "failed" and r.publish_outcome in ("rejected", "not_sent")))
+            duplicate = get_publication_store().duplicate_post(r.draft_text) if can_approve else {}
+            original = str(duplicate.get("tweet_id") or "")
             out.append({
+                "duplicate": bool(duplicate),
+                "duplicate_url": f"https://x.com/i/web/status/{original}" if original.isdigit() else "",
                 "summon_id": r.summon_id,
                 # Said again when Approve is pressed: the draft may have waited.
                 "notice": source_age_notice(r.decision) if can_approve else {},
@@ -1049,7 +1059,7 @@ def x_reply_handoff(body: _HandoffBody, request: Request) -> JSONResponse:
 
 
 @protected_router.post("/approve", dependencies=[Depends(_csrf)])
-async def x_reply_approve(body: SummonIdBody, request: Request) -> JSONResponse:
+async def x_reply_approve(body: _ApproveBody, request: Request) -> JSONResponse:
     from kazma_ui.x_api import own_click_denied
 
     denied = await asyncio.to_thread(own_click_denied)
@@ -1063,7 +1073,7 @@ async def x_reply_approve(body: SummonIdBody, request: Request) -> JSONResponse:
         from kazma_core.x_api.reply import approve_summon
 
         with tenant_scope(await asyncio.to_thread(x_tenant_id)):
-            result = await approve_summon(sid, approval_token=body.approval_token, actor=await asyncio.to_thread(_actor, request))
+            result = await approve_summon(sid, approval_token=body.approval_token, edited=body.edited, actor=await asyncio.to_thread(_actor, request))
         status = 200 if result.ok or result.action == "skipped" else 400
         return JSONResponse(_summon_payload(result), status_code=status)
     except Exception as exc:  # noqa: BLE001
