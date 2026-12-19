@@ -111,3 +111,20 @@ async def test_danger_notice(auto, monkeypatch):  # noqa: F811
 
     monkeypatch.setattr("kazma_core.observability.ops_alerts.deliver_acknowledged", receive)
     assert await _drain_store(auto.store) == 1
+
+
+@pytest.mark.parametrize("status", ["skipped", "failed", "retry_pending", "awaiting_approval"])
+async def test_the_page_retries_every_state_it_offers(auto, status, monkeypatch):  # noqa: F811
+    """The page sends the row's revision with every action. Only clearing a
+    danger case asks for it; a plain Retry was refused (PR 307's review)."""
+    from kazma_ui import x_reply_api
+
+    ident = auto.say(at(10), "@KazmaAI what is Harbor?")
+    await poll(auto)
+    auto.store._update(ident, status=status)
+    row = auto.store.get(ident)
+    monkeypatch.setattr(x_reply_api, "_actor", lambda _request: "owner")
+    body = x_reply_api._RetryBody(summon_id=ident, approval_token=row.approval_token)
+    answered = json.loads((await x_reply_api.x_reply_retry(body, SimpleNamespace())).body)
+    assert answered["action"] == "awaiting_approval" and answered["draft"], answered
+    assert auto.store.get(ident).attempt_no > row.attempt_no and not auto.posted
