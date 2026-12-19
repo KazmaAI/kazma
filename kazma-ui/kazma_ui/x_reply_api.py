@@ -188,6 +188,10 @@ class SummonIdBody(BaseModel):
     approval_token: str = Field(default="", max_length=64)
 
 
+class _RetryBody(SummonIdBody):
+    no_danger: StrictBool = False
+
+
 class _ApproveBody(SummonIdBody):
     post_anyway: StrictBool = False
     edited: str | None = Field(default=None, max_length=25000)
@@ -210,6 +214,7 @@ class PreviewBody(BaseModel):
     ai: _XAISelectionBody | None = Field(default=None)
     reply_style: dict[str, Any] | None = Field(default=None)
     compare_saved: StrictBool = False
+    danger_only: StrictBool = False
 
 
 async def _csrf(request: Request) -> None:
@@ -598,6 +603,7 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
                     r.status in ("skipped", "failed", "awaiting_approval", "retry_pending") or
                     (r.status == "drafting" and r.updated_at < time.time() - 600)),
                 "escalation": r.decision.get("escalation"),
+                "danger_id": r.danger_id,
                 "needs_reconciliation": r.status in ("sending", "outcome_unknown"),
                 "can_archive": r.can_archive,
                 "subject": r.subject_id,
@@ -1199,7 +1205,7 @@ async def x_reply_deny(body: _DenyBody, request: Request) -> JSONResponse:
 
 
 @protected_router.post("/retry", dependencies=[Depends(_csrf)])
-async def x_reply_retry(body: SummonIdBody, request: Request) -> JSONResponse:
+async def x_reply_retry(body: _RetryBody, request: Request) -> JSONResponse:
     """Re-run a skipped/failed/held summon against current config."""
     sid = (body.summon_id or "").strip()
     if not sid:
@@ -1209,7 +1215,14 @@ async def x_reply_retry(body: SummonIdBody, request: Request) -> JSONResponse:
         from kazma_core.x_api.reply import retry_summon
 
         with tenant_scope(await asyncio.to_thread(x_tenant_id)):
-            result = await retry_summon(sid, actor=await asyncio.to_thread(_actor, request))
+            if body.no_danger:
+                from kazma_ui.auth import require_admin
+
+                denied = await asyncio.to_thread(require_admin, request)
+                if denied is not None:
+                    return denied
+            result = await retry_summon(sid, actor=await asyncio.to_thread(_actor, request),
+                                        approval_token=body.approval_token, no_danger=body.no_danger)
         status = 200 if result.ok or result.action in ("skipped", "awaiting_approval", "posted") else 400
         # failed drafts still 200 — the operator needs the reason, not a 400
         if result.action == "failed":
@@ -1267,6 +1280,7 @@ async def x_reply_preview(body: PreviewBody) -> JSONResponse:
             # Unsaved model selection is tested without activating it.
             async with x_model_scope(body.ai.model_dump(exclude_unset=True) if body.ai else None):
                 result = await preview_reply(
+                    danger_only=body.danger_only,
                     parent_text=text,
                     parent_handle=(body.parent_handle or "").strip().lstrip("@"),
                     subject_id=(body.subject_id or "").strip(),
@@ -1275,9 +1289,9 @@ async def x_reply_preview(body: PreviewBody) -> JSONResponse:
                     cfg=cfg,
                 )
             original = None
-            if body.compare_saved:
+            if body.compare_saved and not body.danger_only and result.danger in ("", "no danger"):
                 async with x_model_scope():
-                    original = await preview_reply(parent_text=text,
+                    original = await preview_reply(parent_text=text, _checked_text=text,
                                                    parent_handle=(body.parent_handle or "").strip().lstrip("@"),
                                                    subject_id=override.id if override and saved_cfg.subject_by_id(override.id) else "",
                                                    cfg=saved_cfg)

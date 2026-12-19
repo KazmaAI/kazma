@@ -565,3 +565,10 @@ async def test_preview_never_replaces_an_invalid_explicit_card_with_saved_routin
     response = await x_reply_preview(PreviewBody(parent_text="VAR opinion",
                                                 subject=SubjectBody(id="var", match=["var"])))
     assert response.status_code == 400
+
+
+@pytest.fixture(autouse=True)
+def _incoming_model(monkeypatch):
+    from tests._x_world import recorded_safe
+
+    monkeypatch.setattr("kazma_core.x_api.verification._judge_source", recorded_safe)

@@ -273,3 +273,10 @@ def test_informative_auto_needs_the_fixed_miss_line_in_the_shadow_report(monkeyp
     assert _hold(monkeypatch, cfg, proven) == ""
     arabic = {"cases": [{"id": "informative_miss", "candidate": "الجواب ليس في الملاحظات المحددة."}]}
     assert _hold(monkeypatch, cfg, arabic) == ""
+
+
+@pytest.fixture(autouse=True)
+def _incoming_model(monkeypatch):
+    from tests._x_world import recorded_safe
+
+    monkeypatch.setattr("kazma_core.x_api.verification._judge_source", recorded_safe)

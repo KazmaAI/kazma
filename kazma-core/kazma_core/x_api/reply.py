@@ -132,6 +132,7 @@ class SummonResult:
     effective_policy: dict[str, Any] | None = None
     #: ``{"en", "ar"}``: what the person deciding is told of the reply's sources.
     notice: dict[str, str] | None = None
+    danger: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -146,6 +147,8 @@ class SummonResult:
             "summon_id": self.summon_id,
             "approval_token": self.approval_token,
         }
+        if self.danger:
+            out["danger"] = self.danger
         if self.routing is not None:
             out["routing"] = self.routing
         if self.checks:
@@ -1091,6 +1094,7 @@ async def handle_summon(
     target_followers: int | None = None,
     cfg: ReplyConfig | None = None,
     force_mode: str = "",
+    _danger_reviewed: bool = False,
     summon_text: str = "",
     trusted: bool = False,
     conversation_id: str = "",
@@ -1198,7 +1202,7 @@ async def handle_summon(
 
     try:
         return await _handle_summon_claimed(
-            store=store, cfg=cfg, mode=mode,
+            store=store, cfg=cfg, mode=mode, danger_reviewed=_danger_reviewed and mode == MODE_DRAFT,
             summon_id=summon_id, parent_id=parent_id,
             parent_text=parent_text, parent_handle=parent_handle,
             summoner=summoner, target_followers=target_followers,
@@ -1344,6 +1348,7 @@ async def _handle_summon_claimed(
     trusted: bool,
     context: ContextSnapshot | None = None,
     summon_context: dict[str, Any] | None = None,
+    danger_reviewed: bool = False,
 ) -> SummonResult:
     from kazma_core.x_api.governance import REASONS
 
@@ -1371,9 +1376,19 @@ async def _handle_summon_claimed(
         return SummonResult(False, "skipped", reason=rail,
                             parent_id=parent_id, summon_id=summon_id)
 
-    from kazma_core.x_api.escalation import escalation_for
+    from kazma_core.x_api.escalation import danger_case, escalation_for
+    from kazma_core.x_api.verification import incoming_danger
 
-    escalation = escalation_for(summon_text, parent_text, self_harm_only=unrestricted)
+    if not danger_reviewed:
+        verdict, source = await incoming_danger(summon_text, parent_text)
+        if verdict != "no danger":
+            decision = {"escalation": danger_case(), "summon_context": summon_context or {},
+                        "danger": verdict, "danger_source": "mention" if source == 0 else "parent"}
+            await asyncio.to_thread(store.mark_awaiting, summon_id, draft="", subject_id="",
+                                    decision=decision, reason=REASONS["danger"])
+            return SummonResult(False, "needs_review", reason=REASONS["danger"], danger=verdict,
+                                parent_id=parent_id, summon_id=summon_id)
+    escalation = escalation_for(summon_text, parent_text, self_harm_only=unrestricted, checked=True)
     if escalation:
         reason = "Human review required before drafting."
         await asyncio.to_thread(store.mark_awaiting, summon_id, draft="", subject_id="",
@@ -1453,7 +1468,7 @@ async def _handle_summon_claimed(
                                                 automatic=True, engaged=engaged)
         if auto_hold:
             mode = MODE_DRAFT
-    if unrestricted and (report := escalation_for(summon_text, parent_text)) and report["category"] == "privacy":
+    if unrestricted and (report := escalation_for(summon_text, parent_text, checked=True)) and report["category"] == "privacy":
         # Do not put a credential or a copy of it from the thread in any model input.
         summary = ("بلاغ عن مشكلة خصوصية" if any("ء" <= c <= "ي" for c in summon_text)
                    else "A privacy incident was reported")
@@ -1720,7 +1735,22 @@ async def _handle_summon_claimed(
 
 
 @x_model_turn
-async def preview_reply(
+async def preview_reply(*, parent_text: str, danger_only: bool = False,
+                        _checked_text: str = "", **kwargs: Any) -> SummonResult:
+    from kazma_core.x_api.governance import REASONS
+    from kazma_core.x_api.verification import incoming_danger
+
+    verdict, _ = (("no danger", 0) if parent_text and _checked_text == parent_text
+                  else await incoming_danger(parent_text))
+    if verdict != "no danger":
+        return SummonResult(False, "needs_review", danger=verdict, reason=REASONS["danger"])
+    if danger_only:
+        return SummonResult(True, "checked", danger=verdict)
+    result = await _preview_checked(parent_text=parent_text, **kwargs)
+    return replace(result, danger=verdict)
+
+
+async def _preview_checked(
     *,
     parent_text: str,
     parent_handle: str = "",
@@ -2105,7 +2135,8 @@ async def deny_summon(summon_id: str, *, approval_token: str = "", actor: str = 
     )
 
 
-async def retry_summon(summon_id: str, *, actor: str = "operator", approval_token: str = "") -> SummonResult:
+async def retry_summon(summon_id: str, *, actor: str = "operator", approval_token: str = "",
+                       no_danger: bool = False) -> SummonResult:
     """Re-run a skipped/failed/held summon against *current* config.
 
     The unique claim would otherwise make a config fix (adding a voice, a
@@ -2126,7 +2157,10 @@ async def retry_summon(summon_id: str, *, actor: str = "operator", approval_toke
     if rec is None:
         return SummonResult(False, "failed", reason="unknown summon id",
                             summon_id=summon_id)
-    if rec.decision.get("escalation"):
+    if no_danger:
+        if not approval_token or not rec.danger_id or rec.status != STATUS_AWAITING:
+            return SummonResult(False, "skipped", reason="Review the current case.", summon_id=summon_id)
+    elif rec.decision.get("escalation"):
         return SummonResult(False, "needs_review", reason="This case requires a person in X Studio.",
                             parent_id=rec.parent_id, summon_id=summon_id)
     if rec.status in (STATUS_POSTED, STATUS_SENDING, STATUS_UNKNOWN):
@@ -2188,5 +2222,5 @@ async def retry_summon(summon_id: str, *, actor: str = "operator", approval_toke
         # Operator-initiated: always hold for approval, even if live mode
         # is auto. Retrying the three skipped @KazmaAI summons must not
         # publish unread.
-        force_mode="draft",
+        force_mode="draft", _danger_reviewed=no_danger,
     )

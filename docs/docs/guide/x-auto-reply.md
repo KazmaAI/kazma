@@ -23,6 +23,16 @@ from draft to auto.
 
 المهمة اليومية التي تنشر أو تعيد النشر وقت تشغيلها تُرفض حين لا أحد يوافق على البطاقة. احجز المنشورات وإعادات النشر مسبقًا في مجدول استوديو إكس (أو بـ `x_schedule_post` و`x_schedule_repost`). كل حجز يُوافق عليه مرة. الصور تُرفع عند الحجز مع نص بديل، لا وقت النشر. النشر نفسه لا يطلب موافقة ثانية. هذا لا يحوّل ردود الإشارات من المسودة إلى التلقائي.
 
+## When someone may be in danger
+
+Before drafting in any mode, Kazma checks the mention and the original post
+separately. Clear self-harm language goes straight to the owner. Other messages
+use the safety model and count toward the daily budget. If the answer is
+uncertain or the check fails twice, the conversation waits in the Inbox.
+**Open on X** shows the source. **No danger, write a reply** requests a draft
+for review. It never publishes. The preview endpoint accepts `danger_only: true`
+and returns `danger` as `danger`, `no danger` or `unsure` without saving a reply.
+
 ## Guided setup
 
 In X Agent, choose **Guided setup**. Select a job, review the proposed

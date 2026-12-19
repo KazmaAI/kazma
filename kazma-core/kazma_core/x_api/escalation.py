@@ -90,14 +90,28 @@ def _crisis_message(text: str) -> str:
     return " " + " ".join(words) + " "
 
 
-def escalation_for(*texts: str, now: float | None = None, self_harm_only: bool = False) -> dict[str, Any] | None:
+def clear_danger(text: str) -> bool:
+    message = " " + " ".join(_words(text)) + " "
+    return any(" " + phrase + " " in message for phrase in _CATEGORIES[0][3])
+
+
+def danger_case() -> dict[str, Any]:
+    return _case(*_CATEGORIES[0][:3], time.time())
+
+
+def _case(category: str, priority: str, minutes: int, started: float) -> dict[str, Any]:
+    return {"category": category, "priority": priority, "opened_at": started,
+            "due_at": started + minutes * 60, "owner": "", "state": "open", "note": ""}
+
+
+def escalation_for(*texts: str, now: float | None = None, self_harm_only: bool = False,
+                   checked: bool = False) -> dict[str, Any] | None:
     """Match each source independently so phrases cannot cross author boundaries."""
     messages = [" " + " ".join(_words(text)) + " " for text in texts if text]
-    crisis = any(any(" " + phrase + " " in message for phrase in _CRISIS)
+    crisis = not checked and any(any(" " + phrase + " " in message for phrase in _CRISIS)
                  for message in map(_crisis_message, texts) if message.strip())
-    for category, priority, minutes, phrases in (_CATEGORIES[:1] if self_harm_only else _CATEGORIES):
+    for category, priority, minutes, phrases in _CATEGORIES[int(checked):1 if self_harm_only else None]:
         if crisis or any(" " + phrase + " " in message for message in messages for phrase in phrases):
             started = time.time() if now is None else now
-            return {"category": category, "priority": priority, "opened_at": started,
-                    "due_at": started + minutes * 60, "owner": "", "state": "open", "note": ""}
+            return _case(category, priority, minutes, started)
     return None

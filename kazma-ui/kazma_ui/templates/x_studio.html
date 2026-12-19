@@ -971,7 +971,16 @@
         </div>
         <template x-if="c.escalation">
           <div class="notice tone-warning">
-            <strong x-text="t('x_studio.case_' + c.escalation.category)"></strong>
+            <template x-if="c.danger_id">
+              <div>
+                <strong>{{ t('x_studio.danger') }}</strong>
+                <a class="btn btn-secondary btn-sm" :href="'https://x.com/i/web/status/' + c.danger_id"
+                   target="_blank" rel="noopener noreferrer">{{ t('x_studio.danger_open') }}</a>
+                <button type="button" class="btn btn-secondary btn-sm" :disabled="!!convBusy"
+                        @click="convAction('clear', c)">{{ t('x_studio.danger_clear') }}</button>
+              </div>
+            </template>
+            <strong x-show="!c.danger_id" x-text="t('x_studio.case_' + c.escalation.category)"></strong>
             <span x-text="t('x_studio.case_' + c.escalation.priority)"></span>
             <bdi translate="no" x-text="c.escalation.owner"></bdi>
             <span x-show="c.escalation.state !== 'resolved'" x-cloak>

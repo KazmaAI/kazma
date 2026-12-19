@@ -394,3 +394,10 @@ async def test_put_reply_refuses_another_spaces_library(monkeypatch):
     assert kept.status_code == 200
 
 
+
+
+@pytest.fixture(autouse=True)
+def _incoming_model(monkeypatch):
+    from tests._x_world import recorded_safe
+
+    monkeypatch.setattr("kazma_core.x_api.verification._judge_source", recorded_safe)
