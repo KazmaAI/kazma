@@ -907,6 +907,10 @@
           <span class="what" :dir="textDir(c.said)"
                 translate="no" x-text="c.said || t('x_studio.text_not_recorded')"></span>
         </div>
+        <template x-for="model in (c.models || [])">
+          <p class="xs-meta"><bdi x-text="model.provider + ' / ' + model.model"></bdi>
+            <span x-text="(model.roles || []).map(role => t('settings.xt.role_' + role)).join(' · ')"></span></p>
+        </template>
         <div class="xs-turn" x-show="c.summon" x-cloak>
           <span class="who" x-text="t('x_studio.who_summoned').replace('{who}', c.summoner || '?')"></span>
           <span class="what" translate="no" :dir="textDir(c.summon)" x-text="c.summon"></span>

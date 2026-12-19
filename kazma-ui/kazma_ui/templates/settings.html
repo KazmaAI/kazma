@@ -5117,7 +5117,7 @@
                 <p x-show="xReplyPreview.result && xReplyPreview.result.models" x-cloak
                    style="font-size:0.78rem;color:var(--text-tertiary);">
                     {{ t('settings.xt.ai_used') }}:
-                    <span translate="no" x-text="((xReplyPreview.result || {}).models || []).map(m => m.provider + ' / ' + m.model).join(', ')"></span>
+                    <span translate="no" x-text="((xReplyPreview.result || {}).models || []).map(m => m.provider + ' / ' + m.model + ' · ' + (m.roles || []).map(role => t('settings.xt.role_' + role)).join(', ')).join(' · ')"></span>
                 </p>
                 <details style="margin-bottom:16px;">
                     <summary>{{ t('settings.xt.ai_advanced') }}</summary>

@@ -2075,8 +2075,9 @@
         xReplyAIConfigPayload() {
             const settings = Object.assign({}, this.xReply.ai);
             if (this.xReplyRoleBindings && Object.keys(this.xReplyRoleBindings).length) {
-                settings.roles = {};
+                settings.roles = Object.assign({}, settings.roles);
                 Object.keys(this.xReplyRoleBindings).forEach(role => {
+                    delete settings.roles[role];
                     const pair = this.xReplyRoleBindings[role];
                     if (pair.selection !== 'inherit') settings.roles[role] = Object.assign({}, pair);
                 });

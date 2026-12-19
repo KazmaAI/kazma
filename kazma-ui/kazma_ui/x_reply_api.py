@@ -392,7 +392,7 @@ def _payload() -> dict[str, Any]:
         "mode": cfg.mode if cfg.enabled else "off",
         "ai": ai,
         "ai_options": ai_options,
-        "ai_roles": list(X_MODEL_ROLES),
+        "ai_roles": [role for role in X_MODEL_ROLES if role not in ("classification", "evidence")],
         # The page words the codes in its language (settings.xt.hold.<code>,
         # settings.xt.reason.<code>); the English is for API callers and logs.
         "auto_qualification_hold": HOLD_TEXT[hold_code] if hold_code else "",
