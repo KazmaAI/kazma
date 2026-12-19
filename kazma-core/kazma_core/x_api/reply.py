@@ -335,6 +335,17 @@ async def _check_cards(draft: str, subjects: tuple[Subject, ...], mood: str, con
             draft, replace(item, mood=effective_mood(item, mood)), context=context, sources=sources,
             **({"advisory": True} if advisory else {}),
         )
+        if item.id == "objective" and item.evidence_policy == "opinion_only":
+            from kazma_core.x_api.owner_override import active_override
+
+            if await asyncio.to_thread(active_override):
+                part = tuple(
+                    replace(check, verdict="unknown", reason="No subject selected a factual evidence rule.")
+                    if check.check == "evidence" and check.verdict == "fail"
+                    and any(claim.get("kind") == "fact" for claim in check.claims)
+                    and not any(claim.get("status") == "unsupported" for claim in check.claims)
+                    else check for check in part
+                )
         found.append((item, part))
     return found
 
