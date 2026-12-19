@@ -1438,7 +1438,12 @@ async def _handle_summon_claimed(
 
     from kazma_core.x_api.reply_style import CONTRACT_VERSION, bind_style, effective_mood
 
-    subjects = tuple(_in_their_language(bind_style(item, cfg), summon_text) for item in subjects)
+    from kazma_core.x_api.reply_style import contract_mismatch
+
+    requested = {**cfg.reply_style, **subjects[0].reply_style}
+    if cfg.reply_style.get("length_for_all"):
+        requested["length"] = cfg.reply_style["length"]
+    subjects = tuple(_in_their_language(bind_style(item, cfg), summon_text or parent_text) for item in subjects)
     subject = subjects[0]
     shown_id = _shown_subject_id(subjects)
     if any(not item.allow_draft for item in subjects):
@@ -1541,6 +1546,10 @@ async def _handle_summon_claimed(
         except DraftFailed:
             logger.warning("[x-reply] duplicate rewrite unavailable; keeping original for review")
     screen = screen_draft(draft, screen_subject, maximum=maximum, unrestricted=unrestricted)
+    if screen and screen.startswith("Bilingual drafts") and not pure_miss:
+        mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["voice_mismatch"])
+        screen = screen_draft(draft, replace(screen_subject, reply_style={**screen_subject.reply_style, "language": "source"}),
+                              maximum=maximum)
     if screen:
         await asyncio.to_thread(store.mark_failed, summon_id, screen)
         logger.warning("[x-reply] draft rejected by screen: %s", screen)
@@ -1557,7 +1566,7 @@ async def _handle_summon_claimed(
         rows = await _check_cards(draft, subjects, mood, context, grounding.sources, advisory=True)
         advice = [c for _, part in rows for c in part if c.check != "safety"]
         feedback = " ".join(c.reason for c in advice if c.verdict == "fail")
-        if feedback:
+        if feedback and not contract_mismatch(draft, requested):
             writing["revision_note"] = feedback
             try:
                 revised = await _fitting_draft(maximum, **writing)
@@ -1566,6 +1575,18 @@ async def _handle_summon_claimed(
             if screen_draft(revised, screen_subject, maximum=maximum, unrestricted=True):
                 mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, feedback)
             else:
+                draft = revised
+        for _ in range(3):
+            if not contract_mismatch(draft, requested):
+                break
+            writing["revision_note"] = (
+                f"Rewrite in the chosen language ({requested.get('language', 'source')}) and length ({requested.get('length', 'standard')}). "
+                + feedback + " " + draft)
+            try:
+                revised = await _fitting_draft(maximum, **writing)
+            except DraftFailed:
+                break
+            if not screen_draft(revised, screen_subject, maximum=maximum, unrestricted=True):
                 draft = revised
         safety = await reply_safety(draft)
         for _ in range(3):
@@ -1598,6 +1619,8 @@ async def _handle_summon_claimed(
                 rows = await _check_cards(again, subjects, mood, context, grounding.sources)
                 draft, (checks, missed) = again, _drop_informative_evidence_fails(rows)
         informative_miss = informative_miss or missed
+        if contract_mismatch(draft, requested):
+            mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["voice_mismatch"])
     check_data = tuple(check.to_dict() for check in checks)
     routing = routed.to_dict()
     if await asyncio.to_thread(publications.duplicate_post, draft, summon_id):

@@ -5389,18 +5389,6 @@
                     </details>
                 </div>
 
-                <div class="form-group" x-show="(!xSetupStep && (!xSection || xSection === 'voice')) || xSetupStep === 'voice'" x-cloak>
-                    <label for="xr-post-length">{{ t('settings.xt.post_length') }}</label>
-                    <select id="xr-post-length" class="form-input" x-model="xReply.post_length">
-                        <option value="full">{{ t('settings.xt.style_full') }}</option>
-                        <option value="standard">{{ t('settings.xt.style_standard') }}</option>
-                        <option value="short">{{ t('settings.xt.style_short') }}</option>
-                    </select>
-                    <p style="font-size:0.78rem;color:var(--text-tertiary);margin:4px 0 0;">
-                        {{ t('settings.xt.post_length_hint') }}
-                    </p>
-                </div>
-
                 <div x-show="(!xSetupStep && (!xSection || xSection === 'limits')) || xSetupStep === 'limits'" x-cloak>
                 <p>{{ t('settings.xt.limit_cost') }}</p>
                 <template x-for="([key, value]) in Object.entries(xReply.limited_values || {})" :key="key">
@@ -5549,12 +5537,12 @@
                             </fieldset>
                             <p class="form-hint" x-show="!Object.keys(s.reply_style || {}).length" x-cloak>{{ t('settings.xt.style_inherited') }}</p>
                             <label class="checkbox-label">
-                                <input type="checkbox" :checked="Object.keys(s.reply_style || {}).length > 0" @change="xReplyOverrideStyle(s, $event.target.checked)">
+                                <input type="checkbox" :checked="s._customStyle || Object.keys(s.reply_style || {}).length > 0" @change="xReplyOverrideStyle(s, $event.target.checked)">
                                 {{ t('settings.xt.style_override') }}
                             </label>
-                            <template x-if="Object.keys(s.reply_style || {}).length > 0">
+                            <template x-if="s._customStyle || Object.keys(s.reply_style || {}).length > 0">
                                 <div>
-                                    {{ style_controls('s.reply_style', "'xr-style-' + i") }}
+                                    {{ style_controls('xCardStyle(s)', "'xr-style-' + i") }}
                                     <p class="form-hint" x-show="xReply.reply_style.length_for_all" x-cloak>{{ t('settings.xt.length_for_all_on') }}</p>
                                 </div>
                             </template>
@@ -5723,6 +5711,9 @@
 
                 </fieldset>
 
+                <p x-cloak x-show="xReplyLoaded && (!xSection || ['voice','subjects'].includes(xSection))" class="form-hint">
+                  {{ t('settings.xt.style_title') }} · <bdi x-text="xResolvedStyle()"></bdi>
+                </p>
                 <!-- Dry run -->
                 <div x-show="(!xSetupStep && (!xSection || ['voice','subjects'].includes(xSection))) || xSetupStep === 'preview'" x-cloak style="margin-top:24px;padding:14px;border:1px dashed var(--border);border-radius:8px;">
                     <p role="status" x-show="xSetupSeconds !== null" x-cloak x-text="kazmaCount('settings.xt.setup_latency', xSetupSeconds)"></p>

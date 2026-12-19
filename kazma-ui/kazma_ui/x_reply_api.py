@@ -147,6 +147,7 @@ class ReplyConfigBody(BaseModel):
     max_posts_per_day: int | None = Field(default=None, strict=True)
     max_posts_per_month: int | None = Field(default=None, strict=True)
     limits_only: StrictBool = False
+    post_length_only: StrictBool = False
     job_review: jobs.Review | None = None
     editorial_review: editorial.Approval | None = None
     expected_revision: int | None = Field(default=None, ge=0, strict=True)
@@ -720,15 +721,14 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
         if body.expected_revision is not None and body.expected_revision != revision:
             return JSONResponse({"ok": False, "error": "X settings changed. Reload and review before saving."}, status_code=409)
 
-        if body.expected_revision is None and (body.limits_only or body.max_posts_per_day is not None
-                                               or body.max_posts_per_month is not None):
+        if body.post_length_only or body.limits_only:
+            return await _partial_save(body, revision_key, revision)
+        if body.expected_revision is None and (body.max_posts_per_day is not None or body.max_posts_per_month is not None):
             return JSONResponse({"ok": False, "error": "Reload settings before saving limits."}, status_code=409)
         try:
             limit_items = await asyncio.to_thread(_limit_items, body)
         except ValueError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
-        if body.limits_only:
-            return await _commit_settings(limit_items, revision_key, revision, [])
 
         problems = _validate_subjects(body.subjects)
         ai = None
@@ -899,6 +899,23 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
         return await _commit_settings(items, revision_key, revision, warnings)
     except Exception as exc:  # noqa: BLE001
         return _safe_error(exc)
+
+
+async def _partial_save(body: ReplyConfigBody, revision_key: str, revision: int) -> JSONResponse:
+    from kazma_core.x_api.reply_style import POST_LENGTHS
+
+    if body.expected_revision is None or body.job_review or body.editorial_review:
+        return JSONResponse({"ok": False, "error": "Reload settings before applying changes."}, status_code=409)
+    if body.post_length_only:
+        if body.limits_only or body.post_length not in POST_LENGTHS:
+            return JSONResponse({"ok": False, "error": "Review the post length."}, status_code=400)
+        items = [("connectors.x.drafting.post_length", body.post_length, _CATEGORY)]
+    else:
+        try:
+            items = await asyncio.to_thread(_limit_items, body)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    return await _commit_settings(items, revision_key, revision, [])
 
 
 def _limit_items(body: ReplyConfigBody) -> list[tuple[str, Any, str]]:
@@ -1402,7 +1419,8 @@ def x_qualification_status() -> JSONResponse:
     # Whether a reply can go out by itself now: the page never says "on" while one is held.
     return JSONResponse({"ok": True, **qualification_status(), "automatic": shown["readiness"]["automatic"],
                          "readiness": shown["readiness"], "reply_holds": shown["reply_holds"],
-                         "capacity": shown["capacity"], "subjects": shown["subjects"]})
+                         "capacity": shown["capacity"], "subjects": shown["subjects"],
+                         "post_length": shown["post_length"], "settings_revision": shown["settings_revision"]})
 
 
 @protected_router.put("/qualification", dependencies=[Depends(_csrf)])

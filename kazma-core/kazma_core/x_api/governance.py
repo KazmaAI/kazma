@@ -235,6 +235,7 @@ REVIEW_ACTIONS = {
 
 
 _WORDS = {
+    "voice_mismatch": ("Review the reply language and length.", "راجع لغة الرد وطوله."),
     "daily": ("Daily reply limit reached.", "بلغت حد الردود اليومي."),
     "person": ("Daily limit for this person reached.", "بلغت حد الردود اليومي لهذا الشخص."),
     "posts": ("Daily post limit reached.", "بلغت حد المنشورات اليومي."),

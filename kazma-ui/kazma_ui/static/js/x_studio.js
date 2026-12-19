@@ -893,6 +893,22 @@ function xStudioPage() {
       } catch (error) { this.operationError = String(error.message || error); }
     },
 
+    async savePostLength(input) {
+      const before = this.qualification;
+      if (!before || input.value === before.post_length) return;
+      input.disabled = true;
+      try {
+        const resp = await this._mutating('PUT', '/api/x/reply', {post_length_only:true,
+          expected_revision:before.settings_revision, post_length:input.value});
+        const result = await resp.json();
+        if (!resp.ok || !result.saved) throw Error(this.t('settings.xt.stale_settings'));
+        await this.loadQualification();
+      } catch (error) {
+        input.value = before.post_length;
+        window.showToast(this.t('settings.xt.stale_settings'), 'error');
+      } finally { input.disabled = false; }
+    },
+
     async loadQualification() {
       try {
         const response = await fetch('/api/x/reply/qualification', { credentials: 'same-origin' });

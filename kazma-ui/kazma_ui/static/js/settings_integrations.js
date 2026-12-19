@@ -1956,8 +1956,31 @@
         },
 
         xReplyOverrideStyle(s, enabled) {
-            s.reply_style = enabled ? Object.assign({}, this.xReply.reply_style) : {};
-            delete s.reply_style.length_for_all; // the general style's alone
+            s._customStyle = enabled;
+            if (!enabled) s.reply_style = {};
+        },
+
+        xResolvedStyle() {
+            const card = this.xReply.subjects?.[this.xReplyOpen];
+            const style = card ? this.xCardStyle(card) : this.xReply.reply_style;
+            if (!style?.language || !style.length) return '';
+            return [root.t('settings.xt.style_' + style.language),style.dialect,
+                root.t('settings.xt.style_' + style.length)].filter(Boolean).join(' · ');
+        },
+
+        xCardStyle(s) {
+            const general = this.xReply.reply_style;
+            return new Proxy(s.reply_style, {
+                get(target, key) {
+                    if (key === 'length' && general.length_for_all) return general.length;
+                    return Object.hasOwn(target,key) ? target[key] : general[key];
+                },
+                set(target,key,value) {
+                    if (value === general[key]) delete target[key];
+                    else target[key] = value;
+                    return true;
+                }
+            });
         },
 
         xReplyPolicyChanges() {
@@ -2313,7 +2336,6 @@
                         drafting_references: this._xSplit(this.xReplyReferencesText, true),
                         editorial_review: review,
                         job_review: jobReview,
-                        post_length: this.xReply.post_length || 'full',
                         subjects: subjects,
                     }),
                 });

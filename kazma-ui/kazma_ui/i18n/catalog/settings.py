@@ -229,6 +229,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.xt.next_budget": {"en":"Earliest budget opening","ar":"أقرب وقت لانتهاء قيود الاستخدام"},
     "settings.xt.impact": {"en":"Changing limits, polling or Studio post length keeps reply evaluations. Changes to voice, subjects, models or audience require fresh review.","ar":"تبقى تقييمات الردود عند تغيير الحدود أو وتيرة القراءة أو طول منشورات الاستوديو. تغيير الأسلوب أو المواضيع أو النماذج أو الجمهور يتطلب مراجعة جديدة."},
     "settings.xt.stale_settings": {"en":"Settings changed in another tab. Keep your edits and reload before applying.","ar":"تغيّرت الإعدادات في نافذة أخرى. احتفظ بتعديلاتك وأعد التحميل قبل التطبيق."},
+    "settings.xt.inherit": {"en":"Use general setting","ar":"استخدم الإعداد العام"},
+    "settings.xt.inherited": {"en":"From general settings","ar":"من الإعدادات العامة"},
     "settings.xt.setup_sections": {"en": "X setup sections", "ar": "أقسام إعداد X"},
     "settings.xt.connection_section": {"en": "Connection", "ar": "الاتصال"},
     "settings.xt.unsaved_changes": {"en": "Unsaved changes — preview before saving", "ar": "تغييرات غير محفوظة — عاينها قبل الحفظ"},

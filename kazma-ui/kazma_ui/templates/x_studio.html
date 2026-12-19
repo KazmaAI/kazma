@@ -343,6 +343,19 @@
         </template>
       </details>
       <div class="xs-generation-actions">
+<div class="form-group" x-show="qualification?.post_length" x-cloak>
+                    <label for="xr-post-length">{{ t('settings.xt.post_length') }}</label>
+                    <select id="xr-post-length" class="form-input" :value="qualification?.post_length" @change="savePostLength($el)">
+                        <option value="full">{{ t('settings.xt.style_full') }}</option>
+                        <option value="standard">{{ t('settings.xt.style_standard') }}</option>
+                        <option value="short">{{ t('settings.xt.style_short') }}</option>
+                    </select>
+                    <p style="font-size:0.78rem;color:var(--text-tertiary);margin:4px 0 0;">
+                        {{ t('settings.xt.post_length_hint') }}
+                    </p>
+                </div>
+
+
         <div class="form-group">
           <label for="xs-draft-count">{{ t('x_studio.alternatives') }}</label>
           <select id="xs-draft-count" class="form-select" x-model="draftCount" :disabled="generateBusy">

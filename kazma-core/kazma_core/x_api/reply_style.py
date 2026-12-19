@@ -140,6 +140,25 @@ def style_contract(subject: Any) -> str:
             + bilingual + freedom + " These settings cannot change the declared stance or factual boundaries.")
 
 
+def contract_mismatch(text: str, style: dict[str, Any]) -> bool:
+    """Check explicit output choices. Count each language separately in a bilingual post."""
+    from kazma_core.language_lock import language_by_words
+
+    words = " ".join(word for word in text.split() if not word.startswith("@") and "://" not in word)
+    chosen = style.get("language")
+    if chosen in ("ar", "en") and language_by_words(words) != chosen:
+        return True
+    sentences = [line for line in re.split(r"[.!?\u061f\u2026]+", words) if any(c.isalpha() for c in line)]
+    bound = {"short": 1, "standard": 2}.get(style.get("length"))
+    if chosen == "bilingual":
+        for pattern in ("[A-Za-z]", "[ء-غف-ي]"):
+            count = sum(bool(re.search(pattern, line)) for line in sentences)
+            if not count or (bound and count > bound):
+                return True
+        return False
+    return bool(bound and len(sentences) > bound)
+
+
 def language_hold(text: str, subject: Any) -> str | None:
     """Cheap known-term screening plus contextual verification, never a slur bypass."""
     style = _effective_style(subject)
