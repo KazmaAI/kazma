@@ -99,7 +99,18 @@ leave the form unchanged. This control cannot change publishing authority.
 على عبارات محددة، ولا يغيّر الإعدادات إذا تعارضت التعليمات أو لم يفهمها
 بالكامل. ولا يمكن لهذا الحقل تغيير صلاحيات النشر.
 
-## X Studio (`/x`)
+## X Agent (`/x`) and Studio
+
+Open **Studio** to compose and choose post length. Open **Calendar** for bookings,
+**Insights** for health, and **Activity** for receipts. In **All settings**,
+choose **Limits** to change daily replies, per-person replies and both post
+totals. Reservations and uncertain sends consume capacity. Select **Account
+and keys** separately to connect the account.
+
+في **وكيل إكس** اختر الاستوديو لكتابة المنشور وتحديد طوله، والتقويم للحجوزات،
+والإحصاءات لصحة التشغيل، والنشاط لإيصالات النشر. من **كل الإعدادات** اختر الحدود
+لتعديل عدد الردود والمنشورات. تُحسب الحجوزات والنتائج غير المؤكدة ضمن الحدود.
+اربط الحساب من الحساب والمفاتيح.
 
 X Agent opens **Today** at `/x`. The daily briefing counts the last 24 hours of local activity in this space, outstanding reviews, overdue cases, uncertain sends and upcoming bookings. It groups unanswered questions by subject. It does not fetch X or run a model. **Review inbox** opens pending conversations.
 

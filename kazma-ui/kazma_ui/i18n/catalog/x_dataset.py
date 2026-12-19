@@ -125,7 +125,7 @@ TRANSLATIONS = {
     "x_dataset.request_failed": {"en": "Could not save or load the dataset. Retry after checking the connection.", "ar": "تعذر حفظ المجموعة أو تحميلها. تحقق من الاتصال ثم أعد المحاولة."},
     "settings.xt.control_title": {"en": "X Agent", "ar": "وكيل إكس"},
     "settings.xt.control_intro": {"en": "Configure the account, models and subject policies here. Create, review and evaluate real cases in the dataset workspace.", "ar": "اضبط الحساب والنماذج وسياسات المواضيع هنا. أنشئ الحالات الحقيقية وراجعها وقيّمها في مساحة مجموعات التقييم."},
-    "settings.xt.open_studio": {"en": "Open X Studio", "ar": "فتح استوديو X"},
+    "settings.xt.open_studio": {"en": "Open X Agent", "ar": "فتح وكيل إكس"},
     "settings.xt.open_datasets": {"en": "Manage Evaluation Datasets", "ar": "إدارة مجموعات التقييم"},
     "settings.xt.connection": {"en": "Account Connection and Posting Limits", "ar": "ربط الحساب وحدود النشر"},
     "settings.xt.model_section": {"en": "01 · Models and Processing", "ar": "01 · النماذج والمعالجة"},

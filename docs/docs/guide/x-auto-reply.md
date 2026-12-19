@@ -23,6 +23,27 @@ from draft to auto.
 
 المهمة اليومية التي تنشر أو تعيد النشر وقت تشغيلها تُرفض حين لا أحد يوافق على البطاقة. احجز المنشورات وإعادات النشر مسبقًا في مجدول استوديو إكس (أو بـ `x_schedule_post` و`x_schedule_repost`). كل حجز يُوافق عليه مرة. الصور تُرفع عند الحجز مع نص بديل، لا وقت النشر. النشر نفسه لا يطلب موافقة ثانية. هذا لا يحوّل ردود الإشارات من المسودة إلى التلقائي.
 
+## X Agent and All settings
+
+Open **X Agent** at `/x`. Select a counter to edit its limit, or **Why no reply?**
+to inspect a conversation. **All settings** has Reply mode, Limits, Subjects,
+Voice and model, Job and audience, Publishing controls, and Account and keys.
+Apply changes together. Guided setup can apply just the limits. Saving keys
+leaves limits alone. A stale tab must reload before overwriting another edit.
+
+Off, Draft and Auto control delivery. Review rules never enable Auto. The
+per-person cap counts the asker, even under another person's post. A reply
+also uses both account limits. Unrestricted permits explicit ceilings of
+500 posts per day and 15,000 per rolling 30 days. No limit rises automatically.
+Extra replies use more model calls and X requests.
+
+افتح **وكيل إكس** واختر عدّادًا لتعديل الحد، أو **لماذا لم يصل رد؟** لمراجعة المحادثة.
+في **كل الإعدادات** اختر وضع الرد أو الحدود أو المواضيع أو الأسلوب والنموذج أو المهمة والجمهور
+أو ضوابط النشر أو الحساب والمفاتيح. طبّق التغييرات معًا، أو طبّق الحدود وحدها في الإعداد
+الموجّه. حفظ المفاتيح لا يغيّر الحدود. إذا تغيّرت الإعدادات في نافذة أخرى فأعد تحميلها.
+يُحسب حد الشخص على من طلب الرد. يسمح وضع بلا قيود بضبط الحد حتى ٥٠٠ منشور يوميًا
+و١٥٬٠٠٠ خلال ٣٠ يومًا دون رفع أي حد تلقائيًا. تستهلك الردود الإضافية طلبات أكثر لإكس والنموذج.
+
 ## When someone may be in danger
 
 Before drafting in any mode, Kazma checks the mention and the original post
@@ -31,7 +52,18 @@ use the safety model and count toward the daily budget. If the answer is
 uncertain or the check fails twice, the conversation waits in the Inbox.
 **Open on X** shows the source. **No danger, write a reply** requests a draft
 for review. It never publishes. The preview endpoint accepts `danger_only: true`
-and returns `danger` as `danger`, `no danger` or `unsure` without saving a reply.
+and returns `danger` as `danger`, `no danger`, `unsure` or `unavailable` without saving a reply.
+Only administrators can clear a danger hold. If the check is unavailable,
+the Inbox offers **Retry**. One notice covers the outage. Later polls recheck
+held messages in small batches. Recovered drafts still need review.
+
+تفحص كاظمه الإشارة والمنشور كلًا على حدة قبل كتابة المسودة. إذا بدا شخص في خطر
+أو لم تحسم كاظمه النتيجة، تنتظر مراجعتك. يفتح **افتح في إكس** المصدر ويطلب
+**لا خطر، اكتبي ردًا** مسودة للمراجعة فقط. يلزم رقم المراجعة الحالي لإعادة المحاولة.
+
+لا يرفع تعليق الرد بسبب الخطر إلا المسؤول. عند تعذّر الفحص، يظهر خيار **إعادة المحاولة**
+في الوارد ويصل تنبيه واحد للانقطاع. تعيد كاظمه الفحص على دفعات صغيرة مع القراءات
+التالية، وتبقى المسودات للمراجعة.
 
 ## Guided setup
 
@@ -289,9 +321,9 @@ Conversations can filter Informative, a composed reply, and Context incomplete. 
 
 يمكن تصفية المحادثات على معلومات، أو رد مركّب، أو سياق غير مكتمل. الصف الموضوعي بلا موضوع ولم يُتخطَّ. قد يكون Harbor مع الموقف بينما Northwind ضد في الرد نفسه. إذا غاب الجواب من الملاحظات فالسطر الثابت هو: الجواب ليس في الملاحظات المحددة. يبقى النشر التلقائي متوقفًا حتى يُعتمد تقرير الإصدار. النشر التلقائي للمعلومات يحتاج ذلك السطر في تقرير التقييم أيضًا. مع وضد لا ينتظران مجموعة مقالات.
 
-Operations health shows how late the last successful mention poll is, and the current mention wait. That wait stays at the configured poll interval until three polls in a row find no new mention, then doubles each time up to one hour. A new mention, Refresh, or a settings save returns it to the configured interval. The block also shows whether the filtered stream is off or not entitled, the share of summons whose context was complete, how often the selected notes answered, and how often a verification check was unknown. If mention polling is on and the heartbeat is late, or if X refuses the poll twice, Kazma sends the existing operations alert. A rate limit does not. When X allows it, Kazma reads tweet usage and shows it beside the local reservation of 500 reads a day.
+Operations health shows how late the last successful mention poll is, and the current mention wait. Active polling can shorten the interval to a quarter, with a 60-second minimum. After three quiet polls the base wait doubles up to an hour. Pacing can extend either wait to spread remaining reads until midnight UTC and reserve pages for STOP requests. The block also shows whether the filtered stream is off or not entitled, the share of summons whose context was complete, how often the selected notes answered, and how often a verification check was unknown. If mention polling is on and the heartbeat is late, or if X refuses the poll twice, Kazma sends the existing operations alert. A rate limit does not. When X allows it, Kazma reads tweet usage and shows it beside the local reservation of 500 reads a day.
 
-تعرض صحة التشغيل تأخر آخر قراءة ناجحة للإشارات، والانتظار الحالي لمراقبة الإشارات. يبقى هذا الانتظار عند فاصل الاستطلاع المضبوط حتى تمر ثلاث قراءات بلا إشارة جديدة، ثم يتضاعف في كل مرة حتى ساعة واحدة. إشارة جديدة، أو تحديث، أو حفظ الإعدادات يعيده إلى الفاصل المضبوط. تعرض الصحة أيضًا هل البث المرشّح متوقف أو غير مسموح، ونصيب الإشارات التي اكتمل سياقها، وكم مرة أجابت الملاحظات المحددة، وكم مرة كان التحقق غير معروف. إذا كانت مراقبة الإشارات تعمل ونبضها متأخر، أو إذا رفض X القراءة مرتين، ترسل كاظمه تنبيه التشغيل الموجود. حد المعدل لا يرسله. عندما يسمح X، تقرأ كاظمه استخدام المنشورات وتعرضه بجانب حجز 500 قراءة في اليوم.
+تعرض صحة التشغيل تأخر آخر قراءة ناجحة للإشارات، والانتظار الحالي لمراقبة الإشارات. قد تنخفض المهلة مع النشاط إلى ربع الفاصل بحد أدنى ٦٠ ثانية. تتضاعف بعد ثلاث قراءات هادئة حتى ساعة، وقد تطول لتوزيع القراءات حتى منتصف الليل بالتوقيت العالمي وحفظ قراءات لطلبات التوقف. تعرض الصحة أيضًا هل البث المرشّح متوقف أو غير مسموح، ونصيب الإشارات التي اكتمل سياقها، وكم مرة أجابت الملاحظات المحددة، وكم مرة كان التحقق غير معروف. إذا كانت مراقبة الإشارات تعمل ونبضها متأخر، أو إذا رفض X القراءة مرتين، ترسل كاظمه تنبيه التشغيل الموجود. حد المعدل لا يرسله. عندما يسمح X، تقرأ كاظمه استخدام المنشورات وتعرضه بجانب حجز 500 قراءة في اليوم.
 
 Each content change increments the card revision. Per-card preview tests an
 unsaved card; complete-policy preview applies routing to all configured cards.
@@ -324,8 +356,11 @@ newer local edits remain unsaved instead of being overwritten by its response.
 Choose Professional, Friendly, Humorous, Roast, Angry, Dry, Deadpan or Supportive
 on the card. Supportive means constructive wording; it never turns Against
 into Support. Global Reply style sets source/English/Arabic language, optional
-dialect, slang intensity and short/standard length. The card can override
-language settings for one card; otherwise it inherits the global defaults.
+dialect, slang intensity and a short, standard or full reply. Change one field on a card to override just that field. With one length for all subjects, the general length wins. Unrestricted tries up to three rewrites for an explicit language or length mismatch and still checks outgoing safety. Other modes hold the draft.
+
+اختر ردًا قصيرًا أو عاديًا أو كاملًا. يرث الموضوع الإعداد العام لكل حقل لم تغيّره.
+عند توحيد الطول يسري على كل المواضيع. في وضع بلا قيود تحاول كاظمه إعادة الصياغة
+حتى ثلاث مرات ثم تفحص السلامة قبل الإرسال. في الأوضاع الأخرى تنتظر المسودة المراجعة.
 Permitted summon emoji can override tone, subject to the card's allowed tones.
 
 **Allow uncensored language** is off by default. Enable it and select None,
@@ -347,7 +382,7 @@ the unfiltered view. Policy/style changes invalidate automatic qualification.
 ### Choose an X-specific model
 
 Use the global Kazma model or pin an enabled provider and exact model ID for
-X work. Advanced bindings can separately select classification, reply drafting,
+X work. Advanced bindings can separately select reply drafting,
 post drafting, context/target verification, stance verification, factual
 verification and safety verification. Bindings are fixed throughout each
 operation; changing X selection never switches Kazma's global profile.
@@ -486,9 +521,7 @@ The general reply style has a length, and a subject can have its own. Turn on
 
 ## Owner override
 
-The administrator can let Kazma answer everyone by itself. In Settings → X → All
-settings, beside Mode, turn on **Owner override: reply to everyone automatically
-(my own risk)** and confirm the warning. X Agent shows a banner while replies
+In **All settings → Reply mode**, turn on **Owner override for eligible replies (my own risk)** and confirm the warning. X Agent shows a banner while replies
 really go out by themselves. Each reply it releases is marked "owner override"
 in Conversations and in the X audit log.
 
@@ -517,9 +550,7 @@ the override turns off. A settings backup leaves it out, and a restore or an
 import never turns it on. Only the settings store holds it: a value written
 into `kazma.yaml` is not an override.
 
-يستطيع المسؤول أن يفعّل الرد التلقائي على الجميع. في الإعدادات ← إكس ← كل
-الإعدادات، بجوار الوضع، فعّل **تجاوز المالك: الرد على الجميع تلقائيًا (على
-مسؤوليتي)** وأكّد التحذير. يعرض وكيل إكس شريطًا ما دامت الردود تُنشر تلقائيًا
+في **كل الإعدادات ← وضع الرد** فعّل **تجاوز المالك للردود المؤهلة (على مسؤوليتي)** وأكّد التحذير. يعرض وكيل إكس شريطًا ما دامت الردود تُنشر تلقائيًا
 فعلًا، ويُعلَّم كل ردّ يطلقه بعبارة «تجاوز المالك» في المحادثات وفي سجل تدقيق إكس.
 
 يتجاوز كل حدّ وضعته كاظمه نفسها:
@@ -552,7 +583,7 @@ for the revision you reviewed:
 
 - `/x approve <summon_id> <revision>` publishes the exact stored candidate.
 - `/x deny <summon_id> <revision>` denies that held revision.
-- `/x retry <summon_id>` generates a new candidate for review.
+- `/x retry <summon_id> <revision>` generates a new candidate for review.
 - `/x delete <summon_id> <revision>` confirms deletion where applicable and archives.
 - `/x poll` fetches mentions; `/x roast <post>` creates a manual candidate.
 

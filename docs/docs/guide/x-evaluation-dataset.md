@@ -16,6 +16,17 @@ real review cases, including examples where strong wording should still be
 held. Re-evaluate the exact saved configuration before enabling unattended
 replies; a successful model connection test does not replace this review.
 
+## X Agent review
+
+Open **X Agent → All settings** before evaluation. Daily limits, polling cadence
+and Studio post length preserve the current evaluation. A change to the model,
+reply language, subject, account, disclosure or checker requires fresh evidence.
+Earlier fingerprints do not carry over to the new version.
+
+قبل التقييم افتح **وكيل إكس ← كل الإعدادات**. يبقى التقييم عند تعديل الحدود
+اليومية أو وتيرة القراءة أو طول منشور الاستوديو. أعد التقييم بعد تغيير النموذج
+أو لغة الرد أو الموضوع أو الحساب أو الإفصاح أو الفاحص. لا تنتقل البصمات القديمة إلى الإصدار الجديد.
+
 ## Collect real examples
 
 Open **Settings → X → Manage Datasets**, or **X Studio → Agent → Testing**.
