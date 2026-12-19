@@ -193,7 +193,12 @@ def _judge(query: str, candidates: list[KnowledgeHit], sims: dict[str, float],
         passage = f"{hit.document_title}\n{hit.content}"
         cov = coverage(terms, passage, asked=query)
         if bare_terms != terms and cov < 1:
-            cov = max(cov, coverage(bare_terms, passage, asked=query))
+            # A possible conjunction may add evidence, never supply all of it.
+            # For a lone payroll term require separate employment context.
+            payroll = (len(terms) == 1 and bare_terms[0] in {"راتب", "معاش", "اجره"}
+                       and not {"موظف", "موظفين", "عمل", "عامل", "عمال", "وظيفه", "شهري"}.isdisjoint(content_terms(passage)))
+            if cov > 0 or payroll:
+                cov = max(cov, coverage(bare_terms, passage, asked=query))
         scored.append((hit, round(lift + cov_weight * cov, 12)))
     passing = [row for row in scored if row[1] >= floor]
     if not passing:
