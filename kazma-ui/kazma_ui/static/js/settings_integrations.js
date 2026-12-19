@@ -1780,7 +1780,7 @@
                 case 'job_changed':
                     return _k('settings.xt.auto_block.job_changed', 'Auto is unavailable until the job change is saved. Save it in draft or off mode first.');
                 case 'choose_job':
-                    return _k('settings.xt.auto_block.choose_job', 'Auto needs a chosen job for this account. Choose the active reply job above and save it.');
+                    return _k('settings.xt.auto_block.choose_job', 'Auto needs a chosen job for this account. Choose the active reply job in Job and audience and save it.');
                 case 'job_draft':
                     return _k('settings.xt.auto_block.job_draft', 'The active job allows drafts only. To allow auto, set its limit to “Allow qualified automatic replies”, save in draft mode, then pass the qualification.');
                 default:
@@ -1801,7 +1801,7 @@
             return this.xReplySavedMode() === 'auto' && !!this.xReply.auto_qualification_hold_code;
         },
 
-        // The holds a human-reviewed evaluation clears (X Studio's
+        // The holds a human-reviewed evaluation clears (X Agent's
         // qualification, POST /api/x/reply/qualification).
         xReplyHoldNeedsQualification() {
             return ['evaluation_missing', 'evaluation_stale', 'evaluation_unverifiable', 'informative_miss_unproven']
@@ -1927,7 +1927,7 @@
                 : _k('settings.xt.mode_name.draft', 'draft');
             switch (this.xReply.live_reason_code) {
                 case 'connector_not_ready':
-                    return _k('settings.xt.reason.connector_not_ready', 'The X connector is not posting-ready — save and test the credentials above.');
+                    return _k('settings.xt.reason.connector_not_ready', 'X is not posting-ready. Save and test credentials in Account and keys.');
                 case 'disabled':
                     return _k('settings.xt.reason.disabled', 'Auto-reply is OFF. Choose Draft or Auto and apply changes.');
                 case 'mode_off':

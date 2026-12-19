@@ -196,6 +196,7 @@
             <div class="xr-form" x-init="loadXReply()" x-show="xSetupStep !== 'connection' && (xSetupStep || xSection !== 'account')" x-cloak>
                 <div x-show="!xSetupStep && (!xSection || xSection === 'mode')" x-cloak>
                 <div class="card-nested xr-now" role="status">
+                    <a x-show="xReply.live_reason_code === 'connector_not_ready'" x-cloak href="/x?tab=settings&amp;section=account">{{ t('settings.xt.editor_account') }}</a>
                     <strong x-show="!xReplyAutoHeld()" x-cloak x-text="xReplyLiveReason()"></strong>
                     <bdi translate="no" x-show="xReply.live_reason_code === 'policy_errors'" x-cloak x-text="xReply.live_reason_values?.errors"></bdi>
                         {# Saved as auto while publishing is held: it drafts. #}

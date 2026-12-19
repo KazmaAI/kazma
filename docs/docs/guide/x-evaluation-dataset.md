@@ -5,7 +5,7 @@ sidebar_position: 18
 
 > This page is published at [kazma.ai/docs/x-evaluation-dataset/](https://kazma.ai/docs/x-evaluation-dataset/) ([Arabic](https://kazma.ai/ar/docs/x-evaluation-dataset/)).
 
-Start with **draft mode**. You can use X Studio with an exact local model,
+Start with **draft mode**. You can use X Agent with an exact local model,
 manual post drafting and attended review before you have a dataset. Keep
 `allow_auto` disabled on subject cards while you tune them. Missing evaluation
 never grants unattended publication.
@@ -29,7 +29,7 @@ Earlier fingerprints do not carry over to the new version.
 
 ## Collect real examples
 
-Open **Settings → X → Manage Datasets**, or **X Studio → Agent → Testing**.
+Open **X Agent → Settings → Manage Datasets**, or **X Agent → Agent → Testing**.
 Create a named collection and choose its purpose: unassigned observations,
 tuning, or held-out release evaluation. Purpose stays fixed. **Collect Stored
 X Cases** reads retained local observations without calling X or a model.

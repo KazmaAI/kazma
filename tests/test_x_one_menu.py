@@ -24,3 +24,10 @@ def test_every_disclosure_has_a_summary():
 def test_review_is_one_choice():
     assert 'id="xr-review"' in editor() and 'xReviewChoice(' in editor()
     assert 'xDuration(' in editor()
+
+def test_post_word():
+    for name in ("x_studio", "x_dataset"):
+        assert "تغريد" not in (ROOT / f"i18n/catalog/{name}.py").read_text("utf8")
+    catalog = (ROOT / "i18n/catalog/x_dataset.py").read_text("utf8")
+    assert "02 ·" not in catalog and "03 ·" not in catalog
+    assert "credentials above" not in (ROOT / "i18n/catalog/settings.py").read_text("utf8")

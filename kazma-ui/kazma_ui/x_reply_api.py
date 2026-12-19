@@ -168,7 +168,7 @@ class ReplyConfigBody(BaseModel):
     knowledge_library: str = Field(default="")
     open_thread_marker: str = Field(default="")
     close_thread_marker: str = Field(default="")
-    #: Files X Studio's post drafting reads (x_api/references.py). None keeps
+    #: Files X Agent's post drafting reads (x_api/references.py). None keeps
     #: what is saved, so a client that does not know the field never clears it.
     drafting_references: list[str] | None = Field(default=None)
     #: A Studio post's length (short / standard / full); None keeps it.
@@ -464,7 +464,7 @@ def _readiness(shown: dict[str, Any]) -> dict[str, Any]:
 # The English of each live-status code. The page words the same codes from
 # its catalog (settings.xt.reason.<code>); a code added here needs both.
 _LIVE_TEXT: dict[str, str] = {
-    "connector_not_ready": "The X connector is not posting-ready — save and test the credentials above.",
+    "connector_not_ready": "X is not posting-ready. Save and test credentials in Account and keys.",
     "disabled": "Auto-reply is OFF. Choose Draft or Auto and apply changes.",
     "mode_off": "Mode is 'off'. Pick draft or auto, then press Save.",
     "policy_errors": "Subject policy needs correction before drafting: {errors}",

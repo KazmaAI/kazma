@@ -9,21 +9,31 @@ description: Mention the account and Kazma drafts a reply — declared sides, su
 
 > This page is published at [kazma.ai/docs/x-auto-reply/](https://kazma.ai/docs/x-auto-reply/) ([Arabic](https://kazma.ai/ar/docs/x-auto-reply/)).
 
-X Studio composes and reviews posts, schedules approved text, and keeps
+X Agent composes and reviews posts, schedules approved text, and keeps
 conversations with their original sources. Automatic replies are off by
 default. Start in draft mode. Publishing uses the official X API and the
 same connector credentials and local caps as [X publisher](./x-publisher.md).
 
 A daily job that posts or reposts at run time is refused when nobody can
-approve the card. Book the posts and the reposts ahead in X Studio's
+approve the card. Book the posts and the reposts ahead in X Agent's
 scheduler (or with `x_schedule_post` / `x_schedule_repost`). Each booking
 is approved once. Photos are uploaded then, with alt text, not at fire
 time. The fire does not ask again. This does not turn mention replies
 from draft to auto.
 
-المهمة اليومية التي تنشر أو تعيد النشر وقت تشغيلها تُرفض حين لا أحد يوافق على البطاقة. احجز المنشورات وإعادات النشر مسبقًا في مجدول استوديو إكس (أو بـ `x_schedule_post` و`x_schedule_repost`). كل حجز يُوافق عليه مرة. الصور تُرفع عند الحجز مع نص بديل، لا وقت النشر. النشر نفسه لا يطلب موافقة ثانية. هذا لا يحوّل ردود الإشارات من المسودة إلى التلقائي.
+المهمة اليومية التي تنشر أو تعيد النشر وقت تشغيلها تُرفض حين لا أحد يوافق على البطاقة. احجز المنشورات وإعادات النشر مسبقًا في مجدول وكيل إكس (أو بـ `x_schedule_post` و`x_schedule_repost`). كل حجز يُوافق عليه مرة. الصور تُرفع عند الحجز مع نص بديل، لا وقت النشر. النشر نفسه لا يطلب موافقة ثانية. هذا لا يحوّل ردود الإشارات من المسودة إلى التلقائي.
 
 ## X Agent and All settings
+
+Select **Settings** after Activity in X Agent. Each row shows the current values.
+Open one row to edit it. Expand a group to see more fields. **All settings**
+returns to the list and marks pending changes. The X entry in general Settings
+opens the same list. Use **Account and keys** to test credentials.
+
+افتح **الإعدادات** بعد النشاط في وكيل إكس. يعرض كل صف القيم الحالية.
+اختر صفًا لتعديله وافتح المجموعة لرؤية بقية الحقول. يعيدك **كل الإعدادات**
+إلى القائمة ويبيّن التغييرات غير المحفوظة. يفتح خيار إكس في الإعدادات العامة
+القائمة نفسها. لاختبار بيانات الاعتماد، اختر **الحساب والمفاتيح**.
 
 Open **X Agent** at `/x`. Select a counter to edit its limit, or **Why no reply?**
 to inspect a conversation. **All settings** has Reply mode, Limits, Subjects,
@@ -67,7 +77,7 @@ held messages in small batches. Recovered drafts still need review.
 
 ## Guided setup
 
-In X Agent, choose **Guided setup**. Select a job, review the proposed
+In X Agent, open **Settings** and choose **Guided setup**. Select a job, review the proposed
 defaults, then connect and test your account. Choose a model, add a subject,
 choose a voice and set limits. Support, research and official jobs start new
 subjects in informative mode. Select at least one approved library for each.
@@ -104,7 +114,7 @@ change and leaves unsupported or contradictory requests untouched.
 
 ## Publishing controls
 
-Open **Publishing controls** in X Studio as an administrator. **Pause all X writes**
+Open **Publishing controls** in X Agent settings as an administrator. **Pause all X writes**
 stops new API writes in this space, including deletes, generic actions and upload
 steps. A request already sent may finish. You can still read and draft. The
 smaller switches pause automatic replies or scheduled publishing separately.
@@ -332,7 +342,7 @@ A preview is never publication approval or auto qualification.
 
 ### Simple setup and advanced policy
 
-Add a subject in X Studio, enter its target, and choose Support, Against, or
+Add a subject in X Agent, enter its target, and choose Support, Against, or
 Informative. The card generates a stable internal ID. A suggest action can
 place the exact target into the matching words. It does not save, and it
 does not add a word you did not confirm. The examples in this guide use

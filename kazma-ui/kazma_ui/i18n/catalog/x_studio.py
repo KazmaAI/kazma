@@ -216,7 +216,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "x_studio.side_informative": {"en": "Informative", "ar": "معلومات"},
     "x_studio.filter_composed": {"en": "Composed", "ar": "مركّب"},
     "x_studio.filter_incomplete": {"en": "Context incomplete", "ar": "السياق غير مكتمل"},
-    "x_studio.subjects_settings_link": {"en": "Connection, caps, and models stay in Settings.", "ar": "الاتصال والحدود والنماذج تبقى في الإعدادات."},
+    "x_studio.subjects_settings_link": {"en": "Manage the account, limits and models in X Agent settings.", "ar": "إدارة الحساب والحدود والنماذج في إعدادات وكيل إكس."},
     "x_studio.threads": {"en": "Threads", "ar": "سلاسل المنشورات"},
     "x_studio.thread_description": {
         "en": "Stage ordered posts, then approve the entire saved thread. A partial send stops; resuming skips confirmed posts. Unknown outcomes block resending. Published posts are retained when remaining segments are cancelled.",
@@ -386,7 +386,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Reply",
     },
     "x_studio.reply_to": {
-        "ar": "رد على (معرّف التغريدة أو الرابط)",
+        "ar": "رد على (معرّف المنشور أو الرابط)",
         "en": "Reply to (tweet id or URL)",
     },
     "x_studio.compose_reply": {"en": "Reply", "ar": "رد"},
@@ -535,7 +535,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "تظهر الأحرف غير المرئية في المراجعة بالصيغة ⟨U+…⟩.",
     },
     "x_studio.compose_quote": {"en": "Quote", "ar": "اقتباس"},
-    "x_studio.quote_of": {"en": "Quote this post (id or URL)", "ar": "اقتبس هذه التغريدة (المعرّف أو الرابط)"},
+    "x_studio.quote_of": {"en": "Quote this post (id or URL)", "ar": "اقتبس هذا المنشور (المعرّف أو الرابط)"},
     "x_studio.media_ids": {"en": "Media ids", "ar": "معرّفات الوسائط"},
     "x_studio.media_pending": {
         "en": "To verify upload access, review an image and its description, then confirm the transfer to X.",
@@ -762,7 +762,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Discard this draft?",
     },
     "x_studio.removes_tweet": {
-        "ar": "سيحذف هذا التغريدة من X.",
+        "ar": "سيحذف هذا المنشور من X.",
         "en": "This removes the tweet from X.",
     },
     "x_studio.posted_url": {

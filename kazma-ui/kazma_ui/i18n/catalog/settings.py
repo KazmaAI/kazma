@@ -97,10 +97,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     # the server holds (xReplyAutoHeld).
     "settings.xt.auto_block.setup": {"en": "Auto is not offered during the guided setup. Finish the steps or open All settings, then choose auto.", "ar": "لا يُتاح الوضع التلقائي أثناء الإعداد خطوة بخطوة. أكمل الخطوات أو افتح كل الإعدادات، ثم اختر التلقائي."},
     "settings.xt.auto_block.job_changed": {"en": "Auto is unavailable until the job change is saved. Save it in draft or off mode first.", "ar": "لا يُتاح الوضع التلقائي حتى يُحفظ تغيير المهمة. احفظه أولًا في وضع المسودة أو الإيقاف."},
-    "settings.xt.auto_block.choose_job": {"en": "Auto needs a chosen job for this account. Choose the active reply job above and save it.", "ar": "يحتاج الوضع التلقائي إلى مهمة مختارة لهذا الحساب. اختر مهمة الردّ النشطة أعلاه واحفظها."},
+    "settings.xt.auto_block.choose_job": {"en": "Auto needs a chosen job for this account. Choose the active reply job in Job and audience and save it.", "ar": "يحتاج الوضع التلقائي إلى مهمة مختارة لهذا الحساب. اختر مهمة الردّ النشطة في المهمة والجمهور واحفظها."},
     "settings.xt.auto_block.job_draft": {"en": "The active job allows drafts only. To allow auto, set its limit to “Allow qualified automatic replies”, save in draft mode, then pass the qualification.", "ar": "تسمح المهمة النشطة بالمسودات فقط. للسماح بالتلقائي، اجعل حدّها «السماح بالردود التلقائية المؤهّلة»، واحفظ في وضع المسودة، ثم اجتز التأهيل."},
     "settings.xt.auto_saved_held": {"en": "Saved as auto, but automatic publishing is held: each reply is drafted and waits for your approval, as in draft mode.", "ar": "الوضع المحفوظ هو التلقائي، لكن النشر التلقائي معلّق: يُكتب كل ردّ مسودةً تنتظر موافقتك، كما في وضع المسودة."},
-    "settings.xt.qualification_link": {"en": "Open the unattended publishing qualification in X Studio", "ar": "افتح تأهيل النشر التلقائي في استوديو X"},
+    "settings.xt.qualification_link": {"en": "Open the unattended publishing qualification in X Agent", "ar": "افتح تأهيل النشر التلقائي في وكيل إكس"},
     "settings.xt.subject_age_invalid": {"en": "Subject {name}: the maximum evidence age must be a whole number of days from 1 to 3650.", "ar": "الموضوع {name}: يجب أن يكون أقصى عمر للأدلة عددًا صحيحًا من الأيام بين 1 و3650."},
     "settings.xt.subjects_saved": {"en": "Subjects saved. Other changes remain in the editor.", "ar": "حُفظت المواضيع. بقيت التغييرات الأخرى في المحرّر."},
     "settings.xt.voice_request": {"en": "Describe the change", "ar": "صِف التغيير"},
@@ -218,7 +218,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.xt.override.void.invalid": {"en": "Off: the saved override could not be read. Turn it on again if you still want it.", "ar": "متوقف: تعذّرت قراءة التجاوز المحفوظ. فعّله من جديد إن كنت لا تزال تريده."},
     "settings.xt.mode_name.draft": {"en": "draft", "ar": "المسودة"},
     "settings.xt.mode_name.auto": {"en": "auto", "ar": "النشر التلقائي"},
-    "settings.xt.reason.connector_not_ready": {"en": "The X connector is not posting-ready — save and test the credentials above.", "ar": "موصل X غير جاهز للنشر — احفظ بيانات الاعتماد أعلاه واختبرها."},
+    "settings.xt.reason.connector_not_ready": {"en": "X is not posting-ready. Save and test credentials in Account and keys.", "ar": "إكس غير جاهز للنشر. احفظ بيانات الاعتماد واختبرها في الحساب والمفاتيح."},
     "settings.xt.reason.disabled": {"en": "Auto-reply is OFF. Choose Draft or Auto and apply changes.", "ar": "الردود متوقفة. اختر المسودة أو الرد التلقائي وطبّق التغييرات."},
     "settings.xt.reason.mode_off": {"en": "Mode is 'off'. Pick draft or auto, then press Save.", "ar": "الوضع «متوقف». اختر المسودة أو التلقائي، ثم اضغط حفظ."},
     "settings.xt.reason.policy_errors": {"en": "Subject policy needs correction before drafting:", "ar": "سياسة المواضيع تحتاج تصحيحًا قبل الصياغة:"},
@@ -3804,7 +3804,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
               "القائمة، وترفض صفحاتها وأوامرها، ولا تُعرض أدواتها. وتبقى بياناته. لديك كل الميزات؛ والتطوير "
               "وحده يمكنك تعطيله لنفسك.",
     },
-    "settings.feature.x_studio": {"en": "X Studio", "ar": "استوديو X"},
+    "settings.feature.x_studio": {"en": "X Agent", "ar": "وكيل إكس"},
     "settings.feature.email_calendar": {"en": "Email and calendar", "ar": "البريد والتقويم"},
     "settings.feature.documents": {"en": "Documents", "ar": "المستندات"},
     "settings.feature.knowledge": {"en": "Knowledge", "ar": "المعرفة"},
@@ -3898,10 +3898,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     # Spaces S2-01: inside a feature, single tools per person.
     "settings.people_tools_title": {"en": "Tools", "ar": "الأدوات"},
     "settings.people_tools_help": {
-        "en": "Inside the features a person has, switch single tools off: for example X Studio on, but "
+        "en": "Inside the features a person has, switch single tools off: for example X Agent on, but "
               "posting off. A tool that is off is neither offered nor run for them, in chat, a scheduled job "
               "or a swarm worker. You have every tool.",
-        "ar": "داخل الميزات التي لدى الشخص، عطّل أدوات بعينها: مثلًا استوديو X مفعّل والنشر معطّل. الأداة "
+        "ar": "داخل الميزات التي لدى الشخص، عطّل أدوات بعينها: مثلًا وكيل إكس مفعّل والنشر معطّل. الأداة "
               "المعطّلة لا تُعرض عليه ولا تعمل له، في المحادثة أو مهمة مجدولة أو عامل في السرب. لديك أنت كل الأدوات.",
     },
     "settings.people_tools_saved": {"en": "Tools saved.", "ar": "حُفظت الأدوات."},
@@ -4974,7 +4974,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "No X activity recorded yet — entries appear here after the first API call.",
     },
     "settings.x_audit_hint": {
-        "ar": "كل عملية من واجهة إكس — نشر، ردود، حذف، أخطاء — بالنص والوقت. انقر على صف لقراءة التغريدة.",
+        "ar": "كل عملية من واجهة إكس — نشر، ردود، حذف، أخطاء — بالنص والوقت. انقر على صف لقراءة المنشور.",
         "en": "Every X API call — posts, replies, deletes, errors — with the tweet text and timestamp. Click a row to read the tweet.",
     },
     "settings.x_audit_moved": {
@@ -5002,7 +5002,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Audit log",
     },
     "settings.x_audit_tweet": {
-        "ar": "التغريدة",
+        "ar": "المنشور",
         "en": "Tweet",
     },
     "settings.x_audit_when": {
@@ -5046,11 +5046,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "KAZMA_X_POST=0 is set — posting is hard-disabled.",
     },
     "settings.x_max_day": {
-        "ar": "أقصى تغريدات في اليوم",
+        "ar": "أقصى منشورات في اليوم",
         "en": "Max posts per day (Kazma cap)",
     },
     "settings.x_max_month": {
-        "ar": "أقصى تغريدات في 30 يوماً",
+        "ar": "أقصى منشورات في 30 يوماً",
         "en": "Max posts per 30 days",
     },
     "settings.x_not_configured": {
@@ -5082,7 +5082,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Status",
     },
     "settings.x_subtitle": {
-        "ar": "انشر باسمك عبر OAuth 1.0a من developer.x.com (قراءة وكتابة). المفاتيح في الخزنة لا في الدردشة. كل تغريدة تحتاج موافقتك.",
+        "ar": "انشر باسمك عبر OAuth 1.0a من developer.x.com (قراءة وكتابة). المفاتيح في الخزنة لا في الدردشة. كل منشور يحتاج موافقتك.",
         "en": "Tweet as you via developer.x.com OAuth 1.0a (Read + Write). Keys go in the vault — never in chat. Each post still needs your approval.",
     },
     "settings.x_test": {
@@ -6513,8 +6513,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Not live",
     },
     "settings.xt.not_ready": {
-        "ar": "موصل X غير جاهز للنشر بعد — احفظ بيانات الاعتماد أعلاه واختبرها أولًا.",
-        "en": "The X connector is not posting-ready yet — save and test the credentials above first.",
+        "ar": "إكس غير جاهز للنشر. احفظ بيانات الاعتماد واختبرها في الحساب والمفاتيح.",
+        "en": "X is not posting-ready. Save and test credentials in Account and keys.",
     },
     "settings.xt.enable": {
         "ar": "تفعيل الرد التلقائي",
@@ -6633,8 +6633,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "reply anyway, emoji sets the tone",
     },
     "settings.xt.unmatched_hint": {
-        "ar": "الإشارة التي لا تطابق موضوعًا تُكتب كموقف موضوعي. الرمز التعبيري يحدد النبرة فقط ولا يختار جانبًا. تحرير المواضيع في <a href=\"/x?tab=conversations\">استوديو إكس</a>.",
-        "en": "A mention that matches no subject is drafted as Objective. Emoji sets the tone only and does not choose a side. Edit subjects in <a href=\"/x?tab=conversations\">X Studio</a>.",
+        "ar": "الإشارة التي لا تطابق موضوعًا تُكتب كموقف موضوعي. الرمز التعبيري يحدد النبرة فقط ولا يختار جانبًا. تحرير المواضيع في <a href=\"/x?tab=conversations\">وكيل إكس</a>.",
+        "en": "A mention that matches no subject is drafted as Objective. Emoji sets the tone only and does not choose a side. Edit subjects in <a href=\"/x?tab=conversations\">X Agent</a>.",
     },
     "settings.xt.use_kb": {
         "ar": "الملاحظات تُختار على بطاقة المعلومات",
@@ -6685,16 +6685,16 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Post length",
     },
     "settings.xt.post_length_hint": {
-        "ar": "طول المنشورات التي يصوغها استوديو إكس والمحادثة. للردود طولها الخاص (طول الرد أدناه). دائمًا ضمن حد إكس.",
-        "en": "How long the posts X Studio and chat draft may be. Replies keep their own length (Reply length below). Always within X's limit.",
+        "ar": "طول المنشورات التي يصوغها وكيل إكس والمحادثة. للردود طولها الخاص (طول الرد أدناه). دائمًا ضمن حد إكس.",
+        "en": "How long the posts X Agent and chat draft may be. Replies keep their own length (Reply length below). Always within X's limit.",
     },
     "settings.xt.references": {
         "ar": "مستندات مرجعية لصياغة المنشورات",
         "en": "Reference documents for post drafting",
     },
     "settings.xt.references_hint": {
-        "ar": "مسار ملف نصي في كل سطر، حتى ثلاثة ملفات (نسبةً إلى مساحة العمل النشطة، أو مسار كامل). يقرأها زر الإنشاء في استوديو إكس كاملةً في كل مرة، فلا تذكر المسودات إلا ما تدعمه هذه الملفات وفكرتك، ويستشهد بها فحص الحقائق. اتركه فارغًا لتصوغ من فكرتك وحدها.",
-        "en": "One text file path per line, up to three (relative to the active workspace, or a full path). X Studio's Generate reads them whole every time, so drafts state only what they and your brief support, and the fact check cites them. Leave it empty to draft from your brief alone.",
+        "ar": "مسار ملف نصي في كل سطر، حتى ثلاثة ملفات (نسبةً إلى مساحة العمل النشطة، أو مسار كامل). يقرأها زر الإنشاء في وكيل إكس كاملةً في كل مرة، فلا تذكر المسودات إلا ما تدعمه هذه الملفات وفكرتك، ويستشهد بها فحص الحقائق. اتركه فارغًا لتصوغ من فكرتك وحدها.",
+        "en": "One text file path per line, up to three (relative to the active workspace, or a full path). X Agent's Generate reads them whole every time, so drafts state only what they and your brief support, and the fact check cites them. Leave it empty to draft from your brief alone.",
     },
     "settings.xt.max_day": {
         "ar": "أقصى ردود في اليوم",
