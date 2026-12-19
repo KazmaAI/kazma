@@ -2660,16 +2660,14 @@ async def _try_x_command(
             return True
 
         if sub == "poll":
-            from kazma_core.x_api.mentions_fire import poll_once
+            from kazma_core.x_api.client import XApiError
+            from kazma_core.x_api.governance import REVIEW_ACTIONS
+            from kazma_core.x_api.mentions_fire import poll_once, poll_remedy
 
             try:
                 rows = await poll_once(cfg=cfg, ignore_cursor=True)
-            except Exception as exc:  # noqa: BLE001
-                await _send(
-                    f"❌ Poll failed: {exc}\n\n"
-                    "A 401/403 here usually means the X plan cannot read the "
-                    "mentions timeline (Free cannot)."
-                )
+            except XApiError as exc:
+                await _send(REVIEW_ACTIONS[poll_remedy(exc.status)])
                 return True
             if not rows:
                 await _send(

@@ -808,7 +808,9 @@
   <div id="xs-panel-conversations" role="tabpanel" aria-labelledby="xs-tab-conversations" class="card xs-card" x-show="tab === 'conversations'" x-cloak>
     <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;">
       <h2 style="margin:0;">{{ t('x_studio.tab_conversations') }}</h2>
-      <span class="xs-meta">{{ t('x_studio.last_check') }}
+      <span class="xs-meta">{{ t('x_studio.last_attempt') }}
+        <bdi x-text="convWhen(health?.loops?.mentions?.last_cycle_at) || '—'"></bdi>
+        · {{ t('x_studio.last_success') }}
         <bdi x-text="convWhen(Math.max(manualCheck, health?.loops?.mentions?.last_success_at || 0)) || '—'"></bdi>
         · {{ t('x_studio.next_check') }}
         <bdi x-text="nextMentionCheck()"></bdi>

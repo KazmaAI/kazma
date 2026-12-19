@@ -218,6 +218,8 @@ def decide(policy: Policy, action: Action, *, now: float) -> str:
 
 
 REVIEW_ACTIONS = {
+    "test": "X could not read mentions. Test the connection. · تعذّرت قراءة الإشارات. اختبر الاتصال.",
+    "wait": "X did not answer. Try later. · لم تستجب إكس. حاول لاحقًا.",
     "write": "Draft · اكتبي ردًا",
     "clear": "No danger, write a reply · لا خطر، اكتبي ردًا",
     "open": "Open on X · افتح في إكس",

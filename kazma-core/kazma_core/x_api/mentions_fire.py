@@ -616,6 +616,33 @@ def _followers(user: dict[str, Any] | None) -> int | None:
 
 
 async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dict[str, Any]]:
+    """Record one operator attempt without counting the scheduled loop twice."""
+    if not ignore_cursor:
+        return await _read_cycle(cfg)
+    from kazma_core.x_api.stance import get_reply_config
+
+    cfg = cfg or await asyncio.to_thread(get_reply_config)
+    from kazma_core.x_api.client import XApiError
+    from kazma_core.x_api.health import record_cycle
+
+    try:
+        rows = await _read_cycle(cfg, ignore_cursor=True)
+    except (XApiError, TimeoutError) as exc:
+        status = getattr(exc, "status", 0)
+        await asyncio.to_thread(record_cycle, "mentions", success=False, interval=getattr(cfg, "poll_interval_s", 600),
+                                error=_describe_failure(exc), http_status=status, rate_limited=status == 429)
+        if isinstance(exc, TimeoutError):
+            raise XApiError("X read timed out.", transient=True) from exc
+        raise
+    await asyncio.to_thread(record_cycle, "mentions", success=True, interval=getattr(cfg, "poll_interval_s", 600), pages=_pages_this_poll)
+    return rows
+
+
+def poll_remedy(status: int) -> str:
+    return "test" if status in (401, 403, 422) else "wait"
+
+
+async def _read_cycle(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dict[str, Any]]:
     """One poll cycle. Returns a summary row per mention considered.
 
     Separated from the loop so tests, ``/x poll``, and the Conversations
@@ -654,16 +681,15 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
     if _identity is None or _identity_key != identity_key:
         try:
             me = await client.verify_credentials()
-            if not me.get("id"):
-                return []
+            if not isinstance(me, dict) or not str(me.get("id") or "").isdigit():
+                raise XApiError("X did not return the account identity.", status=422)
             # Only a fresh verification owns the audience and its timestamp.
             uid = await asyncio.to_thread(record_account, xcfg.credentials, me)
             my_handle = str(me.get("username") or "").lower()
             _identity = (uid, my_handle)
             _identity_key = identity_key
-        except XApiError as exc:
-            logger.warning("[x-mentions] identity lookup failed: %s", exc)
-            return []
+        except TimeoutError as exc:
+            raise XApiError("X identity check timed out.", transient=True) from exc
     else:
         uid, my_handle = _identity
         if getattr(xcfg, "account_id", "") == uid and getattr(xcfg, "verified_username", ""):
@@ -691,6 +717,8 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
         else:
             tweets, includes, pages, more = await _read_mentions(
                 client, uid, since_id=since_id, until=until if going_on else "")
+        if pages < 1:
+            raise XApiError("X did not return a mentions page.", status=422)
         low, high = _reached(tweets, more=more, since=stored_since, until=until, top=top)
         if since_id:
             # start_time is inclusive and second-grained: drop the boundary

@@ -1083,7 +1083,7 @@ async def x_reply_poll() -> JSONResponse:
 
     try:
         from kazma_core.tenant_context import tenant_scope
-        from kazma_core.x_api.mentions_fire import poll_once
+        from kazma_core.x_api.mentions_fire import poll_once, poll_remedy
         from kazma_core.x_api.stance import get_reply_config
 
         with tenant_scope(await asyncio.to_thread(x_tenant_id)):
@@ -1111,7 +1111,11 @@ async def x_reply_poll() -> JSONResponse:
             msg = f"Polled {n} mention(s): {acted} new, {n - acted} already handled or skipped."
         return JSONResponse({"ok": True, "rows": rows, "count": n, "message": msg, "checked_at": time.time()})
     except XApiError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+        from kazma_core.x_api.governance import REVIEW_ACTIONS
+
+        action = poll_remedy(exc.status)
+        return JSONResponse({"ok": False, "error": REVIEW_ACTIONS[action], "action": action},
+                            status_code=429 if exc.status == 429 else 502)
     except Exception as exc:  # noqa: BLE001
         return _safe_error(exc)
 

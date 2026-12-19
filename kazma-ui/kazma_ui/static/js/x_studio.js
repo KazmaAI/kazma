@@ -405,7 +405,8 @@ function xStudioPage() {
           const resp = await this._mutating('POST', '/api/x/reply/poll', {});
           const pdata = await resp.json().catch(function () { return {}; });
           if (!resp.ok || pdata.ok === false) {
-            window.showToast(pdata.error || this.t('x_studio.poll_failed'), 'error');
+            window.showToast(pdata.action ? this.t('x_studio.poll_' + pdata.action) : this.t('x_studio.poll_failed'), 'error');
+            await this.loadHealth();
           } else {
             this.manualCheck = pdata.checked_at || this.manualCheck;
             await this.loadHealth();
