@@ -144,6 +144,9 @@ class _XAISelectionBody(BaseModel):
 
 
 class ReplyConfigBody(BaseModel):
+    max_posts_per_day: int | None = Field(default=None, strict=True, ge=1, le=50)
+    max_posts_per_month: int | None = Field(default=None, strict=True, ge=1, le=500)
+    limits_only: StrictBool = False
     job_review: jobs.Review | None = None
     editorial_review: editorial.Approval | None = None
     expected_revision: int | None = Field(default=None, ge=0, strict=True)
@@ -375,6 +378,8 @@ def _payload() -> dict[str, Any]:
         "ok": True,
         "reply_holds": reply_holds,
         "settings_revision": settings_revision,
+        "max_posts_per_day": xcfg.max_posts_per_day,
+        "max_posts_per_month": xcfg.max_posts_per_month,
         "enabled": cfg.enabled,
         "mode": cfg.mode,
         "ai": ai,
@@ -685,7 +690,7 @@ def _save_warnings(body: ReplyConfigBody, *, mode: str, policy: str) -> list[str
 @protected_router.put("", dependencies=[Depends(_csrf)])
 async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
     try:
-        from kazma_core.config_store import ConfigRevisionConflict, get_config_store
+        from kazma_core.config_store import get_config_store
         from kazma_core.x_api.stance import MODE_AUTO, MODE_DRAFT, MODE_OFF
 
         # With no tenant bound, the tenant rule is a settings read: every X
@@ -694,6 +699,13 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
         revision = await asyncio.to_thread(get_config_store().get, revision_key, 0)
         if body.expected_revision is not None and body.expected_revision != revision:
             return JSONResponse({"ok": False, "error": "X settings changed. Reload and review before saving."}, status_code=409)
+
+        if body.expected_revision is None and (body.limits_only or body.max_posts_per_day is not None
+                                               or body.max_posts_per_month is not None):
+            return JSONResponse({"ok": False, "error": "Reload settings before saving limits."}, status_code=409)
+        limit_items = await asyncio.to_thread(_limit_items, body)
+        if body.limits_only:
+            return await _commit_settings(limit_items, revision_key, revision, [])
 
         problems = _validate_subjects(body.subjects)
         ai = None
@@ -796,31 +808,7 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
                 _CATEGORY,
             ),
             ("connectors.x.reply.trigger", body.trigger.strip(), _CATEGORY),
-            (
-                "connectors.x.reply.max_replies_per_day",
-                max(0, min(await asyncio.to_thread(reply_limit), int(body.max_replies_per_day))),
-                _CATEGORY,
-            ),
-            (
-                "connectors.x.reply.max_replies_per_target_per_day",
-                max(0, min(10, int(body.max_replies_per_target_per_day))),
-                _CATEGORY,
-            ),
-            (
-                "connectors.x.reply.cooldown_per_thread_s",
-                max(0, min(86400, int(body.cooldown_per_thread_s))),
-                _CATEGORY,
-            ),
-            (
-                "connectors.x.reply.min_target_followers",
-                max(0, min(1_000_000, int(body.min_target_followers))),
-                _CATEGORY,
-            ),
-            (
-                "connectors.x.reply.poll_interval_s",
-                max(60, min(3600, int(body.poll_interval_s))),
-                _CATEGORY,
-            ),
+            *limit_items,
             ("connectors.x.reply.summoner_policy", policy, _CATEGORY),
             (
                 "connectors.x.reply.allow_emoji_mood",
@@ -883,33 +871,54 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
             items.append(("connectors.x.drafting.post_length", body.post_length, _CATEGORY))
         if style is not None:
             items.append(("connectors.x.reply.style", style, _CATEGORY))
-        items.append(("connectors.x.reply.settings_revision", revision + 1, _CATEGORY))
-        try:
-            # The tenant rule behind x_config_key is a settings read, so the
-            # keys are resolved in the thread too (AUD-111).
-            keyed = await asyncio.to_thread(_tenant_keyed, items)
-            await asyncio.to_thread(get_config_store().batch_set, keyed,
-                                    expected=(revision_key, revision))
-        except ConfigRevisionConflict:
-            return JSONResponse({"ok": False, "error": "Settings changed. Reload and review before saving."}, status_code=409)
-
-        # Start/stop the poller now so Save is the action, not a restart.
-        try:
-            from kazma_core.x_api.mentions_fire import ensure_mentions_loop
-
-            await ensure_mentions_loop()
-        except Exception:
-            logger.exception("[x_reply_api] ensure_mentions_loop failed")
-
-        payload = await asyncio.to_thread(_payload)
-        payload["saved"] = True
-        payload["warnings"] = warnings
-        payload["restart_required_for_poller"] = bool(
-            payload.get("can_draft") and not payload.get("poller_running")
-        )
-        return JSONResponse(payload)
+        return await _commit_settings(items, revision_key, revision, warnings)
     except Exception as exc:  # noqa: BLE001
         return _safe_error(exc)
+
+
+def _limit_items(body: ReplyConfigBody) -> list[tuple[str, Any, str]]:
+    maxima = {"max_replies_per_day": reply_limit(), "max_replies_per_target_per_day": 10,
+              "cooldown_per_thread_s": 86400, "min_target_followers": 1_000_000, "poll_interval_s": 3600}
+    items = []
+    for name, maximum in maxima.items():
+        if not body.limits_only or name in body.model_fields_set:
+            value = max(60 if name == "poll_interval_s" else 0, min(maximum, getattr(body, name)))
+            items.append(("connectors.x.reply." + name, value, _CATEGORY))
+    for name in ("max_posts_per_day", "max_posts_per_month"):
+        if getattr(body, name) is not None:
+            items.append(("connectors.x." + name, getattr(body, name), _CATEGORY))
+    return items
+
+
+async def _commit_settings(items, revision_key, revision, warnings):
+    from kazma_core.config_store import ConfigRevisionConflict, get_config_store
+
+    items.append(("connectors.x.reply.settings_revision", revision + 1, _CATEGORY))
+    try:
+        # The tenant rule behind x_config_key is a settings read, so the
+        # keys are resolved in the thread too (AUD-111).
+        keyed = await asyncio.to_thread(_tenant_keyed, items)
+        await asyncio.to_thread(get_config_store().batch_set, keyed,
+                                expected=(revision_key, revision))
+    except ConfigRevisionConflict:
+        return JSONResponse({"ok": False, "error": "Settings changed. Reload and review before saving."}, status_code=409)
+
+    # Start/stop the poller now so Save is the action, not a restart.
+    try:
+        from kazma_core.x_api.mentions_fire import ensure_mentions_loop
+
+        await ensure_mentions_loop()
+    except Exception:
+        logger.exception("[x_reply_api] ensure_mentions_loop failed")
+
+    payload = await asyncio.to_thread(_payload)
+    payload["saved"] = True
+    payload["warnings"] = warnings
+    payload["restart_required_for_poller"] = bool(
+        payload.get("can_draft") and not payload.get("poller_running")
+    )
+    return JSONResponse(payload)
+
 
 
 async def _library_space_refusal(subjects: list) -> JSONResponse | None:

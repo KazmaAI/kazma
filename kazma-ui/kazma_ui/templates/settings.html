@@ -4923,16 +4923,6 @@
                 </span>
                 <span>{{ t('settings.x_enabled') }}</span>
             </label>
-            <div class="two-col-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
-                <div class="form-group">
-                    <label for="x-max-day">{{ t('settings.x_max_day') }}</label>
-                    <input id="x-max-day" type="number" class="form-input" x-model.number="xForm.max_posts_per_day" min="1" max="50">
-                </div>
-                <div class="form-group">
-                    <label for="x-max-month">{{ t('settings.x_max_month') }}</label>
-                    <input id="x-max-month" type="number" class="form-input" x-model.number="xForm.max_posts_per_month" min="1" max="500">
-                </div>
-            </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
                 <button class="btn btn-primary" @click="saveXCredentials()" :disabled="xSaving" x-text="xSaving ? '…' : t('settings.x_save')"></button>
                 <button class="btn btn-secondary" @click="testXConnection()" :disabled="xSaving || !xStatus.configured">{{ t('settings.x_test') }}</button>
@@ -5406,6 +5396,16 @@
                 </div>
 
                 <div x-show="!xSetupStep || xSetupStep === 'limits'" x-cloak>
+            <div class="two-col-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
+                <div class="form-group">
+                    <label for="x-max-day">{{ t('settings.x_max_day') }}</label>
+                    <input id="x-max-day" type="number" class="form-input" x-model.number="xReply.max_posts_per_day" min="1" max="50">
+                </div>
+                <div class="form-group">
+                    <label for="x-max-month">{{ t('settings.x_max_month') }}</label>
+                    <input id="x-max-month" type="number" class="form-input" x-model.number="xReply.max_posts_per_month" min="1" max="500">
+                </div>
+            </div>
                 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:16px;margin-top:8px;">
                     <div class="form-group">
                         <label for="xr-day">{{ t('settings.xt.max_day') }}</label>
@@ -5642,7 +5642,7 @@
                 </template>
 
                 <button type="button" class="btn btn-secondary" x-cloak
-                        x-show="xReply.can_edit_subjects && !xReplyPolicyStaged && !xSetupStep"
+                        x-show="xReply.can_edit_subjects && xSubjectsOnly && !xReplyPolicyStaged && !xSetupStep"
                         :disabled="xReplySaving || !xReplyPolicyChanges().length"
                         @click="saveXSubjectsOnly()">{{ t('x_studio.subjects_save') }}</button>
                 </div>
@@ -5668,10 +5668,13 @@
                     <p id="xr-length-for-all-hint" class="form-hint">{{ t('settings.xt.length_for_all_hint') }}</p>
                 </section>
 
-                <div x-show="!xSetupStep || xSetupStep === 'preview'" x-cloak style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;">
-                    <span role="status" class="form-hint" x-text="xReplyLoading ? t('common.loading') : xReplyHasChanges() ? t('settings.xt.unsaved_changes') : t('settings.xt.saved_settings')"></span>
-                    <button class="btn btn-primary" @click="saveXReply()" :disabled="xReplySaving || (!!xSetupStep && xReply.mode === 'auto')"
-                            x-text="xReplySaving ? '…' : t('settings.xt.save')"></button>
+                <div class="xr-apply" x-show="!xSetupStep || xSetupStep === 'preview' || xSetupStep === 'limits'" x-cloak>
+                    <span role="status" class="form-hint" x-text="xReplyLoading ? t('common.loading') : xChangedLabels() || t('settings.xt.saved_settings')"></span>
+                    <button type="button" class="btn btn-primary" @click="xSaveLimits()"
+                            x-show="xSetupStep === 'limits'" :disabled="xReplySaving">{{ t('settings.xt.apply_limits') }}</button>
+                    <button class="btn btn-primary" @click="saveXReply()" x-show="xSetupStep !== 'limits' && !xSubjectsOnly"
+                            :disabled="xReplySaving || (!!xSetupStep && xReply.mode === 'auto')"
+                            x-text="xReplySaving ? '…' : t('settings.xt.apply')"></button>
                     <button class="btn btn-secondary" @click="loadXReplyRecent()">{{ t('settings.xt.recent') }}</button>
                 </div>
                 {# What the last Save could not do, and what it saved with a

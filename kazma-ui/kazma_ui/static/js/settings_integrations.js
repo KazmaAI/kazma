@@ -1105,6 +1105,7 @@
         },
 
         xSetupStart(requested) {
+            this.xSubjectsOnly = new URL(root.location.href).searchParams.get('section') === 'subjects-only';
             if (this.xSetupSteps.includes(requested)) this.xSetupStep = requested;
         },
 
@@ -1293,7 +1294,15 @@
             this.listFailed.xStatus = false;
         },
 
+        xAccountDirty() {
+            const f = this.xForm, a = this.xApiForm;
+            return !!(f && (f.api_key || f.api_key_secret || f.access_token || f.access_token_secret ||
+                (this.xStatusLoaded && (f.handle !== (this.xStatus.handle || '') || f.enabled !== !!this.xStatus.enabled)))) ||
+                !!(a && (a.client_secret || a.bearer_token || a.client_id !== (this.xApi.client_id || '')));
+        },
+
         async loadXStatus() {
+            if (this.xAccountDirty() && !await this._xLeave()) return;
             this.xLoading = true;
             let loaded = false;
             try {
@@ -1302,11 +1311,8 @@
                 if (loaded) {
                     this._xStatusTake(data);
                     this.xSetupIdentity(data.verified_account_id);
-                    if (data.handle) this.xForm.handle = data.handle;
-                    if (data.caps) {
-                        if (data.caps.max_posts_per_day) this.xForm.max_posts_per_day = data.caps.max_posts_per_day;
-                        if (data.caps.max_posts_per_month) this.xForm.max_posts_per_month = data.caps.max_posts_per_month;
-                    }
+                    this.xForm.handle = data.handle || '';
+                    for (const key of ['api_key','api_key_secret','access_token','access_token_secret']) this.xForm[key] = '';
                     this.xForm.enabled = !!data.enabled;
                 }
             } catch (e) {
@@ -1322,11 +1328,14 @@
         },
 
         // ── The whole X API: Bearer token and Sign in with X ─────────
-        _xApiTake(data) {
+        _xApiTake(data, sent = null) {
             Object.assign(this.xApi, data, { loaded: true });
-            this.xApiForm.client_id = data.client_id || '';
-            this.xApiForm.client_secret = '';
-            this.xApiForm.bearer_token = '';
+            const form = this.xApiForm;
+            if (!sent || sent.remove_client || ('client_id' in sent && sent.client_id === form.client_id))
+                form.client_id = data.client_id || '';
+            for (const key of ['client_secret', 'bearer_token']) {
+                if (!sent || (key in sent && sent[key] === form[key])) form[key] = '';
+            }
         },
 
         /* The sign-in's answer comes back on the address (?x_oauth=ok|error):
@@ -1372,7 +1381,7 @@
                     showToast(_k('settings.xapi.save_failed', 'Could not save: {error}', { error: window.kazmaErrorText(data, 'HTTP ' + resp.status) }), 'error');
                     return;
                 }
-                this._xApiTake(data);
+                this._xApiTake(data, body);
                 showToast(_k('settings.xapi.saved', 'Saved.'), 'success');
             } catch (e) {
                 showToast(_k('settings.xapi.save_failed', 'Could not save: {error}', { error: e.message }), 'error');
@@ -1441,8 +1450,6 @@
                         access_token_secret: this.xForm.access_token_secret,
                         handle: this.xForm.handle,
                         enabled: this.xForm.enabled,
-                        max_posts_per_day: Number(this.xForm.max_posts_per_day) || 8,
-                        max_posts_per_month: Number(this.xForm.max_posts_per_month) || 80,
                     }),
                 });
                 const data = await resp.json().catch(function () { return {}; });
@@ -1567,6 +1574,7 @@
         },
 
         async loadXReply() {
+            if (this.xReplyHasChanges() && !await this._xLeave()) return;
             this.xReplyLoading = true;
             try {
                 const data = await this._fetch('/api/x/reply');
@@ -1847,7 +1855,7 @@
         },
 
         xReplySettingsSnapshot() {
-            const keys = ['enabled', 'mode', 'summoners', 'trigger', 'max_replies_per_day',
+            const keys = ['enabled', 'mode', 'max_posts_per_day', 'max_posts_per_month', 'summoners', 'trigger', 'max_replies_per_day',
                 'max_replies_per_target_per_day', 'cooldown_per_thread_s', 'min_target_followers',
                 'poll_interval_s', 'summoner_policy', 'allow_emoji_mood', 'stance_check', 'unmatched',
                 'use_knowledge', 'knowledge_library', 'open_thread_marker', 'close_thread_marker', 'reply_style',
@@ -1857,6 +1865,26 @@
                 editorial: this.xEditorial || [],
                 jobs: this.xJobSignature(),
                 subjects: this.xReplySubjectPayload(), ai: this.xReplyAIConfigPayload() });
+        },
+
+        xChangedLabels() {
+            if (!this.xReplySavedSignature) return '';
+            const before = JSON.parse(this.xReplySavedSignature), now = JSON.parse(this.xReplySettingsSnapshot());
+            const names = { mode:'mode', enabled:'mode', max_replies_per_day:'max_day',
+                max_replies_per_target_per_day:'max_account', cooldown_per_thread_s:'cooldown',
+                min_target_followers:'min_followers', poll_interval_s:'poll', trigger:'trigger',
+                reply_style:'style_title', post_length:'post_length', subjects:'subjects',
+                ai:'model_section', jobs:'job_active', references:'references', editorial:'references' };
+            const changed = new Set();
+            for (const group of [now, now.values]) {
+                const old = group === now ? before : before.values;
+                for (const [k,v] of Object.entries(group)) {
+                    if (k === 'values' || JSON.stringify(old[k]) === JSON.stringify(v)) continue;
+                    changed.add(root.t(k === 'max_posts_per_day' ? 'settings.x_max_day' :
+                        k === 'max_posts_per_month' ? 'settings.x_max_month' : 'settings.xt.' + (names[k] || 'who')));
+                }
+            }
+            return [...changed].join(' · ');
         },
 
         xReplyHasChanges() {
@@ -2107,6 +2135,35 @@
                 ({id, kind, title: String(title || '').trim(), text: String(text || '').trim(), day, through}));
         },
 
+        async xSaveLimits() {
+            if (this.xReplySaving || !this.xReplyLoaded) return;
+            const fields = this.xLimitFields();
+            this.xReplySaving = true;
+            this.xReplyProblems = [];
+            try {
+                const resp = await fetch('/api/x/reply', {method:'PUT', credentials:'same-origin',
+                    headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},
+                    body:JSON.stringify({expected_revision:this.xReply.settings_revision, limits_only:true, ...fields})});
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) {
+                    this.xReplyProblems = window.kazmaErrorLines(data);
+                    return;
+                }
+                const saved = JSON.parse(this.xReplySavedSignature);
+                Object.assign(saved.values, fields);
+                this.xReplySavedSignature = JSON.stringify(saved);
+                this.xReply.settings_revision = data.settings_revision;
+                showToast(root.t('settings.xt.limits_saved'), 'success');
+            } catch (error) { this.xReplyProblems = [root.t('common.request_failed')]; }
+            finally { this.xReplySaving = false; }
+        },
+
+        xLimitFields() {
+            const keys = ['max_posts_per_day','max_posts_per_month','max_replies_per_day',
+                'max_replies_per_target_per_day','cooldown_per_thread_s','min_target_followers','poll_interval_s'];
+            return Object.fromEntries(keys.filter(k => k in this.xReply).map(k => [k,this.xReply[k]]));
+        },
+
         async saveXReply() {
             if (this.xReplySaving || this.xReplyLoading || this.xReplyLoaded === false) return;
             if (this.xSetupStep && this.xReply.mode === 'auto') return;
@@ -2165,11 +2222,7 @@
                         mode: this.xReply.mode || 'off',
                         summoners: this._xSplit(this.xReplySummonersText, false),
                         trigger: this.xReply.trigger || '',
-                        max_replies_per_day: Number(this.xReply.max_replies_per_day) || 0,
-                        max_replies_per_target_per_day: Number(this.xReply.max_replies_per_target_per_day) || 0,
-                        cooldown_per_thread_s: Number(this.xReply.cooldown_per_thread_s) || 0,
-                        min_target_followers: Number(this.xReply.min_target_followers) || 0,
-                        poll_interval_s: Number(this.xReply.poll_interval_s) || 600,
+                        ...this.xLimitFields(),
                         summoner_policy: this.xReply.summoner_policy || 'allowlist',
                         allow_emoji_mood: !!this.xReply.allow_emoji_mood,
                         stance_check: !!this.xReply.stance_check,

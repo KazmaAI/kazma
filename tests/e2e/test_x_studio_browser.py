@@ -347,7 +347,7 @@ def test_composer_survives_reload_and_mobile_bilingual_layout():
                     card.get_by_text("Customize language for this subject" if language == "en" else "تخصيص اللغة لهذا الموضوع", exact=True).click()
                     card.locator("select[id$='-language']").select_option(language)
                     with page.expect_response(lambda response: response.url.endswith("/api/x/reply") and response.request.method == "PUT") as policy_saved:
-                        page.get_by_role("button", name="Save auto-reply" if language == "en" else "حفظ الرد التلقائي", exact=True).click()
+                        page.get_by_role("button", name="Apply changes" if language == "en" else "تطبيق التغييرات", exact=True).click()
                     assert policy_saved.value.status == 200, policy_saved.value.text()
                     saved_card = next(s for s in policy_saved.value.json()["subjects"] if s["target"] == target)
                     assert saved_card["match"] == [target]

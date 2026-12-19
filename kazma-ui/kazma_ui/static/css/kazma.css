@@ -8075,6 +8075,8 @@ html.kazma-soft-nav #main-content {
   border-color: transparent;
 }
 .x-control-hero { display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap;padding:24px;margin-bottom:18px; }
+.xr-apply { position:sticky;bottom:0;z-index:4;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:14px;margin-block-start:16px;background:var(--bg-primary);border-block-start:1px solid var(--border); }
+.xr-apply span { flex:1 1 180px; }
 .x-control-hero h2 { margin:0 0 8px;text-wrap:balance; }
 .x-control-hero p { max-width:65ch;margin:0;color:var(--text-secondary); }
 .x-control-hero nav { display:flex;gap:10px;flex-wrap:wrap; }

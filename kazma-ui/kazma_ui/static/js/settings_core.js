@@ -606,7 +606,7 @@
             caps: { max_posts_per_day: 8, posts_today: 0, max_posts_per_month: 80, posts_30d: 0 },
             keys_set: { api_key: false, api_key_secret: false, access_token: false, access_token_secret: false },
         },
-        xForm: { api_key: '', api_key_secret: '', access_token: '', access_token_secret: '', handle: '', enabled: true, max_posts_per_day: 8, max_posts_per_month: 80 },
+        xForm: { api_key: '', api_key_secret: '', access_token: '', access_token_secret: '', handle: '', enabled: true },
         // Set by a read that succeeded: before it the card claims nothing.
         xStatusLoaded: false,
         xLoading: false,
@@ -654,6 +654,7 @@
         },
         xReplyRoleBindings: {},
         xSetupStep: '',
+        xSubjectsOnly: false,
         xSetupJob: 'custom',
         xJobActive: '',
         xJobLimits: {},
@@ -706,12 +707,12 @@
 
         async init() {
             const self = this;
-            this._xLeave = () => !self.xReplyHasChanges() || window.kazmaConfirm({
+            this._xLeave = () => (!self.xReplyHasChanges() && !self.xAccountDirty()) || window.kazmaConfirm({
                 title: window.t('settings.xt.unsaved_changes'), message: window.t('settings.xt.hold.leave'), danger: true,
             });
             window.kazmaBeforeNavigate = this._xLeave;
             this._xUnload = event => {
-                if (self.xReplyHasChanges()) {
+                if (self.xReplyHasChanges() || self.xAccountDirty()) {
                     event.preventDefault();
                     event.returnValue = '';
                 }

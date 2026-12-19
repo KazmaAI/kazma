@@ -775,18 +775,8 @@ def x_save_credentials(body: XCredentialsBody) -> JSONResponse:
                 handle = "@" + handle.lstrip("@")
             items.append(("connectors.x.handle", handle, "connectors"))
         items.append(("connectors.x.enabled", bool(body.enabled), "connectors"))
-        if body.max_posts_per_day is not None:
-            items.append(
-                ("connectors.x.max_posts_per_day", int(body.max_posts_per_day), "connectors")
-            )
-        if body.max_posts_per_month is not None:
-            items.append(
-                (
-                    "connectors.x.max_posts_per_month",
-                    int(body.max_posts_per_month),
-                    "connectors",
-                )
-            )
+        if body.max_posts_per_day is not None or body.max_posts_per_month is not None:
+            return JSONResponse({"ok": False, "error": "Reload X settings to apply limits separately."}, status_code=409)
         if items:
             from kazma_core.x_api.ownership import x_config_key
 

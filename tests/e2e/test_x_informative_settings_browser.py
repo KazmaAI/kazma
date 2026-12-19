@@ -39,7 +39,7 @@ def test_an_informative_card_survives_a_settings_save_of_another_field():
                 timeout=30000,
             )
             page.locator("#xr-poll").fill("900")
-            page.locator(".x-controls button.btn-primary", has_text="Save auto-reply").click()
+            page.locator(".x-controls button.btn-primary", has_text="Apply changes").click()
             page.wait_for_function(
                 "() => { const d = Alpine.$data(document.querySelector('#settings-root'));"
                 " return d && !d.xReplySaving && !(d.xReplyProblems || []).length"
