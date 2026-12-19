@@ -1345,6 +1345,8 @@ async def _handle_summon_claimed(
     context: ContextSnapshot | None = None,
     summon_context: dict[str, Any] | None = None,
 ) -> SummonResult:
+    from kazma_core.x_api.governance import REASONS
+
     withdrawn = await _withdrawn(store, summon_id, summon_text, (summon_context or {}).get("recipient_facts") or {})
     if withdrawn:
         await asyncio.to_thread(store.mark_skipped, summon_id, withdrawn)
@@ -1587,11 +1589,11 @@ async def _handle_summon_claimed(
     check_data = tuple(check.to_dict() for check in checks)
     routing = routed.to_dict()
     if await asyncio.to_thread(publications.duplicate_post, draft, summon_id):
-        mode, auto_hold = MODE_DRAFT, "Already used. Edit before approval. · سبق استخدام الرد. عدّله قبل الموافقة."
+        mode, auto_hold = MODE_DRAFT, REASONS["duplicate_reply"]
     facts = (summon_context or {}).get("recipient_facts") or {}
     if mode == MODE_AUTO and await asyncio.to_thread(
             store.thread_limit, facts.get("recipient"), (summon_context or {}).get("conversation_id")):
-        mode, auto_hold = MODE_DRAFT, "Five replies in this thread in one hour · خمسة ردود في هذا الحوار خلال ساعة"
+        mode, auto_hold = MODE_DRAFT, REASONS["thread_limit"]
     decision = {"unrestricted": unrestricted, "routing": routing, "checks": list(check_data), "context": context.to_dict(), "evidence": grounding.to_dict(),
                 "summon_context": summon_context or {},
                 "models": list(current_x_models()), "subject_id": shown_id, "subject_revision": subject.revision,
@@ -1971,12 +1973,12 @@ async def approve_summon(summon_id: str, *, approval_token: str = "", actor: str
         return SummonResult(False, "failed", reason=hold, parent_id=rec.parent_id, summon_id=summon_id)
     from kazma_core.x_api.publication_store import get_publication_store
 
+    from kazma_core.x_api.governance import REASONS
+
     approved_text = rec.draft_text if edited is None else edited.strip()
     publications = await asyncio.to_thread(get_publication_store)
     if not approved_text or await asyncio.to_thread(publications.duplicate_post, approved_text):
-        return SummonResult(False, "failed", reason="Enter a different reply · اكتب ردًا مختلفًا", summon_id=summon_id)
-    from kazma_core.x_api.governance import REASONS
-
+        return SummonResult(False, "failed", reason=REASONS["different_reply"], summon_id=summon_id)
     final_check = None
     if post_anyway:
         from kazma_core.x_api.owner_override import active_override

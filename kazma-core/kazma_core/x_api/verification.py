@@ -240,5 +240,7 @@ async def reply_safety(draft: str) -> CheckResult:
                 return result
         except (LLMError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
             logger.warning("[x-checks] reply safety unavailable", exc_info=True)
-            result = CheckResult("safety", "unknown", "Safety check unavailable · تعذّر فحص السلامة", "")
+            from kazma_core.x_api.governance import REASONS
+
+            result = CheckResult("safety", "unknown", REASONS["safety_unavailable"], "")
     return result

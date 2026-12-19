@@ -352,7 +352,9 @@ class _PublicationStore:
                           and meta.get("thread_root") == metadata["thread_root"] and abs(at - due_at) < 3600
                           for at, meta in prior)
             if replies >= 5:
-                raise PublicationPolicyError("Thread limit reached · بلغ الحوار حد الردود")
+                from kazma_core.x_api.governance import REASONS
+
+                raise PublicationPolicyError(REASONS["thread_limit"])
         cooldown = limits.get("cooldown", 0)
         if cooldown and metadata.get("reply_conversation") and not metadata.get("operator_summon"):
             if any(meta.get("reply_conversation") == metadata["reply_conversation"] and abs(at - due_at) < cooldown for at, meta in prior):

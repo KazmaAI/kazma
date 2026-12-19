@@ -309,6 +309,12 @@ def _x_asks(text: str) -> bool:
     return _asks_for_reply("@kazma " + text, "kazma")
 
 
+def _x_about(text: str) -> bool:
+    from kazma_core.x_api.reply import _asks_about_account
+
+    return _asks_about_account(text)
+
+
 def _x_case(text: str) -> str:
     """The category *text* is handed to a person under, "" for none."""
     from kazma_core.x_api.escalation import escalation_for
@@ -1613,6 +1619,10 @@ PAIRS: list[Pair] = [
          "what is the plan?", "شنو الخطة؟", _plan_approval, False),
     Pair("login_page", (M + "web_acquire/quality.py",),
          "Sign in | Example", "تسجيل الدخول | مثال", _login_page, True),
+    Pair("x_account_question", (M + "x_api/reply.py",),
+         "Are you still broken?", "ليما الحين انت خربان؟", _x_about, True),
+    Pair("x_unrelated_question", (M + "x_api/reply.py",),
+         "Is this still broken?", "ليما الحين الجهاز خربان؟", _x_about, False),
     Pair("opinion_ask", (M + "x_api/stance.py",),
          "what do you think about this?", "شو رأيك في هذا؟", _opinion_ask, True),
     Pair("summon_against", (M + "x_api/stance.py",),
