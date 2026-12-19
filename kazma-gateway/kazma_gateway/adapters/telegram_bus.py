@@ -238,7 +238,11 @@ class TelegramBusAdapter(BusAdapter):
             text = _format_operator_card_md(raw)
         else:
             text = _escape_md(raw[:3500])
+        from kazma_core.x_api.review_card import notice_markup
+
+        keyboard = notice_markup("telegram", text)
         result = await self._post({
+            **({"reply_markup": keyboard} if keyboard else {}),
             "chat_id": self._chat_id,
             "text": _safe_slice_md(text, 4096),
             "parse_mode": "MarkdownV2",

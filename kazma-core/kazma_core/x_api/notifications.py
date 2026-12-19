@@ -105,8 +105,14 @@ async def _drain_store(store: Any, *, limit: int = 20) -> int:
         if kept_in_its_space(row["tenant_id"]):
             await asyncio.to_thread(store.finish_notification, row, owner=owner, delivered=False, kept=True)
             continue
+        from kazma_core.x_api.review_card import current_review
+
         with tenant_scope(row["tenant_id"]):
-            taken = await deliver_acknowledged(row["message"])
+            marker = current_review.set(row.get("review"))
+            try:
+                taken = await deliver_acknowledged(row["message"])
+            finally:
+                current_review.reset(marker)
         await asyncio.to_thread(store.finish_notification, row, owner=owner, delivered=taken)
         delivered += int(taken)
     return delivered

@@ -217,6 +217,18 @@ def decide(policy: Policy, action: Action, *, now: float) -> str:
     return ""
 
 
+REVIEW_ACTIONS = {
+    "approve": "Approve · موافقة",
+    "deny": "Deny · رفض",
+    "retry": "Retry · إعادة",
+    "review": "Review X reply · مراجعة رد إكس",
+    "posted": "Posted · نُشر الرد",
+    "denied": "Denied · رُفض الرد",
+    "retry_done": "New draft ready · المسودة الجديدة جاهزة",
+    "stale": "Review the latest card · راجع أحدث بطاقة",
+}
+
+
 _WORDS = {
     "different_reply": ("Enter a different reply.", "اكتب ردًا مختلفًا."),
     "duplicate_reply": ("Already used. Edit before approval.", "سبق استخدام الرد. عدّله قبل الموافقة."),

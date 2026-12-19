@@ -460,8 +460,13 @@ class XReplyStore:
         with self._lock:
             conn = self._connect()
             try:
-                row = conn.execute("SELECT revision, status, archived_at FROM x_replies WHERE summon_id = ? AND tenant_id = ?", (summon, notice.get("tenant_id"))).fetchone()
-                return bool(row and row["revision"] == int(revision) and row["status"] == STATUS_AWAITING and row["archived_at"] is None)
+                row = conn.execute("SELECT * FROM x_replies WHERE summon_id = ? AND tenant_id = ?", (summon, notice.get("tenant_id"))).fetchone()
+                if not row or row["revision"] != int(revision) or row["status"] != STATUS_AWAITING or row["archived_at"] is not None:
+                    return False
+                rec = ReplyRecord(row)
+                if rec.draft_text and rec.draft_text in notice["message"] and rec.approval_token in notice["message"]:
+                    notice["review"] = (rec.summon_id, rec.approval_token)
+                return True
             finally:
                 if conn.in_transaction:
                     conn.rollback()
@@ -793,7 +798,7 @@ class XReplyStore:
                     conn.rollback()
                 conn.close()
 
-    def release(self, summon_id: str, *, actor: str = "operator") -> bool:
+    def release(self, summon_id: str, *, actor: str = "operator", approval_token: str = "") -> bool:
         """Retain the previous attempt before making a safe row reclaimable."""
         with self._lock:
             conn = self._connect()
@@ -805,7 +810,7 @@ class XReplyStore:
                     (str(summon_id), x_tenant_id(), STATUS_SKIPPED, STATUS_FAILED, STATUS_AWAITING,
                      STATUS_DRAFTING, time.time() - 600),
                 ).fetchone()
-                if row is None:
+                if row is None or (approval_token and ReplyRecord(row).approval_token != approval_token):
                     conn.rollback()
                     return False
                 self._snapshot(conn, row, "retry_requested", actor)

@@ -468,7 +468,7 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
         actor = f"whatsapp:{m.from_id}"
         from kazma_gateway.allowlists import press_needs_admin
 
-        if action.kind in ("hitl", "swarm", "run") and press_needs_admin(action.kind):
+        if action.kind in ("hitl", "swarm", "run", "xreply") and press_needs_admin(action.kind):
             from kazma_gateway.allowlists import is_gateway_admin
 
             if not await asyncio.to_thread(is_gateway_admin, actor, "whatsapp"):
@@ -495,6 +495,7 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
             context_metadata={
                 "chat_id": m.from_id, "user_id": m.from_id, "username": m.name or m.from_id,
                 "message_id": m.message_id, "chat_type": "private", "receive_key": m.message_id,
+                **({"x_card_id": m.reply_to} if action.kind == "xreply" else {}),
             },
         ), m)
 
@@ -528,7 +529,10 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
             return False
         try:
             for part in split_for_whatsapp(md_to_whatsapp(outbound.text or "")):
-                _sent(await self._client.send_text(to, part))
+                if ctx.get("x_reply_to"):
+                    _sent(await self._client.send_text(to, part, reply_to=ctx["x_reply_to"]))
+                else:
+                    _sent(await self._client.send_text(to, part))
                 part_delivered()
             for attachment in outbound.attachments:
                 _sent(await self._upload_and_send(to, attachment))

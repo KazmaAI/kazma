@@ -44,6 +44,12 @@ def attach_markup(ctx: dict[str, Any], platform: str | None, markup: Any) -> dic
     return ctx
 
 
+def x_reply_markup(platform: str, ident: str, token: str, text: str = "") -> Any:
+    from kazma_core.x_api.review_card import markup
+
+    return markup(platform, ident, token, text)
+
+
 def approval_markup(platform: str | None, request_id: str, *, details: str = "", **labels: Any) -> Any:
     """The approval card's buttons on *platform*, or None."""
     plat = (platform or "telegram").lower()

@@ -2219,6 +2219,7 @@ async def _send_model_reply(
     manager: Any,
     thread_id: str,
     text: str,
+    *, review: tuple[str, str] | None = None,
 ) -> bool:
     """Send a model command reply through the gateway; whether it was
     delivered (``GatewayManager.send``).
@@ -2236,7 +2237,13 @@ async def _send_model_reply(
         out_ctx["parse_mode"] = "HTML"
         out_text: str = md_to_tg_html(text)
     else:
-        out_ctx, out_text = ctx, text
+        out_ctx, out_text = dict(ctx), text
+    if review:
+        from kazma_gateway.adapters.markup import attach_markup, x_reply_markup
+
+        attach_markup(out_ctx, msg.platform, x_reply_markup(msg.platform, *review, out_text))
+    if msg.platform == "whatsapp" and msg.context_metadata.get("x_card_id"):
+        out_ctx["x_reply_to"] = msg.context_metadata["x_card_id"]
     return bool(await manager.send(OutboundMessage(
         target_id=_build_target_id(msg.platform, ctx),
         text=out_text,
@@ -2444,7 +2451,11 @@ async def _x_read_command(sub: str, cfg: Any, _send: Any) -> bool:
                 + (f"\n   /x deny {r.summon_id} {r.approval_token}" if r.status == "awaiting_approval" else "")
                 + f"\n   /x delete {r.summon_id} {r.approval_token}"
             )
-        await _send("\n".join(lines))
+            if r.status == "awaiting_approval" and r.draft_text and not r.decision.get("escalation"):
+                card = lines.pop()
+                await _send(card, review=(r.summon_id, r.approval_token))
+        if len(lines) > 1:
+            await _send("\n".join(lines))
         return True
 
     return False
@@ -2460,6 +2471,36 @@ def _x_draft(res: Any) -> str:
     """A held reply as ``/x retry`` and ``/x roast`` show it."""
     return (f"📝 *Draft* (subject: `{res.subject_id}`)\n\n{res.draft}{_x_notice(res)}\n\n"
             f"Post it: `/x approve {res.summon_id} {res.approval_token}`")
+
+
+async def _x_press(msg: IncomingMessage, manager: Any, action: str, rest: str, send: Any) -> bool:
+    """The slash dispatcher has checked the sender and bound the account."""
+    from kazma_core.x_api.governance import REVIEW_ACTIONS
+    from kazma_core.x_api.reply import approve_summon, deny_summon, retry_summon
+
+    fields = rest.split()
+    if len(fields) != 2:
+        await send(REVIEW_ACTIONS["stale"])
+        return True
+    ident, revision = fields
+    operation = {"approve": approve_summon, "deny": deny_summon, "retry": retry_summon}[action]
+    result = await operation(ident, approval_token=revision, actor=msg.sender_id)
+    if result.ok:
+        outcome = {"approve": "posted", "deny": "denied", "retry": "retry_done"}[action]
+        message = f"X · {ident} · {REVIEW_ACTIONS[outcome]} {result.url}".strip()
+    else:
+        message = result.reason or REVIEW_ACTIONS["stale"]
+    ctx = msg.context_metadata
+    target = str(ctx.get("channel_id") or ctx.get("chat_id") or "")
+    adapter = manager.adapter_named(msg.platform)
+    edited = False
+    if (result.ok or result.action == "safety_review") and hasattr(adapter, "plan_edit"):
+        edited = await adapter.plan_edit(target, ctx["x_card_id"], message)
+    if not edited:
+        await send(message)
+    if result.action == "awaiting_approval" and result.draft:
+        await send(_x_draft(result), review=(result.summon_id, result.approval_token))
+    return True
 
 
 async def _try_x_command(
@@ -2503,8 +2544,8 @@ async def _try_x_command(
     sub = parts[1].lower() if len(parts) > 1 else ""
     rest = parts[2].strip() if len(parts) > 2 else ""
 
-    def _send(body: str):
-        return _send_model_reply(msg, store, manager, thread_id, body)
+    async def _send(body: str, *, review: tuple[str, str] | None = None):
+        return await _send_model_reply(msg, store, manager, thread_id, body, review=review)
 
     if not sub or sub in ("help", "?"):
         await _send(
@@ -2549,6 +2590,8 @@ async def _try_x_command(
 
         cfg = await asyncio.to_thread(get_reply_config)
 
+        if msg.context_metadata.get("x_card_id") and sub in ("approve", "deny", "retry"):
+            return await _x_press(msg, manager, sub, rest, _send)
         if sub in ("subjects", "list"):
             return await _x_read_command(sub, cfg, _send)
 
@@ -2597,7 +2640,9 @@ async def _try_x_command(
                 return True
             from kazma_core.x_api.reply import retry_summon
 
-            res = await retry_summon(rest.split()[0], actor=f"{msg.platform}:{msg.sender_id}")
+            fields = rest.split()
+            res = await retry_summon(fields[0], actor=f"{msg.platform}:{msg.sender_id}",
+                                     approval_token=fields[1] if len(fields) == 2 else "")
             if res.action == "awaiting_approval":
                 await _send(_x_draft(res))
             elif res.ok and res.action == "posted":

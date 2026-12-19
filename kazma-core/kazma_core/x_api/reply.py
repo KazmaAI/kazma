@@ -2105,7 +2105,7 @@ async def deny_summon(summon_id: str, *, approval_token: str = "", actor: str = 
     )
 
 
-async def retry_summon(summon_id: str, *, actor: str = "operator") -> SummonResult:
+async def retry_summon(summon_id: str, *, actor: str = "operator", approval_token: str = "") -> SummonResult:
     """Re-run a skipped/failed/held summon against *current* config.
 
     The unique claim would otherwise make a config fix (adding a voice, a
@@ -2113,6 +2113,7 @@ async def retry_summon(summon_id: str, *, actor: str = "operator") -> SummonResu
     stay posted — retry is not a delete-and-repost.
     """
     from kazma_core.x_api.reply_store import (
+        STATUS_AWAITING,
         STATUS_POSTED,
         STATUS_RETRY_PENDING,
         STATUS_SENDING,
@@ -2133,7 +2134,12 @@ async def retry_summon(summon_id: str, *, actor: str = "operator") -> SummonResu
             False, "skipped", reason="already posted — not retrying" if rec.status == STATUS_POSTED else f"{rec.status} — verify publication before any new send",
             parent_id=rec.parent_id, summon_id=summon_id, tweet_id=rec.tweet_id,
         )
-    released = rec.status == STATUS_RETRY_PENDING or await asyncio.to_thread(store.release, summon_id, actor=actor)
+    if approval_token and (approval_token != rec.approval_token or rec.status != STATUS_AWAITING):
+        from kazma_core.x_api.governance import REASONS
+
+        return SummonResult(False, "skipped", reason=REASONS["final_changed"], summon_id=summon_id)
+    released = rec.status == STATUS_RETRY_PENDING or await asyncio.to_thread(
+        store.release, summon_id, actor=actor, approval_token=approval_token)
     if not released:
         return SummonResult(
             False, "skipped", reason="could not reopen this summon",

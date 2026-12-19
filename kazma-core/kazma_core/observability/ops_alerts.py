@@ -532,7 +532,13 @@ def _send_telegram(token: str, chat: str, text: str) -> bool:
 
     from kazma_core.observability.send_retry import SendFailed, send_sync
 
+    import json
+
+    from kazma_core.x_api.review_card import notice_markup
+
+    buttons = notice_markup("telegram", text)
     body = urllib.parse.urlencode({
+        **({"reply_markup": json.dumps(buttons, ensure_ascii=False)} if buttons else {}),
         "chat_id": chat,
         "text": text[:4000],
         "disable_web_page_preview": "true",
