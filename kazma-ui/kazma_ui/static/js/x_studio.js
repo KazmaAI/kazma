@@ -1303,7 +1303,7 @@ function xStudioPage() {
         this.status.can_post = false;
         this.controls = null;
         window.showToast(this.t('x_studio.controls_saved'), 'success');
-        await this.loadStatus();
+        await Promise.all([this.loadStatus(), this.loadQualification()]);
       } catch (e) {
         this.controlsError = String(e.message || this.t('common.request_failed'));
       } finally { this.controlsBusy = false; }

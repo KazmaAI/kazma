@@ -259,6 +259,71 @@ def _validate_policy_document(body: _PolicyDocumentBody) -> JSONResponse:
     return JSONResponse({"ok": True, "subjects": cards, "mode": "draft", "staged": True})
 
 
+def _reply_holds(cfg, xcfg, override: bool) -> list[dict[str, str]]:
+    """All concurrent account holds, with stable destinations shared by both pages."""
+    from kazma_core.x_api.ai_budget import budget_status
+    from kazma_core.x_api.governance import _window, load_policy
+    from kazma_core.x_api.ledger import get_ledger
+    from kazma_core.x_api.qualification import _evaluation_hold_code
+    from kazma_core.x_api.reply_store import get_reply_store
+    from kazma_core.x_api.stance import _killed
+
+    rows = []
+    policy = load_policy()
+    settings = "/settings?tab=x#"
+    controls = "/x#xs-controls"
+
+    def add(code: str, url: str, subject: str = "") -> None:
+        rows.append({"key": "settings.xt.hold." + code, "url": url, "subject": subject})
+
+    if not cfg.enabled or cfg.mode != "auto":
+        add("mode", settings + "xr-mode")
+    if cfg.config_errors:
+        add("configuration", settings + "xr-subjects-section")
+    if not cfg.summoners and cfg.summoner_policy != "anyone":
+        add("summoners", settings + "xr-policy")
+    if cfg.can_draft() and not _poller_running():
+        add("poller", settings + "xr-poll")
+    if _killed() or not xcfg.can_post() or not xcfg.account_id:
+        add("account", settings + "x-account-api-key")
+    if not cfg.stance_check:
+        add("stance_check_off", settings + "xr-check")
+    if not override:
+        if cfg.job_limit != "qualified":
+            add("job_draft", settings + "xr-active-job")
+        if evaluation := _evaluation_hold_code(cfg):
+            add(evaluation, "/x?tab=datasets")
+        if not xcfg.account_id or policy.permission_account != xcfg.account_id or not policy.disclosure_confirmed:
+            add("permission_missing", controls)
+    if policy.pause_all:
+        add("all", controls)
+    if policy.pause_auto:
+        add("auto", controls)
+    if policy.level != "normal":
+        add("publishing_paused", "/x#xs-level")
+    now = time.time()
+    if _window(policy, now):
+        add("hours", controls)
+    for index, subject in enumerate(cfg.subjects):
+        if not subject.allow_draft or (not subject.allow_auto and not override):
+            add("subject", settings + f"xr-allow-{index}", subject.target or subject.id)
+        if subject.id in policy.paused_subjects:
+            add("paused", controls, subject.target or subject.id)
+    if cfg.max_replies_per_day and get_reply_store().posted_since(now - 86400) >= cfg.max_replies_per_day:
+        add("daily", settings + "xr-day")
+    ledger = get_ledger()
+    if (ledger.count_since(now - 86400) >= xcfg.max_posts_per_day
+            or ledger.count_since(now - 30 * 86400) >= xcfg.max_posts_per_month):
+        add("posts", settings + "x-max-day")
+    budget = budget_status()
+    if budget["read_usage"].get("calls", 0) >= budget["limits"]["max_daily_reads"]:
+        add("reads", settings + "xr-poll")
+    if (budget["usage"]["calls"] >= budget["limits"]["max_daily_calls"]
+            or budget["usage"]["reserved_output_tokens"] >= budget["limits"]["max_daily_output_tokens"]):
+        add("models", "/x?tab=insights")
+    return rows
+
+
 def _payload() -> dict[str, Any]:
     """Current config plus the context the panel needs to explain itself."""
     from kazma_core.config_store import get_config_store
@@ -277,6 +342,7 @@ def _payload() -> dict[str, Any]:
         ai_options = model_options()
         hold_code, waived_code = qualification_decision(cfg)
         owner_override = override_state()
+        reply_holds = _reply_holds(cfg, xcfg, owner_override["active"])
         if not hold_code:
             from kazma_core.x_api.governance import Action, hold_reason, load_policy
 
@@ -294,6 +360,7 @@ def _payload() -> dict[str, Any]:
 
     return {
         "ok": True,
+        "reply_holds": reply_holds,
         "settings_revision": settings_revision,
         "enabled": cfg.enabled,
         "mode": cfg.mode,
@@ -1251,7 +1318,7 @@ def x_qualification_status() -> JSONResponse:
     shown = _payload()
     # Whether a reply can go out by itself now: the page never says "on" while one is held.
     automatic = shown["mode"] == "auto" and shown["live_reason_code"] in ("live", "voice_only")
-    return JSONResponse({"ok": True, **qualification_status(), "automatic": automatic})
+    return JSONResponse({"ok": True, **qualification_status(), "automatic": automatic, "reply_holds": shown["reply_holds"]})
 
 
 @protected_router.put("/qualification", dependencies=[Depends(_csrf)])
@@ -1311,5 +1378,5 @@ def x_reply_owner_override(body: _OwnerOverrideBody, request: Request) -> JSONRe
         logger.warning("[x_reply_api] the override was saved; its new hold could not be read", exc_info=True)
         return JSONResponse({"ok": True})
     return JSONResponse({"ok": True, **{field: payload[field] for field in (
-        "owner_override", "auto_owner_override", "auto_qualification_hold", "auto_qualification_hold_code",
+        "reply_holds", "owner_override", "auto_owner_override", "auto_qualification_hold", "auto_qualification_hold_code",
         "live_reason", "live_reason_code", "live_reason_values")}})

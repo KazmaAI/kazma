@@ -1743,7 +1743,7 @@
                 }
                 // What the server holds now, and the hold it decides with it;
                 // the rest of the form (and its unsaved edits) stays as it is.
-                ['owner_override', 'auto_owner_override', 'auto_qualification_hold', 'auto_qualification_hold_code',
+                ['reply_holds', 'owner_override', 'auto_owner_override', 'auto_qualification_hold', 'auto_qualification_hold_code',
                     'live_reason', 'live_reason_code', 'live_reason_values'].forEach((field) => {
                     if (field in data) this.xReply[field] = data[field];
                 });

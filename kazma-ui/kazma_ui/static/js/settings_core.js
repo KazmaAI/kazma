@@ -699,8 +699,24 @@
             return this.settingsAreas.indexOf(this._tabArea(tab)) !== -1 && this.tabsOff.indexOf(tab) === -1;
         },
 
+        destroy() {
+            if (window.kazmaBeforeNavigate === this._xLeave) window.kazmaBeforeNavigate = null;
+            window.removeEventListener('beforeunload', this._xUnload);
+        },
+
         async init() {
             const self = this;
+            this._xLeave = () => !self.xReplyHasChanges() || window.kazmaConfirm({
+                title: window.t('settings.xt.unsaved_changes'), message: window.t('settings.xt.hold.leave'), danger: true,
+            });
+            window.kazmaBeforeNavigate = this._xLeave;
+            this._xUnload = event => {
+                if (self.xReplyHasChanges()) {
+                    event.preventDefault();
+                    event.returnValue = '';
+                }
+            };
+            window.addEventListener('beforeunload', this._xUnload);
             let hubLoaded = false;
             self.loading = true;
             const areasRoot = document.getElementById('settings-root');

@@ -160,6 +160,16 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             assert t("settings.xt.override.label", language) in label
             assert not switch.is_checked()
 
+            assert t("settings.xt.hold.stops", language) in page.locator("#settings-root").inner_text()
+            interval = page.locator("#xr-poll")
+            previous = interval.input_value()
+            interval.fill("901")
+            page.evaluate("() => { void window.kazmaBeforeNavigate(); }")
+            leave = page.locator(_DIALOG)
+            leave.wait_for(state="visible")
+            assert t("settings.xt.hold.leave", language) in leave.inner_text()
+            leave.locator("button", has_text=t("common.cancel", language)).click()
+            interval.fill(previous)
             # The switch opens Kazma's own dialog, saying plainly what changes.
             assert asks_first(page) == []
             dialog = page.locator(_DIALOG)
