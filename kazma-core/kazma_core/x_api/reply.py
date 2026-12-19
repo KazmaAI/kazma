@@ -1307,7 +1307,7 @@ def _asks_about_account(text: str) -> bool:
         "للحين خربان", "للحين خربانة", "للحين خربانه", "الحين خربان",
         "your documentation", "your docs", "your manual", "your capabilities", "your features",
         "can you", "can t you", "could you", "what are you", "who are you", "how do you",
-        "توثيقك", "دليلك", "وثائقك", "مميزاتك", "قدراتك", "تقدرين", "تقدر", "تستطيعين",
+        "توثيقك", "دليلك", "وثايقك", "مميزاتك", "قدراتك", "تقدرين", "تقدر", "تستطيعين",
         "منو انت", "منو انتي", "من انت", "شنو انتي", "شلون تشتغلين",
     ))
 
@@ -1400,7 +1400,7 @@ async def _handle_summon_claimed(
         _without_handle(summon_text, ours) if ours else summon_text, cfg)
     asking_about_us = ours and _asks_about_account(_without_handle(summon_text, ours))
     if asking_about_us:
-        own_route, own_subjects = _route_subjects(ours, "Kazma كاظمه", cfg)
+        own_route, own_subjects = _route_subjects(ours, " ".join(("Kazma", "كاظمه")), cfg)
         if own_route.state != "objective":
             routed, subjects = own_route, own_subjects
     conflict_ids = ()

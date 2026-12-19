@@ -268,7 +268,7 @@ def _unasked_press_gates(text: str) -> list[str]:
     """Lines that gate an approval press on the gateway-admin rule without
     asking ``press_needs_admin`` first."""
     return [line.strip() for line in text.splitlines()
-            if 'action.kind in ("hitl", "swarm", "run")' in line and "press_needs_admin" not in line]
+            if 'action.kind in ("hitl", "swarm", "run", "xreply")' in line and "press_needs_admin" not in line]
 
 
 def test_every_adapter_s_press_gate_asks_whose_rule_it_is() -> None:
@@ -277,12 +277,12 @@ def test_every_adapter_s_press_gate_asks_whose_rule_it_is() -> None:
     root = Path(__file__).resolve().parents[1] / "kazma-gateway" / "kazma_gateway" / "adapters"
     for name in _ADAPTERS:
         text = (root / f"{name}.py").read_text(encoding="utf-8")
-        assert 'action.kind in ("hitl", "swarm", "run")' in text, name
+        assert 'action.kind in ("hitl", "swarm", "run", "xreply")' in text, name
         assert _unasked_press_gates(text) == [], name
 
 
 def test_control_a_planted_press_gate_is_found() -> None:
-    planted = '        if action.kind in ("hitl", "swarm", "run"):\n            pass\n'
+    planted = '        if action.kind in ("hitl", "swarm", "run", "xreply"):\n            pass\n'
     assert _unasked_press_gates(planted) != []
 
 

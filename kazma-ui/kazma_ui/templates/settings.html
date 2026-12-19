@@ -5192,9 +5192,9 @@
                         {# Why auto cannot be chosen now, and what to do next. #}
                         <p id="xr-auto-why" class="form-hint" x-show="!!xAutoBlock()" x-cloak>
                             <span x-text="xAutoBlockText()"></span>
-                            <button type="button" class="btn btn-secondary btn-sm" x-show="xAutoBlock() === 'job_changed'"
+                            <button type="button" class="btn btn-secondary btn-sm" x-show="xAutoBlock() === 'job_changed'" x-cloak
                                     :disabled="!!xReplySaving" @click="if (xReply.mode === 'auto') xReply.mode = 'draft'; saveXReply()">{{ t('settings.xt.save') }}</button>
-                            <button type="button" class="btn btn-secondary btn-sm" x-show="xAutoBlock() === 'job_draft'"
+                            <button type="button" class="btn btn-secondary btn-sm" x-show="xAutoBlock() === 'job_draft'" x-cloak
                                     @click="xJobLimits[xJobActive] = 'qualified'; if (xReply.mode === 'auto') xReply.mode = 'draft'; saveXReply()">{{ t('settings.xt.job_limit_qualified') }}</button>
                             <a href="#xr-active-job" x-show="xAutoBlock() === 'choose_job'">{{ t('settings.xt.job_choose_first') }}</a>
                             <button type="button" class="btn btn-ghost btn-sm" x-show="xAutoBlock() === 'setup'" x-cloak

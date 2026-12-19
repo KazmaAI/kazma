@@ -258,11 +258,11 @@ def test_every_platform_gates_and_routes_a_run_button():
     telegram = (REPO / "kazma-gateway/kazma_gateway/adapters/telegram.py").read_text(encoding="utf-8")
     discord = (REPO / "kazma-gateway/kazma_gateway/adapters/discord.py").read_text(encoding="utf-8")
     slack = (REPO / "kazma-gateway/kazma_gateway/adapters/slack.py").read_text(encoding="utf-8")
-    assert 'action.kind in ("hitl", "swarm", "run")' in telegram
+    assert 'action.kind in ("hitl", "swarm", "run", "xreply")' in telegram
     assert 'action.kind in ("hitl", "run")' in telegram  # the keyboard is removed at once
-    assert 'action.kind in ("hitl", "swarm", "run")' in discord
-    assert '"hitl", "run", "personality"' in discord
-    assert 'action.kind in ("hitl", "swarm", "run")' in slack
+    assert 'action.kind in ("hitl", "swarm", "run", "xreply")' in discord
+    assert '"hitl", "run", "xreply", "personality"' in discord
+    assert 'action.kind in ("hitl", "swarm", "run", "xreply")' in slack
     assert '"hitl",\n                                        "run",' in slack
 
 
