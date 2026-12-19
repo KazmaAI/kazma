@@ -144,8 +144,8 @@ class _XAISelectionBody(BaseModel):
 
 
 class ReplyConfigBody(BaseModel):
-    max_posts_per_day: int | None = Field(default=None, strict=True, ge=1, le=50)
-    max_posts_per_month: int | None = Field(default=None, strict=True, ge=1, le=500)
+    max_posts_per_day: int | None = Field(default=None, strict=True)
+    max_posts_per_month: int | None = Field(default=None, strict=True)
     limits_only: StrictBool = False
     job_review: jobs.Review | None = None
     editorial_review: editorial.Approval | None = None
@@ -154,11 +154,11 @@ class ReplyConfigBody(BaseModel):
     mode: str = Field(default="off")
     summoners: list[str] = Field(default_factory=list)
     trigger: str = Field(default="")
-    max_replies_per_day: int = Field(default=5)
-    max_replies_per_target_per_day: int = Field(default=1)
-    cooldown_per_thread_s: int = Field(default=3600)
-    min_target_followers: int = Field(default=500)
-    poll_interval_s: int = Field(default=600)
+    max_replies_per_day: int = Field(default=5, strict=True)
+    max_replies_per_target_per_day: int = Field(default=1, strict=True)
+    cooldown_per_thread_s: int = Field(default=3600, strict=True)
+    min_target_followers: int = Field(default=500, strict=True)
+    poll_interval_s: int = Field(default=600, strict=True)
     summoner_policy: str = Field(default="allowlist")
     allow_emoji_mood: bool = Field(default=True)
     stance_check: bool = Field(default=True)
@@ -273,11 +273,10 @@ def _validate_policy_document(body: _PolicyDocumentBody) -> JSONResponse:
     return JSONResponse({"ok": True, "subjects": cards, "mode": "draft", "staged": True})
 
 
-def _reply_holds(cfg, xcfg, override: bool) -> list[dict[str, str]]:
+def _reply_holds(cfg, xcfg, override: bool, projection=None) -> list[dict[str, str]]:
     """All concurrent account holds, with stable destinations shared by both pages."""
-    from kazma_core.x_api.ai_budget import budget_status
     from kazma_core.x_api.governance import _window, load_policy
-    from kazma_core.x_api.ledger import get_ledger
+    from kazma_core.x_api.limits import capacity
     from kazma_core.x_api.qualification import _evaluation_hold_code
     from kazma_core.x_api.reply_store import get_reply_store
     from kazma_core.x_api.stance import _killed
@@ -325,18 +324,14 @@ def _reply_holds(cfg, xcfg, override: bool) -> list[dict[str, str]]:
             add("subject", settings + f"xr-allow-{index}", subject.target or subject.id)
         if subject.id in policy.paused_subjects:
             add("paused", controls, subject.target or subject.id)
-    if cfg.max_replies_per_day and get_reply_store().posted_since(now - 86400) >= cfg.max_replies_per_day:
+    room = projection if projection is not None else capacity(cfg, xcfg)
+    if room["daily"]["next"] or (cfg.max_replies_per_day and
+                                  get_reply_store().posted_since(now - 86400) >= cfg.max_replies_per_day):
         add("daily", settings + "xr-day")
-    ledger = get_ledger()
-    if (ledger.count_since(now - 86400) >= xcfg.max_posts_per_day
-            or ledger.count_since(now - 30 * 86400) >= xcfg.max_posts_per_month):
-        add("posts", settings + "x-max-day")
-    budget = budget_status()
-    if budget["read_usage"].get("calls", 0) >= budget["limits"]["max_daily_reads"]:
-        add("reads", settings + "xr-poll")
-    if (budget["usage"]["calls"] >= budget["limits"]["max_daily_calls"]
-            or budget["usage"]["reserved_output_tokens"] >= budget["limits"]["max_daily_output_tokens"]):
-        add("models", "/x?tab=insights")
+    for code, anchor in (("posts", "x-max-day"), ("monthly", "x-max-month"), ("reads", "xr-budget"),
+                         ("models", "xr-budget"), ("tokens", "xr-budget")):
+        if room[code]["next"]:
+            add(code, settings + anchor)
     return rows
 
 
@@ -358,7 +353,11 @@ def _payload() -> dict[str, Any]:
         ai_options = model_options()
         hold_code, waived_code = qualification_decision(cfg)
         owner_override = override_state()
-        reply_holds = _reply_holds(cfg, xcfg, owner_override["active"])
+        from kazma_core.x_api.limits import capacity, ranges
+
+        room = capacity(cfg, xcfg)
+        limits = ranges(bool(owner_override.get("unrestricted")))
+        reply_holds = _reply_holds(cfg, xcfg, owner_override["active"], room)
         if not hold_code:
             from kazma_core.x_api.governance import Action, hold_reason, load_policy
 
@@ -377,6 +376,7 @@ def _payload() -> dict[str, Any]:
     return {
         "ok": True,
         "reply_holds": reply_holds,
+        "capacity": room, "limit_ranges": limits,
         "settings_revision": settings_revision,
         "max_posts_per_day": xcfg.max_posts_per_day,
         "max_posts_per_month": xcfg.max_posts_per_month,
@@ -703,7 +703,10 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
         if body.expected_revision is None and (body.limits_only or body.max_posts_per_day is not None
                                                or body.max_posts_per_month is not None):
             return JSONResponse({"ok": False, "error": "Reload settings before saving limits."}, status_code=409)
-        limit_items = await asyncio.to_thread(_limit_items, body)
+        try:
+            limit_items = await asyncio.to_thread(_limit_items, body)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
         if body.limits_only:
             return await _commit_settings(limit_items, revision_key, revision, [])
 
@@ -877,16 +880,25 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
 
 
 def _limit_items(body: ReplyConfigBody) -> list[tuple[str, Any, str]]:
-    maxima = {"max_replies_per_day": reply_limit(), "max_replies_per_target_per_day": 10,
-              "cooldown_per_thread_s": 86400, "min_target_followers": 1_000_000, "poll_interval_s": 3600}
+    from kazma_core.x_api.limits import CONFIRMED, LEGACY, confirmed, ranges
+
+    maxima = ranges(reply_limit() == 500)
+    values = confirmed()
     items = []
-    for name, maximum in maxima.items():
-        if not body.limits_only or name in body.model_fields_set:
-            value = max(60 if name == "poll_interval_s" else 0, min(maximum, getattr(body, name)))
-            items.append(("connectors.x.reply." + name, value, _CATEGORY))
-    for name in ("max_posts_per_day", "max_posts_per_month"):
-        if getattr(body, name) is not None:
-            items.append(("connectors.x." + name, getattr(body, name), _CATEGORY))
+    for name, (low, high) in maxima.items():
+        if name not in body.model_fields_set and (body.limits_only or name.startswith("max_posts")):
+            continue
+        if name == "max_replies_per_target_per_day" and body.max_replies_per_day:
+            high = min(high, body.max_replies_per_day)
+        value = getattr(body, name)
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f"{name} · {low}–{high}")
+        prefix = "connectors.x." if name.startswith("max_posts") else "connectors.x.reply."
+        items.append((prefix + name, value, _CATEGORY))
+        if name in LEGACY:
+            values[name] = value
+    if values:
+        items.append((CONFIRMED, values, _CATEGORY))
     return items
 
 

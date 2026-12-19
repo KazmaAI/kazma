@@ -461,7 +461,7 @@ def test_active_mentions_preserve_the_last_reads(monkeypatch):
     budget = {"limits": {"max_daily_reads": 500}, "read_usage": {"calls": 10}}
     monkeypatch.setattr(ai_budget, "budget_status", lambda: budget)
     monkeypatch.setattr(mentions_fire, "_pages_this_poll", 1)
-    assert mentions_fire._active_interval(600) == 150
-    assert mentions_fire._active_interval(60) == 60
+    assert mentions_fire._active_interval(600, now=86300) == 150
+    assert mentions_fire._active_interval(60, now=86300) == 60
     budget["read_usage"]["calls"] = 498
-    assert mentions_fire._active_interval(600) == 600
+    assert mentions_fire._active_interval(600, now=86300) == 600

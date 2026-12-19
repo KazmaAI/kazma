@@ -69,8 +69,15 @@ def reserve_daily(max_tokens: int, limits: dict[str, int], *, read: bool = False
     return get_config_store().atomic_update(x_config_key("connectors.x.read_usage" if read else "connectors.x.ai_usage"), reserve, category="x_ai_usage")
 
 
-def reserve_read() -> dict[str, Any]:
-    return reserve_daily(0, read_limits(), read=True)
+def withdrawal_reserve(limit: int) -> int:
+    return min(33, limit // 10)
+
+
+def reserve_read(*, withdrawal: bool = False) -> dict[str, Any]:
+    limits = read_limits()
+    if not withdrawal:
+        limits["max_daily_reads"] -= withdrawal_reserve(limits["max_daily_reads"])
+    return reserve_daily(0, limits, read=True)
 
 
 def budget_status() -> dict[str, Any]:

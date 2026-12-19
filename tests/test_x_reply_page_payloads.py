@@ -67,9 +67,9 @@ SENDABLE = {
     "who": "p.xReply.summoner_policy = 'anyone';",
     "trigger and markers": "p.xReply.trigger = '#ask'; p.xReply.open_thread_marker = '[';"
                            " p.xReply.close_thread_marker = ']';",
-    "caps typed": "p.xReply.max_replies_per_day = '7'; p.xReply.max_replies_per_target_per_day = '';"
+    "caps typed": "p.xReply.max_replies_per_day = '7'; p.xReply.max_replies_per_target_per_day = '2';"
                   " p.xReply.cooldown_per_thread_s = 60; p.xReply.min_target_followers = '0';"
-                  " p.xReply.poll_interval_s = '';",
+                  " p.xReply.poll_interval_s = '600';",
     "switches": "p.xReply.allow_emoji_mood = false; p.xReply.stance_check = false; p.xReply.unmatched = 'voice';"
                 " p.xReply.use_knowledge = true; p.xReply.knowledge_library = 'kb1';",
     "references": "p.xReplyReferencesText = 'notes/a.md\\nnotes/b.md';",
@@ -89,6 +89,8 @@ SENDABLE = {
 
 #: Edits the server refuses: the page sends nothing and says why.
 REFUSED = {
+    "blank caps": "p.xReply.max_replies_per_target_per_day = ''; p.xReply.poll_interval_s = '';",
+    "fractional caps": "p.xReply.max_replies_per_day = 1.5;",
     "job limit with no job": "p.xReply.mode = 'draft'; p.xJobLimits.support = 'qualified';",
     "note start emptied": "p.xEditorial[0].day = '';",
     "note end emptied": "p.xEditorial[0].through = '';",

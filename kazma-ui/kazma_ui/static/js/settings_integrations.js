@@ -2088,8 +2088,27 @@
         // (editorial.Note) and subjects (SubjectBody) are strict: a job
         // limit changed with no job chosen, a note without a date or text,
         // an emptied evidence age came back as a 422 (2026-12-17).
+        xLimitMax(key) {
+            const high = this.xReply.limit_ranges?.[key]?.[1];
+            return key === 'max_replies_per_target_per_day' && this.xReply.max_replies_per_day
+                ? Math.min(high, this.xReply.max_replies_per_day) : high;
+        },
+
+        xLimitProblems() {
+            const names = ['settings.x_max_day','settings.x_max_month','settings.xt.max_day','settings.xt.max_account',
+                'settings.xt.cooldown','settings.xt.min_followers','settings.xt.poll'];
+            return Object.entries(this.xLimitFields()).flatMap(([key,value], i) => {
+                const range = this.xReply.limit_ranges?.[key];
+                if (!range) return Number.isInteger(value) ? [] : [root.t('settings.xt.setup_limits')];
+                const high = this.xLimitMax(key);
+                return Number.isInteger(value) && value >= range[0] && value <= high ? [] :
+                    [root.t(names[i]) + ' · ' + root.t('settings.xt.limit_range')
+                        .replace('{low}',range[0]).replace('{high}',high)];
+            });
+        },
+
         xReplyFormProblems() {
-            const problems = [];
+            const problems = this.xLimitProblems();
             if (this.xJobChanged()) {
                 const limits = this.xJobLimits || {};
                 let known = [];
@@ -2137,6 +2156,8 @@
 
         async xSaveLimits() {
             if (this.xReplySaving || !this.xReplyLoaded) return;
+            this.xReplyProblems = this.xLimitProblems();
+            if (this.xReplyProblems.length) return;
             const fields = this.xLimitFields();
             this.xReplySaving = true;
             this.xReplyProblems = [];
@@ -2161,7 +2182,10 @@
         xLimitFields() {
             const keys = ['max_posts_per_day','max_posts_per_month','max_replies_per_day',
                 'max_replies_per_target_per_day','cooldown_per_thread_s','min_target_followers','poll_interval_s'];
-            return Object.fromEntries(keys.filter(k => k in this.xReply).map(k => [k,this.xReply[k]]));
+            return Object.fromEntries(keys.filter(k => k in this.xReply).map(k => {
+                const raw = this.xReply[k];
+                return [k, typeof raw === 'string' && /^[0-9]+$/.test(raw) ? Number(raw) : raw];
+            }));
         },
 
         async saveXReply() {

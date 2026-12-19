@@ -5396,41 +5396,58 @@
                 </div>
 
                 <div x-show="!xSetupStep || xSetupStep === 'limits'" x-cloak>
+                <p>{{ t('settings.xt.limit_cost') }}</p>
+                <p class="notice tone-warning" x-show="!xReply.max_replies_per_day || xReply.max_replies_per_day > Math.min(xReply.max_posts_per_day, xReply.max_posts_per_month)" x-cloak>{{ t('settings.xt.lower_total') }}</p>
+                <div class="card-nested" id="xr-budget" tabindex="-1">
+                  <strong>{{ t('settings.xt.budget') }}</strong>
+                  {% for code in ['models','tokens','reads'] %}
+                  <div>{{ t('settings.xt.budget_' + code) }} <bdi x-text="xReply.capacity?.{{ code }} ? xReply.capacity.{{ code }}.used + ' / ' + xReply.capacity.{{ code }}.limit : '—'"></bdi></div>
+                  {% endfor %}
+                </div>
             <div class="two-col-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
                 <div class="form-group">
                     <label for="x-max-day">{{ t('settings.x_max_day') }}</label>
-                    <input id="x-max-day" type="number" class="form-input" x-model.number="xReply.max_posts_per_day" min="1" max="50">
+                    <input id="x-max-day" type="number" class="form-input" x-model.number="xReply.max_posts_per_day" min="1" :max="xLimitMax('max_posts_per_day')" required>
+                    <small class="form-hint" x-text="t('settings.xt.limit_range').replace('{low}', xReply.limit_ranges?.max_posts_per_day?.[0]).replace('{high}',xLimitMax('max_posts_per_day'))"></small>
                 </div>
                 <div class="form-group">
                     <label for="x-max-month">{{ t('settings.x_max_month') }}</label>
-                    <input id="x-max-month" type="number" class="form-input" x-model.number="xReply.max_posts_per_month" min="1" max="500">
+                    <input id="x-max-month" type="number" class="form-input" x-model.number="xReply.max_posts_per_month" min="1" :max="xLimitMax('max_posts_per_month')" required>
+                    <small class="form-hint" x-text="t('settings.xt.limit_range').replace('{low}', xReply.limit_ranges?.max_posts_per_month?.[0]).replace('{high}',xLimitMax('max_posts_per_month'))"></small>
                 </div>
             </div>
                 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:16px;margin-top:8px;">
                     <div class="form-group">
                         <label for="xr-day">{{ t('settings.xt.max_day') }}</label>
                         <input id="xr-day" type="number" class="form-input"
-                               x-model.number="xReply.max_replies_per_day" min="0" :max="xReply.owner_override?.unrestricted ? 500 : 50">
+                               x-model.number="xReply.max_replies_per_day" min="1" :max="xLimitMax('max_replies_per_day')" required :disabled="xReply.max_replies_per_day === 0">
+                    <small class="form-hint" x-text="t('settings.xt.limit_range').replace('{low}', xReply.limit_ranges?.max_replies_per_day?.[0]).replace('{high}',xLimitMax('max_replies_per_day'))"></small><label class="checkbox-label"><input type="checkbox" :checked="xReply.max_replies_per_day === 0"
+                         @change="xReply.max_replies_per_day = $event.target.checked ? 0 : 1">{{ t('settings.xt.no_limit') }}</label>
                     </div>
                     <div class="form-group">
                         <label for="xr-target">{{ t('settings.xt.max_account') }}</label>
                         <input id="xr-target" type="number" class="form-input"
-                               x-model.number="xReply.max_replies_per_target_per_day" min="0" max="10">
+                               x-model.number="xReply.max_replies_per_target_per_day" min="1" :max="xLimitMax('max_replies_per_target_per_day')" required :disabled="xReply.max_replies_per_target_per_day === 0">
+                    <small class="form-hint" x-text="t('settings.xt.limit_range').replace('{low}', xReply.limit_ranges?.max_replies_per_target_per_day?.[0]).replace('{high}',xLimitMax('max_replies_per_target_per_day'))"></small><label class="checkbox-label"><input type="checkbox" :checked="xReply.max_replies_per_target_per_day === 0"
+                         @change="xReply.max_replies_per_target_per_day = $event.target.checked ? 0 : 1">{{ t('settings.xt.no_limit') }}</label>
                     </div>
                     <div class="form-group">
                         <label for="xr-cooldown">{{ t('settings.xt.cooldown') }}</label>
                         <input id="xr-cooldown" type="number" class="form-input"
-                               x-model.number="xReply.cooldown_per_thread_s" min="0" max="86400">
+                               x-model.number="xReply.cooldown_per_thread_s" min="0" :max="xLimitMax('cooldown_per_thread_s')" required>
+                    <small class="form-hint" x-text="t('settings.xt.limit_range').replace('{low}', xReply.limit_ranges?.cooldown_per_thread_s?.[0]).replace('{high}',xLimitMax('cooldown_per_thread_s'))"></small>
                     </div>
                     <div class="form-group">
                         <label for="xr-floor">{{ t('settings.xt.min_followers') }}</label>
                         <input id="xr-floor" type="number" class="form-input"
-                               x-model.number="xReply.min_target_followers" min="0" max="1000000">
+                               x-model.number="xReply.min_target_followers" min="0" :max="xLimitMax('min_target_followers')" required>
+                    <small class="form-hint" x-text="t('settings.xt.limit_range').replace('{low}', xReply.limit_ranges?.min_target_followers?.[0]).replace('{high}',xLimitMax('min_target_followers'))"></small>
                     </div>
                     <div class="form-group">
                         <label for="xr-poll">{{ t('settings.xt.poll') }}</label>
                         <input id="xr-poll" type="number" class="form-input"
-                               x-model.number="xReply.poll_interval_s" min="60" max="3600">
+                               x-model.number="xReply.poll_interval_s" min="60" :max="xLimitMax('poll_interval_s')" required>
+                    <small class="form-hint" x-text="t('settings.xt.limit_range').replace('{low}', xReply.limit_ranges?.poll_interval_s?.[0]).replace('{high}',xLimitMax('poll_interval_s'))"></small>
                     </div>
                 </div>
                 <p style="font-size:0.78rem;color:var(--text-tertiary);margin:-4px 0 16px;">

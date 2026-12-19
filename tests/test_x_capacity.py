@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+import time
+from dataclasses import replace
+
+import pytest
+from kazma_core.x_api import mentions_fire
+from kazma_core.x_api.publication_store import _PublicationStore
+from kazma_ui.x_reply_api import ReplyConfigBody, x_reply_save
+
+from tests._x_world import NAMES, at, poll
+from tests.test_x_unrestricted import _no_override_left, as_it_was, auto, opened, x  # noqa: F401
+
+
+@pytest.mark.parametrize("day", [50, 120])
+async def test_capacity(opened, monkeypatch, day):  # noqa: F811
+    opened.cfg = replace(opened.cfg, max_replies_per_day=120)
+    opened.account = replace(opened.account, max_posts_per_day=day, max_posts_per_month=3600)
+    for i in range(120):
+        author = str(10000 + i)
+        monkeypatch.setitem(NAMES, author, "demo" + str(i))
+        opened.say(at(i + 1), "@KazmaAI explain Harbor sample " + str(i), author=author)
+    rows = await poll(opened)
+    assert len(opened.posted) == day
+    assert sum(r["action"] == "skipped" and "Daily cap" in r["reason"] for r in rows) == 120 - day
+
+
+def test_reserved(tmp_path):
+    store = _PublicationStore(tmp_path / "demo.db")
+    now = time.time()
+    store.reserve(tenant_id="demo", account_id="42", credential_revision="1", idempotency_key="one",
+                  text="Booked", reply_to_id="", due_at=now + 30, max_day=1, max_month=1, duplicate_days=30,
+                  origin="schedule")
+    report = store.capacity(tenant_id="demo", account_id="42", now=now, day=1, month=1, daily=2)
+    assert report["posts"]["reserved"] == 1
+    assert report["posts"]["next"] == now + 30 + 86400
+    assert report["monthly"]["next"] == now + 30 + 30 * 86400
+
+
+@pytest.mark.parametrize("key,value", [("max_replies_per_day", -1), ("max_replies_per_day", 51),
+                                       ("poll_interval_s", 59), ("min_target_followers", 1000001)])
+async def test_reject_clamping(key, value):
+    response = await x_reply_save(ReplyConfigBody(expected_revision=0, **{key: value}))
+    assert response.status_code == 400 and key in response.body.decode()
+
+
+def test_read_pacing(monkeypatch):
+    from kazma_core.x_api import ai_budget
+
+    monkeypatch.setattr(ai_budget, "budget_status", lambda: {"limits":{"max_daily_reads":500},
+                                                           "read_usage":{"calls":400}})
+    monkeypatch.setattr(mentions_fire, "_pages_this_poll", 1)
+    assert mentions_fire._active_interval(600, now=0) >= 864
+
+
+def test_fresh_legacy_and_confirmed_ceiling():
+    from kazma_core.x_api.limits import ceiling, ranges
+
+    assert ranges(True)["max_posts_per_day"] == (1, 500)
+    assert ranges(True)["max_posts_per_month"] == (1, 15000)
+    assert ceiling("max_posts_per_day", 500, {}) == 50
+    accepted = {"max_posts_per_day": 120}
+    assert ceiling("max_posts_per_day", 500, accepted) == 120
+    assert ceiling("max_posts_per_day", 50, accepted) == 50
+
+
+async def test_trusted_and_other_parent_still_count_the_asker(auto):  # noqa: F811
+    from kazma_core.x_api.reply import _rail_error
+
+    auto.store.claim(summon_id="old", parent_id="other", target_handle="author", summoner="sam")
+    auto.store.mark_posted("old", tweet_id="t1", draft="d", subject_id="harbor")
+    cfg = replace(auto.cfg, max_replies_per_day=1, max_replies_per_target_per_day=1)
+    reason = await _rail_error(cfg, parent_id="new", target_handle="unrelated", target_followers=10,
+                               summoner="sam", trusted=True)
+    assert "[x.daily]" in reason and "[x.person]" in reason

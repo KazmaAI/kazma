@@ -228,34 +228,28 @@ async def _rail_error(
     store = get_reply_store()
     now = time.time()
 
-    # SQLite off the loop. These are tiny indexed lookups, but the loop
-    # they would pin is the one serving every SSE and WebSocket stream,
-    # and the static gate cannot see a blocking call behind a method
-    # (audit 2026-09-17 F-4 class -- scheduled_fire.py:91 still does).
-    if cfg.max_replies_per_day and (
+    from kazma_core.x_api.config import get_x_config
+    from kazma_core.x_api.limits import capacity
+
+    reasons = []
+    account = await asyncio.to_thread(get_x_config)
+    room = (await asyncio.to_thread(capacity, cfg, account, summoner)
+            if getattr(account, "account_id", "") else {})
+    if (room and room["daily"]["next"]) or (cfg.max_replies_per_day and (
         await asyncio.to_thread(store.posted_since, now - 86400)
-    ) >= cfg.max_replies_per_day:
-        return f"daily auto-reply cap reached ({cfg.max_replies_per_day})"
-
-    operator = trusted or cfg.is_trusted_summoner(summoner)
-
-    if override:
-        cap = cfg.max_replies_per_target_per_day
-        if operator or not cap or not summoner:
-            return None
+    ) >= cfg.max_replies_per_day):
+        reasons.append(f"[x.daily] daily auto-reply cap reached ({cfg.max_replies_per_day})")
+    cap = cfg.max_replies_per_target_per_day
+    if cap and summoner:
         n = await asyncio.to_thread(store.posted_to_summoner_since, summoner, now - 86400)
-        return f"already replied to @{summoner} {n}x today (cap {cap})" if n >= cap else None
-
-    if target_handle and cfg.max_replies_per_target_per_day and not operator:
-        n = await asyncio.to_thread(
-            store.posted_to_target_since, target_handle, now - 86400
-        )
-        if n >= cfg.max_replies_per_target_per_day:
-            return (
-                f"already replied to @{target_handle} {n}x today "
-                f"(cap {cfg.max_replies_per_target_per_day}). Repeatedly answering "
-                "one account is what gets reported as targeted harassment."
-            )
+        if n >= cap or (room and room["person"]["next"]):
+            reasons.append(f"[x.person] already replied to @{summoner} {max(n, room.get('person', {}).get('used', 0))}x today (cap {cap})")
+    for code, label in (("posts", "Daily"), ("monthly", "Monthly")):
+        if room and room[code]["next"]:
+            reasons.append(f"[x.{code}] {label} cap reached ({room[code]['limit']})")
+    if reasons or override:
+        return " · ".join(reasons) or None
+    operator = trusted or cfg.is_trusted_summoner(summoner)
 
     if parent_id and cfg.cooldown_per_thread_s and not operator:
         last = await asyncio.to_thread(store.last_reply_in_thread, parent_id)

@@ -470,8 +470,8 @@ async def test_per_target_daily_cap(_no_llm, monkeypatch):
     from kazma_core.x_api.reply_store import get_reply_store
 
     store = get_reply_store()
-    store.claim(summon_id="old", parent_id="other", target_handle="victim",
-                summoner="balfaris")
+    store.claim(summon_id="old", parent_id="other", target_handle="other_author",
+                summoner="a_stranger")
     store.mark_posted("old", tweet_id="t1", draft="d", subject_id="var")
 
     _stub_draft(monkeypatch)
@@ -480,7 +480,7 @@ async def test_per_target_daily_cap(_no_llm, monkeypatch):
         parent_handle="victim", summoner="a_stranger",
         target_followers=9_000, cfg=_cfg(summoner_policy=SUMMON_ANYONE),
     )
-    assert res.action == "skipped" and "already replied to @victim" in res.reason
+    assert res.action == "skipped" and "already replied to @a_stranger" in res.reason
 
 
 @pytest.mark.asyncio

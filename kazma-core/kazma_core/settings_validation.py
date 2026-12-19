@@ -36,6 +36,18 @@ def base_key(key: str) -> str:
     return key
 
 
+def _x_limits(value: Any) -> dict[str, int]:
+    from kazma_core.x_api.limits import LEGACY, ranges
+
+    high = ranges(True)
+    if not isinstance(value, dict) or any(
+        name not in LEGACY or type(n) is not int or not high[name][0] <= n <= high[name][1]
+        for name, n in value.items()
+    ):
+        raise SettingRejected("Invalid X limit confirmation.")
+    return value
+
+
 def _x_jobs(value: Any) -> dict[str, Any]:
     from kazma_core.x_api.jobs import Jobs
 
@@ -713,6 +725,7 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
     from kazma_core.swarm.task_store import TASK_RETENTION_KEY
 
     return {
+        "connectors.x.reply.confirmed_limits": (_x_limits, "connectors"),
         "connectors.x.entitlements": (_x_entitlements, "connectors"),
         CAPABILITIES_KEY: (_x_capabilities, "connectors"),
         CONTROL_KEY: (_x_governance, "connectors"),
