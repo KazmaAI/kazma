@@ -29,9 +29,16 @@ def test_post_word():
     for name in ("x_studio", "x_dataset"):
         assert "تغريد" not in (ROOT / f"i18n/catalog/{name}.py").read_text("utf8")
     catalog = (ROOT / "i18n/catalog/x_dataset.py").read_text("utf8")
-    assert "02 ·" not in catalog and "03 ·" not in catalog
+    assert "01 ·" not in catalog and "02 ·" not in catalog and "03 ·" not in catalog
     assert "credentials above" not in (ROOT / "i18n/catalog/settings.py").read_text("utf8")
 
 def test_file_controls_have_localized_labels():
     assert "x-file-picker" in editor()
     assert "x-file-picker" in (TEMPLATES / "x_studio.html").read_text("utf8")
+
+def test_working_day_fixture():
+    from tests.e2e.test_x_one_menu import workday
+
+    data = workday("en")
+    assert len(data["subjects"]) == 5
+    assert data["readiness"]["next"] and data["readiness"]["mode"] == "auto"
