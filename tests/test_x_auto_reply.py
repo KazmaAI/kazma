@@ -1204,12 +1204,13 @@ async def test_auto_mode_will_not_publish_a_contradicting_draft(_no_llm, monkeyp
         parent_handle="t", summoner="balfaris", target_followers=9_000,
         cfg=_cfg(mode=MODE_AUTO),
     )
-    assert res.action == "failed"
-    assert published["n"] == 0, "a contradicting draft must never reach publish"
+    assert res.action == "awaiting_approval" and "AGAINST the declared view" in res.reason
+    assert published["n"] == 0, "a contradicting draft must never reach publish by itself"
 
 
 @pytest.mark.asyncio
-async def test_draft_mode_does_not_offer_a_contradicting_draft(_no_llm, monkeypatch):
+async def test_draft_mode_offers_a_contradicting_draft_and_says_so(_no_llm, monkeypatch):
+    """The owner decides (2026-12-19): the check that failed is named on the draft."""
     _stub_draft(monkeypatch, text="Honestly VAR has been a huge success.")
     _verdict(monkeypatch, "contradicts")
 
@@ -1218,7 +1219,7 @@ async def test_draft_mode_does_not_offer_a_contradicting_draft(_no_llm, monkeypa
         parent_handle="t", summoner="balfaris", target_followers=9_000,
         cfg=_cfg(mode=MODE_DRAFT),
     )
-    assert res.action == "failed"
+    assert res.action == "awaiting_approval" and "AGAINST the declared view" in res.reason
 
 
 @pytest.mark.asyncio
@@ -1745,7 +1746,7 @@ async def test_a_specific_subject_still_gets_the_stance_check(_no_llm, monkeypat
         parent_handle="t", summoner="balfaris", target_followers=9_000,
         cfg=_cfg(subjects=(VAR,), stance_check=True),
     )
-    assert res.action == "failed" and "AGAINST the declared view" in res.reason
+    assert res.action == "awaiting_approval" and "AGAINST the declared view" in res.reason
 
 
 @pytest.mark.asyncio

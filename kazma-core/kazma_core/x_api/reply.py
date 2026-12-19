@@ -1479,12 +1479,18 @@ async def _handle_summon_claimed(
                                      "behaviors": [("objective" if item.id == "objective" else item.side) for item in subjects]}}
     await asyncio.to_thread(store.record_decision, summon_id, draft=draft, subject_id=shown_id, decision=decision)
     failures = [check for check in checks if check.verdict == "fail"]
-    if failures:
-        reason = "; ".join(f"{check.check}: {check.reason}" for check in failures)
+    reason = "; ".join(f"{check.check}: {check.reason}" for check in failures)
+    if any(check.check == "safety" for check in failures):
+        # X's rules need this one. Every other check advises: the owner decides
+        # (2026-12-19: "there is no any approve even the draft is solid").
         await asyncio.to_thread(store.mark_failed, summon_id, reason)
         return SummonResult(False, "failed", reason=reason, draft=draft, subject_id=shown_id,
                             parent_id=parent_id, summon_id=summon_id, checks=check_data, context=context.to_dict(),
                             routing=routing)
+    if failures:
+        from kazma_core.x_api.governance import REASONS
+
+        mode, auto_hold = MODE_DRAFT, f"{REASONS['check_failed']} {reason}"
     if informative_miss:
         # The fixed line answered a person on 2026-12-19: it never goes out by itself.
         from kazma_core.x_api.governance import REASONS

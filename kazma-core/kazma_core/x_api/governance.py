@@ -255,6 +255,8 @@ _WORDS = {
                   "يجب أن يسمح كل موضوع مطابق بالردود التلقائية."),
     "verification": ("Every required verification must pass before an automatic reply.",
                   "يجب اجتياز كل فحص مطلوب قبل الرد التلقائي."),
+    "check_failed": ("A check did not pass. Read why, then approve it, deny it or retry.",
+                  "لم ينجح أحد الفحوص. اقرأ السبب، ثم وافق عليها أو ارفضها أو أعد المحاولة."),
     "no_answer": ("The selected libraries hold no answer to this. Change the draft, then approve it.",
                   "لا تحتوي المكتبات المحددة على جواب لهذا. عدّل المسودة ثم وافق عليها."),
     "source_policy": ("The source policy changed. Generate and review a fresh draft.",
