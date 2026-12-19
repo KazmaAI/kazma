@@ -221,6 +221,24 @@ class ReplyRecord:
         }
 
     @property
+    def danger_id(self) -> str:
+        case = self.decision.get("escalation") or {}
+        if not self.decision.get("danger") or case.get("state") not in ("open", "assigned"):
+            return ""
+        return (self.summon_id if self.decision.get("danger_source") == "mention"
+                else self.parent_id).removeprefix("manual:")
+
+    def danger_card(self) -> str:
+        from kazma_core.errors import redact_secrets
+        from kazma_core.observability.alert_card import format_operator_card
+        from kazma_core.x_api.governance import REASONS, REVIEW_ACTIONS
+
+        words = self.summon_text if self.decision.get("danger_source") == "mention" else self.parent_text
+        return format_operator_card("X", "warning", REASONS["danger"],
+                                    f"{REVIEW_ACTIONS['open']} https://x.com/i/web/status/{self.danger_id}\n"
+                                    f"“{redact_secrets(words)[:900]}”")
+
+    @property
     def can_archive(self) -> bool:
         """Keep unfinished work visible to the Inbox operator."""
         case = self.decision.get("escalation")
@@ -460,8 +478,15 @@ class XReplyStore:
         with self._lock:
             conn = self._connect()
             try:
-                row = conn.execute("SELECT revision, status, archived_at FROM x_replies WHERE summon_id = ? AND tenant_id = ?", (summon, notice.get("tenant_id"))).fetchone()
-                return bool(row and row["revision"] == int(revision) and row["status"] == STATUS_AWAITING and row["archived_at"] is None)
+                row = conn.execute("SELECT * FROM x_replies WHERE summon_id = ? AND tenant_id = ?", (summon, notice.get("tenant_id"))).fetchone()
+                if not row or row["revision"] != int(revision) or row["status"] != STATUS_AWAITING or row["archived_at"] is not None:
+                    return False
+                rec = ReplyRecord(row)
+                if rec.danger_id:
+                    notice["review"] = (rec.summon_id, rec.approval_token, rec.danger_id)
+                elif rec.draft_text and rec.draft_text in notice["message"] and rec.approval_token in notice["message"]:
+                    notice["review"] = (rec.summon_id, rec.approval_token)
+                return True
             finally:
                 if conn.in_transaction:
                     conn.rollback()
@@ -519,7 +544,9 @@ class XReplyStore:
                     row = conn.execute("SELECT * FROM x_replies WHERE summon_id = ? AND tenant_id = ?", (str(summon_id), x_tenant_id())).fetchone()
                     rec = ReplyRecord(row)
                     case = rec.decision.get("escalation")
-                    if case:
+                    if rec.danger_id:
+                        message = rec.danger_card()
+                    elif case:
                         message = format_operator_card(
                             "X", "warning", "X needs a person · إكس يحتاج مراجعة بشرية",
                             f"{case['priority']} · {case['category']}\n"
@@ -540,6 +567,12 @@ class XReplyStore:
 
     def mark_awaiting(self, summon_id: str, *, draft: str, subject_id: str,
                       proposal_id: str = "", decision: dict[str, Any] | None = None, reason: str = "") -> None:
+        from kazma_core.x_api.governance import REASONS
+
+        reason = reason.strip() or REASONS["draft_mode"]
+        # A caller's decision is a historical snapshot. The reason has its own column.
+        if decision is None:
+            decision = {"auto_hold": reason}
         self._update(summon_id, status=STATUS_AWAITING, draft_text=draft,
                      allowed_statuses=(STATUS_DRAFTING, STATUS_AWAITING),
                      subject_id=subject_id, proposal_id=proposal_id, publish_outcome="",
@@ -557,7 +590,26 @@ class XReplyStore:
              json.dumps(record, ensure_ascii=False), time.time()),
         )
 
-    def claim_approval(self, summon_id: str, *, expected_updated_at: float, expected_revision: int, actor: str = "operator") -> bool:
+    def hold_final_check(self, rec: ReplyRecord, text: str, check: dict[str, Any], reason: str) -> bool:
+        """Replace only the revision just checked. Its approval token expires here."""
+        decision = {**rec.decision, "final_safety": check, "auto_hold": reason}
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    changed = conn.execute(
+                        "UPDATE x_replies SET status=?, draft_text=?, reason=?, decision_json=?, "
+                        "revision=revision+1, updated_at=? WHERE id=? AND tenant_id=? AND revision=? "
+                        "AND archived_at IS NULL AND (status=? OR (status=? AND publish_outcome IN ('not_sent','rejected')))",
+                        (STATUS_AWAITING, text, reason, json.dumps(decision, ensure_ascii=False), time.time(),
+                         rec.id, x_tenant_id(), rec.revision, STATUS_AWAITING, STATUS_FAILED),
+                    )
+                    return changed.rowcount == 1
+            finally:
+                conn.close()
+
+    def claim_approval(self, summon_id: str, *, expected_updated_at: float, expected_revision: int, actor: str = "operator",
+                       edited: str | None = None) -> bool:
         """Atomically bind approval to the exact stored revision and own its send."""
         with self._lock:
             conn = self._connect()
@@ -566,14 +618,17 @@ class XReplyStore:
                 before = conn.execute("SELECT * FROM x_replies WHERE summon_id = ? AND tenant_id = ? AND revision = ?",
                                       (str(summon_id), x_tenant_id(), expected_revision)).fetchone()
                 cur = conn.execute(
-                    "UPDATE x_replies SET status = ?, updated_at = ?, revision = revision + 1 "
+                    "UPDATE x_replies SET status = ?, draft_text = COALESCE(?, draft_text), updated_at = ?, revision = revision + 1 "
                     "WHERE summon_id = ? AND tenant_id = ? AND updated_at = ? AND revision = ? "
                     "AND (status = ? OR (status = ? AND publish_outcome IN ('rejected', 'not_sent'))) "
                     "AND archived_at IS NULL",
-                    (STATUS_SENDING, time.time(), str(summon_id), x_tenant_id(), expected_updated_at, expected_revision,
+                    (STATUS_SENDING, edited, time.time(), str(summon_id), x_tenant_id(), expected_updated_at, expected_revision,
                      STATUS_AWAITING, STATUS_FAILED),
                 )
                 if cur.rowcount == 1:
+                    if edited is not None:
+                        self._snapshot(conn, before, "edited", actor)
+                        before = {**dict(before), "draft_text": edited}
                     self._snapshot(conn, before, "approved", actor)
                 conn.commit()
                 return cur.rowcount == 1
@@ -765,7 +820,7 @@ class XReplyStore:
                     conn.rollback()
                 conn.close()
 
-    def release(self, summon_id: str, *, actor: str = "operator") -> bool:
+    def release(self, summon_id: str, *, actor: str = "operator", approval_token: str = "") -> bool:
         """Retain the previous attempt before making a safe row reclaimable."""
         with self._lock:
             conn = self._connect()
@@ -777,7 +832,7 @@ class XReplyStore:
                     (str(summon_id), x_tenant_id(), STATUS_SKIPPED, STATUS_FAILED, STATUS_AWAITING,
                      STATUS_DRAFTING, time.time() - 600),
                 ).fetchone()
-                if row is None:
+                if row is None or (approval_token and ReplyRecord(row).approval_token != approval_token):
                     conn.rollback()
                     return False
                 self._snapshot(conn, row, "retry_requested", actor)
@@ -870,6 +925,21 @@ class XReplyStore:
             finally:
                 if conn.in_transaction:
                     conn.rollback()
+                conn.close()
+
+    def thread_limit(self, recipient: str, conversation: str) -> bool:
+        if not recipient or not conversation:
+            return False
+        with self._lock:
+            conn = self._connect()
+            try:
+                return conn.execute(
+                    "SELECT 1 FROM x_replies WHERE tenant_id=? AND status=? AND updated_at>? "
+                    "AND json_extract(recipient_json,'$.recipient')=? "
+                    "AND json_extract(decision_json,'$.summon_context.conversation_id')=? LIMIT 1 OFFSET 4",
+                    (x_tenant_id(), STATUS_POSTED, time.time() - 3600, recipient, conversation),
+                ).fetchone() is not None
+            finally:
                 conn.close()
 
     def last_reply_in_thread(self, parent_id: str) -> float:

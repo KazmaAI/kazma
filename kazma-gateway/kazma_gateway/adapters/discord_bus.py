@@ -156,7 +156,11 @@ class DiscordBusAdapter(BusAdapter):
         else:
             icon = {"info": "ℹ️", "warning": "⚠️", "error": "🔴"}.get(message.level, "•")
             text = f"{icon} **{message.worker_name}**: {content[:1500]}"
-        return await self._post_message({"content": text[:2000]}) is not None
+        from kazma_core.x_api.review_card import notice_markup
+
+        components = notice_markup("discord", content)
+        return await self._post_message({"content": text[:2000],
+                                         **({"components": components} if components else {})}) is not None
 
     async def send_report(self, report: SwarmReport) -> None:
         """Deliver a SwarmReport as a formatted card with a code block."""

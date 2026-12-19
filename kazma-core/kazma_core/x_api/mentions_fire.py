@@ -156,8 +156,10 @@ async def _loop(poll_interval: float | None) -> None:
                 if poll_interval is None:
                     wait = float(cfg.poll_interval_s)
                 if cfg.can_draft():
-                    await poll_once(cfg=cfg)
+                    rows = await poll_once(cfg=cfg)
                     wait = _quiet_interval(wait)
+                    if poll_interval is None and rows:
+                        wait = await asyncio.to_thread(_active_interval, wait)
             errors = 0
             await asyncio.to_thread(
                 record_cycle, "mentions", success=True, interval=wait, pages=_pages_this_poll,
@@ -199,6 +201,17 @@ def _note_quiet_poll(*, found_new: bool) -> None:
     """Count a scheduled poll that reached X. A new mention clears the run."""
     global _quiet_empty
     _quiet_empty = 0 if found_new else _quiet_empty + 1
+
+
+def _active_interval(base: float) -> float:
+    """Spend at most a small burst after activity. Each read still reserves budget."""
+    from kazma_core.x_api.ai_budget import budget_status
+
+    status = budget_status()
+    left = status["limits"]["max_daily_reads"] - status["read_usage"]["calls"]
+    if left < 2 * max(2, _pages_this_poll + 1):
+        return base
+    return min(base, max(60.0, base / 4))
 
 
 def _quiet_interval(base: float) -> float:
@@ -655,11 +668,24 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
     since_id = "" if ignore_cursor else stored_since
     until, top = await asyncio.to_thread(store.unread_mentions, account_id=uid)
     place = (stored_since, until, top)
-    going_on = bool(until) and not ignore_cursor
+    from kazma_core.x_api.qualification import qualification_hold
+
+    # An eligible automatic reply must see opt-outs on later pages first.
+    # Read from the durable cursor again if a previous partial read was interrupted.
+    finish = getattr(cfg, "mode", "") == "auto" and not await asyncio.to_thread(qualification_hold, cfg)
+    going_on = bool(until) and not ignore_cursor and not finish
     pages = 0
     try:
-        tweets, includes, pages, more = await _read_mentions(
-            client, uid, since_id=since_id, until=until if going_on else "")
+        if finish and hasattr(client, "read_mention_pages"):
+            # X can send a token even for a single result. An empty continuation
+            # proves completion. Allow 800 mentions at the fallback size of 25.
+            tweets, includes, pages = await client.read_mention_pages(
+                uid, start_time=_snowflake_start_time(since_id) if since_id else "",
+                max_results=100, max_pages=33, to_the_end=True)
+            more = bool(includes.pop("_kazma_more", False))
+        else:
+            tweets, includes, pages, more = await _read_mentions(
+                client, uid, since_id=since_id, until=until if going_on else "")
         low, high = _reached(tweets, more=more, since=stored_since, until=until, top=top)
         if since_id:
             # start_time is inclusive and second-grained: drop the boundary
@@ -726,6 +752,12 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
 
     facts_by_id, stopped, asking = await asyncio.to_thread(
         _read_people, store, tweets, account_id=uid, handle=my_handle)
+    if finish and until and not unread:
+        # All withdrawals were persisted. Clear only our own unread marker.
+        cleared = (stored_since, "", "")
+        if not await asyncio.to_thread(store.move_mentions, account_id=uid, was=place, to=cleared):
+            return []
+        place = cleared
     read = len(tweets)
     if answers_from:
         results = await asyncio.to_thread(
@@ -737,7 +769,9 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
     from kazma_core.x_api.consent import engages
     from kazma_core.x_api.owner_override import active_override
 
-    override = await asyncio.to_thread(active_override) is not None
+    authorization = await asyncio.to_thread(active_override)
+    override = authorization is not None
+    unrestricted = bool(authorization and authorization.get("unrestricted"))
 
     # Oldest first, so a partial failure leaves the cursor at the last
     # mention actually processed rather than skipping the rest of the batch.
@@ -785,7 +819,7 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
             continue
         # With the owner's override, a stranger's question under Kazma's own
         # post is a summon too; a comment there is not.
-        asks_us = cfg.is_trusted_summoner(summoner) or (override and engages(text, my_handle, reply=True))
+        asks_us = cfg.is_trusted_summoner(summoner) or (override and engages(text, my_handle, reply=True, unrestricted=unrestricted))
 
         replied_id = _parent_id(tweet)
         quoted_id = _ref_id(tweet, "quoted")

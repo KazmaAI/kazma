@@ -217,6 +217,32 @@ class _PublicationStore:
                     if count > cap:
                         raise PublicationPolicyError(f"{label} cap reached ({cap}) in an affected rolling window, including reserved posts.")
 
+    @staticmethod
+    def _duplicate(conn: sqlite3.Connection, tenant_id: str, account_id: str, content_hash: str,
+                   now: float, duplicate_days: int) -> sqlite3.Row | None:
+        return conn.execute(
+            "SELECT id, state, tweet_id, metadata FROM x_operations WHERE tenant_id = ? AND account_id = ? AND text_hash = ? "
+            "AND kind = 'post' AND deleted_at IS NULL AND (state IN ('scheduled', 'deferred', 'sending', 'outcome_unknown', 'awaiting_approval') "
+            "OR (state = 'published' AND published_at >= ?)) LIMIT 1",
+            (tenant_id, account_id, content_hash, now - max(1, duplicate_days) * 86400),
+        ).fetchone()
+
+    def duplicate_post(self, text: str, other_than: str = "") -> dict[str, str]:
+        from kazma_core.x_api.config import get_x_config
+        from kazma_core.x_api.ledger import text_hash
+        from kazma_core.x_api.ownership import x_tenant_id
+
+        cfg = get_x_config()
+        if not getattr(cfg, "account_id", ""):
+            return {}
+        with self._connection() as conn:
+            row = self._duplicate(conn, x_tenant_id(), cfg.account_id, text_hash(text),
+                                  time.time(), cfg.duplicate_window_days)
+        if row and other_than and json.loads(row["metadata"]).get("summon_id") == other_than:
+            # Same interaction: the reservation must refuse a possible prior send.
+            return {}
+        return dict(row) if row else {}
+
     def reserve(self, *, tenant_id: str, account_id: str, credential_revision: str,
                 idempotency_key: str, text: str, reply_to_id: str, due_at: float,
                 max_day: int, max_month: int, duplicate_days: int,
@@ -276,12 +302,7 @@ class _PublicationStore:
                 self._quota(conn, tenant_id=tenant_id, account_id=account_id, due_at=due_at,
                             max_day=max_day, max_month=max_month)
             if kind == "post":
-                duplicate = conn.execute(
-                    "SELECT id, state FROM x_operations WHERE tenant_id = ? AND account_id = ? AND text_hash = ? "
-                    "AND kind = 'post' AND deleted_at IS NULL AND (state IN ('scheduled', 'deferred', 'sending', 'outcome_unknown', 'awaiting_approval') "
-                    "OR (state = 'published' AND published_at >= ?)) LIMIT 1",
-                    (tenant_id, account_id, content_hash, now - max(1, duplicate_days) * 86400),
-                ).fetchone()
+                duplicate = self._duplicate(conn, tenant_id, account_id, content_hash, now, duplicate_days)
                 if duplicate:
                     raise PublicationPolicyError(f"Duplicate commitment {duplicate['id']} ({duplicate['state']}); verify it before any new send.")
                 self._quota(conn, tenant_id=tenant_id, account_id=account_id, due_at=due_at, max_day=max_day, max_month=max_month)
@@ -326,6 +347,14 @@ class _PublicationStore:
             for end in times:
                 if due_at <= end < due_at + 86400 and bisect.bisect_right(times, end) - bisect.bisect_right(times, end - 86400) > cap:
                     raise PublicationPolicyError(f"{label} cap reached ({cap}), including reply reservations.")
+        if metadata.get("thread_person") and metadata.get("thread_root") and not metadata.get("approval_actor"):
+            replies = sum(meta.get("thread_person") == metadata["thread_person"]
+                          and meta.get("thread_root") == metadata["thread_root"] and abs(at - due_at) < 3600
+                          for at, meta in prior)
+            if replies >= 5:
+                from kazma_core.x_api.governance import REASONS
+
+                raise PublicationPolicyError(REASONS["thread_limit"])
         cooldown = limits.get("cooldown", 0)
         if cooldown and metadata.get("reply_conversation") and not metadata.get("operator_summon"):
             if any(meta.get("reply_conversation") == metadata["reply_conversation"] and abs(at - due_at) < cooldown for at, meta in prior):

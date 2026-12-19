@@ -160,6 +160,16 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             assert t("settings.xt.override.label", language) in label
             assert not switch.is_checked()
 
+            assert t("settings.xt.hold.stops", language) in page.locator("#settings-root").inner_text()
+            interval = page.locator("#xr-poll")
+            previous = interval.input_value()
+            interval.fill("901")
+            page.evaluate("() => { void window.kazmaBeforeNavigate(); }")
+            leave = page.locator(_DIALOG)
+            leave.wait_for(state="visible")
+            assert t("settings.xt.hold.leave", language) in leave.inner_text()
+            leave.locator("button", has_text=t("common.cancel", language)).click()
+            interval.fill(previous)
             # The switch opens Kazma's own dialog, saying plainly what changes.
             assert asks_first(page) == []
             dialog = page.locator(_DIALOG)
@@ -207,6 +217,18 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             assert t("settings.xt.override.banner", language) in banner.inner_text()
             assert banner.locator("a").get_attribute("href") == "/settings?tab=x#xr-owner-override"
             _shot(page, f"x-override-banner-{language}")
+
+            _open_x_settings(page, language)
+            page.locator("#xr-unrestricted + .toggle-slider").click()
+            dialog.wait_for(state="visible")
+            assert t("settings.xt.unrestricted_limits", language) in dialog.inner_text()
+            assert not _stored().get("unrestricted")
+            with page.expect_response("**/api/x/reply/owner-override") as response:
+                dialog.locator("button", has_text=t("settings.xt.override.confirm_yes", language)).click()
+            assert response.value.ok and _stored()["unrestricted"]
+            _by_sidebar(page, "/x")
+            banner.wait_for(state="visible")
+            assert t("settings.xt.unrestricted", language) in banner.inner_text()
 
             # Control: a switch that skips its dialog is found by the same check.
             _turned_off()

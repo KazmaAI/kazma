@@ -194,6 +194,34 @@ async function runSaves(patch, only, refuse) {
   ok("negative control: the old kazmaSave check reports a refused write as saved",
     Object.values(old).some((r) => r.calledServer && r.successes.length > 0));
 
+  // PR 307's review, 2026-12-19: a line meant for the X override landed in
+  // the MCP switch, so a server that did not start was reported as
+  // "secondLevel is not defined" instead of its own reason.
+  async function toggles(patch) {
+    const seen = [];
+    for (const enabled of [true, false]) {
+      const page = load(patch);
+      page.sb.kazmaSave = async () => ({ status: "ok", error: "port 7001 is in use" });
+      const app = page.sb.settingsApp();
+      let reloads = 0;
+      app.loadMcpServers = async () => { reloads += 1; };
+      await app.toggleMcpServer("files", enabled);
+      seen.push({ enabled, reloads, toasts: page.toasts });
+    }
+    return seen;
+  }
+  const saysWhy = (r) => r.toasts.length === 1 && r.toasts[0].type === "warning" &&
+    r.toasts[0].msg.includes("files") && r.toasts[0].msg.includes("port 7001 is in use") && r.reloads === 1;
+  for (const r of await toggles()) {
+    ok("an MCP server that does not " + (r.enabled ? "start" : "stop") + " says why", saysWhy(r), JSON.stringify(r));
+  }
+  const stray = await toggles({
+    file: "settings_integrations.js",
+    from: "if (body && body.error) {",
+    to: "if (body && body.error) { if (secondLevel) return;",
+  });
+  ok("negative control: the stray line in the MCP switch is caught", !stray.some(saysWhy), JSON.stringify(stray));
+
   if (fail) {
     console.error(fail + " failure(s)");
     process.exit(1);

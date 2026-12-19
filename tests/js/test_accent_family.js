@@ -143,6 +143,9 @@ function settingsPage(patch, appearanceAnswer) {
   const saved = [];
   const sb = { console, setTimeout, clearTimeout, setInterval, clearInterval, URL, URLSearchParams, Promise };
   sb.window = sb;
+  // What every browser has: init() guards unsaved edits with beforeunload.
+  sb.addEventListener = () => {};
+  sb.removeEventListener = () => {};
   sb.globalThis = sb;
   sb.showToast = () => {};
   sb.kazmaT = (key, en) => en;

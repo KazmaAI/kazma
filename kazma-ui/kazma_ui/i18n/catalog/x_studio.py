@@ -392,6 +392,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "x_studio.compose_reply": {"en": "Reply", "ar": "رد"},
     "x_studio.new_post": {"en": "New post", "ar": "منشور جديد"},
     "x_studio.controls": {"en": "Publishing controls", "ar": "ضوابط النشر"},
+    "x_studio.danger": {"en": "Someone may be in danger. Review their words before drafting.",
+                        "ar": "قد يكون شخص في خطر. راجع كلامه قبل كتابة الرد."},
+    "x_studio.danger_open": {"en": "Open on X", "ar": "افتح في إكس"},
+    "x_studio.danger_clear": {"en": "No danger, write a reply", "ar": "لا خطر، اكتبي ردًا"},
     "x_studio.case_safety": {"en": "Safety concern", "ar": "مخاوف تتعلق بالسلامة"},
     "x_studio.case_privacy": {"en": "Privacy incident", "ar": "مشكلة خصوصية"},
     "x_studio.case_data_loss": {"en": "Possible data loss", "ar": "احتمال فقدان بيانات"},
@@ -467,6 +471,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "x_studio.pause_all": {"en": "Pause all X writes", "ar": "إيقاف كل إجراءات الكتابة على إكس"},
     # The owner's override of the release qualification (x_api.owner_override):
     # the banner's link, and the mark on a reply it released.
+    "x_studio.duplicate_reply": {"en": "Already used or reserved. Edit before approval.", "ar": "سبق استخدام الرد أو حجزه. عدّله قبل الموافقة."},
+    "x_studio.post_anyway": {"en": "Post anyway", "ar": "النشر على أي حال"},
+    "x_studio.edit_reply": {"en": "Edit reply", "ar": "تعديل الرد"},
     "x_studio.override_turn_off": {"en": "Turn it off in Settings → X", "ar": "أوقفه من الإعدادات → إكس"},
     "x_studio.owner_override": {"en": "owner override", "ar": "تجاوز المالك"},
     "x_studio.writes_paused": {"en": "All X writes paused", "ar": "كل إجراءات الكتابة على إكس متوقفة"},
@@ -657,9 +664,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "الكتابات فقط",
         "en": "writes only",
     },
+    "x_studio.last_check": {"en": "Last checked", "ar": "آخر فحص"},
+    "x_studio.next_check": {"en": "Next check", "ar": "الفحص التالي"},
+    "x_studio.check_now": {"en": "Check now", "ar": "افحص الآن"},
     "x_studio.conv_refresh_hint": {
-        "ar": "التحديث يجلب الإشارات من X، أما إعادة تحميل الصفحة فتعيد قراءة السجل المحلي فقط.",
-        "en": "Refresh fetches mentions from X. A page reload only rereads the local log.",
+        "ar": "«افحص الآن» يجلب الإشارات من X، أما إعادة تحميل الصفحة فتعيد قراءة السجل المحلي فقط.",
+        "en": "Check now fetches mentions from X. A page reload only rereads the local log.",
     },
     "x_studio.conv_empty": {
         "ar": "لا استدعاءات بعد. أشر إلى الحساب مع رمز تعبيري يحدد النبرة (😂 سخرية، 🤬 غضب، 🙄 جفاف، ❤️ دعم) —",

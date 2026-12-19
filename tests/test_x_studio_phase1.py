@@ -270,3 +270,10 @@ def test_arabic_miss_follows_the_mention():
 
     assert informative_miss_line("When does Harbor open?") == "The answer is not in the selected notes."
     assert informative_miss_line("متى يفتح المرفأ؟") == "الجواب ليس في الملاحظات المحددة."
+
+
+@pytest.fixture(autouse=True)
+def _incoming_model(monkeypatch):
+    from tests._x_world import recorded_safe
+
+    monkeypatch.setattr("kazma_core.x_api.verification._judge_source", recorded_safe)

@@ -257,3 +257,10 @@ async def test_failed_stance_cannot_become_a_successful_preview(side, draft, mon
     subject = Subject(id="coffee", match=("coffee",), side=side)
     result = await preview_reply(parent_text="coffee sourcing", subject_id="coffee", cfg=replace(get_reply_config(), subjects=(subject,), use_knowledge=False))
     assert not result.ok and result.action == "failed" and "stance" in result.reason
+
+
+@pytest.fixture(autouse=True)
+def _incoming_model(monkeypatch):
+    from tests._x_world import recorded_safe
+
+    monkeypatch.setattr("kazma_core.x_api.verification._judge_source", recorded_safe)

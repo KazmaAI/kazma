@@ -133,9 +133,11 @@
   </div>
 
   {# Shown only while a reply really goes out by itself (x_reply_api ``automatic``). #}
+  {% with holds='qualification?.reply_holds' %}{% include 'components/x_reply_holds.html' %}{% endwith %}
   <div id="xs-owner-override" class="notice tone-warning xs-warn" role="status" x-show="qualification?.automatic && qualification?.owner_override?.active" x-cloak>
     <span class="ki" aria-hidden="true" x-html="KazmaIcons.get('alert')"></span>
-    <strong>{{ t('settings.xt.override.banner') }}</strong>
+    <strong x-show="qualification?.owner_override?.unrestricted">{{ t('settings.xt.unrestricted') }}</strong>
+    <strong x-show="!qualification?.owner_override?.unrestricted">{{ t('settings.xt.override.banner') }}</strong>
     <a href="/settings?tab=x#xr-owner-override" style="color:var(--accent-light);margin-inline-start:.5rem;">{{ t('x_studio.override_turn_off') }}</a>
   </div>
 
@@ -172,7 +174,7 @@
   {% if (install_settings_here is not defined or install_settings_here()) %}
   <p role="alert" class="notice tone-warning" x-show="controlsError" translate="no" :dir="textDir(controlsError)" x-text="controlsError" x-cloak></p>
   <template x-if="controls">
-    <section class="card xs-card">
+    <section id="xs-controls" class="card xs-card">
       <h2>{{ t('x_studio.controls') }}</h2>
       <p class="xs-meta">{{ t('x_studio.controls_confirm') }}</p>
       <fieldset :disabled="controlsBusy">
@@ -875,8 +877,13 @@
   <div id="xs-panel-conversations" role="tabpanel" aria-labelledby="xs-tab-conversations" class="card xs-card" x-show="tab === 'conversations'" x-cloak>
     <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;">
       <h2 style="margin:0;">{{ t('x_studio.tab_conversations') }}</h2>
+      <span class="xs-meta">{{ t('x_studio.last_check') }}
+        <bdi x-text="convWhen(Math.max(manualCheck, health?.loops?.mentions?.last_success_at || 0)) || '—'"></bdi>
+        · {{ t('x_studio.next_check') }}
+        <bdi x-text="nextMentionCheck()"></bdi>
+      </span>
       <button class="btn btn-secondary btn-sm" @click="loadConversations({poll: true})"
-              :disabled="convLoading" x-text="convLoading ? '…' : t('x_studio.refresh')"></button>
+              :disabled="convLoading" x-text="convLoading ? '…' : t('x_studio.check_now')"></button>
     </div>
 
     <p style="font-size:.76rem;color:var(--text-muted);margin:.4rem 0 0;">
@@ -964,7 +971,16 @@
         </div>
         <template x-if="c.escalation">
           <div class="notice tone-warning">
-            <strong x-text="t('x_studio.case_' + c.escalation.category)"></strong>
+            <template x-if="c.danger_id">
+              <div>
+                <strong>{{ t('x_studio.danger') }}</strong>
+                <a class="btn btn-secondary btn-sm" :href="'https://x.com/i/web/status/' + c.danger_id"
+                   target="_blank" rel="noopener noreferrer">{{ t('x_studio.danger_open') }}</a>
+                <button type="button" class="btn btn-secondary btn-sm" :disabled="!!convBusy"
+                        @click="convAction('clear', c)">{{ t('x_studio.danger_clear') }}</button>
+              </div>
+            </template>
+            <strong x-show="!c.danger_id" x-text="t('x_studio.case_' + c.escalation.category)"></strong>
             <span x-text="t('x_studio.case_' + c.escalation.priority)"></span>
             <bdi translate="no" x-text="c.escalation.owner"></bdi>
             <span x-show="c.escalation.state !== 'resolved'" x-cloak>
@@ -999,6 +1015,16 @@
           </div>
         </template>
         <p class="xs-meta" x-show="c.opt_out && c.opt_out.state === 'lifted'" x-text="optOutLifted(c)" x-cloak></p>
+        <template x-if="c.can_approve">
+          <div>
+          {% with holds='qualification?.reply_holds' %}{% include 'components/x_reply_holds.html' %}{% endwith %}
+          <p x-show="c.duplicate" class="notice tone-warning">{{ t('x_studio.duplicate_reply') }}
+            <a x-show="c.duplicate_url" :href="c.duplicate_url" target="_blank" rel="noopener">{{ t('x_studio.open_on_x') }}</a>
+          </p>
+          <textarea class="form-input" dir="auto" aria-label="{{ t('x_studio.edit_reply') }}"
+                    :value="c.reply" @input="c.edited = $event.target.value"></textarea>
+          </div>
+        </template>
         <div class="xs-turn" x-show="!c.escalation && !c.reply && c.reason" x-cloak>
           <span class="who">{{ t('x_studio.kazma_no_reply') }}</span>
           <span class="what" translate="no" style="color:var(--text-muted);" translate="no" :dir="textDir(c.reason)" x-text="c.reason"></span>
@@ -1014,7 +1040,8 @@
                   :title="check.reason" x-text="t('x_studio.check_' + check.check) + ': ' + t('x_studio.verdict_' + check.verdict)"></span>
           </template>
           <span class="badge xs-pill" :class="c.status === 'failed' ? 'badge-danger' : 'badge-neutral'" x-text="tOr('x_studio.status_' + c.status, c.status)"></span>
-          <span class="badge badge-warning xs-pill" x-show="c.owner_override" x-cloak>{{ t('x_studio.owner_override') }}</span>
+          <span class="badge badge-warning xs-pill" x-show="c.unrestricted" x-cloak>{{ t('settings.xt.unrestricted') }}</span>
+          <span class="badge badge-warning xs-pill" x-show="c.owner_override && !c.unrestricted" x-cloak>{{ t('x_studio.owner_override') }}</span>
           <span x-show="c.subject" x-cloak translate="no" x-text="c.subject"></span>
           <span x-text="convWhen(c.at)"></span>
           <a x-show="c.url" x-cloak :href="c.url" target="_blank" rel="noopener"
@@ -1022,9 +1049,12 @@
           <span class="xs-actions" style="margin-inline-start:auto;max-width:100%;">
             <button class="btn btn-secondary btn-sm" @click="loadHistory(c)" :aria-expanded="!!c.historyOpen">{{ t('x_studio.history') }}</button>
             <button class="btn btn-primary btn-sm"
-                    x-show="c.can_approve" x-cloak
-                    :disabled="convBusy === c.summon_id || !!c.issue"
+                    x-show="c.can_approve && (!c.final_safety || (c.edited !== undefined && c.edited !== c.reply))" x-cloak
+                    :disabled="convBusy === c.summon_id || !!c.issue || (!!c.duplicate && (!c.edited || c.edited.trim() === c.reply))"
                     @click="convAction('approve', c)">{{ t('common.approve') }}</button>
+            <button type="button" class="btn btn-danger btn-sm"
+                    x-show="c.can_approve && c.final_safety && (c.edited === undefined || c.edited === c.reply)" x-cloak
+                    :disabled="convBusy === c.summon_id" @click="convAction('approve', c, true)">{{ t('x_studio.post_anyway') }}</button>
             <select class="form-select" style="width:auto;max-width:100%" x-show="!c.escalation && c.status === 'awaiting_approval'" x-cloak
                     x-model="c.issue" :disabled="convBusy === c.summon_id" aria-label="{{ t('x_studio.issue_optional') }}">
               <option value="">{{ t('x_studio.issue_optional') }}</option>

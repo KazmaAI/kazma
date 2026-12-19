@@ -19,6 +19,8 @@ summon per iteration — is slow, rate-capped, and irreversible.
 
 from __future__ import annotations
 
+from kazma_core.x_api.owner_override import reply_limit
+
 import asyncio
 import logging
 import time
@@ -81,6 +83,9 @@ class _OwnerOverrideBody(BaseModel):
 
     enabled: StrictBool
     confirm: StrictBool = False
+    unrestricted: StrictBool = False
+    clear_filters_at: int | None = Field(default=None, ge=0, strict=True)
+    unrestricted_version: str = Field(default="", max_length=64)
     acknowledgement: str = Field(default="", max_length=64)
 
 
@@ -183,6 +188,15 @@ class SummonIdBody(BaseModel):
     approval_token: str = Field(default="", max_length=64)
 
 
+class _RetryBody(SummonIdBody):
+    no_danger: StrictBool = False
+
+
+class _ApproveBody(SummonIdBody):
+    post_anyway: StrictBool = False
+    edited: str | None = Field(default=None, max_length=25000)
+
+
 class _DenyBody(SummonIdBody):
     issue: ReviewIssue = ""
 
@@ -200,6 +214,7 @@ class PreviewBody(BaseModel):
     ai: _XAISelectionBody | None = Field(default=None)
     reply_style: dict[str, Any] | None = Field(default=None)
     compare_saved: StrictBool = False
+    danger_only: StrictBool = False
 
 
 async def _csrf(request: Request) -> None:
@@ -231,11 +246,15 @@ def _tenant_keyed(items: list[tuple[str, Any, str]]) -> list[tuple[str, Any, str
 
 def _validate_subjects(subjects: list[SubjectBody]) -> list[str]:
     """Use the same versioned validator as runtime loading."""
-    from kazma_core.x_api.subject_policy import normalize_cards
+    from kazma_core.x_api.subject_policy import AliasConflict, normalize_cards
+    from kazma_ui.i18n import current_language, t
 
-    return list(normalize_cards(
+    _, problems = normalize_cards(
         [subject.model_dump(by_alias=True) for subject in subjects], reject_catchall=True,
-    )[1])
+    )
+    return [t("settings.xt.alias_conflict", current_language(), alias=issue.alias,
+              first=issue.other, second=issue.subject) if isinstance(issue, AliasConflict) else issue
+            for issue in problems]
 
 
 @protected_router.post("/policy/validate", dependencies=[Depends(_csrf)])
@@ -249,6 +268,73 @@ def _validate_policy_document(body: _PolicyDocumentBody) -> JSONResponse:
         return JSONResponse({"ok": False, "error": "Fix these first.", "problems": problems}, status_code=400)
     cards, _ = normalize_cards([subject.model_dump(by_alias=True) for subject in subjects])
     return JSONResponse({"ok": True, "subjects": cards, "mode": "draft", "staged": True})
+
+
+def _reply_holds(cfg, xcfg, override: bool) -> list[dict[str, str]]:
+    """All concurrent account holds, with stable destinations shared by both pages."""
+    from kazma_core.x_api.ai_budget import budget_status
+    from kazma_core.x_api.governance import _window, load_policy
+    from kazma_core.x_api.ledger import get_ledger
+    from kazma_core.x_api.qualification import _evaluation_hold_code
+    from kazma_core.x_api.reply_store import get_reply_store
+    from kazma_core.x_api.stance import _killed
+
+    rows = []
+    policy = load_policy()
+    settings = "/settings?tab=x#"
+    controls = "/x#xs-controls"
+
+    def add(code: str, url: str, subject: str = "") -> None:
+        rows.append({"key": "settings.xt.hold." + code, "url": url, "subject": subject})
+
+    if not cfg.enabled or cfg.mode != "auto":
+        add("mode", settings + "xr-mode")
+    if cfg.config_errors:
+        add("configuration", settings + "xr-subjects-section")
+    if cfg.summoner_policy != "anyone":
+        add("allowlist" if cfg.summoners else "summoners", settings + "xr-policy")
+    if cfg.trigger:
+        add("trigger", settings + "xr-trigger", cfg.trigger)
+    if cfg.can_draft() and not _poller_running():
+        add("poller", settings + "xr-poll")
+    if _killed() or not xcfg.can_post() or not xcfg.account_id:
+        add("account", settings + "x-account-api-key")
+    if not cfg.stance_check:
+        add("stance_check_off", settings + "xr-check")
+    if not override:
+        if cfg.job_limit != "qualified":
+            add("job_draft", settings + "xr-active-job")
+        if evaluation := _evaluation_hold_code(cfg):
+            add(evaluation, "/x?tab=datasets")
+        if not xcfg.account_id or policy.permission_account != xcfg.account_id or not policy.disclosure_confirmed:
+            add("permission_missing", controls)
+    if policy.pause_all:
+        add("all", controls)
+    if policy.pause_auto:
+        add("auto", controls)
+    if policy.level != "normal":
+        add("publishing_paused", "/x#xs-level")
+    now = time.time()
+    if _window(policy, now):
+        add("hours", controls)
+    for index, subject in enumerate(cfg.subjects):
+        if not subject.allow_draft or (not subject.allow_auto and not override):
+            add("subject", settings + f"xr-allow-{index}", subject.target or subject.id)
+        if subject.id in policy.paused_subjects:
+            add("paused", controls, subject.target or subject.id)
+    if cfg.max_replies_per_day and get_reply_store().posted_since(now - 86400) >= cfg.max_replies_per_day:
+        add("daily", settings + "xr-day")
+    ledger = get_ledger()
+    if (ledger.count_since(now - 86400) >= xcfg.max_posts_per_day
+            or ledger.count_since(now - 30 * 86400) >= xcfg.max_posts_per_month):
+        add("posts", settings + "x-max-day")
+    budget = budget_status()
+    if budget["read_usage"].get("calls", 0) >= budget["limits"]["max_daily_reads"]:
+        add("reads", settings + "xr-poll")
+    if (budget["usage"]["calls"] >= budget["limits"]["max_daily_calls"]
+            or budget["usage"]["reserved_output_tokens"] >= budget["limits"]["max_daily_output_tokens"]):
+        add("models", "/x?tab=insights")
+    return rows
 
 
 def _payload() -> dict[str, Any]:
@@ -269,6 +355,7 @@ def _payload() -> dict[str, Any]:
         ai_options = model_options()
         hold_code, waived_code = qualification_decision(cfg)
         owner_override = override_state()
+        reply_holds = _reply_holds(cfg, xcfg, owner_override["active"])
         if not hold_code:
             from kazma_core.x_api.governance import Action, hold_reason, load_policy
 
@@ -286,6 +373,7 @@ def _payload() -> dict[str, Any]:
 
     return {
         "ok": True,
+        "reply_holds": reply_holds,
         "settings_revision": settings_revision,
         "enabled": cfg.enabled,
         "mode": cfg.mode,
@@ -303,6 +391,7 @@ def _payload() -> dict[str, Any]:
         "auto_owner_override": waived_code,
         "summoners": list(cfg.summoners),
         "trigger": cfg.trigger,
+        "saved_filters": {"trigger": cfg.trigger, "allowlist": cfg.summoner_policy != "anyone"},
         "max_replies_per_day": cfg.max_replies_per_day,
         "max_replies_per_target_per_day": cfg.max_replies_per_target_per_day,
         "cooldown_per_thread_s": cfg.cooldown_per_thread_s,
@@ -480,11 +569,17 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
         people = {r.summon_id: recipient_facts(r).get("recipient", "") for r in rows}
         opt_outs = get_reply_store().opt_outs(set(people.values()) - {""})
         may_lift = _may_lift(request)
+        from kazma_core.x_api.publication_store import get_publication_store
+
         out = []
         for r in rows:
             can_approve = bool(r.draft_text) and (r.status == "awaiting_approval" or
                                                   (r.status == "failed" and r.publish_outcome in ("rejected", "not_sent")))
+            duplicate = get_publication_store().duplicate_post(r.draft_text) if can_approve else {}
+            original = str(duplicate.get("tweet_id") or "")
             out.append({
+                "duplicate": bool(duplicate),
+                "duplicate_url": f"https://x.com/i/web/status/{original}" if original.isdigit() else "",
                 "summon_id": r.summon_id,
                 # Said again when Approve is pressed: the draft may have waited.
                 "notice": source_age_notice(r.decision) if can_approve else {},
@@ -503,10 +598,12 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
                 "reply": r.draft_text,
                 "status": r.status,
                 "can_approve": can_approve,
+                "final_safety": r.decision.get("final_safety"),
                 "can_retry": not r.decision.get("escalation") and (
                     r.status in ("skipped", "failed", "awaiting_approval", "retry_pending") or
                     (r.status == "drafting" and r.updated_at < time.time() - 600)),
                 "escalation": r.decision.get("escalation"),
+                "danger_id": r.danger_id,
                 "needs_reconciliation": r.status in ("sending", "outcome_unknown"),
                 "can_archive": r.can_archive,
                 "subject": r.subject_id,
@@ -514,6 +611,7 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
                 "checks": r.decision.get("checks", []),
                 # Released for automatic publishing by the owner's override,
                 # not by an evaluation: the row says "owner override".
+                "unrestricted": (r.decision.get("owner_override") or {}).get("unrestricted") is True,
                 "owner_override": isinstance(r.decision.get("owner_override"), dict),
                 "effective_policy": r.decision.get("effective_policy", {}),
                 "context": r.decision.get("context", {}),
@@ -700,7 +798,7 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
             ("connectors.x.reply.trigger", body.trigger.strip(), _CATEGORY),
             (
                 "connectors.x.reply.max_replies_per_day",
-                max(0, min(50, int(body.max_replies_per_day))),
+                max(0, min(await asyncio.to_thread(reply_limit), int(body.max_replies_per_day))),
                 _CATEGORY,
             ),
             (
@@ -959,7 +1057,7 @@ async def x_reply_poll() -> JSONResponse:
             )
         else:
             msg = f"Polled {n} mention(s): {acted} new, {n - acted} already handled or skipped."
-        return JSONResponse({"ok": True, "rows": rows, "count": n, "message": msg})
+        return JSONResponse({"ok": True, "rows": rows, "count": n, "message": msg, "checked_at": time.time()})
     except XApiError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
     except Exception as exc:  # noqa: BLE001
@@ -1044,7 +1142,7 @@ def x_reply_handoff(body: _HandoffBody, request: Request) -> JSONResponse:
 
 
 @protected_router.post("/approve", dependencies=[Depends(_csrf)])
-async def x_reply_approve(body: SummonIdBody, request: Request) -> JSONResponse:
+async def x_reply_approve(body: _ApproveBody, request: Request) -> JSONResponse:
     from kazma_ui.x_api import own_click_denied
 
     denied = await asyncio.to_thread(own_click_denied)
@@ -1058,7 +1156,8 @@ async def x_reply_approve(body: SummonIdBody, request: Request) -> JSONResponse:
         from kazma_core.x_api.reply import approve_summon
 
         with tenant_scope(await asyncio.to_thread(x_tenant_id)):
-            result = await approve_summon(sid, approval_token=body.approval_token, actor=await asyncio.to_thread(_actor, request))
+            result = await approve_summon(sid, approval_token=body.approval_token, edited=body.edited, post_anyway=body.post_anyway,
+                                          actor=await asyncio.to_thread(_actor, request))
         status = 200 if result.ok or result.action == "skipped" else 400
         return JSONResponse(_summon_payload(result), status_code=status)
     except Exception as exc:  # noqa: BLE001
@@ -1106,7 +1205,7 @@ async def x_reply_deny(body: _DenyBody, request: Request) -> JSONResponse:
 
 
 @protected_router.post("/retry", dependencies=[Depends(_csrf)])
-async def x_reply_retry(body: SummonIdBody, request: Request) -> JSONResponse:
+async def x_reply_retry(body: _RetryBody, request: Request) -> JSONResponse:
     """Re-run a skipped/failed/held summon against current config."""
     sid = (body.summon_id or "").strip()
     if not sid:
@@ -1116,7 +1215,17 @@ async def x_reply_retry(body: SummonIdBody, request: Request) -> JSONResponse:
         from kazma_core.x_api.reply import retry_summon
 
         with tenant_scope(await asyncio.to_thread(x_tenant_id)):
-            result = await retry_summon(sid, actor=await asyncio.to_thread(_actor, request))
+            if body.no_danger:
+                from kazma_ui.auth import require_admin
+
+                denied = await asyncio.to_thread(require_admin, request)
+                if denied is not None:
+                    return denied
+            # Only clearing a danger case is bound to the revision shown: the
+            # page sends it for every row, and a skipped or failed one has none to approve.
+            result = await retry_summon(sid, actor=await asyncio.to_thread(_actor, request),
+                                        approval_token=body.approval_token if body.no_danger else "",
+                                        no_danger=body.no_danger)
         status = 200 if result.ok or result.action in ("skipped", "awaiting_approval", "posted") else 400
         # failed drafts still 200 — the operator needs the reason, not a 400
         if result.action == "failed":
@@ -1174,6 +1283,7 @@ async def x_reply_preview(body: PreviewBody) -> JSONResponse:
             # Unsaved model selection is tested without activating it.
             async with x_model_scope(body.ai.model_dump(exclude_unset=True) if body.ai else None):
                 result = await preview_reply(
+                    danger_only=body.danger_only,
                     parent_text=text,
                     parent_handle=(body.parent_handle or "").strip().lstrip("@"),
                     subject_id=(body.subject_id or "").strip(),
@@ -1182,9 +1292,9 @@ async def x_reply_preview(body: PreviewBody) -> JSONResponse:
                     cfg=cfg,
                 )
             original = None
-            if body.compare_saved:
+            if body.compare_saved and not body.danger_only and result.danger in ("", "no danger"):
                 async with x_model_scope():
-                    original = await preview_reply(parent_text=text,
+                    original = await preview_reply(parent_text=text, _checked_text=text,
                                                    parent_handle=(body.parent_handle or "").strip().lstrip("@"),
                                                    subject_id=override.id if override and saved_cfg.subject_by_id(override.id) else "",
                                                    cfg=saved_cfg)
@@ -1236,7 +1346,7 @@ def x_qualification_status() -> JSONResponse:
     shown = _payload()
     # Whether a reply can go out by itself now: the page never says "on" while one is held.
     automatic = shown["mode"] == "auto" and shown["live_reason_code"] in ("live", "voice_only")
-    return JSONResponse({"ok": True, **qualification_status(), "automatic": automatic})
+    return JSONResponse({"ok": True, **qualification_status(), "automatic": automatic, "reply_holds": shown["reply_holds"]})
 
 
 @protected_router.put("/qualification", dependencies=[Depends(_csrf)])
@@ -1269,20 +1379,22 @@ def x_reply_owner_override(body: _OwnerOverrideBody, request: Request) -> JSONRe
     from kazma_core.errors import refusal_message
     from kazma_core.tenant_context import tenant_scope
     from kazma_core.x_api.governance import unreadable_errors
-    from kazma_core.x_api.owner_override import ACKNOWLEDGEMENT_VERSION, OverrideRefused, set_override
+    from kazma_core.x_api.owner_override import ACKNOWLEDGEMENT_VERSION, UNRESTRICTED_VERSION, OverrideRefused, set_override
     from kazma_ui.auth import require_admin
 
     refused = require_admin(request)
     if refused is not None:
         return refused
-    if body.enabled and (body.confirm is not True or body.acknowledgement != ACKNOWLEDGEMENT_VERSION):
+    if body.enabled and (body.confirm is not True or body.acknowledgement != ACKNOWLEDGEMENT_VERSION
+                         or (body.unrestricted and body.unrestricted_version != UNRESTRICTED_VERSION)):
         return JSONResponse({"ok": False, "code": "confirm_required",
                              "error": "Read and confirm the override's warning on the X settings page first."},
                             status_code=400)
     actor = _actor(request)
     try:
         with tenant_scope(x_tenant_id()):
-            set_override(enabled=body.enabled, actor=actor)
+            set_override(enabled=body.enabled, actor=actor, unrestricted=body.unrestricted,
+                         clear_filters_at=body.clear_filters_at)
     except OverrideRefused as exc:
         return JSONResponse({"ok": False, "code": exc.code, "error": refusal_message(exc)}, status_code=409)
     except unreadable_errors() as exc:  # the settings store could not be written: nothing changed
@@ -1295,5 +1407,5 @@ def x_reply_owner_override(body: _OwnerOverrideBody, request: Request) -> JSONRe
         logger.warning("[x_reply_api] the override was saved; its new hold could not be read", exc_info=True)
         return JSONResponse({"ok": True})
     return JSONResponse({"ok": True, **{field: payload[field] for field in (
-        "owner_override", "auto_owner_override", "auto_qualification_hold", "auto_qualification_hold_code",
+        "saved_filters", "settings_revision", "reply_holds", "owner_override", "auto_owner_override", "auto_qualification_hold", "auto_qualification_hold_code",
         "live_reason", "live_reason_code", "live_reason_values")}})

@@ -17,6 +17,7 @@ from kazma_core.x_api.ownership import x_config_key
 logger = logging.getLogger(__name__)
 
 CONTROL_KEY = "connectors.x.governance"
+RULES_VERSION = "2026-12-19"
 _CLOCK = r"^([01][0-9]|2[0-3]):[0-5][0-9]$"
 
 
@@ -70,6 +71,7 @@ class Policy(Controls):
     revision: int = Field(default=0, ge=0)
     review_before: float = Field(default=0, ge=0)
     permission_account: str = Field(default="", pattern=r"^[0-9]{0,20}$")
+    rules_version: str = Field(default=RULES_VERSION, max_length=64)
     permission_at: float = Field(default=0, ge=0)
     disclosure_confirmed: bool = False
 
@@ -96,11 +98,21 @@ def unreadable_errors() -> tuple[type[BaseException], ...]:
     return (*store_errors(), LookupError, AttributeError, ArithmeticError)
 
 
+def _saved_policy(raw: Any) -> Policy:
+    if raw is None:
+        return Policy()
+    policy = Policy.model_validate(raw)
+    if policy.permission_account and raw.get("rules_version") != RULES_VERSION:
+        return policy.model_copy(update={"permission_account": "", "permission_at": 0.0,
+                                         "disclosure_confirmed": False, "rules_version": ""})
+    return policy
+
+
 def load_policy() -> Policy:
     from kazma_core.config_store import get_config_store
 
     raw = get_config_store().get(x_config_key(CONTROL_KEY))
-    return Policy() if raw is None else Policy.model_validate(raw)
+    return _saved_policy(raw)
 
 
 def save_policy(controls: Controls, *, expected_revision: int, permission_account: str | None = None,
@@ -120,7 +132,7 @@ def save_policy(controls: Controls, *, expected_revision: int, permission_accoun
         raise PolicyConflict("Verify the X account and disclosure before confirming permission.")
 
     def update(raw: Any) -> dict[str, Any]:
-        previous = Policy() if raw is None else Policy.model_validate(raw)
+        previous = _saved_policy(raw)
         if previous.revision != expected_revision:
             raise PolicyConflict("X controls changed. Refresh before saving.")
         if previous.history_days != controls.history_days and confirm_history_days != controls.history_days:
@@ -141,7 +153,7 @@ def save_policy(controls: Controls, *, expected_revision: int, permission_accoun
         account = previous.permission_account if permission_account is None else permission_account
         stamp = previous.permission_at if account == previous.permission_account else (time.time() if account else 0)
         return Policy(**controls.model_dump(), revision=previous.revision + 1, review_before=cutoff,
-                      permission_account=account, permission_at=stamp,
+                      permission_account=account, permission_at=stamp, rules_version=RULES_VERSION if account else "",
                       disclosure_confirmed=bool(account)).model_dump()
 
     saved = get_config_store().atomic_update(x_config_key(CONTROL_KEY), update, category="connectors")
@@ -205,7 +217,35 @@ def decide(policy: Policy, action: Action, *, now: float) -> str:
     return ""
 
 
+REVIEW_ACTIONS = {
+    "write": "Draft · اكتبي ردًا",
+    "clear": "No danger, write a reply · لا خطر، اكتبي ردًا",
+    "open": "Open on X · افتح في إكس",
+    "approve": "Approve · موافقة",
+    "deny": "Deny · رفض",
+    "retry": "Retry · إعادة",
+    "review": "Review X reply · مراجعة رد إكس",
+    "posted": "Posted · نُشر الرد",
+    "denied": "Denied · رُفض الرد",
+    "retry_done": "New draft ready · المسودة الجديدة جاهزة",
+    "stale": "Review the latest card · راجع أحدث بطاقة",
+}
+
+
 _WORDS = {
+    "danger": ("Someone may be in danger. Review their words before drafting.",
+               "قد يكون شخص في خطر. راجع كلامه قبل كتابة الرد."),
+    "different_reply": ("Enter a different reply.", "اكتب ردًا مختلفًا."),
+    "duplicate_reply": ("Already used. Edit before approval.", "سبق استخدام الرد. عدّله قبل الموافقة."),
+    "thread_limit": ("Five replies in this thread in one hour.", "خمسة ردود في هذا الحوار خلال ساعة."),
+    "safety_unavailable": ("Safety check unavailable.", "تعذّر فحص السلامة."),
+    "draft_mode": ("This reply was requested in draft mode.", "طُلب هذا الرد في وضع المسودات."),
+    "final_review": ("Safety could not clear this text. Edit it or review before posting anyway.",
+                     "لم يجتز الرد فحص السلامة. عدّله أو راجعه قبل النشر على أي حال."),
+    "final_changed": ("The reply changed. Review it again.", "تغيّر الرد. راجعه مرة أخرى."),
+    "harm": ("Threat or wish of harm", "تهديد أو تمنّي الأذى"),
+    "slur": ("Group slur", "إهانة موجّهة إلى جماعة"),
+    "harassment": ("Harassment of a private person", "مضايقة شخص عادي"),
     "pause_all": ("All X writes are paused.",
                   "جميع إجراءات الكتابة في إكس متوقفة."),
     "pause_auto": ("Automatic replies are paused. Review this reply.",
