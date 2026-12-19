@@ -158,6 +158,7 @@ def test_nothing_is_called_empty_before_its_read_or_after_a_failed_one():
             page = _open(browser, language, width, True, errors, _READS)
             vm = "Alpine.$data(document.querySelector('#settings-root'))"
             page.evaluate(f"{vm}.xSetupStep = ''; {vm}.xSection = 'account'")
+            page.locator("#xr-group-title > summary").click()
             page.evaluate(f"() => {{ window.reading = {vm}.loadXStatus(); }}")
             none = [page.get_by_text(t("settings.x_not_configured", language), exact=True),
                     page.locator("#xr-api-section").get_by_text("0 / 0", exact=True)]

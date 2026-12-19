@@ -1163,6 +1163,7 @@
             this.xSection = this.xSubjectsOnly ? 'subjects' : this.xDestination(anchor) ||
                 (known.includes(section) ? section : redirected);
             this.xPublishingOpened = this.xSection === 'publishing';
+            if (redirected) this.$nextTick(() => { const group = document.getElementById('xr-group-title'); if (group) group.open = true; });
             if (anchor) this.xFocus(anchor);
             if (this.xSetupSteps.includes(requested)) this.xSetupStep = requested;
         },

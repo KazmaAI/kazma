@@ -332,6 +332,7 @@ def test_composer_survives_reload_and_mobile_bilingual_layout():
                     assert page.locator("#xr-side-1").input_value() == "against"
                     page.locator(".xr-back").click()
                     page.locator(".xr-list button").nth(3).click()
+                    page.locator("#xr-group-advanced-voice > summary").click()
                     language_freedom = page.locator("#xr-style-global-uncensored")
                     language_freedom.wait_for(state="visible")
                     assert not language_freedom.is_checked()

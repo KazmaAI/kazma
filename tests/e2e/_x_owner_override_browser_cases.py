@@ -167,6 +167,7 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             assert t("settings.xt.hold.stops", language) in page.locator("#settings-root").inner_text()
             page.locator(".xr-back").click()
             page.locator(".xr-list button").nth(1).click()
+            page.locator("#xr-group-pace > summary").click()
             interval = page.locator("#xr-poll")
             previous = interval.input_value()
             interval.fill("901")

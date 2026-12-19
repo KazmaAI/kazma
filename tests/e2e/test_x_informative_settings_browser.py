@@ -40,6 +40,7 @@ def test_an_informative_card_survives_a_settings_save_of_another_field():
                 " return el && Alpine.$data(el).xReplyLoaded; }",
                 timeout=30000,
             )
+            page.locator("#xr-group-pace > summary").click()
             page.locator("#xr-poll").fill("900")
             page.locator(".x-controls button.btn-primary", has_text="Apply changes").click()
             page.wait_for_function(
