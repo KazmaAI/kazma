@@ -1269,6 +1269,18 @@ def _without_handle(text: str, handle: str) -> str:
     return " ".join(word for word in (text or "").split() if not names_us(word))
 
 
+def _asks_about_account(text: str) -> bool:
+    from kazma_core.x_api.consent import _words
+
+    sentence = " " + " ".join(_words(text)) + " "
+    return any(f" {phrase} " in sentence for phrase in (
+        "your documentation", "your docs", "your manual", "your capabilities", "your features",
+        "can you", "can t you", "could you", "what are you", "who are you", "how do you",
+        "توثيقك", "دليلك", "وثائقك", "مميزاتك", "قدراتك", "تقدرين", "تقدر", "تستطيعين",
+        "منو انت", "منو انتي", "من انت", "شنو انتي", "شلون تشتغلين",
+    ))
+
+
 def _route_subjects(
     parent_text: str, summon_text: str, cfg: ReplyConfig,
 ) -> tuple[Any, tuple[Subject, ...]]:
@@ -1353,6 +1365,11 @@ async def _handle_summon_claimed(
     routed, subjects = _route_subjects(
         _without_handle(parent_text, ours) if ours else parent_text,
         _without_handle(summon_text, ours) if ours else summon_text, cfg)
+    asking_about_us = ours and _asks_about_account(_without_handle(summon_text, ours))
+    if asking_about_us:
+        own_route, own_subjects = _route_subjects(ours, "Kazma كاظمه", cfg)
+        if own_route.state != "objective":
+            routed, subjects = own_route, own_subjects
     conflict_ids = ()
     if unrestricted and routed.state == "hold":
         conflict_ids = tuple(hit["subject_id"] for hit in routed.candidates)
@@ -1430,7 +1447,7 @@ async def _handle_summon_claimed(
                 if lib not in libs:
                     libs.append(lib)
         grounding = await _knowledge_notes(
-            _match_text(parent_text, summon_text)[:400],
+            (_without_handle(summon_text, ours) if asking_about_us else _match_text(parent_text, summon_text))[:400],
             libraries=tuple(libs[:20]),
         )
     if unrestricted and informative and not grounding.hit_count:
