@@ -1221,8 +1221,11 @@ async def x_reply_retry(body: _RetryBody, request: Request) -> JSONResponse:
                 denied = await asyncio.to_thread(require_admin, request)
                 if denied is not None:
                     return denied
+            # Only clearing a danger case is bound to the revision shown: the
+            # page sends it for every row, and a skipped or failed one has none to approve.
             result = await retry_summon(sid, actor=await asyncio.to_thread(_actor, request),
-                                        approval_token=body.approval_token, no_danger=body.no_danger)
+                                        approval_token=body.approval_token if body.no_danger else "",
+                                        no_danger=body.no_danger)
         status = 200 if result.ok or result.action in ("skipped", "awaiting_approval", "posted") else 400
         # failed drafts still 200 — the operator needs the reason, not a 400
         if result.action == "failed":
