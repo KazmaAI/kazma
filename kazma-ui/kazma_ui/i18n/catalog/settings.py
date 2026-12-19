@@ -20,6 +20,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.xt.hold.configuration": {"en": "Correct the subject settings", "ar": "صحّح إعدادات المواضيع"},
     "settings.xt.hold.summoners": {"en": "Choose who can request replies", "ar": "حدّد من يحق له طلب الردود"},
     "settings.xt.hold.poller": {"en": "Mention checks stopped. Save to restart.", "ar": "توقّف فحص الإشارات. احفظ لإعادة تشغيله."},
+    "settings.xt.alias_conflict": {"en": "“{alias}” has opposite positions in {first} and {second}.", "ar": "لعبارة «{alias}» موقفان متعارضان في {first} و{second}."},
     "settings.xt.hold.models": {"en": "Daily model limit reached", "ar": "بلغت حد النموذج اليومي"},
     "settings.xt.hold.stops": {"en": "What stops automatic replies", "ar": "ما الذي يمنع الردود التلقائية؟"},
     "settings.xt.hold.leave": {"en": "Discard unsaved X changes and leave?", "ar": "تجاهل تغييرات إكس غير المحفوظة والمغادرة؟"},

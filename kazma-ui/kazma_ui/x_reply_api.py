@@ -240,11 +240,15 @@ def _tenant_keyed(items: list[tuple[str, Any, str]]) -> list[tuple[str, Any, str
 
 def _validate_subjects(subjects: list[SubjectBody]) -> list[str]:
     """Use the same versioned validator as runtime loading."""
-    from kazma_core.x_api.subject_policy import normalize_cards
+    from kazma_core.x_api.subject_policy import AliasConflict, normalize_cards
+    from kazma_ui.i18n import current_language, t
 
-    return list(normalize_cards(
+    _, problems = normalize_cards(
         [subject.model_dump(by_alias=True) for subject in subjects], reject_catchall=True,
-    )[1])
+    )
+    return [t("settings.xt.alias_conflict", current_language(), alias=issue.alias,
+              first=issue.other, second=issue.subject) if isinstance(issue, AliasConflict) else issue
+            for issue in problems]
 
 
 @protected_router.post("/policy/validate", dependencies=[Depends(_csrf)])
