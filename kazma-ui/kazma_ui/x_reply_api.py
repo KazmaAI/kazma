@@ -84,6 +84,7 @@ class _OwnerOverrideBody(BaseModel):
     enabled: StrictBool
     confirm: StrictBool = False
     unrestricted: StrictBool = False
+    clear_filters_at: int | None = Field(default=None, ge=0, strict=True)
     unrestricted_version: str = Field(default="", max_length=64)
     acknowledgement: str = Field(default="", max_length=64)
 
@@ -285,8 +286,10 @@ def _reply_holds(cfg, xcfg, override: bool) -> list[dict[str, str]]:
         add("mode", settings + "xr-mode")
     if cfg.config_errors:
         add("configuration", settings + "xr-subjects-section")
-    if not cfg.summoners and cfg.summoner_policy != "anyone":
-        add("summoners", settings + "xr-policy")
+    if cfg.summoner_policy != "anyone":
+        add("allowlist" if cfg.summoners else "summoners", settings + "xr-policy")
+    if cfg.trigger:
+        add("trigger", settings + "xr-trigger", cfg.trigger)
     if cfg.can_draft() and not _poller_running():
         add("poller", settings + "xr-poll")
     if _killed() or not xcfg.can_post() or not xcfg.account_id:
@@ -383,6 +386,7 @@ def _payload() -> dict[str, Any]:
         "auto_owner_override": waived_code,
         "summoners": list(cfg.summoners),
         "trigger": cfg.trigger,
+        "saved_filters": {"trigger": cfg.trigger, "allowlist": cfg.summoner_policy != "anyone"},
         "max_replies_per_day": cfg.max_replies_per_day,
         "max_replies_per_target_per_day": cfg.max_replies_per_target_per_day,
         "cooldown_per_thread_s": cfg.cooldown_per_thread_s,
@@ -1372,7 +1376,8 @@ def x_reply_owner_override(body: _OwnerOverrideBody, request: Request) -> JSONRe
     actor = _actor(request)
     try:
         with tenant_scope(x_tenant_id()):
-            set_override(enabled=body.enabled, actor=actor, unrestricted=body.unrestricted)
+            set_override(enabled=body.enabled, actor=actor, unrestricted=body.unrestricted,
+                         clear_filters_at=body.clear_filters_at)
     except OverrideRefused as exc:
         return JSONResponse({"ok": False, "code": exc.code, "error": refusal_message(exc)}, status_code=409)
     except unreadable_errors() as exc:  # the settings store could not be written: nothing changed
@@ -1385,5 +1390,5 @@ def x_reply_owner_override(body: _OwnerOverrideBody, request: Request) -> JSONRe
         logger.warning("[x_reply_api] the override was saved; its new hold could not be read", exc_info=True)
         return JSONResponse({"ok": True})
     return JSONResponse({"ok": True, **{field: payload[field] for field in (
-        "reply_holds", "owner_override", "auto_owner_override", "auto_qualification_hold", "auto_qualification_hold_code",
+        "saved_filters", "settings_revision", "reply_holds", "owner_override", "auto_owner_override", "auto_qualification_hold", "auto_qualification_hold_code",
         "live_reason", "live_reason_code", "live_reason_values")}})

@@ -1705,10 +1705,17 @@
             if (this.xOverrideBusy || !this.xReply.can_edit_subjects) return;
             const enable = secondLevel || !this.xOverrideOn();
             const unrestricted = secondLevel && !this.xReply.owner_override.unrestricted;
+            const filters = this.xReply.saved_filters || {};
+            const revision = this.xReply.settings_revision;
+            const restrictions = [];
+            if (unrestricted && filters.allowlist) restrictions.push(root.t('settings.xt.hold.allowlist'));
+            if (unrestricted && filters.trigger) restrictions.push(root.t('settings.xt.hold.trigger') + ' “' + filters.trigger + '”');
+            let clearFilters = false;
             if (unrestricted || (enable && !secondLevel)) {
                 const message = unrestricted ? [
                     _k('settings.xt.unrestricted_review', 'Review automatic replies'),
                     _k('settings.xt.unrestricted_limits', 'Review limits'),
+                    ...restrictions,
                 ].join('\n\n') : [
                     _k('settings.xt.override.confirm_review', 'This account will answer anyone who speaks to it, on every subject, political ones too, with no approval from you.'),
                     _k('settings.xt.override.confirm_rules', 'You confirm what X requires: the Automated label is on, and the bio says who runs the account and how people stop its replies.'),
@@ -1719,10 +1726,14 @@
                 const ok = await window.kazmaConfirm({
                     title: unrestricted ? _k('settings.xt.unrestricted', 'Unrestricted') : _k('settings.xt.override.confirm_title', 'Reply to everyone automatically?'),
                     message: message,
+                    checkbox: restrictions.length ? root.t('settings.xt.clear_filters') : '',
                     confirmText: _k('settings.xt.override.confirm_yes', 'Turn on at my own risk'),
                     danger: true,
                 });
-                if (!ok) return;
+                if (restrictions.length) {
+                    if (!ok?.ok) return;
+                    clearFilters = !!ok.checked;
+                } else if (!ok) return;
             }
             this.xOverrideBusy = true;
             try {
@@ -1732,7 +1743,8 @@
                     credentials: 'same-origin',
                     body: JSON.stringify(enable
                         ? { enabled: true, confirm: true, acknowledgement: X_OVERRIDE_ACKNOWLEDGEMENT,
-                            unrestricted, unrestricted_version: '2026-12-19.1' }
+                            unrestricted, unrestricted_version: '2026-12-19.2',
+                            clear_filters_at: clearFilters ? revision : null }
                         : { enabled: false }),
                 });
                 const data = await resp.json().catch(function () { return {}; });
@@ -1743,7 +1755,15 @@
                 }
                 // What the server holds now, and the hold it decides with it;
                 // the rest of the form (and its unsaved edits) stays as it is.
-                ['reply_holds', 'owner_override', 'auto_owner_override', 'auto_qualification_hold', 'auto_qualification_hold_code',
+                if (clearFilters && data.saved_filters) {
+                    const baseline = JSON.parse(this.xReplySavedSignature);
+                    for (const [key, value] of [['trigger', ''], ['summoner_policy', 'anyone']]) {
+                        if (this.xReply[key] === baseline.values[key]) this.xReply[key] = value;
+                        baseline.values[key] = value;
+                    }
+                    this.xReplySavedSignature = JSON.stringify(baseline);
+                }
+                ['saved_filters', 'settings_revision', 'reply_holds', 'owner_override', 'auto_owner_override', 'auto_qualification_hold', 'auto_qualification_hold_code',
                     'live_reason', 'live_reason_code', 'live_reason_values'].forEach((field) => {
                     if (field in data) this.xReply[field] = data[field];
                 });

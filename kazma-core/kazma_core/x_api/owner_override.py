@@ -72,7 +72,7 @@ OVERRIDE_KEY = "connectors.x.reply.owner_override"
 #: override accepted under other words no longer holds. The page sends the
 #: version it showed (``settings_integrations.js`` ``X_OVERRIDE_ACKNOWLEDGEMENT``).
 ACKNOWLEDGEMENT_VERSION = "2026-12-19"
-UNRESTRICTED_VERSION = "2026-12-19.1"
+UNRESTRICTED_VERSION = "2026-12-19.2"
 
 
 def reply_limit() -> int:
@@ -231,7 +231,8 @@ def override_state() -> dict[str, Any]:
     }
 
 
-def set_override(*, enabled: bool, actor: str, unrestricted: bool = False) -> dict[str, Any]:
+def set_override(*, enabled: bool, actor: str, unrestricted: bool = False,
+                 clear_filters_at: int | None = None) -> dict[str, Any]:
     """Turn the override on (for the X account verified now) or off, as
     *actor* decided, and answer :func:`override_state`. The route asks the
     admin and the acknowledgement first. Writes settings: call in a thread.
@@ -256,7 +257,21 @@ def set_override(*, enabled: bool, actor: str, unrestricted: bool = False) -> di
                   "acknowledgement": ACKNOWLEDGEMENT_VERSION}
     else:
         record = {"enabled": False, "accepted_by": "", "accepted_at": 0.0, "account_id": "", "acknowledgement": ""}
-    get_config_store().set(x_config_key(OVERRIDE_KEY), record, category="connectors")
+    if enabled and unrestricted and clear_filters_at is not None:
+        from kazma_core.config_store import ConfigRevisionConflict
+
+        revision = x_config_key("connectors.x.reply.settings_revision")
+        try:
+            get_config_store().batch_set([
+                (x_config_key(OVERRIDE_KEY), record, "connectors"),
+                (x_config_key("connectors.x.reply.trigger"), "", "connectors"),
+                (x_config_key("connectors.x.reply.summoner_policy"), "anyone", "connectors"),
+                (revision, clear_filters_at + 1, "connectors"),
+            ], expected=(revision, clear_filters_at))
+        except ConfigRevisionConflict as exc:
+            raise OverrideRefused("review_changed", "Reload and review the saved filters.") from exc
+    else:
+        get_config_store().set(x_config_key(OVERRIDE_KEY), record, category="connectors")
     return override_state()
 
 
