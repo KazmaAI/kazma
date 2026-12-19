@@ -1191,7 +1191,12 @@
 
         xDestination(anchor) {
             if (!anchor) return '';
-            if (/^xs-(level|statement|daily|history|controls)/.test(anchor)) return 'publishing';
+            if (/^xr-group-(keys|title)/.test(anchor)) return 'account';
+            if (/^xr-group-(model|ai|quick|advanced|try)/.test(anchor)) return 'voice';
+            if (/^xr-group-pace/.test(anchor)) return 'limits';
+            if (/^xr-group-(references|transfer|policy)/.test(anchor)) return 'subjects';
+            if (/^xr-group-(extra|threads)/.test(anchor)) return 'job';
+            if (/^xs-(group|level|statement|daily|history|controls)/.test(anchor)) return 'publishing';
             if (/^(x-policy|xr-(id|match|mood|side|view|scope|tones|libraries|advanced|style-\d+|policy-import))/.test(anchor)) return 'subjects';
             if (/^(x-max|xr-(day|target$|floor|cooldown|poll|budget))/.test(anchor)) return 'limits';
             if (/^xr-(allow|subject|target-|refs|notes)/.test(anchor)) return 'subjects';
@@ -1211,8 +1216,12 @@
                 });
                 return;
             }
-            const match = /^xr-(?:target|allow)-(\d+)$/.exec(id);
-            if (match) this.xReplyOpen = Number(match[1]);
+            const match = /^xr-[a-z-]+-(\d+)(?:-[a-z-]+)?$/.exec(id);
+            if (match && this.xSection === 'subjects') {
+                this.xReplyOpen = Number(match[1]);
+                const card = this.xReply.subjects[this.xReplyOpen];
+                if (card && !id.startsWith('xr-target-')) card._advanced = true;
+            }
             this.$nextTick(() => {
                 const el = document.getElementById(id);
                 if (!el) return;

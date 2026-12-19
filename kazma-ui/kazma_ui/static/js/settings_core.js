@@ -656,6 +656,7 @@
         xSetupStep: '',
         xSubjectsOnly: false,
         xSection: '',
+        xMoreSubjects: false,
         xPublishingOpened: false,
         xPublishingDirty: false,
         xSetupJob: 'custom',

@@ -31,3 +31,7 @@ def test_post_word():
     catalog = (ROOT / "i18n/catalog/x_dataset.py").read_text("utf8")
     assert "02 ·" not in catalog and "03 ·" not in catalog
     assert "credentials above" not in (ROOT / "i18n/catalog/settings.py").read_text("utf8")
+
+def test_file_controls_have_localized_labels():
+    assert "x-file-picker" in editor()
+    assert "x-file-picker" in (TEMPLATES / "x_studio.html").read_text("utf8")

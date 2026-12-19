@@ -38,7 +38,7 @@
 </div>
     <div class="form-group">
         <label :for="{{ prefix }} + '-length'">{{ t('settings.xt.style_length') }}</label>
-        <select :id="{{ prefix }} + '-length'" class="form-select" x-model="{{ model }}.length" {% if model == 'xCardStyle(s)' %}:disabled="xReply.reply_style.length_for_all"{% endif %}>
+        <select :id="{{ prefix }} + '-length'" class="form-select" x-model="{{ model }}.length" {% if model == 'xCardStyle(s)' %}:disabled="!!xReply.reply_style.length_for_all"{% endif %}>
             <option value="short">{{ t('settings.xt.style_short') }}</option>
             <option value="standard">{{ t('settings.xt.style_standard') }}</option>
             <option value="full">{{ t('settings.xt.style_full') }}</option>

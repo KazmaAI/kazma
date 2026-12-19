@@ -163,7 +163,7 @@
               :disabled="!_composerLoaded || !!composerError || busy || uploadBusy" x-cloak>{{ t('x_studio.stage_statement') }}</button>
     </div>
   </template>
-  <p x-show="controlsError" role="alert" x-cloak x-text="controlsError"></p>
+  <p x-show="controlsError" role="alert" x-cloak translate="no" :dir="textDir(controlsError)" x-text="controlsError"></p>
 
   <div class="notice tone-warning xs-warn" x-show="!(tab === 'today' && qualification?.readiness) && loadStates.status?.at && !status.can_post && !(status.governance && (status.governance.pause_all || status.governance.level === 'crisis'))" x-cloak>
     <span class="ki" aria-hidden="true" x-html="KazmaIcons.get('alert')"></span>
@@ -417,8 +417,11 @@
         <summary>{{ t('x_studio.upload_image') }}</summary>
         <p class="xs-meta">{{ t('x_studio.transfer_note') }}</p>
         <label for="xs-picture">{{ t('x_studio.image_format') }}</label>
-        <input type="file" id="xs-picture" x-ref="imageFile" accept="image/png,image/jpeg"
-               :disabled="uploadBusy" @change="chooseImage($event.target.files[0])" style="max-width:100%">
+        <span class="x-file-picker" x-data="{chosenFile:''}" @change="chosenFile = $event.target.files?.[0]?.name || ''">
+            <span class="btn btn-secondary btn-sm">{{ t('settings.xt.file') }}</span>
+            <bdi translate="no" x-text="chosenFile || t('settings.xt.empty_file')"></bdi>
+            <input type="file" id="xs-picture" x-ref="imageFile" accept="image/png,image/jpeg"
+               :disabled="uploadBusy" @change="chooseImage($event.target.files[0])" style="max-width:100%"></span>
         <template x-if="uploadImage">
           <div>
             <img :src="uploadImage" :alt="uploadAlt || t('x_studio.image_preview')" style="max-width:100%;max-height:15rem;display:block;">
@@ -904,10 +907,10 @@
                 translate="no" x-text="c.said || t('x_studio.text_not_recorded')"></span>
         </div>
         <template x-for="model in (c.models || [])">
-          <p class="xs-meta"><bdi x-text="model.provider + ' / ' + model.model"></bdi>
+          <p class="xs-meta"><bdi translate="no" x-text="model.provider + ' / ' + model.model"></bdi>
             <span x-text="(model.roles || []).map(role => t('settings.xt.role_' + role)).join(' · ')"></span></p>
         </template>
-        <div class="xs-turn" x-show="c.summon" x-cloak>
+        <div class="xs-turn" x-show="c.summon && (c.summon !== c.said || c.summoner !== c.target)" x-cloak>
           <span class="who" x-text="t('x_studio.who_summoned').replace('{who}', c.summoner || '?')"></span>
           <span class="what" translate="no" :dir="textDir(c.summon)" x-text="c.summon"></span>
         </div>
@@ -977,12 +980,12 @@
             <span x-show="!why.url" dir="auto" x-text="why[document.documentElement.lang] || why.en"></span>
           </div>
         </template>
-        <div class="xs-turn" x-show="!c.reasons?.length && !c.escalation && !c.reply && c.reason" x-cloak>
+        <div class="xs-turn" x-show="!convLoading && !loadStates.conversations?.error && !c.reasons?.length && !c.escalation && !c.reply && c.reason" x-cloak>
           <span class="who">{{ t('x_studio.kazma_no_reply') }}</span>
           <span class="what" translate="no" style="color:var(--text-muted);" translate="no" :dir="textDir(c.reason)" x-text="c.reason"></span>
         </div>
         <div class="foot">
-          <span class="xs-meta" x-show="!c.reasons?.length && c.reason && c.reply" x-cloak translate="no" :dir="textDir(c.reason)" x-text="c.reason"></span>
+          <span class="xs-meta" x-show="!convLoading && !loadStates.conversations?.error && !c.reasons?.length && c.reason && c.reply" x-cloak translate="no" :dir="textDir(c.reason)" x-text="c.reason"></span>
           <span class="badge badge-neutral xs-pill" x-show="c.objective" x-cloak>{{ t('x_studio.objective_badge') }}</span>
           <span class="badge badge-neutral xs-pill" x-show="(c.effective_policy || {}).side !== undefined && !c.objective" x-text="tOr('settings.xt.side_' + ((c.effective_policy || {}).side || 'written'), '')" x-cloak></span>
           <span class="badge badge-neutral xs-pill" x-show="(c.effective_policy || {}).mood" x-text="tOr('settings.xt.mood_' + ((c.effective_policy || {}).mood || 'professional'), '')" x-cloak></span>

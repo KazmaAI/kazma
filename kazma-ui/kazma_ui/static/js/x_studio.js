@@ -54,6 +54,7 @@ function xStudioPage() {
     editorialNotes: [],
     chosenNotes: [],
     qualification: null,
+    qualificationLoading: false,
     postCounts: null,
     postCountsBusy: false,
     postCountsError: '',
@@ -140,6 +141,14 @@ function xStudioPage() {
       if (name === 'agent') return 'datasets';
       if (name === 'inbox') return 'conversations';
       return name === 'threads' || this.tabs.includes(name) ? name : '';
+    },
+
+    inboxExcerpt(row) {
+      const message = (row.summon || row.said || '').trim();
+      const handle = '@' + (row.summoner || '').replace(/^@/, '');
+      const first = message.split(/\s+/, 1)[0];
+      return (row.summoner && first.toLowerCase() === handle.toLowerCase()
+        ? message.slice(first.length).trimStart() : message).slice(0, 110);
     },
 
     focusConversation(row) {
@@ -934,6 +943,7 @@ function xStudioPage() {
     },
 
     async loadQualification() {
+      this.qualificationLoading = true;
       try {
         const response = await fetch('/api/x/reply/qualification', { credentials: 'same-origin' });
         const data = await response.json();
@@ -941,6 +951,7 @@ function xStudioPage() {
         this.qualification = data;
         this.qualificationError = '';
       } catch (error) { this.qualification = null; this.qualificationError = String(error.message || error); }
+      finally { this.qualificationLoading = false; }
     },
 
     async uploadQualification(event) {

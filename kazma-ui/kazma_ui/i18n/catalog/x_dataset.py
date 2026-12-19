@@ -128,7 +128,7 @@ TRANSLATIONS = {
     "settings.xt.open_studio": {"en": "Open X Agent", "ar": "فتح وكيل إكس"},
     "settings.xt.open_datasets": {"en": "Manage Evaluation Datasets", "ar": "إدارة مجموعات التقييم"},
     "settings.xt.connection": {"en": "Account Connection and Posting Limits", "ar": "ربط الحساب وحدود النشر"},
-    "settings.xt.model_section": {"en": "01 · Models and Processing", "ar": "01 · النماذج والمعالجة"},
+    "settings.xt.model_section": {"en": "Models and processing", "ar": "النماذج والمعالجة"},
     "settings.xt.runtime_section": {"en": "Summons and Runtime Limits", "ar": "الاستدعاء وحدود التشغيل"},
     "settings.xt.subject_section": {"en": "Subject Policies", "ar": "سياسات المواضيع"},
     "settings.xt.position_contract": {"en": "Support and opposition are scoped positions, not permission to deny facts. Both respect exceptions, verified evidence and safety. Failed checks block publication; ambiguity and unavailable checks hold drafts for review.", "ar": "التأييد والمعارضة موقفان ضمن نطاق محدد، وليسا إذنًا لإنكار الحقائق. كلاهما يحترم الاستثناءات والأدلة الموثقة والسلامة. فشل التحقق يمنع النشر؛ والغموض أو تعطل التحقق يعلّق المسودة للمراجعة."},

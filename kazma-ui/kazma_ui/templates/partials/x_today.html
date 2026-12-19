@@ -31,7 +31,7 @@
                 <bdi x-text="row.summoner ? '@' + row.summoner : row.target"></bdi>
                 <small x-text="convWhen(row.at)"></small>
                 <p x-show="row.reasons?.length" x-text="(row.reasons || []).map(why => why[document.documentElement.lang] || why.en).join(' · ')"></p>
-                <p dir="auto" translate="no" x-text="(row.summon || row.said || '').slice(0,110)"></p>
+                <p dir="auto" translate="no" x-text="inboxExcerpt(row)"></p>
               </div>
               <button type="button" class="btn btn-sm" :class="row.can_approve ? 'btn-primary' : 'btn-secondary'"
                       @click="focusConversation(row)" x-text="row.can_approve ? t('settings.xt.open_review') : row.status === 'posted' ? t('x_studio.status_posted') : t('settings.xt.why')"></button>
@@ -40,7 +40,7 @@
         </section>
         <section class="card xs-card">
           <h2>{{ t('settings.xt.subjects') }}</h2>
-          <p x-show="!qualification.subjects.length">{{ t('settings.xt.none_set') }}</p>
+          <p x-show="!qualificationLoading && !qualificationError && !qualification.subjects.length" x-cloak>{{ t('settings.xt.none_set') }}</p>
           <template x-for="(s,i) in qualification.subjects.slice(0,5)" :key="s.id">
             <div class="xa-line">
               <bdi x-text="s.target || s.id"></bdi>
@@ -51,14 +51,14 @@
             <a :href="hold.url" x-text="t(hold.key) + ' · ' + hold.subject"></a>
           </template>
           {% for section in ['subjects','voice','publishing'] %}
-          <a class="btn btn-secondary" href="/x?tab=settings&amp;section={{ section }}">{{ t('settings.xt.editor_' + section) }}</a>
+          <a class="btn btn-secondary" href="/x?tab=settings&amp;section={{ section }}">{{ t('settings.xt.manage_subjects' if section == 'subjects' else 'settings.xt.editor_' + section) }}</a>
           {% endfor %}
         </section>
       </div>
     </div>
   </template>
   <div class="card xs-card">
-    <div class="xs-actions">
+    <div class="xs-actions xa-brief-head">
       <h2>{{ t('x_studio.briefing') }}</h2>
       <button type="button" class="btn btn-secondary btn-sm" @click="loadBriefing()" :disabled="!!(loadStates.briefing && loadStates.briefing.loading)">{{ t('common.refresh') }}</button>
     </div>
