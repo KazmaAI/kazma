@@ -383,6 +383,14 @@ function xStudioPage() {
       if (actions[section]) return this[actions[section]]();
     },
 
+    manualCheck: 0,
+
+    nextMentionCheck() {
+      const loop = this.health?.loops?.mentions;
+      if (!loop?.running || !loop.last_cycle_at || !loop.interval) return '—';
+      return this.convWhen(loop.last_cycle_at + loop.interval);
+    },
+
     async loadConversations(opts) {
       const poll = !!(opts && opts.poll);
       this.convLoading = true;
@@ -392,8 +400,10 @@ function xStudioPage() {
           const pdata = await resp.json().catch(function () { return {}; });
           if (!resp.ok || pdata.ok === false) {
             window.showToast(pdata.error || this.t('x_studio.poll_failed'), 'error');
-          } else if (pdata.message) {
-            window.showToast(pdata.message, 'success');
+          } else {
+            this.manualCheck = pdata.checked_at || this.manualCheck;
+            await this.loadHealth();
+            if (pdata.message) window.showToast(pdata.message, 'success');
           }
         }
         const more = !!(opts && opts.more);

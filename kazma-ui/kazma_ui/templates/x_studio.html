@@ -877,8 +877,13 @@
   <div id="xs-panel-conversations" role="tabpanel" aria-labelledby="xs-tab-conversations" class="card xs-card" x-show="tab === 'conversations'" x-cloak>
     <div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;">
       <h2 style="margin:0;">{{ t('x_studio.tab_conversations') }}</h2>
+      <span class="xs-meta">{{ t('x_studio.last_check') }}
+        <bdi x-text="convWhen(Math.max(manualCheck, health?.loops?.mentions?.last_success_at || 0)) || '—'"></bdi>
+        · {{ t('x_studio.next_check') }}
+        <bdi x-text="nextMentionCheck()"></bdi>
+      </span>
       <button class="btn btn-secondary btn-sm" @click="loadConversations({poll: true})"
-              :disabled="convLoading" x-text="convLoading ? '…' : t('x_studio.refresh')"></button>
+              :disabled="convLoading" x-text="convLoading ? '…' : t('x_studio.check_now')"></button>
     </div>
 
     <p style="font-size:.76rem;color:var(--text-muted);margin:.4rem 0 0;">

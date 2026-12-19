@@ -1041,7 +1041,7 @@ async def x_reply_poll() -> JSONResponse:
             )
         else:
             msg = f"Polled {n} mention(s): {acted} new, {n - acted} already handled or skipped."
-        return JSONResponse({"ok": True, "rows": rows, "count": n, "message": msg})
+        return JSONResponse({"ok": True, "rows": rows, "count": n, "message": msg, "checked_at": time.time()})
     except XApiError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
     except Exception as exc:  # noqa: BLE001
