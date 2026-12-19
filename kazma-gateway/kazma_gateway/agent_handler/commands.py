@@ -2219,7 +2219,7 @@ async def _send_model_reply(
     manager: Any,
     thread_id: str,
     text: str,
-    *, review: tuple[str, str] | None = None,
+    *, review: tuple[str, str] | tuple[str, str, str] | None = None,
 ) -> bool:
     """Send a model command reply through the gateway; whether it was
     delivered (``GatewayManager.send``).
@@ -2241,7 +2241,8 @@ async def _send_model_reply(
     if review:
         from kazma_gateway.adapters.markup import attach_markup, x_reply_markup
 
-        attach_markup(out_ctx, msg.platform, x_reply_markup(msg.platform, *review, out_text))
+        attach_markup(out_ctx, msg.platform, x_reply_markup(msg.platform, review[0], review[1], out_text,
+                                                                review[2] if len(review) == 3 else ""))
     if msg.platform == "whatsapp" and msg.context_metadata.get("x_card_id"):
         out_ctx["x_reply_to"] = msg.context_metadata["x_card_id"]
     return bool(await manager.send(OutboundMessage(
@@ -2438,6 +2439,9 @@ async def _x_read_command(sub: str, cfg: Any, _send: Any) -> bool:
             return True
         lines = ["*Recent summons*\n"]
         for r in rows:
+            if r.danger_id:
+                await _send(r.danger_card(), review=(r.summon_id, r.approval_token, r.danger_id))
+                continue
             mark = {
                 "posted": "✅", "awaiting_approval": "⏳",
                 "skipped": "⏭️", "failed": "❌",
@@ -2447,8 +2451,8 @@ async def _x_read_command(sub: str, cfg: Any, _send: Any) -> bool:
                 + (f" — {r.subject_id}" if r.subject_id else "")
                 + (f"\n   {r.reason[:120]}" if r.reason else "")
                 + (f"\n   {r.draft_text}" if r.draft_text else "")
-                + (f"\n   /x approve {r.summon_id} {r.approval_token}" if r.status == "awaiting_approval" else "")
-                + (f"\n   /x deny {r.summon_id} {r.approval_token}" if r.status == "awaiting_approval" else "")
+                + (f"\n   /x approve {r.summon_id} {r.approval_token}" if r.status == "awaiting_approval" and r.draft_text else "")
+                + (f"\n   /x deny {r.summon_id} {r.approval_token}" if r.status == "awaiting_approval" and r.draft_text else "")
                 + f"\n   /x delete {r.summon_id} {r.approval_token}"
             )
             if r.status == "awaiting_approval" and r.draft_text and not r.decision.get("escalation"):
@@ -2483,8 +2487,12 @@ async def _x_press(msg: IncomingMessage, manager: Any, action: str, rest: str, s
         await send(REVIEW_ACTIONS["stale"])
         return
     ident, revision = fields
-    operation = {"approve": approve_summon, "deny": deny_summon, "retry": retry_summon}[action]
-    result = await operation(ident, approval_token=revision, actor=msg.sender_id)
+    if action == "clear":
+        result = await retry_summon(ident, approval_token=revision, actor=msg.sender_id, no_danger=True)
+        action = "retry"
+    else:
+        operation = {"approve": approve_summon, "deny": deny_summon, "retry": retry_summon}[action]
+        result = await operation(ident, approval_token=revision, actor=msg.sender_id)
     if result.ok:
         outcome = {"approve": "posted", "deny": "denied", "retry": "retry_done"}[action]
         message = f"X · {ident} · {REVIEW_ACTIONS[outcome]} {result.url}".strip()
@@ -2543,7 +2551,7 @@ async def _try_x_command(
     sub = parts[1].lower() if len(parts) > 1 else ""
     rest = parts[2].strip() if len(parts) > 2 else ""
 
-    async def _send(body: str, *, review: tuple[str, str] | None = None):
+    async def _send(body: str, *, review: tuple[str, str] | tuple[str, str, str] | None = None):
         return await _send_model_reply(msg, store, manager, thread_id, body, review=review)
 
     if not sub or sub in ("help", "?"):
@@ -2589,7 +2597,7 @@ async def _try_x_command(
 
         cfg = await asyncio.to_thread(get_reply_config)
 
-        if msg.context_metadata.get("x_card_id") and sub in ("approve", "deny", "retry"):
+        if msg.context_metadata.get("x_card_id") and sub in ("approve", "deny", "retry", "clear"):
             await _x_press(msg, manager, sub, rest, _send)
             return True
         if sub in ("subjects", "list"):

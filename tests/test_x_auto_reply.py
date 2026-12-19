@@ -2717,3 +2717,10 @@ def test_recent_orders_by_tweet_time_not_created_at():
     ids = [r.summon_id for r in store.recent(limit=10)]
     assert ids[0] == "2100000000000000099", ids
     assert ids[1] == "2100000000000000001", ids
+
+
+@pytest.fixture(autouse=True)
+def _incoming_model(monkeypatch):
+    from tests._x_world import recorded_safe
+
+    monkeypatch.setattr("kazma_core.x_api.verification._judge_source", recorded_safe)

@@ -218,6 +218,9 @@ def decide(policy: Policy, action: Action, *, now: float) -> str:
 
 
 REVIEW_ACTIONS = {
+    "write": "Draft · اكتبي ردًا",
+    "clear": "No danger, write a reply · لا خطر، اكتبي ردًا",
+    "open": "Open on X · افتح في إكس",
     "approve": "Approve · موافقة",
     "deny": "Deny · رفض",
     "retry": "Retry · إعادة",
@@ -230,6 +233,8 @@ REVIEW_ACTIONS = {
 
 
 _WORDS = {
+    "danger": ("Someone may be in danger. Review their words before drafting.",
+               "قد يكون شخص في خطر. راجع كلامه قبل كتابة الرد."),
     "different_reply": ("Enter a different reply.", "اكتب ردًا مختلفًا."),
     "duplicate_reply": ("Already used. Edit before approval.", "سبق استخدام الرد. عدّله قبل الموافقة."),
     "thread_limit": ("Five replies in this thread in one hour.", "خمسة ردود في هذا الحوار خلال ساعة."),

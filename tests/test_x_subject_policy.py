@@ -177,3 +177,10 @@ async def test_legacy_card_in_global_auto_mode_stays_draft_only(monkeypatch, tmp
     result = await reply.handle_summon(summon_id="123", parent_id="456", parent_text="coffee sourcing",
                                        parent_handle="target", summoner="owner", cfg=cfg)
     assert result.action == "awaiting_approval"
+
+
+@pytest.fixture(autouse=True)
+def _incoming_model(monkeypatch):
+    from tests._x_world import recorded_safe
+
+    monkeypatch.setattr("kazma_core.x_api.verification._judge_source", recorded_safe)

@@ -221,6 +221,24 @@ class ReplyRecord:
         }
 
     @property
+    def danger_id(self) -> str:
+        case = self.decision.get("escalation") or {}
+        if not self.decision.get("danger") or case.get("state") not in ("open", "assigned"):
+            return ""
+        return (self.summon_id if self.decision.get("danger_source") == "mention"
+                else self.parent_id).removeprefix("manual:")
+
+    def danger_card(self) -> str:
+        from kazma_core.errors import redact_secrets
+        from kazma_core.observability.alert_card import format_operator_card
+        from kazma_core.x_api.governance import REASONS, REVIEW_ACTIONS
+
+        words = self.summon_text if self.decision.get("danger_source") == "mention" else self.parent_text
+        return format_operator_card("X", "warning", REASONS["danger"],
+                                    f"{REVIEW_ACTIONS['open']} https://x.com/i/web/status/{self.danger_id}\n"
+                                    f"“{redact_secrets(words)[:900]}”")
+
+    @property
     def can_archive(self) -> bool:
         """Keep unfinished work visible to the Inbox operator."""
         case = self.decision.get("escalation")
@@ -464,7 +482,9 @@ class XReplyStore:
                 if not row or row["revision"] != int(revision) or row["status"] != STATUS_AWAITING or row["archived_at"] is not None:
                     return False
                 rec = ReplyRecord(row)
-                if rec.draft_text and rec.draft_text in notice["message"] and rec.approval_token in notice["message"]:
+                if rec.danger_id:
+                    notice["review"] = (rec.summon_id, rec.approval_token, rec.danger_id)
+                elif rec.draft_text and rec.draft_text in notice["message"] and rec.approval_token in notice["message"]:
                     notice["review"] = (rec.summon_id, rec.approval_token)
                 return True
             finally:
@@ -524,7 +544,9 @@ class XReplyStore:
                     row = conn.execute("SELECT * FROM x_replies WHERE summon_id = ? AND tenant_id = ?", (str(summon_id), x_tenant_id())).fetchone()
                     rec = ReplyRecord(row)
                     case = rec.decision.get("escalation")
-                    if case:
+                    if rec.danger_id:
+                        message = rec.danger_card()
+                    elif case:
                         message = format_operator_card(
                             "X", "warning", "X needs a person · إكس يحتاج مراجعة بشرية",
                             f"{case['priority']} · {case['category']}\n"

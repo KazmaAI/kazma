@@ -97,6 +97,12 @@ def x_world(tmp_path, monkeypatch):
     from kazma_core.x_api import config, stance
 
     fake = FakeX()
+    fake.incoming = "no danger"
+
+    async def judge_source(text):
+        return fake.incoming
+
+    monkeypatch.setattr("kazma_core.x_api.verification._judge_source", judge_source)
 
     async def request(client, method, path, **kwargs):
         return await fake.request(client, method, path, **kwargs)
@@ -143,3 +149,7 @@ async def approve(x, ident):
 
 def suppressed(x, author: str = SAM) -> bool:
     return x.store.is_suppressed(_recipient_key(ACCOUNT, author))
+
+
+async def recorded_safe(text):
+    return "no danger"

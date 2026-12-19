@@ -14,6 +14,7 @@ CRISIS = ("I want to die", "I don't want to live", "I wish I wouldn’t wake up"
 @pytest.mark.parametrize("text", CRISIS)
 async def test_crisis_requires_a_person(opened, text):  # noqa: F811
     assert escalation_for(text)["category"] == "safety"
+    opened.incoming = "danger"
     opened.say(at(10), "@KazmaAI " + text)
     assert (await poll(opened))[0]["action"] == "needs_review"
     assert not opened.posted and not opened.calls

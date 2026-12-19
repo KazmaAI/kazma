@@ -540,8 +540,8 @@ function xStudioPage() {
         });
         if (!ok) return;
       }
-        const resp = await this._mutating('POST', '/api/x/reply/' + kind,
-          { summon_id: id, approval_token: revision, edited, ...(postAnyway ? {post_anyway: true} : {}), ...(issue ? {issue} : {}) });
+        const resp = await this._mutating('POST', '/api/x/reply/' + (kind === 'clear' ? 'retry' : kind),
+          { summon_id: id, approval_token: revision, edited, ...(kind === 'clear' ? {no_danger: true} : {}), ...(postAnyway ? {post_anyway: true} : {}), ...(issue ? {issue} : {}) });
         const data = await resp.json().catch(function () { return {}; });
         if (resp.ok && data.ok === true) {
           const msg = kind === 'approve' && data.url
