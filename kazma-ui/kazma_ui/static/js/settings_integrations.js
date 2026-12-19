@@ -81,8 +81,7 @@
                     body: JSON.stringify({ enabled }),
                 });
                 if (body && body.error) {
-                    if (secondLevel) return;
-                showToast(enabled
+                    showToast(enabled
                         ? _k('settings.int.mcp_on_not_running', '{name} is on, but it did not start: {error}', { name: name, error: body.error })
                         : _k('settings.int.mcp_off_still_running', '{name} is off, but it is still running: {error}', { name: name, error: body.error }),
                         'warning');
