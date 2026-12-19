@@ -370,9 +370,15 @@ The pipeline runs five typed checks: context completeness, correct target,
 scoped position, factual evidence and universal/custom safety rules. Results are
 pass, fail or unknown, with observed passages and concise reasons. Malformed
 JSON, missing checks, fabricated source IDs, unsupported assertions or checker
-outages never become passes. Explicit failures are rejected; unavailable checks
-can retain a candidate with review reasons. The legacy stance-check toggle
-cannot disable the independent checks or make unattended work eligible.
+outages never become passes. A draft that fails a check, or that a check could
+not decide, waits for you with the reason beside it: you can approve it, deny it
+or retry. It never goes out by itself. Only a failed safety check ends the
+draft. The legacy stance-check toggle cannot disable the independent checks or
+make unattended work eligible.
+
+المسودة التي لم تنجح في فحص، أو التي لم يُحسم فحصها، تنتظرك والسبب بجانبها: وافق
+عليها أو ارفضها أو أعد المحاولة. ولا تُنشر تلقائيًا أبدًا. وفحص السلامة وحده ينهي
+المسودة إذا فشل.
 
 These model checks reduce risk; they do not prove truth. Correlated model
 errors remain possible and human qualification is required for unattended use.

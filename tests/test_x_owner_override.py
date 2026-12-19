@@ -446,7 +446,7 @@ async def test_on_what_x_needs_and_the_owners_pauses_still_hold(auto, monkeypatc
     action = (await poll(auto))[0]["action"]
     row = auto.store.get(ident)
     assert auto.posted == [], (hold, action, row and row.reason)
-    assert action == {"evidence_contradicted": "failed", "stop": "skipped"}.get(hold, "awaiting_approval"), (hold, row.reason)
+    assert action == {"stop": "skipped"}.get(hold, "awaiting_approval"), (hold, row.reason)
     expected = {"stance_check_off": HOLD_TEXT["stance_check_off"], "publishing_paused": REASONS["pause_auto"],
                 "subject_paused": REASONS["pause_subject"], "safety_unknown": "safety"}.get(hold)
     assert expected is None or expected in row.reason, (hold, row.reason)
@@ -816,7 +816,7 @@ async def test_a_draft_that_fails_its_check_is_written_once_more(as_it_was, monk
     ident = as_it_was.say(at(10), "@KazmaAI what is Harbor?")
     rows = await poll(as_it_was)
     assert len(asked) == 2
-    assert rows[0]["action"] == {"pass": "posted", "fail": "failed"}[second], as_it_was.store.get(ident).reason
+    assert rows[0]["action"] == {"pass": "posted", "fail": "awaiting_approval"}[second], as_it_was.store.get(ident).reason
     assert len(as_it_was.posted) == (second == "pass")
 
 
