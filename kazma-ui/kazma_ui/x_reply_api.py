@@ -1271,6 +1271,8 @@ async def x_reply_retry(body: _RetryBody, request: Request) -> JSONResponse:
         from kazma_core.x_api.reply import retry_summon
 
         with tenant_scope(await asyncio.to_thread(x_tenant_id)):
+            if not body.approval_token:
+                return JSONResponse({"ok": False, "error": "Reload this conversation."}, status_code=409)
             if body.no_danger:
                 from kazma_ui.auth import require_admin
 
@@ -1279,6 +1281,11 @@ async def x_reply_retry(body: _RetryBody, request: Request) -> JSONResponse:
                     return denied
             result = await retry_summon(sid, actor=await asyncio.to_thread(_actor, request),
                                         approval_token=body.approval_token, no_danger=body.no_danger)
+        from kazma_core.x_api.governance import REASONS
+
+        if result.reason in (REASONS["final_changed"], "could not reopen this summon", "already handled",
+                             "Review the current case."):
+            return JSONResponse(_summon_payload(result), status_code=409)
         status = 200 if result.ok or result.action in ("skipped", "awaiting_approval", "posted") else 400
         # failed drafts still 200 — the operator needs the reason, not a 400
         if result.action == "failed":

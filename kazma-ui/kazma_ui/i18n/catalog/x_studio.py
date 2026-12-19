@@ -400,6 +400,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "x_studio.last_success": {"en":"Last successful read","ar":"آخر قراءة ناجحة"},
     "x_studio.poll_test": {"en":"Could not read mentions. Test the X connection.","ar":"تعذّرت قراءة الإشارات. اختبر اتصال إكس."},
     "x_studio.poll_wait": {"en":"Could not read mentions. Try again later.","ar":"تعذّرت قراءة الإشارات. حاول لاحقًا."},
+    "x_studio.stale_retry": {"en":"This conversation changed. Copy your edits before refreshing the Inbox.","ar":"تغيّرت المحادثة. انسخ تعديلاتك قبل تحديث الوارد."},
     "x_studio.case_safety": {"en": "Safety concern", "ar": "مخاوف تتعلق بالسلامة"},
     "x_studio.case_privacy": {"en": "Privacy incident", "ar": "مشكلة خصوصية"},
     "x_studio.case_data_loss": {"en": "Possible data loss", "ar": "احتمال فقدان بيانات"},

@@ -558,6 +558,10 @@ function xStudioPage() {
           window.showToast(msg, data.action === 'failed' ? 'error' : 'success');
           if (kind === 'approve') this._sayNotice(data);
         } else {
+          if (resp.status === 409) {
+            window.showToast(this.t('x_studio.stale_retry'), 'error');
+            return;
+          }
           window.showToast(data.error || data.reason || this.t('common.request_failed'), 'error');
         }
         await this.loadConversations();

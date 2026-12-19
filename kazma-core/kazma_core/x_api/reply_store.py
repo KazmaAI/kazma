@@ -365,6 +365,7 @@ class XReplyStore:
         summon_text: str = "",
         recipient: dict[str, Any] | None = None,
         tenant_id: str | None = None,
+        retry_revision: int | None = None,
     ) -> bool:
         """Claim *summon_id* for processing. False if already claimed.
 
@@ -405,11 +406,12 @@ class XReplyStore:
                     "subject_id = '', draft_text = '', proposal_id = '', tweet_id = '', reason = '', "
                     "publish_outcome = '', decision_json = '{}', "
                     "recipient_json = CASE WHEN ? = '{}' THEN recipient_json ELSE ? END "
-                    "WHERE summon_id = ? AND tenant_id = ? AND status = ? AND archived_at IS NULL",
+                    "WHERE summon_id = ? AND tenant_id = ? AND status = ? AND archived_at IS NULL "
+                    "AND (? IS NULL OR revision = ?)",
                     (STATUS_DRAFTING, str(parent_id), str(target_handle).lstrip("@").lower(),
                      str(summoner).lstrip("@").lower(), str(parent_text or "")[:16000],
                      str(summon_text or "")[:4000], now, who, who, str(summon_id),
-                     str(tenant_id or x_tenant_id()), STATUS_RETRY_PENDING),
+                     str(tenant_id or x_tenant_id()), STATUS_RETRY_PENDING, retry_revision, retry_revision),
                 )
                 conn.commit()
                 return cur.rowcount == 1

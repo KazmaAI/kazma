@@ -5060,7 +5060,6 @@
 
                 </div>
                 <fieldset :disabled="xReplySaving || xReplyLoading || !xReplyLoaded" style="border:0;padding:0;margin:0;min-width:0;">
-                <p class="form-hint" x-show="(!xSetupStep && (!xSection || xSection === 'mode')) || xSetupStep === 'limits'" x-cloak>{{ t('settings.xt.first_read_hint') }}</p>
 
                 <div x-show="(!xSetupStep && (!xSection || xSection === 'voice')) || xSetupStep === 'model'" x-cloak>
                 <h4 class="x-policy-heading" id="xr-model-section">{{ t('settings.xt.model_section') }}</h4>
@@ -5181,6 +5180,7 @@
                             <option value="draft">{{ t('settings.xt.mode_draft') }}</option>
                             <option value="auto" :disabled="!!xAutoBlock()">{{ t('settings.xt.mode_auto') }}</option>
                         </select>
+                        <p class="form-hint" x-show="(!xSetupStep && (!xSection || xSection === 'mode')) || xSetupStep === 'limits'" x-cloak>{{ t('settings.xt.first_read_hint') }}</p>
                         {# Why auto cannot be chosen now, and what to do next. #}
                         <p id="xr-auto-why" class="form-hint" x-show="!!xAutoBlock()" x-cloak>
                             <span x-text="xAutoBlockText()"></span>

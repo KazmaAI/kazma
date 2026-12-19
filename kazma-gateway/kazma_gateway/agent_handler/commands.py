@@ -2453,6 +2453,8 @@ async def _x_read_command(sub: str, cfg: Any, _send: Any) -> bool:
                 + (f"\n   {r.draft_text}" if r.draft_text else "")
                 + (f"\n   /x approve {r.summon_id} {r.approval_token}" if r.status == "awaiting_approval" and r.draft_text else "")
                 + (f"\n   /x deny {r.summon_id} {r.approval_token}" if r.status == "awaiting_approval" and r.draft_text else "")
+                + (f"\n   /x retry {r.summon_id} {r.approval_token}"
+                   if r.status in ("failed", "skipped", "retry_pending", "awaiting_approval") and not r.decision.get("escalation") else "")
                 + f"\n   /x delete {r.summon_id} {r.approval_token}"
             )
             if r.status == "awaiting_approval" and r.draft_text and not r.decision.get("escalation"):
@@ -2560,7 +2562,7 @@ async def _try_x_command(
             "`/x roast <url> | <post text>` — draft a reply to that post\n"
             "`/x approve <summon_id> <revision>` — publish a held draft\n"
             "`/x deny <summon_id> <revision>` — discard a held draft\n"
-            "`/x retry <summon_id>` — re-run a skipped/failed summon\n"
+            "`/x retry <summon_id> <revision>` — re-run a skipped/failed summon\n"
             "`/x delete <summon_id> <revision>` — delete the posted reply on X (or drop the log row)\n"
             "`/x list` — recent summons\n"
             "`/x subjects` — declared subjects and views\n"
@@ -2643,14 +2645,14 @@ async def _try_x_command(
             return True
 
         if sub == "retry":
-            if not rest:
-                await _send("Usage: `/x retry <summon_id>` (see `/x list`).")
+            if len(rest.split()) != 2:
+                await _send("Usage: `/x retry <summon_id> <revision>` (see `/x list`).")
                 return True
             from kazma_core.x_api.reply import retry_summon
 
             fields = rest.split()
             res = await retry_summon(fields[0], actor=f"{msg.platform}:{msg.sender_id}",
-                                     approval_token=fields[1] if len(fields) == 2 else "")
+                                     approval_token=fields[1])
             if res.action == "awaiting_approval":
                 await _send(_x_draft(res))
             elif res.ok and res.action == "posted":

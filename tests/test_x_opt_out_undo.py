@@ -19,6 +19,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from tests._x_world import seen_revision as _seen_revision
 from kazma_core.tenant_context import tenant_scope
 from kazma_core.x_api import mentions_fire
 from kazma_core.x_api import reply as reply_mod
@@ -73,7 +74,7 @@ async def test_a_lifted_opt_out_stays_lifted_when_the_same_words_are_read_again(
     for _ in range(2):
         await poll(x, ignore_cursor=True)  # Refresh reads the newest mentions again
     assert not suppressed(x)
-    again = await reply_mod.retry_summon(asked)  # and the mention itself can now be answered
+    again = await reply_mod.retry_summon(asked, approval_token=_seen_revision(asked))  # and the mention itself can now be answered
     assert again.action == "awaiting_approval" and x.posted == []
     assert (await approve(x, asked)).ok and len(x.posted) == 1
 
@@ -91,7 +92,7 @@ async def test_control_without_a_decision_nothing_lets_them_back_in(x):
     asked = x.say(at(10), WORDS)
     await poll(x)
     await poll(x, ignore_cursor=True)
-    assert (await reply_mod.retry_summon(asked)).reason == REASONS["opt_out"]
+    assert (await reply_mod.retry_summon(asked, approval_token=_seen_revision(asked))).reason == REASONS["opt_out"]
     assert suppressed(x)
 
 

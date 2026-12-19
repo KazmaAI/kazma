@@ -1089,6 +1089,7 @@ async def handle_summon(
     cfg: ReplyConfig | None = None,
     force_mode: str = "",
     _danger_reviewed: bool = False,
+    _retry_revision: int | None = None,
     summon_text: str = "",
     trusted: bool = False,
     conversation_id: str = "",
@@ -1185,7 +1186,7 @@ async def handle_summon(
             summon_text=summon_text,
             # And who it would go to: a draft that fails has no decision to
             # keep it in, and their STOP must still stop a later Approve.
-            recipient=recipient_facts,
+            recipient=recipient_facts, retry_revision=_retry_revision,
         )
     )
     if not claimed:
@@ -2162,7 +2163,7 @@ async def retry_summon(summon_id: str, *, actor: str = "operator", approval_toke
             False, "skipped", reason="already posted — not retrying" if rec.status == STATUS_POSTED else f"{rec.status} — verify publication before any new send",
             parent_id=rec.parent_id, summon_id=summon_id, tweet_id=rec.tweet_id,
         )
-    if approval_token and (approval_token != rec.approval_token or rec.status != STATUS_AWAITING):
+    if not approval_token or approval_token != rec.approval_token:
         from kazma_core.x_api.governance import REASONS
 
         return SummonResult(False, "skipped", reason=REASONS["final_changed"], summon_id=summon_id)
@@ -2217,4 +2218,5 @@ async def retry_summon(summon_id: str, *, actor: str = "operator", approval_toke
         # is auto. Retrying the three skipped @KazmaAI summons must not
         # publish unread.
         force_mode="draft", _danger_reviewed=no_danger,
+        _retry_revision=rec.revision + int(rec.status != STATUS_RETRY_PENDING),
     )

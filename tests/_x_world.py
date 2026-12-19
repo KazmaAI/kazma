@@ -155,3 +155,9 @@ def suppressed(x, author: str = SAM) -> bool:
 
 async def recorded_safe(text):
     return "no danger"
+
+
+def seen_revision(ident):
+    from kazma_core.x_api.reply_store import get_reply_store
+
+    return get_reply_store().get(ident).approval_token
