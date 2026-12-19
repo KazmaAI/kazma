@@ -513,7 +513,7 @@ function xStudioPage() {
       } finally { this.convBusy = ''; }
     },
 
-    async convAction(kind, row) {
+    async convAction(kind, row, postAnyway = false) {
       const id = row && row.summon_id;
       if (!id || this.convBusy) return;
       this.convBusy = id;
@@ -534,14 +534,14 @@ function xStudioPage() {
             ? [row.reply || row.reason || id, remoteDelete ? this.t('x_studio.removes_tweet') + ' ' + row.tweet_id : '',
                this.t('x_studio.archive_hint')].filter(Boolean).join('\n\n')
             : [row.reply || row.reason || id, issue ? this.t('x_studio.issue_' + issue) : ''].filter(Boolean).join('\n\n'),
-          confirmText: kind === 'approve' ? this.t('common.approve') : (kind === 'delete'
+          confirmText: kind === 'approve' ? this.t(postAnyway ? 'x_studio.post_anyway' : 'common.approve') : (kind === 'delete'
             ? this.t(remoteDelete ? 'x_studio.delete_archive' : 'x_studio.archive') : this.t('common.deny')),
-          danger: kind !== 'approve',
+          danger: postAnyway || kind !== 'approve',
         });
         if (!ok) return;
       }
         const resp = await this._mutating('POST', '/api/x/reply/' + kind,
-          { summon_id: id, approval_token: revision, edited, ...(issue ? {issue} : {}) });
+          { summon_id: id, approval_token: revision, edited, ...(postAnyway ? {post_anyway: true} : {}), ...(issue ? {issue} : {}) });
         const data = await resp.json().catch(function () { return {}; });
         if (resp.ok && data.ok === true) {
           const msg = kind === 'approve' && data.url

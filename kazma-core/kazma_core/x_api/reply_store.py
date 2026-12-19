@@ -557,6 +557,24 @@ class XReplyStore:
              json.dumps(record, ensure_ascii=False), time.time()),
         )
 
+    def hold_final_check(self, rec: ReplyRecord, text: str, check: dict[str, Any], reason: str) -> bool:
+        """Replace only the revision just checked. Its approval token expires here."""
+        decision = {**rec.decision, "final_safety": check, "auto_hold": reason}
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    changed = conn.execute(
+                        "UPDATE x_replies SET status=?, draft_text=?, reason=?, decision_json=?, "
+                        "revision=revision+1, updated_at=? WHERE id=? AND tenant_id=? AND revision=? "
+                        "AND archived_at IS NULL AND (status=? OR (status=? AND publish_outcome IN ('not_sent','rejected')))",
+                        (STATUS_AWAITING, text, reason, json.dumps(decision, ensure_ascii=False), time.time(),
+                         rec.id, x_tenant_id(), rec.revision, STATUS_AWAITING, STATUS_FAILED),
+                    )
+                    return changed.rowcount == 1
+            finally:
+                conn.close()
+
     def claim_approval(self, summon_id: str, *, expected_updated_at: float, expected_revision: int, actor: str = "operator",
                        edited: str | None = None) -> bool:
         """Atomically bind approval to the exact stored revision and own its send."""

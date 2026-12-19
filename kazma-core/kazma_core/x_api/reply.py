@@ -1898,7 +1898,7 @@ async def _learn_recipient(store: Any, rec: Any) -> None:
 
 
 async def approve_summon(summon_id: str, *, approval_token: str = "", actor: str = "operator",
-                         edited: str | None = None) -> SummonResult:
+                         edited: str | None = None, post_anyway: bool = False) -> SummonResult:
     """Publish a draft that was held for approval.
 
     The stored draft is what posts — not anything the caller passes in.
@@ -1949,6 +1949,28 @@ async def approve_summon(summon_id: str, *, approval_token: str = "", actor: str
     publications = await asyncio.to_thread(get_publication_store)
     if not approved_text or await asyncio.to_thread(publications.duplicate_post, approved_text):
         return SummonResult(False, "failed", reason="Enter a different reply · اكتب ردًا مختلفًا", summon_id=summon_id)
+    from kazma_core.x_api.governance import REASONS
+
+    final_check = None
+    if post_anyway:
+        from kazma_core.x_api.owner_override import active_override
+
+        final_check = rec.decision.get("final_safety")
+        if (not rec.decision.get("unrestricted") or approved_text != rec.draft_text or not final_check
+                or not (await asyncio.to_thread(active_override) or {}).get("unrestricted")):
+            return SummonResult(False, "failed", reason=REASONS["final_changed"], summon_id=summon_id)
+    elif rec.decision.get("unrestricted"):
+        from kazma_core.x_api.verification import reply_safety
+
+        checked = await reply_safety(approved_text)
+        final_check = checked.to_dict()
+        if checked.verdict != "pass":
+            category = checked.reason.partition(":")[0].strip().lower()
+            label = REASONS[category] if category in ("harm", "slur", "harassment") else ""
+            reason = f"{REASONS['final_review']} {label} {checked.reason}"
+            if not await asyncio.to_thread(store.hold_final_check, rec, approved_text, final_check, reason):
+                return SummonResult(False, "failed", reason=REASONS["final_changed"], summon_id=summon_id)
+            return SummonResult(False, "safety_review", reason=reason, draft=approved_text, summon_id=summon_id)
     if not await asyncio.to_thread(store.claim_approval, summon_id, expected_updated_at=rec.updated_at,
                                    expected_revision=rec.revision, actor=actor, edited=approved_text if edited is not None else None):
         return SummonResult(False, "skipped", reason="approval changed or another action claimed it",
@@ -1968,6 +1990,12 @@ async def approve_summon(summon_id: str, *, approval_token: str = "", actor: str
                             summon_id=summon_id)
     tweet_id = str(payload.get("tweet_id") or "")
     await asyncio.to_thread(store.mark_posted, summon_id, tweet_id=tweet_id)
+    if final_check:
+        from kazma_core.x_api.audit import log_x_event
+
+        await asyncio.to_thread(log_x_event, action="reply_review", tweet_id=tweet_id,
+                                response_body={"actor": actor, "check": final_check, "post_anyway": post_anyway,
+                                               "summon_id": summon_id})
     return SummonResult(
         True, "posted", draft=approved_text, subject_id=rec.subject_id,
         tweet_id=tweet_id, url=str(payload.get("url") or ""), parent_id=rec.parent_id,

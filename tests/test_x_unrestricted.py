@@ -70,7 +70,12 @@ async def test_review(opened, verdict, count):
     ident = opened.say(at(10), "@KazmaAI Harbor")
     assert (await poll(opened))[0]["action"] == "awaiting_approval"
     assert len(opened.calls) == count and not opened.posted
-    assert (await approve(opened, ident)).action == "posted"
+    assert (await approve(opened, ident)).action == "safety_review"
+    assert not opened.posted
+    from kazma_core.x_api.reply import approve_summon
+
+    token = opened.store.get(ident).approval_token
+    assert (await approve_summon(ident, approval_token=token, post_anyway=True)).action == "posted"
 
 
 def test_version(opened, monkeypatch):

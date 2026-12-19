@@ -468,6 +468,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     # The owner's override of the release qualification (x_api.owner_override):
     # the banner's link, and the mark on a reply it released.
     "x_studio.duplicate_reply": {"en": "Already used or reserved. Edit before approval.", "ar": "سبق استخدام الرد أو حجزه. عدّله قبل الموافقة."},
+    "x_studio.post_anyway": {"en": "Post anyway", "ar": "النشر على أي حال"},
     "x_studio.edit_reply": {"en": "Edit reply", "ar": "تعديل الرد"},
     "x_studio.override_turn_off": {"en": "Turn it off in Settings → X", "ar": "أوقفه من الإعدادات → إكس"},
     "x_studio.owner_override": {"en": "owner override", "ar": "تجاوز المالك"},

@@ -188,6 +188,7 @@ class SummonIdBody(BaseModel):
 
 
 class _ApproveBody(SummonIdBody):
+    post_anyway: StrictBool = False
     edited: str | None = Field(default=None, max_length=25000)
 
 
@@ -584,6 +585,7 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
                 "reply": r.draft_text,
                 "status": r.status,
                 "can_approve": can_approve,
+                "final_safety": r.decision.get("final_safety"),
                 "can_retry": not r.decision.get("escalation") and (
                     r.status in ("skipped", "failed", "awaiting_approval", "retry_pending") or
                     (r.status == "drafting" and r.updated_at < time.time() - 600)),
@@ -1140,7 +1142,8 @@ async def x_reply_approve(body: _ApproveBody, request: Request) -> JSONResponse:
         from kazma_core.x_api.reply import approve_summon
 
         with tenant_scope(await asyncio.to_thread(x_tenant_id)):
-            result = await approve_summon(sid, approval_token=body.approval_token, edited=body.edited, actor=await asyncio.to_thread(_actor, request))
+            result = await approve_summon(sid, approval_token=body.approval_token, edited=body.edited, post_anyway=body.post_anyway,
+                                          actor=await asyncio.to_thread(_actor, request))
         status = 200 if result.ok or result.action == "skipped" else 400
         return JSONResponse(_summon_payload(result), status_code=status)
     except Exception as exc:  # noqa: BLE001

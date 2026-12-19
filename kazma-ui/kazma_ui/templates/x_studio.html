@@ -1040,9 +1040,12 @@
           <span class="xs-actions" style="margin-inline-start:auto;max-width:100%;">
             <button class="btn btn-secondary btn-sm" @click="loadHistory(c)" :aria-expanded="!!c.historyOpen">{{ t('x_studio.history') }}</button>
             <button class="btn btn-primary btn-sm"
-                    x-show="c.can_approve" x-cloak
+                    x-show="c.can_approve && (!c.final_safety || (c.edited !== undefined && c.edited !== c.reply))" x-cloak
                     :disabled="convBusy === c.summon_id || !!c.issue || (!!c.duplicate && (!c.edited || c.edited.trim() === c.reply))"
                     @click="convAction('approve', c)">{{ t('common.approve') }}</button>
+            <button type="button" class="btn btn-danger btn-sm"
+                    x-show="c.can_approve && c.final_safety && (c.edited === undefined || c.edited === c.reply)" x-cloak
+                    :disabled="convBusy === c.summon_id" @click="convAction('approve', c, true)">{{ t('x_studio.post_anyway') }}</button>
             <select class="form-select" style="width:auto;max-width:100%" x-show="!c.escalation && c.status === 'awaiting_approval'" x-cloak
                     x-model="c.issue" :disabled="convBusy === c.summon_id" aria-label="{{ t('x_studio.issue_optional') }}">
               <option value="">{{ t('x_studio.issue_optional') }}</option>

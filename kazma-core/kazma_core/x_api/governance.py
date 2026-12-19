@@ -218,6 +218,12 @@ def decide(policy: Policy, action: Action, *, now: float) -> str:
 
 
 _WORDS = {
+    "final_review": ("Safety could not clear this text. Edit it or review before posting anyway.",
+                     "لم يجتز الرد فحص السلامة. عدّله أو راجعه قبل النشر على أي حال."),
+    "final_changed": ("The reply changed. Review it again.", "تغيّر الرد. راجعه مرة أخرى."),
+    "harm": ("Threat or wish of harm", "تهديد أو تمنّي الأذى"),
+    "slur": ("Group slur", "إهانة موجّهة إلى جماعة"),
+    "harassment": ("Harassment of a private person", "مضايقة شخص عادي"),
     "pause_all": ("All X writes are paused.",
                   "جميع إجراءات الكتابة في إكس متوقفة."),
     "pause_auto": ("Automatic replies are paused. Review this reply.",
