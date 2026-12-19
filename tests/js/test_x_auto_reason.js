@@ -78,7 +78,7 @@ assert.strictEqual(states, 32);
 // The template disables the option by this function and names the reason
 // beside it.
 const html = fs.readFileSync(path.join(__dirname, "../../kazma-ui/kazma_ui/templates/partials/x_settings.html"), "utf8");
-assert.match(html, /<option value="auto" :disabled="!!xAutoBlock\(\)">/);
+assert.match(html, /name="x-reply-mode"[^>]*key == 'auto'[^>]*:disabled="!!xAutoBlock\(\)"/);
 assert.match(html, /id="xr-auto-why"[^>]*x-show="!!xAutoBlock\(\)"/);
 assert.match(html, /aria-describedby="xr-auto-why xr-auto-held"/);
 

@@ -661,6 +661,7 @@ function xStudioPage() {
       const requestedTab = this.$el?.dataset?.tab ?? new URL(window.location.href).searchParams.get('tab');
       this.tab = this.requestedPanel(requestedTab) || 'today';
       this.settingsOpened = this.tab === 'settings';
+      this.$nextTick?.(() => document.getElementById('xs-tab-' + this.activeTab)?.scrollIntoView({block:'nearest',inline:'nearest'}));
       // Not awaited: the briefing shows its own failure on its panel.
       if (this.tab === 'today' || this.tab === 'insights') void this.loadBriefing();
       this.when = this._defaultWhen();

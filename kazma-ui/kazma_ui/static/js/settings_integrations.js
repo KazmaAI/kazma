@@ -1153,6 +1153,27 @@
             }
         },
 
+        xDuration(value) {
+            if (!Number.isInteger(value) || value < 0) return '—';
+            const unit = name => root.t('settings.xt.duration_' + name);
+            if (value === 3600) return unit('hour');
+            if (value === 60) return unit('min');
+            return [[Math.floor(value / 3600), 'h'], [Math.floor(value / 60) % 60, 'm'], [value % 60, 's']]
+                .filter(([n, k]) => n || (!value && k === 's')).map(([n, k]) => n + ' ' + unit(k)).join(' ');
+        },
+
+        xReviewLevel() {
+            return this.xReply.owner_override?.unrestricted ? 'unrestricted' : this.xOverrideOn() ? 'owner' : 'normal';
+        },
+
+        xReviewChoice(level) {
+            if (level === this.xReviewLevel()) return;
+            // The existing second confirmation is available only after the first.
+            if (level === 'unrestricted' && !this.xReply.owner_override?.active) return;
+            return this.xToggleOwnerOverride(level === 'unrestricted' ||
+                (level === 'owner' && this.xReviewLevel() === 'unrestricted'));
+        },
+
         xSetupStart(requested, incoming) {
             const url = new URL(root.location.href);
             const section = incoming || url.searchParams.get('section');

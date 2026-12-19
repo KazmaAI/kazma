@@ -20,3 +20,7 @@ def test_every_disclosure_has_a_summary():
     assert 'class="xr-group"' in editor()
     for group in editor().split('class="xr-group"')[1:]:
         assert '<summary' in group.split('</details>', 1)[0]
+
+def test_review_is_one_choice():
+    assert 'id="xr-review"' in editor() and 'xReviewChoice(' in editor()
+    assert 'xDuration(' in editor()

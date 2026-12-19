@@ -160,7 +160,7 @@ def test_nothing_is_called_empty_before_its_read_or_after_a_failed_one():
             page.evaluate(f"{vm}.xSetupStep = ''; {vm}.xSection = 'account'")
             page.locator("#xr-group-title > summary").click()
             page.evaluate(f"() => {{ window.reading = {vm}.loadXStatus(); }}")
-            none = [page.get_by_text(t("settings.x_not_configured", language), exact=True),
+            none = [page.locator(".xr-sheet > .settings-group > div > .card-nested").get_by_text(t("settings.x_not_configured", language), exact=True),
                     page.locator("#xr-api-section").get_by_text("0 / 0", exact=True)]
             assert not any(claim.is_visible() for claim in none)
             page.evaluate("window.reads = 'failing'; reading")
@@ -223,6 +223,7 @@ def test_history_cleanup_has_a_separate_exact_confirmation():
             page.locator("#xs-tab-settings").click()
             page.locator(".xr-list [data-section=publishing]").click()
             page.locator("#xs-level").wait_for()
+            page.locator("#xs-group-retention_group summary").click()
             select = page.locator("#xs-history-days")
             assert select.input_value() == "0"
             select.select_option("90")
@@ -306,7 +307,7 @@ def test_job_switch_preserves_limits_and_cannot_activate_auto_on_save():
             assert limit.input_value() == "draft"
             active.select_option("support")
             assert limit.input_value() == "qualified"
-            assert page.locator('#xr-mode option[value="auto"]').is_disabled()
+            assert page.locator('#xr-mode input[value="auto"]').is_disabled()
             save = page.locator('button[\\@click="saveXReply()"]')
             save.click()
             page.wait_for_function("review.length === 1 && !vm.xReplySaving")
@@ -613,6 +614,7 @@ def test_operator_navigation_and_guided_setup_offline():
             page.locator("#xs-tab-settings").click()
             page.locator(".xr-list [data-section=publishing]").click()
             page.locator("#xs-level").wait_for()
+            page.locator("#xs-group-subject_pauses summary").click()
             page.get_by_label("archived-topic").uncheck()
             assert page.evaluate("Alpine.$data(document.querySelector('#xs-controls')).controls.paused_subjects") == []
             page.get_by_label("archived-topic").check()
@@ -778,7 +780,7 @@ def test_auto_says_why_it_is_greyed_and_a_refused_save_reads_in_words():
                 vm.xSetupStep = 'limits';
                 await vm.loadXReply();
             }""")
-            auto = page.locator('#xr-mode option[value="auto"]')
+            auto = page.locator('#xr-mode input[value="auto"]')
             why = page.locator("#xr-auto-why")
             # In the guided setup: greyed, and the reason beside it.
             why.wait_for()

@@ -533,7 +533,7 @@ def test_the_page_says_why_in_both_languages_and_settings_says_it_before_the_swi
         assert "800" in hint and "24" in hint
     page = (Path(__file__).parents[1] / "kazma-ui/kazma_ui/templates/partials/x_settings.html").read_text(encoding="utf-8")
     switch = page.index('id="xr-mode"')
-    assert switch < page.index("settings.xt.first_read_hint'") < page.index('id="xr-auto-why"')
+    assert switch < page.index("settings.xt.first_read_hint'") < page.index('id="xr-policy"', switch)
 
 
 @pytest.mark.parametrize(("read", "more", "gap", "expected"), [

@@ -58,6 +58,7 @@ def test_pause_and_resume_in_arabic_and_english():
                 page.locator(".xr-list [data-section=publishing]").click()
                 page.get_by_role("checkbox", name=pause, exact=True).uncheck()
                 page.locator("#xs-level").select_option("watch")
+                page.locator("#xs-group-quiet_group summary").click()
                 page.get_by_label(TRANSLATIONS["x_studio.zone"][language]).fill("Asia/Kuwait")
                 for label, value in (("quiet_start", "23:00"), ("quiet_end", "06:00")):
                     page.get_by_label(TRANSLATIONS["x_studio." + label][language]).fill(value)
