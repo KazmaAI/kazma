@@ -497,10 +497,14 @@ def _user_message(
     """The user turn. Post, quotes and summon are fenced here, where the gate can see it."""
     who = f"@{parent_handle}" if parent_handle else "someone"
     parts: list[str] = []
+    separate = bool(summon_text.strip() and summon_text.strip() != parent_text.strip())
+    if separate:
+        parts.append("The post and earlier conversation are background only.")
     if source_context and source_context.transcript:
         parts += ["The conversation, oldest first:",
                   _fence_tweet(source_context.transcript, source="x_transcript", limit=6000), ""]
-    parts += [f"The post by {who} you are replying to:", _fence_tweet(parent_text, source="x_post")]
+    post_label = f"Background post by {who}:" if separate else f"The post by {who} you are replying to:"
+    parts += [post_label, _fence_tweet(parent_text, source="x_post")]
     if source_context and source_context.quotes:
         parts += ["Quoted sources (distinguish their authors from the post's author):",
                   _fence_tweet(json.dumps(source_context.quotes, ensure_ascii=False), source="x_quotes")]
@@ -574,6 +578,9 @@ def _build_prompt(
 ) -> list[dict[str, str]]:
     from kazma_core.x_api.reply_style import effective_mood, stance_contract, style_contract
 
+    if summon_text.strip() and summon_text.strip() != parent_text.strip():
+        length_rule += ("\n- Answer the mention itself, including jokes or questions directed at you. "
+                        "Use the post and thread only as background. Do not answer earlier questions.")
     tone = MOODS[effective_mood(subject, mood)]
     group = subjects if subjects else (subject,)
     if len(group) > 1 or group[0].id == "objective" or any(item.side == "informative" for item in group):
@@ -1295,6 +1302,9 @@ def _asks_about_account(text: str) -> bool:
 
     sentence = " " + " ".join(_words(text)) + " "
     return any(f" {phrase} " in sentence for phrase in (
+        "are you still broken", "are you broken", "are you working", "are you fixed",
+        "انت خربان", "انتي خربانه", "انتي خربانة", "انت خربانه", "انت خربانة", "انتي خربان",
+        "للحين خربان", "للحين خربانة", "للحين خربانه", "الحين خربان",
         "your documentation", "your docs", "your manual", "your capabilities", "your features",
         "can you", "can t you", "could you", "what are you", "who are you", "how do you",
         "توثيقك", "دليلك", "وثائقك", "مميزاتك", "قدراتك", "تقدرين", "تقدر", "تستطيعين",
