@@ -18,7 +18,7 @@ from kazma_core.errors import described_error, refused_sentence, validation_erro
 from kazma_core.settings_validation import SettingRejected
 from kazma_core.x_api.campaign import Campaign
 from kazma_core.x_api.editorial import NoteChoice
-from kazma_core.x_api.governance import Controls, PolicyConflict, save_policy
+from kazma_core.x_api.governance import RULES_VERSION, Controls, PolicyConflict, save_policy
 from kazma_core.x_api.passages import PassageChoice
 from pydantic import BaseModel, Field
 
@@ -298,6 +298,7 @@ class _ControlUpdate(BaseModel):
     confirm_history_days: int | None = Field(default=None, strict=True)
     expected_revision: int = Field(ge=0, strict=True)
     controls: Controls
+    rules_version: str = Field(default="", max_length=64, strict=True)
     permission_account: str | None = Field(default=None, pattern=r"^[0-9]{0,20}$")
     disclosure_confirmed: bool = Field(default=False, strict=True)
 
@@ -305,6 +306,8 @@ class _ControlUpdate(BaseModel):
 @protected_router.put("/governance", dependencies=[Depends(_verify_same_origin)])
 def x_governance(body: _ControlUpdate) -> JSONResponse:
     try:
+        if body.permission_account and body.rules_version != RULES_VERSION:
+            raise PolicyConflict("Confirm the current X rules.")
         policy = save_policy(body.controls, expected_revision=body.expected_revision,
                              confirm_history_days=body.confirm_history_days,
                              permission_account=body.permission_account,

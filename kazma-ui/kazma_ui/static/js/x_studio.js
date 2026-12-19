@@ -1263,7 +1263,7 @@ function xStudioPage() {
       if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
       const source = emergency ? { ...this.status.governance, pause_all: true } : this.controls;
       if (!source) return;
-      const { revision, review_before, start, end, permission_account, permission_at,
+      const { revision, review_before, start, end, permission_account, permission_at, rules_version,
         disclosure_confirmed, permission, disclosure, account, ...controls } = source;
       const body = { expected_revision: revision, controls };
       this.controlsBusy = true;
@@ -1275,6 +1275,7 @@ function xStudioPage() {
             return;
           }
           body.permission_account = permission ? account : '';
+          if (permission) body.rules_version = '2026-12-19';
           body.disclosure_confirmed = !!disclosure;
           controls.statement = controls.statement.trim();
           controls.statement_account = controls.statement ? account : '';

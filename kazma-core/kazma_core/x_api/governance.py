@@ -17,6 +17,7 @@ from kazma_core.x_api.ownership import x_config_key
 logger = logging.getLogger(__name__)
 
 CONTROL_KEY = "connectors.x.governance"
+RULES_VERSION = "2026-12-19"
 _CLOCK = r"^([01][0-9]|2[0-3]):[0-5][0-9]$"
 
 
@@ -70,6 +71,7 @@ class Policy(Controls):
     revision: int = Field(default=0, ge=0)
     review_before: float = Field(default=0, ge=0)
     permission_account: str = Field(default="", pattern=r"^[0-9]{0,20}$")
+    rules_version: str = Field(default=RULES_VERSION, max_length=64)
     permission_at: float = Field(default=0, ge=0)
     disclosure_confirmed: bool = False
 
@@ -96,11 +98,21 @@ def unreadable_errors() -> tuple[type[BaseException], ...]:
     return (*store_errors(), LookupError, AttributeError, ArithmeticError)
 
 
+def _saved_policy(raw: Any) -> Policy:
+    if raw is None:
+        return Policy()
+    policy = Policy.model_validate(raw)
+    if policy.permission_account and raw.get("rules_version") != RULES_VERSION:
+        return policy.model_copy(update={"permission_account": "", "permission_at": 0.0,
+                                         "disclosure_confirmed": False, "rules_version": ""})
+    return policy
+
+
 def load_policy() -> Policy:
     from kazma_core.config_store import get_config_store
 
     raw = get_config_store().get(x_config_key(CONTROL_KEY))
-    return Policy() if raw is None else Policy.model_validate(raw)
+    return _saved_policy(raw)
 
 
 def save_policy(controls: Controls, *, expected_revision: int, permission_account: str | None = None,
@@ -120,7 +132,7 @@ def save_policy(controls: Controls, *, expected_revision: int, permission_accoun
         raise PolicyConflict("Verify the X account and disclosure before confirming permission.")
 
     def update(raw: Any) -> dict[str, Any]:
-        previous = Policy() if raw is None else Policy.model_validate(raw)
+        previous = _saved_policy(raw)
         if previous.revision != expected_revision:
             raise PolicyConflict("X controls changed. Refresh before saving.")
         if previous.history_days != controls.history_days and confirm_history_days != controls.history_days:
@@ -141,7 +153,7 @@ def save_policy(controls: Controls, *, expected_revision: int, permission_accoun
         account = previous.permission_account if permission_account is None else permission_account
         stamp = previous.permission_at if account == previous.permission_account else (time.time() if account else 0)
         return Policy(**controls.model_dump(), revision=previous.revision + 1, review_before=cutoff,
-                      permission_account=account, permission_at=stamp,
+                      permission_account=account, permission_at=stamp, rules_version=RULES_VERSION if account else "",
                       disclosure_confirmed=bool(account)).model_dump()
 
     saved = get_config_store().atomic_update(x_config_key(CONTROL_KEY), update, category="connectors")
