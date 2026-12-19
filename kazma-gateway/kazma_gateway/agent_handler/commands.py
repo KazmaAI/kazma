@@ -2473,7 +2473,7 @@ def _x_draft(res: Any) -> str:
             f"Post it: `/x approve {res.summon_id} {res.approval_token}`")
 
 
-async def _x_press(msg: IncomingMessage, manager: Any, action: str, rest: str, send: Any) -> bool:
+async def _x_press(msg: IncomingMessage, manager: Any, action: str, rest: str, send: Any) -> None:
     """The slash dispatcher has checked the sender and bound the account."""
     from kazma_core.x_api.governance import REVIEW_ACTIONS
     from kazma_core.x_api.reply import approve_summon, deny_summon, retry_summon
@@ -2481,7 +2481,7 @@ async def _x_press(msg: IncomingMessage, manager: Any, action: str, rest: str, s
     fields = rest.split()
     if len(fields) != 2:
         await send(REVIEW_ACTIONS["stale"])
-        return True
+        return
     ident, revision = fields
     operation = {"approve": approve_summon, "deny": deny_summon, "retry": retry_summon}[action]
     result = await operation(ident, approval_token=revision, actor=msg.sender_id)
@@ -2500,7 +2500,6 @@ async def _x_press(msg: IncomingMessage, manager: Any, action: str, rest: str, s
         await send(message)
     if result.action == "awaiting_approval" and result.draft:
         await send(_x_draft(result), review=(result.summon_id, result.approval_token))
-    return True
 
 
 async def _try_x_command(
@@ -2591,7 +2590,8 @@ async def _try_x_command(
         cfg = await asyncio.to_thread(get_reply_config)
 
         if msg.context_metadata.get("x_card_id") and sub in ("approve", "deny", "retry"):
-            return await _x_press(msg, manager, sub, rest, _send)
+            await _x_press(msg, manager, sub, rest, _send)
+            return True
         if sub in ("subjects", "list"):
             return await _x_read_command(sub, cfg, _send)
 
