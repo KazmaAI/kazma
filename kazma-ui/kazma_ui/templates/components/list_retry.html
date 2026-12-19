@@ -1,0 +1,7 @@
+{% macro list_retry(key, message, loader) %}
+<div class="notice tone-danger" role="alert" x-show="listFailed.{{ key }}" x-cloak>
+    <span>{{ t(message) }}</span>
+    <button type="button" class="btn btn-secondary btn-sm" @click="{{ loader }}()"
+            :disabled="!!listRequests.{{ key }}" x-text="listRequests.{{ key }} ? t('common.loading') : t('common.retry')"></button>
+</div>
+{% endmacro %}

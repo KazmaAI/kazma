@@ -8,6 +8,14 @@ One slice of the translation catalog, extracted from the former
 from __future__ import annotations
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
+    "settings.xt.normal": {"en":"Normal checks","ar":"الفحوص المعتادة"},
+    "settings.xt.owner": {"en":"Owner override","ar":"تجاوز المالك"},
+    "settings.xt.none_paused": {"en":"Nothing is paused","ar":"لا شيء متوقف"},
+    "settings.xt.everyone": {"en":"Anyone can ask","ar":"يمكن للجميع طلب الرد"},
+    "settings.xt.listed": {"en":"Listed accounts only","ar":"الحسابات المحددة فقط"},
+    "settings.xt.allowed_auto": {"en":"Automatic replies allowed","ar":"الردود التلقائية المسموحة"},
+    "settings.xt.month_total": {"en":"Posts in 30 days","ar":"المنشورات خلال 30 يومًا"},
+    "settings.xt.pending": {"en":"Unsaved","ar":"غير محفوظ"},
     "settings.xt.job_active": {"en": "Active reply job", "ar": "مهمة الردّ النشطة"},
     "settings.xt.job_legacy": {"en": "Use existing subject settings", "ar": "استخدام إعدادات المواضيع الحالية"},
     "settings.xt.job_limit": {"en": "Maximum reply permission", "ar": "الحد الأقصى لصلاحية الردّ"},

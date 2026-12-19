@@ -577,6 +577,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "اختر وقتاً في المستقبل.",
         "en": "Pick a future time.",
     },
+    "x_studio.settings": {"en": "Settings", "ar": "الإعدادات"},
     "x_studio.title": {
         "ar": "وكيل إكس",
         "en": "X Agent",

@@ -31,10 +31,12 @@ const deferred = () => {
   assert.equal(navigation.tab, 'datasets');
   assert.equal(navigation.requestedPanel('inbox'), 'conversations');
   let focus;
-  document.getElementById = name => ({ focus() { focus = name; } });
+  document.getElementById = name => name === 'settings-root' ? null : ({ focus() { focus = name; } });
   for (const dir of ['rtl', 'ltr']) {
     document.documentElement.dir = dir;
     navigation.tabsKeydown({ key: 'End', preventDefault() {} });
+    assert.equal(focus, 'xs-tab-settings');
+    navigation.tabsKeydown({ key: dir === 'rtl' ? 'ArrowRight' : 'ArrowLeft', preventDefault() {} });
     assert.equal(focus, 'xs-tab-activity');
     navigation.tabsKeydown({ key: dir === 'rtl' ? 'ArrowRight' : 'ArrowLeft', preventDefault() {} });
     assert.equal(focus, 'xs-tab-insights');

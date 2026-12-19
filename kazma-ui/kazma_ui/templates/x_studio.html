@@ -105,33 +105,23 @@
         <button class="btn btn-secondary btn-sm" @click="loadComposer()">{{ t('x_studio.reload_saved_composer') }}</button>
       </div>
 {% endmacro %}
-<div data-tab="{{ request.query_params.get('tab', '') | e }}" class="xs-wrap x-controls" x-data="xStudioPage()" role="main" aria-label="{{ t('x_studio.title') }}"
+<div data-tab="{{ request.query_params.get('tab', '') | e }}" class="xs-wrap x-controls" @x-controls-saved="status.governance = $event.detail; loadStatus(); loadQualification()" x-data="xStudioPage()" role="main" aria-label="{{ t('x_studio.title') }}"
      @input="noteUnreadable($event.target)" @focusout="noteUnreadable($event.target)">
 
   <div class="page-banner xs-head" :class="{'xa-compact':tab === 'today' && qualification?.readiness}">
     <div>
       <h2 class="page-banner-title" style="margin:0;">{{ t('x_studio.title') }}</h2>
-      <div class="page-banner-crumb xs-meta">
-      <bdi translate="no" x-text="accountLabel()"></bdi>
-      <span class="badge badge-neutral xs-pill" x-show="loadStates.status && loadStates.status.at" x-text="((status.caps && status.caps.posts_today) || 0) + '/' + ((status.caps && status.caps.max_posts_per_day) || 8) + ' ' + t('x_studio.quota')" x-cloak></span>
-      <span class="badge badge-neutral xs-pill" x-show="status.ai_budget" x-cloak
-            x-text="status.ai_budget ? t('x_studio.model_budget').replace('{used}', status.ai_budget.usage.calls).replace('{limit}', status.ai_budget.limits.max_daily_calls) : ''"></span>
-      <span class="badge badge-neutral xs-pill" x-show="status.ai_budget" x-cloak
-            x-text="status.ai_budget ? t('x_studio.read_budget').replace('{used}', status.ai_budget.read_usage.calls).replace('{limit}', status.ai_budget.limits.max_daily_reads) : ''"></span>
-      </div>
     </div>
     <div class="page-banner-actions">
-      <a class="btn btn-primary btn-sm" href="/settings?tab=x&amp;setup=job">{{ t('settings.xt.guided') }}</a>
+
       {% if (install_settings_here is not defined or install_settings_here()) %}
       <button type="button" class="btn btn-danger btn-sm" x-show="status.governance && !status.governance.pause_all" x-cloak
               :disabled="controlsBusy" @click="saveControls(true)">{{ t('x_studio.pause_all') }}</button>
-      <button type="button" class="btn btn-secondary btn-sm" x-show="status.governance" x-cloak
-              :disabled="controlsBusy" @click="editControls()">{{ t('x_studio.controls') }}</button>
       {% endif %}
-      <a class="btn btn-secondary btn-sm" href="/settings?tab=x&amp;section=mode">{{ t('settings.xt.editor_all') }}</a>
     </div>
   </div>
 
+  <div x-show="tab !== 'settings'" x-cloak>
   {# Shown only while a reply really goes out by itself (x_reply_api ``automatic``). #}
   <div x-show="tab !== 'today'" x-cloak>
   {% with holds='qualification?.reply_holds' %}{% include 'components/x_reply_holds.html' %}{% endwith %}
@@ -140,7 +130,7 @@
     <span class="ki" aria-hidden="true" x-html="KazmaIcons.get('alert')"></span>
     <strong x-show="qualification?.owner_override?.unrestricted">{{ t('settings.xt.unrestricted') }}</strong>
     <strong x-show="!qualification?.owner_override?.unrestricted">{{ t('settings.xt.override.banner') }}</strong>
-    <a href="/settings?tab=x#xr-owner-override" style="color:var(--accent-light);margin-inline-start:.5rem;">{{ t('x_studio.override_turn_off') }}</a>
+    <a href="/x?tab=settings#xr-owner-override" style="color:var(--accent-light);margin-inline-start:.5rem;">{{ t('x_studio.override_turn_off') }}</a>
   </div>
 
   <template x-for="section in Object.keys(loadStates)" :key="section">
@@ -173,23 +163,29 @@
               :disabled="!_composerLoaded || !!composerError || busy || uploadBusy" x-cloak>{{ t('x_studio.stage_statement') }}</button>
     </div>
   </template>
-  {% if (install_settings_here is not defined or install_settings_here()) %}
-  {% include 'partials/x_controls.html' %}
-  {% endif %}
+  <p x-show="controlsError" role="alert" x-cloak x-text="controlsError"></p>
 
   <div class="notice tone-warning xs-warn" x-show="!(tab === 'today' && qualification?.readiness) && loadStates.status?.at && !status.can_post && !(status.governance && (status.governance.pause_all || status.governance.level === 'crisis'))" x-cloak>
     <span class="ki" aria-hidden="true" x-html="KazmaIcons.get('alert')"></span>
     {{ t('x_studio.connector_off') }}
-    <a href="/settings?tab=x&amp;section=account" style="color:var(--accent-light);margin-inline-start:.5rem;">{{ t('x_studio.open_settings') }}</a>
+    <a href="/x?tab=settings&amp;section=account" style="color:var(--accent-light);margin-inline-start:.5rem;">{{ t('x_studio.open_settings') }}</a>
   </div>
 
+  </div>
   <div class="tabs xs-tabs" role="tablist" @keydown="tabsKeydown($event)" aria-label="{{ t('x_studio.title') }}">
-    {% for key, label in [('today','today'), ('conversations','tab_conversations'), ('studio','studio'), ('calendar','calendar'), ('datasets','agent'), ('insights','insights'), ('activity','activity_tab')] %}
+    {% for key, label in [('today','today'), ('conversations','tab_conversations'), ('studio','studio'), ('calendar','calendar'), ('datasets','agent'), ('insights','insights'), ('activity','activity_tab'), ('settings','settings')] %}
     <button id="xs-tab-{{ key }}" class="tab" role="tab" :tabindex="activeTab === '{{ key }}' ? 0 : -1"
             :class="activeTab === '{{ key }}' ? 'active' : ''" aria-controls="xs-panel-{{ key }}"
             :aria-selected="activeTab === '{{ key }}'" @click="selectTab('{{ key }}')">{{ t('x_studio.' + label) }}</button>
     {% endfor %}
   </div>
+  <section id="xs-panel-settings" role="tabpanel" aria-labelledby="xs-tab-settings" x-show="tab === 'settings'" x-cloak>
+    <template x-if="settingsOpened">
+      <div id="settings-root" data-editor="x" x-data="settingsApp()">
+        {% include 'partials/x_settings.html' %}
+      </div>
+    </template>
+  </section>
   {% include "partials/x_today.html" %}
 
   <div id="xs-panel-studio" role="tabpanel" aria-labelledby="xs-tab-studio" x-show="activeTab === 'studio'" x-cloak>
@@ -289,7 +285,7 @@
           <bdi translate="no" x-text="subjectsError"></bdi>
           <button type="button" class="btn btn-secondary btn-sm" @click="loadSubjects()">{{ t('common.retry') }}</button>
         </div>
-        <a class="btn btn-secondary btn-sm" href="/settings?tab=x&amp;setup=sources" x-show="subjectsLoaded && !draftLibraries.length" x-cloak>{{ t('x_studio.approve_library') }}</a>
+        <a class="btn btn-secondary btn-sm" href="/x?tab=settings&amp;setup=sources" x-show="subjectsLoaded && !draftLibraries.length" x-cloak>{{ t('x_studio.approve_library') }}</a>
         <div x-show="draftLibraries.length">
           <label for="xs-library">{{ t('x_studio.approved_library') }}</label>
           <select id="xs-library" class="form-select" :disabled="generateBusy" x-model="sourceLibrary" @change="readSourcePage($event.target.value)">
@@ -654,7 +650,7 @@
             <div class="card-nested">
               <span class="xs-meta">{{ t('x_studio.issue_' + issue) }}</span>
               <strong x-text="briefing.editorial.{{ issue }} ?? t('x_studio.health_absent')"></strong>
-              <a class="btn btn-secondary btn-sm" x-show="briefing.editorial.{{ issue }} > 0" href="/settings?tab=x&amp;setup={{ 'sources' if issue == 'facts' else 'voice' }}">{{ t('x_studio.issue_review_' + issue) }}</a>
+              <a class="btn btn-secondary btn-sm" x-show="briefing.editorial.{{ issue }} > 0" href="/x?tab=settings&amp;setup={{ 'sources' if issue == 'facts' else 'voice' }}">{{ t('x_studio.issue_review_' + issue) }}</a>
             </div>
             {% endfor %}
           </div>
@@ -848,12 +844,12 @@
           <span x-text="card.allow_auto ? t('settings.xt.auto_permission') : t('settings.xt.review_permission')"></span>
         </div>
       </template>
-      <a href="/settings?tab=x&amp;setup=sources" class="btn btn-secondary btn-sm">{{ t('settings.xt.setup_sources') }}</a>
+      <a href="/x?tab=settings&amp;setup=sources" class="btn btn-secondary btn-sm">{{ t('settings.xt.setup_sources') }}</a>
     </details>
     <p x-show="!convLoading && !conversations.length && loadStates.conversations && !loadStates.conversations.error" x-cloak
        style="font-size:.84rem;color:var(--text-muted);margin-top:.75rem;">
       {{ t('x_studio.conv_empty') }}
-      <a href="/settings?tab=x" style="color:var(--accent);">{{ t('x_studio.auto_reply_settings') }}</a>.
+      <a href="/x?tab=settings" style="color:var(--accent);">{{ t('x_studio.auto_reply_settings') }}</a>.
     </p>
 
     <div class="notice" :class="reading === 'reading_stopped' ? 'tone-warning' : 'tone-accent'" role="status"
@@ -1058,6 +1054,10 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="/static/js/settings_core.js?v={{ js_version() }}"></script>
+<script src="/static/js/settings_hub.js?v={{ js_version() }}"></script>
+<script src="/static/js/settings_integrations.js?v={{ js_version() }}"></script>
+<script src="/static/js/settings.js?v={{ js_version() }}"></script>
 <script src="/static/js/x_datasets.js?v={{ js_version() }}"></script>
 <script src="/static/js/x_studio.js?v={{ js_version() }}"></script>
 {% endblock %}

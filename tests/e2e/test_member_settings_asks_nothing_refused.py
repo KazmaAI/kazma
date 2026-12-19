@@ -104,8 +104,7 @@ def test_control_todays_shell_is_refused_the_installs_routes(monkeypatch):
 
 
 def test_control_tabs_drawn_whatever_the_features_ask_x_studio(monkeypatch):
-    """The X tab drawn for a person without X Studio (its panel loads itself
-    with x-init): the page asks X's routes and is refused."""
+    """A planted X entry must still be refused at the page and API boundaries."""
     import kazma_core.spaces.features as features
 
     real = features.feature_here
@@ -113,6 +112,7 @@ def test_control_tabs_drawn_whatever_the_features_ask_x_studio(monkeypatch):
                         lambda feature: True if feature in ("x_studio", "email_calendar") else real(feature))
     refused = _walk_tabs_on("en")
     assert any("/api/x/" in line for line in refused), refused
+    assert any(line.endswith("/x") for line in refused), refused
 
 
 def _walk_tabs_on(lang: str) -> list[str]:
@@ -133,9 +133,11 @@ def _walk_tabs_on(lang: str) -> list[str]:
                                  {"name": "kazma-session", "value": session, "url": h.base}])
             pg = context.new_page()
             pg.on("response", lambda r: refused.append(f"{r.status} {r.request.method} {r.url.split('?')[0]}")
-                  if r.status in (401, 403) and "/api/" in r.url else None)
+                  if r.status in (401, 403) and ("/api/" in r.url or "/x?" in r.url) else None)
             _open_settings_by_sidebar(pg, h.base, OWN_SPACE)
-            pg.wait_for_timeout(1500)
+            pg.locator("#settings-tab-x").click()
+            pg.wait_for_url("**/x?tab=settings")
+            assert pg.evaluate("async () => (await fetch('/api/x/status')).status") == 403
         finally:
             browser.close()
             scope.set_enforced(False)

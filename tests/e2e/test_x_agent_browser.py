@@ -54,7 +54,8 @@ def test_pause_and_resume_in_arabic_and_english():
                 page.reload(wait_until="domcontentloaded")
                 _settle(page)
                 page.get_by_text(saved, exact=True).wait_for()
-                page.get_by_role("button", name=TRANSLATIONS["x_studio.controls"][language], exact=True).click()
+                page.locator("#xs-tab-settings").click()
+                page.locator(".xr-list [data-section=publishing]").click()
                 page.get_by_role("checkbox", name=pause, exact=True).uncheck()
                 page.locator("#xs-level").select_option("watch")
                 page.get_by_label(TRANSLATIONS["x_studio.zone"][language]).fill("Asia/Kuwait")
@@ -67,7 +68,7 @@ def test_pause_and_resume_in_arabic_and_english():
                 page.locator("#xs-level").wait_for(state="detached")
                 page.reload(wait_until="domcontentloaded")
                 _settle(page)
-                page.get_by_role("button", name=TRANSLATIONS["x_studio.controls"][language], exact=True).click()
+                page.locator("#xs-level").wait_for()
                 assert page.locator("#xs-level").input_value() == "watch"
                 assert page.get_by_label(TRANSLATIONS["x_studio.quiet_start"][language]).input_value() == "23:00"
                 assert not page_problems(page, "/x", errors)

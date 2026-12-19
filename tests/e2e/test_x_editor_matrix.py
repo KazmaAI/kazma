@@ -28,10 +28,12 @@ def test_x_editor_matrix():
                 page.locator(".xa-mode").wait_for()
                 capture("home")
                 page.goto(harness.base + "/settings?tab=x&section=mode", wait_until="domcontentloaded")
-                page.wait_for_function("() => window.Alpine && Alpine.$data(document.querySelector('#settings-root')).xReplyLoaded")
+                page.wait_for_url("**/x?tab=settings*")
+                page.wait_for_function("() => window.Alpine && document.querySelector('#settings-root') && Alpine.$data(document.querySelector('#settings-root')).xReplyLoaded")
                 page.evaluate("window.vm = Alpine.$data(document.querySelector('#settings-root'))")
                 for index, name in enumerate(("mode", "limits", "subjects", "voice", "job", "publishing", "account")):
-                    page.locator(".xr-menu button").nth(index).click()
+                    page.locator(".xr-back").click()
+                    page.locator(".xr-list button").nth(index).click()
                     page.wait_for_function("name => vm.xSection === name", arg=name)
                     if name == "publishing":
                         page.locator("#xs-level").wait_for()
@@ -43,14 +45,16 @@ def test_x_editor_matrix():
                       return hidden;
                     }""")
                     capture(name)
-                page.locator(".xr-menu button").nth(1).click()
+                page.locator(".xr-back").click()
+                page.locator(".xr-list button").nth(1).click()
                 page.locator("#xr-day").fill("23")
                 page.locator("#x-max-day").fill("27")
                 page.locator("#xr-target").fill("11")
                 page.locator(".xr-apply button.btn-primary:visible").click()
                 page.wait_for_function("() => !vm.xReplySaving && !vm.xReplyHasChanges()")
                 page.reload(wait_until="domcontentloaded")
-                page.wait_for_function("() => window.Alpine && Alpine.$data(document.querySelector('#settings-root')).xReplyLoaded")
+                page.wait_for_url("**/x?tab=settings*")
+                page.wait_for_function("() => window.Alpine && document.querySelector('#settings-root') && Alpine.$data(document.querySelector('#settings-root')).xReplyLoaded")
                 assert page.locator("#xr-day").input_value() == "23"
                 assert page.locator("#x-max-day").input_value() == "27"
                 assert page.locator("#xr-target").input_value() == "11"
@@ -69,7 +73,8 @@ def test_x_editor_matrix():
                 page.wait_for_function("!vm.xReplySaving && JSON.parse(vm.xReplySavedSignature).values.max_replies_per_day === 24")
                 assert page.evaluate("vm.xReplyHasChanges() && vm.xReply.trigger === 'pending'")
                 page.reload(wait_until="domcontentloaded")
-                page.wait_for_function("() => window.Alpine && Alpine.$data(document.querySelector('#settings-root')).xReplyLoaded")
+                page.wait_for_url("**/x?tab=settings*")
+                page.wait_for_function("() => window.Alpine && document.querySelector('#settings-root') && Alpine.$data(document.querySelector('#settings-root')).xReplyLoaded")
                 assert page.locator("#xr-day").input_value() == "24"
                 assert page.locator("#xr-target").input_value() == "12"
                 assert page.locator("#xr-trigger").input_value() != "pending"

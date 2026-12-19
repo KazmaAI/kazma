@@ -172,6 +172,13 @@ export function initSoftNav() {
         }
     });
     let committedUrl = location.href;
+    // In-page panels share the shell's index so cancelling Back restores the right entry.
+    window.kazmaPushPanel = url => {
+        if (url.origin !== location.origin || url.pathname !== location.pathname || url.href === committedUrl) return;
+        navIndex += 1;
+        history.pushState({ kazmaSoft:true, kazmaNavIndex:navIndex, kazmaNavHistory:navHistoryId }, '', url);
+        committedUrl = url.href;
+    };
     history.replaceState({ ...oldState, kazmaNavIndex: navIndex, kazmaNavHistory: navHistoryId }, '', committedUrl);
 
     function targetKey(href) {

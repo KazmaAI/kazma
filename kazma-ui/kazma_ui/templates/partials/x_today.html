@@ -10,11 +10,11 @@
           </template>
           <p x-show="qualification.readiness.next">{{ t('settings.xt.next_budget') }} <bdi x-text="fmtWhen(qualification.readiness.next * 1000)"></bdi></p>
         </div>
-        <a class="btn btn-secondary" href="/settings?tab=x&amp;section=mode">{{ t('settings.xt.editor_mode') }}</a>
+        <a class="btn btn-secondary" href="/x?tab=settings&amp;section=mode">{{ t('settings.xt.editor_mode') }}</a>
       </section>
       <div class="xa-stats">
       {% for key, anchor in [('daily','xr-day'),('posts','x-max-day'),('monthly','x-max-month')] %}
-        <a class="card" href="/settings?tab=x&amp;section=limits#{{ anchor }}">
+        <a class="card" href="/x?tab=settings&amp;section=limits#{{ anchor }}">
           <strong dir="ltr" x-text="(qualification.capacity.{{ key }}.used + qualification.capacity.{{ key }}.reserved) + ' / ' + (qualification.capacity.{{ key }}.limit || '∞')"></strong>
           {{ t('settings.xt.' + key) }}
           <small x-show="qualification.capacity.{{ key }}.reserved">{{ t('settings.xt.reserved') }} <bdi x-text="qualification.capacity.{{ key }}.reserved"></bdi></small>
@@ -44,14 +44,14 @@
           <template x-for="(s,i) in qualification.subjects.slice(0,5)" :key="s.id">
             <div class="xa-line">
               <bdi x-text="s.target || s.id"></bdi>
-              <a class="btn btn-secondary btn-sm" :href="'/settings?tab=x&section=subjects#xr-target-' + i">{{ t('settings.xt.edit') }}</a>
+              <a class="btn btn-secondary btn-sm" :href="'/x?tab=settings&section=subjects#xr-target-' + i">{{ t('settings.xt.edit') }}</a>
             </div>
           </template>
           <template x-for="hold in qualification.readiness.subjects">
             <a :href="hold.url" x-text="t(hold.key) + ' · ' + hold.subject"></a>
           </template>
           {% for section in ['subjects','voice','publishing'] %}
-          <a class="btn btn-secondary" href="/settings?tab=x&amp;section={{ section }}">{{ t('settings.xt.editor_' + section) }}</a>
+          <a class="btn btn-secondary" href="/x?tab=settings&amp;section={{ section }}">{{ t('settings.xt.editor_' + section) }}</a>
           {% endfor %}
         </section>
       </div>

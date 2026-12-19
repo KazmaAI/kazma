@@ -1104,6 +1104,55 @@
             }
         },
 
+        async xBackToList() {
+            if (this._xLeave && !await this._xLeave()) return;
+            const previous = this.xSection;
+            this.xSelectSection('');
+            this.$nextTick(() => document.querySelector('.xr-list [data-section="' + previous + '"]')?.focus());
+        },
+
+        xSectionDirty(name) {
+            if (name === 'account') return this.xAccountDirty();
+            if (name === 'publishing') return this.xPublishingDirty;
+            if (!this.xReplySavedSignature) return false;
+            const before = JSON.parse(this.xReplySavedSignature), now = JSON.parse(this.xReplySettingsSnapshot());
+            const groups = {subjects:['subjects','references','editorial'], voice:['ai'], job:['jobs','summoners']};
+            const fields = {mode:['mode','enabled','stance_check'], voice:['reply_style','post_length'],
+                subjects:['use_knowledge','knowledge_library'], limits:Object.keys(this.xLimitFields()),
+                job:['trigger','summoners','summoner_policy','allow_emoji_mood','unmatched','open_thread_marker','close_thread_marker']};
+            return (groups[name] || []).some(k => JSON.stringify(before[k]) !== JSON.stringify(now[k])) ||
+                (fields[name] || []).some(k => JSON.stringify(before.values[k]) !== JSON.stringify(now.values[k]));
+        },
+
+        xSectionSummary(name) {
+            const word = k => root.t('settings.xt.' + k);
+            const r = this.xReply, s = this.xStatus;
+            const state = ['account','publishing'].includes(name) ? this.xStatusLoaded : this.xReplyLoaded;
+            if (!state) return root.t(this.xReplyLoading || this.xLoading ? 'common.loading' : 'settings.xt.status_error');
+            switch (name) {
+                case 'mode': return [word(r.mode), word(r.owner_override?.unrestricted ? 'unrestricted' :
+                    r.owner_override?.active ? 'owner' : 'normal')].join(' · ');
+                case 'limits': return [word('daily') + ' ' + r.max_replies_per_day,
+                    word('posts') + ' ' + r.max_posts_per_day, word('month_total') + ' ' + r.max_posts_per_month].join(' · ');
+                case 'subjects': return [word('subjects') + ' ' + r.subjects.length,
+                    word('allowed_auto') + ' ' + r.subjects.filter(card => card.allow_auto).length].join(' · ');
+                case 'voice': return [word('style_' + r.reply_style.language), word('style_' + r.reply_style.length)].join(' · ');
+                case 'job': return [word('job_' + (this.xJobActive || 'legacy')),
+                    word(r.summoner_policy === 'allowlist' ? 'listed' : 'everyone')].join(' · ');
+                case 'publishing': {
+                    const policy = s.governance;
+                    if (!policy) return word('status_error');
+                    const paused = ['pause_all','pause_auto','pause_schedule'].filter(k => policy[k]).map(k => root.t('x_studio.' + k));
+                    if (policy.paused_subjects?.length) paused.push(root.t('x_studio.subject_pauses'));
+                    if (policy.level === 'crisis') paused.push(root.t('x_studio.crisis'));
+                    return paused.join(' · ') || word('none_paused');
+                }
+                case 'account': return [s.verified_username ? '@' + s.verified_username : s.handle,
+                    root.t(s.configured ? 'settings.x_configured' : 'settings.x_not_configured')].filter(Boolean).join(' · ');
+                default: return '';
+            }
+        },
+
         xSetupStart(requested, incoming) {
             const url = new URL(root.location.href);
             const section = incoming || url.searchParams.get('section');
@@ -1112,16 +1161,19 @@
             const known = ['mode','limits','subjects','voice','job','publishing','account'];
             const redirected = url.searchParams.has('x_oauth') ? 'account' : '';
             this.xSection = this.xSubjectsOnly ? 'subjects' : this.xDestination(anchor) ||
-                (known.includes(section) ? section : redirected || 'mode');
+                (known.includes(section) ? section : redirected);
+            this.xPublishingOpened = this.xSection === 'publishing';
             if (anchor) this.xFocus(anchor);
             if (this.xSetupSteps.includes(requested)) this.xSetupStep = requested;
         },
 
         xDestination(anchor) {
             if (!anchor) return '';
+            if (/^xs-(level|statement|daily|history|controls)/.test(anchor)) return 'publishing';
+            if (/^(x-policy|xr-(id|match|mood|side|view|scope|tones|libraries|advanced|style-\d+|policy-import))/.test(anchor)) return 'subjects';
             if (/^(x-max|xr-(day|target$|floor|cooldown|poll|budget))/.test(anchor)) return 'limits';
             if (/^xr-(allow|subject|target-|refs|notes)/.test(anchor)) return 'subjects';
-            if (/^xr-(style|ai|model|voice|length)/.test(anchor)) return 'voice';
+            if (/^(f-x-reply|xr-(style|ai|model|voice|length|role|preview|post))/.test(anchor)) return 'voice';
             if (/^xr-(job|active|policy|summoners|trigger|open|close)/.test(anchor)) return 'job';
             if (/^(x-account|x-api|xr-api|xr-connection)/.test(anchor)) return 'account';
             return 'mode';
@@ -1151,13 +1203,16 @@
 
         xSelectSection(name) {
             this.xSection = name;
+            if (name === 'publishing') this.xPublishingOpened = true;
             const url = new URL(root.location.href);
-            url.searchParams.set('tab','x');
-            url.searchParams.set('section',name);
+            url.searchParams.set('tab','settings');
+            if (name) url.searchParams.set('section',name);
+            else url.searchParams.delete('section');
             url.searchParams.delete('setup');
             url.hash = '';
-            root.history.replaceState(root.history.state, '', url);
-            this.xFocus('xr-section-title');
+            if (root.kazmaPushPanel) root.kazmaPushPanel(url);
+            else root.history.replaceState(root.history.state, '', url);
+            if (name) this.xFocus('xr-section-title');
         },
 
         xSetupVisit(step) {
@@ -1165,7 +1220,7 @@
             this.xSetupStep = step;
             if (!step) this.xSelectSection('mode');
             const url = new URL(root.location.href);
-            url.searchParams.set('tab', 'x');
+            url.searchParams.set('tab', 'settings');
             if (step) url.searchParams.set('setup', step);
             else url.searchParams.delete('setup');
             url.hash = '';

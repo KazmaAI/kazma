@@ -19,16 +19,11 @@ def _render(language: str, settings: bool) -> str:
     env = Environment(loader=ChoiceLoader([DictLoader({"base.html": base}),
                                            FileSystemLoader(UI / "templates")]), autoescape=True)
     if settings:
-        source = (UI / "templates/settings.html").read_text(encoding="utf-8")
-        section = source[source.index('    <div class="x-controls"'):].split("\n    {% endif %}", 1)[0]
-        # The page's own macro: the section words a failed list with it.
-        retry = source[source.index("{% macro list_retry("):].split("{% endmacro %}", 1)[0] + "{% endmacro %}"
-        template = env.from_string(retry + """{% from 'components/x_reply_style.html' import style_controls with context %}
-            <div id="settings-root" class="settings-shell" x-data="settingsStub()"><div class="settings-content">""" + section + "</div></div>")
+        template = env.from_string("""<div id="settings-root" class="settings-shell" x-data="settingsStub()"><div class="settings-content">{% include 'partials/x_settings.html' %}</div></div>""")
     else:
         template = env.get_template("x_studio.html")
     body = template.render(t=lambda key: t(key, language), lang=lambda: language,
-                           request=SimpleNamespace(query_params={"setup": "job"}))
+                           request=SimpleNamespace(query_params={"setup": "job"} if settings else {}))
     direction = "rtl" if language == "ar" else "ltr"
     return f'<html lang="{language}" dir="{direction}"><body>{body}</body></html>'
 
@@ -79,7 +74,7 @@ def _open(browser, language, width, settings, errors, before=None):
         };
     }""", {key: value[language] for key, value in TRANSLATIONS.items()
            if key.startswith(("settings.", "x_studio.", "x_dataset.", "common.")) and language in value})
-    scripts = ["settings_core", "settings_hub", "settings_integrations"] if settings else ["x_datasets", "x_studio"]
+    scripts = ["settings_core", "settings_hub", "settings_integrations"] if settings else ["x_datasets", "x_studio", "settings_core", "settings_hub", "settings_integrations", "settings"]
     for name in ["error_words", "auth-guard", *scripts]:
         page.add_script_tag(content=(UI / f"static/js/{name}.js").read_text(encoding="utf-8"))
     if settings:
@@ -224,7 +219,9 @@ def test_history_cleanup_has_a_separate_exact_confirmation():
                     return {ok:true,json:async () => ({ok:true,governance:{revision:2,history_days:90}})};
                 };
             }""")
-            page.get_by_role("button", name=t("x_studio.controls", language), exact=True).click()
+            page.locator("#xs-tab-settings").click()
+            page.locator(".xr-list [data-section=publishing]").click()
+            page.locator("#xs-level").wait_for()
             select = page.locator("#xs-history-days")
             assert select.input_value() == "0"
             select.select_option("90")
@@ -612,11 +609,13 @@ def test_operator_navigation_and_guided_setup_offline():
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (language, width, theme, tab)
             page.keyboard.press("Home")
             assert page.locator("#xs-tab-today").evaluate("el => el === document.activeElement")
-            page.get_by_role("button", name=t("x_studio.controls", language), exact=True).click()
+            page.locator("#xs-tab-settings").click()
+            page.locator(".xr-list [data-section=publishing]").click()
+            page.locator("#xs-level").wait_for()
             page.get_by_label("archived-topic").uncheck()
-            assert page.evaluate("Alpine.$data(document.querySelector('.xs-wrap')).controls.paused_subjects") == []
+            assert page.evaluate("Alpine.$data(document.querySelector('#xs-controls')).controls.paused_subjects") == []
             page.get_by_label("archived-topic").check()
-            assert page.evaluate("Alpine.$data(document.querySelector('.xs-wrap')).status.governance.paused_subjects") == ["archived-topic"]
+            assert page.evaluate("Alpine.$data(document.querySelector('#xs-controls')).status.governance.paused_subjects") == ["archived-topic"]
             assert not errors
             assert not page.evaluate("window.writes")
             page.context.close()
@@ -786,7 +785,7 @@ def test_auto_says_why_it_is_greyed_and_a_refused_save_reads_in_words():
             assert why.locator("span").text_content() == t("settings.xt.auto_block.setup", language)
             assert why.get_by_role("button", name=t("settings.xt.advanced_form", language), exact=True).is_visible()
             # All settings: auto can be chosen; what the saved auto does is said.
-            page.evaluate("vm.xSetupStep = ''")
+            page.evaluate("vm.xSetupStep = ''; vm.xSection = 'mode'")
             why.wait_for(state="hidden")
             assert not auto.is_disabled()
             held = page.locator("#xr-auto-held")
@@ -796,9 +795,11 @@ def test_auto_says_why_it_is_greyed_and_a_refused_save_reads_in_words():
             link = held.get_by_role("link", name=t("settings.xt.qualification_link", language), exact=True)
             assert link.get_attribute("href") == "/x?tab=datasets"
             # Choosing a job greys auto until the change is saved, and says so.
-            page.locator(".xr-menu button").nth(4).click()
+            page.locator(".xr-back").click()
+            page.locator(".xr-list button").nth(4).click()
             page.locator("#xr-active-job").select_option("support")
-            page.locator(".xr-menu button").nth(0).click()
+            page.locator(".xr-back").click()
+            page.locator(".xr-list button").nth(0).click()
             why.wait_for()
             assert auto.is_disabled()
             assert why.locator("span").text_content() == t("settings.xt.auto_block.job_changed", language)

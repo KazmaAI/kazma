@@ -99,7 +99,8 @@ function xStudioPage() {
     loadStates: {},
 
     tab: 'today',
-    tabs: ['today', 'conversations', 'studio', 'calendar', 'datasets', 'insights', 'activity'],
+    tabs: ['today', 'conversations', 'studio', 'calendar', 'datasets', 'insights', 'activity', 'settings'],
+    settingsOpened: false,
     calendarZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     campaign: null,
     campaignReport: {},
@@ -146,12 +147,30 @@ function xStudioPage() {
       this.$nextTick(() => document.getElementById('xs-row-' + row.summon_id)?.focus());
     },
 
-    selectTab(name) {
+    async selectTab(name) {
       name = this.requestedPanel(name);
       if (!name) return;
+      if (this.tab === 'settings' && window.kazmaBeforeNavigate) {
+        const permission = window.kazmaBeforeNavigate();
+        if (permission !== true && !await permission) return;
+      }
+      if (name === 'settings') {
+        const editor = this.settingsOpened && document.getElementById('settings-root');
+        if (editor) {
+          const current = Alpine.$data(editor);
+          current.xSection = current.xSubjectsOnly ? 'subjects' : '';
+          current.xSetupStep = '';
+        }
+        this.settingsOpened = true;
+      }
       this.tab = name;
-      const url = new URL(window.location.href); url.searchParams.set('tab', name);
-      window.history.replaceState(window.history.state, '', url);
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', name);
+      url.searchParams.delete('section');
+      url.searchParams.delete('setup');
+      url.hash = '';
+      if (window.kazmaPushPanel) window.kazmaPushPanel(url);
+      else window.history.replaceState(window.history.state, '', url);
       // Not awaited: each loader catches its own failure and shows it on its panel.
       if (name === 'today' || name === 'insights') void this.loadBriefing();
       if (name === 'insights') { void this.loadHealth(); void this.loadQualification(); }
@@ -641,6 +660,7 @@ function xStudioPage() {
     async init() {
       const requestedTab = this.$el?.dataset?.tab ?? new URL(window.location.href).searchParams.get('tab');
       this.tab = this.requestedPanel(requestedTab) || 'today';
+      this.settingsOpened = this.tab === 'settings';
       // Not awaited: the briefing shows its own failure on its panel.
       if (this.tab === 'today' || this.tab === 'insights') void this.loadBriefing();
       this.when = this._defaultWhen();
@@ -1344,6 +1364,7 @@ function xStudioPage() {
         this.status.governance = data.governance;
         this.status.can_post = false;
         this.controls = null;
+        if (!emergency) this.$dispatch?.('x-controls-saved', data.governance);
         window.showToast(this.t('x_studio.controls_saved'), 'success');
         await Promise.all([this.loadStatus(), this.loadQualification()]);
       } catch (e) {

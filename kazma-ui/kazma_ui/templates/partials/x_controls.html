@@ -65,7 +65,7 @@
         </fieldset>
         <div class="xs-actions">
           <button type="button" class="btn btn-primary" @click="saveControls()">{{ t('x_studio.apply_controls') }}</button>
-          <button type="button" class="btn btn-secondary" @click="controls = null; controlsError = ''">{{ t('common.cancel') }}</button>
+          <button type="button" class="btn btn-secondary" @click="controls = null; controlsError = ''; xPublishingDirty = false">{{ t('common.cancel') }}</button>
         </div>
       </fieldset>
     </section>

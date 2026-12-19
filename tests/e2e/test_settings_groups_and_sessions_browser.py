@@ -66,6 +66,18 @@ def _settings_loaded(pg) -> None:
         " return el && el._x_dataStack && !el._x_dataStack[0].loading; }", timeout=30000)
 
 
+def _visit_x_and_return(pg):
+    pg.wait_for_url("**/x?tab=settings")
+    pg.locator(".xr-list").wait_for()
+    assert pg.locator("#xs-tab-settings").get_attribute("aria-selected") == "true"
+    assert pg.locator(".xs-tabs [aria-selected=true]").count() == 1
+    assert not pg.locator("nav.settings-nav").count()
+    assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    pg.go_back()
+    pg.wait_for_url("**/settings*")
+    _settings_loaded(pg)
+
+
 def _open_by_sidebar(pg, base: str) -> None:
     # The Voice tab requests the provider's catalog. Layout tests stay local.
     pg.route("**/api/voice/voices**", lambda route: route.fulfill(json=[]))
@@ -124,6 +136,9 @@ def test_every_tab_is_in_its_group_and_opens(lang):
                     button = holder.locator(f"[data-settings-tab='{tab}']")
                     assert _t(f"settings.tab_{tab}", lang) in button.inner_text()
                     button.click()
+                    if tab == "x":
+                        _visit_x_and_return(pg)
+                        continue
                     pg.wait_for_function(f"(t) => {ROOT_JS}.tab === t", arg=tab, timeout=20000)
                     assert button.get_attribute("aria-selected") == "true"
                     assert nav.locator("button.settings-tab[aria-selected='true']").count() == 1
@@ -198,7 +213,10 @@ def test_the_tab_groups_say_how_they_are_laid_out(lang):
             # Check every permitted section with the least desktop room.
             pg.set_viewport_size({"width": 821, "height": 900})
             for button in nav.locator("[data-settings-tab]").all():
+                name = button.get_attribute("data-settings-tab")
                 button.click()
+                if name == "x":
+                    _visit_x_and_return(pg)
                 pg.wait_for_function("""() => document.getAnimations().every(a =>
                     !a.effect?.target?.closest('.settings-content') ||
                     a.effect.getTiming().iterations === Infinity || a.playState !== 'running'

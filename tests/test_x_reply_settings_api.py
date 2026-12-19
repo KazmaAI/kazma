@@ -137,7 +137,7 @@ def test_settings_kb_grounding_is_a_library_picker():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    settings = (root / "kazma-ui" / "kazma_ui" / "templates" / "settings.html").read_text(encoding="utf-8")
+    settings = (root / "kazma-ui" / "kazma_ui" / "templates" / "partials" / "x_settings.html").read_text(encoding="utf-8")
     studio = (root / "kazma-ui" / "kazma_ui" / "templates" / "x_studio.html").read_text(encoding="utf-8")
     assert '<select id="xr-kblib"' not in settings
     assert "xs-subjects" in studio

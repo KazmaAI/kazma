@@ -656,6 +656,8 @@
         xSetupStep: '',
         xSubjectsOnly: false,
         xSection: '',
+        xPublishingOpened: false,
+        xPublishingDirty: false,
         xSetupJob: 'custom',
         xJobActive: '',
         xJobLimits: {},
@@ -708,17 +710,23 @@
 
         async init() {
             const self = this;
-            this._xLeave = () => (!self.xReplyHasChanges() && !self.xAccountDirty()) || window.kazmaConfirm({
+            this._xLeave = () => (!self.xReplyHasChanges() && !self.xAccountDirty() && !self.xPublishingDirty) || window.kazmaConfirm({
                 title: window.t('settings.xt.unsaved_changes'), message: window.t('settings.xt.hold.leave'), danger: true,
             });
             window.kazmaBeforeNavigate = this._xLeave;
             this._xUnload = event => {
-                if (self.xReplyHasChanges() || self.xAccountDirty()) {
+                if (self.xReplyHasChanges() || self.xAccountDirty() || self.xPublishingDirty) {
                     event.preventDefault();
                     event.returnValue = '';
                 }
             };
             window.addEventListener('beforeunload', this._xUnload);
+            if (this.$el?.dataset?.editor === 'x') {
+                this.tab = 'x';
+                this.loading = false;
+                await this.loadXStatus();
+                return;
+            }
             let hubLoaded = false;
             self.loading = true;
             const areasRoot = document.getElementById('settings-root');
@@ -1039,6 +1047,21 @@
             }
             // A tab of an area this page does not show is never opened.
             if (!this._tabShown(newTab)) newTab = 'account';
+            if (newTab === 'x') {
+                const target = new URL('/x?tab=settings', window.location.origin);
+                const source = document.getElementById('settings-root');
+                if (source?.dataset.tab === 'x') {
+                    target.search = source.dataset.xQuery || '';
+                    target.searchParams.set('tab', 'settings');
+                    const follow = () => {
+                        target.hash = location.hash;
+                        location.replace(target);
+                    };
+                    if (location.pathname === '/settings') follow();
+                    else window.addEventListener('kazma:shell-enter', follow, {once:true});
+                } else location.assign(target);
+                return;
+            }
             this.tab = newTab;
             try {
                 // Only Settings' own address: before a soft navigation has
@@ -1103,9 +1126,7 @@
                 case 'email':
                     await this.loadEmailStatus();
                     break;
-                case 'x':
-                    await this.loadXStatus();
-                    break;
+
             }
         },
         };

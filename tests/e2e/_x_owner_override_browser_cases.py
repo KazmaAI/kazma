@@ -107,6 +107,7 @@ def _by_sidebar(page, href: str) -> None:
 def _open_x_settings(page, language: str) -> None:
     _by_sidebar(page, "/settings")
     page.locator("nav.settings-nav").get_by_role("tab", name=_X_TAB[language], exact=True).click()
+    page.locator(".xr-list button").first.click()
     page.wait_for_function(
         "() => { const d = Alpine.$data(document.querySelector('#settings-root'));"
         " return d && d.xReplyLoaded && d.xReply.owner_override && d.xReply.owner_override.account_ready; }",
@@ -164,7 +165,8 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             assert not switch.is_checked()
 
             assert t("settings.xt.hold.stops", language) in page.locator("#settings-root").inner_text()
-            page.locator(".xr-menu button").nth(1).click()
+            page.locator(".xr-back").click()
+            page.locator(".xr-list button").nth(1).click()
             interval = page.locator("#xr-poll")
             previous = interval.input_value()
             interval.fill("901")
@@ -174,7 +176,8 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             assert t("settings.xt.hold.leave", language) in leave.inner_text()
             leave.locator("button", has_text=t("common.cancel", language)).click()
             interval.fill(previous)
-            page.locator(".xr-menu button").nth(0).click()
+            page.locator(".xr-back").click()
+            page.locator(".xr-list button").nth(0).click()
             # The switch opens Kazma's own dialog, saying plainly what changes.
             assert asks_first(page) == []
             dialog = page.locator(_DIALOG)
@@ -220,7 +223,7 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             _by_sidebar(page, "/x")
             banner.wait_for(state="visible", timeout=30000)
             assert t("settings.xt.override.banner", language) in banner.inner_text()
-            assert banner.locator("a").get_attribute("href") == "/settings?tab=x#xr-owner-override"
+            assert banner.locator("a").get_attribute("href") == "/x?tab=settings#xr-owner-override"
             _shot(page, f"x-override-banner-{language}")
 
             _open_x_settings(page, language)

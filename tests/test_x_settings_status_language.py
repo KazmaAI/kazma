@@ -23,7 +23,7 @@ import pytest
 
 _ROOT = Path(__file__).resolve().parent.parent
 _JS = _ROOT / "kazma-ui" / "kazma_ui" / "static" / "js"
-_TEMPLATE = _ROOT / "kazma-ui" / "kazma_ui" / "templates" / "settings.html"
+_TEMPLATE = _ROOT / "kazma-ui" / "kazma_ui" / "templates" / "partials" / "x_settings.html"
 
 _ARABIC = re.compile(r"[؀-ۿ]")
 _PLURAL_FORMS = ("zero", "one", "two", "few", "many", "other")
