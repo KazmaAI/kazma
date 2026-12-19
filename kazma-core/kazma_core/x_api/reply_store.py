@@ -540,6 +540,12 @@ class XReplyStore:
 
     def mark_awaiting(self, summon_id: str, *, draft: str, subject_id: str,
                       proposal_id: str = "", decision: dict[str, Any] | None = None, reason: str = "") -> None:
+        from kazma_core.x_api.governance import REASONS
+
+        reason = reason.strip() or REASONS["draft_mode"]
+        # A caller's decision is a historical snapshot. The reason has its own column.
+        if decision is None:
+            decision = {"auto_hold": reason}
         self._update(summon_id, status=STATUS_AWAITING, draft_text=draft,
                      allowed_statuses=(STATUS_DRAFTING, STATUS_AWAITING),
                      subject_id=subject_id, proposal_id=proposal_id, publish_outcome="",

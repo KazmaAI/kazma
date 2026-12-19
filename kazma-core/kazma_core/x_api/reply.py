@@ -1631,6 +1631,11 @@ async def _handle_summon_claimed(
                 waived = "unrestricted"
             if waived:
                 decision["owner_override"] = await asyncio.to_thread(receipt, waived)
+    if mode == MODE_DRAFT and not auto_hold:
+        from kazma_core.x_api.governance import REASONS
+
+        auto_hold = REASONS["reading"] if cfg.mode == MODE_AUTO and await asyncio.to_thread(
+            store.unread_for, account_id=facts.get("account_id", "")) is not None else REASONS["draft_mode"]
     decision["auto_hold"] = auto_hold
 
     if mode == MODE_DRAFT:

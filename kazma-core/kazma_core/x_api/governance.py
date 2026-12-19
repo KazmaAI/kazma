@@ -218,6 +218,7 @@ def decide(policy: Policy, action: Action, *, now: float) -> str:
 
 
 _WORDS = {
+    "draft_mode": ("This reply was requested in draft mode.", "طُلب هذا الرد في وضع المسودات."),
     "final_review": ("Safety could not clear this text. Edit it or review before posting anyway.",
                      "لم يجتز الرد فحص السلامة. عدّله أو راجعه قبل النشر على أي حال."),
     "final_changed": ("The reply changed. Review it again.", "تغيّر الرد. راجعه مرة أخرى."),

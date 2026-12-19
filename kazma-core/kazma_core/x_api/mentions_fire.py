@@ -668,11 +668,24 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
     since_id = "" if ignore_cursor else stored_since
     until, top = await asyncio.to_thread(store.unread_mentions, account_id=uid)
     place = (stored_since, until, top)
-    going_on = bool(until) and not ignore_cursor
+    from kazma_core.x_api.qualification import qualification_hold
+
+    # An eligible automatic reply must see opt-outs on later pages first.
+    # Read from the durable cursor again if a previous partial read was interrupted.
+    finish = getattr(cfg, "mode", "") == "auto" and not await asyncio.to_thread(qualification_hold, cfg)
+    going_on = bool(until) and not ignore_cursor and not finish
     pages = 0
     try:
-        tweets, includes, pages, more = await _read_mentions(
-            client, uid, since_id=since_id, until=until if going_on else "")
+        if finish and hasattr(client, "read_mention_pages"):
+            # X can send a token even for a single result. An empty continuation
+            # proves completion. Allow 800 mentions at the fallback size of 25.
+            tweets, includes, pages = await client.read_mention_pages(
+                uid, start_time=_snowflake_start_time(since_id) if since_id else "",
+                max_results=100, max_pages=33, to_the_end=True)
+            more = bool(includes.pop("_kazma_more", False))
+        else:
+            tweets, includes, pages, more = await _read_mentions(
+                client, uid, since_id=since_id, until=until if going_on else "")
         low, high = _reached(tweets, more=more, since=stored_since, until=until, top=top)
         if since_id:
             # start_time is inclusive and second-grained: drop the boundary
@@ -739,6 +752,12 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
 
     facts_by_id, stopped, asking = await asyncio.to_thread(
         _read_people, store, tweets, account_id=uid, handle=my_handle)
+    if finish and until and not unread:
+        # All withdrawals were persisted. Clear only our own unread marker.
+        cleared = (stored_since, "", "")
+        if not await asyncio.to_thread(store.move_mentions, account_id=uid, was=place, to=cleared):
+            return []
+        place = cleared
     read = len(tweets)
     if answers_from:
         results = await asyncio.to_thread(
