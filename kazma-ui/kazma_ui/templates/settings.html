@@ -5694,6 +5694,7 @@
                     <p id="xr-length-for-all-hint" class="form-hint">{{ t('settings.xt.length_for_all_hint') }}</p>
                 </section>
 
+                <p class="form-hint" x-show="xReplyHasChanges()" x-cloak>{{ t('settings.xt.impact') }}</p>
                 <div class="xr-apply" x-show="!xSetupStep || xSetupStep === 'preview' || xSetupStep === 'limits'" x-cloak>
                     <span role="status" class="form-hint" x-text="xReplyLoading ? t('common.loading') : xChangedLabels() || t('settings.xt.saved_settings')"></span>
                     <button type="button" class="btn btn-primary" @click="xSaveLimits()"

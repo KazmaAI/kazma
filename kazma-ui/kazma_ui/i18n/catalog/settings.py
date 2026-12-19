@@ -227,6 +227,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.xt.none_set": {"en":"No subjects yet","ar":"لم تُضف مواضيع بعد"},
     "settings.xt.edit": {"en":"Edit","ar":"تعديل"},
     "settings.xt.next_budget": {"en":"Earliest budget opening","ar":"أقرب وقت لانتهاء قيود الاستخدام"},
+    "settings.xt.impact": {"en":"Changing limits, polling or Studio post length keeps reply evaluations. Changes to voice, subjects, models or audience require fresh review.","ar":"تبقى تقييمات الردود عند تغيير الحدود أو وتيرة القراءة أو طول منشورات الاستوديو. تغيير الأسلوب أو المواضيع أو النماذج أو الجمهور يتطلب مراجعة جديدة."},
     "settings.xt.setup_sections": {"en": "X setup sections", "ar": "أقسام إعداد X"},
     "settings.xt.connection_section": {"en": "Connection", "ar": "الاتصال"},
     "settings.xt.unsaved_changes": {"en": "Unsaved changes — preview before saving", "ar": "تغييرات غير محفوظة — عاينها قبل الحفظ"},
