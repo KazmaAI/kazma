@@ -773,12 +773,15 @@ def _save_tail(row, urls):
     urls = list(dict.fromkeys(url for url in urls if url not in held))
     held.update(urls)
     queue = [node for node in state.get('queue', []) if node[0] not in held]
-    if urls or queue:
-        if any(not isinstance(url, str) or len(url) > 8192 for url in urls):
-            raise AcquisitionError(FetchErrorCode.LIMIT, 'Crawl tail exceeds its URL budget.')
-        known = state['known'] if queue else []
-        row.setdefault('batch_id', len(row['pages']))
-        row.update(page_capped=True, pages_left=len(urls) + len(queue), remainder=_pack_list([urls, queue, known]))
+    if not urls and not queue:
+        # The frontier can have reached its cap before duplicates were removed.
+        row.pop("page_capped", None)
+        return
+    if any(not isinstance(url, str) or len(url) > 8192 for url in urls):
+        raise AcquisitionError(FetchErrorCode.LIMIT, 'Crawl tail exceeds its URL budget.')
+    known = state['known'] if queue else []
+    row.setdefault('batch_id', len(row['pages']))
+    row.update(page_capped=True, pages_left=len(urls) + len(queue), remainder=_pack_list([urls, queue, known]))
 
 
 def _evict_for_room(jobs, job_id, row, now):
