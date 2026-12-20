@@ -360,7 +360,9 @@ class Subject:
     owner: str = ""
     change_reason: str = ""
     reply_style: dict[str, Any] = field(default_factory=dict)
-    #: Knowledge libraries for an Informative card. Empty on every other side.
+    account_voice: str = ""
+    account_facts: str = ""
+    #: Libraries selected for this account or an informative subject.
     libraries: tuple[str, ...] = ()
 
     def is_sided(self) -> bool:

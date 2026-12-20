@@ -385,8 +385,8 @@ class _PublicationStore:
                 raise PublicationPolicyError(f"{label} cap reached ({cap}), including reply reservations.")
         if metadata.get("thread_person") and metadata.get("thread_root") and not metadata.get("approval_actor"):
             replies = sum(meta.get("thread_person") == metadata["thread_person"]
-                          and meta.get("thread_root") == metadata["thread_root"] and abs(at - due_at) < 3600
-                          for at, meta in prior)
+                          and meta.get("thread_root") == metadata["thread_root"]
+                          for _, meta in prior)
             if replies >= 5:
                 from kazma_core.x_api.governance import REASONS
 

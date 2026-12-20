@@ -955,10 +955,10 @@ class XReplyStore:
             conn = self._connect()
             try:
                 return conn.execute(
-                    "SELECT 1 FROM x_replies WHERE tenant_id=? AND status=? AND updated_at>? "
+                    "SELECT 1 FROM x_replies WHERE tenant_id=? AND status=? "
                     "AND json_extract(recipient_json,'$.recipient')=? "
                     "AND json_extract(decision_json,'$.summon_context.conversation_id')=? LIMIT 1 OFFSET 4",
-                    (x_tenant_id(), STATUS_POSTED, time.time() - 3600, recipient, conversation),
+                    (x_tenant_id(), STATUS_POSTED, recipient, conversation),
                 ).fetchone() is not None
             finally:
                 conn.close()

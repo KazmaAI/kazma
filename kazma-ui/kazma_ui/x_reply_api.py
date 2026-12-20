@@ -115,6 +115,8 @@ class SubjectBody(BaseModel):
     allow_draft: StrictBool = True
     allow_auto: StrictBool = False
     evidence_policy: str = ""
+    account_voice: str = ""
+    account_facts: str = Field(default="", max_length=1000)
     libraries: list[str] = Field(default_factory=list)
     evidence_max_age_days: int = Field(default=30, ge=1, le=3650, strict=True)
     required_checks: list[str] = Field(default_factory=lambda: ["context", "target", "stance", "evidence", "safety"])
@@ -219,6 +221,7 @@ class PreviewBody(BaseModel):
     reply_style: dict[str, Any] | None = Field(default=None)
     compare_saved: StrictBool = False
     danger_only: StrictBool = False
+    suggest_facts: StrictBool = False
     safety_only: StrictBool = False
 
 
@@ -1392,10 +1395,44 @@ async def x_reply_retry(body: _RetryBody, request: Request) -> JSONResponse:
         return _safe_error(exc)
 
 
+def _guide_proposal() -> str:
+    """Extract the public introduction only on an explicit request about this product."""
+    from pathlib import Path
+
+    guide = Path(__file__).resolve().parents[2] / "docs/docs/guide/what-is-kazma.md"
+    if not guide.is_file():
+        return ""
+    intro = guide.read_text(encoding="utf-8").partition("**Kazma is ")[2]
+    text, end, _ = intro.partition(". Every ability")
+    if not end or not text.strip():
+        return ""
+    return "Kazma is " + " ".join(text.replace("**", "").split())[:900] + ".\nhttps://kazma.ai"
+
+
 @protected_router.post("/preview", dependencies=[Depends(_csrf)])
 async def x_reply_preview(body: PreviewBody, request: Request = None) -> JSONResponse:
     """Draft against pasted text. Publishes nothing, records nothing."""
     try:
+        if body.suggest_facts:
+            from kazma_ui.auth import require_admin
+
+            if request is None or await asyncio.to_thread(require_admin, request) is not None:
+                return JSONResponse({"ok": False}, status_code=403)
+            if not body.subject or body.safety_only or body.danger_only or body.compare_saved:
+                return JSONResponse({"ok": False}, status_code=400)
+            from kazma_core.x_api.reply import _knowledge_notes
+
+            from kazma_core.x_api.account_voice import PROFILE_QUERY, is_kazma
+
+            card = body.subject
+            if card.account_voice and is_kazma(card.target):
+                proposal = await asyncio.to_thread(_guide_proposal)
+                if proposal:
+                    return JSONResponse({"ok": True, "suggestion": proposal})
+            notes = await _knowledge_notes(
+                card.target + " " + PROFILE_QUERY, libraries=tuple(card.libraries[:20]))
+            excerpts = "\n".join(str(row["content"])[:320] for row in notes.sources[:3])
+            return JSONResponse({"ok": True, "suggestion": excerpts})
         if body.safety_only:
             from kazma_ui.auth import require_admin
 

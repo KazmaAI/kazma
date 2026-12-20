@@ -19,7 +19,7 @@ from tests.test_x_owner_override import _library, _no_override_left, _turn, as_i
 async def test_question_under_another_post(as_it_was, monkeypatch, question, about):  # noqa: F811
     _turn(True)
     asked = _library(monkeypatch, judged=["Memory"], nearest=[])
-    card = Subject(id="self", match=("Kazma",), side="informative", libraries=("site",))
+    card = Subject(id="self", account_voice="we", match=("Kazma",), side="informative", libraries=("site",))
     as_it_was.cfg = replace(as_it_was.cfg, subjects=(card, *as_it_was.cfg.subjects))
     parent = as_it_was.say(at(3), "Harbor news", author=ACCOUNT)
     ident = as_it_was.say(at(8), "@KazmaAI " + question, conversation_id=parent,

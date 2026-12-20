@@ -784,7 +784,7 @@ async def test_the_accounts_own_handle_does_not_choose_the_subject(as_it_was):
     """Live, 19 December: "@KazmaAI Really?" under a post about something else
     was answered as if it were about Kazma, and failed its target check."""
     _turn(True)
-    kazma = Subject(id="kazma", match=("Kazma", "KazmaAI"), side="support", view="It is useful.", target="Kazma")
+    kazma = Subject(id="kazma", account_voice="female", match=("Kazma", "KazmaAI"), side="support", view="It is useful.", target="Kazma")
     as_it_was.cfg = replace(as_it_was.cfg, subjects=(kazma, *as_it_was.cfg.subjects))
     post = as_it_was.say(at(5), "Stack without limits. Refine after.", author=ACCOUNT)
     about = as_it_was.say(at(6), "Kazma remembers every turn.", author=ACCOUNT)
