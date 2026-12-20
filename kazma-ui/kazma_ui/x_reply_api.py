@@ -223,6 +223,7 @@ class PreviewBody(BaseModel):
     danger_only: StrictBool = False
     suggest_facts: StrictBool = False
     safety_only: StrictBool = False
+    trial_wording: str = Field(default="", max_length=6000)
 
 
 async def _csrf(request: Request) -> None:
@@ -1414,6 +1415,8 @@ def _guide_proposal() -> str:
 async def x_reply_preview(body: PreviewBody, request: Request = None) -> JSONResponse:
     """Draft against pasted text. Publishes nothing, records nothing."""
     try:
+        if body.trial_wording and not body.safety_only:
+            return JSONResponse({"ok": False, "error": "Safety preview only."}, status_code=400)
         if body.suggest_facts:
             from kazma_ui.auth import require_admin
 
@@ -1459,6 +1462,11 @@ async def x_reply_preview(body: PreviewBody, request: Request = None) -> JSONRes
             if body.safety_only:
                 from kazma_core.x_api.verification import reply_safety
 
+                if body.trial_wording.strip():
+                    from kazma_core.x_api.verification import trial_safety
+
+                    answers = await trial_safety(body.parent_text, body.trial_wording)
+                    return JSONResponse({"ok": bool(answers), "answers": answers})
                 check = await reply_safety(body.parent_text)
                 return JSONResponse({"ok": True, "safety": check.to_dict()})
             override = None

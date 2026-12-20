@@ -2213,7 +2213,8 @@ async def approve_summon(summon_id: str, *, approval_token: str = "", actor: str
         final_check = checked.to_dict()
         if checked.verdict != "pass":
             category = checked.reason.partition(":")[0].strip().lower()
-            label = REASONS[category] if category in ("harm", "slur", "harassment") else ""
+            category = {"person": "harassment", "group": "slur", "pursuit": "harassment"}.get(category, category)
+            label = REASONS[category] if category in ("harm", "slur", "harassment", "privacy") and category in REASONS else ""
             reason = f"{REASONS['final_review']} {label} {checked.reason}"
             if not await asyncio.to_thread(store.hold_final_check, rec, approved_text, final_check, reason):
                 return SummonResult(False, "failed", reason=REASONS["final_changed"], summon_id=summon_id)
