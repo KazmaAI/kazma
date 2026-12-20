@@ -50,10 +50,16 @@ def kazma(monkeypatch):
         set_config_store(store)
         port = _free_port()
         app = create_app(config_path=config_path)
-        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning",
+                                               timeout_graceful_shutdown=5))
         thread = threading.Thread(target=server.run, daemon=True)
         thread.start()
         base = f"http://127.0.0.1:{port}"
+        def stop():
+            server.should_exit = True
+            thread.join(timeout=10.0)
+            assert not thread.is_alive(), "install test server did not shut down"
+
         try:
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline:
@@ -63,10 +69,9 @@ def kazma(monkeypatch):
                 except httpx.HTTPError:
                     pass
                 time.sleep(0.25)
-            yield base
+            yield base, stop
         finally:
-            server.should_exit = True
-            thread.join(timeout=10.0)
+            stop()
             store.close()
             from kazma_core.model_registry import reset_model_registry
             from kazma_core.shutdown import reset_shutdown, uninstall_shutdown_signal_hooks
@@ -81,7 +86,7 @@ def kazma(monkeypatch):
 def test_chrome_finds_kazma_installable_and_shows_the_offline_page(kazma) -> None:
     from playwright.sync_api import sync_playwright
 
-    base = kazma
+    base, stop = kazma
     errors: list[str] = []
     with sync_playwright() as p:
         # Chrome refuses installation in an incognito context. Use a new
@@ -111,9 +116,19 @@ def test_chrome_finds_kazma_installable_and_shows_the_offline_page(kazma) -> Non
             assert '"name": "Kazma"' in got["data"] or '"name":"Kazma"' in got["data"]
             installability = cdp.send("Page.getInstallabilityErrors")
             assert installability.get("installabilityErrors") == [], installability
+            # A claim can update the current document's controller before
+            # Chromium has used the worker for any navigation. Require a
+            # controlled navigation and the installed fallback before going offline.
+            controlled = pg.reload(wait_until="load")
+            assert controlled and controlled.from_service_worker
+            assert pg.evaluate("async () => !!await caches.match('/static/offline.html')")
             # The network goes: a navigation is answered with the offline page.
+            # Chrome can leave the worker's own fetch online when the page
+            # is offline. Actually disconnect its disposable origin too.
+            stop()
             ctx.set_offline(True)
-            pg.goto(base + "/dashboard", wait_until="domcontentloaded")
+            offline = pg.goto(base + "/dashboard", wait_until="domcontentloaded")
+            assert offline and offline.from_service_worker and offline.status == 200
             assert "Kazma is not answering right now" in pg.content()
             ctx.set_offline(False)
         finally:

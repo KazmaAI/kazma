@@ -164,7 +164,7 @@ STRUCTURAL_BASELINE = {
     # the removal of the turn client nothing called.
     "module_local_public_symbols": 481,
     "patched_value_imports": 71,
-    "sleep_then_assert": 50,
+    "sleep_then_assert": 49,
     "bare_module_attr_assignments": 0,
     "shared_temp_names": 0,
     "async_inline_db_calls": 8,

@@ -25,6 +25,8 @@ import random
 import re
 import time
 
+import pytest
+
 from kazma_core import text_display
 from kazma_core.agent import answer_format, graph_helpers, plan_fence, research_policy, semantic_compact, turn_input
 from kazma_core.agent.tool_builtins import filesystem
@@ -733,8 +735,8 @@ def test_hostile_inputs_finish_at_once():
         assert _timed(check) < 1.0, name
 
 
-def test_control_the_old_patterns_grow_faster_than_the_input():
-    cases = [
+def _growth_controls():
+    return [
         (lambda s: OLD_CODE_SPAN.sub("", s), lambda k: "x" + "`" * k, 100),
         (lambda s: OLD_ANY_IMAGE.findall(s), lambda k: "![" * k, 1500),
         (lambda s: OLD_FENCED.sub("", s), lambda k: "`" * k + "a", 1500),
@@ -782,8 +784,13 @@ def test_control_the_old_patterns_grow_faster_than_the_input():
         (OLD_POST_QUOTE.findall, lambda k: "“" * k, 1500),
         (OLD_URL.findall, lambda k: "A" * k, 1500),
     ]
-    for fn, make, small in cases:
-        assert _grows_faster_than_linear(fn, make, small), make(3)
+
+
+# Each planted regression has its own budget and failure report. No
+# preceding case can consume another's time under a busy worker.
+@pytest.mark.parametrize("fn,make,small", _growth_controls())
+def test_control_the_old_patterns_grow_faster_than_the_input(fn, make, small):
+    assert _grows_faster_than_linear(fn, make, small), make(3)
 
 
 # ── the gateway's fenced-block strip (found by the sweep on Linux CI) ─────

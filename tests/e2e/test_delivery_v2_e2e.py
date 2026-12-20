@@ -96,7 +96,8 @@ def server():
 
         app = create_app(config_path=isolated_config(tmp_dir))
         port = _free_port()
-        config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+        config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning",
+                                timeout_graceful_shutdown=5)
         server = uvicorn.Server(config)
         # WebSocket transports and the broker's locks belong to the server
         # loop. A second loop in a daemon thread left open Windows handles.
@@ -114,8 +115,16 @@ def server():
             assert loop is not None
             yield f"http://127.0.0.1:{port}", loop
         finally:
-            server.should_exit = True
-            t.join(timeout=3.0)
+            # Wake the server on its own loop. Bound Uvicorn's connection
+            # drain separately so lifespan cleanup still runs before teardown.
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(setattr, server, "should_exit", True)
+            else:
+                server.should_exit = True
+            t.join(timeout=10.0)
+            if t.is_alive():
+                server.force_exit = True
+                t.join(timeout=15.0)
             assert not t.is_alive(), "delivery fixture left its server thread running"
 
         # Delete this run's session row. SessionManager persists to the project

@@ -21,7 +21,7 @@ the matcher, and the Python calls it makes are counted too.
 
 from __future__ import annotations
 
-import cProfile
+import gc
 import re
 import sys
 import threading
@@ -492,7 +492,13 @@ class _Tally:
         #: Python's own profiler, in C: a profile function written in Python
         #: cost seconds on a scan that makes a million calls. It sees Python
         #: functions only -- not slicing, not a builtin method's own work.
-        self.profiler = cProfile.Profile(builtins=False)
+        self.previous = sys.getprofile()
+
+    def count_calls(self, frame, event, arg):
+        # sys.setprofile is local to this thread. On 3.12 cProfile also
+        # charged calls from concurrent server threads to this sample.
+        if event == "call":
+            self.calls += 1
 
 
 _TALLY: list[_Tally] = []
@@ -512,7 +518,7 @@ def _count(pattern: re.Pattern, text: Any, how: str, pos: int = 0, endpos: int =
         return
     profiled = tally.mode != "read"
     if profiled:
-        tally.profiler.disable()  # the matcher's own calls are not the function's
+        sys.setprofile(None)  # the matcher's own calls are not the function's
     try:
         tally.patterns += 1
         tally.bound = max(tally.bound, largest_bound(pattern.pattern, pattern.flags))
@@ -521,7 +527,7 @@ def _count(pattern: re.Pattern, text: Any, how: str, pos: int = 0, endpos: int =
             tally.regex += steps(pattern, text, how, pos=pos, endpos=endpos, limit=limit)
     finally:
         if profiled:
-            tally.profiler.enable()
+            sys.setprofile(tally.count_calls)
 
 
 class CountingPattern:
@@ -734,20 +740,24 @@ def work_detail(fn: Callable[..., Any], *args: Any, mode: str = "steps") -> Work
     target = _as_counted_callable(fn)
     profiled = mode != "read"
     _TALLY.append(tally)
+    # Unrelated cyclic finalizers run on this thread, so the profiler would
+    # charge their Python calls to whichever input triggered collection.
+    collecting = profiled and gc.isenabled()
+    if collecting:
+        gc.disable()
     try:
         with _patterns_counted(fn):
             if profiled:
-                tally.profiler.enable()
+                sys.setprofile(tally.count_calls)
             try:
                 target(*args)
             finally:
                 if profiled:
-                    tally.profiler.disable()
+                    sys.setprofile(tally.previous)
     finally:
         _TALLY.pop()
-    if profiled:
-        tally.calls = sum(entry.callcount for entry in tally.profiler.getstats()
-                          if not isinstance(entry.code, str))  # 3.14 can include builtin descriptors
+        if collecting:
+            gc.enable()
     if not tally.patterns and not tally.calls:
         raise AssertionError(f"{fn!r} reached no pattern and made no call: nothing was measured")
     total = (tally.regex if mode == "steps" else tally.chars) + tally.calls
