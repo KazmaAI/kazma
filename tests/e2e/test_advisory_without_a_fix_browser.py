@@ -64,6 +64,11 @@ def test_an_advisory_with_no_fix_says_so_on_both_pages(language: str, monkeypatc
                 page.locator("nav.settings-nav button.settings-tab", has_text=TAB[language]).click()
                 section = page.locator("#pkg-advisories")
                 section.wait_for(state="visible", timeout=30000)
+                details = section.locator("details.technical-reference", has_text="PYSEC-2026-0001")
+                details.locator("bdi").wait_for(state="hidden", timeout=5000)
+                assert NO_FIX[language] in section.inner_text()
+                details.locator("summary").click()
+                details.locator("bdi").wait_for()
                 listed = section.inner_text()
                 assert "PYSEC-2026-0001" in listed and f"pytest {VERSION}" in listed, listed
                 assert NO_FIX[language] in listed and "chromadb, langsmith" in listed, listed
