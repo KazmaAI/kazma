@@ -612,7 +612,7 @@ var KazmaStream = (function() {
       event.preventDefault();
       dialog.className = 'md-picture-view';
       dialog.setAttribute('aria-label', picture.alt || word('common.view_picture', 'View picture'));
-      dialog.style.cssText = 'max-width:94vw;max-height:94dvh;margin:auto;box-sizing:border-box;padding:12px;border:0;border-radius:12px;background:var(--bg-primary);color:var(--text-primary);box-shadow:0 0 0 100vmax #000a';
+      dialog.style.cssText = 'max-width:94vw;max-height:94dvh;margin:auto;box-sizing:border-box;padding:12px;border:0;border-radius:12px;background:var(--bg-primary);color:var(--text-primary);box-shadow:0 0 0 100vmax var(--scrim)';
       const bar = document.createElement('div');
       bar.style.cssText = 'display:flex;align-items:center;gap:10px;margin-block-end:10px;max-width:88vw';
       const close = document.createElement('button');

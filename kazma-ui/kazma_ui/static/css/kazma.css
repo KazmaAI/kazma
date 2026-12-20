@@ -2090,6 +2090,29 @@ html.col-resizing .main-content { transition: none; }
 .form-textarea::placeholder,
 .form-control::placeholder { color: var(--text-muted); }
 .form-textarea { resize: vertical; min-height: 80px; }
+
+/* Size to the current value on input, paste, initial load and form reset.
+   Preserve the editor and chat composer's own limits. */
+@supports (field-sizing: content) {
+  textarea:is(.form-textarea, .form-input, #ide-fallback):not(#chat-input) {
+    field-sizing: content;
+    height: auto;
+    max-block-size: max(12rem, 60dvh);
+    overflow-y: auto;
+  }
+  #ide-editor-wrap:has(> #ide-fallback:not([style*="display: none"])) {
+    overflow-y: auto;
+  }
+  textarea.form-input { min-block-size: 2lh; }
+  textarea.form-textarea[rows="6"] { min-block-size: 6lh; }
+  textarea.form-textarea[rows="8"] { min-block-size: 8lh; }
+  #ide-editor-wrap textarea#ide-fallback {
+    min-block-size: 420px;
+    max-block-size: max(420px, 75dvh);
+  }
+}
+.technical-reference summary { cursor: pointer; font-size: .8rem; color: var(--text-secondary); }
+.technical-reference { overflow-wrap: anywhere; min-width: 0; }
 .form-select { cursor: pointer; }
 .form-range { width: 100%; accent-color: var(--accent); }
 .form-hint,

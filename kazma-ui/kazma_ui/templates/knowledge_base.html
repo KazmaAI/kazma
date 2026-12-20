@@ -308,7 +308,7 @@
           <div style="min-width:0;flex:1;">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <strong translate="no" x-text="lib.name"></strong>
-              <code style="font-size:0.78rem;color:var(--text-secondary);" x-text="lib.id"></code>
+              <details class="technical-reference"><summary>{{ t('common.technical_reference') }}</summary><code translate="no" x-text="lib.id"></code></details>
               <span class="badge badge-neutral" x-text="lib._t_chunk_count"></span>
               <span
                 x-show="lib._t_meaning"

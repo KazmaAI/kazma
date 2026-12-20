@@ -376,9 +376,9 @@
                 :data-entity-id="e.id"
                 :class="selectedEntityId === e.id ? 'mem-row-selected' : (e.isolated ? 'mem-row-isolated' : (e.empty ? 'mem-row-empty' : ''))"
                 @click="focusEntity(e.id, { entity: e, skipPick: true })"
-                :title="(e.is_self ? t('memory.pg.memory_hub_on_graph') : t('memory.pg.show_on_graph')) + ': ' + (e.graph_id || e.id) + (e.name ? ' (' + e.name + ')' : '')"
+                :title="(e.is_self ? t('memory.pg.memory_hub_on_graph') : t('memory.pg.show_on_graph')) + ': ' + (e.name || t('common.unnamed_item'))"
               >
-                <td translate="no"><code x-text="e.id"></code><div x-show="e.merged_into" x-cloak class="mem-merged-into" title="{{ t('memory.pg.merged_into_hint') }}">{{ t('memory.pg.merged_into') }} <bdi dir="ltr" translate="no"><code x-text="e.merged_into"></code></bdi></div></td>
+                <td><details class="technical-reference"><summary>{{ t('common.technical_reference') }}</summary><code translate="no" x-text="e.id"></code></details><div x-show="e.merged_into" x-cloak class="mem-merged-into" title="{{ t('memory.pg.merged_into_hint') }}">{{ t('memory.pg.merged_into') }} <bdi dir="ltr" translate="no"><code x-text="e.merged_into"></code></bdi></div></td>
                 <td :translate="tOr('memory.console.etype_' + (e.type || ''), '') ? null : 'no'"
                     x-text="tOr('memory.console.etype_' + (e.type || ''), e.type || '')"></td>
                 <td translate="no"><bdi x-text="e.name"></bdi></td>
@@ -493,7 +493,7 @@
         <ul style="margin:0.5rem 0 0;padding-inline-start:1.2rem;font-size:0.85rem;">
           <template x-for="e in (hygienePreview.isolated_entities || []).slice(0,40)" :key="e.id">
             <li>
-              <bdi translate="no"><code x-text="e.id"></code></bdi>
+              <bdi translate="no" dir="auto" x-text="e.name || t('common.unnamed_item')"></bdi>
               <span x-text="' · ' + kazmaCount('memory.page.facts_n', e.belief_count || 0)"></span>
               <button class="btn btn-sm btn-secondary" style="margin-inline-start:6px;" @click="tab='entities'; entityQ=e.id; loadEntities()">{{ t('memory.page.show_in_things') }}</button>
             </li>
