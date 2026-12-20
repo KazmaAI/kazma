@@ -235,10 +235,10 @@ _FAN = ("i stand with", "we stand with", "i m on", "we re on", "i support", "we 
 
 def _opens_as_a_fan(phrase: str, target: str) -> bool:
     """"I stand with Pine" from Pine itself. "I support Windows" is an answer."""
-    own = set(_words(target)) | ({"kazma", "كاظمه", "كاظمة"} if is_kazma(target) else set())
+    own = {word.replace("ة", "ه") for word in _words(target)} | ({"kazma", "كاظمه"} if is_kazma(target) else set())
     for opening in _FAN:
         if phrase.startswith(" " + opening + " "):
-            return bool(own.intersection(phrase.removeprefix(" " + opening).split()[:2]))
+            return bool(own.intersection(phrase.replace("ة", "ه").removeprefix(" " + opening).split()[:2]))
     return False
 
 
