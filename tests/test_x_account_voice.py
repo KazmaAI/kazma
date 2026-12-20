@@ -16,7 +16,7 @@ async def test_voice(monkeypatch, target, voice, expected, question, leak, answe
     card = Subject(id="home", match=(target,), side="support", target=target, account_voice=voice)
     system = reply._build_prompt(card, question, "", knowledge_notes="REF-12")[0]["content"]
     assert expected in system and "REF-12" in system and "formal Arabic" in system
-    assert ("كاظمه" in system) == (target == "Kazma")
+    assert ("Your Arabic name is كاظمه" in system) == (target == "Kazma")
     assert reply.screen_draft(leak, card, unrestricted=True)
     monkeypatch.setattr(reply, "_account_supported", AsyncMock(return_value=True))
     draft = AsyncMock(side_effect=[leak, answer])

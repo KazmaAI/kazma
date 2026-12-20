@@ -267,13 +267,30 @@ class _PublicationStore:
             (tenant_id, account_id, content_hash, now - max(1, duplicate_days) * 86400),
         ).fetchone()
 
+    def same_answers_today(self, text: str) -> int:
+        """How often a day's replies carried *text*, sent or on their way."""
+        from kazma_core.x_api.config import get_x_config
+        from kazma_core.x_api.ledger import text_hash
+        from kazma_core.x_api.ownership import x_tenant_id
+
+        with self._connection() as conn:
+            return int(conn.execute(
+                "SELECT COUNT(*) FROM x_operations WHERE tenant_id = ? AND account_id = ? AND text_hash = ? "
+                "AND kind = 'post' AND (state IN ('scheduled', 'deferred', 'sending', 'outcome_unknown') "
+                "OR (state = 'published' AND published_at >= ?))",
+                (x_tenant_id(), get_x_config().account_id, text_hash(text), time.time() - 86400),
+            ).fetchone()[0])
+
     def duplicate_post(self, text: str, other_than: str = "") -> dict[str, str]:
+        """The earlier post with the text of this reply. The approved answer to
+        who runs the account is the same for everybody who asks."""
+        from kazma_core.x_api.account_voice import LINES
         from kazma_core.x_api.config import get_x_config
         from kazma_core.x_api.ledger import text_hash
         from kazma_core.x_api.ownership import x_tenant_id
 
         cfg = get_x_config()
-        if not getattr(cfg, "account_id", ""):
+        if not getattr(cfg, "account_id", "") or text in LINES:
             return {}
         with self._connection() as conn:
             row = self._duplicate(conn, x_tenant_id(), cfg.account_id, text_hash(text),
@@ -291,6 +308,7 @@ class _PublicationStore:
                 reply_limits: dict[str, int] | None = None,
                 _conn: sqlite3.Connection | None = None) -> dict[str, Any]:
         """Validate commitments and create an operation in one write transaction."""
+        from kazma_core.x_api.account_voice import LINES
         from kazma_core.x_api.ledger import text_hash
 
         if not all((tenant_id, account_id, credential_revision, idempotency_key)) or len(idempotency_key) > 300:
@@ -342,7 +360,9 @@ class _PublicationStore:
                 self._quota(conn, tenant_id=tenant_id, account_id=account_id, due_at=due_at,
                             max_day=max_day, max_month=max_month)
             if kind == "post":
-                duplicate = self._duplicate(conn, tenant_id, account_id, content_hash, now, duplicate_days)
+                repeats = bool(reply_to_id) and text in LINES
+                duplicate = None if repeats else self._duplicate(
+                    conn, tenant_id, account_id, content_hash, now, duplicate_days)
                 if duplicate:
                     raise PublicationPolicyError(f"Duplicate commitment {duplicate['id']} ({duplicate['state']}); verify it before any new send.")
                 self._quota(conn, tenant_id=tenant_id, account_id=account_id, due_at=due_at, max_day=max_day, max_month=max_month)

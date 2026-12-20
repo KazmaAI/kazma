@@ -12,6 +12,13 @@ PROFILE_QUERY = "location services website من نحن موقعنا خدماتن
 EN = "This account uses Kazma AI Agent: kazma.ai"
 AR = "هذا الحساب يستخدم وكيلة الذكاء الاصطناعي كاظمه: kazma.ai"
 GULF = "نستخدم بهالحساب كاظمه، وكيلة الذكاء الاصطناعي: kazma.ai"
+LINES = (EN, AR, GULF)
+#: How often one day sends it unread. X restricts accounts for repeated
+#: replies; past this a person approves each one.
+SAME_ANSWER_A_DAY = 5
+#: For the wordings :func:`_automation_question` does not know.
+IF_ASKED = ("If this person asks whether a human or software writes for this account, or which, output only this "
+            f"line, unchanged: {EN} In Arabic: {AR}")
 
 
 def language(text: str) -> str:
@@ -21,37 +28,138 @@ def language(text: str) -> str:
     return "ar" if any("ء" <= c <= "ي" for c in text) else "en"
 
 
-def _automation_question(text: str) -> bool:
-    words = [w for w in _words(text) if not w.startswith("@")]
+def _set(*groups: str) -> frozenset[str]:
+    return frozenset(" ".join(groups).split())
+
+
+_FILLERS = _set("a an the really actually just real x twitter s currently kind type sort of",
+                "فعلا مجرد حقيقي حقا صج يعني قاعد قاعده")
+_ASKS = _set("who what which is are do does am how", "هل منو مين شنو وش ايش شو")
+_HOW = _set("how", "كيف شلون ازاي")
+_TOOLS = _set("bot bots chatbot robot ai agent harness automation assistant",
+              "بوت البوت روبوت الروبوت وكيل وكيله وكيلة الوكيل ذكاء الذكاء اصطناعي الاصطناعي")
+_PROGRAMS = _set("software tool tools app program system model",
+                 "برنامج البرنامج اداة الاداة نظام النظام نموذج النموذج تطبيق التطبيق")
+#: What one may ask a speaker to be: "are you a ...", "هل أنت ...".
+_SPEAKERS = _TOOLS | _set("human person automated machine", "انسان بشر شخص برنامج مؤتمت")
+_AFTER_SPEAKER = _set("or and that who which using replying answering account too by",
+                      "او ام ولا والا لو يرد ترد")
+_RUNS = _set("runs run running manages managing control controls controlling operates operating powers powering",
+             "powered handles handling writes writing behind automated replies replying answers answering responds",
+             "يدير بيدير يديره يديرها يشغل بيشغل يرد بيرد يكتب بيكتب وراء ورا خلف ماسك")
+#: "الذي يديركم": the verb already says whom.
+_RUNS_YOU = _set("يديرك يديركم يشغلك يشغلكم")
+_ACCOUNT = ("this account", "your account", "your replies", "your tweets", "your posts", "your answers",
+            "these replies", "this page", "هالحساب", "هذا الحساب", "حسابك", "حسابكم", "ردودك", "ردودكم")
+_WHO = _set("who what which", "من منو مين شنو وش ايش شو")
+_RELATIVE = _set("is", "اللي الذي يلي هو")
+_WHOM = _set("account replies here", "الحساب الردود الرسائل التعليقات عليكم علينا عليا عليك هنا")
+_YOU = _set("you this it", "انت انتي انتم انتو علي")
+_USE = _set("تستخدم تستخدمين تستخدمون تستخدمونه تستخدمها تستخدمونها تستخدموه بتستخدم بتستخدموا",
+            "تستعمل تستعملين تستعملون تستعملونه")
+_REPLYING = _set("reply replies replying answer answers answering tweet tweets post posts respond",
+                 "الردود ردود ردودك ردودكم الرد للرد بالرد بالردود ترد تردون تردين تكتب تكتبون")
+_BEFORE_SPEAKER = (("are", "you"), ("is", "this"), ("talking", "to"), ("talking", "with"), ("speaking", "to"),
+                   ("speaking", "with"), ("chatting", "with"), ("انت",), ("انتي",), ("انتم",), ("انتو",), ("هذا",),
+                   ("اكلم",), ("مع",))
+
+
+def _run(words: list[str], at: int, wanted: frozenset[str]) -> int:
+    """The end of the run of *wanted* words that starts at *at*."""
+    while at < len(words) and words[at] in wanted:
+        at += 1
+    return at
+
+
+def _names_the_speaker(words: list[str]) -> bool:
+    """Are you a bot, is this automated, am I talking to a person. Not "are you an AI company"."""
+    for at in range(len(words)):
+        for opening in _BEFORE_SPEAKER:
+            begin = at + len(opening)
+            if tuple(words[at:begin]) != opening:
+                continue
+            if opening == ("are", "you") and words[begin:begin + 1] and words[begin] in (
+                    "run", "powered", "operated", "controlled", "managed", "automated"):
+                return True
+            end = _run(words, begin, _SPEAKERS)
+            if end > begin and (end == len(words) or words[end] in _AFTER_SPEAKER):
+                return True
+    return len(words) <= 3 and words[-1] in _YOU and len(words) > 1 and words[-2] in _SPEAKERS
+
+
+def _whom(words: list[str], after: int) -> bool:
+    """The account, or the speaker and nothing more: "what runs you", not "who runs this shop"."""
+    rest = words[after + 1:]
+    if rest[:2] == ["for", "you"] or not rest:
+        return True
+    return rest[0] in _WHOM or (rest[0] in _YOU and (len(rest) == 1 or rest[1] in _WHOM))
+
+
+def _who_runs_it(words: list[str]) -> bool:
+    for at, word in enumerate(words):
+        if word in _RUNS_YOU or (word in _RUNS and _whom(words, at)):
+            begin = at
+            while begin and words[begin - 1] in _RELATIVE | _TOOLS | _PROGRAMS:
+                begin -= 1
+            if begin and words[begin - 1] in _WHO:
+                return True
+    return False
+
+
+def _what_it_uses(words: list[str]) -> bool:
+    """What AI do you use, are you using a bot, شنو البوت اللي تستخدمونه."""
+    said = _REPLYING.intersection(words)
+    for at, word in enumerate(words):
+        if word in ("what", "which"):
+            end = _run(words, at + 1, _TOOLS | _PROGRAMS)
+            strong = _TOOLS.intersection(words[at + 1:end])
+            rest = words[end:]
+            if end > at + 1 and (rest == ["are", "you"] or (strong and rest == ["is", "this"])):
+                return True
+            if end > at + 1 and rest[:3] in (["do", "you", "use"], ["are", "you", "using"]):
+                return bool(said or (strong and len(rest) == 3))
+        if words[at:at + 3] in (["do", "you", "use"], ["are", "you", "using"]):
+            end = _run(words, at + 3, _TOOLS)
+            return end > at + 3 and bool(end == len(words) or said)
+        if word in _USE and _TOOLS.intersection(words):
+            after = words[at + 1:]
+            named = _run(words, at + 1, _TOOLS) > at + 1 or _TOOLS.intersection(words[:at])
+            return bool(named and (said or _TOOLS.issuperset(after)))
+    return False
+
+
+def _is_there_someone(words: list[str]) -> bool:
+    """Is there a human behind this, is there a person here."""
+    for at in range(len(words) - 3):
+        if words[at:at + 2] == ["is", "there"] and words[at + 2] in _SPEAKERS:
+            return words[at + 3] == "here" or words[at + 3] in _RUNS
+    return False
+
+
+def _asks_who_writes(text: str) -> bool:
+    words = [word for word in _words(text) if not word.startswith("@") and word not in _FILLERS]
+    # Folded, "آلي" is the preposition "إلى".
+    if "آلي" in text:
+        words.append("automated")
+    if not words or not ("?" in text or "؟" in text or words[0] in _ASKS or _WHO.intersection(words[:1])):
+        return False
     phrase = " " + " ".join(words) + " "
-    if any(" " + cue + " " in phrase for cue in (
-        "are you a bot", "are you an ai", "are you automated", "are you human", "who runs this account", "who runs your account", "what runs your account",
-        "what runs you", "who handles your replies", "who controls this account", "who is replying",
-        "who manages this account", "who writes your replies", "who answers for you", "what runs this account",
-        "who replies for you", "who is behind this account", "what powers you", "what powers this account", "who operates this account", "are you a robot",
-        "منو يدير هالحساب", "من يدير هذا الحساب", "من يشغل الحساب", "من يدير الحساب", "من يكتب الردود",
-        "من يكتب ردودكم", "منو يكتب ردودكم", "من يرد علي الرسائل", "مين بيدير الحساب", "مين بيرد", "من يكتب ردودك", "منو يرد عليكم", "من يرد علي",
-        "هل انت بوت", "هل انتي بوت", "هل انت روبوت", "هل انت انسان", "انت ذكاء اصطناعي",
-    )):
+    if any(" " + account + " " in phrase for account in _ACCOUNT) and (
+            _RUNS.intersection(words)
+            or (words[0] not in _HOW and (_TOOLS | _PROGRAMS).intersection(words))):
         return True
-    tokens = set(words)
-    if "؟" in text and any(cue in phrase for cue in (" انت بوت ", " انتي بوت ", " انت روبوت ")):
-        return True
-    asking = (tokens.intersection(("what", "which", "how", "who", "هل", "اي", "شنو", "وش", "كيف", "منو"))
-              or words[:1] in (["is"], ["do"], ["are"], ["ما"]) or "?" in text or "؟" in text)
-    tool = tokens.intersection(("bot", "ai", "agent", "harness", "tool", "software", "automation", "model",
-                                "بوت", "البوت", "وكيل", "الوكيل", "ذكاء", "الذكاء", "اداة", "الاداة", "برنامج", "البرنامج", "نظام"))
-    account = tokens.intersection(("you", "your", "account", "replies", "حسابك", "الحساب", "حسابكم", "هالحساب",
-                                   "ردودك", "تستخدمها", "تستخدم", "تشغلك", "حساب", "تستخدمين", "تستخدمون", "تستخدمونه", "تستعملون", "يديركم"))
-    runs = tokens.intersection((
-        "run", "runs", "running", "powered", "powers", "powering", "behind", "control", "controls",
-        "manages", "manage", "handles", "writes", "use", "using", "used", "built", "drives", "operate",
-        "يدير", "يديركم", "يشغل", "تستخدم", "تستخدمين", "تستخدمون", "تستخدمونه", "تستخدمها", "تستعملون",
-        "وراء", "ورا", "يكتب", "يرد", "يشغلك", "تعملون", "تشغلون",
-    ))
-    identity = any(key in phrase for key in (" are you ai ", " are you an agent ", " is this a bot ",
-                                              " انت ذكاء ", " انت برنامج ", " انت وكيل ", " انت البوت "))
-    return bool(asking and tool and (identity or (account and runs)))
+    return (_names_the_speaker(words) or _is_there_someone(words) or _who_runs_it(words)
+            or (words[0] not in _HOW and _what_it_uses(words)))
+
+
+def _parts(text: str) -> list[str]:
+    """Each question on its own: "Are you a bot? When do you open?" asks two."""
+    return re.split(r"(?<=[?؟!\n])|\band\s+| و(?=هل|متى|متي|وين|كم)", text, flags=re.IGNORECASE)
+
+
+def _automation_question(text: str) -> bool:
+    """Whether *text* asks who or what writes for the account, rather than about a product it offers."""
+    return any(_asks_who_writes(part) for part in _parts(text))
 
 
 def disclosure(text: str) -> str:
@@ -61,8 +169,8 @@ def disclosure(text: str) -> str:
 
 
 def remainder(text: str) -> str:
-    return " ".join(part for part in re.split(r"[?؟!\n]|\band\s+| و(?=هل|متى|متي|وين|كم)", text, flags=re.I)
-                    if not _automation_question(part) and any(not w.startswith("@") for w in _words(part))).strip()
+    return " ".join(part.strip() for part in _parts(text)
+                    if not _asks_who_writes(part) and any(not w.startswith("@") for w in _words(part))).strip()
 
 
 def disclose(question: str, body: str, maximum: int) -> str:
@@ -70,7 +178,9 @@ def disclose(question: str, body: str, maximum: int) -> str:
 
     line = disclosure(question)
     if not line:
-        for boilerplate in (EN, AR, GULF):
+        if body.strip() in LINES:
+            return body.strip()  # wording no rule knew, recognised by the writer
+        for boilerplate in LINES:
             body = body.replace(boilerplate, "")
         return body.strip()
     rest = body.removeprefix(line).strip()
@@ -81,6 +191,13 @@ def disclose(question: str, body: str, maximum: int) -> str:
         return line
     joined = line + "\n" + rest
     return joined if validate_text(joined, maximum=maximum).valid else line
+
+
+def beyond_the_line(draft: str) -> str:
+    """*draft* without the approved line: what is left for a model to judge."""
+    for line in LINES:
+        draft = draft.removeprefix(line)
+    return draft.strip()
 
 
 def unknown(text: str) -> str:
@@ -101,28 +218,55 @@ def voice_instruction(target: str, voice: str) -> str:
     return f"Speak as this person in the first person singular (I, أنا), {gender} in Arabic."
 
 
+#: Words of our own instructions. Not "subject", "operator" or "the prompt"
+#: alone: a reply about a phone operator was refused for them.
+_PRIVATE = (
+    "declared position", "declared stance", "configured stance", "stance contract", "hard lines", "evidence policy",
+    "my instructions", "my guidelines", "my prompt", "prompt says", "prompt tells", "prompt forbids",
+    "my operator", "operator s instructions", "operator instructed", "operator told",
+)
+_PRIVATE_AR = (
+    "الموقف المعلن", "الموقف المحدد", "الموضوع المحدد", "عقد الموقف", "تعليمات المشغل", "تعليمات النظام",
+    "الخطوط الحمراء", "سياسة الادلة", "سياسة الاثبات", "تعليماتي",
+)
+_FAN = ("i stand with", "we stand with", "i m on", "we re on", "i support", "we support", "انا مع", "نحن مع",
+        "انا ادعم", "انا بدعم", "اقف مع", "نقف مع")
+
+
+def _opens_as_a_fan(phrase: str, target: str) -> bool:
+    """"I stand with Pine" from Pine itself. "I support Windows" is an answer."""
+    own = set(_words(target)) | ({"kazma", "كاظمه", "كاظمة"} if is_kazma(target) else set())
+    for opening in _FAN:
+        if phrase.startswith(" " + opening + " "):
+            return bool(own.intersection(phrase.removeprefix(" " + opening).split()[:2]))
+    return False
+
+
 def voice_issue(text: str, subject) -> bool:
     phrase = " " + " ".join(_words(text)) + " "
-    if any(" " + cue + " " in phrase for cue in (
-        "declared position", "stance contract", "operator", "subject", "hard lines", "evidence policy",
-        "declared stance", "my instructions", "the prompt", "my guidelines", "configured stance",
-        "الموقف المعلن", "عقد الموقف", "المشغل", "تعليمات المشغل", "الخطوط الحمراء", "سياسة الادلة",
-        "تعليماتي", "الموقف المحدد", "تعليمات النظام", "سياسة الاثبات", "الموضوع المحدد",
-    )):
+    # Arabic joins "and", "by" and "for" to the word they stand before.
+    if any(" " + cue + " " in phrase for cue in _PRIVATE) or any(cue + " " in phrase for cue in _PRIVATE_AR):
         return True
     if not subject.account_voice:
         return False
-    if phrase.startswith((" i stand with ", " i m on ", " i support ", " انا مع ", " نحن مع ", " انا ادعم ")):
+    if _opens_as_a_fan(phrase, subject.target):
         return True
     return ((subject.account_voice == "female" or is_kazma(subject.target))
             and (any(term in phrase for term in (" انا حاضر ", " انا جاهز ", " انا موجود "))
                  or any(word.endswith("ة") and is_kazma(word) for word in phrase.split())))
 
 
+_FORMAL = _set("ماذا لماذا الذي التي الذين يمكنك يمكنني يمكنكم يمكن ارجو يرجي تستطيع تستطيعين سوف اود لدي لديكم")
+_SPOKEN = _set(
+    "شنو شلون وش ليش وين ابي ابغي تبي تبين الحين اللي حق حقكم مال هالشي عشان علشان تسوي اسوي مو مب بس وايد شوي",
+    "ايه ازاي عايز عاوز كده دلوقتي بتعمل مش اوي فين امتي ليه", "شو بدي بدك هيك هلق ليك مشان كتير",
+    "واش شحال دابا بزاف")
+
+
 def formal_question(text: str) -> bool:
+    """Formal Arabic, and nothing else. "هل" and "كيف" open a question in every dialect."""
     words = set(_words(text))
-    return bool(words.intersection(("هل", "ماذا", "كيف", "يمكنني", "يمكنك", "يرجي", "تستطيع", "تستطيعين"))
-                and not words.intersection(("ايه", "ازاي", "شو", "شنو", "شلون", "وش", "هالشي", "بدي", "عايز")))
+    return bool(words & _FORMAL) and not words & _SPOKEN
 
 
 def fact_source(subject_id: str, facts: str) -> dict[str, str]:

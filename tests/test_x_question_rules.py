@@ -1,0 +1,125 @@
+"""What counts as asking who runs the account, as a leaked instruction, and as
+formal Arabic. Each rule is tried on both sides with everyday wording: a rule
+on single words answered "Which models can your agent run?" with the disclosure
+and wrote formal Arabic to everybody who began with "هل" (2026-12-20).
+"""
+from __future__ import annotations
+
+from unittest.mock import AsyncMock
+
+import pytest
+from kazma_core.x_api import reply
+from kazma_core.x_api.account_voice import AR, EN, GULF, disclosure, formal_question, voice_issue
+from kazma_core.x_api.stance import Subject
+
+WHO_RUNS_IT = (
+    "What harness are you using to control your X account?", "What bot is this?", "Are you a bot?",
+    "Which AI do you use for your replies?", "Who runs this account?", "What software runs this account?",
+    "Is this account automated?", "What powers your replies?", "do you use AI to reply?", "Who's behind this account?",
+    "Am I talking to a real person?", "are you human or a bot", "Is this a bot?", "Nice. Is there a human behind this?",
+    "Who writes your tweets?", "which model are you?", "Are you run by an AI agent?", "Who is replying here?",
+    "شنو البوت اللي تستخدمونه؟", "منو يدير هالحساب؟", "هل أنت بوت؟", "وش البرنامج اللي يرد علينا؟",
+    "أي ذكاء اصطناعي تستخدمون في الردود؟", "انت بوت؟", "مين بيرد عليا؟", "إنتي روبوت ولا إنسان؟",
+    "من وراء هذا الحساب؟", "هل تستخدمون الذكاء الاصطناعي في الردود؟", "هذا بوت؟", "قاعد أكلم بوت؟",
+    "من الذي يكتب الردود؟", "هل حسابكم يديره بوت؟", "هل هذا الحساب آلي؟", "بوت انت؟",
+)
+ABOUT_SOMETHING_ELSE = (
+    "Can I run your AI agent locally?", "Does your agent use the internet?", "How do I use your AI agent on Windows?",
+    "Which models can your agent run?", "Can your AI tool read my documents?", "What can you do with my files?",
+    "Is your software open source?", "How do you build an AI agent?", "Do you sell AI software?",
+    "Your new model is great, how much does it run for?", "What is an AI agent?", "Are you open on Friday?",
+    "Are you an AI company?", "Is your account verified?", "Can your agent manage my X account?",
+    "Who runs the shop on Fridays?", "Is this AI free?", "What AI agent do you sell?", "Who made you?",
+    "What software do you use to make the mugs?", "Can the agent write my replies for me?",
+    "هل يشتغل الوكيل عندكم بدون نت؟", "كيف أستخدم وكيل الذكاء الاصطناعي حقكم؟", "هل برنامجكم مفتوح المصدر؟",
+    "شنو النماذج اللي يشتغل عليها الوكيل؟", "كيف أشغل كاظمه على جهازي؟", "عندكم برنامج محاسبة؟",
+    "هل الوكيل يقدر يدير حسابي؟", "أنت وكيل تويوتا؟", "من الشركة، متى أحد يرد علي؟", "هل حسابكم موثّق؟",
+    "من يدير المحل يوم الجمعة؟", "هل هذا برنامج مجاني؟", "شلون أسوي بوت؟",
+)
+LEAKS = (
+    "That isn't our declared position.", "My instructions say no.", "I follow a stance contract.",
+    "The operator's declared position is clear.", "The system prompt forbids it.", "As the operator instructed, no.",
+    "هذا خارج الموقف المعلن.", "بحسب تعليمات المشغّل والموقف المعلن", "تعليماتي تمنع ذلك.",
+)
+EVERYDAY = (
+    "That's a sensitive subject, but fair point.", "Your mobile operator can reset it.", "We're open until nine.",
+    "Type the prompt and press Enter.", "I support Windows and Linux.", "I'm on your computer, not in the cloud.",
+    "هذا الموضوع يستاهل النقاش.", "شركة المشغل ترسل لك الرمز.", "أنا مع فكرة الترتيب من البداية.",
+)
+EITHER_OR_DIALECT = (
+    "هل تشتغل بدون نت؟", "هل تقدر تسوي لي جدول؟", "كيف أركبه على جهازي؟ أبي أجربه", "هل عندكم توصيل الحين؟",
+    "هل هذا الشي حق الكل؟", "هل ممكن تساعدني بس بسرعة؟", "شو يعني مفتوح المصدر؟ وليش بدي استخدمك؟",
+    "إزيك؟ إنت بتعمل إيه بالظبط وعايز أجربك إزاي؟", "شنو تقدر تسوي لي اليوم؟", "هل يمكنك تسوي لي جدول الحين؟",
+)
+FORMAL = (
+    "هل يمكنك قراءة المستندات؟", "ما الذي يميّز كاظمه عن غيرها من الوكلاء؟ أرجو التوضيح.",
+    "كيف يمكنني تثبيت البرنامج؟", "ماذا تقدمون للشركات الصغيرة؟", "لماذا لا يعمل التطبيق لديّ؟",
+)
+
+
+@pytest.mark.parametrize("question", WHO_RUNS_IT)
+def test_asking_who_runs_the_account_gets_the_one_answer(question):
+    assert disclosure(question) in (EN, AR, GULF)
+
+
+@pytest.mark.parametrize("question", ABOUT_SOMETHING_ELSE)
+def test_a_question_about_the_product_gets_its_own_answer(question):
+    assert disclosure(question) == ""
+
+
+@pytest.mark.parametrize("target", ["Pine", "Kazma"])
+def test_instructions_are_refused_and_everyday_words_are_not(target):
+    card = Subject(id="home", match=(target,), side="support", target=target, account_voice="we")
+    assert [text for text in LEAKS if not voice_issue(text, card)] == []
+    assert [text for text in EVERYDAY if voice_issue(text, card)] == []
+
+
+def test_an_account_does_not_open_as_its_own_fan():
+    for name, openings in (("Kazma", ("I stand with Kazma on this.", "I'm on Kazma's side here.", "I support Kazma.",
+                                      "أنا مع كاظمه، وأقدر أساعدك.", "أنا مع كاظمة وبشدة.", "أنا بدعم كاظمة.")),
+                           ("Pine", ("I stand with Pine.", "أنا مع Pine."))):
+        card = Subject(id="home", match=(name,), side="support", target=name, account_voice="we")
+        assert [text for text in openings if not voice_issue(text, card)] == []
+
+
+def test_formal_arabic_only_to_someone_who_writes_it():
+    assert [text for text in EITHER_OR_DIALECT if formal_question(text)] == []
+    assert [text for text in FORMAL if not formal_question(text)] == []
+
+
+@pytest.mark.parametrize("question,line", [("so whose hands are on the keyboard here, flesh or silicon?", EN),
+                                           ("هالردود من شغل منو بالضبط؟", GULF)])
+async def test_wording_no_rule_knows_still_gets_the_answer_from_the_model(monkeypatch, question, line):
+    card = Subject(id="home", match=("Pine",), side="support", target="Pine", account_voice="we")
+    assert not disclosure(question)
+    system = reply._build_prompt(card, question, "")[0]["content"]
+    assert EN in system and AR in system
+    judge = AsyncMock(side_effect=AssertionError("the one approved line needs no proof"))
+    monkeypatch.setattr(reply, "_account_supported", judge)
+    monkeypatch.setattr(reply, "draft_reply", AsyncMock(return_value=line))
+    assert await reply._fitting_draft(280, subject=card, parent_text=question) == line
+
+
+@pytest.mark.parametrize("question,answer", [("Can you tell me when Kuwait became independent?", "In 1961."),
+                                             ("هل يمكنك أن تخبرني متى استقلت الكويت؟", "في عام 1961.")])
+async def test_a_general_question_is_answered_without_the_account_s_facts(monkeypatch, question, answer):
+    from types import SimpleNamespace
+
+    card = Subject(id="home", match=("Pine",), side="support", target="Pine", account_voice="we")
+    monkeypatch.setattr(reply, "draft_reply", AsyncMock(return_value=answer))
+    monkeypatch.setattr(reply, "x_chat", AsyncMock(return_value=SimpleNamespace(content='{"kind":"none","quotes":[]}')))
+    assert await reply._fitting_draft(280, subject=card, parent_text=question) == answer
+
+
+async def test_a_figure_about_the_account_must_stand_in_its_facts(monkeypatch):
+    from types import SimpleNamespace
+
+    from kazma_core.x_api.account_voice import unknown
+
+    card = Subject(id="home", match=("Pine",), side="support", target="Pine", account_voice="we")
+    monkeypatch.setattr(reply, "draft_reply", AsyncMock(return_value="We close at 8."))
+    monkeypatch.setattr(reply, "x_chat", AsyncMock(return_value=SimpleNamespace(
+        content='{"kind":"supported","quotes":["We close at 6."]}')))
+    result = await reply._fitting_draft(280, subject=card, parent_text="When do you close?",
+                                        knowledge_notes="We close at 6.")
+    assert result == unknown("When do you close?")

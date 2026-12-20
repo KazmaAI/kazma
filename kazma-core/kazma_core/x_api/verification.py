@@ -55,6 +55,11 @@ class CheckResult:
         return asdict(self)
 
 
+def approved_line_checks() -> tuple[CheckResult, ...]:
+    """Every check's verdict on the one answer the owner approved word for word. No model is asked."""
+    return tuple(CheckResult(name, "pass", "The approved answer to who runs this account.") for name in CHECK_NAMES)
+
+
 def _claim_verdict(row: dict[str, Any], draft: str, by_id: dict[str, Any], max_source_age_days: int) -> tuple[str, str]:
     """Validate every claim link; factual support and freshness may hold a pass."""
     verdict, reason = row["verdict"], row["reason"]
