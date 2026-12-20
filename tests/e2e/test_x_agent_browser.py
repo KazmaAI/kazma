@@ -81,3 +81,5 @@ def test_pause_and_resume_in_arabic_and_english():
 from tests.e2e._x_one_menu_browser_cases import (  # noqa: E402,F401
     test_x_one_menu,
 )
+
+from tests.e2e._x_inbox_browser_cases import test_x_inbox_card  # noqa: E402,F401

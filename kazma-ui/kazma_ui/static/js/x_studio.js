@@ -430,6 +430,85 @@ function xStudioPage() {
       return this.convWhen(loop.last_cycle_at + loop.interval);
     },
 
+    inboxWho(row, parent = false) {
+      const name = parent ? row.target : (row.summon ? row.summoner : row.target) || row.summoner;
+      return name ? '@' + name.replace(/^@/, '') : this.t('x_studio.someone');
+    },
+    inboxTime(at) {
+      return at ? window.KazmaFormat?.time(Number(at)) || this.convWhen(at) : '';
+    },
+    inboxState(row) {
+      if (row.danger_id) return this.t('x_studio.danger');
+      const names = {awaiting_approval:'xi_wait', posted:'xi_done', sending:'xi_posting',
+        skipped:'xi_none', denied:'xi_none', retry_pending:'status_drafting'};
+      return this.t('x_studio.' + (names[row.status] || 'status_' + row.status));
+    },
+    inboxTone(row) {
+      if (row.danger_id || row.status === 'failed') return 'badge-danger';
+      return row.status === 'posted' ? 'badge-success' : row.status === 'skipped' ? 'badge-neutral' : 'badge-warning';
+    },
+    subjectTitle(row) {
+      if (row.objective) return this.t('x_studio.objective_badge');
+      const names = row.subject_names || (row.subject ? [this.subjectCards.find(s => s.id === row.subject)?.target] : []);
+      return names.map(name => name || this.t('x_studio.xi_missing')).join(' · ');
+    },
+    checkSubject(row, check, index) {
+      if (!(row.subject_names?.length > 1)) return '';
+      const size = row.checks.length / row.subject_names.length;
+      const topic = check.subject_index ?? (Number.isInteger(size) ? Math.floor(index / size) : -1);
+      return row.subject_names[topic] || this.t('x_studio.xi_missing');
+    },
+    checkReason(check) {
+      const reason = check.reason;
+      return (typeof reason === 'string' ? reason : reason?.[document.documentElement.lang]) || this.t('x_studio.xi_note');
+    },
+    checkSummary(row) {
+      const checks = row.checks || [];
+      if (!checks.length) return '';
+      const passed = checks.filter(check => check.verdict === 'pass').length;
+      const total = checks.length;
+      const count = window.kazmaCount;
+      if (!count) return passed + ' / ' + total;
+      return window.kazmaCount('x_studio.xi_passed', passed, {total}) +
+        (total === passed ? '' : (document.documentElement.lang === 'ar' ? '، ' : ', ') + window.kazmaCount('x_studio.xi_need', total - passed));
+    },
+    fitReply(el, value, tab) {
+      if (tab !== 'conversations') return;
+      this.$nextTick(() => {
+        if (!el.isConnected || !el.clientWidth) return;
+        el.style.height = 'auto';
+        if (!CSS.supports('field-sizing', 'content')) el.style.height = el.scrollHeight + 'px';
+      });
+    },
+    replyCount(row) {
+      return row.max_chars ? (row.weighted_chars ?? '…') + ' / ' + row.max_chars : '';
+    },
+    isEdited(row) { return row.edited !== undefined && row.edited !== row.reply; },
+    canPostReply(row) {
+      return !!(row.edited ?? row.reply ?? '').trim() && (!row.max_chars ||
+        (row.weighted_chars != null && row.weighted_chars <= row.max_chars));
+    },
+    editReply(row, value) {
+      row.edited = value;
+      row.weighted_chars = null;
+      clearTimeout(row.measureTimer);
+      row.measureTimer = setTimeout(() => { void this.measureReply(row, value); }, 220);
+    },
+    async measureReply(row, value) {
+      if (this._destroyed || row.edited !== value) return;
+      try {
+        const resp = await this._mutating('POST', '/api/x/preview', {text:value, reply_to_id:row.reply_to_id || row.summon_id});
+        const data = await resp.json();
+        if (!resp.ok || !data.ok || !Number.isInteger(data.chars)) throw Error();
+        if (row.edited !== value) return;
+        row.max_chars = data.max_chars;
+        row.weighted_chars = data.chars;
+        row.countError = false;
+      } catch {
+        if (row.edited === value) row.countError = true;
+      }
+    },
+
     async loadConversations(opts) {
       const poll = !!(opts && opts.poll);
       this.convLoading = true;

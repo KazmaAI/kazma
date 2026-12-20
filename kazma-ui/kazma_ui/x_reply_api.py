@@ -613,6 +613,12 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
         may_clear = request is not None and admin_decision(request) == "ok"
         from kazma_core.x_api.publication_store import get_publication_store
 
+        from kazma_core.x_api.capabilities import draft_char_cap
+        from kazma_core.x_api.stance import get_reply_config
+        from kazma_core.x_api.text_length import validate_text
+
+        names = {subject.id: subject.target for subject in get_reply_config().subjects}
+        maximum = draft_char_cap()
         out = []
         for r in rows:
             from kazma_core.x_api.review_card import actions
@@ -642,6 +648,11 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
                 "reply": r.draft_text,
                 "status": r.status,
                 "can_approve": can_approve,
+                "can_deny": available["deny"],
+                "max_chars": maximum,
+                "weighted_chars": validate_text(r.draft_text, maximum=maximum).weighted,
+                "subject_names": [names.get(sid) for sid in
+                                  (r.decision.get("subject_ids") or ([r.subject_id] if r.subject_id else []))],
                 "final_safety": r.decision.get("final_safety"),
                 "can_retry": available["retry"],
                 "escalation": r.decision.get("escalation"),

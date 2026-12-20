@@ -1633,6 +1633,11 @@ async def _handle_summon_claimed(
         if contract_mismatch(draft, requested):
             mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["voice_mismatch"])
     check_data = tuple(check.to_dict() for check in checks)
+    if not unrestricted and not pure_miss and len(subjects) > 1:
+        # Capture ownership before the flattened checks lose their grouping.
+        owners = {id(check): i for i, (_, group) in enumerate(rows) for check in group}
+        for detail, check in zip(check_data, checks, strict=True):
+            detail["subject_index"] = owners[id(check)]
     routing = routed.to_dict()
     if await asyncio.to_thread(publications.duplicate_post, draft, summon_id):
         mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["duplicate_reply"])

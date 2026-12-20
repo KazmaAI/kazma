@@ -80,13 +80,46 @@
   .xd-observation,.xd-quote { padding:12px;border:1px solid var(--card-hairline);border-radius:8px;margin:12px 0; }
   .xd-workspace pre,.xd-workspace p { white-space:pre-wrap;overflow-wrap:anywhere; }
   @media(max-width:700px) { .xd-grid { grid-template-columns:minmax(0,1fr); } }
-  .xs-conv { border-top: 1px solid var(--card-hairline); padding: .8rem 0; }
-  .xs-conv:first-of-type { border-top: 0; }
+  .xs-conv { margin-block:14px; padding:clamp(14px,2vw,22px); overflow-wrap:anywhere; min-width:0; }
+  .xi-head,.xi-label,.xi-count,.xi-actions,.xi-details {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .xi-head {font-size:.86rem}
+  .xi-initial {display:grid;place-items:center;background:var(--accent-subtle);color:var(--accent-light);border-radius:50%;width:34px;height:34px;font-weight:700}
+  .xi-state,.xi-actions .xi-deny,.xi-count output {margin-inline-start:auto}
+  .xi-more,.xi-quiet {background:transparent;border:0;color:var(--text-secondary);cursor:pointer;padding:6px}
+  .xi-more {font-size:20px;line-height:1}
+  .xi-quiet {color:var(--accent-light);padding-inline:0}
+  .xi-details {font-size:.8rem;padding:12px;display:grid;gap:6px;color:var(--text-secondary);white-space:normal}
+  .xi-mention,.xi-plain,.xi-box textarea {text-align:start;font-size:17px;line-height:1.65;white-space:pre-wrap;margin-block:12px 4px}
+  .xi-parent {display:block;background:none;color:var(--text-muted);border:0;cursor:pointer;padding:0;width:100%;text-align:start;font-size:.82rem}
+  .xi-parent:not([aria-expanded=true]) {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .xi-plain {border-inline-start:3px solid var(--success);padding-inline-start:14px}
+  .xi-box {background:var(--surface-sunken);border:1px solid var(--card-hairline);border-radius:12px;overflow:hidden;margin-block-start:16px}
+  .xi-box:focus-within {border-color:var(--accent)}
+  .xi-box textarea {display:block;width:100%;max-width:100%;box-sizing:border-box;min-height:92px;field-sizing:content;resize:none;overflow:hidden;border:none;background:transparent;color:var(--text-primary);padding:0 16px;margin-block:8px;font-family:inherit}
+  .xi-label,.xi-count {font-size:.8rem;padding:9px 16px;color:var(--text-secondary)}
+  .xi-count {border-top:1px solid var(--card-hairline);font-variant-numeric:tabular-nums}
+  .xi-count .over,.xi-deny,.xi-check.fail strong {color:var(--danger)}
+  .xi-checks {margin-block:12px;font-size:.84rem}
+  .xi-checks summary {cursor:pointer;padding-block:5px}
+  .xi-check {display:grid;grid-template-columns:minmax(120px,1fr) minmax(98px,1fr) 3fr;gap:8px;padding-block:6px}
+  .xi-check.pass strong {color:var(--success)}
+  .xi-check.unknown strong {color:var(--warning)}
+  .xi-actions {margin-block-start:14px}
+  .xi-actions button {min-height:44px}
+  .xi-deny {background:var(--danger-subtle)}
+  .xs-conv .notice {margin-block:10px;flex-wrap:wrap}
+  @media(max-width:600px) {
+    .xi-head {gap:6px;font-size:.78rem}
+    .xi-initial {width:26px;height:26px}
+    .xi-check {grid-template-columns:1fr 1fr}
+    .xi-check bdi {grid-column:1/-1}
+    .xi-actions button {flex:1 1 40%;white-space:normal}
+    .xi-actions .xi-post {flex-basis:100%}
+  }
   .xs-turn { display: flex; gap: .6rem; padding: .3rem 0; font-size: .84rem; }
   .xs-turn .who { flex-shrink: 0; min-width: 8.5rem; color: var(--text-muted); font-size: .76rem; padding-top: .1rem; }
   .xs-turn .what { flex: 1; min-width: 0; word-break: break-word; unicode-bidi: isolate; text-align: start; white-space: pre-wrap; }
   .xs-turn.kazma .what { border-inline-start: 2px solid var(--accent); padding-inline-start: .6rem; }
-  .xs-conv .foot { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin-top: .4rem; font-size: .7rem; color: var(--text-muted); }
   .xs-week { display: flex; gap: 4px; margin-bottom: .75rem; }
   .xs-day { flex: 1; text-align: center; font-size: .68rem; padding: 6px 2px; border-radius: 6px; border: 1px solid var(--card-hairline); color: var(--text-muted); }
   .xs-day.has { color: var(--accent-light); background: var(--accent-subtle); border-color: transparent; font-weight: 600; }
@@ -900,24 +933,7 @@
       </div>
     </div>
     <template x-for="c in conversations" :key="c.summon_id">
-      <div class="xs-conv" :id="'xs-row-' + c.summon_id" tabindex="-1">
-        <div class="xs-turn">
-          <span class="who" x-text="t('x_studio.who_posted').replace('{who}', c.target || t('x_studio.someone'))"></span>
-          <span class="what" :dir="textDir(c.said)"
-                translate="no" x-text="c.said || t('x_studio.text_not_recorded')"></span>
-        </div>
-        <template x-for="model in (c.models || [])">
-          <p class="xs-meta"><bdi translate="no" x-text="model.provider + ' / ' + model.model"></bdi>
-            <span x-text="(model.roles || []).map(role => t('settings.xt.role_' + role)).join(' · ')"></span></p>
-        </template>
-        <div class="xs-turn" x-show="c.summon && (c.summon !== c.said || c.summoner !== c.target)" x-cloak>
-          <span class="who" x-text="t('x_studio.who_summoned').replace('{who}', c.summoner || '?')"></span>
-          <span class="what" translate="no" :dir="textDir(c.summon)" x-text="c.summon"></span>
-        </div>
-        <div class="xs-turn kazma" x-show="c.reply" x-cloak>
-          <span class="who">{{ t('x_studio.kazma_replied') }}</span>
-          <span class="what" translate="no" :dir="textDir(c.reply)" x-text="c.reply"></span>
-        </div>
+      <div class="xs-conv card" :id="'xs-row-' + c.summon_id" tabindex="-1">
         <template x-if="c.escalation">
           <div class="notice tone-warning">
             <template x-if="c.danger_id">
@@ -964,16 +980,68 @@
           </div>
         </template>
         <p class="xs-meta" x-show="c.opt_out && c.opt_out.state === 'lifted'" x-text="optOutLifted(c)" x-cloak></p>
+        <div class="xi-head">
+          <span class="xi-initial" aria-hidden="true" x-text="inboxWho(c).replace(/^@/, '').slice(0,1).toUpperCase()"></span>
+          <strong><bdi translate="no" dir="ltr" x-text="inboxWho(c)"></bdi></strong>
+          <time class="xs-meta" :title="convWhen(c.at)" x-text="inboxTime(c.at)"></time>
+          <span class="xi-state badge" x-show="!c.danger_id" :class="inboxTone(c)" x-text="inboxState(c)"></span>
+          <button type="button" class="xi-more" aria-haspopup="menu" aria-expanded="false" aria-label="{{ t('x_studio.xi_more') }}"
+                  :aria-controls="'xi-menu-'+c.summon_id" x-init="$nextTick(() => window.kazmaInstallMenu?.($el))">⋯</button>
+          <div class="shell-menu" role="menu" popover="auto" :id="'xi-menu-'+c.summon_id" aria-label="{{ t('x_studio.xi_more') }}">
+            <button type="button" role="menuitem" tabindex="-1" @click="loadHistory(c)" :aria-expanded="!!c.historyOpen">{{ t('x_studio.history') }}</button>
+            <a role="menuitem" tabindex="-1" x-show="c.url" :href="c.url" target="_blank" rel="noopener noreferrer">{{ t('x_studio.open_on_x') }}</a>
+            <button type="button" role="menuitem" tabindex="-1" x-show="c.can_archive" :disabled="!!convBusy"
+                    @click="convAction('delete', c)" x-text="t(c.tweet_id ? 'x_studio.delete_archive' : 'x_studio.archive')"></button>
+            <div class="xi-details" role="presentation" x-show="c.models?.length || c.subject || c.objective || c.effective_policy?.mood">
+              <template x-for="model in (c.models || [])">
+                <div><bdi translate="no" x-text="[model.provider,model.model].filter(Boolean).join(' / ')"></bdi>
+                  <span x-text="(model.roles || []).map(role => t('settings.xt.role_' + role)).join(' · ')"></span></div>
+              </template>
+              <bdi translate="no" x-show="c.subject || c.objective" x-text="subjectTitle(c)"></bdi>
+              <span x-show="c.effective_policy?.mood" x-text="c.effective_policy?.mood && t('settings.xt.mood_' + c.effective_policy.mood)"></span>
+              <span x-show="c.effective_policy?.side !== undefined && !c.objective" x-text="t('settings.xt.side_' + (c.effective_policy?.side || 'written'))"></span>
+            </div>
+          </div>
+        </div>
+        <p class="xi-mention" translate="no" :dir="textDir(c.summon || c.said)" x-text="c.summon || c.said || t('x_studio.text_not_recorded')"></p>
+        <button type="button" class="xi-parent" x-show="c.summon && c.said && c.summon !== c.said" :aria-expanded="!!c.parentOpen" @click="c.parentOpen = !c.parentOpen">
+          <span x-text="t('x_studio.xi_under').replace('{who}', inboxWho(c,true))"></span> · <bdi translate="no" :dir="textDir(c.said)" x-text="c.said"></bdi>
+        </button>
+        <span class="badge badge-warning xs-pill" x-show="c.unrestricted" x-cloak>{{ t('settings.xt.unrestricted') }}</span>
+        <span class="badge badge-warning xs-pill" x-show="c.owner_override && !c.unrestricted" x-cloak>{{ t('x_studio.owner_override') }}</span>
         <template x-if="c.can_approve">
           <div>
           {% with holds='qualification?.reply_holds' %}{% include 'components/x_reply_holds.html' %}{% endwith %}
           <p x-show="c.duplicate" class="notice tone-warning">{{ t('x_studio.duplicate_reply') }}
             <a x-show="c.duplicate_url" :href="c.duplicate_url" target="_blank" rel="noopener">{{ t('x_studio.open_on_x') }}</a>
           </p>
-          <textarea class="form-input" dir="auto" aria-label="{{ t('x_studio.edit_reply') }}"
-                    :value="c.reply" @input="c.edited = $event.target.value"></textarea>
+          <div class="xi-box kazma">
+            <div class="xi-label"><label :for="'xi-editor-'+c.summon_id">{{ t('x_studio.xi_reply') }}</label></div>
+            <textarea :id="'xi-editor-'+c.summon_id" :dir="textDir(c.edited ?? c.reply)" maxlength="25000" rows="2"
+                      translate="no" :value="c.edited ?? c.reply" :readonly="!!convBusy"
+                      x-effect="fitReply($el, c.edited ?? c.reply, tab)" @input="editReply(c, $event.target.value)"></textarea>
+            <div class="xi-count">
+              <button class="xi-quiet xi-undo" type="button" x-show="isEdited(c)" :disabled="!!convBusy" @click="editReply(c,c.reply)">{{ t('x_studio.xi_undo') }}</button>
+              <button type="button" class="xi-quiet" x-show="c.countError" @click="measureReply(c,c.edited)">{{ t('common.retry') }}</button>
+              <output :class="{over: c.weighted_chars > c.max_chars}" aria-label="{{ t('x_studio.xi_length') }}" dir="ltr" x-text="replyCount(c)"></output>
+            </div>
+          </div>
           </div>
         </template>
+        <template x-if="!c.can_approve && c.reply">
+          <p class="xi-plain kazma" translate="no" :dir="textDir(c.reply)" x-text="c.reply"></p>
+        </template>
+        <details class="xi-checks foot" x-show="c.checks?.length">
+          <summary x-text="checkSummary(c)"></summary>
+          <template x-for="(check, place) in (c.checks || [])" :key="place">
+            <div class="xi-check" :class="check.verdict">
+              <span><span x-text="t('x_studio.check_'+check.check)"></span>
+                <bdi translate="no" x-text="checkSubject(c, check, place)"></bdi></span>
+              <strong class="badge" :title="checkReason(check)" x-text="t('x_studio.' + (check.verdict === 'unknown' ? 'xi_review' : 'verdict_'+check.verdict))"></strong>
+              <bdi translate="no" :dir="textDir(checkReason(check))" x-text="checkReason(check)"></bdi>
+            </div>
+          </template>
+        </details>
         <template x-for="why in (c.reasons || [])">
           <div class="xs-turn">
             <a x-show="why.url" :href="why.url" x-text="why[document.documentElement.lang] || why.en"></a>
@@ -984,51 +1052,29 @@
           <span class="who">{{ t('x_studio.kazma_no_reply') }}</span>
           <span class="what" translate="no" style="color:var(--text-muted);" translate="no" :dir="textDir(c.reason)" x-text="c.reason"></span>
         </div>
-        <div class="foot">
-          <span class="xs-meta" x-show="!convLoading && !loadStates.conversations?.error && !c.reasons?.length && c.reason && c.reply" x-cloak translate="no" :dir="textDir(c.reason)" x-text="c.reason"></span>
-          <span class="badge badge-neutral xs-pill" x-show="c.objective" x-cloak>{{ t('x_studio.objective_badge') }}</span>
-          <span class="badge badge-neutral xs-pill" x-show="(c.effective_policy || {}).side !== undefined && !c.objective" x-text="tOr('settings.xt.side_' + ((c.effective_policy || {}).side || 'written'), '')" x-cloak></span>
-          <span class="badge badge-neutral xs-pill" x-show="(c.effective_policy || {}).mood" x-text="tOr('settings.xt.mood_' + ((c.effective_policy || {}).mood || 'professional'), '')" x-cloak></span>
-          <span x-show="(c.effective_policy || {}).target" translate="no" dir="auto" x-text="(c.effective_policy || {}).target" x-cloak></span>
-          <template x-for="(check, place) in (c.checks || [])" :key="place">
-            <span class="badge xs-pill" :class="check.verdict === 'pass' ? 'badge-neutral' : 'badge-danger'"
-                  :title="check.reason" x-text="t('x_studio.check_' + check.check) + ': ' + t('x_studio.verdict_' + check.verdict)"></span>
-          </template>
-          <span class="badge xs-pill" :class="c.status === 'failed' ? 'badge-danger' : 'badge-neutral'" x-text="tOr('x_studio.status_' + c.status, c.status)"></span>
-          <span class="badge badge-warning xs-pill" x-show="c.unrestricted" x-cloak>{{ t('settings.xt.unrestricted') }}</span>
-          <span class="badge badge-warning xs-pill" x-show="c.owner_override && !c.unrestricted" x-cloak>{{ t('x_studio.owner_override') }}</span>
-          <span x-show="c.subject" x-cloak translate="no" x-text="c.subject"></span>
-          <span x-text="convWhen(c.at)"></span>
-          <a x-show="c.url" x-cloak :href="c.url" target="_blank" rel="noopener"
-             style="color:var(--accent);">{{ t('x_studio.open_on_x') }}</a>
-          <span class="xs-actions" style="margin-inline-start:auto;max-width:100%;">
-            <button class="btn btn-secondary btn-sm" @click="loadHistory(c)" :aria-expanded="!!c.historyOpen">{{ t('x_studio.history') }}</button>
-            <button class="btn btn-primary btn-sm"
+        <div class="xi-actions">
+            <button class="btn btn-primary xi-post"
                     x-show="c.can_approve && (!c.final_safety || (c.edited !== undefined && c.edited !== c.reply))" x-cloak
-                    :disabled="convBusy === c.summon_id || !!c.issue || (!!c.duplicate && (!c.edited || c.edited.trim() === c.reply))"
-                    @click="convAction('approve', c)">{{ t('common.approve') }}</button>
-            <button type="button" class="btn btn-danger btn-sm"
+                    :disabled="!!convBusy || !canPostReply(c) || !!c.issue || (!!c.duplicate && (!c.edited || c.edited.trim() === c.reply))"
+                    @click="convAction('approve', c)">{{ t('x_studio.xi_post') }}</button>
+            <button type="button" class="btn btn-danger xi-post"
                     x-show="c.can_approve && c.final_safety && (c.edited === undefined || c.edited === c.reply)" x-cloak
-                    :disabled="convBusy === c.summon_id" @click="convAction('approve', c, true)">{{ t('x_studio.post_anyway') }}</button>
+                    :disabled="!!convBusy" @click="convAction('approve', c, true)">{{ t('x_studio.post_anyway') }}</button>
             <select class="form-select" style="width:auto;max-width:100%" x-show="!c.escalation && c.status === 'awaiting_approval'" x-cloak
-                    x-model="c.issue" :disabled="convBusy === c.summon_id" aria-label="{{ t('x_studio.issue_optional') }}">
+                    x-model="c.issue" :disabled="!!convBusy" aria-label="{{ t('x_studio.issue_optional') }}">
               <option value="">{{ t('x_studio.issue_optional') }}</option>
               {% for issue in ['language', 'tone', 'facts'] %}
               <option value="{{ issue }}">{{ t('x_studio.issue_' + issue) }}</option>
               {% endfor %}
             </select>
-            <button class="btn btn-danger btn-sm"
+            <button class="btn xi-deny"
                     x-show="!c.escalation && c.status === 'awaiting_approval'" x-cloak
-                    :disabled="convBusy === c.summon_id"
-                    @click="convAction('deny', c)">{{ t('common.deny') }}</button>
-            <button class="btn btn-secondary btn-sm"
+                    :disabled="!!convBusy"
+                    @click="convAction('deny', c)">{{ t('x_studio.xi_deny') }}</button>
+            <button class="btn btn-secondary xi-again"
                     x-show="c.can_retry" x-cloak
-                    :disabled="convBusy === c.summon_id"
-                    @click="convAction('retry', c)">{{ t('common.retry') }}</button>
-            <button class="btn btn-sm" x-show="c.can_archive" x-cloak
-                    :class="c.tweet_id ? 'btn-danger' : 'btn-secondary'" :disabled="convBusy === c.summon_id"
-                    @click="convAction('delete', c)" x-text="t(c.tweet_id ? 'x_studio.delete_archive' : 'x_studio.archive')"></button>
-          </span>
+                    :disabled="!!convBusy"
+                    @click="convAction('retry', c)">{{ t('x_studio.xi_again') }}</button>
         </div>
         <div x-show="c.historyOpen" x-cloak>
           <p class="xs-reason" x-show="c.historyError" translate="no" :dir="textDir(c.historyError)" x-text="c.historyError" role="alert" x-cloak></p>
@@ -1042,7 +1088,7 @@
                 <p dir="auto" x-text="entry.record.reasons?.map(why => why[document.documentElement.lang] || why.en).join(' · ') || entry.record.reason"></p>
                 <span class="badge badge-neutral" x-show="entry.issue" x-text="entry.issue ? t('x_studio.issue_' + entry.issue) : ''"></span>
                 <span class="xs-meta" x-text="entry.event + ' · ' + (entry.actor || '') + ' · ' + entry.record.status + ' · ' + convWhen(entry.created_at)"></span>
-                <template x-for="(check, place) in (entry.record.decision.checks || [])" :key="place">
+                <template x-for="(check, place) in (entry.record.decision?.checks || [])" :key="place">
                   <span class="badge badge-neutral xs-pill" :title="check.reason" x-text="check.check + ': ' + check.verdict"></span>
                 </template>
               </div>
