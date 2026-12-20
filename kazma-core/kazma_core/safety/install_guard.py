@@ -182,6 +182,8 @@ NATIVE_READS: dict[str, tuple[str, ...]] = {
 #: Events refused only in strict mode (``python_exec``'s runner): a test run
 #: keeps them (coverage, a debugger).
 STRICT_EVENTS: frozenset[str] = frozenset({
+    # Windows named synchronization objects allow coordination outside the guarded run.
+    "_winapi.CreateMutexW", "_winapi.OpenMutexW", "_winapi.CreateEventW", "_winapi.OpenEventW",
     "sys.settrace", "sys.setprofile", "sys.monitoring.register_callback", "sys._current_frames",
     "sys._current_exceptions", "pdb.Pdb", "pdb.set_trace",
 })

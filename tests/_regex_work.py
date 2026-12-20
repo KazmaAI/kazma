@@ -746,7 +746,8 @@ def work_detail(fn: Callable[..., Any], *args: Any, mode: str = "steps") -> Work
     finally:
         _TALLY.pop()
     if profiled:
-        tally.calls = sum(entry.callcount for entry in tally.profiler.getstats())
+        tally.calls = sum(entry.callcount for entry in tally.profiler.getstats()
+                          if not isinstance(entry.code, str))  # 3.14 can include builtin descriptors
     if not tally.patterns and not tally.calls:
         raise AssertionError(f"{fn!r} reached no pattern and made no call: nothing was measured")
     total = (tally.regex if mode == "steps" else tally.chars) + tally.calls

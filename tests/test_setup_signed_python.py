@@ -52,9 +52,11 @@ def _find(tmp_path: Path, target: Path) -> str:
         + "$r = Find-SignedPython; if ($r) { $r } else { 'NONE' }\n"
     system32 = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32")
     env = {**os.environ, "LOCALAPPDATA": str(local), "ProgramFiles": str(tmp_path / "pf"),
+           "PSModulePath": str(Path(system32) / "WindowsPowerShell" / "v1.0" / "Modules"),
            "PATH": system32 + os.pathsep + str(Path(system32) / "WindowsPowerShell" / "v1.0")}
     out = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                           "-Command", script], capture_output=True, text=True, env=env, timeout=120)
+    assert out.returncode == 0 and not out.stderr, out.stderr
     return (out.stdout.strip().splitlines() or [""])[-1]
 
 

@@ -166,6 +166,8 @@ def run_coroutine_sync(coroutine: Coroutine[Any, Any, _T], *, selector: bool = F
     as ``asyncio.run`` does. A coroutine that never started (no worker
     thread, no loop could be made) is closed, so no "never awaited" warning
     hides the cause."""
+    if not asyncio.iscoroutine(coroutine):
+        raise ValueError("a coroutine was expected")
     factory = asyncio.SelectorEventLoop if selector else None
 
     def _run() -> _T:
