@@ -2078,12 +2078,21 @@
             });
         },
 
+        xSubjectName(id) {
+            const card = this.xReply.subjects.find(item => item.id === id)
+                || (this.xReplyPolicyBaseline || []).find(item => item.id === id);
+            return card ? card.target || root.t('settings.xt.unnamed') : root.t('x_studio.xi_missing');
+        },
+
         xReplyPolicyChanges() {
             const before = new Map((this.xReplyPolicyBaseline || []).map(card => [card.id, card]));
             const after = new Map(this.xReplySubjectPayload().map(card => [card.id, card]));
             return Array.from(new Set([...before.keys(), ...after.keys()])).flatMap(id => {
                 const old = before.get(id), next = after.get(id);
-                if (!old || !next) return [{ id, fields: !old ? 'added' : 'removed', before: JSON.stringify(old || null, null, 2), after: JSON.stringify(next || null, null, 2) }];
+                if (!old || !next) {
+                    const describe = card => JSON.stringify(card || null, (key, value) => key === 'id' ? undefined : value, 2);
+                    return [{ id, fields: !old ? 'added' : 'removed', before: describe(old), after: describe(next) }];
+                }
                 const fields = Array.from(new Set([...Object.keys(old), ...Object.keys(next)]))
                     .filter(key => key !== 'revision' && JSON.stringify(old[key]) !== JSON.stringify(next[key]));
                 return fields.length ? [{ id, fields: fields.join(', '),
@@ -2314,7 +2323,7 @@
                 const age = s.evidence_max_age_days;
                 if (age !== undefined && !(Number.isInteger(age) && age >= 1 && age <= 3650)) {
                     problems.push(_k('settings.xt.subject_age_invalid', 'Subject {name}: the maximum evidence age must be a whole number of days from 1 to 3650.',
-                        { name: String(s.target || s.id || i + 1) }));
+                        { name: String(s.target || i + 1) }));
                 }
             });
             return problems;
@@ -2423,7 +2432,7 @@
                 const subjects = JSON.parse(JSON.stringify(this.xReplySubjectPayload()));
                 if (this.xReplyPolicyStaged && !await window.kazmaConfirm({
                     title: _k('settings.xt.policy_apply', 'Save reviewed policy in draft mode'),
-                    message: this.xReplyPolicyChanges().map(change => change.id + ': ' + change.fields + '\n' + change.after).join('\n\n'),
+                    message: this.xReplyPolicyChanges().map(change => this.xSubjectName(change.id) + ': ' + change.fields + '\n' + change.after).join('\n\n'),
                 })) return;
                 if (before !== this.xReplySettingsSnapshot() || version !== this.xReply.settings_revision ||
                     (jobReview && (!this.xEditorialReady() || jobReview.account !== this.xEditorialAccount)) ||
@@ -2518,7 +2527,7 @@
 
         xReplyExample(kind) {
             const subject = this.xReply.subjects[this.xReplyOpen];
-            const target = subject ? subject.target || subject.id : _k('settings.xt.example_target', 'this proposal');
+            const target = subject?.target || _k('settings.xt.example_target', 'this proposal');
             const examples = {
                 praise: _k('settings.xt.example_praise', 'I think {target} is a good idea.'),
                 criticism: _k('settings.xt.example_criticism', 'I disagree with {target}. Its reasoning seems weak to me.'),

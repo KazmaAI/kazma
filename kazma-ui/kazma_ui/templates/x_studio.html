@@ -8,6 +8,8 @@
 <style>
   [x-cloak] { display: none !important; }
   .xs-wrap { max-width: 1100px; margin: 0 auto; padding: 0 1rem; box-sizing: border-box; }
+  .xs-wrap textarea {field-sizing:content;width:100%;max-width:100%;min-width:0;box-sizing:border-box;overflow-wrap:anywhere}
+  .xs-wrap textarea:not(.xi-box textarea) {min-height:5em;resize:vertical}
   .xs-head { margin-bottom: 1rem; }
   .xs-totals { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr)); gap:.75rem; margin-block:.75rem 1.25rem; }
   .xs-totals strong { display:block; font-size:1.55rem; font-variant-numeric:tabular-nums; }
@@ -329,7 +331,7 @@
                 :disabled="generateBusy || !!selectedPassages.length">
           <option value="">{{ t('x_studio.default_subject') }}</option>
           <template x-for="subject in subjectCards.filter(s => s.allow_draft)" :key="subject.id">
-            <option :value="subject.id" x-text="subject.target || subject.id" dir="auto"></option>
+            <option :value="subject.id" x-text="subject.target || t('settings.xt.unnamed')" dir="auto"></option>
           </template>
         </select>
         <div x-show="subjectsError" role="alert">
@@ -893,7 +895,7 @@
       </p>
       <template x-for="card in subjectCards" :key="card.id">
         <div class="xs-row">
-          <bdi translate="no" x-text="card.target || card.id"></bdi>
+          <bdi translate="no" x-text="card.target || t('settings.xt.unnamed')"></bdi>
           <span x-text="card.side ? t('settings.xt.side_value_' + card.side) : t('settings.xt.side_written')"></span>
           <span x-text="card.allow_auto ? t('settings.xt.auto_permission') : t('settings.xt.review_permission')"></span>
         </div>

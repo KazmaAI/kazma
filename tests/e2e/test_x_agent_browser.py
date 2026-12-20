@@ -86,3 +86,4 @@ from tests.e2e._x_inbox_browser_cases import test_x_inbox_card, test_x_inbox_ver
 from tests.e2e._x_inbox_browser_cases import test_x_inbox_decision  # noqa: E402,F401
 from tests.e2e._x_inbox_browser_cases import test_x_inbox_list  # noqa: E402,F401
 from tests.e2e._x_inbox_browser_cases import test_x_inbox_safeguards  # noqa: E402,F401
+from tests.e2e._x_inbox_browser_cases import test_x_inbox_related_fields  # noqa: E402,F401

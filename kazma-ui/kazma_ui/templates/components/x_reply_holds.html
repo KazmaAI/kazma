@@ -3,7 +3,7 @@
     <strong>{{ t('settings.xt.hold.stops') }}</strong>
     <ul>
       <template x-for="(hold, index) in ({{ holds }} || [])" :key="index">
-        <li><a :href="hold.url"><span x-text="t(hold.key)"></span> <bdi translate="no" x-text="hold.subject"></bdi></a></li>
+        <li><a :href="hold.url"><span x-text="t(hold.key)"></span> <bdi translate="no" x-text="holdSubject(hold)"></bdi></a></li>
       </template>
     </ul>
   </div>

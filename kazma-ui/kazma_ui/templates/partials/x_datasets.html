@@ -93,7 +93,7 @@
                   <strong>{{ t('x_dataset.compare_changes') }} <span id="xd-change-count" x-text="comparison.changes.length"></span></strong>
                   <template x-for="row in comparison.changes.slice(comparisonPage * 10, comparisonPage * 10 + 10)" :key="row.id">
                     <p style="overflow-wrap:anywhere">
-                      <bdi x-text="row.id"></bdi> · <span x-text="row.fields.map(field => t('changed_' + field)).join(' · ')"></span>
+                      <bdi translate="no" x-text="dataset.cases.find(item => item.id === row.id)?.context?.text || t('original')"></bdi> · <span x-text="row.fields.map(field => t('changed_' + field)).join(' · ')"></span>
                       <span x-show="row.before !== row.after" x-text="row.after ? t('compare_new_auto') : t('compare_new_hold')"></span>
                     </p>
                   </template>
@@ -108,7 +108,7 @@
           <label for="xd-search">{{ t('common.search') }}</label><input id="xd-search" class="form-input" type="search" x-model="query" autocomplete="off">
           <p x-show="!filtered.length">{{ t('x_dataset.no_cases') }}</p>
           <template x-for="c in visible" :key="c.id"><button class="xd-case" @click="edit(c)" :disabled="busy">
-            <strong translate="no" x-text="c.context.author_handle || c.context.source_id || c.id"></strong>
+            <strong translate="no" x-show="c.context.author_handle" x-text="c.context.author_handle"></strong>
             <span translate="no" :dir="/\p{Script=Arabic}/u.test(c.context.text) ? 'rtl' : 'ltr'" x-text="c.context.text"></span>
             <small x-text="c.human_reviewed ? t('reviewed') : t('unreviewed')"></small>
           </button></template>

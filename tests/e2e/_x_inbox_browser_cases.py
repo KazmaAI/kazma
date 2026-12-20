@@ -311,3 +311,22 @@ def test_x_inbox_safeguards():
                     assert info["rows"][0]["reply"] == card.locator("textarea").input_value()
                     assert TRANSLATIONS["x_studio.xi_retry_error"][lang] in text
             page.context.close()
+
+
+def test_x_inbox_related_fields():
+    with desk() as (base, browser):
+        page, info = open_inbox(base, browser)
+        page.evaluate("""() => {
+          const vm = Alpine.$data(document.querySelector('.xs-wrap'));
+          vm.subjectCards = [{id:'subject_internal',target:'',allow_draft:true,side:'support'}];
+        }""")
+        page.locator("#xs-subjects summary").click()
+        assert "subject_internal" not in page.locator("#xs-subjects").inner_text()
+        page.locator("#xs-tab-studio").click()
+        box = page.locator("#xs-brief")
+        box.wait_for()
+        height = box.bounding_box()["height"]
+        box.fill("A long brief\n" * 18)
+        assert box.bounding_box()["height"] > height
+        assert box.evaluate("el => el.clientWidth >= el.parentElement.clientWidth * .75")
+        assert not info["errors"]

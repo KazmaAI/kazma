@@ -452,9 +452,14 @@ function xStudioPage() {
       if (row.danger_id || row.status === 'failed') return 'badge-danger';
       return row.status === 'posted' ? 'badge-success' : row.status === 'skipped' ? 'badge-neutral' : 'badge-warning';
     },
+    holdSubject(hold) {
+      if (!hold.subject || !['settings.xt.hold.subject','settings.xt.hold.paused'].includes(hold.key)) return hold.subject || '';
+      const subject = [...this.subjectCards,...(this.qualification?.subjects || [])].find(item => item.id === hold.subject);
+      return subject ? subject.target || this.t('settings.xt.unnamed') : hold.subject;
+    },
     subjectTitle(row) {
       if (row.objective) return this.t('x_studio.objective_badge');
-      const names = row.subject_names || (row.subject ? [this.subjectCards.find(s => s.id === row.subject)?.target] : []);
+      const names = row.subject_names || (row.subject ? [[...this.subjectCards,...(this.qualification?.subjects || [])].find(s => s.id === row.subject)?.target] : []);
       return names.map(name => name || this.t('x_studio.xi_missing')).join(' · ');
     },
     checkSubject(row, check, index) {

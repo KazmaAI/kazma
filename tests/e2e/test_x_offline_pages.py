@@ -618,9 +618,9 @@ def test_operator_navigation_and_guided_setup_offline():
             page.locator(".xr-list [data-section=publishing]").click()
             page.locator("#xs-level").wait_for()
             page.locator("#xs-group-subject_pauses summary").click()
-            page.get_by_label("archived-topic").uncheck()
+            page.get_by_label(t("x_studio.xi_missing", language)).uncheck()
             assert page.evaluate("Alpine.$data(document.querySelector('#xs-controls')).controls.paused_subjects") == []
-            page.get_by_label("archived-topic").check()
+            page.get_by_label(t("x_studio.xi_missing", language)).check()
             assert page.evaluate("Alpine.$data(document.querySelector('#xs-controls')).status.governance.paused_subjects") == ["archived-topic"]
             assert not errors
             assert not page.evaluate("window.writes")

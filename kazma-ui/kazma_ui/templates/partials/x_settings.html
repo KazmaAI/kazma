@@ -584,23 +584,18 @@
                     <div class="x-policy-card" x-show="i < 5 || xMoreSubjects || xReplyOpen === i" x-cloak>
                         <div style="display:flex;align-items:center;gap:8px;">
                             <button class="btn btn-sm btn-secondary"
-                                    :aria-label="(s.target || s.id || t('settings.xt.unnamed'))" :aria-expanded="xReplyOpen === i"
+                                    :aria-label="(s.target || t('settings.xt.unnamed'))" :aria-expanded="xReplyOpen === i"
                                     @click="xReplyOpen = (xReplyOpen === i ? null : i)"
                                     x-text="xReplyOpen === i ? '▾' : '▸'"></button>
-                            <strong translate="no" dir="auto" x-text="s.target || s.id || t('settings.xt.unnamed')"></strong>
+                            <strong translate="no" dir="auto" x-text="s.target || t('settings.xt.unnamed')"></strong>
                             <span style="color:var(--text-tertiary);font-size:0.8rem;"
                                   x-text="(s.side ? tOr('settings.xt.side_value_' + s.side, s.side) + ' · ' : '') + (s.mood ? tOr('settings.xt.mood_' + s.mood, s.mood) : '')"></span>
                             <span style="flex:1;"></span>
                             <button class="btn btn-sm btn-danger" x-show="xReplyOpen === i" x-cloak @click="xReplyRemoveSubject(i)">{{ t('common.remove') }}</button>
                         </div>
-                        <div class="x-policy-summary"><span translate="no" x-text="s.target || s.id"></span><span x-text="xSubjectAutomatic(s) ? t('settings.xt.auto_permission') : t('settings.xt.review_permission')"></span></div>
+                        <div class="x-policy-summary"><span translate="no" x-text="s.target || t('settings.xt.unnamed')"></span><span x-text="xSubjectAutomatic(s) ? t('settings.xt.auto_permission') : t('settings.xt.review_permission')"></span></div>
                         <div x-show="xReplyOpen === i" style="margin-top:12px;" x-cloak>
                             <div class="two-col-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
-                                <div class="form-group" x-show="s._advanced" x-cloak>
-                                    <label :for="'xr-id-' + i">{{ t('settings.xt.id') }}</label>
-                                    <input :id="'xr-id-' + i" type="text" class="form-input" x-model="s.id"
-                                           placeholder="{{ t('settings.xt.topic_ph') }}" autocomplete="off">
-                                </div>
                                 <div class="form-group">
                                     <label :for="'xr-target-' + i">{{ t('settings.xt.target') }}</label>
                                     <input :id="'xr-target-' + i" type="text" class="form-input" :value="s.target" @input="xReplySetTarget(s, $event.target.value)" maxlength="200" autocomplete="off" dir="auto">
@@ -626,7 +621,7 @@
                                     <label class="checkbox-label">
                                         <input type="checkbox" :value="lib.id" :checked="(s.libraries || []).includes(lib.id)"
                                                @change="s.libraries = $event.target.checked ? [...(s.libraries || []), lib.id] : (s.libraries || []).filter(id => id !== lib.id)">
-                                        <bdi translate="no" x-text="lib.name || lib.id">{{ t('x_studio.subjects_libraries') }}</bdi>
+                                        <bdi translate="no" x-text="lib.name || t('x_studio.subjects_libraries')">{{ t('x_studio.subjects_libraries') }}</bdi>
                                     </label>
                                 </template>
                             </fieldset>
@@ -786,7 +781,7 @@
 
                 <!-- Dry run -->
                 <div x-show="(!xSetupStep && (!xSection || ['voice','subjects'].includes(xSection))) || xSetupStep === 'preview'" x-cloak>
-<details class="xr-group" id="xr-group-try-it"  :open="xSetupStep === 'preview'" ><summary><strong>{{ t('settings.xt.try_it') }}</strong><bdi translate="no" x-text="xReplyPreview.result?.subject || t('settings.xt.' + xReply.mode)"></bdi></summary>
+<details class="xr-group" id="xr-group-try-it"  :open="xSetupStep === 'preview'" ><summary><strong>{{ t('settings.xt.try_it') }}</strong><bdi translate="no" x-text="xReplyPreview.result?.subject ? xSubjectName(xReplyPreview.result.subject) : t('settings.xt.' + xReply.mode)"></bdi></summary>
                     <p role="status" x-show="xSetupSeconds !== null" x-cloak x-text="kazmaCount('settings.xt.setup_latency', xSetupSeconds)"></p>
                     <p style="font-size:0.82rem;color:var(--text-secondary);margin:0 0 12px;">
                         {{ t('settings.xt.try_hint') }}
@@ -828,7 +823,7 @@
                             <select id="f-x-reply-preview-subject-id" class="form-input" x-model="xReplyPreview.subject_id">
                                 <option value="">{{ t('settings.xt.auto_detect') }}</option>
                                 <template x-for="s in xReply.subjects" :key="s.id">
-                                    <option :value="s.id" translate="no" x-text="s.id"></option>
+                                    <option :value="s.id" translate="no" x-text="s.target || t('settings.xt.unnamed')"></option>
                                 </template>
                             </select>
                         </div>
@@ -858,7 +853,7 @@
                             <template x-if="xReplyPreview.result.draft">
                                 <div>
                                     <p style="font-size:0.78rem;color:var(--text-tertiary);margin:0 0 4px;">
-                                        {{ t('settings.xt.subject_label') }} <span translate="no" x-text="xReplyPreview.result.subject || '—'"></span>
+                                        {{ t('settings.xt.subject_label') }} <span translate="no" x-text="xSubjectName(xReplyPreview.result.subject)"></span>
                                         <bdi dir="ltr" x-show="xReplyPreview.result.max_chars" x-cloak
                                              x-text="xReplyPreview.result.weighted_chars + '/' + xReplyPreview.result.max_chars"></bdi>
                                         <template x-if="xReplyPreview.result.knowledge && xReplyPreview.result.knowledge.used">
@@ -952,7 +947,7 @@
                     <p x-show="!xReplyPolicyChanges().length" x-cloak>{{ t('settings.xt.policy_unchanged') }}</p>
                     <template x-for="change in xReplyPolicyChanges()" :key="change.id">
                         <details>
-                            <summary><strong x-text="change.id"></strong>: <span x-text="change.fields"></span></summary>
+                            <summary><strong x-text="xSubjectName(change.id)"></strong>: <span x-text="change.fields"></span></summary>
                             <p>{{ t('settings.xt.policy_before') }}</p><pre translate="no" x-text="change.before" style="white-space:pre-wrap;overflow-wrap:anywhere;"></pre>
                             <p>{{ t('settings.xt.policy_after') }}</p><pre translate="no" x-text="change.after" style="white-space:pre-wrap;overflow-wrap:anywhere;"></pre>
                         </details>
@@ -973,7 +968,7 @@
                             <template x-for="r in xReplyRecent" :key="r.summon_id">
                                 <div style="padding:6px 0;border-bottom:1px solid var(--border);">
                                     <strong x-text="tOr('x_studio.status_' + r.status, r.status)"></strong>
-                                    <span translate="no" style="color:var(--text-tertiary);" x-text="r.subject ? ' · ' + r.subject : ''"></span>
+                                    <span translate="no" style="color:var(--text-tertiary);" x-text="r.subject ? ' · ' + xSubjectName(r.subject) : ''"></span>
                                     <div style="color:var(--text-secondary);" translate="no" x-text="r.draft"></div>
                                     <div dir="auto" x-text="r.reasons?.map(why => why[document.documentElement.lang] || why.en).join(' · ') || r.reason"></div>
                                 </div>
