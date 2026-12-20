@@ -894,38 +894,39 @@ _SETTINGS_CHILD = (
     "import json, sys\n"
     "from kazma_core.config_store import get_config_store\n"
     "asked, store = json.loads(sys.argv[1]), get_config_store()\n"
-    "for key, value in asked['set'].items():\n"
-    "    store.set(key, value, category='system')\n"
+    "if asked['extras'] is not None:\n"
+    "    store.set('system.installed_extras', asked['extras'], category='system')\n"
     "print('\\x1e' + json.dumps({key: store.get(key) for key in asked['get']}, default=str))\n"
 )
 
 
-def _settings_here(read: tuple[str, ...], write: dict[str, object]) -> dict[str, object]:
+def _settings_here(read: tuple[str, ...], extras: list[str] | None) -> dict[str, object]:
     from kazma_core.config_store import get_config_store
 
     store = get_config_store()
-    for key, value in write.items():
-        store.set(key, value, category="system")
+    if extras is not None:
+        store.set("system.installed_extras", extras, category="system")
     return {key: store.get(key) for key in read}
 
 
-def _settings_in_a_child(read: tuple[str, ...], write: dict[str, object]) -> dict[str, object]:
-    asked = json.dumps({"get": list(read), "set": write})
+def _settings_in_a_child(read: tuple[str, ...], extras: list[str] | None) -> dict[str, object]:
+    asked = json.dumps({"get": list(read), "extras": extras})
     done = _run_cmd([sys.executable, "-P", "-c", _SETTINGS_CHILD, asked], cwd=str(Path.cwd()), timeout=120.0)
     if done.returncode != 0 or "\x1e" not in (done.stdout or ""):
         raise RuntimeError(f"the settings could not be read: {_problem_lines(done)}")
     return dict(json.loads(done.stdout.rsplit("\x1e", 1)[1]))
 
 
-def _settings(*read: str, write: dict[str, object] | None = None) -> dict[str, object]:
-    """Kazma's stored settings, without loading the store into this process.
+def _settings(*read: str, extras: list[str] | None = None) -> dict[str, object]:
+    """Kazma's stored settings, without loading the store into this process;
+    *extras* are recorded as the installed ones first.
 
     The store brings yaml and the database driver with it, and Windows deletes
     no library file a process has loaded: the process that runs the installer
     could not replace them (2026-12-20, Kazma was left without its packages).
     A process that already holds the store, Kazma's server, asks it directly."""
     ask = _settings_here if "kazma_core.config_store" in sys.modules else _settings_in_a_child
-    return ask(read, write or {})
+    return ask(read, extras)
 
 
 def load_persisted_extras() -> list[str]:
@@ -982,7 +983,7 @@ def persist_extras(extras: list[str]) -> None:
     except Exception as exc:
         logger.debug("Could not write installed_extras.json: %s", exc)
     try:
-        _settings(write={"system.installed_extras": clean})
+        _settings(extras=clean)
     except Exception as exc:
         logger.debug("Could not persist extras to ConfigStore: %s", exc)
 
