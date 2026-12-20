@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._x_settings_form import form
+
 
 @pytest.fixture
 def registry(monkeypatch):
@@ -120,6 +122,8 @@ async def test_preview_uses_selected_model_and_reports_actual_binding(registry, 
     calls, local, _ = registry
 
     async def chat(messages, **kwargs):
+        if "quiet final goodbyes" in messages[0]["content"]:
+            return SimpleNamespace(content='{"verdict":"no danger"}')
         return SimpleNamespace(content="A locally drafted reply.")
 
     local.chat = chat
@@ -133,7 +137,7 @@ async def test_preview_uses_selected_model_and_reports_actual_binding(registry, 
     )
     assert result.draft == "A locally drafted reply."
     assert result.to_dict()["models"] == [{
-        "provider": "local", "model": "local-model", "roles": ["drafting", "context_verification", "verification", "factual_verification", "safety_verification"],
+        "provider": "local", "model": "local-model", "roles": ["safety_verification", "drafting", "context_verification", "verification", "factual_verification"],
     }]
     assert calls == [("local", "local-model")]
 
@@ -144,7 +148,9 @@ async def test_local_model_outage_does_not_use_global(registry):
     from kazma_core.x_api.reply import preview_reply
     from kazma_core.x_api.stance import Subject
 
-    async def chat(*args, **kwargs):
+    async def chat(messages, **kwargs):
+        if "quiet final goodbyes" in messages[0]["content"]:
+            return SimpleNamespace(content='{"verdict":"no danger"}')
         raise ConnectionError("Local server is stopped")
 
     registry[1].chat = chat
@@ -226,10 +232,10 @@ def test_settings_model_round_trip_preserves_override_for_legacy_clients(monkeyp
     })
     with TestClient(app) as client:
         headers = {"X-Requested-With": "XMLHttpRequest"}
-        response = client.put("/api/x/reply", json={"ai": selection}, headers=headers)
+        response = client.put("/api/x/reply", json=form(0, ai=selection), headers=headers)
         assert response.status_code == 200, response.text
         assert response.json()["ai"] == selection
-        response = client.put("/api/x/reply", json={}, headers=headers)
+        response = client.put("/api/x/reply", json=form(1), headers=headers)
         assert response.status_code == 200, response.text
         assert client.get("/api/x/reply").json()["ai"] == selection
     assert get_config_store().get("connectors.x.ai") == selection
@@ -246,7 +252,7 @@ def test_invalid_model_save_is_atomic(monkeypatch):
     app = FastAPI()
     app.include_router(protected_router)
     with TestClient(app) as client:
-        response = client.put("/api/x/reply", json={
+        response = client.put("/api/x/reply", json={**form(),
             "mode": "off", "ai": {"selection": "specific", "provider": "unknown", "model": "m"},
         }, headers={"X-Requested-With": "XMLHttpRequest"})
     assert response.status_code == 400

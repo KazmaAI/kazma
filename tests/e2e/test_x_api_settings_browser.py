@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from tests.e2e._shell_navigation import open_pages
+from tests.e2e._shell_navigation import open_pages, open_settings
 
 pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
@@ -70,9 +70,11 @@ def _shot(page, name: str) -> None:
 def _open_x(page, base: str, tab_label: str) -> None:
     page.goto(base + "/", wait_until="domcontentloaded")
     open_pages(page)
-    page.locator("a.nav-link[href='/settings']").first.click()
+    open_settings(page, "account")
     page.wait_for_function("location.pathname === '/settings'", timeout=20000)
     page.locator("nav.settings-nav").get_by_role("tab", name=tab_label, exact=True).click()
+    page.locator(".xr-list > button").nth(6).click()
+    page.locator("#xr-group-title > summary").click()
     page.locator("#xr-api-section").wait_for(state="visible", timeout=20000)
     page.wait_for_function(
         "(document.querySelector('#xr-api-section strong') || {}).innerText !== '0 / 0'", timeout=20000)
@@ -125,7 +127,7 @@ def test_the_whole_x_api_card(server) -> None:
             state = query["state"][0]
             # X sends the browser back with its code (the harness's own address).
             pg.goto(f"{h.base}/api/x/oauth2/callback?code=code-from-x&state={state}", wait_until="domcontentloaded")
-            pg.wait_for_function("location.pathname === '/settings'", timeout=20000)
+            pg.wait_for_function("location.pathname === '/x'", timeout=20000)
             pg.locator("#xr-api-section").wait_for(state="visible", timeout=20000)
             pg.wait_for_function("document.body.innerText.includes('Signed in with X (@kazmaai)')", timeout=20000)
             pg.wait_for_function("(document.querySelector('#xr-api-section') || {}).innerText.includes('@kazmaai')",

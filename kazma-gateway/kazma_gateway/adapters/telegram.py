@@ -1495,7 +1495,7 @@ class TelegramAdapter(SenderGate, BaseAdapter):
         from kazma_gateway.allowlists import press_keeps_card, press_needs_admin
 
         _approver = f"telegram:{from_user.get('id', '')}"
-        if action.kind in ("hitl", "swarm", "run") and press_needs_admin(action.kind):
+        if action.kind in ("hitl", "swarm", "run", "xreply") and press_needs_admin(action.kind):
             from kazma_gateway.allowlists import is_gateway_admin
 
             if not await asyncio.to_thread(is_gateway_admin, _approver, "telegram"):
@@ -1659,6 +1659,7 @@ class TelegramAdapter(SenderGate, BaseAdapter):
                 "message_id": message.get("message_id", 0),
                 "chat_type": message.get("chat", {}).get("type", "private"),
                 "callback_query_id": cb_id,
+                **({"x_card_id": str(message.get("message_id") or "")} if action.kind == "xreply" else {}),
             },
         )
 

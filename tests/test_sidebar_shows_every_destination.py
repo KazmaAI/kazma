@@ -53,9 +53,9 @@ def test_every_destination_is_still_present(drawn):
         "/activity",  # Spaces S2-09: shown only where Spaces is enforced
 
         "/skills", "/mcp", "/x",
-        "/settings",
     }
     assert hrefs == expected, f"missing {expected - hrefs}, unexpected {hrefs - expected}"
+    assert 'id="view-settings"' in drawn, "Settings is the menu's third tab"
 
 
 def test_every_link_sits_under_a_heading(drawn):

@@ -8,7 +8,6 @@ database on a supported local filesystem; separate hosts are not coordinated.
 from __future__ import annotations
 
 import base64
-import bisect
 import hashlib
 import json
 import math
@@ -200,22 +199,89 @@ class _PublicationStore:
             finish(conn, row, owner=owner, delivered=delivered, superseded=superseded, kept=kept)
 
     @staticmethod
+    def _window(rows, due: float, window: int, cap: int) -> dict:
+        """A new booking affects every rolling window ending within the following period."""
+        ordered = sorted((at, reserved) for at, reserved in rows if at > due - window)
+        used = sum(not reserved and at <= due for at, reserved in ordered)
+        occupied = sum(at <= due for at, _ in ordered)
+        next_free = due
+        if cap > 0:
+            # Each consecutive group of cap commitments less than one window apart
+            # blocks (last-window, first+window). Merge only intervals containing due.
+            for i in range(len(ordered) - cap + 1):
+                start, end = ordered[i][0], ordered[i + cap - 1][0]
+                if end - window >= next_free:
+                    break
+                if end - start < window:
+                    next_free = max(next_free, start + window)
+                    occupied = max(occupied, i + cap)
+        return {"used": used, "reserved": occupied - used, "limit": cap,
+                "next": next_free if next_free > due else 0}
+
+    @staticmethod
+    def _commitments(conn, tenant_id, account_id, exclude):
+        return conn.execute(
+            "SELECT CASE WHEN state = 'published' THEN published_at "
+            "WHEN state IN ('sending', 'outcome_unknown') THEN COALESCE(sent_at, due_at) ELSE due_at END AS at, "
+            "state, metadata FROM x_operations WHERE tenant_id = ? AND account_id = ? "
+            "AND kind IN ('post', 'repost') AND id != ? "
+            "AND state IN ('awaiting_approval', 'scheduled', 'deferred', 'sending', 'outcome_unknown', 'published')",
+            (tenant_id, account_id, exclude)).fetchall()
+
+    def capacity(self, *, tenant_id: str, account_id: str, now: float, day: int, month: int,
+                 daily: int, person: str = "", target: int = 0) -> dict:
+        with self._connection() as conn:
+            rows = self._commitments(conn, tenant_id, account_id, "")
+        posts, replies, people = [], [], []
+        for row in rows:
+            if row["at"] is None:
+                continue
+            pair = (float(row["at"]), row["state"] != "published")
+            posts.append(pair)
+            info = json.loads(row["metadata"])
+            if info.get("summon_id"):
+                replies.append(pair)
+                if person and info.get("reply_target") == person.lstrip("@").lower():
+                    people.append(pair)
+        return {"posts": self._window(posts, now, 86400, day),
+                "monthly": self._window(posts, now, 30 * 86400, month),
+                "daily": self._window(replies, now, 86400, daily),
+                "person": self._window(people, now, 86400, target)}
+
+    @staticmethod
     def _quota(conn: sqlite3.Connection, *, tenant_id: str, account_id: str, due_at: float,
                max_day: int, max_month: int, exclude: str = "") -> None:
-        rows = conn.execute(
-            "SELECT CASE WHEN state = 'published' THEN published_at "
-            "WHEN state IN ('sending', 'outcome_unknown') THEN COALESCE(sent_at, due_at) ELSE due_at END AS at "
-            "FROM x_operations WHERE tenant_id = ? AND account_id = ? AND kind IN ('post', 'repost') AND id != ? "
-            "AND state IN ('awaiting_approval', 'scheduled', 'deferred', 'sending', 'outcome_unknown', 'published')",
-            (tenant_id, account_id, exclude),
-        ).fetchall()
-        times = sorted([float(r["at"]) for r in rows if r["at"] is not None] + [due_at])
+        rows = _PublicationStore._commitments(conn, tenant_id, account_id, exclude)
+        times = [(float(r["at"]), r["state"] != "published") for r in rows if r["at"] is not None]
         for window, cap, label in ((86400, max_day, "Daily"), (30 * 86400, max_month, "Monthly")):
-            for end in times:
-                if due_at <= end < due_at + window:
-                    count = bisect.bisect_right(times, end) - bisect.bisect_right(times, end - window)
-                    if count > cap:
-                        raise PublicationPolicyError(f"{label} cap reached ({cap}) in an affected rolling window, including reserved posts.")
+            if cap <= 0 or _PublicationStore._window(times, due_at, window, cap)["next"]:
+                raise PublicationPolicyError(f"{label} cap reached ({cap}) in an affected rolling window, including reserved posts.")
+
+    @staticmethod
+    def _duplicate(conn: sqlite3.Connection, tenant_id: str, account_id: str, content_hash: str,
+                   now: float, duplicate_days: int) -> sqlite3.Row | None:
+        return conn.execute(
+            "SELECT id, state, tweet_id, metadata FROM x_operations WHERE tenant_id = ? AND account_id = ? AND text_hash = ? "
+            "AND kind = 'post' AND deleted_at IS NULL AND (state IN ('scheduled', 'deferred', 'sending', 'outcome_unknown', 'awaiting_approval') "
+            "OR (state = 'published' AND published_at >= ?)) LIMIT 1",
+            (tenant_id, account_id, content_hash, now - max(1, duplicate_days) * 86400),
+        ).fetchone()
+
+    def duplicate_post(self, text: str, other_than: str = "") -> dict[str, str]:
+        from kazma_core.x_api.config import get_x_config
+        from kazma_core.x_api.ledger import text_hash
+        from kazma_core.x_api.ownership import x_tenant_id
+
+        cfg = get_x_config()
+        if not getattr(cfg, "account_id", ""):
+            return {}
+        with self._connection() as conn:
+            row = self._duplicate(conn, x_tenant_id(), cfg.account_id, text_hash(text),
+                                  time.time(), cfg.duplicate_window_days)
+        if row and other_than and json.loads(row["metadata"]).get("summon_id") == other_than:
+            # Same interaction: the reservation must refuse a possible prior send.
+            return {}
+        return dict(row) if row else {}
 
     def reserve(self, *, tenant_id: str, account_id: str, credential_revision: str,
                 idempotency_key: str, text: str, reply_to_id: str, due_at: float,
@@ -276,12 +342,7 @@ class _PublicationStore:
                 self._quota(conn, tenant_id=tenant_id, account_id=account_id, due_at=due_at,
                             max_day=max_day, max_month=max_month)
             if kind == "post":
-                duplicate = conn.execute(
-                    "SELECT id, state FROM x_operations WHERE tenant_id = ? AND account_id = ? AND text_hash = ? "
-                    "AND kind = 'post' AND deleted_at IS NULL AND (state IN ('scheduled', 'deferred', 'sending', 'outcome_unknown', 'awaiting_approval') "
-                    "OR (state = 'published' AND published_at >= ?)) LIMIT 1",
-                    (tenant_id, account_id, content_hash, now - max(1, duplicate_days) * 86400),
-                ).fetchone()
+                duplicate = self._duplicate(conn, tenant_id, account_id, content_hash, now, duplicate_days)
                 if duplicate:
                     raise PublicationPolicyError(f"Duplicate commitment {duplicate['id']} ({duplicate['state']}); verify it before any new send.")
                 self._quota(conn, tenant_id=tenant_id, account_id=account_id, due_at=due_at, max_day=max_day, max_month=max_month)
@@ -320,12 +381,16 @@ class _PublicationStore:
         for field, label, applicable in (("daily", "Daily reply", prior),
                                          ("target", "Reply target", [(at, meta) for at, meta in prior if meta.get("reply_target") == metadata.get("reply_target")])):
             cap = limits.get(field, 0)
-            if not cap or (field == "target" and metadata.get("operator_summon")):
-                continue
-            times = sorted([at for at, _ in applicable] + [due_at])
-            for end in times:
-                if due_at <= end < due_at + 86400 and bisect.bisect_right(times, end) - bisect.bisect_right(times, end - 86400) > cap:
-                    raise PublicationPolicyError(f"{label} cap reached ({cap}), including reply reservations.")
+            if cap and _PublicationStore._window([(at, True) for at, _ in applicable], due_at, 86400, cap)["next"]:
+                raise PublicationPolicyError(f"{label} cap reached ({cap}), including reply reservations.")
+        if metadata.get("thread_person") and metadata.get("thread_root") and not metadata.get("approval_actor"):
+            replies = sum(meta.get("thread_person") == metadata["thread_person"]
+                          and meta.get("thread_root") == metadata["thread_root"] and abs(at - due_at) < 3600
+                          for at, meta in prior)
+            if replies >= 5:
+                from kazma_core.x_api.governance import REASONS
+
+                raise PublicationPolicyError(REASONS["thread_limit"])
         cooldown = limits.get("cooldown", 0)
         if cooldown and metadata.get("reply_conversation") and not metadata.get("operator_summon"):
             if any(meta.get("reply_conversation") == metadata["reply_conversation"] and abs(at - due_at) < cooldown for at, meta in prior):

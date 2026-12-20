@@ -8,6 +8,8 @@ from kazma_core.x_api.reply_store import get_reply_store, reset_reply_store
 from kazma_core.x_api.stance import MODE_DRAFT, SUMMON_ANYONE, ReplyConfig, Subject
 from kazma_core.x_api.verification import CheckResult
 
+from tests._x_settings_form import full_body
+
 
 def _cfg(**over) -> ReplyConfig:
     base = dict(
@@ -39,6 +41,7 @@ class _Xcfg:
 
     from kazma_core.x_api.config import XCredentials
     credentials = XCredentials("k", "s", "t", "ts")
+    verified_username = "KazmaAI"
 
 
 def _mention(author: str, author_id: str = "9") -> dict:
@@ -372,7 +375,7 @@ def test_the_miss_line_does_not_read_the_file_on_each_call(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_put_reply_refuses_another_spaces_library(monkeypatch):
-    from kazma_ui.x_reply_api import ReplyConfigBody, SubjectBody, x_reply_save
+    from kazma_ui.x_reply_api import SubjectBody, x_reply_save
 
     class _Libraries:
         def get_library_for_tenant(self, library_id, _tenant):
@@ -381,15 +384,22 @@ async def test_put_reply_refuses_another_spaces_library(monkeypatch):
             return None
 
     monkeypatch.setattr("kazma_core.stores.knowledge.get_knowledge_store", lambda: _Libraries())
-    refused = await x_reply_save(ReplyConfigBody(
+    refused = await x_reply_save(full_body(
         expected_revision=0, enabled=False, mode="draft",
         subjects=[SubjectBody(id="harbor", match=["harbor"], side="informative", target="Harbor", libraries=["other-space"])],
     ))
     assert refused.status_code == 400
-    kept = await x_reply_save(ReplyConfigBody(
+    kept = await x_reply_save(full_body(
         expected_revision=0, enabled=False, mode="draft",
         subjects=[SubjectBody(id="harbor", match=["harbor"], side="support", target="Harbor")],
     ))
     assert kept.status_code == 200
 
 
+
+
+@pytest.fixture(autouse=True)
+def _incoming_model(monkeypatch):
+    from tests._x_world import recorded_safe
+
+    monkeypatch.setattr("kazma_core.x_api.verification._judge_source", recorded_safe)

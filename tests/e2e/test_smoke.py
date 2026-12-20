@@ -15,6 +15,7 @@ import time
 import pytest
 
 from tests._no_models import background_memory_contained
+from tests.e2e._unified_turn_harness import isolated_browser_config
 
 pytest.importorskip("playwright")
 httpx = pytest.importorskip("httpx")
@@ -57,11 +58,15 @@ def live_server():
     os.environ.pop("KAZMA_SECRET", None)
     os.environ.setdefault("KAZMA_DB_BACKEND", "sqlite")
 
-    with TemporaryDirectory() as tmp_dir, background_memory_contained():
-        cs = ConfigStore(db_path=os.path.join(tmp_dir, "smoke_settings.db"))
+    with (
+        TemporaryDirectory() as tmp_dir,
+        background_memory_contained(),
+        isolated_browser_config(tmp_dir) as config_path,
+    ):
+        cs = ConfigStore(db_path=os.path.join(tmp_dir, "smoke_settings.db"), yaml_path=config_path)
         set_config_store(cs)
         port = _free_port()
-        app = create_app()
+        app = create_app(config_path=config_path)
         config = uvicorn.Config(
             app, host="127.0.0.1", port=port, log_level="warning"
         )
@@ -252,15 +257,16 @@ def test_health_and_chat_composer(live_server: str) -> None:
             live = page.locator("#voice-live-btn")
             assert live.count() >= 0
             page.goto(live_server + "/settings", timeout=30000, wait_until="domcontentloaded")
-            page.locator(".settings-group").first.wait_for(state="visible", timeout=15000)
+            page.locator("#settings-tab-account.active").wait_for(timeout=15000)
+            page.locator(".settings-group:visible").first.wait_for(timeout=15000)
             page.goto(live_server + "/dashboard", timeout=30000, wait_until="domcontentloaded")
             page.locator(".dashboard-container").first.wait_for(state="visible", timeout=15000)
             page.goto(live_server + "/x", timeout=30000, wait_until="domcontentloaded")
             page.locator(".xs-wrap").first.wait_for(state="visible", timeout=15000)
-            # Soft-nav: click the Settings sidebar link and stay on the SPA.
-            settings_link = page.locator("a[href='/settings']").first
-            if settings_link.count():
-                settings_link.click()
-                page.locator(".settings-group").first.wait_for(state="visible", timeout=15000)
+            from tests.e2e._shell_navigation import open_settings
+
+            open_settings(page)
+            page.locator("#settings-tab-account.active").wait_for(timeout=15000)
+            page.locator(".settings-group:visible").first.wait_for(timeout=15000)
         finally:
             browser.close()

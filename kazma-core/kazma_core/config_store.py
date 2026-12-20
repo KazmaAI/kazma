@@ -52,7 +52,7 @@ from kazma_core.security.url_credentials import (
     url_has_credentials,
     url_password_is_masked,
 )
-from kazma_core.settings_validation import SettingRejected, base_key
+from kazma_core.settings_validation import SettingRejected, base_key, import_leaves, validate_import_rows
 from kazma_core.spaces.row_work import install_statements
 
 __all__ = ["CONFIG_STORE_MIGRATIONS", "ChangeListener", "ConfigStore", "ConfigStoreProtocol", "ForeignVaultPointer", "MigrationRunner", "SettingsSnapshot", "apply_sqlite_pragmas", "apply_sqlite_pragmas_async", "carrying_stored_pointers", "get_config_store", "get_kazma_secret", "get_or_create_disclosure_key", "get_validated_config", "is_masked_secret_placeholder", "is_own_vault_pointer", "is_sensitive_config_key", "is_vault_ref", "reset_config_store", "run_config_store_migrations", "set_config_store"]
@@ -1214,6 +1214,18 @@ class SettingsSnapshot:
         self._yaml = copy.deepcopy(yaml_data)
 
     def get(self, key: str, default: Any = None) -> Any:
+        found = self.stored(key, _MISSING)
+        if found is not _MISSING:
+            return found
+        value: Any = self._yaml
+        for part in key.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        return copy.deepcopy(value) if value is not None else default
+
+    def stored(self, key: str, default: Any = None) -> Any:
+        """What the settings store holds at *key* (its row, else its merged
+        child rows), never kazma.yaml's fallback: for a record only its own
+        writer may make, such as the X owner override (``x_api.owner_override``)."""
         if key != self._prefix and not key.startswith(self._prefix + "."):
             raise ValueError("Setting is outside this snapshot's prefix")
         if key in self._values:
@@ -1229,12 +1241,7 @@ class SettingsSnapshot:
                     target[part] = {}
                 target = target[part]
             target[parts[-1]] = copy.deepcopy(value)
-        if merged:
-            return merged
-        value: Any = self._yaml
-        for part in key.split("."):
-            value = value.get(part) if isinstance(value, dict) else None
-        return copy.deepcopy(value) if value is not None else default
+        return merged if merged else default
 
 
 class ConfigStoreProtocol(Protocol):
@@ -1256,6 +1263,10 @@ class ConfigStoreProtocol(Protocol):
     def reconcile_from_yaml(self) -> int: ...
     def reset_all(self) -> int: ...
     def close(self) -> None: ...
+
+
+def _import_refused(key: str) -> None:
+    logger.warning("[config] YAML import refused setting %r. The previous value was kept.", key)
 
 
 class _InMemoryStore(_ChangeNotices):
@@ -1422,19 +1433,8 @@ class _InMemoryStore(_ChangeNotices):
     
     @_ANY_KEY_IF_WRITTEN
     def import_yaml(self, yaml_str: str) -> int:
-        data = yaml.safe_load(yaml_str)
-        if not isinstance(data, dict):
-            return 0
-        items = []
-        def _flatten(d: dict, prefix: str = "") -> None:
-            for k, v in d.items():
-                full_key = f"{prefix}.{k}" if prefix else k
-                if isinstance(v, dict):
-                    _flatten(v, full_key)
-                else:
-                    items.append((full_key, v, "general"))
-        _flatten(data)
-        return self.batch_set(items)
+        items = [(key, value, "general") for key, value, _ in import_leaves(yaml.safe_load(yaml_str))]
+        return self.batch_set(validate_import_rows(items, _import_refused))
     
     @_ANY_KEY_IF_WRITTEN
     def reconcile_from_yaml(self) -> int:
@@ -3424,23 +3424,8 @@ class ConfigStore(_ChangeNotices):
         The import is **atomic** — all keys are written in a single
         transaction via ``batch_set()``. A crash mid-import rolls back.
         """
-        data = yaml.safe_load(yaml_str)
-        if not isinstance(data, dict):
-            return 0
-
-        items: list[tuple[str, Any, str]] = []
-
-        def _flatten(d: dict, prefix: str = "") -> None:
-            for k, v in d.items():
-                full_key = f"{prefix}.{k}" if prefix else k
-                if isinstance(v, dict):
-                    _flatten(v, full_key)
-                else:
-                    cat = prefix.split(".")[0] if prefix else "general"
-                    items.append((full_key, v, cat))
-
-        _flatten(data)
-        return self.batch_set(items)
+        items = import_leaves(yaml.safe_load(yaml_str))
+        return self.batch_set(validate_import_rows(items, _import_refused))
 
     @_ANY_KEY_IF_WRITTEN
     def reconcile_from_yaml(self) -> int:

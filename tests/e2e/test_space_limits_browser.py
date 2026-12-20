@@ -14,6 +14,7 @@ The server half (the shares, the byte limits, the routes) is
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import os
 
 import pytest
@@ -81,7 +82,7 @@ def test_the_admin_sets_limits_per_space_on_people(lang):
                   if r.status in (401, 403) and "/api/" in r.url else None)
             pg.goto(f"{h.base}/chat?space=default", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             group = pg.locator("#people-space-usage")
@@ -139,3 +140,11 @@ def test_the_admin_sets_limits_per_space_on_people(lang):
             scope.set_enforced(False)
             (files / "big.bin").unlink(missing_ok=True)
     assert refused == [], refused
+
+
+# A space's own limits keep the bytes no one typed: changing its turns sends
+# a byte limit that is a fraction of a MiB back exactly. Its case is in its
+# own module, run here with this file's browser job.
+from tests.e2e._space_quota_browser_cases import (  # noqa: E402,F401
+    test_saving_a_space_limit_keeps_the_bytes_it_did_not_touch,
+)

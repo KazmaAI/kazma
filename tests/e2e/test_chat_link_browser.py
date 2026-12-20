@@ -17,6 +17,7 @@ The server half is ``tests/test_chat_link_flow.py`` and
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import asyncio
 import contextlib
 import os
@@ -157,7 +158,7 @@ def _my_account(lang: str, name: str) -> Iterator[SimpleNamespace]:
 
 
 def _open_my_account(seen: SimpleNamespace, lang: str) -> None:
-    _soft_nav(seen.pg, "/settings")
+    open_settings(seen.pg)
     _settings_loaded(seen.pg)
     seen.pg.locator(".settings-tab", has_text=_t("settings.tab_account", lang)).click()
     seen.panel.wait_for(state="visible", timeout=20000)

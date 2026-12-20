@@ -658,7 +658,7 @@
         // Limits per space (Spaces S2-08): bytes are shown and typed in MiB.
         spaceUsage: [],
         spaceUsageLoaded: false,
-        spaceLimitNames: ['disk_bytes', 'documents_bytes', 'knowledge_bytes', 'libraries', 'crawls', 'research',
+        spaceLimitNames: ['disk_bytes', 'documents_bytes', 'knowledge_bytes', 'libraries', 'crawl_pages', 'crawls', 'research',
             'swarm', 'turns', 'scheduled', 'councils'],
         limitsForSpaces: { limits: null, set: false, shipped: null },
         spaceLimitsDraft: {},
@@ -747,7 +747,7 @@
             for (const name of this.spaceLimitNames) {
                 const value = limits[name];
                 draft[name] = value == null ? '' : String(this._isBytes(name)
-                    ? Math.round(Number(value) / 1048576) : Number(value));
+                    ? Number(value) / 1048576 : Number(value));
             }
             return draft;
         },
@@ -785,6 +785,7 @@
             if (name === 'disk_bytes' && space.has_folder === false) {
                 return _t('settings.people_space_usage_install_files', "The install's own folders");
             }
+            if (name === 'crawl_pages' && limit != null) return window.KazmaFormat.number(limit);
             if (used == null || limit == null) return _t('settings.people_space_usage_unknown', 'Not counted');
             if (this._isBytes(name)) {
                 return _t('settings.people_space_usage_of', '{used} of {limit}',
@@ -1763,14 +1764,13 @@
             return words[role || 'operator'] || words.viewer;
         },
 
+        // Copies go through copy_text.js: not copied, the token (shown on
+        // this card once) is shown selected to copy by hand.
         async copyLastToken() {
             if (!this.lastCreatedToken) return;
-            try {
-                await navigator.clipboard.writeText(this.lastCreatedToken);
-                showToast(_t('settings.token_copied', 'Token copied to clipboard'), 'success');
-            } catch (e) {
-                showToast(_t('settings.copy_failed_manual', 'Copy failed — select the token and copy manually'), 'error');
-            }
+            await window.kazmaCopyText(this.lastCreatedToken, {
+                copied: _t('settings.token_copied', 'Token copied to clipboard'),
+            });
         },
 
         async copyTokenCurl() {
@@ -1779,12 +1779,7 @@
             const cmd =
                 'curl -s -H "Authorization: Bearer ' + this.lastCreatedToken + '" \\\n  ' +
                 origin + '/api/memory/v2/health';
-            try {
-                await navigator.clipboard.writeText(cmd);
-                showToast(_t('settings.curl_copied', 'curl example copied'), 'success');
-            } catch (e) {
-                showToast(_t('settings.copy_failed', 'Copy failed'), 'error');
-            }
+            await window.kazmaCopyText(cmd, { copied: _t('settings.curl_copied', 'curl example copied') });
         },
 
         async revokeToken(tokenId) {
@@ -2163,12 +2158,11 @@
         },
 
         copyPkgCmd(cmd) {
-            if (navigator.clipboard) {
-                navigator.clipboard.writeText(cmd);
-                if (window.KazmaStream && window.KazmaStream.toast) {
-                    window.KazmaStream.toast(_t('settings.ops.copied_to_clipboard', 'Copied to clipboard'), 'success', 2000);
-                }
-            }
+            // It said "Copied" before the copy had answered, and did nothing
+            // without the async clipboard.
+            return window.kazmaCopyText(cmd, {
+                copied: _t('settings.ops.copied_to_clipboard', 'Copied to clipboard'),
+            });
         },
 
         async installExtra(extraName) {

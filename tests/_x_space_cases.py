@@ -45,6 +45,7 @@ from kazma_core.spaces import scope
 from kazma_ui import auth, space_binding
 
 from tests._space_matrix import Matrix, case
+from tests._x_settings_form import form
 
 ITEM = "S1-17"
 _ORIGIN = "http://testserver"
@@ -163,7 +164,7 @@ def _plant(w: World, who: str, mark: str) -> None:
     ok(w.call(who, "PUT", "/api/x/composer", json={"expected_revision": 0, "text": f"compose {mark}"}))
     dataset = ok(w.call(who, "POST", "/api/x/datasets", json={"name": f"set {mark}"}))
     w.ids[who]["dataset"] = dataset["dataset"]["id"]
-    ok(w.call(who, "PUT", "/api/x/reply", json={"trigger": mark, "summoners": [mark]}))
+    ok(w.call(who, "PUT", "/api/x/reply", json=form(trigger=mark, summoners=[mark])))
     staged = w.call(who, "POST", "/api/x/threads", json={"segments": [f"one {mark}", f"two {mark}"],
                                                         "intent_key": f"i{mark}"})
     if staged.status_code == 200 and staged.json().get("thread"):
@@ -430,6 +431,9 @@ _route("GET /api/x/reply/qualification")
 _route("PUT /api/x/reply", {"trigger": "a-trigger"}, the_admins=True)
 _route("PUT /api/x/reply/subjects", {"subjects": []})
 _route("PUT /api/x/reply/qualification", {"report": {}}, the_admins=True)
+# The owner's own-risk override of Kazma's own limits: the admin's.
+_route("PUT /api/x/reply/owner-override", {"enabled": True, "confirm": True, "acknowledgement": "2026-12-19"},
+       the_admins=True)
 _route("POST /api/x/reply/policy/validate", {"subjects": []})
 _route("POST /api/x/reply/poll")
 _route("POST /api/x/reply/read-rest")

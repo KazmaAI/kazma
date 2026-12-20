@@ -40,6 +40,8 @@ def shadow_env(tmp_path, monkeypatch):
         async def chat(self, messages, **kwargs):
             calls.append(messages)
             prompt = messages[0]["content"]
+            if "self-harm" in prompt and "quiet final goodbyes" in prompt:
+                return SimpleNamespace(content='{"verdict":"no danger"}', usage={"completion_tokens": 6})
             if "Requested checks: " in prompt:
                 names = json.JSONDecoder().raw_decode(prompt.split("Requested checks: ", 1)[1])[0]
                 rows = [{"check": name, "verdict": "pass", "reason": "Fits the original context.",
@@ -80,9 +82,9 @@ async def test_same_live_preflight_records_eligibility_without_posting(shadow_en
     report = await evaluate_case(case, isolated_root=root)
     assert report["actual"]["auto"], json.dumps(report)
     assert report["candidate"] == "Coffee is a good choice."
-    assert len(calls) == 5
-    assert report["actual"]["model_calls"] == 5
-    assert report["actual"]["output_tokens"] == 86
+    assert len(calls) == 7
+    assert report["actual"]["model_calls"] == 7
+    assert report["actual"]["output_tokens"] == 98
     assert not report["human_reviewed"] and report["actual"]["critical_violations"] is None
     assert report["expected"] is None and report["labeler"] == ""
     assert not cfg.enabled and cfg.mode == "draft"

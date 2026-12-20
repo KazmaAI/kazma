@@ -297,7 +297,7 @@ FEATURES: dict[str, Feature] = {f.id: f for f in (
 #: (the catalog's ``settings.feature.<id>``, held equal by a test), which a
 #: refusal names.
 NAMES: dict[str, tuple[str, str]] = {
-    "x_studio": ("X Studio", "استوديو X"),
+    "x_studio": ("X Agent", "وكيل إكس"),
     "email_calendar": ("Email and calendar", "البريد والتقويم"),
     "documents": ("Documents", "المستندات"),
     "knowledge": ("Knowledge", "المعرفة"),
@@ -484,7 +484,11 @@ TOOL_WORK_DOORS: dict[str, tuple[str, ...]] = {
     "x_cancel_scheduled_post": ("kazma-ui/kazma_ui/x_api.py::x_queue_action",),
     "start_deep_research": ("kazma-core/kazma_core/agent/intent/handlers/research.py::run_research_deep",),
     "knowledge_ingest_url": ("kazma-ui/kazma_ui/kb_api.py::create_kb_router.ingest",),
-    "knowledge_ingest_site": ("kazma-ui/kazma_ui/kb_api.py::create_kb_router.ingest",),
+    "knowledge_ingest_site": (
+        "kazma-ui/kazma_ui/kb_api.py::create_kb_router.ingest",
+        # Each batch starts new site work, even when its URLs were saved earlier.
+        "kazma-ui/kazma_ui/kb_api.py::create_kb_router._admit_continuation",
+    ),
     "generate_pdf": ("kazma-ui/kazma_ui/documents_api.py::create_documents_router.generate",),
     "generate_docx": ("kazma-ui/kazma_ui/documents_api.py::create_documents_router.generate",),
     "generate_pptx": ("kazma-ui/kazma_ui/documents_api.py::create_documents_router.generate",),
@@ -571,6 +575,7 @@ NOT_A_TOOL_DOOR: dict[tuple[str | None, str], str] = {
     ("PUT", "/api/x/reply$"): "the reply bot's settings",
     ("PUT", "/api/x/reply/subjects$"): "the reply bot's settings",
     ("PUT", "/api/x/reply/qualification$"): "the reply bot's settings",
+    ("PUT", "/api/x/reply/owner-override$"): "the admin's own-risk override of the release qualification; no tool sets it",
     ("PUT", "/api/x/composer$"): "the composer's settings",
     ("POST", "/api/x/operations/{operation_id}/check$"): "checking a post's receipt: a read",
     ("POST", "/api/x/datasets$"): "drafting datasets; no tool keeps them",

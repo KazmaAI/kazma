@@ -17,6 +17,7 @@ from kazma_core.x_api.ownership import x_config_key
 logger = logging.getLogger(__name__)
 
 CONTROL_KEY = "connectors.x.governance"
+RULES_VERSION = "2026-12-19"
 _CLOCK = r"^([01][0-9]|2[0-3]):[0-5][0-9]$"
 
 
@@ -70,6 +71,7 @@ class Policy(Controls):
     revision: int = Field(default=0, ge=0)
     review_before: float = Field(default=0, ge=0)
     permission_account: str = Field(default="", pattern=r"^[0-9]{0,20}$")
+    rules_version: str = Field(default=RULES_VERSION, max_length=64)
     permission_at: float = Field(default=0, ge=0)
     disclosure_confirmed: bool = False
 
@@ -96,11 +98,21 @@ def unreadable_errors() -> tuple[type[BaseException], ...]:
     return (*store_errors(), LookupError, AttributeError, ArithmeticError)
 
 
+def _saved_policy(raw: Any) -> Policy:
+    if raw is None:
+        return Policy()
+    policy = Policy.model_validate(raw)
+    if policy.permission_account and raw.get("rules_version") != RULES_VERSION:
+        return policy.model_copy(update={"permission_account": "", "permission_at": 0.0,
+                                         "disclosure_confirmed": False, "rules_version": ""})
+    return policy
+
+
 def load_policy() -> Policy:
     from kazma_core.config_store import get_config_store
 
     raw = get_config_store().get(x_config_key(CONTROL_KEY))
-    return Policy() if raw is None else Policy.model_validate(raw)
+    return _saved_policy(raw)
 
 
 def save_policy(controls: Controls, *, expected_revision: int, permission_account: str | None = None,
@@ -120,7 +132,7 @@ def save_policy(controls: Controls, *, expected_revision: int, permission_accoun
         raise PolicyConflict("Verify the X account and disclosure before confirming permission.")
 
     def update(raw: Any) -> dict[str, Any]:
-        previous = Policy() if raw is None else Policy.model_validate(raw)
+        previous = _saved_policy(raw)
         if previous.revision != expected_revision:
             raise PolicyConflict("X controls changed. Refresh before saving.")
         if previous.history_days != controls.history_days and confirm_history_days != controls.history_days:
@@ -141,7 +153,7 @@ def save_policy(controls: Controls, *, expected_revision: int, permission_accoun
         account = previous.permission_account if permission_account is None else permission_account
         stamp = previous.permission_at if account == previous.permission_account else (time.time() if account else 0)
         return Policy(**controls.model_dump(), revision=previous.revision + 1, review_before=cutoff,
-                      permission_account=account, permission_at=stamp,
+                      permission_account=account, permission_at=stamp, rules_version=RULES_VERSION if account else "",
                       disclosure_confirmed=bool(account)).model_dump()
 
     saved = get_config_store().atomic_update(x_config_key(CONTROL_KEY), update, category="connectors")
@@ -205,7 +217,56 @@ def decide(policy: Policy, action: Action, *, now: float) -> str:
     return ""
 
 
+REVIEW_ACTIONS = {
+    "test": "X could not read mentions. Test the connection. · تعذّرت قراءة الإشارات. اختبر الاتصال.",
+    "wait": "X did not answer. Try later. · لم تستجب إكس. حاول لاحقًا.",
+    "write": "Draft · اكتبي ردًا",
+    "clear": "No danger, write a reply · لا خطر، اكتبي ردًا",
+    "open": "Open on X · افتح في إكس",
+    "approve": "Approve · موافقة",
+    "deny": "Deny · رفض",
+    "retry": "Retry · إعادة",
+    "inbox": "Open in the Inbox · افتح في الوارد",
+    "review": "Review X reply · مراجعة رد إكس",
+    "posted": "Posted · نُشر الرد",
+    "denied": "Denied · رُفض الرد",
+    "retry_done": "New draft ready · المسودة الجديدة جاهزة",
+    "stale": "Review the latest card · راجع أحدث بطاقة",
+}
+
+
 _WORDS = {
+    "voice_mismatch": ("Review the reply language and length.", "راجع لغة الرد وطوله."),
+    "daily": ("Daily reply limit reached.", "بلغت حد الردود اليومي."),
+    "person": ("Daily limit for this person reached.", "بلغت حد الردود اليومي لهذا الشخص."),
+    "posts": ("Daily post limit reached.", "بلغت حد المنشورات اليومي."),
+    "monthly": ("30-day post limit reached.", "بلغت حد النشر خلال 30 يومًا."),
+    "models": ("Model call budget reached. Check usage.", "بلغت حد استدعاءات النموذج. راجع الاستهلاك."),
+    "tokens": ("Output budget reached. Check usage.", "بلغت حد رموز الإخراج. راجع الاستهلاك."),
+    "reads": ("Read budget reached. Check usage.", "بلغت حد القراءات. راجع الاستهلاك."),
+    "drafting": ("Writing a draft. Please wait.", "تكتب كاظمه مسودة. انتظر قليلًا."),
+    "stale_draft": ("Drafting stopped. Retry.", "توقفت الصياغة. أعد المحاولة."),
+    "trigger": ("The required phrase is missing.", "عبارة الاستدعاء المطلوبة غير موجودة."),
+    "audience_filter": ("Outside the selected audience.", "خارج الجمهور المحدد."),
+    "floor": ("Below the follower minimum.", "عدد المتابعين أقل من الحد الأدنى."),
+    "cooldown": ("Wait before replying in this thread.", "انتظر قبل الرد في هذا الحوار."),
+    "draft_only": ("This subject permits drafts only.", "هذا الموضوع يسمح بالمسودات فقط."),
+    "qualify": ("Review the reply evaluation.", "راجع تقييم الردود."),
+    "unchecked": ("Couldn’t check this message. Retry now or wait for the next automatic check.",
+                  "تعذّر فحص هذه الرسالة. أعد المحاولة الآن أو انتظر الفحص التلقائي التالي."),
+    "danger": ("Someone may be in danger. Review their words before drafting.",
+               "قد يكون شخص في خطر. راجع كلامه قبل كتابة الرد."),
+    "different_reply": ("Enter a different reply.", "اكتب ردًا مختلفًا."),
+    "duplicate_reply": ("Already used. Edit before approval.", "سبق استخدام الرد. عدّله قبل الموافقة."),
+    "thread_limit": ("Five replies in this thread in one hour.", "خمسة ردود في هذا الحوار خلال ساعة."),
+    "safety_unavailable": ("Safety check unavailable.", "تعذّر فحص السلامة."),
+    "draft_mode": ("This reply was requested in draft mode.", "طُلب هذا الرد في وضع المسودات."),
+    "final_review": ("Safety could not clear this text. Edit it or review before posting anyway.",
+                     "لم يجتز الرد فحص السلامة. عدّله أو راجعه قبل النشر على أي حال."),
+    "final_changed": ("The reply changed. Review it again.", "تغيّر الرد. راجعه مرة أخرى."),
+    "harm": ("Threat or wish of harm", "تهديد أو تمنّي الأذى"),
+    "slur": ("Group slur", "إهانة موجّهة إلى جماعة"),
+    "harassment": ("Harassment of a private person", "مضايقة شخص عادي"),
     "pause_all": ("All X writes are paused.",
                   "جميع إجراءات الكتابة في إكس متوقفة."),
     "pause_auto": ("Automatic replies are paused. Review this reply.",
@@ -243,8 +304,8 @@ _WORDS = {
                   "لم نتحقق من طلب مباشر لرد تلقائي."),
     "account": ("The mention belongs to a different or unverified X account.",
                   "الإشارة تخص حساب إكس آخر أو غير مؤكّد."),
-    "permission": ("Record written X approval and confirm the disclosure and opt-out instructions first.",
-                  "سجّل موافقة إكس الخطية وأكّد الإفصاح وتعليمات إيقاف الردود أولًا."),
+    "permission": ("Confirm in Publishing controls that this account follows X’s automation rules.",
+                  "أكّد في ضوابط النشر أن هذا الحساب يتبع قواعد الأتمتة في إكس."),
     "permission_unknown": ("X reply permissions could not be verified.",
                   "تعذّر التحقق من أذونات الرد في إكس."),
     "disabled": ("Automatic replies are disabled.",
@@ -255,6 +316,10 @@ _WORDS = {
                   "يجب أن يسمح كل موضوع مطابق بالردود التلقائية."),
     "verification": ("Every required verification must pass before an automatic reply.",
                   "يجب اجتياز كل فحص مطلوب قبل الرد التلقائي."),
+    "check_failed": ("A check did not pass. Read why, then approve it, deny it or retry.",
+                  "لم ينجح أحد الفحوص. اقرأ السبب، ثم وافق عليها أو ارفضها أو أعد المحاولة."),
+    "no_answer": ("The selected libraries hold no answer to this. Change the draft, then approve it.",
+                  "لا تحتوي المكتبات المحددة على جواب لهذا. عدّل المسودة ثم وافق عليها."),
     "source_policy": ("The source policy changed. Generate and review a fresh draft.",
                   "تغيّرت سياسة المصادر. أنشئ مسودة جديدة وراجعها."),
     "source_access": ("A reviewed source is no longer accessible. Check the approved references.",
@@ -291,6 +356,38 @@ _WORDS = {
                   "تم تعليق الإجراء. راجع الحساب والأدلة والأذونات الحالية."),
 }
 REASONS = {code: f"[x.{code}] {english} · {arabic}" for code, (english, arabic) in _WORDS.items()}
+
+def hold_together(first: str, later: str) -> str:
+    """Keep the original reason even when verification adds another one."""
+    return first if not later or later in first else " · ".join(filter(None, (first, later)))
+
+
+def explain(status: str, reason: str, *, updated: float, now: float) -> list[dict[str, Any]]:
+    from kazma_core.x_api.qualification import HOLD_TEXT
+
+    fields = {"daily": "xr-day", "person": "xr-target", "posts": "x-max-day", "monthly": "x-max-month",
+              "floor": "xr-floor", "cooldown": "xr-cooldown", "trigger": "xr-trigger", "audience_filter": "xr-policy",
+              "reads": "xr-budget", "tokens": "xr-budget", "models": "xr-budget", "draft_only": "xr-subjects-section"}
+    links = {"qualify": "/x?tab=datasets", **{k: "/settings?tab=x&section=publishing"
+             for k in ("pause_auto", "pause_all", "permission", "hours", "subject_paused")}}
+    codes = [code for code in _WORDS if f"[x.{code}]" in reason]
+    codes.sort(key=lambda code: reason.index(f"[x.{code}]"))
+    if status == "drafting":
+        codes = ["stale_draft" if now - updated >= 600 else "drafting"]
+    old = {"daily auto-reply cap": "daily", "already replied to @": "person", "Daily cap": "posts",
+           "Monthly cap": "monthly", "thread cooldown": "cooldown", "trigger phrase absent": "trigger",
+           "This subject permits drafts only": "draft_only", "recipient opted out": "opt_out"}
+    for prefix, code in old.items():
+        if reason.startswith(prefix) and code not in codes:
+            codes.insert(0, code)
+    if reason.startswith(tuple(HOLD_TEXT.values())):
+        codes.insert(0, "qualify")
+    if not codes and reason:
+        return [{"code": "legacy", "en": reason, "ar": reason, "url": "", "at": updated}]
+    return [{"code": code, "en": _WORDS[code][0], "ar": _WORDS[code][1], "at": updated,
+             "url": "/settings?tab=x#" + fields[code] if code in fields else links.get(code, "")}
+            for code in codes]
+
 
 #: What a person sending or booking a post is told about its sources. These
 #: stop nothing for them: they are the ones reviewing it.

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -156,8 +157,15 @@ async def _loop(poll_interval: float | None) -> None:
                 if poll_interval is None:
                     wait = float(cfg.poll_interval_s)
                 if cfg.can_draft():
-                    await poll_once(cfg=cfg)
+                    from kazma_core.x_api.reply import recheck_incoming
+                    from kazma_core.x_api.reply_store import get_reply_store
+
+                    started = time.time()
+                    rows = await poll_once(cfg=cfg)
+                    await recheck_incoming(await asyncio.to_thread(get_reply_store), before=started)
                     wait = _quiet_interval(wait)
+                    if poll_interval is None:
+                        wait = await asyncio.to_thread(_active_interval, wait, active=bool(rows))
             errors = 0
             await asyncio.to_thread(
                 record_cycle, "mentions", success=True, interval=wait, pages=_pages_this_poll,
@@ -199,6 +207,21 @@ def _note_quiet_poll(*, found_new: bool) -> None:
     """Count a scheduled poll that reached X. A new mention clears the run."""
     global _quiet_empty
     _quiet_empty = 0 if found_new else _quiet_empty + 1
+
+
+def _active_interval(base: float, *, now: float | None = None, active: bool = True) -> float:
+    """Budget a poll and its usage read, keeping a reserve for withdrawal pages."""
+    from kazma_core.x_api.ai_budget import budget_status, withdrawal_reserve
+
+    status = budget_status()
+    limit = status["limits"]["max_daily_reads"]
+    left = limit - status["read_usage"]["calls"]
+    seconds = 86400 - (time.time() if now is None else now) % 86400
+    pages = max(2, _pages_this_poll + 1)
+    available = max(1, left - withdrawal_reserve(limit))
+    pace = seconds / max(1, available // pages)
+    wanted = min(base, max(60.0, base / 4)) if active else base
+    return max(wanted, pace) if left >= 2 * pages else max(base, pace)
 
 
 def _quiet_interval(base: float) -> float:
@@ -598,6 +621,33 @@ def _followers(user: dict[str, Any] | None) -> int | None:
 
 
 async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dict[str, Any]]:
+    """Record one operator attempt without counting the scheduled loop twice."""
+    if not ignore_cursor:
+        return await _read_cycle(cfg)
+    from kazma_core.x_api.stance import get_reply_config
+
+    cfg = cfg or await asyncio.to_thread(get_reply_config)
+    from kazma_core.x_api.client import XApiError
+    from kazma_core.x_api.health import record_cycle
+
+    try:
+        rows = await _read_cycle(cfg, ignore_cursor=True)
+    except (XApiError, TimeoutError) as exc:
+        status = getattr(exc, "status", 0)
+        await asyncio.to_thread(record_cycle, "mentions", success=False, interval=getattr(cfg, "poll_interval_s", 600),
+                                error=_describe_failure(exc), http_status=status, rate_limited=status == 429)
+        if isinstance(exc, TimeoutError):
+            raise XApiError("X read timed out.", transient=True) from exc
+        raise
+    await asyncio.to_thread(record_cycle, "mentions", success=True, interval=getattr(cfg, "poll_interval_s", 600), pages=_pages_this_poll)
+    return rows
+
+
+def poll_remedy(status: int) -> str:
+    return "test" if status in (401, 403, 422) else "wait"
+
+
+async def _read_cycle(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dict[str, Any]]:
     """One poll cycle. Returns a summary row per mention considered.
 
     Separated from the loop so tests, ``/x poll``, and the Conversations
@@ -636,16 +686,15 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
     if _identity is None or _identity_key != identity_key:
         try:
             me = await client.verify_credentials()
-            if not me.get("id"):
-                return []
+            if not isinstance(me, dict) or not str(me.get("id") or "").isdigit():
+                raise XApiError("X did not return the account identity.", status=422)
             # Only a fresh verification owns the audience and its timestamp.
             uid = await asyncio.to_thread(record_account, xcfg.credentials, me)
             my_handle = str(me.get("username") or "").lower()
             _identity = (uid, my_handle)
             _identity_key = identity_key
-        except XApiError as exc:
-            logger.warning("[x-mentions] identity lookup failed: %s", exc)
-            return []
+        except TimeoutError as exc:
+            raise XApiError("X identity check timed out.", transient=True) from exc
     else:
         uid, my_handle = _identity
         if getattr(xcfg, "account_id", "") == uid and getattr(xcfg, "verified_username", ""):
@@ -655,11 +704,26 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
     since_id = "" if ignore_cursor else stored_since
     until, top = await asyncio.to_thread(store.unread_mentions, account_id=uid)
     place = (stored_since, until, top)
-    going_on = bool(until) and not ignore_cursor
+    from kazma_core.x_api.qualification import qualification_hold
+
+    # An eligible automatic reply must see opt-outs on later pages first.
+    # Read from the durable cursor again if a previous partial read was interrupted.
+    finish = getattr(cfg, "mode", "") == "auto" and not await asyncio.to_thread(qualification_hold, cfg)
+    going_on = bool(until) and not ignore_cursor and not finish
     pages = 0
     try:
-        tweets, includes, pages, more = await _read_mentions(
-            client, uid, since_id=since_id, until=until if going_on else "")
+        if finish and hasattr(client, "read_mention_pages"):
+            # X can send a token even for a single result. An empty continuation
+            # proves completion. Allow 800 mentions at the fallback size of 25.
+            tweets, includes, pages = await client.read_mention_pages(
+                uid, start_time=_snowflake_start_time(since_id) if since_id else "",
+                max_results=100, max_pages=33, to_the_end=True)
+            more = bool(includes.pop("_kazma_more", False))
+        else:
+            tweets, includes, pages, more = await _read_mentions(
+                client, uid, since_id=since_id, until=until if going_on else "")
+        if pages < 1:
+            raise XApiError("X did not return a mentions page.", status=422)
         low, high = _reached(tweets, more=more, since=stored_since, until=until, top=top)
         if since_id:
             # start_time is inclusive and second-grained: drop the boundary
@@ -726,6 +790,12 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
 
     facts_by_id, stopped, asking = await asyncio.to_thread(
         _read_people, store, tweets, account_id=uid, handle=my_handle)
+    if finish and until and not unread:
+        # All withdrawals were persisted. Clear only our own unread marker.
+        cleared = (stored_since, "", "")
+        if not await asyncio.to_thread(store.move_mentions, account_id=uid, was=place, to=cleared):
+            return []
+        place = cleared
     read = len(tweets)
     if answers_from:
         results = await asyncio.to_thread(
@@ -733,6 +803,13 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
             but_not=stopped, my_handle=my_handle)
         aside = {row["mention"] for row in results}
         tweets = [t for t in tweets if str(t.get("id") or "") not in aside]
+
+    from kazma_core.x_api.consent import engages
+    from kazma_core.x_api.owner_override import active_override
+
+    authorization = await asyncio.to_thread(active_override)
+    override = authorization is not None
+    unrestricted = bool(authorization and authorization.get("unrestricted"))
 
     # Oldest first, so a partial failure leaves the cursor at the last
     # mention actually processed rather than skipping the rest of the batch.
@@ -778,6 +855,9 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
         if cfg.trigger and cfg.trigger not in text.lower():
             await _skip("trigger phrase absent")
             continue
+        # With the owner's override, a stranger's question under Kazma's own
+        # post is a summon too; a comment there is not.
+        asks_us = cfg.is_trusted_summoner(summoner) or (override and engages(text, my_handle, reply=True, unrestricted=unrestricted))
 
         replied_id = _parent_id(tweet)
         quoted_id = _ref_id(tweet, "quoted")
@@ -821,7 +901,7 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
                 and replied_id
                 and not quoted_id
                 and not url_id
-                and not cfg.is_trusted_summoner(summoner)
+                and not asks_us
             ):
                 await _skip(
                     "reply to our own post — only @mentions summon, "
@@ -865,7 +945,7 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
                 ).lower()
                 source_id = str((parent or {}).get("id") or source_id)
                 still_ours = parent_handle == my_handle
-                if still_ours and not cfg.is_trusted_summoner(summoner):
+                if still_ours and not asks_us:
                     await _skip(
                         "reply to our own post — only @mentions summon, "
                         "not thread replies"

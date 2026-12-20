@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.e2e._shell_navigation import open_pages
+from tests.e2e._shell_navigation import open_pages, open_settings
 
 pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
@@ -54,7 +54,7 @@ def _open_packages(page, base: str, tab_label: str) -> None:
     """Home, then Settings by the sidebar, then the Packages tab."""
     page.goto(base + "/", wait_until="domcontentloaded")
     open_pages(page)
-    page.locator("a.nav-link[href='/settings']").first.click()
+    open_settings(page, "account")
     page.wait_for_function("location.pathname === '/settings'", timeout=20000)
     page.locator("nav.settings-nav button.settings-tab", has_text=tab_label).click()
     page.locator("#pkg-not-in-place").wait_for(state="visible", timeout=30000)

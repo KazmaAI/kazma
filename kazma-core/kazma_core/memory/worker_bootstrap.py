@@ -345,10 +345,11 @@ def _micro_consolidation_prepare(episode_id: str) -> dict[str, Any] | None:
             return None  # done already: a second task for it (a retry, reconcile) does nothing
         # ── Cost-gate (memory.v2.extraction_every_n_turns /
         #   skip_llm_if_heuristic_extracted) ─────────────────────
-        from kazma_core.memory.config import read_memory_cfg
+        from kazma_core.memory.config import extraction_policy, read_memory_cfg
 
-        v2cfg = (read_memory_cfg().get("v2") or {})
-        every_n = max(1, int(v2cfg.get("extraction_every_n_turns", 1)))
+        cfg = read_memory_cfg()
+        v2cfg = cfg.get("v2") or {}
+        use_llm, every_n = extraction_policy(cfg)
         turn_n = int(row["turn_number"] or 0)
         # Skip the LLM pass entirely on turns that don't fall on the cadence
         if every_n > 1 and (turn_n % every_n) != 0:
@@ -359,8 +360,7 @@ def _micro_consolidation_prepare(episode_id: str) -> dict[str, Any] | None:
             return None
         # If the sync heuristic pass already extracted beliefs and the
         # skip flag is set, don't spend another LLM call on this turn.
-        use_llm = True
-        if bool(v2cfg.get("skip_llm_if_heuristic_extracted", False)):
+        if use_llm and v2cfg.get("skip_llm_if_heuristic_extracted", False):
             try:
                 from kazma_core.memory.belief_extractor import extract_and_apply_beliefs_sync
 
@@ -1998,7 +1998,14 @@ async def _handle_native_backup(payload: dict[str, Any]) -> bool:
                 report.get("copied_blobs", report.get("skipped", 0)),
             )
         else:
-            logger.warning("[memory_worker] document backup: %s", report.get("error"))
+            # A backup that ran and did not verify has no "error": say what
+            # its verification found (a damaged or missing file by name).
+            verification = report.get("verification") or {}
+            logger.warning(
+                "[memory_worker] document backup failed: %s",
+                report.get("error") or {key: verification.get(key) for key in
+                                        ("corrupt", "missing", "invalid_inventory") if verification.get(key)},
+            )
     except Exception:
         logger.warning("[memory_worker] document backup failed", exc_info=True)
     return True

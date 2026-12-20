@@ -14,6 +14,7 @@ admin's there.
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import pytest
 
 pytest.importorskip("playwright.sync_api")
@@ -56,7 +57,7 @@ def _member() -> str:
 def _open_settings_by_sidebar(pg, base: str, space: str) -> None:
     pg.goto(f"{base}/chat?space={space}", wait_until="domcontentloaded")
     pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-    _soft_nav(pg, "/settings")
+    open_settings(pg)
     pg.locator("#settings-root").wait_for(state="attached", timeout=30000)
     pg.wait_for_function(
         "() => { const el = document.querySelector('#settings-root');"
@@ -86,7 +87,7 @@ def test_a_member_is_shown_their_account_and_their_space(lang):
                                  {"name": "kazma-session", "value": session, "url": h.base}])
             pg = context.new_page()
             pg.on("response", lambda r: refused.append(f"{r.status} {r.url}")
-                  if r.status in (401, 403) and "/api/" in r.url and "/settings" in pg.url else None)
+                  if r.status in (401, 403) and "/api/" in r.url and ("/settings" in pg.url or "/x?" in pg.url) else None)
             _open_settings_by_sidebar(pg, h.base, OWN_SPACE)
             assert pg.evaluate("() => window.kazmaSpace.id") == OWN_SPACE
             assert pg.evaluate("() => document.documentElement.lang") == lang
@@ -104,6 +105,15 @@ def test_a_member_is_shown_their_account_and_their_space(lang):
             for tab in ("email", "x"):
                 pg.evaluate("(tab) => document.querySelector('#settings-root')._x_dataStack[0].onTabChange(tab)",
                             tab)
+                if tab == "x":
+                    pg.wait_for_url("**/x?tab=settings")
+                    pg.locator(".xr-list").wait_for()
+                    assert pg.evaluate("window.kazmaSpace.id") == OWN_SPACE
+                    assert not pg.locator(".xr-list [data-section=publishing]").count()
+                    pg.go_back()
+                    pg.locator("#settings-area-account").wait_for()
+                    pg.wait_for_function("() => !Alpine.$data(document.querySelector('#settings-root')).loading")
+                    continue
                 pg.wait_for_function(
                     "(tab) => document.querySelector('#settings-root')._x_dataStack[0].tab === tab",
                     arg=tab, timeout=20000)

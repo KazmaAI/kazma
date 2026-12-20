@@ -290,7 +290,7 @@ def test_book_x_post_refuses_a_person_without_x_and_records_the_booker(y_and_g, 
 
     with y_and_g.as_b():
         ok, payload = book_x_post(text="tides", when="2h", tenant_id=Matrix.SPACE_B)
-    assert not ok and payload["code"] == "feature_off" and "X Studio" in payload["error"] and booking == []
+    assert not ok and payload["code"] == "feature_off" and "X Agent" in payload["error"] and booking == []
     with y_and_g.as_a():
         ok, payload = book_x_post(text="tides", when="2h", tenant_id=Matrix.SPACE_A)
     assert ok and booking[0]["booker"] == y_and_g.account_a
@@ -751,8 +751,8 @@ def test_a_refusal_is_in_the_message_s_language(y_and_g) -> None:
     with y_and_g.as_b():
         arabic = features.feature_refusal("x_studio", "انشر تغريدة عن المد")
         english = features.feature_refusal("x_studio", "post a tweet about the tides")
-    assert "استوديو X" in arabic and "X Studio" not in arabic
-    assert "X Studio" in english and "استوديو" not in english
+    assert "وكيل إكس" in arabic and "X Agent" not in arabic
+    assert "X Agent" in english and "وكيل" not in english
 
 
 # ── names and pages in the person's language (finding 7) ────────────────
@@ -795,7 +795,7 @@ def _page(matrix: Matrix, lang: str, path: str) -> tuple[int, str, str]:
     return answer.status_code, answer.headers.get("content-type", ""), answer.text
 
 
-@pytest.mark.parametrize(("lang", "words"), [("en", "X Studio is off for you"), ("ar", "استوديو X")])
+@pytest.mark.parametrize(("lang", "words"), [("en", "X Agent is off for you"), ("ar", "وكيل إكس")])
 def test_a_page_of_a_feature_that_is_off_is_a_page_in_its_language(y_and_g, lang, words) -> None:
     status, kind, text = _page(y_and_g, lang, "/x")
     assert status == 403 and kind.startswith("text/html") and 'id="feature-off"' in text

@@ -1071,7 +1071,7 @@ class SlackAdapter(SenderGate, BaseAdapter):
                                         break  # one press, one answer
                                     from kazma_gateway.allowlists import press_needs_admin
 
-                                    if action.kind in ("hitl", "swarm", "run") and press_needs_admin(action.kind):
+                                    if action.kind in ("hitl", "swarm", "run", "xreply") and press_needs_admin(action.kind):
                                         # Admin gate for approval buttons
                                         # (audit 2026-09-16 F-8): audit H-8
                                         # made installs admin-grade and left
@@ -1159,6 +1159,7 @@ class SlackAdapter(SenderGate, BaseAdapter):
                                     elif action.kind in (
                                         "hitl",
                                         "run",
+                                        "xreply",
                                         "personality",
                                         "model_provider",
                                         "model_select",
@@ -1203,10 +1204,14 @@ class SlackAdapter(SenderGate, BaseAdapter):
                                                     "channel_id": channel,
                                                     "user_id": user.get("id", ""),
                                                     "interaction": True,
+                                                    **({"x_card_id": str((payload.get("message") or {}).get("ts") or "")}
+                                                       if action.kind == "xreply" and not private_reply_id else {}),
                                                     **({"native_reply_id": private_reply_id} if private_reply_id else {}),
                                                 },
                                             )
                                             self._queue.put_nowait(incoming)
+                                            if action.kind == "xreply" and not private_reply_id:
+                                                continue
                                             from kazma_gateway.adapters.slack_commands import settle_callback
 
                                             spawn_background(

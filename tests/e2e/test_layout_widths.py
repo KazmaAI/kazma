@@ -87,7 +87,7 @@ def test_the_providers_panel_does_not_overflow(harness: Harness) -> None:
     overflow = "() => { const g = document.querySelector('.pc-grid');" \
                " return g.scrollWidth - g.clientWidth; }"
     with sync_playwright() as p:
-        browser, context, pg = _page(p, harness, "/settings")
+        browser, context, pg = _page(p, harness, "/settings?tab=providers_connectors")
         try:
             pg.wait_for_selector(".pc-grid", state="attached", timeout=30000)
             pg.wait_for_function("() => document.querySelector('.pc-grid').clientWidth > 0",

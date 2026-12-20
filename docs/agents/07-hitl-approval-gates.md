@@ -79,6 +79,7 @@
 - Require public always-ask danger approval. Forbid swarm execution. Distinguish `KnownEffectError` from unknown outcomes. Reserve posting, deletion and chunked media for dedicated tools (`x_api_act`).
 - Select OAuth 1.0a, scoped OAuth 2.0 PKCE or app Bearer. Derive verifier from state and `KAZMA_SECRET` without storage (`operations.AUTH_ORDER`).
 - Refresh before two hours. Classify tokens as `CREDENTIAL`. Delete disconnected secrets explicitly (`tests/test_x_api_operations.py`).
+- A valid owner override waives Kazma's own X limits, never X's rules, opt-outs, safety check, pauses or caps. Never restore it; mark released replies (`tests/test_x_owner_override.py`).
 
 **Danger classification**
 

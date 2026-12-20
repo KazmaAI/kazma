@@ -44,6 +44,12 @@ def parse_callback_data(data: str) -> CallbackAction:
 
     data = decode_callback_data(data)
 
+    if data.startswith("xr:"):
+        from kazma_core.x_api.review_card import callback_command
+
+        command = callback_command(data)
+        return CallbackAction(kind="xreply", text=command) if command else CallbackAction(kind="unknown")
+
     # Phase 3: semantic option buttons — hitl:opt:{option_id}:{request_id}
     if data.startswith("hitl:opt:"):
         parts = data.split(":", 3)

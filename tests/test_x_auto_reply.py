@@ -12,6 +12,7 @@ from __future__ import annotations
 import time
 
 import pytest
+from tests._x_world import seen_revision as _seen_revision
 from kazma_core.x_api import reply as reply_mod
 from kazma_core.x_api import stance as stance_mod
 from kazma_core.x_api.config import XCredentials
@@ -470,8 +471,8 @@ async def test_per_target_daily_cap(_no_llm, monkeypatch):
     from kazma_core.x_api.reply_store import get_reply_store
 
     store = get_reply_store()
-    store.claim(summon_id="old", parent_id="other", target_handle="victim",
-                summoner="balfaris")
+    store.claim(summon_id="old", parent_id="other", target_handle="other_author",
+                summoner="a_stranger")
     store.mark_posted("old", tweet_id="t1", draft="d", subject_id="var")
 
     _stub_draft(monkeypatch)
@@ -480,7 +481,7 @@ async def test_per_target_daily_cap(_no_llm, monkeypatch):
         parent_handle="victim", summoner="a_stranger",
         target_followers=9_000, cfg=_cfg(summoner_policy=SUMMON_ANYONE),
     )
-    assert res.action == "skipped" and "already replied to @victim" in res.reason
+    assert res.action == "skipped" and "already replied to @a_stranger" in res.reason
 
 
 @pytest.mark.asyncio
@@ -1204,12 +1205,13 @@ async def test_auto_mode_will_not_publish_a_contradicting_draft(_no_llm, monkeyp
         parent_handle="t", summoner="balfaris", target_followers=9_000,
         cfg=_cfg(mode=MODE_AUTO),
     )
-    assert res.action == "failed"
-    assert published["n"] == 0, "a contradicting draft must never reach publish"
+    assert res.action == "awaiting_approval" and "AGAINST the declared view" in res.reason
+    assert published["n"] == 0, "a contradicting draft must never reach publish by itself"
 
 
 @pytest.mark.asyncio
-async def test_draft_mode_does_not_offer_a_contradicting_draft(_no_llm, monkeypatch):
+async def test_draft_mode_offers_a_contradicting_draft_and_says_so(_no_llm, monkeypatch):
+    """The owner decides (2026-12-19): the check that failed is named on the draft."""
     _stub_draft(monkeypatch, text="Honestly VAR has been a huge success.")
     _verdict(monkeypatch, "contradicts")
 
@@ -1218,7 +1220,7 @@ async def test_draft_mode_does_not_offer_a_contradicting_draft(_no_llm, monkeypa
         parent_handle="t", summoner="balfaris", target_followers=9_000,
         cfg=_cfg(mode=MODE_DRAFT),
     )
-    assert res.action == "failed"
+    assert res.action == "awaiting_approval" and "AGAINST the declared view" in res.reason
 
 
 @pytest.mark.asyncio
@@ -1745,7 +1747,7 @@ async def test_a_specific_subject_still_gets_the_stance_check(_no_llm, monkeypat
         parent_handle="t", summoner="balfaris", target_followers=9_000,
         cfg=_cfg(subjects=(VAR,), stance_check=True),
     )
-    assert res.action == "failed" and "AGAINST the declared view" in res.reason
+    assert res.action == "awaiting_approval" and "AGAINST the declared view" in res.reason
 
 
 @pytest.mark.asyncio
@@ -1868,7 +1870,8 @@ def test_support_side_angry_is_anger_at_critics():
     kw = Subject(id="Kuwait", match=("kuwait",), view="", side=SIDE_SUPPORT)
     angry = _build_prompt(kw, "Kuwait is a mess", "t", "angry")[0]["content"]
     assert "FOR Kuwait" in angry
-    assert "support" in angry and "Concede supported" in angry
+    # Support concedes only what the post raises, and volunteers nothing (owner, 2026-12-19).
+    assert "support" in angry and "only when the post raises it" in angry and "nobody raised" in angry
     assert "within the card's scope" in angry
 
 
@@ -2051,10 +2054,10 @@ async def test_retry_reopens_a_stuck_draft(_no_llm, monkeypatch):
     )
     assert store.get("2100724737114599833").status == STATUS_DRAFTING
     # Only stale drafting can be reopened; a live generation still owns it.
-    assert (await retry_summon("2100724737114599833")).action == "skipped"
+    assert (await retry_summon("2100724737114599833", approval_token=_seen_revision("2100724737114599833"))).action == "skipped"
     now = time.time()
     monkeypatch.setattr("kazma_core.x_api.reply_store.time.time", lambda: now + 601)
-    res = await retry_summon("2100724737114599833")
+    res = await retry_summon("2100724737114599833", approval_token=_seen_revision("2100724737114599833"))
     assert res.action == "awaiting_approval"
     assert res.draft
 
@@ -2071,7 +2074,7 @@ async def test_retry_reopens_a_skip(_no_llm, monkeypatch):
     )
     assert first.action == "skipped"
     monkeypatch.setattr(stance_mod, "get_reply_config", lambda: _cfg())
-    res = await retry_summon("r1")
+    res = await retry_summon("r1", approval_token=_seen_revision("r1"))
     assert res.action == "awaiting_approval"
     assert res.draft
 
@@ -2100,7 +2103,7 @@ async def test_retry_retains_exact_observed_context(_no_llm, monkeypatch, histor
         captured.update(kwargs)
         return reply_mod.SummonResult(True, "awaiting_approval")
     monkeypatch.setattr(reply_mod, "handle_summon", handle)
-    await reply_mod.retry_summon("observed")
+    await reply_mod.retry_summon("observed", approval_token=_seen_revision("observed"))
     if mismatched:
         assert captured["context"] is None
     else:
@@ -2124,7 +2127,7 @@ async def test_retry_will_not_repost(_no_llm, monkeypatch):
         cfg=_cfg(mode=MODE_AUTO, stance_check=False),
     )
     assert (await reply_mod.approve_summon("r2", approval_token=_approval_token("r2"))).action == "posted"
-    res = await retry_summon("r2")
+    res = await retry_summon("r2", approval_token=_seen_revision("r2"))
     assert res.action == "skipped" and "already posted" in res.reason
 
 
@@ -2209,6 +2212,7 @@ async def test_poll_once_direct_mention_drafts(_no_llm, monkeypatch):
         def can_post(self):
             return True
         credentials = XCredentials("k", "s", "t", "ts")
+        verified_username = "KazmaAI"
 
     class _Client:
         def __init__(self, *a, **k):
@@ -2250,6 +2254,7 @@ async def test_poll_once_ignore_cursor_does_not_pass_since_id(_no_llm, monkeypat
         def can_post(self):
             return True
         credentials = XCredentials("k", "s", "t", "ts")
+        verified_username = "KazmaAI"
 
     class _Client:
         def __init__(self, *a, **k):
@@ -2286,6 +2291,7 @@ async def test_a_deleted_cursor_cannot_hide_a_new_mention(_no_llm, monkeypatch):
         def can_post(self):
             return True
         credentials = XCredentials("k", "s", "t", "ts")
+        verified_username = "KazmaAI"
 
     class _Client:
         def __init__(self, *a, **k):
@@ -2343,6 +2349,7 @@ async def test_a_quiet_poll_reads_once_and_says_so_quietly(_no_llm, monkeypatch,
         def can_post(self):
             return True
         credentials = XCredentials("k", "s", "t", "ts")
+        verified_username = "KazmaAI"
 
     class _Client:
         def __init__(self, *a, **k):
@@ -2402,6 +2409,7 @@ async def test_poll_once_skips_replies_to_our_own_posts(_no_llm, monkeypatch):
         def can_post(self):
             return True
         credentials = XCredentials("k", "s", "t", "ts")
+        verified_username = "KazmaAI"
 
     class _Client:
         def __init__(self, *a, **k):
@@ -2456,6 +2464,7 @@ async def test_poll_once_trusted_followup_walks_to_the_original(
         def can_post(self):
             return True
         credentials = XCredentials("k", "s", "t", "ts")
+        verified_username = "KazmaAI"
 
     class _Client:
         def __init__(self, *a, **k):
@@ -2531,6 +2540,7 @@ async def test_poll_once_reacts_to_a_quoted_tweet_under_our_reply(
         def can_post(self):
             return True
         credentials = XCredentials("k", "s", "t", "ts")
+        verified_username = "KazmaAI"
 
     class _Client:
         def __init__(self, *a, **k):
@@ -2594,6 +2604,7 @@ async def test_poll_once_reads_status_url_in_a_reply_to_us(_no_llm, monkeypatch)
         def can_post(self):
             return True
         credentials = XCredentials("k", "s", "t", "ts")
+        verified_username = "KazmaAI"
 
     class _Client:
         def __init__(self, *a, **k):
@@ -2707,3 +2718,10 @@ def test_recent_orders_by_tweet_time_not_created_at():
     ids = [r.summon_id for r in store.recent(limit=10)]
     assert ids[0] == "2100000000000000099", ids
     assert ids[1] == "2100000000000000001", ids
+
+
+@pytest.fixture(autouse=True)
+def _incoming_model(monkeypatch):
+    from tests._x_world import recorded_safe
+
+    monkeypatch.setattr("kazma_core.x_api.verification._judge_source", recorded_safe)

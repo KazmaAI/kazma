@@ -299,6 +299,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "حذف",
         "en": "Delete",
     },
+    "ide.patch_mismatch": {
+        "en": "The patch does not match the file. Check the line numbers and surrounding text.",
+        "ar": "لا يتطابق التعديل مع الملف. تحقّق من أرقام الأسطر والنص المحيط بها.",
+    },
     "ide.diff": {
         "ar": "الفروقات",
         "en": "Diff",
@@ -698,6 +702,29 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "nav.agent_details": {"en": "Agent details", "ar": "تفاصيل الوكيل"},
     "nav.find_page": {"en": "Find a page", "ar": "ابحث عن صفحة"},
     "nav.no_pages": {"en": "No matching pages", "ar": "لا توجد صفحات مطابقة"},
+    "nav.find_setting": {"en":"Find a setting","ar":"ابحث عن إعداد"},
+    "nav.no_settings": {"en":"No matching settings","ar":"لا توجد إعدادات مطابقة"},
+    "nav.find.account": {"en":"profile password sign in security sessions","ar":"الملف الشخصي كلمة المرور تسجيل الدخول الأمان الجلسات"},
+    "nav.find.email": {"en":"mail calendar outlook gmail","ar":"البريد التقويم المواعيد"},
+    "nav.find.x": {"en":"twitter posts replies","ar":"تويتر المنشورات الردود"},
+    "nav.find.space_data": {"en":"export delete privacy","ar":"تصدير حذف الخصوصية"},
+    "nav.find.providers_connectors": {"en":"models keys bots telegram discord whatsapp slack","ar":"النماذج المفاتيح البوتات تلغرام تيليجرام ديسكورد واتساب سلاك"},
+    "nav.find.agent": {"en":"personality instructions","ar":"الشخصية التعليمات"},
+    "nav.find.memory": {"en":"forget recall embeddings","ar":"النسيان التذكر التضمين"},
+    "nav.find.voice": {"en":"audio speech microphone","ar":"الصوت الكلام الميكروفون"},
+    "nav.find.tools": {"en":"permissions approval","ar":"الأذونات الموافقة"},
+    "nav.find.mcp": {"en":"servers","ar":"الخوادم"},
+    "nav.find.skills": {"en":"extensions","ar":"الإضافات"},
+    "nav.find.documents": {"en":"files pdf","ar":"الملفات المستندات"},
+    "nav.find.appearance": {"en":"theme colors colours font dark light language","ar":"السمة الألوان الخط داكن فاتح اللغة"},
+    "nav.find.shortcuts": {"en":"keyboard keys","ar":"لوحة المفاتيح"},
+    "nav.find.system": {"en":"updates restart logs","ar":"تحديث إعادة التشغيل السجلات"},
+    "nav.find.alerts": {"en":"notifications","ar":"الإشعارات"},
+    "nav.find.backup": {"en":"restore cloud","ar":"استعادة السحابة"},
+    "nav.find.import": {"en":"migration transfer","ar":"نقل ترحيل"},
+    "nav.find.packages": {"en":"install dependencies","ar":"التثبيت المتطلبات"},
+    "nav.find.people": {"en":"members users invitations spaces","ar":"الأعضاء المستخدمون الدعوات المساحات"},
+    "nav.views": {"en":"Side menu","ar":"القائمة الجانبية"},
     "nav.pages": {"en": "Pages", "ar": "الصفحات"},
     "nav.chats": {"en": "Chats", "ar": "المحادثات"},
     "nav.sessions": {"en": "Sessions", "ar": "الجلسات"},
@@ -2367,9 +2394,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "نُسخ إلى الحافظة",
         "en": "Copied to clipboard",
     },
-    "common.ui.copy_failed": {
-        "ar": "فشل النسخ",
-        "en": "Failed to copy",
+    # Copying text (static/js/copy_text.js, window.kazmaCopyText): what a copy
+    # button says, and the dialog shown when the browser refuses to copy.
+    "common.copy.copied": {"en": "Copied", "ar": "تم النسخ"},
+    "common.copy.not_copied": {"en": "Not copied", "ar": "لم يُنسخ"},
+    "common.copy.failed": {"en": "Could not copy", "ar": "تعذّر النسخ"},
+    "common.copy.code": {"en": "Copy code", "ar": "نسخ الشيفرة"},
+    "common.copy.manual_title": {"en": "Copy this text", "ar": "انسخ هذا النص"},
+    "common.copy.manual_hint": {
+        "en": "This browser did not allow copying. The text is selected: press Ctrl+C (⌘C on a Mac), "
+              "or on a phone press and hold it, then choose Copy.",
+        "ar": "لم يسمح هذا المتصفح بالنسخ. النص محدّد: اضغط Ctrl+C (أو ⌘C على Mac)، "
+              "أو على الهاتف المس النص مطولًا ثم اختر «نسخ».",
     },
     "common.ui.messages_count.zero": {
         "ar": "لا رسائل",

@@ -214,9 +214,10 @@ class WhatsAppClient:
 
     # ── sending ───────────────────────────────────────────────────────
 
-    async def send_text(self, to: str, body: str) -> str:
+    async def send_text(self, to: str, body: str, *, reply_to: str = "") -> str:
         """A text message; links never get a preview (a preview fetches the page)."""
-        return await self._send({"to": to, "type": "text", "text": {"body": body, "preview_url": False}})
+        return await self._send({"to": to, "type": "text", "text": {"body": body, "preview_url": False},
+                                 **({"context": {"message_id": reply_to}} if reply_to else {})})
 
     async def send_buttons(self, to: str, body: str, buttons: list[tuple[str, str]]) -> str:
         """Up to three reply buttons under *body* (1,024 characters at most)."""

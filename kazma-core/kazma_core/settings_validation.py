@@ -20,7 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-__all__ = ["SettingRejected", "base_key", "validate_setting"]
+__all__ = ["SettingRejected", "base_key", "import_leaves", "validate_import_rows", "validate_setting"]
 
 
 class SettingRejected(ValueError):
@@ -34,6 +34,18 @@ def base_key(key: str) -> str:
     if len(parts) > 2 and parts[0] == "tenant":
         return ".".join(parts[2:])
     return key
+
+
+def _x_limits(value: Any) -> dict[str, int]:
+    from kazma_core.x_api.limits import LEGACY, ranges
+
+    high = ranges(True)
+    if not isinstance(value, dict) or any(
+        name not in LEGACY or type(n) is not int or not high[name][0] <= n <= high[name][1]
+        for name, n in value.items()
+    ):
+        raise SettingRejected("Invalid X limit confirmation.")
+    return value
 
 
 def _x_jobs(value: Any) -> dict[str, Any]:
@@ -366,6 +378,14 @@ def _filtered_stream_off(value: Any) -> bool:
     raise SettingRejected("Filtered stream stays off.")
 
 
+def _x_owner_override(_value: Any) -> Any:
+    """The owner's override of the X release qualification is never written
+    as a setting: only its switch (``PUT /api/x/reply/owner-override``, the
+    admin's) writes it, after its confirmation (``x_api.owner_override``)."""
+    raise SettingRejected("The X owner override is changed only with its switch in Settings → X, "
+                          "by the administrator.")
+
+
 def _strict_bool(value: Any) -> Any:
     if isinstance(value, bool):
         return value
@@ -488,6 +508,14 @@ def _container_engine(value: Any) -> str:
             "Kazma's container engine is not set up on this machine (kazma setup engine)"
             if text == "kazma" else "Docker Desktop is not set up on this machine")
     return text
+
+
+def _knowledge_pages(value: Any) -> int:
+    from kazma_core.stores.knowledge_ingest import KB_PAGE_CEILING
+
+    if type(value) is not int or not 1 <= value <= KB_PAGE_CEILING:
+        raise SettingRejected(f"knowledge.max_pages must be an integer from 1 to {KB_PAGE_CEILING}")
+    return value
 
 
 def _max_iterations(value: Any) -> int:
@@ -670,11 +698,14 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
     from kazma_core.x_api.capabilities import CAPABILITIES_KEY
     from kazma_core.x_api.editorial import EDITORIAL_KEY
     from kazma_core.x_api.jobs import JOBS_KEY
+    from kazma_core.x_api.owner_override import OVERRIDE_KEY as X_OWNER_OVERRIDE_KEY
     from kazma_core.x_api.filtered_stream import FILTERED_STREAM_KEY
     from kazma_core.x_api.governance import CONTROL_KEY
     from kazma_core.documents.config import OCR_ENGINE_KEY
     from kazma_core.lifecycle_notifier import EVENTS_KEY
     from kazma_core.memory.config import RELEARN_EMPTIED_FACTS_KEY, TENANT_MODE_KEY
+    from kazma_core.stores.knowledge_index import KB_SMART_SEARCH_KEY
+    from kazma_core.stores.knowledge_ingest import KB_MAX_PAGES_KEY
     from kazma_core.memory.embedder import API_KEY_ENV_KEY
     from kazma_core.model_details import OVERRIDES_KEY as MODEL_DETAILS_KEY
     from kazma_core.model_details import RETIRED_PRICES_KEY
@@ -694,11 +725,14 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
     from kazma_core.swarm.task_store import TASK_RETENTION_KEY
 
     return {
+        "connectors.x.reply.confirmed_limits": (_x_limits, "connectors"),
         "connectors.x.entitlements": (_x_entitlements, "connectors"),
         CAPABILITIES_KEY: (_x_capabilities, "connectors"),
         CONTROL_KEY: (_x_governance, "connectors"),
         EDITORIAL_KEY: (_x_editorial, "connectors"),
         JOBS_KEY: (_x_jobs, "connectors"),
+        # Written only by its own switch, never as a setting (x_api.owner_override).
+        X_OWNER_OVERRIDE_KEY: (_x_owner_override, "connectors"),
         FILTERED_STREAM_KEY: (_filtered_stream_off, "connectors"),
         API_KEY_ENV_KEY: (_embedding_key_env, "embedding"),
         OCR_ENGINE_KEY: (_ocr_engine, "documents"),
@@ -712,6 +746,8 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
         TENANT_MODE_KEY: (_tenant_mode, "memory"),
         RELEARN_EMPTIED_FACTS_KEY: (_strict_bool, "memory"),
         TASK_RETENTION_KEY: (_task_retention, "swarm"),
+        KB_MAX_PAGES_KEY: (_knowledge_pages, "knowledge"),
+        KB_SMART_SEARCH_KEY: (_strict_bool, "knowledge"),
         RETENTION_KEY: (_checkpoint_retention, "system"),
         TURN_TIMEOUT_KEY: (_turn_timeout, "agent"),
         TURN_TOKEN_BUDGET_KEY: (_turn_token_budget, "agent"),
@@ -760,6 +796,80 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
     }
 
 
+def _import_leaf_keys() -> set[str]:
+    """Settings whose values cannot be reconstructed from child rows.
+    A new validation rule is a leaf unless it validates a mapping."""
+    from kazma_core.runs.runbooks import validate_runbooks
+    from kazma_core.safety.deployment_policy import (
+        CONTAINER_REQUIRED_KEY, DOCUMENT_WORKER_ISOLATION_KEY, WORKSPACE_ROOTS_KEY,
+    )
+
+    mappings = {_x_entitlements, _x_capabilities, _x_governance, _x_editorial, _x_jobs,
+                _model_details, _nav_menus, validate_runbooks}
+    rules = _rules()
+    leaves = {name for name, (check, _) in rules.items() if check not in mappings}
+    leaves.update((CONTAINER_REQUIRED_KEY, DOCUMENT_WORKER_ISOLATION_KEY, WORKSPACE_ROOTS_KEY))
+    leaves.update(name for name, value in shipped_values().items()
+                  if name not in rules and isinstance(value, (str, int, float)))
+    return leaves
+
+
+def import_leaves(data: Any) -> list[tuple[str, Any, str]]:
+    """Flatten YAML sections, stopping at declared values even for an
+    empty mapping. A dotted key supplied directly is checked at write time."""
+    leaves = _import_leaf_keys()
+    items = []
+
+    def flatten(section, prefix):
+        for key, value in section.items():
+            full = f"{prefix}.{key}" if prefix else str(key)
+            if isinstance(value, dict) and base_key(full) not in leaves:
+                flatten(value, full)
+            else:
+                items.append((full, value, prefix.split(".")[0] if prefix else "general"))
+
+    if isinstance(data, dict):
+        flatten(data, "")
+    return items
+
+
+def _invalid_mapping(key: str, value: Any, leaves: set[str], longest: int) -> str | None:
+    """Report the declared setting, retaining any tenant prefix.
+    Bound the search by our keys even for deeply dotted input."""
+    name = base_key(key)
+    if isinstance(value, dict) and name in leaves:
+        return key
+    prefix = name[:longest + 1]
+    while "." in prefix:
+        prefix = prefix.rpartition(".")[0]
+        if prefix in leaves:
+            return key.removesuffix(name) + prefix
+    return None
+
+
+def validate_import_rows(items: list[tuple[str, Any, str]], refused: Callable[[str], object]):
+    """Apply the Settings rules before the single import write. Retain
+    migration rows of other classes intact and never report their values."""
+    from kazma_core.settings_restore import SETTING, classify
+
+    accepted = []
+    leaves = _import_leaf_keys()
+    longest = max(map(len, leaves), default=0)
+    for key, value, category in items:
+        if classify(key) == SETTING:
+            parent = _invalid_mapping(key, value, leaves, longest)
+            if parent is not None:
+                refused(parent)
+                continue
+            try:
+                value, _ = validate_setting(key, value)
+            except SettingRejected:
+                refused(key)
+                continue
+        accepted.append((key, value, category))
+    return accepted
+
+
 def validate_setting(key: str, value: Any) -> tuple[Any, str | None]:
     """``(value to store, category to store it under or None)``.
 
@@ -775,6 +885,11 @@ def validate_setting(key: str, value: Any) -> tuple[Any, str | None]:
     )
 
     name = base_key(key)
+    from kazma_core.x_api.owner_override import OVERRIDE_KEY as X_OWNER_OVERRIDE_KEY
+
+    # Its fields too: a row under the key is read back as part of it.
+    if name.startswith(X_OWNER_OVERRIDE_KEY + "."):
+        _x_owner_override(value)
     try:
         if name == WORKSPACE_ROOTS_KEY:
             return normalize_workspace_roots(value), "security"
@@ -791,9 +906,9 @@ def validate_setting(key: str, value: Any) -> tuple[Any, str | None]:
         if name == DOCUMENT_WORKER_ISOLATION_KEY:
             return normalize_document_worker_isolation(value), "security"
         # A parent mapping save or backup restore must enforce the same rules.
-        if name in ("security", "security.execution") and isinstance(value, dict):
+        if name in ("security", "security.execution", "knowledge") and isinstance(value, dict):
             return {child: validate_setting(name + "." + child, item)[0]
-                    for child, item in value.items()}, "security"
+                    for child, item in value.items()}, name.split(".")[0]
         if name == "memory" and isinstance(value, dict) and "tenant_mode" in value:
             return {**value, "tenant_mode": _tenant_mode(value["tenant_mode"])}, "memory"
         if name == "documents.ocr" and isinstance(value, dict) and "engine" in value:

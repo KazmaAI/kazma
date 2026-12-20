@@ -13,6 +13,7 @@ The server half (the refusal, the per-person count, the routes) is
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import os
 
 import pytest
@@ -71,7 +72,7 @@ def test_the_admin_sets_daily_limits_on_people(lang):
                   if r.status in (401, 403) and "/api/" in r.url else None)
             pg.goto(f"{h.base}/chat?space=default", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             group = pg.locator("#people-limits")

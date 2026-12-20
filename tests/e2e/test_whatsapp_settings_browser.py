@@ -20,7 +20,8 @@ from tempfile import TemporaryDirectory
 import pytest
 
 from tests._no_models import background_memory_contained
-from tests.e2e._shell_navigation import open_pages
+from tests.e2e._unified_turn_harness import isolated_browser_config
+from tests.e2e._shell_navigation import open_pages, open_settings
 
 pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
@@ -56,11 +57,16 @@ def kazma(monkeypatch):
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("KAZMA_DB_BACKEND", "sqlite")
     monkeypatch.setenv("KAZMA_PUBLIC_URL", PUBLIC)
-    with TemporaryDirectory() as tmp, background_memory_contained():
-        store = ConfigStore(db_path=os.path.join(tmp, "settings.db"))
+    with (
+        TemporaryDirectory() as tmp,
+        background_memory_contained(),
+        isolated_browser_config(tmp) as config_path,
+    ):
+        store = ConfigStore(db_path=os.path.join(tmp, "settings.db"), yaml_path=config_path)
         set_config_store(store)
         port = _free_port()
-        server = uvicorn.Server(uvicorn.Config(create_app(), host="127.0.0.1", port=port, log_level="warning"))
+        app = create_app(config_path=config_path)
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
         thread = threading.Thread(target=server.run, daemon=True)
         thread.start()
         base = f"http://127.0.0.1:{port}"
@@ -91,7 +97,7 @@ def kazma(monkeypatch):
 def _open_card(page, base: str) -> None:
     page.goto(base + "/", wait_until="domcontentloaded")
     open_pages(page)
-    page.locator("a.nav-link[href='/settings']").first.click()
+    open_settings(page, "providers_connectors")
     page.wait_for_function("location.pathname === '/settings'", timeout=15000)
     page.locator("#hub-subtab-connectors").click()
     page.locator("#whatsapp-card").wait_for(state="visible", timeout=30000)

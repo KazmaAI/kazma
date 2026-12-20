@@ -31,16 +31,45 @@ const deferred = () => {
   assert.equal(navigation.tab, 'datasets');
   assert.equal(navigation.requestedPanel('inbox'), 'conversations');
   let focus;
-  document.getElementById = name => ({ focus() { focus = name; } });
+  document.getElementById = name => name === 'settings-root' ? null : ({ focus() { focus = name; } });
   for (const dir of ['rtl', 'ltr']) {
     document.documentElement.dir = dir;
-    navigation.tabsKeydown({ key: 'End', preventDefault() {} });
+    await navigation.tabsKeydown({ key: 'End', preventDefault() {} });
+    assert.equal(focus, 'xs-tab-settings');
+    await navigation.tabsKeydown({ key: dir === 'rtl' ? 'ArrowRight' : 'ArrowLeft', preventDefault() {} });
     assert.equal(focus, 'xs-tab-activity');
-    navigation.tabsKeydown({ key: dir === 'rtl' ? 'ArrowRight' : 'ArrowLeft', preventDefault() {} });
+    await navigation.tabsKeydown({ key: dir === 'rtl' ? 'ArrowRight' : 'ArrowLeft', preventDefault() {} });
     assert.equal(focus, 'xs-tab-insights');
-    navigation.tabsKeydown({ key: 'Home', preventDefault() {} });
+    await navigation.tabsKeydown({ key: 'Home', preventDefault() {} });
     assert.equal(focus, 'xs-tab-today');
   }
+  // Settings with unsaved edits asks before it is left (PR 308's review):
+  // whoever stays keeps the tab, the keyboard focus and the composer.
+  for (const leave of [false, true]) {
+    const staying = xStudioPage();
+    staying._composerLoaded = true;
+    staying.onInput = () => {};
+    staying.$nextTick = run => run();
+    staying.status = {verified_account_id: '47', governance: {level: 'crisis', statement_account: '47', statement: 'We are looking into it.', revision: 3}};
+    staying.text = 'my own draft';
+    staying.tab = 'settings';
+    global.kazmaBeforeNavigate = async () => leave;
+    global.kazmaConfirm = async () => true;
+    focus = 'xs-tab-settings';
+    await staying.tabsKeydown({ key: 'Home', preventDefault() {} });
+    assert.equal(staying.tab, leave ? 'today' : 'settings');
+    assert.equal(focus, leave ? 'xs-tab-today' : 'xs-tab-settings');
+    staying.tab = 'settings';
+    await staying.stageStatement();
+    assert.equal(staying.tab, leave ? 'studio' : 'settings');
+    assert.equal(staying.text, leave ? 'We are looking into it.' : 'my own draft');
+    staying.tab = 'settings';
+    focus = 'kept';
+    for (const go of ['openActivity', 'openCalendar']) await staying[go]();
+    await staying.focusConversation({ summon_id: '7' });
+    assert.equal(focus === 'kept', !leave);
+  }
+  delete global.kazmaBeforeNavigate;
   global.location.href = 'http://localhost/x';
   const uploader = xStudioPage();
   const crisis = xStudioPage();

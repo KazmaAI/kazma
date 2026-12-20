@@ -196,8 +196,14 @@ class ReplyRecord:
         self.decision = _json_object(stored["decision_json"])
         self.recipient = _json_object(stored.get("recipient_json"))
 
+    def reasons(self) -> list[dict[str, Any]]:
+        from kazma_core.x_api.governance import explain
+
+        return explain(self.status, self.reason, updated=self.updated_at, now=time.time())
+
     def to_dict(self) -> dict[str, Any]:
         return {
+            "reasons": self.reasons(),
             "id": self.id,
             "summon_id": self.summon_id,
             "parent_id": self.parent_id,
@@ -219,6 +225,24 @@ class ReplyRecord:
             "revision": self.revision,
             "approval_token": self.approval_token,
         }
+
+    @property
+    def danger_id(self) -> str:
+        case = self.decision.get("escalation") or {}
+        if not self.decision.get("danger") or case.get("state") not in ("open", "assigned"):
+            return ""
+        return (self.summon_id if self.decision.get("danger_source") == "mention"
+                else self.parent_id).removeprefix("manual:")
+
+    def danger_card(self) -> str:
+        from kazma_core.errors import redact_secrets
+        from kazma_core.observability.alert_card import format_operator_card
+        from kazma_core.x_api.governance import REASONS, REVIEW_ACTIONS
+
+        words = self.summon_text if self.decision.get("danger_source") == "mention" else self.parent_text
+        return format_operator_card("X", "warning", REASONS["danger"],
+                                    f"{REVIEW_ACTIONS['open']} https://x.com/i/web/status/{self.danger_id}\n"
+                                    f"“{redact_secrets(words)[:900]}”")
 
     @property
     def can_archive(self) -> bool:
@@ -347,6 +371,7 @@ class XReplyStore:
         summon_text: str = "",
         recipient: dict[str, Any] | None = None,
         tenant_id: str | None = None,
+        retry_revision: int | None = None,
     ) -> bool:
         """Claim *summon_id* for processing. False if already claimed.
 
@@ -387,11 +412,12 @@ class XReplyStore:
                     "subject_id = '', draft_text = '', proposal_id = '', tweet_id = '', reason = '', "
                     "publish_outcome = '', decision_json = '{}', "
                     "recipient_json = CASE WHEN ? = '{}' THEN recipient_json ELSE ? END "
-                    "WHERE summon_id = ? AND tenant_id = ? AND status = ? AND archived_at IS NULL",
+                    "WHERE summon_id = ? AND tenant_id = ? AND status = ? AND archived_at IS NULL "
+                    "AND (? IS NULL OR revision = ?)",
                     (STATUS_DRAFTING, str(parent_id), str(target_handle).lstrip("@").lower(),
                      str(summoner).lstrip("@").lower(), str(parent_text or "")[:16000],
                      str(summon_text or "")[:4000], now, who, who, str(summon_id),
-                     str(tenant_id or x_tenant_id()), STATUS_RETRY_PENDING),
+                     str(tenant_id or x_tenant_id()), STATUS_RETRY_PENDING, retry_revision, retry_revision),
                 )
                 conn.commit()
                 return cur.rowcount == 1
@@ -460,12 +486,20 @@ class XReplyStore:
         with self._lock:
             conn = self._connect()
             try:
-                row = conn.execute("SELECT revision, status, archived_at FROM x_replies WHERE summon_id = ? AND tenant_id = ?", (summon, notice.get("tenant_id"))).fetchone()
-                return bool(row and row["revision"] == int(revision) and row["status"] == STATUS_AWAITING and row["archived_at"] is None)
+                row = conn.execute("SELECT * FROM x_replies WHERE summon_id = ? AND tenant_id = ?", (summon, notice.get("tenant_id"))).fetchone()
+                if not row or row["revision"] != int(revision) or row["status"] != STATUS_AWAITING or row["archived_at"] is not None:
+                    return False
+                rec = ReplyRecord(row)
             finally:
                 if conn.in_transaction:
                     conn.rollback()
                 conn.close()
+        from kazma_core.x_api.review_card import presentation
+        from kazma_core.tenant_context import tenant_scope
+
+        with tenant_scope(rec.tenant_id):
+            notice["message"], notice["review"] = presentation(rec)
+        return True
 
     def claim_notification(self, *, owner: str) -> dict[str, Any] | None:
         from kazma_core.x_api.notifications import claim
@@ -519,7 +553,17 @@ class XReplyStore:
                     row = conn.execute("SELECT * FROM x_replies WHERE summon_id = ? AND tenant_id = ?", (str(summon_id), x_tenant_id())).fetchone()
                     rec = ReplyRecord(row)
                     case = rec.decision.get("escalation")
-                    if case:
+                    if rec.decision.get("unchecked"):
+                        # The write transaction serializes concurrent arrivals.
+                        # Recoveries probe before changing any held revision.
+                        account = rec.recipient.get("account_id", "")
+                        if len(self._unchecked(conn, float("inf"), account)) > 1:
+                            conn.commit()
+                            return
+                        message = format_operator_card("X", "warning", rec.reason)
+                    elif rec.danger_id:
+                        message = rec.danger_card()
+                    elif case:
                         message = format_operator_card(
                             "X", "warning", "X needs a person · إكس يحتاج مراجعة بشرية",
                             f"{case['priority']} · {case['category']}\n"
@@ -531,6 +575,10 @@ class XReplyStore:
                             "X", "info", f"X reply needs review — {rec.subject_id}",
                             f"Source: https://x.com/i/web/status/{rec.parent_id}\n"
                             f"{rec.reason}\n\n{rec.draft_text}\n\n{approval}")
+                    if len(message) > 1800:
+                        from kazma_core.x_api.review_card import inbox
+
+                        message = format_operator_card("X", "info", inbox(rec))
                     enqueue(conn, tenant=row["tenant_id"], key=f"reply:{summon_id}:{rec.revision}", message=message)
                 conn.commit()
             finally:
@@ -540,6 +588,12 @@ class XReplyStore:
 
     def mark_awaiting(self, summon_id: str, *, draft: str, subject_id: str,
                       proposal_id: str = "", decision: dict[str, Any] | None = None, reason: str = "") -> None:
+        from kazma_core.x_api.governance import REASONS
+
+        reason = reason.strip() or REASONS["draft_mode"]
+        # A caller's decision is a historical snapshot. The reason has its own column.
+        if decision is None:
+            decision = {"auto_hold": reason}
         self._update(summon_id, status=STATUS_AWAITING, draft_text=draft,
                      allowed_statuses=(STATUS_DRAFTING, STATUS_AWAITING),
                      subject_id=subject_id, proposal_id=proposal_id, publish_outcome="",
@@ -557,7 +611,26 @@ class XReplyStore:
              json.dumps(record, ensure_ascii=False), time.time()),
         )
 
-    def claim_approval(self, summon_id: str, *, expected_updated_at: float, expected_revision: int, actor: str = "operator") -> bool:
+    def hold_final_check(self, rec: ReplyRecord, text: str, check: dict[str, Any], reason: str) -> bool:
+        """Replace only the revision just checked. Its approval token expires here."""
+        decision = {**rec.decision, "final_safety": check, "auto_hold": reason}
+        with self._lock:
+            conn = self._connect()
+            try:
+                with conn:
+                    changed = conn.execute(
+                        "UPDATE x_replies SET status=?, draft_text=?, reason=?, decision_json=?, "
+                        "revision=revision+1, updated_at=? WHERE id=? AND tenant_id=? AND revision=? "
+                        "AND archived_at IS NULL AND (status=? OR (status=? AND publish_outcome IN ('not_sent','rejected')))",
+                        (STATUS_AWAITING, text, reason, json.dumps(decision, ensure_ascii=False), time.time(),
+                         rec.id, x_tenant_id(), rec.revision, STATUS_AWAITING, STATUS_FAILED),
+                    )
+                    return changed.rowcount == 1
+            finally:
+                conn.close()
+
+    def claim_approval(self, summon_id: str, *, expected_updated_at: float, expected_revision: int, actor: str = "operator",
+                       edited: str | None = None) -> bool:
         """Atomically bind approval to the exact stored revision and own its send."""
         with self._lock:
             conn = self._connect()
@@ -566,14 +639,17 @@ class XReplyStore:
                 before = conn.execute("SELECT * FROM x_replies WHERE summon_id = ? AND tenant_id = ? AND revision = ?",
                                       (str(summon_id), x_tenant_id(), expected_revision)).fetchone()
                 cur = conn.execute(
-                    "UPDATE x_replies SET status = ?, updated_at = ?, revision = revision + 1 "
+                    "UPDATE x_replies SET status = ?, draft_text = COALESCE(?, draft_text), updated_at = ?, revision = revision + 1 "
                     "WHERE summon_id = ? AND tenant_id = ? AND updated_at = ? AND revision = ? "
                     "AND (status = ? OR (status = ? AND publish_outcome IN ('rejected', 'not_sent'))) "
                     "AND archived_at IS NULL",
-                    (STATUS_SENDING, time.time(), str(summon_id), x_tenant_id(), expected_updated_at, expected_revision,
+                    (STATUS_SENDING, edited, time.time(), str(summon_id), x_tenant_id(), expected_updated_at, expected_revision,
                      STATUS_AWAITING, STATUS_FAILED),
                 )
                 if cur.rowcount == 1:
+                    if edited is not None:
+                        self._snapshot(conn, before, "edited", actor)
+                        before = {**dict(before), "draft_text": edited}
                     self._snapshot(conn, before, "approved", actor)
                 conn.commit()
                 return cur.rowcount == 1
@@ -765,7 +841,7 @@ class XReplyStore:
                     conn.rollback()
                 conn.close()
 
-    def release(self, summon_id: str, *, actor: str = "operator") -> bool:
+    def release(self, summon_id: str, *, actor: str = "operator", approval_token: str = "") -> bool:
         """Retain the previous attempt before making a safe row reclaimable."""
         with self._lock:
             conn = self._connect()
@@ -773,11 +849,11 @@ class XReplyStore:
                 conn.execute("BEGIN IMMEDIATE")
                 row = conn.execute(
                     "SELECT * FROM x_replies WHERE summon_id = ? AND tenant_id = ? "
-                    "AND archived_at IS NULL AND (status IN (?, ?, ?) OR (status = ? AND updated_at < ?))",
+                    "AND archived_at IS NULL AND (status IN (?, ?, ?) OR (status = ? AND updated_at <= ?))",
                     (str(summon_id), x_tenant_id(), STATUS_SKIPPED, STATUS_FAILED, STATUS_AWAITING,
                      STATUS_DRAFTING, time.time() - 600),
                 ).fetchone()
-                if row is None:
+                if row is None or (approval_token and ReplyRecord(row).approval_token != approval_token):
                     conn.rollback()
                     return False
                 self._snapshot(conn, row, "retry_requested", actor)
@@ -854,6 +930,37 @@ class XReplyStore:
             finally:
                 if conn.in_transaction:
                     conn.rollback()
+                conn.close()
+
+    def posted_to_summoner_since(self, handle: str, epoch: float) -> int:
+        """How many replies this person got since *epoch*, whoever's post they were under."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT COUNT(*) AS n FROM x_replies "
+                    "WHERE status = ? AND summoner = ? AND updated_at >= ? AND tenant_id = ?",
+                    (STATUS_POSTED, (handle or "").lstrip("@").lower(), float(epoch), x_tenant_id()),
+                ).fetchone()
+                return int(row["n"] if row else 0)
+            finally:
+                if conn.in_transaction:
+                    conn.rollback()
+                conn.close()
+
+    def thread_limit(self, recipient: str, conversation: str) -> bool:
+        if not recipient or not conversation:
+            return False
+        with self._lock:
+            conn = self._connect()
+            try:
+                return conn.execute(
+                    "SELECT 1 FROM x_replies WHERE tenant_id=? AND status=? AND updated_at>? "
+                    "AND json_extract(recipient_json,'$.recipient')=? "
+                    "AND json_extract(decision_json,'$.summon_context.conversation_id')=? LIMIT 1 OFFSET 4",
+                    (x_tenant_id(), STATUS_POSTED, time.time() - 3600, recipient, conversation),
+                ).fetchone() is not None
+            finally:
                 conn.close()
 
     def last_reply_in_thread(self, parent_id: str) -> float:
@@ -1013,6 +1120,30 @@ class XReplyStore:
     def is_conversation_closed(self, conversation_id: str) -> bool:
         return self.thread_permission(conversation_id) == "closed"
 
+    @staticmethod
+    def _unchecked(conn: sqlite3.Connection, before: float, account: str) -> list[sqlite3.Row]:
+        return conn.execute(
+            "SELECT * FROM x_replies WHERE tenant_id = ? AND archived_at IS NULL AND retired_at IS NULL "
+            "AND status = ? AND updated_at < ? AND CASE WHEN json_valid(decision_json) "
+            "THEN json_extract(decision_json, '$.unchecked') = 1 ELSE 0 END "
+            "AND CASE WHEN json_valid(recipient_json) THEN coalesce(json_extract(recipient_json, '$.account_id'), '') "
+            "ELSE '' END = ? ORDER BY updated_at, id LIMIT 4",
+            (x_tenant_id(), STATUS_AWAITING, before, account),
+        ).fetchall()
+
+    def unchecked(self, before: float) -> list[ReplyRecord]:
+        from kazma_core.x_api.config import get_x_config
+
+        account = get_x_config().account_id
+        if not account:
+            return []
+        with self._lock:
+            conn = self._connect()
+            try:
+                return [ReplyRecord(row) for row in self._unchecked(conn, before, account)]
+            finally:
+                conn.close()
+
     def recent(self, limit: int = 20) -> list[ReplyRecord]:
         """Newest mention on X first — not last time we touched the row.
 
@@ -1043,7 +1174,7 @@ class XReplyStore:
             raise ValueError("Search exceeds 200 characters")
         from kazma_core.x_api.reply_style import TONES
 
-        if side not in ("", "support", "against", "written", "informative", "composed", "incomplete") or (mood and mood not in TONES):
+        if side not in ("", "support", "full_support", "against", "written", "informative", "composed", "incomplete") or (mood and mood not in TONES):
             raise ValueError("Unknown stance or tone filter")
         cap = max(1, min(100, int(limit)))
         decision = "CASE WHEN json_valid(decision_json) THEN decision_json ELSE '{}' END"

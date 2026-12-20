@@ -13,7 +13,7 @@
     root.KazmaSettingsMixins = root.KazmaSettingsMixins || {};
     root.KazmaSettingsMixins.core = function () {
         return {
-        tab: 'providers_connectors',
+        tab: 'account',
         loading: true,
         saving: false,
         // The areas of Settings this page shows (Spaces S1-23): the server
@@ -130,6 +130,9 @@
         memoryBackendsGraphCap: { detail: '' },
         memoryMergeKb: true,
         memorySmartSearch: false,
+        knowledgeMaxPages: null,
+        knowledgePageCeiling: null,
+        invalidKnowledgeLimit: false,
         memoryExplainRecall: true,
         // "About me" (plan C1): the user's own words, shown to the model on
         // every call. Saved = what the server holds, so the page can tell.
@@ -603,7 +606,7 @@
             caps: { max_posts_per_day: 8, posts_today: 0, max_posts_per_month: 80, posts_30d: 0 },
             keys_set: { api_key: false, api_key_secret: false, access_token: false, access_token_secret: false },
         },
-        xForm: { api_key: '', api_key_secret: '', access_token: '', access_token_secret: '', handle: '', enabled: true, max_posts_per_day: 8, max_posts_per_month: 80 },
+        xForm: { api_key: '', api_key_secret: '', access_token: '', access_token_secret: '', handle: '', enabled: true },
         // Set by a read that succeeded: before it the card claims nothing.
         xStatusLoaded: false,
         xLoading: false,
@@ -633,6 +636,9 @@
         xReply: {
             reply_style: { language: 'source', dialect: '', slang: 'none', length: 'standard', allow_uncensored_language: false, profanity: 'none' },
             auto_qualification_hold: '', auto_qualification_hold_code: '',
+            // The owner's override of the release qualification (x_api.owner_override).
+            owner_override: { enabled: false, active: false, reason: 'off', account_ready: false, accepted_by: '', accepted_at: 0 },
+            auto_owner_override: '',
             ai: { selection: 'global', provider: '', model: '' }, ai_options: [], ai_roles: [],
             enabled: false, mode: 'off', summoners: [], trigger: '',
             max_replies_per_day: 5, max_replies_per_target_per_day: 1,
@@ -648,6 +654,11 @@
         },
         xReplyRoleBindings: {},
         xSetupStep: '',
+        xSubjectsOnly: false,
+        xSection: '',
+        xMoreSubjects: false,
+        xPublishingOpened: false,
+        xPublishingDirty: false,
         xSetupJob: 'custom',
         xJobActive: '',
         xJobLimits: {},
@@ -670,6 +681,8 @@
         xReplyLoading: false,
         xReplyLoaded: false,
         xReplySaving: false,
+        // The owner override's switch is being written.
+        xOverrideBusy: false,
         xReplyProblems: [],
         // The last save's advisories (a missing reference file...): kept on the page.
         xReplyWarnings: [],
@@ -691,11 +704,40 @@
             return this.settingsAreas.indexOf(this._tabArea(tab)) !== -1 && this.tabsOff.indexOf(tab) === -1;
         },
 
+        destroy() {
+            if (window.kazmaBeforeNavigate === this._xLeave) window.kazmaBeforeNavigate = null;
+            window.removeEventListener('beforeunload', this._xUnload);
+        },
+
         async init() {
             const self = this;
+            this._xLeave = () => (!self.xReplyHasChanges() && !self.xAccountDirty() && !self.xPublishingDirty) || window.kazmaConfirm({
+                title: window.t('settings.xt.unsaved_changes'), message: window.t('settings.xt.hold.leave'), danger: true,
+            });
+            window.kazmaBeforeNavigate = this._xLeave;
+            this._xUnload = event => {
+                if (self.xReplyHasChanges() || self.xAccountDirty() || self.xPublishingDirty) {
+                    event.preventDefault();
+                    event.returnValue = '';
+                }
+            };
+            window.addEventListener('beforeunload', this._xUnload);
+            if (this.$el?.dataset?.editor === 'x') {
+                this.tab = 'x';
+                this.loading = false;
+                await this.loadXStatus();
+                return;
+            }
             let hubLoaded = false;
             self.loading = true;
             const areasRoot = document.getElementById('settings-root');
+            let last = 'account';
+            try {
+                const settingKey = window.kazmaSpace?.storageKey('kazma.settings.last');
+                const saved = settingKey && localStorage.getItem(settingKey);
+                if (saved && Array.from(document.querySelectorAll('[data-settings-tab]')).some(b => b.dataset.settingsTab === saved))
+                    last = saved;
+            } catch (_) { /* storage unavailable */ }
             const areas = areasRoot && areasRoot.getAttribute('data-areas');
             if (areas) self.settingsAreas = areas.split(',').filter(Boolean);
             const tabsOff = areasRoot && areasRoot.getAttribute('data-tabs-off');
@@ -705,7 +747,7 @@
                 // the admin's), and the page opens on My account or the tab
                 // the address asked for when it is shown here.
                 self.loading = false;
-                const asked = areasRoot && areasRoot.getAttribute('data-tab');
+                const asked = areasRoot?.getAttribute('data-tab') || last;
                 await self.onTabChange(asked && self._tabShown(asked) ? asked : 'account');
                 return;
             }
@@ -782,6 +824,9 @@
                     const cfg = await self._fetch('/api/settings/memory/merge-kb');
                     if (cfg) {
                         if (cfg.merge_knowledge_into_chat != null) self.memoryMergeKb = !!cfg.merge_knowledge_into_chat;
+                        self.invalidKnowledgeLimit = cfg.max_pages === null;
+                        self.knowledgeMaxPages = cfg.max_pages;
+                        self.knowledgePageCeiling = cfg.page_ceiling;
                         if (cfg.smart_search != null) self.memorySmartSearch = !!cfg.smart_search;
                         if (cfg.explain_recall != null) self.memoryExplainRecall = !!cfg.explain_recall;
                     }
@@ -860,7 +905,8 @@
                         requested = 'backup';
                     }
                 } catch (e) { /* storage unavailable */ }
-                if (requested && requested !== self.tab) {
+                if (!requested) requested = last;
+                if (requested) {
                     await self.onTabChange(requested, { hubLoaded });
                 }
             } catch (e) {
@@ -1010,7 +1056,27 @@
             }
             // A tab of an area this page does not show is never opened.
             if (!this._tabShown(newTab)) newTab = 'account';
+            if (newTab === 'x') {
+                const target = new URL('/x?tab=settings', window.location.origin);
+                const source = document.getElementById('settings-root');
+                if (source?.dataset.tab === 'x') {
+                    target.search = source.dataset.xQuery || '';
+                    target.searchParams.set('tab', 'settings');
+                    const follow = () => {
+                        target.hash = location.hash;
+                        location.replace(target);
+                    };
+                    if (location.pathname === '/settings') follow();
+                    else window.addEventListener('kazma:shell-enter', follow, {once:true});
+                } else if (source?.dataset.tab === '') {
+                    const reopen = () => location.replace(target);
+                    if (location.pathname === '/settings') reopen();
+                    else window.addEventListener('kazma:shell-enter', reopen, {once:true});
+                } else location.assign(target);
+                return;
+            }
             this.tab = newTab;
+            window.dispatchEvent(new CustomEvent('kazma:setting', {detail:newTab}));
             try {
                 // Only Settings' own address: before a soft navigation has
                 // pushed it, this would rewrite the page the owner came from.
@@ -1021,12 +1087,13 @@
                 } else if (subtabParam) {
                     url.searchParams.set('tab', subtabParam);
                 } else {
-                    url.searchParams.delete('tab');
+                    url.searchParams.set('tab', newTab);
                 }
                 if (scrollEmbedder) {
                     url.hash = 'memory-embedder-section';
                 }
-                history.replaceState(null, '', url.pathname + url.search + url.hash);
+                if (window.kazmaReplacePanel) window.kazmaReplacePanel(url);
+                else history.replaceState(history.state, '', url.pathname + url.search + url.hash);
             } catch (e) {
                 /* ignore URL sync errors */
             }
@@ -1074,9 +1141,7 @@
                 case 'email':
                     await this.loadEmailStatus();
                     break;
-                case 'x':
-                    await this.loadXStatus();
-                    break;
+
             }
         },
         };

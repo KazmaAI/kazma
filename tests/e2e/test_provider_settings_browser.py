@@ -25,7 +25,8 @@ from tempfile import TemporaryDirectory
 import pytest
 
 from tests._no_models import background_memory_contained
-from tests.e2e._shell_navigation import open_pages
+from tests.e2e._unified_turn_harness import isolated_browser_config
+from tests.e2e._shell_navigation import open_pages, open_settings
 
 pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
@@ -98,11 +99,16 @@ def kazma(monkeypatch):
     monkeypatch.setenv("KAZMA_DB_BACKEND", "sqlite")
     fake = ThreadingHTTPServer(("127.0.0.1", _free_port()), _FakeServer)
     threading.Thread(target=fake.serve_forever, daemon=True).start()
-    with TemporaryDirectory() as tmp, background_memory_contained():
-        store = ConfigStore(db_path=os.path.join(tmp, "settings.db"))
+    with (
+        TemporaryDirectory() as tmp,
+        background_memory_contained(),
+        isolated_browser_config(tmp) as config_path,
+    ):
+        store = ConfigStore(db_path=os.path.join(tmp, "settings.db"), yaml_path=config_path)
         set_config_store(store)
         port = _free_port()
-        server = uvicorn.Server(uvicorn.Config(create_app(), host="127.0.0.1", port=port, log_level="warning"))
+        app = create_app(config_path=config_path)
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
         thread = threading.Thread(target=server.run, daemon=True)
         thread.start()
         base = f"http://127.0.0.1:{port}"
@@ -152,7 +158,7 @@ def test_provider_settings_in_a_browser(kazma) -> None:
             pg.on("pageerror", lambda exc: errors.append(str(exc)))
             pg.goto(base + "/", wait_until="domcontentloaded")
             open_pages(pg)
-            pg.locator("a.nav-link[href='/settings']").first.click()
+            open_settings(pg, "providers_connectors")
             pg.wait_for_function("location.pathname === '/settings'", timeout=15000)
 
             # Model details, on the Models sub-tab: the model used with no
@@ -308,7 +314,7 @@ def test_stage_two_to_four_in_a_browser(kazma) -> None:
             pg.on("pageerror", lambda exc: errors.append(str(exc)))
             pg.goto(base + "/", wait_until="domcontentloaded")
             open_pages(pg)
-            pg.locator("a.nav-link[href='/settings']").first.click()
+            open_settings(pg, "providers_connectors")
             pg.wait_for_function("location.pathname === '/settings'", timeout=15000)
 
             # The setup's providers are the server's catalog, each with its form.
@@ -420,7 +426,7 @@ def test_speech_folded_providers_and_the_models_tab_in_a_browser(kazma) -> None:
             pg.on("pageerror", lambda exc: errors.append(str(exc)))
             pg.goto(base + "/", wait_until="domcontentloaded")
             open_pages(pg)
-            pg.locator("a.nav-link[href='/settings']").first.click()
+            open_settings(pg, "providers_connectors")
             pg.wait_for_function("location.pathname === '/settings'", timeout=15000)
 
             # Off and no key: folded away until asked for.

@@ -236,6 +236,10 @@ KEY_RULES: tuple[KeyRule, ...] = (
     KeyRule("connectors.x.governance", RUNTIME, "a restore must never lift a newer X pause or release held work"),
     KeyRule("connectors.x.drafting.editorial", RUNTIME, "restoring settings cannot reapprove withdrawn X sources"),
     KeyRule("connectors.x.jobs", RUNTIME, "job authority must be reviewed for the connected X account"),
+    KeyRule("connectors.x.reply.confirmed_limits", RUNTIME, "a restore never raises X limits"),
+    KeyRule("connectors.x.reply.owner_override", RUNTIME, "the owner's override of the X release "
+            "qualification (x_api.owner_override): accepted by the admin on its own switch; a restore "
+            "or an import never turns it on"),
     KeyRule("connectors.x.entitlements", RUNTIME, "the last X entitlement probe: allowed, 403 or 429 "
             "for mentions, recent search and stream rules; a restore must not overwrite a newer probe"),
     KeyRule("connectors.x.capabilities", RUNTIME, "the last media and note-write check; a restore "
@@ -286,7 +290,7 @@ KEY_RULES: tuple[KeyRule, ...] = (
             "(Spaces S1-17): whose they are is the identity store's, so a backup carries them only "
             "with it (S1-28)"),
     KeyRule("embedding.", SETTING, "the embedding model memory and the Knowledge Library use"),
-    KeyRule("knowledge.", SETTING, "Knowledge Library search"),
+    KeyRule("knowledge.", SETTING, "Knowledge Library search and crawl page limit"),
     KeyRule("llm.", SETTING, "the LLM connection kazma.yaml or the environment sets"),
     KeyRule("logging.", SETTING, "log levels"),
     KeyRule("mcp.servers", SETTING, "MCP servers (merged by name; their keys follow the key rule)"),
@@ -787,6 +791,10 @@ class _Planner:
                 return backup  # the install holds something else here: the backup's replaces it
             return json.dumps(merged, ensure_ascii=False) if as_text else merged
         inner, as_text = _decode(backup)
+        # An empty list has no item from which to infer the identity field.
+        # All currently named entries were added after this backup.
+        if inner == [] and _named_entries(current) is not None:
+            return current
         if isinstance(inner, dict):
             now, _ = _decode(current) if current is not _MISSING else ({}, False)
             now = now if isinstance(now, dict) else {}
@@ -826,8 +834,9 @@ class _Planner:
         if kind == LEARNED and _present(current):
             plan.kept_learned.append(key)
             return
-        if _present(current) and any(
-            entry.key == base and any(same_value(value, old) for old in entry.old)
+        if any(
+            entry.key == base and (entry.removed or _present(current))
+            and any(same_value(value, old) for old in entry.old)
             for entry in RETIRED_DEFAULTS
         ):
             plan.kept_retired.append(key)

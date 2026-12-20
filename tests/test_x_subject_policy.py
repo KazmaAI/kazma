@@ -9,6 +9,8 @@ from kazma_core.x_api.routing import AmbiguousSubjectError, route_subject
 from kazma_core.x_api.stance import Subject, _parse_subjects, _side_from_summon
 from kazma_core.x_api.subject_policy import literal_match, normalize_cards
 
+from tests._x_settings_form import form
+
 
 def card(**over):
     values = {"id": "coffee", "match": ["coffee"], "side": "against", "view": "Oppose poor sourcing."}
@@ -146,16 +148,16 @@ def test_settings_round_trip_preserves_policy_fields_and_increments_revision(mon
                    scope="Commercial sourcing", allow_auto=True)
     with TestClient(app) as client:
         headers = {"X-Requested-With": "XMLHttpRequest"}
-        first = client.put("/api/x/reply", json={"subjects": [subject]}, headers=headers)
+        first = client.put("/api/x/reply", json=form(0, subjects=[subject]), headers=headers)
         assert first.status_code == 200, first.text
         saved = first.json()["subjects"][0]
         assert saved["target"] == "Coffee suppliers" and saved["aliases"] == ["espresso"]
         assert saved["scope"] == "Commercial sourcing" and saved["allow_auto"]
         assert saved["revision"] == 1
-        again = client.put("/api/x/reply", json={"subjects": [saved]}, headers=headers)
+        again = client.put("/api/x/reply", json=form(1, subjects=[saved]), headers=headers)
         assert again.json()["subjects"][0]["revision"] == 1
         saved["side"] = "support"
-        changed = client.put("/api/x/reply", json={"subjects": [saved]}, headers=headers)
+        changed = client.put("/api/x/reply", json=form(2, subjects=[saved]), headers=headers)
         assert changed.json()["subjects"][0]["revision"] == 2
 
 
@@ -177,3 +179,10 @@ async def test_legacy_card_in_global_auto_mode_stays_draft_only(monkeypatch, tmp
     result = await reply.handle_summon(summon_id="123", parent_id="456", parent_text="coffee sourcing",
                                        parent_handle="target", summoner="owner", cfg=cfg)
     assert result.action == "awaiting_approval"
+
+
+@pytest.fixture(autouse=True)
+def _incoming_model(monkeypatch):
+    from tests._x_world import recorded_safe
+
+    monkeypatch.setattr("kazma_core.x_api.verification._judge_source", recorded_safe)

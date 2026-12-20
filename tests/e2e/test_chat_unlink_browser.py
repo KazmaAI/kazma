@@ -11,6 +11,7 @@ The server half is ``tests/test_unlink_stops_everything.py``.
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import os
 
 import pytest
@@ -40,6 +41,23 @@ def _t(key: str, lang: str, **values: str) -> str:
     from kazma_ui.i18n import t
 
     return t(key, lang, **values)
+
+
+def said_unlinked(pg, lang: str) -> None:
+    """The "unlinked" toast itself. Any toast was not it: the page load's
+    ask for a second factor (12 s, account_notices.js) can already be
+    showing, and the unlinked one (5 s) can come after it or be gone by
+    the time the list is read."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    want = _t("chat_links.unlinked", lang, platform="Telegram")
+    try:
+        pg.wait_for_function(
+            "(want) => Alpine.store('toast').items.some(t => String(t.message || '').includes(want))",
+            arg=want, timeout=20000)
+    except PlaywrightTimeout:
+        said = pg.evaluate("() => Alpine.store('toast').items.map(t => t.message).join(' | ')")
+        raise AssertionError(f"no {want!r} toast; showing: {said!r}") from None
 
 
 def it_was_me(pg, lang: str) -> None:
@@ -77,7 +95,7 @@ def test_a_person_unlinks_telegram_from_my_account(lang):
             pg.goto(f"{h.base}/chat", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
             it_was_me(pg, lang)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             pg.locator(".settings-tab", has_text=_t("settings.tab_account", lang)).click()
             row = pg.locator(f"[data-chat-link='telegram:{TG_USER}']")
@@ -89,10 +107,8 @@ def test_a_person_unlinks_telegram_from_my_account(lang):
             title.wait_for(state="visible", timeout=10000)
             assert title.inner_text().strip() == _t("chat_links.unlink_title", lang, platform="Telegram")
             pg.locator(".modal-footer button", has_text=_t("chat_links.unlink", lang)).first.click()
+            said_unlinked(pg, lang)
             row.wait_for(state="detached", timeout=20000)
-            pg.wait_for_function("() => Alpine.store('toast').items.length > 0", timeout=20000)
-            said = pg.evaluate("() => Alpine.store('toast').items.map(t => t.message).join(' | ')")
-            assert _t("chat_links.unlinked", lang, platform="Telegram") in said, said
             assert chat_links.link_refusal("telegram", TG_USER) == chat_links.NOT_LINKED
             assert chat_links.address_revoked(f"telegram:{TG_USER}")
         finally:
@@ -133,7 +149,7 @@ def test_a_chat_linked_to_the_account_is_told_with_unlink(lang):
             body = pg.locator(".modal-body").first.inner_text()
             assert str(stranger) in body and "Telegram" in body, body
             pg.locator(".modal-footer button", has_text=_t("chat_links.unlink", lang)).first.click()
-            pg.wait_for_function("() => Alpine.store('toast').items.length > 0", timeout=20000)
+            said_unlinked(pg, lang)
             assert chat_links.link_refusal("telegram", stranger) == chat_links.NOT_LINKED
             assert not chat_links.links_of(person["id"])
             # Read: marked seen, so the next page load says nothing more.

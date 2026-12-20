@@ -16,6 +16,17 @@ MOODS = frozenset(TONES)
 _ARABIC_MARKS = re.compile("[\u0610-\u061a\u064b-\u065f\u0670\u0640]")
 
 
+class AliasConflict(str):
+    """Keep structured values for translated diagnostics in the editor."""
+
+    def __new__(cls, subject: str, alias: str, other: str):
+        value = super().__new__(cls, f"{subject}: alias {alias!r} conflicts with {other}'s side.")
+        value.alias = alias
+        value.other = other
+        value.subject = subject
+        return value
+
+
 def normalize_match(text: str) -> str:
     """Keep distinct Arabic letters; remove vocalization/tatweel for matching only."""
     return _ARABIC_MARKS.sub("", unicodedata.normalize("NFC", str(text or ""))).casefold()
@@ -125,7 +136,7 @@ def _normalize_one(
     except ValueError:
         errors.append(f"{label}: invalid reply style. Check language, length, dialect and profanity settings.")
         card["reply_style"] = {}
-    if card["side"] not in ("", "against", "support", "informative"):
+    if card["side"] not in ("", "against", "support", "full_support", "informative"):
         errors.append(f"{label} has an invalid side.")
     if card["side"] == "informative" and not 1 <= len(card["libraries"]) <= 20:
         errors.append(f"{label} needs 1 to 20 libraries.")
@@ -141,7 +152,7 @@ def _normalize_one(
             errors.append(f"{label}: {key} must be true or false.")
     policy = source.get("evidence_policy", "")
     if policy in ("", None):
-        policy = "opinion_only" if card["side"] in ("support", "against") else "required"
+        policy = "opinion_only" if card["side"] in ("support", "full_support", "against") else "required"
     card["evidence_policy"] = policy
     card["evidence_max_age_days"] = source.get("evidence_max_age_days", 30)
     if type(card["evidence_max_age_days"]) is not int or not 1 <= card["evidence_max_age_days"] <= 3650:
@@ -162,9 +173,10 @@ def _normalize_one(
         if normalized == "*":
             continue
         previous = aliases.get(normalized)
-        if previous and previous[1] and card["side"] and previous[1] != card["side"]:
-            errors.append(f"{label}: alias {alias!r} conflicts with {previous[0]}'s side.")
-        aliases[normalized] = (card["id"], card["side"])
+        if card["side"] in ("against", "support", "full_support"):
+            if previous and (previous[1] == "against") != (card["side"] == "against"):
+                errors.append(AliasConflict(card["id"], alias, previous[0]))
+            aliases[normalized] = (card["id"], card["side"])
     if set(map(normalize_match, card["match"] + card["aliases"])) & set(map(normalize_match, card["exclusions"])):
         errors.append(f"{label} includes and excludes the same alias.")
     return card, errors, catchall

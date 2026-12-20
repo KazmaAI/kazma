@@ -195,7 +195,7 @@ async def _reserve_read(*, action: str, method: str, path: str) -> None:
     from kazma_core.x_api.ai_budget import reserve_read
 
     try:
-        await asyncio.to_thread(reserve_read)
+        await asyncio.to_thread(reserve_read, withdrawal=action == "read_mentions" or path.startswith("/2/users/me"))
     except Exception as exc:
         await _audit(action=action, method=method, endpoint=path, status="budget_hold",
                      response_body={"error": "read_budget_unavailable"}, duration_ms=0)
@@ -427,7 +427,7 @@ class XClient:
     async def verify_credentials(self) -> dict[str, Any]:
         data = await self._request(
             "GET",
-            "/2/users/me?user.fields=username,name,id,protected",
+            "/2/users/me?user.fields=username,name,id,protected,subscription_type",
             audit_action="verify_credentials",
         )
         return data.get("data") or data

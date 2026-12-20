@@ -12,6 +12,7 @@ The server half (the picker, /model, a job, the call) is
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import os
 from typing import Any
 
@@ -22,7 +23,6 @@ pytest.importorskip("playwright.sync_api")
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
 from tests.e2e.test_feature_grants_browser import (  # noqa: E402
     _settings_loaded,
-    _soft_nav,
     _t,
     _their_page,
 )
@@ -60,7 +60,7 @@ def test_the_admin_leaves_one_person_one_model(lang, monkeypatch):
             pg = admin.new_page()
             pg.goto(f"{h.base}/chat?space=default", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             group = pg.locator("#people-models")

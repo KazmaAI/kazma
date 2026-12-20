@@ -19,16 +19,11 @@ def _render(language: str, settings: bool) -> str:
     env = Environment(loader=ChoiceLoader([DictLoader({"base.html": base}),
                                            FileSystemLoader(UI / "templates")]), autoescape=True)
     if settings:
-        source = (UI / "templates/settings.html").read_text(encoding="utf-8")
-        section = source[source.index('    <div class="x-controls"'):].split("    {% endif %}", 1)[0]
-        # The page's own macro: the section words a failed list with it.
-        retry = source[source.index("{% macro list_retry("):].split("{% endmacro %}", 1)[0] + "{% endmacro %}"
-        template = env.from_string(retry + """{% from 'components/x_reply_style.html' import style_controls with context %}
-            <div id="settings-root" class="settings-shell" x-data="settingsStub()">""" + section + "</div>")
+        template = env.from_string("""<div id="settings-root" class="settings-shell" x-data="settingsStub()"><div class="settings-content">{% include 'partials/x_settings.html' %}</div></div>""")
     else:
         template = env.get_template("x_studio.html")
     body = template.render(t=lambda key: t(key, language), lang=lambda: language,
-                           request=SimpleNamespace(query_params={"setup": "job"}))
+                           request=SimpleNamespace(query_params={"setup": "job"} if settings else {}))
     direction = "rtl" if language == "ar" else "ltr"
     return f'<html lang="{language}" dir="{direction}"><body>{body}</body></html>'
 
@@ -79,7 +74,7 @@ def _open(browser, language, width, settings, errors, before=None):
         };
     }""", {key: value[language] for key, value in TRANSLATIONS.items()
            if key.startswith(("settings.", "x_studio.", "x_dataset.", "common.")) and language in value})
-    scripts = ["settings_core", "settings_hub", "settings_integrations"] if settings else ["x_datasets", "x_studio"]
+    scripts = ["settings_core", "settings_hub", "settings_integrations"] if settings else ["x_datasets", "x_studio", "settings_core", "settings_hub", "settings_integrations", "settings"]
     for name in ["error_words", "auth-guard", *scripts]:
         page.add_script_tag(content=(UI / f"static/js/{name}.js").read_text(encoding="utf-8"))
     if settings:
@@ -162,9 +157,10 @@ def test_nothing_is_called_empty_before_its_read_or_after_a_failed_one():
 
             page = _open(browser, language, width, True, errors, _READS)
             vm = "Alpine.$data(document.querySelector('#settings-root'))"
-            page.evaluate(f"{vm}.xSetupStep = ''")
+            page.evaluate(f"{vm}.xSetupStep = ''; {vm}.xSection = 'account'")
+            page.locator("#xr-group-title > summary").click()
             page.evaluate(f"() => {{ window.reading = {vm}.loadXStatus(); }}")
-            none = [page.get_by_text(t("settings.x_not_configured", language), exact=True),
+            none = [page.locator(".xr-sheet > .settings-group > div > .card-nested").get_by_text(t("settings.x_not_configured", language), exact=True),
                     page.locator("#xr-api-section").get_by_text("0 / 0", exact=True)]
             assert not any(claim.is_visible() for claim in none)
             page.evaluate("window.reads = 'failing'; reading")
@@ -224,7 +220,10 @@ def test_history_cleanup_has_a_separate_exact_confirmation():
                     return {ok:true,json:async () => ({ok:true,governance:{revision:2,history_days:90}})};
                 };
             }""")
-            page.get_by_role("button", name=t("x_studio.controls", language), exact=True).click()
+            page.locator("#xs-tab-settings").click()
+            page.locator(".xr-list [data-section=publishing]").click()
+            page.locator("#xs-level").wait_for()
+            page.locator("#xs-group-retention_group summary").click()
             select = page.locator("#xs-history-days")
             assert select.input_value() == "0"
             select.select_option("90")
@@ -294,10 +293,11 @@ def test_job_switch_preserves_limits_and_cannot_activate_auto_on_save():
                         writes.push(body);
                         jobs = body.job_review;
                     }
-                    return {ok:true,json:async () => ({ok:true,subjects:[],settings_revision:3+writes.length,
+                    return {ok:true,json:async () => ({...(opts?.body ? JSON.parse(opts.body) : {}),ok:true,subjects:[],settings_revision:3+writes.length,
                         mode:'draft',jobs,editorial:{account:'123',notes:[]}})};
                 };
                 vm.xSetupStep = '';
+                vm.xSection = 'job';
                 await vm.loadXReply();
             }""")
             active, limit = page.locator("#xr-active-job"), page.locator("#xr-job-limit")
@@ -307,7 +307,7 @@ def test_job_switch_preserves_limits_and_cannot_activate_auto_on_save():
             assert limit.input_value() == "draft"
             active.select_option("support")
             assert limit.input_value() == "qualified"
-            assert page.locator('#xr-mode option[value="auto"]').is_disabled()
+            assert page.locator('#xr-mode input[value="auto"]').is_disabled()
             save = page.locator('button[\\@click="saveXReply()"]')
             save.click()
             page.wait_for_function("review.length === 1 && !vm.xReplySaving")
@@ -341,6 +341,7 @@ def test_a_failed_library_read_is_said_and_retried_in_place():
                     return original(url, opts);
                 };
                 vm.xSetupStep = '';
+                vm.xSection = 'subjects';
                 vm.xReply.subjects = [{id:'hours',target:'Harbor',side:'informative',match:['harbor'],
                     allow_draft:true,libraries:['approved'],reply_style:{}}];
                 vm.xReplyOpen = 0;
@@ -379,12 +380,14 @@ def test_notes_require_an_unchanged_review_before_save():
                     if (url !== '/api/x/reply') return original(url,opts);
                     const notes = opts?.body ? JSON.parse(opts.body).editorial_review.notes : [];
                     if (opts?.body) writes.push(JSON.parse(opts.body));
-                    return {ok:true,json:async () => ({ok:true,subjects:[],settings_revision:3+writes.length,
+                    return {ok:true,json:async () => ({...(opts?.body ? JSON.parse(opts.body) : {}),ok:true,subjects:[],settings_revision:3+writes.length,
                         editorial:{account:'123',notes}})};
                 };
                 vm.xSetupStep = '';
+                vm.xSection = 'subjects';
                 await vm.loadXReply();
             }""")
+            page.wait_for_function("() => new Promise(done => Alpine.nextTick(() => done(true)))")
             page.locator("#xr-notes summary").click()
             page.locator("#xr-notes button").last.click()
             page.locator("#xr-notes select").select_option("correction")
@@ -608,11 +611,14 @@ def test_operator_navigation_and_guided_setup_offline():
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (language, width, theme, tab)
             page.keyboard.press("Home")
             assert page.locator("#xs-tab-today").evaluate("el => el === document.activeElement")
-            page.get_by_role("button", name=t("x_studio.controls", language), exact=True).click()
+            page.locator("#xs-tab-settings").click()
+            page.locator(".xr-list [data-section=publishing]").click()
+            page.locator("#xs-level").wait_for()
+            page.locator("#xs-group-subject_pauses summary").click()
             page.get_by_label("archived-topic").uncheck()
-            assert page.evaluate("Alpine.$data(document.querySelector('.xs-wrap')).controls.paused_subjects") == []
+            assert page.evaluate("Alpine.$data(document.querySelector('#xs-controls')).controls.paused_subjects") == []
             page.get_by_label("archived-topic").check()
-            assert page.evaluate("Alpine.$data(document.querySelector('.xs-wrap')).status.governance.paused_subjects") == ["archived-topic"]
+            assert page.evaluate("Alpine.$data(document.querySelector('#xs-controls')).status.governance.paused_subjects") == ["archived-topic"]
             assert not errors
             assert not page.evaluate("window.writes")
             page.context.close()
@@ -774,7 +780,7 @@ def test_auto_says_why_it_is_greyed_and_a_refused_save_reads_in_words():
                 vm.xSetupStep = 'limits';
                 await vm.loadXReply();
             }""")
-            auto = page.locator('#xr-mode option[value="auto"]')
+            auto = page.locator('#xr-mode input[value="auto"]')
             why = page.locator("#xr-auto-why")
             # In the guided setup: greyed, and the reason beside it.
             why.wait_for()
@@ -782,7 +788,7 @@ def test_auto_says_why_it_is_greyed_and_a_refused_save_reads_in_words():
             assert why.locator("span").text_content() == t("settings.xt.auto_block.setup", language)
             assert why.get_by_role("button", name=t("settings.xt.advanced_form", language), exact=True).is_visible()
             # All settings: auto can be chosen; what the saved auto does is said.
-            page.evaluate("vm.xSetupStep = ''")
+            page.evaluate("vm.xSetupStep = ''; vm.xSection = 'mode'")
             why.wait_for(state="hidden")
             assert not auto.is_disabled()
             held = page.locator("#xr-auto-held")
@@ -792,13 +798,21 @@ def test_auto_says_why_it_is_greyed_and_a_refused_save_reads_in_words():
             link = held.get_by_role("link", name=t("settings.xt.qualification_link", language), exact=True)
             assert link.get_attribute("href") == "/x?tab=datasets"
             # Choosing a job greys auto until the change is saved, and says so.
+            page.locator(".xr-list > button[aria-expanded=true]").click()
+            page.locator(".xr-list > button").nth(4).click()
             page.locator("#xr-active-job").select_option("support")
+            page.locator(".xr-list > button[aria-expanded=true]").click()
+            page.locator(".xr-list > button").nth(0).click()
             why.wait_for()
             assert auto.is_disabled()
             assert why.locator("span").text_content() == t("settings.xt.auto_block.job_changed", language)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
 
             # A refused save reads as words in the page's language.
+            page.evaluate("vm._xLeave = async () => false")
+            page.evaluate("vm.loadXReply()")
+            assert page.evaluate("vm.xJobActive") == "support"
+            page.evaluate("vm._xLeave = async () => true")
             page.evaluate("vm.loadXReply()")
             why.wait_for(state="hidden")
             page.evaluate("vm.xReply.trigger = '#ask'")

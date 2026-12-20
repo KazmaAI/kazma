@@ -152,7 +152,11 @@ class SlackBusAdapter(BusAdapter):
         else:
             icon = {"info": "ℹ️", "warning": "⚠️", "error": "🔴"}.get(message.level, "•")
             text = f"{icon} *{message.worker_name}*: {content[:2500]}"
-        return await self._post_message({"text": text[:2900], "mrkdwn": True}) is not None
+        from kazma_core.x_api.review_card import notice_markup
+
+        blocks = notice_markup("slack", content)
+        return await self._post_message({"text": text[:2900], "mrkdwn": True,
+                                         **({"blocks": blocks} if blocks else {})}) is not None
 
     async def send_report(self, report: SwarmReport) -> None:
         """Deliver a SwarmReport as a Block Kit card."""

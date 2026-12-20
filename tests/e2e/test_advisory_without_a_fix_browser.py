@@ -11,6 +11,7 @@ the page's language. No page error.
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 from importlib import metadata
 
 import pytest
@@ -58,7 +59,7 @@ def test_an_advisory_with_no_fix_says_so_on_both_pages(language: str, monkeypatc
                 assert NO_FIX[language] in text and VERSION in text and "chromadb, langsmith" in text, text
                 assert "version that fixes it" not in text and "الإصدار الذي يصلحها" not in text, text
 
-                page.locator("a.nav-link[href='/settings']").first.click()
+                open_settings(page, "account")
                 page.wait_for_function("location.pathname === '/settings'", timeout=20000)
                 page.locator("nav.settings-nav button.settings-tab", has_text=TAB[language]).click()
                 section = page.locator("#pkg-advisories")

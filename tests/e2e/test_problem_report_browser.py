@@ -14,7 +14,8 @@ from tempfile import TemporaryDirectory
 import pytest
 
 from tests._no_models import background_memory_contained
-from tests.e2e._shell_navigation import open_pages
+from tests.e2e._unified_turn_harness import isolated_browser_config
+from tests.e2e._shell_navigation import open_pages, open_settings
 
 pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
@@ -39,12 +40,17 @@ def kazma(monkeypatch):
         if name.endswith("_API_KEY") or name in ("KAZMA_MODEL", "KAZMA_PROVIDER", "KAZMA_SECRET"):
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("KAZMA_DB_BACKEND", "sqlite")
-    with TemporaryDirectory() as tmp, background_memory_contained():
-        store = ConfigStore(db_path=os.path.join(tmp, "settings.db"))
+    with (
+        TemporaryDirectory() as tmp,
+        background_memory_contained(),
+        isolated_browser_config(tmp) as config_path,
+    ):
+        store = ConfigStore(db_path=os.path.join(tmp, "settings.db"), yaml_path=config_path)
         set_config_store(store)
         store.set("support.report_url", "", category="support")  # saved here, never sent
         port = _free_port()
-        server = uvicorn.Server(uvicorn.Config(create_app(), host="127.0.0.1", port=port, log_level="warning"))
+        app = create_app(config_path=config_path)
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
         thread = threading.Thread(target=server.run, daemon=True)
         thread.start()
         base = f"http://127.0.0.1:{port}"
@@ -85,7 +91,7 @@ def test_the_report_dialog_shows_the_report_then_keeps_it(kazma) -> None:
             pg.on("pageerror", lambda exc: errors.append(str(exc)))
             pg.goto(base + "/", wait_until="domcontentloaded")
             open_pages(pg)
-            pg.locator("a.nav-link[href='/settings']").first.click()
+            open_settings(pg, "account")
             pg.wait_for_function("location.pathname === '/settings'", timeout=15000)
             pg.locator(".user-menu-btn").click()
             pg.locator("#report-problem").click()
@@ -109,7 +115,7 @@ def test_the_report_dialog_shows_the_report_then_keeps_it(kazma) -> None:
             ar.on("pageerror", lambda exc: errors.append(str(exc)))
             ar.goto(base + "/", wait_until="domcontentloaded")
             open_pages(ar)
-            ar.locator("a.nav-link[href='/settings']").first.click()
+            open_settings(ar, "account")
             ar.wait_for_function("location.pathname === '/settings'", timeout=15000)
             ar.locator(".user-menu-btn").click()
             ar.locator("#report-problem").click()
@@ -152,7 +158,7 @@ def test_the_dialog_and_settings_say_a_report_went_to_kazmas_developers(kazma, m
                 pg.on("pageerror", lambda exc: errors.append(str(exc)))
                 pg.goto(base + "/", wait_until="domcontentloaded")
                 open_pages(pg)
-                pg.locator("a.nav-link[href='/settings']").first.click()
+                open_settings(pg, "account")
                 pg.wait_for_function("location.pathname === '/settings'", timeout=15000)
                 pg.locator(".user-menu-btn").click()
                 pg.locator("#report-problem").click()

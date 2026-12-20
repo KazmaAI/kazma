@@ -26,6 +26,8 @@ from kazma_ui.x_reply_api import (
     _validate_subjects,
 )
 
+from tests._x_settings_form import full_body
+
 VAR = Subject(
     id="var",
     match=("var", "offside"),
@@ -137,7 +139,7 @@ def test_settings_kb_grounding_is_a_library_picker():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    settings = (root / "kazma-ui" / "kazma_ui" / "templates" / "settings.html").read_text(encoding="utf-8")
+    settings = (root / "kazma-ui" / "kazma_ui" / "templates" / "partials" / "x_settings.html").read_text(encoding="utf-8")
     studio = (root / "kazma-ui" / "kazma_ui" / "templates" / "x_studio.html").read_text(encoding="utf-8")
     assert '<select id="xr-kblib"' not in settings
     assert "xs-subjects" in studio
@@ -458,13 +460,13 @@ async def test_settings_save_rejects_stale_revision_and_retains_current_policy()
     from kazma_core.config_store import get_config_store
     from kazma_ui.x_reply_api import x_reply_save
 
-    first = await x_reply_save(ReplyConfigBody(expected_revision=0, trigger="reviewed"))
+    first = await x_reply_save(full_body(expected_revision=0, trigger="reviewed"))
     assert first.status_code == 200
     assert json.loads(first.body)["settings_revision"] == 1
-    stale = await x_reply_save(ReplyConfigBody(expected_revision=0, trigger="stale overwrite"))
+    stale = await x_reply_save(full_body(expected_revision=0, trigger="stale overwrite"))
     assert stale.status_code == 409
     assert get_config_store().get("connectors.x.reply.trigger") == "reviewed"
-    current = await x_reply_save(ReplyConfigBody(expected_revision=1, trigger="next revision"))
+    current = await x_reply_save(full_body(expected_revision=1, trigger="next revision"))
     assert current.status_code == 200
     assert json.loads(current.body)["settings_revision"] == 2
 
@@ -476,13 +478,13 @@ async def test_style_save_is_atomic_and_old_clients_preserve_owner_choices():
     from kazma_ui.x_reply_api import x_reply_save
 
     style = {"allow_uncensored_language": True, "profanity": "strong", "dialect": "Kuwaiti Arabic"}
-    response = await x_reply_save(ReplyConfigBody(expected_revision=0, reply_style=style, trigger="saved"))
+    response = await x_reply_save(full_body(expected_revision=0, reply_style=style, trigger="saved"))
     assert response.status_code == 200
     assert json.loads(response.body)["reply_style"]["profanity"] == "strong"
-    rejected = await x_reply_save(ReplyConfigBody(expected_revision=1, reply_style={"profanity": "strong"}, trigger="bad"))
+    rejected = await x_reply_save(full_body(expected_revision=1, reply_style={"profanity": "strong"}, trigger="bad"))
     assert rejected.status_code == 400
     assert get_config_store().get("connectors.x.reply.trigger") == "saved"
-    legacy = await x_reply_save(ReplyConfigBody(expected_revision=1, trigger="legacy client"))
+    legacy = await x_reply_save(full_body(expected_revision=1, trigger="legacy client"))
     assert legacy.status_code == 200
     assert json.loads(legacy.body)["reply_style"]["profanity"] == "strong"
 
@@ -565,3 +567,10 @@ async def test_preview_never_replaces_an_invalid_explicit_card_with_saved_routin
     response = await x_reply_preview(PreviewBody(parent_text="VAR opinion",
                                                 subject=SubjectBody(id="var", match=["var"])))
     assert response.status_code == 400
+
+
+@pytest.fixture(autouse=True)
+def _incoming_model(monkeypatch):
+    from tests._x_world import recorded_safe
+
+    monkeypatch.setattr("kazma_core.x_api.verification._judge_source", recorded_safe)

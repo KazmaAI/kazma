@@ -958,6 +958,30 @@ async def _kb_crawl_outcome(job_id: str) -> dict[str, Any] | None:
     return await asyncio.to_thread(projection, job_id)
 
 
+def _kb_partial_note(found: Any) -> str:
+    """A line for a search a layer of which failed while another answered:
+    said, never a sure "nothing" (``KnowledgeResults.partial``, or a
+    Documents search's ``partial``)."""
+    partial = found.get("partial") if isinstance(found, dict) else getattr(found, "partial", False)
+    if partial:
+        return "\n⚠️ Part of the search could not run, so matches may be missing."
+    return ""
+
+
+def _kb_deleted_text(lib_id: str, outcome: dict[str, Any]) -> str:
+    """The reply for a deleted library: a copy that could not be removed
+    yet is named, never "deleted" alone (``knowledge_lifecycle``)."""
+    documents = (f"; {count_noun(outcome['documents'], 'document')} unindexed"
+                 if outcome["documents"] else "")
+    pending = outcome.get("pending") or []
+    if not pending:
+        return f"🗑️ Deleted library `{lib_id}`, its chunks, vectors and fetched pages{documents}."
+    words = {"vectors": "its meaning vectors", "fetched_pages": "its fetched pages", "crawl_jobs": "its saved crawls"}
+    left = " and ".join(words.get(copy, copy) for copy in pending)
+    return (f"🗑️ Deleted library `{lib_id}` and its chunks{documents}, but {left} could not be "
+            "removed yet; Kazma keeps trying until they are gone.")
+
+
 def _kb_outcome_text(lib_id: str, job: dict[str, Any] | None, verb: str) -> str:
     """The reply for a finished crawl, from the journal's own record."""
     if job is None:
@@ -997,13 +1021,16 @@ async def _kb_run_crawl(msg, store, manager, thread_id, lib_id: str, url: str, *
         return
     job_id = f"{lib_id}:{uuid.uuid4().hex}"
     try:
-        prepared = await _prepare_ingest_site(lib_id, url, max_pages=max_pages, job_id=job_id)
+        kb_store = await asyncio.to_thread(get_knowledge_store)
+        if kind == "refresh":
+            max_pages = await asyncio.to_thread(kb_store.crawl_page_limit, lib_id)
+        prepared = await _prepare_ingest_site(lib_id, url, max_pages=max_pages, job_id=job_id,
+                                              allow_unlimited=kind == "refresh" and max_pages == 0)
     except (AcquisitionError, KnowledgeStorageFull) as exc:
         await _send_model_reply(msg, store, manager, thread_id, f"⚠️ The {verb} was refused: {exc}")
         return
     try:
         await call(prepared[0].update, lambda row: row.update(kind=kind))
-        kb_store = await asyncio.to_thread(get_knowledge_store)
 
         def _ensure_library() -> None:
             # The library exists once its crawl was admitted (KB-S09).
@@ -1011,6 +1038,8 @@ async def _kb_run_crawl(msg, store, manager, thread_id, lib_id: str, url: str, *
                 kb_store.create_library(lib_id, name or lib_id, seed_url=url)
             elif kind != "refresh":
                 kb_store.update_library(lib_id, seed_url=url)
+            if kind == "site" and max_pages is not None:
+                kb_store.set_crawl_page_limit(lib_id, prepared[3])
 
         await asyncio.to_thread(_ensure_library)
     except Exception as exc:
@@ -1028,9 +1057,10 @@ async def _kb_run_crawl(msg, store, manager, thread_id, lib_id: str, url: str, *
         await _send_model_reply(msg, store, manager, thread_id,
                                 _kb_outcome_text(lib_id, await _kb_crawl_outcome(job_id), verb))
 
-    from kazma_core.background import spawn_background as _spawn_kb
+    from kazma_core.web_acquire.crawl_jobs import run_in_background
 
-    _spawn_kb(_run(), name=f"kb-{verb}:{job_id}")
+    # The task holds the crawl's claim, even when it is cancelled before it runs.
+    run_in_background(prepared[0], _run(), name=f"kb-{verb}:{job_id}")
     await _send_model_reply(
         msg, store, manager, thread_id,
         f"🚀 Started the {verb} of `{url}` into library `{lib_id}` (background).\n"
@@ -1230,10 +1260,11 @@ async def _try_kb_command(
         except Exception as exc:
             await _reply(f"⚠️ Search failed: {exc}")
             return True
+        partial = _kb_partial_note(hits)
         if not hits:
-            await _reply(f"🔍 No hits in `{lib_id}` for: {query}")
+            await _reply(f"🔍 No hits in `{lib_id}` for: {query}" + partial)
             return True
-        lines = [f"🔍 `{lib_id}` — {len(hits)} hit(s) for `{query}`", ""]
+        lines = [f"🔍 `{lib_id}` — {len(hits)} hit(s) for `{query}`" + partial, ""]
         for i, h in enumerate(hits, start=1):
             lines.append(
                 f"[{i}] score={h.score:.4f} — {h.source_url}"
@@ -1273,9 +1304,7 @@ async def _try_kb_command(
         if not outcome["deleted"]:
             await _reply(f"⚠️ Library `{lib_id}` not found.")
             return True
-        await _reply(f"🗑️ Deleted library `{lib_id}`, its chunks, vectors and fetched pages"
-                     + (f"; {count_noun(outcome['documents'], 'document')} unindexed."
-                        if outcome["documents"] else "."))
+        await _reply(_kb_deleted_text(lib_id, outcome))
         return True
 
     # Unknown subcommand.
@@ -1555,7 +1584,7 @@ async def _try_documents_command(
             )
             context = data.get("prompt_context") or ""
             await _send_model_reply(
-                msg, store, manager, thread_id, context or "No matching chunks found."
+                msg, store, manager, thread_id, (context or "No matching chunks found.") + _kb_partial_note(data)
             )
         except Exception as exc:  # noqa: BLE001
             await _send_model_reply(msg, store, manager, thread_id, f"⚠️ {type(exc).__name__}")
@@ -2190,6 +2219,7 @@ async def _send_model_reply(
     manager: Any,
     thread_id: str,
     text: str,
+    *, review: tuple[str, str] | tuple[str, str, str] | None = None,
 ) -> bool:
     """Send a model command reply through the gateway; whether it was
     delivered (``GatewayManager.send``).
@@ -2207,7 +2237,14 @@ async def _send_model_reply(
         out_ctx["parse_mode"] = "HTML"
         out_text: str = md_to_tg_html(text)
     else:
-        out_ctx, out_text = ctx, text
+        out_ctx, out_text = dict(ctx), text
+    if review:
+        from kazma_gateway.adapters.markup import attach_markup, x_reply_markup
+
+        attach_markup(out_ctx, msg.platform, x_reply_markup(msg.platform, review[0], review[1], out_text,
+                                                                review[2] if len(review) == 3 else ""))
+    if msg.platform == "whatsapp" and msg.context_metadata.get("x_card_id"):
+        out_ctx["x_reply_to"] = msg.context_metadata["x_card_id"]
     return bool(await manager.send(OutboundMessage(
         target_id=_build_target_id(msg.platform, ctx),
         text=out_text,
@@ -2400,22 +2437,11 @@ async def _x_read_command(sub: str, cfg: Any, _send: Any) -> bool:
         if not rows:
             await _send("No summons recorded yet.")
             return True
-        lines = ["*Recent summons*\n"]
+        from kazma_core.x_api.review_card import presentation
+
         for r in rows:
-            mark = {
-                "posted": "✅", "awaiting_approval": "⏳",
-                "skipped": "⏭️", "failed": "❌",
-            }.get(r.status, "•")
-            lines.append(
-                f"{mark} `{r.summon_id}` {r.status}"
-                + (f" — {r.subject_id}" if r.subject_id else "")
-                + (f"\n   {r.reason[:120]}" if r.reason else "")
-                + (f"\n   {r.draft_text}" if r.draft_text else "")
-                + (f"\n   /x approve {r.summon_id} {r.approval_token}" if r.status == "awaiting_approval" else "")
-                + (f"\n   /x deny {r.summon_id} {r.approval_token}" if r.status == "awaiting_approval" else "")
-                + f"\n   /x delete {r.summon_id} {r.approval_token}"
-            )
-        await _send("\n".join(lines))
+            card, review = await asyncio.to_thread(presentation, r)
+            await _send(card, review=review)
         return True
 
     return False
@@ -2431,6 +2457,56 @@ def _x_draft(res: Any) -> str:
     """A held reply as ``/x retry`` and ``/x roast`` show it."""
     return (f"📝 *Draft* (subject: `{res.subject_id}`)\n\n{res.draft}{_x_notice(res)}\n\n"
             f"Post it: `/x approve {res.summon_id} {res.approval_token}`")
+
+
+async def _x_show_review(result: Any, send: Any) -> None:
+    from kazma_core.x_api.reply_store import get_reply_store
+    from kazma_core.x_api.review_card import presentation
+
+    def current():
+        return get_reply_store().get(result.summon_id)
+
+    rec = await asyncio.to_thread(current)
+    if rec is None or rec.approval_token != result.approval_token:
+        from kazma_core.x_api.governance import REVIEW_ACTIONS
+
+        await send(REVIEW_ACTIONS["stale"])
+        return
+    card, review = await asyncio.to_thread(presentation, rec)
+    await send(card, review=review)
+
+
+async def _x_press(msg: IncomingMessage, manager: Any, action: str, rest: str, send: Any) -> None:
+    """The slash dispatcher has checked the sender and bound the account."""
+    from kazma_core.x_api.governance import REVIEW_ACTIONS
+    from kazma_core.x_api.reply import approve_summon, deny_summon, retry_summon
+
+    fields = rest.split()
+    if len(fields) != 2:
+        await send(REVIEW_ACTIONS["stale"])
+        return
+    ident, revision = fields
+    if action == "clear":
+        result = await retry_summon(ident, approval_token=revision, actor=msg.sender_id, no_danger=True)
+        action = "retry"
+    else:
+        operation = {"approve": approve_summon, "deny": deny_summon, "retry": retry_summon}[action]
+        result = await operation(ident, approval_token=revision, actor=msg.sender_id)
+    if result.ok:
+        outcome = {"approve": "posted", "deny": "denied", "retry": "retry_done"}[action]
+        message = f"X · {ident} · {REVIEW_ACTIONS[outcome]} {result.url}".strip()
+    else:
+        message = result.reason or REVIEW_ACTIONS["stale"]
+    ctx = msg.context_metadata
+    target = str(ctx.get("channel_id") or ctx.get("chat_id") or "")
+    adapter = manager.adapter_named(msg.platform)
+    edited = False
+    if (result.ok or result.action == "safety_review") and hasattr(adapter, "plan_edit"):
+        edited = await adapter.plan_edit(target, ctx["x_card_id"], message)
+    if not edited:
+        await send(message)
+    if result.action == "awaiting_approval" and result.draft:
+        await _x_show_review(result, send)
 
 
 async def _try_x_command(
@@ -2474,8 +2550,8 @@ async def _try_x_command(
     sub = parts[1].lower() if len(parts) > 1 else ""
     rest = parts[2].strip() if len(parts) > 2 else ""
 
-    def _send(body: str):
-        return _send_model_reply(msg, store, manager, thread_id, body)
+    async def _send(body: str, *, review: tuple[str, str] | tuple[str, str, str] | None = None):
+        return await _send_model_reply(msg, store, manager, thread_id, body, review=review)
 
     if not sub or sub in ("help", "?"):
         await _send(
@@ -2483,7 +2559,7 @@ async def _try_x_command(
             "`/x roast <url> | <post text>` — draft a reply to that post\n"
             "`/x approve <summon_id> <revision>` — publish a held draft\n"
             "`/x deny <summon_id> <revision>` — discard a held draft\n"
-            "`/x retry <summon_id>` — re-run a skipped/failed summon\n"
+            "`/x retry <summon_id> <revision>` — re-run a skipped/failed summon\n"
             "`/x delete <summon_id> <revision>` — delete the posted reply on X (or drop the log row)\n"
             "`/x list` — recent summons\n"
             "`/x subjects` — declared subjects and views\n"
@@ -2520,6 +2596,9 @@ async def _try_x_command(
 
         cfg = await asyncio.to_thread(get_reply_config)
 
+        if msg.context_metadata.get("x_card_id") and sub in ("approve", "deny", "retry", "clear"):
+            await _x_press(msg, manager, sub, rest, _send)
+            return True
         if sub in ("subjects", "list"):
             return await _x_read_command(sub, cfg, _send)
 
@@ -2563,14 +2642,16 @@ async def _try_x_command(
             return True
 
         if sub == "retry":
-            if not rest:
-                await _send("Usage: `/x retry <summon_id>` (see `/x list`).")
+            if len(rest.split()) != 2:
+                await _send("Usage: `/x retry <summon_id> <revision>` (see `/x list`).")
                 return True
             from kazma_core.x_api.reply import retry_summon
 
-            res = await retry_summon(rest.split()[0], actor=f"{msg.platform}:{msg.sender_id}")
+            fields = rest.split()
+            res = await retry_summon(fields[0], actor=f"{msg.platform}:{msg.sender_id}",
+                                     approval_token=fields[1])
             if res.action == "awaiting_approval":
-                await _send(_x_draft(res))
+                await _x_show_review(res, _send)
             elif res.ok and res.action == "posted":
                 await _send(f"✅ Posted.\n{res.url or res.tweet_id}")
             else:
@@ -2578,16 +2659,14 @@ async def _try_x_command(
             return True
 
         if sub == "poll":
-            from kazma_core.x_api.mentions_fire import poll_once
+            from kazma_core.x_api.client import XApiError
+            from kazma_core.x_api.governance import REVIEW_ACTIONS
+            from kazma_core.x_api.mentions_fire import poll_once, poll_remedy
 
             try:
                 rows = await poll_once(cfg=cfg, ignore_cursor=True)
-            except Exception as exc:  # noqa: BLE001
-                await _send(
-                    f"❌ Poll failed: {exc}\n\n"
-                    "A 401/403 here usually means the X plan cannot read the "
-                    "mentions timeline (Free cannot)."
-                )
+            except XApiError as exc:
+                await _send(REVIEW_ACTIONS[poll_remedy(exc.status)])
                 return True
             if not rows:
                 await _send(
@@ -2671,7 +2750,7 @@ async def _try_x_command(
                 recipient_facts=who,
             )
             if res.action == "awaiting_approval":
-                await _send(_x_draft(res))
+                await _x_show_review(res, _send)
             elif res.action == "posted":
                 await _send(f"✅ Posted.\n{res.url}")
             else:

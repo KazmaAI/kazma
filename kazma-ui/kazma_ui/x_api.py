@@ -18,7 +18,7 @@ from kazma_core.errors import described_error, refused_sentence, validation_erro
 from kazma_core.settings_validation import SettingRejected
 from kazma_core.x_api.campaign import Campaign
 from kazma_core.x_api.editorial import NoteChoice
-from kazma_core.x_api.governance import Controls, PolicyConflict, save_policy
+from kazma_core.x_api.governance import RULES_VERSION, Controls, PolicyConflict, save_policy
 from kazma_core.x_api.passages import PassageChoice
 from pydantic import BaseModel, Field
 
@@ -194,6 +194,8 @@ def _status_payload() -> dict[str, Any]:
     ledger = get_ledger()
     day = ledger.count_since(time.time() - 86400)
     month = ledger.count_since(time.time() - 30 * 86400)
+    from kazma_core.x_api.capabilities import public_char_cap
+
     publication = get_publication_store().summary(tenant_id=_tenant_id(), account_id=cfg.account_id)
     policy = load_policy()
     day = max(day, publication["posts_today"])
@@ -218,7 +220,7 @@ def _status_payload() -> dict[str, Any]:
             "posts_today": day,
             "max_posts_per_month": cfg.max_posts_per_month,
             "posts_30d": month,
-            "max_chars": cfg.max_chars,
+            "max_chars": public_char_cap(cfg.max_chars),
             "max_mentions": cfg.max_mentions,
         },
         "always_hitl": True,
@@ -296,6 +298,7 @@ class _ControlUpdate(BaseModel):
     confirm_history_days: int | None = Field(default=None, strict=True)
     expected_revision: int = Field(ge=0, strict=True)
     controls: Controls
+    rules_version: str = Field(default="", max_length=64, strict=True)
     permission_account: str | None = Field(default=None, pattern=r"^[0-9]{0,20}$")
     disclosure_confirmed: bool = Field(default=False, strict=True)
 
@@ -303,13 +306,25 @@ class _ControlUpdate(BaseModel):
 @protected_router.put("/governance", dependencies=[Depends(_verify_same_origin)])
 def x_governance(body: _ControlUpdate) -> JSONResponse:
     try:
-        policy = save_policy(body.controls, expected_revision=body.expected_revision,
+        if body.permission_account and body.rules_version != RULES_VERSION:
+            raise PolicyConflict("Confirm the current X rules.")
+        from kazma_core.x_api.governance import load_policy
+
+        # A partial emergency pause must not reset the other controls.
+        previous = load_policy()
+        controls = Controls.model_validate({
+            **previous.model_dump(include=set(Controls.model_fields)),
+            **body.controls.model_dump(exclude_unset=True),
+        })
+        policy = save_policy(controls, expected_revision=body.expected_revision,
                              confirm_history_days=body.confirm_history_days,
                              permission_account=body.permission_account,
                              disclosure_confirmed=body.disclosure_confirmed)
     except PolicyConflict:
         return JSONResponse({"ok": False, "code": "conflict", "error": "Refresh X controls before saving."},
                             status_code=409)
+    except ValueError:
+        return JSONResponse({"ok": False, "code": "invalid", "error": "Check the X controls."}, status_code=422)
     except store_errors() as exc:
         logger.warning("Could not save X publishing controls", exc_info=True)
         return _safe_error(exc)
@@ -411,12 +426,13 @@ async def x_preview(body: XPreviewBody) -> JSONResponse:
         cap = await asyncio.to_thread(public_char_cap, cfg.max_chars)
         if body.split_numbering:
             try:
-                pieces = await asyncio.to_thread(split_thread, text, maximum=cap, numbering=body.split_numbering)
+                # A thread is made of short posts, whatever one post may hold.
+                pieces = await asyncio.to_thread(split_thread, text, maximum=min(cap, 280), numbering=body.split_numbering)
             except SplitRefused as exc:
                 return JSONResponse({"ok": False, "code": exc.code, "error": "Cannot split this text."}, status_code=422)
             except ValueError:
                 return JSONResponse({"ok": False, "code": "invalid_text", "error": "Cannot split this text."}, status_code=422)
-            return JSONResponse({"ok": True, "segments": pieces, "max_chars": cap})
+            return JSONResponse({"ok": True, "segments": pieces, "max_chars": min(cap, 280)})
         decision = await asyncio.to_thread(evaluate_post, text, cfg=cfg, reply_to_id=body.reply_to_id or "")
         from kazma_core.x_api.text_length import validate_text
 
@@ -768,19 +784,10 @@ def x_save_credentials(body: XCredentialsBody) -> JSONResponse:
             if not handle.startswith("@"):
                 handle = "@" + handle.lstrip("@")
             items.append(("connectors.x.handle", handle, "connectors"))
-        items.append(("connectors.x.enabled", bool(body.enabled), "connectors"))
-        if body.max_posts_per_day is not None:
-            items.append(
-                ("connectors.x.max_posts_per_day", int(body.max_posts_per_day), "connectors")
-            )
-        if body.max_posts_per_month is not None:
-            items.append(
-                (
-                    "connectors.x.max_posts_per_month",
-                    int(body.max_posts_per_month),
-                    "connectors",
-                )
-            )
+        if "enabled" in body.model_fields_set:
+            items.append(("connectors.x.enabled", bool(body.enabled), "connectors"))
+        if body.max_posts_per_day is not None or body.max_posts_per_month is not None:
+            return JSONResponse({"ok": False, "error": "Reload X settings to apply limits separately."}, status_code=409)
         if items:
             from kazma_core.x_api.ownership import x_config_key
 

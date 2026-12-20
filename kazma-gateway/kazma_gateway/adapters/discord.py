@@ -728,7 +728,7 @@ class DiscordAdapter(SenderGate, BaseAdapter):
         # otherwise answer the operator.
         from kazma_gateway.allowlists import press_keeps_card, press_needs_admin
 
-        if action.kind in ("hitl", "swarm", "run") and press_needs_admin(action.kind):
+        if action.kind in ("hitl", "swarm", "run", "xreply") and press_needs_admin(action.kind):
             from kazma_gateway.allowlists import is_gateway_admin
 
             if not await asyncio.to_thread(is_gateway_admin, f"discord:{_ia_user_id}", "discord"):
@@ -798,7 +798,7 @@ class DiscordAdapter(SenderGate, BaseAdapter):
             return
 
         # Graph HITL / personality / model pickers → synthetic slash into queue
-        if action.kind in ("hitl", "run", "personality", "model_provider", "model_select") and action.text:
+        if action.kind in ("hitl", "run", "xreply", "personality", "model_provider", "model_select") and action.text:
             try:
                 user = data.get("member", {}).get("user") or data.get("user") or {}
                 channel_id = str(data.get("channel_id") or "")
@@ -829,6 +829,8 @@ class DiscordAdapter(SenderGate, BaseAdapter):
                         "user_id": str(user.get("id", "")),
                         "username": user.get("username", ""),
                         "interaction": True,
+                        **({"x_card_id": str((data.get("message") or {}).get("id") or "")}
+                           if action.kind == "xreply" and not private_component else {}),
                         **({"native_reply_id": private_reply_id} if private_reply_id else {}),
                     },
                 )

@@ -67,6 +67,22 @@ class RetiredDefault:
 
 RETIRED_DEFAULTS: tuple[RetiredDefault, ...] = (
     RetiredDefault(
+        key="skills.path", removed=True, old=("kazma-skills/manifests/",), since="2026-12-18",
+        why="native skills load from the bundled native package at startup",
+    ),
+    RetiredDefault(
+        key="skills.auto_discover", removed=True, old=(True,), since="2026-12-18",
+        why="native skills load from the bundled native package at startup",
+    ),
+    RetiredDefault(
+        key="memory.consolidation.skip_adapter_if_auto_stored", removed=True, old=(True,), since="2026-12-18",
+        why="the V2 worker uses consolidation settings and its own extraction policy",
+    ),
+    RetiredDefault(
+        key="memory.consolidation.skip_llm_if_auto_stored", removed=True, old=(True,), since="2026-12-18",
+        why="the V2 worker uses consolidation settings and its own extraction policy",
+    ),
+    RetiredDefault(
         key="mcp.servers",
         old=([
             {
@@ -142,6 +158,15 @@ RETIRED_DEFAULTS: tuple[RetiredDefault, ...] = (
         old=("kazma", "litellm"),
         since="2026-11-08",
         why="read by nothing",
+    ),
+    RetiredDefault(
+        key="agent.version",
+        old=("0.22.2",),
+        since="2026-12-19",
+        why=(
+            "the version is the release's, not a setting: a stored value is the "
+            "shipped one of its day, and follows the release (0.23.0)"
+        ),
     ),
     RetiredDefault(
         key="agent.version",

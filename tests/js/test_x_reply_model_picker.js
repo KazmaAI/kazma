@@ -57,7 +57,7 @@ assert.strictEqual(saved.xReplyAIModelTyping(), true);
 assert.strictEqual(saved.xReply.ai.model, "custom-finetune");
 
 // The page: a select of the models with "Another model", and no datalist.
-const html = fs.readFileSync(path.join(__dirname, "../../kazma-ui/kazma_ui/templates/settings.html"), "utf8");
+const html = fs.readFileSync(path.join(__dirname, "../../kazma-ui/kazma_ui/templates/partials/x_settings.html"), "utf8");
 const start = html.indexOf('for="xr-ai-model"');
 const part = html.slice(start, html.indexOf("</div>", start));
 assert.ok(/<select id="xr-ai-model"/.test(part), "the models are a select");

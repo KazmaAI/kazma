@@ -18,6 +18,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from tests._x_world import seen_revision as _seen_revision
 from kazma_core.x_api import publication_service
 from kazma_core.x_api import reply as reply_mod
 from kazma_core.x_api.client import XApiError
@@ -104,7 +105,7 @@ async def test_an_automatic_reply_that_did_not_go_out_is_tried_again(auto, endin
 async def test_a_person_can_send_it_after_any_number_of_refusals(auto, ending, retries):
     asked = await _first(auto, ending)
     for left in range(retries, 0, -1):
-        assert (await reply_mod.retry_summon(asked)).action == "awaiting_approval"
+        assert (await reply_mod.retry_summon(asked, approval_token=_seen_revision(asked))).action == "awaiting_approval"
         if left > 1:
             auto.takes = [ENDINGS[ending]]
             assert (await approve(auto, asked)).action == "failed"
@@ -139,7 +140,7 @@ async def test_a_reply_held_by_the_controls_is_sent_once_they_are_lifted(auto, m
 async def test_one_that_may_have_gone_out_is_never_sent_again(auto, ending):
     asked = await _first(auto, ending)
     before = len(auto.posted)
-    again = await reply_mod.retry_summon(asked)
+    again = await reply_mod.retry_summon(asked, approval_token=_seen_revision(asked))
     assert not again.ok and "not retrying" in again.reason or "verify publication" in again.reason
     assert not (await approve(auto, asked)).ok
     assert not auto.store.release(asked)
@@ -155,7 +156,7 @@ async def test_the_publication_store_refuses_even_when_the_conversation_forgot(a
     with auto.store._connect() as conn:
         conn.execute("UPDATE x_replies SET status = 'failed', publish_outcome = 'not_sent', tweet_id = ''")
     conn.close()
-    assert (await reply_mod.retry_summon(asked)).action == "awaiting_approval"
+    assert (await reply_mod.retry_summon(asked, approval_token=_seen_revision(asked))).action == "awaiting_approval"
     refused = await approve(auto, asked)
     assert not refused.ok and len(auto.posted) == before
     assert auto.store.release(asked)
@@ -167,7 +168,7 @@ async def test_the_publication_store_refuses_even_when_the_conversation_forgot(a
 
 async def test_two_retries_and_two_approvals_at_once_send_one_reply(auto):
     asked = await _first(auto, "refused")
-    retried = await asyncio.gather(*(reply_mod.retry_summon(asked) for _ in range(2)))
+    retried = await asyncio.gather(*(reply_mod.retry_summon(asked, approval_token=_seen_revision(asked)) for _ in range(2)))
     assert sorted(result.action for result in retried) == ["awaiting_approval", "skipped"]
     sent = await asyncio.gather(approve(auto, asked), approve(auto, asked))
     assert sorted(result.ok for result in sent) == [False, True]
@@ -195,11 +196,11 @@ async def test_a_retry_while_the_first_attempt_is_on_its_way_waits_for_it(slow):
     asked = slow.say(at(10), "@KazmaAI please explain Harbor")
     first = asyncio.create_task(poll(slow))
     await asyncio.wait_for(slow.reached.wait(), 30)
-    assert "verify publication" in (await reply_mod.retry_summon(asked)).reason
+    assert "verify publication" in (await reply_mod.retry_summon(asked, approval_token=_seen_revision(asked))).reason
     assert not (await approve(slow, asked)).ok
     slow.answer.set()
     assert (await first)[0]["action"] == "posted"
-    assert "already posted" in (await reply_mod.retry_summon(asked)).reason and len(slow.posted) == 1
+    assert "already posted" in (await reply_mod.retry_summon(asked, approval_token=_seen_revision(asked))).reason and len(slow.posted) == 1
 
 
 async def test_an_answer_after_the_first_attempt_was_given_up_counts_once(slow):
@@ -208,11 +209,11 @@ async def test_an_answer_after_the_first_attempt_was_given_up_counts_once(slow):
     first = asyncio.create_task(poll(slow))
     await asyncio.wait_for(slow.reached.wait(), 30)
     assert get_publication_store().recover(now=time.time() + 3600) == 1
-    assert "verify publication" in (await reply_mod.retry_summon(asked)).reason
+    assert "verify publication" in (await reply_mod.retry_summon(asked, approval_token=_seen_revision(asked))).reason
     slow.answer.set()
     assert (await first)[0]["action"] == "posted"
     assert slow.store.get(asked).status == "posted" and len(slow.posted) == 1
-    assert "already posted" in (await reply_mod.retry_summon(asked)).reason
+    assert "already posted" in (await reply_mod.retry_summon(asked, approval_token=_seen_revision(asked))).reason
 
 
 async def test_a_lost_answer_found_later_settles_the_mention(auto):
@@ -224,7 +225,7 @@ async def test_a_lost_answer_found_later_settles_the_mention(auto):
     await asyncio.to_thread(publication_service._project_pending)
     stored = auto.store.get(asked)
     assert (stored.status, stored.tweet_id) == ("posted", "9001")
-    assert "already posted" in (await reply_mod.retry_summon(asked)).reason and auto.posted == []
+    assert "already posted" in (await reply_mod.retry_summon(asked, approval_token=_seen_revision(asked))).reason and auto.posted == []
 
 
 # ── a reply that cites an old source ──────────────────────────────────────

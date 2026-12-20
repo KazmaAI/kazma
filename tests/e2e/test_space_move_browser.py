@@ -13,6 +13,7 @@ The rules are held by ``tests/test_space_bundle_round_trip.py``.
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import os
 from pathlib import Path
 
@@ -21,7 +22,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
-from tests.e2e.test_people_page_browser import _modal_action, _settings_loaded, _soft_nav, _t  # noqa: E402
+from tests.e2e.test_people_page_browser import _modal_action, _settings_loaded, _t  # noqa: E402
 
 PASSWORD = "the-family-move-password"
 
@@ -67,7 +68,7 @@ def test_the_owner_moves_a_space_and_the_admin_brings_it_in(lang):
             # owner "Move this space".
             pg.goto(f"{h.base}/chat?space={space}", wait_until="domcontentloaded")
             pg.wait_for_function("(s) => window.kazmaSpace && window.kazmaSpace.id === s", arg=space, timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             pg.locator(".settings-tab", has_text=_t("settings.tab_space_data", lang)).click()
             move = pg.locator("#space-data-move")
@@ -108,7 +109,7 @@ def test_the_owner_moves_a_space_and_the_admin_brings_it_in(lang):
             # People -> Shared spaces: bring it in.
             pg.goto(f"{h.base}/chat?space=default", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             form = pg.locator("#people-bring-in")

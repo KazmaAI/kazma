@@ -74,7 +74,12 @@ def _blank_after_load(pg, harness: Harness, href: str) -> int:
 
 
 def _blank_after_sidebar(pg, href: str) -> int:
-    pg.evaluate("(href) => document.querySelector('.sidebar .nav-links a[href=\"' + href + '\"]').click()", href)
+    if href == "/settings":
+        from tests.e2e._shell_navigation import open_settings
+
+        open_settings(pg)
+    else:
+        pg.evaluate("(href) => document.querySelector('.sidebar .nav-links a[href=\"' + href + '\"]').click()", href)
     pg.wait_for_function("(p) => location.pathname === p", arg=href, timeout=20000)
     pg.wait_for_function("() => !document.body.classList.contains('kazma-soft-nav')", timeout=20000)
     pg.wait_for_timeout(1200)

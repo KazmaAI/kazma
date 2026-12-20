@@ -54,7 +54,8 @@ async function main() {
     assert.equal(JSON.stringify(editor.form), original);
   }
   editor.invalidField({ target: { id: 'xd-followers', validationMessage: 'Must be at least zero' } });
-  assert.match(editor.error, /Must be at least zero/);
+  assert.match(editor.error, /x_dataset.follower_range/);
+  assert.doesNotMatch(editor.error, /Must be at least zero/);
   assert.equal(editor.dirty, true);
 
   let toast;

@@ -193,7 +193,7 @@ async def test_x_post_blocked_when_disabled(monkeypatch: pytest.MonkeyPatch) -> 
 
 def test_settings_tab_and_api_wired() -> None:
     root = Path(__file__).resolve().parents[1]
-    html = (root / "kazma-ui" / "kazma_ui" / "templates" / "settings.html").read_text(encoding="utf-8")
+    html = (root / "kazma-ui" / "kazma_ui" / "templates" / "partials" / "x_settings.html").read_text(encoding="utf-8")
     js = (root / "kazma-ui" / "kazma_ui" / "static" / "js" / "settings_integrations.js").read_text(encoding="utf-8")
     app = (root / "kazma-ui" / "kazma_ui" / "app.py").read_text(encoding="utf-8")
     assert 'tab === \'x\'' in html or 'tab === "x"' in html

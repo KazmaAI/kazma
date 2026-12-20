@@ -321,6 +321,7 @@ async def test_poll_once_uses_search_and_skips_the_walk(monkeypatch, _store):
         def can_post(self):
             return True
         credentials = XCredentials("k", "s", "t", "ts")
+        verified_username = "KazmaAI"
 
     page = _page()
 
@@ -350,3 +351,10 @@ async def test_poll_once_uses_search_and_skips_the_walk(monkeypatch, _store):
     assert rows and rows[0]["action"] == "awaiting_approval"
     assert seen["parent"] == ROOT
     assert ROOT in seen["transcript"]
+
+
+@pytest.fixture(autouse=True)
+def _incoming_model(monkeypatch):
+    from tests._x_world import recorded_safe
+
+    monkeypatch.setattr("kazma_core.x_api.verification._judge_source", recorded_safe)

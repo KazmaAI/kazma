@@ -219,7 +219,8 @@ STORES: dict[str, Store] = {
         ambiguous_name=True),
     "knowledge.db": Store(
         "the Knowledge Library: libraries, chunks and their keyword index "
-        "(in settings.db until 2026-10-14, Knowledge audit KB-E10)", "bundle"),
+        "(in settings.db until 2026-10-14, Knowledge audit KB-E10), and the closures "
+        "to new documents of the libraries being deleted", "bundle"),
     "rbac.db": Store("roles and permissions", "bundle"),
     "audit.db": Store("the audit log", "bundle", ambiguous_name=True),
     "security_audit.db": Store(
@@ -381,7 +382,9 @@ RETENTION: dict[str, str] = {
                      "old are removed (read_only_mode.drain_inbox)",
     "vault.db": "kept: the install's secrets, until removed",
     "settings.db": "kept: the settings",
-    "knowledge.db": "kept: the libraries, until the owner deletes one (a 1 GiB quota)",
+    "knowledge.db": "kept: the libraries, until the owner deletes one (a 1 GiB quota); a delete's "
+                    "closure to new documents goes with the library's rows, or when the delete stops, "
+                    "or once its process is provably gone (at open and at the next publication)",
     "rbac.db": "kept: roles and permissions",
     "audit.db": "kept: the audit log",
     "security_audit.db": "kept: retired, written by nothing",
@@ -493,6 +496,17 @@ DATA_DIR_ENTRIES: dict[str, DataDirEntry] = {
     "document-store": DataDirEntry(
         "the document platform's content-addressed files", "documents",
         reason="carried with the document store export, beside documents.db"),
+    # Beside the document store's root, never in it (documents.backup_pg,
+    # recheck 9 R9-1): one restore of the root at a time, and what it made.
+    ".document-store.restore-lock": DataDirEntry(
+        "the OS lock a document restore holds on the document store's folder while it runs", "machine",
+        reason="an OS lock belongs to the process holding it; a copy of the file holds nothing",
+        backed_up=False),
+    ".document-store.restore-journal.json": DataDirEntry(
+        "what a document restore that did not finish made, in the document store and its database, "
+        "for the next restore to take out", "machine",
+        reason="it names this machine's restore target; anywhere else it undoes nothing (the database "
+               "it names is not there)", backed_up=False),
     "vector_memory": DataDirEntry(
         "the Knowledge Library's vectors", "rebuilt",
         reason="the knowledge vector repair sweep re-embeds every chunk"),
@@ -533,6 +547,13 @@ DATA_DIR_ENTRIES: dict[str, DataDirEntry] = {
         "this install's identity", "machine",
         reason="two installs must never share one: shared-store peers and the "
                "memory mirror tell installs apart by it"),
+    "restored_from_backup.json": DataDirEntry(
+        "a restore's note to the restored install's next start: pause X until its account is tested "
+        "again, and void an owner override accepted before the restore (backup.restore_marker)", "machine",
+        reason="each universal backup writes a fresh one into its own assets and kazma restore postgres "
+               "into this data folder; the next start removes it, and a copy of a waiting one would "
+               "pause a later install for a restore that never happened there",
+        backed_up=False, config=True),
     "outage_pages.json": DataDirEntry(
         "outage pages this process still owes a recovery note "
         "(observability/outage_pages.py)", "machine",
@@ -885,7 +906,8 @@ SPACE_RULES: dict[str, SpaceRule] = {
         today="whole"),
     "knowledge.db": SpaceRule(
         "row",
-        why="a chunk belongs to its library, and the library carries the space id",
+        why="a chunk belongs to its library, and the library carries the space id; a delete's "
+            "closure to new documents is ids, a time and the process holding it",
         content={
             "knowledge_libraries": ("name", "description", "seed_url"),
             "knowledge_chunks": (
@@ -992,6 +1014,9 @@ SPACE_RULES: dict[str, SpaceRule] = {
     # (documents.storage, S1-12). Before, every tenant's files are in the
     # root, one tree, as before Spaces.
     "document-store": SpaceRule("folder", today="whole"),
+    ".document-store.restore-lock": _install("the document restore's lock: an empty file"),
+    ".document-store.restore-journal.json": _install(
+        "what an unfinished document restore made: table names, file paths and the run's id"),
     "vector_memory": SpaceRule(
         "derived", why="the Knowledge Library's vectors, split as the libraries are",
         today="apart"),
@@ -1010,6 +1035,8 @@ SPACE_RULES: dict[str, SpaceRule] = {
     "install_id": _install("the install's identity"),
     "tool_integrity.json": _install("the machine's record of its tool integrity labels"),
     "outage_pages.json": _install("the install's own outage pages"),
+    "restored_from_backup.json": _install("a restore's note to the install's next start: when and what "
+                                          "was restored, no space's content"),
     "pg_tables_seen.json": _install("the install's own Postgres tables"),
     "space_doors.json": _install("function names and counts of the install's own code: no space's content"),
     "second_lock.json": _install("whether the install's second lock is armed, and why not: no space's content"),

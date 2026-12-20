@@ -8,11 +8,22 @@
             <option value="ar">{{ t('settings.xt.style_ar') }}</option>
             <option value="bilingual">{{ t('settings.xt.style_bilingual') }}</option>
         </select>
-    </div>
+        {% if model == 'xCardStyle(s)' %}
+        <button class="btn btn-sm btn-secondary" type="button" x-show="Object.hasOwn(s.reply_style,'language')"
+                @click="delete s.reply_style.language">{{ t('settings.xt.inherit') }}</button>
+        <small x-show="!Object.hasOwn(s.reply_style,'language')">{{ t('settings.xt.inherited') }}</small>
+        {% endif %}
+</div>
     <div class="form-group">
         <label :for="{{ prefix }} + '-dialect'">{{ t('settings.xt.style_dialect') }}</label>
-        <input :id="{{ prefix }} + '-dialect'" class="form-input" x-model="{{ model }}.dialect" maxlength="120" dir="auto" autocomplete="off">
-    </div>
+        <input :id="{{ prefix }} + '-dialect'" class="form-input" x-model="{{ model }}.dialect" maxlength="120" dir="auto" autocomplete="off"
+               {% if model == 'xCardStyle(s)' %}@change="if (!s.reply_style.dialect) delete s.reply_style.dialect"{% else %}placeholder="{{ t('settings.xt.dialect_match') }}"{% endif %}>
+        {% if model == 'xCardStyle(s)' %}
+        <button class="btn btn-sm btn-secondary" type="button" x-show="Object.hasOwn(s.reply_style,'dialect')"
+                @click="delete s.reply_style.dialect">{{ t('settings.xt.inherit') }}</button>
+        <small x-show="!Object.hasOwn(s.reply_style,'dialect')">{{ t('settings.xt.inherited') }}</small>
+        {% endif %}
+</div>
     <div class="form-group">
         <label :for="{{ prefix }} + '-slang'">{{ t('settings.xt.style_slang') }}</label>
         <select :id="{{ prefix }} + '-slang'" class="form-select" x-model="{{ model }}.slang">
@@ -20,21 +31,36 @@
             <option value="natural">{{ t('settings.xt.style_natural') }}</option>
             <option value="strong">{{ t('settings.xt.style_strong') }}</option>
         </select>
-    </div>
+        {% if model == 'xCardStyle(s)' %}
+        <button class="btn btn-sm btn-secondary" type="button" x-show="Object.hasOwn(s.reply_style,'slang')"
+                @click="delete s.reply_style.slang">{{ t('settings.xt.inherit') }}</button>
+        <small x-show="!Object.hasOwn(s.reply_style,'slang')">{{ t('settings.xt.inherited') }}</small>
+        {% endif %}
+</div>
     <div class="form-group">
         <label :for="{{ prefix }} + '-length'">{{ t('settings.xt.style_length') }}</label>
-        <select :id="{{ prefix }} + '-length'" class="form-select" x-model="{{ model }}.length">
+        <select :id="{{ prefix }} + '-length'" class="form-select" x-model="{{ model }}.length" {% if model == 'xCardStyle(s)' %}:disabled="!!xReply.reply_style.length_for_all"{% endif %}>
             <option value="short">{{ t('settings.xt.style_short') }}</option>
             <option value="standard">{{ t('settings.xt.style_standard') }}</option>
             <option value="full">{{ t('settings.xt.style_full') }}</option>
         </select>
-    </div>
+        {% if model == 'xCardStyle(s)' %}
+        <button class="btn btn-sm btn-secondary" type="button" x-show="Object.hasOwn(s.reply_style,'length')"
+                @click="delete s.reply_style.length">{{ t('settings.xt.inherit') }}</button>
+        <small x-show="!Object.hasOwn(s.reply_style,'length')">{{ t('settings.xt.inherited') }}</small>
+        {% endif %}
+</div>
 </div>
 <label class="checkbox-label" :for="{{ prefix }} + '-uncensored'">
     <input :id="{{ prefix }} + '-uncensored'" type="checkbox" x-model="{{ model }}.allow_uncensored_language"
            @change="if (!{{ model }}.allow_uncensored_language) {{ model }}.profanity = 'none'">
     {{ t('settings.xt.allow_uncensored_language') }}
-</label>
+</label>    {% if model == 'xCardStyle(s)' %}
+        <button class="btn btn-sm btn-secondary" type="button" x-show="Object.hasOwn(s.reply_style,'allow_uncensored_language')"
+                @click="delete s.reply_style.allow_uncensored_language">{{ t('settings.xt.inherit') }}</button>
+        <small x-show="!Object.hasOwn(s.reply_style,'allow_uncensored_language')">{{ t('settings.xt.inherited') }}</small>
+        {% endif %}
+
 <p class="form-hint">{{ t('settings.xt.uncensored_hint') }}</p>
 <div class="form-group" x-show="{{ model }}.allow_uncensored_language" x-cloak>
     <label :for="{{ prefix }} + '-profanity'">{{ t('settings.xt.style_profanity') }}</label>
@@ -43,5 +69,10 @@
         <option value="mild">{{ t('settings.xt.style_mild') }}</option>
         <option value="strong">{{ t('settings.xt.style_strong') }}</option>
     </select>
+    {% if model == 'xCardStyle(s)' %}
+        <button class="btn btn-sm btn-secondary" type="button" x-show="Object.hasOwn(s.reply_style,'profanity')"
+                @click="delete s.reply_style.profanity">{{ t('settings.xt.inherit') }}</button>
+        <small x-show="!Object.hasOwn(s.reply_style,'profanity')">{{ t('settings.xt.inherited') }}</small>
+        {% endif %}
 </div>
 {% endmacro %}

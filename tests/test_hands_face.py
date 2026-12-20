@@ -83,7 +83,9 @@ def test_sidebar_leads_with_the_work_surfaces() -> None:
     assert "<details" not in source
     # The menu is drawn from its catalog (kazma_ui/nav_menu.py): the default
     # menu, as a page draws it.
-    nav = nav_chunk(rendered_sidebar())
-    for href in ("/chat", "/settings", "/dashboard"):
+    drawn = rendered_sidebar()
+    nav = nav_chunk(drawn)
+    assert 'id="view-settings"' in drawn
+    for href in ("/chat", "/dashboard"):
         assert f'href="{href}"' in nav
     assert nav.index('href="/chat"') < nav.index('href="/dashboard"')
