@@ -37,7 +37,7 @@ def test_file_controls_have_localized_labels():
     assert "x-file-picker" in (TEMPLATES / "x_studio.html").read_text("utf8")
 
 def test_working_day_fixture():
-    from tests.e2e.test_x_one_menu import workday
+    from tests._x_workday import workday
 
     data = workday("en")
     assert len(data["subjects"]) == 5

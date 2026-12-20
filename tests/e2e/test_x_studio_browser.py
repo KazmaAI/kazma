@@ -375,3 +375,11 @@ def test_composer_survives_reload_and_mobile_bilingual_layout():
                     context.close()
         finally:
             browser.close()
+
+
+# The settings' own saves. The cases are in their own module, run
+# here with this file's browser job.
+from tests.e2e._x_editor_matrix_browser_cases import (  # noqa: E402,F401
+    test_x_editor_matrix,
+    test_x_guided_limit_round_trip,
+)

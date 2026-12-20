@@ -26,6 +26,10 @@ NAV = TEMPLATES / "components" / "settings_nav.html"
 PAGE = TEMPLATES / "settings.html"
 CORE = ROOT / "kazma-ui" / "kazma_ui" / "static" / "js" / "settings_core.js"
 
+#: A button whose settings are on another page: no panel here, and the script
+#: goes to that page (the owner, 2026-12-20: one side menu for the X settings).
+ELSEWHERE = {"x": "/x?tab=settings"}
+
 
 def _panels(page: str) -> set[str]:
     """The tabs settings.html draws a panel for."""
@@ -70,7 +74,13 @@ def _problems(page: str, nav: str, core: str) -> list[str]:
         if len(placed.get(tab, [])) != 1:
             problems.append(f"{tab}: in {placed.get(tab, [])} -- a panel needs exactly one button")
     for tab in placed:
-        if tab not in _panels(page):
+        if tab in ELSEWHERE:
+            if tab in _panels(page):
+                problems.append(f"{tab} has a panel here and is declared elsewhere")
+            opens = core[core.find(f"if (newTab === '{tab}') {{"):][:900] if f"if (newTab === '{tab}') {{" in core else ""
+            if ELSEWHERE[tab] not in opens:
+                problems.append(f"{tab} opens no page: {ELSEWHERE[tab]} is not where its button goes")
+        elif tab not in _panels(page):
             problems.append(f"{tab} has a button but no panel")
     return problems
 
@@ -112,3 +122,13 @@ def test_negative_control_a_button_in_the_wrong_area_is_found() -> None:
     assert planted != nav
     found = _problems(page, planted, core)
     assert any("account is listed under interface" in p for p in found), found
+
+
+def test_negative_control_a_button_that_opens_nothing_is_found() -> None:
+    page, nav, core = (p.read_text(encoding="utf-8") for p in (PAGE, NAV, CORE))
+    # X's button no longer goes to the X Agent, or its old panel is back.
+    lost = core.replace(ELSEWHERE["x"], "/nowhere")
+    assert lost != core
+    assert any(p.startswith("x opens no page") for p in _problems(page, nav, lost))
+    twice = page + """<div x-show="tab === 'x'" x-cloak></div>"""
+    assert any(p.startswith("x has a panel here") for p in _problems(twice, nav, core))

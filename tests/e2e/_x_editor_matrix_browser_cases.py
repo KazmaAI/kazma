@@ -1,3 +1,7 @@
+"""Every X settings group: change, save, reload and read again.
+Run from ``tests/e2e/test_x_studio_browser.py``, which the browser CI job names.
+"""
+
 from __future__ import annotations
 
 import pytest

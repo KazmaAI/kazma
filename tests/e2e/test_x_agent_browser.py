@@ -74,3 +74,10 @@ def test_pause_and_resume_in_arabic_and_english():
                 assert page.get_by_label(TRANSLATIONS["x_studio.quiet_start"][language]).input_value() == "23:00"
                 assert not page_problems(page, "/x", errors)
                 context.close()
+
+
+# The settings tab and its one side menu. The cases are in their own module, run
+# here with this file's browser job.
+from tests.e2e._x_one_menu_browser_cases import (  # noqa: E402,F401
+    test_x_one_menu,
+)
