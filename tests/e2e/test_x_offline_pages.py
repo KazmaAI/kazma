@@ -293,7 +293,7 @@ def test_job_switch_preserves_limits_and_cannot_activate_auto_on_save():
                         writes.push(body);
                         jobs = body.job_review;
                     }
-                    return {ok:true,json:async () => ({ok:true,subjects:[],settings_revision:3+writes.length,
+                    return {ok:true,json:async () => ({...(opts?.body ? JSON.parse(opts.body) : {}),ok:true,subjects:[],settings_revision:3+writes.length,
                         mode:'draft',jobs,editorial:{account:'123',notes:[]}})};
                 };
                 vm.xSetupStep = '';
@@ -380,7 +380,7 @@ def test_notes_require_an_unchanged_review_before_save():
                     if (url !== '/api/x/reply') return original(url,opts);
                     const notes = opts?.body ? JSON.parse(opts.body).editorial_review.notes : [];
                     if (opts?.body) writes.push(JSON.parse(opts.body));
-                    return {ok:true,json:async () => ({ok:true,subjects:[],settings_revision:3+writes.length,
+                    return {ok:true,json:async () => ({...(opts?.body ? JSON.parse(opts.body) : {}),ok:true,subjects:[],settings_revision:3+writes.length,
                         editorial:{account:'123',notes}})};
                 };
                 vm.xSetupStep = '';
@@ -798,11 +798,11 @@ def test_auto_says_why_it_is_greyed_and_a_refused_save_reads_in_words():
             link = held.get_by_role("link", name=t("settings.xt.qualification_link", language), exact=True)
             assert link.get_attribute("href") == "/x?tab=datasets"
             # Choosing a job greys auto until the change is saved, and says so.
-            page.locator(".xr-back").click()
-            page.locator(".xr-list button").nth(4).click()
+            page.locator(".xr-list > button[aria-expanded=true]").click()
+            page.locator(".xr-list > button").nth(4).click()
             page.locator("#xr-active-job").select_option("support")
-            page.locator(".xr-back").click()
-            page.locator(".xr-list button").nth(0).click()
+            page.locator(".xr-list > button[aria-expanded=true]").click()
+            page.locator(".xr-list > button").nth(0).click()
             why.wait_for()
             assert auto.is_disabled()
             assert why.locator("span").text_content() == t("settings.xt.auto_block.job_changed", language)

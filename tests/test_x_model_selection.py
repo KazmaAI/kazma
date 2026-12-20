@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._x_settings_form import form
+
 
 @pytest.fixture
 def registry(monkeypatch):
@@ -230,10 +232,10 @@ def test_settings_model_round_trip_preserves_override_for_legacy_clients(monkeyp
     })
     with TestClient(app) as client:
         headers = {"X-Requested-With": "XMLHttpRequest"}
-        response = client.put("/api/x/reply", json={"ai": selection}, headers=headers)
+        response = client.put("/api/x/reply", json=form(0, ai=selection), headers=headers)
         assert response.status_code == 200, response.text
         assert response.json()["ai"] == selection
-        response = client.put("/api/x/reply", json={}, headers=headers)
+        response = client.put("/api/x/reply", json=form(1), headers=headers)
         assert response.status_code == 200, response.text
         assert client.get("/api/x/reply").json()["ai"] == selection
     assert get_config_store().get("connectors.x.ai") == selection
@@ -250,7 +252,7 @@ def test_invalid_model_save_is_atomic(monkeypatch):
     app = FastAPI()
     app.include_router(protected_router)
     with TestClient(app) as client:
-        response = client.put("/api/x/reply", json={
+        response = client.put("/api/x/reply", json={**form(),
             "mode": "off", "ai": {"selection": "specific", "provider": "unknown", "model": "m"},
         }, headers={"X-Requested-With": "XMLHttpRequest"})
     assert response.status_code == 400

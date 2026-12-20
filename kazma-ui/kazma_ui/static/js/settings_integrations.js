@@ -1104,11 +1104,25 @@
             }
         },
 
-        async xBackToList() {
-            if (this._xLeave && !await this._xLeave()) return;
-            const previous = this.xSection;
-            this.xSelectSection('');
-            this.$nextTick(() => document.querySelector('.xr-list [data-section="' + previous + '"]')?.focus());
+        xPositionGroup(name) {
+            const button = document.getElementById('xr-open-' + name);
+            const panel = document.getElementById('xr-panel');
+            if (!button || !panel || button.nextElementSibling === panel) return;
+            // Keep tab order identical to the visible order without recreating the editor.
+            root.Alpine.mutateDom(() => button.after(panel));
+        },
+
+        xToggleGroup(name, button) {
+            const top = button.getBoundingClientRect().top;
+            this.xSelectSection(name === this.xSection ? '' : name);
+            this.$nextTick(() => {
+                let scroller = button.parentElement;
+                while (scroller && !['auto','scroll'].includes(getComputedStyle(scroller).overflowY))
+                    scroller = scroller.parentElement;
+                scroller ||= document.scrollingElement;
+                scroller.scrollTop += button.getBoundingClientRect().top - top;
+                button.scrollIntoView({block:'nearest', behavior:'instant'});
+            });
         },
 
         xSectionDirty(name) {
@@ -1118,13 +1132,20 @@
             const before = JSON.parse(this.xReplySavedSignature), now = JSON.parse(this.xReplySettingsSnapshot());
             const groups = {subjects:['subjects','references','editorial'], voice:['ai'], job:['jobs','summoners']};
             const fields = {mode:['mode','enabled','stance_check'], voice:['reply_style','post_length'],
-                subjects:['use_knowledge','knowledge_library'], limits:Object.keys(this.xLimitFields()),
+                subjects:['use_knowledge','knowledge_library'], limits:this.xLimitKeys(),
                 job:['trigger','summoners','summoner_policy','allow_emoji_mood','unmatched','open_thread_marker','close_thread_marker']};
             return (groups[name] || []).some(k => JSON.stringify(before[k]) !== JSON.stringify(now[k])) ||
                 (fields[name] || []).some(k => JSON.stringify(before.values[k]) !== JSON.stringify(now.values[k]));
         },
 
+        xSubjectAutomatic(card) {
+            const ready = this.xReply.readiness;
+            return !!(ready?.automatic && card.allow_draft && (card.allow_auto || this.xReply.auto_owner_override)
+                && !card._newCard && !ready.subjects?.some(row => row.subject === (card.target || card.id)));
+        },
+
         xSectionSummary(name) {
+            const count = (k,n) => root.kazmaCount('settings.xt.' + k, Number(n) || 0);
             const word = k => root.t('settings.xt.' + k);
             const r = this.xReply, s = this.xStatus;
             const state = ['account','publishing'].includes(name) ? this.xStatusLoaded : this.xReplyLoaded;
@@ -1132,10 +1153,10 @@
             switch (name) {
                 case 'mode': return [word(r.mode), word(r.owner_override?.unrestricted ? 'unrestricted' :
                     r.owner_override?.active ? 'owner' : 'normal')].join(' · ');
-                case 'limits': return [word('daily') + ' ' + r.max_replies_per_day,
-                    word('posts') + ' ' + r.max_posts_per_day, word('month_total') + ' ' + r.max_posts_per_month].join(' · ');
-                case 'subjects': return [word('subjects') + ' ' + r.subjects.length,
-                    word('allowed_auto') + ' ' + r.subjects.filter(card => card.allow_auto).length].join(' · ');
+                case 'limits': return [count('replies_day', r.max_replies_per_day),
+                    count('posts_day', r.max_posts_per_day), count('posts_month', r.max_posts_per_month)].join(' · ');
+                case 'subjects': return [count('subjects_count', r.subjects.length),
+                    count('automatic_count', r.subjects.filter(card => this.xSubjectAutomatic(card)).length)].join(' · ');
                 case 'voice': return [word('style_' + r.reply_style.language), word('style_' + r.reply_style.length)].join(' · ');
                 case 'job': return [word('job_' + (this.xJobActive || 'legacy')),
                     word(r.summoner_policy === 'allowlist' ? 'listed' : 'everyone')].join(' · ');
@@ -1208,14 +1229,7 @@
 
         xFocus(id) {
             const dest = this.xDestination(id);
-            if (id !== 'xr-section-title' && dest && !this.xSetupStep && !this.xSubjectsOnly) this.xSection = dest;
-            if (id === 'xr-section-title') {
-                const button = document.activeElement;
-                this.$nextTick(() => {
-                    if (button === document.activeElement) document.getElementById(id)?.focus({preventScroll:true});
-                });
-                return;
-            }
+            if (dest && !this.xSetupStep && !this.xSubjectsOnly) this.xSection = dest;
             const match = /^xr-[a-z-]+-(\d+)(?:-[a-z-]+)?$/.exec(id);
             if (match && this.xSection === 'subjects') {
                 this.xReplyOpen = Number(match[1]);
@@ -1241,9 +1255,9 @@
             else url.searchParams.delete('section');
             url.searchParams.delete('setup');
             url.hash = '';
-            if (root.kazmaPushPanel) root.kazmaPushPanel(url);
+            if (root.kazmaReplacePanel) root.kazmaReplacePanel(url);
             else root.history.replaceState(root.history.state, '', url);
-            if (name) this.xFocus('xr-section-title');
+
         },
 
         xSetupVisit(step) {
@@ -1591,7 +1605,7 @@
                     }),
                 });
                 const data = await resp.json().catch(function () { return {}; });
-                if (!resp.ok || data.ok === false) {
+                if (!resp.ok || !data.ok || !data.saved || data.enabled !== this.xForm.enabled) {
                     showToast(window.kazmaErrorText(data, _k('settings.int.save_failed_2', 'Save failed')), 'error');
                     return;
                 }
@@ -1711,8 +1725,8 @@
             this.xEditorial.push({id:root.kazmaRandomId(),kind:'fact',title:'',text:'',day,through});
         },
 
-        async loadXReply() {
-            if (this.xReplyHasChanges() && !await this._xLeave()) return;
+        async loadXReply(undo = false) {
+            if (!undo && this.xReplyHasChanges() && !await this._xLeave()) return;
             this.xReplyLoading = true;
             try {
                 const data = await this._fetch('/api/x/reply');
@@ -1930,6 +1944,12 @@
         // error this is only the lead-in; the errors themselves are the
         // server's diagnostics, shown beside it as they are.
         xReplyLiveReason() {
+            const state = this.xReply.readiness;
+            if (state) {
+                if (state.mode !== 'auto') return root.t('settings.xt.' + state.mode);
+                if (state.automatic) return root.t('settings.xt.ready');
+                return root.t(state.stops?.[0]?.key || 'settings.xt.auto_saved_held');
+            }
             const values = this.xReply.live_reason_values || {};
             const mode = values.mode === 'auto'
                 ? _k('settings.xt.mode_name.auto', 'auto')
@@ -2008,23 +2028,8 @@
         },
 
         xChangedLabels() {
-            if (!this.xReplySavedSignature) return '';
-            const before = JSON.parse(this.xReplySavedSignature), now = JSON.parse(this.xReplySettingsSnapshot());
-            const names = { mode:'mode', enabled:'mode', max_replies_per_day:'max_day',
-                max_replies_per_target_per_day:'max_account', cooldown_per_thread_s:'cooldown',
-                min_target_followers:'min_followers', poll_interval_s:'poll', trigger:'trigger',
-                reply_style:'style_title', post_length:'post_length', subjects:'subjects',
-                ai:'model_section', jobs:'job_active', references:'references', editorial:'references' };
-            const changed = new Set();
-            for (const group of [now, now.values]) {
-                const old = group === now ? before : before.values;
-                for (const [k,v] of Object.entries(group)) {
-                    if (k === 'values' || JSON.stringify(old[k]) === JSON.stringify(v)) continue;
-                    changed.add(root.t(k === 'max_posts_per_day' ? 'settings.x_max_day' :
-                        k === 'max_posts_per_month' ? 'settings.x_max_month' : 'settings.xt.' + (names[k] || 'who')));
-                }
-            }
-            return [...changed].join(' · ');
+            return ['mode','limits','subjects','voice','job'].filter(k => this.xSectionDirty(k))
+                .map(k => root.t('settings.xt.editor_' + k)).join(' · ');
         },
 
         xReplyHasChanges() {
@@ -2234,7 +2239,7 @@
                     showToast(root.t('settings.xt.preview_changed'), 'warning');
                     return;
                 }
-                this.xReply.settings_revision = data.settings_revision;
+                if (!this.xAcceptSave(data, revision, {})) return;
                 this.xReplyPolicyBaseline = JSON.parse(JSON.stringify(data.subjects));
                 if (snapshot === JSON.stringify(this.xReplySubjectPayload())) {
                     this.xReply.subjects = data.subjects;
@@ -2261,12 +2266,12 @@
         xLimitProblems() {
             const names = ['settings.x_max_day','settings.x_max_month','settings.xt.max_day','settings.xt.max_account',
                 'settings.xt.cooldown','settings.xt.min_followers','settings.xt.poll'];
-            return Object.entries(this.xLimitFields()).flatMap(([key,value], i) => {
+            return Object.entries(this.xLimitFields()).flatMap(([key,value]) => {
                 const range = this.xReply.limit_ranges?.[key];
                 if (!range) return Number.isInteger(value) ? [] : [root.t('settings.xt.setup_limits')];
                 const high = this.xLimitMax(key);
                 return Number.isInteger(value) && value >= range[0] && value <= high ? [] :
-                    [root.t(names[i]) + ' · ' + root.t('settings.xt.limit_range')
+                    [root.t(names[this.xLimitKeys().indexOf(key)]) + ' · ' + root.t('settings.xt.limit_range')
                         .replace('{low}',range[0]).replace('{high}',high)];
             });
         },
@@ -2318,11 +2323,27 @@
                 ({id, kind, title: String(title || '').trim(), text: String(text || '').trim(), day, through}));
         },
 
+        xAcceptSave(data, revision, fields) {
+            if (data.settings_revision !== revision + 1 ||
+                Object.entries(fields).some(([key, value]) => data[key] !== value)) {
+                this.xReplyProblems = [root.t('settings.xt.stale_settings')];
+                return false;
+            }
+            this.xReply.settings_revision = data.settings_revision;
+            this.xReply.limited_values = data.limited_values || {};
+            for (const key of ['capacity','limit_ranges','readiness','reply_holds','saved_filters',
+                'live_reason_code','live_reason_values','poller_running','can_draft']) {
+                if (key in data) this.xReply[key] = data[key];
+            }
+            return true;
+        },
+
         async xSaveLimits() {
             if (this.xReplySaving || !this.xReplyLoaded) return;
             this.xReplyProblems = this.xLimitProblems();
             if (this.xReplyProblems.length) return;
             const fields = this.xLimitFields();
+            const revision = this.xReply.settings_revision;
             this.xReplySaving = true;
             this.xReplyProblems = [];
             try {
@@ -2334,19 +2355,22 @@
                     this.xReplyProblems = resp.status === 409 ? [root.t('settings.xt.stale_settings')] : window.kazmaErrorLines(data);
                     return;
                 }
+                if (!this.xAcceptSave(data, revision, fields)) return;
                 const saved = JSON.parse(this.xReplySavedSignature);
                 Object.assign(saved.values, fields);
                 this.xReplySavedSignature = JSON.stringify(saved);
-                this.xReply.settings_revision = data.settings_revision;
                 showToast(root.t('settings.xt.limits_saved'), 'success');
             } catch (error) { this.xReplyProblems = [root.t('common.request_failed')]; }
             finally { this.xReplySaving = false; }
         },
 
-        xLimitFields() {
-            const keys = ['max_posts_per_day','max_posts_per_month','max_replies_per_day',
+        xLimitKeys() {
+            return ['max_posts_per_day','max_posts_per_month','max_replies_per_day',
                 'max_replies_per_target_per_day','cooldown_per_thread_s','min_target_followers','poll_interval_s'];
-            return Object.fromEntries(keys.filter(k => k in this.xReply &&
+        },
+
+        xLimitFields() {
+            return Object.fromEntries(this.xLimitKeys().filter(k => k in this.xReply &&
                 this.xReply.limited_values?.[k]?.effective !== this.xReply[k]).map(k => {
                 const raw = this.xReply[k];
                 return [k, typeof raw === 'string' && /^[0-9]+$/.test(raw) ? Number(raw) : raw];
@@ -2399,6 +2423,7 @@
                 }
                 if (this.xReplyPolicyStaged) this.xReply.mode = 'draft';
                 const requested = this.xReplySettingsSnapshot();
+                const fields = this.xLimitFields();
                 const resp = await fetch('/api/x/reply', {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
@@ -2411,7 +2436,7 @@
                         mode: this.xReply.mode || 'off',
                         summoners: this._xSplit(this.xReplySummonersText, false),
                         trigger: this.xReply.trigger || '',
-                        ...this.xLimitFields(),
+                        ...fields,
                         summoner_policy: this.xReply.summoner_policy || 'allowlist',
                         allow_emoji_mood: !!this.xReply.allow_emoji_mood,
                         stance_check: !!this.xReply.stance_check,
@@ -2439,12 +2464,11 @@
                     showToast(this.xReplyProblems.join(' · '), 'error');
                     return;
                 }
+                if (!this.xAcceptSave(data, Number(version) || 0, fields)) return;
                 const editedDuringSave = requested !== this.xReplySettingsSnapshot();
                 this.xReadEditorial(data.editorial, editedDuringSave);
                 this.xReadJobs(data.jobs, editedDuringSave);
-                if (editedDuringSave) {
-                    this.xReply.settings_revision = data.settings_revision;
-                } else {
+                if (!editedDuringSave) {
                     Object.assign(this.xReply, data);
                     this.xReplySummonersText = (data.summoners || []).join(', ');
                     this.xReplyReferencesText = (data.drafting_references || []).join('\n');

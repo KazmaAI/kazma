@@ -8,6 +8,7 @@ from kazma_core.x_api import mentions_fire
 from kazma_core.x_api.publication_store import _PublicationStore
 from kazma_ui.x_reply_api import ReplyConfigBody, x_reply_save
 
+from tests._x_settings_form import form
 from tests._x_world import NAMES, at, poll
 from tests.test_x_unrestricted import _no_override_left, as_it_was, auto, opened, x  # noqa: F401
 
@@ -103,7 +104,10 @@ async def test_legacy_limits_need_a_new_choice(monkeypatch):
     assert config.get_x_config().max_posts_per_day == 50
     assert config.get_x_config().max_posts_per_month == 500
     assert store.get("connectors.x.max_posts_per_day") == 500
-    response = await x_reply_save(ReplyConfigBody(expected_revision=1, trigger="please"))
+    values = form(1, trigger="please")
+    for key in ("max_posts_per_day", "max_posts_per_month", "max_replies_per_day", "max_replies_per_target_per_day"):
+        del values[key]
+    response = await x_reply_save(ReplyConfigBody(**values))
     assert response.status_code == 200
     assert store.get("connectors.x.reply.max_replies_per_day") == 500
     assert store.get("connectors.x.reply.max_replies_per_target_per_day") == 500

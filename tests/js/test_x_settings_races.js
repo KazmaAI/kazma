@@ -7,6 +7,30 @@ global.t = key => key;
 global.showToast = () => {};
 require(path.join(__dirname, '../../kazma-ui/kazma_ui/static/js/settings_integrations.js'));
 (async () => {
+  for (const legacy of [true, false]) {
+    const field = 'max_replies_per_target_per_day';
+    const form = Object.assign({ xReplyLoaded:true, xReply:{subjects:[], ai:{}, settings_revision:0,
+      max_replies_per_day:24, [field]:10, limited_values:legacy ? {[field]:{effective:10,saved:30}} : {}} },
+      KazmaSettingsMixins.integrations());
+    form.xReply.live_reason_code = 'live';
+    form.xReply.readiness = {mode:'auto', automatic:false, stops:[{key:'settings.xt.hold.daily'}]};
+    assert.strictEqual(form.xReplyLiveReason(), 'settings.xt.hold.daily');
+    form.xReplySavedSignature = form.xReplySettingsSnapshot();
+    const calls = [];
+    global.fetch = async (_, options) => {
+      const data = JSON.parse(options.body);
+      calls.push(data);
+      return {ok:true, json:async () => ({ok:true, ...data, settings_revision:calls.length,
+        limited_values:{}, [field]:calls.length === 1 ? 12 : 10})};
+    };
+    for (const n of [12,10,11]) {
+      form.xReply[field] = n;
+      await form.xSaveLimits();
+      assert.strictEqual(calls.at(-1)[field], n);
+      assert.strictEqual(form.xReplyHasChanges(), n === 11);
+    }
+    assert(form.xReplyProblems.length && form.xReply.settings_revision === 2);
+  }
   const page = Object.assign({ xReply: { subjects: [], trigger: 'first', reply_style: { slang: 'none' },
     ai: { selection: 'global' } }, xReplySummonersText: '', xReplyOpen: null },
     global.KazmaSettingsMixins.integrations());
