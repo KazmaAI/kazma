@@ -109,3 +109,42 @@ def test_keyboard_history_and_small_menu(lang):
         page.wait_for_function("() => !!document.querySelector('.sidebar')?._x_dataStack")
         page.keyboard.press("Control+,")
         page.locator('#settings-tab-shortcuts.active').wait_for()
+
+
+
+def test_one_navigation_column_on_every_page():
+    from pathlib import Path
+
+    from kazma_ui.nav_menu import ITEMS
+
+    from tests.e2e._shell_navigation import single_menu
+
+    paths = {item.href for item in ITEMS} | {"/setup", "/memory/you", "/login", "/invite", "/second-factor"}
+    templates = Path(__file__).resolve().parents[2] / "kazma-ui/kazma_ui/templates"
+    names = {"/knowledge": "knowledge_base", "/x": "x_studio"}
+    covered = {names.get(p, p[1:].replace("/", "_").replace("-", "_")) for p in paths}
+    assert {p.stem for p in templates.glob("*.html")} == covered | {"base", "error"}
+    with unified_turn_server() as h, sync_playwright() as driver, driver.chromium.launch() as browser:
+        page = browser.new_page(viewport={"width": 1366, "height": 900})
+        page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(h.base + "/") else route.abort())
+        page.goto(h.base + "/settings", wait_until="domcontentloaded")
+        settings = page.locator("[data-settings-tab]").evaluate_all("els => els.map(e => e.dataset.settingsTab)")
+        assert "account" in settings and "appearance" in settings
+        paths.update("/settings?tab=" + name for name in settings if name != "x")
+        paths.add("/x?tab=settings")
+        for path in sorted(paths):
+            response = page.goto(h.base + path, wait_until="load")
+            assert response.ok, (path, response.status)
+            if path not in ("/login", "/invite", "/second-factor"):
+                page.wait_for_function("() => !!document.querySelector('.sidebar')?._x_dataStack", timeout=15000)
+                assert page.locator(".sidebar").count() == 1
+            assert single_menu(page), path
+        page.goto(h.base + "/settings?tab=appearance", wait_until="load")
+        page.locator(".settings-nav").wait_for()
+        assert single_menu(page)
+        page.evaluate("""() => {
+            const extra = document.createElement('nav');
+            extra.style.cssText = 'position:fixed;inset:0;width:140px;height:500px';
+            document.body.append(extra);
+        }""")
+        assert not single_menu(page)

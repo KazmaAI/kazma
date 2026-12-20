@@ -7,6 +7,11 @@ from kazma_ui.i18n.catalog.x_studio import TRANSLATIONS
 from playwright.sync_api import sync_playwright
 
 from tests.e2e._unified_turn_harness import unified_turn_server
+from tests.e2e._x_editor_matrix import (  # noqa: F401
+    test_x_editor_matrix,
+    test_x_guided_limit_round_trip,
+)
+from tests.e2e._x_one_menu import test_x_one_menu  # noqa: F401
 from tests.e2e.test_pages_load_clean import _settle, page_problems
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]

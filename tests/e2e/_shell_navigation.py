@@ -26,3 +26,25 @@ def open_settings(page, tab="account") -> None:
     page.locator("#view-settings").click()
     page.locator("#settings-tab-" + tab).click()
     page.wait_for_function("location.pathname === '/settings'", timeout=30000)
+
+
+
+def single_menu(page):
+    """Count visible navigation columns. Nested groups belong to their owning sidebar."""
+    return page.evaluate("""() => {
+        const visible = el => {
+            const r = el.getBoundingClientRect();
+            return r.width && r.height && r.right > 0 && r.left < innerWidth &&
+                getComputedStyle(el).visibility !== 'hidden';
+        };
+        const sides = [...document.querySelectorAll('aside.sidebar')].filter(visible);
+        const candidates = document.querySelectorAll(
+            'nav,.xr-menu,.settings-nav,[role=navigation],[role=tablist][aria-orientation=vertical]');
+        for (const el of candidates) {
+            if (!visible(el) || sides.some(side => side.contains(el))) continue;
+            const style = getComputedStyle(el);
+            if (el.matches('nav.settings-nav,.xr-menu,[aria-orientation=vertical]') ||
+                style.flexDirection === 'column' || el.offsetHeight > el.offsetWidth) sides.push(el);
+        }
+        return sides.length <= 1;
+    }""")
