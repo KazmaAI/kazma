@@ -46,7 +46,13 @@ def _refused(exc: Any) -> JSONResponse:
     code = str(getattr(exc, "code", "") or "refused")
     info = {k: v for k, v in (getattr(exc, "detail", {}) or {}).items()
               if k in ("seat", "provider", "model", "why", "need_usd", "need_tokens")}
-    message = str(exc) if code in ("limit", "feature_off") else ""
+    message = ""
+    if code in ("limit", "feature_off"):
+        from kazma_core.errors import safe_error
+        from kazma_ui.i18n import current_language, t
+
+        message = t("council.err." + code, current_language())
+        info["ref"] = safe_error(exc).ref
     return JSONResponse({"ok": False, "code": code, "error": message, "info": info},
                         status_code=_STATUS.get(code, 400))
 

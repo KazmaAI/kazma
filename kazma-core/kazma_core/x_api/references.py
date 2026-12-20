@@ -30,6 +30,13 @@ MAX_CHARS = 40_000
 class ReferenceUnreadable(ValueError):
     """A configured reference document could not be used; nothing was drafted."""
 
+    def __init__(self, message: str, *, configured: str = "") -> None:
+        from pathlib import PureWindowsPath
+
+        super().__init__(message)
+        # Only the configured leaf, never a resolved path or an OS message.
+        self.document_name = PureWindowsPath(configured).name if configured else ""
+
 
 @dataclass(frozen=True)
 class ReferenceDocument:
@@ -144,7 +151,7 @@ def load_references(paths: tuple[str, ...]) -> tuple[ReferenceDocument, ...]:
             data = path.read_bytes()
         except OSError as exc:
             raise ReferenceUnreadable(
-                f"Reference document {raw} cannot be read ({exc.strerror or type(exc).__name__}).") from exc
+                f"Reference document {raw} cannot be read ({exc.strerror or type(exc).__name__}).", configured=raw) from exc
         try:
             text = data.decode("utf-8-sig")
         except UnicodeDecodeError as exc:

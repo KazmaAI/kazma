@@ -807,7 +807,7 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
         try:
             limit_items = await asyncio.to_thread(_limit_items, body)
         except ValueError as exc:
-            return JSONResponse({"ok": False, "error": validation_error(exc)}, status_code=400)
+            return _limit_refusal(exc)
 
         if await asyncio.to_thread(_incomplete, body):
             return JSONResponse({"ok": False, "error": "Incomplete X settings. Reload before saving."}, status_code=400)
@@ -995,8 +995,39 @@ async def _partial_save(body: ReplyConfigBody, revision_key: str, revision: int)
         try:
             items = await asyncio.to_thread(_limit_items, body)
         except ValueError as exc:
-            return JSONResponse({"ok": False, "error": validation_error(exc)}, status_code=400)
+            return _limit_refusal(exc)
     return await _commit_settings(items, revision_key, revision, [])
+
+
+class _LimitRange(ValueError):
+    def __init__(self, field: str, low: int, high: int):
+        super().__init__(f"{field} outside {low}–{high}")
+        self.field, self.low, self.high = field, low, high
+
+
+_LIMIT_LABELS = {
+    "max_posts_per_day": "settings.x_max_day",
+    "max_posts_per_month": "settings.x_max_month",
+    "max_replies_per_day": "settings.xt.max_day",
+    "max_replies_per_target_per_day": "settings.xt.max_account",
+    "cooldown_per_thread_s": "settings.xt.cooldown",
+    "min_target_followers": "settings.xt.min_followers",
+    "poll_interval_s": "settings.xt.poll",
+}
+
+
+def _limit_refusal(exc: ValueError) -> JSONResponse:
+    from kazma_core.errors import safe_error
+    from kazma_ui.i18n import current_language, t
+
+    lang = current_language()
+    if isinstance(exc, _LimitRange) and exc.field in _LIMIT_LABELS:
+        label = t(_LIMIT_LABELS[exc.field], lang)
+        bounds = t("settings.xt.limit_range", lang, low=exc.low, high=exc.high)
+        logger.info("[x_reply_api] refused range for %s", exc.field)
+        return JSONResponse({"ok": False, "error": f"{label} · {bounds}", "field": exc.field}, status_code=400)
+    return JSONResponse({"ok": False, "error": t("x_studio.check_limits", lang),
+                         "ref": safe_error(exc).ref}, status_code=400)
 
 
 def _limit_items(body: ReplyConfigBody) -> list[tuple[str, Any, str]]:
@@ -1016,7 +1047,7 @@ def _limit_items(body: ReplyConfigBody) -> list[tuple[str, Any, str]]:
             high = min(high, daily or high)
         value = getattr(body, name)
         if type(value) is not int or not low <= value <= high:
-            raise ValueError(f"{name} · {low}–{high}")
+            raise _LimitRange(name, low, high)
         prefix = "connectors.x." if name.startswith("max_posts") else "connectors.x.reply."
         items.append((prefix + name, value, _CATEGORY))
         if name in LEGACY:
@@ -1228,7 +1259,14 @@ async def x_reply_read_rest() -> JSONResponse:
         with tenant_scope(await asyncio.to_thread(x_tenant_id)):
             return JSONResponse({"ok": True, "done": await read_the_rest()})
     except XApiError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+        from kazma_core.errors import safe_error
+        from kazma_core.x_api.mentions_fire import poll_remedy
+        from kazma_ui.i18n import current_language, t
+
+        action = poll_remedy(exc.status)
+        message = t("x_studio.poll_" + action, current_language())
+        return JSONResponse({"ok": False, "error": message, "action": action,
+                             "ref": safe_error(exc).ref}, status_code=502)
     except store_errors() as exc:
         return _safe_error(exc)
 

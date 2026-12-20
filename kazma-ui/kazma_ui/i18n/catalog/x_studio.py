@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
+    "x_studio.check_limits": {"en": "Could not check the X limits. Reload the settings and review the limits before saving.", "ar": "تعذّر التحقق من حدود إكس. أعد تحميل الإعدادات وراجع الحدود قبل الحفظ."},
+    "x_studio.check_references": {"en": "Could not read a drafting reference. Check the reference files in X settings.", "ar": "تعذّرت قراءة أحد مراجع الكتابة. تحقّق من ملفات المراجع في إعدادات إكس."},
     "x_studio.history_days": {"en": "Delete closed conversation content after this many days", "ar": "حذف محتوى المحادثات المغلقة بعد هذا العدد من الأيام"},
     "x_studio.history_keep": {"en": "Keep until I change this setting", "ar": "الاحتفاظ حتى أغيّر هذا الإعداد"},
     "x_studio.history_notice": {"en": "Applies to all X accounts in this Space. Permanently removes old reply text, feedback, notices and linked test cases. Affected release reports are withdrawn. Keeps open work, uncertain sends, duplicate protection and opt-outs. Audit logs, published posts and external copies have separate lifetimes.", "ar": "يسري على جميع حسابات إكس في هذه المساحة. يحذف نصوص الردود والملاحظات والإشعارات وحالات الاختبار المرتبطة نهائيًا ويسحب تقارير التأهيل المتأثرة. تبقى الأعمال المفتوحة والإرسالات غير المؤكدة ومنع التكرار وطلبات إيقاف الردود. لسجل التدقيق والمنشورات والنسخ الخارجية مدد مستقلة."},

@@ -65,14 +65,7 @@ DECLARED_TYPES: dict[str, str] = {
         "settings_alerts prefixes the field's name, and validation_error would read "
         "'bot_token: ...' as a secret and cut the sentence"
     ),
-    "XApiError": (
-        "x_api.client words the X API's answer (the status and X's reason about the owner's "
-        "account), which is what the owner fixes, as a mail server's login answer is"
-    ),
-    "ReferenceUnreadable": (
-        "names the reference document the owner configured (their own path, which "
-        "validation_error would redact) beside Kazma's sentence"
-    ),
+
 }
 
 #: Functions that answer Kazma's own ValueError text with ``str()``, each
@@ -333,8 +326,6 @@ def test_every_declared_type_excuses_something(name: str) -> None:
 #: messages Kazma writes.
 _DECLARED_TYPE_HOMES = {
     "SettingRejected": "kazma-core/kazma_core/settings_validation.py",
-    "XApiError": "kazma-core/kazma_core/x_api/client.py",
-    "ReferenceUnreadable": "kazma-core/kazma_core/x_api/references.py",
 }
 
 
