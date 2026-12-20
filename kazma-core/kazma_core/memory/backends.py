@@ -887,6 +887,7 @@ class PgvectorBackend:
                         "pgvector", self._dsn, "not_permitted", "CREATE EXTENSION was refused"
                     )
                     raise
+            _record_remote_state("pgvector", self._dsn, "installed", auto=self._auto)
             # Named: the second lock keys pgvector's rule by its table (S4-01 M9).
             ensure_schema(cur, [
                 f"""

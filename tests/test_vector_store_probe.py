@@ -351,8 +351,9 @@ def test_retries_left_from_before_the_fix_are_cleared(monkeypatch):
     assert forget_journal.state()["remote_deletes_waiting"] == 0
 
 
-def test_a_usable_store_is_written_searched_and_deleted(monkeypatch):
-    server = _Server(installed=True)
+@pytest.mark.parametrize("installed", [True, False])
+def test_a_usable_store_is_written_searched_and_deleted(monkeypatch, installed):
+    server = _Server(installed=installed, installable=True)
     be = _backend(monkeypatch, server)
     assert be.upsert("ep-1", [0.1, 0.2, 0.3], meta={"tier": "episodic"}) is True
     assert be.search([0.1, 0.2, 0.3], tier=None) == [("row-1", 0.9)]
@@ -456,7 +457,9 @@ def test_a_concurrent_create_extension_is_not_a_refusal(monkeypatch):
     be.probe()
     server.installed = True  # another process won the race
     assert be.upsert("ep-1", [0.1, 0.2, 0.3]) is True
-    assert be.probe() == "installable"  # cached; not marked not_permitted
+    assert be.probe() == "installed"
+    assert be.delete("ep-1")
+    assert any(s.startswith("DELETE FROM kazma_memory") for s in server.statements)
 
 
 def test_a_refused_index_keeps_the_table(monkeypatch, caplog):
