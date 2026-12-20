@@ -209,6 +209,35 @@ def _verify_picture(source: Any, page: Any, margin: float) -> None:
     tiles = ImageChops.difference(before.reduce(4), after.reduce(4))
     if max(ImageStat.Stat(diff).mean) > 4 or any(high > 65 for _, high in tiles.getextrema()):
         raise WorkerError("invalid_output", "Rendered PDF page changed")
+    _verify_ink(source, page, fit)
+
+
+def _verify_ink(source: Any, page: Any, fit: float) -> None:
+    """Look for ink erased to paper, allowing a pixel of rasterisation drift."""
+    import pymupdf as fitz
+    from PIL import Image, ImageChops, ImageFilter
+
+    width, height = source.rect.width, source.rect.height
+    scale = min(6, 3600 / max(width, height))
+
+    def gray(view, factor):
+        matrix = fitz.Matrix(scale * factor, 0, 0, scale * factor,
+                             scale * width * (1 - factor) / 2, scale * height * (1 - factor) / 2)
+        pix = view.get_pixmap(matrix=matrix, colorspace=fitz.csGRAY, alpha=False)
+        return Image.frombytes("L", (pix.width, pix.height), pix.samples), (pix.x, pix.y)
+
+    after, _ = gray(page, 1)
+    ink, offset = gray(source, fit)
+    before = Image.new("L", after.size, 255)
+    before.paste(ink, offset)
+    if before == after:
+        return
+    # Only compare areas that became blank. Texture loss inside photographs
+    # is handled by the colour comparison above.
+    blank = after.point([0] * 251 + [255] * 5).filter(ImageFilter.MinFilter(5))
+    lost = ImageChops.subtract(blank, before)
+    if lost.getextrema()[1] > 16:
+        raise WorkerError("invalid_output", "Rendered PDF ink disappeared")
 
 
 def _check_destination(original: Any, old: dict, new: dict, margin: float, index: int | None = None) -> None:
