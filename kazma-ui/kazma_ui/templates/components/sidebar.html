@@ -59,25 +59,29 @@
     </svg>
     {%- endmacro %}
     {% set menu = nav_menu() if nav_menu is defined else [] %}
-    <div class="shell-views" x-show="!sidebarCollapsed && !editingMenu" x-cloak>
-        <button type="button" :aria-pressed="!showChats" @click="chooseView(false)">{{ t('nav.pages') }}</button>
-        <button type="button" x-ref="chats" :aria-pressed="showChats" @click="chooseView(true)">{{ t('nav.chats') }}</button>
+    {% set settings_here = install_settings_here is not defined or install_settings_here() or (spaces_enforced is defined and spaces_enforced()) %}
+    <div class="shell-views" role="tablist" aria-label="{{ t('nav.views') }}" @keydown="viewKey($event)" x-show="!editingMenu" x-cloak>
+        {% for view in ['pages','chats','settings'] if view != 'settings' or settings_here %}
+        <button type="button" id="view-{{ view }}" x-ref="{{ view }}" role="tab" data-view="{{ view }}"
+                aria-label="{{ t('nav.' ~ view) }}" title="{{ t('nav.' ~ view) }}"
+                :tabindex="menuView === '{{ view }}' ? 0 : -1" :aria-selected="String(menuView === '{{ view }}')" @click="selectView('{{ view }}')">
+            <span class="view-name">{{ t('nav.' ~ view) }}</span>
+            <span class="view-icon" aria-hidden="true">{{ nav_icon({'pages':'dashboard','chats':'chat','settings':'settings'}[view]) }}</span>
+        </button>
+        {% endfor %}
     </div>
-    <button type="button" class="rail-chats" x-show="sidebarCollapsed" x-cloak
-            aria-label="{{ t('nav.chats') }}" title="{{ t('nav.chats') }}" @click="toggleSidebar(); chooseView(true); $nextTick(() => $refs.chats.focus())">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-7L3 8m0-5v5h5m4-1v5l3 2"/></svg>
-    </button>
-    <div class="page-finder" x-show="!sidebarCollapsed && !editingMenu && !showChats" x-cloak>
+    {% if settings_here %}{% include 'components/settings_nav.html' %}{% endif %}
+    <div class="page-finder" x-show="!sidebarCollapsed && !editingMenu && !showChats && !showSettings" x-cloak>
         <label x-show="!showChats">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
             <input type="search" dir="auto" autocomplete="off" x-model="pageQuery" @input="filterPages($el.value)"
                    placeholder="{{ t('nav.find_page') }}" aria-label="{{ t('nav.find_page') }}">
         </label>
     </div>
-    <nav class="nav-links" :class="{ 'nav-editing': editingMenu }" @dragover.prevent="menuDragOver($event)" @drop.prevent="menuDrop($event)">
+    <nav class="nav-links" x-show="!showSettings" :class="{ 'nav-editing': editingMenu }" @dragover.prevent="menuDragOver($event)" @drop.prevent="menuDrop($event)">
         {% for group in menu %}
         {% set default_name = t(group.title_key) %}
-        <div class="nav-group{{ ' nav-group-empty' if not (group['items'] | rejectattr('hidden') | list) else '' }}"
+        <div class="nav-group{{ ' nav-group-empty' if not (group['items'] | rejectattr('item.id', 'equalto', 'settings') | rejectattr('hidden') | list) else '' }}"
              data-nav-group="{{ group.id }}" data-default-name="{{ default_name }}">
             <button type="button" class="nav-group-toggle" x-show="!editingMenu && !sidebarCollapsed"
                     :aria-expanded="String(groupOpen('{{ group.id }}'))" @click="toggleGroup('{{ group.id }}')">
@@ -89,7 +93,7 @@
                    placeholder="{{ default_name }}"
                    aria-label="{{ t('nav.group_name', group=default_name) }}">
             <div class="nav-group-items" data-nav-group-items x-show="groupOpen('{{ group.id }}')">
-                {% for entry in group['items'] %}
+                {% for entry in group['items'] if entry.item.id != 'settings' %}
                 {% set item = entry.item %}
                 {% set label = t(item.label_key) %}
                 <div class="nav-item" data-nav-item="{{ item.id }}"{{ ' hidden' if entry.hidden else '' }}

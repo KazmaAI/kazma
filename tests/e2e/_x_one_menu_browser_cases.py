@@ -8,6 +8,7 @@ import pytest
 from playwright.sync_api import sync_playwright
 
 from tests._x_workday import workday
+from tests.e2e._shell_navigation import single_menu
 from tests.e2e._unified_turn_harness import unified_turn_server
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
@@ -113,11 +114,6 @@ def test_x_one_menu():
                 page.unroute_all(behavior="wait")
                 assert not errors, errors[:3]
                 ctx.close()
-
-
-def single_menu(page):
-    return page.evaluate("""() => [...document.querySelectorAll('aside.sidebar,nav.settings-nav,.xr-menu,[aria-orientation=vertical][role=tablist]')]
-        .filter(el => {const r = el.getBoundingClientRect(); return r.width && r.height && r.right > 0 && r.left < innerWidth;}).length <= 1""")
 
 
 def show_workday(page, language):

@@ -82,7 +82,7 @@ def _open(p, harness: Harness, lang: str, sid: str, phone: bool = False):
         page.locator("a.nav-link[href='/chat']").first.click()
         page.wait_for_function("location.pathname === '/chat'", timeout=15000)
     if not phone:
-        page.locator(".shell-views button").last.click()
+        page.locator("#view-chats").click()
     page.locator("#session-list .session-item").first.wait_for(state="attached", timeout=20000)
     page.evaluate("() => { const w = document.getElementById('setup-wall'); if (w) w.remove(); }")
     return browser, page, errors

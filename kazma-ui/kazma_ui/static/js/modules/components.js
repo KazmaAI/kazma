@@ -218,12 +218,18 @@ function installShell(app) {
     document.addEventListener('kazma:memory-choice', event => paintMemoryChoice(event.detail));
     function mount(event) {
         paintMemoryChoice();
+        if (event?.type !== 'change') {
+            const onX = !!document.querySelector('.xs-wrap[data-tab="settings"]');
+            app.showSettings = onX || !!one('.page-body .settings-shell');
+            if (onX) window.dispatchEvent(new CustomEvent('kazma:setting', {detail:'x'}));
+            else if (!app.showSettings) window.dispatchEvent(new CustomEvent('kazma:setting', {detail:''}));
+        }
         const list = one('.chat-sidebar');
         if (!list) {
             app.showChats = false;
             return;
         }
-        app.showChats = !media.matches && app.shellPreference() !== 'pages';
+        app.showChats = !app.showSettings && !media.matches && app.shellPreference() !== 'pages';
         app.syncView();
         if (media.matches && event?.detail?.openChats) app.toggleMobileChatSidebar();
     }
@@ -285,6 +291,28 @@ export function kazmaApp() {
         opener: null,
         compactScreen: false,
         showChats: false,
+        showSettings: false,
+        get menuView() { return this.showSettings ? 'settings' : this.showChats ? 'chats' : 'pages'; },
+        viewKey(event) {
+            const tabs = Array.from(event.currentTarget.querySelectorAll('[role=tab]'));
+            const index = tabs.indexOf(event.target);
+            const direction = document.dir === 'rtl' ? -1 : 1;
+            const step = {ArrowLeft:-direction, ArrowRight:direction, ArrowDown:1, ArrowUp:-1}[event.key];
+            if (index < 0 || !(step || event.key === 'Home' || event.key === 'End')) return;
+            event.preventDefault();
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
+                (index + step + tabs.length) % tabs.length;
+            tabs[next].focus({preventScroll:true});
+            this.selectView(tabs[next].dataset.view);
+        },
+        selectView(name) {
+            if (name === 'chats' && this.sidebarCollapsed) this.toggleSidebar();
+            if (name === 'settings') {
+                this.showChats = false;
+                this.showSettings = true;
+                this.syncView();
+            } else this.chooseView(name === 'chats');
+        },
         get chatFallbacks() {
             if (!this.compactScreen) return [];
             const store = alertsStore();
@@ -487,6 +515,7 @@ export function kazmaApp() {
                 !!document.querySelector('.sidebar .chat-sidebar') && this.showChats && !this.sidebarCollapsed);
         },
         chooseView(chats) {
+            this.showSettings = false;
             if (!this.compactScreen) this.shellPreference(chats ? 'chats' : 'pages');
             if (chats && !document.querySelector('.chat-sidebar')) {
                 const link = document.querySelector('.nav-links a[href="/chat"]');
@@ -540,7 +569,7 @@ export function kazmaApp() {
         toggleMobileNav() {
             if (this.mobileNavOpen) this.closeOverlay();
             else {
-                this.chooseView(false);
+                if (!this.showSettings) this.chooseView(false);
                 this.openOverlay('.sidebar');
             }
         },
@@ -598,6 +627,59 @@ export function sidebarComponent() {
         // moves items between groups and inside one, names a group, hides
         // an item, and saves it as their own (PUT /api/nav-menu).
         editingMenu: false,
+        settingQuery: '',
+        noSettings: false,
+        selectedSetting: '',
+        foldedSettings: [],
+        settingPreference(name, value) {
+            try {
+                const key = window.kazmaSpace?.storageKey('kazma.settings.' + name);
+                if (!key) return '';
+                if (value !== undefined) localStorage.setItem(key, value);
+                return localStorage.getItem(key) || '';
+            } catch (_) { return ''; }
+        },
+        settingsOpen(id) {
+            return this.sidebarCollapsed || !!this.settingQuery.trim() || !this.foldedSettings.includes(id);
+        },
+        toggleSettingsGroup(id) {
+            const open = this.settingsOpen(id);
+            this.filterSettings('');
+            this.foldedSettings = this.foldedSettings.filter(key => key !== id);
+            if (open) this.foldedSettings.push(id);
+            this.settingPreference('folded', this.foldedSettings.join(','));
+        },
+        rememberSettingsScroll() {
+            if (this.showSettings && !this.settingQuery && this.$refs.settingList?.clientHeight)
+                this.settingPreference('scroll', String(this.$refs.settingList.scrollTop));
+        },
+        filterSettings(text) {
+            this.settingQuery = text;
+            const normalize = words => words.toLowerCase().normalize('NFKD').replace(/[\u0640\u064b-\u065f]/g, '').trim();
+            const query = normalize(text);
+            const terms = key => Object.values(window.KAZMA_I18N?.[key] || {}).join(' ');
+            let any = false;
+            for (const heading of this.$refs.settingList.querySelectorAll('[data-setting-group]')) {
+                const group = heading.parentElement;
+                let found = false;
+                const area = heading.closest('[data-area]')?.dataset.area;
+                const groupName = terms(heading.dataset.label) + ' ' + terms('settings.area_' + area);
+                for (const button of group.querySelectorAll('[data-settings-tab]')) {
+                    const id = button.dataset.settingsTab;
+                    const match = normalize([groupName, id, terms('settings.tab_' + id), terms('nav.find.' + id)].join(' ')).includes(query);
+                    button.hidden = !match;
+                    if (match) found = true;
+                }
+                group.classList.toggle('nav-filtered', !found);
+                if (found) any = true;
+            }
+            this.noSettings = !!query && !any;
+        },
+        onTabChange(id) {
+            this.rememberSettingsScroll();
+            this.closeMobileNav();
+            window.kazmaOpenSetting(id);
+        },
         pageQuery: '',
         noPages: false,
         foldedGroups: [],
@@ -612,6 +694,7 @@ export function sidebarComponent() {
             if (open) this.foldedGroups.push(id);
         },
         clearPageFilter() {
+            if (this.settingQuery && this.$refs.settingList) this.filterSettings('');
             this.pageQuery = '';
             this.filterPages('');
         },
@@ -638,7 +721,19 @@ export function sidebarComponent() {
         _menuDragged: null,
 
         async init() {
-            this._placeArrange();
+            this.foldedSettings = this.settingPreference('folded').split(',').filter(Boolean);
+            const restore = () => this.$nextTick(() => {
+                if (this.showSettings && this.$refs.settingList)
+                    this.$refs.settingList.scrollTop = Number(this.settingPreference('scroll')) || 0;
+            });
+            this.$watch('showSettings', restore);
+            if (!!document.querySelector('.xs-wrap[data-tab="settings"]'))
+                this.selectedSetting = 'x';
+            this.$watch('sidebarCollapsed', () => { if (this.$refs.settingList) this.filterSettings(''); });
+            this.$watch('selectedSetting', id => {
+                if (id) this.settingPreference('last', id);
+            });
+            restore();
             this.$watch('sidebarCollapsed', () => this.clearPageFilter());
             this._paintUpSince();
         },
@@ -711,23 +806,9 @@ export function sidebarComponent() {
             if (button) button.setAttribute('aria-pressed', hidden ? 'true' : 'false');
         },
 
-        // Settings is the last group. Keep DOM and Tab order together,
-        // including when the person customises or restores the group.
-        _placeArrange() {
-            const nav = this._menuNav();
-            const arrange = nav?.querySelector('.nav-arrange');
-            if (!arrange) return;
-            const settings = nav.querySelector('[data-nav-group="settings"]');
-            const pinned = settings?.querySelector('[data-nav-item="settings"]:only-child')
-                && !settings.querySelector('[data-nav-group-name]').value.trim();
-            if (pinned) settings.before(arrange);
-            else nav.querySelector('.nav-no-match').after(arrange);
-        },
-
         // Each item's group picker names its group; each group's title and
         // the pickers' options carry its name; an empty group says so.
         _menuRefresh() {
-            this._placeArrange();
             const names = {};
             this._menuGroups().forEach((group) => {
                 const input = group.querySelector('[data-nav-group-name]');

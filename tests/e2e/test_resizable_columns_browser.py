@@ -32,6 +32,7 @@ Unit tests: ``tests/js/test_resizable_columns.js``; the layouts are held by
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import pytest
 
 pytest.importorskip("playwright.sync_api")
@@ -212,7 +213,6 @@ def test_control_without_the_rtl_flip_arabic_drags_the_wrong_way() -> None:
 
 SHELL_NAMES = {
     "shell-sidebar": {"en": "Side menu width", "ar": "\u0639\u0631\u0636 \u0627\u0644\u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u062c\u0627\u0646\u0628\u064a\u0629"},
-    "settings-nav": {"en": "Settings list width", "ar": "\u0639\u0631\u0636 \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0625\u0639\u062f\u0627\u062f\u0627\u062a"},
     "settings-providers": {"en": "Provider list width", "ar": "\u0639\u0631\u0636 \u0642\u0627\u0626\u0645\u0629 \u0627\u0644\u0645\u0632\u0648\u0651\u062f\u064a\u0646"},
 }
 
@@ -276,7 +276,7 @@ def test_pages_and_chats_share_the_side_menus_width(lang: str) -> None:
                                  ".getBoundingClientRect().width - w) <= 1", arg=menu, timeout=5000)
 
             # Chats: the same column, the same width, the same handle.
-            pg.locator(".shell-views button").last.click()
+            pg.locator("#view-chats").click()
             pg.locator(".sidebar .chat-sidebar").wait_for(state="visible", timeout=20000)
             assert abs(_width(pg, ".sidebar") - menu) <= 1, (_width(pg, ".sidebar"), menu)
             _start, chats = _drag_widens(pg, "shell-sidebar", rtl, 70)
@@ -288,7 +288,7 @@ def test_pages_and_chats_share_the_side_menus_width(lang: str) -> None:
             pg.reload(wait_until="domcontentloaded")
             pg.wait_for_function("(w) => Math.abs(document.querySelector('.sidebar')"
                                  ".getBoundingClientRect().width - w) <= 1", arg=chats, timeout=20000)
-            pg.locator(".shell-views button").last.click()
+            pg.locator("#view-chats").click()
             pg.locator(".sidebar .chat-sidebar").wait_for(state="visible", timeout=20000)
             assert abs(_width(pg, ".sidebar") - chats) <= 1, (_width(pg, ".sidebar"), chats)
             pg.locator(".shell-views button").first.click()
@@ -312,9 +312,9 @@ def test_the_settings_list_and_providers_resize(lang: str) -> None:
     with unified_turn_server() as h, sync_playwright() as p:
         browser, pg, errors = _open(p, h, lang, viewport={"width": 1700, "height": 900})
         try:
-            _soft_nav(pg, "/settings")
-            assert pg.locator(_handle("settings-nav")).get_attribute("aria-label") == SHELL_NAMES["settings-nav"][lang]
-            _drag_widens(pg, "settings-nav", rtl, 60)
+            open_settings(pg)
+            assert pg.locator(_handle("shell-sidebar")).get_attribute("aria-label") == SHELL_NAMES["shell-sidebar"][lang]
+            _drag_widens(pg, "shell-sidebar", rtl, 60)
 
             pg.locator("#settings-tab-providers_connectors").click()
             pg.locator("#hub-subtab-providers").click()
@@ -406,8 +406,8 @@ def _three_drags(pg, cid: str, rtl: bool, sign: int = 1) -> None:
 
 def _list_and_handle(pg) -> dict:
     return pg.evaluate("""() => {
-      const n = document.querySelector('.settings-nav').getBoundingClientRect();
-      const h = document.querySelector('.col-resizer[data-col="settings-nav"]').getBoundingClientRect();
+      const n = document.querySelector('.sidebar').getBoundingClientRect();
+      const h = document.querySelector('.col-resizer[data-col="shell-sidebar"]').getBoundingClientRect();
       return {navTop: n.top, navBottom: n.bottom, handleTop: h.top, handleBottom: h.bottom, vh: innerHeight}; }""")
 
 
@@ -433,11 +433,11 @@ def test_later_drags_take_and_settle(lang: str) -> None:
                 pg.locator(".shell-views button").nth(view).click()
                 _three_drags(pg, "shell-sidebar", rtl, 1 - 2 * view)
 
-            _soft_nav(pg, "/settings")
-            _three_drags(pg, "settings-nav", rtl)
+            open_settings(pg)
+            _three_drags(pg, "shell-sidebar", rtl)
             pg.reload(wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.KazmaColumns", timeout=30000)
-            _three_drags(pg, "settings-nav", rtl)
+            _three_drags(pg, "shell-sidebar", rtl, -1)
 
             # The list keeps its full height: it reaches the window's foot,
             # and its handle is exactly its edge, scrolled or not.
@@ -478,11 +478,12 @@ def test_control_a_fit_mid_drag_undoes_a_later_drag() -> None:
     with unified_turn_server() as h, sync_playwright() as p:
         browser, pg, _errors = _open(p, h, "en", viewport={"width": 1700, "height": 900}, route_module=serve)
         try:
-            _soft_nav(pg, "/settings")
-            pg.locator(_handle("settings-nav")).wait_for(state="visible", timeout=20000)
-            _drag(pg, _handle("settings-nav"), 40)
-            first = _width(pg, _panel("settings-nav"))
-            held, _writes = _drag_held(pg, "settings-nav", 50)
+            open_settings(pg, "providers_connectors")
+            pg.locator("#hub-subtab-providers").click()
+            pg.locator(_handle("settings-providers")).wait_for(state="visible", timeout=20000)
+            _drag(pg, _handle("settings-providers"), 40)
+            first = _width(pg, _panel("settings-providers"))
+            held, _writes = _drag_held(pg, "settings-providers", 50)
             assert abs(held[-1] - (first + 50)) > 4, ("control: the broken module still took the drag", first, held)
         finally:
             browser.close()

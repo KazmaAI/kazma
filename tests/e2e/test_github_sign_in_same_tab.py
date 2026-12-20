@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from tests.e2e._shell_navigation import open_pages
+from tests.e2e._shell_navigation import open_pages, open_settings
 
 pytest.importorskip("playwright")
 httpx = pytest.importorskip("httpx")
@@ -150,7 +150,7 @@ def test_the_gmail_sign_in_starts_with_a_post_and_comes_back_to_settings(kazma, 
             pg.on("pageerror", lambda exc: errors.append(str(exc)))
             pg.goto(base + "/", wait_until="domcontentloaded")
             open_pages(pg)
-            pg.locator("a.nav-link[href='/settings']").first.click()
+            open_settings(pg, "account")
             pg.wait_for_function("location.pathname === '/settings'", timeout=15000)
             tab = pg.locator("button.settings-tab", has_text={"en": "Email", "ar": "البريد"}[lang]).first
             tab.wait_for(state="visible", timeout=15000)

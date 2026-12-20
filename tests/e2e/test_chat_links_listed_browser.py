@@ -11,6 +11,7 @@ The server half is ``tests/test_chat_senders_are_linked.py``.
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import os
 
 import pytest
@@ -63,7 +64,7 @@ def test_the_allowlists_go_and_people_list_their_links(lang):
             pg = ctx.new_page()
             pg.goto(f"{h.base}/chat?space=default", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
 
             pg.locator(".settings-tab", has_text=_t("settings.tab_providers_connectors", lang)).click()

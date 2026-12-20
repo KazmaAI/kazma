@@ -26,7 +26,7 @@ import pytest
 
 from tests._no_models import background_memory_contained
 from tests.e2e._unified_turn_harness import isolated_browser_config
-from tests.e2e._shell_navigation import open_pages
+from tests.e2e._shell_navigation import open_pages, open_settings
 
 pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
@@ -158,7 +158,7 @@ def test_provider_settings_in_a_browser(kazma) -> None:
             pg.on("pageerror", lambda exc: errors.append(str(exc)))
             pg.goto(base + "/", wait_until="domcontentloaded")
             open_pages(pg)
-            pg.locator("a.nav-link[href='/settings']").first.click()
+            open_settings(pg, "providers_connectors")
             pg.wait_for_function("location.pathname === '/settings'", timeout=15000)
 
             # Model details, on the Models sub-tab: the model used with no
@@ -314,7 +314,7 @@ def test_stage_two_to_four_in_a_browser(kazma) -> None:
             pg.on("pageerror", lambda exc: errors.append(str(exc)))
             pg.goto(base + "/", wait_until="domcontentloaded")
             open_pages(pg)
-            pg.locator("a.nav-link[href='/settings']").first.click()
+            open_settings(pg, "providers_connectors")
             pg.wait_for_function("location.pathname === '/settings'", timeout=15000)
 
             # The setup's providers are the server's catalog, each with its form.
@@ -426,7 +426,7 @@ def test_speech_folded_providers_and_the_models_tab_in_a_browser(kazma) -> None:
             pg.on("pageerror", lambda exc: errors.append(str(exc)))
             pg.goto(base + "/", wait_until="domcontentloaded")
             open_pages(pg)
-            pg.locator("a.nav-link[href='/settings']").first.click()
+            open_settings(pg, "providers_connectors")
             pg.wait_for_function("location.pathname === '/settings'", timeout=15000)
 
             # Off and no key: folded away until asked for.

@@ -174,7 +174,10 @@ function xStudioPage() {
         }
         this.settingsOpened = true;
       }
+      const settingsChanged = name === 'settings' || this.tab === 'settings';
       this.tab = name;
+      if (settingsChanged && window.dispatchEvent)
+        window.dispatchEvent(new CustomEvent('kazma:setting', {detail:name === 'settings' ? 'x' : ''}));
       const url = new URL(window.location.href);
       url.searchParams.set('tab', name);
       url.searchParams.delete('section');
