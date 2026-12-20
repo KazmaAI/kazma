@@ -136,8 +136,36 @@ def _is_there_someone(words: list[str]) -> bool:
     return False
 
 
+def _speaker_question(words: list[str]) -> bool:
+    """Pair a writing role with the channel or the speaker, never a visitor's bot."""
+    terms = set(words)
+    roles = {"human", "humans", "person", "employee", "ai", "bot", "robot",
+             "انسان", "بشر", "بوت", "روبوت", "مؤتمتة"}
+    actions = _RUNS | {"moderates", "writing", "typing", "staffed", "manned", "posts",
+                       "مشغل", "يكتب", "ترد", "يجاوبني", "ادارة", "يدير", "بيرد"}
+    channels = {"account", "feed", "profile", "tweets", "posts", "inbox", "here",
+                "الحساب", "هالحساب", "هالاكاونت", "الاكونت", "تغريداتكم", "الصفحة", "هون", "هنا"}
+    if terms & channels and terms & actions and (words[0] in _WHO or terms & (roles | _PROGRAMS)):
+        return True
+    if terms & roles and ("or" in terms or "ولا" in terms) and len(words) <= 5:
+        return len(terms & roles) >= 2 or bool(terms & _YOU)
+    phrase = " ".join(words)
+    return any(cue in phrase for cue in (
+        "who typing on your end", "you reply by hand", "chatting with employee",
+        "البرنامج اللي يرد عنكم", "الالة اللي عم ترد محلك", "بيرد عليا دلوقتي انسان",
+        "حدا عم يجاوبني", "الردود هنا مؤتمتة",
+    ))
+
+
 def _asks_who_writes(text: str) -> bool:
     words = [word for word in _words(text) if not word.startswith("@") and word not in _FILLERS]
+    variants = {"acount": "account", "u": "you", "robott": "robot", "هاذا": "هذا",
+                "الحسااب": "الحساب", "انتوا": "انتو"}
+    words = [variants.get(word, word) for word in words]
+    if any(pair in " ".join(words) for pair in ("my bot", "my robot", "my ai", "البوت عندي", "بوتي")):
+        return False
+    if words and _speaker_question(words):
+        return True
     # Folded, "آلي" is the preposition "إلى".
     if "آلي" in text:
         words.append("automated")
