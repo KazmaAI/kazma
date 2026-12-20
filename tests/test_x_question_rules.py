@@ -96,14 +96,14 @@ def test_formal_arabic_only_to_someone_who_writes_it():
 
 @pytest.mark.parametrize("question,line", [("so whose hands are on the keyboard here, flesh or silicon?", EN),
                                            ("هالردود من شغل منو بالضبط؟", GULF)])
-async def test_wording_no_rule_knows_still_gets_the_answer_from_the_model(monkeypatch, question, line):
+async def test_indirect_wording_gets_the_exact_answer_even_without_the_model(monkeypatch, question, line):
     card = Subject(id="home", match=("Pine",), side="support", target="Pine", account_voice="we")
-    assert not disclosure(question)
+    assert disclosure(question) == line
     system = reply._build_prompt(card, question, "")[0]["content"]
     assert EN in system and AR in system
     judge = AsyncMock(side_effect=AssertionError("the one approved line needs no proof"))
     monkeypatch.setattr(reply, "_account_supported", judge)
-    monkeypatch.setattr(reply, "draft_reply", AsyncMock(return_value=line))
+    monkeypatch.setattr(reply, "draft_reply", AsyncMock(side_effect=AssertionError("writer must not choose the disclosure")))
     assert await reply._fitting_draft(280, subject=card, parent_text=question) == line
 
 

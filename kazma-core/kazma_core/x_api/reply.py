@@ -1173,17 +1173,26 @@ async def _account_supported(draft: str, notes: str) -> bool:
         return False
 
 
-async def _fitting_draft(maximum: int, *, audit: dict | None = None, **writing: Any) -> str:
+async def _fitting_draft(maximum: int, *, audit: dict | None = None, speaker: Subject | None = None,
+                         **writing: Any) -> str:
     question = writing.get("summon_text") or writing["parent_text"]
     own = next((item for item in writing.get("subjects") or (writing["subject"],) if item.account_voice), None)
     draft = await _sized_reply(maximum, **writing)
-    if own is None or not draft or draft in LINES or draft == unknown(question):
+    if (own is None and speaker is None) or not draft or draft == unknown(question) or draft == disclosure(question):
         return draft
     notes = writing.get("knowledge_notes", "")
     line = disclosure(question)
     for attempt in range(2):
         body = draft.removeprefix(line).strip()
-        if not body or body == unknown(question) or await _account_supported(body, notes):
+        from kazma_core.x_api.account_voice import identity_issue
+
+        if identity_issue(body, own or speaker):
+            if audit is not None:
+                audit["identity_review"] = True
+            return disclose(question, unknown(question), maximum)
+        if own is None or not body or body == unknown(question):
+            return draft
+        if await _account_supported(body, notes):
             return draft
         if audit is not None:
             audit["facts_rewritten"] = True
@@ -1738,6 +1747,7 @@ async def _handle_summon_claimed(
         informative_miss = True
     else:
         writing: dict[str, Any] = {
+            "speaker": next((item for item in cfg.subjects if item.account_voice), None),
             "audit": audit, "subject": drafting[0], "parent_text": parent_text or summon_text, "parent_handle": parent_handle,
             "mood": mood, "summon_text": summon_text, "source_context": context, "subjects": drafting,
             "knowledge_notes": grounding.notes,
@@ -1861,6 +1871,8 @@ async def _handle_summon_claimed(
         for detail, check in zip(check_data, checks, strict=True):
             detail["subject_index"] = owners[id(check)]
     routing = routed.to_dict()
+    if audit.get("identity_review"):
+        mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["different_reply"])
     if await asyncio.to_thread(publications.duplicate_post, draft, summon_id):
         mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["duplicate_reply"])
     facts = (summon_context or {}).get("recipient_facts") or {}
@@ -2099,7 +2111,8 @@ async def _preview_checked(
         draft = informative_miss_line(parent_text)
     else:
         try:
-            writing = dict(subject=drafting[0], parent_text=parent_text, parent_handle=parent_handle,
+            writing = dict(speaker=next((item for item in cfg.subjects if item.account_voice), None),
+                           subject=drafting[0], parent_text=parent_text, parent_handle=parent_handle,
                            mood=mood, knowledge_notes=grounding.notes, subjects=drafting)
             draft = await _fitting_draft(maximum, **writing)
         except DraftFailed as exc:

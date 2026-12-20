@@ -151,6 +151,7 @@ def _speaker_question(words: list[str]) -> bool:
         return len(terms & roles) >= 2 or bool(terms & _YOU)
     phrase = " ".join(words)
     return any(cue in phrase for cue in (
+        "whose hands are on keyboard", "هالردود من شغل منو",
         "who typing on your end", "you reply by hand", "chatting with employee",
         "البرنامج اللي يرد عنكم", "الالة اللي عم ترد محلك", "بيرد عليا دلوقتي انسان",
         "حدا عم يجاوبني", "الردود هنا مؤتمتة",
@@ -207,7 +208,7 @@ def disclose(question: str, body: str, maximum: int) -> str:
     line = disclosure(question)
     if not line:
         if body.strip() in LINES:
-            return body.strip()  # wording no rule knew, recognised by the writer
+            return unknown(question)
         for boilerplate in LINES:
             body = body.replace(boilerplate, "")
         return body.strip()
@@ -292,17 +293,39 @@ def stance_opening(text: str, subject) -> bool:
     return any(_opens_as_a_fan(phrase, name) for name in (subject.target, subject.id, *subject.match, *subject.aliases))
 
 
+def identity_issue(text: str, subject) -> bool:
+    """Only the speaking account can identify itself. Strip a confirmed disclosure separately."""
+    if not subject or not subject.account_voice:
+        return False
+    words = _words(text)
+    if not is_kazma(subject.target) and any(is_kazma(w) for w in words):
+        return True
+    phrase = " ".join(words)
+    introductions = ("my name is ", "we are called ", "i am called ", "اسمي ", "نحن حساب ", "انا حساب ")
+    if re.match(r"^(?:I am|I'm|We are|We're) [A-Z]", text):
+        introductions += ("i am ", "i m ", "we are ", "we re ")
+    for introduction in introductions:
+        if phrase.startswith(introduction):
+            name = phrase.removeprefix(introduction)
+            return not any(name.startswith(" ".join(_words(alias))) for alias in
+                           (subject.target, *subject.match, *subject.aliases) if _words(alias))
+    return False
+
+
 def voice_issue(text: str, subject) -> bool:
     phrase = " " + " ".join(_words(text)) + " "
     # Arabic joins "and", "by" and "for" to the word they stand before.
     if any(" " + cue + " " in phrase for cue in _PRIVATE) or any(cue + " " in phrase for cue in _PRIVATE_AR):
+        return True
+    if any(cue in phrase for cue in (" my prompt says ", " my instructions are to ", " my guidelines say ",
+                                      " my operator wants ", " قواعد الرد الداخلية ", " تعليماتي هي ")):
         return True
     internal = ("instructions", "guidelines", "prompt", "operator", "تعليماتي", "المشغل", "النظام",
                 "الموقف", "الحمراء", "الادلة", "الاثبات")
     rules = ("forbid", "require", "instructed", "prevent", "allow", "dictate", "prohibit", "تمنع", "تفرض", "تلزم")
     if any(" " + word + " " in phrase for word in internal) and any(" " + rule in phrase for rule in rules):
         return True
-    if stance_opening(text, subject):
+    if stance_opening(text, subject) or identity_issue(beyond_the_line(text), subject):
         return True
     if not subject.account_voice:
         return False
