@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -98,7 +99,10 @@ def harness() -> Iterator[Harness]:
             ),
         ]
     )
-    with unified_turn_server(script, asgi_wrapper=RechunkedStreams) as h:
+    # Under the two-core handoff check Chromium can coalesce 3 ms writes
+    # into whole frames. Give it time to consume the same seeded fragments.
+    cut_streams = partial(RechunkedStreams, pause_s=0.027)
+    with unified_turn_server(script, asgi_wrapper=cut_streams) as h:
         yield h
 
 
