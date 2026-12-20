@@ -230,7 +230,9 @@ _PRIVATE_AR = (
     "الموقف المعلن", "الموقف المحدد", "الموضوع المحدد", "عقد الموقف", "تعليمات المشغل", "تعليمات النظام",
     "الخطوط الحمراء", "سياسة الادلة", "سياسة الاثبات", "تعليماتي",
 )
-_FAN = ("i stand with", "we stand with", "i m on", "we re on", "i support", "we support", "انا مع", "نحن مع",
+_FAN = ("i back", "we back", "my vote goes to", "our vote goes to", "i am on", "we are on",
+        "انا من مؤيدي", "انا بصف", "نحن بصف", "انا في صف", "نحن في صف",
+        "i stand with", "we stand with", "i m on", "we re on", "i support", "we support", "انا مع", "نحن مع",
         "انا ادعم", "انا بدعم", "اقف مع", "نقف مع")
 
 
@@ -258,7 +260,7 @@ def stance_opening(text: str, subject) -> bool:
         return True
     if not subject.account_voice and phrase.startswith((" انا مع ", " نحن مع ", " انا ادعم ")):
         return True
-    return any(_opens_as_a_fan(phrase, name) for name in (subject.target, subject.id, *subject.match))
+    return any(_opens_as_a_fan(phrase, name) for name in (subject.target, subject.id, *subject.match, *subject.aliases))
 
 
 def voice_issue(text: str, subject) -> bool:
