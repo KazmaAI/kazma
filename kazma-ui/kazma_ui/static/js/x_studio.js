@@ -1603,9 +1603,7 @@ function xStudioPage() {
      * engines, and the time named no zone. */
     replyTime(seconds) {
       if (!seconds) return '';
-      const arabic = document.documentElement.lang === 'ar';
-      return new Intl.DateTimeFormat(arabic ? 'ar-u-nu-arab' : 'en-GB',
-        {hour:arabic ? 'numeric' : '2-digit', minute:'2-digit', hourCycle:'h23'}).format(seconds * 1000);
+      return window.KazmaFormat?.dateTime(seconds * 1000, {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}) || '';
     },
 
     fmtWhen(iso) {

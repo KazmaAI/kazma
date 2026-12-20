@@ -297,7 +297,7 @@ FEATURES: dict[str, Feature] = {f.id: f for f in (
 #: (the catalog's ``settings.feature.<id>``, held equal by a test), which a
 #: refusal names.
 NAMES: dict[str, tuple[str, str]] = {
-    "x_studio": ("X Studio", "استوديو X"),
+    "x_studio": ("X Agent", "وكيل إكس"),
     "email_calendar": ("Email and calendar", "البريد والتقويم"),
     "documents": ("Documents", "المستندات"),
     "knowledge": ("Knowledge", "المعرفة"),

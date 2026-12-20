@@ -725,8 +725,8 @@ def _save_revision(expected: int | None) -> tuple[str, int] | None:
     from kazma_core.config_store import get_config_store
 
     store = get_config_store()
-    prefix = x_config_key("connectors.x.reply")
-    key = prefix + ".settings_revision"
+    key = x_config_key("connectors.x.reply.settings_revision")
+    prefix = key.rsplit(".", 1)[0]
     snapshot = store.snapshot(prefix)
     revision = snapshot.stored(key, 0)
     if expected is None:
@@ -780,7 +780,7 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
         try:
             limit_items = await asyncio.to_thread(_limit_items, body)
         except ValueError as exc:
-            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            return JSONResponse({"ok": False, "error": validation_error(exc)}, status_code=400)
 
         if await asyncio.to_thread(_incomplete, body):
             return JSONResponse({"ok": False, "error": "Incomplete X settings. Reload before saving."}, status_code=400)
@@ -968,7 +968,7 @@ async def _partial_save(body: ReplyConfigBody, revision_key: str, revision: int)
         try:
             items = await asyncio.to_thread(_limit_items, body)
         except ValueError as exc:
-            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+            return JSONResponse({"ok": False, "error": validation_error(exc)}, status_code=400)
     return await _commit_settings(items, revision_key, revision, [])
 
 
