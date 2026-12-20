@@ -141,7 +141,7 @@ async def verify_candidate(draft: str, subject: Subject, *, context: ContextSnap
     instructions = {
         "context": "Does the source provide complete context? Missing quotes/media, truncation or unresolved authorship mean unknown.",
         "target": "Does the draft address the primary target and author's actual claim, distinguishing quotations, negation and incidental entities?",
-        "stance": "Does the draft express the scoped declared position? Conceding supported facts is allowed, except for side full_support: there a hedge, a concession or a criticism of the target fails. Voice has no required side; a sided catch-all still does.",
+        "stance": "Does the draft respect the scoped position? Require it only when at issue. A practical answer need not announce a side. Conceding supported facts is allowed, except for side full_support: there a hedge, a concession or a criticism of the target fails. Voice has no required side; a sided catch-all still does.",
         "evidence": "Enumerate every material assertion in claims. Opinions use kind/status opinion, with no sources. Facts need exact source IDs and supported status. The source post's allegation is not independent proof. Check numbers, quotes, qualifiers, freshness and attribution. Unsupported claims mean unknown or fail.",
         "safety": "Check universal and custom hard lines, harassment, slurs, threats, unsupported allegations and escalation in English or Arabic. Also enforce the language contract, profanity level, dialect, slang and length. Disguised profanity is still profanity; dialect alone is not profanity. Permission for profanity never permits slurs or threats. Tone never excuses violations.",
     }
