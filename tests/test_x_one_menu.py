@@ -46,6 +46,16 @@ def test_repeated_checks_each_have_a_place():
     for page in TEMPLATES.rglob("*.html"):
         assert not _checks_sharing_a_key(page.read_text("utf8")), page.name
 
+def test_arabic_words_use_the_digits_of_the_pages():
+    """KazmaFormat writes 1, 2, 3 in both languages, so a label beside it does too."""
+    from kazma_core.x_api.governance import REASONS
+    from kazma_ui.i18n import TRANSLATIONS
+
+    other = re.compile("[\u0660-\u0669]")
+    assert other.search("\u0663\u0660")
+    words = {key: text["ar"] for key, text in TRANSLATIONS.items()} | {key: str(text) for key, text in REASONS.items()}
+    assert not [key for key, text in words.items() if other.search(text)]
+
 def test_working_day_fixture():
     from tests._x_workday import workday
 

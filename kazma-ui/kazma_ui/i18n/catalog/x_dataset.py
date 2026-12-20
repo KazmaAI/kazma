@@ -33,7 +33,7 @@ TRANSLATIONS = {
     "x_dataset.required_review": {"en": "Required for review", "ar": "مطلوب للمراجعة"},
     "x_dataset.save_partial": {"en": "Save Without Review", "ar": "حفظ دون اعتماد المراجعة"},
     "x_dataset.review_incomplete": {"en": "Could not save as human reviewed. Complete: {fields}. To save only your edits, uncheck the personal review checkbox and save again.", "ar": "تعذر الحفظ كمراجعة بشرية. أكمل: {fields}. لحفظ تعديلاتك فقط، أزل علامة إقرار المراجعة الشخصية ثم احفظ مجددًا."},
-    "x_dataset.follower_range": {"en": "Enter a whole number from 0 to 10,000,000,000.", "ar": "أدخل عددًا صحيحًا من ٠ إلى ١٠٬٠٠٠٬٠٠٠٬٠٠٠."},
+    "x_dataset.follower_range": {"en": "Enter a whole number from 0 to 10,000,000,000.", "ar": "أدخل عددًا صحيحًا من 0 إلى 10,000,000,000."},
     "x_dataset.invalid_field": {"en": "Could not save. Check {field}.", "ar": "تعذر الحفظ. تحقق من حقل {field}."},
     "x_dataset.invalid_response": {"en": "Could not save or load the dataset (HTTP {status}). Check your connection and sign-in, then retry. Your edits are still here.", "ar": "تعذر حفظ أو تحميل المجموعة (HTTP {status}). تحقق من الاتصال وتسجيل الدخول ثم أعد المحاولة. تعديلاتك ما زالت هنا."},
     "x_dataset.title": {"en": "Datasets", "ar": "مجموعات التقييم"},

@@ -240,7 +240,7 @@ _WORDS = {
     "daily": ("Daily reply limit reached.", "بلغت حد الردود اليومي."),
     "person": ("Daily limit for this person reached.", "بلغت حد الردود اليومي لهذا الشخص."),
     "posts": ("Daily post limit reached.", "بلغت حد المنشورات اليومي."),
-    "monthly": ("30-day post limit reached.", "بلغت حد النشر خلال ٣٠ يومًا."),
+    "monthly": ("30-day post limit reached.", "بلغت حد النشر خلال 30 يومًا."),
     "models": ("Model call budget reached. Check usage.", "بلغت حد استدعاءات النموذج. راجع الاستهلاك."),
     "tokens": ("Output budget reached. Check usage.", "بلغت حد رموز الإخراج. راجع الاستهلاك."),
     "reads": ("Read budget reached. Check usage.", "بلغت حد القراءات. راجع الاستهلاك."),

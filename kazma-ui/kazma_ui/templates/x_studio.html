@@ -151,7 +151,7 @@
     {% endif %}
   </div>
 
-  <template x-if="status.governance">
+  <template x-if="governanceShown()">
     <div class="xs-row">
       <span class="badge badge-warning" x-show="status.governance.pause_all" x-cloak>{{ t('x_studio.writes_paused') }}</span>
       <span class="badge badge-warning" x-show="status.governance.pause_auto" x-cloak>{{ t('x_studio.pause_auto') }}</span>

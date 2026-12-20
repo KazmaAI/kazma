@@ -36,6 +36,8 @@ def test_x_one_menu():
                     page.locator("#xs-tab-" + tab).click()
                     page.locator("#xs-panel-" + tab).wait_for()
                     assert single_menu(page), (lang, width, tab)
+                    assert not page.locator(".xs-wrap .xs-row").evaluate_all(
+                        "rows => rows.filter(r => r.offsetHeight && ![...r.children].some(c => c.offsetWidth)).length"), tab
                     if tab == "today":
                         from kazma_ui.i18n import t
 
