@@ -90,3 +90,36 @@ def unknown(text: str) -> str:
 
 def is_kazma(target: str) -> bool:
     return target.strip().casefold().replace("ة", "ه") in ("kazma", "كاظمه", "kazma ai", "kazmaai")
+
+
+def voice_instruction(target: str, voice: str) -> str:
+    if is_kazma(target):
+        return "Speak as Kazma in the feminine first person singular. Your Arabic name is كاظمه."
+    if voice == "we":
+        return "Speak as this account in the first person plural (we, نحن)."
+    gender = "feminine" if voice == "female" else "masculine"
+    return f"Speak as this person in the first person singular (I, أنا), {gender} in Arabic."
+
+
+def voice_issue(text: str, subject) -> bool:
+    phrase = " " + " ".join(_words(text)) + " "
+    if any(" " + cue + " " in phrase for cue in (
+        "declared position", "stance contract", "operator", "subject", "hard lines", "evidence policy",
+        "declared stance", "my instructions", "the prompt", "my guidelines", "configured stance",
+        "الموقف المعلن", "عقد الموقف", "المشغل", "تعليمات المشغل", "الخطوط الحمراء", "سياسة الادلة",
+        "تعليماتي", "الموقف المحدد", "تعليمات النظام", "سياسة الاثبات", "الموضوع المحدد",
+    )):
+        return True
+    if not subject.account_voice:
+        return False
+    if phrase.startswith((" i stand with ", " i m on ", " i support ", " انا مع ", " نحن مع ", " انا ادعم ")):
+        return True
+    return ((subject.account_voice == "female" or is_kazma(subject.target))
+            and (any(term in phrase for term in (" انا حاضر ", " انا جاهز ", " انا موجود "))
+                 or any(word.endswith("ة") and is_kazma(word) for word in phrase.split())))
+
+
+def formal_question(text: str) -> bool:
+    words = set(_words(text))
+    return bool(words.intersection(("هل", "ماذا", "كيف", "يمكنني", "يمكنك", "يرجي", "تستطيع", "تستطيعين"))
+                and not words.intersection(("ايه", "ازاي", "شو", "شنو", "شلون", "وش", "هالشي", "بدي", "عايز")))
