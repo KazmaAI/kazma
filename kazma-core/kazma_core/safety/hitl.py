@@ -286,6 +286,7 @@ TOOL_TIERS: dict[str, str] = {
     "generate_image": "write",
     "generate_ui_mockup": "write",
     "pdf_merge": "write",
+    "pdf_optimize": "write",
     "pdf_split": "write",
     "ocr_document": "write",
     "read_url_to_file": "write",

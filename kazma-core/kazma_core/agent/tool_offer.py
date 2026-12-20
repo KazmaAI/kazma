@@ -106,7 +106,7 @@ FAMILIES: dict[str, ToolFamily] = {f.key: f for f in (
         "إنشاء أو تعديل ملفات PDF ووورد وإكسل وباوربوينت، والتعرف الضوئي، والدمج والتقسيم والتعبئة",
         ("generate_pdf", "generate_docx", "generate_xlsx", "generate_markdown_doc", "generate_pptx",
          "convert_document", "ocr_document", "pdf_fill_form", "pdf_info", "pdf_merge", "pdf_redact",
-         "pdf_split", "parse_document"),
+         "pdf_optimize", "pdf_split", "parse_document"),
         (r"pdfs?", r"docx?", r"word\s+(?:file|document)", r"excel", r"xlsx", r"spreadsheets?", r"pptx",
          r"powerpoint", r"slides?", r"presentations?", r"ocr", r"scan(?:ned)?", r"convert", r"reports?",
          r"merge", r"split", r"redact\w*", r"forms?", r"markdown", r"invoices?"),

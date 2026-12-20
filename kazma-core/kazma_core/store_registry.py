@@ -1207,6 +1207,7 @@ TOOL_WRITES: dict[str, Write] = {
     "generate_pptx": Write(("workspace",), ("read_document", "file_list")),
     "generate_markdown_doc": _WORKSPACE_FILE,
     "pdf_merge": Write(("workspace",), ("pdf_info", "read_document")),
+    "pdf_optimize": Write(("workspace",), ("pdf_info", "read_document")),
     "pdf_split": Write(("workspace",), ("pdf_info", "read_document")),
     "pdf_fill_form": Write(("workspace",), ("pdf_info", "read_document")),
     "pdf_redact": Write(("workspace",), ("pdf_info", "read_document")),

@@ -162,6 +162,7 @@ NOT_INSTALL_DOORS: dict[str, str] = {
     "document_convert": _DATA_DIR,
     "document_redact": _DATA_DIR,
     "pdf_merge": _DATA_DIR,
+    "pdf_optimize": _DATA_DIR,
     "pdf_split": _DATA_DIR,
     "pdf_fill_form": _DATA_DIR,
     "pdf_redact": _DATA_DIR,

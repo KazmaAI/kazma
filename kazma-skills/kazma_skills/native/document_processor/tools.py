@@ -217,6 +217,20 @@ async def pdf_merge(file_paths: list[str], output_name: str = "merged") -> str:
     return _artifact_output(result, "PDF merge")
 
 
+async def pdf_optimize(file_path: str, dpi: int = 180, margin_mm: float = 6, output_name: str = "") -> str:
+    """Reduce PDF size for printing without retyping. Use 150–600 dpi and 0–25 mm margins."""
+    source, error = await asyncio.to_thread(_resolve_input, file_path, "PDF optimization reads")
+    if error or source is None:
+        raise RefusedBeforeEffect(error or "Missing PDF")
+    result = await DocumentService().pdf_optimize(
+        source, approved_path=source, dpi=dpi, margin_mm=margin_mm,
+        output_name=output_name or f"{source.stem}-print", export_dir=_doc_dir(), **_scope(),
+    )
+    message = _artifact_output(result, "PDF optimization")
+    report = result.data.manifest.provenance["report"]
+    return f"{message}\n  Bytes: {report['before_bytes']} -> {report['after_bytes']}"
+
+
 async def pdf_split(
     file_path: str,
     start_page: int = 1,

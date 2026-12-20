@@ -101,6 +101,99 @@ def _merge(sources: tuple[Path, ...], output: Path, max_pages: int) -> dict[str,
     return {"page_count": page_count, "input_count": len(sources)}
 
 
+def _embed_print_fonts(doc: Any) -> None:
+    import pymupdf as fitz
+
+    seen = set()
+    for page in doc:
+        for xref, ext, kind, name, *_ in page.get_fonts():
+            if ext != "n/a" or kind == "Type3" or xref in seen:
+                continue
+            seen.add(xref)
+            if name not in fitz.Base14_fontnames or kind != "Type1":
+                raise WorkerError("missing_font", "An exact missing PDF font is unavailable")
+            font = fitz.Font(name)
+            stream = doc.get_new_xref()
+            doc.update_object(stream, "<</Subtype/Type1C>>")
+            doc.update_stream(stream, font.buffer)
+            box = " ".join(str(round(v * 1000)) for v in fitz.Rect(font.bbox))
+            descriptor = doc.get_new_xref()
+            flags = 4 if name in ("Symbol", "ZapfDingbats") else 32
+            doc.update_object(descriptor, f"<</Type/FontDescriptor/FontName/{name}/Flags {flags}"
+                              f"/FontBBox [{box}]/ItalicAngle {(-12 if font.is_italic else 0)}"
+                              f"/Ascent {round(font.ascender * 1000)}/Descent {round(font.descender * 1000)}"
+                              f"/CapHeight {round(font.glyph_bbox(72).y1 * 1000)}/StemV 80/FontFile3 {stream} 0 R>>")
+            doc.xref_set_key(xref, "FontDescriptor", f"{descriptor} 0 R")
+
+
+def _print_page(doc: Any, original: Any, index: int, margin: float) -> Any:
+    import pymupdf as fitz
+
+    page = original[index]
+    rect = page.rect
+    if min(rect.width, rect.height) <= margin * 2 or max(rect.width, rect.height) > 14400:
+        raise WorkerError("invalid_page_range", "Unsafe PDF print dimensions")
+    if page.first_widget or page.first_annot:
+        raise WorkerError("unsupported_operation", "Printing would flatten annotations or interactive fields")
+    target = doc.new_page(width=rect.width, height=rect.height)
+    if page.get_contents():
+        target.show_pdf_page(fitz.Rect(margin, margin, rect.width - margin, rect.height - margin),
+                             original, index, keep_proportion=True)
+    return target
+
+
+def _verify_print(original: Any, printed: Any, margin: float) -> None:
+    import pymupdf as fitz
+    from PIL import Image, ImageChops, ImageStat
+
+    if len(original) != len(printed):
+        raise WorkerError("invalid_output", "PDF page count changed")
+    for i, page in enumerate(printed):
+        source = original[i]
+        if any(ext == "n/a" and kind != "Type3" for _, ext, kind, *_ in page.get_fonts()):
+            raise WorkerError("missing_font", "A print font was not embedded")
+        if source.get_text() != page.get_text() or len(source.get_image_info()) != len(page.get_image_info()):
+            raise WorkerError("invalid_output", "PDF text or picture count changed")
+        with fitz.open() as reference:
+            expected = _print_page(reference, original, i, margin)
+            scale = min(2, 1500 / max(expected.rect.width, expected.rect.height))
+            def render(item):
+                pix = item.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+                return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+            before, after = render(expected), render(page)
+            if before.size != after.size:
+                raise WorkerError("invalid_output", "PDF page size changed")
+            diff = ImageChops.difference(before, after)
+            if max(ImageStat.Stat(diff).mean) > 4 or max(diff.resize((32, 32), Image.Resampling.BOX).getextrema(),
+                                                       key=lambda pair: pair[1])[1] > 40:
+                raise WorkerError("invalid_output", "Rendered PDF page changed")
+
+
+def _optimize(source: Path, output: Path, max_pages: int, dpi: int, margin_mm: float) -> dict[str, Any]:
+    import pymupdf as fitz
+
+    if not 150 <= dpi <= 600 or not 0 <= margin_mm <= 25:
+        raise WorkerError("invalid_request", "Use 150–600 dpi and a margin of 0–25 mm")
+    if not 0 < len(_reader(source).pages) <= max_pages:
+        raise WorkerError("document_limit_exceeded", "PDF exceeds the page limit")
+    margin = margin_mm * 72 / 25.4
+    with fitz.open(source) as doc, fitz.open() as result:
+        doc.rewrite_images(dpi_threshold=dpi + 1, dpi_target=dpi, quality=88, bitonal=False)
+        _embed_print_fonts(doc)
+        for i in range(len(doc)):
+            _print_page(result, doc, i, margin)
+        result.subset_fonts()
+        result.save(output, garbage=4, deflate=True, use_objstms=1)
+    with fitz.open(source) as original, fitz.open(output) as printed:
+        _verify_print(original, printed, margin)
+        pages = len(printed)
+    before, after = source.stat().st_size, output.stat().st_size
+    if after >= before:
+        raise WorkerError("no_size_reduction", f"PDF did not shrink ({before} to {after} bytes)")
+    return {"page_count": pages, "before_bytes": before, "after_bytes": after, "dpi": dpi, "margin_mm": margin_mm}
+
+
 def _split(
     source: Path, output: Path, max_pages: int, start_page: int, end_page: int
 ) -> dict[str, Any]:
@@ -364,6 +457,8 @@ def execute(request_path: Path, result_path: Path) -> int:
             raise WorkerError("invalid_request", "Invalid PDF worker output path")
         if operation == "pdf:merge":
             report = _merge(sources, output, max_pages)
+        elif operation == "pdf:optimize":
+            report = _optimize(sources[0], output, max_pages, int(request["dpi"]), float(request["margin_mm"]))
         elif operation == "pdf:split":
             report = _split(
                 sources[0],
