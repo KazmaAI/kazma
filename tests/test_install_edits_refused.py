@@ -4306,3 +4306,10 @@ def test_windows_synchronization_events_are_restricted():
     for action in ("Create", "Open"):
         for kind in ("Mutex", "Event"):
             assert f"_winapi.{action}{kind}W" in install_guard.STRICT_EVENTS
+
+
+def test_new_interpreter_foundations_are_restricted_even_on_older_python():
+    from kazma_core.tools.code_exec import _BLOCKED_IMPORT_ROOTS
+
+    assert {"_interpqueues", "_ios_support", "_interpreters", "_xxinterpchannels",
+            "_xxsubinterpreters"} <= _BLOCKED_IMPORT_ROOTS

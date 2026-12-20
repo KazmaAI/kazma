@@ -97,6 +97,7 @@ _BLOCKED_IMPORT_ROOTS: frozenset[str] = frozenset({
     "nt", "posix", "_io", "_winapi", "_posixsubprocess", "msvcrt", "winreg", "_ctypes",
     "_cffi_backend", "_imp", "_frozen_importlib", "_frozen_importlib_external", "zipimport",
     "_pickle", "_sqlite3", "_multiprocessing", "_posixshmem", "_socket", "_ssl",
+    "_interpqueues", "_ios_support",
     "_xxsubinterpreters", "_xxinterpchannels", "_interpreters", "_testcapi",
     "_testinternalcapi",
     # Shipped modules that write files or start programs through C with no
