@@ -1136,7 +1136,37 @@ async def draft_reply(
     return text.strip()
 
 
-async def _account_supported(draft: str, notes: str) -> bool:
+def _needs_account_facts(question: str, draft: str, name: str) -> bool:
+    from kazma_core.x_api.consent import _words
+
+    words = _words(draft)
+    if not words:
+        return False
+    speech = " ".join(words)
+    if speech in {"thanks", "thank you", "hello", "hi", "شكرا", "اهلا", "مرحبا"}:
+        return False
+    asked = set(_words(question))
+    personal = {"we", "our", "my", "ours", "نحن", "عندنا", "لدينا", "سعرنا", "مقرنا", "نضمن",
+                "نبيع", "نوفر", "نقدم", "نفتح", "نغلق", "نصنع", "خدماتنا", "منتجاتنا", "اسعارنا"}
+    commercial = {"charge", "guarantee", "warranty", "guaranteed", "delivery", "shipping", "price", "cost",
+                  "سعركم", "تضمنون", "ضمانكم", "التوصيل", "توصيل", "السعر", "بكم", "الشحن", "ضمان"}
+    if "your" in asked or any(word.endswith("كم") and len(word) > 3 for word in asked):
+        return True
+    return bool(personal.intersection(words) or words[0] in ("i", "انا")
+                or set(_words(name)).intersection(words) or _asks_about_account(question, specific=True)
+                or commercial.intersection(asked))
+
+
+def _direct_evidence(draft: str, notes: str) -> bool:
+    """Match full statements so that 'not free' cannot substantiate 'free'."""
+    def statements(value):
+        return {s.strip().casefold() for s in re.split(r"[!?؟。\n]|\.(?=\s|$)", value) if s.strip()}
+
+    claims = statements(draft)
+    return bool(claims) and claims <= statements(notes)
+
+
+async def _account_supported(draft: str, notes: str, *, question: str = "", name: str = "") -> bool:
     """Require quoted support for each account assertion, independently of stance and release mode."""
     from kazma_core.llm_provider import LLMError
     from kazma_core.safety.prompt_fence import format_untrusted_block
@@ -1162,12 +1192,12 @@ async def _account_supported(draft: str, notes: str) -> bool:
             return False
         result = json.loads(response.content)
         quotes = result["quotes"]
-        if result["kind"] == "none" and quotes == []:
-            return True
-        # A figure about the account stands in its facts. "In 1961" about a country needs none.
-        figures = set(re.findall(r"\d+", draft)) <= set(re.findall(r"\d+", notes))
-        return (result["kind"] == "supported" and figures and isinstance(quotes, list) and bool(quotes)
-                and all(isinstance(q, str) and q.strip() and q in notes for q in quotes))
+        personal = _needs_account_facts(question, draft, name)
+        if result["kind"] == "none":
+            return not personal and quotes == []
+        return (result["kind"] == "supported" and isinstance(quotes, list) and bool(quotes)
+                and all(isinstance(q, str) and q.strip() and q in notes for q in quotes)
+                and (not personal or _direct_evidence(draft, notes)))
     except (LLMError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
         logger.warning("[x-reply] account fact check unavailable")
         return False
@@ -1180,19 +1210,22 @@ async def _fitting_draft(maximum: int, *, audit: dict | None = None, speaker: Su
     draft = await _sized_reply(maximum, **writing)
     if (own is None and speaker is None) or not draft or draft == unknown(question) or draft == disclosure(question):
         return draft
+    from kazma_core.x_api.account_voice import identity_issue
+
     notes = writing.get("knowledge_notes", "")
     line = disclosure(question)
     for attempt in range(2):
         body = draft.removeprefix(line).strip()
-        from kazma_core.x_api.account_voice import identity_issue
-
-        if identity_issue(body, own or speaker):
+        off_topic_claim = (own is None and speaker is not None and body != unknown(question)
+                           and _needs_account_facts("", body, speaker.target)
+                           and not _direct_evidence(body, speaker.account_facts or ""))
+        if identity_issue(body, own or speaker) or off_topic_claim:
             if audit is not None:
                 audit["identity_review"] = True
             return disclose(question, unknown(question), maximum)
         if own is None or not body or body == unknown(question):
             return draft
-        if await _account_supported(body, notes):
+        if await _account_supported(body, notes, question=question, name=own.target):
             return draft
         if audit is not None:
             audit["facts_rewritten"] = True

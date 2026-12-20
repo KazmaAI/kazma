@@ -26,6 +26,8 @@ async def test_other_account(monkeypatch, voice, bad):
     ("Tell me about tea.", "Try Kazma for everyday writing."),
     ("حدثني عن الشاي.", "جرّب كاظمه للكتابة."),
     ("Tell me about tea.", "I am Acme."),
+    ("Tell me about tea.", "We charge 85 dollars."),
+    ("حدثني عن الشاي.", "سعرنا 85 دولارا."),
     ("حدثني عن الشاي.", "اسمي أكمي."),
 ])
 async def test_unrelated_topic_keeps_the_speaker(auto, monkeypatch, question, bad):  # noqa: F811
