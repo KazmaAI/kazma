@@ -342,7 +342,7 @@
                     </fieldset>
                         {# Why auto cannot be chosen now, and what to do next. #}
                         <p id="xr-auto-why" class="form-hint" x-show="!!xAutoBlock()" x-cloak>
-                            <span x-text="xAutoBlockText()"></span>
+                            <span style="display:block" x-text="xAutoBlockText()"></span>
                             <button type="button" class="btn btn-secondary btn-sm" x-cloak x-show="xAutoBlock() === 'job_changed'"
                                     :disabled="!!xReplySaving" @click="if (xReply.mode === 'auto') xReply.mode = 'draft'; saveXReply()">{{ t('settings.xt.save') }}</button>
                             <button type="button" class="btn btn-secondary btn-sm" x-cloak x-show="xAutoBlock() === 'job_draft'"
@@ -1037,7 +1037,7 @@
                 <details class="xr-guide-link" x-show="xReplyHasChanges()" x-cloak>
                     <summary>{{ t('settings.xt.unsaved_changes') }}</summary><p>{{ t('settings.xt.impact') }}</p>
                 </details>
-                <div class="xr-apply" x-show="(!xSetupStep && !xSubjectsOnly && (xReplyHasChanges() || xReplySaving)) || xSetupStep === 'preview' || xSetupStep === 'limits'" x-cloak>
+                <div class="xr-apply" :style="xSetupStep === 'limits' ? 'position:static' : ''" x-show="(!xSetupStep && !xSubjectsOnly && (xReplyHasChanges() || xReplySaving)) || xSetupStep === 'preview' || xSetupStep === 'limits'" x-cloak>
                     <span role="status" class="form-hint" x-text="xReplyLoading ? t('common.loading') : xChangedLabels() || t('settings.xt.saved_settings')"></span>
                     <button class="btn btn-secondary xr-undo" x-show="!xSetupStep" :disabled="!xReplyLoaded || xReplyLoading || xReplySaving" @click="loadXReply(true)">{{ t('settings.xt.undo_changes') }}</button>
                     <button type="button" class="btn btn-primary" @click="xSaveLimits()"

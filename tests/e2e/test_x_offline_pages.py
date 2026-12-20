@@ -790,6 +790,11 @@ def test_auto_says_why_it_is_greyed_and_a_refused_save_reads_in_words():
             assert auto.is_disabled()
             assert why.locator("span").text_content() == t("settings.xt.auto_block.setup", language)
             assert why.get_by_role("button", name=t("settings.xt.advanced_form", language), exact=True).is_visible()
+            page.locator("#xr-older").evaluate("e => { e.open = true; }")
+            assert why.evaluate("""e => e.querySelector('span').getBoundingClientRect().bottom <=
+                Array.from(e.querySelectorAll('button')).find(b => b.offsetWidth).getBoundingClientRect().top""")
+            assert page.locator("#xr-older").evaluate("""e => e.getBoundingClientRect().bottom <=
+                document.querySelector('.xr-apply').getBoundingClientRect().top""")
             # All settings: auto can be chosen; what the saved auto does is said.
             page.evaluate("vm.xSetupStep = ''; vm.xSection = 'mode'")
             why.wait_for(state="hidden")
