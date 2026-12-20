@@ -24,7 +24,7 @@
         </div>
         <div class="xr-sheet" x-show="xSection || xSetupStep" x-cloak>
         <button type="button" class="btn btn-ghost xr-back" x-show="!xSubjectsOnly && !xSetupStep" x-cloak @click="xBackToList()"><i aria-hidden="true">‹</i> {{ t('settings.xt.editor_all') }}</button>
-        <h3 id="xr-section-title" tabindex="-1" x-cloak x-show="!xSetupStep && xSection" x-text="xSection ? t('settings.xt.editor_' + xSection) : ''"></h3>
+        <h3 id="xr-section-title" tabindex="-1" x-cloak x-show="!xSetupStep && xSection" x-text="xSection ? t('settings.xt.editor_' + xSection) : ''">{{ t('common.loading') }}</h3>
         {% if (install_settings_here is not defined or install_settings_here()) %}
         <template x-if="xPublishingOpened || xSection === 'publishing'">
           <div x-data="xPublishingEditor()" x-show="xSection === 'publishing' && !xSetupStep" x-cloak @x-controls-saved="xPublishingDirty = false; xStatus.governance = $event.detail" @input="xPublishingDirty = true" @change="xPublishingDirty = true">
@@ -251,7 +251,7 @@
                     </div>
                     <div class="form-group">
                         {#- The provider's models are a list the page shows (a
-                            <select>), never a <datalist>, which shows nothing
+                            select), never a datalist, which shows nothing
                             until the box is clicked. "m:" keeps a model named
                             "other" apart from "Another model". -#}
                         <label for="xr-ai-model">{{ t('settings.xt.ai_model') }}</label>
@@ -279,7 +279,7 @@
                     <p class="form-hint">{{ t('settings.xt.ai_local_only_hint') }}</p>
                     <template x-for="role in xReply.ai_roles" :key="role">
                         <div class="form-group">
-                            <label :for="'xr-role-' + role" x-text="tOr('settings.xt.role_' + role, role)"></label>
+                            <label :for="'xr-role-' + role" x-text="tOr('settings.xt.role_' + role, role)">{{ t('settings.xt.ai_model') }}</label>
                             <select :id="'xr-role-' + role" class="form-input" x-model="xReplyRoleBindings[role].selection">
                                 <option value="inherit">{{ t('settings.xt.ai_inherit') }}</option>
                                 <option value="global">{{ t('settings.xt.ai_global') }}</option>
@@ -628,7 +628,7 @@
                                     <label class="checkbox-label">
                                         <input type="checkbox" :value="lib.id" :checked="(s.libraries || []).includes(lib.id)"
                                                @change="s.libraries = $event.target.checked ? [...(s.libraries || []), lib.id] : (s.libraries || []).filter(id => id !== lib.id)">
-                                        <bdi translate="no" x-text="lib.name || lib.id"></bdi>
+                                        <bdi translate="no" x-text="lib.name || lib.id">{{ t('x_studio.subjects_libraries') }}</bdi>
                                     </label>
                                 </template>
                             </fieldset>

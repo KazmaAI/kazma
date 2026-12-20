@@ -151,17 +151,19 @@ function xStudioPage() {
         ? message.slice(first.length).trimStart() : message).slice(0, 110);
     },
 
-    focusConversation(row) {
-      this.selectTab('conversations');
+    async focusConversation(row) {
+      if (!await this.selectTab('conversations')) return;
       this.$nextTick(() => document.getElementById('xs-row-' + row.summon_id)?.focus());
     },
 
+    // Whether the tab is open now: leaving unsaved settings asks first, and a
+    // caller stops when the person stays.
     async selectTab(name) {
       name = this.requestedPanel(name);
-      if (!name) return;
+      if (!name) return false;
       if (this.tab === 'settings' && window.kazmaBeforeNavigate) {
         const permission = window.kazmaBeforeNavigate();
-        if (permission !== true && !await permission) return;
+        if (permission !== true && !await permission) return false;
       }
       if (name === 'settings') {
         const editor = this.settingsOpened && document.getElementById('settings-root');
@@ -191,9 +193,10 @@ function xStudioPage() {
         void this.loadConversations();
         void this.loadSubjects();
       }
+      return true;
     },
 
-    tabsKeydown(event) {
+    async tabsKeydown(event) {
       const names = this.tabs;
       const index = names.indexOf(this.activeTab);
       const direction = document.documentElement.dir === 'rtl' ? -1 : 1;
@@ -201,8 +204,7 @@ function xStudioPage() {
       const next = event.key === 'Home' ? 0 : (event.key === 'End' ? names.length - 1 : (index + step + names.length) % names.length);
       if (!step && event.key !== 'Home' && event.key !== 'End') return;
       event.preventDefault();
-      this.selectTab(names[next]);
-      document.getElementById('xs-tab-' + names[next]).focus();
+      if (await this.selectTab(names[next])) document.getElementById('xs-tab-' + names[next]).focus();
     },
 
     async readPostCounts() {
@@ -239,20 +241,20 @@ function xStudioPage() {
       });
     },
 
-    reviewInbox() {
+    async reviewInbox() {
       this.conversationState = 'awaiting_approval';
       this.conversationQuery = this.conversationSide = this.conversationMood = '';
-      this.selectTab('conversations');
+      await this.selectTab('conversations');
     },
 
-    openActivity() {
+    async openActivity() {
       this.operationQuery = '';
-      this.selectTab('activity');
+      if (!await this.selectTab('activity')) return;
       this.$nextTick(() => document.getElementById('xs-operation-search')?.focus());
     },
 
-    openCalendar() {
-      this.selectTab('calendar');
+    async openCalendar() {
+      if (!await this.selectTab('calendar')) return;
       this.$nextTick(() => document.getElementById('xs-show-finished')?.focus());
     },
 
@@ -356,7 +358,7 @@ function xStudioPage() {
         }
         this.threadSegments = data.segments;
         this.queueComposerSave();
-        this.selectTab('threads');
+        await this.selectTab('threads');
       } catch (error) {
         this.splitError = String(error.message || this.t('common.request_failed'));
       } finally { this.splitBusy = false; }
@@ -1298,7 +1300,7 @@ function xStudioPage() {
         window.showToast(this.t('x_studio.review_changed'), 'error');
         return;
       }
-      this.selectTab('studio');
+      if (!await this.selectTab('studio')) return;
       this.useDraft({ text });
       this.$nextTick(() => document.getElementById('xs-text')?.focus());
     },

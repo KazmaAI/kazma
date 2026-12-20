@@ -3,7 +3,7 @@
     <div class="xa-home">
       <section class="xa-mode">
         <div>
-          <h2 x-text="t('settings.xt.' + qualification.readiness.mode)"></h2>
+          <h2 x-text="t('settings.xt.' + qualification.readiness.mode)">{{ t('common.loading') }}</h2>
           <p x-show="qualification.automatic">{{ t('settings.xt.ready') }}</p>
           <template x-for="hold in (qualification.readiness.mode === 'off' ? qualification.readiness.stops.slice(0,1) : [...qualification.readiness.stops, ...qualification.readiness.audience])">
             <a :href="hold.url" x-text="t(hold.key) + (hold.subject ? ' · ' + hold.subject : '')"></a>
