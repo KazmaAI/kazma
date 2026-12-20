@@ -633,10 +633,10 @@ export function sidebarComponent() {
         foldedSettings: [],
         settingPreference(name, value) {
             try {
-                const key = window.kazmaSpace?.storageKey('kazma.settings.' + name);
-                if (!key) return '';
-                if (value !== undefined) localStorage.setItem(key, value);
-                return localStorage.getItem(key) || '';
+                const settingKey = window.kazmaSpace?.storageKey('kazma.settings.' + name);
+                if (!settingKey) return '';
+                if (value !== undefined) localStorage.setItem(settingKey, value);
+                return localStorage.getItem(settingKey) || '';
             } catch (_) { return ''; }
         },
         settingsOpen(id) {
@@ -655,7 +655,7 @@ export function sidebarComponent() {
         },
         filterSettings(text) {
             this.settingQuery = text;
-            const normalize = words => words.toLowerCase().normalize('NFKD').replace(/[\u0640\u064b-\u065f]/g, '').trim();
+            const normalize = words => words.toLowerCase().normalize('NFKD').replace(/\u0640|\p{M}/gu, '').trim();
             const query = normalize(text);
             const terms = key => Object.values(window.KAZMA_I18N?.[key] || {}).join(' ');
             let any = false;

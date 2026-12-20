@@ -376,14 +376,15 @@ _HELD_WIDTHS = """(s) => new Promise((done) => { const out = []; let n = 0;
     if (++n < 12) requestAnimationFrame(f); else done(out); }; f(); })"""
 
 
-def _drag_held(pg, cid: str, dx: float) -> tuple[list[int], int]:
-    """Drag by dx, hold still a dozen frames: the widths seen and the style writes then."""
+def _drag_held(pg, cid: str, dx: float, *, fit: bool = False) -> tuple[list[int], int]:
+    """Drag by dx, hold still a dozen frames: the widths seen and the style writes then.
+    *fit* asks for a fit while it is held, as a window that changes size does."""
     box = pg.locator(_handle(cid)).bounding_box()
     x, y = box["x"] + box["width"] / 2, box["y"] + min(box["height"] / 2, 200)
     pg.mouse.move(x, y)
     pg.mouse.down()
     pg.mouse.move(x + dx, y, steps=6)
-    pg.evaluate("() => { window.__colWrites = 0; }")
+    pg.evaluate("(fit) => { window.__colWrites = 0; if (fit) window.dispatchEvent(new Event('resize')); }", fit)
     held = pg.evaluate(_HELD_WIDTHS, _panel(cid))
     writes = pg.evaluate("() => window.__colWrites")
     pg.mouse.up()
@@ -396,7 +397,7 @@ def _three_drags(pg, cid: str, rtl: bool, sign: int = 1) -> None:
     pg.evaluate(_COUNT_WRITES)
     for by in (40 * sign, 50 * sign, -30 * sign):
         start = _width(pg, _panel(cid))
-        held, writes = _drag_held(pg, cid, -by if rtl else by)
+        held, writes = _drag_held(pg, cid, -by if rtl else by, fit=True)
         assert abs(held[0] - (start + by)) <= 4, (cid, by, start, held)
         assert len(set(held)) == 1, f"{cid} shook while held: {held}"
         assert writes == 0, f"{cid}: the width style was rewritten {writes}x while held"
@@ -483,7 +484,7 @@ def test_control_a_fit_mid_drag_undoes_a_later_drag() -> None:
             pg.locator(_handle("settings-providers")).wait_for(state="visible", timeout=20000)
             _drag(pg, _handle("settings-providers"), 40)
             first = _width(pg, _panel("settings-providers"))
-            held, _writes = _drag_held(pg, "settings-providers", 50)
+            held, _writes = _drag_held(pg, "settings-providers", 50, fit=True)
             assert abs(held[-1] - (first + 50)) > 4, ("control: the broken module still took the drag", first, held)
         finally:
             browser.close()

@@ -87,6 +87,12 @@ KEYS: dict[tuple[str, str], tuple[str, str | None, str]] = {
         "per_chat", "return PREFIX + (sessionId || 'default');", "one chat's folded turns, for this tab"),
     ("static/js/modules/components.js", "key"): (
         "bound", "storageKey('kazma.shell.view')", "which sidebar view the person chose"),
+    ("static/js/modules/components.js", "settingKey"): (
+        "bound", "window.kazmaSpace?.storageKey('kazma.settings.' + name)",
+        "the Settings list's folded groups, scroll place and last setting, per account and space"),
+    ("static/js/settings_core.js", "settingKey"): (
+        "bound", "window.kazmaSpace?.storageKey('kazma.settings.last')",
+        "the setting the page reopens, per account and space"),
     # ── not_a_place: preferences and one request's bookkeeping ───────────
     ("static/js/account_notices.js", "KEY"): (
         "not_a_place", None, "the account this tab asked once to add a second factor"),

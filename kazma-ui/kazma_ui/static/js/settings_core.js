@@ -733,8 +733,8 @@
             const areasRoot = document.getElementById('settings-root');
             let last = 'account';
             try {
-                const key = window.kazmaSpace?.storageKey('kazma.settings.last');
-                const saved = key && localStorage.getItem(key);
+                const settingKey = window.kazmaSpace?.storageKey('kazma.settings.last');
+                const saved = settingKey && localStorage.getItem(settingKey);
                 if (saved && Array.from(document.querySelectorAll('[data-settings-tab]')).some(b => b.dataset.settingsTab === saved))
                     last = saved;
             } catch (_) { /* storage unavailable */ }

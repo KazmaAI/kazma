@@ -10,6 +10,7 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
+from tests.e2e._shell_navigation import open_settings  # noqa: E402
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
 from tests.e2e.test_two_tabs_two_spaces import _soft_nav, _two_spaces  # noqa: E402
 
@@ -167,7 +168,10 @@ def test_single_shell_actions(lang, width):
             pg.goto(h.base + "/chat?space=default")
             pg.wait_for_function("() => !!window.kazmaSpace")
             for route in ("/memory", "/settings", "/chat"):
-                _soft_nav(pg, route)
+                if route == "/settings":
+                    open_settings(pg)
+                else:
+                    _soft_nav(pg, route)
                 pg.locator(".page-header").wait_for()
                 if route == "/chat":
                     pg.locator("#chat-input").wait_for()

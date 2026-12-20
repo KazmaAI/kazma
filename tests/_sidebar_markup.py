@@ -42,5 +42,5 @@ def rendered_sidebar(
 
 
 def nav_chunk(markup: str) -> str:
-    """The ``<nav>`` element of *markup*."""
-    return markup.split("<nav", 1)[1].split("</nav>", 1)[0]
+    """The ``<nav>`` element that holds the pages of *markup* (the Settings list is another)."""
+    return markup.split('<nav class="nav-links"', 1)[1].split("</nav>", 1)[0]
