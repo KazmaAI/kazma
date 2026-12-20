@@ -91,11 +91,11 @@ NOT_A_SERVER_LOAD: dict[tuple[str, str], str] = {
         "the panel shown only when that provider HAS discovered models, so "
         "empty here means nothing matches the filter."
     ),
-    ("settings.html", "!xReplyPolicyChanges().length"): (
+    ("partials/x_settings.html", "!xReplyPolicyChanges().length"): (
         "A comparison of the edited reply policy with the saved one, made in "
         "the page; not a list the server returns."
     ),
-    ("settings.html", "!Object.keys(s.reply_style || {}).length"): (
+    ("partials/x_settings.html", "!Object.keys(s.reply_style || {}).length"): (
         "One subject card's own style, inside the x-for over the subjects the "
         "loaded policy holds: no keys means the subject inherits the global "
         "style, which is what the line says."

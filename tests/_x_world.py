@@ -94,7 +94,9 @@ class FakeX:
 
 def x_world(tmp_path, monkeypatch):
     """The body of a test module's ``x`` fixture: an account, its stores and a faked X."""
-    from kazma_core.x_api import config, stance
+    from kazma_core.x_api import config, ledger, stance
+
+    monkeypatch.setattr(ledger, '_ledger', ledger.XPostLedger(tmp_path / 'x_posts.db'))
 
     fake = FakeX()
     fake.incoming = "no danger"
@@ -153,3 +155,9 @@ def suppressed(x, author: str = SAM) -> bool:
 
 async def recorded_safe(text):
     return "no danger"
+
+
+def seen_revision(ident):
+    from kazma_core.x_api.reply_store import get_reply_store
+
+    return get_reply_store().get(ident).approval_token

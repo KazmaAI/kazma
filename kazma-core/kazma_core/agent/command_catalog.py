@@ -207,8 +207,8 @@ COMMANDS: tuple[Command, ...] = (
         "x",
         # In a chat app /x is the auto-reply loop; scheduled posts are booked
         # with the x_schedule_post tool or in X Studio (Scheduled audit SCH-S09).
-        "X auto-reply: drafts, approvals and summons; X Studio on the web (/x help)",
-        "الرد التلقائي في X: المسودات والموافقات والاستدعاءات؛ استوديو X على الويب",
+        "X auto-reply: drafts, approvals and summons; X Agent on the web (/x help)",
+        "الرد التلقائي في X: المسودات والموافقات والاستدعاءات؛ وكيل إكس على الويب",
         web=True,
         page="/x",
         arguments="",

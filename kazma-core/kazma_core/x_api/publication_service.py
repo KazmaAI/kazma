@@ -281,7 +281,7 @@ def _reserve(cfg: XConfig, *, text: str, reply_to_id: str, due_at: float,
         override = active_override() is not None
         metadata.update(thread_person=rec.recipient.get("recipient"),
                         thread_root=(rec.decision.get("summon_context") or {}).get("conversation_id"))
-        metadata.update(reply_target=rec.summoner if override else rec.target_handle,
+        metadata.update(reply_target=rec.summoner.lstrip('@').lower(),
                         reply_conversation="" if override else rec.parent_id,
                         operator_summon=get_reply_config().is_trusted_summoner(rec.summoner))
         # Released by the owner's override, as the stored row says: the hold it waived.

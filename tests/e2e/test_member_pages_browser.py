@@ -51,8 +51,16 @@ def _tour(pg, base: str, seen: list[tuple[int, str]]) -> None:
         if path == "/settings":
             tabs = pg.locator(".settings-tab:visible")
             for i in range(tabs.count()):
-                tabs.nth(i).click()
+                button = tabs.nth(i)
+                name = button.get_attribute("data-settings-tab")
+                button.click()
                 _settled(pg)
+                if name == "x":
+                    pg.locator(".xr-list").wait_for()
+                    assert pg.locator("#xs-tab-settings").get_attribute("aria-selected") == "true"
+                    pg.go_back()
+                    pg.locator("nav.settings-nav").wait_for()
+                    _settled(pg)
 
 
 def _person(pg) -> dict:

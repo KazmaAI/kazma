@@ -127,13 +127,15 @@ HANDLER_ADMIN_ONLY: tuple[str, ...] = (
 
 #: Routes whose handler asks about the admin for some callers only.
 HANDLER_SOMETIMES_ADMIN: dict[str, str] = {
+    "/api/x/reply/preview": "only an administrator can test outgoing text with safety_only",
     "/api/kb/libraries": "members list their libraries, only admins may lift the crawl limit",
     "/api/settings/memory/merge-kb": "only a PUT changing the installation page limit requires admin here",
     "/api/dashboard/status": "only an admin sees the install's cost breaker and silence timer",
     "/api/memory/graph/clear": "another space's graph needs the admin; the caller's own is theirs",
     "/api/swarm/templates": "GET lists the templates for every role; only POST is the admin's",
+    "/api/x/reply/conversations": "the Inbox reports whether this viewer can clear a danger hold",
+    "/api/x/reply/retry": "only an administrator can clear a danger hold before retrying",
     "/api/x/reply": "GET reports whether this caller may edit subjects; other methods on this path do not ask",
-    "/api/x/reply/retry": "only saying a person is in no danger is the admin's; a plain retry is not",
 }
 
 #: Admin-only calls a member's page can still make, each with why and the

@@ -83,7 +83,10 @@ def _replies_go_out(monkeypatch) -> None:
 
     with tenant_scope("default"):
         get_config_store().set("connectors.x.reply.mode", "auto", category="connectors")
-    monkeypatch.setattr(x_reply_api, "_live_status", lambda *_a, **_k: ("live", {"mode": "auto", "n": 1}))
+        get_config_store().set("connectors.x.reply.enabled", True, category="connectors")
+        get_config_store().set("connectors.x.reply.summoner_policy", "anyone", category="connectors")
+    monkeypatch.setattr(x_reply_api, "_poller_running", lambda: True)
+    monkeypatch.setattr("kazma_core.x_api.config.XConfig.can_post", lambda self: True)
 
 
 def _turned_off() -> None:
@@ -104,6 +107,7 @@ def _by_sidebar(page, href: str) -> None:
 def _open_x_settings(page, language: str) -> None:
     _by_sidebar(page, "/settings")
     page.locator("nav.settings-nav").get_by_role("tab", name=_X_TAB[language], exact=True).click()
+    page.locator(".xr-list > button").first.click()
     page.wait_for_function(
         "() => { const d = Alpine.$data(document.querySelector('#settings-root'));"
         " return d && d.xReplyLoaded && d.xReply.owner_override && d.xReply.owner_override.account_ready; }",
@@ -124,7 +128,7 @@ def asks_first(page) -> list[str]:
 
     page.on("request", seen)
     try:
-        page.locator("#xr-owner-override label.toggle-row").click()
+        page.locator("#xr-review label:has(#xr-owner-override-switch)").click()
         try:
             page.locator(_DIALOG).wait_for(state="visible", timeout=5000)
         except PlaywrightTimeout:
@@ -156,11 +160,15 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             page.goto(harness.base + "/dashboard", wait_until="domcontentloaded")
             _open_x_settings(page, language)
             switch = page.locator(_SWITCH)
-            label = page.locator("#xr-owner-override label.toggle-row").inner_text()
-            assert t("settings.xt.override.label", language) in label
+            label = page.locator("#xr-review label:has(#xr-owner-override-switch)").inner_text()
+            assert t("settings.xt.owner", language) in label
             assert not switch.is_checked()
 
+            page.locator("#xr-why summary").click()
             assert t("settings.xt.hold.stops", language) in page.locator("#settings-root").inner_text()
+            page.locator(".xr-list > button[aria-expanded=true]").click()
+            page.locator(".xr-list > button").nth(1).click()
+            page.locator("#xr-group-pace > summary").click()
             interval = page.locator("#xr-poll")
             previous = interval.input_value()
             interval.fill("901")
@@ -170,6 +178,8 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             assert t("settings.xt.hold.leave", language) in leave.inner_text()
             leave.locator("button", has_text=t("common.cancel", language)).click()
             interval.fill(previous)
+            page.locator(".xr-list > button[aria-expanded=true]").click()
+            page.locator(".xr-list > button").nth(0).click()
             # The switch opens Kazma's own dialog, saying plainly what changes.
             assert asks_first(page) == []
             dialog = page.locator(_DIALOG)
@@ -194,11 +204,9 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             page.wait_for_function(f"() => document.querySelector('{_SWITCH}').checked", timeout=10000)
             stored = _stored()
             assert isinstance(stored, dict) and stored["enabled"] and stored["account_id"] == "123"
-            # And it reads as on: the knob has moved to the end, in either direction.
-            page.wait_for_function("""() => {
-                const knob = getComputedStyle(document.querySelector('#xr-owner-override .toggle-slider'), '::before');
-                return knob.transform !== 'none' && Math.abs(new DOMMatrix(knob.transform).m41) === 18;
-            }""", timeout=10000)
+            # Selection is visible and mutually exclusive in both directions.
+            page.wait_for_function("document.querySelector('#xr-review label.active input').id === 'xr-owner-override-switch'")
+            assert page.locator("#xr-review input:checked").count() == 1
             page.locator("#xr-owner-override").scroll_into_view_if_needed()
             _shot(page, f"x-override-switch-{language}")
 
@@ -215,11 +223,11 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             _by_sidebar(page, "/x")
             banner.wait_for(state="visible", timeout=30000)
             assert t("settings.xt.override.banner", language) in banner.inner_text()
-            assert banner.locator("a").get_attribute("href") == "/settings?tab=x#xr-owner-override"
+            assert banner.locator("a").get_attribute("href") == "/x?tab=settings#xr-owner-override"
             _shot(page, f"x-override-banner-{language}")
 
             _open_x_settings(page, language)
-            page.locator("#xr-unrestricted + .toggle-slider").click()
+            page.locator("#xr-review label:has(#xr-unrestricted)").click()
             dialog.wait_for(state="visible")
             assert t("settings.xt.unrestricted_limits", language) in dialog.inner_text()
             assert not _stored().get("unrestricted")

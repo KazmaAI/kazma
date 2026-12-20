@@ -32,14 +32,17 @@ def test_an_informative_card_survives_a_settings_save_of_another_field():
         browser = playwright.chromium.launch(headless=True)
         try:
             page = browser.new_context(viewport={"width": 1280, "height": 900}).new_page()
-            page.goto(harness.base + "/settings?tab=x", wait_until="domcontentloaded")
+            page.goto(harness.base + "/settings?tab=x&section=limits", wait_until="domcontentloaded")
+            page.wait_for_url("**/x?tab=settings*")
+            page.locator('#settings-root').wait_for()
             page.wait_for_function(
                 "() => { const el = document.querySelector('#settings-root');"
                 " return el && Alpine.$data(el).xReplyLoaded; }",
                 timeout=30000,
             )
+            page.locator("#xr-group-pace > summary").click()
             page.locator("#xr-poll").fill("900")
-            page.locator(".x-controls button.btn-primary", has_text="Save auto-reply").click()
+            page.locator(".x-controls button.btn-primary", has_text="Apply changes").click()
             page.wait_for_function(
                 "() => { const d = Alpine.$data(document.querySelector('#settings-root'));"
                 " return d && !d.xReplySaving && !(d.xReplyProblems || []).length"

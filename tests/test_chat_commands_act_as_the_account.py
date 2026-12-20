@@ -268,7 +268,7 @@ def _unasked_press_gates(text: str) -> list[str]:
     """Lines that gate an approval press on the gateway-admin rule without
     asking ``press_needs_admin`` first."""
     return [line.strip() for line in text.splitlines()
-            if 'action.kind in ("hitl", "swarm", "run", "xreply")' in line and "press_needs_admin" not in line]
+            if 'action.kind in ("hitl", "swarm", "run"' in line and "press_needs_admin" not in line]
 
 
 def test_every_adapter_s_press_gate_asks_whose_rule_it_is() -> None:
@@ -282,8 +282,9 @@ def test_every_adapter_s_press_gate_asks_whose_rule_it_is() -> None:
 
 
 def test_control_a_planted_press_gate_is_found() -> None:
-    planted = '        if action.kind in ("hitl", "swarm", "run", "xreply"):\n            pass\n'
+    planted = '        if action.kind in ("hitl", "swarm", "run"):\n            pass\n'
     assert _unasked_press_gates(planted) != []
+    assert _unasked_press_gates(planted.replace('"run"', '"run", "xreply"')) != []
 
 
 def test_before_spaces_a_press_still_needs_a_gateway_admin(world, monkeypatch) -> None:

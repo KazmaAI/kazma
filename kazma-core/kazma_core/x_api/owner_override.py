@@ -146,7 +146,7 @@ def _stored_record() -> dict[str, Any] | None:
     return _normalize_record(get_config_store().snapshot(key).stored(key))
 
 
-def _read() -> tuple[dict[str, Any] | None, str, float]:
+def _read(known_account: str | None = None) -> tuple[dict[str, Any] | None, str, float]:
     """The record, the X account verified now, and when X's state was last
     restored. A restore's note no start has acted on yet is a restore now
     (``backup.restore_marker``). Reads settings: call in a thread."""
@@ -159,7 +159,7 @@ def _read() -> tuple[dict[str, Any] | None, str, float]:
     restored_at = float(restored) if type(restored) in (int, float) and math.isfinite(restored) else 0.0
     if pending():
         restored_at = math.inf
-    return record, str(get_x_config().account_id or ""), restored_at
+    return record, str(get_x_config().account_id or "") if known_account is None else known_account, restored_at
 
 
 def _void_reason(record: dict[str, Any] | None, account: str, restored_at: float, *, now: float) -> str:
@@ -183,7 +183,7 @@ def _void_reason(record: dict[str, Any] | None, account: str, restored_at: float
     return ""
 
 
-def active_override() -> dict[str, Any] | None:
+def active_override(*, known_account: str | None = None) -> dict[str, Any] | None:
     """The override that holds now, or None. Reads settings: call in a thread.
 
     A record that cannot be read is no override: unknown is never "on". Nor is
@@ -196,7 +196,7 @@ def active_override() -> dict[str, Any] | None:
         return None
 
     try:
-        record, account, restored_at = _read()
+        record, account, restored_at = _read() if known_account is None else _read(known_account)
     except unreadable_errors():
         logger.warning("[x-override] the owner override could not be read; it does not apply", exc_info=True)
         return None

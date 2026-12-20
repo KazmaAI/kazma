@@ -83,7 +83,7 @@ def test_the_page_offers_it_in_both_languages():
                 "length_for_all_hint", "length_for_all_on"):
         pair = TRANSLATIONS["settings.xt." + key]
         assert pair["en"].strip() and any("؀" <= char <= "ۿ" for char in pair["ar"]), key
-    settings = (ROOT / "kazma-ui/kazma_ui/templates/settings.html").read_text(encoding="utf-8")
+    settings = (ROOT / "kazma-ui/kazma_ui/templates/partials/x_settings.html").read_text(encoding="utf-8")
     studio = (ROOT / "kazma-ui/kazma_ui/templates/x_studio.html").read_text(encoding="utf-8")
     assert '<option value="full_support">' in settings and '<option value="full_support">' in studio
     assert "settings.xt.full_support_contract" in settings

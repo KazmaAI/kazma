@@ -63,15 +63,20 @@ def pipeline_fingerprint(cfg: ReplyConfig) -> str:
         for module in ("stores/knowledge.py", "stores/knowledge_index.py", "memory/embedder.py", "memory/federated_search.py"):
             code[module] = hashlib.sha256((root / module).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     policy = asdict(cfg)
-    # Draft evaluation must still qualify the identical policy after an owner
-    # enables auto. Transport activation is not a change of model or judgment.
-    policy.pop("mode", None)
-    policy.pop("enabled", None)
+    # New fields bind by default. Dispatch rechecks delivery limits against live reservations.
+    for field in ("mode", "enabled", "max_replies_per_day", "max_replies_per_target_per_day",
+                  "poll_interval_s", "cooldown_per_thread_s", "drafting_references", "post_length"):
+        policy.pop(field, None)
+    from kazma_core.x_api.governance import load_policy
+
+    permission = load_policy()
     text_root = Path(__file__).with_name("_text")
     for asset in sorted(text_root.rglob("*")):
         if asset.is_file() and asset.suffix in (".py", ".txt", ".json"):
             code["_text/" + asset.relative_to(text_root).as_posix()] = hashlib.sha256(asset.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
-    document = {"reply_config": policy, "verified_username": getattr(xcfg, "verified_username", "").lower(),
+    document = {"version": 2, "disclosure": (permission.rules_version, permission.permission_account,
+                                              permission.disclosure_confirmed),
+                "reply_config": policy, "verified_username": getattr(xcfg, "verified_username", "").lower(),
                 "ai": get_config_store().get(x_config_key("connectors.x.ai")),
                 "ai_limits": get_config_store().get(x_config_key("connectors.x.ai_limits")),
                 "providers": providers, "active_profile": registry.get_active_profile(), "code": code, "knowledge": knowledge,

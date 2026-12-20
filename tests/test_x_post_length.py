@@ -15,6 +15,7 @@ import dataclasses
 
 import pytest
 
+from tests._x_settings_form import form
 from tests.test_x_drafting_references import drafting  # noqa: F401 -- the fixture
 
 
@@ -78,11 +79,11 @@ def test_settings_save_the_post_length_and_refuse_an_unknown_one(monkeypatch):
     headers = {"X-Requested-With": "XMLHttpRequest"}
     with TestClient(app) as client:
         assert client.get("/api/x/reply").json()["post_length"] == "full"
-        response = client.put("/api/x/reply", json={"post_length": "standard"}, headers=headers)
+        response = client.put("/api/x/reply", json=form(0, post_length="standard"), headers=headers)
         assert response.status_code == 200 and response.json()["post_length"] == "standard"
-        client.put("/api/x/reply", json={}, headers=headers)
+        client.put("/api/x/reply", json=form(1), headers=headers)
         assert client.get("/api/x/reply").json()["post_length"] == "standard"
-        assert client.put("/api/x/reply", json={"post_length": "epic"}, headers=headers).status_code == 400
+        assert client.put("/api/x/reply", json=form(2, post_length="epic"), headers=headers).status_code == 400
     assert get_config_store().get("connectors.x.drafting.post_length") == "standard"
 
 

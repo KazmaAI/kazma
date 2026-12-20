@@ -12,6 +12,7 @@ from __future__ import annotations
 import time
 
 import pytest
+from tests._x_world import seen_revision as _seen_revision
 from kazma_core.x_api import reply as reply_mod
 from kazma_core.x_api import stance as stance_mod
 from kazma_core.x_api.config import XCredentials
@@ -470,8 +471,8 @@ async def test_per_target_daily_cap(_no_llm, monkeypatch):
     from kazma_core.x_api.reply_store import get_reply_store
 
     store = get_reply_store()
-    store.claim(summon_id="old", parent_id="other", target_handle="victim",
-                summoner="balfaris")
+    store.claim(summon_id="old", parent_id="other", target_handle="other_author",
+                summoner="a_stranger")
     store.mark_posted("old", tweet_id="t1", draft="d", subject_id="var")
 
     _stub_draft(monkeypatch)
@@ -480,7 +481,7 @@ async def test_per_target_daily_cap(_no_llm, monkeypatch):
         parent_handle="victim", summoner="a_stranger",
         target_followers=9_000, cfg=_cfg(summoner_policy=SUMMON_ANYONE),
     )
-    assert res.action == "skipped" and "already replied to @victim" in res.reason
+    assert res.action == "skipped" and "already replied to @a_stranger" in res.reason
 
 
 @pytest.mark.asyncio
@@ -2053,10 +2054,10 @@ async def test_retry_reopens_a_stuck_draft(_no_llm, monkeypatch):
     )
     assert store.get("2100724737114599833").status == STATUS_DRAFTING
     # Only stale drafting can be reopened; a live generation still owns it.
-    assert (await retry_summon("2100724737114599833")).action == "skipped"
+    assert (await retry_summon("2100724737114599833", approval_token=_seen_revision("2100724737114599833"))).action == "skipped"
     now = time.time()
     monkeypatch.setattr("kazma_core.x_api.reply_store.time.time", lambda: now + 601)
-    res = await retry_summon("2100724737114599833")
+    res = await retry_summon("2100724737114599833", approval_token=_seen_revision("2100724737114599833"))
     assert res.action == "awaiting_approval"
     assert res.draft
 
@@ -2073,7 +2074,7 @@ async def test_retry_reopens_a_skip(_no_llm, monkeypatch):
     )
     assert first.action == "skipped"
     monkeypatch.setattr(stance_mod, "get_reply_config", lambda: _cfg())
-    res = await retry_summon("r1")
+    res = await retry_summon("r1", approval_token=_seen_revision("r1"))
     assert res.action == "awaiting_approval"
     assert res.draft
 
@@ -2102,7 +2103,7 @@ async def test_retry_retains_exact_observed_context(_no_llm, monkeypatch, histor
         captured.update(kwargs)
         return reply_mod.SummonResult(True, "awaiting_approval")
     monkeypatch.setattr(reply_mod, "handle_summon", handle)
-    await reply_mod.retry_summon("observed")
+    await reply_mod.retry_summon("observed", approval_token=_seen_revision("observed"))
     if mismatched:
         assert captured["context"] is None
     else:
@@ -2126,7 +2127,7 @@ async def test_retry_will_not_repost(_no_llm, monkeypatch):
         cfg=_cfg(mode=MODE_AUTO, stance_check=False),
     )
     assert (await reply_mod.approve_summon("r2", approval_token=_approval_token("r2"))).action == "posted"
-    res = await retry_summon("r2")
+    res = await retry_summon("r2", approval_token=_seen_revision("r2"))
     assert res.action == "skipped" and "already posted" in res.reason
 
 

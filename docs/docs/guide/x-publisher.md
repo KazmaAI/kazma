@@ -2,7 +2,7 @@
 id: x-publisher
 title: X publisher (official API)
 sidebar_label: X publisher
-description: Post to X and use the rest of X's API through the official API v2 -- X Studio, every operation of X's own spec, media, Sign in with X, vaulted keys and an approval card for every action.
+description: Post to X and use the rest of X's API through the official API v2 -- X Agent, every operation of X's own spec, media, Sign in with X, vaulted keys and an approval card for every action.
 ---
 
 > This page is published at [kazma.ai/docs/x-publisher/](https://kazma.ai/docs/x-publisher/) ([Arabic](https://kazma.ai/ar/docs/x-publisher/)).
@@ -41,21 +41,21 @@ requires the normal X approval.
 |--------|------------|
 | X Developer account + Project + App | Nothing until keys exist |
 | App **User authentication = Read and write** | Refuses 403 with that hint |
-| Generate the **four** OAuth 1.0a values | Stores them in the vault via **Settings → X** |
+| Generate the **four** OAuth 1.0a values | Stores them in the vault via **X Agent → Settings** |
 | Label the account [Automated](https://help.x.com/en/using-x/automated-account-labels) | Reminds you; cannot set the label via API |
 | Approve outbound tweets | Chat tools always ask. Web confirmation applies when you can approve your own actions. With delegated approvers, use the chat approval card. |
 
-Do **not** paste keys in chat. `vault_store` would put them in history. Settings → X writes `connectors.x.*` through ConfigStore, which vault-encrypts `api_key` / `*_secret` / `access_token`.
+Do **not** paste keys in chat. `vault_store` would put them in history. X Agent → Settings writes `connectors.x.*` through ConfigStore, which vault-encrypts `api_key` / `*_secret` / `access_token`.
 
 ## Two surfaces
 
 | Surface | Path | What it is |
 |---------|------|------------|
-| **X Studio** | `/x` | First-class composer + X-only planner. Post now, schedule, reschedule, thread hops, delete a live tweet, load a saved draft. |
-| **Scheduled** | `/scheduled` | Mixed clock: cron jobs **and** X posts. X Studio's **All clocks** button opens this page on purpose. |
+| **X Agent** | `/x` | First-class composer + X-only planner. Post now, schedule, reschedule, thread hops, delete a live tweet, load a saved draft. |
+| **Scheduled** | `/scheduled` | Mixed clock: cron jobs **and** X posts. X Agent's **All clocks** button opens this page on purpose. |
 | **Chat tools** | Telegram / Discord / Slack / Web chat | `x_post` / `x_schedule_post` / `x_delete_post` / `x_cancel_scheduled_post` — always HITL, even under YOLO. |
 
-Settings → X holds credentials, caps, independent X model bindings and reply
+X Agent → Settings holds credentials, caps, independent X model bindings and reply
 subject policies. Compose, review and plan on `/x`.
 
 ## Setup
@@ -63,14 +63,14 @@ subject policies. Compose, review and plan on `/x`.
 1. [developer.x.com](https://developer.x.com) → create the application available to your account.
 2. User authentication settings → **Read and write**.
 3. Keys and tokens → API Key, API Key Secret, Access Token, Access Token Secret.
-4. Kazma **Settings → X** → paste the four values + your `@handle` → Save → Test (`GET /2/users/me`).
-5. Enable posting. Open **X Studio** (`/x`) to write and schedule.
+4. Kazma **X Agent → Settings** → paste the four values + your `@handle` → Save → Test (`GET /2/users/me`).
+5. Enable posting. Open **X Agent** (`/x`) to write and schedule.
 
 Test proves the authenticated account's identity. It does not prove write,
 mentions-read, media-upload or analytics access; confirm those capabilities in
 the developer console. Endpoint denials remain typed rejected outcomes.
 
-Under **Settings → X → Limits**, select the active reply job. Each job
+Under **X Agent → Settings → Job and audience**, select the active reply job. Each job
 remembers its own maximum permission for this verified account. Start with
 **Drafts only**. To consider automatic replies, review and save the job in
 draft or off mode, evaluate the saved configuration, then activate separately.
@@ -79,7 +79,7 @@ Switching a job invalidates the previous evaluation. Existing installations
 use their previous controls until a job is saved. If the account changes
 after setup, automation stays held until the job is reviewed again.
 
-من **الإعدادات ← إكس ← الحدود** حدّد مهمة الردّ النشطة. يحفظ كل خيار
+من **وكيل إكس ← الإعدادات ← المهمة والجمهور** حدّد مهمة الردّ النشطة. يحفظ كل خيار
 الحدّ الأقصى لصلاحيته للحساب الموثّق. ابدأ بالمسودات فقط. للرد التلقائي
 راجع المهمة واحفظها في وضع المسودات أو الإيقاف، ثم قيّم الإعدادات المحفوظة
 وفعّل الردّ بشكل مستقل. تبقى شروط الموضوع وموافقة المتلقّي وإذن الحساب
@@ -99,7 +99,18 @@ leave the form unchanged. This control cannot change publishing authority.
 على عبارات محددة، ولا يغيّر الإعدادات إذا تعارضت التعليمات أو لم يفهمها
 بالكامل. ولا يمكن لهذا الحقل تغيير صلاحيات النشر.
 
-## X Studio (`/x`)
+## X Agent (`/x`) and Studio
+
+Open **Studio** to compose and choose post length. Open **Calendar** for bookings,
+**Insights** for health, and **Activity** for receipts. In **All settings**,
+choose **Limits** to change daily replies, per-person replies and both post
+totals. Reservations and uncertain sends consume capacity. Select **Account
+and keys** separately to connect the account.
+
+في **وكيل إكس** اختر الاستوديو لكتابة المنشور وتحديد طوله، والتقويم للحجوزات،
+والإحصاءات لصحة التشغيل، والنشاط لإيصالات النشر. من **كل الإعدادات** اختر الحدود
+لتعديل عدد الردود والمنشورات. تُحسب الحجوزات والنتائج غير المؤكدة ضمن الحدود.
+اربط الحساب من الحساب والمفاتيح.
 
 X Agent opens **Today** at `/x`. The daily briefing counts the last 24 hours of local activity in this space, outstanding reviews, overdue cases, uncertain sends and upcoming bookings. It groups unanswered questions by subject. It does not fetch X or run a model. **Review inbox** opens pending conversations.
 
@@ -172,8 +183,8 @@ Other spaces keep their briefings on Today.
   إذا حُدّد لك معتمِدون فلا تكفي نقرتك للنشر أو الرفع أو الجدولة أو الحذف على إكس. اطلب الإجراء في المحادثة ليُراجعوا بطاقة الموافقة.
 - **Schedule** → `book_x_post` (`POST /api/scheduled/x`). Caps and the 30-day duplicate hash are reserved at booking.
 - **Generate drafts with X model** → `draft_posts` (`POST /api/x/generate`): one to three alternatives from your brief, each fact-checked, saved to **Drafts**; nothing is sent to X.
-- **Reference documents** (Settings → X, `connectors.x.drafting.reference_files`): up to three text files, one path per line, relative to the active workspace or absolute. Generate reads them whole every time, so an edited file is used at the next draft. The drafter gets them as the facts its posts may state, keeping their limits and status words, and the fact check gets them as evidence a claim can cite. They hold at most 40,000 characters together. A named file that cannot be read stops the draft before any model call, and Settings warns when you save one. To draft posts about Kazma itself, name `docs/docs/guide/what-is-kazma.md`. The Composer shows which files a draft was written from (`x_api/references.py`).
-- **Post length** (Settings → X, `connectors.x.drafting.post_length`): short (one sentence), standard (up to two) or full (as many sentences as the post needs; the default), always within X's limit. It is the length in the language contract the drafter and every check read, for posts written by Generate and by `x_draft_posts`; replies keep **Reply length**. Posts took the reply length until 2026-10-26, and the safety check rejected a three-sentence post for it.
+- **Reference documents** (X Agent → Settings, `connectors.x.drafting.reference_files`): up to three text files, one path per line, relative to the active workspace or absolute. Generate reads them whole every time, so an edited file is used at the next draft. The drafter gets them as the facts its posts may state, keeping their limits and status words, and the fact check gets them as evidence a claim can cite. They hold at most 40,000 characters together. A named file that cannot be read stops the draft before any model call, and Settings warns when you save one. To draft posts about Kazma itself, name `docs/docs/guide/what-is-kazma.md`. The Composer shows which files a draft was written from (`x_api/references.py`).
+- **Post length** (X Agent → Settings, `connectors.x.drafting.post_length`): short (one sentence), standard (up to two) or full (as many sentences as the post needs; the default), always within X's limit. It is the length in the language contract the drafter and every check read, for posts written by Generate and by `x_draft_posts`; replies keep **Reply length**. Posts took the reply length until 2026-10-26, and the safety check rejected a three-sentence post for it.
 - **Thinking models**: every X model call (drafting and the checks) asks the model for its answer without hidden reasoning, where the provider has a switch for it (DeepSeek's API does). Each call's token limit is sized for the answer, and a thinking model's reasoning counts against it: with `deepseek-flash` the evidence check spent its whole limit thinking and returned nothing. A check whose reply is still cut off says "cut off at its token limit".
 - **Reply to** accepts a numeric post ID or an X post URL. Choose **Quote** for an immediate quote. After publication the next draft starts independently. **Continue thread** targets the post just published. Loading a saved text draft clears the previous target and media.
 - **Review** shows the text, account ID, action, target and any media IDs. Scheduling also shows the time in the browser's zone and UTC. Verify the account in Settings first. If the account or saved text changed, reload and review again.
@@ -245,7 +256,7 @@ passage out. Review the list before sending it to the configured models.
 مسجّلًا. استبعد النص إذا تعذّر التحقق من تاريخه. راجع القائمة قبل إرسالها
 للنماذج المضبوطة.
 
-In **Settings → X → Approved notes**, enter a public fact, release note,
+In **X Agent → Settings → Subjects → Approved notes**, enter a public fact, release note,
 correction or writing preference. Give the original date and last valid day
 in UTC. Review the entire list for the verified account when saving.
 Omitting an entry withdraws it. Studio lets you select up to six approved
@@ -264,7 +275,7 @@ end on or after the start and within one year. For example:
 | correction | Spaces is off until you turn it on | Correction: Spaces is opt-in. An install shares nothing between people until its owner switches Spaces on. | 2026-12-17 → 2027-06-30 |
 | preference | How to write Kazma's name in Arabic | Write the name as كاظمه and treat it as feminine: كاظمه تقترح، وأنت تقرّر. | 2026-12-17 → 2027-12-16 |
 
-في **الإعدادات ← إكس ← ملاحظات معتمدة** أضف حقيقة عامة أو ملاحظة إصدار
+في **وكيل إكس ← الإعدادات ← ملاحظات معتمدة** أضف حقيقة عامة أو ملاحظة إصدار
 أو تصحيحًا أو تفضيلًا أسلوبيًا. حدّد التاريخ الأصلي وآخر يوم للصلاحية
 بالتوقيت العالمي. راجع القائمة بالكامل للحساب الموثّق عند الحفظ. الحذف
 يسحب الاعتماد. اختر حتى ست ملاحظات مع النصوص والملفات ضمن الحد المشترك.
@@ -340,7 +351,7 @@ A post carries photos, a GIF or a video when `x_upload_media` uploaded them firs
 | `x_schedule_post` | **always** | `text` + `when` (`5m`, `1h`, or an ISO time such as `2026-12-01T09:00` in the cron time zone) + optional `reply_to_id`. One post, one time: a recurring time is refused. Approve once at booking. A photo passed as `file_path` (with `alt_text`) is uploaded at booking. The reply gives the stored time and state, and says `ok` only when the post is scheduled. |
 | `x_schedule_repost` | **always** | `tweet_id` + `when`. Approve once. The repost fires unattended, under the same caps, and an unknown outcome is not retried. |
 | `x_list_scheduled` | no | List scheduled X posts and their status. |
-| `x_draft_posts` | no | `brief` + `count` (1–3). Writes X posts the way X Studio's Generate does -- the X model, the reference documents set in Settings → X, the four checks -- and saves them to X Studio's **Drafts** under the running turn, so they are never published in the turn that wrote them. Answers with each draft's id, text, X length and check verdicts. The model is told to use it for any X post it is asked to write; `save_proposal` is for text the user gave word for word. Nothing is sent to X. |
+| `x_draft_posts` | no | `brief` + `count` (1–3). Writes X posts the way X Agent's Generate does -- the X model, the reference documents set in X Agent → Settings, the four checks -- and saves them to X Agent's **Drafts** under the running turn, so they are never published in the turn that wrote them. Answers with each draft's id, text, X length and check verdicts. The model is told to use it for any X post it is asked to write; `save_proposal` is for text the user gave word for word. Nothing is sent to X. |
 | `x_download_media` | no | `post` (an x.com / twitter.com link, or the post id). Downloads the video, GIF or photos attached to a public post through the official X API (one read from the X read budget) into the workspace's `downloads/x` folder -- a video at the highest quality under 50 MB, the most a chat can be sent -- and answers with the paths for `send_file`. Only X's media hosts are fetched. |
 | `x_cancel_scheduled_post` | **always** | Cancel a scheduled post before it fires (releases reserved quota). |
 | `x_account` | no | The account's followers, following, posts and lists, how each changed since it was last asked, and its user id; `followers=true` also lists the newest followers. |
@@ -349,7 +360,7 @@ A post carries photos, a GIF or a video when `x_upload_media` uploaded them firs
 | `x_api_read` | no | `operation`, `path`, `query` (a stream also `max_events`, `seconds`). Any read of the X API, one read from the X read budget; X's answer comes back fenced as outside text. |
 | `x_api_act` | **always** | `operation`, `path`, `query`, `body`. Any other write of the X API, one approved call at a time. |
 
-These tools are the **chat** path. X Studio posts through `publish_x_post` / `book_x_post` / `delete_x_post` directly. Swarm workers stay capped by the commitment swarm-scope (outbound CRITICAL denied by default). A `proposal_id` is required on chat `x_post` / `x_schedule_post` — the commitment resolver rewrites `text` to the stored draft.
+These tools are the **chat** path. X Agent posts through `publish_x_post` / `book_x_post` / `delete_x_post` directly. Swarm workers stay capped by the commitment swarm-scope (outbound CRITICAL denied by default). A `proposal_id` is required on chat `x_post` / `x_schedule_post` — the commitment resolver rewrites `text` to the stored draft.
 
 ## The whole X API
 
@@ -381,9 +392,9 @@ X accepts three kinds of sign-in, and each operation names which:
 
 | Sign-in | Where | What it adds |
 |---------|-------|--------------|
-| The four OAuth 1.0a keys | Settings → X (above) | Most of the API, as the account. |
-| **Sign in with X** (OAuth 2.0 with PKCE) | Settings → X → The whole X API | The operations X answers only to it (adding and removing bookmarks, joining a call, a Space's buyers, a DM's media, the developer account), with permissions you choose on X's consent page. |
-| The app's **Bearer token** | Settings → X → The whole X API | App-only reads (usage, compliance jobs, post counts, trends by place) and the streams. |
+| The four OAuth 1.0a keys | X Agent → Settings (above) | Most of the API, as the account. |
+| **Sign in with X** (OAuth 2.0 with PKCE) | X Agent → Settings → The whole X API | The operations X answers only to it (adding and removing bookmarks, joining a call, a Space's buyers, a DM's media, the developer account), with permissions you choose on X's consent page. |
+| The app's **Bearer token** | X Agent → Settings → The whole X API | App-only reads (usage, compliance jobs, post counts, trends by place) and the streams. |
 
 Kazma uses the OAuth 1.0a keys when X accepts them, then the OAuth 2.0
 sign-in (only when it was granted the permissions the operation lists), then
@@ -391,7 +402,7 @@ the Bearer token.
 
 **Sign in with X:** in the X developer console, turn on OAuth 2.0 for the app
 (User authentication settings, type Web App), register the callback address
-Settings → X shows (`<your Kazma address>/api/x/oauth2/callback`), and copy the
+X Agent → Settings shows (`<your Kazma address>/api/x/oauth2/callback`), and copy the
 OAuth 2.0 client ID (and its secret, for a confidential client) into Settings
 → X. **Sign in with X** opens X's consent page in the same tab and comes back
 to Settings. Kazma asks for X's long-standing permissions (posts, users,
@@ -403,7 +414,7 @@ it runs out. The tokens are kept in the vault, never shown, and never restored
 from a settings backup; **Sign out of X** forgets them.
 
 Every operation costs what X charges for it under your X API plan; the X read
-budget (Settings → X) bounds Kazma's reads.
+budget (X Agent → Settings) bounds Kazma's reads.
 
 ## Scheduled posts
 
@@ -421,7 +432,7 @@ later work is held for review and rescheduling. There is no unlimited catch-up.
 The server owns the UTC clock and dispatch is best effort. Local daylight-saving
 gaps are refused; ambiguous local times need an explicit UTC offset.
 
-Manage the X content calendar in **X Studio** (`/x`). Open **All clocks** (or `/scheduled`) when you also need cron jobs. Chat tools stay in sync with both stores.
+Manage the X content calendar in **X Agent** (`/x`). Open **All clocks** (or `/scheduled`) when you also need cron jobs. Chat tools stay in sync with both stores.
 
 ### Plan a campaign
 
@@ -576,7 +587,7 @@ blocks the call. Inspect with any SQLite browser or
 
 - Your X Developer Console is the source of truth for account access, usage credits and spend; Kazma's local caps do not establish an X allowance.
 - An Automated label is **your** action in X settings; Kazma cannot flip it.
-- If keys leak, regenerate them in the dashboard, then Settings → X → Disconnect and save the new four. (Until 2026-11-17 Disconnect wrote empty values, which the settings store refuses over a stored secret, so the four keys stayed; it deletes them now.)
+- If keys leak, regenerate them in the dashboard, then X Agent → Settings → Disconnect and save the new four. (Until 2026-11-17 Disconnect wrote empty values, which the settings store refuses over a stored secret, so the four keys stayed; it deletes them now.)
 - Some operations need an X plan above the basic one (the firehose streams, full-archive search); X answers those with its own refusal, which Kazma shows as it is.
 
 ## Replying to other people's posts
@@ -584,5 +595,5 @@ blocks the call. Inspect with any SQLite browser or
 This page covers posting and scheduling from your own account. Replying when
 the account is **mentioned** — locked against/support cards, or a summon
 emoji/word for one-offs — is [X auto-reply](./x-auto-reply.md). Same
-credentials, ToU policy, and audit log. Conversations on X Studio is the
+credentials, ToU policy, and audit log. Conversations on X Agent is the
 summon log (Approve / Deny / Retry / Delete).

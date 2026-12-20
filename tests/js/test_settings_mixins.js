@@ -137,7 +137,8 @@ ok("no member of the Settings mixins is defined twice", twice(defined).length ==
 // Start from the lists in the page, so removing a Retry binding cannot
 // silently remove the corresponding case. The other empty states belong to
 // forms, polls, or panels with their own failure notices.
-const page = fs.readFileSync(path.join(jsDir, "../../templates/settings.html"), "utf8");
+const page = ["settings.html", "partials/x_settings.html"].map(name =>
+  fs.readFileSync(path.join(jsDir, "../../templates", name), "utf8")).join("\n");
 const retries = new Map(Array.from(page.matchAll(/list_retry\('(\w+)', '[\w.]+', '(\w+)'\)/g),
   m => [m[1], m[2]]));
 const separate = new Set(["modelDetails", "embedder", "links", "ownKeys", "people", "spaceData",

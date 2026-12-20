@@ -228,40 +228,34 @@ async def _rail_error(
     store = get_reply_store()
     now = time.time()
 
-    # SQLite off the loop. These are tiny indexed lookups, but the loop
-    # they would pin is the one serving every SSE and WebSocket stream,
-    # and the static gate cannot see a blocking call behind a method
-    # (audit 2026-09-17 F-4 class -- scheduled_fire.py:91 still does).
-    if cfg.max_replies_per_day and (
+    from kazma_core.x_api.config import get_x_config
+    from kazma_core.x_api.limits import capacity
+
+    reasons = []
+    account = await asyncio.to_thread(get_x_config)
+    room = (await asyncio.to_thread(capacity, cfg, account, summoner)
+            if getattr(account, "account_id", "") else {})
+    if (room and room["daily"]["next"]) or (cfg.max_replies_per_day and (
         await asyncio.to_thread(store.posted_since, now - 86400)
-    ) >= cfg.max_replies_per_day:
-        return f"daily auto-reply cap reached ({cfg.max_replies_per_day})"
-
-    operator = trusted or cfg.is_trusted_summoner(summoner)
-
-    if override:
-        cap = cfg.max_replies_per_target_per_day
-        if operator or not cap or not summoner:
-            return None
+    ) >= cfg.max_replies_per_day):
+        reasons.append(f"[x.daily] daily auto-reply cap reached ({cfg.max_replies_per_day})")
+    cap = cfg.max_replies_per_target_per_day
+    if cap and summoner:
         n = await asyncio.to_thread(store.posted_to_summoner_since, summoner, now - 86400)
-        return f"already replied to @{summoner} {n}x today (cap {cap})" if n >= cap else None
-
-    if target_handle and cfg.max_replies_per_target_per_day and not operator:
-        n = await asyncio.to_thread(
-            store.posted_to_target_since, target_handle, now - 86400
-        )
-        if n >= cfg.max_replies_per_target_per_day:
-            return (
-                f"already replied to @{target_handle} {n}x today "
-                f"(cap {cfg.max_replies_per_target_per_day}). Repeatedly answering "
-                "one account is what gets reported as targeted harassment."
-            )
+        if n >= cap or (room and room["person"]["next"]):
+            reasons.append(f"[x.person] already replied to @{summoner} {max(n, room.get('person', {}).get('used', 0))}x today (cap {cap})")
+    for code, label in (("posts", "Daily"), ("monthly", "Monthly")):
+        if room and room[code]["next"]:
+            reasons.append(f"[x.{code}] {label} cap reached ({room[code]['limit']})")
+    if reasons or override:
+        return " · ".join(reasons) or None
+    operator = trusted or cfg.is_trusted_summoner(summoner)
 
     if parent_id and cfg.cooldown_per_thread_s and not operator:
         last = await asyncio.to_thread(store.last_reply_in_thread, parent_id)
         if last and (now - last) < cfg.cooldown_per_thread_s:
             wait = int(cfg.cooldown_per_thread_s - (now - last))
-            return f"thread cooldown — {wait}s left"
+            return f"[x.cooldown] thread cooldown — {wait}s left"
 
     # A roast aimed at a large account is banter; the same text aimed at
     # someone with forty followers is pointing a bot at a stranger. Only
@@ -275,7 +269,7 @@ async def _rail_error(
         and target_followers < cfg.min_target_followers
     ):
         return (
-            f"@{target_handle} has {target_followers} followers, below the "
+            f"[x.floor] @{target_handle} has {target_followers} followers, below the "
             f"{cfg.min_target_followers} floor for unsolicited replies"
         )
     return None
@@ -1095,6 +1089,8 @@ async def handle_summon(
     cfg: ReplyConfig | None = None,
     force_mode: str = "",
     _danger_reviewed: bool = False,
+    _incoming: tuple[str, int] | None = None,
+    _retry_revision: int | None = None,
     summon_text: str = "",
     trusted: bool = False,
     conversation_id: str = "",
@@ -1191,7 +1187,7 @@ async def handle_summon(
             summon_text=summon_text,
             # And who it would go to: a draft that fails has no decision to
             # keep it in, and their STOP must still stop a later Approve.
-            recipient=recipient_facts,
+            recipient=recipient_facts, retry_revision=_retry_revision,
         )
     )
     if not claimed:
@@ -1202,7 +1198,7 @@ async def handle_summon(
 
     try:
         return await _handle_summon_claimed(
-            store=store, cfg=cfg, mode=mode, danger_reviewed=_danger_reviewed and mode == MODE_DRAFT,
+            store=store, cfg=cfg, mode=mode, incoming=_incoming, danger_reviewed=_danger_reviewed and mode == MODE_DRAFT,
             summon_id=summon_id, parent_id=parent_id,
             parent_text=parent_text, parent_handle=parent_handle,
             summoner=summoner, target_followers=target_followers,
@@ -1311,7 +1307,7 @@ def _asks_about_account(text: str) -> bool:
         "للحين خربان", "للحين خربانة", "للحين خربانه", "الحين خربان",
         "your documentation", "your docs", "your manual", "your capabilities", "your features",
         "can you", "can t you", "could you", "what are you", "who are you", "how do you",
-        "توثيقك", "دليلك", "وثايقك", "مميزاتك", "قدراتك", "تقدرين", "تقدر", "تستطيعين",
+        "توثيقك", "دليلك", "وثائقك", "وثايقك", "مميزاتك", "قدراتك", "تقدرين", "تقدر", "تستطيعين",
         "منو انت", "منو انتي", "من انت", "شنو انتي", "شلون تشتغلين",
     ))
 
@@ -1349,6 +1345,7 @@ async def _handle_summon_claimed(
     context: ContextSnapshot | None = None,
     summon_context: dict[str, Any] | None = None,
     danger_reviewed: bool = False,
+    incoming: tuple[str, int] | None = None,
 ) -> SummonResult:
     from kazma_core.x_api.governance import REASONS
 
@@ -1380,7 +1377,14 @@ async def _handle_summon_claimed(
     from kazma_core.x_api.verification import incoming_danger
 
     if not danger_reviewed:
-        verdict, source = await incoming_danger(summon_text, parent_text)
+        verdict, source = incoming or await incoming_danger(summon_text, parent_text)
+        if verdict == "unavailable":
+            await asyncio.to_thread(store.mark_awaiting, summon_id, draft="", subject_id="",
+                                    decision={"danger": "unsure", "unchecked": True,
+                                              "summon_context": summon_context or {}},
+                                    reason=REASONS["unchecked"])
+            return SummonResult(False, "needs_review", reason=REASONS["unchecked"], danger=verdict,
+                                parent_id=parent_id, summon_id=summon_id)
         if verdict != "no danger":
             decision = {"escalation": danger_case(), "summon_context": summon_context or {},
                         "danger": verdict, "danger_source": "mention" if source == 0 else "parent"}
@@ -1415,7 +1419,8 @@ async def _handle_summon_claimed(
         _without_handle(summon_text, ours) if ours else summon_text, cfg)
     asking_about_us = ours and _asks_about_account(_without_handle(summon_text, ours))
     if asking_about_us:
-        own_route, own_subjects = _route_subjects(ours, " ".join(("Kazma", "كاظمه")), cfg)
+        account_names = ("Kazma", "كاظمه")
+        own_route, own_subjects = _route_subjects(ours, " ".join(account_names), cfg)
         if own_route.state != "objective":
             routed, subjects = own_route, own_subjects
     conflict_ids = ()
@@ -1443,12 +1448,19 @@ async def _handle_summon_claimed(
 
     from kazma_core.x_api.reply_style import CONTRACT_VERSION, bind_style, effective_mood
 
-    subjects = tuple(_in_their_language(bind_style(item, cfg), summon_text) for item in subjects)
+    from kazma_core.x_api.reply_style import contract_mismatch
+
+    requested = {**cfg.reply_style, **subjects[0].reply_style}
+    if cfg.reply_style.get("length_for_all"):
+        requested["length"] = cfg.reply_style["length"]
+    subjects = tuple(_in_their_language(bind_style(item, cfg), summon_text or parent_text) for item in subjects)
     subject = subjects[0]
     shown_id = _shown_subject_id(subjects)
     if any(not item.allow_draft for item in subjects):
         await asyncio.to_thread(store.mark_skipped, summon_id, "Drafting is disabled for this subject.")
         return SummonResult(False, "skipped", reason="Drafting is disabled for this subject.", summon_id=summon_id, parent_id=parent_id)
+    from kazma_core.x_api.governance import hold_together
+
     auto_hold = ""
     if mode == MODE_AUTO:
         from kazma_core.x_api.governance import Action, hold_reason
@@ -1544,6 +1556,10 @@ async def _handle_summon_claimed(
         except DraftFailed:
             logger.warning("[x-reply] duplicate rewrite unavailable; keeping original for review")
     screen = screen_draft(draft, screen_subject, maximum=maximum, unrestricted=unrestricted)
+    if screen and screen.startswith("Bilingual drafts") and not pure_miss:
+        mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["voice_mismatch"])
+        screen = screen_draft(draft, replace(screen_subject, reply_style={**screen_subject.reply_style, "language": "source"}),
+                              maximum=maximum)
     if screen:
         await asyncio.to_thread(store.mark_failed, summon_id, screen)
         logger.warning("[x-reply] draft rejected by screen: %s", screen)
@@ -1560,15 +1576,27 @@ async def _handle_summon_claimed(
         rows = await _check_cards(draft, subjects, mood, context, grounding.sources, advisory=True)
         advice = [c for _, part in rows for c in part if c.check != "safety"]
         feedback = " ".join(c.reason for c in advice if c.verdict == "fail")
-        if feedback:
+        if feedback and not contract_mismatch(draft, requested):
             writing["revision_note"] = feedback
             try:
                 revised = await _fitting_draft(maximum, **writing)
             except DraftFailed:
                 revised = ""
             if screen_draft(revised, screen_subject, maximum=maximum, unrestricted=True):
-                mode, auto_hold = MODE_DRAFT, feedback
+                mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, feedback)
             else:
+                draft = revised
+        for _ in range(3):
+            if not contract_mismatch(draft, requested):
+                break
+            writing["revision_note"] = (
+                f"Rewrite in the chosen language ({requested.get('language', 'source')}) and length ({requested.get('length', 'standard')}). "
+                + feedback + " " + draft)
+            try:
+                revised = await _fitting_draft(maximum, **writing)
+            except DraftFailed:
+                break
+            if not screen_draft(revised, screen_subject, maximum=maximum, unrestricted=True):
                 draft = revised
         safety = await reply_safety(draft)
         for _ in range(3):
@@ -1585,7 +1613,7 @@ async def _handle_summon_claimed(
             safety = await reply_safety(draft)
         checks = (safety,)
         if safety.verdict != "pass":
-            mode, auto_hold = MODE_DRAFT, safety.reason
+            mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, safety.reason)
     elif pure_miss:
         checks: tuple = ()
     else:
@@ -1601,14 +1629,16 @@ async def _handle_summon_claimed(
                 rows = await _check_cards(again, subjects, mood, context, grounding.sources)
                 draft, (checks, missed) = again, _drop_informative_evidence_fails(rows)
         informative_miss = informative_miss or missed
+        if contract_mismatch(draft, requested):
+            mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["voice_mismatch"])
     check_data = tuple(check.to_dict() for check in checks)
     routing = routed.to_dict()
     if await asyncio.to_thread(publications.duplicate_post, draft, summon_id):
-        mode, auto_hold = MODE_DRAFT, REASONS["duplicate_reply"]
+        mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["duplicate_reply"])
     facts = (summon_context or {}).get("recipient_facts") or {}
     if mode == MODE_AUTO and await asyncio.to_thread(
             store.thread_limit, facts.get("recipient"), (summon_context or {}).get("conversation_id")):
-        mode, auto_hold = MODE_DRAFT, REASONS["thread_limit"]
+        mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["thread_limit"])
     decision = {"unrestricted": unrestricted, "routing": routing, "checks": list(check_data), "context": context.to_dict(), "evidence": grounding.to_dict(),
                 "summon_context": summon_context or {},
                 "models": list(current_x_models()), "subject_id": shown_id, "subject_revision": subject.revision,
@@ -1626,6 +1656,7 @@ async def _handle_summon_claimed(
     if not unrestricted and any(check.check == "safety" for check in failures):
         # X's rules need this one. Every other check advises: the owner decides
         # (2026-12-19: "there is no any approve even the draft is solid").
+        reason = hold_together(auto_hold, reason)
         await asyncio.to_thread(store.mark_failed, summon_id, reason)
         return SummonResult(False, "failed", reason=reason, draft=draft, subject_id=shown_id,
                             parent_id=parent_id, summon_id=summon_id, checks=check_data, context=context.to_dict(),
@@ -1633,20 +1664,20 @@ async def _handle_summon_claimed(
     if failures:
         from kazma_core.x_api.governance import REASONS
 
-        mode, auto_hold = MODE_DRAFT, f"{REASONS['check_failed']} {reason}"
+        mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, f"{REASONS['check_failed']} {reason}")
     if informative_miss:
         # The fixed line answered a person on 2026-12-19: it never goes out by itself.
         from kazma_core.x_api.governance import REASONS
 
-        mode, auto_hold = MODE_DRAFT, auto_hold or REASONS["no_answer"]
+        mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["no_answer"])
     unsure = [check.check for check in checks if check.verdict != "pass"]
     if unsure and not (override and "safety" not in unsure):
         mode = MODE_DRAFT
-        auto_hold = auto_hold or (
+        auto_hold = hold_together(auto_hold,
             f"One or more verification checks are unavailable ({', '.join(unsure)}). Review before approving.")
     if not approval_basis:
         mode = MODE_DRAFT
-        auto_hold = "The account or model binding is unavailable or changed. Verify Settings, then retry and review a fresh draft."
+        auto_hold = hold_together(auto_hold, REASONS["pipeline"])
     if mode == MODE_AUTO:
         fresh_cfg = await asyncio.to_thread(_stance.get_reply_config)
         auto_hold = ("Reply policy changed during verification; review this draft again." if fresh_cfg != cfg
@@ -1743,7 +1774,8 @@ async def preview_reply(*, parent_text: str, danger_only: bool = False,
     verdict, _ = (("no danger", 0) if parent_text and _checked_text == parent_text
                   else await incoming_danger(parent_text))
     if verdict != "no danger":
-        return SummonResult(False, "needs_review", danger=verdict, reason=REASONS["danger"])
+        return SummonResult(False, "needs_review", danger=verdict,
+                            reason=REASONS["unchecked" if verdict == "unavailable" else "danger"])
     if danger_only:
         return SummonResult(True, "checked", danger=verdict)
     result = await _preview_checked(parent_text=parent_text, **kwargs)
@@ -2135,6 +2167,18 @@ async def deny_summon(summon_id: str, *, approval_token: str = "", actor: str = 
     )
 
 
+async def recheck_incoming(store: Any, *, before: float) -> None:
+    """Revisit a bounded number of unreadable checks. Never publish on recovery."""
+    from kazma_core.x_api.consent import knows_recipient, recipient_facts
+
+    for rec in await asyncio.to_thread(store.unchecked, before):
+        if not await asyncio.to_thread(knows_recipient, recipient_facts(rec)):
+            continue
+        result = await retry_summon(rec.summon_id, actor="checker", approval_token=rec.approval_token)
+        if result.danger == "unavailable":
+            break
+
+
 async def retry_summon(summon_id: str, *, actor: str = "operator", approval_token: str = "",
                        no_danger: bool = False) -> SummonResult:
     """Re-run a skipped/failed/held summon against *current* config.
@@ -2168,10 +2212,22 @@ async def retry_summon(summon_id: str, *, actor: str = "operator", approval_toke
             False, "skipped", reason="already posted — not retrying" if rec.status == STATUS_POSTED else f"{rec.status} — verify publication before any new send",
             parent_id=rec.parent_id, summon_id=summon_id, tweet_id=rec.tweet_id,
         )
-    if approval_token and (approval_token != rec.approval_token or rec.status != STATUS_AWAITING):
+    if not approval_token or approval_token != rec.approval_token:
         from kazma_core.x_api.governance import REASONS
 
         return SummonResult(False, "skipped", reason=REASONS["final_changed"], summon_id=summon_id)
+    incoming = None
+    if rec.decision.get("unchecked"):
+        from kazma_core.x_api.consent import recipient_facts
+        from kazma_core.x_api.verification import incoming_danger
+
+        # Keep a stable revision during an outage. Withdrawals go straight to
+        # the ordinary claim and opt-out check without contacting a model.
+        if not await _withdrawn(store, summon_id, rec.summon_text, recipient_facts(rec)):
+            incoming = await incoming_danger(rec.summon_text, rec.parent_text or rec.summon_text)
+            if incoming[0] == "unavailable":
+                return SummonResult(False, "needs_review", reason=rec.reason, danger="unavailable",
+                                    parent_id=rec.parent_id, summon_id=summon_id)
     released = rec.status == STATUS_RETRY_PENDING or await asyncio.to_thread(
         store.release, summon_id, actor=actor, approval_token=approval_token)
     if not released:
@@ -2222,5 +2278,6 @@ async def retry_summon(summon_id: str, *, actor: str = "operator", approval_toke
         # Operator-initiated: always hold for approval, even if live mode
         # is auto. Retrying the three skipped @KazmaAI summons must not
         # publish unread.
-        force_mode="draft", _danger_reviewed=no_danger,
+        force_mode="draft", _danger_reviewed=no_danger, _incoming=incoming,
+        _retry_revision=rec.revision + int(rec.status != STATUS_RETRY_PENDING),
     )

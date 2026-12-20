@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -156,10 +157,15 @@ async def _loop(poll_interval: float | None) -> None:
                 if poll_interval is None:
                     wait = float(cfg.poll_interval_s)
                 if cfg.can_draft():
+                    from kazma_core.x_api.reply import recheck_incoming
+                    from kazma_core.x_api.reply_store import get_reply_store
+
+                    started = time.time()
                     rows = await poll_once(cfg=cfg)
+                    await recheck_incoming(await asyncio.to_thread(get_reply_store), before=started)
                     wait = _quiet_interval(wait)
-                    if poll_interval is None and rows:
-                        wait = await asyncio.to_thread(_active_interval, wait)
+                    if poll_interval is None:
+                        wait = await asyncio.to_thread(_active_interval, wait, active=bool(rows))
             errors = 0
             await asyncio.to_thread(
                 record_cycle, "mentions", success=True, interval=wait, pages=_pages_this_poll,
@@ -203,15 +209,19 @@ def _note_quiet_poll(*, found_new: bool) -> None:
     _quiet_empty = 0 if found_new else _quiet_empty + 1
 
 
-def _active_interval(base: float) -> float:
-    """Spend at most a small burst after activity. Each read still reserves budget."""
-    from kazma_core.x_api.ai_budget import budget_status
+def _active_interval(base: float, *, now: float | None = None, active: bool = True) -> float:
+    """Budget a poll and its usage read, keeping a reserve for withdrawal pages."""
+    from kazma_core.x_api.ai_budget import budget_status, withdrawal_reserve
 
     status = budget_status()
-    left = status["limits"]["max_daily_reads"] - status["read_usage"]["calls"]
-    if left < 2 * max(2, _pages_this_poll + 1):
-        return base
-    return min(base, max(60.0, base / 4))
+    limit = status["limits"]["max_daily_reads"]
+    left = limit - status["read_usage"]["calls"]
+    seconds = 86400 - (time.time() if now is None else now) % 86400
+    pages = max(2, _pages_this_poll + 1)
+    available = max(1, left - withdrawal_reserve(limit))
+    pace = seconds / max(1, available // pages)
+    wanted = min(base, max(60.0, base / 4)) if active else base
+    return max(wanted, pace) if left >= 2 * pages else max(base, pace)
 
 
 def _quiet_interval(base: float) -> float:
@@ -611,6 +621,33 @@ def _followers(user: dict[str, Any] | None) -> int | None:
 
 
 async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dict[str, Any]]:
+    """Record one operator attempt without counting the scheduled loop twice."""
+    if not ignore_cursor:
+        return await _read_cycle(cfg)
+    from kazma_core.x_api.stance import get_reply_config
+
+    cfg = cfg or await asyncio.to_thread(get_reply_config)
+    from kazma_core.x_api.client import XApiError
+    from kazma_core.x_api.health import record_cycle
+
+    try:
+        rows = await _read_cycle(cfg, ignore_cursor=True)
+    except (XApiError, TimeoutError) as exc:
+        status = getattr(exc, "status", 0)
+        await asyncio.to_thread(record_cycle, "mentions", success=False, interval=getattr(cfg, "poll_interval_s", 600),
+                                error=_describe_failure(exc), http_status=status, rate_limited=status == 429)
+        if isinstance(exc, TimeoutError):
+            raise XApiError("X read timed out.", transient=True) from exc
+        raise
+    await asyncio.to_thread(record_cycle, "mentions", success=True, interval=getattr(cfg, "poll_interval_s", 600), pages=_pages_this_poll)
+    return rows
+
+
+def poll_remedy(status: int) -> str:
+    return "test" if status in (401, 403, 422) else "wait"
+
+
+async def _read_cycle(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dict[str, Any]]:
     """One poll cycle. Returns a summary row per mention considered.
 
     Separated from the loop so tests, ``/x poll``, and the Conversations
@@ -649,16 +686,15 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
     if _identity is None or _identity_key != identity_key:
         try:
             me = await client.verify_credentials()
-            if not me.get("id"):
-                return []
+            if not isinstance(me, dict) or not str(me.get("id") or "").isdigit():
+                raise XApiError("X did not return the account identity.", status=422)
             # Only a fresh verification owns the audience and its timestamp.
             uid = await asyncio.to_thread(record_account, xcfg.credentials, me)
             my_handle = str(me.get("username") or "").lower()
             _identity = (uid, my_handle)
             _identity_key = identity_key
-        except XApiError as exc:
-            logger.warning("[x-mentions] identity lookup failed: %s", exc)
-            return []
+        except TimeoutError as exc:
+            raise XApiError("X identity check timed out.", transient=True) from exc
     else:
         uid, my_handle = _identity
         if getattr(xcfg, "account_id", "") == uid and getattr(xcfg, "verified_username", ""):
@@ -686,6 +722,8 @@ async def poll_once(cfg: Any = None, *, ignore_cursor: bool = False) -> list[dic
         else:
             tweets, includes, pages, more = await _read_mentions(
                 client, uid, since_id=since_id, until=until if going_on else "")
+        if pages < 1:
+            raise XApiError("X did not return a mentions page.", status=422)
         low, high = _reached(tweets, more=more, since=stored_since, until=until, top=top)
         if since_id:
             # start_time is inclusive and second-grained: drop the boundary

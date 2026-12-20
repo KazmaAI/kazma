@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from tests._x_world import seen_revision as _seen_revision
 from kazma_core.x_api import mentions_fire
 from kazma_core.x_api import reply as reply_mod
 from kazma_core.x_api.consent import _asks_for_reply, _recipient_key, opts_out
@@ -67,7 +68,7 @@ async def test_a_stop_after_a_failed_attempt_holds_through_retry_and_approve(x, 
     x.say(at(20), stop)
     await poll(x)
     assert suppressed(x)
-    again = await reply_mod.retry_summon(asked)
+    again = await reply_mod.retry_summon(asked, approval_token=_seen_revision(asked))
     await approve(x, asked)
     assert x.posted == []
     assert again.reason == REASONS["opt_out"], again
@@ -77,7 +78,7 @@ async def test_a_stop_after_a_failed_attempt_holds_through_retry_and_approve(x, 
 @pytest.mark.parametrize("how", ENDED)
 async def test_a_stop_between_retry_and_approve_holds_too(x, how):
     asked = await _first_attempt(x, how)
-    assert (await reply_mod.retry_summon(asked)).action == "awaiting_approval"
+    assert (await reply_mod.retry_summon(asked, approval_token=_seen_revision(asked))).action == "awaiting_approval"
     x.say(at(20), "@KazmaAI STOP")
     await poll(x)
     refused = await approve(x, asked)
@@ -91,7 +92,7 @@ async def test_control_without_a_stop_the_retried_reply_is_posted(x, how):
     asked = await _first_attempt(x, how)
     x.say(at(20), "@KazmaAI STOP", author=LEE)  # somebody else's stop is theirs
     await poll(x)
-    assert (await reply_mod.retry_summon(asked)).action == "awaiting_approval"
+    assert (await reply_mod.retry_summon(asked, approval_token=_seen_revision(asked))).action == "awaiting_approval"
     sent = await approve(x, asked)
     assert sent.ok, sent.reason
     assert [post["reply"]["in_reply_to_tweet_id"] for post in x.posted] == [asked]
@@ -106,7 +107,7 @@ async def _stored_before(x, ident: str, text: str = "@KazmaAI please explain Har
     assert x.store.claim(summon_id=ident, parent_id=ident, target_handle="sam", summoner="sam",
                          parent_text=text, summon_text=text)
     x.store.mark_failed(ident, "the model was down")
-    held = await reply_mod.retry_summon(ident)
+    held = await reply_mod.retry_summon(ident, approval_token=_seen_revision(ident))
     assert held.action == "awaiting_approval", held
     return ident
 
@@ -137,7 +138,7 @@ async def test_an_older_mention_that_itself_says_stop_is_not_answered(x):
     assert x.store.claim(summon_id=asked, parent_id=asked, target_handle="sam", summoner="sam",
                          parent_text="@KazmaAI لو سمحت توقف", summon_text="@KazmaAI لو سمحت توقف")
     x.store.mark_skipped(asked, "trigger phrase absent")
-    assert (await reply_mod.retry_summon(asked)).reason == REASONS["opt_out"]
+    assert (await reply_mod.retry_summon(asked, approval_token=_seen_revision(asked))).reason == REASONS["opt_out"]
     assert x.store.get(asked).status == "skipped" and x.posted == []
 
 
@@ -146,7 +147,7 @@ async def test_a_stop_filed_for_the_account_connected_before_is_looked_up_again(
     asked = x.say(at(10), "@KazmaAI please explain Harbor")
     await poll(x)
     x.account = replace(x.account, account_id="404")
-    assert (await reply_mod.retry_summon(asked)).action == "awaiting_approval"
+    assert (await reply_mod.retry_summon(asked, approval_token=_seen_revision(asked))).action == "awaiting_approval"
     x.store.suppress(_recipient_key("404", SAM))
     refused = await approve(x, asked)
     assert not refused.ok and refused.reason == REASONS["opt_out"]
@@ -177,7 +178,7 @@ async def test_what_an_earlier_attempt_knew_is_recovered_from_its_history(x, mon
         return reply_mod.SummonResult(True, "awaiting_approval")
 
     monkeypatch.setattr(reply_mod, "handle_summon", handle)
-    await reply_mod.retry_summon("6")
+    await reply_mod.retry_summon("6", approval_token=_seen_revision("6"))
     assert captured["context"] == seen
     assert captured["recipient_facts"] == facts
 
@@ -481,7 +482,7 @@ async def test_retry_on_an_older_mention_drafts_it_and_it_can_be_sent(x):
     asked = x.say(at(-40 * DAY), "@KazmaAI please explain Harbor")
     assert [row["reason"] for row in await poll(x)] == [REASONS["before_start"]]
     assert x.store.get(asked).reason == REASONS["before_start"]
-    assert (await reply_mod.retry_summon(asked)).action == "awaiting_approval"
+    assert (await reply_mod.retry_summon(asked, approval_token=_seen_revision(asked))).action == "awaiting_approval"
     assert (await approve(x, asked)).ok and len(x.posted) == 1
 
 
@@ -530,9 +531,9 @@ def test_the_page_says_why_in_both_languages_and_settings_says_it_before_the_swi
     for lang in ("en", "ar"):
         hint = t("settings.xt.first_read_hint", lang)
         assert "800" in hint and "24" in hint
-    page = (Path(__file__).parents[1] / "kazma-ui/kazma_ui/templates/settings.html").read_text(encoding="utf-8")
-    switch = page.index("settings.xt.enable'")
-    assert switch < page.index("settings.xt.first_read_hint'") < page.index('id="xr-model-section"')
+    page = (Path(__file__).parents[1] / "kazma-ui/kazma_ui/templates/partials/x_settings.html").read_text(encoding="utf-8")
+    switch = page.index('id="xr-mode"')
+    assert switch < page.index("settings.xt.first_read_hint'") < page.index('id="xr-policy"', switch)
 
 
 @pytest.mark.parametrize(("read", "more", "gap", "expected"), [

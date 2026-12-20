@@ -308,13 +308,23 @@ def x_governance(body: _ControlUpdate) -> JSONResponse:
     try:
         if body.permission_account and body.rules_version != RULES_VERSION:
             raise PolicyConflict("Confirm the current X rules.")
-        policy = save_policy(body.controls, expected_revision=body.expected_revision,
+        from kazma_core.x_api.governance import load_policy
+
+        # A partial emergency pause must not reset the other controls.
+        previous = load_policy()
+        controls = Controls.model_validate({
+            **previous.model_dump(include=set(Controls.model_fields)),
+            **body.controls.model_dump(exclude_unset=True),
+        })
+        policy = save_policy(controls, expected_revision=body.expected_revision,
                              confirm_history_days=body.confirm_history_days,
                              permission_account=body.permission_account,
                              disclosure_confirmed=body.disclosure_confirmed)
     except PolicyConflict:
         return JSONResponse({"ok": False, "code": "conflict", "error": "Refresh X controls before saving."},
                             status_code=409)
+    except ValueError:
+        return JSONResponse({"ok": False, "code": "invalid", "error": "Check the X controls."}, status_code=422)
     except store_errors() as exc:
         logger.warning("Could not save X publishing controls", exc_info=True)
         return _safe_error(exc)
@@ -774,19 +784,10 @@ def x_save_credentials(body: XCredentialsBody) -> JSONResponse:
             if not handle.startswith("@"):
                 handle = "@" + handle.lstrip("@")
             items.append(("connectors.x.handle", handle, "connectors"))
-        items.append(("connectors.x.enabled", bool(body.enabled), "connectors"))
-        if body.max_posts_per_day is not None:
-            items.append(
-                ("connectors.x.max_posts_per_day", int(body.max_posts_per_day), "connectors")
-            )
-        if body.max_posts_per_month is not None:
-            items.append(
-                (
-                    "connectors.x.max_posts_per_month",
-                    int(body.max_posts_per_month),
-                    "connectors",
-                )
-            )
+        if "enabled" in body.model_fields_set:
+            items.append(("connectors.x.enabled", bool(body.enabled), "connectors"))
+        if body.max_posts_per_day is not None or body.max_posts_per_month is not None:
+            return JSONResponse({"ok": False, "error": "Reload X settings to apply limits separately."}, status_code=409)
         if items:
             from kazma_core.x_api.ownership import x_config_key
 

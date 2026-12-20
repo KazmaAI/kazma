@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import pytest
+from kazma_core.x_api.consent import _asks_for_reply, _recipient_key, mention_facts, opts_out
 
-from kazma_core.x_api.consent import _asks_for_reply, mention_facts, opts_out, _recipient_key
+from tests._x_settings_form import form
 
 
 @pytest.mark.parametrize("text", [
@@ -118,7 +119,7 @@ def test_job_limits_require_separate_activation_current_account_and_revision(mon
     with TestClient(app) as client:
         def save(revision, change, mode="draft"):
             return client.put("/api/x/reply", headers=headers,
-                              json={"expected_revision": revision, "mode": mode, "job_review": change})
+                              json={**form(revision), "mode": mode, "job_review": change})
 
         assert save(0, {**review, "approved": False}).status_code == 422
         assert save(0, {**review, "account": "999"}).status_code == 409

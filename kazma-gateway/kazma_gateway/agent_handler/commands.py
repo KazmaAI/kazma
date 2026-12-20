@@ -2437,29 +2437,11 @@ async def _x_read_command(sub: str, cfg: Any, _send: Any) -> bool:
         if not rows:
             await _send("No summons recorded yet.")
             return True
-        lines = ["*Recent summons*\n"]
+        from kazma_core.x_api.review_card import presentation
+
         for r in rows:
-            if r.danger_id:
-                await _send(r.danger_card(), review=(r.summon_id, r.approval_token, r.danger_id))
-                continue
-            mark = {
-                "posted": "✅", "awaiting_approval": "⏳",
-                "skipped": "⏭️", "failed": "❌",
-            }.get(r.status, "•")
-            lines.append(
-                f"{mark} `{r.summon_id}` {r.status}"
-                + (f" — {r.subject_id}" if r.subject_id else "")
-                + (f"\n   {r.reason[:120]}" if r.reason else "")
-                + (f"\n   {r.draft_text}" if r.draft_text else "")
-                + (f"\n   /x approve {r.summon_id} {r.approval_token}" if r.status == "awaiting_approval" and r.draft_text else "")
-                + (f"\n   /x deny {r.summon_id} {r.approval_token}" if r.status == "awaiting_approval" and r.draft_text else "")
-                + f"\n   /x delete {r.summon_id} {r.approval_token}"
-            )
-            if r.status == "awaiting_approval" and r.draft_text and not r.decision.get("escalation"):
-                card = lines.pop()
-                await _send(card, review=(r.summon_id, r.approval_token))
-        if len(lines) > 1:
-            await _send("\n".join(lines))
+            card, review = await asyncio.to_thread(presentation, r)
+            await _send(card, review=review)
         return True
 
     return False
@@ -2475,6 +2457,23 @@ def _x_draft(res: Any) -> str:
     """A held reply as ``/x retry`` and ``/x roast`` show it."""
     return (f"📝 *Draft* (subject: `{res.subject_id}`)\n\n{res.draft}{_x_notice(res)}\n\n"
             f"Post it: `/x approve {res.summon_id} {res.approval_token}`")
+
+
+async def _x_show_review(result: Any, send: Any) -> None:
+    from kazma_core.x_api.reply_store import get_reply_store
+    from kazma_core.x_api.review_card import presentation
+
+    def current():
+        return get_reply_store().get(result.summon_id)
+
+    rec = await asyncio.to_thread(current)
+    if rec is None or rec.approval_token != result.approval_token:
+        from kazma_core.x_api.governance import REVIEW_ACTIONS
+
+        await send(REVIEW_ACTIONS["stale"])
+        return
+    card, review = await asyncio.to_thread(presentation, rec)
+    await send(card, review=review)
 
 
 async def _x_press(msg: IncomingMessage, manager: Any, action: str, rest: str, send: Any) -> None:
@@ -2507,7 +2506,7 @@ async def _x_press(msg: IncomingMessage, manager: Any, action: str, rest: str, s
     if not edited:
         await send(message)
     if result.action == "awaiting_approval" and result.draft:
-        await send(_x_draft(result), review=(result.summon_id, result.approval_token))
+        await _x_show_review(result, send)
 
 
 async def _try_x_command(
@@ -2560,7 +2559,7 @@ async def _try_x_command(
             "`/x roast <url> | <post text>` — draft a reply to that post\n"
             "`/x approve <summon_id> <revision>` — publish a held draft\n"
             "`/x deny <summon_id> <revision>` — discard a held draft\n"
-            "`/x retry <summon_id>` — re-run a skipped/failed summon\n"
+            "`/x retry <summon_id> <revision>` — re-run a skipped/failed summon\n"
             "`/x delete <summon_id> <revision>` — delete the posted reply on X (or drop the log row)\n"
             "`/x list` — recent summons\n"
             "`/x subjects` — declared subjects and views\n"
@@ -2643,16 +2642,16 @@ async def _try_x_command(
             return True
 
         if sub == "retry":
-            if not rest:
-                await _send("Usage: `/x retry <summon_id>` (see `/x list`).")
+            if len(rest.split()) != 2:
+                await _send("Usage: `/x retry <summon_id> <revision>` (see `/x list`).")
                 return True
             from kazma_core.x_api.reply import retry_summon
 
             fields = rest.split()
             res = await retry_summon(fields[0], actor=f"{msg.platform}:{msg.sender_id}",
-                                     approval_token=fields[1] if len(fields) == 2 else "")
+                                     approval_token=fields[1])
             if res.action == "awaiting_approval":
-                await _send(_x_draft(res))
+                await _x_show_review(res, _send)
             elif res.ok and res.action == "posted":
                 await _send(f"✅ Posted.\n{res.url or res.tweet_id}")
             else:
@@ -2660,16 +2659,14 @@ async def _try_x_command(
             return True
 
         if sub == "poll":
-            from kazma_core.x_api.mentions_fire import poll_once
+            from kazma_core.x_api.client import XApiError
+            from kazma_core.x_api.governance import REVIEW_ACTIONS
+            from kazma_core.x_api.mentions_fire import poll_once, poll_remedy
 
             try:
                 rows = await poll_once(cfg=cfg, ignore_cursor=True)
-            except Exception as exc:  # noqa: BLE001
-                await _send(
-                    f"❌ Poll failed: {exc}\n\n"
-                    "A 401/403 here usually means the X plan cannot read the "
-                    "mentions timeline (Free cannot)."
-                )
+            except XApiError as exc:
+                await _send(REVIEW_ACTIONS[poll_remedy(exc.status)])
                 return True
             if not rows:
                 await _send(
@@ -2753,7 +2750,7 @@ async def _try_x_command(
                 recipient_facts=who,
             )
             if res.action == "awaiting_approval":
-                await _send(_x_draft(res))
+                await _x_show_review(res, _send)
             elif res.action == "posted":
                 await _send(f"✅ Posted.\n{res.url}")
             else:

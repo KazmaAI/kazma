@@ -54,6 +54,7 @@ function xStudioPage() {
     editorialNotes: [],
     chosenNotes: [],
     qualification: null,
+    qualificationLoading: false,
     postCounts: null,
     postCountsBusy: false,
     postCountsError: '',
@@ -99,7 +100,8 @@ function xStudioPage() {
     loadStates: {},
 
     tab: 'today',
-    tabs: ['today', 'conversations', 'studio', 'calendar', 'datasets', 'insights', 'activity'],
+    tabs: ['today', 'conversations', 'studio', 'calendar', 'datasets', 'insights', 'activity', 'settings'],
+    settingsOpened: false,
     calendarZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     campaign: null,
     campaignReport: {},
@@ -141,15 +143,49 @@ function xStudioPage() {
       return name === 'threads' || this.tabs.includes(name) ? name : '';
     },
 
-    selectTab(name) {
+    inboxExcerpt(row) {
+      const message = (row.summon || row.said || '').trim();
+      const handle = '@' + (row.summoner || '').replace(/^@/, '');
+      const first = message.split(/\s+/, 1)[0];
+      return (row.summoner && first.toLowerCase() === handle.toLowerCase()
+        ? message.slice(first.length).trimStart() : message).slice(0, 110);
+    },
+
+    async focusConversation(row) {
+      if (!await this.selectTab('conversations')) return;
+      this.$nextTick(() => document.getElementById('xs-row-' + row.summon_id)?.focus());
+    },
+
+    // Whether the tab is open now: leaving unsaved settings asks first, and a
+    // caller stops when the person stays.
+    async selectTab(name) {
       name = this.requestedPanel(name);
-      if (!name) return;
+      if (!name) return false;
+      if (this.tab === 'settings' && window.kazmaBeforeNavigate) {
+        const permission = window.kazmaBeforeNavigate();
+        if (permission !== true && !await permission) return false;
+      }
+      if (name === 'settings') {
+        const editor = this.settingsOpened && document.getElementById('settings-root');
+        if (editor) {
+          const current = Alpine.$data(editor);
+          current.xSection = current.xSubjectsOnly ? 'subjects' : '';
+          current.xSetupStep = '';
+        }
+        this.settingsOpened = true;
+      }
       this.tab = name;
-      const url = new URL(window.location.href); url.searchParams.set('tab', name);
-      window.history.replaceState(window.history.state, '', url);
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', name);
+      url.searchParams.delete('section');
+      url.searchParams.delete('setup');
+      url.hash = '';
+      if (window.kazmaPushPanel) window.kazmaPushPanel(url);
+      else window.history.replaceState(window.history.state, '', url);
       // Not awaited: each loader catches its own failure and shows it on its panel.
       if (name === 'today' || name === 'insights') void this.loadBriefing();
       if (name === 'insights') { void this.loadHealth(); void this.loadQualification(); }
+      if (name === 'today') { void this.loadConversations(); void this.loadQualification(); }
       if (name === 'calendar') void this.loadQueue();
       if (name === 'activity') { void this.loadOperations(); void this.loadAudit(); }
       if (name === 'threads') void this.loadThreads();
@@ -157,9 +193,10 @@ function xStudioPage() {
         void this.loadConversations();
         void this.loadSubjects();
       }
+      return true;
     },
 
-    tabsKeydown(event) {
+    async tabsKeydown(event) {
       const names = this.tabs;
       const index = names.indexOf(this.activeTab);
       const direction = document.documentElement.dir === 'rtl' ? -1 : 1;
@@ -167,8 +204,7 @@ function xStudioPage() {
       const next = event.key === 'Home' ? 0 : (event.key === 'End' ? names.length - 1 : (index + step + names.length) % names.length);
       if (!step && event.key !== 'Home' && event.key !== 'End') return;
       event.preventDefault();
-      this.selectTab(names[next]);
-      document.getElementById('xs-tab-' + names[next]).focus();
+      if (await this.selectTab(names[next])) document.getElementById('xs-tab-' + names[next]).focus();
     },
 
     async readPostCounts() {
@@ -205,20 +241,20 @@ function xStudioPage() {
       });
     },
 
-    reviewInbox() {
+    async reviewInbox() {
       this.conversationState = 'awaiting_approval';
       this.conversationQuery = this.conversationSide = this.conversationMood = '';
-      this.selectTab('conversations');
+      await this.selectTab('conversations');
     },
 
-    openActivity() {
+    async openActivity() {
       this.operationQuery = '';
-      this.selectTab('activity');
+      if (!await this.selectTab('activity')) return;
       this.$nextTick(() => document.getElementById('xs-operation-search')?.focus());
     },
 
-    openCalendar() {
-      this.selectTab('calendar');
+    async openCalendar() {
+      if (!await this.selectTab('calendar')) return;
       this.$nextTick(() => document.getElementById('xs-show-finished')?.focus());
     },
 
@@ -322,7 +358,7 @@ function xStudioPage() {
         }
         this.threadSegments = data.segments;
         this.queueComposerSave();
-        this.selectTab('threads');
+        await this.selectTab('threads');
       } catch (error) {
         this.splitError = String(error.message || this.t('common.request_failed'));
       } finally { this.splitBusy = false; }
@@ -399,7 +435,8 @@ function xStudioPage() {
           const resp = await this._mutating('POST', '/api/x/reply/poll', {});
           const pdata = await resp.json().catch(function () { return {}; });
           if (!resp.ok || pdata.ok === false) {
-            window.showToast(pdata.error || this.t('x_studio.poll_failed'), 'error');
+            window.showToast(pdata.action ? this.t('x_studio.poll_' + pdata.action) : this.t('x_studio.poll_failed'), 'error');
+            await this.loadHealth();
           } else {
             this.manualCheck = pdata.checked_at || this.manualCheck;
             await this.loadHealth();
@@ -551,6 +588,10 @@ function xStudioPage() {
           window.showToast(msg, data.action === 'failed' ? 'error' : 'success');
           if (kind === 'approve') this._sayNotice(data);
         } else {
+          if (resp.status === 409) {
+            window.showToast(this.t('x_studio.stale_retry'), 'error');
+            return;
+          }
           window.showToast(data.error || data.reason || this.t('common.request_failed'), 'error');
         }
         await this.loadConversations();
@@ -630,6 +671,8 @@ function xStudioPage() {
     async init() {
       const requestedTab = this.$el?.dataset?.tab ?? new URL(window.location.href).searchParams.get('tab');
       this.tab = this.requestedPanel(requestedTab) || 'today';
+      this.settingsOpened = this.tab === 'settings';
+      this.$nextTick?.(() => document.getElementById('xs-tab-' + this.activeTab)?.scrollIntoView({block:'nearest',inline:'nearest'}));
       // Not awaited: the briefing shows its own failure on its panel.
       if (this.tab === 'today' || this.tab === 'insights') void this.loadBriefing();
       this.when = this._defaultWhen();
@@ -652,9 +695,13 @@ function xStudioPage() {
         this.$watch('campaign', () => this.queueComposerSave());
       }
       this.onInput();
+      if (this.tab === 'today') await this.loadConversations();
       if (this.tab === 'threads') await this.loadThreads();
       if (this.tab === 'conversations') {
+        const ident = new URL(window.location.href).searchParams.get('summon');
+        if (ident) this.conversationQuery = ident;
         await this.loadConversations();
+        if (ident) this.$nextTick(() => document.getElementById('xs-row-' + ident)?.focus());
         await this.loadSubjects();
       }
     },
@@ -881,7 +928,24 @@ function xStudioPage() {
       } catch (error) { this.operationError = String(error.message || error); }
     },
 
+    async savePostLength(input) {
+      const before = this.qualification;
+      if (!before || input.value === before.post_length) return;
+      input.disabled = true;
+      try {
+        const resp = await this._mutating('PUT', '/api/x/reply', {post_length_only:true,
+          expected_revision:before.settings_revision, post_length:input.value});
+        const result = await resp.json();
+        if (!resp.ok || !result.saved || result.post_length !== input.value || result.settings_revision !== before.settings_revision + 1) throw Error(this.t('settings.xt.stale_settings'));
+        await this.loadQualification();
+      } catch (error) {
+        input.value = before.post_length;
+        window.showToast(this.t('settings.xt.stale_settings'), 'error');
+      } finally { input.disabled = false; }
+    },
+
     async loadQualification() {
+      this.qualificationLoading = true;
       try {
         const response = await fetch('/api/x/reply/qualification', { credentials: 'same-origin' });
         const data = await response.json();
@@ -889,6 +953,7 @@ function xStudioPage() {
         this.qualification = data;
         this.qualificationError = '';
       } catch (error) { this.qualification = null; this.qualificationError = String(error.message || error); }
+      finally { this.qualificationLoading = false; }
     },
 
     async uploadQualification(event) {
@@ -1235,7 +1300,7 @@ function xStudioPage() {
         window.showToast(this.t('x_studio.review_changed'), 'error');
         return;
       }
-      this.selectTab('studio');
+      if (!await this.selectTab('studio')) return;
       this.useDraft({ text });
       this.$nextTick(() => document.getElementById('xs-text')?.focus());
     },
@@ -1303,7 +1368,7 @@ function xStudioPage() {
         }
         const response = await this._mutating('PUT', '/api/x/governance', body);
         const data = await response.json().catch(() => ({}));
-        if (!response.ok || data.ok !== true) {
+        if (!response.ok || data.ok !== true || data.governance?.revision !== revision + 1) {
           const key = response.status === 409 ? 'x_studio.controls_conflict'
             : response.status === 422 ? 'x_studio.controls_invalid' : 'common.request_failed';
           this.controlsError = this.t(key);
@@ -1313,6 +1378,7 @@ function xStudioPage() {
         this.status.governance = data.governance;
         this.status.can_post = false;
         this.controls = null;
+        if (!emergency) this.$dispatch?.('x-controls-saved', data.governance);
         window.showToast(this.t('x_studio.controls_saved'), 'success');
         await Promise.all([this.loadStatus(), this.loadQualification()]);
       } catch (e) {
@@ -1535,6 +1601,11 @@ function xStudioPage() {
     /* Through KazmaFormat, with the zone named (Scheduled audit SCH-S12):
      * the browser's own locale rules gave Arabic-Indic digits in some
      * engines, and the time named no zone. */
+    replyTime(seconds) {
+      if (!seconds) return '';
+      return window.KazmaFormat?.dateTime(seconds * 1000, {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}) || '';
+    },
+
     fmtWhen(iso) {
       if (!iso) return '';
       const fmt = window.KazmaFormat;
@@ -1833,3 +1904,9 @@ function xStudioPage() {
 }
 
 window.xStudioPage = xStudioPage;
+window.xPublishingEditor = function () {
+  return Object.assign(xStudioPage(), {
+    async init() { await this.loadStatus(); if (!this._destroyed) this.editControls(); },
+    destroy() { this._destroyed = true; },
+  });
+};

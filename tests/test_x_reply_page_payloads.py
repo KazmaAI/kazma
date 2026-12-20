@@ -41,7 +41,7 @@ ANSWER = {
     "ok": True, "settings_revision": 4, "enabled": True, "mode": "auto",
     "ai": {"selection": "global", "provider": "", "model": ""}, "ai_options": [], "ai_roles": ["draft", "check"],
     "auto_qualification_hold": "", "auto_qualification_hold_code": "evaluation_missing",
-    "summoners": ["owner"], "trigger": "", "max_replies_per_day": 5, "max_replies_per_target_per_day": 1,
+    "summoners": ["owner"], "trigger": "", "max_posts_per_day": 8, "max_posts_per_month": 80, "max_replies_per_day": 5, "max_replies_per_target_per_day": 1,
     "cooldown_per_thread_s": 3600, "min_target_followers": 500, "poll_interval_s": 600,
     "summoner_policy": "allowlist", "allow_emoji_mood": True, "stance_check": True, "unmatched": "skip",
     "use_knowledge": False, "knowledge_library": "", "open_thread_marker": "", "close_thread_marker": "",
@@ -67,9 +67,9 @@ SENDABLE = {
     "who": "p.xReply.summoner_policy = 'anyone';",
     "trigger and markers": "p.xReply.trigger = '#ask'; p.xReply.open_thread_marker = '[';"
                            " p.xReply.close_thread_marker = ']';",
-    "caps typed": "p.xReply.max_replies_per_day = '7'; p.xReply.max_replies_per_target_per_day = '';"
+    "caps typed": "p.xReply.max_replies_per_day = '7'; p.xReply.max_replies_per_target_per_day = '2';"
                   " p.xReply.cooldown_per_thread_s = 60; p.xReply.min_target_followers = '0';"
-                  " p.xReply.poll_interval_s = '';",
+                  " p.xReply.poll_interval_s = '600';",
     "switches": "p.xReply.allow_emoji_mood = false; p.xReply.stance_check = false; p.xReply.unmatched = 'voice';"
                 " p.xReply.use_knowledge = true; p.xReply.knowledge_library = 'kb1';",
     "references": "p.xReplyReferencesText = 'notes/a.md\\nnotes/b.md';",
@@ -89,6 +89,8 @@ SENDABLE = {
 
 #: Edits the server refuses: the page sends nothing and says why.
 REFUSED = {
+    "blank caps": "p.xReply.max_replies_per_target_per_day = ''; p.xReply.poll_interval_s = '';",
+    "fractional caps": "p.xReply.max_replies_per_day = 1.5;",
     "job limit with no job": "p.xReply.mode = 'draft'; p.xJobLimits.support = 'qualified';",
     "note start emptied": "p.xEditorial[0].day = '';",
     "note end emptied": "p.xEditorial[0].through = '';",
@@ -134,7 +136,7 @@ const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
     global.fetch = async (url, init) => {
       sent = JSON.parse(init.body);
       return { ok: true, status: 200, json: async () => Object.assign(JSON.parse(JSON.stringify(cases.answer)),
-        { settings_revision: 5, warnings: [] }) };
+        sent, { settings_revision: 5, warnings: [] }) };
     };
     new Function('p', edit)(p);
     await p.saveXReply();

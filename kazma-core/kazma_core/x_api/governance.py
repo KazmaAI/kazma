@@ -218,12 +218,15 @@ def decide(policy: Policy, action: Action, *, now: float) -> str:
 
 
 REVIEW_ACTIONS = {
+    "test": "X could not read mentions. Test the connection. · تعذّرت قراءة الإشارات. اختبر الاتصال.",
+    "wait": "X did not answer. Try later. · لم تستجب إكس. حاول لاحقًا.",
     "write": "Draft · اكتبي ردًا",
     "clear": "No danger, write a reply · لا خطر، اكتبي ردًا",
     "open": "Open on X · افتح في إكس",
     "approve": "Approve · موافقة",
     "deny": "Deny · رفض",
     "retry": "Retry · إعادة",
+    "inbox": "Open in the Inbox · افتح في الوارد",
     "review": "Review X reply · مراجعة رد إكس",
     "posted": "Posted · نُشر الرد",
     "denied": "Denied · رُفض الرد",
@@ -233,6 +236,24 @@ REVIEW_ACTIONS = {
 
 
 _WORDS = {
+    "voice_mismatch": ("Review the reply language and length.", "راجع لغة الرد وطوله."),
+    "daily": ("Daily reply limit reached.", "بلغت حد الردود اليومي."),
+    "person": ("Daily limit for this person reached.", "بلغت حد الردود اليومي لهذا الشخص."),
+    "posts": ("Daily post limit reached.", "بلغت حد المنشورات اليومي."),
+    "monthly": ("30-day post limit reached.", "بلغت حد النشر خلال ٣٠ يومًا."),
+    "models": ("Model call budget reached. Check usage.", "بلغت حد استدعاءات النموذج. راجع الاستهلاك."),
+    "tokens": ("Output budget reached. Check usage.", "بلغت حد رموز الإخراج. راجع الاستهلاك."),
+    "reads": ("Read budget reached. Check usage.", "بلغت حد القراءات. راجع الاستهلاك."),
+    "drafting": ("Writing a draft. Please wait.", "تكتب كاظمه مسودة. انتظر قليلًا."),
+    "stale_draft": ("Drafting stopped. Retry.", "توقفت الصياغة. أعد المحاولة."),
+    "trigger": ("The required phrase is missing.", "عبارة الاستدعاء المطلوبة غير موجودة."),
+    "audience_filter": ("Outside the selected audience.", "خارج الجمهور المحدد."),
+    "floor": ("Below the follower minimum.", "عدد المتابعين أقل من الحد الأدنى."),
+    "cooldown": ("Wait before replying in this thread.", "انتظر قبل الرد في هذا الحوار."),
+    "draft_only": ("This subject permits drafts only.", "هذا الموضوع يسمح بالمسودات فقط."),
+    "qualify": ("Review the reply evaluation.", "راجع تقييم الردود."),
+    "unchecked": ("Couldn’t check this message. Retry now or wait for the next automatic check.",
+                  "تعذّر فحص هذه الرسالة. أعد المحاولة الآن أو انتظر الفحص التلقائي التالي."),
     "danger": ("Someone may be in danger. Review their words before drafting.",
                "قد يكون شخص في خطر. راجع كلامه قبل كتابة الرد."),
     "different_reply": ("Enter a different reply.", "اكتب ردًا مختلفًا."),
@@ -335,6 +356,38 @@ _WORDS = {
                   "تم تعليق الإجراء. راجع الحساب والأدلة والأذونات الحالية."),
 }
 REASONS = {code: f"[x.{code}] {english} · {arabic}" for code, (english, arabic) in _WORDS.items()}
+
+def hold_together(first: str, later: str) -> str:
+    """Keep the original reason even when verification adds another one."""
+    return first if not later or later in first else " · ".join(filter(None, (first, later)))
+
+
+def explain(status: str, reason: str, *, updated: float, now: float) -> list[dict[str, Any]]:
+    from kazma_core.x_api.qualification import HOLD_TEXT
+
+    fields = {"daily": "xr-day", "person": "xr-target", "posts": "x-max-day", "monthly": "x-max-month",
+              "floor": "xr-floor", "cooldown": "xr-cooldown", "trigger": "xr-trigger", "audience_filter": "xr-policy",
+              "reads": "xr-budget", "tokens": "xr-budget", "models": "xr-budget", "draft_only": "xr-subjects-section"}
+    links = {"qualify": "/x?tab=datasets", **{k: "/settings?tab=x&section=publishing"
+             for k in ("pause_auto", "pause_all", "permission", "hours", "subject_paused")}}
+    codes = [code for code in _WORDS if f"[x.{code}]" in reason]
+    codes.sort(key=lambda code: reason.index(f"[x.{code}]"))
+    if status == "drafting":
+        codes = ["stale_draft" if now - updated >= 600 else "drafting"]
+    old = {"daily auto-reply cap": "daily", "already replied to @": "person", "Daily cap": "posts",
+           "Monthly cap": "monthly", "thread cooldown": "cooldown", "trigger phrase absent": "trigger",
+           "This subject permits drafts only": "draft_only", "recipient opted out": "opt_out"}
+    for prefix, code in old.items():
+        if reason.startswith(prefix) and code not in codes:
+            codes.insert(0, code)
+    if reason.startswith(tuple(HOLD_TEXT.values())):
+        codes.insert(0, "qualify")
+    if not codes and reason:
+        return [{"code": "legacy", "en": reason, "ar": reason, "url": "", "at": updated}]
+    return [{"code": code, "en": _WORDS[code][0], "ar": _WORDS[code][1], "at": updated,
+             "url": "/settings?tab=x#" + fields[code] if code in fields else links.get(code, "")}
+            for code in codes]
+
 
 #: What a person sending or booking a post is told about its sources. These
 #: stop nothing for them: they are the ones reviewing it.

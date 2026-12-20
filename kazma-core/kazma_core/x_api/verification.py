@@ -240,7 +240,7 @@ async def _judge_source(text: str) -> str:
             raise
         except (LLMError, OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError):
             logger.warning("[x-checks] Incoming danger check unavailable")
-    return "unsure"
+    return "unavailable"
 
 
 @x_model_call
@@ -260,8 +260,8 @@ async def incoming_danger(*texts: str) -> tuple[str, int]:
         verdict = await _judge_source(redact_secrets(text))
         if verdict == "danger":
             return verdict, index
-        if verdict != "no danger":
-            held = ("unsure", index)
+        if verdict == "unsure" or (verdict == "unavailable" and held[0] == "no danger"):
+            held = (verdict, index)
     return held
 
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 import base64
 import logging
 import re
+import time
+from urllib.parse import quote
 from contextvars import ContextVar
 from typing import Any
 
@@ -12,6 +14,56 @@ logger = logging.getLogger(__name__)
 # Set only while delivering the verified notification, never parsed out of post text.
 current_review: ContextVar[tuple[str, str] | tuple[str, str, str] | None] = ContextVar("current_review", default=None)
 _ACTIONS = {"a": "approve", "d": "deny", "r": "retry", "c": "clear"}
+
+
+def actions(rec: Any) -> dict[str, bool]:
+    """Off-loop snapshot only. Publishing rechecks the revision and live holds."""
+    from kazma_core.x_api.approval import binding_hold, evidence_binding_hold
+    from kazma_core.x_api.reply import _republishable
+
+    case = rec.decision.get("escalation")
+    awaiting = rec.status == "awaiting_approval"
+    candidate = not case and bool(rec.draft_text.strip()) and (awaiting or _republishable(rec))
+    ready = candidate and not binding_hold(rec.decision.get("approval_basis")) and not evidence_binding_hold(
+        rec.decision, automatic=False)
+    return {"approve": bool(ready), "deny": awaiting and not case and bool(rec.draft_text.strip()),
+            "retry": not case and (rec.status in ("skipped", "failed", "awaiting_approval", "retry_pending") or
+                                   (rec.status == "drafting" and rec.updated_at <= time.time() - 600))}
+
+
+def inbox(rec: Any) -> str:
+    from kazma_core.x_api.governance import REVIEW_ACTIONS
+
+    return REVIEW_ACTIONS["inbox"] + " /x?tab=conversations&summon=" + quote(rec.summon_id, safe="")
+
+
+def presentation(rec: Any) -> tuple[str, tuple[str, ...] | None]:
+    """Every transport sees the complete draft or an exact Inbox link."""
+    from kazma_core.observability.alert_card import format_operator_card
+    from kazma_core.x_api.governance import REVIEW_ACTIONS
+
+    ident, token = rec.summon_id, rec.approval_token
+    if rec.danger_id:
+        return rec.danger_card(), (ident, token, rec.danger_id)
+    allowed = actions(rec)
+    heading = f"{REVIEW_ACTIONS['review']} · {ident}"
+    why = "\n".join(f"{item['en']} · {item['ar']} {item['url']}" for item in rec.reasons())
+    if allowed["approve"]:
+        from kazma_core.x_api.approval import source_age_notice
+
+        age = source_age_notice(rec.decision)
+        if age:
+            why += f"\n{age['en']}\n{age['ar']}"
+    commands = [f"/x {name} {ident} {token}" for name, available in allowed.items() if available
+                and not (name == "approve" and rec.decision.get("final_safety"))]
+    if rec.can_archive:
+        commands.append(f"/x delete {ident} {token}")
+    detail = "\n".join(filter(None, [f"https://x.com/i/web/status/{rec.parent_id}", why, rec.draft_text,
+                                     *commands, inbox(rec)]))
+    if len(detail.encode("utf-8")) > 1700:
+        return format_operator_card("X", "info", heading, inbox(rec)), None
+    review = (ident, token) if all(allowed.values()) and not rec.decision.get("final_safety") else None
+    return format_operator_card("X", "info", heading, detail), review
 
 
 def callback_command(data: str) -> str:

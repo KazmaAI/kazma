@@ -407,7 +407,7 @@ def test_no_x_tool_is_offered_or_callable_for_g_in_chat(y_and_g) -> None:
     assert set(X_TOOLS) <= _offered(y_and_g, y_and_g.as_a())
     for name in X_TOOLS:
         answer, entered = _call(y_and_g, y_and_g.as_b(), name)
-        assert entered == [] and answer.get("refused") and "X Studio" in str(answer["content"]), (name, answer)
+        assert entered == [] and answer.get("refused") and "X Agent" in str(answer["content"]), (name, answer)
     _answer, entered = _call(y_and_g, y_and_g.as_a(), "x_status")
     assert entered == ["x_status"]
 
@@ -469,8 +469,8 @@ def test_no_x_tool_is_offered_or_run_for_g_in_a_swarm_worker(y_and_g, monkeypatc
 def test_the_x_command_refuses_g(y_and_g) -> None:
     with y_and_g.as_b():
         refused = features.command_refusal("/x status")
-        assert refused and "X Studio" in refused
-        assert "استوديو X" in features.command_refusal("/x status", "ar")
+        assert refused and "X Agent" in refused
+        assert "وكيل إكس" in features.command_refusal("/x status", "ar")
         assert features.command_refusal("/memory") is None  # always on
         assert features.command_refusal("/research deep tides") is None  # N18's own
     with y_and_g.as_a():
@@ -483,7 +483,7 @@ def test_x_background_work_skips_g(y_and_g) -> None:
     from kazma_core.x_api.ownership import x_work_scope
 
     assert callable(x_work_scope(Matrix.SPACE_A))
-    with pytest.raises(features.FeatureOff, match="X Studio is off"):
+    with pytest.raises(features.FeatureOff, match="X Agent is off"):
         x_work_scope(Matrix.SPACE_B)
 
 
