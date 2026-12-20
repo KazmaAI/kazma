@@ -1599,6 +1599,13 @@ function xStudioPage() {
     /* Through KazmaFormat, with the zone named (Scheduled audit SCH-S12):
      * the browser's own locale rules gave Arabic-Indic digits in some
      * engines, and the time named no zone. */
+    replyTime(seconds) {
+      if (!seconds) return '';
+      const arabic = document.documentElement.lang === 'ar';
+      return new Intl.DateTimeFormat(arabic ? 'ar-u-nu-arab' : 'en-GB',
+        {hour:arabic ? 'numeric' : '2-digit', minute:'2-digit', hourCycle:'h23'}).format(seconds * 1000);
+    },
+
     fmtWhen(iso) {
       if (!iso) return '';
       const fmt = window.KazmaFormat;

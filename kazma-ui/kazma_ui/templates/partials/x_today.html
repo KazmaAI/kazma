@@ -8,7 +8,7 @@
           <template x-for="hold in (qualification.readiness.mode === 'off' ? qualification.readiness.stops.slice(0,1) : [...qualification.readiness.stops, ...qualification.readiness.audience])">
             <a :href="hold.url" x-text="t(hold.key) + (hold.subject ? ' · ' + hold.subject : '')"></a>
           </template>
-          <p x-show="qualification.readiness.next">{{ t('settings.xt.next_budget') }} <bdi x-text="fmtWhen(qualification.readiness.next * 1000)"></bdi></p>
+          <p x-show="qualification.readiness.next">{{ t('settings.xt.next_budget') }} <bdi x-text="replyTime(qualification.readiness.next)"></bdi></p>
         </div>
         <a class="btn btn-secondary" href="/x?tab=settings&amp;section=mode">{{ t('settings.xt.editor_mode') }}</a>
       </section>
@@ -34,7 +34,7 @@
                 <p dir="auto" translate="no" x-text="inboxExcerpt(row)"></p>
               </div>
               <button type="button" class="btn btn-sm" :class="row.can_approve ? 'btn-primary' : 'btn-secondary'"
-                      @click="focusConversation(row)" x-text="row.can_approve ? t('settings.xt.open_review') : row.status === 'posted' ? t('x_studio.status_posted') : t('settings.xt.why')"></button>
+                      @click="focusConversation(row)" x-text="row.danger_id ? t('settings.xt.review_case') : row.can_approve ? t('settings.xt.open_review') : row.status === 'posted' ? t('x_studio.status_posted') : t('settings.xt.why')"></button>
             </div>
           </template>
         </section>
@@ -74,7 +74,7 @@
           </div>
           {% endfor %}
         </div>
-        <div class="xs-actions">
+        <div class="xs-actions xa-review-actions">
           <button type="button" class="btn btn-primary" @click="reviewInbox()">{{ t('x_studio.review_inbox') }}</button>
           <button type="button" class="btn btn-secondary" @click="selectTab('studio')">{{ t('x_studio.composer') }}</button>
         </div>
@@ -113,7 +113,7 @@
             </div>
           </div>
         </template>
-        <button type="button" class="btn btn-secondary btn-sm" @click="openCalendar()">{{ t('x_studio.planner') }}</button>
+        <button type="button" class="btn btn-secondary btn-sm xa-planner" @click="openCalendar()">{{ t('x_studio.planner') }}</button>
       </div>
     </template>
   </div>

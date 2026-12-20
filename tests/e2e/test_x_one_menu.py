@@ -30,12 +30,20 @@ def test_x_one_menu():
                     page.locator("#xs-tab-" + tab).click()
                     page.locator("#xs-panel-" + tab).wait_for()
                     assert single_menu(page), (lang, width, tab)
+                    if tab == "today":
+                        from kazma_ui.i18n import t
+
+                        page.locator(".xa-line").nth(1).get_by_text(t("settings.xt.review_case", lang), exact=True).wait_for()
                     if tab == "conversations":
                         page.locator(".xs-conv").nth(3).wait_for()
                         page.locator(".xs-conv a[href$='/802']").wait_for()
                         assert page.locator(".xs-conv").first.locator(".kazma").is_visible()
                 page.locator(".xr-list").wait_for()
                 assert page.locator(".xr-list > button").count() == 7
+                if width == 1366:
+                    edges = page.locator(".xr-list > button > bdi").evaluate_all("""els => els.map(el =>
+                        el.getBoundingClientRect()[document.documentElement.dir === 'rtl' ? 'right' : 'left'])""")
+                    assert max(edges) - min(edges) < 2, edges
                 page.evaluate("""() => {
                     for (let i = 0; i < 2; i++) {
                         const side = document.createElement("nav");

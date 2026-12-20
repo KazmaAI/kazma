@@ -133,6 +133,6 @@ TRANSLATIONS = {
     "settings.xt.subject_section": {"en": "Subject Policies", "ar": "سياسات المواضيع"},
     "settings.xt.position_contract": {"en": "Support and opposition are scoped positions, not permission to deny facts. Both respect exceptions, verified evidence and safety. Failed checks block publication; ambiguity and unavailable checks hold drafts for review.", "ar": "التأييد والمعارضة موقفان ضمن نطاق محدد، وليسا إذنًا لإنكار الحقائق. كلاهما يحترم الاستثناءات والأدلة الموثقة والسلامة. فشل التحقق يمنع النشر؛ والغموض أو تعطل التحقق يعلّق المسودة للمراجعة."},
     "settings.xt.draft_permission": {"en": "Drafts Allowed", "ar": "المسودات مسموحة"},
-    "settings.xt.auto_permission": {"en": "Auto Requested — Qualification Required", "ar": "طلب تلقائي — يلزم اجتياز التقييم"},
-    "settings.xt.review_permission": {"en": "Review Required", "ar": "المراجعة مطلوبة"},
+    "settings.xt.auto_permission": {"en": "Replies automatically", "ar": "تردّ تلقائيًا"},
+    "settings.xt.review_permission": {"en": "Waits for your review", "ar": "تنتظر مراجعتك"},
 }

@@ -1138,7 +1138,14 @@
                 (fields[name] || []).some(k => JSON.stringify(before.values[k]) !== JSON.stringify(now.values[k]));
         },
 
+        xSubjectAutomatic(card) {
+            const ready = this.xReply.readiness;
+            return !!(ready?.automatic && card.allow_draft && (card.allow_auto || this.xReply.auto_owner_override)
+                && !card._newCard && !ready.subjects?.some(row => row.subject === (card.target || card.id)));
+        },
+
         xSectionSummary(name) {
+            const count = (k,n) => root.kazmaCount('settings.xt.' + k, Number(n) || 0);
             const word = k => root.t('settings.xt.' + k);
             const r = this.xReply, s = this.xStatus;
             const state = ['account','publishing'].includes(name) ? this.xStatusLoaded : this.xReplyLoaded;
@@ -1146,10 +1153,10 @@
             switch (name) {
                 case 'mode': return [word(r.mode), word(r.owner_override?.unrestricted ? 'unrestricted' :
                     r.owner_override?.active ? 'owner' : 'normal')].join(' · ');
-                case 'limits': return [word('daily') + ' ' + r.max_replies_per_day,
-                    word('posts') + ' ' + r.max_posts_per_day, word('month_total') + ' ' + r.max_posts_per_month].join(' · ');
-                case 'subjects': return [word('subjects') + ' ' + r.subjects.length,
-                    word('allowed_auto') + ' ' + r.subjects.filter(card => card.allow_auto).length].join(' · ');
+                case 'limits': return [count('replies_day', r.max_replies_per_day),
+                    count('posts_day', r.max_posts_per_day), count('posts_month', r.max_posts_per_month)].join(' · ');
+                case 'subjects': return [count('subjects_count', r.subjects.length),
+                    count('automatic_count', r.subjects.filter(card => this.xSubjectAutomatic(card)).length)].join(' · ');
                 case 'voice': return [word('style_' + r.reply_style.language), word('style_' + r.reply_style.length)].join(' · ');
                 case 'job': return [word('job_' + (this.xJobActive || 'legacy')),
                     word(r.summoner_policy === 'allowlist' ? 'listed' : 'everyone')].join(' · ');
