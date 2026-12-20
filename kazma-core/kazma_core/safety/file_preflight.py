@@ -79,6 +79,10 @@ def file_refusal(name: str, args: dict[str, Any]) -> str | None:
             return "PDF to PDF is not a conversion. Use pdf_optimize for print or size."
         if not any(f"convert:{source}:{target}" in p.operations for p in builtin_plugins()):
             return "Unsupported conversion. Explain the limitation and ask before changing the request."
+        from kazma_core.safety.file_task import input_path, received_here
+
+        if input_path(raw) or received_here(raw):
+            return None
         path = resolve_tool_path(raw)
         return _workspace_scope_error(path, raw, "document conversion reads") or (
             None if path.is_file() else "Conversion source file not found."

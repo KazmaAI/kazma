@@ -1448,6 +1448,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "هذا العنوان جاء من نص قرأته كاظمه، لا منك ولا من نتيجة بحث: {host}",
         "en": "This address came from text Kazma read, not from you or a search result: {host}",
     },
+    "chat.hitl_note_outside_file_task": {
+        "en": "This step is outside the file and destination you approved. It needs separate permission.",
+        "ar": "هذه الخطوة خارج نطاق الملف والوجهة المحددين. تحتاج إلى موافقة منفصلة.",
+    },
+    "chat.hitl_note_file_task": {
+        "en": "File “{file}”. Request “{goal}”. Approve reading and processing this file with document tools, saving results in Kazma Documents and returning those results here. Ends with this task, your next request or after ten minutes.",
+        "ar": "الملف «{file}». الطلب «{goal}». تسمح الموافقة بقراءة هذا الملف ومعالجته بأدوات المستندات وحفظ النتائج في مستندات كاظمه وإعادتها هنا. تنتهي بانتهاء المهمة أو بطلبك التالي أو بعد عشر دقائق."
+    },
+    "chat.hitl_note_document_rebuild": {
+        "en": "Rebuild a new document instead? It may lose pictures, layout, numbering, answer marks and original text. Approve only if you accept those losses.",
+        "ar": "هل تريد إنشاء مستند جديد بدلًا من الأصل؟ قد تفقد الصور والتنسيق والترقيم وعلامات الإجابة والنص الأصلي. وافق فقط إذا قبلت هذا الفقد."
+    },
     "chat.hitl_note_outside_memory": {
         "ar": "استدعت هذه المحادثة ذكرى تقتبس نصًا من الخارج (صفحة ويب أو ملف أو رسالة محوّلة)، لذلك تستأذنك "
               "كاظمه قبل كل إجراء.",

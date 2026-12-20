@@ -4776,6 +4776,20 @@
     var mark = '\u0001';
     var value = '';
     var text = '';
+    if (note.code === 'outside_file_task') {
+      return _hitlNoteLine(escapeHtml(ti('hitl_note_outside_file_task',
+        'This step is outside the file and destination you approved. It needs separate permission.')), note);
+    }
+    if (note.code === 'document_rebuild') {
+      return _hitlNoteLine(escapeHtml(ti('hitl_note_document_rebuild', 'Rebuild a new document instead? It may lose pictures, layout, numbering, answer marks and original text. Approve only if you accept those losses.')), note);
+    }
+    if (note.code === 'file_task') {
+      var goalMark = '\u0002';
+      var taskText = tiFmt('hitl_note_file_task', 'File “{file}”. Request “{goal}”. Approve reading and processing this file with document tools, saving results in Kazma Documents and returning those results here. Ends with this task, your next request or after ten minutes.', { file: mark, goal: goalMark });
+      return _hitlNoteLine(escapeHtml(taskText).replace(/[\u0001\u0002]/g, function (part) {
+        return '<bdi translate="no" dir="auto">' + escapeHtml(String((part === mark ? note.file : note.goal) || '')) + '</bdi>';
+      }), note);
+    }
     if (note.code === 'outside_fetch') {
       // Why it asked, naming the host: content, shown as it is.
       return _hitlNoteLine(escapeHtml(tiFmt('hitl_note_outside_fetch',
