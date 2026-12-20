@@ -289,7 +289,8 @@ def _people(monkeypatch, space: str) -> None:
     monkeypatch.setattr(approvals, "spaces_enforced", lambda: True)
 
 
-async def test_only_the_person_whose_task_it_is_or_the_owner_answers(unknown, monkeypatch):
+@pytest.mark.parametrize("first,second", [("owner", "asker"), ("asker", "owner")])
+async def test_only_the_person_whose_task_it_is_or_the_owner_answers(unknown, monkeypatch, first, second):
     """Who answers is the one rule of a repeat card (``spaces.approvals``,
     own=True): the person whose call it was or the space's owner -- never
     another member, an approver, or an answer that names nobody."""
@@ -311,7 +312,8 @@ async def test_only_the_person_whose_task_it_is_or_the_owner_answers(unknown, mo
     assert not any(refused) and {r.why for r in refused} == {"not_yours"}
     with pytest.raises(journal.EffectUncertain):  # another member's answer was not taken
         await _send(unknown, state, "b", _EMAIL)
-    assert answered("owner") and answered("asker")
+    assert answered(first)
+    assert answered(second).why == "gone"
     assert await _send(unknown, state, "b", _EMAIL) == {"content": "sent"}
 
 
