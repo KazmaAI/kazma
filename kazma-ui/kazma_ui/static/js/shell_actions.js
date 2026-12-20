@@ -74,6 +74,7 @@
             if (item.getAttribute('aria-controls') === 'about-kazma') one('#about-kazma').showModal();
         }, true);
     }
+    window.kazmaInstallMenu = install;
     document.querySelectorAll('.shell-identity[aria-haspopup="menu"]').forEach(install);
     window.addEventListener('keydown', event => {
         if (event.key !== 'Escape' || !open) return;

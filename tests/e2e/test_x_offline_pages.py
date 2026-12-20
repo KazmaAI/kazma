@@ -74,7 +74,7 @@ def _open(browser, language, width, settings, errors, before=None):
         };
     }""", {key: value[language] for key, value in TRANSLATIONS.items()
            if key.startswith(("settings.", "x_studio.", "x_dataset.", "common.")) and language in value})
-    scripts = ["settings_core", "settings_hub", "settings_integrations"] if settings else ["x_datasets", "x_studio", "settings_core", "settings_hub", "settings_integrations", "settings"]
+    scripts = ["settings_core", "settings_hub", "settings_integrations"] if settings else ["shell_actions", "x_datasets", "x_studio", "settings_core", "settings_hub", "settings_integrations", "settings"]
     for name in ["error_words", "auth-guard", *scripts]:
         page.add_script_tag(content=(UI / f"static/js/{name}.js").read_text(encoding="utf-8"))
     if settings:
@@ -599,13 +599,16 @@ def test_operator_navigation_and_guided_setup_offline():
                 assert page.locator('[role="tabpanel"]:visible').count() == 1
                 assert page.locator("#xs-panel-" + tab).is_visible()
                 if tab == "conversations":
-                    issue = page.get_by_label(t("x_studio.issue_optional", language))
-                    issue.select_option("language")
+                    issue = page.locator(".xs-conv .xi-deny")
+                    issue.click()
+                    page.locator(".xi-issues").get_by_text(t("x_studio.issue_language", language)).wait_for()
                     approve = page.locator(".xs-conv .btn-primary")
                     assert approve.is_disabled()
-                    issue.select_option("")
+                    issue.click()
                     assert approve.is_enabled()
-                    assert page.locator(".xs-conv").get_by_text(t("x_studio.archive", language), exact=True).is_visible()
+                    page.locator(".xs-conv .xi-more").click()
+                    page.locator(".xs-conv").get_by_text(t("x_studio.archive", language), exact=True).wait_for()
+                    page.keyboard.press("Escape")
                 for theme in ("light", "dark"):
                     page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (language, width, theme, tab)
@@ -615,9 +618,9 @@ def test_operator_navigation_and_guided_setup_offline():
             page.locator(".xr-list [data-section=publishing]").click()
             page.locator("#xs-level").wait_for()
             page.locator("#xs-group-subject_pauses summary").click()
-            page.get_by_label("archived-topic").uncheck()
+            page.get_by_label(t("x_studio.xi_missing", language)).uncheck()
             assert page.evaluate("Alpine.$data(document.querySelector('#xs-controls')).controls.paused_subjects") == []
-            page.get_by_label("archived-topic").check()
+            page.get_by_label(t("x_studio.xi_missing", language)).check()
             assert page.evaluate("Alpine.$data(document.querySelector('#xs-controls')).status.governance.paused_subjects") == ["archived-topic"]
             assert not errors
             assert not page.evaluate("window.writes")

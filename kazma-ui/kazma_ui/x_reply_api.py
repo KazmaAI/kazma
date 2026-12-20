@@ -584,7 +584,7 @@ def _may_lift(request: Request | None) -> bool:
 
 @router.get("/conversations")
 def x_reply_conversations(request: Request = None, limit: int = 30, query: str = "", state: str = "",  # type: ignore[assignment]
-                          cursor: str = "", side: str = "", mood: str = "") -> JSONResponse:
+                          cursor: str = "", side: str = "", mood: str = "", exact: str = "") -> JSONResponse:
     """Whole exchanges, newest first — who summoned, what was said, what Kazma said.
 
     Distinct from ``/recent``, which is a state list for the settings panel.
@@ -603,21 +603,35 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
         from kazma_core.x_api.reply import reply_target_id
 
         page = get_reply_store().conversation_page(limit=limit, query=query, state=state, cursor=cursor,
-                                                   side=side, mood=mood)
+                                                   side=side, mood=mood, exact=exact)
         rows = page.pop("rows")
         people = {r.summon_id: recipient_facts(r).get("recipient", "") for r in rows}
         opt_outs = get_reply_store().opt_outs(set(people.values()) - {""})
         from kazma_ui.auth import admin_decision
 
+        from kazma_ui.x_api import own_click_denied
+
+        own_denial = own_click_denied()
         may_lift = _may_lift(request)
         may_clear = request is not None and admin_decision(request) == "ok"
         from kazma_core.x_api.publication_store import get_publication_store
 
+        from kazma_core.x_api.capabilities import draft_char_cap
+        from kazma_core.x_api.stance import get_reply_config
+        from kazma_core.x_api.text_length import validate_text
+
+        names = {subject.id: subject.target for subject in get_reply_config().subjects}
+        maximum = draft_char_cap()
         out = []
         for r in rows:
             from kazma_core.x_api.review_card import actions
 
             available = actions(r)
+            writing = r.status == "drafting" and not available["retry"]
+            previous = ""
+            if not r.draft_text and r.attempt_no > 1 and (writing or r.status in {"failed", "skipped"}):
+                previous = next((entry["record"]["draft_text"] for entry in get_reply_store().history(r.summon_id)
+                                 if entry["record"].get("draft_text")), "")
             can_approve = available["approve"]
             duplicate = get_publication_store().duplicate_post(r.draft_text) if can_approve else {}
             original = str(duplicate.get("tweet_id") or "")
@@ -641,14 +655,22 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
                 # What Kazma said, or why it did not.
                 "reply": r.draft_text,
                 "status": r.status,
-                "can_approve": can_approve,
+                "can_approve": can_approve and own_denial is None,
+                "approver_required": own_denial is not None and (can_approve or bool(r.tweet_id)),
+                "can_deny": available["deny"],
+                "max_chars": maximum,
+                "weighted_chars": validate_text(r.draft_text, maximum=maximum).weighted,
+                "subject_names": [names.get(sid) for sid in
+                                  (r.decision.get("subject_ids") or ([r.subject_id] if r.subject_id else []))],
                 "final_safety": r.decision.get("final_safety"),
-                "can_retry": available["retry"],
+                "writing": writing,
+                "previous_reply": previous,
+                "can_retry": available["retry"] and not writing,
                 "escalation": r.decision.get("escalation"),
                 "danger_id": r.danger_id,
                 "can_clear": may_clear and bool(r.danger_id) and r.status == "awaiting_approval",
                 "needs_reconciliation": r.status in ("sending", "outcome_unknown"),
-                "can_archive": r.can_archive,
+                "can_archive": r.can_archive and (not r.tweet_id or own_denial is None),
                 "subject": r.subject_id,
                 "objective": (not (r.subject_id or "").strip()) and r.status != "skipped",
                 "checks": r.decision.get("checks", []),
@@ -1266,6 +1288,15 @@ def x_reply_handoff(body: _HandoffBody, request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
+def _review_response(result: Any) -> JSONResponse:
+    """Do not report an obsolete decision as an ordinary skipped action."""
+    from kazma_core.x_api.governance import REASONS
+
+    conflict = (result.action == "skipped" or result.reason == REASONS["final_changed"]
+                or result.reason.startswith(("Approval revision", "Draft revision", "Conversation revision")))
+    return JSONResponse(_summon_payload(result), status_code=200 if result.ok else 409 if conflict else 400)
+
+
 @protected_router.post("/approve", dependencies=[Depends(_csrf)])
 async def x_reply_approve(body: _ApproveBody, request: Request) -> JSONResponse:
     from kazma_ui.x_api import own_click_denied
@@ -1283,8 +1314,7 @@ async def x_reply_approve(body: _ApproveBody, request: Request) -> JSONResponse:
         with tenant_scope(await asyncio.to_thread(x_tenant_id)):
             result = await approve_summon(sid, approval_token=body.approval_token, edited=body.edited, post_anyway=body.post_anyway,
                                           actor=await asyncio.to_thread(_actor, request))
-        status = 200 if result.ok or result.action == "skipped" else 400
-        return JSONResponse(_summon_payload(result), status_code=status)
+        return _review_response(result)
     except Exception as exc:  # noqa: BLE001
         return _safe_error(exc)
 
@@ -1305,8 +1335,7 @@ async def x_reply_delete(body: SummonIdBody) -> JSONResponse:
             result = await forget_summon(sid, approval_token=body.approval_token, allow_remote=denied is None)
             if denied is not None and result.action == "approval_required":
                 return denied
-        status = 200 if result.ok else 400
-        return JSONResponse(_summon_payload(result), status_code=status)
+        return _review_response(result)
     except Exception as exc:  # noqa: BLE001
         return _safe_error(exc)
 
@@ -1323,8 +1352,7 @@ async def x_reply_deny(body: _DenyBody, request: Request) -> JSONResponse:
         with tenant_scope(await asyncio.to_thread(x_tenant_id)):
             result = await deny_summon(sid, approval_token=body.approval_token,
                                        actor=await asyncio.to_thread(_actor, request), issue=body.issue)
-        status = 200 if result.ok or result.action == "skipped" else 400
-        return JSONResponse(_summon_payload(result), status_code=status)
+        return _review_response(result)
     except Exception as exc:  # noqa: BLE001
         return _safe_error(exc)
 

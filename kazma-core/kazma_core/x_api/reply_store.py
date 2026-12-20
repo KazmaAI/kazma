@@ -1165,7 +1165,7 @@ class XReplyStore:
         return recs[:cap]
 
     def conversation_page(self, *, cursor: str = "", query: str = "", state: str = "", limit: int = 30,
-                          side: str = "", mood: str = "") -> dict[str, Any]:
+                          side: str = "", mood: str = "", exact: str = "") -> dict[str, Any]:
         """Search all active conversations; each page has a stable creation boundary."""
         from kazma_core.db.keyset import decode_cursor, encode_cursor
 
@@ -1192,17 +1192,38 @@ class XReplyStore:
             extra = (f" AND (json_extract({decision}, '$.context.pack_complete') = 0 "
                      f"OR json_extract({decision}, '$.context.complete') = 0) ")
             side_args = ()
-        where = ("tenant_id = ? AND archived_at IS NULL AND (? = '' OR status = ?) "
+        needs = "status IN ('awaiting_approval','retry_pending','drafting','outcome_unknown')"
+        condition = "(? = '' OR status = ?)"
+        if state == "unanswered":
+            condition = "status IN ('skipped','failed')"
+        elif state == STATUS_AWAITING:
+            condition = needs
+        where = ("tenant_id = ? AND archived_at IS NULL AND " + condition + " "
                  "AND (? = '' OR instr(lower(parent_text || ' ' || draft_text || ' ' || summon_id || ' ' || target_handle), lower(?)) > 0) "
                  + ("AND (? = '' OR json_extract(" + decision + ", '$.effective_policy.side') = ? "
                     "OR (? = 'written' AND json_extract(" + decision + ", '$.effective_policy.side') = '')) " if side_args else "")
                  + extra
                  + "AND (? = '' OR json_extract(" + decision + ", '$.effective_policy.mood') = ?)")
-        args = (x_tenant_id(), state, state, query, query, *side_args, mood, mood)
+        if state == "initial":
+            state = ""
+            initial = True
+        else:
+            initial = False
+        status_args = () if state in ("unanswered", STATUS_AWAITING) else (state, state)
+        args = (x_tenant_id(), *status_args, query, query, *side_args, mood, mood)
+        if exact:
+            where += " AND summon_id = ?"
+            args = (*args, exact)
         paging = " AND (created_at < ? OR (created_at = ? AND summon_id < ?))" if boundary else ""
         with self._lock:
             conn = self._connect()
             try:
+                waiting = conn.execute(
+                    "SELECT COUNT(*) FROM x_replies WHERE tenant_id = ? AND archived_at IS NULL AND " + needs,
+                    (x_tenant_id(),),
+                ).fetchone()[0]
+                if initial and waiting:
+                    where += " AND " + needs
                 count = conn.execute("SELECT COUNT(*) FROM x_replies WHERE " + where, args).fetchone()[0]
                 rows = [ReplyRecord(row) for row in conn.execute("SELECT * FROM x_replies WHERE " + where + paging +
                         " ORDER BY created_at DESC, summon_id DESC LIMIT ?", (*args, *((boundary[0], boundary[0], boundary[1]) if boundary else ()), cap + 1))]
@@ -1211,7 +1232,7 @@ class XReplyStore:
         more = len(rows) > cap
         rows = rows[:cap]
         next_cursor = encode_cursor((rows[-1].created_at, rows[-1].summon_id)) if rows and more else ""
-        return {"rows": rows, "count": count, "next_cursor": next_cursor}
+        return {"rows": rows, "count": count, "next_cursor": next_cursor, "waiting": waiting}
 
     # ── Mentions cursor ───────────────────────────────────────────────
 

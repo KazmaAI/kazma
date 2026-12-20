@@ -69,13 +69,13 @@
           <template x-for="card in subjectCards" :key="card.id">
             <label class="checkbox-label">
               <input type="checkbox" :value="card.id" x-model="controls.paused_subjects">
-              <bdi translate="no" x-text="card.target || card.id">{{ t('x_studio.subject_pauses') }}</bdi>
+              <bdi translate="no" x-text="card.target || t('settings.xt.unnamed')">{{ t('x_studio.subject_pauses') }}</bdi>
             </label>
           </template>
           <template x-for="sid in savedSubjectPauses.filter(id => !subjectCards.some(card => card.id === id))" :key="sid">
             <label class="checkbox-label">
               <input type="checkbox" :value="sid" x-model="controls.paused_subjects">
-              <bdi translate="no" x-text="sid">{{ t('x_studio.subject_pauses') }}</bdi>
+              <bdi translate="no" x-text="t('x_studio.xi_missing')">{{ t('x_studio.subject_pauses') }}</bdi>
             </label>
           </template>
         </details>
