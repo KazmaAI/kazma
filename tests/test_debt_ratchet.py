@@ -104,7 +104,7 @@ BASELINE = {
     # 357 since 2026-12-18: the embedder's settings overrides lost a second,
     # outer handler that caught nothing the inner one did not.
     # 351 since 2026-12-18: the terminal app's correctness round (#286).
-    "silent_except": 351,
+    "silent_except": 350,
 }
 
 #: Structural debt, 2026-09-25 (see the module docstring). Same rules.

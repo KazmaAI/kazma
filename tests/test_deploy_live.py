@@ -800,6 +800,8 @@ def test_a_deploy_that_stops_at_any_step_leaves_the_install_as_recorded(installs
     server = _server(live, url, handler, after)
     revert = step == "revert"
     _fail_once(step, live_code, handler, monkeypatch)
+    # The packages step has failed only when the repair after the update has too.
+    monkeypatch.setattr(deploy_live, "repair_packages", lambda where: "the packages could not be put back")
     assert deploy_live.deploy(live, dev=dev, revert=revert, server=server) == 1
     assert _drift("--check") == (0, ""), "the deploy left the install unrecorded"
     stopped = deploy_live.unfinished_deploy(live)
