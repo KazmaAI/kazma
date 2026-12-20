@@ -234,9 +234,14 @@ async def pdf_optimize(file_path: str, dpi: int = 180, margin_mm: float = 6, out
         source, approved_path=source, dpi=dpi, margin_mm=margin_mm,
         output_name=output_name or f"{source.stem}-print", export_dir=_doc_dir(), **(await asyncio.to_thread(_scope)),
     )
+    from kazma_core.safety.card_notes import NOTE_TEXT
+
+    notice = "\n".join(NOTE_TEXT["print_limits"][lang] for lang in ("en", "ar"))
+    if not result.ok:
+        raise KnownEffectError(f"{_not_produced(result, 'PDF optimization')}\n{notice}")
     message = await _artifact_output(result, "PDF optimization")
     report = result.data.manifest.provenance["report"]
-    return f"{message}\n  Bytes: {report['before_bytes']} -> {report['after_bytes']}"
+    return f"{message}\n  Bytes: {report['before_bytes']} -> {report['after_bytes']}\n{notice}"
 
 
 async def pdf_split(

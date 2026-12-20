@@ -137,37 +137,121 @@ def _print_page(doc: Any, original: Any, index: int, margin: float) -> Any:
         raise WorkerError("unsupported_operation", "Printing would flatten annotations or interactive fields")
     target = doc.new_page(width=rect.width, height=rect.height)
     if page.get_contents():
-        target.show_pdf_page(fitz.Rect(margin, margin, rect.width - margin, rect.height - margin),
-                             original, index, keep_proportion=True)
+        # show_pdf_page imports unrotated content. Let it calculate the
+        # source PDF rectangle with the actual crop/media offsets intact,
+        # then apply the reader's clockwise rotation exactly once.
+        rotation = page.rotation
+        page.set_rotation(0)
+        try:
+            target.show_pdf_page(fitz.Rect(margin, margin, rect.width - margin, rect.height - margin),
+                                 original, index, keep_proportion=True, rotate=-rotation)
+        finally:
+            page.set_rotation(rotation)
     return target
 
 
-def _verify_print(original: Any, printed: Any, margin: float) -> None:
+def _print_navigation(original: Any, printed: Any, margin: float) -> None:
+    import pymupdf as fitz
+
+    transforms = []
+    for page in original:
+        w, h = page.rect.width, page.rect.height
+        k = 1 - 2 * margin / min(w, h)
+        transforms.append(fitz.Matrix(k, 0, 0, k, (1 - k) * w / 2, (1 - k) * h / 2))
+
+    def destination(item: dict) -> None:
+        kind = item.get("kind")
+        if kind == fitz.LINK_GOTO and 0 <= item["page"] < len(transforms) and isinstance(item.get("to"), fitz.Point):
+            item["to"] = item["to"] * transforms[item["page"]]
+        elif kind not in (fitz.LINK_URI, fitz.LINK_NONE):
+            raise WorkerError("unsupported_operation", "Cannot preserve this PDF link or bookmark destination")
+
+    for i, page in enumerate(original):
+        links = page.get_links()
+        if len(links) != len(page.annot_xrefs()):
+            raise WorkerError("unsupported_operation", "Cannot preserve all PDF annotations")
+        for link in links:
+            destination(link)
+            link["from"] = link["from"] * transforms[i]
+            printed[i].insert_link(link)
+    toc = original.get_toc(simple=False)
+    for entry in toc:
+        destination(entry[3])
+    if toc:
+        printed.set_toc(toc, collapse=0)
+    if labels := original.get_page_labels():
+        printed.set_page_labels(labels)
+    printed.set_metadata(original.metadata)
+
+
+def _verify_picture(source: Any, page: Any, margin: float) -> None:
+    """Render the untouched reader view directly, independently of PDF import."""
     import pymupdf as fitz
     from PIL import Image, ImageChops, ImageStat
 
+    if not source.rect.is_valid or any(abs(a - b) > 0.01 for a, b in zip(source.rect, page.rect, strict=True)):
+        raise WorkerError("invalid_output", "PDF page size changed")
+    width, height = source.rect.width, source.rect.height
+    scale = min(2, 1800 / max(width, height))
+    fit = min((width - 2 * margin) / width, (height - 2 * margin) / height)
+    # Preserve the fractional pixel offset when rendering small type.
+    matrix = fitz.Matrix(scale * fit, 0, 0, scale * fit,
+                         scale * (width - width * fit) / 2, scale * (height - height * fit) / 2)
+    reference = source.get_pixmap(matrix=matrix, alpha=False)
+    output = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+    after = Image.frombytes("RGB", (output.width, output.height), output.samples)
+    before = Image.new("RGB", after.size, "white")
+    before.paste(Image.frombytes("RGB", (reference.width, reference.height), reference.samples),
+                 (reference.x, reference.y))
+    # Compare local colour averages before taking differences so that
+    # resampling noise cancels, but a missing mark cannot hide in a page mean.
+    diff = ImageChops.difference(before, after)
+    tiles = ImageChops.difference(before.reduce(4), after.reduce(4))
+    if max(ImageStat.Stat(diff).mean) > 4 or any(high > 65 for _, high in tiles.getextrema()):
+        raise WorkerError("invalid_output", "Rendered PDF page changed")
+
+
+def _check_destination(original: Any, old: dict, new: dict, margin: float, index: int | None = None) -> None:
+    """Check read-back destinations in reader coordinates, including cross-page links."""
+    def check_position(page_number: int, key: str) -> None:
+        box = original[page_number].rect
+        inset = margin / min(box.width, box.height)
+        for n, value in enumerate(old[key]):
+            extent = box.height if n % 2 else box.width
+            expected = value + (extent - 2 * value) * inset
+            if abs(expected - new[key][n]) > 0.1:
+                raise WorkerError("invalid_output", "PDF navigation position changed")
+
+    if any(old.get(key) != new.get(key) for key in ("kind", "uri", "page")):
+        raise WorkerError("invalid_output", "PDF navigation destination changed")
+    if index is not None:
+        check_position(index, "from")
+    if "to" in old:
+        if new.get("to") is None:
+            raise WorkerError("invalid_output", "PDF navigation destination missing")
+        check_position(old["page"], "to")
+
+
+def _verify_print(original: Any, printed: Any, margin: float) -> None:
     if len(original) != len(printed):
         raise WorkerError("invalid_output", "PDF page count changed")
+    if (original.get_toc() != printed.get_toc() or original.get_page_labels() != printed.get_page_labels()
+            or original.metadata.get("title") != printed.metadata.get("title")):
+        raise WorkerError("invalid_output", "PDF title, bookmarks or labels changed")
+    for old, new in zip(original.get_toc(False), printed.get_toc(False), strict=True):
+        _check_destination(original, old[3], new[3], margin)
     for i, page in enumerate(printed):
         source = original[i]
         if any(ext == "n/a" and kind != "Type3" for _, ext, kind, *_ in page.get_fonts()):
             raise WorkerError("missing_font", "A print font was not embedded")
         if source.get_text() != page.get_text() or len(source.get_image_info()) != len(page.get_image_info()):
             raise WorkerError("invalid_output", "PDF text or picture count changed")
-        with fitz.open() as reference:
-            expected = _print_page(reference, original, i, margin)
-            scale = min(2, 1500 / max(expected.rect.width, expected.rect.height))
-            def render(item):
-                pix = item.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
-                return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-
-            before, after = render(expected), render(page)
-            if before.size != after.size:
-                raise WorkerError("invalid_output", "PDF page size changed")
-            diff = ImageChops.difference(before, after)
-            if max(ImageStat.Stat(diff).mean) > 4 or max(diff.resize((32, 32), Image.Resampling.BOX).getextrema(),
-                                                       key=lambda pair: pair[1])[1] > 40:
-                raise WorkerError("invalid_output", "Rendered PDF page changed")
+        old_links, new_links = source.get_links(), page.get_links()
+        if len(old_links) != len(new_links):
+            raise WorkerError("invalid_output", "PDF links changed")
+        for old_link, new_link in zip(old_links, new_links, strict=True):
+            _check_destination(original, old_link, new_link, margin, i)
+        _verify_picture(source, page, margin)
 
 
 def _optimize(source: Path, output: Path, max_pages: int, dpi: int, margin_mm: float) -> dict[str, Any]:
@@ -183,6 +267,7 @@ def _optimize(source: Path, output: Path, max_pages: int, dpi: int, margin_mm: f
         _embed_print_fonts(doc)
         for i in range(len(doc)):
             _print_page(result, doc, i, margin)
+        _print_navigation(doc, result, margin)
         result.subset_fonts()
         result.save(output, garbage=4, deflate=True, use_objstms=1)
     with fitz.open(source) as original, fitz.open(output) as printed:

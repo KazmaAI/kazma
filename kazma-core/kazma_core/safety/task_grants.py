@@ -57,7 +57,7 @@ def card_scope(tools: list, tool: str, card: Any) -> str:
         return ""
     payload = card if isinstance(card, dict) else {}
     notes = {note.get("code") for note in payload.get("card_notes") or () if isinstance(note, dict)}
-    if ("file_task" in notes and len(tools) == 1 and notes <= {"file_task", "risk_tier", "set_to_ask"}
+    if ("file_task" in notes and len(tools) == 1 and notes <= {"file_task", "risk_tier", "set_to_ask", "print_limits"}
             and set(names) <= DOCUMENTS and not payload.get("effect_card")):
         return "file"
     if "file_task" in notes or one_time_only(tools, tool, card=card) or not all(_local_step(name) for name in names):

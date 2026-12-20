@@ -63,7 +63,10 @@ async def test_one_card_to_return_the_real_result(gate_on, monkeypatch, tmp_path
     registry.register_function("pdf_info", tools.pdf_info, description="inspect")
 
     async def optimize(file_path):
+        from kazma_core.safety.card_notes import NOTE_TEXT
+
         answer = await tools.pdf_optimize(file_path)
+        assert NOTE_TEXT["print_limits"][lang] in answer
         result_args["file_path"] = str(next((tmp_path / "made").glob("*.pdf")))
         return answer
 
@@ -83,6 +86,9 @@ async def test_one_card_to_return_the_real_result(gate_on, monkeypatch, tmp_path
     card, = _cards(await graph.aget_state(config))
     lines = " ".join(note_lines(card["card_notes"], lang))
     assert "exam.pdf" in lines and goal in lines
+    from kazma_core.safety.card_notes import NOTE_TEXT
+
+    assert NOTE_TEXT["print_limits"][lang] in lines
     assert not sent
     assert card["always_ask"]
     end = (await drive(Command(resume={"approved": True, "scope": "task"}))).state
@@ -98,7 +104,7 @@ def test_terms_reach_both_web_views(lang):
     from tests.test_approval_card_says_why import _chat_notes, _panel_notes, _text
 
     notes = [{"code": "file_task", "file": "<file>.pdf", "goal": "Do <this>"},
-             {"code": "document_rebuild"}]
+             {"code": "print_limits"}, {"code": "document_rebuild"}]
     for html in (_chat_notes(notes, lang)["all"], _panel_notes({"card_notes": notes}, lang)):
         assert "<file>" not in html and "<this>" not in html
         for line in note_lines(notes, lang):

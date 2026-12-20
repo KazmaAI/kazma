@@ -78,6 +78,10 @@ NOTE_TEXT: dict[str, dict[str, str]] = {
         "ar": "الملف «{file}». الطلب «{goal}». تسمح الموافقة بقراءة هذا الملف ومعالجته بأدوات المستندات "
               "وحفظ النتائج في مستندات كاظمه وإعادتها هنا. تنتهي بانتهاء المهمة أو بطلبك التالي أو بعد عشر دقائق.",
     },
+    "print_limits": {
+        "en": "PDF print copies omit attachments, scripts, layers and special metadata. Forms, annotations and unsupported links stop the copy. Keep the original.",
+        "ar": "لا تحتفظ نسخة طباعة PDF بالمرفقات والبرامج النصية والطبقات والبيانات الوصفية الخاصة. توقف النماذج والتعليقات والروابط غير المدعومة إنشاء النسخة. احتفظ بالأصل.",
+    },
     "document_rebuild": {
         "en": "Rebuild a new document instead? It may lose pictures, layout, numbering, answer marks and original text. "
               "Approve only if you accept those losses.",

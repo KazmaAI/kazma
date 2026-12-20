@@ -1460,6 +1460,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "File “{file}”. Request “{goal}”. Approve reading and processing this file with document tools, saving results in Kazma Documents and returning those results here. Ends with this task, your next request or after ten minutes.",
         "ar": "الملف «{file}». الطلب «{goal}». تسمح الموافقة بقراءة هذا الملف ومعالجته بأدوات المستندات وحفظ النتائج في مستندات كاظمه وإعادتها هنا. تنتهي بانتهاء المهمة أو بطلبك التالي أو بعد عشر دقائق."
     },
+    "chat.hitl_note_print_limits": {
+        "en": "PDF print copies omit attachments, scripts, layers and special metadata. Forms, annotations and unsupported links stop the copy. Keep the original.",
+        "ar": "لا تحتفظ نسخة طباعة PDF بالمرفقات والبرامج النصية والطبقات والبيانات الوصفية الخاصة. توقف النماذج والتعليقات والروابط غير المدعومة إنشاء النسخة. احتفظ بالأصل.",
+    },
     "chat.hitl_note_document_rebuild": {
         "en": "Rebuild a new document instead? It may lose pictures, layout, numbering, answer marks and original text. Approve only if you accept those losses.",
         "ar": "هل تريد إنشاء مستند جديد بدلًا من الأصل؟ قد تفقد الصور والتنسيق والترقيم وعلامات الإجابة والنص الأصلي. وافق فقط إذا قبلت هذا الفقد."

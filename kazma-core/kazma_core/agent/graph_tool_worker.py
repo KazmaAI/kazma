@@ -1388,6 +1388,11 @@ async def tool_worker_node(
         _outside = {id(tc) for tc in pending if _gw.get("file_task") and id(tc) not in _steps
                     and file_task.outside(tc["name"])}
 
+        def _print_notice(tc: PendingToolCall) -> bool:
+            return tc["name"] == "pdf_optimize" or (
+                id(tc) in _file_asks and _steps[id(tc)].path.lower().endswith(".pdf")
+            )
+
         def _file_notes(tc: PendingToolCall, notes: list[dict[str, Any]]) -> None:
             if id(tc) in _file_asks:
                 notes.append(_steps[id(tc)].note())
@@ -2095,6 +2100,8 @@ async def tool_worker_node(
                 logger.error("[ToolWorker] the card holds calls with no reason to show: %s", _unexplained)
             _card_notes: list[dict[str, Any]] = reason_notes(
                 [(str(tc.get("name") or ""), _why.get(str(tc.get("id") or ""), [])) for tc in danger_tools])
+            if any(_print_notice(tc) for tc in danger_tools):
+                _card_notes.append({"code": "print_limits"})
             if any(id(tc) in _outside for tc in danger_tools):
                 _card_notes.insert(0, {"code": "outside_file_task"})
             if any(str(tc.get("id") or "") in _rebuild for tc in danger_tools):

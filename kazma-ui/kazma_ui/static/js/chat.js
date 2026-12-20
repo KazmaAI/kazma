@@ -4780,6 +4780,10 @@
       return _hitlNoteLine(escapeHtml(ti('hitl_note_outside_file_task',
         'This step is outside the file and destination you approved. It needs separate permission.')), note);
     }
+    if (note.code === 'print_limits') {
+      return _hitlNoteLine(escapeHtml(ti('hitl_note_print_limits',
+        'PDF print copies omit attachments, scripts, layers and special metadata. Forms, annotations and unsupported links stop the copy. Keep the original.')), note);
+    }
     if (note.code === 'document_rebuild') {
       return _hitlNoteLine(escapeHtml(ti('hitl_note_document_rebuild', 'Rebuild a new document instead? It may lose pictures, layout, numbering, answer marks and original text. Approve only if you accept those losses.')), note);
     }
