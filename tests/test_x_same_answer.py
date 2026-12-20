@@ -132,3 +132,16 @@ async def test_racing_disclosures(asked, monkeypatch):
     assert asked.store.get(ident).status == "awaiting_approval"
     assert (await approve(asked, ident)).ok
     assert len(asked.posted) == 5
+
+
+@pytest.mark.parametrize("line", [EN, AR])
+def test_first_disclosure_needs_a_parent(x, line):  # noqa: F811
+    import time
+    from kazma_core.x_api.ownership import x_tenant_id
+    from kazma_core.x_api.publication_store import PublicationPolicyError
+
+    with pytest.raises(PublicationPolicyError, match="reply"):
+        get_publication_store().reserve(tenant_id=x_tenant_id(), account_id=x.account.account_id,
+                                        credential_revision="1", idempotency_key="solo", text=line,
+                                        reply_to_id="", due_at=time.time(), max_day=50, max_month=500,
+                                        duplicate_days=30, origin="immediate")

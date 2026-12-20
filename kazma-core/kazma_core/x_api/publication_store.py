@@ -390,6 +390,8 @@ class _PublicationStore:
                 self._quota(conn, tenant_id=tenant_id, account_id=account_id, due_at=due_at,
                             max_day=max_day, max_month=max_month)
             if kind == "post":
+                if text.strip() in LINES and not reply_to_id.strip():
+                    raise PublicationPolicyError("Duplicate protection: the account disclosure requires a reply target.")
                 repeats = bool(reply_to_id) and text in LINES
                 if repeats and origin == "reply" and not (metadata or {}).get("approval_actor"):
                     from kazma_core.x_api.account_voice import SAME_ANSWER_A_DAY
