@@ -1140,7 +1140,11 @@
 
         xSubjectAutomatic(card) {
             const ready = this.xReply.readiness;
-            return !!(ready?.automatic && card.allow_draft && (card.allow_auto || this.xReply.auto_owner_override)
+            // A used-up limit delays a reply; it doesn't hand the subject to a person.
+            const spent = ['daily', 'posts', 'monthly', 'reads', 'models', 'tokens'];
+            const byItself = ready?.automatic || (ready?.mode === 'auto' && ready.stops?.length > 0 &&
+                ready.stops.every(row => spent.includes(row.key.split('.').pop())));
+            return !!(byItself && card.allow_draft && (card.allow_auto || this.xReply.auto_owner_override)
                 && !card._newCard && !ready.subjects?.some(row => row.subject === (card.target || card.id)));
         },
 
