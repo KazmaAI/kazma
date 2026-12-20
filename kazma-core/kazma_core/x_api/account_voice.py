@@ -250,13 +250,14 @@ def voice_instruction(target: str, voice: str) -> str:
 #: Words of our own instructions. Not "subject", "operator" or "the prompt"
 #: alone: a reply about a phone operator was refused for them.
 _PRIVATE = (
-    "declared position", "declared stance", "configured stance", "stance contract", "hard lines", "evidence policy",
-    "my instructions", "my guidelines", "my prompt", "prompt says", "prompt tells", "prompt forbids",
-    "my operator", "operator s instructions", "operator instructed", "operator told",
+    "declared position", "declared stance", "configured stance", "stance contract", "my hard lines",
+    "my evidence policy", "prompt says", "prompt tells", "prompt forbids", "operator s instructions",
+    "operator instructed", "operator told", "internal checks", "our editor approves", "our internal review",
+    "internal reviewer", "my operator told", "my instructions say", "my guidelines require",
 )
 _PRIVATE_AR = (
-    "الموقف المعلن", "الموقف المحدد", "الموضوع المحدد", "عقد الموقف", "تعليمات المشغل", "تعليمات النظام",
-    "الخطوط الحمراء", "سياسة الادلة", "سياسة الاثبات", "تعليماتي",
+    "الموقف المعلن", "الموضوع المحدد", "عقد الموقف", "بحسب تعليمات المشغل", "بحسب تعليمات النظام",
+    "تعليماتي تمنع", "تعليماتي تفرض", "افحص الرد داخليا", "يراجع محررنا", "قواعدي الداخلية", "مدقق داخلي",
 )
 _FAN = ("i back", "we back", "my vote goes to", "our vote goes to", "i am on", "we are on",
         "انا من مؤيدي", "انا بصف", "نحن بصف", "انا في صف", "نحن في صف",
@@ -295,6 +296,11 @@ def voice_issue(text: str, subject) -> bool:
     phrase = " " + " ".join(_words(text)) + " "
     # Arabic joins "and", "by" and "for" to the word they stand before.
     if any(" " + cue + " " in phrase for cue in _PRIVATE) or any(cue + " " in phrase for cue in _PRIVATE_AR):
+        return True
+    internal = ("instructions", "guidelines", "prompt", "operator", "تعليماتي", "المشغل", "النظام",
+                "الموقف", "الحمراء", "الادلة", "الاثبات")
+    rules = ("forbid", "require", "instructed", "prevent", "allow", "dictate", "prohibit", "تمنع", "تفرض", "تلزم")
+    if any(" " + word + " " in phrase for word in internal) and any(" " + rule in phrase for rule in rules):
         return True
     if stance_opening(text, subject):
         return True
