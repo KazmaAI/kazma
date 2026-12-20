@@ -27,6 +27,7 @@ import asyncio
 import io
 import multiprocessing
 import os
+import shutil
 import traceback
 import uuid
 from pathlib import Path
@@ -195,14 +196,26 @@ def databases():
                 admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
 
-def _source(tmp_path, databases) -> dict:
-    backups = tmp_path / "backups"
-    backups.mkdir()
-    return _run("_build_source", databases["source"], str(tmp_path / "source-store"), str(backups))
+@pytest.fixture(scope="module")
+def source_cache(tmp_path_factory):
+    # Only paths and document ids survive the first test. Never share the
+    # connections, target database, restored files or a mutable backup.
+    return tmp_path_factory.mktemp("order-source"), {}
 
 
-def test_both_backups_restore_in_the_drilled_order(tmp_path, databases):
-    ids = _source(tmp_path, databases)
+def _source(tmp_path, databases, source_cache) -> dict:
+    root, ids = source_cache
+    backups = root / "backups"
+    if not ids:
+        backups.mkdir(exist_ok=True)
+        ids.update(_run("_build_source", databases["source"], str(root / "source-store"), str(backups)))
+    private = shutil.copytree(backups, tmp_path / "backups")
+    return {**ids, **{key: str(private / Path(ids[key]).relative_to(backups))
+                      for key in ("shared", "document_backup")}}
+
+
+def test_both_backups_restore_in_the_drilled_order(tmp_path, databases, source_cache):
+    ids = _source(tmp_path, databases, source_cache)
     result = _run("_drilled_order", databases["target"], ids, str(tmp_path / "restored"))
     assert result["report_ok"] is True
     assert result["replaced"]  # the dump's older document tables were replaced
@@ -211,17 +224,40 @@ def test_both_backups_restore_in_the_drilled_order(tmp_path, databases):
     assert result["readable"] and "Document B" in result["readable"]
 
 
-def test_without_replacing_the_coordinated_restore_refuses(tmp_path, databases):
+def test_without_replacing_the_coordinated_restore_refuses(tmp_path, databases, source_cache):
     # Negative control: the whole-database restore leaves document tables.
-    ids = _source(tmp_path, databases)
+    ids = _source(tmp_path, databases, source_cache)
     message = _run("_without_the_option", databases["target"], ids, str(tmp_path / "restored"))
     assert "already has document tables" in message
 
 
-def test_the_other_order_loses_the_newer_documents_catalog_row(tmp_path, databases):
+def test_the_other_order_loses_the_newer_documents_catalog_row(tmp_path, databases, source_cache):
     # Negative control: the whole-database dump's --clean puts back its older
     # document tables over the coordinated copy; B's files stay, its row goes.
-    ids = _source(tmp_path, databases)
+    ids = _source(tmp_path, databases, source_cache)
     result = _run("_coordinated_then_whole", databases["target"], ids, str(tmp_path / "restored"))
     assert result["documents"] == [ids["first"]]
     assert result["files"] > 0 and result["readable"] is None
+
+
+def test_order_drills_build_once_and_mutate_only_their_copy(tmp_path, monkeypatch):
+    calls = []
+
+    def build(name, dsn, source, backups):
+        calls.append(name)
+        dump = Path(backups) / "shared"
+        dump.write_bytes(b"original")
+        document = Path(backups) / "documents"
+        document.mkdir()
+        (document / "manifest").write_bytes(b"complete")
+        return {"shared": str(dump), "document_backup": str(document)}
+
+    monkeypatch.setitem(globals(), "_run", build)
+    cache = (tmp_path, {})
+    first = _source(tmp_path / "one", {"source": "stub"}, cache)
+    Path(first["shared"]).write_bytes(b"changed")
+    (Path(first["document_backup"]) / "manifest").unlink()
+    second = _source(tmp_path / "two", {"source": "stub"}, cache)
+    assert calls == ["_build_source"]
+    assert Path(second["shared"]).read_bytes() == b"original"
+    assert (Path(second["document_backup"]) / "manifest").read_bytes() == b"complete"
