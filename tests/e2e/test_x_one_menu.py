@@ -35,7 +35,7 @@ def test_x_one_menu():
                         page.locator(".xs-conv a[href$='/802']").wait_for()
                         assert page.locator(".xs-conv").first.locator(".kazma").is_visible()
                 page.locator(".xr-list").wait_for()
-                assert page.locator(".xr-list button").count() == 7
+                assert page.locator(".xr-list > button").count() == 7
                 page.evaluate("""() => {
                     for (let i = 0; i < 2; i++) {
                         const side = document.createElement("nav");
@@ -48,7 +48,13 @@ def test_x_one_menu():
                 page.evaluate("document.querySelectorAll('.planted').forEach(el => el.remove())")
                 for section in ("mode", "subjects", "voice", "job", "publishing", "account", "limits"):
                     page.locator(f".xr-list [data-section={section}]").click()
-                    page.locator("#xr-section-title").wait_for()
+                    opened = page.locator(".xr-list > button[aria-expanded=true]")
+                    assert opened.count() == 1 and opened.get_attribute("data-section") == section
+                    page.locator(f"#xr-open-{section} + .xr-sheet").wait_for()
+                    page.wait_for_function("""() => {
+                        const rect = document.querySelector('.xr-list > button[aria-expanded=true]').getBoundingClientRect();
+                        return rect.top >= 0 && rect.bottom <= innerHeight;
+                    }""", timeout=2000)
                     if section == "publishing":
                         page.locator("#xs-level").wait_for()
                     page.wait_for_function("() => new Promise(done => Alpine.nextTick(() => done(true)))")
@@ -56,30 +62,36 @@ def test_x_one_menu():
                         .filter(n => !n.closest('details:not([open])') && !n.matches('.xr-back') &&
                             n.getClientRects().length && getComputedStyle(n).visibility !== 'hidden')
                         .map(n => n.id || n.innerText)""")
-                    assert 0 < len(interactive) <= 7, (section, interactive)
+                    assert len(interactive) <= 7, (section, interactive)
+                    assert interactive or page.locator(".xr-sheet summary:visible").count(), section
                     assert single_menu(page)
-                    if section != "limits":
-                        page.locator(".xr-back").click()
                 page.locator("#xr-day").wait_for()
                 assert single_menu(page)
                 if width == 1366:
                     assert page.locator(".xr-sheet").bounding_box()["width"] >= width * .70
                 page.go_back()
-                page.locator(".xr-list").wait_for()
-                page.wait_for_function("() => Alpine.$data(document.querySelector('#settings-root')).xReplyLoaded")
+                page.locator("#xs-panel-activity").wait_for()
                 page.go_forward()
                 page.locator("#xr-day").wait_for()
                 page.wait_for_function("() => Alpine.$data(document.querySelector('#settings-root')).xReplyLoaded")
                 page.locator("#xr-day").fill("14")
                 page.evaluate("window.kazmaConfirm = async () => false")
-                page.locator(".xr-back").click()
-                assert page.locator("#xr-day").is_visible()
+                page.locator("#xr-open-mode").click()
+                assert page.locator("#xr-open-limits small").is_visible()
+                assert "14" in page.locator("#xr-open-limits").inner_text()
+                page.locator("#xr-open-limits").click()
+                assert page.locator("#xr-day").input_value() == "14"
                 page.locator("#xs-tab-activity").click()
                 assert page.locator("#xr-day").is_visible()
                 page.evaluate("window.kazmaConfirm = async () => true")
-                page.locator(".xr-back").click()
+                page.locator("#xr-open-limits").click()
+                page.locator(".xr-sheet").wait_for(state="hidden")
+                assert "section=" not in page.url
                 page.locator(".xr-list [data-section=limits] small").wait_for()
                 page.locator(".xr-list [data-section=limits]").click()
+                page.locator(".xr-undo").click()
+                page.wait_for_function("() => !Alpine.$data(document.querySelector('#settings-root')).xReplyHasChanges()")
+                assert page.locator("#xr-day").input_value() != "14"
                 page.locator("#xr-day").fill("30")
                 page.goto(harness.base + "/settings?tab=x#xr-poll", wait_until="domcontentloaded")
                 page.locator("#xr-poll").wait_for()

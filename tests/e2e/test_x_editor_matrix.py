@@ -32,8 +32,8 @@ def test_x_editor_matrix():
                 page.wait_for_function("() => window.Alpine && document.querySelector('#settings-root') && Alpine.$data(document.querySelector('#settings-root')).xReplyLoaded")
                 page.evaluate("window.vm = Alpine.$data(document.querySelector('#settings-root'))")
                 for index, name in enumerate(("mode", "limits", "subjects", "voice", "job", "publishing", "account")):
-                    page.locator(".xr-back").click()
-                    page.locator(".xr-list button").nth(index).click()
+                    page.locator(".xr-list > button[aria-expanded=true]").click()
+                    page.locator(".xr-list > button").nth(index).click()
                     page.wait_for_function("name => vm.xSection === name", arg=name)
                     if name == "publishing":
                         page.locator("#xs-level").wait_for()
@@ -45,8 +45,8 @@ def test_x_editor_matrix():
                       return hidden;
                     }""")
                     capture(name)
-                page.locator(".xr-back").click()
-                page.locator(".xr-list button").nth(1).click()
+                page.locator(".xr-list > button[aria-expanded=true]").click()
+                page.locator(".xr-list > button").nth(1).click()
                 page.locator("#xr-day").fill("23")
                 page.locator("#x-max-day").fill("27")
                 page.locator("#xr-target").fill("11")

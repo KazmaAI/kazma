@@ -798,11 +798,11 @@ def test_auto_says_why_it_is_greyed_and_a_refused_save_reads_in_words():
             link = held.get_by_role("link", name=t("settings.xt.qualification_link", language), exact=True)
             assert link.get_attribute("href") == "/x?tab=datasets"
             # Choosing a job greys auto until the change is saved, and says so.
-            page.locator(".xr-back").click()
-            page.locator(".xr-list button").nth(4).click()
+            page.locator(".xr-list > button[aria-expanded=true]").click()
+            page.locator(".xr-list > button").nth(4).click()
             page.locator("#xr-active-job").select_option("support")
-            page.locator(".xr-back").click()
-            page.locator(".xr-list button").nth(0).click()
+            page.locator(".xr-list > button[aria-expanded=true]").click()
+            page.locator(".xr-list > button").nth(0).click()
             why.wait_for()
             assert auto.is_disabled()
             assert why.locator("span").text_content() == t("settings.xt.auto_block.job_changed", language)

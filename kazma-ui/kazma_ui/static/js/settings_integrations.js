@@ -1104,11 +1104,25 @@
             }
         },
 
-        async xBackToList() {
-            if (this._xLeave && !await this._xLeave()) return;
-            const previous = this.xSection;
-            this.xSelectSection('');
-            this.$nextTick(() => document.querySelector('.xr-list [data-section="' + previous + '"]')?.focus());
+        xPositionGroup(name) {
+            const button = document.getElementById('xr-open-' + name);
+            const panel = document.getElementById('xr-panel');
+            if (!button || !panel || button.nextElementSibling === panel) return;
+            // Keep tab order identical to the visible order without recreating the editor.
+            root.Alpine.mutateDom(() => button.after(panel));
+        },
+
+        xToggleGroup(name, button) {
+            const top = button.getBoundingClientRect().top;
+            this.xSelectSection(name === this.xSection ? '' : name);
+            this.$nextTick(() => {
+                let scroller = button.parentElement;
+                while (scroller && !['auto','scroll'].includes(getComputedStyle(scroller).overflowY))
+                    scroller = scroller.parentElement;
+                scroller ||= document.scrollingElement;
+                scroller.scrollTop += button.getBoundingClientRect().top - top;
+                button.scrollIntoView({block:'nearest', behavior:'instant'});
+            });
         },
 
         xSectionDirty(name) {
@@ -1208,14 +1222,7 @@
 
         xFocus(id) {
             const dest = this.xDestination(id);
-            if (id !== 'xr-section-title' && dest && !this.xSetupStep && !this.xSubjectsOnly) this.xSection = dest;
-            if (id === 'xr-section-title') {
-                const button = document.activeElement;
-                this.$nextTick(() => {
-                    if (button === document.activeElement) document.getElementById(id)?.focus({preventScroll:true});
-                });
-                return;
-            }
+            if (dest && !this.xSetupStep && !this.xSubjectsOnly) this.xSection = dest;
             const match = /^xr-[a-z-]+-(\d+)(?:-[a-z-]+)?$/.exec(id);
             if (match && this.xSection === 'subjects') {
                 this.xReplyOpen = Number(match[1]);
@@ -1241,9 +1248,9 @@
             else url.searchParams.delete('section');
             url.searchParams.delete('setup');
             url.hash = '';
-            if (root.kazmaPushPanel) root.kazmaPushPanel(url);
+            if (root.kazmaReplacePanel) root.kazmaReplacePanel(url);
             else root.history.replaceState(root.history.state, '', url);
-            if (name) this.xFocus('xr-section-title');
+
         },
 
         xSetupVisit(step) {
@@ -1711,8 +1718,8 @@
             this.xEditorial.push({id:root.kazmaRandomId(),kind:'fact',title:'',text:'',day,through});
         },
 
-        async loadXReply() {
-            if (this.xReplyHasChanges() && !await this._xLeave()) return;
+        async loadXReply(undo = false) {
+            if (!undo && this.xReplyHasChanges() && !await this._xLeave()) return;
             this.xReplyLoading = true;
             try {
                 const data = await this._fetch('/api/x/reply');
@@ -2014,23 +2021,8 @@
         },
 
         xChangedLabels() {
-            if (!this.xReplySavedSignature) return '';
-            const before = JSON.parse(this.xReplySavedSignature), now = JSON.parse(this.xReplySettingsSnapshot());
-            const names = { mode:'mode', enabled:'mode', max_replies_per_day:'max_day',
-                max_replies_per_target_per_day:'max_account', cooldown_per_thread_s:'cooldown',
-                min_target_followers:'min_followers', poll_interval_s:'poll', trigger:'trigger',
-                reply_style:'style_title', post_length:'post_length', subjects:'subjects',
-                ai:'model_section', jobs:'job_active', references:'references', editorial:'references' };
-            const changed = new Set();
-            for (const group of [now, now.values]) {
-                const old = group === now ? before : before.values;
-                for (const [k,v] of Object.entries(group)) {
-                    if (k === 'values' || JSON.stringify(old[k]) === JSON.stringify(v)) continue;
-                    changed.add(root.t(k === 'max_posts_per_day' ? 'settings.x_max_day' :
-                        k === 'max_posts_per_month' ? 'settings.x_max_month' : 'settings.xt.' + (names[k] || 'who')));
-                }
-            }
-            return [...changed].join(' · ');
+            return ['mode','limits','subjects','voice','job'].filter(k => this.xSectionDirty(k))
+                .map(k => root.t('settings.xt.editor_' + k)).join(' · ');
         },
 
         xReplyHasChanges() {

@@ -6,25 +6,22 @@
          @hashchange.window="if (tab === 'x' && location.hash) xFocus(location.hash.slice(1))"
          x-init="xSetupStart($el.dataset.setup, $el.dataset.section)" x-transition>
         <div x-show="xSetupStep" x-cloak>{% include "partials/x_setup.html" %}</div>
-        <div>
-        <div x-show="!xSetupStep && !xSection" x-cloak>
-          <div class="card xr-list">
+        <div class="xr-list" x-effect="xPositionGroup(xSection)">
             {% for key in ['mode','limits','subjects','voice','job','publishing','account'] %}
             {% if key != 'publishing' or install_settings_here is not defined or install_settings_here() %}
-            <button type="button" data-section="{{ key }}" @click="xSelectSection('{{ key }}')">
+            <button type="button" id="xr-open-{{ key }}" data-section="{{ key }}" x-show="!xSetupStep && !xSubjectsOnly" x-cloak
+                    aria-controls="xr-panel" :aria-expanded="String(xSection === '{{ key }}')" @click="xToggleGroup('{{ key }}', $el)">
               <strong>{{ t('settings.xt.editor_' + key) }}</strong>
               <bdi dir="auto" x-text="xSectionSummary('{{ key }}')"></bdi>
               <small class="badge badge-warning" x-show="xSectionDirty('{{ key }}')" x-cloak>{{ t('settings.xt.pending') }}</small>
-              <i aria-hidden="true">›</i>
+              <i aria-hidden="true"></i>
             </button>
             {% endif %}
             {% endfor %}
-          </div>
-          <button class="btn btn-secondary" x-show="xStatusLoaded && xReplyLoaded && (!xStatus.can_post || !xReply.subjects.length)" x-cloak @click="xSetupVisit('job')">{{ t('settings.xt.guided') }}</button>
-        </div>
-        <div class="xr-sheet" x-show="xSection || xSetupStep" x-cloak>
-        <button type="button" class="btn btn-ghost xr-back" x-show="!xSubjectsOnly && !xSetupStep" x-cloak @click="xBackToList()"><i aria-hidden="true">‹</i> {{ t('settings.xt.editor_all') }}</button>
-        <h3 id="xr-section-title" tabindex="-1" x-cloak x-show="!xSetupStep && xSection" x-text="xSection ? t('settings.xt.editor_' + xSection) : ''"></h3>
+        <div class="xr-sheet" id="xr-panel" :role="xSetupStep || xSubjectsOnly ? null : 'region'"
+             :aria-labelledby="!xSetupStep && !xSubjectsOnly && xSection ? 'xr-open-' + xSection : null"
+             x-show="xSection || xSetupStep" x-cloak>
+        <p class="form-hint" x-show="!xSetupStep && ['publishing','account'].includes(xSection)" x-cloak>{{ t('settings.xt.save_here') }}</p>
         {% if (install_settings_here is not defined or install_settings_here()) %}
         <template x-if="xPublishingOpened || xSection === 'publishing'">
           <div x-data="xPublishingEditor()" x-show="xSection === 'publishing' && !xSetupStep" x-cloak @x-controls-saved="xPublishingDirty = false; xStatus.governance = $event.detail" @input="xPublishingDirty = true" @change="xPublishingDirty = true">
@@ -962,34 +959,6 @@
                     </template>
                 </details>
 </div>
-                <details class="xr-guide-link" x-show="xReplyHasChanges()" x-cloak>
-                    <summary>{{ t('settings.xt.unsaved_changes') }}</summary><p>{{ t('settings.xt.impact') }}</p>
-                </details>
-                <div class="xr-apply" x-show="!xSetupStep || xSetupStep === 'preview' || xSetupStep === 'limits'" x-cloak>
-                    <span role="status" class="form-hint" x-text="xReplyLoading ? t('common.loading') : xChangedLabels() || t('settings.xt.saved_settings')"></span>
-                    <button type="button" class="btn btn-primary" @click="xSaveLimits()"
-                            x-cloak x-show="xSetupStep === 'limits'" :disabled="xReplySaving">{{ t('settings.xt.apply_limits') }}</button>
-                    <button class="btn btn-primary" @click="saveXReply()" x-cloak x-show="xSetupStep !== 'limits' && !xSubjectsOnly"
-                            :disabled="xReplySaving || (!!xSetupStep && xReply.mode === 'auto')"
-                            x-text="xReplySaving ? '…' : t('settings.xt.apply')"></button>
-                </div>
-                {# What the last Save could not do, and what it saved with a
-                   warning: beside Save, in every step of the guided setup. #}
-                <template x-if="xReplyProblems.length">
-                    <ul id="xr-problems" role="alert" style="margin-top:12px;color:var(--danger);font-size:0.85rem;">
-                        <template x-for="p in xReplyProblems" :key="p">
-                            <li x-text="p"></li>
-                        </template>
-                    </ul>
-                </template>
-                <template x-if="xReplyWarnings.length">
-                    <ul id="xr-warnings" role="status" class="notice tone-warning" style="margin-top:12px;font-size:0.85rem;">
-                        <template x-for="w in xReplyWarnings" :key="w">
-                            <li translate="no" x-text="w"></li>
-                        </template>
-                    </ul>
-                </template>
-
                 </fieldset>
 
                 <p x-cloak x-show="xReplyLoaded && xSetupStep === 'voice'" class="form-hint">
@@ -1045,4 +1014,35 @@
         </div>
     </div>
         </div>
-        </div>
+         </div>
+          <button class="btn btn-secondary" x-show="!xSetupStep && !xSubjectsOnly && xStatusLoaded && xReplyLoaded && (!xStatus.can_post || !xReply.subjects.length)" x-cloak @click="xSetupVisit('job')">{{ t('settings.xt.guided') }}</button>
+                <details class="xr-guide-link" x-show="xReplyHasChanges()" x-cloak>
+                    <summary>{{ t('settings.xt.unsaved_changes') }}</summary><p>{{ t('settings.xt.impact') }}</p>
+                </details>
+                <div class="xr-apply" x-show="(!xSetupStep && !xSubjectsOnly && (xReplyHasChanges() || xReplySaving)) || xSetupStep === 'preview' || xSetupStep === 'limits'" x-cloak>
+                    <span role="status" class="form-hint" x-text="xReplyLoading ? t('common.loading') : xChangedLabels() || t('settings.xt.saved_settings')"></span>
+                    <button class="btn btn-secondary xr-undo" x-show="!xSetupStep" :disabled="!xReplyLoaded || xReplyLoading || xReplySaving" @click="loadXReply(true)">{{ t('settings.xt.undo_changes') }}</button>
+                    <button type="button" class="btn btn-primary" @click="xSaveLimits()"
+                            x-cloak x-show="xSetupStep === 'limits'" :disabled="!xReplyLoaded || xReplyLoading || xReplySaving">{{ t('settings.xt.apply_limits') }}</button>
+                    <button class="btn btn-primary" @click="saveXReply()" x-cloak x-show="xSetupStep !== 'limits' && !xSubjectsOnly"
+                            :disabled="!xReplyLoaded || xReplyLoading || xReplySaving || (!!xSetupStep && xReply.mode === 'auto')"
+                            x-text="xReplySaving ? '…' : t('settings.xt.apply')"></button>
+                </div>
+                {# What the last Save could not do, and what it saved with a
+                   warning: beside Save, in every step of the guided setup. #}
+                <template x-if="xReplyProblems.length">
+                    <ul id="xr-problems" role="alert" style="margin-top:12px;color:var(--danger);font-size:0.85rem;">
+                        <template x-for="p in xReplyProblems" :key="p">
+                            <li x-text="p"></li>
+                        </template>
+                    </ul>
+                </template>
+                <template x-if="xReplyWarnings.length">
+                    <ul id="xr-warnings" role="status" class="notice tone-warning" style="margin-top:12px;font-size:0.85rem;">
+                        <template x-for="w in xReplyWarnings" :key="w">
+                            <li translate="no" x-text="w"></li>
+                        </template>
+                    </ul>
+                </template>
+
+    </div>
