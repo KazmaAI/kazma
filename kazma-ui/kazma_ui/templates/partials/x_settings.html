@@ -613,6 +613,7 @@
                                 </div>
                             </div>
                             <p class="form-hint" x-text="s.side === 'informative' ? t('settings.xt.particular_sources') : s.side === 'full_support' ? t('settings.xt.full_support_contract') : s.side === 'support' ? t('settings.xt.support_contract') : s.side === 'against' ? t('settings.xt.against_contract') : t('settings.xt.side_written')"></p>
+                            <div class="xr-account">
                             <div class="form-group">
                                 <label :for="'xr-voice-' + i">{{ t('x_studio.account_voice') }}</label>
                                 <p class="form-hint" x-show="xMatchesAccount(s)">{{ t('x_studio.account_suggest') }}</p>
@@ -625,16 +626,17 @@
                             </div>
                             <div class="form-group" x-show="s.account_voice" x-cloak>
                                 <label :for="'xr-facts-' + i">{{ t('x_studio.account_facts') }}</label>
-                                <textarea class="form-input" :id="'xr-facts-' + i" x-model="s.account_facts" maxlength="1000" dir="auto" rows="3"></textarea>
+                                <textarea class="form-input" :id="'xr-facts-' + i" x-model="s.account_facts" maxlength="1000" dir="auto" rows="5"></textarea>
                                 <p class="form-hint">{{ t('x_studio.account_help') }}</p>
-                                <button class="btn btn-secondary" type="button" :disabled="!!s._suggesting"
+                                <button class="btn btn-sm btn-secondary" type="button" :disabled="!!s._suggesting"
                                         @click="xSuggestFacts(s, i)">{{ t('x_studio.account_propose') }}</button>
-                                <div x-show="s._suggestion">
+                                <div class="xr-proposal" x-show="s._suggestion">
                                     <p translate="no" dir="auto" x-text="s._suggestion"></p>
-                                    <button class="btn btn-secondary" type="button" @click="s.account_facts = s._suggestion; s._suggestion = ''">{{ t('x_studio.account_use') }}</button>
+                                    <button class="btn btn-sm btn-primary" type="button" @click="s.account_facts = s._suggestion; s._suggestion = ''">{{ t('x_studio.account_use') }}</button>
                                 </div>
                             </div>
-                            <fieldset x-show="s.side === 'informative' || s.account_voice" x-cloak>
+                            </div>
+                            <fieldset class="xr-libraries" x-show="s.side === 'informative' || s.account_voice" x-cloak>
                                 <legend>{{ t('x_studio.subjects_libraries') }}</legend>
                                 {{ list_retry('xReplyLibraries', 'settings.xt.libraries_error', 'loadXReplyLibraries') }}
                                 <p x-show="xReplyLibrariesLoaded && !xReplyLibraries.length" x-cloak>{{ t('settings.xt.no_libraries') }}</p>
