@@ -2297,6 +2297,8 @@ def test_negative_control_a_pair_catches_an_english_only_rule(monkeypatch):
 
 #: Product modules with Arabic in their code that need no pair here, and why.
 DECLARED: dict[str, str] = {
+    M + "tools/code_exec.py": "Docker approval wording only, selected by card language. Both translations "
+                              "are checked in tests/test_file_work_preflight.py.",
     M + "guide/answers.py": "the Arabic comma that joins a list of values inside an Arabic answer, beside the "
                             "English comma; the answer's language comes from answer_language, never from "
                             "reading Arabic text; tests/test_guide_checks.py",

@@ -751,9 +751,9 @@ class LocalToolRegistry:
         # ── A call that cannot run is refused before any card ──
         # (safety/call_preflight): the bus must not ask the operator to
         # approve a call the policy, the host or the tool would refuse anyway.
-        from kazma_core.safety.call_preflight import PREFLIGHT_TOOLS, call_refusal
+        from kazma_core.safety.call_preflight import call_refusal, needs_preflight
 
-        if tool_name in PREFLIGHT_TOOLS:
+        if needs_preflight(tool_name):
             _preflight_refused = await call_refusal(tool_name, arguments)
             if _preflight_refused:
                 return {

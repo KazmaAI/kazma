@@ -737,9 +737,9 @@ def _format_args_for_approval(
     if marked:
         text = say_key("chat.hitl_hidden_marks", lang) + "\n" + text
     try:
-        from kazma_core.tools.code_exec import jail_note_for_tool
+        from kazma_core.tools.code_exec import jail_note_for_tool, localize_jail_note
 
-        note = jail_note_for_tool(tool)
+        note = localize_jail_note(jail_note_for_tool(tool), lang)
         if note:
             text = f"{text}\n\n{note}"
     except Exception:

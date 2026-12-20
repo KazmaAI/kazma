@@ -192,9 +192,9 @@ async def _refuse_unrunnable_calls(
     2026-10-31 the owner was asked to approve ``file_write(raw="{\"path\":
     ...")``, half a JSON object, which the worker then skipped.
     """
-    from kazma_core.safety.call_preflight import PREFLIGHT_TOOLS, call_refusal
+    from kazma_core.safety.call_preflight import call_refusal, needs_preflight
 
-    if not truncated and not any(str(tc.get("name") or "") in PREFLIGHT_TOOLS for tc in pending):
+    if not truncated and not any(needs_preflight(str(tc.get("name") or "")) for tc in pending):
         return pending, []
     kept: list[PendingToolCall] = []
     refused: list[ToolResult] = []
@@ -211,7 +211,7 @@ async def _refuse_unrunnable_calls(
                 outcome="policy",
             ))
             continue
-        if name in PREFLIGHT_TOOLS:
+        if needs_preflight(name):
             reason = await call_refusal(name, tc.get("arguments"), user_text=user_text)
             if reason:
                 logger.info("[ToolWorker] %s refused before approval: %s", name, reason[:120])
@@ -1957,7 +1957,8 @@ async def tool_worker_node(
                                 or _tc_is_git_write(tc)
                                 for tc in danger_tools)
             try:
-                from kazma_core.tools.code_exec import jail_note_for_tool as _jail_note
+                from kazma_core.safety.card_notes import card_language
+                from kazma_core.tools.code_exec import jail_note_for_tool as _jail_note, localize_jail_note
 
                 # Every exec tool in the batch, not just a single-tool card.
                 #
@@ -1974,6 +1975,7 @@ async def tool_worker_node(
                 _notes: list[str] = []
                 for _tc in danger_tools:
                     _n = await asyncio.to_thread(_jail_note, str(_tc.get("name") or ""))
+                    _n = localize_jail_note(_n, card_language(_user_text))
                     if _n and _n not in _notes:
                         _notes.append(_n)
 
