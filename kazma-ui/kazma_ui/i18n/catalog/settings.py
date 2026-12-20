@@ -304,6 +304,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.xt.edit": {"en":"Edit","ar":"تعديل"},
     "settings.xt.next_budget": {"en":"The next reply can go out at","ar":"يمكن إرسال الرد التالي الساعة"},
     "settings.xt.impact": {"en":"Changing limits, polling or Studio post length keeps reply evaluations. Changes to voice, subjects, models or audience require fresh review.","ar":"تبقى تقييمات الردود عند تغيير الحدود أو وتيرة القراءة أو طول منشورات الاستوديو. تغيير الأسلوب أو المواضيع أو النماذج أو الجمهور يتطلب مراجعة جديدة."},
+    "settings.xt.saved_then_changed": {"en":"Saved. Another tab changed the settings right after. Reload to see them.","ar":"تم الحفظ، ثم تغيّرت الإعدادات في نافذة أخرى بعده مباشرة. أعد التحميل لرؤيتها."},
     "settings.xt.stale_settings": {"en":"Settings changed in another tab. Keep your edits and reload before applying.","ar":"تغيّرت الإعدادات في نافذة أخرى. احتفظ بتعديلاتك وأعد التحميل قبل التطبيق."},
     "settings.xt.inherit": {"en":"Use general setting","ar":"استخدم الإعداد العام"},
     "settings.xt.inherited": {"en":"From general settings","ar":"من الإعدادات العامة"},

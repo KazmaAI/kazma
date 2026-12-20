@@ -1021,7 +1021,8 @@ async def _commit_settings(items, revision_key, revision, warnings):
         logger.exception("[x_reply_api] ensure_mentions_loop failed")
 
     payload = await asyncio.to_thread(_payload)
-    if payload.get("settings_revision") != revision + 1:
+    # A newer revision means another tab saved after this write: it is stored.
+    if payload.get("settings_revision", 0) < revision + 1:
         return _reload()
     payload["saved"] = True
     payload["warnings"] = warnings
@@ -1115,7 +1116,8 @@ async def x_reply_save_subjects(request: Request, body: _SubjectsBody) -> JSONRe
     except ConfigRevisionConflict:
         return JSONResponse({"ok": False, "error": "Settings changed. Reload and review before saving."}, status_code=409)
     payload = await asyncio.to_thread(_payload)
-    if payload.get("settings_revision") != revision + 1:
+    # A newer revision means another tab saved after this write: it is stored.
+    if payload.get("settings_revision", 0) < revision + 1:
         return _reload()
     payload["saved"] = True
     payload["can_edit_subjects"] = True

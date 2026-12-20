@@ -320,9 +320,11 @@ def x_governance(body: _ControlUpdate) -> JSONResponse:
                              confirm_history_days=body.confirm_history_days,
                              permission_account=body.permission_account,
                              disclosure_confirmed=body.disclosure_confirmed)
-    except (PolicyConflict, ValueError):
+    except PolicyConflict:
         return JSONResponse({"ok": False, "code": "conflict", "error": "Refresh X controls before saving."},
                             status_code=409)
+    except ValueError:
+        return JSONResponse({"ok": False, "code": "invalid", "error": "Check the X controls."}, status_code=422)
     except store_errors() as exc:
         logger.warning("Could not save X publishing controls", exc_info=True)
         return _safe_error(exc)

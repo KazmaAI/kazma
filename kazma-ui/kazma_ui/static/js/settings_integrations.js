@@ -2233,7 +2233,7 @@
                     body: JSON.stringify({ expected_revision: revision, subjects })
                 });
                 const data = await resp.json().catch(() => ({}));
-                if (!resp.ok || !data.ok || !Array.isArray(data.subjects) || data.settings_revision !== revision + 1) {
+                if (!resp.ok || !data.ok || !Array.isArray(data.subjects)) {
                     const lines = window.kazmaErrorLines(data);
                     this.xReplyProblems = lines.length ? lines : [root.t('common.request_failed')];
                     showToast(this.xReplyProblems[0], 'error');
@@ -2328,6 +2328,11 @@
         },
 
         xAcceptSave(data, revision, fields) {
+            if (data.settings_revision > revision + 1) {
+                // Stored, and another tab saved right after it.
+                this.xReplyProblems = [root.t('settings.xt.saved_then_changed')];
+                return false;
+            }
             if (data.settings_revision !== revision + 1 ||
                 Object.entries(fields).some(([key, value]) => data[key] !== value)) {
                 this.xReplyProblems = [root.t('settings.xt.stale_settings')];
