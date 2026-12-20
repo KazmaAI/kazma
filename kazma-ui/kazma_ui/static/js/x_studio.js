@@ -445,7 +445,7 @@ function xStudioPage() {
     inboxState(row) {
       if (row.danger_id) return this.t('x_studio.danger');
       const names = {awaiting_approval:'xi_wait', posted:'xi_done', sending:'xi_posting',
-        skipped:'xi_none', denied:'xi_none', retry_pending:'xi_wait'};
+        skipped:'xi_none', denied:'xi_none', retry_pending:'xi_wait', drafting:'xi_now', failed:'xi_broke'};
       return this.t('x_studio.' + (names[row.status] || 'status_' + row.status));
     },
     inboxTone(row) {

@@ -91,16 +91,17 @@
   @media(max-width:600px) {
     #xs-conversation-state {gap:4px}
     #xs-conversation-state button {font-size:12px;padding:7px 10px}
-    #xs-panel-conversations {padding-inline:0;border:0;background:transparent;box-shadow:none}
     .xi-search {max-width:none}
   }
+  .xs-wrap #xs-panel-conversations { padding:0;border:0;background:transparent;box-shadow:none }
   .xs-conv { margin-block:14px; padding:clamp(14px,2vw,22px); overflow-wrap:anywhere; min-width:0; }
   .xi-head,.xi-label,.xi-count,.xi-actions,.xi-details {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
   .xi-head {font-size:.86rem}
   .xi-initial {display:grid;place-items:center;background:var(--accent-subtle);color:var(--accent-light);border-radius:50%;width:34px;height:34px;font-weight:700}
-  .xi-state,.xi-actions .xi-deny,.xi-count output {margin-inline-start:auto}
+  .xi-head time {margin-inline-end:auto}
+  .xi-actions .xi-deny,.xi-count output {margin-inline-start:auto}
   .xi-more,.xi-quiet {background:transparent;border:0;color:var(--text-secondary);cursor:pointer;padding:6px}
-  .xi-more {margin-inline-start:auto;font-size:20px;line-height:1}
+  .xi-more {font-size:20px;line-height:1}
   .xi-quiet {color:var(--accent-light);padding-inline:0}
   .xi-details {font-size:.8rem;padding:12px;display:grid;gap:6px;color:var(--text-secondary);white-space:normal}
   .xi-mention,.xi-plain,.xi-box textarea {text-align:start;font-size:17px;line-height:1.65;white-space:pre-wrap;margin-block:12px 4px}
@@ -114,10 +115,14 @@
   .xi-box:focus-within {border-color:var(--accent)}
   .xi-box textarea {display:block;width:100%;max-width:100%;box-sizing:border-box;min-height:92px;field-sizing:content;resize:none;overflow:hidden;border:none;background:transparent;color:var(--text-primary);padding:0 16px;margin-block:8px;font-family:inherit}
   .xi-label,.xi-count {font-size:.8rem;padding:9px 16px;color:var(--text-secondary)}
+  .xi-label label {color:var(--accent-light);font-weight:700}
   .xi-count {border-top:1px solid var(--card-hairline);font-variant-numeric:tabular-nums}
   .xi-count .over,.xi-deny,.xi-check.fail strong {color:var(--danger)}
   .xi-checks {margin-block:12px;font-size:.84rem}
-  .xi-checks summary {cursor:pointer;padding-block:5px}
+  .xi-checks summary {cursor:pointer;padding-block:5px;list-style:none}
+  .xi-checks summary::-webkit-details-marker {display:none}
+  .xi-checks summary::after {content:"";display:inline-block;width:7px;height:7px;margin-inline-start:10px;border:solid var(--accent-light);border-width:0 2px 2px 0;transform:translateY(-3px) rotate(45deg)}
+  .xi-checks[open] summary::after {transform:translateY(1px) rotate(225deg)}
   .xi-check {display:grid;grid-template-columns:minmax(120px,1fr) minmax(98px,1fr) 3fr;gap:8px;padding-block:6px}
   .xi-check strong {align-self:start;justify-self:start}
   .xi-check span > bdi:not(:empty) {display:block;color:var(--text-muted);font-size:.8rem}
@@ -127,7 +132,11 @@
   .xi-actions button {min-height:44px}
   .xi-issues {display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-block-start:12px;font-size:.87rem}
   .xi-deny {background:var(--danger-subtle)}
-  .xs-conv .notice {margin-block:10px;flex-wrap:wrap}
+  .xs-conv .notice {margin-block:10px;flex-wrap:wrap;gap:8px 14px}
+  .xs-conv > .notice > div {display:contents}
+  .xs-conv > .notice strong {flex-basis:100%}
+  .xs-conv > .notice bdi {white-space:nowrap}
+  .xs-conv > .xs-pill {margin-block:8px 0}
   @media(max-width:600px) {
     .xi-head {gap:6px;font-size:.78rem}
     .xi-initial {width:26px;height:26px}
@@ -1048,6 +1057,7 @@
           <div class="xi-box kazma">
             <div class="xi-label"><label :for="'xi-editor-'+c.summon_id">{{ t('x_studio.xi_reply') }}</label>
               <span x-show="c.writing || c.rewriting">{{ t('x_studio.xi_writing') }}</span>
+              <span x-show="!c.writing && !c.rewriting && !isEdited(c)">{{ t('x_studio.xi_edit') }}</span>
             </div>
             <div x-show="c.writing || c.rewriting" class="xi-writing" :style="{height:c.bandHeight}"></div>
             <textarea x-show="!c.writing && !c.rewriting" :id="'xi-editor-'+c.summon_id" :dir="textDir(c.edited ?? c.reply)" maxlength="25000" rows="2"
