@@ -151,7 +151,7 @@
     {% endif %}
   </div>
 
-  <template x-if="status.governance">
+  <template x-if="governanceShown()">
     <div class="xs-row">
       <span class="badge badge-warning" x-show="status.governance.pause_all" x-cloak>{{ t('x_studio.writes_paused') }}</span>
       <span class="badge badge-warning" x-show="status.governance.pause_auto" x-cloak>{{ t('x_studio.pause_auto') }}</span>
@@ -492,7 +492,7 @@
             <div class="txt" x-text="displayBody(d.text)"></div>
             <span class="badge badge-neutral xs-pill" x-show="(d.review || {}).effective_policy" x-text="tOr('settings.xt.side_' + (((d.review || {}).effective_policy || {}).side || 'written'), '')" x-cloak></span>
             <span class="badge badge-neutral xs-pill" x-show="(d.review || {}).effective_policy" x-text="tOr('settings.xt.mood_' + (((d.review || {}).effective_policy || {}).mood || 'professional'), '')" x-cloak></span>
-            <template x-for="check in ((d.review || {}).checks || [])" :key="check.check">
+            <template x-for="(check, place) in ((d.review || {}).checks || [])" :key="place">
               <span class="badge xs-pill" :class="check.verdict === 'pass' ? 'badge-neutral' : 'badge-danger'" :title="check.reason"
                     x-text="t('x_studio.check_' + check.check) + ': ' + t('x_studio.verdict_' + check.verdict)"></span>
             </template>
@@ -990,7 +990,7 @@
           <span class="badge badge-neutral xs-pill" x-show="(c.effective_policy || {}).side !== undefined && !c.objective" x-text="tOr('settings.xt.side_' + ((c.effective_policy || {}).side || 'written'), '')" x-cloak></span>
           <span class="badge badge-neutral xs-pill" x-show="(c.effective_policy || {}).mood" x-text="tOr('settings.xt.mood_' + ((c.effective_policy || {}).mood || 'professional'), '')" x-cloak></span>
           <span x-show="(c.effective_policy || {}).target" translate="no" dir="auto" x-text="(c.effective_policy || {}).target" x-cloak></span>
-          <template x-for="check in (c.checks || [])" :key="check.check">
+          <template x-for="(check, place) in (c.checks || [])" :key="place">
             <span class="badge xs-pill" :class="check.verdict === 'pass' ? 'badge-neutral' : 'badge-danger'"
                   :title="check.reason" x-text="t('x_studio.check_' + check.check) + ': ' + t('x_studio.verdict_' + check.verdict)"></span>
           </template>
@@ -1042,7 +1042,7 @@
                 <p dir="auto" x-text="entry.record.reasons?.map(why => why[document.documentElement.lang] || why.en).join(' · ') || entry.record.reason"></p>
                 <span class="badge badge-neutral" x-show="entry.issue" x-text="entry.issue ? t('x_studio.issue_' + entry.issue) : ''"></span>
                 <span class="xs-meta" x-text="entry.event + ' · ' + (entry.actor || '') + ' · ' + entry.record.status + ' · ' + convWhen(entry.created_at)"></span>
-                <template x-for="check in (entry.record.decision.checks || [])" :key="check.check">
+                <template x-for="(check, place) in (entry.record.decision.checks || [])" :key="place">
                   <span class="badge badge-neutral xs-pill" :title="check.reason" x-text="check.check + ': ' + check.verdict"></span>
                 </template>
               </div>

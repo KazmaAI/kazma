@@ -95,18 +95,20 @@ def test_every_panel_has_one_button_in_its_own_area() -> None:
 
 def test_the_page_draws_the_list_from_the_component() -> None:
     page = PAGE.read_text(encoding="utf-8")
-    assert "{% include 'components/settings_nav.html' %}" in page
+    shell = (NAV.parent / "sidebar.html").read_text(encoding="utf-8")
+    assert "{% include 'components/settings_nav.html' %}" in shell
+    assert "components/settings_nav.html" not in page
     # One list: no tab button left behind in the page itself.
     assert 'class="settings-tab' not in page
 
 
-def test_the_picker_lists_what_the_list_lists() -> None:
+def test_one_list_for_both_widths() -> None:
     nav = NAV.read_text(encoding="utf-8")
-    picker = nav[nav.index('class="settings-nav-picker"'):]
+    assert "settings-nav-picker" not in nav
     # Both loop the same tables: the sections, then Install's groups.
-    assert picker.count("{%- for s in sections %}") == 1
-    assert picker.count("{%- for g in install_groups %}") == 1
-    assert picker.count("{%- if install_area %}") == 1
+    assert nav.count("{%- for s in sections %}") == 1
+    assert nav.count("{%- for g in install_groups %}") == 1
+    assert nav.count("{%- if install_area %}") == 1
 
 
 def test_negative_control_a_panel_with_no_button_is_found() -> None:

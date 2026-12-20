@@ -22,6 +22,12 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
+from tests.e2e._one_column import (  # noqa: E402,F401
+    test_keyboard_history_and_small_menu,
+    test_menu_colors_and_contrast,
+    test_one_navigation_column_on_every_page,
+    test_settings_list,
+)
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
 
 

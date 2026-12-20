@@ -59,7 +59,6 @@
     'chat-details': { cssVar: '--col-chat-details', min: 230, max: 480, side: 'end', mainMin: 360 },
     // Settings: the section list beside the page, and Providers' list beside
     // the open provider (its handle track, 12px, is inside mainMin).
-    'settings-nav': { cssVar: '--col-settings-nav', min: 180, max: 420, side: 'start', mainMin: 600 },
     'settings-providers': { cssVar: '--col-settings-providers', min: 280, max: 900, side: 'start', mainMin: 380 },
     'ide-tree': { cssVar: '--col-ide-tree', min: 160, max: 520, side: 'start', mainMin: 320 },
     'ide-chat': { cssVar: '--col-ide-chat', min: 250, max: 700, side: 'end', mainMin: 320 },

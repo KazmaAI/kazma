@@ -20,9 +20,9 @@
     {# Three areas (Spaces S1-23): My account and This space are each person's,
        Install the admin's. Once Spaces is enforced a member is shown the
        first two (kazma_ui.settings._settings_areas), and nothing of Install.
-       The tabs stand in labelled groups (components/settings_nav.html). #}
+       The shell owns the section list at every width. #}
     {% set install_area = settings_areas is not defined or 'install' in settings_areas %}
-    {% include 'components/settings_nav.html' %}
+
 
     <div class="settings-content">
 
@@ -5201,7 +5201,7 @@
             <div x-show="backupFolderTest" x-cloak id="backup-folder-test-result" style="margin-top:12px">
                 <p style="font-size:0.85rem;margin:0 0 6px 0" :class="backupFolderTest?.ok ? 'text-success' : 'text-error'"
                    x-text="backupFolderTest?.problem ? backupFolderProblemText(backupFolderTest.problem, 'test') : (backupFolderTest?.ok ? t('settings.bkf.test_ok') : t('settings.bkf.test_failed'))"></p>
-                <template x-for="c in (backupFolderTest?.checks || [])" :key="c.check">
+                <template x-for="(c, place) in (backupFolderTest?.checks || [])" :key="place">
                     <div style="font-size:0.85rem;display:flex;gap:6px;align-items:baseline">
                         <span :class="c.ok ? 'text-success' : (c.check === 'other_disk' || c.check === 'free' ? 'text-warning' : 'text-error')" x-text="c.ok ? '✓' : '✗'"></span>
                         <span x-text="backupFolderCheckText(c)"></span>
@@ -5254,7 +5254,7 @@
             <div x-show="encryptedCloudTest" x-cloak id="encrypted-cloud-test-result" style="margin-top:12px">
                 <p style="font-size:0.85rem;margin:0 0 6px 0" :class="encryptedCloudTest?.ok ? 'text-success' : 'text-error'"
                    x-text="encryptedCloudTest?.ok ? t('settings.bkc.test_ok') : t('settings.bkc.test_failed')"></p>
-                <template x-for="c in (encryptedCloudTest?.checks || [])" :key="c.check">
+                <template x-for="(c, place) in (encryptedCloudTest?.checks || [])" :key="place">
                     <div style="font-size:0.85rem;display:flex;gap:6px;align-items:baseline">
                         <span :class="c.ok ? 'text-success' : (c.check === 'last_copy' ? 'text-warning' : 'text-error')" x-text="c.ok ? '✓' : '✗'"></span>
                         <span x-text="encryptedCloudCheckText(c)"></span>

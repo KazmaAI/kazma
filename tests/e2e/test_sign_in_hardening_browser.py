@@ -31,6 +31,7 @@ signing in when a second factor is required) and
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import os
 import time
 
@@ -104,7 +105,7 @@ def test_an_invitation_a_second_factor_and_a_session_ended(lang):
             pg = admin.new_page()
             pg.goto(f"{h.base}/chat?space=default", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             _open_tab(pg, "settings.tab_people", lang)
             pg.locator("#people-invitations").wait_for(state="visible", timeout=20000)
@@ -165,7 +166,7 @@ def test_an_invitation_a_second_factor_and_a_session_ended(lang):
             gp.click("#btnUser")
             gp.wait_for_function("() => location.pathname !== '/login'", timeout=20000)
             gp.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(gp, "/settings")
+            open_settings(gp)
             _settings_loaded(gp)
             _open_tab(gp, "settings.tab_account", lang)
             panel = gp.locator("#second-factor")
@@ -206,7 +207,7 @@ def test_an_invitation_a_second_factor_and_a_session_ended(lang):
             # ── The admin sees their two sessions and ends one ───────────
             pg.goto(f"{h.base}/chat?space=default", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             _open_tab(pg, "settings.tab_people", lang)
             person = pg.evaluate("(n) => fetch('/api/people').then(r => r.json())"
@@ -305,7 +306,7 @@ def test_an_invitation_by_email_joins_with_a_second_factor(lang, monkeypatch):
             pg.click("#btnSecret")
             pg.wait_for_function("() => location.pathname !== '/login'", timeout=20000)
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             _open_tab(pg, "settings.tab_people", lang)
             pg.locator("#people-invitations").wait_for(state="visible", timeout=20000)
@@ -394,7 +395,7 @@ def test_an_invitation_by_email_joins_with_a_second_factor(lang, monkeypatch):
             gp.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
 
             # ── They come back by their email; My account shows it masked ─
-            _soft_nav(gp, "/settings")
+            open_settings(gp)
             _settings_loaded(gp)
             _open_tab(gp, "settings.tab_account", other)
             mine = gp.locator("[data-my-email]")
@@ -415,7 +416,7 @@ def test_an_invitation_by_email_joins_with_a_second_factor(lang, monkeypatch):
 
             pg.goto(f"{h.base}/chat?space=default", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             _open_tab(pg, "settings.tab_people", lang)
             person = pg.evaluate("(n) => fetch('/api/people').then(r => r.json())"
@@ -487,7 +488,7 @@ def test_a_member_is_answered_only_with_their_own_pass(lang, monkeypatch):
             pg.click("#btnSecret")
             pg.wait_for_function("() => location.pathname !== '/login'", timeout=20000)
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             _open_tab(pg, "settings.tab_people", lang)
             panel = pg.locator("#people-access-check")
@@ -512,7 +513,7 @@ def test_a_member_is_answered_only_with_their_own_pass(lang, monkeypatch):
             _sign_in(sp, h.base, "sara")
             sp.wait_for_function("() => location.pathname !== '/login'", timeout=20000)
             sp.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(sp, "/settings")
+            open_settings(sp)
             _settings_loaded(sp)
             _open_tab(sp, "settings.tab_account", lang)
             mine = sp.locator("[data-my-came-through]")
@@ -548,7 +549,7 @@ def test_a_member_is_answered_only_with_their_own_pass(lang, monkeypatch):
             # ── People says whom the pass named for her ───────────────────
             pg.goto(f"{h.base}/chat?space=default", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             _open_tab(pg, "settings.tab_people", lang)
             through = pg.locator(f"[data-person-came-through='{sara['id']}']")

@@ -53,7 +53,7 @@ process.stdout.write(JSON.stringify({
 
 def test_settings_factory_composes_all_mixins() -> None:
     info = _compose_factory()
-    assert info["tab"] == "providers_connectors"
+    assert info["tab"] == "account"
     assert info["missing"] == []
     assert info["keys"] > 80
 

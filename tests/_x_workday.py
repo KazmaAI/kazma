@@ -38,6 +38,9 @@ def workday(language):
                          can_approve=i == 0, status="awaiting_approval" if i != 3 else "skipped",
                          reasons=explain("awaiting_approval", reason, updated=now - 120, now=now), reason=reason))
     rows[0]["reply"] = "نفتح يوم الجمعة من الثانية حتى التاسعة مساءً." if language == "ar" else "We’re open Friday from 2 to 9 pm."
+    # A reply that touches two subjects is checked once for each.
+    rows[0]["checks"] = [dict(check=name, verdict="pass", reason=f"{topics[i][language == 'ar']} {name}")
+                         for i in range(2) for name in ("safety", "stance")]
     rows[1].update(danger_id="802", can_clear=True, escalation=dict(state="open", priority="high", category="safety",
                                                                  owner="", due_at=now + 600))
     return dict(subjects=cards, rows=rows, capacity=rooms, reply_holds=[hold], automatic=False,

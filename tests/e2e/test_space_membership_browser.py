@@ -12,6 +12,7 @@ The rules are held by ``tests/test_space_membership.py``.
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import os
 
 import pytest
@@ -19,7 +20,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
-from tests.e2e.test_people_page_browser import _modal_action, _settings_loaded, _soft_nav, _t  # noqa: E402
+from tests.e2e.test_people_page_browser import _modal_action, _settings_loaded, _t  # noqa: E402
 
 
 def _plain(text: str) -> str:
@@ -82,7 +83,7 @@ def test_people_are_added_one_leaves_and_one_is_taken_out(lang):
             space = made["space"]["id"]
 
             # The admin adds both on People.
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             row = pg.locator(f"#people-shared-spaces [data-shared-space='{space}']")
@@ -98,7 +99,7 @@ def test_people_are_added_one_leaves_and_one_is_taken_out(lang):
             body = _told(theirs, _t("account.notice_added_title", lang))
             assert "Family" in body
             _modal_action(theirs, _t("common.ok", lang))
-            _soft_nav(theirs, "/settings")
+            open_settings(theirs)
             _settings_loaded(theirs)
             theirs.locator(".settings-tab", has_text=_t("settings.tab_space_data", lang)).click()
             members = theirs.locator("#space-members")

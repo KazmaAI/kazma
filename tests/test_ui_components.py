@@ -230,8 +230,9 @@ class TestSidebarComponent:
         # It is a capability, not a work surface — after the Work section.
         assert sidebar_html.find('data-nav-group="work"') < sidebar_html.find('href="/x"')
 
-    def test_has_settings_link(self, sidebar_html):
-        assert 'href="/settings"' in sidebar_html
+    def test_settings_is_a_view_of_the_menu(self, sidebar_html):
+        assert 'id="view-settings"' in sidebar_html and 'data-settings-tab="account"' in sidebar_html
+        assert 'href="/settings"' not in sidebar_html
 
     def test_has_active_state(self, sidebar_html):
         assert 'href="/chat" class="nav-link active"' in sidebar_html

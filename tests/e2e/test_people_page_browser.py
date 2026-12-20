@@ -18,6 +18,7 @@ no People tab.
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import os
 
 import pytest
@@ -71,7 +72,7 @@ def test_the_admin_adds_resets_and_deletes_a_person(lang):
                   if r.status in (401, 403) and "/api/" in r.url else None)
             pg.goto(f"{h.base}/chat?space=default", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             pg.locator("#settings-people").wait_for(state="visible", timeout=20000)
@@ -119,7 +120,7 @@ def test_the_admin_adds_resets_and_deletes_a_person(lang):
             assert not theirs.locator("#modal-title").is_visible()  # never shown
 
             # This space's data: the person exports their own space.
-            _soft_nav(theirs, "/settings")
+            open_settings(theirs)
             _settings_loaded(theirs)
             theirs.locator(".settings-tab", has_text=_t("settings.tab_space_data", lang)).click()
             panel = theirs.locator("#settings-space-data")
@@ -215,7 +216,7 @@ def test_a_refused_person_shows_what_is_missing_in_the_pages_language(lang, monk
             pg = admin.new_page()
             pg.goto(f"{h.base}/chat?space=default", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             pg.locator("#settings-people").wait_for(state="visible", timeout=20000)

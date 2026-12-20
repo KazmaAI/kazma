@@ -8,6 +8,7 @@ import pytest
 from playwright.sync_api import sync_playwright
 
 from tests._x_workday import workday
+from tests.e2e._shell_navigation import single_menu
 from tests.e2e._unified_turn_harness import unified_turn_server
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
@@ -35,6 +36,8 @@ def test_x_one_menu():
                     page.locator("#xs-tab-" + tab).click()
                     page.locator("#xs-panel-" + tab).wait_for()
                     assert single_menu(page), (lang, width, tab)
+                    assert not page.locator(".xs-wrap .xs-row").evaluate_all(
+                        "rows => rows.filter(r => r.offsetHeight && ![...r.children].some(c => c.offsetWidth)).length"), tab
                     if tab == "today":
                         from kazma_ui.i18n import t
 
@@ -43,6 +46,7 @@ def test_x_one_menu():
                         page.locator(".xs-conv").nth(3).wait_for()
                         page.locator(".xs-conv a[href$='/802']").wait_for()
                         assert page.locator(".xs-conv").first.locator(".kazma").is_visible()
+                        assert page.locator(".xs-conv").first.locator(".foot .badge[title]").count() == 4
                 page.locator(".xr-list").wait_for()
                 assert page.locator(".xr-list > button").count() == 7
                 if width == 1366:
@@ -113,11 +117,6 @@ def test_x_one_menu():
                 page.unroute_all(behavior="wait")
                 assert not errors, errors[:3]
                 ctx.close()
-
-
-def single_menu(page):
-    return page.evaluate("""() => [...document.querySelectorAll('aside.sidebar,nav.settings-nav,.xr-menu,[aria-orientation=vertical][role=tablist]')]
-        .filter(el => {const r = el.getBoundingClientRect(); return r.width && r.height && r.right > 0 && r.left < innerWidth;}).length <= 1""")
 
 
 def show_workday(page, language):

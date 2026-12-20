@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from tests.e2e._shell_navigation import open_pages
+from tests.e2e._shell_navigation import open_pages, open_settings
 
 pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
@@ -70,7 +70,7 @@ def _shot(page, name: str) -> None:
 def _open_x(page, base: str, tab_label: str) -> None:
     page.goto(base + "/", wait_until="domcontentloaded")
     open_pages(page)
-    page.locator("a.nav-link[href='/settings']").first.click()
+    open_settings(page, "account")
     page.wait_for_function("location.pathname === '/settings'", timeout=20000)
     page.locator("nav.settings-nav").get_by_role("tab", name=tab_label, exact=True).click()
     page.locator(".xr-list > button").nth(6).click()

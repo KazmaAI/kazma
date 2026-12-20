@@ -461,16 +461,16 @@ def _shot(pg: Any, name: str) -> None:
     if not phone:
         pages = pg.locator(".shell-views button").first
         pages.wait_for()
-        if pages.get_attribute("aria-pressed") != "true":
+        if pages.get_attribute("aria-selected") != "true":
             pages.click()
         for toggle in pg.locator('.nav-group-toggle[aria-expanded="false"]:visible').all():
             toggle.click()
         pg.locator(".nav-links").evaluate("el => el.scrollTop = 0")
         _settle(pg)
-        assert pages.get_attribute("aria-pressed") == "true"
+        assert pages.get_attribute("aria-selected") == "true"
         assert pg.locator('.nav-group-toggle[aria-expanded="true"]:visible').count() >= 4
         assert pg.locator(".nav-links").evaluate("""el => !el.scrollTop && el.scrollHeight <= el.clientHeight + 1""")
-        for selector in (".nav-arrange-start", '.nav-links a[href="/settings"]', ".user-menu-btn"):
+        for selector in (".nav-arrange-start", "#view-settings", ".user-menu-btn"):
             assert pg.locator(selector).evaluate("""el => {
                 const r = el.getBoundingClientRect();
                 return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight;

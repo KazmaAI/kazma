@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.e2e._shell_navigation import open_pages
+from tests.e2e._shell_navigation import open_pages, open_settings
 
 pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
@@ -463,8 +463,11 @@ def _capacity_page(browser, base: str, lang: str):
 
 
 def _visit_capacity_page(page, path: str) -> None:
-    open_pages(page)
-    page.locator(f'.nav-links a[href="{path}"]').click()
+    if path == "/settings":
+        open_settings(page)
+    else:
+        open_pages(page)
+        page.locator(f'.nav-links a[href="{path}"]').click()
     page.wait_for_function("p => location.pathname === p", arg=path)
     if path == "/chat":
         page.wait_for_function("() => !!window.KazmaChat?.refreshCapacity && !!document.querySelector('#chat-add')")

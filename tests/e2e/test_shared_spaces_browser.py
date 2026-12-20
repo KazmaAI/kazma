@@ -11,6 +11,7 @@ The rules themselves are held by ``tests/test_shared_spaces.py``.
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import os
 
 import pytest
@@ -18,7 +19,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
-from tests.e2e.test_people_page_browser import _settings_loaded, _soft_nav, _t  # noqa: E402
+from tests.e2e.test_people_page_browser import _settings_loaded, _t  # noqa: E402
 
 
 def _threads_of(space: str, account: str) -> dict[str, str]:
@@ -61,7 +62,7 @@ def test_the_admin_makes_both_kinds_of_shared_space(lang, tmp_path):
                   if r.status in (401, 403) and "/api/" in r.url else None)
             pg.goto(f"{h.base}/chat?space=default", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             group = pg.locator("#people-shared-spaces")
@@ -137,7 +138,7 @@ def test_turning_development_on_for_someone_says_what_it_means(lang):
                 " headers: {'Content-Type': 'application/json'},"
                 " body: JSON.stringify({name: 'coder', password: 'a-long-enough-password'})}).then(r => r.json())")
             pid = person["person"]["id"]
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             means = plain(_t("settings.people_development_means", lang))

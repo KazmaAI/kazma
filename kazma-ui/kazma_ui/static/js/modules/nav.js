@@ -794,6 +794,18 @@ export function initSoftNav() {
         return navInFlight;
     }
 
+    window.kazmaOpenSetting = async id => {
+        if (pendingBack) await pendingBack;
+        const url = id === 'x' ? '/x?tab=settings' : '/settings?tab=' + encodeURIComponent(id);
+        const root = document.querySelector('.page-body .settings-shell');
+        if (id === 'x' || !root || location.pathname !== '/settings') return navigateTo(url);
+        const editor = window.Alpine.$data(root);
+        if (editor.tab === id || !await canLeavePage() || !root.isConnected) return;
+        window.kazmaPushPanel(new URL(url, location.origin));
+        await editor.onTabChange(id);
+        root.closest('.page-body')?.scrollTo(0,0);
+    };
+
     // Scope the drawer request to this navigation. A refused leave or a
     // failed load cannot open a drawer on a later, unrelated visit.
     document.addEventListener('kazma:request-chat-list', () => {
@@ -891,7 +903,7 @@ export function initSoftNav() {
 
         if (e.key === ',') {
             e.preventDefault();
-            window.location.href = '/settings';
+            navigateTo('/settings');
             return;
         }
         if ((e.key === 'i' || e.key === 'I') && e.shiftKey && pageOffered('/ide')) {
