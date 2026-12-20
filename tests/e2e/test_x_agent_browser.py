@@ -83,3 +83,4 @@ from tests.e2e._x_one_menu_browser_cases import (  # noqa: E402,F401
 )
 
 from tests.e2e._x_inbox_browser_cases import test_x_inbox_card, test_x_inbox_versions  # noqa: E402,F401
+from tests.e2e._x_inbox_browser_cases import test_x_inbox_decision  # noqa: E402,F401

@@ -729,6 +729,14 @@ function xStudioPage() {
       } finally { this.convBusy = ''; }
     },
 
+    async declineReply(row, issue) {
+      if (!row.declining || this.convBusy) return;
+      row.issue = issue;
+      await this.convAction('deny', row);
+      row.declining = false;
+      row.issue = '';
+    },
+
     async convAction(kind, row, postAnyway = false) {
       if (kind === 'retry') return this.rewriteReply(row);
       const id = row && row.summon_id;
@@ -739,19 +747,19 @@ function xStudioPage() {
       const remoteDelete = kind === 'delete' && !!row.tweet_id;
       const issue = kind === 'deny' ? row.issue || '' : '';
       try {
-      if (kind === 'approve' || kind === 'deny' || kind === 'delete') {
+      if (kind === 'approve' || (kind === 'deny' && !row.declining) || kind === 'delete') {
         if (kind === 'delete' && !row.can_archive) return;
         const ok = await window.kazmaConfirm({
           title: kind === 'approve' ? this.t('x_studio.confirm_post_reply')
             : (kind === 'delete'
               ? (remoteDelete ? this.t('x_studio.confirm_delete_on_x') : this.t('x_studio.confirm_remove_log'))
               : this.t('x_studio.confirm_discard')),
-          message: kind === 'approve' ? [this._reviewMessage({text: edited ?? row.reply ?? '', reply_to_id: row.reply_to_id || id,
+          message: kind === 'approve' ? [this.t('x_studio.xi_to').replace('{who}', this.inboxWho(row)), this._reviewMessage({text: edited ?? row.reply ?? '', reply_to_id: row.reply_to_id || id,
             expected_account_id: this.status.verified_account_id || '—'}), this._notice(row)].filter(Boolean).join('\n') : kind === 'delete'
             ? [row.reply || row.reason || id, remoteDelete ? this.t('x_studio.removes_tweet') + ' ' + row.tweet_id : '',
                this.t('x_studio.archive_hint')].filter(Boolean).join('\n\n')
             : [row.reply || row.reason || id, issue ? this.t('x_studio.issue_' + issue) : ''].filter(Boolean).join('\n\n'),
-          confirmText: kind === 'approve' ? this.t(postAnyway ? 'x_studio.post_anyway' : 'common.approve') : (kind === 'delete'
+          confirmText: kind === 'approve' ? this.t(postAnyway ? 'x_studio.post_anyway' : 'x_studio.xi_post') : (kind === 'delete'
             ? this.t(remoteDelete ? 'x_studio.delete_archive' : 'x_studio.archive') : this.t('common.deny')),
           danger: postAnyway || kind !== 'approve',
         });

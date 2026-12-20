@@ -131,3 +131,30 @@ def test_x_inbox_versions():
         info["rows"][0].update(writing=False, reply="Recovered", status="awaiting_approval", can_approve=True)
         page.wait_for_function("document.querySelector('.xs-conv textarea')?.value === 'Recovered'")
         assert not info["errors"]
+
+
+def test_x_inbox_decision():
+    with desk() as (base, browser):
+        page, info = open_inbox(base, browser)
+        card = page.locator(".xs-conv").first
+        card.locator(".xi-deny").click()
+        assert card.locator(".xi-issues button").count() == 4
+        assert card.locator(".xi-post:visible").is_disabled()
+        card.locator(".xi-issues button").nth(1).click()
+        page.wait_for_function("!document.querySelector('.xi-issues button:enabled') || !document.querySelector('.xi-issues button').offsetWidth")
+        assert info["posts"] == [("reply/deny", {"summon_id": "801", "approval_token": "revision1", "issue": "tone"})]
+        assert not page.locator(".confirmation-layer").count()
+        page, info = open_inbox(base, browser)
+        card = page.locator(".xs-conv").first
+        card.locator(".xi-again").click()
+        card.locator(".xi-prev").click()
+        page.wait_for_function("document.activeElement.value === 'First version'")
+        card.locator(".xi-post:visible").click()
+        dialog = page.locator(".confirmation-layer")
+        dialog.wait_for()
+        assert all(s in dialog.inner_text() for s in ("@bay_shop", "@noura", "First version"))
+        dialog.locator("button.btn").last.click()
+        page.wait_for_function("!document.querySelector('.confirmation-layer')")
+        assert info["posts"][-1] == ("reply/approve", {"summon_id": "801", "approval_token": "revision2",
+                                                        "edited": "First version"})
+        assert not info["errors"]

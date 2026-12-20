@@ -109,6 +109,7 @@
   .xi-check.unknown strong {color:var(--warning)}
   .xi-actions {margin-block-start:14px}
   .xi-actions button {min-height:44px}
+  .xi-issues {display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-block-start:12px;font-size:.87rem}
   .xi-deny {background:var(--danger-subtle)}
   .xs-conv .notice {margin-block:10px;flex-wrap:wrap}
   @media(max-width:600px) {
@@ -1065,26 +1066,26 @@
         <div class="xi-actions" x-show="!c.writing">
             <button class="btn btn-primary xi-post"
                     x-show="c.can_approve && (!c.final_safety || (c.edited !== undefined && c.edited !== c.reply))" x-cloak
-                    :disabled="!!convBusy || !canPostReply(c) || !!c.issue || (!!c.duplicate && (!c.edited || c.edited.trim() === c.reply))"
+                    :disabled="!!convBusy || !canPostReply(c) || !!c.declining || (!!c.duplicate && (!c.edited || c.edited.trim() === c.reply))"
                     @click="convAction('approve', c)">{{ t('x_studio.xi_post') }}</button>
             <button type="button" class="btn btn-danger xi-post"
                     x-show="c.can_approve && c.final_safety && (c.edited === undefined || c.edited === c.reply)" x-cloak
-                    :disabled="!!convBusy" @click="convAction('approve', c, true)">{{ t('x_studio.post_anyway') }}</button>
-            <select class="form-select" style="width:auto;max-width:100%" x-show="!c.escalation && c.status === 'awaiting_approval'" x-cloak
-                    x-model="c.issue" :disabled="!!convBusy" aria-label="{{ t('x_studio.issue_optional') }}">
-              <option value="">{{ t('x_studio.issue_optional') }}</option>
-              {% for issue in ['language', 'tone', 'facts'] %}
-              <option value="{{ issue }}">{{ t('x_studio.issue_' + issue) }}</option>
-              {% endfor %}
-            </select>
-            <button class="btn xi-deny"
-                    x-show="!c.escalation && c.status === 'awaiting_approval'" x-cloak
-                    :disabled="!!convBusy"
-                    @click="convAction('deny', c)">{{ t('x_studio.xi_deny') }}</button>
+                    :disabled="!!convBusy || !!c.declining || !!c.duplicate" @click="convAction('approve', c, true)">{{ t('x_studio.post_anyway') }}</button>
             <button class="btn btn-secondary xi-again"
                     x-show="c.can_retry" x-cloak
                     :disabled="!!convBusy"
                     @click="convAction('retry', c)">{{ t('x_studio.xi_again') }}</button>
+            <button class="btn xi-deny" type="button"
+                    x-show="c.can_deny ?? (!c.escalation && c.status === 'awaiting_approval')" x-cloak
+                    :aria-expanded="!!c.declining" :disabled="!!convBusy"
+                    @click="c.declining = !c.declining">{{ t('x_studio.xi_deny') }}</button>
+        </div>
+        <div class="xi-issues" x-show="c.declining" x-cloak role="group" aria-label="{{ t('x_studio.xi_wrong') }}">
+          <strong>{{ t('x_studio.xi_wrong') }}</strong>
+          {% for issue in ['language', 'tone', 'facts', ''] %}
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="!!convBusy"
+                  @click="declineReply(c,'{{ issue }}')">{{ t('x_studio.issue_' + issue if issue else 'x_studio.xi_skip') }}</button>
+          {% endfor %}
         </div>
         <div x-show="c.historyOpen" x-cloak>
           <p class="xs-reason" x-show="c.historyError" translate="no" :dir="textDir(c.historyError)" x-text="c.historyError" role="alert" x-cloak></p>
