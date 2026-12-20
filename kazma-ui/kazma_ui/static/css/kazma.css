@@ -21,6 +21,10 @@
    polish on top. Identity: royal #3b82f6 · sky #38bdf8 · deep blue-black.
    See docs/plans/UI_MOBILE_OVERHAUL_HANDOFF.md §5 (P1). */
 :root {
+  --menu-ice: #bae6fd;
+  --menu-ice-ink: #d9f1ff;
+  --menu-on-ice: #0c243e;
+  --menu-chat-ink: #6ee7bc;
   --x-hero-start: #102446;
   --x-hero-end: #193f85;
   --x-hero-text: #fff;
@@ -5551,6 +5555,10 @@ details.kazma-working > summary {
    unification). text-secondary/tertiary/muted are intentionally dark
    (P0 contrast fix) — do NOT lighten them or Light body text goes pale. */
 [data-theme="light"] {
+  --menu-ice: #a3dbfa;
+  --menu-on-ice: #09273c;
+  --menu-ice-ink: #075985;
+  --menu-chat-ink: #056348;
   /* Surfaces: the wall is a pale ice blue, a card is white above it
      (overlays follow the card, the chrome the wall); the well is below
      the wall. */
@@ -9846,4 +9854,26 @@ html[data-person-colours="on"] .message-assistant > .message-content > .message-
   .app-layout:has(.xs-wrap) .page-header.shell-header .header-title { margin-inline-start:10px; }
   .xr-sheet .xr-group > summary { gap:8px; }
   .xr-sheet .xr-group > summary > bdi { font-size:.78rem; }
+}
+
+/* Each view keeps its own ink even when the chosen accent is green. */
+.sidebar .shell-views [data-view=pages], .sidebar .nav-group-toggle .nav-section-title,
+.sidebar .nav-link .nav-icon { color:var(--accent-light); }
+.sidebar .shell-views [data-view=chats], .sidebar .session-section-label,
+.sidebar .sessions-heading, .sidebar .session-item.pinned .session-title { color:var(--menu-chat-ink); }
+.sidebar .shell-views [data-view=settings], .sidebar .settings-nav .nav-group-toggle,
+.sidebar .settings-nav .settings-area-label, .sidebar .settings-tab-icon { color:var(--menu-ice-ink); }
+.sidebar .shell-views button[aria-selected=true], .sidebar .nav-links .nav-link.active {
+  color:var(--on-accent); background:var(--accent); font-weight:750;
+}
+.sidebar .shell-views [data-view=chats][aria-selected=true], .sidebar .chat-sidebar .session-item.active {
+  color:var(--on-success); background:var(--success); font-weight:750;
+}
+.sidebar .shell-views [data-view=settings][aria-selected=true], .sidebar .settings-nav .settings-tab.active {
+  color:var(--menu-on-ice); background:var(--menu-ice); font-weight:750;
+}
+.sidebar .nav-links .nav-link.active :is(.nav-icon,.nav-label,.nav-kbd),
+.sidebar .settings-nav .settings-tab.active .settings-tab-icon,
+.sidebar .chat-sidebar .session-item.active :is(.session-title,.session-info,.session-more,.session-meta,.session-act-btn) {
+  color:inherit; font-weight:inherit;
 }
