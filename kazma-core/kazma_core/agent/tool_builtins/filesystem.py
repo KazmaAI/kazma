@@ -777,7 +777,10 @@ def register_filesystem_tools(registry: Any) -> None:
         # Workspace scoping FIRST — block sends outside workspace
         # (fail-closed); "not found" about an out-of-scope path told the
         # model which files exist there.
-        p, scope_err = await resolve_in_scope(file_path, "file sends")
+        from kazma_core.safety.file_task import input_path
+
+        verified = input_path(file_path, send=True)
+        p, scope_err = (verified, None) if verified else await resolve_in_scope(file_path, "file sends")
         if scope_err:
             raise RefusedBeforeEffect(scope_err)
         if not p.exists():

@@ -218,6 +218,9 @@ async def stop_task_and_children(
     """Stop *thread_id*'s runtime task, bump ``stop_gen``, cancel every child run,
     and settle open gates. Safe no-op when the runtime switch is off."""
     tid = str(thread_id or "").strip()
+    from kazma_core.safety import file_task
+
+    file_task.revoke(tid)
     if not tid or not await asyncio.to_thread(task_runtime_config.task_runtime_enabled):
         return {"stopped": False, "stop_gen": 0, "children_cancelled": []}
 

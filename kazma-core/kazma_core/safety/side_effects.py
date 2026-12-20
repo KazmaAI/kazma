@@ -533,7 +533,7 @@ REACH: dict[str, Reach] = {
     "document_index": Reach.LOCAL, "document_redact": Reach.LOCAL, "export_session": Reach.LOCAL,
     "generate_image": Reach.LOCAL, "generate_markdown_doc": Reach.LOCAL, "generate_pptx": Reach.LOCAL,
     "generate_ui_mockup": Reach.LOCAL, "ocr_document": Reach.LOCAL, "pdf_fill_form": Reach.LOCAL,
-    "pdf_merge": Reach.LOCAL, "pdf_redact": Reach.LOCAL, "pdf_split": Reach.LOCAL,
+    "pdf_merge": Reach.LOCAL, "pdf_redact": Reach.LOCAL, "pdf_optimize": Reach.LOCAL, "pdf_split": Reach.LOCAL,
     "read_url_to_file": Reach.LOCAL, "run_research_pipeline": Reach.LOCAL,
     "summarize_research_file": Reach.LOCAL, "synthesize_from_digests": Reach.LOCAL,
     # this machine's repository and vault

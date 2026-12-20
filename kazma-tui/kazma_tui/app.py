@@ -541,6 +541,24 @@ class KazmaTUI(App[None]):
             isinstance(note, dict) and set(note) == {"code"} and note.get("code") in plain for note in notes
         )
 
+    @staticmethod
+    def _single_call_shown(item: dict) -> bool:
+        """A registry card repeats a single call under tools. Never discard extra facts."""
+        import json
+
+        tools = item.get("tools", [])
+        if not isinstance(tools, list) or len(tools) > 1:
+            return False
+        if not tools:
+            return True
+        call = tools[0]
+        return (
+            isinstance(call, dict) and set(call) <= {"id", "name", "args"}
+            and call.get("name") == item.get("tool_name")
+            and isinstance(call.get("args"), dict)
+            and json.dumps(call["args"], sort_keys=True) == json.dumps(item.get("arguments"), sort_keys=True)
+        )
+
     def _own_read(self, item: dict) -> bool:
         """Only the named simple read that paused this terminal's live turn."""
         chat = next(iter(self.screen_stack[0].query(ChatPanel)), None)
@@ -551,7 +569,8 @@ class KazmaTUI(App[None]):
             and turn.gate == item.get("interrupt_id") == self._gate_key(item)
             and isinstance(item.get("arguments"), dict)
             and item.get("mechanism") == "graph" and item.get("kind") == "security"
-            and not any(item.get(k) for k in ("items", "tools", "effect_card", "always_ask", "asker"))
+            and self._single_call_shown(item)
+            and not any(item.get(k) for k in ("items", "effect_card", "always_ask", "asker", "truncated"))
             and self._only_floor_reasons(item.get("card_notes"))
             and hitl.get_tool_tier(item.get("tool_name", "")) == "read"
             and self._pending_now(item)

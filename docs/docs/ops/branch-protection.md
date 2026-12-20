@@ -37,6 +37,7 @@ checks for `.github/workflows/ci.yml`:
 | `Unified turn lifecycle (GATE)` | the chat turn in real browsers: approvals, reloads, watchers, chunked delivery |
 | `Playwright smoke` | the plan and all selected browser shards. Full runs cover every browser file outside Unified turn lifecycle in eight shards |
 | `Windows selector-loop subset` | the Windows event-loop rules (§23) |
+| `SonarCloud has no new issues` | Require the SonarCloud app's successful analysis on the PR head within 20 minutes |
 | `Compile Check` | `py_compile` over every `.py` |
 | `Every module imports on its own` | each product module imported alone, in a fresh interpreter (`scripts/check_fresh_imports.py`) |
 | `JS Syntax Check` | `node --check` over the static JS |
@@ -70,6 +71,12 @@ them failed, was cancelled or was skipped (`tests/test_ci_shards.py`).
 out (`tests/test_postgres_suite.py`).
 
 ### Pull requests, the queue and main
+
+Require the CI job above only after it lands, passes on a real pull request
+and a failed analysis is confirmed to block it. SonarCloud Code Analysis
+itself reports on queued commits after merge. Requiring that check directly
+would stall the queue. The CI job acknowledges the earlier PR check on
+merge groups and runs only for PRs and merge groups.
 
 Preview the PR plan with `python scripts/prepush.py --list`. CI includes every
 nearby test, even those beyond the local time budget, plus source and register

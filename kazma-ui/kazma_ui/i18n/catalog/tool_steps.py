@@ -150,6 +150,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "chat.step.document_cancel": {"en": "Stopped a document's processing", "ar": "أوقف معالجة مستند"},
     "chat.step.pdf_info": {"en": "Looked at a PDF", "ar": "اطّلع على ملف PDF"},
     "chat.step.pdf_merge": {"en": "Merged PDFs", "ar": "دمج ملفات PDF"},
+    "chat.step.pdf_optimize": {"en": "Prepare a smaller PDF for print", "ar": "جهّز نسخة PDF أصغر للطباعة"},
     "chat.step.pdf_split": {"en": "Split a PDF", "ar": "قسّم ملف PDF"},
     "chat.step.pdf_fill_form": {"en": "Filled in a PDF form", "ar": "عبّأ نموذج PDF"},
     "chat.step.pdf_redact": {"en": "Redacted a PDF", "ar": "حجب نصوصًا في ملف PDF"},

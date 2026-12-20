@@ -452,6 +452,12 @@ def host_exec_banned_by_install(*, strict: bool = False) -> bool:
     return _production_or_multi_user_read() if strict else _production_or_multi_user()
 
 
+def localize_jail_note(note: str, lang: str) -> str:
+    if lang == "ar" and note == "This runs in Docker after Approve (no network).":
+        return "يُنفّذ هذا في Docker بعد الموافقة (بلا اتصال بالشبكة)."
+    return note
+
+
 def jail_note_for_tool(tool: str) -> str:
     """One line for HITL cards: Docker vs host. Empty for non-exec tools."""
     name = (tool or "").strip()
@@ -1039,6 +1045,7 @@ async def _run_docker_jail(code_file: Path, tmp_dir: str, timeout: int, *, netwo
 #: "isolated mode (no site-packages)" the venv's packages contradict, and
 #: said nothing of the output cut at 4,000 characters).
 PYTHON_EXEC_DESCRIPTION = (
+    "The container cannot see host files or chat attachments. Use native document tools for those. "
     "Execute Python code in a sandboxed subprocess. Returns the exit code, stdout and stderr. "
     f"timeout: default {DEFAULT_TIMEOUT} s, at most {MAX_TIMEOUT} s. Memory: {MEMORY_LIMIT_MB} MB. "
     f"Output past {MAX_OUTPUT_CHARS:,} characters is cut and marked [truncated]. "

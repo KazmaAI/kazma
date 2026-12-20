@@ -234,6 +234,8 @@ def _persist_attachment(attachment: Attachment) -> str:
     # character): the path is read back from the stub.
     base = file_label(attachment.filename) if attachment.filename else f"{attachment.kind}_{digest[:8]}"
     dest = folder / f"{Path(base).stem}_{digest[:12]}{Path(base).suffix}"
+    if dest.is_symlink() or dest.resolve().parent != folder.resolve():
+        raise ValueError("Attachment destination changed")
     if not dest.is_file():
         atomic_write_bytes(dest, data)
     return str(dest.resolve())
@@ -320,6 +322,7 @@ def build_user_content(
     text: str,
     attachments: list[Attachment] | None,
     vision_capable: bool | None = None,
+    *, received: list | None = None,
 ) -> str | list[dict[str, Any]]:
     """Build the OpenAI ``content`` for a user turn.
 
@@ -420,6 +423,8 @@ def build_user_content(
             if data is not None:
                 try:
                     path = _persist_attachment(att)
+                    if received is not None and data:
+                        received.append((path, att.filename or Path(path).name, hashlib.sha256(data).hexdigest()))
                     # ── Auto-parse document attachments ──────────────
                     # For document types (PDF, DOCX, XLSX, PPTX, CSV), extract
                     # text immediately so the agent sees the content in the
