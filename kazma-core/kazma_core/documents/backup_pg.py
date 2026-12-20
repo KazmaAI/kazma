@@ -638,6 +638,10 @@ def restore_pg_document_backup(
         return _restore_owned(claim, source, manifest, restore, replace_document_tables=replace_document_tables)
 
 
+class ReplacementNeedsReview(RuntimeError):
+    """An interrupted replacement cannot safely resume without an operator."""
+
+
 class RestoreTargetBusy(RuntimeError):
     """Another restore holds the target: nothing was changed."""
 
@@ -979,8 +983,17 @@ def _recover(claim: _Claim, earlier: dict[str, Any]) -> None:
                            f"Check the database and staging files for {claim.journal.path.name}. Nothing was changed.")
     if earlier.get("phase") == "replacing":
         expected = earlier.get("replace_oids")
+        current = _document_tables(claim)
+        # The first journal precedes even the identity read. No DROP can
+        # start until the second write. Only resume an unrecorded set if
+        # there is literally nothing to replace, never by adopting names.
+        if ("replace_oids" in earlier and expected is None and not current
+                and _root_state(claim.root) != "occupied"):
+            earlier = dict(earlier, replace_oids={})
+            claim.journal.write(earlier)
+            expected = {}
         if (not isinstance(expected, dict) or any(type(v) is not int or v <= 0 for v in expected.values())
-                or _document_tables(claim) != expected):
+                or current != expected):
             raise _replacement_conflict(claim)
         claim.pending = earlier
         return
@@ -1004,10 +1017,16 @@ def _recover(claim: _Claim, earlier: dict[str, Any]) -> None:
         claim.journal.remove()
 
 
-def _replacement_conflict(claim: _Claim) -> RuntimeError:
-    return RuntimeError(f"Pending document replacement: check database and table identities against "
-                        f"{claim.journal.path.name}, the backup and the winning storage root. "
-                        "Resolve by hand before retrying. No tables were replaced by this attempt.")
+def _replacement_conflict(claim: _Claim) -> ReplacementNeedsReview:
+    return ReplacementNeedsReview(
+        f"Pending document replacement. Stop writers and restores. Preserve {claim.journal.path.name}, "
+        "the database and all storage roots. Resolve by hand: check database and table identities "
+        "(public table OIDs), backup ID and files against the journal and the whole-database dump. "
+        "Keep any winning restore. If uncertain, leave the journal in place and use a fresh database "
+        "and empty root. Only for a verified original dump or an empty target, archive the pending "
+        "journal outside the root, verify the coordinated backup and retry with --replace-document-tables. "
+        "This attempt replaced no tables. An earlier drop may have committed."
+    )
 
 
 def _replace_tables(claim: _Claim, backup_id: str) -> list[str]:

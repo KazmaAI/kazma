@@ -464,10 +464,26 @@ document rows back over the coordinated copy.
 
 Before replacement the journal beside the storage root records the target
 database, backup and document table identities (OIDs). An interrupted retry
-refuses changed or unproven identities. Stop writers and compare the journal
-with the database, public table OIDs and every restore's storage root.
-Preserve the winning restore and its files. Resolve ownership by hand before
-retiring the journal. A committed drop cannot be undone by a failed restore.
+refuses changed or unproven identities. An exact recorded set can resume.
+If the first identity read never finished, automatic recovery requires both
+an empty document table set and an empty or absent storage root.
+
+On exit 4 (`ReplacementNeedsReview`), resolve ownership by hand.
+
+1. Stop writers and other restores. Preserve the database, the journal beside
+   the root and all candidate storage roots, including staging files.
+2. Match the database identity and backup ID to the journal and backup manifest.
+   Compare `replace_oids` to the live public tables using
+   `SELECT relname, oid FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r','p');`.
+   Use the original restore inventory and file checksums to identify the dump
+   and any winning restore. Names alone prove nothing.
+3. Keep the winner and its files. If uncertain, leave the journal in place.
+   Restore the whole-database dump into a fresh database with a new empty
+   storage root. A committed drop cannot be undone by a failed restore.
+4. Only with a verified original dump or an empty document target and an
+   empty root, archive the pending journal outside the root. Run
+   `scripts/document_pg_backup.py verify BACKUP`, then repeat the coordinated
+   restore with the verified target and `--replace-document-tables`.
 To start over, restore the whole dump to a fresh target first.
 
 Compose example: `docker-compose.postgres.yml`.

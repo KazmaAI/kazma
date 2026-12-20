@@ -93,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     load_env_files()
 
     from kazma_core.documents.backup_pg import (
+        ReplacementNeedsReview,
         RestoreTargetBusy,
         perform_pg_document_backup,
         restore_pg_document_backup,
@@ -132,6 +133,18 @@ def main(argv: list[str] | None = None) -> int:
             replace_document_tables=args.replace_document_tables,
             accept_unproven_inventory=args.accept_unproven_inventory,
         )
+    except ReplacementNeedsReview as exc:
+        print(str(exc), file=sys.stderr)
+        print(
+            "أوقف عمليات الكتابة والاستعادة. احتفظ بالسجل وقاعدة البيانات وجميع مجلدات التخزين. "
+            "طابق هوية قاعدة البيانات ومعرّفات الجداول العامة ومعرّف النسخة والملفات مع السجل والنسخة الكاملة. "
+            "احتفظ بالاستعادة الناجحة. عند الشك اترك السجل واستخدم قاعدة جديدة ومجلدًا فارغًا. "
+            "فقط إذا كان الهدف فارغًا أو تأكدت من أنه النسخة الأصلية ومجلده فارغ، انقل السجل إلى الأرشيف "
+            "خارج المجلد وتحقق من نسخة المستندات ثم أعد المحاولة مع --replace-document-tables. "
+            "لم تستبدل هذه المحاولة أي جدول، لكن قد تكون محاولة سابقة حذفت الجداول.",
+            file=sys.stderr,
+        )
+        return 4
     except RestoreTargetBusy as exc:
         # Another restore holds the target: nothing was changed; run it again when that one is done.
         print(str(exc), file=sys.stderr)

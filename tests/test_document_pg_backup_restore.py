@@ -687,7 +687,14 @@ def test_repeat_same_arguments(tmp_path, databases, monkeypatch, cut):
         with pytest.raises(RuntimeError, match="lost its hold"):
             run("first")
     assert winner and winner == backup_pg._document_tables(target)
-    with pytest.raises(RuntimeError, match="check.*identities"):
+    journal = backup_pg._root_journal(tmp_path / "first")
+    saved = journal.read_bytes()
+    files = {p: p.read_bytes() for p in (tmp_path / "winner").rglob("*") if p.is_file()}
+    assert files
+    with pytest.raises(backup_pg.ReplacementNeedsReview, match="check.*identities") as refusal:
         run("first")
+    assert journal.name in str(refusal.value) and "--replace-document-tables" in str(refusal.value)
+    assert journal.read_bytes() == saved
+    assert files == {p: p.read_bytes() for p in (tmp_path / "winner").rglob("*") if p.is_file()}
     assert winner == backup_pg._document_tables(target)
     assert _tables_and_rows(target) == report["table_counts"]

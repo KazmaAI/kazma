@@ -314,6 +314,44 @@ def test_pending_replacement_never_adopts_other_tables(tmp_path, monkeypatch, ph
     claim = SimpleNamespace(identity="db", journal=journal)
     monkeypatch.setattr(backup_pg, "_document_tables", lambda _: {"documents": 20})
     monkeypatch.setattr(backup_pg, "_undo", lambda *_: pytest.fail("must stop before undo"))
-    with pytest.raises(RuntimeError, match="table identities"):
+    with pytest.raises(backup_pg.ReplacementNeedsReview, match="table identities"):
         backup_pg._recover(claim, {"database": "db", "phase": phase, "replace_oids": proof,
                                    "replacement": True})
+
+
+def test_first_inventory_only_resumes_into_an_empty_target(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    root = tmp_path / "target"
+    root.mkdir()
+    journal = backup_pg._Journal(backup_pg._root_journal(root))
+    record = {"run": "probe", "database": "db", "phase": "replacing",
+              "backup_id": "backup", "replace_oids": None}
+    journal.write(record)
+    claim = SimpleNamespace(identity="db", journal=journal, root=root, pending=None)
+    monkeypatch.setattr(backup_pg, "_document_tables", lambda _: {})
+    other = root / "independent"
+    other.write_bytes(b"leave alone")
+    with pytest.raises(backup_pg.ReplacementNeedsReview):
+        backup_pg._recover(claim, journal.read())
+    assert other.read_bytes() == b"leave alone" and journal.read() == record
+    other.unlink()
+    backup_pg._recover(claim, journal.read())
+    assert claim.pending == journal.read() == dict(record, replace_oids={})
+
+
+def test_review_exit_code_and_operator_steps(monkeypatch, capsys, tmp_path):
+    from kazma_core import env_files
+    from scripts import document_pg_backup
+
+    def refuse(*args, **kwargs):
+        raise backup_pg._replacement_conflict(backup_pg._Claim("stand-in", tmp_path / "root"))
+
+    monkeypatch.setattr(env_files, "load_env_files", lambda: None)
+    monkeypatch.setattr(backup_pg, "restore_pg_document_backup", refuse)
+    code = document_pg_backup.main(["restore", "backup", "--target-url", "stand-in",
+                                    "--storage-root", "root", "--replace-document-tables"])
+    assert code == 4
+    message = capsys.readouterr().err
+    for word in ("Stop writers", "أوقف عمليات الكتابة", "OIDs", "backup ID", "winning restore", "archive", "--replace-document-tables"):
+        assert word in message
