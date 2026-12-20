@@ -258,7 +258,13 @@ def dispatch_hold(record: Any, *, automatic: bool) -> str:
     unrestricted = bool(authorization and authorization.get("unrestricted") and decision.get("unrestricted"))
     if automatic and decision.get("unrestricted") and not unrestricted:
         return REASONS["verification"]
-    engaged = override and engages_record(record, unrestricted=unrestricted, trusted=cfg.is_trusted_summoner(record.summoner))
+    from kazma_core.x_api.limits import listed
+
+    facts = recipient_facts(record)
+    trusted = listed(cfg, getattr(record, "summoner", ""), facts)
+    if facts.get("trusted_reply") and not trusted:
+        return REASONS["audience_filter"]
+    engaged = override and engages_record(record, unrestricted=unrestricted, trusted=trusted)
     reason = reply_hold(recipient_facts(record), automatic=automatic, engaged=engaged)
     if reason or not automatic:
         return reason

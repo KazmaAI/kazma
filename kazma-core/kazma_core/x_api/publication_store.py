@@ -239,7 +239,7 @@ class _PublicationStore:
             pair = (float(row["at"]), row["state"] != "published")
             posts.append(pair)
             info = json.loads(row["metadata"])
-            if info.get("summon_id"):
+            if info.get("summon_id") and not info.get("trusted_reply"):
                 replies.append(pair)
                 if person and info.get("reply_target") == person.lstrip("@").lower():
                     people.append(pair)
@@ -398,6 +398,15 @@ class _PublicationStore:
                             "state IN ('awaiting_approval', 'scheduled', 'deferred', 'sending', 'outcome_unknown', 'published')",
                             (tenant_id, account_id, exclude)).fetchall()
         prior = [(float(r["at"]), json.loads(r["metadata"])) for r in rows if r["at"] is not None and json.loads(r["metadata"]).get("summon_id")]
+        if not metadata.get("trusted_reply"):
+            _PublicationStore._ordinary_reply_limits(metadata, prior, limits, due_at)
+        # Check every interaction, including trusted replies in either direction.
+        if any(str(meta["summon_id"]) == str(metadata["summon_id"]) for _, meta in prior):
+            raise PublicationPolicyError("This interaction already has a reserved, possible or confirmed reply.")
+
+    @staticmethod
+    def _ordinary_reply_limits(metadata: dict, prior: list, limits: dict, due_at: float) -> None:
+        prior = [(at, meta) for at, meta in prior if not meta.get("trusted_reply")]
         for field, label, applicable in (("daily", "Daily reply", prior),
                                          ("target", "Reply target", [(at, meta) for at, meta in prior if meta.get("reply_target") == metadata.get("reply_target")])):
             cap = limits.get(field, 0)
@@ -415,8 +424,6 @@ class _PublicationStore:
         if cooldown and metadata.get("reply_conversation") and not metadata.get("operator_summon"):
             if any(meta.get("reply_conversation") == metadata["reply_conversation"] and abs(at - due_at) < cooldown for at, meta in prior):
                 raise PublicationPolicyError("Reply conversation cooldown includes a reserved or possibly sent reply.")
-        if any(str(meta["summon_id"]) == str(metadata["summon_id"]) for _, meta in prior):
-            raise PublicationPolicyError("This interaction already has a reserved, possible or confirmed reply.")
 
     def recent_publications(self, *, tenant_id: str, account_id: str) -> list[str]:
         """Only confirmed originals and replies with a local receipt for this account."""
@@ -691,7 +698,9 @@ class _PublicationStore:
                 metadata = json.loads(row["metadata"])
                 if metadata.get("summon_id"):
                     continue
-                metadata.update(summon_id=source["summon_id"], reply_target=source["target_handle"], reply_conversation=source["parent_id"])
+                facts = json.loads(source.get("recipient_json") or "{}")
+                metadata.update(summon_id=source["summon_id"], reply_target=source.get("summoner") or source["target_handle"],
+                                trusted_reply=bool(facts.get("trusted_reply")), reply_conversation=source["parent_id"])
                 conn.execute("UPDATE x_operations SET metadata = ? WHERE id = ?", (json.dumps(metadata), row["id"]))
 
     def due(self, *, now: float | None = None, limit: int = 100) -> list[dict[str, Any]]:

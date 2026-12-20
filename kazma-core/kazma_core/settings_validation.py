@@ -36,6 +36,10 @@ def base_key(key: str) -> str:
     return key
 
 
+def _x_observed_ids(_value: Any) -> Any:
+    raise SettingRejected("X account identities come only from received mentions.")
+
+
 def _x_limits(value: Any) -> dict[str, int]:
     from kazma_core.x_api.limits import LEGACY, ranges
 
@@ -725,6 +729,7 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
     from kazma_core.swarm.task_store import TASK_RETENTION_KEY
 
     return {
+        "connectors.x.reply.summoner_ids": (_x_observed_ids, "connectors"),
         "connectors.x.reply.confirmed_limits": (_x_limits, "connectors"),
         "connectors.x.entitlements": (_x_entitlements, "connectors"),
         CAPABILITIES_KEY: (_x_capabilities, "connectors"),

@@ -281,9 +281,12 @@ def _reserve(cfg: XConfig, *, text: str, reply_to_id: str, due_at: float,
         override = active_override() is not None
         metadata.update(thread_person=rec.recipient.get("recipient"),
                         thread_root=(rec.decision.get("summon_context") or {}).get("conversation_id"))
-        metadata.update(reply_target=rec.summoner.lstrip('@').lower(),
+        from kazma_core.x_api.limits import listed
+
+        trusted = bool(rec.recipient.get("trusted_reply") and listed(get_reply_config(), rec.summoner, rec.recipient))
+        metadata.update(reply_target=rec.summoner.lstrip('@').lower(), trusted_reply=trusted,
                         reply_conversation="" if override else rec.parent_id,
-                        operator_summon=get_reply_config().is_trusted_summoner(rec.summoner))
+                        operator_summon=trusted)
         # Released by the owner's override, as the stored row says: the hold it waived.
         released = rec.decision.get("owner_override")
         if isinstance(released, dict) and released.get("waived") and not metadata.get("approval_actor"):

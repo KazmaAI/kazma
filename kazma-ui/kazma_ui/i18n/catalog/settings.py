@@ -123,6 +123,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.xt.hold.hours": {"en": "Quiet hours or blackout", "ar": "ساعات الهدوء أو فترة الحظر"},
     "settings.xt.hold.subject": {"en": "Review subject permissions", "ar": "راجع أذونات الموضوع"},
     "settings.xt.hold.paused": {"en": "Subject paused", "ar": "الموضوع متوقف مؤقتًا"},
+    "settings.xt.hold.unlisted": {"en": "Only trusted people can receive more replies within this 24-hour limit.", "ar": "بعد بلوغ حد آخر 24 ساعة، تقتصر الردود الإضافية على الموثوقين."},
     "settings.xt.hold.daily": {"en": "Daily reply limit reached", "ar": "بلغت حد الردود اليومي"},
     "settings.xt.hold.posts": {"en": "Posting limit reached", "ar": "بلغت حد النشر"},
     "settings.xt.hold.reads": {"en": "Daily read limit reached", "ar": "بلغت حد القراءة اليومي"},
@@ -6603,6 +6604,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.xt.trusted_ph": {
         "ar": "حسابك, شريكك",
         "en": "yourhandle, cohost",
+    },
+    "settings.xt.trusted_limits": {
+        "en": "These people have no reply limits and use none of the places for others. Account post limits and safety checks still apply. Names are matched to X account IDs.",
+        "ar": "لا تسري حدود الردود على هؤلاء الأشخاص ولا تُحسب ردودهم من حصة الآخرين. تبقى حدود النشر وفحوص السلامة سارية. تُطابق الأسماء مع أرقام حسابات X.",
+    },
+    "settings.xt.trusted_changed": {
+        "en": "These names no longer match their X account IDs. They have no special access.",
+        "ar": "لم تعد هذه الأسماء تطابق أرقام حساباتها على X. لا تتمتع بأي امتياز.",
     },
     "settings.xt.trusted_hint": {
         "ar": "مفصولة بفواصل. الفراغ يعني لا أحد — خطأ في الإعداد يجب ألا يفتح الحساب للجميع.",

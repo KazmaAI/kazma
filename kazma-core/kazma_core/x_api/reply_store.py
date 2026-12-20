@@ -907,7 +907,7 @@ class XReplyStore:
             try:
                 row = conn.execute(
                     "SELECT COUNT(*) AS n FROM x_replies "
-                    "WHERE status = ? AND updated_at >= ? AND tenant_id = ?",
+                    "WHERE status = ? AND COALESCE(json_extract(recipient_json, '$.trusted_reply'),0)=0 AND updated_at >= ? AND tenant_id = ?",
                     (STATUS_POSTED, float(epoch), x_tenant_id()),
                 ).fetchone()
                 return int(row["n"] if row else 0)
@@ -939,7 +939,7 @@ class XReplyStore:
             try:
                 row = conn.execute(
                     "SELECT COUNT(*) AS n FROM x_replies "
-                    "WHERE status = ? AND summoner = ? AND updated_at >= ? AND tenant_id = ?",
+                    "WHERE status = ? AND COALESCE(json_extract(recipient_json, '$.trusted_reply'),0)=0 AND summoner = ? AND updated_at >= ? AND tenant_id = ?",
                     (STATUS_POSTED, (handle or "").lstrip("@").lower(), float(epoch), x_tenant_id()),
                 ).fetchone()
                 return int(row["n"] if row else 0)
@@ -955,7 +955,7 @@ class XReplyStore:
             conn = self._connect()
             try:
                 return conn.execute(
-                    "SELECT 1 FROM x_replies WHERE tenant_id=? AND status=? "
+                    "SELECT 1 FROM x_replies WHERE tenant_id=? AND status=? AND COALESCE(json_extract(recipient_json, '$.trusted_reply'),0)=0 "
                     "AND json_extract(recipient_json,'$.recipient')=? "
                     "AND json_extract(decision_json,'$.summon_context.conversation_id')=? LIMIT 1 OFFSET 4",
                     (x_tenant_id(), STATUS_POSTED, recipient, conversation),
@@ -970,7 +970,7 @@ class XReplyStore:
             try:
                 row = conn.execute(
                     "SELECT MAX(updated_at) AS t FROM x_replies "
-                    "WHERE status = ? AND parent_id = ? AND tenant_id = ?",
+                    "WHERE status = ? AND COALESCE(json_extract(recipient_json, '$.trusted_reply'),0)=0 AND parent_id = ? AND tenant_id = ?",
                     (STATUS_POSTED, str(parent_id), x_tenant_id()),
                 ).fetchone()
                 return float(row["t"] or 0.0) if row else 0.0

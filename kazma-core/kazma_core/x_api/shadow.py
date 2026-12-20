@@ -160,6 +160,10 @@ async def evaluate_case(case: dict[str, Any], *, isolated_root: Path) -> dict[st
         facts = summon.get("recipient_facts") or {}
         if not isinstance(facts, dict):
             raise ValueError("Invalid recipient facts.")
+        # Mirror inbound identity observation only inside the isolated replay.
+        from kazma_core.x_api.limits import listed
+
+        await asyncio.to_thread(listed, cfg, str(summon.get("author", "")), facts, observe=True)
         result = await handle_summon(
             summon_id=summon["id"], parent_id=context.source_id, parent_text=context.text,
             parent_handle=context.author_handle, summoner=str(summon.get("author", "")),

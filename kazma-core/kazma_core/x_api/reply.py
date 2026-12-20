@@ -215,6 +215,7 @@ async def _rail_error(
     target_followers: int | None,
     summoner: str = "",
     trusted: bool = False,
+    exempt: bool = False,
     override: bool = False,
 ) -> str | None:
     """Return a refusal reason, or None when every cap passes.
@@ -239,21 +240,21 @@ async def _rail_error(
 
     reasons = []
     account = await asyncio.to_thread(get_x_config)
-    room = (await asyncio.to_thread(capacity, cfg, account, summoner)
+    room = (await asyncio.to_thread(capacity, cfg, account, summoner, exempt=exempt)
             if getattr(account, "account_id", "") else {})
-    if (room and room["daily"]["next"]) or (cfg.max_replies_per_day and (
+    if not exempt and ((room and room["daily"]["next"]) or (cfg.max_replies_per_day and (
         await asyncio.to_thread(store.posted_since, now - 86400)
-    ) >= cfg.max_replies_per_day):
+    ) >= cfg.max_replies_per_day)):
         reasons.append(f"[x.daily] daily auto-reply cap reached ({cfg.max_replies_per_day})")
     cap = cfg.max_replies_per_target_per_day
-    if cap and summoner:
+    if cap and summoner and not exempt:
         n = await asyncio.to_thread(store.posted_to_summoner_since, summoner, now - 86400)
         if n >= cap or (room and room["person"]["next"]):
             reasons.append(f"[x.person] already replied to @{summoner} {max(n, room.get('person', {}).get('used', 0))}x today (cap {cap})")
     for code, label in (("posts", "Daily"), ("monthly", "Monthly")):
         if room and room[code]["next"]:
             reasons.append(f"[x.{code}] {label} cap reached ({room[code]['limit']})")
-    if reasons or override:
+    if reasons or override or exempt:
         return " · ".join(reasons) or None
     operator = trusted or cfg.is_trusted_summoner(summoner)
 
@@ -1274,6 +1275,13 @@ async def handle_summon(
     from kazma_core.x_api.reply_store import get_reply_store
 
     store = get_reply_store()
+    from kazma_core.x_api.limits import listed
+
+    exempt = await asyncio.to_thread(listed, cfg, summoner, recipient_facts or {})
+    if recipient_facts:
+        recipient_facts = dict(recipient_facts, trusted_reply=exempt)
+        if not exempt and cfg.is_trusted_summoner(summoner):
+            cfg = replace(cfg, summoners=tuple(h for h in cfg.summoners if h != summoner.lower().lstrip("@")))
     conv_id = (conversation_id or "").strip()
     from kazma_core.x_api.thread_policy import thread_authority
 
@@ -1554,6 +1562,7 @@ async def _handle_summon_claimed(
         target_followers=target_followers,
         summoner=summoner,
         trusted=trusted,
+        exempt=bool((summon_context or {}).get("recipient_facts", {}).get("trusted_reply")),
         override=override,
     )
     if rail:
@@ -1822,7 +1831,7 @@ async def _handle_summon_claimed(
     if await asyncio.to_thread(publications.duplicate_post, draft, summon_id):
         mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["duplicate_reply"])
     facts = (summon_context or {}).get("recipient_facts") or {}
-    if mode == MODE_AUTO and await asyncio.to_thread(
+    if mode == MODE_AUTO and not facts.get("trusted_reply") and await asyncio.to_thread(
             store.thread_limit, facts.get("recipient"), (summon_context or {}).get("conversation_id")):
         mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["thread_limit"])
     decision = {**audit, "unrestricted": unrestricted, "routing": routing, "checks": list(check_data), "context": context.to_dict(), "evidence": grounding.to_dict(),
