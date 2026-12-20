@@ -486,7 +486,7 @@ def open_problems(language: str = "en", *, now: float | None = None, include_hid
     shown, hidden = [], 0
     for problem in found:
         mark = seen.get(problem.id)
-        until = _as_time(mark.get("until") or 0) if isinstance(mark, dict) else None
+        until = _as_time(mark.get("until")) if isinstance(mark, dict) else None
         if until is None:  # no mark, or one that cannot be read: shown
             mark, until = {}, 0.0
         hide = bool(mark) and (until == 0 or until > now)

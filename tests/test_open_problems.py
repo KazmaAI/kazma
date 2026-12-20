@@ -30,6 +30,14 @@ def _source(name, rows, start=0):
     return read
 
 
+@pytest.mark.parametrize("value", [None, [], {}, False, "soon"])
+def test_unreadable_until_cannot_hide_a_problem(store, value):
+    sources = (_source("alert", ["disk low"]),)
+    row, = op.open_problems(sources=sources)["problems"]
+    store.set(op.SEEN_KEY, {row["id"]: {"until": value}}, category="system")
+    assert op.open_problems(sources=sources)["hidden"] == 0
+
+
 def test_every_source_is_listed_newest_first(store):
     got = op.open_problems(sources=(_source("alert", ["a"]), _source("advisory", ["b", "c"], 10)))
     assert [p["title"] for p in got["problems"]] == ["c", "b", "a"]
