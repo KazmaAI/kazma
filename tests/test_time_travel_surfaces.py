@@ -261,4 +261,5 @@ def test_a_chat_app_fork_under_an_unknown_outcome_is_refused_in_the_catalog_s_wo
     said = tt.run(main())
     en, ar = t("chat.fork_app_effect_unknown", "en"), t("chat.fork_app_effect_unknown", "ar")
     assert {"both": ar + "\n" + en, "ar": ar, "en": en}[lang] in said, said
+    assert "Time Travel page" not in en and "صفحة السفر عبر الزمن" not in ar
     assert "Forked step" not in said

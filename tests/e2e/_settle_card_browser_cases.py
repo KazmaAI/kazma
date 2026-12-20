@@ -59,7 +59,7 @@ def _settle_card(pg, lang: str) -> str:
     said = _plain(pg.locator(".modal", has=pg.locator("[data-settle-item]")).inner_text())
     assert _plain(_t("chat.settle_title", lang)) in said, said
     assert _plain(_t("chat.settle_body", lang)) in said, said
-    assert "email_send" in said, said
+    assert _plain(_t("chat.step.email_send", lang)) in said and "email_send" not in said, said
     return said
 
 

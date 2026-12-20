@@ -652,13 +652,14 @@ class _EffectJournal:
         dispatch its job's calls are keyed by (``scope``): its own receipt,
         or -- run again over an unknown outcome -- the earlier one's.
         """
+        forgotten = _forgotten_while_resumed(thread_id)
         with closing(self._connect()) as conn:
             with conn:
                 # One write transaction: the read of the earlier receipts and
                 # this call's own receipt are one step for every process.
                 conn.execute("BEGIN IMMEDIATE")
                 own = conn.execute("SELECT 1 FROM tool_effects WHERE effect_id = ?", (effect_id,)).fetchone()
-                if own is None and _forgotten_while_resumed(thread_id):
+                if own is None and forgotten:
                     raise EffectUncertain("The chat was forgotten while its cut turn was continued; dispatch was "
                                           "withheld.", kind="withheld")
                 now = time.time()
@@ -707,7 +708,7 @@ class _EffectJournal:
                         admitted["scope"] = scope
                     return None
                 row = conn.execute(
-                    "SELECT request_hash, state, result_json FROM tool_effects WHERE effect_id = ?",
+                    "SELECT request_hash, state, result_json, answer FROM tool_effects WHERE effect_id = ?",
                     (effect_id,),
                 ).fetchone()
                 if row is not None and not row[0]:
@@ -723,6 +724,10 @@ class _EffectJournal:
                         "The tool-call identity is bound to a different request; dispatch was withheld.",
                         kind="withheld",
                     )
+                if row[3] == "went_out":
+                    # Receipts confirmed before confirmations were stored
+                    # as completed also replay without another dispatch.
+                    return answered_note(tool, "went_out", "")
                 if row[1] != "completed" or row[2] is None:
                     raise EffectUncertain(unknown_effect_note("replay"), kind="replay")
                 result = json.loads(row[2])
@@ -887,29 +892,47 @@ class _EffectJournal:
         receipts took it."""
         spaces = _spaces(space)
         kept = 0
+        # An interrupted delegation can have a completed dispatch receipt.
+        # Read its job before the SQLite writer, as admission does.
+        jobs = {}
+        if answer in _SETTLES:
+            for tool in _DELEGATIONS:
+                jobs.update(_job_states(self.path, thread_id, tool, space))
         with closing(self._connect()) as conn:
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
                 now = time.time()
                 for eid in dict.fromkeys(str(r) for r in receipts if r):
                     row = conn.execute(
-                        "SELECT answer, space FROM tool_effects WHERE effect_id = ? AND thread_id = ? "
-                        "AND space IN (" + ", ".join("?" for _ in spaces) + ")", (eid, thread_id, *spaces),
+                        "SELECT answer, space, state, result_json, request_hash FROM tool_effects "
+                        "WHERE effect_id = ? AND thread_id = ? AND space IN ("
+                        + ", ".join("?" for _ in spaces) + ")", (eid, thread_id, *spaces),
                     ).fetchone()
                     if row is None:
                         continue
-                    conn.execute(
-                        "INSERT OR REPLACE INTO tool_effect_answers (effect_id, for_call, answer, answered_by, "
-                        "answered_at, space) VALUES (?, ?, ?, ?, ?, ?)",
+                    if answer in _SETTLES:
+                        unknown = row[2] != "completed" or _uncertain(row[3]) or jobs.get(eid) == "unknown"
+                        # A prior skip keeps the repeat guard. The next
+                        # call can be skipped independently of the first.
+                        repeated_skip = answer == row[0] == "skip" and for_call != SETTLE_CARD
+                        if not unknown or (not repeated_skip and str(row[0] or "") not in _SETTLES[answer]):
+                            continue
+                        if answer == "went_out" and row[4]:
+                            # Replaying this exact call returns the confirmation,
+                            # with no uncertain result or second dispatch.
+                            result = json.dumps({"answer": answer, "content": "Confirmed by the person."})
+                            conn.execute("UPDATE tool_effects SET answer=?, state='completed', result_json=?, "
+                                         "completed_at=COALESCE(completed_at, ?) WHERE effect_id=?",
+                                         (answer, result, now, eid))
+                        else:
+                            conn.execute("UPDATE tool_effects SET answer=? WHERE effect_id=?", (answer, eid))
+                    change = conn.execute(
+                        "INSERT INTO tool_effect_answers (effect_id, for_call, answer, answered_by, "
+                        "answered_at, space) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(effect_id, for_call) "
+                        "DO UPDATE SET answer=excluded.answer, answered_by=excluded.answered_by, "
+                        "answered_at=excluded.answered_at WHERE tool_effect_answers.answer != excluded.answer",
                         (eid, for_call, answer, by or "", now, str(row[1] or "")))
-                    # Only an unknown outcome's card offers them: a started
-                    # receipt, a result reported unknown, a job a restart cut.
-                    # "went_out" makes it done; "skip" -- the person saw it
-                    # and decided -- clears the chat's move / fork guard, and a
-                    # later call of its tool still asks (:data:`_SETTLES`).
-                    if str(row[0] or "") in _SETTLES.get(answer, ()):
-                        conn.execute("UPDATE tool_effects SET answer = ? WHERE effect_id = ?", (answer, eid))
-                    kept += 1
+                    kept += change.rowcount
         return kept
 
     def finish(self, effect_id: str, result: dict[str, Any]) -> None:
@@ -1683,16 +1706,19 @@ def settle_card(thread_id: str, *, space: str, by: str) -> dict[str, Any]:
     receipts cannot be read. Blocking (the receipts, the identity store)."""
     from datetime import UTC, datetime
 
-    from kazma_core.spaces.approvals import card_fields
+    from kazma_core.spaces.approvals import IDENTITY_UNAVAILABLE, card_fields
     from kazma_core.spaces.scope import OWNER_SPACE_ID
 
     items: list[dict[str, Any]] = []
     for unsettled in _unsettled_outcomes(thread_id, space=space):
+        refusal = _answer_refusal(space, unsettled.person, unsettled.tool, by, asker_of_call=False)
+        if refusal == IDENTITY_UNAVAILABLE:
+            raise RepeatUnread("identity")
         who = card_fields(str(space or "") or OWNER_SPACE_ID, unsettled.person, [unsettled.tool], own=True)
         items.append({
             "receipt": unsettled.effect_id, "tool": unsettled.tool, "when": unsettled.when,
             "at": datetime.fromtimestamp(unsettled.at, tz=UTC).isoformat() if unsettled.at else "",
-            "may_answer": not _answer_refusal(space, unsettled.person, unsettled.tool, by, asker_of_call=False),
+            "may_answer": not refusal,
             "answered_by_names": [str(n) for n in who.get("answered_by_names") or () if n],
         })
     return {"kind": "settle", "answers": list(SETTLE_ANSWERS), "items": items}

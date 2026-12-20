@@ -2225,17 +2225,21 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     # The settle card a move or fork refusal offers (effect_journal.settle_card;
     # kazma_ui/settle_card_api.py, static/js/modules/settle_card.js).
+    "chat.settle_limited": {
+        "ar": "محاولات كثيرة. انتظر قليلًا ثم أعد المحاولة.",
+        "en": "Too many attempts. Wait a moment and try again.",
+    },
+    "chat.settle_busy": {
+        "ar": "لا يزال الإجراء قيد التنفيذ. انتظر حتى ينتهي ثم أعد المحاولة.",
+        "en": "The action is still running. Wait for it to finish and try again.",
+    },
     "chat.settle_title": {
         "ar": "هل تم إرساله؟",
         "en": "Did it go out?",
     },
     "chat.settle_body": {
-        "ar": "لا تعرف كاظمه إن تم ما يلي. تحقّق من كل واحد حيث أُرسل، ثم اختر: «تم إرساله» (يُعدّ منجزًا)، "
-              "أو «تخطَّ» (رأيته وقررت؛ وتسأل كاظمه قبل أن تشغّل تلك الأداة مرة أخرى). أي الإجابتين تسمح "
-              "بنقل المحادثة أو التفريع منها.",
-        "en": "Kazma does not know whether these happened. Check each where it was sent, then choose: “It went "
-              "out” (it stands as done), or “Skip” (you have seen it and decided; Kazma still asks before that "
-              "tool runs again). Either answer lets the chat be moved or forked.",
+        "ar": "تحقّق من كل إجراء حيث أُرسل. اختر «تم إرساله» لتأكيده أو «تخطَّ» لتجاوزه. بعد التخطّي تسألك كاظمه قبل تكراره في هذه المحادثة. عند النقل أو التفريع تبقى الإيصالات في المحادثة الأصلية.",
+        "en": "Check each action where it was sent. Choose “It went out” to confirm it or “Skip” to leave it out. After a skip, Kazma asks before repeating it in this chat. The receipts stay here when you move or fork the chat.",
     },
     "chat.settle_item": {
         "ar": "{tool} في {when}",
@@ -2250,8 +2254,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Only the person who asked for it, or an owner of this space, can settle it.",
     },
     "chat.settle_done": {
-        "ar": "حُسم. يمكنك الآن نقل المحادثة أو التفريع منها.",
-        "en": "Settled. The chat can be moved or forked now.",
+        "ar": "حُفظت الإجابة. حاول نقل المحادثة أو التفريع منها مرة أخرى.",
+        "en": "Answer saved. Try moving or forking the chat again.",
     },
     "chat.settle_none": {
         "ar": "لم يبق شيء ينتظر الحسم. حاول مرة أخرى.",
@@ -2265,18 +2269,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "لم يُحسم: تعذّرت قراءته الآن. حاول مرة أخرى بعد قليل.",
         "en": "Not settled: it could not be read just now. Try again in a moment.",
     },
-    # A chat app's /fork refused the same way: the settle card is on the chat
-    # page and the Time Travel page (the gateway's /fork, review 7).
+    # A chat app uses the repeat card in the conversation.
     "chat.fork_app_effect_unknown": {
-        "ar": "⏸️ شيء أرسلته هذه المحادثة خارج كاظمه ربما تم وربما لم يتم، ولم يحسمه أحد بعد "
-              "(أو تعذّرت قراءة ذلك الآن)، فلم يُنشأ فرع. تحقّق منه حيث أُرسل، ثم احسمه في صفحة المحادثة "
-              "أو صفحة السفر عبر الزمن: "
-              "«تم إرساله» أو «تخطَّ» يحسمه، وكذلك «أرسله مرة أخرى» في بطاقته حين يُطلب مرة أخرى هنا. "
-              "ثم أنشئ الفرع.",
-        "en": "⏸️ Something this chat sent outside Kazma may or may not have happened, and nobody has settled it "
-              "yet (or that could not be read just now), so nothing was forked. Check it where it was sent, then "
-              "settle it on the chat page or the Time Travel page: “It went out” or “Skip” settles it, and so "
-              "does “Send it again” on its card when it is asked for again here. Then fork.",
+        "ar": "لم يُنشأ فرع. تحقّق من الإجراء حيث أُرسل. اطلب الإجراء مرة أخرى هنا لتظهر بطاقة التأكيد. اختر «تم إرساله» أو «تخطَّ»، ثم أعد محاولة ‎/fork‎.",
+        "en": "No fork was created. Check whether the action happened where it was sent. Ask for the action again here to see its confirmation card. Choose “It went out” or “Skip”, then try /fork again.",
     },
     "chat.move_take_out_ok": {
         "ar": 'انقلها',
