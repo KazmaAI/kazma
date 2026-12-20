@@ -6,7 +6,7 @@ import re
 from dataclasses import replace
 from typing import Any
 
-CONTRACT_VERSION = 3  # Bilingual drafts use both scripts within one weighted limit.
+CONTRACT_VERSION = 4  # An empty dialect follows the person being answered.
 TONES = {
     "professional": "Professional, precise and composed. Avoid personal jabs.",
     "friendly": "Warm, conversational and approachable without false agreement.",
@@ -73,7 +73,9 @@ def bind_style(subject: Any, cfg: Any) -> Any:
     """Snapshot global defaults plus a card override, without mutating either."""
     general = dict(getattr(cfg, "reply_style", {}))
     for_all = general.pop("length_for_all", False)
-    merged = {**general, **getattr(subject, "reply_style", {})}
+    own = getattr(subject, "reply_style", {})
+    # An empty dialect is no choice, so it never hides the one for every subject.
+    merged = {**general, **{key: value for key, value in own.items() if key != "dialect" or value}}
     if for_all and "length" in general:
         merged["length"] = general["length"]
     if not merged.get("allow_uncensored_language", False):
@@ -133,7 +135,11 @@ def style_contract(subject: Any) -> str:
                  "Apply the length choice per language and the X limit to both together. "
                  if style["language"] == "bilingual" else "")
     return (f"Language contract v{CONTRACT_VERSION}: language={style['language']} "
-            f"(source means the original post's language); dialect={style['dialect'] or 'standard'}; "
+            f"(source means the original post's language); dialect={style['dialect'] or 'match'} "
+            "(match: write the way the person being answered writes. Answer Gulf Arabic in Gulf Arabic, Egyptian in "
+            "Egyptian, and formal Arabic only to someone who writes it. If their words could be either, use everyday "
+            "speech. In a new post with nobody to answer, use standard. A dialect of one language never applies to "
+            "another); "
             f"slang={style['slang']}; profanity={style['profanity']}; length={style['length']} "
             "(short: one concise sentence; standard: up to two concise sentences; full: as many "
             "sentences as the post needs; always within X's cap). "

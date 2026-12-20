@@ -16,7 +16,8 @@
 </div>
     <div class="form-group">
         <label :for="{{ prefix }} + '-dialect'">{{ t('settings.xt.style_dialect') }}</label>
-        <input :id="{{ prefix }} + '-dialect'" class="form-input" x-model="{{ model }}.dialect" maxlength="120" dir="auto" autocomplete="off">
+        <input :id="{{ prefix }} + '-dialect'" class="form-input" x-model="{{ model }}.dialect" maxlength="120" dir="auto" autocomplete="off"
+               {% if model == 'xCardStyle(s)' %}@change="if (!s.reply_style.dialect) delete s.reply_style.dialect"{% else %}placeholder="{{ t('settings.xt.dialect_match') }}"{% endif %}>
         {% if model == 'xCardStyle(s)' %}
         <button class="btn btn-sm btn-secondary" type="button" x-show="Object.hasOwn(s.reply_style,'dialect')"
                 @click="delete s.reply_style.dialect">{{ t('settings.xt.inherit') }}</button>

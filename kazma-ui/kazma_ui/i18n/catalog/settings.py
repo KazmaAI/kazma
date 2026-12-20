@@ -323,6 +323,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.xt.style_en": {"en": "English", "ar": "الإنجليزية"},
     "settings.xt.style_ar": {"en": "Arabic", "ar": "العربية"},
     "settings.xt.style_dialect": {"en": "Dialect (optional)", "ar": "اللهجة (اختياري)"},
+    "settings.xt.dialect_match": {"en": "Empty: the same as the person asking", "ar": "فارغ: مثل لهجة السائل"},
     "settings.xt.style_slang": {"en": "Slang", "ar": "التعبيرات العامية"},
     "settings.xt.style_none": {"en": "None", "ar": "بلا"},
     "settings.xt.style_natural": {"en": "Natural conversational language", "ar": "لغة محادثة طبيعية"},
