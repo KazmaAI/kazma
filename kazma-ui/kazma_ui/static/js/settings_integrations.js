@@ -1150,27 +1150,27 @@
 
         xSectionSummary(name) {
             const count = (k,n) => root.kazmaCount('settings.xt.' + k, Number(n) || 0);
-            const word = k => root.t('settings.xt.' + k);
+            const said = k => root.t('settings.xt.' + k);
             const r = this.xReply, s = this.xStatus;
             const state = ['account','publishing'].includes(name) ? this.xStatusLoaded : this.xReplyLoaded;
             if (!state) return root.t(this.xReplyLoading || this.xLoading ? 'common.loading' : 'settings.xt.status_error');
             switch (name) {
-                case 'mode': return [word(r.mode), word(r.owner_override?.unrestricted ? 'unrestricted' :
+                case 'mode': return [said(r.mode), said(r.owner_override?.unrestricted ? 'unrestricted' :
                     r.owner_override?.active ? 'owner' : 'normal')].join(' · ');
                 case 'limits': return [count('replies_day', r.max_replies_per_day),
                     count('posts_day', r.max_posts_per_day), count('posts_month', r.max_posts_per_month)].join(' · ');
                 case 'subjects': return [count('subjects_count', r.subjects.length),
                     count('automatic_count', r.subjects.filter(card => this.xSubjectAutomatic(card)).length)].join(' · ');
-                case 'voice': return [word('style_' + r.reply_style.language), word('style_' + r.reply_style.length)].join(' · ');
-                case 'job': return [word('job_' + (this.xJobActive || 'legacy')),
-                    word(r.summoner_policy === 'allowlist' ? 'listed' : 'everyone')].join(' · ');
+                case 'voice': return [said('style_' + r.reply_style.language), said('style_' + r.reply_style.length)].join(' · ');
+                case 'job': return [said('job_' + (this.xJobActive || 'legacy')),
+                    said(r.summoner_policy === 'allowlist' ? 'listed' : 'everyone')].join(' · ');
                 case 'publishing': {
                     const policy = s.governance;
-                    if (!policy) return word('status_error');
+                    if (!policy) return said('status_error');
                     const paused = ['pause_all','pause_auto','pause_schedule'].filter(k => policy[k]).map(k => root.t('x_studio.' + k));
                     if (policy.paused_subjects?.length) paused.push(root.t('x_studio.subject_pauses'));
                     if (policy.level === 'crisis') paused.push(root.t('x_studio.crisis'));
-                    return paused.join(' · ') || word('none_paused');
+                    return paused.join(' · ') || said('none_paused');
                 }
                 case 'account': return [s.verified_username ? '@' + s.verified_username : s.handle,
                     root.t(s.configured ? 'settings.x_configured' : 'settings.x_not_configured')].filter(Boolean).join(' · ');
