@@ -89,7 +89,7 @@ def _resolve_input(path: str, op: str = "document reads") -> tuple[Path | None, 
 # broker was back.
 def _not_produced(result: Any, label: str) -> str:
     then = ("the document service is unavailable right now: tell the user and call again in a few minutes"
-            if result.retryable else "change the request and call again")
+            if result.retryable else "explain what failed, list what an alternative would lose and ask before changing the request")
     return f"Error: no {label} was written: {result.message} ({result.code}); {then}."
 
 

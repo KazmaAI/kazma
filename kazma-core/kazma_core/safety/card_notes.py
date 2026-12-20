@@ -63,6 +63,12 @@ __all__ = ["NOTE_TEXT", "REASON_CODES", "card_fields", "card_language", "forget_
 
 #: code -> {"en": ..., "ar": ...}. ``{host}`` / ``{items}`` are filled from the note.
 NOTE_TEXT: dict[str, dict[str, str]] = {
+    "document_rebuild": {
+        "en": "Rebuild a new document instead? It may lose pictures, layout, numbering, answer marks and original text. "
+              "Approve only if you accept those losses.",
+        "ar": "هل تريد إنشاء مستند جديد بدلًا من الأصل؟ قد تفقد الصور والتنسيق والترقيم وعلامات الإجابة والنص الأصلي. "
+              "وافق فقط إذا قبلت هذا الفقد.",
+    },
     "outside_fetch": {
         "en": "This address came from text Kazma read, not from you or a search result: {host}",
         "ar": "هذا العنوان جاء من نص قرأته كاظمه، لا منك ولا من نتيجة بحث: {host}",

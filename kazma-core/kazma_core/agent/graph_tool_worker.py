@@ -1380,6 +1380,14 @@ async def tool_worker_node(
             if memory_taint_asks(tc["name"], tc.get("arguments") or {}, _seen, _user_text)
         }
 
+        # Attachment hints can only add a restriction. They never authorize a path.
+        _rebuild = {
+            str(tc.get("id") or "") for tc in pending
+            if (state.get("active_attachments") or _gw.get("file_task") or "[Attached:" in (_user_text or ""))
+            and tc["name"] in {"generate_pdf", "generate_docx", "generate_xlsx", "generate_pptx",
+                               "generate_markdown_doc"}
+        }
+
         # A call that might repeat an outside action done (or perhaps done)
         # earlier: the person is asked on a card bound to the earlier receipts,
         # approvals on or off, YOLO or not (effect_journal.repeat_of, §30 G).
@@ -1391,7 +1399,7 @@ async def tool_worker_node(
         def _always_asks(tc: PendingToolCall) -> bool:
             from kazma_core.safety.hitl import ALWAYS_HITL_TOOLS as _ALWAYS
 
-            return (tc["name"] in _ALWAYS or _tc_is_git_write(tc) or str(tc.get("id") or "") in _tainted
+            return (str(tc.get("id") or "") in _rebuild or tc["name"] in _ALWAYS or _tc_is_git_write(tc) or str(tc.get("id") or "") in _tainted
                     or str(tc.get("id") or "") in _repeat or str(tc.get("id") or "") in _unread)
 
         # A card this step showed, answered: its answer decides every call
@@ -1463,6 +1471,8 @@ async def tool_worker_node(
                 _now = _reasons(tc, repeat=_repeat.get(_cid), unread=_cid in _unread,
                                 fetch_host=_host if (_floor_why or not _host_by) else "",
                                 tainted=_cid in _tainted, floor=_floor_why)
+                if _cid in _rebuild:
+                    _now.append({"code": "document_rebuild"})
                 if _now:
                     _ask(tc, _now)
                 elif _cid in _on_card:
@@ -1486,6 +1496,8 @@ async def tool_worker_node(
                 _cid = str(tc.get("id") or "")
                 _now = _reasons(tc, repeat=_repeat.get(_cid), unread=_cid in _unread, tainted=_cid in _tainted,
                                 floor="always_ask" if tc["name"] in _ALWAYS_NOW else "")
+                if _cid in _rebuild:
+                    _now.append({"code": "document_rebuild"})
                 if _now:
                     _ask(tc, _now)
                 elif _cid in _on_card:
@@ -1952,7 +1964,7 @@ async def tool_worker_node(
             # included (_always_asks: a git write too, whose card offered a
             # YOLO window it never honours), takes no standing approval on
             # any surface (hitl_grants.one_time_only reads this mark).
-            _batch_always = any(tc["name"] in _ALWAYS_HITL or str(tc.get("id") or "") in _tainted
+            _batch_always = any(str(tc.get("id") or "") in _rebuild or tc["name"] in _ALWAYS_HITL or str(tc.get("id") or "") in _tainted
                                 or str(tc.get("id") or "") in _repeat or str(tc.get("id") or "") in _unread
                                 or _tc_is_git_write(tc)
                                 for tc in danger_tools)
@@ -2067,6 +2079,8 @@ async def tool_worker_node(
                 logger.error("[ToolWorker] the card holds calls with no reason to show: %s", _unexplained)
             _card_notes: list[dict[str, Any]] = reason_notes(
                 [(str(tc.get("name") or ""), _why.get(str(tc.get("id") or ""), [])) for tc in danger_tools])
+            if any(str(tc.get("id") or "") in _rebuild for tc in danger_tools):
+                _card_notes.insert(0, {"code": "document_rebuild"})
             # Each forget by text's fingerprint, by call: what its card shows
             # (forget_by_text.fingerprint). "" when no card could show it.
             _forget_fps: dict[str, str] = {}

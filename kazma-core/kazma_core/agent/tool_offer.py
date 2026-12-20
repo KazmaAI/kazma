@@ -102,8 +102,10 @@ FAMILIES: dict[str, ToolFamily] = {f.key: f for f in (
         (), (),  # asked through documents.chat_reach.names_my_documents (one copy)
     ),
     _family(
-        "office", "make or change PDF, Word, Excel, PowerPoint files; OCR; merge, split, redact, fill forms",
-        "إنشاء أو تعديل ملفات PDF ووورد وإكسل وباوربوينت، والتعرف الضوئي، والدمج والتقسيم والتعبئة",
+        "office", "make or change PDF, Word, Excel, PowerPoint files; OCR; merge, split, redact, fill forms. "
+        "Use pdf_optimize for size and print. Ask before rebuilding and list losses.",
+        "إنشاء أو تعديل ملفات PDF ووورد وإكسل وباوربوينت، والتعرف الضوئي، والدمج والتقسيم والتعبئة. "
+        "استخدمي pdf_optimize للتصغير والطباعة. استأذني قبل إعادة الإنشاء واذكري ما سيفقده الملف.",
         ("generate_pdf", "generate_docx", "generate_xlsx", "generate_markdown_doc", "generate_pptx",
          "convert_document", "ocr_document", "pdf_fill_form", "pdf_info", "pdf_merge", "pdf_redact",
          "pdf_optimize", "pdf_split", "parse_document"),
