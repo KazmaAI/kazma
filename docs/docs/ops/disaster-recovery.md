@@ -462,6 +462,14 @@ the storage root is found empty. Without the option the coordinated restore
 refuses the database; the other order lets the dump's `--clean` put older
 document rows back over the coordinated copy.
 
+Before replacement the journal beside the storage root records the target
+database, backup and document table identities (OIDs). An interrupted retry
+refuses changed or unproven identities. Stop writers and compare the journal
+with the database, public table OIDs and every restore's storage root.
+Preserve the winning restore and its files. Resolve ownership by hand before
+retiring the journal. A committed drop cannot be undone by a failed restore.
+To start over, restore the whole dump to a fresh target first.
+
 Compose example: `docker-compose.postgres.yml`.
 
 ---

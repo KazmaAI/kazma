@@ -635,13 +635,7 @@ def restore_pg_document_backup(
                        "version (%s), as asked", ", ".join(verification["problems"]))
     manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
     with _Claim(target_dsn, Path(storage_root)) as claim:
-        try:
-            return _restore_owned(claim, source, manifest, restore, replace_document_tables=replace_document_tables)
-        except RuntimeError as exc:
-            if claim.recovered:
-                exc.add_note("before this, an earlier restore into this target that did not finish was taken "
-                             f"out ({claim.recovered})")
-            raise
+        return _restore_owned(claim, source, manifest, restore, replace_document_tables=replace_document_tables)
 
 
 class RestoreTargetBusy(RuntimeError):
@@ -778,6 +772,8 @@ class _Claim:
         #: What the undo of an earlier unfinished restore took out before
         #: this one went on, or "" (said on any refusal after it).
         self.recovered = ""
+        self.pending: dict[str, Any] | None = None
+        self.dropped: list[str] = []
         self._stream: Any = None
         self._conn: Any = None
 
@@ -802,8 +798,19 @@ class _Claim:
                 self._release()
         return self
 
-    def __exit__(self, *_exc: Any) -> bool:
+    def __exit__(self, _kind: Any, exc: BaseException | None, _tb: Any) -> bool:
         self._release()
+        if exc is not None:
+            if self.dropped:
+                lost = "The older document tables are gone. Recover them from the whole-database dump if needed."
+                exc.add_note(lost)
+                if isinstance(exc, OSError):
+                    exc.strerror = f"{exc.strerror}. {lost}"
+                else:
+                    exc.args = (f"{exc}. {lost}",)
+            if self.recovered:
+                exc.add_note("before this, an earlier restore into this target that did not finish was taken "
+                             f"out ({self.recovered})")
         return False
 
     def _take_root(self) -> None:
@@ -967,6 +974,18 @@ def _recover(claim: _Claim, earlier: dict[str, Any]) -> None:
     (its journal: this restore holds the root's lock, so that one is not
     running). One that finished needs nothing. Raises -- nothing changed by
     this restore -- when what it made cannot all be taken out."""
+    if earlier.get("database") != claim.identity:
+        raise RuntimeError("the restore journal belongs to another database or its identity is unknown. "
+                           f"Check the database and staging files for {claim.journal.path.name}. Nothing was changed.")
+    if earlier.get("phase") == "replacing":
+        expected = earlier.get("replace_oids")
+        if (not isinstance(expected, dict) or any(type(v) is not int or v <= 0 for v in expected.values())
+                or _document_tables(claim) != expected):
+            raise _replacement_conflict(claim)
+        claim.pending = earlier
+        return
+    if earlier.get("phase") == "staging" and earlier.get("replacement") and _document_tables(claim):
+        raise _replacement_conflict(claim)
     if earlier.get("phase") == "done":
         claim.journal.remove()
         return
@@ -977,7 +996,49 @@ def _recover(claim: _Claim, earlier: dict[str, Any]) -> None:
     logger.warning("[documents.backup_pg] an earlier restore into this target did not finish; what it made was "
                    "taken out (%s)", outcome)
     claim.recovered = str(outcome)
-    claim.journal.remove()
+    if earlier.get("replacement"):
+        claim.pending = {"phase": "replacing", "database": claim.identity, "run": earlier["run"],
+                         "backup_id": earlier["backup_id"], "replace_oids": {}}
+        claim.journal.write(claim.pending)
+    else:
+        claim.journal.remove()
+
+
+def _replacement_conflict(claim: _Claim) -> RuntimeError:
+    return RuntimeError(f"Pending document replacement: check database and table identities against "
+                        f"{claim.journal.path.name}, the backup and the winning storage root. "
+                        "Resolve by hand before retrying. No tables were replaced by this attempt.")
+
+
+def _replace_tables(claim: _Claim, backup_id: str) -> list[str]:
+    pending = claim.pending
+    if pending is None:
+        pending = {"phase": "replacing", "run": uuid.uuid4().hex[:12], "database": claim.identity,
+                   "backup_id": backup_id, "replace_oids": None}
+        claim.journal.write(pending)
+        pending["replace_oids"] = _document_tables(claim)
+        claim.journal.write(pending)
+    expected = pending["replace_oids"]
+    if pending.get("backup_id") != backup_id:
+        raise _replacement_conflict(claim)
+    with claim.transaction() as conn:
+        rows = conn.execute(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = 'public' AND table_name = ANY(%s)",
+            (list(DOCUMENT_PG_TABLES),),
+        ).fetchall()
+        names = sorted(row["table_name"] for row in rows)
+        if names != sorted(expected):
+            raise _replacement_conflict(claim)
+        if names:
+            # Only the registered public tables, never identifiers from the journal.
+            qualified = ", ".join("public." + name for name in names)
+            conn.execute("LOCK TABLE " + qualified + " IN ACCESS EXCLUSIVE MODE")  # noqa: S608
+            if _document_tables(claim) != expected:
+                raise _replacement_conflict(claim)
+            conn.execute("DROP TABLE IF EXISTS " + qualified + " CASCADE")  # noqa: S608
+    claim.dropped = names
+    return names
 
 
 def _restore_owned(
@@ -994,19 +1055,7 @@ def _restore_owned(
     state = _root_state(root)
     if state == "occupied":
         raise RuntimeError("restore target storage root is not empty")
-    replaced: list[str] = []
-    if replace_document_tables:
-        with claim.transaction() as conn:
-            cur = conn.execute(
-                "SELECT table_name FROM information_schema.tables "
-                "WHERE table_schema = 'public' AND table_name = ANY(%s)",
-                (list(DOCUMENT_PG_TABLES),),
-            )
-            replaced = sorted(row["table_name"] for row in cur.fetchall())
-            if replaced:
-                # Names come from DOCUMENT_PG_TABLES (a constant), never input.
-                conn.execute("DROP TABLE IF EXISTS " + ", ".join(replaced) + " CASCADE")  # noqa: S608
-        logger.info("[documents.backup_pg] replaced %d older document table(s) before the restore", len(replaced))
+    replaced = _replace_tables(claim, manifest["backup_id"]) if replace_document_tables else []
     with psycopg.connect(dsn, row_factory=dict_row) as conn:
         cur = conn.execute(
             "SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ANY(%s)",
@@ -1017,6 +1066,7 @@ def _restore_owned(
     run = uuid.uuid4().hex[:12]
     record: dict[str, Any] = {
         "run": run, "backup_id": manifest["backup_id"], "database": claim.identity,
+        "replacement": replace_document_tables,
         "root_made": state == "absent", "staging": f"{_STAGING}{run}", "phase": "staging",
         "dumped": sorted(manifest["table_counts"]), "tables": {}, "files": {}, "moving": None, "published": [],
     }
@@ -1097,6 +1147,8 @@ def _restore_owned(
         if not claim.holds_database():
             raise RuntimeError("the restore lost its hold on the target database before publishing its files")
         _publish(claim, staging, record, {rel: manifest["checksums"][rel] for rel in rels})
+        if not claim.holds_database():
+            raise RuntimeError("the restore lost its hold on the target database after publishing its files")
         # Done only once said durably: a record that says so before then,
         # kept by a failed undo, would let the next restore skip that undo.
         claim.journal.write({**record, "phase": "done"})
@@ -1216,7 +1268,11 @@ def _undo_failed(claim: _Claim, record: dict[str, Any], error: BaseException | N
         elif isinstance(error, Exception):
             error.args = (f"{error}. {detail}",)
     if outcome.clean:
-        claim.journal.remove()
+        if record.get("replacement"):
+            claim.journal.write({"phase": "replacing", "database": claim.identity, "run": record["run"],
+                                 "backup_id": record["backup_id"], "replace_oids": {}})
+        else:
+            claim.journal.remove()
         logger.warning("[documents.backup_pg] the restore failed; everything it made was taken out of its "
                        "target database and storage root (%s)", outcome)
     else:

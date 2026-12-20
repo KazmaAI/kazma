@@ -73,7 +73,9 @@ def main(argv: list[str] | None = None) -> int:
     p_restore.add_argument(
         "--replace-document-tables", action="store_true",
         help="after restoring the whole-database dump (scripts/pg_backup.py restore) into the same "
-             "database: drop its older document tables, then restore this backup's",
+             "database: drop its older document tables, then restore this backup's. If interrupted, "
+             "check database and table identities in the journal beside the root. A changed or unproven "
+             "set needs manual recovery. Failure after the drop does not bring the old tables back.",
     )
     p_restore.add_argument(
         "--accept-unproven-inventory", action="store_true",
