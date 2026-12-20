@@ -371,6 +371,7 @@ LIMIT_REFUSALS: dict[str, str] = {
     "CapacityError": "before",
     "StorageQuotaExceededError": "before",
     "_ReferenceLimitExceeded": "before",
+    "_LimitRange": "before",  # X settings validation precedes any write.
     "XBudgetUnavailable": "before",
     "XDailyLimitReached": "before",
     "LimitRefused": "before",
