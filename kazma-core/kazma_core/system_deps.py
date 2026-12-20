@@ -84,7 +84,7 @@ PACKAGES: dict[str, dict[str, tuple[str, ...] | None]] = {
     "apt": {
         "vcruntime": None,
         "ocr": ("tesseract-ocr", "tesseract-ocr-ara", "tesseract-ocr-eng"),
-        "office": ("libreoffice-writer",),
+        "office": ("libreoffice-writer", "libreoffice-calc", "libreoffice-impress"),
         "malware": ("clamav", "clamav-freshclam", "clamav-daemon"),
         "fonts": ("fonts-noto-core",),
         "node": ("nodejs", "npm"),
@@ -93,7 +93,7 @@ PACKAGES: dict[str, dict[str, tuple[str, ...] | None]] = {
     "dnf": {
         "vcruntime": None,
         "ocr": ("tesseract", "tesseract-langpack-ara"),
-        "office": ("libreoffice-writer",),
+        "office": ("libreoffice-writer", "libreoffice-calc", "libreoffice-impress"),
         "malware": ("clamav", "clamav-update", "clamd"),
         "fonts": ("google-noto-sans-arabic-fonts",),
         "node": ("nodejs", "npm"),

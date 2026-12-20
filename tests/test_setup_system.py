@@ -988,3 +988,10 @@ def test_doctor_warns_while_the_daemon_is_not_ready(machine):
     states = sd.check_all(PLATFORMS["apt"], run=machine.run, which=machine.which, **machine.finders())
     rows = " ".join(" ".join(row) for row in _system_rows(states))
     assert "not ready yet" in rows and "finish it: kazma setup system" in rows
+
+
+def test_linux_office_includes_all_document_formats():
+    from kazma_core.system_deps import PACKAGES
+
+    for manager in ("apt", "dnf"):
+        assert {"libreoffice-writer", "libreoffice-calc", "libreoffice-impress"} <= set(PACKAGES[manager]["office"])
