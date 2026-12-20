@@ -278,7 +278,13 @@ def _verify_print(original: Any, printed: Any, margin: float) -> None:
         old_links, new_links = source.get_links(), page.get_links()
         if len(old_links) != len(new_links):
             raise WorkerError("invalid_output", "PDF links changed")
-        for old_link, new_link in zip(old_links, new_links, strict=True):
+        # The page transform is monotone. Match equal destinations by location
+        # without discarding duplicate links or depending on annotation order.
+        def location(link):
+            return (link.get("kind"), link.get("uri") or "", link.get("page", -1),
+                    tuple(link["from"]), tuple(link.get("to") or ()))
+
+        for old_link, new_link in zip(sorted(old_links, key=location), sorted(new_links, key=location), strict=True):
             _check_destination(original, old_link, new_link, margin, i)
         _verify_picture(source, page, margin)
 

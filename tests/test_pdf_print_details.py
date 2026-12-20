@@ -45,3 +45,21 @@ def test_lossy_scan(tmp_path):
         doc.save(path)
     with pytest.raises(WorkerError, match="Rendered"):
         _optimize(path, out, 2, 150, 0)
+
+
+def test_reordered_links():
+    with fitz.open() as first, fitz.open() as second:
+        for doc, order in ((first, (1, 2)), (second, (2, 1))):
+            page = doc.new_page()
+            for i in order:
+                page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(12, 40*i, 60, 40*i+15),
+                                  "uri": f"https://example.org/{i}"})
+        del page
+        assert [len(doc[0].get_links()) for doc in (first, second)] == [2, 2]
+        _verify_print(first, second, 0)
+        page = second[0]
+        link = page.get_links()[0]
+        link["from"] += (35, 0, 35, 0)
+        page.update_link(link)
+        with pytest.raises(WorkerError):
+            _verify_print(first, second, 0)
