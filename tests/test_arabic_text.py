@@ -541,7 +541,10 @@ class TestToolSurfaceBoundary:
 
     def test_no_tools_were_removed(self):
         """Consolidation is a routing fix, not a deletion — flows must not break."""
-        assert len(self._manifest("document_processor")["tools"]) == 9
+        assert set(self._manifest("document_processor")["tools"]) == {
+            "read_document", "pdf_merge", "pdf_split", "pdf_info", "ocr_document",
+            "convert_document", "pdf_fill_form", "pdf_redact", "generate_pptx", "pdf_optimize",
+        }
         assert len(self._manifest("document_platform")["tools"]) == 8
 
 

@@ -18,6 +18,11 @@ from .store import _build_target_id
 
 logger = logging.getLogger(__name__)
 
+
+class _TaskGrantInactive(RuntimeError):
+    """The card was approved but the task grant did not become active."""
+
+
 __all__: list[str] = []
 
 
@@ -1992,7 +1997,7 @@ async def _handle_hitl_resume_here(
                         grant_task, target_thread, actor=actor, from_card=True,
                         person=(whose.asker or None) if whose is not None else None)
                     if not status.get("active"):
-                        raise RuntimeError("task approval unavailable")
+                        raise _TaskGrantInactive
                     logger.info(
                         "[HITL] Task grant activated for thread=%s actor=%s",
                         target_thread, actor,

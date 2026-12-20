@@ -653,8 +653,9 @@ def test_worker_lease_after_restore_counts(tmp_path, databases, monkeypatch, tak
 
 @pytest.mark.parametrize("cut", ["before_list", "before_drop"])
 def test_repeat_same_arguments(tmp_path, databases, monkeypatch, cut):
-    import psycopg
     from kazma_core.documents import backup_pg
+
+    psycopg = pytest.importorskip("psycopg")
 
     target = databases["target"]
     report = _backup_for_restore(tmp_path, databases)
