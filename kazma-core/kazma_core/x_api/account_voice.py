@@ -235,7 +235,7 @@ _FAN = ("i stand with", "we stand with", "i m on", "we re on", "i support", "we 
 
 
 def _opens_as_a_fan(phrase: str, target: str) -> bool:
-    """"I stand with Pine" from Pine itself. "I support Windows" is an answer."""
+    """Disambiguate an opening like "I support Windows" by its target."""
     own = {word.replace("ة", "ه") for word in _words(target)} | ({"kazma", "كاظمه"} if is_kazma(target) else set())
     for opening in _FAN:
         if phrase.startswith(" " + opening + " "):
@@ -243,15 +243,33 @@ def _opens_as_a_fan(phrase: str, target: str) -> bool:
     return False
 
 
+def stance_opening(text: str, subject) -> bool:
+    if not (subject.account_voice or subject.is_sided()):
+        return False
+    phrase = " " + " ".join(_words(text)) + " "
+    slogans = (
+        "i stand with", "we stand with", "i stand against", "we stand against", "i am against",
+        "i m against", "we are against", "i oppose", "we oppose", "i am with", "we are with",
+        "i fully support", "we fully support", "i side with", "we side with",
+        "انا ضد", "نحن ضد", "انا اقف مع", "اقف مع", "اقف ضد", "انا اؤيد", "انا اعارض",
+        "اؤيد", "اعارض", "انا ويا", "انا معكم", "انا من داعمي",
+    )
+    if any(phrase.startswith(" " + cue + " ") for cue in slogans):
+        return True
+    if not subject.account_voice and phrase.startswith((" انا مع ", " نحن مع ", " انا ادعم ")):
+        return True
+    return any(_opens_as_a_fan(phrase, name) for name in (subject.target, subject.id, *subject.match))
+
+
 def voice_issue(text: str, subject) -> bool:
     phrase = " " + " ".join(_words(text)) + " "
     # Arabic joins "and", "by" and "for" to the word they stand before.
     if any(" " + cue + " " in phrase for cue in _PRIVATE) or any(cue + " " in phrase for cue in _PRIVATE_AR):
         return True
+    if stance_opening(text, subject):
+        return True
     if not subject.account_voice:
         return False
-    if _opens_as_a_fan(phrase, subject.target):
-        return True
     return ((subject.account_voice == "female" or is_kazma(subject.target))
             and (any(term in phrase for term in (" انا حاضر ", " انا جاهز ", " انا موجود "))
                  or any(word.endswith("ة") and is_kazma(word) for word in phrase.split())

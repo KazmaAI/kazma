@@ -641,7 +641,7 @@
             auto_owner_override: '',
             ai: { selection: 'global', provider: '', model: '' }, ai_options: [], ai_roles: [],
             enabled: false, mode: 'off', summoners: [], trigger: '',
-            max_replies_per_day: 5, max_replies_per_target_per_day: 1,
+            max_replies_per_day: 5, max_replies_per_target_per_day: 1, max_replies_per_thread: 20,
             cooldown_per_thread_s: 3600, min_target_followers: 500,
             poll_interval_s: 600, subjects: [],
             summoner_policy: 'allowlist', allow_emoji_mood: true,

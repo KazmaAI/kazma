@@ -813,7 +813,13 @@ async def _read_cycle(cfg: Any = None, *, ignore_cursor: bool = False) -> list[d
 
     # Oldest first, so a partial failure leaves the cursor at the last
     # mention actually processed rather than skipping the rest of the batch.
+    from dataclasses import replace
+
+    from kazma_core.x_api.limits import listed
+
+    policy = cfg
     for tweet in sorted(tweets, key=lambda t: str(t.get("id") or "")):
+        cfg = policy
         tid = str(tweet.get("id") or "")
         if not tid:
             continue
@@ -822,6 +828,10 @@ async def _read_cycle(cfg: Any = None, *, ignore_cursor: bool = False) -> list[d
         facts = facts_by_id[tid]
         author = users.get(str(tweet.get("author_id") or ""))
         summoner = str((author or {}).get("username") or "").lower()
+
+        if cfg.is_trusted_summoner(summoner):
+            if not await asyncio.to_thread(listed, cfg, summoner, facts, observe=True):
+                cfg = replace(cfg, summoners=tuple(h for h in cfg.summoners if h != summoner))
 
         async def _skip(reason: str, *, persist: bool = True) -> None:
             # Logged AND stored. A skip that only lived in the log made
@@ -959,6 +969,12 @@ async def _read_cycle(cfg: Any = None, *, ignore_cursor: bool = False) -> list[d
         conversation_id = str(tweet.get("conversation_id") or "")
         from kazma_core.x_api.thread_policy import thread_authority
 
+        if parent_handle != summoner and cfg.is_trusted_summoner(parent_handle):
+            from kazma_core.x_api.consent import _recipient_key
+
+            parent_who = {"account_id": uid, "recipient": _recipient_key(uid, str((p_author or {}).get("id") or ""))}
+            if not await asyncio.to_thread(listed, cfg, parent_handle, parent_who, observe=True):
+                cfg = replace(cfg, summoners=tuple(h for h in cfg.summoners if h != parent_handle.lower()))
         opened, closed, trusted_parent = await thread_authority(
             cfg, store, conversation_id=conversation_id, parent_text=parent_text,
             parent_handle=parent_handle, summon_text=text, summoner=summoner,

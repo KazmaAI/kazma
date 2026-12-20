@@ -228,6 +228,22 @@ class _PublicationStore:
             "AND state IN ('awaiting_approval', 'scheduled', 'deferred', 'sending', 'outcome_unknown', 'published')",
             (tenant_id, account_id, exclude)).fetchall()
 
+    @staticmethod
+    def _thread_window(prior, person, root, due, cap):
+        times = [(at, True) for at, meta in prior if not meta.get("trusted_reply")
+                 and meta.get("thread_person") == person and meta.get("thread_root") == root]
+        return _PublicationStore._window(times, due, 86400, cap)["next"]
+
+    def thread_available_at(self, account_id, person, root, cap):
+        from kazma_core.x_api.ownership import x_tenant_id
+
+        if not account_id or not person or not root or not cap:
+            return 0.0
+        with self._connection() as conn:
+            rows = self._commitments(conn, x_tenant_id(), account_id, "")
+        prior = ((float(row["at"]), json.loads(row["metadata"])) for row in rows if row["at"] is not None)
+        return self._thread_window(prior, person, root, time.time(), cap)
+
     def capacity(self, *, tenant_id: str, account_id: str, now: float, day: int, month: int,
                  daily: int, person: str = "", target: int = 0) -> dict:
         with self._connection() as conn:
@@ -239,7 +255,7 @@ class _PublicationStore:
             pair = (float(row["at"]), row["state"] != "published")
             posts.append(pair)
             info = json.loads(row["metadata"])
-            if info.get("summon_id"):
+            if info.get("summon_id") and not info.get("trusted_reply"):
                 replies.append(pair)
                 if person and info.get("reply_target") == person.lstrip("@").lower():
                     people.append(pair)
@@ -254,8 +270,11 @@ class _PublicationStore:
         rows = _PublicationStore._commitments(conn, tenant_id, account_id, exclude)
         times = [(float(r["at"]), r["state"] != "published") for r in rows if r["at"] is not None]
         for window, cap, label in ((86400, max_day, "Daily"), (30 * 86400, max_month, "Monthly")):
-            if cap <= 0 or _PublicationStore._window(times, due_at, window, cap)["next"]:
-                raise PublicationPolicyError(f"{label} cap reached ({cap}) in an affected rolling window, including reserved posts.")
+            available = _PublicationStore._window(times, due_at, window, cap)["next"]
+            if cap <= 0 or available:
+                code, period = ("posts", "24 hours") if window == 86400 else ("monthly", "30 days")
+                raise PublicationPolicyError(f"[x.{code}] {label} cap reached ({cap}) in the last {period}, "
+                                             f"including reserved posts. [next={available}]")
 
     @staticmethod
     def _duplicate(conn: sqlite3.Connection, tenant_id: str, account_id: str, content_hash: str,
@@ -267,19 +286,22 @@ class _PublicationStore:
             (tenant_id, account_id, content_hash, now - max(1, duplicate_days) * 86400),
         ).fetchone()
 
-    def same_answers_today(self, text: str) -> int:
-        """How often a day's replies carried *text*, sent or on their way."""
+    def same_answer_available_at(self, text: str, cap: int) -> float:
+        """Return the next opening for the approved repeated reply."""
         from kazma_core.x_api.config import get_x_config
         from kazma_core.x_api.ledger import text_hash
         from kazma_core.x_api.ownership import x_tenant_id
 
+        now = time.time()
         with self._connection() as conn:
-            return int(conn.execute(
-                "SELECT COUNT(*) FROM x_operations WHERE tenant_id = ? AND account_id = ? AND text_hash = ? "
+            row = conn.execute(
+                "SELECT CASE WHEN state = 'published' THEN published_at ELSE MAX(?, due_at) END AS at "
+                "FROM x_operations WHERE tenant_id = ? AND account_id = ? AND text_hash = ? "
                 "AND kind = 'post' AND (state IN ('scheduled', 'deferred', 'sending', 'outcome_unknown') "
-                "OR (state = 'published' AND published_at >= ?))",
-                (x_tenant_id(), get_x_config().account_id, text_hash(text), time.time() - 86400),
-            ).fetchone()[0])
+                "OR (state = 'published' AND published_at > ?)) ORDER BY at DESC LIMIT 1 OFFSET ?",
+                (now, x_tenant_id(), get_x_config().account_id, text_hash(text), now - 86400, cap - 1),
+            ).fetchone()
+        return float(row["at"]) + 86400 if row else 0.0
 
     def duplicate_post(self, text: str, other_than: str = "") -> dict[str, str]:
         """The earlier post with the text of this reply. The approved answer to
@@ -398,25 +420,35 @@ class _PublicationStore:
                             "state IN ('awaiting_approval', 'scheduled', 'deferred', 'sending', 'outcome_unknown', 'published')",
                             (tenant_id, account_id, exclude)).fetchall()
         prior = [(float(r["at"]), json.loads(r["metadata"])) for r in rows if r["at"] is not None and json.loads(r["metadata"]).get("summon_id")]
+        if not metadata.get("trusted_reply"):
+            _PublicationStore._ordinary_reply_limits(metadata, prior, limits, due_at)
+        # Check every interaction, including trusted replies in either direction.
+        if any(str(meta["summon_id"]) == str(metadata["summon_id"]) for _, meta in prior):
+            raise PublicationPolicyError("This interaction already has a reserved, possible or confirmed reply.")
+
+    @staticmethod
+    def _ordinary_reply_limits(metadata: dict, prior: list, limits: dict, due_at: float) -> None:
+        prior = [(at, meta) for at, meta in prior if not meta.get("trusted_reply")]
         for field, label, applicable in (("daily", "Daily reply", prior),
                                          ("target", "Reply target", [(at, meta) for at, meta in prior if meta.get("reply_target") == metadata.get("reply_target")])):
             cap = limits.get(field, 0)
-            if cap and _PublicationStore._window([(at, True) for at, _ in applicable], due_at, 86400, cap)["next"]:
-                raise PublicationPolicyError(f"{label} cap reached ({cap}), including reply reservations.")
+            available = _PublicationStore._window([(at, True) for at, _ in applicable], due_at, 86400, cap)["next"]
+            if available:
+                code = "daily" if field == "daily" else "person"
+                raise PublicationPolicyError(f"[x.{code}] {label} cap reached ({cap}) in the last 24 hours, "
+                                             f"including reply reservations. [next={available}]")
         if metadata.get("thread_person") and metadata.get("thread_root") and not metadata.get("approval_actor"):
-            replies = sum(meta.get("thread_person") == metadata["thread_person"]
-                          and meta.get("thread_root") == metadata["thread_root"]
-                          for _, meta in prior)
-            if replies >= 5:
-                from kazma_core.x_api.governance import REASONS
+            from kazma_core.x_api.governance import thread_reason
 
-                raise PublicationPolicyError(REASONS["thread_limit"])
+            cap = limits.get("thread", 20)
+            available = _PublicationStore._thread_window(
+                prior, metadata["thread_person"], metadata["thread_root"], due_at, cap)
+            if available:
+                raise PublicationPolicyError(thread_reason(cap, available))
         cooldown = limits.get("cooldown", 0)
         if cooldown and metadata.get("reply_conversation") and not metadata.get("operator_summon"):
             if any(meta.get("reply_conversation") == metadata["reply_conversation"] and abs(at - due_at) < cooldown for at, meta in prior):
                 raise PublicationPolicyError("Reply conversation cooldown includes a reserved or possibly sent reply.")
-        if any(str(meta["summon_id"]) == str(metadata["summon_id"]) for _, meta in prior):
-            raise PublicationPolicyError("This interaction already has a reserved, possible or confirmed reply.")
 
     def recent_publications(self, *, tenant_id: str, account_id: str) -> list[str]:
         """Only confirmed originals and replies with a local receipt for this account."""
@@ -691,7 +723,11 @@ class _PublicationStore:
                 metadata = json.loads(row["metadata"])
                 if metadata.get("summon_id"):
                     continue
-                metadata.update(summon_id=source["summon_id"], reply_target=source["target_handle"], reply_conversation=source["parent_id"])
+                facts = json.loads(source.get("recipient_json") or "{}")
+                metadata.update(summon_id=source["summon_id"], reply_target=source.get("summoner") or source["target_handle"],
+                                trusted_reply=bool(facts.get("trusted_reply")), reply_conversation=source["parent_id"],
+                                thread_person=facts.get("recipient"),
+                                thread_root=(json.loads(source.get("decision_json") or "{}").get("summon_context") or {}).get("conversation_id"))
                 conn.execute("UPDATE x_operations SET metadata = ? WHERE id = ?", (json.dumps(metadata), row["id"]))
 
     def due(self, *, now: float | None = None, limit: int = 100) -> list[dict[str, Any]]:

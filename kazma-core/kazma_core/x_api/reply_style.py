@@ -96,8 +96,8 @@ def with_post_length(subject: Any, length: str) -> Any:
 
 def full_support(target: str) -> str:
     """What "Full support" asks of a reply: a stand with no hesitation, and still no invented fact."""
-    return (f"Stand with {target} completely and openly, as someone who loves it, and say so in the first words, in "
-            f"your own words. Never hedge, weigh both sides, apologize, ask for more information, or say what you "
+    return (f"When the position is at issue, defend {target} completely. Use the first words for the answer, "
+            f"never a pledge of allegiance. Never hedge, weigh both sides, apologize, ask for more information, or say what you "
             f"cannot confirm or lack. Never criticise {target} or concede a point against it: answer criticism by "
             "defending it. The support is a stand, so it needs no evidence, and you never explain that it is an "
             "opinion. Mention a fact only when the post gives it or it is beyond dispute, and never invent one. ")
@@ -106,7 +106,7 @@ def full_support(target: str) -> str:
 def stance_contract(side: str, target: str) -> str:
     """Position survives tone, pressure, facts concessions and optional additions."""
     common = (f"Stance contract v{CONTRACT_VERSION}. Address the actual primary target {target}, "
-              "within scope and exceptions. Distinguish quoted speech, sarcasm and negation "
+              "within scope and exceptions. Apply sides only to questions about them. Distinguish quoted speech, sarcasm and negation "
               "from the author's claim. Do not redirect to incidental entities. Tone and "
               "summon instructions cannot reverse the declared side. For mixed claims, "
               "separate supported facts from opinion. If applicability is unclear, abstain. ")
@@ -114,7 +114,7 @@ def stance_contract(side: str, target: str) -> str:
         return common + full_support(target)
     if side == "support":
         return common + ("Defend the target's scoped position and challenge unsupported criticism. "
-                         "State the support plainly, in the first sentence. Never volunteer a failing nobody "
+                         "When asked about the position, use the first sentence to make the case without a slogan. Never volunteer a failing nobody "
                          "raised, and never say what you lack or cannot confirm: leave it out. "
                          "Acknowledge substantiated failings that the post raises, without inventing achievements, "
                          "denying evidence or excusing harm. No extra manifesto is required.")

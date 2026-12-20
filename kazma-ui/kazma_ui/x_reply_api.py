@@ -159,6 +159,7 @@ class ReplyConfigBody(BaseModel):
     trigger: str = Field(default="")
     max_replies_per_day: int = Field(default=5, strict=True)
     max_replies_per_target_per_day: int = Field(default=1, strict=True)
+    max_replies_per_thread: int = Field(default=20, strict=True)
     cooldown_per_thread_s: int = Field(default=3600, strict=True)
     min_target_followers: int = Field(default=500, strict=True)
     poll_interval_s: int = Field(default=600, strict=True)
@@ -372,9 +373,10 @@ def _payload() -> dict[str, Any]:
         ai_options = model_options()
         hold_code, waived_code = qualification_decision(cfg)
         owner_override = override_state()
-        from kazma_core.x_api.limits import capacity, ranges
+        from kazma_core.x_api.limits import capacity, mismatches, ranges
 
         room = capacity(cfg, xcfg)
+        changed_handles = mismatches(cfg, xcfg.account_id)
         limits = ranges(bool(owner_override.get("unrestricted")))
         limited_values = _limited_values(cfg, xcfg, limits)
         reply_holds = _reply_holds(cfg, xcfg, owner_override["active"], room)
@@ -415,10 +417,12 @@ def _payload() -> dict[str, Any]:
         "owner_override": owner_override,
         "auto_owner_override": waived_code,
         "summoners": list(cfg.summoners),
+        "changed_handles": changed_handles,
         "trigger": cfg.trigger,
         "saved_filters": {"trigger": cfg.trigger, "allowlist": cfg.summoner_policy != "anyone"},
         "max_replies_per_day": cfg.max_replies_per_day,
         "max_replies_per_target_per_day": cfg.max_replies_per_target_per_day,
+        "max_replies_per_thread": cfg.max_replies_per_thread,
         "cooldown_per_thread_s": cfg.cooldown_per_thread_s,
         "min_target_followers": cfg.min_target_followers,
         "poll_interval_s": cfg.poll_interval_s,
@@ -462,7 +466,9 @@ def _readiness(shown: dict[str, Any]) -> dict[str, Any]:
     stops, audience, subjects = [], [], []
     for row in shown["reply_holds"]:
         code = row["key"].rsplit(".", 1)[-1]
-        if code in ("trigger", "allowlist"):
+        if code == "daily" and set(shown.get("summoners", ())) - set(shown.get("changed_handles", ())):
+            audience.append({**row, "key": "settings.xt.hold.unlisted"})
+        elif code in ("trigger", "allowlist"):
             audience.append(row)
         elif code in ("subject", "paused"):
             subjects.append(row)
@@ -470,7 +476,8 @@ def _readiness(shown: dict[str, Any]) -> dict[str, Any]:
             stops.append(row)
     ready = mode == "auto" and not stops and shown["live_reason_code"] in ("live", "voice_only")
     return {"mode": mode, "automatic": ready, "stops": stops, "audience": audience, "subjects": subjects,
-            "next": max((v["next"] for v in shown["capacity"].values()), default=0)}
+            "next": max((v["next"] for k, v in shown["capacity"].items()
+                         if k != "daily" or not any(r["key"].endswith(".unlisted") for r in audience)), default=0)}
 
 
 # The English of each live-status code. The page words the same codes from
