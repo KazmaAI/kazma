@@ -272,3 +272,30 @@ def test_the_authoritative_job_is_the_newest_ready_one_and_a_bad_record_never_ra
                                            publication=PublishedParse(None, "b" * 64))
     finally:
         pg_pool.execute("DELETE FROM document_jobs WHERE tenant_id = %s", (tenant,))
+
+
+def test_deleted_legacy_ready_job_is_not_a_warning(pg_pool, tmp_path, caplog):
+    import logging
+    from kazma_core.documents.models import new_version_id
+    from tests.test_document_pg_backup_restore import _service
+
+    svc = _service(str(tmp_path))
+    tenant = "removed-" + uuid.uuid4().hex
+    try:
+        records = []
+        for name in ("gone", "kept"):
+            record = svc.repository.create_document(tenant_id=tenant, owner_id="owner", title=name)
+            records.append(record)
+            job = svc.jobs.enqueue(tenant_id=tenant, workspace_id="ws", document_id=record.id,
+                                   version_id=new_version_id(), idempotency_key=name)
+            pg_pool.execute("UPDATE document_jobs SET state='ready', stage='ready' WHERE tenant_id=%s AND id=%s",
+                            (tenant, str(job.id)))
+            assert svc.jobs.mark_unresolved(tenant_id=tenant, job_id=job.id, reason="missing_manifest")
+        svc.repository.tombstone_document(tenant_id=tenant, document_id=records[0].id, actor_id="owner", reason="test")
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="kazma_core.documents.ingestion"):
+            svc.record_legacy_publications()
+        assert str(records[1].id) in caplog.text and str(records[0].id) not in caplog.text
+    finally:
+        pg_pool.execute("DELETE FROM document_jobs WHERE tenant_id = %s", (tenant,))
+        svc.close()

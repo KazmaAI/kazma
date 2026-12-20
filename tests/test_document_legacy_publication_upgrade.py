@@ -327,3 +327,17 @@ def test_the_triggers_name_every_column_of_the_job_table(svc, tmp_path):
         assert _unnamed(copy) == {"added_later"}
     finally:
         copy.close()
+
+
+def test_deleted_legacy_parse_is_quiet(svc, caplog):
+    caplog.set_level(logging.WARNING, logger="kazma_core.documents.ingestion")
+    pairs = [_legacy_in_place(svc, f"Contract {i}") for i in range(2)]
+    for record, job in pairs:
+        _space(svc).locate_manifest(document_id=record.id, version_id=job.version_id).write_text("{}", encoding="utf8")
+    deleted, present = (pair[0] for pair in pairs)
+    svc.delete_document(tenant_id=TENANT, actor_id="owner", document_id=deleted.id)
+    caplog.clear()
+    svc.record_legacy_publications()
+    warnings = [r.getMessage() for r in caplog.records if "needs reprocessing" in r.getMessage() and "document=" in r.getMessage()]
+    assert len(warnings) == 1 and str(present.id) in warnings[0]
+    assert not any(str(deleted.id) in r.getMessage() for r in caplog.records)
