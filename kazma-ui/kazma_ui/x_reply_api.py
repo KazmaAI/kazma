@@ -1017,6 +1017,7 @@ _LIMIT_LABELS = {
     "max_posts_per_month": "settings.x_max_month",
     "max_replies_per_day": "settings.xt.max_day",
     "max_replies_per_target_per_day": "settings.xt.max_account",
+    "max_replies_per_thread": "settings.xt.max_thread",
     "cooldown_per_thread_s": "settings.xt.cooldown",
     "min_target_followers": "settings.xt.min_followers",
     "poll_interval_s": "settings.xt.poll",
@@ -1030,7 +1031,9 @@ def _limit_refusal(exc: ValueError) -> JSONResponse:
     lang = current_language()
     if isinstance(exc, _LimitRange) and exc.field in _LIMIT_LABELS:
         label = t(_LIMIT_LABELS[exc.field], lang)
-        bounds = t("settings.xt.limit_range", lang, low=exc.low, high=exc.high)
+        # The form displays minutes while the API accepts seconds.
+        scale = 60 if exc.field == "poll_interval_s" else 1
+        bounds = t("settings.xt.limit_range", lang, low=exc.low // scale, high=exc.high // scale)
         logger.info("[x_reply_api] refused range for %s", exc.field)
         return JSONResponse({"ok": False, "error": f"{label} · {bounds}", "field": exc.field}, status_code=400)
     return JSONResponse({"ok": False, "error": t("x_studio.check_limits", lang),

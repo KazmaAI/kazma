@@ -45,6 +45,27 @@ async def test_reject_clamping(key, value):
     assert response.status_code == 400 and key in response.body.decode()
 
 
+@pytest.mark.parametrize("lang", ["en", "ar"])
+@pytest.mark.parametrize("key, label, bounds", [
+    ("max_replies_per_thread", "settings.xt.max_thread", (0, 50)),
+    ("poll_interval_s", "settings.xt.poll", (1, 60)),
+])
+def test_limit_refusal_uses_form_units(monkeypatch, lang, key, label, bounds):
+    import json
+
+    from kazma_core.x_api.limits import ranges
+    from kazma_ui import i18n, x_reply_api
+
+    monkeypatch.setattr(i18n, "current_language", lambda: lang)
+    error = x_reply_api._LimitRange(key, *ranges(False)[key])
+    response = x_reply_api._limit_refusal(error)
+    result = json.loads(response.body)
+    assert response.status_code == 400
+    assert result.get("field") == key
+    assert i18n.t(label, lang) in result["error"]
+    assert i18n.t("settings.xt.limit_range", lang, low=bounds[0], high=bounds[1]) in result["error"]
+
+
 def test_read_pacing(monkeypatch):
     from kazma_core.x_api import ai_budget
 

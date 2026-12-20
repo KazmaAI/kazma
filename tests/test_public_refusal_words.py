@@ -47,7 +47,9 @@ async def test_bad_limit_names_the_field_and_range(language, monkeypatch):
     message = json.loads(result.body)["error"]
     assert result.status_code == 400
     assert i18n.t("settings.xt.poll", language) in message
-    assert i18n.t("settings.xt.limit_range", language, low=60, high=3600) in message
+    assert limits.ranges(False)["poll_interval_s"] == (60, 3600)
+    assert i18n.t("settings.xt.limit_range", language, low=1, high=60) in message
+    assert i18n.t("settings.xt.limit_range", language, low=60, high=3600) not in message
 
 
 @pytest.mark.parametrize("status,action", [(403, "test"), (503, "wait")])
