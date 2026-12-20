@@ -148,3 +148,27 @@ def test_one_navigation_column_on_every_page():
             document.body.append(extra);
         }""")
         assert not single_menu(page)
+
+
+def test_the_tabs_keep_their_words_on_a_narrow_menu():
+    """The owner chose words. On a menu he had made narrower they had turned into icons (2026-12-20)."""
+    read = """() => [...document.querySelectorAll('.sidebar .shell-views [role=tab]')].map(tab => {
+        const word = tab.querySelector('.view-name'), box = tab.getBoundingClientRect(), text = document.createRange();
+        text.selectNodeContents(word);
+        const at = text.getBoundingClientRect();
+        return {seen: word.offsetWidth > 0, inside: at.left >= box.left - .5 && at.right <= box.right + .5,
+                size: parseFloat(getComputedStyle(word).fontSize), icon: !!tab.querySelector('.view-icon').offsetWidth};
+    })"""
+    with unified_turn_server() as harness, sync_playwright() as driver, driver.chromium.launch() as browser:
+        for lang in ("en", "ar"):
+            for width in (200, 215, 248):
+                context = browser.new_context(viewport={"width": 1180, "height": 900})
+                context.add_cookies([{"name": "kazma-lang", "value": lang, "url": harness.base}])
+                context.add_init_script(f"localStorage.setItem('kazma.col.shell-sidebar', '{width}')")
+                page = context.new_page()
+                page.goto(harness.base + "/memory", wait_until="domcontentloaded")
+                page.locator("#view-settings").wait_for()
+                page.wait_for_function("w => Math.abs(document.querySelector('.sidebar').offsetWidth - w) < 3", arg=width)
+                for tab in page.evaluate(read):
+                    assert tab["seen"] and tab["inside"] and not tab["icon"] and tab["size"] >= 11, (lang, width, tab)
+                context.close()
