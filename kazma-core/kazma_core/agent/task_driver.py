@@ -192,11 +192,13 @@ async def drive_turn(
     # message keeps the id its surface gave it, or gets one.
     from kazma_core.agent.turn_identity import open_turn
 
-    from kazma_core.safety import file_task
+    from kazma_core.safety import file_task, task_grants
 
     opened = open_turn(graph_input)
     if opened:
         file_task.opened(thread_id, graph_input)
+        if thread_id:
+            await asyncio.to_thread(task_grants.clear_task_grant, thread_id)
     document_nonce = file_task.active(thread_id)
     if runtime_on and thread_id and opened:
         await _end_task_left_running(thread_id, opened, graph_input)
@@ -257,6 +259,8 @@ async def drive_turn(
         finally:
             if not completed:
                 file_task.finish(thread_id, document_nonce)
+                if thread_id:
+                    await asyncio.to_thread(task_grants.clear_task_grant, thread_id)
             if runtime_on and thread_id:
                 _elapsed_s = max(0.0, _time.monotonic() - _t_start)
                 try:
@@ -283,6 +287,8 @@ async def drive_turn(
 
         if intr is None:
             file_task.finish(thread_id, document_nonce)
+            if thread_id:
+                await asyncio.to_thread(task_grants.clear_task_grant, thread_id)
         state = dict(raw) if isinstance(raw, dict) else {}
         if origin and "_origin" not in state:
             state["_origin"] = dict(origin)

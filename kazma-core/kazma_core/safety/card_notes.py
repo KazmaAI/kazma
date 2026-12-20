@@ -63,6 +63,10 @@ __all__ = ["NOTE_TEXT", "REASON_CODES", "card_fields", "card_language", "forget_
 
 #: code -> {"en": ..., "ar": ...}. ``{host}`` / ``{items}`` are filled from the note.
 NOTE_TEXT: dict[str, dict[str, str]] = {
+    "no_task_approval": {
+        "en": "Task approval covers local work only. This action needs a separate decision.",
+        "ar": "تقتصر موافقة المهمة على العمل المحلي. يحتاج هذا الإجراء إلى موافقة منفصلة.",
+    },
     "outside_file_task": {
         "en": "This step is outside the file and destination you approved. It needs separate permission.",
         "ar": "هذه الخطوة خارج نطاق الملف والوجهة المحددين. تحتاج إلى موافقة منفصلة.",

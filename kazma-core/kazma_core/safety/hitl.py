@@ -752,7 +752,7 @@ def standing_approval(thread_id: str | None, tool_name: str) -> str | None:
     try:
         from kazma_core.safety.task_grants import has_task_grant, task_grant_by
 
-        if has_task_grant(thread_id) and made_by_an_approver(task_grant_by(thread_id)):
+        if has_task_grant(thread_id, tool=tool_name) and made_by_an_approver(task_grant_by(thread_id)):
             return BY_TASK_GRANT
     except Exception as exc:
         logger.debug("Task grant check failed in requires_approval: %s", exc)

@@ -1,8 +1,7 @@
-"""Task-scoped HITL grants — auto-approve ALL danger tools for one task.
+"""Task approval for local work. File cards grant only the received document.
 
-Between "approve once" (annoying for multi-step tasks) and YOLO (disables
-ALL safety with no auto-recovery), there's "approve for task": grant ALL
-danger tools for this thread until the user moves on to a new message.
+The chat button and the check at use share the local tool policy. A file
+card is answered in the graph and never enables a thread-wide grant.
 
 Auto-expiry is two-layered:
   1. **New user message** — ``clear_task_grant(thread_id)`` is called at
@@ -36,6 +35,36 @@ __all__ = ["grant_task", "has_task_grant", "clear_task_grant", "task_grant_statu
 _DEFAULT_GRANT_TTL = 10 * 60
 
 
+def _local_step(name: str) -> bool:
+    from kazma_core.safety.hitl import ALWAYS_HITL_TOOLS
+    from kazma_core.safety.outside_text_fetch import FETCH_URL_FIELDS
+    from kazma_core.safety.side_effects import EffectKind, get_effect_profile
+
+    profile = get_effect_profile(name)
+    return (profile.registered and name not in ALWAYS_HITL_TOOLS and name not in FETCH_URL_FIELDS
+            and not name.startswith(("mcp__", "memory_", "settings_", "vault_", "web_", "browser_",
+                                     "http_", "x_", "email_", "send_"))
+            and profile.effect in {EffectKind.WRITE_FS, EffectKind.WORKING_STATE, EffectKind.READ})
+
+
+def card_scope(tools: list, tool: str, card: Any) -> str:
+    """Which task, if any, this live card can authorize."""
+    from kazma_core.safety.file_task import DOCUMENTS
+    from kazma_core.safety.hitl_grants import one_time_only, tools_to_grant
+
+    names = tools_to_grant(tools, tool)
+    if not names:
+        return ""
+    payload = card if isinstance(card, dict) else {}
+    notes = {note.get("code") for note in payload.get("card_notes") or () if isinstance(note, dict)}
+    if ("file_task" in notes and len(tools) == 1 and notes <= {"file_task", "risk_tier", "set_to_ask"}
+            and set(names) <= DOCUMENTS and not payload.get("effect_card")):
+        return "file"
+    if "file_task" in notes or one_time_only(tools, tool, card=card) or not all(_local_step(name) for name in names):
+        return ""
+    return "local"
+
+
 def _cs() -> Any:
     """Lazy ConfigStore accessor (avoids circular import at module load)."""
     from kazma_core.config_store import get_config_store
@@ -49,8 +78,9 @@ def grant_task(
     actor: str = "unknown",
     ttl_seconds: int | None = None,
     person: str | None = None,
+    from_card: bool = False,
 ) -> dict[str, Any]:
-    """Grant ALL danger tools for this thread until the next user message or TTL.
+    """Grant eligible steps for this thread until the next user message or TTL.
 
     Args:
         thread_id: The conversation thread to grant on.
@@ -82,6 +112,7 @@ def grant_task(
 
     payload = {
         "enabled": True,
+        "local_only": from_card,
         "since": now,
         "actor": actor,
         "granted_by": made_by_a_person(),
@@ -99,7 +130,7 @@ def grant_task(
     return task_grant_status(thread_id, person)
 
 
-def has_task_grant(thread_id: str | None, person: str | None = None) -> bool:
+def has_task_grant(thread_id: str | None, person: str | None = None, *, tool: str = "") -> bool:
     """True if an active (non-expired) task grant exists for this thread.
 
     Auto-expires + cleans up on TTL. Returns False for empty thread_id.
@@ -107,7 +138,7 @@ def has_task_grant(thread_id: str | None, person: str | None = None) -> bool:
     if not thread_id:
         return False
     status = task_grant_status(thread_id, person)
-    return bool(status.get("active"))
+    return bool(status.get("active")) and (not tool or not status.get("local_only") or _local_step(tool))
 
 
 def task_grant_by(thread_id: str | None, person: str | None = None) -> str:
@@ -183,6 +214,7 @@ def task_grant_status(thread_id: str | None, person: str | None = None) -> dict[
         remaining = (float(expires_at) - now) if expires_at else None
         return {
             "active": bool(raw.get("enabled")),
+            "local_only": bool(raw.get("local_only", True)),
             "since": raw.get("since"),
             "actor": raw.get("actor"),
             "ttl_seconds": ttl,

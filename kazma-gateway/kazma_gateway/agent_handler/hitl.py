@@ -773,7 +773,10 @@ def _public_card(tool: Any, tools: Any, lang: str, card: Any = None) -> tuple[st
     one_time = one_time_only(tools if isinstance(tools, list) else [], str(tool or ""), card=card)
     public_tool = next((str(t) for t in one_time if str(t or "").strip() in PUBLIC_ACTIONS), "")
     header = say_key(f"chat.hitl_public_{public_tool.strip()}", lang) if public_tool else None
-    labels: dict[str, Any] = {"task": not one_time, **button_labels(lang, public_tool.strip())}
+    from kazma_core.safety.task_grants import card_scope
+
+    scope = card_scope(tools if isinstance(tools, list) else [], str(tool or ""), card)
+    labels: dict[str, Any] = {"task": bool(scope), **button_labels(lang, public_tool.strip())}
     return header, labels, (600 if one_time else 240)
 
 
@@ -926,6 +929,10 @@ def _approval_prompt(
     # for another reason (its reasons say which) has no task button only.
     _always_tool = _always_asks_tool(tool, tools)
     _note_lines = _card_note_lines(payload, public=bool(_public))
+    if not _labels["task"] and not payload.get("always_ask") and not _always_tool:
+        from kazma_core.safety.card_notes import note_lines
+
+        _note_lines.extend(note_lines([{"code": "no_task_approval"}], lang))
     _always_said = _says_it_always_asks(payload)
     _forget_refused = _forget_card_refusal(payload, lang)
     proposal_lines = _proposal_lines(payload, tools, lang, _clip)
@@ -1742,7 +1749,10 @@ async def _chat_approval_stopped(
         always = one_time_only(
             list(pending.get("tools") or []), str(pending.get("tool") or ""), card=pending
         )
-        if always:
+        from kazma_core.safety.task_grants import card_scope
+
+        if not card_scope(list(pending.get("tools") or []), str(pending.get("tool") or ""), pending):
+            always = always or tools_to_grant(list(pending.get("tools") or []), str(pending.get("tool") or ""))
             logger.warning(
                 "[HITL] task approval refused for one-time tool(s) %s thread=%s",
                 ",".join(always), target_thread,
@@ -1959,12 +1969,13 @@ async def _handle_hitl_resume_here(
             # Mark successful resume so a late second callback stays quiet.
             await _remember_resume(target_thread, action, approved)
 
-            # ── Task grant: auto-approve all danger tools until next message ──
-            # When the user clicks "Approve for task", grant ALL danger tools
-            # for this thread so subsequent turns skip the approval card
-            # entirely. The grant auto-clears on the next user message (not
-            # a callback) or after the TTL (default 10 min).
-            if is_task_grant and approved:
+            # A file approval is consumed by the graph on the verified
+            # input. It must never turn on a thread-wide grant.
+            from kazma_core.safety.task_grants import card_scope
+
+            if is_task_grant and approved and card_scope(
+                pending.get("tools", []), pending.get("tool", ""), pending
+            ) == "local":
                 try:
                     from kazma_core.safety.task_grants import grant_task
 
@@ -1977,9 +1988,11 @@ async def _handle_hitl_resume_here(
                     # rule): off the loop. The grant is the card's asker's
                     # (S3-04), whoever pressed: an approver's answer grants
                     # the person whose turn it is, never the approver.
-                    await asyncio.to_thread(
-                        grant_task, target_thread, actor=actor,
+                    status = await asyncio.to_thread(
+                        grant_task, target_thread, actor=actor, from_card=True,
                         person=(whose.asker or None) if whose is not None else None)
+                    if not status.get("active"):
+                        raise RuntimeError("task approval unavailable")
                     logger.info(
                         "[HITL] Task grant activated for thread=%s actor=%s",
                         target_thread, actor,
@@ -1987,12 +2000,15 @@ async def _handle_hitl_resume_here(
                     # The card's own calls run under it: they were asked.
                     from kazma_core.safety.unasked import card_answered
 
-                    _card = pending if isinstance(pending, dict) else {}
-                    card_answered(
-                        target_thread, list(_card.get("tools") or []), str(_card.get("tool") or ""),
-                    )
+                    card_answered(target_thread, pending.get("tools", []), pending.get("tool", ""))
                 except Exception as exc:
-                    logger.warning("[HITL] Task grant failed: %s — continuing with single approve", exc)
+                    logger.warning("[HITL] Task grant failed (%s), continuing with single approval", type(exc).__name__)
+                    is_task_grant = False
+                    await manager.send(OutboundMessage(
+                        target_id=_build_target_id(msg.platform, ctx),
+                        text=say_key("gateway.hitl.task_not_saved", lang),
+                        context_metadata=ctx,
+                    ))
 
             # Phase 3/§4.3: semantic interrupts need {tcid: option_id}; security
             # needs {approved: bool}. Routed through the single chokepoint

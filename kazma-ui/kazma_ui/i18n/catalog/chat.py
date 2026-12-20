@@ -1448,6 +1448,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "هذا العنوان جاء من نص قرأته كاظمه، لا منك ولا من نتيجة بحث: {host}",
         "en": "This address came from text Kazma read, not from you or a search result: {host}",
     },
+    "chat.hitl_note_no_task_approval": {
+        "en": "Task approval covers local work only. This action needs a separate decision.",
+        "ar": "تقتصر موافقة المهمة على العمل المحلي. يحتاج هذا الإجراء إلى موافقة منفصلة.",
+    },
     "chat.hitl_note_outside_file_task": {
         "en": "This step is outside the file and destination you approved. It needs separate permission.",
         "ar": "هذه الخطوة خارج نطاق الملف والوجهة المحددين. تحتاج إلى موافقة منفصلة.",
