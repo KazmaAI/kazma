@@ -8,6 +8,9 @@ One slice of the translation catalog, extracted from the former
 from __future__ import annotations
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
+    "research.command_help": {"en": "Use /research deep <topic> to start research or /research status to check progress.", "ar": "لبدء بحث اكتب ‎/research deep <الموضوع>‎ ولمتابعته اكتب ‎/research status‎."},
+    "research.command_running": {"en": "Research is in progress.", "ar": "البحث جارٍ."},
+    "research.command_idle": {"en": "No active research in your recent sessions.", "ar": "لا يوجد بحث جارٍ في جلساتك الأخيرة."},
     "research.ui.results_unavailable": {"en": "Some results could not be loaded. Displayed results may be incomplete; use Refresh to retry.", "ar": "تعذر تحميل بعض النتائج. قد تكون النتائج المعروضة ناقصة؛ أعد المحاولة بزر التحديث."},
     "research.ui.connection_interrupted": {"en": "Live progress connection interrupted; reconnecting. Displayed progress may be stale.", "ar": "انقطع اتصال التقدم المباشر؛ جارٍ إعادة الاتصال. قد يكون التقدم المعروض قديماً."},
     "research.monitor.alerts_unavailable": {"en": "Alerts could not be refreshed; displayed notifications may be stale.", "ar": "تعذر تحديث التنبيهات؛ قد تكون الإشعارات المعروضة قديمة."},
