@@ -408,7 +408,7 @@ def _looks_like_bot_block(html: str, status_code: int) -> bool:
     return False
 
 
-_SHELL_TEXT_MAX = 5000
+_SHELL_TEXT_MAX = 2000
 
 
 def _looks_like_js_shell(html: str) -> bool:
@@ -449,8 +449,8 @@ def _extract_text(html: str) -> str:
 def _is_thin_extraction(text: str, html: str) -> bool:
     """Whether Playwright is worth trying.
 
-    Short *but non-empty* extracts from small static HTML are OK (example.com).
-    Only treat as thin when empty, or tiny vs a large JS-heavy shell.
+    A static page may be short. Its markup, including images and inline
+    styles, says nothing about the amount a reader can see.
     """
     if not text or not text.strip():
         return True
@@ -467,15 +467,7 @@ def _is_thin_extraction(text: str, html: str) -> bool:
     # longer one is the page: every Wikipedia article (a <noscript> in its
     # head, no <p> in its first 12 KB) was "thin" with 360,000 characters
     # read, and research showed its sources as "quality thin" (2026-10-31).
-    if _looks_like_js_shell(html) and len(html) >= 500 and len(text) < _SHELL_TEXT_MAX:
-        return True
-    if len(text) >= MIN_USEFUL_CHARS:
-        return False
-    # Small static document with some words — accept as not-thin
-    words = len(text.split())
-    if words >= 8:
-        return False
-    if len(html) >= 1500 and words < 5:
+    if _looks_like_js_shell(html) and len(text.strip()) < _SHELL_TEXT_MAX:
         return True
     return False
 
