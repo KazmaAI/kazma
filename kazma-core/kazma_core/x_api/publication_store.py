@@ -289,18 +289,26 @@ class _PublicationStore:
     def same_answer_available_at(self, text: str, cap: int) -> float:
         """Return the next opening for the approved repeated reply."""
         from kazma_core.x_api.config import get_x_config
-        from kazma_core.x_api.ledger import text_hash
         from kazma_core.x_api.ownership import x_tenant_id
 
-        now = time.time()
         with self._connection() as conn:
-            row = conn.execute(
-                "SELECT CASE WHEN state = 'published' THEN published_at ELSE MAX(?, due_at) END AS at "
-                "FROM x_operations WHERE tenant_id = ? AND account_id = ? AND text_hash = ? "
-                "AND kind = 'post' AND (state IN ('scheduled', 'deferred', 'sending', 'outcome_unknown') "
-                "OR (state = 'published' AND published_at > ?)) ORDER BY at DESC LIMIT 1 OFFSET ?",
-                (now, x_tenant_id(), get_x_config().account_id, text_hash(text), now - 86400, cap - 1),
-            ).fetchone()
+            return self._disclosure_window(conn, x_tenant_id(), get_x_config().account_id, time.time(), cap)
+
+    @staticmethod
+    def _disclosure_window(conn, tenant, account, now, cap):
+        from kazma_core.x_api.account_voice import LINES
+        from kazma_core.x_api.ledger import text_hash
+
+        hashes = tuple(map(text_hash, LINES))
+        marks = ",".join("?" for _ in hashes)
+        row = conn.execute(
+            "SELECT CASE WHEN state = 'published' THEN published_at ELSE MAX(?, due_at) END AS at "
+            f"FROM x_operations WHERE tenant_id = ? AND account_id = ? AND text_hash IN ({marks}) "
+            "AND kind = 'post' AND origin = 'reply' AND NOT COALESCE(json_extract(metadata, '$.approval_actor') != '', 0) "
+            "AND (state IN ('scheduled', 'deferred', 'sending', 'outcome_unknown') "
+            "OR (state = 'published' AND published_at > ?)) ORDER BY at DESC LIMIT 1 OFFSET ?",
+            (now, tenant, account, *hashes, now - 86400, cap - 1),
+        ).fetchone()
         return float(row["at"]) + 86400 if row else 0.0
 
     def duplicate_post(self, text: str, other_than: str = "") -> dict[str, str]:
@@ -383,6 +391,13 @@ class _PublicationStore:
                             max_day=max_day, max_month=max_month)
             if kind == "post":
                 repeats = bool(reply_to_id) and text in LINES
+                if repeats and origin == "reply" and not (metadata or {}).get("approval_actor"):
+                    from kazma_core.x_api.account_voice import SAME_ANSWER_A_DAY
+                    from kazma_core.x_api.governance import REASONS
+
+                    available = self._disclosure_window(conn, tenant_id, account_id, now, SAME_ANSWER_A_DAY)
+                    if available:
+                        raise PublicationPolicyError(f"{REASONS['same_answer_limit']} [next={available}]")
                 duplicate = None if repeats else self._duplicate(
                     conn, tenant_id, account_id, content_hash, now, duplicate_days)
                 if duplicate:

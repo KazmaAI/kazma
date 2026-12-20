@@ -1977,6 +1977,11 @@ async def _handle_summon_claimed(
     )
     if not ok:
         err = str(payload.get("error") or "publish failed")
+        if payload.get("outcome") == "not_sent" and err.startswith(REASONS["same_answer_limit"]):
+            await asyncio.to_thread(store.hold_unreserved, summon_id, err)
+            held = await asyncio.to_thread(store.get, summon_id)
+            return SummonResult(True, "awaiting_approval", draft=draft, subject_id=shown_id, parent_id=parent_id,
+                                summon_id=summon_id, reason=err, approval_token=held.approval_token)
         await asyncio.to_thread(store.mark_publish_failure, summon_id, err, outcome=payload.get("outcome", "unknown"))
         return SummonResult(
             False, "outcome_unknown" if payload.get("outcome", "unknown") == "unknown" else "failed", reason=err, draft=draft,

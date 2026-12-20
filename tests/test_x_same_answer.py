@@ -89,3 +89,46 @@ def test_only_this_line_and_only_as_a_reply_may_repeat(x):  # noqa: F811
     for key, text, reply_to in (("other-2", "Thanks, friend.", "14"), ("post", EN, "")):
         with pytest.raises(PublicationPolicyError, match="Duplicate"):
             book(key, text, reply_to)
+
+
+async def test_one_budget_across_languages(asked, monkeypatch):
+    ids = [asked.say(at(n+1), "@KazmaAI " + ("Are you a bot?" if n < 5 else "هل أنت بوت؟"), who)
+           for n, who in enumerate(_people(monkeypatch, 10))]
+    await poll(asked)
+    assert len(asked.posted) == 5
+    assert all(asked.store.get(i).status == "awaiting_approval" for i in ids[5:])
+    assert (await approve(asked, ids[5])).ok
+    assert len(asked.posted) == 6
+
+
+async def test_racing_disclosures(asked, monkeypatch):
+    import asyncio
+    import time
+    from kazma_core.x_api.ownership import x_tenant_id
+    from kazma_core.x_api.publication_store import PublicationPolicyError
+
+    people = _people(monkeypatch, 7)
+    for n in range(4):
+        asked.say(at(n+1), "@KazmaAI Are you a bot?", people[n])
+    await poll(asked)
+    store = get_publication_store()
+    tenant = x_tenant_id()
+
+    def reserve(n):
+        try:
+            store.reserve(tenant_id=tenant, account_id=asked.account.account_id, credential_revision="1",
+                          idempotency_key=f"race-{n}", text=EN, reply_to_id=str(n), due_at=time.time(),
+                          max_day=50, max_month=500, duplicate_days=30, origin="reply")
+        except PublicationPolicyError as exc:
+            assert REASONS["same_answer_limit"] in str(exc)
+            return False
+        return True
+
+    assert sum(await asyncio.gather(*(asyncio.to_thread(reserve, n) for n in (100, 101)))) == 1
+    # Force a stale preflight. The reservation must still return the reply to review.
+    monkeypatch.setattr(store, "same_answer_available_at", lambda *_: 0)
+    ident = asked.say(at(10), "@KazmaAI Are you a bot?", people[6])
+    await poll(asked)
+    assert asked.store.get(ident).status == "awaiting_approval"
+    assert (await approve(asked, ident)).ok
+    assert len(asked.posted) == 5

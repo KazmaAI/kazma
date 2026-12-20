@@ -664,6 +664,11 @@ class XReplyStore:
         self._update(summon_id, status=STATUS_FAILED if safe else STATUS_UNKNOWN,
                      reason=reason[:500], publish_outcome=outcome if safe else "unknown")
 
+    def hold_unreserved(self, summon_id: str, reason: str) -> None:
+        """The atomic reservation refused this automatic send before any request."""
+        self._update(summon_id, status=STATUS_AWAITING, allowed_statuses=(STATUS_SENDING,),
+                     reason=reason, publish_outcome="not_sent")
+
     def mark_sending(self, summon_id: str, *, draft: str, subject_id: str, decision: dict[str, Any] | None = None) -> None:
         """Persist the send boundary before an automatic publication."""
         self._update(summon_id, status=STATUS_SENDING, draft_text=draft, subject_id=subject_id,
