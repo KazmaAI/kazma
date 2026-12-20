@@ -184,7 +184,10 @@ def test_when_the_update_cannot_run_every_package_is_rewritten_under_the_guard(d
     monkeypatch.setattr(deploy_live, "run_cmd", lambda argv, cwd, timeout=3600: (cmds.append(argv), (0, ""))[1])
     monkeypatch.setattr(deploy_live.shutil, "which", lambda name: "uv")
     assert deploy_live.put_packages_back(tmp_path) == ""
-    assert cmds == [["uv", "pip", "install", "--reinstall", "--python", "python", "-e", ".[rag,web]"]]
+    locked, install = cmds
+    assert locked[:3] == ["uv", "export", "--locked"]
+    # Every package, at the versions uv.lock names.
+    assert install == ["uv", "pip", "install", "--reinstall", "--python", "python", "-e", ".[rag,web]", "-c", locked[-1]]
     guard = [a for a in live if a[:1] == ("scripts/service/kazma_guard.py",)]
     assert guard[0][1:3] == ("--pause", "--stop") and guard[-1] == ("scripts/service/kazma_guard.py", "--resume")
 

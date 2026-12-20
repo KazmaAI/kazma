@@ -58,6 +58,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -255,7 +256,7 @@ def repair_packages(live: Path, attempts: int = 2, pause_s: float = 15.0) -> str
 
     ``--reinstall``: a failed install can leave a package's record with its
     files gone, and a plain install takes it as installed (2026-11-13:
-    ``dotenv``)."""
+    ``dotenv``). ``-c``: the versions uv.lock names, the ones CI tested."""
     uv = shutil.which("uv")
     if not uv:
         return "uv is not on PATH: the packages cannot be put back"
@@ -266,15 +267,40 @@ def repair_packages(live: Path, attempts: int = 2, pause_s: float = 15.0) -> str
     if code != 0:
         return f"the guard did not hold Kazma: {essential(out)}"
     problem = ""
-    for attempt in range(attempts):
-        if attempt:
-            time.sleep(pause_s)
-        code, out = run_cmd([uv, "pip", "install", "--reinstall", "--python", live_python(live), "-e", spec], live)
-        problem = essential(out) if code != 0 else environment_problem(live)
-        if not problem:
-            run_live(live, "scripts/service/kazma_guard.py", "--resume", timeout=120)
-            return ""
+    with tempfile.TemporaryDirectory(prefix="kazma-locked-") as folder:
+        locked = str(Path(folder) / "locked-versions.txt")
+        code, out = run_cmd([uv, "export", "--locked", "--no-dev", "--no-emit-project", "--no-hashes", "--no-header",
+                             "--no-annotate", "--all-extras", "-o", locked], live)
+        pins = ["-c", locked] if code == 0 else []
+        if code != 0:
+            say(f"   uv.lock could not be used ({essential(out)}): installing the newest versions pyproject allows")
+        for attempt in range(attempts):
+            if attempt:
+                time.sleep(pause_s)
+            code, out = run_cmd([uv, "pip", "install", "--reinstall", "--python", live_python(live), "-e", spec,
+                                 *pins], live)
+            problem = essential(out) if code != 0 else environment_problem(live)
+            if not problem:
+                run_live(live, "scripts/service/kazma_guard.py", "--resume", timeout=120)
+                return ""
     return f"the packages could not be put back; Kazma stays held: {problem}"
+
+
+def update_packages(live: Path) -> str:
+    """The new version's packages, through the update (it holds and resumes
+    Kazma itself), else every package rewritten from outside the live Python
+    (:func:`repair_packages`). "" or the problem.
+
+    An update that stops half way can leave Kazma without its own package,
+    and then no command of the install runs. On 2026-12-20 the deploy stopped
+    there and Kazma stayed down until somebody looked."""
+    code, out = run_live(live, "-m", "kazma_cli", "update", "--reinstall", "-y", timeout=3600)
+    if code == 0:
+        return ""
+    problem = essential(out)
+    say(f"   the update could not ({problem}); rewriting every package from outside")
+    trouble = repair_packages(live)
+    return f"{trouble} (the update before it: {problem})" if trouble else ""
 
 
 def env_value(path: Path, key: str) -> str:
@@ -813,11 +839,11 @@ def deploy(live: Path, *, dev: Path = DEV, revert: bool = True, skip_turn: bool 
     if packages:
         progress(live, run, "packages")
         say("-> pyproject.toml changed: kazma update --reinstall -y")
-        code, out = run_live(live, "-m", "kazma_cli", "update", "--reinstall", "-y", timeout=3600)
+        problem = update_packages(live)
         # What the update wrote is the deploy's, whether or not it worked.
         trouble = record_deploy(live)
-        if code != 0:
-            return fail(live, dev, shipped, after, f"the package update failed: {essential(out)}", revert,
+        if problem:
+            return fail(live, dev, shipped, after, f"the package update failed: {problem}", revert,
                         packages=True, run=run)
         if trouble:
             progress(live, run, "packages", failed=True)
@@ -886,8 +912,6 @@ def revert_on_origin(repo: Path, first: str, last: str) -> None:
     2026-10-03) to the public repository, and main shipped that kazma.yaml.
     A revert built on origin/main pushes the revert and nothing else, from
     whichever checkout this runs in."""
-    import tempfile
-
     git(repo, "fetch", "origin")
     where = Path(tempfile.mkdtemp(prefix="kazma-revert-"))
     git(repo, "worktree", "add", "--detach", str(where), "origin/main")
@@ -906,11 +930,13 @@ def put_packages_back(live: Path) -> str:
     packages, through the update (it holds and resumes Kazma itself), else
     every package rewritten (:func:`repair_packages`). "" or the problem."""
     say("-> putting back the reverted code's packages: kazma update --reinstall -y")
-    code, out = run_live(live, "-m", "kazma_cli", "update", "--reinstall", "-y", timeout=3600)
-    problem = (essential(out) if code != 0 else "") or environment_problem(live)
+    problem = update_packages(live)
+    if problem:  # every package was rewritten already
+        return problem
+    problem = environment_problem(live)
     if not problem:
         return ""
-    say(f"   the update could not ({problem}); rewriting every package")
+    say(f"   Kazma cannot run on them ({problem}); rewriting every package")
     return repair_packages(live)
 
 
