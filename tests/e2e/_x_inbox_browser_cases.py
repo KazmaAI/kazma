@@ -50,6 +50,8 @@ def open_inbox(base, browser, lang="en", width=1366, theme="dark"):
         path = url.path.split("/api/x/")[-1]
         if path == "reply/conversations":
             state = parse_qs(url.query).get("state", [""])[0]
+            if state == "initial":
+                state = "awaiting_approval" if info["waiting"] else ""
             rows = [r for r in info["rows"] if not state or state == r["status"] or
                     (state == "awaiting_approval" and r.get("writing"))]
             return route.fulfill(json=dict(ok=True, rows=rows, waiting=info["waiting"]))
@@ -158,3 +160,25 @@ def test_x_inbox_decision():
         assert info["posts"][-1] == ("reply/approve", {"summon_id": "801", "approval_token": "revision2",
                                                         "edited": "First version"})
         assert not info["errors"]
+
+
+def test_x_inbox_list():
+    with desk() as (base, browser):
+        page, info = open_inbox(base, browser)
+        info["rows"].append(dict(info["rows"][0], summon_id="802", summoner="huda"))
+        page.reload()
+        page.locator("#xs-row-802").wait_for()
+        needs = page.locator("#xs-conversation-state button").first
+        assert "37" in needs.inner_text() and needs.get_attribute("aria-pressed") == "true"
+        assert not page.locator("#xs-conversation-side").is_visible()
+        page.locator("#xi-filter").click()
+        assert page.locator("#xs-conversation-side").is_visible()
+        page.locator("#xs-row-801 .xi-deny").click()
+        page.locator("#xs-row-801 .xi-issues button").last.click()
+        page.wait_for_function("document.activeElement.id === 'xs-row-802'")
+        assert "36" in needs.inner_text()
+        assert not info["errors"]
+        info.update(waiting=0, rows=[dict(info["rows"][0], status="posted")])
+        page.reload()
+        page.locator(".xs-conv").wait_for()
+        assert page.locator("#xs-conversation-state button").last.get_attribute("aria-pressed") == "true"

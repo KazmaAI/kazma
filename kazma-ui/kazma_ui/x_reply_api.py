@@ -584,7 +584,7 @@ def _may_lift(request: Request | None) -> bool:
 
 @router.get("/conversations")
 def x_reply_conversations(request: Request = None, limit: int = 30, query: str = "", state: str = "",  # type: ignore[assignment]
-                          cursor: str = "", side: str = "", mood: str = "") -> JSONResponse:
+                          cursor: str = "", side: str = "", mood: str = "", exact: str = "") -> JSONResponse:
     """Whole exchanges, newest first — who summoned, what was said, what Kazma said.
 
     Distinct from ``/recent``, which is a state list for the settings panel.
@@ -603,7 +603,7 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
         from kazma_core.x_api.reply import reply_target_id
 
         page = get_reply_store().conversation_page(limit=limit, query=query, state=state, cursor=cursor,
-                                                   side=side, mood=mood)
+                                                   side=side, mood=mood, exact=exact)
         rows = page.pop("rows")
         people = {r.summon_id: recipient_facts(r).get("recipient", "") for r in rows}
         opt_outs = get_reply_store().opt_outs(set(people.values()) - {""})

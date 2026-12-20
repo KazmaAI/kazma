@@ -80,13 +80,25 @@
   .xd-observation,.xd-quote { padding:12px;border:1px solid var(--card-hairline);border-radius:8px;margin:12px 0; }
   .xd-workspace pre,.xd-workspace p { white-space:pre-wrap;overflow-wrap:anywhere; }
   @media(max-width:700px) { .xd-grid { grid-template-columns:minmax(0,1fr); } }
+  .xi-tools,.xi-search,#xs-conversation-state {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .xi-tools {justify-content:space-between;margin-block:12px}
+  .xi-search {flex:1 1 210px;max-width:350px;flex-wrap:nowrap;min-width:0}
+  .xi-search input {min-width:0;flex:1}
+  #xs-conversation-state button {border:1px solid var(--card-hairline);border-radius:18px;padding:7px 12px;color:var(--text-secondary)}
+  #xs-conversation-state button[aria-pressed=true] {background:var(--accent-subtle);border-color:var(--accent);color:var(--text-primary)}
+  @media(max-width:600px) {
+    #xs-conversation-state {gap:4px}
+    #xs-conversation-state button {font-size:12px;padding:7px 10px}
+    #xs-panel-conversations {padding-inline:0;border:0;background:transparent;box-shadow:none}
+    .xi-search {max-width:none}
+  }
   .xs-conv { margin-block:14px; padding:clamp(14px,2vw,22px); overflow-wrap:anywhere; min-width:0; }
   .xi-head,.xi-label,.xi-count,.xi-actions,.xi-details {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
   .xi-head {font-size:.86rem}
   .xi-initial {display:grid;place-items:center;background:var(--accent-subtle);color:var(--accent-light);border-radius:50%;width:34px;height:34px;font-weight:700}
   .xi-state,.xi-actions .xi-deny,.xi-count output {margin-inline-start:auto}
   .xi-more,.xi-quiet {background:transparent;border:0;color:var(--text-secondary);cursor:pointer;padding:6px}
-  .xi-more {font-size:20px;line-height:1}
+  .xi-more {margin-inline-start:auto;font-size:20px;line-height:1}
   .xi-quiet {color:var(--accent-light);padding-inline:0}
   .xi-details {font-size:.8rem;padding:12px;display:grid;gap:6px;color:var(--text-secondary);white-space:normal}
   .xi-mention,.xi-plain,.xi-box textarea {text-align:start;font-size:17px;line-height:1.65;white-space:pre-wrap;margin-block:12px 4px}
@@ -899,20 +911,21 @@
       <button type="button" class="btn btn-secondary btn-sm" x-show="reading === 'reading_stopped'" x-cloak
               :disabled="convLoading" @click="readTheRest()">{{ t('x_studio.read_rest') }}</button>
     </div>
-    <div class="xs-filters">
-      <div class="form-group">
-        <label for="xs-conversation-search">{{ t('common.search') }}</label>
-        <input id="xs-conversation-search" class="form-input" type="search" x-model="conversationQuery" @input.debounce.350ms="loadConversations()" maxlength="200">
+    <div class="xi-tools">
+      <div id="xs-conversation-state" role="group" aria-label="{{ t('x_studio.filter_status') }}">
+        {% for value, label in [('awaiting_approval','xi_needs'), ('posted','xi_done'), ('unanswered','xi_none'), ('','xi_all')] %}
+        <button type="button" class="btn btn-sm" value="{{ value }}" :aria-pressed="conversationState === '{{ value }}'"
+                @click="showInbox('{{ value }}')">{{ t('x_studio.' + label) }}{% if value == 'awaiting_approval' %}<span x-show="waiting !== null" x-text="waiting"></span>{% endif %}</button>
+        {% endfor %}
       </div>
-      <div class="form-group">
-        <label for="xs-conversation-state">{{ t('x_studio.filter_status') }}</label>
-        <select id="xs-conversation-state" class="form-select" x-model="conversationState" @change="loadConversations()">
-          <option value="">{{ t('x_studio.all_states') }}</option>
-          <option value="awaiting_approval">{{ t('x_studio.status_awaiting_approval') }}</option>
-          <option value="outcome_unknown">{{ t('x_studio.status_outcome_unknown') }}</option>
-          <option value="posted">{{ t('x_studio.status_posted') }}</option>
-        </select>
+      <div class="xi-search">
+        <input id="xs-conversation-search" aria-label="{{ t('common.search') }}" placeholder="{{ t('common.search') }}"
+               class="form-input" type="search" x-model="conversationQuery" @input.debounce.350ms="loadConversations()" maxlength="200">
+        <button type="button" id="xi-filter" class="btn btn-secondary" aria-controls="xi-options"
+                :aria-expanded="filtersOpen" @click="filtersOpen = !filtersOpen">{{ t('x_studio.xi_filter') }}</button>
       </div>
+    </div>
+    <div id="xi-options" class="xs-filters" x-show="filtersOpen" x-cloak>
       <div class="form-group">
         <label for="xs-conversation-side">{{ t('x_studio.filter_side') }}</label>
         <select id="xs-conversation-side" class="form-select" x-model="conversationSide" @change="loadConversations()">

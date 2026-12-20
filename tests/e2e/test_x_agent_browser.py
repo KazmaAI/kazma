@@ -27,7 +27,7 @@ def test_pause_and_resume_in_arabic_and_english():
                 page.get_by_role("heading", name=TRANSLATIONS["x_studio.briefing"][language]).wait_for()
                 page.get_by_text(TRANSLATIONS["x_studio.nothing_due"][language], exact=True).wait_for()
                 page.get_by_role("button", name=TRANSLATIONS["x_studio.review_inbox"][language]).click()
-                assert page.locator("#xs-conversation-state").input_value() == "awaiting_approval"
+                assert page.locator("#xs-conversation-state [value=awaiting_approval]").get_attribute("aria-pressed") == "true"
                 page.locator("#xs-tab-today").click()
                 page.locator("#xs-tab-studio").click()
                 text = ("هذه جملة عربية. " if language == "ar" else "Here is a sentence. ") * 30
@@ -84,3 +84,4 @@ from tests.e2e._x_one_menu_browser_cases import (  # noqa: E402,F401
 
 from tests.e2e._x_inbox_browser_cases import test_x_inbox_card, test_x_inbox_versions  # noqa: E402,F401
 from tests.e2e._x_inbox_browser_cases import test_x_inbox_decision  # noqa: E402,F401
+from tests.e2e._x_inbox_browser_cases import test_x_inbox_list  # noqa: E402,F401

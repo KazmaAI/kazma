@@ -110,6 +110,9 @@ function xStudioPage() {
     briefing: null,
     conversations: [],
     conversationsNext: '',
+    waiting: null,
+    inboxChosen: false,
+    filtersOpen: false,
     reading: '',
     conversationQuery: '',
     conversationState: '',
@@ -246,6 +249,7 @@ function xStudioPage() {
     },
 
     async reviewInbox() {
+      this.inboxChosen = true;
       this.conversationState = 'awaiting_approval';
       this.conversationQuery = this.conversationSide = this.conversationMood = '';
       await this.selectTab('conversations');
@@ -516,7 +520,7 @@ function xStudioPage() {
       this._writingTimer = setTimeout(() => { void this.readWriting(); }, 2000);
     },
     async currentReply(row) {
-      const data = await window.kazmaGetJson('/api/x/reply/conversations?limit=1&query=' + encodeURIComponent(row.summon_id));
+      const data = await window.kazmaGetJson('/api/x/reply/conversations?limit=1&exact=' + encodeURIComponent(row.summon_id));
       if (data?.ok && Number.isInteger(data.waiting)) this.waiting = data.waiting;
       return data?.rows?.find(r => r.summon_id === row.summon_id);
     },
@@ -605,6 +609,25 @@ function xStudioPage() {
       }
     },
 
+    async showInbox(state) {
+      this.inboxChosen = true;
+      this.conversationState = state;
+      await this.loadConversations();
+    },
+    async afterDecision(row) {
+      const at = this.conversations.indexOf(row);
+      const pending = [...this.conversations.slice(at + 1), ...this.conversations.slice(0, at)];
+      const next = pending.find(item => item.status === 'awaiting_approval');
+      await this.loadConversations();
+      if (this.tab !== 'conversations') return;
+      this.$nextTick(() => {
+        const waiting = this.conversations.find(item => item.summon_id === next?.summon_id) ||
+          this.conversations.find(item => item.status === 'awaiting_approval');
+        const target = waiting ? document.getElementById('xs-row-' + waiting.summon_id)
+          : document.querySelector('#xs-conversation-state [aria-pressed=true]');
+        target?.focus();
+      });
+    },
     async loadConversations(opts) {
       const poll = !!(opts && opts.poll);
       this.convLoading = true;
@@ -622,9 +645,16 @@ function xStudioPage() {
           }
         }
         const more = !!(opts && opts.more);
-        const url = '/api/x/reply/conversations?limit=30&query=' + encodeURIComponent(this.conversationQuery) + '&state=' + encodeURIComponent(this.conversationState) + '&side=' + encodeURIComponent(this.conversationSide) + '&mood=' + encodeURIComponent(this.conversationMood) + (more && this.conversationsNext ? '&cursor=' + encodeURIComponent(this.conversationsNext) : '');
+        const initial = this.tab === 'conversations' && !this.inboxChosen && !more && !this.conversationQuery;
+        const state = initial ? 'initial' : this.conversationState;
+        const url = '/api/x/reply/conversations?limit=30&query=' + encodeURIComponent(this.conversationQuery) + '&state=' + encodeURIComponent(state) + '&side=' + encodeURIComponent(this.conversationSide) + '&mood=' + encodeURIComponent(this.conversationMood) + (more && this.conversationsNext ? '&cursor=' + encodeURIComponent(this.conversationsNext) : '');
         const data = await this._readSection('conversations', url, 'rows', null, more);
         if (data) {
+          if (Number.isInteger(data.waiting)) this.waiting = data.waiting;
+          if (this.tab === 'conversations' && !this.inboxChosen && !more) {
+            this.inboxChosen = true;
+            if (initial) this.conversationState = this.waiting > 0 ? 'awaiting_approval' : '';
+          }
           this.conversationsNext = data.next_cursor || '';
           this.reading = data.reading || '';
           this.watchWriting();
@@ -782,7 +812,8 @@ function xStudioPage() {
           }
           window.showToast(data.error || data.reason || this.t('common.request_failed'), 'error');
         }
-        await this.loadConversations();
+        if (resp.ok && data.ok === true && (kind === 'approve' || kind === 'deny')) await this.afterDecision(row);
+        else await this.loadConversations();
       } catch (e) {
         window.showToast(String(e.message || e), 'error');
       } finally {
