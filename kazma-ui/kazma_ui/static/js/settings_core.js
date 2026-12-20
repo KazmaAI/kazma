@@ -13,7 +13,7 @@
     root.KazmaSettingsMixins = root.KazmaSettingsMixins || {};
     root.KazmaSettingsMixins.core = function () {
         return {
-        tab: 'providers_connectors',
+        tab: 'account',
         loading: true,
         saving: false,
         // The areas of Settings this page shows (Spaces S1-23): the server
@@ -731,6 +731,13 @@
             let hubLoaded = false;
             self.loading = true;
             const areasRoot = document.getElementById('settings-root');
+            let last = 'account';
+            try {
+                const key = window.kazmaSpace?.storageKey('kazma.settings.last');
+                const saved = key && localStorage.getItem(key);
+                if (saved && Array.from(document.querySelectorAll('[data-settings-tab]')).some(b => b.dataset.settingsTab === saved))
+                    last = saved;
+            } catch (_) { /* storage unavailable */ }
             const areas = areasRoot && areasRoot.getAttribute('data-areas');
             if (areas) self.settingsAreas = areas.split(',').filter(Boolean);
             const tabsOff = areasRoot && areasRoot.getAttribute('data-tabs-off');
@@ -740,7 +747,7 @@
                 // the admin's), and the page opens on My account or the tab
                 // the address asked for when it is shown here.
                 self.loading = false;
-                const asked = areasRoot && areasRoot.getAttribute('data-tab');
+                const asked = areasRoot?.getAttribute('data-tab') || last;
                 await self.onTabChange(asked && self._tabShown(asked) ? asked : 'account');
                 return;
             }
@@ -898,7 +905,8 @@
                         requested = 'backup';
                     }
                 } catch (e) { /* storage unavailable */ }
-                if (requested && requested !== self.tab) {
+                if (!requested) requested = last;
+                if (requested) {
                     await self.onTabChange(requested, { hubLoaded });
                 }
             } catch (e) {
@@ -1064,6 +1072,7 @@
                 return;
             }
             this.tab = newTab;
+            window.dispatchEvent(new CustomEvent('kazma:setting', {detail:newTab}));
             try {
                 // Only Settings' own address: before a soft navigation has
                 // pushed it, this would rewrite the page the owner came from.
@@ -1074,12 +1083,13 @@
                 } else if (subtabParam) {
                     url.searchParams.set('tab', subtabParam);
                 } else {
-                    url.searchParams.delete('tab');
+                    url.searchParams.set('tab', newTab);
                 }
                 if (scrollEmbedder) {
                     url.hash = 'memory-embedder-section';
                 }
-                history.replaceState(null, '', url.pathname + url.search + url.hash);
+                if (window.kazmaReplacePanel) window.kazmaReplacePanel(url);
+                else history.replaceState(history.state, '', url.pathname + url.search + url.hash);
             } catch (e) {
                 /* ignore URL sync errors */
             }

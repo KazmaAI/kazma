@@ -15,7 +15,7 @@ import pytest
 
 from tests._no_models import background_memory_contained
 from tests.e2e._unified_turn_harness import isolated_browser_config
-from tests.e2e._shell_navigation import open_pages
+from tests.e2e._shell_navigation import open_pages, open_settings
 
 pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
@@ -91,7 +91,7 @@ def test_the_report_dialog_shows_the_report_then_keeps_it(kazma) -> None:
             pg.on("pageerror", lambda exc: errors.append(str(exc)))
             pg.goto(base + "/", wait_until="domcontentloaded")
             open_pages(pg)
-            pg.locator("a.nav-link[href='/settings']").first.click()
+            open_settings(pg, "account")
             pg.wait_for_function("location.pathname === '/settings'", timeout=15000)
             pg.locator(".user-menu-btn").click()
             pg.locator("#report-problem").click()
@@ -115,7 +115,7 @@ def test_the_report_dialog_shows_the_report_then_keeps_it(kazma) -> None:
             ar.on("pageerror", lambda exc: errors.append(str(exc)))
             ar.goto(base + "/", wait_until="domcontentloaded")
             open_pages(ar)
-            ar.locator("a.nav-link[href='/settings']").first.click()
+            open_settings(ar, "account")
             ar.wait_for_function("location.pathname === '/settings'", timeout=15000)
             ar.locator(".user-menu-btn").click()
             ar.locator("#report-problem").click()
@@ -158,7 +158,7 @@ def test_the_dialog_and_settings_say_a_report_went_to_kazmas_developers(kazma, m
                 pg.on("pageerror", lambda exc: errors.append(str(exc)))
                 pg.goto(base + "/", wait_until="domcontentloaded")
                 open_pages(pg)
-                pg.locator("a.nav-link[href='/settings']").first.click()
+                open_settings(pg, "account")
                 pg.wait_for_function("location.pathname === '/settings'", timeout=15000)
                 pg.locator(".user-menu-btn").click()
                 pg.locator("#report-problem").click()

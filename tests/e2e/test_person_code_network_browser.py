@@ -20,6 +20,7 @@ refusals, the jail's network, a real engine) is
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import os
 
 import pytest
@@ -33,7 +34,7 @@ pytestmark = pytest.mark.real_features
 
 
 def _open_people(pg, lang: str):
-    _soft_nav(pg, "/settings")
+    open_settings(pg)
     _settings_loaded(pg)
     pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
     group = pg.locator("#people-code")

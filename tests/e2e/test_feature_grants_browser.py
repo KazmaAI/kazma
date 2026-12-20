@@ -14,6 +14,7 @@ that only hides the menu entry) is ``tests/test_feature_grants.py``.
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import os
 
 import pytest
@@ -85,7 +86,7 @@ def test_the_admin_gives_x_studio_to_one_person_and_not_another(lang):
             pg = admin.new_page()
             pg.goto(f"{h.base}/chat?space=default", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             group = pg.locator("#people-features")

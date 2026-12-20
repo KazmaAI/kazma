@@ -11,6 +11,7 @@ The server half is ``tests/test_unlink_stops_everything.py``.
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import os
 
 import pytest
@@ -94,7 +95,7 @@ def test_a_person_unlinks_telegram_from_my_account(lang):
             pg.goto(f"{h.base}/chat", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
             it_was_me(pg, lang)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             pg.locator(".settings-tab", has_text=_t("settings.tab_account", lang)).click()
             row = pg.locator(f"[data-chat-link='telegram:{TG_USER}']")

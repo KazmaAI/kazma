@@ -794,6 +794,8 @@ export function initSoftNav() {
         return navInFlight;
     }
 
+    window.kazmaOpenSetting = id => navigateTo(id === 'x' ? '/x?tab=settings' : '/settings?tab=' + encodeURIComponent(id));
+
     // Scope the drawer request to this navigation. A refused leave or a
     // failed load cannot open a drawer on a later, unrelated visit.
     document.addEventListener('kazma:request-chat-list', () => {
@@ -891,7 +893,7 @@ export function initSoftNav() {
 
         if (e.key === ',') {
             e.preventDefault();
-            window.location.href = '/settings';
+            navigateTo('/settings');
             return;
         }
         if ((e.key === 'i' || e.key === 'I') && e.shiftKey && pageOffered('/ide')) {

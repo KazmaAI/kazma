@@ -20,9 +20,9 @@
     {# Three areas (Spaces S1-23): My account and This space are each person's,
        Install the admin's. Once Spaces is enforced a member is shown the
        first two (kazma_ui.settings._settings_areas), and nothing of Install.
-       The tabs stand in labelled groups (components/settings_nav.html). #}
+       The shell owns the section list at every width. #}
     {% set install_area = settings_areas is not defined or 'install' in settings_areas %}
-    {% include 'components/settings_nav.html' %}
+
 
     <div class="settings-content">
 

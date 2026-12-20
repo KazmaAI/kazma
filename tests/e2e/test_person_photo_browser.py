@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.e2e._shell_navigation import open_pages
+from tests.e2e._shell_navigation import open_pages, open_settings
 
 pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
@@ -94,7 +94,7 @@ def test_upload_shows_in_the_header_and_beside_own_messages(harness: Harness, la
             page.evaluate("(sid) => localStorage.setItem('kazma.chatSessionId', sid)", sid)
             page.evaluate("() => { const w = document.getElementById('setup-wall'); if (w) w.remove(); }")
             open_pages(page)
-            page.locator("a.nav-link[href='/settings']").first.click()
+            open_settings(page, "account")
             page.wait_for_function("() => !!document.querySelector('#settings-root')", timeout=20000)
             panel = page.locator("#person-photo")
             _open_account_tab(page, lang)
@@ -118,7 +118,7 @@ def test_upload_shows_in_the_header_and_beside_own_messages(harness: Harness, la
             page.locator(".message.message-user").first.screenshot(path=str(_SHOTS / f"chat-{lang}.png"))
 
             open_pages(page)
-            page.locator("a.nav-link[href='/settings']").first.click()
+            open_settings(page, "account")
             page.wait_for_function("() => !!document.querySelector('#settings-root')", timeout=20000)
             _open_account_tab(page, lang)
             page.locator("#person-photo-remove").click()

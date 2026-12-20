@@ -21,6 +21,7 @@ tag, today's filled bubble.
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import pytest
 
 pytest.importorskip("playwright.sync_api")
@@ -189,7 +190,7 @@ def test_the_own_space_line_and_the_picker(lang):
             assert pg.locator("#space-kind").inner_text().strip() == _t("spaces.kind_personal", lang)
             assert not pg.locator("#space-people").is_visible()  # never shown
 
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             pg.wait_for_function("() => !!document.querySelector('#settings-root')", timeout=20000)
             pg.locator(".settings-tab", has_text=_t("settings.tab_account", lang)).first.click()
             panel = pg.locator("#person-colour")

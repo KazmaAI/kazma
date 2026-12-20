@@ -16,6 +16,7 @@ English and Arabic:
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import os
 import time
 
@@ -54,6 +55,8 @@ def _sign_in_on() -> None:
 
 
 def _soft_nav(pg, href: str) -> None:
+    if pg.evaluate("p => location.pathname === p", href):
+        return
     pg.evaluate(
         "(href) => document.querySelector('.sidebar .nav-links a[href=\"' + href + '\"]').click()", href)
     pg.wait_for_function("(p) => location.pathname === p", arg=href, timeout=20000)
@@ -71,7 +74,7 @@ def _visit_x_and_return(pg):
     pg.locator(".xr-list").wait_for()
     assert pg.locator("#xs-tab-settings").get_attribute("aria-selected") == "true"
     assert pg.locator(".xs-tabs [aria-selected=true]").count() == 1
-    assert not pg.locator("nav.settings-nav").count()
+    assert not pg.locator(".page-body nav.settings-nav").count()
     assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     pg.go_back()
     pg.wait_for_url("**/settings*")
@@ -83,7 +86,7 @@ def _open_by_sidebar(pg, base: str) -> None:
     pg.route("**/api/voice/voices**", lambda route: route.fulfill(json=[]))
     pg.goto(f"{base}/chat", wait_until="domcontentloaded")
     pg.wait_for_function("() => !!window.Alpine", timeout=20000)
-    _soft_nav(pg, "/settings")
+    open_settings(pg)
     _settings_loaded(pg)
 
 
@@ -174,12 +177,12 @@ def test_the_tab_groups_say_how_they_are_laid_out(lang):
         const box = nav.getBoundingClientRect(), panel = form.getBoundingClientRect();
         const beside = document.dir === 'rtl' ? box.left >= panel.right : box.right <= panel.left;
         return {
-            beside: beside && box.width > 0 && panel.width > 0 && Math.abs(box.y - panel.y) < 2,
+            beside: beside && box.width > 0 && panel.width > 0 && nav.closest('.sidebar') !== null,
             vertical: tabs.length > 0 && tabs.every(t => t.getAttribute('aria-orientation') === 'vertical'
                 && getComputedStyle(t).flexDirection === 'column'),
             fits: nav.scrollWidth <= nav.clientWidth + 1 && form.scrollWidth <= form.clientWidth + 1
                 && document.querySelector('.page-body').scrollWidth <= document.querySelector('.page-body').clientWidth + 1,
-            sticky: getComputedStyle(nav).position === 'sticky' && getComputedStyle(nav).overflowY === 'auto'
+            sticky: nav.closest('.sidebar') !== null && getComputedStyle(nav).overflowY === 'auto'
         };
     }"""
     errors: list[str] = []
@@ -201,15 +204,17 @@ def test_the_tab_groups_say_how_they_are_laid_out(lang):
                 pg.set_viewport_size({"width": width, "height": 900})
                 pg.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))")
                 assert _tab(pg) == "account"
-                assert picker.is_visible() == (width <= 820)
-                assert nav.is_visible() == handle.is_visible() == (width > 820)
+                assert not picker.count() and not handle.count()
+                assert nav.is_visible()
                 if width == 820:
-                    assert picker.input_value() == "account"
+                    assert not pg.locator(".sidebar.mobile-open").count()
                     continue
+                pg.wait_for_function("""() => document.querySelector('.sidebar').getAnimations().every(
+                    a => a.playState !== 'running')""")
                 state = pg.evaluate(layout)
                 assert all(state.values()), (lang, width, state)
                 if width == 1440:
-                    assert nav.bounding_box()["width"] == 420
+                    assert nav.bounding_box()["width"] <= pg.locator(".sidebar").bounding_box()["width"] < 420
             # Check every permitted section with the least desktop room.
             pg.set_viewport_size({"width": 821, "height": 900})
             for button in nav.locator("[data-settings-tab]").all():
@@ -217,6 +222,9 @@ def test_the_tab_groups_say_how_they_are_laid_out(lang):
                 button.click()
                 if name == "x":
                     _visit_x_and_return(pg)
+                else:
+                    pg.wait_for_function(f"(t) => {ROOT_JS}?.tab === t", arg=name, timeout=10000)
+                assert pg.locator(".settings-content").count() == 1, (name, pg.url)
                 pg.wait_for_function("""() => document.getAnimations().every(a =>
                     !a.effect?.target?.closest('.settings-content') ||
                     a.effect.getTiming().iterations === Infinity || a.playState !== 'running'
@@ -224,7 +232,7 @@ def test_the_tab_groups_say_how_they_are_laid_out(lang):
                 state = pg.evaluate(layout)
                 assert all(state.values()), (lang, button.get_attribute("data-settings-tab"), state)
             # A regression that leaves the accessible name intact but moves the list must fail.
-            planted = pg.add_style_tag(content=".settings-shell { display:block !important }")
+            planted = pg.add_style_tag(content="nav.settings-nav { position:fixed !important; inset:0 !important; width:100vw !important }")
             assert not pg.evaluate(layout)["beside"]
             planted.evaluate("el => el.remove()")
             assert pg.evaluate(layout)["beside"]
@@ -271,7 +279,7 @@ def test_old_deep_links_open_the_right_tab(lang):
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
-def test_a_phone_shows_one_picker_with_the_same_groups(lang):
+def test_a_phone_shows_the_same_groups_in_the_drawer(lang):
     from playwright.sync_api import sync_playwright
 
     with unified_turn_server(Script(steps=[], final="ok")) as h, sync_playwright() as p:
@@ -281,22 +289,19 @@ def test_a_phone_shows_one_picker_with_the_same_groups(lang):
             context.add_cookies([{"name": "kazma-lang", "value": lang, "url": h.base}])
             pg = context.new_page()
             _open_by_sidebar(pg, h.base)
-            picker = pg.locator("#settings-nav-select")
-            assert picker.is_visible()
-            assert not pg.locator("nav.settings-nav").is_visible()  # never shown
-            assert picker.get_attribute("aria-label") == _t("settings.nav_picker", lang)
-            groups = picker.locator("optgroup").evaluate_all(
-                "(gs) => gs.map((g) => [g.label, Array.from(g.querySelectorAll('option')).map((o) => o.value)])")
-            assert groups == [[_t(key, lang), tabs] for _section, key, tabs in GROUPS]
-            # It shows the open tab, and choosing opens another.
-            assert picker.input_value() == _tab(pg)
-            picker.select_option("backup")
-            pg.wait_for_function(f"() => {ROOT_JS}.tab === 'backup'", timeout=20000)
-            picker.select_option("account")
-            pg.wait_for_function(f"() => {ROOT_JS}.tab === 'account'", timeout=20000)
-            # The picker stays in reach on a long page.
-            assert pg.evaluate("() => getComputedStyle(document.querySelector('.settings-nav-picker')).position") \
-                == "sticky"
+            assert not pg.locator("#settings-nav-select").count()
+            for dest in ("backup", "account"):
+                pg.locator(".hamburger-btn").click()
+                nav = pg.locator(".sidebar.mobile-open nav.settings-nav")
+                nav.wait_for()
+                groups = nav.locator("[role=tablist]").evaluate_all("""lists => lists.map(g => [
+                    document.getElementById(g.getAttribute('aria-labelledby')).innerText.trim(),
+                    [...g.querySelectorAll('[data-settings-tab]')].map(b => b.dataset.settingsTab)])""")
+                assert groups == [[_t(key, lang), tabs] for _section, key, tabs in GROUPS]
+                assert nav.locator(".active").get_attribute("data-settings-tab") == _tab(pg)
+                nav.locator("#settings-tab-" + dest).click()
+                pg.wait_for_function(f"() => {ROOT_JS}.tab === '{dest}'")
+                pg.locator(".sidebar.mobile-open").wait_for(state="hidden")
         finally:
             browser.close()
 
@@ -355,7 +360,7 @@ def test_this_device_first_then_five_then_show_more(lang):
             pg.goto(f"{h.base}/chat", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.Alpine", timeout=20000)
             expected_after_here = _plant_sessions()
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             pg.locator("nav.settings-nav [data-settings-tab='account']").click()
             rows = pg.locator("#account-sessions .session-row")

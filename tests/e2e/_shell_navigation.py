@@ -14,6 +14,15 @@ def open_pages(page) -> None:
             return r && r.left >= 0 && r.right <= innerWidth;
         }""")
         assert page.locator("aside.mobile-open").count() == 1
-    elif page.locator(".chat-sidebar").count() and not page.locator(".sidebar.collapsed").count():
+    if page.locator("#view-pages").is_visible():
         page.locator(".shell-views button").first.click()
     page.locator(".sidebar .nav-links").wait_for(state="visible")
+
+
+def open_settings(page, tab="account") -> None:
+    page.wait_for_function("() => !!document.querySelector('.sidebar')?._x_dataStack")
+    if page.locator(".hamburger-btn").is_visible() and not page.locator(".sidebar.mobile-open").count():
+        page.locator(".hamburger-btn").click()
+    page.locator("#view-settings").click()
+    page.locator("#settings-tab-" + tab).click()
+    page.wait_for_function("location.pathname === '/settings'", timeout=30000)

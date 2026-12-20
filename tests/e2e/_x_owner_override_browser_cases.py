@@ -105,7 +105,9 @@ def _by_sidebar(page, href: str) -> None:
 
 
 def _open_x_settings(page, language: str) -> None:
-    _by_sidebar(page, "/settings")
+    from tests.e2e._shell_navigation import open_settings
+
+    open_settings(page)
     page.locator("nav.settings-nav").get_by_role("tab", name=_X_TAB[language], exact=True).click()
     page.locator(".xr-list > button").first.click()
     page.wait_for_function(

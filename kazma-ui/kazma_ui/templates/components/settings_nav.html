@@ -1,19 +1,8 @@
-{#- Settings' section list (2026-12-04, the owner: "organize them in a better
-    professional way"). The tabs stand in labelled groups under the three
-    areas of Spaces S1-23 -- My account, This space and Install -- and the
-    Install area's sixteen tabs in four groups by what they hold. Desktop
-    keeps the list beside the form. Phones use a picker with the same groups.
-
-    A member is shown exactly what they were before: My account and This
-    space (kazma_ui.settings._settings_areas), the features their space has
-    (data-tabs-off), and nothing of Install. Every tab keeps its id, so
-    ?tab=<id> and every link to a tab open it as before (settings_core.js
-    onTabChange); a new tab goes in a group here and in an area
-    (settings_core.js _tabArea). -#}
+{# Shared list for the shell at every width. Keep the areas aligned with settings_core.js. #}
 {%- set email_here = feature_here is not defined or feature_here('email_calendar') -%}
 {%- set x_here = feature_here is not defined or feature_here('x_studio') -%}
 {%- set spaces_on = spaces_enforced is defined and spaces_enforced() -%}
-{%- set install_area = settings_areas is not defined or 'install' in settings_areas -%}
+{%- set install_area = ('install' in settings_areas) if settings_areas is defined else (not spaces_on or install_settings_here is not defined or install_settings_here()) -%}
 
 {#- Each icon: a 24-unit stroked drawing in the ink of its tab. -#}
 {%- set icons = {
@@ -55,27 +44,43 @@
 ] -%}
 
 {%- macro tab_button(id) -%}
-<button type="button" class="settings-tab tab" role="tab" id="settings-tab-{{ id }}" data-settings-tab="{{ id }}" :aria-selected="tab === '{{ id }}' ? 'true' : 'false'" :class="{ active: tab === '{{ id }}' }" @click="onTabChange('{{ id }}')"><svg class="settings-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">{{ icons[id] | safe }}</svg><span class="settings-tab-label">{{ t('settings.tab_' ~ id) }}</span></button>
+<button type="button" class="settings-tab tab" title="{{ t('settings.tab_' ~ id) }}" aria-label="{{ t('settings.tab_' ~ id) }}" role="tab" id="settings-tab-{{ id }}" data-settings-tab="{{ id }}" :aria-selected="selectedSetting === '{{ id }}' ? 'true' : 'false'" :class="{ active: selectedSetting === '{{ id }}' }" @click="onTabChange('{{ id }}')"><svg class="settings-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">{{ icons[id] | safe }}</svg><span class="settings-tab-label">{{ t('settings.tab_' ~ id) }}</span></button>
 {%- endmacro -%}
 
-<nav class="settings-nav" data-col-panel="settings-nav" aria-label="{{ t('settings.title') }}">
+<div class="page-finder" x-show="showSettings && !sidebarCollapsed" x-cloak>
+  <label>
+    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
+    <input id="find-setting" type="search" dir="auto" autocomplete="off" x-model="settingQuery" @input="filterSettings($el.value)"
+           placeholder="{{ t('nav.find_setting') }}" aria-label="{{ t('nav.find_setting') }}">
+  </label>
+</div>
+<nav class="settings-nav" x-show="showSettings" x-cloak x-ref="settingList" @scroll.debounce.80ms="rememberSettingsScroll()"
+     @kazma:setting.window="selectedSetting = $event.detail" aria-label="{{ t('settings.title') }}">
   {%- for s in sections %}
+  {% if s.tabs %}
   <div class="settings-area" data-area="{{ s.area }}">
-    <span class="settings-area-label" id="{{ s.label_id }}">{{ t(s.label) }}</span>
-    <div class="settings-area-tabs" role="tablist" aria-orientation="vertical" aria-labelledby="{{ s.label_id }}">
+    <button type="button" class="settings-area-label nav-group-toggle" id="{{ s.label_id }}" data-setting-group="{{ s.area }}"
+            data-label="{{ s.label }}" x-show="!sidebarCollapsed" :aria-expanded="String(settingsOpen('{{ s.area }}'))" @click="toggleSettingsGroup('{{ s.area }}')">
+        <span>{{ t(s.label) }}</span><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+      </button>
+    <div class="settings-area-tabs" role="tablist" aria-orientation="vertical" aria-labelledby="{{ s.label_id }}" x-show="settingsOpen('{{ s.area }}')">
       {%- for id in s.tabs %}
       {{ tab_button(id) }}
       {%- endfor %}
     </div>
   </div>
+  {% endif %}
   {%- endfor %}
   {%- if install_area %}
   <div class="settings-area" data-area="install">
-    <span class="settings-area-label" id="settings-area-install">{{ t('settings.area_install') }}</span>
+    <span class="settings-area-label" x-show="!sidebarCollapsed && !settingQuery" id="settings-area-install">{{ t('settings.area_install') }}</span>
     {%- for g in install_groups %}
     <div class="settings-section" data-section="{{ g.id }}">
-      <span class="settings-section-label" id="settings-section-{{ g.id }}">{{ t(g.label) }}</span>
-      <div class="settings-area-tabs" role="tablist" aria-orientation="vertical" aria-labelledby="settings-section-{{ g.id }}">
+      <button type="button" class="settings-section-label nav-group-toggle" id="settings-section-{{ g.id }}" data-setting-group="{{ g.id }}"
+            data-label="{{ g.label }}" x-show="!sidebarCollapsed" :aria-expanded="String(settingsOpen('{{ g.id }}'))" @click="toggleSettingsGroup('{{ g.id }}')">
+        <span>{{ t(g.label) }}</span><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+      </button>
+      <div class="settings-area-tabs" role="tablist" aria-orientation="vertical" aria-labelledby="settings-section-{{ g.id }}" x-show="settingsOpen('{{ g.id }}')">
         {%- for id in g.tabs %}
         {{ tab_button(id) }}
         {%- endfor %}
@@ -84,30 +89,5 @@
     {%- endfor %}
   </div>
   {%- endif %}
+  <p role="status" class="nav-no-match" x-show="noSettings" x-cloak>{{ t('nav.no_settings') }}</p>
 </nav>
-{#- The list's width: a handle in the gap between it and the page
-    (resizable_columns.js); where the list stands above the page, none. -#}
-{% from "components/col_resizer.html" import col_resizer with context %}
-{{ col_resizer('settings-nav') }}
-
-{#- A phone: one picker, the same groups and words. -#}
-<div class="settings-nav-picker">
-  <select class="form-select" id="settings-nav-select" aria-label="{{ t('settings.nav_picker') }}" :value="tab" @change="onTabChange($event.target.value)">
-    {%- for s in sections %}
-    <optgroup label="{{ t(s.label) }}">
-      {%- for id in s.tabs %}
-      <option value="{{ id }}">{{ t('settings.tab_' ~ id) }}</option>
-      {%- endfor %}
-    </optgroup>
-    {%- endfor %}
-    {%- if install_area %}
-    {%- for g in install_groups %}
-    <optgroup label="{{ t(g.label) }}">
-      {%- for id in g.tabs %}
-      <option value="{{ id }}">{{ t('settings.tab_' ~ id) }}</option>
-      {%- endfor %}
-    </optgroup>
-    {%- endfor %}
-    {%- endif %}
-  </select>
-</div>

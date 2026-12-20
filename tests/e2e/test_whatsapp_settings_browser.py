@@ -21,7 +21,7 @@ import pytest
 
 from tests._no_models import background_memory_contained
 from tests.e2e._unified_turn_harness import isolated_browser_config
-from tests.e2e._shell_navigation import open_pages
+from tests.e2e._shell_navigation import open_pages, open_settings
 
 pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
@@ -97,7 +97,7 @@ def kazma(monkeypatch):
 def _open_card(page, base: str) -> None:
     page.goto(base + "/", wait_until="domcontentloaded")
     open_pages(page)
-    page.locator("a.nav-link[href='/settings']").first.click()
+    open_settings(page, "providers_connectors")
     page.wait_for_function("location.pathname === '/settings'", timeout=15000)
     page.locator("#hub-subtab-connectors").click()
     page.locator("#whatsapp-card").wait_for(state="visible", timeout=30000)

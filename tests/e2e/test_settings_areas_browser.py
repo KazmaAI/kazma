@@ -14,6 +14,7 @@ admin's there.
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import pytest
 
 pytest.importorskip("playwright.sync_api")
@@ -56,7 +57,7 @@ def _member() -> str:
 def _open_settings_by_sidebar(pg, base: str, space: str) -> None:
     pg.goto(f"{base}/chat?space={space}", wait_until="domcontentloaded")
     pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-    _soft_nav(pg, "/settings")
+    open_settings(pg)
     pg.locator("#settings-root").wait_for(state="attached", timeout=30000)
     pg.wait_for_function(
         "() => { const el = document.querySelector('#settings-root');"

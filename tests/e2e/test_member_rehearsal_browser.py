@@ -18,12 +18,13 @@ Negative control: a shared space keeps its own name in the header.
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import pytest
 
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
-from tests.e2e.test_settings_areas_browser import _sign_in_on, _soft_nav  # noqa: E402
+from tests.e2e.test_settings_areas_browser import _sign_in_on  # noqa: E402
 
 NAME = "Rehearsal Member"
 PASSWORD = "a-long-enough-password-1"
@@ -89,7 +90,7 @@ def test_a_member_s_own_pages(lang: str) -> None:
             assert not failed or failed not in pg.locator("#chat-messages").inner_text()
 
             # 4. Export of their own space, from This space's data.
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             pg.wait_for_function(
                 "() => { const el = document.querySelector('#settings-root');"
                 " return el && el._x_dataStack && !el._x_dataStack[0].loading; }", timeout=30000)
