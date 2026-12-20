@@ -704,6 +704,8 @@ def _vault_singleton_restored():
         })
     yield
     _put_back_vault_state(vault_module, before)
+    # Sticky in a running Kazma: one test with several users decided for the rest.
+    vault_module.reset_posture_cache()
 
 
 @_pytest.fixture(autouse=True)
