@@ -144,7 +144,7 @@ def live_server():
                 os.environ.pop("KAZMA_DATA_DIR", None)
 
 
-def _seed_session(*, pending: bool, with_args: bool = True, message: str = "", note: str = "") -> tuple[str, str]:
+def _seed_session(*, pending: bool, with_args: bool = True, message: str = "", note: str = "", separate: bool = False) -> tuple[str, str]:
     """Persist one user + assistant turn. Returns (session_id, interrupt_id)."""
     from kazma_core.safety.hitl_gates import GateRow, register_gate
     from kazma_ui.reply_sink import open_reply_turn
@@ -167,7 +167,7 @@ def _seed_session(*, pending: bool, with_args: bool = True, message: str = "", n
         "args": {"path": "README.md", "content": "hi"},
         "message": message or "Agent wants to run: file_write(path=README.md, content=<2 chars>)",
         "message_note": note,
-        "jail_note": note,
+        "jail_note": "" if separate else note,
         "yolo_allowed": True,
     }
     if not with_args:
@@ -373,3 +373,19 @@ def test_3_refresh_after_settle_has_no_live_buttons(live_server: str) -> None:
             get_session_manager().delete(sid)
         except Exception:
             pass
+
+
+@pytest.mark.parametrize("lang,warning", [("ar", "تحذير: ستُحذف الملفات."), ("en", "Warning: files will be deleted.")])
+def test_approval_note_keeps_its_last_warning(live_server, lang, warning):
+    from playwright.sync_api import sync_playwright
+
+    note = "README.md " * 50 + warning
+    sid, _ = _seed_session(pending=True, note=note, separate=True, message=note)
+    with sync_playwright() as driver, driver.chromium.launch(headless=True) as browser:
+        page = browser.new_page(viewport={"width": 390, "height": 850})
+        page.context.add_cookies([{"name": "kazma-lang", "value": lang, "url": live_server}])
+        _open_session(page, live_server, sid)
+        message = page.locator(".message-assistant .hitl-approval-card .hitl-message").first
+        message.wait_for()
+        assert warning in message.inner_text()
+        assert message.evaluate("el => el.scrollHeight <= el.clientHeight + 1")

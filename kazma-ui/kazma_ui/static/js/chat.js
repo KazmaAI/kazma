@@ -7132,7 +7132,8 @@
     var said = window.KazmaBidi && window.KazmaBidi.cardText
       ? window.KazmaBidi.cardText(data, data.tool, data.args) : String(data.message || '');
     if (said && String(data.jail_note || '').split('\n').indexOf(said) !== -1) said = '';
-    var messageHtml = _hitlMessageHtml(truncateStr(said, 400));
+    // The last line can be the only warning about the effect of approving.
+    var messageHtml = _hitlMessageHtml(said);
     // Server marks always-HITL batches (X ToU fail-safes) yolo_allowed=false —
     // offering a YOLO button there reads as "approve once" when it re-prompts.
     var yoloOk = data.yolo_allowed !== false;
