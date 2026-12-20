@@ -889,19 +889,56 @@ def _extras_file() -> Path:
         return Path.cwd() / ".kazma" / "installed_extras.json"
 
 
+#: Read and write settings in a process of its own (:func:`_settings_in_a_child`).
+_SETTINGS_CHILD = (
+    "import json, sys\n"
+    "from kazma_core.config_store import get_config_store\n"
+    "asked, store = json.loads(sys.argv[1]), get_config_store()\n"
+    "for key, value in asked['set'].items():\n"
+    "    store.set(key, value, category='system')\n"
+    "print('\\x1e' + json.dumps({key: store.get(key) for key in asked['get']}, default=str))\n"
+)
+
+
+def _settings_here(read: tuple[str, ...], write: dict[str, object]) -> dict[str, object]:
+    from kazma_core.config_store import get_config_store
+
+    store = get_config_store()
+    for key, value in write.items():
+        store.set(key, value, category="system")
+    return {key: store.get(key) for key in read}
+
+
+def _settings_in_a_child(read: tuple[str, ...], write: dict[str, object]) -> dict[str, object]:
+    asked = json.dumps({"get": list(read), "set": write})
+    done = _run_cmd([sys.executable, "-P", "-c", _SETTINGS_CHILD, asked], cwd=str(Path.cwd()), timeout=120.0)
+    if done.returncode != 0 or "\x1e" not in (done.stdout or ""):
+        raise RuntimeError(f"the settings could not be read: {_problem_lines(done)}")
+    return dict(json.loads(done.stdout.rsplit("\x1e", 1)[1]))
+
+
+def _settings(*read: str, write: dict[str, object] | None = None) -> dict[str, object]:
+    """Kazma's stored settings, without loading the store into this process.
+
+    The store brings yaml and the database driver with it, and Windows deletes
+    no library file a process has loaded: the process that runs the installer
+    could not replace them (2026-12-20, Kazma was left without its packages).
+    A process that already holds the store, Kazma's server, asks it directly."""
+    ask = _settings_here if "kazma_core.config_store" in sys.modules else _settings_in_a_child
+    return ask(read, write or {})
+
+
 def load_persisted_extras() -> list[str]:
     """Load previously recorded optional extras (ConfigStore + project home)."""
     found: list[str] = []
     try:
-        from kazma_core.config_store import get_config_store
-
-        raw = get_config_store().get("system.installed_extras")
+        raw = _settings("system.installed_extras")["system.installed_extras"]
         if isinstance(raw, list):
             found.extend(str(x) for x in raw)
         elif isinstance(raw, str) and raw.strip():
             found.extend(p.strip() for p in raw.split(",") if p.strip())
     except Exception:
-        pass
+        logger.debug("The recorded extras were not read from the settings", exc_info=True)
     found.extend(_recorded_extras_file())
     return _normalize_extras(found)
 
@@ -945,11 +982,7 @@ def persist_extras(extras: list[str]) -> None:
     except Exception as exc:
         logger.debug("Could not write installed_extras.json: %s", exc)
     try:
-        from kazma_core.config_store import get_config_store
-
-        get_config_store().set(
-            "system.installed_extras", clean, category="system"
-        )
+        _settings(write={"system.installed_extras": clean})
     except Exception as exc:
         logger.debug("Could not persist extras to ConfigStore: %s", exc)
 
@@ -979,9 +1012,7 @@ def _module_available(mod: str) -> bool:
 def _memory_was_expected() -> bool:
     """ConfigStore / alerts imply the user previously had VectorMemory."""
     try:
-        from kazma_core.config_store import get_config_store
-
-        cs = get_config_store()
+        cs = _settings("system.memory.status", "system.installed_extras")
         st = str(cs.get("system.memory.status") or "").upper()
         # DEGRADED is exactly the post-uv-sync wipe state
         if st in ("ACTIVE", "INSTALLING", "READY", "DEGRADED"):
@@ -1180,10 +1211,13 @@ def _launcher_refusal(command: str) -> str | None:
 
 
 def _cleanup_broken_distributions() -> None:
-    """Remove pip/uv partial-uninstall leftovers (``~azma*`` dist-info).
+    """Remove pip/uv partial-uninstall leftovers.
 
     A failed mid-install can leave ``~azma-*.dist-info`` and no importable
     ``kazma_cli``, which surfaces as ``ModuleNotFoundError`` on ``kazma serve``.
+    An uninstall that stopped can leave a package's old ``.dist-info`` with
+    only empty folders in it, beside the new one: Python then answers None
+    for that package's version. ``rmdir`` takes nothing that holds a file.
     """
     site_packages = _site_packages_dir()
     if site_packages is None:
@@ -1201,11 +1235,19 @@ def _cleanup_broken_distributions() -> None:
                 logger.info("Removed broken distribution leftover: %s", entry)
             except Exception:
                 logger.debug("Could not remove %s", entry, exc_info=True)
+    for entry in list(site_packages.glob("*.dist-info")):
+        inside = sorted(entry.rglob("*"), reverse=True) if entry.is_dir() else [entry]
+        if any(not part.is_dir() for part in inside):
+            continue
+        try:
+            for folder in [*inside, entry]:
+                folder.rmdir()
+            removed += 1
+            logger.info("Removed an empty package record: %s", entry)
+        except OSError:
+            logger.warning("Could not remove the empty package record %s", entry, exc_info=True)
     if removed:
-        console.print(
-            f"[yellow]Cleaned {removed} broken package leftover(s) "
-            f"in site-packages (~azma*).[/yellow]"
-        )
+        console.print(f"[yellow]Cleaned {removed} broken package leftover(s) in site-packages.[/yellow]")
 
 
 #: Imported in a clean child: what a broken environment loses first -- Kazma
