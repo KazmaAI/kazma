@@ -1,6 +1,7 @@
 """X Agent navigation and disclosure contracts."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / "kazma-ui/kazma_ui"
@@ -35,6 +36,15 @@ def test_post_word():
 def test_file_controls_have_localized_labels():
     assert "x-file-picker" in editor()
     assert "x-file-picker" in (TEMPLATES / "x_studio.html").read_text("utf8")
+
+def _checks_sharing_a_key(markup):
+    """A reply on two subjects has every check twice: a list keyed by the check's name breaks."""
+    return re.findall(r'x-for="[^"]*checks[^"]*"\s+:key="[^"]*\.check"', markup)
+
+def test_repeated_checks_each_have_a_place():
+    assert _checks_sharing_a_key('<template x-for="check in (c.checks || [])" :key="check.check">')
+    for page in TEMPLATES.rglob("*.html"):
+        assert not _checks_sharing_a_key(page.read_text("utf8")), page.name
 
 def test_working_day_fixture():
     from tests._x_workday import workday

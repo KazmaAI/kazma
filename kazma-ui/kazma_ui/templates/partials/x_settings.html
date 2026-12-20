@@ -223,7 +223,7 @@
                         <p x-show="xReplyModelResult.compatible !== undefined" x-text="xReplyModelResult.compatible ? t('settings.xt.model_sample_pass') : t('settings.xt.model_sample_hold')" x-cloak></p>
                         <p translate="no" dir="auto" x-text="xReplyModelResult.draft || xReplyModelResult.error || xReplyModelResult.reason"></p>
                         <p x-show="xReplyModelResult.draft && xReplyModelResult.reason && !xReplyModelResult.compatible" translate="no" dir="auto" x-text="xReplyModelResult.reason" x-cloak></p>
-                        <template x-for="check in (xReplyModelResult.checks || [])" :key="check.check">
+                        <template x-for="(check, place) in (xReplyModelResult.checks || [])" :key="place">
                             <p :title="check.reason" x-text="t('x_studio.check_' + check.check) + ': ' + t('x_studio.verdict_' + check.verdict)"></p>
                         </template>
                     </div>
@@ -849,7 +849,7 @@
                                 <section class="card-nested" style="margin-bottom:12px;padding:12px 16px;">
                                     <h5>{{ t('settings.xt.saved_result') }}</h5>
                                     <p translate="no" dir="auto" x-text="xReplyPreview.result.saved_comparison.draft || xReplyPreview.result.saved_comparison.reason"></p>
-                                    <template x-for="check in (xReplyPreview.result.saved_comparison.checks || [])" :key="check.check">
+                                    <template x-for="(check, place) in (xReplyPreview.result.saved_comparison.checks || [])" :key="place">
                                         <p :title="check.reason" x-text="t('x_studio.check_' + check.check) + ': ' + t('x_studio.verdict_' + check.verdict)"></p>
                                     </template>
                                     <h5>{{ t('settings.xt.proposed_result') }}</h5>
@@ -880,7 +880,7 @@
                                style="margin-top:8px;font-size:0.82rem;"
                                :style="{ color: xReplyPreview.result.ok ? 'var(--text-tertiary)' : 'var(--warning)' }"
                                x-text="xReplyPreview.result.reason" x-cloak></p>
-                            <template x-for="check in (xReplyPreview.result.checks || [])" :key="check.check">
+                            <template x-for="(check, place) in (xReplyPreview.result.checks || [])" :key="place">
                                 <p :title="check.reason" style="font-size:0.78rem;"
                                    x-text="t('x_studio.check_' + check.check) + ': ' + t('x_studio.verdict_' + check.verdict)"></p>
                             </template>

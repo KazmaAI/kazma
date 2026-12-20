@@ -44,6 +44,7 @@ def test_x_one_menu():
                         page.locator(".xs-conv").nth(3).wait_for()
                         page.locator(".xs-conv a[href$='/802']").wait_for()
                         assert page.locator(".xs-conv").first.locator(".kazma").is_visible()
+                        assert page.locator(".xs-conv").first.locator(".foot .badge[title]").count() == 4
                 page.locator(".xr-list").wait_for()
                 assert page.locator(".xr-list > button").count() == 7
                 if width == 1366:
