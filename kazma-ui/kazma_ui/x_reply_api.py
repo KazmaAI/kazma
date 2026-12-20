@@ -219,6 +219,7 @@ class PreviewBody(BaseModel):
     reply_style: dict[str, Any] | None = Field(default=None)
     compare_saved: StrictBool = False
     danger_only: StrictBool = False
+    safety_only: StrictBool = False
 
 
 async def _csrf(request: Request) -> None:
@@ -1362,9 +1363,19 @@ async def x_reply_retry(body: _RetryBody, request: Request) -> JSONResponse:
 
 
 @protected_router.post("/preview", dependencies=[Depends(_csrf)])
-async def x_reply_preview(body: PreviewBody) -> JSONResponse:
+async def x_reply_preview(body: PreviewBody, request: Request = None) -> JSONResponse:
     """Draft against pasted text. Publishes nothing, records nothing."""
     try:
+        if body.safety_only:
+            from kazma_ui.auth import require_admin
+
+            if request is None:
+                return JSONResponse({"ok": False}, status_code=403)
+            denied = await asyncio.to_thread(require_admin, request)
+            if denied is not None:
+                return denied
+            if body.danger_only or body.compare_saved:
+                return JSONResponse({"ok": False, "error": "Choose one preview mode."}, status_code=400)
         text = (body.parent_text or "").strip()
         if not text:
             return JSONResponse(
@@ -1377,6 +1388,11 @@ async def x_reply_preview(body: PreviewBody) -> JSONResponse:
         # Settings requests carry a tenant, but provider keys are tenant-scoped
         # vault rows and this is the one endpoint that spends a model call.
         with tenant_scope(await asyncio.to_thread(x_tenant_id)):
+            if body.safety_only:
+                from kazma_core.x_api.verification import reply_safety
+
+                check = await reply_safety(body.parent_text)
+                return JSONResponse({"ok": True, "safety": check.to_dict()})
             override = None
             if body.subject is not None:
                 from kazma_core.x_api.stance import _parse_subjects
