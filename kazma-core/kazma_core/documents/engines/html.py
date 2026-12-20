@@ -129,7 +129,8 @@ class HtmlEngine:
 
         counter = "counter(page, arabic-indic)" if chrome.get("numerals") == "arab" else "counter(page)"
         before, _n, after = str(chrome.get("page_fmt") or "{n}").partition("{n}")
-        footer = f'{text(str(chrome["brand"]) + "    —    " + before)} {counter}'
+        prefix = str(chrome["brand"]) + "    —    " if chrome["brand"] else ""
+        footer = f'{text(prefix + before)} {counter}'
         if after:
             footer += f" {text(after)}"
         header = text(chrome.get("brand_short") or chrome["brand"])

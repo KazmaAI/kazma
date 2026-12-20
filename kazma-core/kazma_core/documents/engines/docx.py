@@ -877,7 +877,7 @@ class DocxEngine:
             brand_run = fp.add_run(brand)
             brand_run.font.size = Pt(8)
             if model.page_numbers:
-                sep = fp.add_run("    —    ")
+                sep = fp.add_run("    —    " if brand else "")
                 sep.font.size = Pt(8)
                 page_fmt = str(self.profile.chrome.get("page_fmt") or "{n}")
                 prefix, _marker, suffix = page_fmt.partition("{n}")
