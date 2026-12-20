@@ -117,6 +117,8 @@
   .xi-checks {margin-block:12px;font-size:.84rem}
   .xi-checks summary {cursor:pointer;padding-block:5px}
   .xi-check {display:grid;grid-template-columns:minmax(120px,1fr) minmax(98px,1fr) 3fr;gap:8px;padding-block:6px}
+  .xi-check strong {align-self:start;justify-self:start}
+  .xi-check span > bdi:not(:empty) {display:block;color:var(--text-muted);font-size:.8rem}
   .xi-check.pass strong {color:var(--success)}
   .xi-check.unknown strong {color:var(--warning)}
   .xi-actions {margin-block-start:14px}
@@ -1020,12 +1022,21 @@
             </div>
           </div>
         </div>
-        <p class="xi-mention" translate="no" :dir="textDir(c.summon || c.said)" x-text="c.summon || c.said || t('x_studio.text_not_recorded')"></p>
+        <p class="xi-mention" x-show="!c.opt_out?.words || c.opt_out.words !== (c.summon || c.said)" translate="no" :dir="textDir(c.summon || c.said)" x-text="c.summon || c.said || t('x_studio.text_not_recorded')"></p>
         <button type="button" class="xi-parent" x-show="c.summon && c.said && c.summon !== c.said" :aria-expanded="!!c.parentOpen" @click="c.parentOpen = !c.parentOpen">
           <span x-text="t('x_studio.xi_under').replace('{who}', inboxWho(c,true))"></span> · <bdi translate="no" :dir="textDir(c.said)" x-text="c.said"></bdi>
         </button>
         <span class="badge badge-warning xs-pill" x-show="c.unrestricted" x-cloak>{{ t('settings.xt.unrestricted') }}</span>
         <span class="badge badge-warning xs-pill" x-show="c.owner_override && !c.unrestricted" x-cloak>{{ t('x_studio.owner_override') }}</span>
+        <template x-if="c.approver_required">
+          <p class="notice tone-warning xi-approver">{{ t('x_studio.xi_approver') }}</p>
+        </template>
+        <template x-if="c.final_safety">
+          <p class="notice tone-warning xi-safety">
+          <strong>{{ t('x_studio.xi_safety') }}</strong>
+          <bdi translate="no" x-text="c.final_safety ? checkReason(c.final_safety) : ''"></bdi>
+          </p>
+        </template>
         <template x-if="c.can_approve || c.writing || c.rewriting">
           <div>
           {% with holds='qualification?.reply_holds' %}{% include 'components/x_reply_holds.html' %}{% endwith %}
@@ -1066,7 +1077,7 @@
             </div>
           </template>
         </details>
-        <template x-for="why in (c.reasons || [])">
+        <template x-for="why in (c.reasons || []).filter(reason => !c.danger_id || reason[document.documentElement.lang] !== t('x_studio.danger'))">
           <div class="xs-turn">
             <a x-show="why.url" :href="why.url" x-text="why[document.documentElement.lang] || why.en"></a>
             <span x-show="!why.url" dir="auto" x-text="why[document.documentElement.lang] || why.en"></span>
@@ -1076,7 +1087,7 @@
           <span class="who">{{ t('x_studio.kazma_no_reply') }}</span>
           <span class="what" translate="no" style="color:var(--text-muted);" translate="no" :dir="textDir(c.reason)" x-text="c.reason"></span>
         </div>
-        <div class="xi-actions" x-show="!c.writing">
+        <div class="xi-actions" x-show="!c.writing && (c.can_approve || c.can_retry || (c.can_deny ?? (!c.escalation && c.status === 'awaiting_approval')))">
             <button class="btn btn-primary xi-post"
                     x-show="c.can_approve && (!c.final_safety || (c.edited !== undefined && c.edited !== c.reply))" x-cloak
                     :disabled="!!convBusy || !canPostReply(c) || !!c.declining || (!!c.duplicate && (!c.edited || c.edited.trim() === c.reply))"

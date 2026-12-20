@@ -464,8 +464,22 @@ function xStudioPage() {
       return row.subject_names[topic] || this.t('x_studio.xi_missing');
     },
     checkReason(check) {
-      const reason = check.reason;
-      return (typeof reason === 'string' ? reason : reason?.[document.documentElement.lang]) || this.t('x_studio.xi_note');
+      const lang = document.documentElement.lang;
+      const reason = check?.reason;
+      if (typeof reason !== 'string') return reason?.[lang] || this.t('x_studio.xi_note');
+      const parts = reason.split(' | ');
+      if (parts.length === 2 && parts.every(part => part.trim())) return parts[lang === 'ar' ? 1 : 0];
+      const rules = [
+        ['Verifier timed out', 'xi_timeout'], ['Selected verifier is unavailable', 'xi_offline'],
+        ['Verifier request failed', 'xi_offline'], ['_verification: Verifier', 'xi_invalid'],
+        ['Incomplete source context:', 'xi_incomplete'], ['A material factual assertion lacks', 'xi_fact'],
+        ['This card permits opinions only', 'xi_opinion'], ['No subject selected', 'xi_no_rule']
+      ];
+      const rule = rules.find(([phrase]) => reason.includes(phrase));
+      if (rule) return this.t('x_studio.' + rule[1]);
+      if (!reason) return this.t('x_studio.xi_note');
+      return (lang === 'ar') === (this.textDir(reason) === 'rtl') ? reason
+        : this.t('x_studio.xi_source_reason') + ' · ' + reason;
     },
     checkSummary(row) {
       const checks = row.checks || [];
@@ -807,7 +821,8 @@ function xStudioPage() {
           if (kind === 'approve') this._sayNotice(data);
         } else {
           if (resp.status === 409) {
-            window.showToast(this.t('x_studio.stale_retry'), 'error');
+            row.writeError = this.t('x_studio.stale_retry');
+            window.showToast(row.writeError, 'error');
             return;
           }
           window.showToast(data.error || data.reason || this.t('common.request_failed'), 'error');

@@ -609,6 +609,9 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
         opt_outs = get_reply_store().opt_outs(set(people.values()) - {""})
         from kazma_ui.auth import admin_decision
 
+        from kazma_ui.x_api import own_click_denied
+
+        own_denial = own_click_denied()
         may_lift = _may_lift(request)
         may_clear = request is not None and admin_decision(request) == "ok"
         from kazma_core.x_api.publication_store import get_publication_store
@@ -652,7 +655,8 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
                 # What Kazma said, or why it did not.
                 "reply": r.draft_text,
                 "status": r.status,
-                "can_approve": can_approve,
+                "can_approve": can_approve and own_denial is None,
+                "approver_required": own_denial is not None and (can_approve or bool(r.tweet_id)),
                 "can_deny": available["deny"],
                 "max_chars": maximum,
                 "weighted_chars": validate_text(r.draft_text, maximum=maximum).weighted,
@@ -666,7 +670,7 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
                 "danger_id": r.danger_id,
                 "can_clear": may_clear and bool(r.danger_id) and r.status == "awaiting_approval",
                 "needs_reconciliation": r.status in ("sending", "outcome_unknown"),
-                "can_archive": r.can_archive,
+                "can_archive": r.can_archive and (not r.tweet_id or own_denial is None),
                 "subject": r.subject_id,
                 "objective": (not (r.subject_id or "").strip()) and r.status != "skipped",
                 "checks": r.decision.get("checks", []),
@@ -1284,6 +1288,15 @@ def x_reply_handoff(body: _HandoffBody, request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
+def _review_response(result: Any) -> JSONResponse:
+    """Do not report an obsolete decision as an ordinary skipped action."""
+    from kazma_core.x_api.governance import REASONS
+
+    conflict = (result.action == "skipped" or result.reason == REASONS["final_changed"]
+                or result.reason.startswith(("Approval revision", "Draft revision", "Conversation revision")))
+    return JSONResponse(_summon_payload(result), status_code=200 if result.ok else 409 if conflict else 400)
+
+
 @protected_router.post("/approve", dependencies=[Depends(_csrf)])
 async def x_reply_approve(body: _ApproveBody, request: Request) -> JSONResponse:
     from kazma_ui.x_api import own_click_denied
@@ -1301,8 +1314,7 @@ async def x_reply_approve(body: _ApproveBody, request: Request) -> JSONResponse:
         with tenant_scope(await asyncio.to_thread(x_tenant_id)):
             result = await approve_summon(sid, approval_token=body.approval_token, edited=body.edited, post_anyway=body.post_anyway,
                                           actor=await asyncio.to_thread(_actor, request))
-        status = 200 if result.ok or result.action == "skipped" else 400
-        return JSONResponse(_summon_payload(result), status_code=status)
+        return _review_response(result)
     except Exception as exc:  # noqa: BLE001
         return _safe_error(exc)
 
@@ -1323,8 +1335,7 @@ async def x_reply_delete(body: SummonIdBody) -> JSONResponse:
             result = await forget_summon(sid, approval_token=body.approval_token, allow_remote=denied is None)
             if denied is not None and result.action == "approval_required":
                 return denied
-        status = 200 if result.ok else 400
-        return JSONResponse(_summon_payload(result), status_code=status)
+        return _review_response(result)
     except Exception as exc:  # noqa: BLE001
         return _safe_error(exc)
 
@@ -1341,8 +1352,7 @@ async def x_reply_deny(body: _DenyBody, request: Request) -> JSONResponse:
         with tenant_scope(await asyncio.to_thread(x_tenant_id)):
             result = await deny_summon(sid, approval_token=body.approval_token,
                                        actor=await asyncio.to_thread(_actor, request), issue=body.issue)
-        status = 200 if result.ok or result.action == "skipped" else 400
-        return JSONResponse(_summon_payload(result), status_code=status)
+        return _review_response(result)
     except Exception as exc:  # noqa: BLE001
         return _safe_error(exc)
 

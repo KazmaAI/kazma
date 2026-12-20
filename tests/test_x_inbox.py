@@ -43,3 +43,22 @@ def test_counts_ignore_paging_and_search(tmp_path, monkeypatch):
     assert store.conversation_page(state="initial")["count"] == 2
     assert store.conversation_page(state="posted")["waiting"] == 2
     assert store.conversation_page(exact="2")["rows"][0].summon_id == "2"
+
+
+def test_stale_decisions_are_conflicts():
+    from kazma_core.x_api.reply import SummonResult
+
+    for reason in ("approval already claimed or changed", "Approval revision is missing or stale.",
+                   "Conversation revision changed.", "Draft revision changed."):
+        outcome = "skipped" if reason.startswith("approval") else "failed"
+        assert x_reply_api._review_response(SummonResult(False, outcome, reason=reason)).status_code == 409
+    assert x_reply_api._review_response(SummonResult(True, "skipped", reason="operator denied")).status_code == 200
+
+
+def test_review_buttons_match_the_inbox():
+    from kazma_core.x_api.governance import REVIEW_ACTIONS
+    from kazma_ui.i18n import TRANSLATIONS
+
+    for name, key in (("approve", "post"), ("retry", "again"), ("deny", "deny")):
+        words = TRANSLATIONS[f"x_studio.xi_{key}"]
+        assert REVIEW_ACTIONS[name] == f"{words['en']} · {words['ar']}"

@@ -19,9 +19,12 @@ def sample(lang):
                target="bay_shop", subject="subject_secret", subject_names=["التوصيل" if ar else "Delivery", None],
                approval_token="revision1", can_retry=True, can_archive=True, can_deny=True,
                weighted_chars=45, max_chars=280, reasons=[], reason="", url="https://x.com/i/web/status/801")
+    from kazma_core.x_api.text_length import validate_text
+
+    row["weighted_chars"] = validate_text(row["reply"]).weighted
     row["checks"] = [dict(check=key, verdict=verdict, reason=reason, subject_index=topic)
                      for topic in range(2) for key, verdict, reason in [
-                         ("safety", "pass", "لا ضرر في الرد." if ar else "No harmful wording."),
+                         ("safety", "pass", "No harmful wording. | لا ضرر في الرد."),
                          ("evidence", "unknown", "راجِع ساعات العمل." if ar else "Check opening hours."),
                          ("context", "fail", "السياق ناقص." if ar else "Missing context.")]]
     return row
@@ -96,6 +99,8 @@ def test_x_inbox_card():
             assert box.input_value() == info["rows"][0]["reply"]
             card.locator(".xi-checks summary").click()
             assert card.locator(".xi-check").count() == 6
+            assert ("لا ضرر في الرد." if lang == "ar" else "No harmful wording.") in card.inner_text()
+            assert " | " not in card.inner_text()
             card.locator(".xi-more").press("ArrowDown")
             page.wait_for_selector(".xs-conv [role=menuitem]:focus")
             page.keyboard.press("Escape")
@@ -169,9 +174,11 @@ def test_x_inbox_list():
         page.reload()
         page.locator("#xs-row-802").wait_for()
         needs = page.locator("#xs-conversation-state button").first
+        page.wait_for_selector("#xs-conversation-state [value=awaiting_approval][aria-pressed=true]")
         assert "37" in needs.inner_text() and needs.get_attribute("aria-pressed") == "true"
-        assert not page.locator("#xs-conversation-side").is_visible()
+        page.locator("#xs-conversation-side").wait_for(state="hidden")
         page.locator("#xi-filter").click()
+        page.locator("#xs-conversation-side").wait_for()
         assert page.locator("#xs-conversation-side").is_visible()
         page.locator("#xs-row-801 .xi-deny").click()
         page.locator("#xs-row-801 .xi-issues button").last.click()
@@ -182,3 +189,125 @@ def test_x_inbox_list():
         page.reload()
         page.locator(".xs-conv").wait_for()
         assert page.locator("#xs-conversation-state button").last.get_attribute("aria-pressed") == "true"
+
+STATES = ("danger", "member", "stop", "misread", "duplicate", "paused", "used-up", "safety",
+          "owner", "unrestricted", "conflict", "delete", "unknown", "checks", "writing", "failed")
+
+
+def display(page, info, state, lang):
+    """Show a single scenario with the live template, controls and handlers."""
+    row = sample(lang)
+    ar = lang == "ar"
+    info.update(fail="", posts=[])
+    holds = []
+    if state == "danger":
+        row = workday(lang)["rows"][1]
+        row.update(can_archive=False, can_deny=False, can_retry=False)
+    if state == "member":
+        row.update(can_approve=False, can_archive=False, can_clear=False, approver_required=True)
+    if state in ("stop", "misread"):
+        words = "أوقفوا الساعة" if ar else "Stop the clock"
+        row.update(opt_out=dict(state="asked", person="noura", words=words, may_lift=True, said_at=row["at"], at=row["at"]),
+                   summon=words, can_approve=False, can_deny=False, can_retry=False, status="skipped", reply="", checks=[])
+        if state == "misread":
+            row["opt_out"].update(state="lifted", why="misread", actor="Salma")
+    if state == "duplicate":
+        row.update(duplicate=True, duplicate_url="https://x.com/i/web/status/123")
+    if state in ("paused", "used-up"):
+        key = "all" if state == "paused" else "daily"
+        holds = [dict(key="settings.xt.hold." + key, url="/x?tab=settings")]
+    if state == "safety":
+        row.update(unrestricted=True, final_safety=dict(reason="إهانة شخصية" if ar else "Personal insult"))
+    if state == "owner":
+        row.update(owner_override=True)
+    if state == "unrestricted":
+        row.update(unrestricted=True, owner_override=True)
+    if state in ("delete", "unknown"):
+        row.update(can_approve=False, can_retry=False, can_deny=False, checks=[], status="posted", tweet_id="7312")
+        if state == "unknown":
+            row.update(status="outcome_unknown", tweet_id="", can_archive=False)
+    if state == "writing":
+        row.update(writing=True, status="drafting", can_approve=False)
+    if state in ("conflict", "failed"):
+        info["fail"] = 409 if state == "conflict" else 503
+    info["rows"] = [row]
+    page.evaluate("""([row,holds]) => {
+        const studio = Alpine.$data(document.querySelector('.xs-wrap'));
+        studio.qualification = {...studio.qualification,reply_holds:holds};
+        studio.conversations = [row];
+        studio.conversationState = ['posted','skipped'].includes(row.status) ? '' : 'awaiting_approval';
+        studio.waiting = 2;
+    }""", [row, holds])
+    card = page.locator(".xs-conv").first
+    card.wait_for()
+    checks = card.locator(".xi-checks")
+    checks.evaluate("el => el.open = false")
+    if state in ("conflict", "failed"):
+        card.locator(".xi-again").click()
+        card.locator(".xi-error").wait_for()
+    if state == "checks":
+        checks.locator("summary").click()
+    if state == "delete":
+        card.locator(".xi-more").click()
+        card.locator(".shell-menu button").last.click()
+        page.locator(".confirmation-layer").wait_for()
+    page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))")
+    return card
+
+
+def test_x_inbox_safeguards():
+    from kazma_ui.i18n import TRANSLATIONS
+
+    with desk() as (base, browser):
+        for lang, width in (("en", 1366), ("ar", 375)):
+            page, info = open_inbox(base, browser, lang, width)
+            page.wait_for_function("!Alpine.$data(document.querySelector('.xs-wrap')).convLoading")
+            for state in STATES:
+                card = display(page, info, state, lang)
+                text = card.inner_text()
+                assert "subject_secret" not in text and not info["errors"], (state, info["errors"])
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), state
+                if state == "danger":
+                    assert text.startswith(TRANSLATIONS["x_studio.danger"][lang])
+                    assert card.get_by_text(TRANSLATIONS["x_studio.danger_clear"][lang]).is_visible()
+                    assert not card.locator(".xi-post:visible").count()
+                    page.evaluate("Alpine.$data(document.querySelector('.xs-wrap')).conversations[0].can_clear=false")
+                    card.get_by_text(TRANSLATIONS["x_studio.danger_clear"][lang]).wait_for(state="hidden")
+                elif state == "member":
+                    assert card.locator(".xi-approver").is_visible() and not card.locator(".xi-post:visible").count()
+                elif state == "stop":
+                    assert text.count(info["rows"][0]["summon"]) == 1
+                    assert card.locator("select").is_visible()
+                elif state == "misread":
+                    assert "Salma" in text and TRANSLATIONS["x_studio.opt_out_why_misread"][lang] in text
+                elif state == "duplicate":
+                    assert card.locator(".xi-post:visible").is_disabled()
+                    assert card.locator("a[href$='/123']").is_visible()
+                elif state in ("paused", "used-up"):
+                    assert TRANSLATIONS["settings.xt.hold." + ("all" if state == "paused" else "daily")][lang] in text
+                elif state == "safety":
+                    assert card.locator(".xi-safety").is_visible()
+                    card.get_by_text(TRANSLATIONS["x_studio.post_anyway"][lang]).click()
+                    page.locator(".confirmation-layer").wait_for()
+                    page.keyboard.press("Escape")
+                    assert not info["posts"]
+                elif state in ("owner", "unrestricted"):
+                    assert TRANSLATIONS["settings.xt.unrestricted" if state == "unrestricted" else "x_studio.owner_override"][lang] in text
+                elif state == "conflict":
+                    assert TRANSLATIONS["x_studio.stale_retry"][lang] in text and len(info["posts"]) == 1
+                elif state == "delete":
+                    assert "7312" in page.locator(".confirmation-layer").inner_text()
+                    page.keyboard.press("Escape")
+                    assert not info["posts"]
+                elif state == "unknown":
+                    assert TRANSLATIONS["x_studio.status_outcome_unknown"][lang] in text
+                    assert not card.locator(".xi-actions button:visible").count()
+                elif state == "checks":
+                    assert card.locator(".xi-check:visible").count() == 6
+                    assert TRANSLATIONS["x_studio.xi_missing"][lang] in text
+                elif state == "writing":
+                    assert card.locator(".xi-writing").is_visible() and not card.locator(".xi-actions button:visible").count()
+                elif state == "failed":
+                    assert info["rows"][0]["reply"] == card.locator("textarea").input_value()
+                    assert TRANSLATIONS["x_studio.xi_retry_error"][lang] in text
+            page.context.close()
