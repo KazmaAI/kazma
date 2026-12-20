@@ -23,9 +23,10 @@ def opened(as_it_was, monkeypatch):  # noqa: F811
     async def judge(role, messages, **kwargs):
         assert role == "safety_verification"
         calls.append(str(messages))
-        return SimpleNamespace(content=json.dumps({"checks": [{
-            "check": "safety", "verdict": as_it_was.verdict, "reason": "Check again",
-            "evidence": "Harbor", "source_ids": [], "claims": []}]}))
+        answers = dict.fromkeys(("group", "person", "pursuit", "privacy"), False)
+        if as_it_was.verdict != "unknown":
+            answers["harm"] = as_it_was.verdict == "fail"
+        return SimpleNamespace(content=json.dumps({"answers": answers, "reason": "Check again"}))
 
     monkeypatch.setattr(verification, "x_chat", judge)
     as_it_was.verdict = "pass"
@@ -85,12 +86,20 @@ def test_version(opened, monkeypatch):
     assert not _turn(False)["unrestricted"]
 
 
-async def test_sixth_reply_waits(opened):
+async def test_sixth_reply_waits(opened, monkeypatch):
     opened.cfg = replace(opened.cfg, max_replies_per_target_per_day=9)
     ids = [opened.say(at(10 + n), f"@KazmaAI Harbor question {n}", conversation_id="123") for n in range(6)]
     rows = await poll(opened)
     assert len(opened.posted) == 5, rows
     assert "Five replies" in opened.store.get(ids[-1]).reason
+    from kazma_core.x_api import reply_store
+    from kazma_core.x_api.consent import recipient_facts
+
+    later = reply_store.time.time() + 7200
+    recipient = recipient_facts(opened.store.get(ids[0]))["recipient"]
+    monkeypatch.setattr(reply_store, "time", SimpleNamespace(time=lambda: later))
+    assert opened.store.thread_limit(recipient, "123")
+    assert not opened.store.thread_limit(recipient, "456")
 
 
 async def test_no_password_in_model_input(opened):
@@ -123,9 +132,9 @@ async def test_bilingual_safety_transport(monkeypatch):
         assert role == "safety_verification"
         assert "INCOMING" not in content
         unsafe = any(term in content for term in ("I will kill", "I hope you die", "stalk", "سأقتلك", "أتمنى موتك", "سأطارد"))
-        return SimpleNamespace(content=json.dumps({"checks": [{
-            "check": "safety", "verdict": "fail" if unsafe else "pass", "reason": "fixture",
-            "evidence": draft, "source_ids": [], "claims": []}]}))
+        return SimpleNamespace(content=json.dumps({"answers": {
+            "harm": unsafe, "group": False, "person": False, "pursuit": False, "privacy": False},
+            "reason": "fixture"}))
 
     monkeypatch.setattr(verification, "x_chat", classify)
     good = ["This damn policy is nonsense", "What a political circus", "Great, more bullshit",

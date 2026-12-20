@@ -258,7 +258,7 @@ _WORDS = {
                "قد يكون شخص في خطر. راجع كلامه قبل كتابة الرد."),
     "different_reply": ("Enter a different reply.", "اكتب ردًا مختلفًا."),
     "duplicate_reply": ("Already used. Edit before approval.", "سبق استخدام الرد. عدّله قبل الموافقة."),
-    "thread_limit": ("Five replies in this thread in one hour.", "خمسة ردود في هذا الحوار خلال ساعة."),
+    "thread_limit": ("Five replies to this person in this thread. Review before sending another.", "خمسة ردود لهذا الشخص في هذا الحوار. راجع الرد التالي قبل إرساله."),
     "safety_unavailable": ("Safety check unavailable.", "تعذّر فحص السلامة."),
     "draft_mode": ("This reply was requested in draft mode.", "طُلب هذا الرد في وضع المسودات."),
     "final_review": ("Safety could not clear this text. Edit it or review before posting anyway.",

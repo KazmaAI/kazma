@@ -309,6 +309,12 @@ def _x_asks(text: str) -> bool:
     return _asks_for_reply("@kazma " + text, "kazma")
 
 
+def _x_automation(text: str) -> bool:
+    from kazma_core.x_api.account_voice import _automation_question
+
+    return _automation_question(text)
+
+
 def _x_about(text: str) -> bool:
     from kazma_core.x_api.reply import _asks_about_account
 
@@ -1619,6 +1625,10 @@ PAIRS: list[Pair] = [
          "what is the plan?", "شنو الخطة؟", _plan_approval, False),
     Pair("login_page", (M + "web_acquire/quality.py",),
          "Sign in | Example", "تسجيل الدخول | مثال", _login_page, True),
+    Pair("x_automation_question", (M + "x_api/account_voice.py",),
+         "What software runs your account?", "شنو البوت اللي تستخدمونه؟", _x_automation, True),
+    Pair("x_automation_statement", (M + "x_api/account_voice.py",),
+         "Your bot is helpful.", "البوت عندكم مفيد.", _x_automation, False),
     Pair("x_account_question", (M + "x_api/reply.py",),
          "Are you still broken?", "ليما الحين انت خربان؟", _x_about, True),
     Pair("x_unrelated_question", (M + "x_api/reply.py",),

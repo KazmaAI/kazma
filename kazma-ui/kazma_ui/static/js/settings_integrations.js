@@ -2002,6 +2002,37 @@
             });
         },
 
+        xMatchesAccount(s) {
+            const handle = (this.xStatus.verified_username || '').toLowerCase();
+            return !this.xReply.subjects.some(card => card.account_voice) &&
+                [s.target, ...(s.match || [])].some(name => {
+                    const key = (name || '').toLowerCase().replace(/^@/, '').trim();
+                    return key && (handle === key || handle === key + 'ai');
+                });
+        },
+
+        async xSuggestFacts(s, i) {
+            const subject = this.xReplySubjectPayload()[i];
+            s._suggestion = '';
+            s._suggesting = true;
+            try {
+                const resp = await fetch('/api/x/reply/preview', {
+                    method:'POST', credentials:'same-origin',
+                    headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},
+                    body:JSON.stringify({subject, suggest_facts:true})
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw Error();
+                if (JSON.stringify(subject) !== JSON.stringify(this.xReplySubjectPayload()[i])) return;
+                s._suggestion = data.suggestion;
+                if (!s._suggestion) window.showToast(window.t('x_studio.account_empty'), 'info');
+            } catch {
+                window.showToast(window.t('common.request_failed'), 'error');
+            } finally {
+                s._suggesting = false;
+            }
+        },
+
         xReplyAddSubject() {
             const needsLibrary = this.xJobDefaults(this.xSetupJob)?.needsLibrary;
             this.xReply.subjects.push({
@@ -2010,7 +2041,7 @@
                 evidence_policy: '', evidence_max_age_days: 30, required_checks: ['context', 'target', 'stance', 'evidence', 'safety'],
                 id: 'subject_' + (root.kazmaRandomId ? root.kazmaRandomId() : crypto.randomUUID()).replace(/-/g, '').slice(0, 20),
                 match: [], view: '', mood: 'professional', side: 'support', register: '',
-                reply_style: {}, libraries: [], _advanced: false, _newCard: true,
+                reply_style: {}, libraries: [], account_voice: '', account_facts: '', _advanced: false, _newCard: true,
                 hard_lines: [], examples: [], _matchText: '', _hardText: '', _exText: '',
             });
             this.xReplyOpen = this.xReply.subjects.length - 1;
@@ -2218,7 +2249,7 @@
                 };
                 ['schema_version', 'revision', 'target', 'aliases', 'exclusions', 'scope', 'exceptions',
                  'allowed_moods', 'allow_draft', 'allow_auto', 'evidence_policy', 'evidence_max_age_days', 'required_checks',
-                 'counterexamples', 'owner', 'change_reason', 'reply_style', 'libraries'].forEach(function (key) {
+                 'counterexamples', 'owner', 'change_reason', 'reply_style', 'libraries', 'account_voice', 'account_facts'].forEach(function (key) {
                     if (s[key] !== undefined) card[key] = s[key];
                 });
                 return card;
