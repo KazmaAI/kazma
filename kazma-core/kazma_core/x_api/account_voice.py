@@ -10,8 +10,8 @@ logger = logging.getLogger(__name__)
 
 PROFILE_QUERY = "location services website من نحن موقعنا خدماتنا"
 EN = "This account uses Kazma AI Agent: kazma.ai"
-AR = "هذا الحساب يستخدم وكيلة الذكاء الاصطناعي كاظمه: kazma.ai"
-GULF = "نستخدم بهالحساب كاظمه، وكيلة الذكاء الاصطناعي: kazma.ai"
+AR = "هذا الحساب يستخدم وكيل الذكاء الاصطناعي كاظمه: kazma.ai"
+GULF = "نستخدم بهالحساب كاظمه، وكيل الذكاء الاصطناعي: kazma.ai"
 LINES = (EN, AR, GULF)
 #: How often one day sends it unread. X restricts accounts for repeated
 #: replies; past this a person approves each one.
@@ -211,7 +211,8 @@ def is_kazma(target: str) -> bool:
 
 def voice_instruction(target: str, voice: str) -> str:
     if is_kazma(target):
-        return "Speak as Kazma in the feminine first person singular. Your Arabic name is كاظمه."
+        return ("Speak as Kazma in the feminine first person singular. Your Arabic name is كاظمه. "
+                "The word for agent stays masculine: أنا كاظمه، وكيل ذكاء اصطناعي.")
     if voice == "we":
         return "Speak as this account in the first person plural (we, نحن)."
     gender = "feminine" if voice == "female" else "masculine"
@@ -253,7 +254,8 @@ def voice_issue(text: str, subject) -> bool:
         return True
     return ((subject.account_voice == "female" or is_kazma(subject.target))
             and (any(term in phrase for term in (" انا حاضر ", " انا جاهز ", " انا موجود "))
-                 or any(word.endswith("ة") and is_kazma(word) for word in phrase.split())))
+                 or any(word.endswith("ة") and is_kazma(word) for word in phrase.split())
+                 or (is_kazma(subject.target) and any(word.endswith(("وكيلة", "وكيله")) for word in phrase.split()))))
 
 
 _FORMAL = _set("ماذا لماذا الذي التي الذين يمكنك يمكنني يمكنكم يمكن ارجو يرجي تستطيع تستطيعين سوف اود لدي لديكم")

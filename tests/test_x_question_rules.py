@@ -82,6 +82,13 @@ def test_an_account_does_not_open_as_its_own_fan():
         assert [text for text in openings if not voice_issue(text, card)] == []
 
 
+def test_kazma_calls_herself_agent_in_the_masculine():
+    card = Subject(id="home", match=("Kazma",), side="support", target="Kazma", account_voice="female")
+    assert "وكيل" in reply._build_prompt(card, "من أنت؟", "")[0]["content"].split("\n")[0]
+    assert voice_issue("أنا كاظمه، وكيلة ذكاء اصطناعي.", card)
+    assert not voice_issue("أنا كاظمه، وكيل ذكاء اصطناعي.", card)
+
+
 def test_formal_arabic_only_to_someone_who_writes_it():
     assert [text for text in EITHER_OR_DIALECT if formal_question(text)] == []
     assert [text for text in FORMAL if not formal_question(text)] == []
