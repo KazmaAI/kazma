@@ -1403,6 +1403,10 @@ def _match_text(parent_text: str, summon_text: str) -> str:
 
     words = [w for w in _words(summon_text or "") if not w.startswith("@")]
     cue = " ".join(words)
+    # A short anaphoric question can carry modifiers such as a date or an activity.
+    references = {"there", "its", "هنيك", "هناك", "فيها", "لها", "ازورها", "معالمها"}
+    if len(words) <= 12 and (references.intersection(words) or "that last point" in cue):
+        return parent_text
     if not cue or cue in {
         "please explain", "explain", "really", "why", "how so", "thoughts", "what do you think", "what do you think of this",
         "what do you think about this", "what do you think kazma", "what do you think buddy",
@@ -1411,7 +1415,7 @@ def _match_text(parent_text: str, summon_text: str) -> str:
         "what are the best places", "what else", "how can we use this", "roast him", "support",
         "اشرح", "اشرح لي", "وضح", "وضح لي", "صج", "ليش", "شلون", "شرايك", "وش رايك", "ما رايك", "شنو يقصد", "شنو تقصد", "وش تقصد", "ماذا تقصد", "وضح اكثر",
         "وين افضل اماكن", "وين افضل الاماكن", "وين افضل اماكن ممكن نزورها", "وين نروح",
-        "وين تنصح نروح", "وين تنصح نزور", "ما افضل الاماكن للزيارة", "وش بعد",
+        "وين تنصح نروح", "وين تنصح نزور", "ما افضل الاماكن للزيارة", "ما افضل الاماكن للزياره", "وش بعد",
     }:
         return parent_text
     return summon_text
@@ -1454,10 +1458,13 @@ def _without_handle(text: str, handle: str) -> str:
     return " ".join(word for word in (text or "").split() if not names_us(word))
 
 
-def _asks_about_account(text: str) -> bool:
+def _asks_about_account(text: str, *, specific: bool = False) -> bool:
     from kazma_core.x_api.consent import _words
 
     sentence = " " + " ".join(_words(text)) + " "
+    generic = ("can you", "can t you", "could you", "هل يمكنك", "تقدرين", "تقدر", "تستطيعين")
+    if not specific and any(f" {phrase} " in sentence for phrase in generic):
+        return True
     return any(f" {phrase} " in sentence for phrase in (
         "what are you working on", "انت علي شنو شغال", "وانت علي شنو شغال", "شنو تشتغل",
         "are you still broken", "are you broken", "are you working", "are you fixed",
@@ -1470,10 +1477,10 @@ def _asks_about_account(text: str) -> bool:
         "your origin", "who made you", "where were you", "where do you", "how much do you",
         "what are your hours", "do you run", "are you based", "what is your price", "your opening hours",
         "تفتحون", "فاتحين", "مفتوحين", "اسعاركم", "عندكم", "وينكم", "موقعكم", "من انتم", "من انت",
-        "شلونك", "شلونج", "كيف حالك", "ماذا تقدمون", "ما هي خدماتكم", "هل يمكنك", "هل تعملون",
-        "can you", "can t you", "could you", "what are you", "who are you", "how do you",
+        "شلونك", "شلونج", "كيف حالك", "ماذا تقدمون", "ما هي خدماتكم", "هل تعملون",
+        "what are you", "who are you", "how do you",
         "اين مقركم", "مقركم", "ما اسمك", "من صنعك", "من طورك", "كيف تعمل", "كيف تعملين", "اين تعملون",
-        "توثيقك", "دليلك", "وثائقك", "وثايقك", "مميزاتك", "قدراتك", "تقدرين", "تقدر", "تستطيعين",
+        "توثيقك", "دليلك", "وثائقك", "وثايقك", "مميزاتك", "قدراتك",
         "منو انت", "منو انتي", "من انت", "شنو انتي", "شلون تشتغلين",
     ))
 
@@ -1482,12 +1489,24 @@ def _account_route(parent: str, question: str, cfg: ReplyConfig, account: Any) -
     from kazma_core.x_api.routing import RoutingDecision
     from kazma_core.x_api.stance import objective_subject
 
-    if not (_asks_about_account(question) or disclosure(question)):
-        return _route_subjects(_without_handle(parent, getattr(account, "verified_username", "")), question, cfg)
+    background = _without_handle(parent, getattr(account, "verified_username", ""))
+    routed, cards = _route_subjects(background, question, cfg)
+    if routed.state in ("hold", "rejected"):
+        return routed, cards
+    continuing = _match_text(background, question) == background and background != question
+    explicit = routed.state != "objective"
+    if not (disclosure(question) or _asks_about_account(question, specific=explicit or continuing)):
+        return routed, cards
+    if explicit and any(item.account_voice for item in cards):
+        return routed, cards
     own = next((item for item in cfg.subjects if item.account_voice), None)
     if own is None:
         own = replace(objective_subject(), account_voice="we", account_facts=getattr(account, "profile_text", ""))
-        return RoutingDecision("objective"), (own,)
+        if not explicit:
+            return RoutingDecision("objective"), (own,)
+    if explicit and not continuing:
+        combined = (own, *cards)
+        return RoutingDecision("composed", candidates=routed.candidates, matched=combined), combined
     return RoutingDecision("ready", own, matched=(own,)), (own,)
 
 
@@ -1516,7 +1535,9 @@ def _route_subjects(
     from kazma_core.x_api.routing import route_subject
     from kazma_core.x_api.stance import objective_subject
 
-    routed = route_subject(_match_text(parent_text, summon_text), cfg.subjects)
+    routed = route_subject(summon_text, cfg.subjects)
+    if routed.state == "objective" and _match_text(parent_text, summon_text) == parent_text:
+        routed = route_subject(parent_text, cfg.subjects)
     if routed.state == "objective":
         mood = "dry"
         if summon_text and cfg.allow_emoji_mood:
