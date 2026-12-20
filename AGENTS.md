@@ -9,6 +9,8 @@ and an OpenAI-compatible LLM layer. Before describing Kazma, read
 `docs/docs/guide/what-is-kazma.md`. See `docs/docs/guide/architecture.md`
 and `docs/agents/key-references.md` for architecture, audits and plans.
 
+Before you start, run `git config --get agents.memory`. If it names a folder, read its `README.md` first. Never write about it here.
+
 ## Package Scope
 
 All packages are in scope. There is **no** `kazma-memory` package (retired;
