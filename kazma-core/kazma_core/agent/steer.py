@@ -73,6 +73,9 @@ def push_soft_steer(thread_id: str, text: str) -> None:
     val = str(text or "").strip()
     if not val:
         return
+    from kazma_core.safety import file_task
+
+    file_task.revoke(tid)
     buf = _soft_steer_buffers.setdefault(tid, [])
     buf.append({"text": val[:8000], "ts": _now_iso()})
     logger.info("[steer] soft queued thread=%s queue_len=%d", tid[:12], len(buf))
@@ -93,6 +96,9 @@ def push_hard_steer(thread_id: str, text: str) -> _HardSteer | None:
     val = str(text or "").strip()
     if not val:
         return
+    from kazma_core.safety import file_task
+
+    file_task.revoke(tid)
     dq = _hard_steer_pending.setdefault(tid, deque())
     item = _HardSteer(val[:8000])
     dq.append(item)

@@ -21,7 +21,19 @@ from typing import Any
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect
 from kazma_core.spaces.scope import bound_asker, space_of_state, spaces_enforced
 
-DOCUMENTS = frozenset({"read_document", "convert_document", "ocr_document", "pdf_info", "pdf_optimize", "pdf_split", "pdf_fill_form", "pdf_redact"})
+# Explicit capability boundaries. A new tool argument must be reviewed
+# before it can inherit a file approval, even if its schema accepts it.
+_INPUTS = {
+    "read_document": {"path", "page", "page_start", "page_end", "block", "offset", "max_chars"},
+    "ocr_document": {"path", "lang", "pages", "language"},
+    "pdf_info": {"file_path"},
+    "pdf_optimize": {"file_path", "dpi", "margin_mm", "output_name"},
+    "pdf_split": {"file_path", "start_page", "end_page", "output_name"},
+    "pdf_fill_form": {"file_path", "fields", "output_name"},
+    "pdf_redact": {"file_path", "terms", "output_name"},
+    "convert_document": {"file_path", "target_format", "output_name", "keep_source_style"},
+}
+DOCUMENTS = frozenset(_INPUTS)
 _LOCK = threading.RLock()
 
 
@@ -115,6 +127,12 @@ def finish(thread: str, nonce: str) -> None:
             del _tasks[thread]
 
 
+def revoke(thread: str) -> None:
+    """A new instruction or stop ends the current file decision immediately."""
+    with _LOCK:
+        _tasks.pop(thread, None)
+
+
 def active(thread: str) -> str:
     with _LOCK:
         task = _tasks.get(thread)
@@ -152,6 +170,17 @@ def outside(name: str) -> bool:
             or not (is_plain_read(name) or writes_only_working_state(name)))
 
 
+def _in_scope(name: str, args: dict) -> bool:
+    from pathlib import PureWindowsPath
+
+    if set(args) - _INPUTS[name]:
+        return False
+    output = args.get("output_name", "")
+    return isinstance(output, str) and (not output or (
+        output == PureWindowsPath(output).name and ":" not in output and output.strip(" .") != ""
+    ))
+
+
 def match(state: dict, pending: list) -> dict[int, Step]:
     """Key by object identity. Duplicate model call ids cannot share authority."""
     from kazma_core.spaces.approvals import approvers_now
@@ -176,11 +205,13 @@ def match(state: dict, pending: list) -> dict[int, Step]:
         for tc in pending:
             name = tc["name"]
             args = tc.get("arguments") or {}
+            if not isinstance(args, dict):
+                continue
             send = name == "send_file"
             if send:
                 if args.get("caption") or set(args) - {"file_path", "caption"}:
                     continue
-            elif name not in DOCUMENTS:
+            elif name not in DOCUMENTS or not _in_scope(name, args):
                 continue
             path = args.get("path" if name in {"read_document", "ocr_document"} else "file_path")
             source = (task.outputs if send else task.files).get(path) if isinstance(path, str) else None

@@ -24,6 +24,7 @@ from kazma_core.agent.state import (
     SupervisorState,
     ToolResult,
 )
+from kazma_core.agent.tool_refusal import RefusedBeforeEffect
 from kazma_core.spaces.scope import require_space_id, space_of_state
 from kazma_core.summarizer import _normalize_msg
 
@@ -1664,6 +1665,10 @@ async def tool_worker_node(
                             )
                         else:
                             result = await execute_effect(tool_executor, state, tc, _args)
+            except RefusedBeforeEffect as exc:
+                # A verified input copy can be refused before the registry
+                # is entered. Record the same non-execution as a tool refusal.
+                result = {"content": exc.content(), "is_error": True, "refused": True, "not_run": True}
             except (EffectUncertain, asyncio.TimeoutError) as exc:
                 duration_ms = (time.monotonic() - start) * 1000
                 uncertain_effect = isinstance(exc, EffectUncertain)
