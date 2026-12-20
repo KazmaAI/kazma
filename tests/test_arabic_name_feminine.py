@@ -243,6 +243,18 @@ def test_the_word_for_agent_stays_masculine() -> None:
         assert not feminine_agent(Unit("x.md", 1, line)), line
 
 
+def test_x_buttons_speak_like_every_other_button() -> None:
+    """The owner, 20 Dec 2026: لا ترد and اكتب, not لا تردّي and اكتبي."""
+    from kazma_core.x_api.governance import REVIEW_ACTIONS
+    from kazma_ui.i18n.catalog import x_studio
+
+    feminine = re.compile(rf"(?<![{_LETTERS}])(?:اكتبي(?:ه|ها)?|تردي|انشري|تنشري)(?![{_LETTERS}])")
+    words = [*REVIEW_ACTIONS.values(), *re.findall(r'"ar": "([^"]+)"', Path(x_studio.__file__).read_text(encoding="utf-8"))]
+    assert len(words) > 100
+    assert [word for word in words if feminine.search(_plain(word))] == []
+    assert feminine.search(_plain("لا تردّي")) and feminine.search("اكتبيه من جديد")
+
+
 def test_every_declared_spelling_is_still_there() -> None:
     units = _shipped_units()
     stale = [key for key in SPELLINGS_DECLARED
