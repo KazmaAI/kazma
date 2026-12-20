@@ -1590,7 +1590,8 @@ async def _handle_summon_claimed(
             if not contract_mismatch(draft, requested):
                 break
             writing["revision_note"] = (
-                f"Rewrite in the chosen language ({requested.get('language', 'source')}) and length ({requested.get('length', 'standard')}). "
+                f"Rewrite in the chosen language ({requested.get('language', 'source')}), dialect "
+                f"({requested.get('dialect') or 'match'}) and length ({requested.get('length', 'standard')}). "
                 + feedback + " " + draft)
             try:
                 revised = await _fitting_draft(maximum, **writing)

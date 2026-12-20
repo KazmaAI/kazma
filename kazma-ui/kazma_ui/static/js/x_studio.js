@@ -174,7 +174,10 @@ function xStudioPage() {
         }
         this.settingsOpened = true;
       }
+      const settingsChanged = name === 'settings' || this.tab === 'settings';
       this.tab = name;
+      if (settingsChanged && window.dispatchEvent)
+        window.dispatchEvent(new CustomEvent('kazma:setting', {detail:name === 'settings' ? 'x' : ''}));
       const url = new URL(window.location.href);
       url.searchParams.set('tab', name);
       url.searchParams.delete('section');
@@ -1601,6 +1604,13 @@ function xStudioPage() {
     /* Through KazmaFormat, with the zone named (Scheduled audit SCH-S12):
      * the browser's own locale rules gave Arabic-Indic digits in some
      * engines, and the time named no zone. */
+    // The row of pauses stands only while one of its notes does.
+    governanceShown() {
+      const now = this.status.governance;
+      return !!now && !!(now.pause_all || now.pause_auto || now.pause_schedule || ['watch', 'crisis'].includes(now.level) ||
+        (now.statement && now.statement_account === this.status.verified_account_id));
+    },
+
     replyTime(seconds) {
       if (!seconds) return '';
       return window.KazmaFormat?.dateTime(seconds * 1000, {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}) || '';

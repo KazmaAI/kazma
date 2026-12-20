@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from tests.e2e._shell_navigation import open_pages
+from tests.e2e._shell_navigation import open_pages, open_settings
 
 pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
@@ -137,7 +137,7 @@ def _open_settings(browser, base: str, lang: str, errors: list[str]):
     from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
     page = _at_sidebar(browser, base, lang, errors)
-    page.locator("a.nav-link[href='/settings']").first.click()
+    open_settings(page, "providers_connectors")
     page.wait_for_function("location.pathname === '/settings'", timeout=15000)
     page.locator("#provider-add").wait_for(state="visible", timeout=30000)
     try:
@@ -164,7 +164,7 @@ def test_provider_list_retry(kazma, lang) -> None:  # noqa: F811
             url = base + "/api/providers"
             page.route(url, lambda route: route.abort(), times=1)
             with page.expect_event("requestfailed", predicate=lambda req: req.url == url) as failure:
-                page.locator("a.nav-link[href='/settings']").first.click()
+                open_settings(page, "providers_connectors")
             assert failure.value.method == "GET"
             panel = page.locator('[data-col-panel="settings-providers"]')
             notice = panel.get_by_role("alert")

@@ -54,8 +54,6 @@ DECLARED: dict[str, str] = {
         "a grid of six cards that wraps into rows, not two columns",
     "x_studio.html: div.two-col-grid":
         "the Studio tab's three cards wrap into rows (drafts, queue, published), not two columns",
-    "partials/x_today.html: div.xa-panes":
-        "two summary cards of the X Agent's first page (Inbox, Subjects), read at a glance; not a working column",
     "components/sidebar.html: aside.chat-sidebar":
         "the side menu's Chats view: it fills the menu's own column, sized by the menu's one handle",
 }
@@ -323,9 +321,13 @@ def test_the_gate_finds_the_layouts_it_holds() -> None:
     for expected in ("ide.html: div.ide-layout", "documents.html: div.col-split",
                      "swarm.html: div.col-split", "partials/x_datasets.html: aside.card.xs-card",
                      "components/sidebar.html: aside.sidebar", "components/sidebar.html: aside.chat-sidebar",
-                     "settings.html: div.settings-shell", "settings.html: div.pc-grid"):
+                     "settings.html: div.pc-grid"):
         assert expected in found, (expected, found)
-    assert len(registry()) >= 16
+    assert "settings.html: div.settings-shell" not in found
+    assert "settings-nav" not in registry()
+    assert {"shell-sidebar", "chat-details", "settings-providers", "ide-tree", "ide-chat", "documents-list",
+            "xstudio-collections", "xstudio-composer", "swarm-task", "swarm-workflow", "swarm-playground",
+            "swarm-workers", "swarm-templates", "agents-tools", "agents-runtime"} <= set(registry())
 
 
 # ── negative controls ───────────────────────────────────────────────────────

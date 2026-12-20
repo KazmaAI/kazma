@@ -46,3 +46,37 @@ async def test_a_mention_is_answered_in_its_own_language(auto, monkeypatch, post
     assert rows[-1]["action"] == "awaiting_approval", rows
     # The check is told the same language, or it would call the reply wrong.
     assert asked == {"draft": expected, "check": expected}
+
+
+# ── the dialect ──────────────────────────────────────────────────────────
+# Live the same night: once the language was named ("ar"), an empty dialect
+# was still sent as "standard", and Gulf mentions got formal Arabic.
+
+
+def _contract(general=None, own=None, language=""):
+    from types import SimpleNamespace
+
+    from kazma_core.x_api.reply import _in_their_language
+    from kazma_core.x_api.reply_style import bind_style, style_contract
+    from kazma_core.x_api.stance import Subject
+
+    card = bind_style(Subject(id="harbor", target="Harbor", match=("harbor",), reply_style=own or {}),
+                      SimpleNamespace(reply_style=general or {}))
+    return style_contract(_in_their_language(card, language) if language else card)
+
+
+def test_no_chosen_dialect_follows_the_person_answered():
+    contract = _contract({"language": "source"}, language="شنو رايك بهالشي؟ وايد زين")
+    assert "language=ar" in contract
+    assert "dialect=match" in contract and "dialect=standard" not in contract
+    assert "Gulf Arabic" in contract
+
+
+@pytest.mark.parametrize("general,own,expected", [
+    ({"dialect": "الخليجية"}, {}, "dialect=الخليجية"),
+    ({"dialect": "الخليجية"}, {"dialect": "", "slang": "strong"}, "dialect=الخليجية"),  # an empty one is no choice
+    ({"dialect": "الخليجية"}, {"dialect": "الفصحى"}, "dialect=الفصحى"),
+    ({}, {"dialect": ""}, "dialect=match"),
+], ids=["for all", "empty on the subject", "the subject's own", "none anywhere"])
+def test_the_chosen_dialect_rules_every_subject_without_its_own(general, own, expected):
+    assert expected in _contract(general, own)

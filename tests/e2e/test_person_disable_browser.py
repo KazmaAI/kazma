@@ -13,6 +13,7 @@ control of the tools frozen at booking) is
 
 from __future__ import annotations
 
+from tests.e2e._shell_navigation import open_settings
 import os
 
 import pytest
@@ -20,7 +21,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
-from tests.e2e.test_feature_grants_browser import _settings_loaded, _soft_nav, _t  # noqa: E402
+from tests.e2e.test_feature_grants_browser import _settings_loaded, _t  # noqa: E402
 
 pytestmark = pytest.mark.real_features
 
@@ -42,7 +43,7 @@ def test_the_admin_disables_and_enables_a_person(lang):
             pg = admin.new_page()
             pg.goto(f"{h.base}/chat?space=default", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
-            _soft_nav(pg, "/settings")
+            open_settings(pg)
             _settings_loaded(pg)
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             row = pg.locator(f"[data-person='{y['id']}']")

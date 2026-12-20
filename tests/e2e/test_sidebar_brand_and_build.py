@@ -162,7 +162,7 @@ def test_logo_build_card_and_hover(harness: Harness, lang: str) -> None:
                 mobile = width <= 820
                 pg.set_default_timeout(4500)
                 open_pages(pg)
-                finder = pg.locator(".page-finder input")
+                finder = pg.locator(".page-finder input[x-model=pageQuery]")
                 finder.wait_for()
                 _shot(pg, f"menu-{width}-{lang}")
                 links = pg.locator(".nav-item:not([hidden]) .nav-link")
@@ -172,7 +172,7 @@ def test_logo_build_card_and_hover(harness: Harness, lang: str) -> None:
                 before = pg.locator("[data-nav-item][hidden]").count()
                 finder.fill("___missing_page___")
                 assert not pg.locator(".nav-link:visible").count()
-                pg.locator(".nav-no-match").wait_for(timeout=2500)
+                pg.locator(".nav-links .nav-no-match").wait_for(timeout=2500)
                 assert pg.locator("[data-nav-item][hidden]").count() == before
                 for name in names:
                     finder.fill(name)
@@ -181,10 +181,7 @@ def test_logo_build_card_and_hover(harness: Harness, lang: str) -> None:
                 for group in pg.locator(".nav-group:not(.nav-group-empty)").all():
                     title = group.locator(".nav-group-toggle")
                     items = group.locator(".nav-group-items")
-                    if group.get_attribute('data-nav-group') == 'settings' and group.locator('[data-nav-item="settings"]:only-child').count():
-                        title.wait_for(state="hidden", timeout=2500)
-                        assert items.is_visible()
-                        continue
+                    assert not group.locator('[data-nav-item="settings"]').count()
                     title.click()
                     items.wait_for(state="hidden", timeout=2500)
                     title.click()
@@ -201,7 +198,7 @@ def test_logo_build_card_and_hover(harness: Harness, lang: str) -> None:
                 pg.keyboard.press("Escape")
                 card.wait_for(state="hidden")
                 assert pg.locator(".header-new-chat").count() == 1
-                pg.locator(".shell-views button").last.click()
+                pg.locator("#view-chats").click()
                 pg.locator(".session-list").wait_for()
                 if mobile:
                     assert pg.locator(".page-header .header-search").is_visible()
@@ -235,7 +232,7 @@ def test_sidebar_keyboard_and_navigation(harness, lang, check):
             page.set_default_timeout(5000)
             page.goto(harness.base + "/memory", wait_until="domcontentloaded")
             open_pages(page)
-            chats = page.locator(".shell-views button").last
+            chats = page.locator("#view-chats")
             if check == "drawer":
                 page.set_viewport_size({"width": 390, "height": 844})
                 page.evaluate("window.kazmaBeforeNavigate = () => { window.refused = true; return false; }")
@@ -260,8 +257,8 @@ def test_sidebar_keyboard_and_navigation(harness, lang, check):
             open_pages(page)
             if check == "rail":
                 page.locator(".header-collapse").click()
-                page.locator(".rail-chats").wait_for()
-                page.locator(".rail-chats").press("Enter")
+                page.locator(".sidebar.collapsed #view-chats").wait_for()
+                page.locator(".sidebar.collapsed #view-chats").press("Enter")
                 page.locator(".sidebar .session-list").wait_for()
                 expect(chats).to_be_focused()
             elif check == "escape":
@@ -288,7 +285,8 @@ def test_sidebar_keyboard_and_navigation(harness, lang, check):
                             && r.bottom <= innerHeight;
                     }""")
                     arrange = page.locator("[data-nav-arrange]")
-                    settings = page.locator('a.nav-link[href="/settings"]')
+                    assert not page.locator('a.nav-link[href="/settings"]').count()
+                    settings = page.locator(".sidebar .user-menu-btn")
                     arrange.evaluate("el => el.scrollIntoView({block: 'center'})")
                     assert arrange.bounding_box()["y"] < settings.bounding_box()["y"]
                     arrange.press("Tab")

@@ -868,8 +868,6 @@ html[data-theme="light"] { color-scheme: only light; }
 #settings-root .settings-group > .form-hint { margin-block-end: var(--sp-3); }
 #settings-root .settings-group :is(.form-input, .form-select) { min-inline-size: 0; }
 #settings-root .settings-subtabs-row { gap: var(--sp-2); margin-block-end: var(--sp-3); }
-#settings-root .settings-nav-picker { padding-block: var(--sp-1) var(--sp-2); margin-block-end: var(--sp-2); }
-#settings-root #settings-nav-select { font-weight: 600; border-radius: var(--radius-sm); }
 #settings-root .pc-top { gap: var(--sp-3); }
 #settings-root .pc-states { gap: var(--sp-1); }
 #settings-root .pc-stat { padding: 5px 8px; }
