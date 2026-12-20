@@ -1068,6 +1068,10 @@
                     };
                     if (location.pathname === '/settings') follow();
                     else window.addEventListener('kazma:shell-enter', follow, {once:true});
+                } else if (source?.dataset.tab === '') {
+                    const reopen = () => location.replace(target);
+                    if (location.pathname === '/settings') reopen();
+                    else window.addEventListener('kazma:shell-enter', reopen, {once:true});
                 } else location.assign(target);
                 return;
             }

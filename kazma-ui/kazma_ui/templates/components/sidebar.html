@@ -59,17 +59,18 @@
     </svg>
     {%- endmacro %}
     {% set menu = nav_menu() if nav_menu is defined else [] %}
-    <div class="shell-views" role="tablist" aria-label="{{ t('nav.pages') }}" x-show="!editingMenu" x-cloak>
-        {% for view in ['pages','chats','settings'] %}
+    {% set settings_here = install_settings_here is not defined or install_settings_here() or (spaces_enforced is defined and spaces_enforced()) %}
+    <div class="shell-views" role="tablist" aria-label="{{ t('nav.views') }}" @keydown="viewKey($event)" x-show="!editingMenu" x-cloak>
+        {% for view in ['pages','chats','settings'] if view != 'settings' or settings_here %}
         <button type="button" id="view-{{ view }}" x-ref="{{ view }}" role="tab" data-view="{{ view }}"
                 aria-label="{{ t('nav.' ~ view) }}" title="{{ t('nav.' ~ view) }}"
-                :aria-selected="String(menuView === '{{ view }}')" @click="selectView('{{ view }}')">
+                :tabindex="menuView === '{{ view }}' ? 0 : -1" :aria-selected="String(menuView === '{{ view }}')" @click="selectView('{{ view }}')">
             <span class="view-name">{{ t('nav.' ~ view) }}</span>
             <span class="view-icon" aria-hidden="true">{{ nav_icon({'pages':'dashboard','chats':'chat','settings':'settings'}[view]) }}</span>
         </button>
         {% endfor %}
     </div>
-    {% include 'components/settings_nav.html' %}
+    {% if settings_here %}{% include 'components/settings_nav.html' %}{% endif %}
     <div class="page-finder" x-show="!sidebarCollapsed && !editingMenu && !showChats && !showSettings" x-cloak>
         <label x-show="!showChats">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>

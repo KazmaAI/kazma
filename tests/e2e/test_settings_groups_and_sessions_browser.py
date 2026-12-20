@@ -63,7 +63,7 @@ def _soft_nav(pg, href: str) -> None:
 
 
 def _settings_loaded(pg) -> None:
-    pg.locator("#settings-root").wait_for(state="attached", timeout=30000)
+    pg.locator("#settings-root.settings-shell").wait_for(state="attached", timeout=30000)
     pg.wait_for_function(
         "() => { const el = document.querySelector('#settings-root');"
         " return el && el._x_dataStack && !el._x_dataStack[0].loading; }", timeout=30000)

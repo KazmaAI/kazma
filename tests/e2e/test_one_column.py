@@ -78,3 +78,34 @@ def test_menu_colors_and_contrast():
                 assert int(active[2]) >= 700
                 fills.add(active[0])
             assert len(fills) == 3
+
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
+def test_keyboard_history_and_small_menu(lang):
+    with unified_turn_server() as h, sync_playwright() as driver, driver.chromium.launch() as browser:
+        page = browser.new_page(viewport={"width": 1366, "height": 720})
+        page.set_default_timeout(12000)
+        page.context.add_cookies([dict(name="kazma-lang", value=lang, url=h.base)])
+        page.goto(h.base + "/chat", wait_until="domcontentloaded")
+        chats = page.locator("#view-chats")
+        settings = page.locator("#view-settings")
+        page.wait_for_function("() => !!document.querySelector('.sidebar')?._x_dataStack")
+        chats.press("ArrowRight" if lang == "en" else "ArrowLeft")
+        assert settings.evaluate("el => document.activeElement === el && el.ariaSelected === 'true'")
+        assert page.url.endswith("/chat")
+        page.evaluate("document.documentElement.style.fontSize='200%'; document.documentElement.style.setProperty('--col-shell-sidebar','200px')")
+        assert page.locator(".shell-views button").evaluate_all("buttons => buttons.every(b => b.scrollWidth <= b.clientWidth && b.ariaLabel)")
+        page.evaluate("document.documentElement.style.removeProperty('font-size')")
+        page.locator('#settings-tab-appearance').click()
+        page.wait_for_url("**/settings?tab=appearance")
+        page.locator('#settings-tab-appearance.active').wait_for()
+        page.locator('#settings-tab-shortcuts').click()
+        page.wait_for_url("**/settings?tab=shortcuts")
+        page.go_back()
+        page.locator('#settings-tab-appearance.active').wait_for()
+        page.go_forward()
+        page.locator('#settings-tab-shortcuts.active').wait_for()
+        page.goto(h.base + "/memory", wait_until="domcontentloaded")
+        page.wait_for_function("() => !!document.querySelector('.sidebar')?._x_dataStack")
+        page.keyboard.press("Control+,")
+        page.locator('#settings-tab-shortcuts.active').wait_for()

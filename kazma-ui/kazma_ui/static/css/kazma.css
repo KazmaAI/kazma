@@ -9515,6 +9515,7 @@ html[data-person-colours="on"] .message-assistant > .message-content > .message-
 /* Shared Pages and Chats drawer. The saved arrangement owns the link order. */
 .sidebar:not(.collapsed) .sidebar-header { padding-inline: 20px 12px; }
 .sidebar .shell-views {
+  container:menu-tabs / inline-size;
   background: var(--surface-chrome);
   border: 1px solid var(--card-hairline);
   border-radius: 13px;
@@ -9877,3 +9878,11 @@ html[data-person-colours="on"] .message-assistant > .message-content > .message-
 .sidebar .chat-sidebar .session-item.active :is(.session-title,.session-info,.session-more,.session-meta,.session-act-btn) {
   color:inherit; font-weight:inherit;
 }
+
+@container menu-tabs (max-width: 13.4em) {
+  .sidebar:not(.collapsed) .shell-views .view-icon { display:inline-flex; }
+  .sidebar .shell-views .view-name { display:none; }
+}
+.sidebar .shell-views button { min-width:0; font-size:.88rem; }
+.sidebar .shell-views button:focus-visible { outline:2px solid var(--text-primary); outline-offset:1px; }
+.sidebar .shell-views .view-icon svg { display:block; margin:auto; }

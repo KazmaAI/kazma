@@ -218,13 +218,18 @@ function installShell(app) {
     document.addEventListener('kazma:memory-choice', event => paintMemoryChoice(event.detail));
     function mount(event) {
         paintMemoryChoice();
-        app.showSettings = !!one('.page-body .settings-shell');
+        if (event?.type !== 'change') {
+            const onX = !!document.querySelector('.xs-wrap[data-tab="settings"]');
+            app.showSettings = onX || !!one('.page-body .settings-shell');
+            if (onX) window.dispatchEvent(new CustomEvent('kazma:setting', {detail:'x'}));
+            else if (!app.showSettings) window.dispatchEvent(new CustomEvent('kazma:setting', {detail:''}));
+        }
         const list = one('.chat-sidebar');
         if (!list) {
             app.showChats = false;
             return;
         }
-        app.showChats = !media.matches && app.shellPreference() !== 'pages';
+        app.showChats = !app.showSettings && !media.matches && app.shellPreference() !== 'pages';
         app.syncView();
         if (media.matches && event?.detail?.openChats) app.toggleMobileChatSidebar();
     }
@@ -288,6 +293,18 @@ export function kazmaApp() {
         showChats: false,
         showSettings: false,
         get menuView() { return this.showSettings ? 'settings' : this.showChats ? 'chats' : 'pages'; },
+        viewKey(event) {
+            const tabs = Array.from(event.currentTarget.querySelectorAll('[role=tab]'));
+            const index = tabs.indexOf(event.target);
+            const direction = document.dir === 'rtl' ? -1 : 1;
+            const step = {ArrowLeft:-direction, ArrowRight:direction, ArrowDown:1, ArrowUp:-1}[event.key];
+            if (index < 0 || !(step || event.key === 'Home' || event.key === 'End')) return;
+            event.preventDefault();
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
+                (index + step + tabs.length) % tabs.length;
+            tabs[next].focus({preventScroll:true});
+            this.selectView(tabs[next].dataset.view);
+        },
         selectView(name) {
             if (name === 'chats' && this.sidebarCollapsed) this.toggleSidebar();
             if (name === 'settings') {
@@ -661,16 +678,6 @@ export function sidebarComponent() {
         onTabChange(id) {
             this.rememberSettingsScroll();
             this.closeMobileNav();
-            const root = document.querySelector('.settings-shell');
-            if (id !== 'x' && root && location.pathname === '/settings') {
-                const editor = window.Alpine.$data(root);
-                if (editor.tab !== id) {
-                    window.kazmaPushPanel(new URL('/settings?tab=' + id, location.origin));
-                    editor.onTabChange(id);
-                    root.closest('.page-body')?.scrollTo(0,0);
-                }
-                return;
-            }
             window.kazmaOpenSetting(id);
         },
         pageQuery: '',
@@ -687,7 +694,7 @@ export function sidebarComponent() {
             if (open) this.foldedGroups.push(id);
         },
         clearPageFilter() {
-            if (this.settingQuery) this.filterSettings('');
+            if (this.settingQuery && this.$refs.settingList) this.filterSettings('');
             this.pageQuery = '';
             this.filterPages('');
         },
@@ -720,8 +727,11 @@ export function sidebarComponent() {
                     this.$refs.settingList.scrollTop = Number(this.settingPreference('scroll')) || 0;
             });
             this.$watch('showSettings', restore);
+            if (!!document.querySelector('.xs-wrap[data-tab="settings"]'))
+                this.selectedSetting = 'x';
+            this.$watch('sidebarCollapsed', () => { if (this.$refs.settingList) this.filterSettings(''); });
             this.$watch('selectedSetting', id => {
-                if (id && id !== 'x') this.settingPreference('last', id);
+                if (id) this.settingPreference('last', id);
             });
             restore();
             this.$watch('sidebarCollapsed', () => this.clearPageFilter());

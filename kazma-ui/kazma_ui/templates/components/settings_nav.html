@@ -55,7 +55,7 @@
   </label>
 </div>
 <nav class="settings-nav" x-show="showSettings" x-cloak x-ref="settingList" @scroll.debounce.80ms="rememberSettingsScroll()"
-     @kazma:setting.window="selectedSetting = $event.detail" aria-label="{{ t('settings.title') }}">
+     @kazma:setting.window="selectedSetting = $event.detail; if (location.pathname === '/x') showSettings = !!selectedSetting" aria-label="{{ t('settings.title') }}">
   {%- for s in sections %}
   {% if s.tabs %}
   <div class="settings-area" data-area="{{ s.area }}">

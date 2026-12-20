@@ -724,6 +724,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "nav.find.import": {"en":"migration transfer","ar":"نقل ترحيل"},
     "nav.find.packages": {"en":"install dependencies","ar":"التثبيت المتطلبات"},
     "nav.find.people": {"en":"members users invitations spaces","ar":"الأعضاء المستخدمون الدعوات المساحات"},
+    "nav.views": {"en":"Side menu","ar":"القائمة الجانبية"},
     "nav.pages": {"en": "Pages", "ar": "الصفحات"},
     "nav.chats": {"en": "Chats", "ar": "المحادثات"},
     "nav.sessions": {"en": "Sessions", "ar": "الجلسات"},
