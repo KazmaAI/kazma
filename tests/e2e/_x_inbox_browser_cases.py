@@ -100,3 +100,34 @@ def test_x_inbox_card():
             assert card.locator(".xi-more").evaluate("el => el === document.activeElement")
             assert not info["errors"]
             page.context.close()
+
+
+def test_x_inbox_versions():
+    with desk() as (base, browser):
+        page, info = open_inbox(base, browser)
+        card = page.locator(".xs-conv").first
+        box = card.locator("textarea")
+        card.locator(".xi-again").click()
+        page.wait_for_function("document.activeElement.value === 'New version'")
+        assert info["posts"][0][1]["approval_token"] == "revision1"
+        card.locator(".xi-prev").click()
+        page.wait_for_function("document.activeElement.value === 'First version'")
+        card.locator(".xi-prev").click()
+        page.wait_for_function("document.activeElement.value === 'Older version'")
+        assert not info["errors"]
+        box.fill("My own version")
+        card.locator(".xi-again").click()
+        page.keyboard.press("Escape")
+        assert box.input_value() == "My own version" and len(info["posts"]) == 1
+        info["fail"] = 503
+        card.locator(".xi-undo").click()
+        card.locator(".xi-again").click()
+        card.locator(".xi-error").wait_for()
+        assert box.input_value() == "New version"
+        info["rows"][0].update(writing=True, status="drafting", can_approve=False)
+        page.reload()
+        page.locator(".xi-writing").wait_for()
+        assert page.locator(".xi-writing").evaluate("el => getComputedStyle(el).animationName") == "none"
+        info["rows"][0].update(writing=False, reply="Recovered", status="awaiting_approval", can_approve=True)
+        page.wait_for_function("document.querySelector('.xs-conv textarea')?.value === 'Recovered'")
+        assert not info["errors"]

@@ -117,6 +117,7 @@ function xStudioPage() {
     conversationMood: '',
     convLoading: false,
     convBusy: '',
+    _writingTimer: null,
     subjectCards: [],
     subjectsError: '',
     // Set by a read that succeeded: an empty list before it says nothing.
@@ -440,7 +441,7 @@ function xStudioPage() {
     inboxState(row) {
       if (row.danger_id) return this.t('x_studio.danger');
       const names = {awaiting_approval:'xi_wait', posted:'xi_done', sending:'xi_posting',
-        skipped:'xi_none', denied:'xi_none', retry_pending:'status_drafting'};
+        skipped:'xi_none', denied:'xi_none', retry_pending:'xi_wait'};
       return this.t('x_studio.' + (names[row.status] || 'status_' + row.status));
     },
     inboxTone(row) {
@@ -509,6 +510,101 @@ function xStudioPage() {
       }
     },
 
+    watchWriting() {
+      clearTimeout(this._writingTimer);
+      if (this._destroyed || this.tab !== 'conversations' || !this.conversations.some(r => r.writing)) return;
+      this._writingTimer = setTimeout(() => { void this.readWriting(); }, 2000);
+    },
+    async currentReply(row) {
+      const data = await window.kazmaGetJson('/api/x/reply/conversations?limit=1&query=' + encodeURIComponent(row.summon_id));
+      if (data?.ok && Number.isInteger(data.waiting)) this.waiting = data.waiting;
+      return data?.rows?.find(r => r.summon_id === row.summon_id);
+    },
+    async readWriting() {
+      if (this._destroyed || this.tab !== 'conversations') return;
+      if (!document.hidden && !this.convBusy && !this.convLoading) {
+        const seq = this._loadSequence.conversations;
+        for (const row of this.conversations.filter(r => r.writing)) {
+          const live = await this.currentReply(row);
+          if (seq !== this._loadSequence.conversations || this._destroyed) return;
+          if (live && !live.writing) this.replaceReply(row, live);
+        }
+      }
+      this.watchWriting();
+    },
+    focusReply(row) {
+      this.$nextTick(() => requestAnimationFrame(() => {
+        const box = document.getElementById('xs-row-' + row.summon_id)?.querySelector('.xi-box textarea');
+        box?.focus({preventScroll:true});
+      }));
+    },
+    replaceReply(row, live) {
+      const old = row.edited ?? row.reply ?? row.previous_reply;
+      Object.assign(row, live, {edited:undefined, rewriting:false, history:[], historyOpen:false,
+        previousIndex:0, exhausted:false, writeError:'', hasPrevious:!!old, announcement:''});
+      if (live.status === 'failed' || !live.reply) {
+        row.previous_reply = old || live.previous_reply;
+        row.writeError = this.t('x_studio.xi_retry_error');
+      } else if (live.can_approve) {
+        this.focusReply(row);
+        this.$nextTick(() => { row.announcement = this.t('x_studio.xi_written'); });
+      }
+    },
+    async previousReply(row) {
+      if (this.convBusy || row.historyLoading || !row.can_approve) return;
+      if (this.isEdited(row) && row.edited !== row.restored &&
+          !await window.kazmaConfirm({title:this.t('x_studio.xi_replace'), message:row.edited})) return;
+      if (!row.history?.length) await this.loadHistory(row, true);
+      if (row.historyError) { row.writeError = row.historyError; return; }
+      const versions = [...new Set((row.history || []).map(entry => entry.record?.draft)
+        .filter(value => value && value !== row.reply))];
+      const at = row.previousIndex || 0;
+      row.exhausted = at + 1 >= versions.length;
+      if (!versions[at]) { row.writeError = this.t('x_studio.xi_no_older'); return; }
+      row.previousIndex = at + 1;
+      row.restored = versions[at];
+      this.editReply(row, row.restored);
+      this.focusReply(row);
+    },
+    async rewriteReply(row) {
+      if (!row.can_retry || row.writing || row.rewriting || this.convBusy) return;
+      const revision = row.approval_token;
+      const before = row.edited;
+      this.convBusy = row.summon_id;
+      try {
+        if (this.isEdited(row) && !await window.kazmaConfirm({
+          title:this.t('x_studio.xi_replace'),message:before,confirmText:this.t('x_studio.xi_again')
+        })) return;
+        if (revision !== row.approval_token || before !== row.edited) return;
+        const box = document.getElementById('xi-editor-' + row.summon_id);
+        row.bandHeight = (box?.offsetHeight || 92) + 'px';
+        row.rewriting = true;
+        row.writeError = '';
+        row.announcement = '';
+        const resp = await this._mutating('POST','/api/x/reply/retry',
+          {summon_id:row.summon_id, approval_token:revision});
+        const data = await resp.json();
+        if (resp.status === 409) { row.writeError = this.t('x_studio.stale_retry'); return; }
+        if (!resp.ok || !data.ok || data.action === 'failed') {
+          if (data.action === 'failed') {
+            const failed = await this.currentReply(row);
+            if (failed && failed.status === 'failed') this.replaceReply(row, failed);
+          }
+          row.writeError = [this.t('x_studio.xi_retry_error'), data.reason || data.error].filter(Boolean).join(' ');
+          return;
+        }
+        const live = await this.currentReply(row);
+        if (!live) { row.writeError = this.t('x_studio.stale_retry'); return; }
+        this.replaceReply(row, live);
+        this.watchWriting();
+      } catch {
+        row.writeError = this.t('x_studio.xi_retry_error');
+      } finally {
+        row.rewriting = false;
+        this.convBusy = '';
+      }
+    },
+
     async loadConversations(opts) {
       const poll = !!(opts && opts.poll);
       this.convLoading = true;
@@ -531,6 +627,7 @@ function xStudioPage() {
         if (data) {
           this.conversationsNext = data.next_cursor || '';
           this.reading = data.reading || '';
+          this.watchWriting();
         }
       } catch (e) {
         if (poll) window.showToast(String(e.message || e), 'error');
@@ -633,6 +730,7 @@ function xStudioPage() {
     },
 
     async convAction(kind, row, postAnyway = false) {
+      if (kind === 'retry') return this.rewriteReply(row);
       const id = row && row.summon_id;
       if (!id || this.convBusy) return;
       this.convBusy = id;
@@ -684,9 +782,9 @@ function xStudioPage() {
       }
     },
 
-    async loadHistory(row) {
-      row.historyOpen = !row.historyOpen;
-      if (!row.historyOpen || row.historyLoading) return;
+    async loadHistory(row, versionsOnly = false) {
+      if (!versionsOnly) row.historyOpen = !row.historyOpen;
+      if ((!versionsOnly && !row.historyOpen) || row.historyLoading) return;
       row.historyLoading = true;
       row.historyError = '';
       try {
@@ -790,6 +888,7 @@ function xStudioPage() {
 
     destroy() {
       this._destroyed = true;
+      clearTimeout(this._writingTimer);
       clearTimeout(this._composerTimer);
       clearTimeout(this._previewTimer);
       // Leaving by a sidebar link cancels the waiting autosave, so save now: the

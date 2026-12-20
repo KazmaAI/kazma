@@ -94,6 +94,9 @@
   .xi-parent:not([aria-expanded=true]) {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .xi-plain {border-inline-start:3px solid var(--success);padding-inline-start:14px}
   .xi-box {background:var(--surface-sunken);border:1px solid var(--card-hairline);border-radius:12px;overflow:hidden;margin-block-start:16px}
+  .xi-writing {height:92px;margin:8px 16px;border-radius:8px;background:linear-gradient(100deg,var(--accent-subtle),var(--card-hairline),var(--accent-subtle));background-size:200% 100%;animation:xi-sweep 1.4s linear infinite}
+  @keyframes xi-sweep {to {background-position:200% 0}}
+  @media(prefers-reduced-motion:reduce){.xi-writing{animation:none}}
   .xi-box:focus-within {border-color:var(--accent)}
   .xi-box textarea {display:block;width:100%;max-width:100%;box-sizing:border-box;min-height:92px;field-sizing:content;resize:none;overflow:hidden;border:none;background:transparent;color:var(--text-primary);padding:0 16px;margin-block:8px;font-family:inherit}
   .xi-label,.xi-count {font-size:.8rem;padding:9px 16px;color:var(--text-secondary)}
@@ -1009,18 +1012,23 @@
         </button>
         <span class="badge badge-warning xs-pill" x-show="c.unrestricted" x-cloak>{{ t('settings.xt.unrestricted') }}</span>
         <span class="badge badge-warning xs-pill" x-show="c.owner_override && !c.unrestricted" x-cloak>{{ t('x_studio.owner_override') }}</span>
-        <template x-if="c.can_approve">
+        <template x-if="c.can_approve || c.writing || c.rewriting">
           <div>
           {% with holds='qualification?.reply_holds' %}{% include 'components/x_reply_holds.html' %}{% endwith %}
           <p x-show="c.duplicate" class="notice tone-warning">{{ t('x_studio.duplicate_reply') }}
             <a x-show="c.duplicate_url" :href="c.duplicate_url" target="_blank" rel="noopener">{{ t('x_studio.open_on_x') }}</a>
           </p>
           <div class="xi-box kazma">
-            <div class="xi-label"><label :for="'xi-editor-'+c.summon_id">{{ t('x_studio.xi_reply') }}</label></div>
-            <textarea :id="'xi-editor-'+c.summon_id" :dir="textDir(c.edited ?? c.reply)" maxlength="25000" rows="2"
+            <div class="xi-label"><label :for="'xi-editor-'+c.summon_id">{{ t('x_studio.xi_reply') }}</label>
+              <span x-show="c.writing || c.rewriting">{{ t('x_studio.xi_writing') }}</span>
+            </div>
+            <div x-show="c.writing || c.rewriting" class="xi-writing" :style="{height:c.bandHeight}"></div>
+            <textarea x-show="!c.writing && !c.rewriting" :id="'xi-editor-'+c.summon_id" :dir="textDir(c.edited ?? c.reply)" maxlength="25000" rows="2"
                       translate="no" :value="c.edited ?? c.reply" :readonly="!!convBusy"
                       x-effect="fitReply($el, c.edited ?? c.reply, tab)" @input="editReply(c, $event.target.value)"></textarea>
             <div class="xi-count">
+              <button type="button" class="xi-quiet xi-prev" x-show="(c.attempt_no > 1 || c.hasPrevious) && !c.exhausted" :disabled="!!convBusy || !!c.writing || !!c.historyLoading"
+                      @click="previousReply(c)">{{ t('x_studio.xi_prev') }}</button>
               <button class="xi-quiet xi-undo" type="button" x-show="isEdited(c)" :disabled="!!convBusy" @click="editReply(c,c.reply)">{{ t('x_studio.xi_undo') }}</button>
               <button type="button" class="xi-quiet" x-show="c.countError" @click="measureReply(c,c.edited)">{{ t('common.retry') }}</button>
               <output :class="{over: c.weighted_chars > c.max_chars}" aria-label="{{ t('x_studio.xi_length') }}" dir="ltr" x-text="replyCount(c)"></output>
@@ -1028,9 +1036,11 @@
           </div>
           </div>
         </template>
-        <template x-if="!c.can_approve && c.reply">
-          <p class="xi-plain kazma" translate="no" :dir="textDir(c.reply)" x-text="c.reply"></p>
+        <template x-if="!c.can_approve && !c.writing && !c.rewriting && (c.reply || c.previous_reply)">
+          <p class="xi-plain kazma" translate="no" :dir="textDir(c.reply || c.previous_reply)" x-text="c.reply || c.previous_reply"></p>
         </template>
+        <p class="xi-error xs-reason" role="alert" translate="no" :dir="textDir(c.writeError)" x-show="c.writeError" x-text="c.writeError"></p>
+        <span role="status" class="sr-only" x-text="c.announcement || ''"></span>
         <details class="xi-checks foot" x-show="c.checks?.length">
           <summary x-text="checkSummary(c)"></summary>
           <template x-for="(check, place) in (c.checks || [])" :key="place">
@@ -1052,7 +1062,7 @@
           <span class="who">{{ t('x_studio.kazma_no_reply') }}</span>
           <span class="what" translate="no" style="color:var(--text-muted);" translate="no" :dir="textDir(c.reason)" x-text="c.reason"></span>
         </div>
-        <div class="xi-actions">
+        <div class="xi-actions" x-show="!c.writing">
             <button class="btn btn-primary xi-post"
                     x-show="c.can_approve && (!c.final_safety || (c.edited !== undefined && c.edited !== c.reply))" x-cloak
                     :disabled="!!convBusy || !canPostReply(c) || !!c.issue || (!!c.duplicate && (!c.edited || c.edited.trim() === c.reply))"

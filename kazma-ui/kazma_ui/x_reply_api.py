@@ -624,6 +624,11 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
             from kazma_core.x_api.review_card import actions
 
             available = actions(r)
+            writing = r.status == "drafting" and not available["retry"]
+            previous = ""
+            if not r.draft_text and r.attempt_no > 1 and (writing or r.status in {"failed", "skipped"}):
+                previous = next((entry["record"]["draft_text"] for entry in get_reply_store().history(r.summon_id)
+                                 if entry["record"].get("draft_text")), "")
             can_approve = available["approve"]
             duplicate = get_publication_store().duplicate_post(r.draft_text) if can_approve else {}
             original = str(duplicate.get("tweet_id") or "")
@@ -654,7 +659,9 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
                 "subject_names": [names.get(sid) for sid in
                                   (r.decision.get("subject_ids") or ([r.subject_id] if r.subject_id else []))],
                 "final_safety": r.decision.get("final_safety"),
-                "can_retry": available["retry"],
+                "writing": writing,
+                "previous_reply": previous,
+                "can_retry": available["retry"] and not writing,
                 "escalation": r.decision.get("escalation"),
                 "danger_id": r.danger_id,
                 "can_clear": may_clear and bool(r.danger_id) and r.status == "awaiting_approval",
