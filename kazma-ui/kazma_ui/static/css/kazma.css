@@ -1443,6 +1443,25 @@ html.col-resizing .main-content { transition: none; }
   min-height: 44px;
 }
 .account-list-row:last-child { border-bottom: none; }
+
+/* The member form has two labelled selects and a button. Reserve the
+   dropdown's intrinsic width instead of using the account action column. */
+#people-shared-spaces .account-list-row:has(> [data-space-add]) {
+  grid-template-columns: max-content minmax(0, 1fr) max-content minmax(max-content, .5fr) max-content;
+}
+#people-shared-spaces .account-list-row > .form-label { margin-block-end: 0; }
+@container settings-form (max-width: 42rem) {
+  #people-shared-spaces .account-list-row:has(> [data-space-add]) {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+  #people-shared-spaces [data-space-add] { grid-column: 2; }
+}
+@container settings-form (max-width: 26rem) {
+  #people-shared-spaces .account-list-row:has(> [data-space-add]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #people-shared-spaces [data-space-add] { grid-column: 1; }
+}
 /* Features per person (Spaces S2-11): the person's name, then a switch per feature. */
 .people-features-row {
   display: flex;
