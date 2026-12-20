@@ -125,6 +125,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "x_studio.account_propose": {"en": "Suggest facts for review", "ar": "اقتراح حقائق للمراجعة"},
     "x_studio.account_empty": {"en": "No facts found. Write them here.", "ar": "لم نجد حقائق. اكتبها هنا."},
     "x_studio.account_use": {"en": "Use this draft", "ar": "استخدم المسودة"},
+    "x_studio.facts_rewritten": {"en": "Rewritten because an account detail could not be verified.", "ar": "أُعيدت صياغة الرد لتعذّر التحقق من معلومة عن الحساب."},
     "x_studio.issue_optional": {"en": "Decline reason (optional)", "ar": "سبب الرفض (اختياري)"},
     "x_studio.issue_hint": {"en": "Only reasons selected when declining count here. Review settings yourself before adopting a change.", "ar": "تشمل الأعداد الأسباب التي اختارها المراجع عند الرفض فقط. راجع الإعدادات بنفسك قبل اعتماد أي تغيير."},
     "x_studio.issue_language": {"en": "Language or dialect", "ar": "اللغة أو اللهجة"},

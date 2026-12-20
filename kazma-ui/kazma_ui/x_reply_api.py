@@ -666,6 +666,7 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
                 "subject_names": [names.get(sid) for sid in
                                   (r.decision.get("subject_ids") or ([r.subject_id] if r.subject_id else []))],
                 "final_safety": r.decision.get("final_safety"),
+                "facts_rewritten": bool(r.decision.get("facts_rewritten")),
                 "writing": writing,
                 "previous_reply": previous,
                 "can_retry": available["retry"] and not writing,

@@ -19,6 +19,9 @@ async def test_real_library(as_it_was, tmp_path, monkeypatch, question, brand, l
     from kazma_core.x_api.ownership import x_tenant_id
     from tests.test_knowledge_store import _chunk_dict
 
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(reply, "_account_supported", AsyncMock(return_value=True))
     _turn(True)
     world = as_it_was
     kb = KnowledgeStore(db_path=str(tmp_path / "facts.db"))

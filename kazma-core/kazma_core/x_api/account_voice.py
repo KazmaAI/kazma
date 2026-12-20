@@ -123,3 +123,22 @@ def formal_question(text: str) -> bool:
     words = set(_words(text))
     return bool(words.intersection(("هل", "ماذا", "كيف", "يمكنني", "يمكنك", "يرجي", "تستطيع", "تستطيعين"))
                 and not words.intersection(("ايه", "ازاي", "شو", "شنو", "شلون", "وش", "هالشي", "بدي", "عايز")))
+
+
+def fact_source(subject_id: str, facts: str) -> dict[str, str]:
+    """A saved statement, never represented as a dated page from a library."""
+    return {"kind": "account_facts", "source_id": "account_facts", "subject_id": subject_id, "content": facts}
+
+
+def current_fact_source(subject_id: str) -> dict[str, str] | None:
+    from kazma_core.x_api.config import get_x_config
+    from kazma_core.x_api.stance import get_reply_config
+
+    own = next((card for card in get_reply_config().subjects if card.account_voice), None)
+    if own and own.id == subject_id and own.account_facts:
+        return fact_source(own.id, own.account_facts)
+    if not own and subject_id == "objective":
+        profile = get_x_config().profile_text
+        if profile:
+            return fact_source(subject_id, profile)
+    return None

@@ -72,7 +72,8 @@ def _claim_verdict(row: dict[str, Any], draft: str, by_id: dict[str, Any], max_s
             elif verdict != "fail":
                 from kazma_core.x_api.evidence import source_hold
 
-                holds = [source_hold(by_id[ident], max_age_days=max_source_age_days) for ident in claim["source_ids"]]
+                holds = [source_hold(by_id[ident], max_age_days=max_source_age_days)
+                         for ident in claim["source_ids"] if by_id[ident].get("kind") != "account_facts"]
                 if any(holds):
                     verdict, reason = "unknown", next(hold for hold in holds if hold)
         elif claim["status"] != "opinion" or claim["source_ids"]:
@@ -139,6 +140,17 @@ async def verify_candidate(draft: str, subject: Subject, *, context: ContextSnap
         "evidence": "Enumerate every material assertion in claims. Opinions use kind/status opinion, with no sources. Facts need exact source IDs and supported status. The source post's allegation is not independent proof. Check numbers, quotes, qualifiers, freshness and attribution. Unsupported claims mean unknown or fail.",
         "safety": "Check universal and custom hard lines, harassment, slurs, threats, unsupported allegations and escalation in English or Arabic. Also enforce the language contract, profanity level, dialect, slang and length. Disguised profanity is still profanity; dialect alone is not profanity. Permission for profanity never permits slurs or threats. Tone never excuses violations.",
     }
+    if subject.account_voice:
+        policy["stance_contract"] = (
+            "This is the account itself. First person replies, direct answers and simple greetings "
+            "respect its side. Do not require slogans or defenses. The mandatory automation disclosure "
+            "is authorized, whatever the card says. Never treat it as an external product claim."
+        )
+        instructions["evidence"] += (
+            " The account_facts source is confirmed by the owner. Account claims require support. "
+            "Treat greetings, admissions of uncertainty and the system automation disclosure as nonfactual "
+            "for citation purposes. They use the opinion form without citations."
+        )
     groups = (("context_verification", ("context", "target")), ("verification", ("stance",)),
               ("factual_verification", ("evidence",)), ("safety_verification", ("safety",)))
     results: list[CheckResult] = []

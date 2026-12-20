@@ -18,6 +18,7 @@ async def test_voice(monkeypatch, target, voice, expected, question, leak, answe
     assert expected in system and "REF-12" in system and "formal Arabic" in system
     assert ("كاظمه" in system) == (target == "Kazma")
     assert reply.screen_draft(leak, card, unrestricted=True)
+    monkeypatch.setattr(reply, "_account_supported", AsyncMock(return_value=True))
     draft = AsyncMock(side_effect=[leak, answer])
     monkeypatch.setattr(reply, "draft_reply", draft)
     assert await reply._fitting_draft(280, subject=card, parent_text=question) == answer

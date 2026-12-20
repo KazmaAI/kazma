@@ -1066,6 +1066,7 @@
         <template x-if="!c.can_approve && !c.writing && !c.rewriting && (c.reply || c.previous_reply)">
           <p class="xi-plain kazma" translate="no" :dir="textDir(c.reply || c.previous_reply)" x-text="c.reply || c.previous_reply"></p>
         </template>
+        <p class="xs-meta" x-show="c.facts_rewritten" x-cloak>{{ t('x_studio.facts_rewritten') }}</p>
         <p class="xi-error xs-reason" role="alert" translate="no" :dir="textDir(c.writeError)" x-show="c.writeError" x-text="c.writeError"></p>
         <span role="status" class="sr-only" x-text="c.announcement || ''"></span>
         <details class="xi-checks foot" x-show="c.checks?.length">
