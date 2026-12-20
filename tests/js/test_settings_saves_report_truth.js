@@ -77,7 +77,8 @@ function load(patch, refuse) {
     : { ok: true, success: true, message: "", adapters_count: 0, adapters: [] };
   sb.fetch = async (url) => {
     calls.push(String(url));
-    return { ok: true, status: 200, statusText: "OK", json: async () => answer, text: async () => "{}" };
+    const payload = url === "/api/x/credentials" && !refuse ? { ...answer, saved:true, enabled:true } : answer;
+    return { ok: true, status: 200, statusText: "OK", json: async () => payload, text: async () => "{}" };
   };
   if (refuse) {
     let guard = fs.readFileSync(path.join(jsDir, "auth-guard.js"), "utf8");

@@ -198,7 +198,8 @@
                 <div x-show="!xSetupStep && (!xSection || xSection === 'mode')" x-cloak>
                 <div class="card-nested xr-now" role="status">
                     <a x-show="xReply.live_reason_code === 'connector_not_ready'" x-cloak href="/x?tab=settings&amp;section=account">{{ t('settings.xt.editor_account') }}</a>
-                    <strong x-show="!xReplyAutoHeld()" x-cloak x-text="xReply.readiness?.stops?.length && xReply.readiness.mode === 'auto' ? t(xReply.readiness.stops[0].key) : xReplyLiveReason()"></strong>
+                    <strong x-show="xReplyLoaded" x-cloak x-text="xReplyLiveReason()"></strong>
+                    <div x-show="xReplyLoaded" x-cloak x-text="t(xReply.poller_running ? 'settings.xt.reading_mentions' : 'settings.xt.mentions_stopped')"></div>
                     <bdi translate="no" x-show="xReply.live_reason_code === 'policy_errors'" x-cloak x-text="xReply.live_reason_values?.errors"></bdi>
                         {# Saved as auto while publishing is held: it drafts. #}
                         <p id="xr-auto-held" class="notice tone-warning" style="margin-top:6px;" x-show="xReplyAutoHeld()" x-cloak>

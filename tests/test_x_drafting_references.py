@@ -21,6 +21,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests._x_settings_form import form
+
 MARKER = "Kazma asks before it acts. REF-MARKER-7Q"
 
 
@@ -208,25 +210,25 @@ def test_settings_save_the_list_warn_about_an_unreadable_file_and_refuse_too_man
     app.include_router(protected_router)
     headers = {"X-Requested-With": "XMLHttpRequest"}
     with TestClient(app) as client:
-        response = client.put("/api/x/reply", json={"drafting_references": [str(path), " "]}, headers=headers)
+        response = client.put("/api/x/reply", json=form(0, drafting_references=[str(path), " "]), headers=headers)
         assert response.status_code == 200, response.text
         assert response.json()["drafting_references"] == [str(path)]
         assert not response.json()["warnings"]
         # A client that does not send the field keeps what is saved.
-        client.put("/api/x/reply", json={}, headers=headers)
+        client.put("/api/x/reply", json=form(1), headers=headers)
         assert client.get("/api/x/reply").json()["drafting_references"] == [str(path)]
         missing = str(tmp_path / "missing.md")
-        response = client.put("/api/x/reply", json={"drafting_references": [str(path), missing]}, headers=headers)
+        response = client.put("/api/x/reply", json=form(2, drafting_references=[str(path), missing]), headers=headers)
         warning = " ".join(response.json()["warnings"])
         assert "missing.md" in warning and "ref.md" not in warning and str(tmp_path) not in warning
         from kazma_core.x_api.references import MAX_CHARS
 
         large = _write(tmp_path / "large.md", b"a" * MAX_CHARS)
-        response = client.put("/api/x/reply", json={"drafting_references": [str(path), str(large)]}, headers=headers)
+        response = client.put("/api/x/reply", json=form(3, drafting_references=[str(path), str(large)]), headers=headers)
         assert "fewer or shorter" in " ".join(response.json()["warnings"])
-        response = client.put("/api/x/reply", json={"drafting_references": [missing]}, headers=headers)
+        response = client.put("/api/x/reply", json=form(4, drafting_references=[missing]), headers=headers)
         assert response.status_code == 200 and "missing.md" in " ".join(response.json()["warnings"])
-        response = client.put("/api/x/reply", json={"drafting_references": ["a", "b", "c", "d"]}, headers=headers)
+        response = client.put("/api/x/reply", json=form(5, drafting_references=["a", "b", "c", "d"]), headers=headers)
         assert response.status_code == 400
     assert get_config_store().get("connectors.x.drafting.reference_files") == [missing]
 
@@ -405,7 +407,7 @@ def test_only_reviewed_current_account_sources_can_be_saved_or_reused(monkeypatc
     with TestClient(app) as client:
         def save(revision, change):
             return client.put("/api/x/reply", headers=headers,
-                              json={"expected_revision": revision, "editorial_review": change})
+                              json={**form(revision), "editorial_review": change})
 
         assert save(0, {**review, "approved": False}).status_code == 422
         assert save(0, {**review, "account": "999"}).status_code == 409
@@ -417,7 +419,7 @@ def test_only_reviewed_current_account_sources_can_be_saved_or_reused(monkeypatc
         assert first.status_code == 200, first.text
         original = first.json()["editorial"]["notes"]
         assert save(0, {**review, "notes": []}).status_code == 409
-        assert client.put("/api/x/reply", headers=headers, json={}).json()["editorial"]["notes"] == original
+        assert client.put("/api/x/reply", headers=headers, json=form(1)).json()["editorial"]["notes"] == original
         changed = save(2, {**review, "notes": [_note(), _note("release", text="Reviewed change")]})
         updated = changed.json()["editorial"]["notes"]
         assert original[0] == updated[0] and original[1]["digest"] != updated[1]["digest"]

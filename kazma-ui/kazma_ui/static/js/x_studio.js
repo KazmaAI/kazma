@@ -934,7 +934,7 @@ function xStudioPage() {
         const resp = await this._mutating('PUT', '/api/x/reply', {post_length_only:true,
           expected_revision:before.settings_revision, post_length:input.value});
         const result = await resp.json();
-        if (!resp.ok || !result.saved) throw Error(this.t('settings.xt.stale_settings'));
+        if (!resp.ok || !result.saved || result.post_length !== input.value || result.settings_revision !== before.settings_revision + 1) throw Error(this.t('settings.xt.stale_settings'));
         await this.loadQualification();
       } catch (error) {
         input.value = before.post_length;
@@ -1366,7 +1366,7 @@ function xStudioPage() {
         }
         const response = await this._mutating('PUT', '/api/x/governance', body);
         const data = await response.json().catch(() => ({}));
-        if (!response.ok || data.ok !== true) {
+        if (!response.ok || data.ok !== true || data.governance?.revision !== revision + 1) {
           const key = response.status === 409 ? 'x_studio.controls_conflict'
             : response.status === 422 ? 'x_studio.controls_invalid' : 'common.request_failed';
           this.controlsError = this.t(key);

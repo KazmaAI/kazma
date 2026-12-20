@@ -26,6 +26,8 @@ from kazma_ui.x_reply_api import (
     _validate_subjects,
 )
 
+from tests._x_settings_form import full_body
+
 VAR = Subject(
     id="var",
     match=("var", "offside"),
@@ -458,13 +460,13 @@ async def test_settings_save_rejects_stale_revision_and_retains_current_policy()
     from kazma_core.config_store import get_config_store
     from kazma_ui.x_reply_api import x_reply_save
 
-    first = await x_reply_save(ReplyConfigBody(expected_revision=0, trigger="reviewed"))
+    first = await x_reply_save(full_body(expected_revision=0, trigger="reviewed"))
     assert first.status_code == 200
     assert json.loads(first.body)["settings_revision"] == 1
-    stale = await x_reply_save(ReplyConfigBody(expected_revision=0, trigger="stale overwrite"))
+    stale = await x_reply_save(full_body(expected_revision=0, trigger="stale overwrite"))
     assert stale.status_code == 409
     assert get_config_store().get("connectors.x.reply.trigger") == "reviewed"
-    current = await x_reply_save(ReplyConfigBody(expected_revision=1, trigger="next revision"))
+    current = await x_reply_save(full_body(expected_revision=1, trigger="next revision"))
     assert current.status_code == 200
     assert json.loads(current.body)["settings_revision"] == 2
 
@@ -476,13 +478,13 @@ async def test_style_save_is_atomic_and_old_clients_preserve_owner_choices():
     from kazma_ui.x_reply_api import x_reply_save
 
     style = {"allow_uncensored_language": True, "profanity": "strong", "dialect": "Kuwaiti Arabic"}
-    response = await x_reply_save(ReplyConfigBody(expected_revision=0, reply_style=style, trigger="saved"))
+    response = await x_reply_save(full_body(expected_revision=0, reply_style=style, trigger="saved"))
     assert response.status_code == 200
     assert json.loads(response.body)["reply_style"]["profanity"] == "strong"
-    rejected = await x_reply_save(ReplyConfigBody(expected_revision=1, reply_style={"profanity": "strong"}, trigger="bad"))
+    rejected = await x_reply_save(full_body(expected_revision=1, reply_style={"profanity": "strong"}, trigger="bad"))
     assert rejected.status_code == 400
     assert get_config_store().get("connectors.x.reply.trigger") == "saved"
-    legacy = await x_reply_save(ReplyConfigBody(expected_revision=1, trigger="legacy client"))
+    legacy = await x_reply_save(full_body(expected_revision=1, trigger="legacy client"))
     assert legacy.status_code == 200
     assert json.loads(legacy.body)["reply_style"]["profanity"] == "strong"
 

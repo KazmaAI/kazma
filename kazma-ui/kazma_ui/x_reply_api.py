@@ -129,7 +129,7 @@ class _PolicyDocumentBody(BaseModel):
 
     schema_version: int = Field(default=1, strict=True, ge=1, le=1)
     settings_revision: int = Field(default=0, strict=True, ge=0)
-    subjects: list[SubjectBody] = Field(default_factory=list, max_length=100)
+    subjects: list[SubjectBody] = Field(max_length=100)
 
 
 class _XAISelectionBody(BaseModel):
@@ -184,7 +184,7 @@ class _SubjectsBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     expected_revision: int | None = Field(default=None, ge=0, strict=True)
-    subjects: list[SubjectBody] = Field(default_factory=list, max_length=100)
+    subjects: list[SubjectBody] = Field(max_length=100)
 
 
 class SummonIdBody(BaseModel):
@@ -336,6 +336,19 @@ def _reply_holds(cfg, xcfg, override: bool, projection=None) -> list[dict[str, s
     return rows
 
 
+def _limited_values(cfg, xcfg, limits):
+    from kazma_core.config_store import get_config_store
+
+    limited_values = {}
+    for name in limits:
+        prefix = "connectors.x." if name.startswith("max_posts") else "connectors.x.reply."
+        saved = get_config_store().get(x_config_key(prefix + name))
+        current = getattr(xcfg if name.startswith("max_posts") else cfg, name)
+        if type(saved) is int and saved != current:
+            limited_values[name] = {"saved": saved, "effective": current}
+    return limited_values
+
+
 def _payload() -> dict[str, Any]:
     """Current config plus the context the panel needs to explain itself."""
     from kazma_core.config_store import get_config_store
@@ -358,13 +371,7 @@ def _payload() -> dict[str, Any]:
 
         room = capacity(cfg, xcfg)
         limits = ranges(bool(owner_override.get("unrestricted")))
-        limited_values = {}
-        for name in limits:
-            prefix = "connectors.x." if name.startswith("max_posts") else "connectors.x.reply."
-            saved = get_config_store().get(x_config_key(prefix + name))
-            current = getattr(xcfg if name.startswith("max_posts") else cfg, name)
-            if type(saved) is int and saved != current:
-                limited_values[name] = {"saved": saved, "effective": current}
+        limited_values = _limited_values(cfg, xcfg, limits)
         reply_holds = _reply_holds(cfg, xcfg, owner_override["active"], room)
         if not hold_code:
             from kazma_core.x_api.governance import Action, hold_reason, load_policy
@@ -712,6 +719,49 @@ def _save_warnings(body: ReplyConfigBody, *, mode: str, policy: str) -> list[str
     return warnings
 
 
+def _save_revision(expected: int | None) -> tuple[str, int] | None:
+    """Only the first writer of an untouched configuration may omit its revision."""
+    from kazma_core.config_store import get_config_store
+
+    store = get_config_store()
+    prefix = x_config_key("connectors.x.reply")
+    key = prefix + ".settings_revision"
+    snapshot = store.snapshot(prefix)
+    revision = snapshot.stored(key, 0)
+    if expected is None:
+        if snapshot.stored(prefix) is not None:
+            return None
+        for suffix in ("ai", "drafting", "jobs", "max_posts_per_day", "max_posts_per_month"):
+            other = x_config_key("connectors.x." + suffix)
+            if store.snapshot(other).stored(other) is not None:
+                return None
+    elif expected != revision:
+        return None
+    return key, revision
+
+
+def _incomplete(body: ReplyConfigBody) -> bool:
+    """Optional additions are only written when sent. All defaulted writes require input."""
+    from kazma_core.x_api.config import get_x_config
+    from kazma_core.x_api.limits import ranges
+    from kazma_core.x_api.stance import get_reply_config
+
+    missing = ReplyConfigBody.model_fields.keys() - body.model_fields_set - {
+        "limits_only", "post_length_only", "expected_revision", "job_review", "editorial_review",
+        "ai", "drafting_references", "reply_style", "post_length",
+    }
+    if not missing:
+        return False
+    # The editor omits caps held below their saved value so an unrelated edit preserves them.
+    limits = ranges(reply_limit() == 500)
+    return bool(missing - limits.keys()) or bool(missing - _limited_values(
+        get_reply_config(), get_x_config(), limits).keys())
+
+
+def _reload() -> JSONResponse:
+    return JSONResponse({"ok": False, "error": "X settings changed. Reload and review before saving."}, status_code=409)
+
+
 @protected_router.put("", dependencies=[Depends(_csrf)])
 async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
     try:
@@ -720,20 +770,19 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
 
         # With no tenant bound, the tenant rule is a settings read: every X
         # key is resolved off the loop (audit 2026-10-26 AUD-111).
-        revision_key = await asyncio.to_thread(x_config_key, "connectors.x.reply.settings_revision")
-        revision = await asyncio.to_thread(get_config_store().get, revision_key, 0)
-        if body.expected_revision is not None and body.expected_revision != revision:
-            return JSONResponse({"ok": False, "error": "X settings changed. Reload and review before saving."}, status_code=409)
-
+        observed = await asyncio.to_thread(_save_revision, body.expected_revision)
+        if observed is None:
+            return _reload()
+        revision_key, revision = observed
         if body.post_length_only or body.limits_only:
             return await _partial_save(body, revision_key, revision)
-        if body.expected_revision is None and (body.max_posts_per_day is not None or body.max_posts_per_month is not None):
-            return JSONResponse({"ok": False, "error": "Reload settings before saving limits."}, status_code=409)
         try:
             limit_items = await asyncio.to_thread(_limit_items, body)
         except ValueError as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
+        if await asyncio.to_thread(_incomplete, body):
+            return JSONResponse({"ok": False, "error": "Incomplete X settings. Reload before saving."}, status_code=400)
         problems = _validate_subjects(body.subjects)
         ai = None
         if body.ai is not None:
@@ -971,6 +1020,8 @@ async def _commit_settings(items, revision_key, revision, warnings):
         logger.exception("[x_reply_api] ensure_mentions_loop failed")
 
     payload = await asyncio.to_thread(_payload)
+    if payload.get("settings_revision") != revision + 1:
+        return _reload()
     payload["saved"] = True
     payload["warnings"] = warnings
     payload["restart_required_for_poller"] = bool(
@@ -1030,13 +1081,10 @@ async def x_reply_save_subjects(request: Request, body: _SubjectsBody) -> JSONRe
     from kazma_core.config_store import ConfigRevisionConflict, get_config_store
     from kazma_core.x_api.subject_policy import normalize_cards, revise_cards
 
-    revision_key = await asyncio.to_thread(x_config_key, "connectors.x.reply.settings_revision")
-    revision = await asyncio.to_thread(get_config_store().get, revision_key, 0)
-    if body.expected_revision is not None and body.expected_revision != revision:
-        return JSONResponse(
-            {"ok": False, "error": "X settings changed. Reload and review before saving."},
-            status_code=409,
-        )
+    observed = await asyncio.to_thread(_save_revision, body.expected_revision)
+    if observed is None:
+        return _reload()
+    revision_key, revision = observed
     problems = _validate_subjects(body.subjects)
     if problems:
         return JSONResponse(
@@ -1066,6 +1114,8 @@ async def x_reply_save_subjects(request: Request, body: _SubjectsBody) -> JSONRe
     except ConfigRevisionConflict:
         return JSONResponse({"ok": False, "error": "Settings changed. Reload and review before saving."}, status_code=409)
     payload = await asyncio.to_thread(_payload)
+    if payload.get("settings_revision") != revision + 1:
+        return _reload()
     payload["saved"] = True
     payload["can_edit_subjects"] = True
     return JSONResponse(payload)

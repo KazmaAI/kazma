@@ -49,6 +49,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.xt.file": {"en":"Choose file","ar":"اختر ملفًا"},
     "settings.xt.empty_file": {"en":"No file chosen","ar":"لم يُختر ملف"},
     "settings.xt.manage_subjects": {"en":"Manage subjects","ar":"إدارة المواضيع"},
+    "settings.xt.reading_mentions": {"en":"Kazma is reading mentions.","ar":"تتابع كاظمه الإشارات."},
+    "settings.xt.mentions_stopped": {"en":"Mention checks are off.","ar":"متابعة الإشارات متوقفة."},
     "settings.xt.job_active": {"en": "Active reply job", "ar": "مهمة الردّ النشطة"},
     "settings.xt.job_legacy": {"en": "Use existing subject settings", "ar": "استخدام إعدادات المواضيع الحالية"},
     "settings.xt.job_limit": {"en": "Maximum reply permission", "ar": "الحد الأقصى لصلاحية الردّ"},

@@ -293,7 +293,7 @@ def test_job_switch_preserves_limits_and_cannot_activate_auto_on_save():
                         writes.push(body);
                         jobs = body.job_review;
                     }
-                    return {ok:true,json:async () => ({ok:true,subjects:[],settings_revision:3+writes.length,
+                    return {ok:true,json:async () => ({...(opts?.body ? JSON.parse(opts.body) : {}),ok:true,subjects:[],settings_revision:3+writes.length,
                         mode:'draft',jobs,editorial:{account:'123',notes:[]}})};
                 };
                 vm.xSetupStep = '';
@@ -380,7 +380,7 @@ def test_notes_require_an_unchanged_review_before_save():
                     if (url !== '/api/x/reply') return original(url,opts);
                     const notes = opts?.body ? JSON.parse(opts.body).editorial_review.notes : [];
                     if (opts?.body) writes.push(JSON.parse(opts.body));
-                    return {ok:true,json:async () => ({ok:true,subjects:[],settings_revision:3+writes.length,
+                    return {ok:true,json:async () => ({...(opts?.body ? JSON.parse(opts.body) : {}),ok:true,subjects:[],settings_revision:3+writes.length,
                         editorial:{account:'123',notes}})};
                 };
                 vm.xSetupStep = '';

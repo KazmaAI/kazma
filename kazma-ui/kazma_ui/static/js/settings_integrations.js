@@ -1118,7 +1118,7 @@
             const before = JSON.parse(this.xReplySavedSignature), now = JSON.parse(this.xReplySettingsSnapshot());
             const groups = {subjects:['subjects','references','editorial'], voice:['ai'], job:['jobs','summoners']};
             const fields = {mode:['mode','enabled','stance_check'], voice:['reply_style','post_length'],
-                subjects:['use_knowledge','knowledge_library'], limits:Object.keys(this.xLimitFields()),
+                subjects:['use_knowledge','knowledge_library'], limits:this.xLimitKeys(),
                 job:['trigger','summoners','summoner_policy','allow_emoji_mood','unmatched','open_thread_marker','close_thread_marker']};
             return (groups[name] || []).some(k => JSON.stringify(before[k]) !== JSON.stringify(now[k])) ||
                 (fields[name] || []).some(k => JSON.stringify(before.values[k]) !== JSON.stringify(now.values[k]));
@@ -1591,7 +1591,7 @@
                     }),
                 });
                 const data = await resp.json().catch(function () { return {}; });
-                if (!resp.ok || data.ok === false) {
+                if (!resp.ok || !data.ok || !data.saved || data.enabled !== this.xForm.enabled) {
                     showToast(window.kazmaErrorText(data, _k('settings.int.save_failed_2', 'Save failed')), 'error');
                     return;
                 }
@@ -1930,6 +1930,12 @@
         // error this is only the lead-in; the errors themselves are the
         // server's diagnostics, shown beside it as they are.
         xReplyLiveReason() {
+            const state = this.xReply.readiness;
+            if (state) {
+                if (state.mode !== 'auto') return root.t('settings.xt.' + state.mode);
+                if (state.automatic) return root.t('settings.xt.ready');
+                return root.t(state.stops?.[0]?.key || 'settings.xt.auto_saved_held');
+            }
             const values = this.xReply.live_reason_values || {};
             const mode = values.mode === 'auto'
                 ? _k('settings.xt.mode_name.auto', 'auto')
@@ -2234,7 +2240,7 @@
                     showToast(root.t('settings.xt.preview_changed'), 'warning');
                     return;
                 }
-                this.xReply.settings_revision = data.settings_revision;
+                if (!this.xAcceptSave(data, revision, {})) return;
                 this.xReplyPolicyBaseline = JSON.parse(JSON.stringify(data.subjects));
                 if (snapshot === JSON.stringify(this.xReplySubjectPayload())) {
                     this.xReply.subjects = data.subjects;
@@ -2261,12 +2267,12 @@
         xLimitProblems() {
             const names = ['settings.x_max_day','settings.x_max_month','settings.xt.max_day','settings.xt.max_account',
                 'settings.xt.cooldown','settings.xt.min_followers','settings.xt.poll'];
-            return Object.entries(this.xLimitFields()).flatMap(([key,value], i) => {
+            return Object.entries(this.xLimitFields()).flatMap(([key,value]) => {
                 const range = this.xReply.limit_ranges?.[key];
                 if (!range) return Number.isInteger(value) ? [] : [root.t('settings.xt.setup_limits')];
                 const high = this.xLimitMax(key);
                 return Number.isInteger(value) && value >= range[0] && value <= high ? [] :
-                    [root.t(names[i]) + ' · ' + root.t('settings.xt.limit_range')
+                    [root.t(names[this.xLimitKeys().indexOf(key)]) + ' · ' + root.t('settings.xt.limit_range')
                         .replace('{low}',range[0]).replace('{high}',high)];
             });
         },
@@ -2318,11 +2324,27 @@
                 ({id, kind, title: String(title || '').trim(), text: String(text || '').trim(), day, through}));
         },
 
+        xAcceptSave(data, revision, fields) {
+            if (data.settings_revision !== revision + 1 ||
+                Object.entries(fields).some(([key, value]) => data[key] !== value)) {
+                this.xReplyProblems = [root.t('settings.xt.stale_settings')];
+                return false;
+            }
+            this.xReply.settings_revision = data.settings_revision;
+            this.xReply.limited_values = data.limited_values || {};
+            for (const key of ['capacity','limit_ranges','readiness','reply_holds','saved_filters',
+                'live_reason_code','live_reason_values','poller_running','can_draft']) {
+                if (key in data) this.xReply[key] = data[key];
+            }
+            return true;
+        },
+
         async xSaveLimits() {
             if (this.xReplySaving || !this.xReplyLoaded) return;
             this.xReplyProblems = this.xLimitProblems();
             if (this.xReplyProblems.length) return;
             const fields = this.xLimitFields();
+            const revision = this.xReply.settings_revision;
             this.xReplySaving = true;
             this.xReplyProblems = [];
             try {
@@ -2334,19 +2356,22 @@
                     this.xReplyProblems = resp.status === 409 ? [root.t('settings.xt.stale_settings')] : window.kazmaErrorLines(data);
                     return;
                 }
+                if (!this.xAcceptSave(data, revision, fields)) return;
                 const saved = JSON.parse(this.xReplySavedSignature);
                 Object.assign(saved.values, fields);
                 this.xReplySavedSignature = JSON.stringify(saved);
-                this.xReply.settings_revision = data.settings_revision;
                 showToast(root.t('settings.xt.limits_saved'), 'success');
             } catch (error) { this.xReplyProblems = [root.t('common.request_failed')]; }
             finally { this.xReplySaving = false; }
         },
 
-        xLimitFields() {
-            const keys = ['max_posts_per_day','max_posts_per_month','max_replies_per_day',
+        xLimitKeys() {
+            return ['max_posts_per_day','max_posts_per_month','max_replies_per_day',
                 'max_replies_per_target_per_day','cooldown_per_thread_s','min_target_followers','poll_interval_s'];
-            return Object.fromEntries(keys.filter(k => k in this.xReply &&
+        },
+
+        xLimitFields() {
+            return Object.fromEntries(this.xLimitKeys().filter(k => k in this.xReply &&
                 this.xReply.limited_values?.[k]?.effective !== this.xReply[k]).map(k => {
                 const raw = this.xReply[k];
                 return [k, typeof raw === 'string' && /^[0-9]+$/.test(raw) ? Number(raw) : raw];
@@ -2399,6 +2424,7 @@
                 }
                 if (this.xReplyPolicyStaged) this.xReply.mode = 'draft';
                 const requested = this.xReplySettingsSnapshot();
+                const fields = this.xLimitFields();
                 const resp = await fetch('/api/x/reply', {
                     method: 'PUT',
                     headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
@@ -2411,7 +2437,7 @@
                         mode: this.xReply.mode || 'off',
                         summoners: this._xSplit(this.xReplySummonersText, false),
                         trigger: this.xReply.trigger || '',
-                        ...this.xLimitFields(),
+                        ...fields,
                         summoner_policy: this.xReply.summoner_policy || 'allowlist',
                         allow_emoji_mood: !!this.xReply.allow_emoji_mood,
                         stance_check: !!this.xReply.stance_check,
@@ -2439,12 +2465,11 @@
                     showToast(this.xReplyProblems.join(' · '), 'error');
                     return;
                 }
+                if (!this.xAcceptSave(data, Number(version) || 0, fields)) return;
                 const editedDuringSave = requested !== this.xReplySettingsSnapshot();
                 this.xReadEditorial(data.editorial, editedDuringSave);
                 this.xReadJobs(data.jobs, editedDuringSave);
-                if (editedDuringSave) {
-                    this.xReply.settings_revision = data.settings_revision;
-                } else {
+                if (!editedDuringSave) {
                     Object.assign(this.xReply, data);
                     this.xReplySummonersText = (data.summoners || []).join(', ');
                     this.xReplyReferencesText = (data.drafting_references || []).join('\n');
