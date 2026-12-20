@@ -8,6 +8,7 @@ One slice of the translation catalog, extracted from the former
 from __future__ import annotations
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
+    "common.view_picture": {"en": "View picture", "ar": "عرض الصورة"},
     "shell.brand": {"en": "Kazma", "ar": "كاظمه"},
     "shell.manage_spaces": {"en": "Manage spaces", "ar": "إدارة المساحات"},
     "shell.my_account": {"en": "My account", "ar": "حسابي"},

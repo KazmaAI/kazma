@@ -542,7 +542,7 @@ var KazmaStream = (function() {
     // Served by GET /api/chat/files/<id> to whoever may read the chat. Every
     // one gets a Download button: ?download=1 answers it as an attachment
     // under its stored name, on a phone as on a desktop. A picture shows in
-    // the chat and opens full size in a new tab; anything else -- a
+    // the chat and opens in a dialog; anything else -- a
     // document, a video, a sound -- is a card with its name, type and size.
     var CHAT_FILE = /^\/api\/chat\/files\/(att_[0-9a-f]{32})$/;
     function chatFileId(url) {
@@ -600,15 +600,85 @@ var KazmaStream = (function() {
         downloadButton(url, name) + '</span>';
     }
 
-    // A picture of this server's: shown, opened full size in a new tab on a
-    // click (the same space-named address), and downloaded by its button
-    // when it is a chat's file.
+    // Only enhance links produced by pictureHtml. The dialog reuses the
+    // already scoped addresses and gives the original link a secondary role.
+    function openPicture(event) {
+      if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = event.target.closest?.('.md-media > a.md-img-open');
+      const picture = link?.querySelector('img.md-img');
+      if (!picture || !isSameOriginPath(link.getAttribute('href')) || link.href !== picture.src) return;
+      const dialog = document.createElement('dialog');
+      if (!dialog.showModal) return;
+      event.preventDefault();
+      dialog.className = 'md-picture-view';
+      dialog.setAttribute('aria-label', picture.alt || word('common.view_picture', 'View picture'));
+      dialog.style.cssText = 'max-width:94vw;max-height:94dvh;margin:auto;box-sizing:border-box;padding:12px;border:0;border-radius:12px;background:var(--bg-primary);color:var(--text-primary);box-shadow:0 0 0 100vmax #000a';
+      const bar = document.createElement('div');
+      bar.style.cssText = 'display:flex;align-items:center;gap:10px;margin-block-end:10px;max-width:88vw';
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'btn btn-secondary';
+      close.style.cssText = 'font-size:24px;min-width:44px;min-height:44px';
+      close.setAttribute('aria-label', word('common.close', 'Close'));
+      close.textContent = '×';
+      const full = link.cloneNode(false);
+      full.className = 'md-picture-tab';
+      full.removeAttribute('aria-haspopup');
+      full.removeAttribute('aria-label');
+      full.textContent = word('chat.file_open_full', 'Open the picture full size in a new tab');
+      bar.append(close, full);
+      const download = link.parentElement.querySelector('.md-file-download');
+      if (download) bar.append(download.cloneNode(true));
+      const image = picture.cloneNode(false);
+      image.removeAttribute('class');
+      image.style.cssText = 'display:block;max-width:100%;max-height:72dvh;object-fit:contain;margin:auto';
+      dialog.append(bar, image);
+      document.body.append(dialog);
+      const scroll = document.documentElement.style.overflow;
+      document.documentElement.style.overflow = 'hidden';
+      dialog.showModal();
+      close.focus();
+      // Use the shell's overlay history so Back stays in this chat.
+      function finish() {
+        window.removeEventListener('kazma:overlay-back', finish);
+        document.documentElement.style.overflow = scroll;
+        dialog.close();
+        dialog.remove();
+        const origin = link.isConnected ? link : Array.from(document.querySelectorAll('a.md-img-open')).find(a => a.href === link.href);
+        origin?.focus({preventScroll:true});
+      }
+      window.addEventListener('kazma:overlay-back', finish);
+      window.dispatchEvent(new Event('kazma:overlay-open'));
+      function dismiss() {
+        finish();
+        window.dispatchEvent(new Event('kazma:overlay-close'));
+      }
+      close.addEventListener('click', dismiss);
+      dialog.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          e.preventDefault();
+          dismiss();
+        }
+      });
+      dialog.addEventListener('cancel', (e) => { e.preventDefault(); dismiss(); });
+      dialog.addEventListener('click', (e) => {
+        if (e.target === dialog) dismiss();
+      });
+    }
+    if (typeof document !== 'undefined' && document.addEventListener) {
+      document.addEventListener('focusin', (event) => {
+        if (event.target.matches?.('.md-media > a.md-img-open')) event.target.setAttribute('aria-haspopup', 'dialog');
+      });
+      document.addEventListener('click', openPicture);
+    }
+
     function pictureHtml(url, altHtml) {
       var shown = spaceNamed(url);
       var alt = unesc(altHtml);
       var picture = '<img src="' + esc(shown) + '" alt="' + esc(alt) + '" loading="lazy" class="md-img">';
       var open = '<a class="md-img-open" href="' + esc(shown) + '" target="_blank" rel="noopener"' +
-        ' aria-label="' + esc(word('chat.file_open_full', 'Open the picture full size in a new tab')) + '">' +
+        ' aria-label="' + esc(word('common.view_picture', 'View picture')) + '">' +
         picture + '</a>';
       return '<span class="md-media">' + open + (chatFileId(url) ? downloadButton(url, alt) : '') + '</span>';
     }
