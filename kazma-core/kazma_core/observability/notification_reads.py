@@ -114,6 +114,13 @@ def read_ids(store: Any = None, *, account: str | None = None) -> set[str]:
     return set(_marks(every.get(reader) if isinstance(every, dict) else None))
 
 
+def crawl_dismiss_id(job_id: str) -> str:
+    """A separate per-reader mark. Reading a bell entry never hides the report."""
+    import hashlib
+
+    return "dismiss-crawl-" + hashlib.sha256(job_id.encode("utf-8")).hexdigest()
+
+
 def clean_ids(ids: Any) -> list[str]:
     """*ids* as notification ids: strings of at most 200 characters, each
     once, at most :data:`MAX_IDS`. Raises ValueError for anything else."""

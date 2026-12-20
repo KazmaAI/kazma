@@ -167,6 +167,8 @@
       </div>
       <div translate="no" style="font-size:0.88rem;color:var(--text-secondary);" x-text="activeJob.message || ''"></div>
       <div role="status" translate="no" x-show="activeJob.poll_error" x-text="activeJob.poll_error" x-cloak></div>
+      <button type="button" class="btn btn-secondary btn-sm" x-show="activeJob.dismiss_id && jobDone()"
+              :disabled="dismissing" @click="dismissCrawl()" x-cloak>{{ t('common.dismiss') }}</button>
       <button class="btn btn-secondary btn-sm" x-show="activeJob.resume_available" @click="resumeCrawl()" x-cloak>{{ t('knowledge.resume') }}</button>
       <template x-if="activeJob.next_pages">
         <div class="mt-2">

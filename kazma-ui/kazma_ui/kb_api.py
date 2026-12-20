@@ -743,10 +743,20 @@ def create_kb_router() -> APIRouter:
     @router.get('/jobs')
     def durable_jobs() -> Any:
         from kazma_core.web_acquire.crawl_jobs import inspect_jobs, jobs_here
+        from kazma_core.observability.notification_reads import NoReaderError, crawl_dismiss_id, read_ids
+        from kazma_core.db.pg_helpers import store_errors
 
+        try:
+            marks = read_ids()
+        except NoReaderError:
+            marks = set()
+        except store_errors() as exc:
+            logger.warning("Crawl dismissals unavailable (%s)", type(exc).__name__)
+            marks = set()
         mine = _own_libraries()
         try:
-            return {'ok': True, 'jobs': sorted((row for row in inspect_jobs(within=jobs_here())
+            return {'ok': True, 'jobs': sorted(({**row, 'dismissed': crawl_dismiss_id(row['job_id']) in marks}
+                                                for row in inspect_jobs(within=jobs_here())
                                                 if row['kind'] in {'site', 'refresh'}
                                                 and (mine is None or row['library_id'] in mine)),
                 key=lambda row: row['updated_at'], reverse=True)}
@@ -779,6 +789,10 @@ def create_kb_router() -> APIRouter:
             return _fail("not_found", "Unknown crawl job; it may have been evicted from the journal.", 404)
         if durable['kind'] not in {'site', 'refresh'}:
             return _fail("not_found", 'This job belongs to research; inspect acquisition readiness.', 404)
+        if durable.get("phase") in {"done", "error"}:
+            from kazma_core.observability.notification_reads import crawl_dismiss_id
+
+            durable = {**durable, "dismiss_id": crawl_dismiss_id(job_id)}
         return {'ok': True, 'job': durable}
 
     def _admit_continuation(row, after):
