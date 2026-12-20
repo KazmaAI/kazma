@@ -87,3 +87,4 @@ from tests.e2e._x_inbox_browser_cases import test_x_inbox_decision  # noqa: E402
 from tests.e2e._x_inbox_browser_cases import test_x_inbox_list  # noqa: E402,F401
 from tests.e2e._x_inbox_browser_cases import test_x_inbox_safeguards  # noqa: E402,F401
 from tests.e2e._x_inbox_browser_cases import test_x_inbox_related_fields  # noqa: E402,F401
+from tests.e2e._x_inbox_browser_cases import test_a_warning_reads_in_whole_words_on_a_phone  # noqa: E402,F401

@@ -133,9 +133,9 @@
   .xi-issues {display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-block-start:12px;font-size:.87rem}
   .xi-deny {background:var(--danger-subtle)}
   .xs-conv .notice {margin-block:10px;flex-wrap:wrap;gap:8px 14px}
-  .xs-conv > .notice > div {display:contents}
-  .xs-conv > .notice strong {flex-basis:100%}
-  .xs-conv > .notice bdi {white-space:nowrap}
+  .xs-conv > .notice > strong,.xi-danger strong {flex-basis:100%}
+  .xi-danger > div {display:contents}
+  .xi-danger > span {flex:0 0 auto;max-width:100%}
   .xs-conv > .xs-pill {margin-block:8px 0}
   @media(max-width:600px) {
     .xi-head {gap:6px;font-size:.78rem}
@@ -965,7 +965,7 @@
     <template x-for="c in conversations" :key="c.summon_id">
       <div class="xs-conv card" :id="'xs-row-' + c.summon_id" tabindex="-1">
         <template x-if="c.escalation">
-          <div class="notice tone-warning">
+          <div class="notice tone-warning xi-danger">
             <template x-if="c.danger_id">
               <div>
                 <strong>{{ t('x_studio.danger') }}</strong>

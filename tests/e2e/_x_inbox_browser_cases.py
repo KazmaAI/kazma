@@ -330,3 +330,18 @@ def test_x_inbox_related_fields():
         assert box.bounding_box()["height"] > height
         assert box.evaluate("el => el.clientWidth >= el.parentElement.clientWidth * .75")
         assert not info["errors"]
+
+
+def test_a_warning_reads_in_whole_words_on_a_phone():
+    """A squeezed part of the danger warning once ran down the card letter by letter."""
+    tall = """card => [...card.querySelectorAll('.notice > span, .notice > div > *, .notice > button')]
+        .filter(el => el.offsetWidth && el.innerText.trim())
+        .filter(el => el.getBoundingClientRect().height > 64 || el.getBoundingClientRect().right > innerWidth ||
+            el.getBoundingClientRect().left < 0).map(el => el.innerText)"""
+    with desk() as (base, browser):
+        for lang in ("en", "ar"):
+            page, info = open_inbox(base, browser, lang, 375)
+            card = display(page, info, "danger", lang)
+            assert card.locator(".notice > span").count() >= 2
+            assert card.evaluate(tall) == [], lang
+            page.context.close()
