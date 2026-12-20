@@ -413,13 +413,14 @@ class _PublicationStore:
             if cap and _PublicationStore._window([(at, True) for at, _ in applicable], due_at, 86400, cap)["next"]:
                 raise PublicationPolicyError(f"{label} cap reached ({cap}), including reply reservations.")
         if metadata.get("thread_person") and metadata.get("thread_root") and not metadata.get("approval_actor"):
-            replies = sum(meta.get("thread_person") == metadata["thread_person"]
-                          and meta.get("thread_root") == metadata["thread_root"]
-                          for _, meta in prior)
-            if replies >= 5:
-                from kazma_core.x_api.governance import REASONS
+            from kazma_core.x_api.governance import thread_reason
 
-                raise PublicationPolicyError(REASONS["thread_limit"])
+            cap = limits.get("thread", 20)
+            times = [(at, True) for at, meta in prior if meta.get("thread_person") == metadata["thread_person"]
+                     and meta.get("thread_root") == metadata["thread_root"]]
+            available = _PublicationStore._window(times, due_at, 86400, cap)["next"]
+            if available:
+                raise PublicationPolicyError(thread_reason(cap, available))
         cooldown = limits.get("cooldown", 0)
         if cooldown and metadata.get("reply_conversation") and not metadata.get("operator_summon"):
             if any(meta.get("reply_conversation") == metadata["reply_conversation"] and abs(at - due_at) < cooldown for at, meta in prior):
@@ -700,7 +701,9 @@ class _PublicationStore:
                     continue
                 facts = json.loads(source.get("recipient_json") or "{}")
                 metadata.update(summon_id=source["summon_id"], reply_target=source.get("summoner") or source["target_handle"],
-                                trusted_reply=bool(facts.get("trusted_reply")), reply_conversation=source["parent_id"])
+                                trusted_reply=bool(facts.get("trusted_reply")), reply_conversation=source["parent_id"],
+                                thread_person=facts.get("recipient"),
+                                thread_root=(json.loads(source.get("decision_json") or "{}").get("summon_context") or {}).get("conversation_id"))
                 conn.execute("UPDATE x_operations SET metadata = ? WHERE id = ?", (json.dumps(metadata), row["id"]))
 
     def due(self, *, now: float | None = None, limit: int = 100) -> list[dict[str, Any]]:

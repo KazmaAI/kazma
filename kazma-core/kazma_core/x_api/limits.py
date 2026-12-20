@@ -15,7 +15,7 @@ def ranges(unrestricted: bool) -> dict[str, tuple[int, int]]:
     daily = 500 if unrestricted else 50
     return {"max_posts_per_day": (1, daily), "max_posts_per_month": (1, 15000 if unrestricted else 500),
             "max_replies_per_day": (0, daily), "max_replies_per_target_per_day": (0, daily),
-            "cooldown_per_thread_s": (0, 86400), "min_target_followers": (0, 1_000_000),
+            "max_replies_per_thread": (0, daily), "cooldown_per_thread_s": (0, 86400), "min_target_followers": (0, 1_000_000),
             "poll_interval_s": (60, 3600)}
 
 
@@ -35,6 +35,7 @@ def ceiling(field: str, maximum: int, saved: dict[str, int]) -> int:
 
 
 PINS = "connectors.x.reply.summoner_ids"
+THREAD_LIMIT = "connectors.x.reply.max_replies_per_thread"
 
 
 def _pins() -> dict:

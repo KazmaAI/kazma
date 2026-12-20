@@ -1831,9 +1831,14 @@ async def _handle_summon_claimed(
     if await asyncio.to_thread(publications.duplicate_post, draft, summon_id):
         mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["duplicate_reply"])
     facts = (summon_context or {}).get("recipient_facts") or {}
-    if mode == MODE_AUTO and not facts.get("trusted_reply") and await asyncio.to_thread(
-            store.thread_limit, facts.get("recipient"), (summon_context or {}).get("conversation_id")):
-        mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["thread_limit"])
+    if mode == MODE_AUTO and not facts.get("trusted_reply") and cfg.max_replies_per_thread:
+        from kazma_core.x_api.governance import thread_reason
+
+        available = await asyncio.to_thread(store.thread_available_at, facts.get("recipient"),
+                                            (summon_context or {}).get("conversation_id"), cfg.max_replies_per_thread)
+        if available:
+            mode = MODE_DRAFT
+            auto_hold = hold_together(auto_hold, thread_reason(cfg.max_replies_per_thread, available))
     decision = {**audit, "unrestricted": unrestricted, "routing": routing, "checks": list(check_data), "context": context.to_dict(), "evidence": grounding.to_dict(),
                 "summon_context": summon_context or {},
                 "models": list(current_x_models()), "subject_id": shown_id, "subject_revision": subject.revision,

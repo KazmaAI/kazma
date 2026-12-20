@@ -36,6 +36,14 @@ def base_key(key: str) -> str:
     return key
 
 
+def _x_thread_limit(value: Any) -> int:
+    from kazma_core.x_api.owner_override import reply_limit
+
+    if type(value) is not int or not 0 <= value <= reply_limit():
+        raise SettingRejected("Invalid X thread limit.")
+    return value
+
+
 def _x_observed_ids(_value: Any) -> Any:
     raise SettingRejected("X account identities come only from received mentions.")
 
@@ -729,6 +737,7 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
     from kazma_core.swarm.task_store import TASK_RETENTION_KEY
 
     return {
+        "connectors.x.reply.max_replies_per_thread": (_x_thread_limit, "connectors"),
         "connectors.x.reply.summoner_ids": (_x_observed_ids, "connectors"),
         "connectors.x.reply.confirmed_limits": (_x_limits, "connectors"),
         "connectors.x.entitlements": (_x_entitlements, "connectors"),

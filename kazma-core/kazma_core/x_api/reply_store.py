@@ -948,18 +948,24 @@ class XReplyStore:
                     conn.rollback()
                 conn.close()
 
-    def thread_limit(self, recipient: str, conversation: str) -> bool:
-        if not recipient or not conversation:
-            return False
+    def thread_limit(self, recipient: str, conversation: str, cap: int = 20) -> bool:
+        return bool(self.thread_available_at(recipient, conversation, cap))
+
+    def thread_available_at(self, recipient: str, conversation: str, cap: int) -> float:
+        if not recipient or not conversation or not cap:
+            return 0.0
         with self._lock:
             conn = self._connect()
             try:
-                return conn.execute(
-                    "SELECT 1 FROM x_replies WHERE tenant_id=? AND status=? AND COALESCE(json_extract(recipient_json, '$.trusted_reply'),0)=0 "
+                row = conn.execute(
+                    "SELECT updated_at FROM x_replies WHERE tenant_id=? AND status=? "
+                    "AND COALESCE(json_extract(recipient_json, '$.trusted_reply'),0)=0 "
                     "AND json_extract(recipient_json,'$.recipient')=? "
-                    "AND json_extract(decision_json,'$.summon_context.conversation_id')=? LIMIT 1 OFFSET 4",
-                    (x_tenant_id(), STATUS_POSTED, recipient, conversation),
-                ).fetchone() is not None
+                    "AND json_extract(decision_json,'$.summon_context.conversation_id')=? "
+                    "AND updated_at > ? ORDER BY updated_at DESC LIMIT 1 OFFSET ?",
+                    (x_tenant_id(), STATUS_POSTED, recipient, conversation, time.time() - 86400, cap - 1),
+                ).fetchone()
+                return float(row[0]) + 86400 if row else 0.0
             finally:
                 conn.close()
 

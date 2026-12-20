@@ -170,7 +170,7 @@ def _reply_limits() -> dict[str, int]:
 
     cfg = get_reply_config()
     return {"daily": cfg.max_replies_per_day, "target": cfg.max_replies_per_target_per_day,
-            "cooldown": cfg.cooldown_per_thread_s}
+            "cooldown": cfg.cooldown_per_thread_s, "thread": cfg.max_replies_per_thread}
 
 
 def _backfill(cfg: XConfig) -> None:

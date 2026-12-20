@@ -1223,7 +1223,7 @@
             if (/^xr-group-(extra|threads)/.test(anchor)) return 'job';
             if (/^xs-(group|level|statement|daily|history|controls)/.test(anchor)) return 'publishing';
             if (/^(x-policy|xr-(id|match|mood|side|view|scope|tones|libraries|advanced|style-\d+|policy-import))/.test(anchor)) return 'subjects';
-            if (/^(x-max|xr-(day|target$|floor|cooldown|poll|budget))/.test(anchor)) return 'limits';
+            if (/^(x-max|xr-(day|target$|thread$|floor|cooldown|poll|budget))/.test(anchor)) return 'limits';
             if (/^xr-(allow|subject|target-|refs|notes)/.test(anchor)) return 'subjects';
             if (/^(f-x-reply|xr-(style|ai|model|voice|length|role|preview|post))/.test(anchor)) return 'voice';
             if (/^xr-(job|active|policy|summoners|trigger|open|close)/.test(anchor)) return 'job';
@@ -2051,7 +2051,7 @@
 
         xReplySettingsSnapshot() {
             const keys = ['enabled', 'mode', 'max_posts_per_day', 'max_posts_per_month', 'summoners', 'trigger', 'max_replies_per_day',
-                'max_replies_per_target_per_day', 'cooldown_per_thread_s', 'min_target_followers',
+                'max_replies_per_target_per_day', 'max_replies_per_thread', 'cooldown_per_thread_s', 'min_target_followers',
                 'poll_interval_s', 'summoner_policy', 'allow_emoji_mood', 'stance_check', 'unmatched',
                 'use_knowledge', 'knowledge_library', 'open_thread_marker', 'close_thread_marker', 'reply_style',
                 'post_length'];
@@ -2308,7 +2308,7 @@
         },
 
         xLimitProblems() {
-            const names = ['settings.x_max_day','settings.x_max_month','settings.xt.max_day','settings.xt.max_account',
+            const names = ['settings.x_max_day','settings.x_max_month','settings.xt.max_day','settings.xt.max_account','settings.xt.max_thread',
                 'settings.xt.cooldown','settings.xt.min_followers','settings.xt.poll'];
             return Object.entries(this.xLimitFields()).flatMap(([key,value]) => {
                 const range = this.xReply.limit_ranges?.[key];
@@ -2415,7 +2415,7 @@
 
         xLimitKeys() {
             return ['max_posts_per_day','max_posts_per_month','max_replies_per_day',
-                'max_replies_per_target_per_day','cooldown_per_thread_s','min_target_followers','poll_interval_s'];
+                'max_replies_per_target_per_day','max_replies_per_thread','cooldown_per_thread_s','min_target_followers','poll_interval_s'];
         },
 
         xLimitFields() {

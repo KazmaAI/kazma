@@ -65,7 +65,7 @@ def pipeline_fingerprint(cfg: ReplyConfig) -> str:
     policy = asdict(cfg)
     # New fields bind by default. Dispatch rechecks delivery limits against live reservations.
     for field in ("mode", "enabled", "max_replies_per_day", "max_replies_per_target_per_day",
-                  "poll_interval_s", "cooldown_per_thread_s", "drafting_references", "post_length"):
+                  "poll_interval_s", "max_replies_per_thread", "cooldown_per_thread_s", "drafting_references", "post_length"):
         policy.pop(field, None)
     from kazma_core.x_api.governance import load_policy
 

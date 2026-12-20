@@ -6749,6 +6749,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "أقصى ردود في اليوم",
         "en": "Max replies / day",
     },
+    "settings.xt.max_thread": {
+        "ar": "الردود لشخص واحد في حوار واحد خلال آخر 24 ساعة",
+        "en": "Replies to one person in one thread (last 24 hours)",
+    },
     "settings.xt.max_account": {
         "ar": "الردود لكل شخص في اليوم",
         "en": "Replies per person per day",

@@ -159,6 +159,7 @@ class ReplyConfigBody(BaseModel):
     trigger: str = Field(default="")
     max_replies_per_day: int = Field(default=5, strict=True)
     max_replies_per_target_per_day: int = Field(default=1, strict=True)
+    max_replies_per_thread: int = Field(default=20, strict=True)
     cooldown_per_thread_s: int = Field(default=3600, strict=True)
     min_target_followers: int = Field(default=500, strict=True)
     poll_interval_s: int = Field(default=600, strict=True)
@@ -421,6 +422,7 @@ def _payload() -> dict[str, Any]:
         "saved_filters": {"trigger": cfg.trigger, "allowlist": cfg.summoner_policy != "anyone"},
         "max_replies_per_day": cfg.max_replies_per_day,
         "max_replies_per_target_per_day": cfg.max_replies_per_target_per_day,
+        "max_replies_per_thread": cfg.max_replies_per_thread,
         "cooldown_per_thread_s": cfg.cooldown_per_thread_s,
         "min_target_followers": cfg.min_target_followers,
         "poll_interval_s": cfg.poll_interval_s,

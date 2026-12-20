@@ -88,6 +88,7 @@ SCOPE_RULES: tuple[_ScopeRule, ...] = (
     _ScopeRule("connectors.x.jobs", SPACE, "reviewed reply limits per job for the verified X account"),
     _ScopeRule("connectors.x.reply.", INSTALL, "the reply bot's policy: continuing authority, the "
               "admin's (it answers the owner's account)"),
+    _ScopeRule("connectors.x.reply.max_replies_per_thread", INSTALL, "the X reply policy thread limit"),
     _ScopeRule("connectors.x.reply.summoner_ids", INSTALL, "observed X identities, never supplied by a settings form"),
     _ScopeRule("connectors.x.reply.confirmed_limits", INSTALL, "higher X limits confirmed with the reply settings"),
     _ScopeRule("connectors.x.reply.owner_override", INSTALL, "the admin's own-risk override of the X "

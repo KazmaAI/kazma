@@ -260,7 +260,8 @@ _WORDS = {
     "duplicate_reply": ("Already used. Edit before approval.", "سبق استخدام الرد. عدّله قبل الموافقة."),
     "same_answer_limit": ("This answer went out five times today. Approve to send it again.",
                           "أُرسلت هذه الإجابة خمس مرات اليوم. وافق لإرسالها مرة أخرى."),
-    "thread_limit": ("Five replies to this person in this thread. Review before sending another.", "خمسة ردود لهذا الشخص في هذا الحوار. راجع الرد التالي قبل إرساله."),
+    "thread_limit": ("Reply limit for this person in this thread in the last 24 hours. Review before sending another.",
+                     "بلغت حد الردود لهذا الشخص في هذا الحوار خلال آخر 24 ساعة. راجع الرد التالي قبل إرساله."),
     "safety_unavailable": ("Safety check unavailable.", "تعذّر فحص السلامة."),
     "draft_mode": ("This reply was requested in draft mode.", "طُلب هذا الرد في وضع المسودات."),
     "final_review": ("Safety could not clear this text. Edit it or review before posting anyway.",
@@ -364,10 +365,14 @@ def hold_together(first: str, later: str) -> str:
     return first if not later or later in first else " · ".join(filter(None, (first, later)))
 
 
+def thread_reason(cap: int, available: float) -> str:
+    return f"{REASONS['thread_limit']} [limit={cap}] [next={available}]"
+
+
 def explain(status: str, reason: str, *, updated: float, now: float) -> list[dict[str, Any]]:
     from kazma_core.x_api.qualification import HOLD_TEXT
 
-    fields = {"daily": "xr-day", "person": "xr-target", "posts": "x-max-day", "monthly": "x-max-month",
+    fields = {"thread_limit": "xr-thread", "daily": "xr-day", "person": "xr-target", "posts": "x-max-day", "monthly": "x-max-month",
               "floor": "xr-floor", "cooldown": "xr-cooldown", "trigger": "xr-trigger", "audience_filter": "xr-policy",
               "reads": "xr-budget", "tokens": "xr-budget", "models": "xr-budget", "draft_only": "xr-subjects-section"}
     links = {"qualify": "/x?tab=datasets", **{k: "/settings?tab=x&section=publishing"
@@ -386,7 +391,12 @@ def explain(status: str, reason: str, *, updated: float, now: float) -> list[dic
         codes.insert(0, "qualify")
     if not codes and reason:
         return [{"code": "legacy", "en": reason, "ar": reason, "url": "", "at": updated}]
-    return [{"code": code, "en": _WORDS[code][0], "ar": _WORDS[code][1], "at": updated,
+    limit = reason.partition("[limit=")[2].partition("]")[0]
+    def label(code: str, index: int) -> str:
+        suffix = f" ({limit})" if code == "thread_limit" and limit.isdecimal() else ""
+        return _WORDS[code][index] + suffix
+
+    return [{"code": code, "en": label(code, 0), "ar": label(code, 1), "at": updated,
              "url": "/settings?tab=x#" + fields[code] if code in fields else links.get(code, "")}
             for code in codes]
 

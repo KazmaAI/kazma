@@ -1,11 +1,12 @@
 """Owner choices exercised through a local X transport and the publication book."""
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import replace
 
 import pytest
-from kazma_core.x_api.limits import capacity
+from kazma_core.x_api.limits import capacity, ranges
 from kazma_core.x_api.publication_store import PublicationPolicyError, _PublicationStore
 from tests._x_world import NAMES, SAM, LEE, at, poll
 from tests.test_x_unrestricted import _no_override_left, as_it_was, auto, opened, x  # noqa: F401
@@ -73,3 +74,68 @@ async def test_listed_safety_and_pause_still_hold(opened):
     opened.say(at(2), "@KazmaAI Harbor two")
     await poll(opened)
     assert not opened.posted
+
+
+def test_thread_setting_and_window(tmp_path, monkeypatch):
+    from kazma_core.x_api import reply_store
+    from tests.test_x_owner_override import _cfg
+    assert _cfg().max_replies_per_thread == 20
+    assert ranges(False)["max_replies_per_thread"] == (0, 50)
+    assert ranges(True)["max_replies_per_thread"] == (0, 500)
+    store = reply_store.reset_reply_store(tmp_path / "threads.db")
+    for i in range(20):
+        assert not store.thread_limit("person", "root")
+        store.claim(summon_id=str(i), parent_id="p", target_handle="other", summoner="sam",
+                    recipient={"recipient": "person"})
+        store._update(str(i), decision_json=json.dumps({"summon_context": {"conversation_id": "root"}}))
+        store.mark_posted(str(i), tweet_id=str(i+30))
+    assert store.thread_limit("person", "root")
+    assert not store.thread_limit("person", "root", 0)
+    assert not store.thread_limit("person", "other")
+    later = time.time()+86401
+    monkeypatch.setattr(reply_store.time, "time", lambda: later)
+    assert not store.thread_limit("person", "root")
+
+
+@pytest.mark.parametrize("limit,posted", [(20, 20), (0, 21)])
+async def test_automated_correspondent(opened, limit, posted):
+    opened.cfg = replace(opened.cfg, max_replies_per_day=0, max_replies_per_target_per_day=0,
+                         max_replies_per_thread=limit)
+    opened.account = replace(opened.account, max_posts_per_day=30, max_posts_per_month=50)
+    for n in range(21):
+        opened.say(at(n+1), f"@KazmaAI Harbor automatic {n}", conversation_id="456")
+    rows = await poll(opened)
+    assert len(opened.posted) == posted, rows
+    assert rows[-1]["action"] == ("posted" if not limit else "awaiting_approval")
+
+
+def test_thread_setting_restore_and_validation(monkeypatch):
+    from kazma_core import settings_restore, settings_scope, settings_validation
+    from kazma_core.x_api import owner_override
+    from kazma_core.x_api.limits import PINS
+
+    key = "connectors.x.reply.max_replies_per_thread"
+    assert settings_restore.classify(key) == settings_restore.SETTING
+    assert settings_restore.classify(PINS) == settings_restore.RUNTIME
+    assert settings_scope._scope_of_key(key) == settings_scope._scope_of_key(PINS) == settings_scope.INSTALL
+    monkeypatch.setattr(owner_override, "reply_limit", lambda: 50)
+    for n in (0, 20, 50):
+        assert settings_validation.validate_setting(key, n)[0] == n
+    for bad in (True, -1, "0", 51):
+        with pytest.raises(settings_validation.SettingRejected):
+            settings_validation.validate_setting(key, bad)
+    with pytest.raises(settings_validation.SettingRejected):
+        settings_validation.validate_setting(PINS, {})
+
+
+async def test_thread_settings_save():
+    from kazma_ui.x_reply_api import ReplyConfigBody, x_reply_save
+
+    for n in (-1, 51):
+        response = await x_reply_save(ReplyConfigBody(expected_revision=0, limits_only=True, max_replies_per_thread=n))
+        assert response.status_code == 400
+    for revision, n in enumerate((8, 0)):
+        response = await x_reply_save(ReplyConfigBody(expected_revision=revision, limits_only=True,
+                                                     max_replies_per_thread=n))
+        assert response.status_code == 200
+        assert json.loads(response.body)["max_replies_per_thread"] == n

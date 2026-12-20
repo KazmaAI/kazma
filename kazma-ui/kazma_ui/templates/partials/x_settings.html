@@ -506,7 +506,7 @@
                 <div x-show="(!xSetupStep && (!xSection || xSection === 'limits')) || xSetupStep === 'limits'" x-cloak>
                 <p>{{ t('settings.xt.limit_cost') }}</p>
                 <template x-for="([key, value]) in Object.entries(xReply.limited_values || {})" :key="key">
-                    <p class="notice tone-warning" x-text="t(({max_posts_per_day:'settings.x_max_day', max_posts_per_month:'settings.x_max_month', max_replies_per_day:'settings.xt.max_day', max_replies_per_target_per_day:'settings.xt.max_account', cooldown_per_thread_s:'settings.xt.cooldown', min_target_followers:'settings.xt.min_followers', poll_interval_s:'settings.xt.poll'})[key]) + ' · ' + t('settings.xt.effective_cap').replace('{saved}',value.saved).replace('{effective}',value.effective)"></p>
+                    <p class="notice tone-warning" x-text="t(({max_posts_per_day:'settings.x_max_day', max_posts_per_month:'settings.x_max_month', max_replies_per_day:'settings.xt.max_day', max_replies_per_target_per_day:'settings.xt.max_account', max_replies_per_thread:'settings.xt.max_thread', cooldown_per_thread_s:'settings.xt.cooldown', min_target_followers:'settings.xt.min_followers', poll_interval_s:'settings.xt.poll'})[key]) + ' · ' + t('settings.xt.effective_cap').replace('{saved}',value.saved).replace('{effective}',value.effective)"></p>
                 </template>
                 <p class="notice tone-warning" x-show="!xReply.max_replies_per_day || xReply.max_replies_per_day > Math.min(xReply.max_posts_per_day, xReply.max_posts_per_month)" x-cloak>{{ t('settings.xt.lower_total') }}</p>
                 <div class="card-nested xr-budget" id="xr-budget" tabindex="-1">
@@ -541,6 +541,13 @@
                                x-model.number="xReply.max_replies_per_target_per_day" min="1" :max="xLimitMax('max_replies_per_target_per_day')" required :disabled="xReply.max_replies_per_target_per_day === 0">
                     <small class="form-hint" x-text="t('settings.xt.limit_range').replace('{low}', xReply.limit_ranges?.max_replies_per_target_per_day?.[0]).replace('{high}',xLimitMax('max_replies_per_target_per_day'))"></small><label class="checkbox-label"><input type="checkbox" :checked="xReply.max_replies_per_target_per_day === 0"
                          @change="xReply.max_replies_per_target_per_day = $event.target.checked ? 0 : 1">{{ t('settings.xt.no_limit') }}</label>
+                    </div>
+                    <div class="form-group">
+                        <label for="xr-thread">{{ t('settings.xt.max_thread') }}</label>
+                        <input id="xr-thread" type="number" class="form-input"
+                               x-model.number="xReply.max_replies_per_thread" min="1" :max="xLimitMax('max_replies_per_thread')" required :disabled="xReply.max_replies_per_thread === 0">
+                    <small class="form-hint" x-text="t('settings.xt.limit_range').replace('{low}', xReply.limit_ranges?.max_replies_per_thread?.[0]).replace('{high}',xLimitMax('max_replies_per_thread'))"></small><label class="checkbox-label"><input type="checkbox" :checked="xReply.max_replies_per_thread === 0"
+                         @change="xReply.max_replies_per_thread = $event.target.checked ? 0 : 1">{{ t('settings.xt.no_limit') }}</label>
                     </div>
 </div>
 <details class="xr-group" id="xr-group-pace"  :open="xSetupStep === 'limits'" ><summary><strong>{{ t('settings.xt.pace') }}</strong><bdi x-text="t('settings.xt.limits_summary').replace('{wait}',xDuration(xReply.cooldown_per_thread_s)).replace('{floor}',xReply.min_target_followers).replace('{poll}',xDuration(xReply.poll_interval_s))"></bdi></summary>
