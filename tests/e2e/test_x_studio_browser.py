@@ -167,20 +167,23 @@ def test_composer_survives_reload_and_mobile_bilingual_layout():
                         page.keyboard.press("Space")
                         assert not finished.is_checked()
                         page.locator("#xs-tab-conversations").click()
-                        page.locator("#xs-conversation-state").select_option("posted")
+                        page.locator("#xs-conversation-state [value=posted]").click()
+                        page.locator("#xi-filter").click()
                         page.wait_for_function("() => !Alpine.$data(document.querySelector('.xs-wrap')).convLoading")
-                        for selector in ("#xs-conversation-search", "#xs-conversation-state", "#xs-conversation-side", "#xs-conversation-mood"):
+                        for selector in ("#xs-conversation-search", "#xs-conversation-state button:first-child", "#xs-conversation-side", "#xs-conversation-mood"):
                             assert page.locator(selector).evaluate("e => {const s=getComputedStyle(e); return s.borderTopStyle === 'solid' && parseFloat(s.paddingLeft) >= 10;}")
-                        assert page.locator("#xs-conversation-state").input_value() == "posted"
+                        assert page.locator("#xs-conversation-state [value=posted]").get_attribute("aria-pressed") == "true"
                         page.locator("#xs-conversation-side").select_option("support")
                         page.locator("#xs-conversation-mood").select_option("professional")
                         page.wait_for_function("() => !Alpine.$data(document.querySelector('.xs-wrap')).convLoading")
                         assert page.locator("#xs-conversation-side").input_value() == "support"
                         assert page.locator("#xs-conversation-mood").input_value() == "professional"
                         assert page.evaluate("() => document.documentElement.scrollWidth <= innerWidth + 1")
-                        page.locator("#xs-conversation-state").select_option("")
+                        page.locator("#xs-conversation-state button").last.click()
                         page.locator("#xs-conversation-side").select_option("")
                         page.locator("#xs-conversation-mood").select_option("")
+                        page.locator("#xi-filter").click()
+                        page.locator("#xs-conversation-side").wait_for(state="hidden")
                         page.locator("#xs-tab-studio").click()
                     page.locator("#xs-text").fill(text)
                     page.wait_for_function("() => {const s = Alpine.$data(document.querySelector('.xs-wrap')); return s.text && !s._composerSaving && s._composerSignature() === s._composerSaved;}")

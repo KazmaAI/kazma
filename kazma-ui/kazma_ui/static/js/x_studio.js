@@ -110,6 +110,9 @@ function xStudioPage() {
     briefing: null,
     conversations: [],
     conversationsNext: '',
+    waiting: null,
+    inboxChosen: false,
+    filtersOpen: false,
     reading: '',
     conversationQuery: '',
     conversationState: '',
@@ -117,6 +120,7 @@ function xStudioPage() {
     conversationMood: '',
     convLoading: false,
     convBusy: '',
+    _writingTimer: null,
     subjectCards: [],
     subjectsError: '',
     // Set by a read that succeeded: an empty list before it says nothing.
@@ -245,6 +249,7 @@ function xStudioPage() {
     },
 
     async reviewInbox() {
+      this.inboxChosen = true;
       this.conversationState = 'awaiting_approval';
       this.conversationQuery = this.conversationSide = this.conversationMood = '';
       await this.selectTab('conversations');
@@ -430,6 +435,218 @@ function xStudioPage() {
       return this.convWhen(loop.last_cycle_at + loop.interval);
     },
 
+    inboxWho(row, parent = false) {
+      const name = parent ? row.target : (row.summon ? row.summoner : row.target) || row.summoner;
+      return name ? '@' + name.replace(/^@/, '') : this.t('x_studio.someone');
+    },
+    inboxTime(at) {
+      return at ? window.KazmaFormat?.time(Number(at)) || this.convWhen(at) : '';
+    },
+    inboxState(row) {
+      if (row.danger_id) return this.t('x_studio.danger');
+      const names = {awaiting_approval:'xi_wait', posted:'xi_done', sending:'xi_posting',
+        skipped:'xi_none', denied:'xi_none', retry_pending:'xi_wait', drafting:'xi_now', failed:'xi_broke'};
+      return this.t('x_studio.' + (names[row.status] || 'status_' + row.status));
+    },
+    inboxTone(row) {
+      if (row.danger_id || row.status === 'failed') return 'badge-danger';
+      return row.status === 'posted' ? 'badge-success' : row.status === 'skipped' ? 'badge-neutral' : 'badge-warning';
+    },
+    holdSubject(hold) {
+      if (!hold.subject || !['settings.xt.hold.subject','settings.xt.hold.paused'].includes(hold.key)) return hold.subject || '';
+      const subject = [...this.subjectCards,...(this.qualification?.subjects || [])].find(item => item.id === hold.subject);
+      return subject ? subject.target || this.t('settings.xt.unnamed') : hold.subject;
+    },
+    subjectTitle(row) {
+      if (row.objective) return this.t('x_studio.objective_badge');
+      const names = row.subject_names || (row.subject ? [[...this.subjectCards,...(this.qualification?.subjects || [])].find(s => s.id === row.subject)?.target] : []);
+      return names.map(name => name || this.t('x_studio.xi_missing')).join(' · ');
+    },
+    checkSubject(row, check, index) {
+      if (!(row.subject_names?.length > 1)) return '';
+      const size = row.checks.length / row.subject_names.length;
+      const topic = check.subject_index ?? (Number.isInteger(size) ? Math.floor(index / size) : -1);
+      return row.subject_names[topic] || this.t('x_studio.xi_missing');
+    },
+    checkReason(check) {
+      const lang = document.documentElement.lang;
+      const reason = check?.reason;
+      if (typeof reason !== 'string') return reason?.[lang] || this.t('x_studio.xi_note');
+      const parts = reason.split(' | ');
+      if (parts.length === 2 && parts.every(part => part.trim())) return parts[lang === 'ar' ? 1 : 0];
+      const rules = [
+        ['Verifier timed out', 'xi_timeout'], ['Selected verifier is unavailable', 'xi_offline'],
+        ['Verifier request failed', 'xi_offline'], ['_verification: Verifier', 'xi_invalid'],
+        ['Incomplete source context:', 'xi_incomplete'], ['A material factual assertion lacks', 'xi_fact'],
+        ['This card permits opinions only', 'xi_opinion'], ['No subject selected', 'xi_no_rule']
+      ];
+      const rule = rules.find(([phrase]) => reason.includes(phrase));
+      if (rule) return this.t('x_studio.' + rule[1]);
+      if (!reason) return this.t('x_studio.xi_note');
+      return (lang === 'ar') === (this.textDir(reason) === 'rtl') ? reason
+        : this.t('x_studio.xi_source_reason') + ' · ' + reason;
+    },
+    checkSummary(row) {
+      const checks = row.checks || [];
+      if (!checks.length) return '';
+      const passed = checks.filter(check => check.verdict === 'pass').length;
+      const total = checks.length;
+      const count = window.kazmaCount;
+      if (!count) return passed + ' / ' + total;
+      return window.kazmaCount('x_studio.xi_passed', passed, {total}) +
+        (total === passed ? '' : (document.documentElement.lang === 'ar' ? '، ' : ', ') + window.kazmaCount('x_studio.xi_need', total - passed));
+    },
+    fitReply(el, value, tab) {
+      if (tab !== 'conversations') return;
+      this.$nextTick(() => {
+        if (!el.isConnected || !el.clientWidth) return;
+        el.style.height = 'auto';
+        if (!CSS.supports('field-sizing', 'content')) el.style.height = el.scrollHeight + 'px';
+      });
+    },
+    replyCount(row) {
+      return row.max_chars ? (row.weighted_chars ?? '…') + ' / ' + row.max_chars : '';
+    },
+    isEdited(row) { return row.edited !== undefined && row.edited !== row.reply; },
+    canPostReply(row) {
+      return !!(row.edited ?? row.reply ?? '').trim() && (!row.max_chars ||
+        (row.weighted_chars != null && row.weighted_chars <= row.max_chars));
+    },
+    editReply(row, value) {
+      row.edited = value;
+      row.weighted_chars = null;
+      clearTimeout(row.measureTimer);
+      row.measureTimer = setTimeout(() => { void this.measureReply(row, value); }, 220);
+    },
+    async measureReply(row, value) {
+      if (this._destroyed || row.edited !== value) return;
+      try {
+        const resp = await this._mutating('POST', '/api/x/preview', {text:value, reply_to_id:row.reply_to_id || row.summon_id});
+        const data = await resp.json();
+        if (!resp.ok || !data.ok || !Number.isInteger(data.chars)) throw Error();
+        if (row.edited !== value) return;
+        row.max_chars = data.max_chars;
+        row.weighted_chars = data.chars;
+        row.countError = false;
+      } catch {
+        if (row.edited === value) row.countError = true;
+      }
+    },
+
+    watchWriting() {
+      clearTimeout(this._writingTimer);
+      if (this._destroyed || this.tab !== 'conversations' || !this.conversations.some(r => r.writing)) return;
+      this._writingTimer = setTimeout(() => { void this.readWriting(); }, 2000);
+    },
+    async currentReply(row) {
+      const data = await window.kazmaGetJson('/api/x/reply/conversations?limit=1&exact=' + encodeURIComponent(row.summon_id));
+      if (data?.ok && Number.isInteger(data.waiting)) this.waiting = data.waiting;
+      return data?.rows?.find(r => r.summon_id === row.summon_id);
+    },
+    async readWriting() {
+      if (this._destroyed || this.tab !== 'conversations') return;
+      if (!document.hidden && !this.convBusy && !this.convLoading) {
+        const seq = this._loadSequence.conversations;
+        for (const row of this.conversations.filter(r => r.writing)) {
+          const live = await this.currentReply(row);
+          if (seq !== this._loadSequence.conversations || this._destroyed) return;
+          if (live && !live.writing) this.replaceReply(row, live);
+        }
+      }
+      this.watchWriting();
+    },
+    focusReply(row) {
+      this.$nextTick(() => requestAnimationFrame(() => {
+        const box = document.getElementById('xs-row-' + row.summon_id)?.querySelector('.xi-box textarea');
+        box?.focus({preventScroll:true});
+      }));
+    },
+    replaceReply(row, live) {
+      const old = row.edited ?? row.reply ?? row.previous_reply;
+      Object.assign(row, live, {edited:undefined, rewriting:false, history:[], historyOpen:false,
+        previousIndex:0, exhausted:false, writeError:'', hasPrevious:!!old, announcement:''});
+      if (live.status === 'failed' || !live.reply) {
+        row.previous_reply = old || live.previous_reply;
+        row.writeError = this.t('x_studio.xi_retry_error');
+      } else if (live.can_approve) {
+        this.focusReply(row);
+        this.$nextTick(() => { row.announcement = this.t('x_studio.xi_written'); });
+      }
+    },
+    async previousReply(row) {
+      if (this.convBusy || row.historyLoading || !row.can_approve) return;
+      if (this.isEdited(row) && row.edited !== row.restored &&
+          !await window.kazmaConfirm({title:this.t('x_studio.xi_replace'), message:row.edited})) return;
+      if (!row.history?.length) await this.loadHistory(row, true);
+      if (row.historyError) { row.writeError = row.historyError; return; }
+      const versions = [...new Set((row.history || []).map(entry => entry.record?.draft)
+        .filter(value => value && value !== row.reply))];
+      const at = row.previousIndex || 0;
+      row.exhausted = at + 1 >= versions.length;
+      if (!versions[at]) { row.writeError = this.t('x_studio.xi_no_older'); return; }
+      row.previousIndex = at + 1;
+      row.restored = versions[at];
+      this.editReply(row, row.restored);
+      this.focusReply(row);
+    },
+    async rewriteReply(row) {
+      if (!row.can_retry || row.writing || row.rewriting || this.convBusy) return;
+      const revision = row.approval_token;
+      const before = row.edited;
+      this.convBusy = row.summon_id;
+      try {
+        if (this.isEdited(row) && !await window.kazmaConfirm({
+          title:this.t('x_studio.xi_replace'),message:before,confirmText:this.t('x_studio.xi_again')
+        })) return;
+        if (revision !== row.approval_token || before !== row.edited) return;
+        const box = document.getElementById('xi-editor-' + row.summon_id);
+        row.bandHeight = (box?.offsetHeight || 92) + 'px';
+        row.rewriting = true;
+        row.writeError = '';
+        row.announcement = '';
+        const resp = await this._mutating('POST','/api/x/reply/retry',
+          {summon_id:row.summon_id, approval_token:revision});
+        const data = await resp.json();
+        if (resp.status === 409) { row.writeError = this.t('x_studio.stale_retry'); return; }
+        if (!resp.ok || !data.ok || data.action === 'failed') {
+          if (data.action === 'failed') {
+            const failed = await this.currentReply(row);
+            if (failed && failed.status === 'failed') this.replaceReply(row, failed);
+          }
+          row.writeError = [this.t('x_studio.xi_retry_error'), data.reason || data.error].filter(Boolean).join(' ');
+          return;
+        }
+        const live = await this.currentReply(row);
+        if (!live) { row.writeError = this.t('x_studio.stale_retry'); return; }
+        this.replaceReply(row, live);
+        this.watchWriting();
+      } catch {
+        row.writeError = this.t('x_studio.xi_retry_error');
+      } finally {
+        row.rewriting = false;
+        this.convBusy = '';
+      }
+    },
+
+    async showInbox(state) {
+      this.inboxChosen = true;
+      this.conversationState = state;
+      await this.loadConversations();
+    },
+    async afterDecision(row) {
+      const at = this.conversations.indexOf(row);
+      const pending = [...this.conversations.slice(at + 1), ...this.conversations.slice(0, at)];
+      const next = pending.find(item => item.status === 'awaiting_approval');
+      await this.loadConversations();
+      if (this.tab !== 'conversations') return;
+      this.$nextTick(() => {
+        const waiting = this.conversations.find(item => item.summon_id === next?.summon_id) ||
+          this.conversations.find(item => item.status === 'awaiting_approval');
+        const target = waiting ? document.getElementById('xs-row-' + waiting.summon_id)
+          : document.querySelector('#xs-conversation-state [aria-pressed=true]');
+        target?.focus();
+      });
+    },
     async loadConversations(opts) {
       const poll = !!(opts && opts.poll);
       this.convLoading = true;
@@ -447,11 +664,19 @@ function xStudioPage() {
           }
         }
         const more = !!(opts && opts.more);
-        const url = '/api/x/reply/conversations?limit=30&query=' + encodeURIComponent(this.conversationQuery) + '&state=' + encodeURIComponent(this.conversationState) + '&side=' + encodeURIComponent(this.conversationSide) + '&mood=' + encodeURIComponent(this.conversationMood) + (more && this.conversationsNext ? '&cursor=' + encodeURIComponent(this.conversationsNext) : '');
+        const initial = this.tab === 'conversations' && !this.inboxChosen && !more && !this.conversationQuery;
+        const state = initial ? 'initial' : this.conversationState;
+        const url = '/api/x/reply/conversations?limit=30&query=' + encodeURIComponent(this.conversationQuery) + '&state=' + encodeURIComponent(state) + '&side=' + encodeURIComponent(this.conversationSide) + '&mood=' + encodeURIComponent(this.conversationMood) + (more && this.conversationsNext ? '&cursor=' + encodeURIComponent(this.conversationsNext) : '');
         const data = await this._readSection('conversations', url, 'rows', null, more);
         if (data) {
+          if (Number.isInteger(data.waiting)) this.waiting = data.waiting;
+          if (this.tab === 'conversations' && !this.inboxChosen && !more) {
+            this.inboxChosen = true;
+            if (initial) this.conversationState = this.waiting > 0 ? 'awaiting_approval' : '';
+          }
           this.conversationsNext = data.next_cursor || '';
           this.reading = data.reading || '';
+          this.watchWriting();
         }
       } catch (e) {
         if (poll) window.showToast(String(e.message || e), 'error');
@@ -553,7 +778,16 @@ function xStudioPage() {
       } finally { this.convBusy = ''; }
     },
 
+    async declineReply(row, issue) {
+      if (!row.declining || this.convBusy) return;
+      row.issue = issue;
+      await this.convAction('deny', row);
+      row.declining = false;
+      row.issue = '';
+    },
+
     async convAction(kind, row, postAnyway = false) {
+      if (kind === 'retry') return this.rewriteReply(row);
       const id = row && row.summon_id;
       if (!id || this.convBusy) return;
       this.convBusy = id;
@@ -562,19 +796,19 @@ function xStudioPage() {
       const remoteDelete = kind === 'delete' && !!row.tweet_id;
       const issue = kind === 'deny' ? row.issue || '' : '';
       try {
-      if (kind === 'approve' || kind === 'deny' || kind === 'delete') {
+      if (kind === 'approve' || (kind === 'deny' && !row.declining) || kind === 'delete') {
         if (kind === 'delete' && !row.can_archive) return;
         const ok = await window.kazmaConfirm({
           title: kind === 'approve' ? this.t('x_studio.confirm_post_reply')
             : (kind === 'delete'
               ? (remoteDelete ? this.t('x_studio.confirm_delete_on_x') : this.t('x_studio.confirm_remove_log'))
               : this.t('x_studio.confirm_discard')),
-          message: kind === 'approve' ? [this._reviewMessage({text: edited ?? row.reply ?? '', reply_to_id: row.reply_to_id || id,
+          message: kind === 'approve' ? [this.t('x_studio.xi_to').replace('{who}', this.inboxWho(row)), this._reviewMessage({text: edited ?? row.reply ?? '', reply_to_id: row.reply_to_id || id,
             expected_account_id: this.status.verified_account_id || '—'}), this._notice(row)].filter(Boolean).join('\n') : kind === 'delete'
             ? [row.reply || row.reason || id, remoteDelete ? this.t('x_studio.removes_tweet') + ' ' + row.tweet_id : '',
                this.t('x_studio.archive_hint')].filter(Boolean).join('\n\n')
             : [row.reply || row.reason || id, issue ? this.t('x_studio.issue_' + issue) : ''].filter(Boolean).join('\n\n'),
-          confirmText: kind === 'approve' ? this.t(postAnyway ? 'x_studio.post_anyway' : 'common.approve') : (kind === 'delete'
+          confirmText: kind === 'approve' ? this.t(postAnyway ? 'x_studio.post_anyway' : 'x_studio.xi_post') : (kind === 'delete'
             ? this.t(remoteDelete ? 'x_studio.delete_archive' : 'x_studio.archive') : this.t('common.deny')),
           danger: postAnyway || kind !== 'approve',
         });
@@ -592,12 +826,14 @@ function xStudioPage() {
           if (kind === 'approve') this._sayNotice(data);
         } else {
           if (resp.status === 409) {
-            window.showToast(this.t('x_studio.stale_retry'), 'error');
+            row.writeError = this.t('x_studio.stale_retry');
+            window.showToast(row.writeError, 'error');
             return;
           }
           window.showToast(data.error || data.reason || this.t('common.request_failed'), 'error');
         }
-        await this.loadConversations();
+        if (resp.ok && data.ok === true && (kind === 'approve' || kind === 'deny')) await this.afterDecision(row);
+        else await this.loadConversations();
       } catch (e) {
         window.showToast(String(e.message || e), 'error');
       } finally {
@@ -605,9 +841,9 @@ function xStudioPage() {
       }
     },
 
-    async loadHistory(row) {
-      row.historyOpen = !row.historyOpen;
-      if (!row.historyOpen || row.historyLoading) return;
+    async loadHistory(row, versionsOnly = false) {
+      if (!versionsOnly) row.historyOpen = !row.historyOpen;
+      if ((!versionsOnly && !row.historyOpen) || row.historyLoading) return;
       row.historyLoading = true;
       row.historyError = '';
       try {
@@ -711,6 +947,7 @@ function xStudioPage() {
 
     destroy() {
       this._destroyed = true;
+      clearTimeout(this._writingTimer);
       clearTimeout(this._composerTimer);
       clearTimeout(this._previewTimer);
       // Leaving by a sidebar link cancels the waiting autosave, so save now: the

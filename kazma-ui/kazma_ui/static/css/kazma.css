@@ -9879,10 +9879,11 @@ html[data-person-colours="on"] .message-assistant > .message-content > .message-
   color:inherit; font-weight:inherit;
 }
 
-@container menu-tabs (max-width: 13.4em) {
-  .sidebar:not(.collapsed) .shell-views .view-icon { display:inline-flex; }
-  .sidebar .shell-views .view-name { display:none; }
-}
 .sidebar .shell-views button { min-width:0; font-size:.88rem; }
+/* A narrower menu keeps the words, smaller. Icons stand in only when it is collapsed. */
+@container menu-tabs (max-width: 13.4em) {
+  .sidebar:not(.collapsed) .shell-views button { flex:1 1 auto; padding-inline:2px; }
+  .sidebar .shell-views .view-name { font-size:11.5px; white-space:nowrap; }
+}
 .sidebar .shell-views button:focus-visible { outline:2px solid var(--text-primary); outline-offset:1px; }
 .sidebar .shell-views .view-icon svg { display:block; margin:auto; }
