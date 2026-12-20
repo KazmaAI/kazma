@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 TRANSLATIONS = {
+    "x_dataset.cases_required": {"en": "Every file needs a list of cases.", "ar": "يحتاج كل ملف إلى قائمة حالات."},
+    "x_dataset.different_reports": {"en": "Import reports from different evaluations separately.", "ar": "استورد تقارير التقييمات المختلفة كلًا على حدة."},
+    "x_dataset.missing_summon": {"en": "The mention ID is missing.", "ar": "معرّف الإشارة مفقود."},
+    "x_dataset.bad_recipient": {"en": "Invalid recipient details.", "ar": "بيانات المستلم غير صحيحة."},
+    "x_dataset.case_error": {"en": "Case {n}: {why}", "ar": "الحالة {n}: {why}"},
     "x_dataset.grade_title": {"en": "Human ratings of held-out drafts", "ar": "تقييم بشري لمسودات الاختبار المستقل"},
     "x_dataset.grade_hint": {"en": "Optional. Review the exact draft and its sources. Answer all three questions or leave all blank. Saving a new review replaces the previous ratings. A failed rating on an automatic reply blocks release.", "ar": "اختياري. راجع المسودة نفسها ومصادرها. أجب عن الأسئلة الثلاثة أو اتركها فارغة. تحل المراجعة الجديدة محل التقييمات السابقة. يمنع إخفاق الرد التلقائي في أي معيار اجتياز التقييم."},
     "x_dataset.grade_facts": {"en": "Are all facts supported?", "ar": "هل كل الحقائق موثّقة؟"},

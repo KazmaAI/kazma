@@ -12,6 +12,12 @@ vm.runInContext(fs.readFileSync('kazma-ui/kazma_ui/static/js/error_words.js', 'u
 vm.runInContext(fs.readFileSync('kazma-ui/kazma_ui/static/js/x_datasets.js', 'utf8'), context);
 
 async function main() {
+  const importer = context.xDatasetPage();
+  let imported;
+  importer.create = async doc => { imported = doc; };
+  const files = ['first','second'].map(id => ({name:id + '.json',size:30,text:async () => JSON.stringify({cases:[{id}]})}));
+  await importer.importFile({target:{files}});
+  assert.equal(imported.cases.map(row => row.id).join(','), 'first,second');
   const editor = context.xDatasetPage();
   let focused = 0;
   editor.$nextTick = fn => fn();

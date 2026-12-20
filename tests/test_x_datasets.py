@@ -264,3 +264,10 @@ def _incoming_model(monkeypatch):
     from tests._x_world import recorded_safe
 
     monkeypatch.setattr("kazma_core.x_api.verification._judge_source", recorded_safe)
+
+
+@pytest.mark.parametrize("summon", [{"id": ""}, {"id": "  "}, {"id": "1", "recipient_facts": ["wrong"]}])
+def test_import_names_the_unusable_case_before_writing(store, summon):
+    with pytest.raises(ValueError, match="Case 2"):
+        store.create("Trial", "collection", actor="editor", document={"cases": [case(), case("bad", summon=summon)]})
+    assert store.list() == []
