@@ -1,7 +1,7 @@
 <section class="notice tone-warning" x-show="({{ holds }} || []).length > 0" x-cloak>
   <div>
     <strong>{{ t('settings.xt.hold.stops') }}</strong>
-    <ul>
+    <ul style="padding-inline-start:1.4em">
       <template x-for="(hold, index) in ({{ holds }} || [])" :key="index">
         <li><a :href="hold.url"><span x-text="t(hold.key)"></span> <bdi translate="no" x-text="holdSubject(hold)"></bdi></a></li>
       </template>

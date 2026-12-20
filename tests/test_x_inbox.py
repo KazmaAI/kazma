@@ -62,3 +62,26 @@ def test_review_buttons_match_the_inbox():
     for name, key in (("approve", "post"), ("retry", "again"), ("deny", "deny")):
         words = TRANSLATIONS[f"x_studio.xi_{key}"]
         assert REVIEW_ACTIONS[name] == f"{words['en']} · {words['ar']}"
+
+
+def test_declined_reply_speaks_both_languages():
+    from kazma_core.x_api.governance import explain
+
+    result, = explain("skipped", "operator denied", updated=1, now=2)
+    assert result["code"] == "declined" and result["en"] != result["ar"]
+    assert "operator" not in result["en"].lower()
+
+
+def test_draft_mode_explains_the_wait_instead_of_asking_for_draft():
+    from types import SimpleNamespace
+
+    from tests.test_x_owner_override import _cfg
+
+    account = SimpleNamespace(account_id="test", can_post=lambda: True)
+    room = {key: {"next": False} for key in ("daily", "posts", "monthly", "reads", "models", "tokens")}
+    for mode, expected in (("draft", "draft"), ("off", "mode")):
+        cfg = _cfg(mode=mode, enabled=mode == "draft", max_replies_per_day=0)
+        rows = x_reply_api._reply_holds(cfg, account, True, room)
+        assert [row["key"] for row in rows if row["url"].endswith("#xr-mode")] == [
+            "settings.xt.hold." + expected
+        ]

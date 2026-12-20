@@ -116,6 +116,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.xt.hold.models": {"en": "Daily model limit reached", "ar": "بلغت حد النموذج اليومي"},
     "settings.xt.hold.stops": {"en": "What stops automatic replies", "ar": "ما الذي يمنع الردود التلقائية؟"},
     "settings.xt.hold.leave": {"en": "Discard unsaved X changes and leave?", "ar": "تجاهل تغييرات إكس غير المحفوظة والمغادرة؟"},
+    "settings.xt.hold.draft": {"en": "Draft mode: every reply waits for you.", "ar": "وضع المسودات: كل رد ينتظر موافقتك."},
     "settings.xt.hold.mode": {"en": "Choose Draft or Auto in Reply mode", "ar": "اختر المسودة أو الرد التلقائي في وضع الرد"},
     "settings.xt.hold.account": {"en": "Check the account and shutdown switches", "ar": "تحقق من الحساب ومفاتيح التعطيل"},
     "settings.xt.hold.all": {"en": "All writes paused", "ar": "الكتابة متوقفة بالكامل"},

@@ -296,7 +296,7 @@ def _reply_holds(cfg, xcfg, override: bool, projection=None) -> list[dict[str, s
         rows.append({"key": "settings.xt.hold." + code, "url": url, "subject": subject})
 
     if not cfg.enabled or cfg.mode != "auto":
-        add("mode", settings + "xr-mode")
+        add("draft" if cfg.enabled and cfg.mode == "draft" else "mode", settings + "xr-mode")
     if cfg.config_errors:
         add("configuration", settings + "xr-subjects-section")
     if cfg.summoner_policy != "anyone":

@@ -236,6 +236,8 @@ REVIEW_ACTIONS = {
 
 
 _WORDS = {
+    "declined": ("You chose not to reply.", "اخترت عدم الرد."),
+    "draft_disabled": ("Drafts are off for this subject.", "كتابة المسودات متوقفة لهذا الموضوع."),
     "voice_mismatch": ("Review the reply language and length.", "راجع لغة الرد وطوله."),
     "daily": ("Daily reply limit reached.", "بلغت حد الردود اليومي."),
     "person": ("Daily limit for this person reached.", "بلغت حد الردود اليومي لهذا الشخص."),
@@ -376,7 +378,8 @@ def explain(status: str, reason: str, *, updated: float, now: float) -> list[dic
     codes.sort(key=lambda code: reason.index(f"[x.{code}]"))
     if status == "drafting":
         codes = ["stale_draft" if now - updated >= 600 else "drafting"]
-    old = {"daily auto-reply cap": "daily", "already replied to @": "person", "Daily cap": "posts",
+    old = {"operator denied": "declined", "Drafting is disabled for this subject": "draft_disabled",
+           "daily auto-reply cap": "daily", "already replied to @": "person", "Daily cap": "posts",
            "Monthly cap": "monthly", "thread cooldown": "cooldown", "trigger phrase absent": "trigger",
            "This subject permits drafts only": "draft_only", "recipient opted out": "opt_out"}
     for prefix, code in old.items():
