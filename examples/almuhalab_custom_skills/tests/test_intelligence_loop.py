@@ -4,12 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 
 import pytest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "kazma-memory"))
-
 
 from almuhalab_custom_skills.trading_intel.correlator import TradeDataCorrelator
 from almuhalab_custom_skills.trading_intel.intelligence_loop import (
@@ -19,6 +15,8 @@ from almuhalab_custom_skills.trading_intel.intelligence_loop import (
 )
 from almuhalab_custom_skills.trading_intel.market_data import MarketDataIngestor
 from almuhalab_custom_skills.trading_intel.report_generator import TradingIntelReportGenerator
+
+from almuhalab_custom_skills.trading_intel.report_store import ReportStore
 
 # ── Cost Breaker Stub ──────────────────────────────────────────────────
 
@@ -43,7 +41,7 @@ class TestReportStore:
     @pytest.mark.asyncio
     async def test_init_creates_db(self, tmp_path):
         db = str(tmp_path / "test_init.db")
-        store = ReportStore(db_path=db)
+        ReportStore(db_path=db)
         assert os.path.exists(db)
 
     @pytest.mark.asyncio
@@ -328,7 +326,6 @@ class TestFullPipeline:
         generator = TradingIntelReportGenerator()
         db = str(tmp_path / "pipeline.db")
         store = ReportStore(db_path=db)
-        breaker = StubCostBreaker()
 
         # Run full cycle
         market_data = await market.fetch_indices()
