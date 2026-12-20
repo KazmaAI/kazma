@@ -6,6 +6,7 @@ import time
 from dataclasses import replace
 
 import pytest
+from kazma_core.x_api import reply
 from kazma_core.x_api.limits import capacity, ranges
 from kazma_core.x_api.publication_store import PublicationPolicyError, _PublicationStore
 from tests._x_world import NAMES, SAM, LEE, at, poll
@@ -139,3 +140,39 @@ async def test_thread_settings_save():
                                                      max_replies_per_thread=n))
         assert response.status_code == 200
         assert json.loads(response.body)["max_replies_per_thread"] == n
+
+
+async def test_limits_say_when_the_next_place_opens(auto):
+    from kazma_core.x_api.governance import explain
+    auto.store.claim(summon_id="old", parent_id="p", target_handle="other", summoner="sam")
+    auto.store.mark_posted("old", tweet_id="t")
+    cfg = replace(auto.cfg, max_replies_per_day=1, max_replies_per_target_per_day=1)
+    reason = await reply._rail_error(cfg, parent_id="p", target_handle="other",
+                                    target_followers=10, summoner="sam")
+    rows = explain("skipped", reason, updated=time.time(), now=time.time())
+    assert len(rows) == 2
+    for row in rows:
+        assert "last 24 hours" in row["en"] and "24" in row["ar"]
+        assert time.time()+86300 < row["next"] <= time.time()+86400
+
+
+async def test_reserved_thread_space_waits_for_one_review(opened):
+    from kazma_core.x_api.consent import _recipient_key
+    from kazma_core.x_api.ownership import x_tenant_id
+    from kazma_core.x_api.publication_store import get_publication_store
+    from tests._x_world import ACCOUNT, approve
+
+    opened.cfg = replace(opened.cfg, max_replies_per_thread=1, max_replies_per_target_per_day=0)
+    now = time.time()
+    get_publication_store().reserve(
+        tenant_id=x_tenant_id(), account_id=ACCOUNT, credential_revision="1", idempotency_key="prior",
+        text="Another reply on its way", reply_to_id="21", due_at=now, max_day=10, max_month=100,
+        duplicate_days=30, origin="reply", reply_limits={"thread": 1},
+        metadata={"summon_id": "21", "thread_root": "456", "thread_person": _recipient_key(ACCOUNT, SAM)})
+    ident = opened.say(at(15), "@KazmaAI Harbor new question", conversation_id="456")
+    result, = await poll(opened)
+    assert result["action"] == "awaiting_approval" and not opened.posted
+    reason, = opened.store.get(ident).reasons()
+    assert reason["next"] == now + 86400 and reason["url"].endswith("#xr-thread")
+    assert (await approve(opened, ident)).action == "posted"
+    assert len(opened.posted) == 1

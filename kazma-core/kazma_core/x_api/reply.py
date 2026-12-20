@@ -242,18 +242,20 @@ async def _rail_error(
     account = await asyncio.to_thread(get_x_config)
     room = (await asyncio.to_thread(capacity, cfg, account, summoner, exempt=exempt)
             if getattr(account, "account_id", "") else {})
-    if not exempt and ((room and room["daily"]["next"]) or (cfg.max_replies_per_day and (
-        await asyncio.to_thread(store.posted_since, now - 86400)
-    ) >= cfg.max_replies_per_day)):
-        reasons.append(f"[x.daily] daily auto-reply cap reached ({cfg.max_replies_per_day})")
-    cap = cfg.max_replies_per_target_per_day
-    if cap and summoner and not exempt:
-        n = await asyncio.to_thread(store.posted_to_summoner_since, summoner, now - 86400)
-        if n >= cap or (room and room["person"]["next"]):
-            reasons.append(f"[x.person] already replied to @{summoner} {max(n, room.get('person', {}).get('used', 0))}x today (cap {cap})")
-    for code, label in (("posts", "Daily"), ("monthly", "Monthly")):
+    if not exempt:
+        for code, cap, person in (("daily", cfg.max_replies_per_day, ""),
+                                  ("person", cfg.max_replies_per_target_per_day, summoner)):
+            if not cap or (code == "person" and not person):
+                continue
+            receipt = await asyncio.to_thread(store.reply_available_at, now, cap, person)
+            available = max(receipt, room.get(code, {}).get("next", 0))
+            if available:
+                label = f"already replied to @{person}" if person else "daily auto-reply cap reached"
+                reasons.append(f"[x.{code}] {label} in the last 24 hours (cap {cap}) [next={available}]")
+    for code, label, period in (("posts", "Daily", "24 hours"), ("monthly", "Monthly", "30 days")):
         if room and room[code]["next"]:
-            reasons.append(f"[x.{code}] {label} cap reached ({room[code]['limit']})")
+            reasons.append(f"[x.{code}] {label} cap reached ({room[code]['limit']}) in the last {period} "
+                           f"[next={room[code]['next']}]")
     if reasons or override or exempt:
         return " · ".join(reasons) or None
     operator = trusted or cfg.is_trusted_summoner(summoner)
@@ -262,7 +264,7 @@ async def _rail_error(
         last = await asyncio.to_thread(store.last_reply_in_thread, parent_id)
         if last and (now - last) < cfg.cooldown_per_thread_s:
             wait = int(cfg.cooldown_per_thread_s - (now - last))
-            return f"[x.cooldown] thread cooldown — {wait}s left"
+            return f"[x.cooldown] thread cooldown — {wait}s left [next={last + cfg.cooldown_per_thread_s}]"
 
     # A roast aimed at a large account is banter; the same text aimed at
     # someone with forty followers is pointing a bot at a stranger. Only
@@ -1757,8 +1759,11 @@ async def _handle_summon_claimed(
         from kazma_core.x_api.verification import approved_line_checks
 
         checks: tuple = approved_line_checks()
-        if mode == MODE_AUTO and await asyncio.to_thread(publications.same_answers_today, draft) >= SAME_ANSWER_A_DAY:
-            mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["same_answer_limit"])
+        if mode == MODE_AUTO:
+            available = await asyncio.to_thread(publications.same_answer_available_at, draft, SAME_ANSWER_A_DAY)
+            if available:
+                mode = MODE_DRAFT
+                auto_hold = hold_together(auto_hold, f"{REASONS['same_answer_limit']} [next={available}]")
     elif unrestricted:
         from kazma_core.x_api.verification import reply_safety
 
@@ -1834,8 +1839,10 @@ async def _handle_summon_claimed(
     if mode == MODE_AUTO and not facts.get("trusted_reply") and cfg.max_replies_per_thread:
         from kazma_core.x_api.governance import thread_reason
 
-        available = await asyncio.to_thread(store.thread_available_at, facts.get("recipient"),
-                                            (summon_context or {}).get("conversation_id"), cfg.max_replies_per_thread)
+        thread = (facts.get("recipient"), (summon_context or {}).get("conversation_id"), cfg.max_replies_per_thread)
+        posted = await asyncio.to_thread(store.thread_available_at, *thread)
+        booked = await asyncio.to_thread(publications.thread_available_at, facts.get("account_id"), *thread)
+        available = max(posted, booked)
         if available:
             mode = MODE_DRAFT
             auto_hold = hold_together(auto_hold, thread_reason(cfg.max_replies_per_thread, available))

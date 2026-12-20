@@ -1157,7 +1157,7 @@
             switch (name) {
                 case 'mode': return [said(r.mode), said(r.owner_override?.unrestricted ? 'unrestricted' :
                     r.owner_override?.active ? 'owner' : 'normal')].join(' · ');
-                case 'limits': return [count('replies_day', r.max_replies_per_day),
+                case 'limits': return [r.max_replies_per_day === 0 ? said('no_limit') : count('replies_day', r.max_replies_per_day),
                     count('posts_day', r.max_posts_per_day), count('posts_month', r.max_posts_per_month)].join(' · ');
                 case 'subjects': return [count('subjects_count', r.subjects.length),
                     count('automatic_count', r.subjects.filter(card => this.xSubjectAutomatic(card)).length)].join(' · ');
@@ -2316,7 +2316,8 @@
                 const high = this.xLimitMax(key);
                 return Number.isInteger(value) && value >= range[0] && value <= high ? [] :
                     [root.t(names[this.xLimitKeys().indexOf(key)]) + ' · ' + root.t('settings.xt.limit_range')
-                        .replace('{low}',range[0]).replace('{high}',high)];
+                        .replace('{low}', key === 'poll_interval_s' ? range[0] / 60 : range[0])
+                        .replace('{high}', key === 'poll_interval_s' ? high / 60 : high)];
             });
         },
 

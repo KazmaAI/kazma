@@ -900,6 +900,23 @@ class XReplyStore:
 
     # ── Caps ──────────────────────────────────────────────────────────
 
+    def reply_available_at(self, now: float, cap: int, summoner: str = "") -> float:
+        """The cap-th newest receipt expires first when the limit is exactly full."""
+        if cap <= 0:
+            return 0.0
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT updated_at FROM x_replies WHERE status=? AND tenant_id=? AND updated_at>? "
+                    "AND COALESCE(json_extract(recipient_json, '$.trusted_reply'),0)=0 "
+                    "AND (?='' OR summoner=?) ORDER BY updated_at DESC LIMIT 1 OFFSET ?",
+                    (STATUS_POSTED, x_tenant_id(), now - 86400, summoner, summoner.lstrip("@").lower(), cap - 1),
+                ).fetchone()
+                return float(row[0]) + 86400 if row else 0.0
+            finally:
+                conn.close()
+
     def posted_since(self, epoch: float) -> int:
         """Replies actually POSTED since *epoch*. Drafts do not count."""
         with self._lock:
@@ -907,7 +924,7 @@ class XReplyStore:
             try:
                 row = conn.execute(
                     "SELECT COUNT(*) AS n FROM x_replies "
-                    "WHERE status = ? AND COALESCE(json_extract(recipient_json, '$.trusted_reply'),0)=0 AND updated_at >= ? AND tenant_id = ?",
+                    "WHERE status = ? AND COALESCE(json_extract(recipient_json, '$.trusted_reply'),0)=0 AND updated_at > ? AND tenant_id = ?",
                     (STATUS_POSTED, float(epoch), x_tenant_id()),
                 ).fetchone()
                 return int(row["n"] if row else 0)
@@ -939,7 +956,7 @@ class XReplyStore:
             try:
                 row = conn.execute(
                     "SELECT COUNT(*) AS n FROM x_replies "
-                    "WHERE status = ? AND COALESCE(json_extract(recipient_json, '$.trusted_reply'),0)=0 AND summoner = ? AND updated_at >= ? AND tenant_id = ?",
+                    "WHERE status = ? AND COALESCE(json_extract(recipient_json, '$.trusted_reply'),0)=0 AND summoner = ? AND updated_at > ? AND tenant_id = ?",
                     (STATUS_POSTED, (handle or "").lstrip("@").lower(), float(epoch), x_tenant_id()),
                 ).fetchone()
                 return int(row["n"] if row else 0)
@@ -948,7 +965,11 @@ class XReplyStore:
                     conn.rollback()
                 conn.close()
 
-    def thread_limit(self, recipient: str, conversation: str, cap: int = 20) -> bool:
+    def thread_limit(self, recipient: str, conversation: str, cap: int | None = None) -> bool:
+        if cap is None:
+            from kazma_core.x_api.stance import get_reply_config
+
+            cap = get_reply_config().max_replies_per_thread
         return bool(self.thread_available_at(recipient, conversation, cap))
 
     def thread_available_at(self, recipient: str, conversation: str, cap: int) -> float:

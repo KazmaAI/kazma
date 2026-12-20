@@ -60,6 +60,9 @@ async def test_past_the_daily_count_it_waits_and_an_approval_sends_it(asked, mon
     held = [row for row in rows if row.status == "awaiting_approval"]
     assert len(asked.posted) == SAME_ANSWER_A_DAY and len(held) == 1
     assert held[0].draft_text == EN and REASONS["same_answer_limit"] in held[0].reason
+    reason, = held[0].reasons()
+    assert "last 24 hours" in reason["en"] and "24" in reason["ar"]
+    assert held[0].updated_at + 86300 < reason["next"] <= held[0].updated_at + 86400
     result = await approve(asked, held[0].summon_id)
     assert result.ok, result.reason
     assert [post["text"] for post in asked.posted] == [EN] * (SAME_ANSWER_A_DAY + 1)

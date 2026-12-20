@@ -237,9 +237,9 @@ REVIEW_ACTIONS = {
 
 _WORDS = {
     "voice_mismatch": ("Review the reply language and length.", "راجع لغة الرد وطوله."),
-    "daily": ("Daily reply limit reached.", "بلغت حد الردود اليومي."),
-    "person": ("Daily limit for this person reached.", "بلغت حد الردود اليومي لهذا الشخص."),
-    "posts": ("Daily post limit reached.", "بلغت حد المنشورات اليومي."),
+    "daily": ("Reply limit reached in the last 24 hours.", "بلغت حد الردود خلال آخر 24 ساعة."),
+    "person": ("Reply limit for this person reached in the last 24 hours.", "بلغت حد الردود لهذا الشخص خلال آخر 24 ساعة."),
+    "posts": ("Post limit reached in the last 24 hours.", "بلغت حد المنشورات خلال آخر 24 ساعة."),
     "monthly": ("30-day post limit reached.", "بلغت حد النشر خلال 30 يومًا."),
     "models": ("Model call budget reached. Check usage.", "بلغت حد استدعاءات النموذج. راجع الاستهلاك."),
     "tokens": ("Output budget reached. Check usage.", "بلغت حد رموز الإخراج. راجع الاستهلاك."),
@@ -258,8 +258,8 @@ _WORDS = {
                "قد يكون شخص في خطر. راجع كلامه قبل كتابة الرد."),
     "different_reply": ("Enter a different reply.", "اكتب ردًا مختلفًا."),
     "duplicate_reply": ("Already used. Edit before approval.", "سبق استخدام الرد. عدّله قبل الموافقة."),
-    "same_answer_limit": ("This answer went out five times today. Approve to send it again.",
-                          "أُرسلت هذه الإجابة خمس مرات اليوم. وافق لإرسالها مرة أخرى."),
+    "same_answer_limit": ("This answer reached its limit of five in the last 24 hours. Approve to send it again.",
+                          "بلغت هذه الإجابة حدّها البالغ خمس مرات خلال آخر 24 ساعة. وافق لإرسالها مرة أخرى."),
     "thread_limit": ("Reply limit for this person in this thread in the last 24 hours. Review before sending another.",
                      "بلغت حد الردود لهذا الشخص في هذا الحوار خلال آخر 24 ساعة. راجع الرد التالي قبل إرساله."),
     "safety_unavailable": ("Safety check unavailable.", "تعذّر فحص السلامة."),
@@ -391,12 +391,20 @@ def explain(status: str, reason: str, *, updated: float, now: float) -> list[dic
         codes.insert(0, "qualify")
     if not codes and reason:
         return [{"code": "legacy", "en": reason, "ar": reason, "url": "", "at": updated}]
+    def next_time(code: str) -> float:
+        part = reason.partition(f"[x.{code}]")[2].partition("[x.")[0]
+        raw = part.partition("[next=")[2].partition("]")[0]
+        if len(raw) <= 24 and raw.replace(".", "", 1).isascii() and raw.replace(".", "", 1).isdigit():
+            value = float(raw)
+            return value if now < value < 253402300800 else 0
+        return 0
+
     limit = reason.partition("[limit=")[2].partition("]")[0]
     def label(code: str, index: int) -> str:
         suffix = f" ({limit})" if code == "thread_limit" and limit.isdecimal() else ""
         return _WORDS[code][index] + suffix
 
-    return [{"code": code, "en": label(code, 0), "ar": label(code, 1), "at": updated,
+    return [{"code": code, "en": label(code, 0), "ar": label(code, 1), "at": updated, "next": next_time(code),
              "url": "/settings?tab=x#" + fields[code] if code in fields else links.get(code, "")}
             for code in codes]
 
