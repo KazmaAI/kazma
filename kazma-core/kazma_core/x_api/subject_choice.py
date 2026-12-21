@@ -98,7 +98,7 @@ def _hidden_alias(question: str, subjects: tuple) -> bool:
     return False
 
 
-def needs_a_reading(parent: str, question: str, cfg: Any, account: Any) -> bool:
+def _needs_a_reading(parent: str, question: str, cfg: Any, account: Any) -> bool:
     """False when the lists can settle the card without guessing."""
     from kazma_core.x_api.account_voice import disclosure
     from kazma_core.x_api.reply import _asks_about_account, _match_text
@@ -119,7 +119,7 @@ def needs_a_reading(parent: str, question: str, cfg: Any, account: Any) -> bool:
 
 def certain_or_hold(parent: str, question: str, cfg: Any, account: Any) -> tuple[Any, tuple]:
     """The list answer, or a hold when only a model could choose."""
-    if needs_a_reading(parent, question, cfg, account):
+    if _needs_a_reading(parent, question, cfg, account):
         return _hold()
     return _list_route(parent, question, cfg, account)
 
@@ -193,12 +193,14 @@ async def choose(parent: str, question: str, cfg: Any, account: Any) -> tuple[An
     """One card decision. Lists only when they are certain; otherwise the model."""
     import asyncio
 
-    if not needs_a_reading(parent, question, cfg, account):
+    if not _needs_a_reading(parent, question, cfg, account):
         return _list_route(parent, question, cfg, account)
+    from kazma_core.llm_provider import LLMError
+
     try:
         return await _ask(_background(parent, account), question, cfg)
     except asyncio.CancelledError:
         raise
-    except Exception as exc:
+    except (LLMError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, LookupError) as exc:
         logger.warning("[x-reply] subject choice unavailable: %s", type(exc).__name__)
         return _hold()

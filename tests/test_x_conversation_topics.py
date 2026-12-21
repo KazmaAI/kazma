@@ -73,7 +73,7 @@ async def test_conversation(monkeypatch, parent, question, expected):
 
     monkeypatch.setattr("kazma_core.x_api.subject_choice._model_call", careful)
     cfg = _cfg(subjects=(DESK, DOHA, CAIRO))
-    _, cards = await reply.choose_account_route(parent, question, cfg, SimpleNamespace())
+    _, cards = await reply._choose_account_route(parent, question, cfg, SimpleNamespace())
     assert [item.id for item in cards] == [expected]
 
 

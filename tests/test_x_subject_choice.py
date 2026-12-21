@@ -140,7 +140,7 @@ async def _run(monkeypatch, cases):
     lost = []
     for row in cases:
         _kind, _dialect, parent, question, expected = row
-        _routed, cards = await reply.choose_account_route(parent, question, cfg, SimpleNamespace())
+        _routed, cards = await reply._choose_account_route(parent, question, cfg, SimpleNamespace())
         got = _ids(cards)
         rules = {line for item in cards for line in item.hard_lines}
         if tuple(sorted(got)) != tuple(sorted(expected)):
@@ -182,7 +182,7 @@ async def test_the_new_conversations_actually_ask_the_model(monkeypatch):
 async def _run_only(cases):
     cfg = _cfg()
     for _kind, _dialect, parent, question, _expected in cases:
-        await reply.choose_account_route(parent, question, cfg, SimpleNamespace())
+        await reply._choose_account_route(parent, question, cfg, SimpleNamespace())
 
 
 @pytest.mark.parametrize("parent,question", [
@@ -197,7 +197,7 @@ async def test_a_certain_list_does_not_ask_the_model(monkeypatch, parent, questi
         raise AssertionError("a certain list asked the model")
 
     monkeypatch.setattr("kazma_core.x_api.subject_choice._model_call", called)
-    routed, cards = await reply.choose_account_route(parent, question, _cfg(), SimpleNamespace())
+    routed, cards = await reply._choose_account_route(parent, question, _cfg(), SimpleNamespace())
     assert routed.state != "hold"
     assert cards
 
@@ -216,7 +216,7 @@ async def test_a_wrong_model_is_obeyed(monkeypatch):
         return SimpleNamespace(content='{"cards":["desk"],"continues":false,"sure":true}', finish_reason="stop")
 
     monkeypatch.setattr("kazma_core.x_api.subject_choice._model_call", wrong)
-    routed, cards = await reply.choose_account_route(
+    routed, cards = await reply._choose_account_route(
         "I am visiting Doha.", "Any tips for the first day?", _cfg(), SimpleNamespace())
     assert routed.state == "ready" and _ids(cards) == ("desk",)
 
@@ -233,7 +233,7 @@ async def test_an_unsure_or_broken_model_waits(monkeypatch, content):
         return SimpleNamespace(content=content, finish_reason="stop")
 
     monkeypatch.setattr("kazma_core.x_api.subject_choice._model_call", broken)
-    routed, cards = await reply.choose_account_route(
+    routed, cards = await reply._choose_account_route(
         "I am visiting Doha.", "Any tips for the first day?", _cfg(), SimpleNamespace())
     assert routed.state == "hold" and cards == ()
 
@@ -243,7 +243,7 @@ async def test_a_failed_call_waits(monkeypatch):
         raise RuntimeError("model down")
 
     monkeypatch.setattr("kazma_core.x_api.subject_choice._model_call", down)
-    routed, cards = await reply.choose_account_route(
+    routed, cards = await reply._choose_account_route(
         "I am visiting Doha.", "كم يوم يكفي؟", _cfg(), SimpleNamespace())
     assert routed.state == "hold" and cards == ()
 
@@ -254,4 +254,4 @@ async def test_cancellation_is_not_turned_into_a_guess(monkeypatch):
 
     monkeypatch.setattr("kazma_core.x_api.subject_choice._model_call", cancel)
     with pytest.raises(asyncio.CancelledError):
-        await reply.choose_account_route("I am visiting Doha.", "كم يوم يكفي؟", _cfg(), SimpleNamespace())
+        await reply._choose_account_route("I am visiting Doha.", "كم يوم يكفي؟", _cfg(), SimpleNamespace())

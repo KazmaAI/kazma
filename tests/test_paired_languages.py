@@ -2398,6 +2398,9 @@ DECLARED: dict[str, str] = {
     M + "x_api/_text/regexp/valid_gtld.py": "a vendored list of internet top-level domains",
     M + "x_api/reply_style.py": "strong-language words of both languages in one pattern",
     M + "x_api/subject_policy.py": "the Arabic article rule for matching a subject's name",
+    M + "x_api/subject_choice.py": "one leading Arabic clitic and the ة/ه fold, the same orthography as the "
+                                   "article rule, so a hidden name asks the model instead of guessing; English "
+                                   "names use the word lists; tests/test_x_subject_choice.py",
     "kazma-skills/kazma_skills/native/arabic_bilingual_nlp/tools.py": "a bilingual NLP skill: Hijri dates written in Arabic",
     "kazma-skills/kazma_skills/native/email_manager/analyze.py": "the product's Arabic name in a prompt",
     "kazma-ui/kazma_ui/hitl_answerers.py": "the bell's line for a card waiting for the person, and the "

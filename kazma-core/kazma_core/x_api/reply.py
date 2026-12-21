@@ -1580,7 +1580,7 @@ def _account_route(parent: str, question: str, cfg: ReplyConfig, account: Any) -
     return certain_or_hold(parent, question, cfg, account)
 
 
-async def choose_account_route(parent: str, question: str, cfg: ReplyConfig, account: Any) -> tuple[Any, tuple[Subject, ...]]:
+async def _choose_account_route(parent: str, question: str, cfg: ReplyConfig, account: Any) -> tuple[Any, tuple[Subject, ...]]:
     """Lists when they are certain; one structured model call when they are not."""
     from kazma_core.x_api.subject_choice import choose
 
@@ -1713,7 +1713,7 @@ async def _handle_summon_claimed(
     account = await asyncio.to_thread(get_x_config)
     ours = getattr(account, "verified_username", "")
     question = _without_handle(summon_text or parent_text, ours)
-    routed, subjects = await choose_account_route(parent_text, question, cfg, account)
+    routed, subjects = await _choose_account_route(parent_text, question, cfg, account)
     conflict_ids = ()
     if unrestricted and routed.state == "hold":
         conflict_ids = tuple(hit["subject_id"] for hit in routed.candidates)
@@ -2146,7 +2146,7 @@ async def _preview_checked(
             )
         subjects = (found,)
     else:
-        routed, subjects = await choose_account_route(parent_text, question, cfg, account)
+        routed, subjects = await _choose_account_route(parent_text, question, cfg, account)
         if routed.state == "hold":
             return SummonResult(False, "needs_review", reason=routed.reason, routing=routed.to_dict())
         if not subjects:
