@@ -451,7 +451,7 @@ _PROCESS_SUBJECTS = frozenset("""
 stance prompt instruction instructions guideline guidelines reply replies draft drafts
 الموقف التعليمات الرد الردود المسودة
 """.split())
-_REVIEW_VERBS = frozenset("اراجع نراجع تراجع يراجع مراجعة".split())
+_REVIEW_VERBS = frozenset("اراجع نراجع تراجع يراجع مراجعة review reviews reviewed reviewing".split())
 _SETTINGS_WORDS = frozenset("الاعدادات اعدادات بالاعدادات".split())
 
 
@@ -461,7 +461,7 @@ def _reply_process(phrase: str) -> bool:
     said = set(words)
     about = bool(said & _REPLY_TOKENS)
     joined = " ".join(words)
-    if "داخليا" in said and about and (said & _REVIEW_VERBS):
+    if ("داخليا" in said or "internally" in said) and about and (said & _REVIEW_VERBS):
         return True
     if "internal review" in joined and (
             about or "i run an internal review" in joined or "we run an internal review" in joined):

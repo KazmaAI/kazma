@@ -75,6 +75,23 @@ def test_an_ordinary_sentence_is_not_process_speech(text):
     assert voice_issue(text, objective_subject()) is False
 
 
+@pytest.mark.parametrize("text", [
+    "I review every reply internally before posting.",
+    "نراجع كل رد داخليا قبل النشر.",
+])
+def test_an_internal_review_of_a_reply_is_process_speech(text):
+    assert voice_issue(text, CARD) is True
+
+
+@pytest.mark.parametrize("text", [
+    "I store the tea internally.",
+    "خزّن المستشفى الدواء داخليا.",
+])
+def test_internally_about_something_else_is_not_process_speech(text):
+    assert voice_issue(text, CARD) is False
+    assert voice_issue(text, objective_subject()) is False
+
+
 def test_fifteen_own_sentences_are_process_speech_only_about_replies():
     assert len(OWN_PROCESS) + len(OWN_ORDINARY) == 15
     assert len(OWN_PROCESS) == 8 and len(OWN_ORDINARY) == 7
