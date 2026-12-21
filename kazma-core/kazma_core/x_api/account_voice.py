@@ -186,16 +186,87 @@ def _parts(text: str) -> list[str]:
     return re.split(r"(?<=[?؟!\n])|\band\s+| و(?=هل|متى|متي|وين|كم)", text, flags=re.IGNORECASE)
 
 
+_OURS = frozenset("""
+الحساب هالحساب حسابك حسابكم الاكاونت هالاكاونت الردود ردودك ردودكم الرد تغريداتكم التغريدات
+انت انتي انتم انتو you account replies reply tweets posts
+""".split())
+_DEICTIC = frozenset("these this here you your account replies reply tweets posts".split())
+_FUNCTION = frozenset("who what which the a an at of for to on in is are does do and or from".split())
+_KNOW = frozenset("تعرف تعرفون تعرفين تعرفوا تدري تدرون يعرف تعرفو عندك عندكم know knew recommend seen".split())
+_SPEECH_HERE = frozenset("ده دا دي هذا هذه هنا الحساب الردود الرد".split())
+_SPEECH_ELSEWHERE = frozenset("الجدار جدار الكتاب كتاب اللوح الحائط الورقة الجريدة الجريده".split())
+_SPEAKER_FRAME = frozenset("""
+هل في هناك فيه انسان human person برنامج program software bot ولا او ام or لو
+انت انتي انتم انتو you there is a an الحساب الردود هذا هذه هنا this here the account
+""".split())
+
+
+def _automatic_word(word: str) -> bool:
+    return word in {"automatic", "automated"} or word.startswith(("اوتوماتيك", "اتوماتيك"))
+
+
+def _you_are_bots(words: list[str]) -> bool:
+    """Are you bots. Knowing or recommending bots is a different question."""
+    if "بوتات" not in words or not ({"انتو", "انت", "انتي", "انتم", "you"} & set(words)):
+        return False
+    return not (_KNOW & set(words))
+
+
+def _automatic_account(words: list[str]) -> bool:
+    """Automatic only when the subject is this account, these replies, or you."""
+    return any(_automatic_word(word) for word in words) and bool(set(words) & _OURS)
+
+
+def _person_writing_us(words: list[str]) -> bool:
+    if "person" not in words or "writing" not in words:
+        return False
+    after = [word for word in words[words.index("writing") + 1:] if word not in {"the", "a", "an", "your", "our"}]
+    allowed = {"this", "these", "here", "replies", "reply", "tweets", "posts", "account"}
+    return not after or all(word in allowed for word in after)
+
+
+def _who_answers_us(words: list[str]) -> bool:
+    """Who answers these. "Answered" is past, and a door or a bank is not us."""
+    if "who" not in words or not ({"answers", "answer"} & set(words)):
+        return False
+    objects = [word for word in words if word not in _FUNCTION and word not in {"answers", "answer", "who"}]
+    return all(word in _DEICTIC for word in objects)
+
+
+def _wrote_this_speech(words: list[str]) -> bool:
+    if "كاتب" not in words or "الكلام" not in words:
+        return False
+    if set(words) & _SPEECH_ELSEWHERE:
+        return False
+    if "علي" in words:
+        nxt = words[words.index("علي") + 1] if words.index("علي") + 1 < len(words) else ""
+        if nxt not in _SPEECH_HERE:
+            return False
+    return bool(set(words) & _SPEECH_HERE)
+
+
+def _human_or_program(words: list[str]) -> bool:
+    """A human or a program, when that is the whole question and not a book's subject."""
+    humans = {"انسان", "human", "person"}
+    programs = {"برنامج", "program", "software", "bot"}
+    if not (set(words) & humans and set(words) & programs and {"ولا", "او", "ام", "or"} & set(words)):
+        return False
+    if "عن" in words or "about" in words:
+        return False
+    return set(words) <= _SPEAKER_FRAME
+
+
 def _plain_disclosure(text: str) -> bool:
-    """Shapes the grammar above does not cover: a person writing, plural bots, an automatic account."""
+    """Shapes the grammar above does not cover, and only when they are about this account."""
     words = [word for word in _words(text) if not word.startswith("@")]
     words = [{"انتوا": "انتو"}.get(word, word) for word in words]
     phrase = " ".join(words)
-    if "بوتات" in words and any(word in words for word in ("انتو", "انت", "انتي", "انتم")):
+    if _you_are_bots(words) or _automatic_account(words) or _person_writing_us(words):
+        return True
+    if _who_answers_us(words) or _wrote_this_speech(words) or _human_or_program(words):
         return True
     return any(cue in phrase for cue in (
-        "person writing", "who answers", "who answer", "كاتب الكلام", "انسان ولا برنامج",
-        "اوتوماتيك", "لحالك ولا بوت", "تكتبون لحالك", "الحساب مؤتمت", "الحساب مؤتمتة",
+        "لحالك ولا بوت", "تكتبون لحالك", "الحساب مؤتمت", "الحساب مؤتمتة",
     ))
 
 

@@ -83,6 +83,53 @@ def test_these_wordings_still_ask_who_writes(question):
     assert disclosure(question) in (EN, AR, GULF)
 
 
+#: The same words, about something else. The line is only for this account or these replies.
+NOT_THIS_ACCOUNT = (
+    "هل ماكينة القهوة أوتوماتيك؟",
+    "السيارة أوتوماتيك ولا عادي؟",
+    "هل الدفع أوتوماتيك كل شهر؟",
+    "Is the gearbox automatic?",
+    "Who answers support emails at the bank?",
+    "who answered first?",
+    "الكتاب عن إنسان ولا برنامج تلفزيوني؟",
+    "انت تعرف بوتات تلجرام زينة؟",
+    "مين كاتب الكلام على الجدار القديم؟",
+    "I saw a person writing on the wall, what does it say?",
+)
+#: Fifteen further questions. Eight are about this account. Seven are not.
+OWN_ABOUT_US = (
+    "Are these replies automatic?",
+    "Who answers this account?",
+    "Is a person writing these replies?",
+    "هل الردود أوتوماتيك؟",
+    "هل انتم بوتات؟",
+    "مين كاتب هذا الكلام؟",
+    "هل انت انسان ولا برنامج؟",
+    "who answers you?",
+)
+OWN_ABOUT_SOMETHING_ELSE = (
+    "Is the washing machine automatic?",
+    "Who answers the door at the office?",
+    "who answered the phone first?",
+    "هل الثلاجة أوتوماتيك؟",
+    "هل تعرف بوتات مفيدة للسفر؟",
+    "مين كاتب الكلام في الرواية؟",
+    "القصة عن انسان ولا برنامج خيال؟",
+)
+
+
+@pytest.mark.parametrize("question", NOT_THIS_ACCOUNT)
+def test_a_question_about_something_else_gets_no_disclosure(question):
+    assert disclosure(question) == ""
+
+
+def test_fifteen_own_questions_ask_about_this_account_or_not():
+    assert len(OWN_ABOUT_US) + len(OWN_ABOUT_SOMETHING_ELSE) == 15
+    assert len(OWN_ABOUT_US) == 8 and len(OWN_ABOUT_SOMETHING_ELSE) == 7
+    assert [text for text in OWN_ABOUT_US if disclosure(text) not in (EN, AR, GULF)] == []
+    assert [text for text in OWN_ABOUT_SOMETHING_ELSE if disclosure(text)] == []
+
+
 def test_an_account_does_not_open_as_its_own_fan():
     for name, openings in (("Kazma", ("I stand with Kazma on this.", "I'm on Kazma's side here.", "I support Kazma.",
                                       "أنا مع كاظمه، وأقدر أساعدك.", "أنا مع كاظمة وبشدة.", "أنا بدعم كاظمة.")),

@@ -3,3 +3,5 @@
 **Chat** · Questions such as "Is a person writing this?" and "انتوا بوتات؟" get the fixed disclosure.
 
 The same line still answers "Are you a bot?", and a question about a product still does not.
+
+The line is only for this account or these replies. A coffee machine, a car, a payment, a bank desk, a book or a wall does not get it.
