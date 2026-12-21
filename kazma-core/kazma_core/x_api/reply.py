@@ -1166,6 +1166,21 @@ def _needs_account_facts(question: str, draft: str, name: str) -> bool:
                 or commercial.intersection(asked))
 
 
+_FIGURES = frozenset({
+    "dollar", "dollars", "usd", "eur", "price", "cost", "fee",
+    "دولار", "دولارا", "دولارات", "ريال", "دينار", "سعر", "السعر",
+    "guarantee", "guaranteed", "warranty", "مجاني", "مجانا", "نضمن", "ضمان",
+    "based", "مقرنا", "مقر",
+})
+
+
+def _states_a_figure(draft: str) -> bool:
+    """A price, a place or a promise. It has to be a whole sentence in the notes."""
+    from kazma_core.x_api.consent import _words
+
+    return bool(set(_words(draft)) & _FIGURES)
+
+
 def _direct_evidence(draft: str, notes: str) -> bool:
     """Match full statements so that 'not free' cannot substantiate 'free'."""
     def statements(value):
@@ -1202,11 +1217,17 @@ async def _account_supported(draft: str, notes: str, *, question: str = "", name
         result = json.loads(response.content)
         quotes = result["quotes"]
         personal = _needs_account_facts(question, draft, name)
+        figure = _states_a_figure(draft)
         if result["kind"] == "none":
-            return not personal and quotes == []
+            if quotes != []:
+                return False
+            if figure:
+                return _direct_evidence(draft, notes)
+            return not personal
         return (result["kind"] == "supported" and isinstance(quotes, list) and bool(quotes)
                 and all(isinstance(q, str) and q.strip() and q in notes for q in quotes)
-                and (not personal or _direct_evidence(draft, notes)))
+                and (not personal or _direct_evidence(draft, notes))
+                and (not figure or _direct_evidence(draft, notes)))
     except (LLMError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
         logger.warning("[x-reply] account fact check unavailable")
         return False
