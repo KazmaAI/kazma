@@ -252,6 +252,16 @@ def is_kazma(target: str) -> bool:
     return name in {"kazma", "كاظمه", "kazma ai", "kazmaai", "كازما"}
 
 
+def disclosure_text(text: str) -> str:
+    """The approved disclosure line *text* is, ignoring punctuation and format marks."""
+    import unicodedata
+
+    cleaned = "".join(ch for ch in (text or "") if unicodedata.category(ch) != "Cf")
+    cleaned = cleaned.strip().rstrip(".,!?;:،؛؟…\"'“”")
+    cleaned = " ".join(cleaned.split())
+    return cleaned if cleaned in LINES else ""
+
+
 def voice_instruction(target: str, voice: str) -> str:
     if is_kazma(target):
         return ("Speak as Kazma in the feminine first person singular. Your Arabic name is كاظمه. "

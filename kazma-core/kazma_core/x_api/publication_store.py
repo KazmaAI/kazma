@@ -314,13 +314,13 @@ class _PublicationStore:
     def duplicate_post(self, text: str, other_than: str = "") -> dict[str, str]:
         """The earlier post with the text of this reply. The approved answer to
         who runs the account is the same for everybody who asks."""
-        from kazma_core.x_api.account_voice import LINES
+        from kazma_core.x_api.account_voice import LINES, disclosure_text
         from kazma_core.x_api.config import get_x_config
         from kazma_core.x_api.ledger import text_hash
         from kazma_core.x_api.ownership import x_tenant_id
 
         cfg = get_x_config()
-        if not getattr(cfg, "account_id", "") or text in LINES:
+        if not getattr(cfg, "account_id", "") or text in LINES or disclosure_text(text):
             return {}
         with self._connection() as conn:
             row = self._duplicate(conn, x_tenant_id(), cfg.account_id, text_hash(text),
@@ -338,14 +338,15 @@ class _PublicationStore:
                 reply_limits: dict[str, int] | None = None,
                 _conn: sqlite3.Connection | None = None) -> dict[str, Any]:
         """Validate commitments and create an operation in one write transaction."""
-        from kazma_core.x_api.account_voice import LINES
+        from kazma_core.x_api.account_voice import disclosure_text
         from kazma_core.x_api.ledger import text_hash
 
         if not all((tenant_id, account_id, credential_revision, idempotency_key)) or len(idempotency_key) > 300:
             raise ValueError("Publication requires tenant, account, credentials and a bounded intent key.")
         if kind not in ("post", "delete", "repost") or state not in ("scheduled", "awaiting_approval") or not math.isfinite(due_at):
             raise ValueError("Invalid publication kind, state or due time.")
-        digest, content_hash = payload_hash(text, reply_to_id, kind), text_hash(text)
+        line = disclosure_text(text)
+        digest, content_hash = payload_hash(text, reply_to_id, kind), text_hash(line or text)
         now = time.time()
         if _conn is not None and not _conn.in_transaction:
             raise ValueError("Compound reservation requires an active write transaction.")
@@ -390,9 +391,9 @@ class _PublicationStore:
                 self._quota(conn, tenant_id=tenant_id, account_id=account_id, due_at=due_at,
                             max_day=max_day, max_month=max_month)
             if kind == "post":
-                if text.strip() in LINES and not reply_to_id.strip():
+                if line and not reply_to_id.strip():
                     raise PublicationPolicyError("Duplicate protection: the account disclosure requires a reply target.")
-                repeats = bool(reply_to_id) and text in LINES
+                repeats = bool(reply_to_id) and bool(line)
                 if repeats and origin == "reply" and not (metadata or {}).get("approval_actor"):
                     from kazma_core.x_api.account_voice import SAME_ANSWER_A_DAY
                     from kazma_core.x_api.governance import REASONS
