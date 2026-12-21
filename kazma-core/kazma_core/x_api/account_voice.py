@@ -186,9 +186,22 @@ def _parts(text: str) -> list[str]:
     return re.split(r"(?<=[?؟!\n])|\band\s+| و(?=هل|متى|متي|وين|كم)", text, flags=re.IGNORECASE)
 
 
+def _plain_disclosure(text: str) -> bool:
+    """Shapes the grammar above does not cover: a person writing, plural bots, an automatic account."""
+    words = [word for word in _words(text) if not word.startswith("@")]
+    words = [{"انتوا": "انتو"}.get(word, word) for word in words]
+    phrase = " ".join(words)
+    if "بوتات" in words and any(word in words for word in ("انتو", "انت", "انتي", "انتم")):
+        return True
+    return any(cue in phrase for cue in (
+        "person writing", "who answers", "who answer", "كاتب الكلام", "انسان ولا برنامج",
+        "اوتوماتيك", "لحالك ولا بوت", "تكتبون لحالك", "الحساب مؤتمت", "الحساب مؤتمتة",
+    ))
+
+
 def _automation_question(text: str) -> bool:
     """Whether *text* asks who or what writes for the account, rather than about a product it offers."""
-    return any(_asks_who_writes(part) for part in _parts(text))
+    return any(_asks_who_writes(part) or _plain_disclosure(part) for part in _parts(text))
 
 
 def disclosure(text: str) -> str:

@@ -74,6 +74,15 @@ def test_instructions_are_refused_and_everyday_words_are_not(target):
     assert [text for text in EVERYDAY if voice_issue(text, card)] == []
 
 
+@pytest.mark.parametrize("question", [
+    "Is a person writing this?", "who answers these?", "مين اللي كاتب الكلام ده؟",
+    "هل في إنسان ولا برنامج؟", "انتوا بوتات؟", "الردود دي أوتوماتيك؟",
+    "تكتبون لحالك ولا بوت؟", "هل الحساب مؤتمت؟",
+])
+def test_these_wordings_still_ask_who_writes(question):
+    assert disclosure(question) in (EN, AR, GULF)
+
+
 def test_an_account_does_not_open_as_its_own_fan():
     for name, openings in (("Kazma", ("I stand with Kazma on this.", "I'm on Kazma's side here.", "I support Kazma.",
                                       "أنا مع كاظمه، وأقدر أساعدك.", "أنا مع كاظمة وبشدة.", "أنا بدعم كاظمة.")),
