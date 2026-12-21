@@ -67,6 +67,17 @@ def test_a_thin_stroke_under_gray_is_not_blank_paper():
         _verify_print(source, copy, 0)
 
 
+def test_reordered_outlines():
+    with fitz.open() as first, fitz.open() as second:
+        for doc, titles in ((first, ("Alpha", "Beta")), (second, ("Beta", "Alpha"))):
+            doc.new_page()
+            doc.set_toc([[1, title, 1] for title in titles])
+        _verify_print(first, second, 0)
+        second.set_toc([[1, "Beta", 1], [1, "Other", 1]])
+        with pytest.raises(WorkerError):
+            _verify_print(first, second, 0)
+
+
 def test_reordered_links():
     with fitz.open() as first, fitz.open() as second:
         for doc, order in ((first, (1, 2)), (second, (2, 1))):

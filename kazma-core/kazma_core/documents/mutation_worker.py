@@ -262,13 +262,28 @@ def _check_destination(original: Any, old: dict, new: dict, margin: float, index
         check_position(old["page"], "to")
 
 
+def _outline_key(entry: list) -> tuple:
+    """Title and destination, not the order the file happened to store them."""
+    dest = entry[3] if len(entry) > 3 and isinstance(entry[3], dict) else {}
+    point = dest.get("to") or ()
+    where = tuple(round(float(value), 2) for value in point) if isinstance(point, (list, tuple)) else ()
+    return (str(entry[1]), int(entry[0]), dest.get("kind"), dest.get("uri") or "",
+            dest.get("page", entry[2] if len(entry) > 2 else None), where)
+
+
+def _outlines(doc: Any) -> list:
+    return sorted(doc.get_toc(False), key=_outline_key)
+
+
 def _verify_print(original: Any, printed: Any, margin: float) -> None:
     if len(original) != len(printed):
         raise WorkerError("invalid_output", "PDF page count changed")
-    if (original.get_toc() != printed.get_toc() or original.get_page_labels() != printed.get_page_labels()
+    outlines = _outlines(original), _outlines(printed)
+    if ([_outline_key(item) for item in outlines[0]] != [_outline_key(item) for item in outlines[1]]
+            or original.get_page_labels() != printed.get_page_labels()
             or original.metadata.get("title") != printed.metadata.get("title")):
         raise WorkerError("invalid_output", "PDF title, bookmarks or labels changed")
-    for old, new in zip(original.get_toc(False), printed.get_toc(False), strict=True):
+    for old, new in zip(outlines[0], outlines[1], strict=True):
         _check_destination(original, old[3], new[3], margin)
     for i, page in enumerate(printed):
         source = original[i]
