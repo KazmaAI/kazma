@@ -1766,7 +1766,31 @@ def _without_handle(text: str, handle: str) -> str:
 
 #: Courtesy openers. They ask about the account only together with a real
 #: account question, never by themselves: "do you have any tips" is not one.
-_LOOSE_ACCOUNT = ("do you have", "how are you", "where do you")
+#: Arabic لديكم and عندك are the same opener. عندكم stays a direct phrase.
+_LOOSE_ACCOUNT = ("do you have", "how are you", "where do you", "عندك", "لديك", "لديكم", "لديكن")
+#: What the rest of a courtesy opener has to name: a store, the hours, a price or the work.
+_WORK = frozenset("""
+store stores shop shops branch branches outlet outlets hours price prices priced
+stock website address location sell sells offer offers service services
+product products charge charges cost costs fee fees open opens
+محل محلات متجر متاجر دكان فرع فروع مخزون عنوان خدمات منتجات
+تبيع تبيعون نبيع
+""".split())
+_WORK_STEMS = ("سعر", "اسعار", "ساعات", "دوام")
+
+
+def _about_the_work(words: list[str]) -> bool:
+    """True when the words name a store, the hours, a price or the work."""
+    return any(word in _WORK or word.startswith(_WORK_STEMS) for word in words)
+
+
+def _courtesy_about_the_work(sentence: str) -> bool:
+    """A courtesy opener whose rest is about the account, in either language."""
+    for phrase in _LOOSE_ACCOUNT:
+        marker = f" {phrase} "
+        if marker in sentence and _about_the_work(sentence.split(marker, 1)[1].split()):
+            return True
+    return False
 
 
 def _asks_about_account(text: str, *, specific: bool = False, loose: bool = True) -> bool:
@@ -1796,7 +1820,7 @@ def _asks_about_account(text: str, *, specific: bool = False, loose: bool = True
     )
     if not loose:
         phrases = tuple(phrase for phrase in phrases if phrase not in _LOOSE_ACCOUNT)
-    return any(f" {phrase} " in sentence for phrase in phrases)
+    return any(f" {phrase} " in sentence for phrase in phrases) or _courtesy_about_the_work(sentence)
 
 
 def _account_route(parent: str, question: str, cfg: ReplyConfig, account: Any) -> tuple[Any, tuple[Subject, ...]]:
