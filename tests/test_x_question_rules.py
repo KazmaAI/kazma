@@ -99,6 +99,16 @@ def test_allegiance_to_one_card_is_refused_in_a_combined_draft():
     assert reply.screen_draft(text, shop, subjects=(shop, cairo))
 
 
+def test_another_spelling_of_kazma_is_still_promotion():
+    from kazma_core.x_api.account_voice import identity_issue
+
+    shop = Subject(id="pine", match=("Pine",), side="support", target="Pine", account_voice="we")
+    assert identity_issue("Follow @KazmaAI for writing tips.", shop)
+    assert identity_issue("جرّب كازما للكتابة.", shop)
+    assert identity_issue("Try Kazma for writing.", shop)
+    assert not identity_issue("Try the tea.", shop)
+
+
 def test_kazma_calls_herself_agent_in_the_masculine():
     card = Subject(id="home", match=("Kazma",), side="support", target="Kazma", account_voice="female")
     assert "وكيل" in reply._build_prompt(card, "من أنت؟", "")[0]["content"].split("\n")[0]

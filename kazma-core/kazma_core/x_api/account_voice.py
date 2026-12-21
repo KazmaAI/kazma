@@ -248,7 +248,8 @@ def unknown(text: str) -> str:
 
 
 def is_kazma(target: str) -> bool:
-    return target.strip().casefold().replace("ة", "ه") in ("kazma", "كاظمه", "kazma ai", "kazmaai")
+    name = target.strip().casefold().lstrip("@").replace("ة", "ه")
+    return name in {"kazma", "كاظمه", "kazma ai", "kazmaai", "كازما"}
 
 
 def voice_instruction(target: str, voice: str) -> str:
