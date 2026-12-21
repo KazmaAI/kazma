@@ -198,6 +198,7 @@ _SPEECH_ELSEWHERE = frozenset("الجدار جدار الكتاب كتاب ال�
 _SPEAKER_FRAME = frozenset("""
 هل في هناك فيه انسان human person برنامج program software bot ولا او ام or لو
 انت انتي انتم انتو you there is a an الحساب الردود هذا هذه هنا this here the account
+يرد علي
 """.split())
 
 
@@ -251,6 +252,32 @@ def _wrote_this_speech(words: list[str]) -> bool:
     return bool(set(words) & _SPEECH_HERE)
 
 
+def _who_is_typing(words: list[str]) -> bool:
+    """Who is typing this. Typing a report is a different page."""
+    if "who" not in words or "typing" not in words:
+        return False
+    objects = [word for word in words if word not in _FUNCTION and word not in {"who", "typing"}]
+    return bool(objects) and all(word in _DEICTIC for word in objects)
+
+
+def _replies_from_a_robot(words: list[str]) -> bool:
+    """These replies are from a robot. A factory robot is not these replies."""
+    replies = {"الردود", "ردود", "ردودك", "ردودكم", "replies", "tweets"}
+    robots = {"روبوت", "بوت", "robot", "bot"}
+    if "من" not in words and "from" not in words:
+        return False
+    marker = "من" if "من" in words else "from"
+    at = words.index(marker)
+    return bool(at) and words[at - 1] in replies and any(word in robots for word in words[at + 1:at + 3])
+
+
+def _who_writes_tweets(words: list[str]) -> bool:
+    """Who writes these tweets. A novel is not these tweets."""
+    tweets = {"التغريدات", "تغريدات", "تغريداتكم", "tweets"}
+    writers = {"يكتب", "تكتب", "تكتبون", "writes", "writing"}
+    return bool({"من", "منو", "مين", "who"} & set(words) and writers & set(words) and tweets & set(words))
+
+
 def _human_or_program(words: list[str]) -> bool:
     """A human or a program, when that is the whole question and not a book's subject."""
     humans = {"انسان", "human", "person"}
@@ -270,6 +297,8 @@ def _plain_disclosure(text: str) -> bool:
     if _you_are_bots(words) or _automatic_account(words, text) or _person_writing_us(words):
         return True
     if _who_answers_us(words) or _wrote_this_speech(words) or _human_or_program(words):
+        return True
+    if _who_is_typing(words) or _replies_from_a_robot(words) or _who_writes_tweets(words):
         return True
     return any(cue in phrase for cue in (
         "لحالك ولا بوت", "تكتبون لحالك", "الحساب مؤتمت", "الحساب مؤتمتة",

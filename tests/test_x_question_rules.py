@@ -101,6 +101,26 @@ def test_automatically_about_something_else_gets_no_line(question):
     assert disclosure(question) == ""
 
 
+@pytest.mark.parametrize("question", [
+    "Who is typing this?",
+    "هل هذه الردود من روبوت؟",
+    "من يكتب هذه التغريدات؟",
+    "هل يرد عليّ إنسان أم برنامج؟",
+])
+def test_these_who_writes_questions_get_the_line(question):
+    assert disclosure(question) in (EN, AR, GULF)
+
+
+@pytest.mark.parametrize("question", [
+    "Who is typing the annual report?",
+    "هل روبوت المصنع سريع؟",
+    "من يكتب الرواية؟",
+    "الكتاب عن إنسان أم برنامج؟",
+])
+def test_the_same_words_about_something_else_get_no_line(question):
+    assert disclosure(question) == ""
+
+
 #: The same words, about something else. The line is only for this account or these replies.
 NOT_THIS_ACCOUNT = (
     "هل ماكينة القهوة أوتوماتيك؟",
