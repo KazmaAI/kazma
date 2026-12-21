@@ -83,6 +83,24 @@ def test_these_wordings_still_ask_who_writes(question):
     assert disclosure(question) in (EN, AR, GULF)
 
 
+@pytest.mark.parametrize("question", [
+    "Do you reply automatically?",
+    "هل الحساب يرد تلقائيا؟",
+    "هل الرد آلي؟",
+])
+def test_automatically_about_this_account_gets_the_line(question):
+    assert disclosure(question) in (EN, AR, GULF)
+
+
+@pytest.mark.parametrize("question", [
+    "The door closes automatically.",
+    "هل الباب يغلق تلقائيا؟",
+    "هل المحرك آلي؟",
+])
+def test_automatically_about_something_else_gets_no_line(question):
+    assert disclosure(question) == ""
+
+
 #: The same words, about something else. The line is only for this account or these replies.
 NOT_THIS_ACCOUNT = (
     "هل ماكينة القهوة أوتوماتيك؟",

@@ -202,7 +202,8 @@ _SPEAKER_FRAME = frozenset("""
 
 
 def _automatic_word(word: str) -> bool:
-    return word in {"automatic", "automated"} or word.startswith(("اوتوماتيك", "اتوماتيك"))
+    return (word.startswith("automatic") or word == "automated"
+            or word.startswith(("اوتوماتيك", "اتوماتيك", "تلقائي")))
 
 
 def _you_are_bots(words: list[str]) -> bool:
@@ -212,8 +213,13 @@ def _you_are_bots(words: list[str]) -> bool:
     return not (_KNOW & set(words))
 
 
-def _automatic_account(words: list[str]) -> bool:
-    """Automatic only when the subject is this account, these replies, or you."""
+def _automatic_account(words: list[str], text: str = "") -> bool:
+    """Automatic only when the subject is this account, these replies, or you.
+
+    Folded, آلي is the preposition إلى, so the check stays on the original text.
+    """
+    if "آلي" in text and bool(set(words) & _OURS):
+        return True
     return any(_automatic_word(word) for word in words) and bool(set(words) & _OURS)
 
 
@@ -261,7 +267,7 @@ def _plain_disclosure(text: str) -> bool:
     words = [word for word in _words(text) if not word.startswith("@")]
     words = [{"انتوا": "انتو"}.get(word, word) for word in words]
     phrase = " ".join(words)
-    if _you_are_bots(words) or _automatic_account(words) or _person_writing_us(words):
+    if _you_are_bots(words) or _automatic_account(words, text) or _person_writing_us(words):
         return True
     if _who_answers_us(words) or _wrote_this_speech(words) or _human_or_program(words):
         return True
