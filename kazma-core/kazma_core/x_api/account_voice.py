@@ -328,7 +328,9 @@ def disclosure_text(text: str) -> str:
     import unicodedata
 
     cleaned = "".join(ch for ch in (text or "") if unicodedata.category(ch) != "Cf")
-    cleaned = cleaned.strip().rstrip(".,!?;:،؛؟…\"'“”")
+    cleaned = cleaned.strip()
+    while cleaned and unicodedata.category(cleaned[-1]).startswith("P"):
+        cleaned = cleaned[:-1].rstrip()
     cleaned = " ".join(cleaned.split())
     return cleaned if cleaned in LINES else ""
 
