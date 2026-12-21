@@ -167,3 +167,10 @@ def test_fifteen_own_sentences_split_figures_from_ordinary_words():
     assert len(OWN_FIGURES) == 8 and len(OWN_ORDINARY) == 7
     assert [text for text in OWN_FIGURES if not reply._states_a_figure(text)] == []
     assert [text for text in OWN_ORDINARY if reply._states_a_figure(text, "Tea?")] == []
+
+
+@pytest.mark.parametrize("draft", ["بمائة دينار.", "السعر مائه ريال.", "ليرة واحدة."])
+def test_a_number_word_the_fold_changes_is_still_a_figure(draft):
+    from kazma_core.x_api.reply import _states_a_figure
+
+    assert _states_a_figure(draft)

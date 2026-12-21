@@ -319,8 +319,10 @@ def unknown(text: str) -> str:
 
 
 def is_kazma(target: str) -> bool:
+    from kazma_core.product_knowledge import ARABIC_NAME_FORBIDDEN
+
     name = target.strip().casefold().lstrip("@").replace("ة", "ه")
-    return name in {"kazma", "كاظمه", "kazma ai", "kazmaai", "كازما"}
+    return name in {"kazma", "كاظمه", "kazma ai", "kazmaai", ARABIC_NAME_FORBIDDEN}
 
 
 def disclosure_text(text: str) -> str:

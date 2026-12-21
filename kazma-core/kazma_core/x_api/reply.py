@@ -1178,9 +1178,9 @@ _FIGURES = frozenset({
 _NUMBER_WORDS = frozenset("""
 one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen
 nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand
-واحد واحدة اثنين اثنان اثنتان اثنتين ثلاثه ثلاثة اربعه اربعة خمسه خمسة سته ستة سبعه سبعة ثمانيه ثمانية تسعه تسعة
+واحد واحدة واحده اثنين اثنان اثنتان اثنتين ثلاثه ثلاثة اربعه اربعة خمسه خمسة سته ستة سبعه سبعة ثمانيه ثمانية تسعه تسعة
 عشره عشرة عشرون ثلاثون اربعون خمسون ستون سبعون ثمانون تسعون عشرين ثلاثين اربعين خمسين ستين سبعين ثمانين تسعين
-مية مئه مئة مائه ميه الف
+مية مئه مئة مائه مايه ميه الف
 """.split())
 _HOUR_WORDS = frozenset("one two three four five six seven eight nine ten eleven twelve".split())
 _HOUR_ORDINALS = frozenset("""
