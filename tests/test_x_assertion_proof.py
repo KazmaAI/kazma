@@ -69,3 +69,101 @@ async def test_short_claims(monkeypatch, question, bad, kind, quotes):
     monkeypatch.setattr(reply, "draft_reply", AsyncMock(return_value=bad))
     assert await reply._fitting_draft(280, subject=shop, parent_text=question,
                                       knowledge_notes="Lima. We sell tea.") == unknown(question)
+
+
+#: A price, discount, "free" or opening time the notes do not state. The judge
+#: says the draft claims nothing. Signs, codes, percents, Arabic abbreviations
+#: and inflections, Arabic-Indic digits, amounts in words, and a bare number
+#: answering a price or hours question are the same class.
+INVENTED = (
+    ("How much is the tea?", "That is $85."),
+    ("How much is the tea?", "It costs 85 KD."),
+    ("كم الشاي؟", "بـ 85 ريالا"),
+    ("كم؟", "85 د.ك."),
+    ("Any discount?", "It is 20% off."),
+    ("Tea?", "It's free."),
+    ("Tea?", "Open at 9 am."),
+    ("الشاي؟", "يفتح الساعة 9."),
+    ("How much?", "85."),
+    ("كم؟", "٨٥"),
+    ("When do you open?", "9"),
+    ("متى تفتحون؟", "9"),
+    ("كم الشاي؟", "خمسة دنانير."),
+    ("How much is the tea?", "eighty five dinars."),
+    ("Tea?", "ببلاش."),
+    ("هل يوجد خصم؟", "خصم ٢٠٪"),
+    ("كم السعر؟", "بـ ٨٥ ريالا"),
+)
+#: Not that class: a year about something else, a bare number that does not
+#: answer price or hours, and the idiom "feel free".
+NOT_A_FIGURE = (
+    ("Can you date the event?", "In 1961."),
+    ("متى تأسس المتحف؟", "في عام 1961."),
+    ("Tell me a story.", "85."),
+    ("كم سنة عمر الكويت؟", "1961."),
+    ("When was the city founded?", "The city was founded in 1961."),
+    ("Tea?", "Feel free to ask."),
+)
+#: Fifteen further sentences. Eight state a figure. Seven do not.
+OWN_FIGURES = (
+    "It is €40.",
+    "Pay 12 GBP.",
+    "That will be ninety riyals.",
+    "Opens 9:30 to 5.",
+    "عشرون يورو.",
+    "خصم خمسة بالمئة.",
+    "التوصيل ببلاش اليوم.",
+    "٨٥ د.ب.",
+)
+OWN_ORDINARY = (
+    "The museum opened in 1961.",
+    "Feel free to ask a guide.",
+    "I read twenty pages.",
+    "The model number is 85.",
+    "الكتاب صدر سنة 1961.",
+    "خذ يومين إجازة.",
+    "قابلت د. محمد سنة 1961.",
+)
+
+
+def _none(monkeypatch, verdict='{"kind":"none","quotes":[]}'):
+    monkeypatch.setattr(reply, "x_chat", AsyncMock(return_value=SimpleNamespace(content=verdict)))
+
+
+@pytest.mark.parametrize("verdict", ['{"kind":"none","quotes":[]}', '{"kind":"supported","quotes":["Lima"]}'])
+@pytest.mark.parametrize("question,bad", INVENTED)
+async def test_an_invented_price_discount_free_or_hour_needs_the_notes(monkeypatch, verdict, question, bad):
+    shop = Subject(id="pine", match=("Pine",), target="Pine", account_voice="we")
+    _none(monkeypatch, verdict)
+    monkeypatch.setattr(reply, "draft_reply", AsyncMock(return_value=bad))
+    assert await reply._fitting_draft(280, subject=shop, parent_text=question,
+                                      knowledge_notes="A tea shop in Lima.") == unknown(question)
+
+
+@pytest.mark.parametrize("question,sentence", [
+    ("How much is the tea?", "That is $85."),
+    ("كم الشاي؟", "بـ 85 ريالا."),
+])
+async def test_a_figure_that_is_written_in_the_notes_stands(monkeypatch, question, sentence):
+    shop = Subject(id="pine", match=("Pine",), target="Pine", account_voice="we")
+    _none(monkeypatch)
+    monkeypatch.setattr(reply, "draft_reply", AsyncMock(return_value=sentence))
+    notes = "A tea shop in Lima. " + sentence
+    assert await reply._fitting_draft(280, subject=shop, parent_text=question, knowledge_notes=notes) == sentence
+
+
+@pytest.mark.parametrize("verdict", ['{"kind":"none","quotes":[]}', '{"kind":"supported","quotes":["Lima"]}'])
+@pytest.mark.parametrize("question,answer", NOT_A_FIGURE)
+async def test_a_year_or_an_idiom_is_not_an_account_figure(monkeypatch, verdict, question, answer):
+    shop = Subject(id="pine", match=("Pine",), target="Pine", account_voice="we")
+    _none(monkeypatch, verdict)
+    monkeypatch.setattr(reply, "draft_reply", AsyncMock(return_value=answer))
+    assert await reply._fitting_draft(280, subject=shop, parent_text=question,
+                                      knowledge_notes="A tea shop in Lima.") == answer
+
+
+def test_fifteen_own_sentences_split_figures_from_ordinary_words():
+    assert len(OWN_FIGURES) + len(OWN_ORDINARY) == 15
+    assert len(OWN_FIGURES) == 8 and len(OWN_ORDINARY) == 7
+    assert [text for text in OWN_FIGURES if not reply._states_a_figure(text)] == []
+    assert [text for text in OWN_ORDINARY if reply._states_a_figure(text, "Tea?")] == []
