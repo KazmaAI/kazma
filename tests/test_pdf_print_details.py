@@ -47,6 +47,47 @@ def test_lossy_scan(tmp_path):
         _optimize(path, out, 2, 150, 0)
 
 
+@pytest.mark.parametrize("level", [247, 230, 200])
+def test_ink_painted_lighter_than_it_was_is_refused(level):
+    with fitz.open() as source, fitz.open() as copy:
+        page = source.new_page()
+        page.draw_line((5, 10), (25, 10), width=0.25, color=(0, 0, 0))
+        copy.insert_pdf(source)
+        fill = level / 255
+        copy[0].draw_rect(fitz.Rect(4, 8, 28, 14), fill=(fill, fill, fill), color=None)
+        with pytest.raises(WorkerError, match="ink disappeared"):
+            _verify_print(source, copy, 0)
+
+
+def test_a_gray_stroke_that_was_already_gray_stays():
+    with fitz.open() as source, fitz.open() as copy:
+        page = source.new_page()
+        page.draw_line((5, 10), (25, 10), width=0.6, color=(230 / 255, 230 / 255, 230 / 255))
+        page.draw_rect(fitz.Rect(40, 40, 180, 120), fill=(186 / 255, 186 / 255, 186 / 255), color=None)
+        copy.insert_pdf(source)
+        _verify_print(source, copy, 0)
+
+
+def test_a_good_optimized_copy_keeps_pictures_gray_type_and_thin_lines(tmp_path):
+    path, out = tmp_path / "page.pdf", tmp_path / "smaller.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page(width=450, height=620)
+        blocks = bytearray()
+        for y in range(80):
+            shade = 40 if y < 40 else 210
+            blocks.extend(bytes((shade, 30, 20)) * 120)
+        page.insert_image(fitz.Rect(36, 36, 240, 200), pixmap=fitz.Pixmap(fitz.csRGB, 120, 80, bytes(blocks), False))
+        gray = fitz.Pixmap(fitz.csGRAY, 80, 60, bytes([186]) * 4800, False)
+        page.insert_image(fitz.Rect(260, 36, 400, 160), pixmap=gray)
+        page.insert_htmlbox(fitz.Rect(36, 220, 400, 280), "دُ سؤال رفيع", css="* {font-size: 12pt}")
+        page.draw_line((36, 320), (300, 320), width=0.25, color=(0, 0, 0))
+        doc.save(path)
+    _optimize(path, out, 2, 200, 7)
+    with fitz.open(path) as before, fitz.open(out) as after:
+        assert before[0].get_text() == after[0].get_text()
+        assert len(after[0].get_image_info()) == len(before[0].get_image_info()) == 2
+
+
 @pytest.mark.parametrize("width", [0.25, 0.6])
 def test_near_white_ink_is_refused(width):
     with fitz.open() as source, fitz.open() as copy:
@@ -58,13 +99,14 @@ def test_near_white_ink_is_refused(width):
             _verify_print(source, copy, 0)
 
 
-def test_a_thin_stroke_under_gray_is_not_blank_paper():
+def test_a_thin_stroke_covered_with_gray_is_ink_loss():
     with fitz.open() as source, fitz.open() as copy:
         page = source.new_page()
         page.draw_line((5, 10), (25, 10), width=0.25, color=(0, 0, 0))
         copy.insert_pdf(source)
         copy[0].draw_rect(fitz.Rect(4, 8, 28, 14), fill=(230 / 255, 230 / 255, 230 / 255), color=None)
-        _verify_print(source, copy, 0)
+        with pytest.raises(WorkerError, match="ink disappeared"):
+            _verify_print(source, copy, 0)
 
 
 def test_reordered_outlines():

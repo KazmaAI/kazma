@@ -213,7 +213,14 @@ def _verify_picture(source: Any, page: Any, margin: float) -> None:
 
 
 def _verify_ink(source: Any, page: Any, fit: float) -> None:
-    """Look for ink erased to paper, allowing a pixel of rasterisation drift."""
+    """Look for ink lifted off the page, allowing a pixel of rasterisation drift.
+
+    Compare with the ink that was there. Paper is 248 and above: a neighborhood
+    that turned to paper while darker ink sat there is loss. So is a neighborhood
+    that stayed under that line but is far lighter than the ink it covered, which
+    is a black stroke painted 247 or 200. A recompressed picture in the print
+    sample lightens a neighborhood by at most 16, so a gap of 64 is the loss.
+    """
     import pymupdf as fitz
     from PIL import Image, ImageChops, ImageFilter
 
@@ -232,12 +239,13 @@ def _verify_ink(source: Any, page: Any, fit: float) -> None:
     before.paste(ink, offset)
     if before == after:
         return
-    # Only compare areas that became blank. Texture loss inside photographs
-    # is handled by the colour comparison above.
-    # 248 and above is paper. A thin stroke painted RGB 250 never moved the tile mean.
-    blank = after.point([0] * 248 + [255] * 8).filter(ImageFilter.MinFilter(5))
-    lost = ImageChops.subtract(blank, before)
-    if lost.getextrema()[1] > 16:
+    # The darkest pixel nearby. A mark that moved by a pixel is still there.
+    # Texture loss inside photographs is handled by the colour comparison above.
+    nearby = after.filter(ImageFilter.MinFilter(5))
+    blank = nearby.point([0] * 248 + [255] * 8)
+    if ImageChops.subtract(blank, before).getextrema()[1] > 16:
+        raise WorkerError("invalid_output", "Rendered PDF ink disappeared")
+    if ImageChops.subtract(nearby, before).getextrema()[1] > 64:
         raise WorkerError("invalid_output", "Rendered PDF ink disappeared")
 
 

@@ -2,4 +2,4 @@
 
 **Documents** · A thin black stroke painted RGB 250 no longer passes the print check.
 
-Pixels at 248 and above are blank. The same thin stroke under gray 230 is not treated as erased paper.
+The check compares the page with the ink that was there. Painting a black stroke to 247 or 200 is loss, and so is covering it with gray 230. A recompressed picture, a gray page, anti-aliased type and a thin line that is still there still pass.
