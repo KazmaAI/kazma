@@ -87,3 +87,31 @@ def test_the_bell_hears_what_was_read(client):
     bad = client.post("/api/alerts/read", json={"ids": "everything"})
     assert bad.status_code == 400 and bad.json()["code"] == "invalid_ids"
     assert listed()["RAM high"] is False
+
+
+def test_dismiss_one_crawl_keeps_history_and_other_readers(client, monkeypatch):
+    from kazma_core.observability import notification_reads as reads
+    from kazma_core.web_acquire import crawl_jobs, monitor
+
+    jobs = [{"job_id": job, "kind": "site", "library_id": "docs", "updated_at": n, "status": "failed"}
+            for n, job in enumerate(("first:one", "second"))]
+    monkeypatch.setattr(crawl_jobs, "inspect_jobs", lambda **kw: jobs)
+    monkeypatch.setattr(crawl_jobs, "projection", lambda job_id, **kw: {**jobs[0], "phase": "error"})
+    monkeypatch.setattr(monitor, "recent_alerts", lambda language: [
+        {"subsystem": "Acquisition", "callback_id": "link:/knowledge?job=" + job, "id": job}
+        for job in ("first%3Aone", "second")])
+
+    def visible():
+        return {row["id"] for row in client.get("/api/alerts/recent").json()}
+
+    def history():
+        return {row["job_id"]: row.get("dismissed", False) for row in client.get("/api/kb/jobs").json()["jobs"]}
+
+    assert visible() == {"first%3Aone", "second"}
+    key = client.get("/api/kb/jobs/first:one").json()["job"]["dismiss_id"]
+    assert client.post("/api/alerts/read", json={"ids": [key]}).json()["read"] == 1
+    assert visible() == {"second"}
+    assert history() == {"first:one": True, "second": False}
+    monkeypatch.setattr(reads, "bell_reader", lambda: "another")
+    assert visible() == {"first%3Aone", "second"}
+    assert history() == {"first:one": False, "second": False}

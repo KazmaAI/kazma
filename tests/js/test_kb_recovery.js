@@ -229,3 +229,22 @@ test('no dead counter: the page shows no pruned pages', () => {
   assert.doesNotMatch(source, /prun/i);
   assert.doesNotMatch(template, /prun/i);
 });
+
+test('a dismissal hides only the completed run, never its successor', async () => {
+  const rows = [{job_id:'first', status:'failed', dismissed:true}];
+  const {page, timers} = setup(async (url, options) => {
+    if (url === '/api/alerts/read') {
+      assert.deepEqual(JSON.parse(options.body), {ids:['mark']});
+      return {json:async () => ({ok:true,read:1})};
+    }
+    return {json:async () => ({ok:true, jobs:rows})};
+  });
+  page.activeJob = {job_id:'first', phase:'error', dismiss_id:'mark'};
+  await page.dismissCrawl();
+  assert.equal(page.activeJob, null);
+  await page.restoreCrawl();
+  assert.equal(timers.size, 0);
+  rows.unshift({job_id:'second', status:'failed'});
+  await page.restoreCrawl();
+  assert.equal(page._activeJobId, 'second');
+});

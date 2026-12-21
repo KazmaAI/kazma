@@ -396,3 +396,11 @@ def test_a_reply_windows_own_code_page_cannot_read_is_read_whole():
     assert code == 1
     assert "refused" in out
     assert not sd._apply_succeeded(code, out)
+
+
+@pytest.mark.parametrize("bad", [None, 2, [], {}, _issue(textRange="line"), _issue(key=[]), _issue(rule=2)])
+@pytest.mark.parametrize("command", ["check", "restore"])
+def test_malformed_issue_reports_no_counts(world, capsys, bad, command):
+    assert sd.main([command], fetch=lambda: [_issue(), bad], decisions_path=world[1]) == 2
+    captured = capsys.readouterr()
+    assert not captured.out and "could not be read" in captured.err

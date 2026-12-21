@@ -66,14 +66,19 @@ def _unread() -> JSONResponse:
 
 
 def create_settle_card_router() -> APIRouter:
+    from kazma_ui.thread_locks import thread_busy, thread_mutation
+
     router = APIRouter()
 
     @router.get("/api/chat/threads/{thread_id}/unknown-outcomes")
     async def unknown_outcomes(thread_id: str) -> JSONResponse:
         if (denied := await require_thread_owned(thread_id)) is not None:
             return denied
+        if thread_busy(thread_id):
+            return JSONResponse({"ok": False, "error": "turn_running"}, status_code=409)
         try:
-            card = await asyncio.to_thread(_card, thread_id)
+            async with thread_mutation(thread_id):
+                card = await asyncio.to_thread(_card, thread_id)
         except (*store_errors(), LookupError):
             logger.warning("[settle] a chat's unknown outcomes could not be read", exc_info=True)
             return _unread()
@@ -92,8 +97,11 @@ def create_settle_card_router() -> APIRouter:
             return invalid_json_response()
         if (denied := await require_thread_owned(thread_id)) is not None:
             return denied
+        if thread_busy(thread_id):
+            return JSONResponse({"ok": False, "error": "turn_running"}, status_code=409)
         try:
-            taken = await asyncio.to_thread(_settle, thread_id, body.get("receipts"), str(body.get("answer") or ""))
+            async with thread_mutation(thread_id):
+                taken = await asyncio.to_thread(_settle, thread_id, body.get("receipts"), str(body.get("answer") or ""))
         except RepeatUnread:
             return _unread()
         if not taken:

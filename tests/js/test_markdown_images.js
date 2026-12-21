@@ -116,8 +116,8 @@ global.kazmaSpaceUrl = (url) => url + (url.indexOf("?") < 0 ? "?" : "&") + "spac
 const pic = mdRender("![sunset](" + FILE + ")");
 assert("a chat picture's image names the space",
   pic.indexOf('<img src="' + FILE + '?space=team" alt="sunset" loading="lazy" class="md-img">') >= 0, pic);
-assert("the picture opens full size in a new tab, at the same named address",
-  /<a class="md-img-open" href="\/api\/chat\/files\/att_[0-9a-f]{32}\?space=team" target="_blank" rel="noopener" aria-label="[^"]+"><img /.test(pic), pic);
+assert("the dialog opener keeps the new-tab fallback at the same named address",
+  /<a class="md-img-open" href="\/api\/chat\/files\/att_[0-9a-f]{32}\?space=team" target="_blank" rel="noopener" aria-label="View picture"><img /.test(pic), pic);
 assert("the picture has a Download button that names the space and asks for an attachment",
   pic.indexOf('class="btn btn-icon btn-sm md-file-download" href="' + FILE + '?download=1&amp;space=team" download') >= 0, pic);
 assert("the Download button has a name", /md-file-download"[^>]*aria-label="Download sunset"[^>]*title="Download"/.test(pic), pic);
@@ -146,14 +146,14 @@ assert("an off-site image is still a link, never told the space",
 // The words come from the catalog, in the page's language.
 global.kazmaT = (key, fallback, vars) => {
   const ar = { "chat.file_download": "تنزيل", "chat.file_download_named": "تنزيل {name}",
-    "chat.file_open_full": "فتح الصورة بحجمها الكامل في علامة تبويب جديدة" }[key];
+    "common.view_picture": "عرض الصورة" }[key];
   let text = ar || fallback;
   for (const k in vars || {}) text = text.split("{" + k + "}").join(String(vars[k]));
   return text;
 };
 const arPic = mdRender("![غروب](" + FILE + ")");
 assert("Arabic: the Download button's name", arPic.indexOf('aria-label="تنزيل غروب"') >= 0 && arPic.indexOf('title="تنزيل"') >= 0, arPic);
-assert("Arabic: the full-size link's name", arPic.indexOf('aria-label="فتح الصورة بحجمها الكامل في علامة تبويب جديدة"') >= 0, arPic);
+assert("Arabic: the picture opener name", arPic.indexOf('aria-label="عرض الصورة"') >= 0, arPic);
 delete global.kazmaT;
 
 // Spaces off, or no space script: the address is exactly as before.

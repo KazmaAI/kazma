@@ -2497,7 +2497,7 @@
               <template x-for="link in links" :key="link.platform + ':' + link.user_id">
                 <div class="account-list-row" :data-chat-link="link.platform + ':' + link.user_id">
                   <span class="account-list-name" translate="no" x-text="link.label || link.platform"></span>
-                  <span class="account-list-mono" translate="no"><bdi dir="ltr" x-text="link.user_id"></bdi></span>
+                  <details class="technical-reference"><summary>{{ t('common.technical_reference') }}</summary><bdi class="account-list-mono" translate="no" dir="ltr" x-text="link.user_id"></bdi></details>
                   <span class="account-list-meta" x-text="linkedAt(link)"></span>
                   <span class="account-list-actions"><button type="button" class="btn btn-ghost btn-sm" :disabled="busy" :data-chat-unlink="link.platform + ':' + link.user_id" @click="unlink(link)">{{ t('chat_links.unlink') }}</button></span>
                 </div>
@@ -2704,8 +2704,8 @@
             </div>
             {{ list_retry('tenants', 'settings.tenants_load_failed', 'loadTenants') }}
             <ul x-show="tenantsLoaded" x-cloak style="margin:0;padding-inline-start:18px;color:var(--text-secondary);font-size:0.85rem;">
-              <template x-for="t in tenants" :key="t.id">
-                <li translate="no"><strong x-text="t.id"></strong> — <span x-text="t.name"></span></li>
+              <template x-for="tenant in tenants" :key="tenant.id">
+                <li><strong translate="no" dir="auto" x-text="tenant.name || t('common.unnamed_item')"></strong><details class="technical-reference"><summary>{{ t('common.technical_reference') }}</summary><code translate="no" x-text="tenant.id"></code></details></li>
               </template>
             </ul>
         </div>
@@ -4100,7 +4100,7 @@
                 <template x-for="adv in pkgAdvisories" :key="adv.package + ':' + adv.id">
                     <li class="pkg-advisory">
                         <div><strong><bdi translate="no" dir="ltr" x-text="adv.package + ' ' + adv.version"></bdi></strong>
-                            · <bdi translate="no" dir="ltr" x-text="adv.id"></bdi></div>
+                            </div><details class="technical-reference"><summary>{{ t('common.technical_reference') }}</summary><bdi translate="no" dir="ltr" x-text="adv.id"></bdi></details>
                         <div class="pkg-muted" translate="no" dir="auto" x-show="adv.summary" x-cloak x-text="adv.summary"></div>
                         <div class="pkg-advisory-state" x-text="adv.state"></div>
                         <div class="pkg-muted pkg-advisory-meanwhile" x-show="adv.meanwhile" x-cloak x-text="adv.meanwhile"></div>

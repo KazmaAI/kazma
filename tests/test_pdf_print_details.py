@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+import pymupdf as fitz
+import pytest
+from kazma_core.documents.mutation_worker import WorkerError, _optimize, _verify_print
+
+
+@pytest.mark.parametrize("detail", ["stroke", "stamp", "vowel", "corner"])
+def test_small_ink(detail):
+    with fitz.open() as source, fitz.open() as copy:
+        page = source.new_page()
+        box = fitz.Rect(4, 4, 26, 26)
+        if detail == "stroke":
+            page.draw_line((5, 10), (25, 10), width=.25)
+        elif detail == "stamp":
+            page.draw_circle((14, 14), 7, width=.6, color=(.9, .9, .9))
+        elif detail == "corner":
+            pix = fitz.Pixmap(fitz.csRGB, 4, 4, bytes([130, 130, 130])*16, False)
+            page.insert_image(fitz.Rect(5, 5, 6, 6), pixmap=pix)
+        else:
+            page.insert_htmlbox(fitz.Rect(4, 4, 140, 60), "دُ", css="* {font-size: 9pt}")
+            glyph = next(c for b in page.get_text("rawdict")["blocks"] for line in b["lines"]
+                         for span in line["spans"] for c in span["chars"] if c["c"] == "ُ")
+            box = fitz.Rect(glyph["bbox"])
+            box.x0 -= 2
+            box.x1 += 2
+            box.y1 = glyph["origin"][1] - 2
+        copy.insert_pdf(source)
+        _verify_print(source, copy, 0)
+        copy[0].draw_rect(box, fill=(1, 1, 1), color=None)
+        assert copy[0].get_text() == source[0].get_text()
+        with pytest.raises(WorkerError, match="Rendered"):
+            _verify_print(source, copy, 0)
+
+
+def test_lossy_scan(tmp_path):
+    path = tmp_path / "dots.pdf"
+    out = tmp_path / "copy.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page(width=432, height=216)
+        pix = fitz.Pixmap(fitz.csGRAY, 2400, 1200, bytes([255])*2880000, False)
+        for n in range(1, 6):
+            pix.set_pixel(300*n, 170*n, (150,))
+        page.insert_image(page.rect, pixmap=pix)
+        doc.save(path)
+    with pytest.raises(WorkerError, match="Rendered"):
+        _optimize(path, out, 2, 150, 0)
+
+
+def test_reordered_links():
+    with fitz.open() as first, fitz.open() as second:
+        for doc, order in ((first, (1, 2)), (second, (2, 1))):
+            page = doc.new_page()
+            for i in order:
+                page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(12, 40*i, 60, 40*i+15),
+                                  "uri": f"https://example.org/{i}"})
+        del page
+        assert [len(doc[0].get_links()) for doc in (first, second)] == [2, 2]
+        _verify_print(first, second, 0)
+        page = second[0]
+        link = page.get_links()[0]
+        link["from"] += (35, 0, 35, 0)
+        page.update_link(link)
+        with pytest.raises(WorkerError):
+            _verify_print(first, second, 0)

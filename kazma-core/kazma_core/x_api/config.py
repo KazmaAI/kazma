@@ -78,6 +78,7 @@ class XConfig:
     restore_paused: bool = False
     audience: str = "unknown"
     verified_username: str = ""
+    profile_text: str = ""
     #: X says this account has X Premium, so it may write past 280 characters.
     long_posts: bool = False
 
@@ -213,6 +214,7 @@ def get_x_config() -> XConfig:
 
     return XConfig(
         long_posts=subscription not in ("", "none"),
+        profile_text=str(account.get("description") or "")[:500] if account_id else "",
         verified_username=username if username.isascii() and username.replace("_", "a").isalnum() and len(username) <= 15 else "",
         audience="protected" if protected is True else "public" if protected is False else "unknown",
         restore_paused=restore_paused(),

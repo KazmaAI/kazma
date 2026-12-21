@@ -54,6 +54,12 @@ function xDatasetPage() {
         throw new Error(this.t('invalid_response').replace('{status}', String(response.status)));
       }
       if (!response.ok || !data.ok) {
+        const invalid = /^Case (\d+): (.+)$/.exec(data.error || '');
+        if (invalid) {
+          const reason = invalid[2].includes('summon identity') ? this.t('missing_summon')
+            : invalid[2].includes('recipient facts') ? this.t('bad_recipient') : invalid[2];
+          throw new Error(this.t('case_error').replace('{n}', invalid[1]).replace('{why}', reason));
+        }
         throw new Error(window.kazmaErrorText(data, this.t('invalid_response').replace('{status}', String(response.status))));
       }
       return data.dataset;
@@ -110,11 +116,17 @@ function xDatasetPage() {
       finally { this.busy = false; }
     },
     async importFile(event) {
-      const file = event.target.files && event.target.files[0];
-      if (!file) return;
+      const files = Array.from(event.target.files || []);
+      if (!files.length) return;
+      const file = files[0];
       try {
-        if (file.size > 2000000) throw new Error(this.t('file_large'));
-        const doc = JSON.parse(await file.text());
+        if (files.reduce((sum, part) => sum + part.size, 0) > 2000000) throw new Error(this.t('file_large'));
+        const docs = await Promise.all(files.map(async part => JSON.parse(await part.text())));
+        if (docs.some(part => !Array.isArray(part?.cases))) throw new Error(this.t('cases_required'));
+        if (docs.some(part => part.fingerprint !== docs[0].fingerprint || part.evaluated_at !== docs[0].evaluated_at)) {
+          throw new Error(this.t('different_reports'));
+        }
+        const doc = {...docs[0], cases: docs.flatMap(part => part.cases)};
         if (!this.name.trim()) this.name = file.name.replace(/\.json$/i, '').slice(0, 120);
         await this.create(doc);
       } catch (e) { this.error = String(e.message || e); }

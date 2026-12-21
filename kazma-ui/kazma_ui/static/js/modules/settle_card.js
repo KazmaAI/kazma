@@ -70,11 +70,11 @@
   function bodyHtml(card) {
     var items = (card && card.items) || [];
     var html = '<p class="confirm-message">' + esc(tx('chat.settle_body',
-      'Kazma does not know whether these happened. Check each where it was sent, then choose: “It went out” (it stands as done), or “Skip” (you have seen it and decided; Kazma still asks before that tool runs again). Either answer lets the chat be moved or forked.')) +
+      'Check each action where it was sent. Choose “It went out” to confirm it or “Skip” to leave it out. After a skip, Kazma asks before repeating it in this chat. The receipts stay here when you move or fork the chat.')) +
       '</p><ul>';
     items.forEach(function (i) {
       html += '<li dir="auto" data-settle-item="' + esc(i.receipt) + '">' +
-        esc(tx('chat.settle_item', '{tool} at {when}', { tool: isolate(i.tool), when: isolate(when(i)) })) + '</li>';
+        esc(tx('chat.settle_item', '{tool} at {when}', { tool: isolate(tx('chat.step.' + String(i.tool).toLowerCase(), i.tool)), when: isolate(when(i)) })) + '</li>';
     });
     html += '</ul>';
     var only = onlyText(card);
@@ -100,6 +100,8 @@
 
   /** Why an answer was not taken, in the page's language. */
   function errorText(code) {
+    if (code === 'limited') return tx('chat.settle_limited', 'Too many attempts. Wait a moment and try again.');
+    if (code === 'turn_running') return tx('chat.settle_busy', 'The action is still running. Wait for it to finish and try again.');
     if (code === 'not_yours') {
       return tx('chat.settle_err_not_yours', 'Not settled: only the person who asked for it, or an owner of this space, can settle it.');
     }
@@ -122,17 +124,17 @@
   async function offer(threadId, opts) {
     var toast = (opts && opts.toast) || function () {};
     var card = await window.kazmaGetJson(url(threadId), { unwatched: true });
-    if (!card || !card.ok) { toast(errorText('unread'), 'error'); return false; }
+    if (!card || !card.ok) { toast(errorText(card && (card.status === 429 ? 'limited' : card.error)), 'error'); return false; }
     if (!(card.items || []).length) { toast(errorText('gone'), 'info'); return false; }
     var said = await choose(card);
     if (!said) return false;
     try {
       await window.kazmaSave(url(threadId), { method: 'POST', body: { receipts: receiptsOf(card), answer: said } });
     } catch (e) {
-      toast(errorText(e && e.body && e.body.error), 'error');
+      toast(errorText(e?.status === 429 ? 'limited' : e?.body?.error), 'error');
       return false;
     }
-    toast(tx('chat.settle_done', 'Settled. The chat can be moved or forked now.'), 'success');
+    toast(tx('chat.settle_done', 'Answer saved. Try moving or forking the chat again.'), 'success');
     return true;
   }
 

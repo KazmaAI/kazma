@@ -530,3 +530,60 @@ def test_another_thread_gets_re_itself_and_is_not_counted():
     # The engine's steps are the measured thread's alone: the other thread's
     # run of 400 letters (about 240,000 steps) is not in them.
     assert (with_thread.regex, with_thread.patterns) == (alone.regex, alone.patterns), (alone, with_thread)
+
+
+def test_work_profile_isolated_from_automatic_gc():
+    import gc
+
+    from tests._regex_work import work_detail
+
+    states = []
+
+    def probe(text):
+        states.append(gc.isenabled())
+        return len(text)
+
+    before = gc.isenabled()
+    try:
+        gc.enable()
+        work_detail(probe, "example")
+        assert states == [False]
+        assert gc.isenabled()
+        gc.disable()
+        work_detail(probe, "example")
+        assert not gc.isenabled()
+    finally:
+        if before:
+            gc.enable()
+        else:
+            gc.disable()
+
+
+def test_an_unrelated_thread_cannot_inflate_the_sample():
+    import threading
+
+    from tests._regex_work import work_detail
+
+    start, end = threading.Event(), threading.Event()
+
+    def unrelated():
+        pass
+
+    def noise():
+        start.wait()
+        for _ in range(5000):
+            unrelated()
+        end.set()
+
+    def sample():
+        start.set()
+        assert end.wait(5)
+
+    worker = threading.Thread(target=noise)
+    worker.start()
+    try:
+        assert work_detail(sample).calls < 500
+    finally:
+        start.set()
+        worker.join(5)
+        assert not worker.is_alive()

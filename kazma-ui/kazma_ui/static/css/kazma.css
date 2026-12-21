@@ -1443,6 +1443,25 @@ html.col-resizing .main-content { transition: none; }
   min-height: 44px;
 }
 .account-list-row:last-child { border-bottom: none; }
+
+/* The member form has two labelled selects and a button. Reserve the
+   dropdown's intrinsic width instead of using the account action column. */
+#people-shared-spaces .account-list-row:has(> [data-space-add]) {
+  grid-template-columns: max-content minmax(0, 1fr) max-content minmax(max-content, .5fr) max-content;
+}
+#people-shared-spaces .account-list-row > .form-label { margin-block-end: 0; }
+@container settings-form (max-width: 42rem) {
+  #people-shared-spaces .account-list-row:has(> [data-space-add]) {
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+  #people-shared-spaces [data-space-add] { grid-column: 2; }
+}
+@container settings-form (max-width: 26rem) {
+  #people-shared-spaces .account-list-row:has(> [data-space-add]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #people-shared-spaces [data-space-add] { grid-column: 1; }
+}
 /* Features per person (Spaces S2-11): the person's name, then a switch per feature. */
 .people-features-row {
   display: flex;
@@ -2090,6 +2109,29 @@ html.col-resizing .main-content { transition: none; }
 .form-textarea::placeholder,
 .form-control::placeholder { color: var(--text-muted); }
 .form-textarea { resize: vertical; min-height: 80px; }
+
+/* Size to the current value on input, paste, initial load and form reset.
+   Preserve the editor and chat composer's own limits. */
+@supports (field-sizing: content) {
+  textarea:is(.form-textarea, .form-input, #ide-fallback):not(#chat-input) {
+    field-sizing: content;
+    height: auto;
+    max-block-size: max(12rem, 60dvh);
+    overflow-y: auto;
+  }
+  #ide-editor-wrap:has(> #ide-fallback:not([style*="display: none"])) {
+    overflow-y: auto;
+  }
+  textarea.form-input { min-block-size: 2lh; }
+  textarea.form-textarea[rows="6"] { min-block-size: 6lh; }
+  textarea.form-textarea[rows="8"] { min-block-size: 8lh; }
+  #ide-editor-wrap textarea#ide-fallback {
+    min-block-size: 420px;
+    max-block-size: max(420px, 75dvh);
+  }
+}
+.technical-reference summary { cursor: pointer; font-size: .8rem; color: var(--text-secondary); }
+.technical-reference { overflow-wrap: anywhere; min-width: 0; }
 .form-select { cursor: pointer; }
 .form-range { width: 100%; accent-color: var(--accent); }
 .form-hint,
@@ -9801,6 +9843,13 @@ html[data-person-colours="on"] .message-assistant > .message-content > .message-
 .xr-sheet .xr-group[open] { padding-block-end:14px; }
 .xr-sheet .xr-group[open] > summary { border-bottom:1px solid var(--border-subtle); margin-bottom:14px; }
 
+.xr-sheet :is(.xr-account,.xr-libraries) { margin-block:16px; padding:16px; border:1px solid var(--border-subtle); border-radius:10px; }
+.xr-sheet .xr-libraries legend { padding-inline:6px; font-weight:600; }
+.xr-sheet .xr-account .form-group:last-child { margin-block-end:0; }
+.xr-sheet .xr-account textarea { min-height:6.5rem; field-sizing:content; }
+.xr-sheet .xr-account .btn { width:auto; align-self:start; justify-self:start; }
+.xr-sheet .xr-proposal { display:grid; gap:12px; margin-block-start:12px; padding:14px 16px; border-radius:8px; background:var(--accent-subtle); }
+.xr-sheet .xr-proposal p { margin:0; line-height:1.7; }
 .xr-sheet .xr-pacing { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr)); gap:16px; }
 .xr-sheet .xr-guide-link { font-size:.82rem; margin-top:12px; color:var(--text-secondary); cursor:pointer; }
 .xr-sheet .xr-apply { display:flex; gap:12px; flex-wrap:wrap; align-items:center; border-block-start:1px solid var(--border-subtle); padding-top:16px; margin-top:20px; }

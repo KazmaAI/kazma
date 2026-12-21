@@ -451,7 +451,7 @@ def owner_in_use(owner: Any) -> bool:
 
     try:
         process = psutil.Process(pid)
-        if not process_start.is_start_of(process, started, owner.get("stamp")):
+        if process_start.start_verdict(process, started, owner.get("stamp")) is False:
             return False  # the pid was reused: the run that marked it is gone
         return process.is_running() and process.status() != psutil.STATUS_ZOMBIE
     except psutil.NoSuchProcess:

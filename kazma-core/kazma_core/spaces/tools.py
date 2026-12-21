@@ -180,7 +180,7 @@ SPACE = frozenset({
     "memory_merge_entities", "memory_purge_empty_entities", "memory_read", "memory_list", "memory_search",
     "memory_store",
     "ocr_document", "parse_document", "pdf_fill_form", "pdf_info", "pdf_merge",
-    "pdf_redact", "pdf_split", "plan_research_queries", "python_exec", "read_document",
+    "pdf_redact", "pdf_optimize", "pdf_split", "plan_research_queries", "python_exec", "read_document",
     "read_research_chunk", "research_readiness", "research_session_status",
     "run_research_pipeline", "run_status", "save_proposal", "schedule_task", "send_file",
     "spawn_agent", "spawn_agents", "sqlite_query", "start_deep_research",

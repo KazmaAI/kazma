@@ -101,7 +101,7 @@ def test_later_tuning_invalidates_a_previously_exported_report_in_its_own_space(
     with tenant_scope("one"):
         assert evaluate(data)["cases"] == 200
         store.create("Tuning", "tuning", actor="tester", document={"cases": [{
-            "id": "renamed", "summon": {"conversation_id": "9000"},
+            "id": "renamed", "summon": {"id": "7000", "conversation_id": "9000"},
             "context": {"source_id": "2000", "author_handle": "fixture", "text": "Fixture."}}]})
         with pytest.raises(ValueError, match="used for tuning"):
             evaluate(data)

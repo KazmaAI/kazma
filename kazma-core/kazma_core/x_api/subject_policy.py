@@ -67,7 +67,7 @@ def _card_fields(source: dict[str, Any], version: int, label: str, errors: list[
     """Bound text and list fields before checking relationships between cards."""
     card: dict[str, Any] = {}
     for key, limit in (("id", 80), ("target", 200), ("view", 4000), ("scope", 2000),
-                       ("register", 500), ("owner", 200), ("change_reason", 1000)):
+                       ("account_voice", 12), ("account_facts", 1000), ("register", 500), ("owner", 200), ("change_reason", 1000)):
         value = source.get(key, "")
         if not isinstance(value, str):
             errors.append(f"{label}: {key} must be text.")
@@ -211,6 +211,10 @@ def normalize_cards(raw: Any, *, reject_catchall: bool = False) -> tuple[list[di
             catchalls += 1
         if card is not None:
             cards.append(card)
+    if any(card["account_voice"] not in ("", "we", "female", "male") for card in cards):
+        errors.append("Invalid account voice.")
+    if sum(bool(card["account_voice"]) for card in cards) > 1:
+        errors.append("Only one subject can represent this account.")
     if catchalls > 1:
         errors.append("Only one catch-all is allowed; card order cannot choose a policy.")
     return cards, tuple(errors)

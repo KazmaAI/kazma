@@ -29,6 +29,13 @@ tools:
     category: document
     prompt_chain:
       - "ادمج ملفات PDF المتعددة في ملف واحد"
+  pdf_optimize:
+    arabic_name: "تصغير ملف PDF للطباعة"
+    description: >
+      Reduce PDF size and prepare for print while verifying text, pictures and pages.
+    category: document
+    prompt_chain:
+      - "صغّر ملف PDF وجهّزه للطباعة مع الحفاظ على النص والصور والصفحات"
   pdf_split:
     arabic_name: "تقسيم PDF"
     description: >

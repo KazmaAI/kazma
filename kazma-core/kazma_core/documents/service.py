@@ -431,6 +431,21 @@ class DocumentService:
         )
 
     @policy_operation
+    async def pdf_optimize(
+        self, path: str | Path, *, approved_path: str | Path, tenant_id: str, workspace_id: str,
+        actor_id: str, dpi: int = 180, margin_mm: float = 6, output_name: str | None = None,
+        export_dir: str | Path | None = None,
+    ) -> DocumentResult[Any]:
+        prepared = await run_cancellable(self._prepare_pdf_request,
+            (path,), (approved_path,), tenant_id, workspace_id, actor_id)
+        if isinstance(prepared, DocumentResult):
+            return prepared
+        sources, scope = prepared
+        return await run_cancellable(self.operations.pdf_operation, "pdf:optimize", sources,
+            scope=scope, output_name=output_name, export_dir=export_dir,
+            parameters={"dpi": dpi, "margin_mm": margin_mm})
+
+    @policy_operation
     async def pdf_split(
         self,
         path: str | Path,

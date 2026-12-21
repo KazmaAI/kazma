@@ -274,3 +274,13 @@ async def test_a_link_walk_stopped_at_the_page_cap_says_so(journal, tmp_path, mo
     view = crawl_jobs.projection("capped")
     assert len(view["pages"]) == 3 and view["acquisition"]["status"] == "completed"
     assert "page_cap" in view["notes"]
+
+
+def test_capped_frontier_has_no_remaining_work_after_deduplication():
+    from kazma_core.web_acquire import crawl_jobs
+    from kazma_core.stores.knowledge_ingest import crawl_verdict
+
+    for tail in (["seen"], ["seen", "next"]):
+        row = {"page_capped": True, "pages": [{"url": "seen"}]}
+        crawl_jobs._save_tail(row, tail)
+        assert ("page_cap" in crawl_verdict("completed", row)[1]) == ("next" in tail)

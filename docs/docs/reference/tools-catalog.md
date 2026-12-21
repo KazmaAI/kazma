@@ -63,7 +63,7 @@ description: Complete catalog of built-in agent tools and native skill tools
 | `spawn_agents` | delegation | safe/read | Spawn multiple sub-agents in parallel for independent tasks. Use this when you have 2-3 unrelated tasks that can run concurrently. Returns a list of results, one per task. |
 | `dispatch_swarm` | swarm | safe/read | Dispatch a research or analysis task to the Swarm engine. worker='auto' (the default) lets the swarm pick the registered worker best suited to the task, or start one from a template; name a worker only when the user asks for it. The task appears in the Swarm panel (/swarm) with full worker progress… |
 | `check_swarm_task` | swarm | safe/read | Wait for a dispatched Swarm task and return its result. Waits up to wait_seconds (default 60, at most 90) for the task to finish and returns the full result as soon as it does; if it is still running then, says so -- call again with the same id to keep waiting, or end your turn: a task started from… |
-| `python_exec` | code | **danger** | Execute Python code in a sandboxed subprocess. Returns the exit code, stdout and stderr. timeout: default 30 s, at most 120 s. Memory: 512 MB. Output past 4,000 characters is cut and marked &#91;truncated&#93;. The install's own Python packages are importable (no user site-packages); no network in the cont… |
+| `python_exec` | code | **danger** | The container cannot see host files or chat attachments. Use native document tools for those. Execute Python code in a sandboxed subprocess. Returns the exit code, stdout and stderr. timeout: default 30 s, at most 120 s. Memory: 512 MB. Output past 4,000 characters is cut and marked &#91;truncated&#93;. Th… |
 | `repository_metrics` | diagnostics | safe/read | Get fresh verified metrics for the installed Kazma source repository. Use FIRST for Kazma metrics posts, LOC/files/package/test-function counts; never substitute cached METRICS.md. Reuses the official generator without writes, shell interpreters or live pytest execution. Returns the verified runtim… |
 | `context_info` | diagnostics | safe/read | Show context window usage (token count, percentage, summarization threshold) plus the active workspace root, model, and provider. Use details=true for a per-role token breakdown. |
 | `read_my_chats` | utility | safe/read | List this person's chats in the current space (title, platform, last message time), or read one chat by title or id. Newest messages last. At most 200 messages and 60000 characters; the answer says when it was cut. Never another person's chat, another space's chat, a deleted chat, or a chat they ch… |
@@ -139,6 +139,7 @@ These modules implement or support tools (some registered at startup, some via s
 - `personality_cmd.py`
 - `read_url.py`
 - `repository_metrics.py`
+- `research_citations.py`
 - `research_eval.py`
 - `research_evidence.py`
 - `research_files.py`
@@ -199,6 +200,7 @@ These modules implement or support tools (some registered at startup, some via s
 | `document_redact` | document-platform | document | **danger** | Physically redact a list of terms from a processed PDF document by opaque document_id, creating a new independently-verified immutable artifact, saved under the data folder's documents (the path is returned, for send_file). Terms are never logged; mixed image/vector PDFs fail closed. |
 | `read_document` | document-processor | document | safe/read | TRANSIENT, PATH-BASED. Reads a file at a workspace path and returns text now; nothing is stored and no document_id exists afterwards. If the file should persist, be versioned, searchable, or referenced later, use document_import + document_read from the document-platform skill instead. Read runtime… |
 | `pdf_merge` | document-processor | document | safe/read | Merge workspace-approved PDFs in an isolated pypdf worker with file, aggregate-size, page, checksum, sniff, and round-trip bounds. |
+| `pdf_optimize` | document-processor | document | safe/read | Reduce PDF size and prepare for print while verifying text, pictures and pages. |
 | `pdf_split` | document-processor | document | safe/read | Extract a validated bounded page range in an isolated pypdf worker. |
 | `pdf_info` | document-processor | document | safe/read | Inspect PDF metadata, dimensions, and form fields in an isolated pypdf worker. |
 | `ocr_document` | document-processor | document | safe/read | OCR selected pages of a PDF or PNG/JPEG/TIFF/BMP/WebP image through the isolated DocumentService. Live readiness verifies the Tesseract binary, requested eng/ara language data, Pillow, and a one-page PDF rasterizer; unavailable components return an actionable error instead of a false claim. OCR tak… |

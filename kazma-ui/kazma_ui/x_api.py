@@ -544,9 +544,14 @@ async def x_generate(body: _XGenerateBody) -> JSONResponse:
                              "review_required": True, "subject_id": result.subject_id, "usage": result.usage,
                              "references": list(result.references)})
     except ReferenceUnreadable as exc:
-        # Names the reference file the owner set in Settings -> X, which
-        # validation_error would show as <redacted>.
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        from kazma_core.errors import redact_secrets, safe_error
+        from kazma_ui.i18n import current_language, t
+
+        message = t("x_studio.check_references", current_language())
+        if exc.document_name and exc.document_name.isprintable():
+            message += " · " + redact_secrets(exc.document_name)[:160]
+        return JSONResponse({"ok": False, "error": message,
+                             "ref": safe_error(exc).ref}, status_code=400)
     except (DraftFailed, ValueError) as exc:
         return JSONResponse({"ok": False, "error": validation_error(exc, max_chars=600)}, status_code=400)
     except Exception as exc:

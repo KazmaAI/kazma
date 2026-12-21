@@ -173,7 +173,7 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             page.locator("#xr-group-pace > summary").click()
             interval = page.locator("#xr-poll")
             previous = interval.input_value()
-            interval.fill("901")
+            interval.fill("15.5")
             page.evaluate("() => { void window.kazmaBeforeNavigate(); }")
             leave = page.locator(_DIALOG)
             leave.wait_for(state="visible")

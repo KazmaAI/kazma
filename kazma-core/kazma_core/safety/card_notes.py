@@ -63,6 +63,31 @@ __all__ = ["NOTE_TEXT", "REASON_CODES", "card_fields", "card_language", "forget_
 
 #: code -> {"en": ..., "ar": ...}. ``{host}`` / ``{items}`` are filled from the note.
 NOTE_TEXT: dict[str, dict[str, str]] = {
+    "no_task_approval": {
+        "en": "Task approval covers local work only. This action needs a separate decision.",
+        "ar": "تقتصر موافقة المهمة على العمل المحلي. يحتاج هذا الإجراء إلى موافقة منفصلة.",
+    },
+    "outside_file_task": {
+        "en": "This step is outside the file and destination you approved. It needs separate permission.",
+        "ar": "هذه الخطوة خارج نطاق الملف والوجهة المحددين. تحتاج إلى موافقة منفصلة.",
+    },
+    "file_task": {
+        "en": "File “{file}”. Request “{goal}”. Approve reading and processing this file with document tools, "
+              "saving results in Kazma Documents and returning those results here. Ends with this task, "
+              "your next request or after ten minutes.",
+        "ar": "الملف «{file}». الطلب «{goal}». تسمح الموافقة بقراءة هذا الملف ومعالجته بأدوات المستندات "
+              "وحفظ النتائج في مستندات كاظمه وإعادتها هنا. تنتهي بانتهاء المهمة أو بطلبك التالي أو بعد عشر دقائق.",
+    },
+    "print_limits": {
+        "en": "PDF print copies omit attachments, scripts, layers and special metadata. Forms, annotations and unsupported links stop the copy. Keep the original.",
+        "ar": "لا تحتفظ نسخة طباعة PDF بالمرفقات والبرامج النصية والطبقات والبيانات الوصفية الخاصة. توقف النماذج والتعليقات والروابط غير المدعومة إنشاء النسخة. احتفظ بالأصل.",
+    },
+    "document_rebuild": {
+        "en": "Rebuild a new document instead? It may lose pictures, layout, numbering, answer marks and original text. "
+              "Approve only if you accept those losses.",
+        "ar": "هل تريد إنشاء مستند جديد بدلًا من الأصل؟ قد تفقد الصور والتنسيق والترقيم وعلامات الإجابة والنص الأصلي. "
+              "وافق فقط إذا قبلت هذا الفقد.",
+    },
     "outside_fetch": {
         "en": "This address came from text Kazma read, not from you or a search result: {host}",
         "ar": "هذا العنوان جاء من نص قرأته كاظمه، لا منك ولا من نتيجة بحث: {host}",
@@ -630,6 +655,8 @@ def _note_text(note: dict[str, Any], lang: str) -> str:
 
     def values(each: str) -> dict[str, str]:
         return {
+            "file": str(note.get("file") or ""),
+            "goal": str(note.get("goal") or ""),
             "host": str(note.get("host") or ""),
             "items": "; ".join(str(i) for i in items) if isinstance(items, list) else str(items),
             "when": str(note.get("when") or ""),

@@ -167,6 +167,8 @@
       </div>
       <div translate="no" style="font-size:0.88rem;color:var(--text-secondary);" x-text="activeJob.message || ''"></div>
       <div role="status" translate="no" x-show="activeJob.poll_error" x-text="activeJob.poll_error" x-cloak></div>
+      <button type="button" class="btn btn-secondary btn-sm" x-show="activeJob.dismiss_id && jobDone()"
+              :disabled="dismissing" @click="dismissCrawl()" x-cloak>{{ t('common.dismiss') }}</button>
       <button class="btn btn-secondary btn-sm" x-show="activeJob.resume_available" @click="resumeCrawl()" x-cloak>{{ t('knowledge.resume') }}</button>
       <template x-if="activeJob.next_pages">
         <div class="mt-2">
@@ -306,7 +308,7 @@
           <div style="min-width:0;flex:1;">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <strong translate="no" x-text="lib.name"></strong>
-              <code style="font-size:0.78rem;color:var(--text-secondary);" x-text="lib.id"></code>
+              <details class="technical-reference"><summary>{{ t('common.technical_reference') }}</summary><code translate="no" x-text="lib.id"></code></details>
               <span class="badge badge-neutral" x-text="lib._t_chunk_count"></span>
               <span
                 x-show="lib._t_meaning"

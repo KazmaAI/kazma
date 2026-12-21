@@ -649,3 +649,52 @@ def test_worker_lease_after_restore_counts(tmp_path, databases, monkeypatch, tak
     assert len(leases) == 1
     job_id, before = leases[0]
     assert lease(job_id) == before
+
+
+@pytest.mark.parametrize("cut", ["before_list", "before_drop"])
+def test_repeat_same_arguments(tmp_path, databases, monkeypatch, cut):
+    from kazma_core.documents import backup_pg
+
+    psycopg = pytest.importorskip("psycopg")
+
+    target = databases["target"]
+    report = _backup_for_restore(tmp_path, databases)
+
+    def run(folder):
+        return backup_pg.restore_pg_document_backup(report["path"], target_dsn=target,
+            storage_root=tmp_path / folder, replace_document_tables=True)
+
+    assert run("old")["ok"]
+    sessions, winner = [], {}
+    original = backup_pg._lock_database
+    execute = psycopg.Connection.execute
+
+    def take(dsn):
+        sessions.append(original(dsn))
+        return sessions[-1]
+
+    def interrupt(conn, query, *args, **kwargs):
+        point = "SELECT table_name FROM information_schema.tables" if cut == "before_list" else "DROP TABLE IF EXISTS"
+        if sessions and sessions[0] is conn and str(query).startswith(point):
+            conn.close()
+            assert run("winner")["ok"]
+            winner.update(backup_pg._document_tables(target))
+        return execute(conn, query, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup_pg, "_lock_database", take)
+        patch.setattr(psycopg.Connection, "execute", interrupt)
+        with pytest.raises(RuntimeError, match="lost its hold"):
+            run("first")
+    assert winner and winner == backup_pg._document_tables(target)
+    journal = backup_pg._root_journal(tmp_path / "first")
+    saved = journal.read_bytes()
+    files = {p: p.read_bytes() for p in (tmp_path / "winner").rglob("*") if p.is_file()}
+    assert files
+    with pytest.raises(backup_pg.ReplacementNeedsReview, match="check.*identities") as refusal:
+        run("first")
+    assert journal.name in str(refusal.value) and "--replace-document-tables" in str(refusal.value)
+    assert journal.read_bytes() == saved
+    assert files == {p: p.read_bytes() for p in (tmp_path / "winner").rglob("*") if p.is_file()}
+    assert winner == backup_pg._document_tables(target)
+    assert _tables_and_rows(target) == report["table_counts"]

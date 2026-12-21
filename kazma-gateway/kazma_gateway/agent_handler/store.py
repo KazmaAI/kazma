@@ -277,9 +277,14 @@ async def _build_initial_state(msg: IncomingMessage, store: SessionStore) -> dic
         # to_thread: URL attachments (Slack/Discord) do sync HTTP + disk
         # persist + document parse inside build_user_content — running it
         # on the loop stalls every platform for up to the fetch timeout.
+        received: list = []
         user_content = await _asyncio.to_thread(
-            build_user_content, msg.text, msg.attachments
+            build_user_content, msg.text, msg.attachments, received=received
         )
+        if received:
+            from kazma_core.safety.file_task import receive
+
+            await _asyncio.to_thread(receive, state, received, msg.text or "", msg.sender_id)
     except Exception:  # noqa: BLE001 — never block a turn on attachment building
         user_content = msg.text
     state["messages"] = [{"role": "user", "content": user_content}]

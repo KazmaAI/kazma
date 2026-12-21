@@ -53,20 +53,20 @@ const CARD = {
 };
 
 // ── 1. what it lists ─────────────────────────────────────────────────────
-const en = load(null);
+const en = load({"chat.step.email_send": "Send mail"});
 const html = en.bodyHtml(CARD);
-ok("each outcome is listed by tool and when", html.includes("email_send") && html.includes("2026-12-17 09:00 UTC"),
+ok("each outcome is listed by tool and when", html.includes("Send mail") && !html.includes("email_send") && html.includes("2026-12-17 09:00 UTC"),
    html);
 ok("a tool name is escaped", html.includes("&lt;b&gt;x_post&lt;/b&gt;") && !html.includes("<b>x_post"), html);
-ok("each value keeps its own direction", html.includes("\u2068email_send\u2069") &&
+ok("each value keeps its own direction", html.includes("\u2068Send mail\u2069") &&
    html.includes('dir="auto"'), html);
 ok("who may settle what the reader may not is said", html.includes("Reem") && html.includes("Owner") &&
    html.includes("data-settle-only"), html);
-const ar = load({ "chat.settle_item": "{tool} في {when}", "chat.settle_body": "لا تعرف كاظمه إن تم ما يلي.",
+const ar = load({ "chat.step.email_send": "أرسل رسالة بريد", "chat.settle_item": "{tool} في {when}", "chat.settle_body": "لا تعرف كاظمه إن تم ما يلي.",
                   "chat.settle_only": "لا يحسم هذا إلا: {names}." });
 const arHtml = ar.bodyHtml(CARD);
 ok("Arabic: the card speaks the page's language", arHtml.includes("لا تعرف كاظمه") &&
-   arHtml.includes("\u2068email_send\u2069 في \u20682026-12-17 09:00 UTC\u2069"), arHtml);
+   arHtml.includes("\u2068أرسل رسالة بريد\u2069 في \u20682026-12-17 09:00 UTC\u2069"), arHtml);
 
 // ── 2. bound to exactly what the reader may answer ──────────────────────
 ok("only the receipts the reader may answer", JSON.stringify(en.receiptsOf(CARD)) === '["r1"]',
@@ -95,7 +95,7 @@ async function offered(choice, saveResult) {
     get: async function (url, init) { calls.get.push([url, init]); return CARD; },
     save: async function (url, init) {
       calls.save.push([url, init]);
-      if (saveResult) { const e = new Error("no"); e.body = saveResult; throw e; }
+      if (saveResult) { const e = new Error("no"); e.status = saveResult.status; e.body = saveResult; throw e; }
       return { ok: true, settled: 1 };
     },
     modal: modal,
@@ -118,6 +118,8 @@ async function offered(choice, saveResult) {
   // ── 4. negative controls ─────────────────────────────────────────────
   const cancel = await offered("");
   ok("Cancel posts nothing", cancel.settled === false && cancel.calls.save.length === 0, cancel.calls.save);
+  const limited = await offered("Skip", {status:429});
+  ok("rate limiting explains the wait", limited.calls.toasts[0][1].includes("Too many"));
   const refused = await offered("Skip", { ok: false, error: "not_yours" });
   ok("a refused answer says why", refused.settled === false &&
      refused.calls.toasts.some(function (t) { return t[0] === "error" && t[1].includes("only the person"); }),

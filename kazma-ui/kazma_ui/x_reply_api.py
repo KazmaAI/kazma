@@ -115,6 +115,8 @@ class SubjectBody(BaseModel):
     allow_draft: StrictBool = True
     allow_auto: StrictBool = False
     evidence_policy: str = ""
+    account_voice: str = ""
+    account_facts: str = Field(default="", max_length=1000)
     libraries: list[str] = Field(default_factory=list)
     evidence_max_age_days: int = Field(default=30, ge=1, le=3650, strict=True)
     required_checks: list[str] = Field(default_factory=lambda: ["context", "target", "stance", "evidence", "safety"])
@@ -157,6 +159,7 @@ class ReplyConfigBody(BaseModel):
     trigger: str = Field(default="")
     max_replies_per_day: int = Field(default=5, strict=True)
     max_replies_per_target_per_day: int = Field(default=1, strict=True)
+    max_replies_per_thread: int = Field(default=20, strict=True)
     cooldown_per_thread_s: int = Field(default=3600, strict=True)
     min_target_followers: int = Field(default=500, strict=True)
     poll_interval_s: int = Field(default=600, strict=True)
@@ -219,7 +222,9 @@ class PreviewBody(BaseModel):
     reply_style: dict[str, Any] | None = Field(default=None)
     compare_saved: StrictBool = False
     danger_only: StrictBool = False
+    suggest_facts: StrictBool = False
     safety_only: StrictBool = False
+    trial_wording: str = Field(default="", max_length=6000)
 
 
 async def _csrf(request: Request) -> None:
@@ -292,7 +297,7 @@ def _reply_holds(cfg, xcfg, override: bool, projection=None) -> list[dict[str, s
         rows.append({"key": "settings.xt.hold." + code, "url": url, "subject": subject})
 
     if not cfg.enabled or cfg.mode != "auto":
-        add("mode", settings + "xr-mode")
+        add("draft" if cfg.enabled and cfg.mode == "draft" else "mode", settings + "xr-mode")
     if cfg.config_errors:
         add("configuration", settings + "xr-subjects-section")
     if cfg.summoner_policy != "anyone":
@@ -368,9 +373,10 @@ def _payload() -> dict[str, Any]:
         ai_options = model_options()
         hold_code, waived_code = qualification_decision(cfg)
         owner_override = override_state()
-        from kazma_core.x_api.limits import capacity, ranges
+        from kazma_core.x_api.limits import capacity, mismatches, ranges
 
         room = capacity(cfg, xcfg)
+        changed_handles = mismatches(cfg, xcfg.account_id)
         limits = ranges(bool(owner_override.get("unrestricted")))
         limited_values = _limited_values(cfg, xcfg, limits)
         reply_holds = _reply_holds(cfg, xcfg, owner_override["active"], room)
@@ -411,10 +417,12 @@ def _payload() -> dict[str, Any]:
         "owner_override": owner_override,
         "auto_owner_override": waived_code,
         "summoners": list(cfg.summoners),
+        "changed_handles": changed_handles,
         "trigger": cfg.trigger,
         "saved_filters": {"trigger": cfg.trigger, "allowlist": cfg.summoner_policy != "anyone"},
         "max_replies_per_day": cfg.max_replies_per_day,
         "max_replies_per_target_per_day": cfg.max_replies_per_target_per_day,
+        "max_replies_per_thread": cfg.max_replies_per_thread,
         "cooldown_per_thread_s": cfg.cooldown_per_thread_s,
         "min_target_followers": cfg.min_target_followers,
         "poll_interval_s": cfg.poll_interval_s,
@@ -458,7 +466,9 @@ def _readiness(shown: dict[str, Any]) -> dict[str, Any]:
     stops, audience, subjects = [], [], []
     for row in shown["reply_holds"]:
         code = row["key"].rsplit(".", 1)[-1]
-        if code in ("trigger", "allowlist"):
+        if code == "daily" and set(shown.get("summoners", ())) - set(shown.get("changed_handles", ())):
+            audience.append({**row, "key": "settings.xt.hold.unlisted"})
+        elif code in ("trigger", "allowlist"):
             audience.append(row)
         elif code in ("subject", "paused"):
             subjects.append(row)
@@ -466,7 +476,8 @@ def _readiness(shown: dict[str, Any]) -> dict[str, Any]:
             stops.append(row)
     ready = mode == "auto" and not stops and shown["live_reason_code"] in ("live", "voice_only")
     return {"mode": mode, "automatic": ready, "stops": stops, "audience": audience, "subjects": subjects,
-            "next": max((v["next"] for v in shown["capacity"].values()), default=0)}
+            "next": max((v["next"] for k, v in shown["capacity"].items()
+                         if k != "daily" or not any(r["key"].endswith(".unlisted") for r in audience)), default=0)}
 
 
 # The English of each live-status code. The page words the same codes from
@@ -663,6 +674,7 @@ def x_reply_conversations(request: Request = None, limit: int = 30, query: str =
                 "subject_names": [names.get(sid) for sid in
                                   (r.decision.get("subject_ids") or ([r.subject_id] if r.subject_id else []))],
                 "final_safety": r.decision.get("final_safety"),
+                "facts_rewritten": bool(r.decision.get("facts_rewritten")),
                 "writing": writing,
                 "previous_reply": previous,
                 "can_retry": available["retry"] and not writing,
@@ -802,7 +814,7 @@ async def x_reply_save(body: ReplyConfigBody) -> JSONResponse:
         try:
             limit_items = await asyncio.to_thread(_limit_items, body)
         except ValueError as exc:
-            return JSONResponse({"ok": False, "error": validation_error(exc)}, status_code=400)
+            return _limit_refusal(exc)
 
         if await asyncio.to_thread(_incomplete, body):
             return JSONResponse({"ok": False, "error": "Incomplete X settings. Reload before saving."}, status_code=400)
@@ -990,8 +1002,42 @@ async def _partial_save(body: ReplyConfigBody, revision_key: str, revision: int)
         try:
             items = await asyncio.to_thread(_limit_items, body)
         except ValueError as exc:
-            return JSONResponse({"ok": False, "error": validation_error(exc)}, status_code=400)
+            return _limit_refusal(exc)
     return await _commit_settings(items, revision_key, revision, [])
+
+
+class _LimitRange(ValueError):
+    def __init__(self, field: str, low: int, high: int):
+        super().__init__(f"{field} outside {low}–{high}")
+        self.field, self.low, self.high = field, low, high
+
+
+_LIMIT_LABELS = {
+    "max_posts_per_day": "settings.x_max_day",
+    "max_posts_per_month": "settings.x_max_month",
+    "max_replies_per_day": "settings.xt.max_day",
+    "max_replies_per_target_per_day": "settings.xt.max_account",
+    "max_replies_per_thread": "settings.xt.max_thread",
+    "cooldown_per_thread_s": "settings.xt.cooldown",
+    "min_target_followers": "settings.xt.min_followers",
+    "poll_interval_s": "settings.xt.poll",
+}
+
+
+def _limit_refusal(exc: ValueError) -> JSONResponse:
+    from kazma_core.errors import safe_error
+    from kazma_ui.i18n import current_language, t
+
+    lang = current_language()
+    if isinstance(exc, _LimitRange) and exc.field in _LIMIT_LABELS:
+        label = t(_LIMIT_LABELS[exc.field], lang)
+        # The form displays minutes while the API accepts seconds.
+        scale = 60 if exc.field == "poll_interval_s" else 1
+        bounds = t("settings.xt.limit_range", lang, low=exc.low // scale, high=exc.high // scale)
+        logger.info("[x_reply_api] refused range for %s", exc.field)
+        return JSONResponse({"ok": False, "error": f"{label} · {bounds}", "field": exc.field}, status_code=400)
+    return JSONResponse({"ok": False, "error": t("x_studio.check_limits", lang),
+                         "ref": safe_error(exc).ref}, status_code=400)
 
 
 def _limit_items(body: ReplyConfigBody) -> list[tuple[str, Any, str]]:
@@ -1011,7 +1057,7 @@ def _limit_items(body: ReplyConfigBody) -> list[tuple[str, Any, str]]:
             high = min(high, daily or high)
         value = getattr(body, name)
         if type(value) is not int or not low <= value <= high:
-            raise ValueError(f"{name} · {low}–{high}")
+            raise _LimitRange(name, low, high)
         prefix = "connectors.x." if name.startswith("max_posts") else "connectors.x.reply."
         items.append((prefix + name, value, _CATEGORY))
         if name in LEGACY:
@@ -1223,7 +1269,14 @@ async def x_reply_read_rest() -> JSONResponse:
         with tenant_scope(await asyncio.to_thread(x_tenant_id)):
             return JSONResponse({"ok": True, "done": await read_the_rest()})
     except XApiError as exc:
-        return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+        from kazma_core.errors import safe_error
+        from kazma_core.x_api.mentions_fire import poll_remedy
+        from kazma_ui.i18n import current_language, t
+
+        action = poll_remedy(exc.status)
+        message = t("x_studio.poll_" + action, current_language())
+        return JSONResponse({"ok": False, "error": message, "action": action,
+                             "ref": safe_error(exc).ref}, status_code=502)
     except store_errors() as exc:
         return _safe_error(exc)
 
@@ -1392,10 +1445,46 @@ async def x_reply_retry(body: _RetryBody, request: Request) -> JSONResponse:
         return _safe_error(exc)
 
 
+def _guide_proposal() -> str:
+    """Extract the public introduction only on an explicit request about this product."""
+    from pathlib import Path
+
+    guide = Path(__file__).resolve().parents[2] / "docs/docs/guide/what-is-kazma.md"
+    if not guide.is_file():
+        return ""
+    intro = guide.read_text(encoding="utf-8").partition("**Kazma is ")[2]
+    text, end, _ = intro.partition(". Every ability")
+    if not end or not text.strip():
+        return ""
+    return "Kazma is " + " ".join(text.replace("**", "").split())[:900] + ".\nhttps://kazma.ai"
+
+
 @protected_router.post("/preview", dependencies=[Depends(_csrf)])
 async def x_reply_preview(body: PreviewBody, request: Request = None) -> JSONResponse:
     """Draft against pasted text. Publishes nothing, records nothing."""
     try:
+        if body.trial_wording and not body.safety_only:
+            return JSONResponse({"ok": False, "error": "Safety preview only."}, status_code=400)
+        if body.suggest_facts:
+            from kazma_ui.auth import require_admin
+
+            if request is None or await asyncio.to_thread(require_admin, request) is not None:
+                return JSONResponse({"ok": False}, status_code=403)
+            if not body.subject or body.safety_only or body.danger_only or body.compare_saved:
+                return JSONResponse({"ok": False}, status_code=400)
+            from kazma_core.x_api.reply import _knowledge_notes
+
+            from kazma_core.x_api.account_voice import PROFILE_QUERY, is_kazma
+
+            card = body.subject
+            if card.account_voice and is_kazma(card.target):
+                proposal = await asyncio.to_thread(_guide_proposal)
+                if proposal:
+                    return JSONResponse({"ok": True, "suggestion": proposal})
+            notes = await _knowledge_notes(
+                card.target + " " + PROFILE_QUERY, libraries=tuple(card.libraries[:20]))
+            excerpts = "\n".join(str(row["content"])[:320] for row in notes.sources[:3])
+            return JSONResponse({"ok": True, "suggestion": excerpts})
         if body.safety_only:
             from kazma_ui.auth import require_admin
 
@@ -1421,6 +1510,11 @@ async def x_reply_preview(body: PreviewBody, request: Request = None) -> JSONRes
             if body.safety_only:
                 from kazma_core.x_api.verification import reply_safety
 
+                if body.trial_wording.strip():
+                    from kazma_core.x_api.verification import trial_safety
+
+                    answers = await trial_safety(body.parent_text, body.trial_wording)
+                    return JSONResponse({"ok": bool(answers), "answers": answers})
                 check = await reply_safety(body.parent_text)
                 return JSONResponse({"ok": True, "safety": check.to_dict()})
             override = None

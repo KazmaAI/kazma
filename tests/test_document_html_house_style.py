@@ -104,14 +104,20 @@ def test_any_html_shape_is_wrapped(source):
 
 
 def test_a_converted_pdf_has_the_house_header_and_footer():
-    """Live 2026-10-20: "why has this file no header and footer like the
-    documents Kazma created before?" The DOCX engine draws them; the printed
-    HTML page now carries the same: the short brand on top, the brand and the
-    page number at the bottom, on the reading-start side."""
-    out = _house_style_html(AGENT_HTML)
+    """Source conversions keep localized page numbers. Only authored pages carry the publisher."""
+    from kazma_core.documents.engines.html import HtmlEngine
+    from kazma_core.documents.profile import DocProfile
+
+    source = _house_style_html(AGENT_HTML)
+    assert '@top-right { content: "";' in source
+    assert '@bottom-right { content: "صفحة " counter(page);' in source
+    out = HtmlEngine(DocProfile.for_content("طقس الكويت")).page_chrome_css()
     assert '@top-right { content: "كاظمه";' in out
     assert '@bottom-right { content: "منظومة كاظمه للذكاء الاصطناعي    —    صفحة " counter(page);' in out
     english = _house_style_html("<html dir='ltr'><body><p>Kuwait has a hot climate.</p></body></html>")
+    assert '@top-left { content: "";' in english
+    assert '@bottom-left { content: "Page " counter(page);' in english
+    english = HtmlEngine(DocProfile.for_content("Kuwait has a hot climate.")).page_chrome_css()
     assert '@top-left { content: "Kazma";' in english
     assert '@bottom-left { content: "Kazma AI Platform    —    Page " counter(page);' in english
 

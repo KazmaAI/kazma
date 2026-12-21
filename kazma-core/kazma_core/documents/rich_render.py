@@ -378,6 +378,7 @@ def parse_rich_blocks(body: str) -> list[dict[str, Any]]:
     i = 0
     para_buf: list[str] = []
     list_buf: list[dict[str, Any]] | None = None
+    counts: dict[int, int] = {}
     list_kind: str | None = None
 
     def flush_para() -> None:
@@ -535,7 +536,16 @@ def parse_rich_blocks(body: str) -> list[dict[str, Any]]:
                 list_kind = kind
                 list_buf = []
             assert list_buf is not None
-            list_buf.append({"text": item_text, "level": indent})
+            item = {"text": item_text, "level": indent}
+            if om:
+                # Each level resumes after its children. A different parent
+                # always owns a fresh child list.
+                if not list_buf:
+                    counts = {}
+                counts = {depth: n for depth, n in counts.items() if depth <= indent}
+                counts[indent] = counts.get(indent, 0) + 1
+                item["number"] = counts[indent]
+            list_buf.append(item)
             i += 1
             continue
 
@@ -1012,7 +1022,7 @@ def pdf_flowables_from_body(
             ordered = bool(block.get("ordered"))
             for idx, item in enumerate(block.get("items") or [], 1):
                 level = int(item.get("level") or 0)
-                prefix = f"{idx}." if ordered else "•"
+                prefix = f"{item.get('number', idx)}." if ordered else "•"
                 inner = inline_markdown_to_reportlab(
                     item.get("text") or "", shape_arabic=shape_arabic
                 )

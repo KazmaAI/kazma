@@ -448,6 +448,9 @@ async function main() {
       }
     }
     // Keys of other shapes: a short one with digits, a credential of letters alone.
+    const trailing = "a".repeat(15) + "_";
+    ok("a refused value ending in a mark goes after editing",
+       await refuse("replace " + trailing + " please", trailing, false) === "");
     for (const key of ["sk-ab12cd34", "Bearer " + "abcdefghij".repeat(3), "ghp_" + "Ab1".repeat(12)]) {
       const sent = "How do I replace " + key;
       let q = await refuse(sent, "How do I replace a model?", false);

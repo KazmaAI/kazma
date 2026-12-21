@@ -1631,14 +1631,19 @@ async def _try_research_command(
     if claimed is not None:
         return claimed
     parts = text.split(maxsplit=2)
-    if len(parts) == 1:
-        await _send_model_reply(
-            msg, store, manager, thread_id,
-            "🔬 *Deep research*\n\n"
-            "`/research deep <topic>` — multi-query search, full-page acquire, "
-            "digest, LLM synthesis, report under `research/reports/`.\n\n"
-            "Also available as tool: `run_research_pipeline`.",
-        )
+    if len(parts) == 1 or parts[1].casefold() in {"help", "status"}:
+        from kazma_ui.i18n import t
+
+        key = "research.command_help"
+        if len(parts) > 1 and parts[1].casefold() == "status":
+            from kazma_core.tools.research_session import list_sessions
+            from kazma_core.spaces.scope import bound_asker
+
+            sessions = await asyncio.to_thread(list_sessions, kind="research", limit=200)
+            asker = bound_asker() or ""
+            active = any(s.asker == asker and s.status in {"pending", "running", "cancelling"} for s in sessions)
+            key = "research.command_running" if active else "research.command_idle"
+        await _send_model_reply(msg, store, manager, thread_id, t(key, "en") + "\n" + t(key, "ar"))
         return True
     # /research deep TOPIC  or  /research TOPIC
     if parts[1].lower() in ("deep", "full", "paper", "comprehensive"):
@@ -1659,7 +1664,6 @@ async def _try_research_command(
         "This may take several minutes — progress updates follow…",
     )
     try:
-        import asyncio
         import time as _time
 
         from kazma_core.tools.research_session import (
@@ -1674,7 +1678,7 @@ async def _try_research_command(
         last_msg = ""
         deadline = _time.monotonic() + 900.0  # 15 min hard cap
         while _time.monotonic() < deadline:
-            cur = get_session(sess.id)
+            cur = await asyncio.to_thread(get_session, sess.id)
             if cur is None:
                 break
             stage_line = f"[{cur.stage}] {cur.message}".strip()
@@ -1691,7 +1695,7 @@ async def _try_research_command(
                 break
             await asyncio.sleep(4.0)
 
-        final = get_session(sess.id)
+        final = await asyncio.to_thread(get_session, sess.id)
         if final is None:
             await _send_model_reply(
                 msg, store, manager, thread_id,

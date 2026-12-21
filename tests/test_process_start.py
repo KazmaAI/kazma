@@ -42,6 +42,11 @@ GUARD = "scripts/service/kazma_guard.py"
 BEFORE = "cc01b8194f3dedc5c564160b16aaf4056bae1e2a"
 
 
+def _confirmed(process, started, stamp=None):
+    """Only a positive identification counts as a match in these controls."""
+    return process_start.start_verdict(process, started, stamp) is True
+
+
 @pytest.fixture
 def step_the_clock(monkeypatch):
     """``step(seconds)``: every reading of a start from then on is that much
@@ -107,7 +112,7 @@ def test_this_process_is_itself_after_a_clock_step(step_the_clock):
     identity = process_start.own_identity()
     step_the_clock(3600.0)
     assert process_start.identity_is_this_process(identity)
-    assert process_start.is_start_of(psutil.Process(), *identity[1:])
+    assert _confirmed(psutil.Process(), *identity[1:])
     pid, started = identity[:2]
     assert process_start.is_this_process(pid, f"{started:.3f}"), "the 3-decimal text records keep"
 
@@ -135,7 +140,7 @@ def test_by_the_stamp_an_earlier_process_with_this_pid_is_not_this_one(fake_proc
 def test_a_start_that_is_not_a_number_names_no_process(recorded):
     pid = os.getpid()
     assert not process_start.is_this_process(pid, recorded)
-    assert not process_start.is_start_of(psutil.Process(pid), recorded)
+    assert not _confirmed(psutil.Process(pid), recorded)
     assert not process_start.identity_is_this_process([pid, recorded])
 
 
@@ -152,13 +157,13 @@ def test_another_process_is_matched_by_its_stamp_however_far_the_clock_moved(
     fake_proc[process.pid] = 9_001
     record = [process.pid, started, f"linux:boot-a:{fake_proc[process.pid]}"]
     step_the_clock(3600.0)
-    assert process_start.is_start_of(process, *record[1:])
+    assert _confirmed(process, *record[1:])
     assert crawl_jobs._alive(record)
     fake_proc[process.pid] = 9_002  # the pid now belongs to a later process
-    assert not process_start.is_start_of(process, *record[1:])
+    assert not _confirmed(process, *record[1:])
     assert not crawl_jobs._alive(record)
     fake_proc[process.pid] = 9_001
-    assert not process_start.is_start_of(process, started, "linux:boot-b:9001"), "another boot"
+    assert not _confirmed(process, started, "linux:boot-b:9001"), "another boot"
 
 
 def test_a_record_written_late_still_names_its_writer(fake_proc, step_the_clock, monkeypatch):
@@ -169,16 +174,16 @@ def test_a_record_written_late_still_names_its_writer(fake_proc, step_the_clock,
     pid, started, stamp = process_start.own_identity()
     as_another_process(monkeypatch)
     writer = psutil.Process(pid)
-    assert process_start.is_start_of(writer, started, stamp)
-    assert not process_start.is_start_of(writer, started), "control: the start alone"
+    assert _confirmed(writer, started, stamp)
+    assert not _confirmed(writer, started), "control: the start alone"
 
 
 def test_a_record_without_a_stamp_is_matched_by_its_start(linux_rule, step_the_clock, other_process):
     """Rows written before the stamps (and macOS, the BSDs) keep the tolerance."""
     process, started = other_process
     step_the_clock(1.0)
-    assert process_start.is_start_of(process, started)
-    assert process_start.is_start_of(process, f"{started:.3f}")
+    assert _confirmed(process, started)
+    assert _confirmed(process, f"{started:.3f}")
 
 
 def test_a_reused_pid_is_still_told_apart(linux_rule, step_the_clock, other_process):
@@ -186,15 +191,15 @@ def test_a_reused_pid_is_still_told_apart(linux_rule, step_the_clock, other_proc
     another process's."""
     process, started = other_process
     step_the_clock(process_start.CLOCK_STEP_TOLERANCE_S + 1.0)
-    assert not process_start.is_start_of(process, started)
+    assert not _confirmed(process, started)
 
 
 def test_where_the_kernel_keeps_the_start_it_is_matched_within_2_ms(monkeypatch, step_the_clock, other_process):
     monkeypatch.setattr(process_start, "_START_KEPT_BY_KERNEL", True)
     process, started = other_process
-    assert process_start.is_start_of(process, f"{started:.3f}")
+    assert _confirmed(process, f"{started:.3f}")
     step_the_clock(1.0)
-    assert not process_start.is_start_of(process, started)
+    assert not _confirmed(process, started)
 
 
 def test_where_nothing_settles_it_the_verdict_says_so(linux_rule, step_the_clock, other_process, monkeypatch):
@@ -205,7 +210,7 @@ def test_where_nothing_settles_it_the_verdict_says_so(linux_rule, step_the_clock
     assert process_start.start_verdict(process, started) is True
     step_the_clock(process_start.CLOCK_STEP_TOLERANCE_S + 1.0)
     assert process_start.start_verdict(process, started) is None
-    assert process_start.is_start_of(process, started) is False
+    assert _confirmed(process, started) is False
     monkeypatch.setattr(process_start, "_START_KEPT_BY_KERNEL", True)
     assert process_start.start_verdict(process, started) is False
 
@@ -412,7 +417,7 @@ def test_a_live_intake_is_not_read_dead_after_the_clock_moved_where_no_stamp_set
         as_another_process(monkeypatch)
         assert admission.owner_state(mine) == "unknown"
         recorded = json.loads(mine)
-        assert not process_start.is_start_of(psutil.Process(recorded["pid"]), recorded["started"],
+        assert not _confirmed(psutil.Process(recorded["pid"]), recorded["started"],
                                              recorded["stamp"]), "control: read as another process, it is gone"
     finally:
         admission._process_identity.cache_clear()
@@ -657,7 +662,7 @@ def test_no_module_but_the_helper_reads_a_process_start():
             found += violations(name, path.read_text(encoding="utf-8"))
     assert not found, (
         "a module reads a process's start itself; on Linux a reading moves with the wall clock. "
-        "Use kazma_core.process_start (own_identity, is_this_process, is_start_of): " + ", ".join(found))
+        "Use kazma_core.process_start (own_identity, is_this_process, start_verdict): " + ", ".join(found))
 
 
 def test_the_gate_reads_the_real_files_and_sees_the_helper_and_the_guard():
@@ -737,3 +742,19 @@ def test_the_scanner_leaves_what_is_not_a_start(snippet):
     """A chat export's ``create_time`` field, Postgres's start, other
     ``/proc`` files and other ``ps`` columns are not a process's start."""
     assert start_reads(snippet) == []
+
+
+@pytest.mark.parametrize("kind", ["migration", "crawl"])
+def test_unknown_start_does_not_release_an_owner(monkeypatch, kind):
+    import socket
+    from kazma_core.migration.bundle import owner_in_use
+    from kazma_core.web_acquire.crawl_jobs import _alive
+
+    def active():
+        if kind == "crawl":
+            return _alive([os.getpid(), "broken"])
+        return owner_in_use(dict(host=socket.gethostname(), pid=os.getpid(), started="broken"))
+
+    assert active()
+    monkeypatch.setattr(process_start, "start_verdict", lambda *_args: False)
+    assert not active()

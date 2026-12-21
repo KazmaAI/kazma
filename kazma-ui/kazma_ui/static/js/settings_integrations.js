@@ -1157,7 +1157,7 @@
             switch (name) {
                 case 'mode': return [said(r.mode), said(r.owner_override?.unrestricted ? 'unrestricted' :
                     r.owner_override?.active ? 'owner' : 'normal')].join(' · ');
-                case 'limits': return [count('replies_day', r.max_replies_per_day),
+                case 'limits': return [r.max_replies_per_day === 0 ? said('no_limit') : count('replies_day', r.max_replies_per_day),
                     count('posts_day', r.max_posts_per_day), count('posts_month', r.max_posts_per_month)].join(' · ');
                 case 'subjects': return [count('subjects_count', r.subjects.length),
                     count('automatic_count', r.subjects.filter(card => this.xSubjectAutomatic(card)).length)].join(' · ');
@@ -1223,7 +1223,7 @@
             if (/^xr-group-(extra|threads)/.test(anchor)) return 'job';
             if (/^xs-(group|level|statement|daily|history|controls)/.test(anchor)) return 'publishing';
             if (/^(x-policy|xr-(id|match|mood|side|view|scope|tones|libraries|advanced|style-\d+|policy-import))/.test(anchor)) return 'subjects';
-            if (/^(x-max|xr-(day|target$|floor|cooldown|poll|budget))/.test(anchor)) return 'limits';
+            if (/^(x-max|xr-(day|target$|thread$|floor|cooldown|poll|budget))/.test(anchor)) return 'limits';
             if (/^xr-(allow|subject|target-|refs|notes)/.test(anchor)) return 'subjects';
             if (/^(f-x-reply|xr-(style|ai|model|voice|length|role|preview|post))/.test(anchor)) return 'voice';
             if (/^xr-(job|active|policy|summoners|trigger|open|close)/.test(anchor)) return 'job';
@@ -2002,6 +2002,37 @@
             });
         },
 
+        xMatchesAccount(s) {
+            const handle = (this.xStatus.verified_username || '').toLowerCase();
+            return !this.xReply.subjects.some(card => card.account_voice) &&
+                [s.target, ...(s.match || [])].some(name => {
+                    const key = (name || '').toLowerCase().replace(/^@/, '').trim();
+                    return key && (handle === key || handle === key + 'ai');
+                });
+        },
+
+        async xSuggestFacts(s, i) {
+            const subject = this.xReplySubjectPayload()[i];
+            s._suggestion = '';
+            s._suggesting = true;
+            try {
+                const resp = await fetch('/api/x/reply/preview', {
+                    method:'POST', credentials:'same-origin',
+                    headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},
+                    body:JSON.stringify({subject, suggest_facts:true})
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw Error();
+                if (JSON.stringify(subject) !== JSON.stringify(this.xReplySubjectPayload()[i])) return;
+                s._suggestion = data.suggestion;
+                if (!s._suggestion) window.showToast(window.t('x_studio.account_empty'), 'info');
+            } catch {
+                window.showToast(window.t('common.request_failed'), 'error');
+            } finally {
+                s._suggesting = false;
+            }
+        },
+
         xReplyAddSubject() {
             const needsLibrary = this.xJobDefaults(this.xSetupJob)?.needsLibrary;
             this.xReply.subjects.push({
@@ -2010,7 +2041,7 @@
                 evidence_policy: '', evidence_max_age_days: 30, required_checks: ['context', 'target', 'stance', 'evidence', 'safety'],
                 id: 'subject_' + (root.kazmaRandomId ? root.kazmaRandomId() : crypto.randomUUID()).replace(/-/g, '').slice(0, 20),
                 match: [], view: '', mood: 'professional', side: 'support', register: '',
-                reply_style: {}, libraries: [], _advanced: false, _newCard: true,
+                reply_style: {}, libraries: [], account_voice: '', account_facts: '', _advanced: false, _newCard: true,
                 hard_lines: [], examples: [], _matchText: '', _hardText: '', _exText: '',
             });
             this.xReplyOpen = this.xReply.subjects.length - 1;
@@ -2020,7 +2051,7 @@
 
         xReplySettingsSnapshot() {
             const keys = ['enabled', 'mode', 'max_posts_per_day', 'max_posts_per_month', 'summoners', 'trigger', 'max_replies_per_day',
-                'max_replies_per_target_per_day', 'cooldown_per_thread_s', 'min_target_followers',
+                'max_replies_per_target_per_day', 'max_replies_per_thread', 'cooldown_per_thread_s', 'min_target_followers',
                 'poll_interval_s', 'summoner_policy', 'allow_emoji_mood', 'stance_check', 'unmatched',
                 'use_knowledge', 'knowledge_library', 'open_thread_marker', 'close_thread_marker', 'reply_style',
                 'post_length'];
@@ -2218,7 +2249,7 @@
                 };
                 ['schema_version', 'revision', 'target', 'aliases', 'exclusions', 'scope', 'exceptions',
                  'allowed_moods', 'allow_draft', 'allow_auto', 'evidence_policy', 'evidence_max_age_days', 'required_checks',
-                 'counterexamples', 'owner', 'change_reason', 'reply_style', 'libraries'].forEach(function (key) {
+                 'counterexamples', 'owner', 'change_reason', 'reply_style', 'libraries', 'account_voice', 'account_facts'].forEach(function (key) {
                     if (s[key] !== undefined) card[key] = s[key];
                 });
                 return card;
@@ -2277,7 +2308,7 @@
         },
 
         xLimitProblems() {
-            const names = ['settings.x_max_day','settings.x_max_month','settings.xt.max_day','settings.xt.max_account',
+            const names = ['settings.x_max_day','settings.x_max_month','settings.xt.max_day','settings.xt.max_account','settings.xt.max_thread',
                 'settings.xt.cooldown','settings.xt.min_followers','settings.xt.poll'];
             return Object.entries(this.xLimitFields()).flatMap(([key,value]) => {
                 const range = this.xReply.limit_ranges?.[key];
@@ -2285,7 +2316,8 @@
                 const high = this.xLimitMax(key);
                 return Number.isInteger(value) && value >= range[0] && value <= high ? [] :
                     [root.t(names[this.xLimitKeys().indexOf(key)]) + ' · ' + root.t('settings.xt.limit_range')
-                        .replace('{low}',range[0]).replace('{high}',high)];
+                        .replace('{low}', key === 'poll_interval_s' ? range[0] / 60 : range[0])
+                        .replace('{high}', key === 'poll_interval_s' ? high / 60 : high)];
             });
         },
 
@@ -2384,7 +2416,7 @@
 
         xLimitKeys() {
             return ['max_posts_per_day','max_posts_per_month','max_replies_per_day',
-                'max_replies_per_target_per_day','cooldown_per_thread_s','min_target_followers','poll_interval_s'];
+                'max_replies_per_target_per_day','max_replies_per_thread','cooldown_per_thread_s','min_target_followers','poll_interval_s'];
         },
 
         xLimitFields() {

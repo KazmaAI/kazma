@@ -88,6 +88,34 @@ def test_people_are_added_one_leaves_and_one_is_taken_out(lang):
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             row = pg.locator(f"#people-shared-spaces [data-shared-space='{space}']")
             row.wait_for(state="visible", timeout=20000)
+            # The generic account row used to squeeze Gender into its 88px
+            # actions column and put Add on a new line even on wide screens.
+            gender = row.locator(f"#people-space-gender-{space}")
+            gender.wait_for(state="visible")
+            pg.evaluate("document.fonts.ready")
+            for width in (390, 820, 1600):
+                pg.set_viewport_size({"width": width, "height": 900})
+                # Wait for the desktop sidebar to finish sliding away or back.
+                pg.wait_for_function("""() => document.getAnimations().every(
+                    a => !(a instanceof CSSTransition) || a.playState !== 'running')""")
+                layout = gender.evaluate("""el => {
+                    const row = el.parentElement;
+                    const probe = el.cloneNode(true);
+                    probe.removeAttribute('id');
+                    probe.removeAttribute('x-model');
+                    probe.style.cssText = 'position:absolute;visibility:hidden;width:max-content;max-width:none';
+                    row.append(probe);
+                    const required = probe.offsetWidth;
+                    probe.remove();
+                    const add = row.querySelector('[data-space-add]');
+                    return {width: el.offsetWidth, required,
+                            overflow: row.scrollWidth - row.clientWidth,
+                            aligned: Math.abs(el.offsetTop - add.offsetTop) < 10};
+                }""")
+                assert layout["width"] >= layout["required"], layout
+                assert layout["overflow"] <= 1, layout
+                if width == 1600:
+                    assert layout["aligned"], layout
             for person in (leaver, taken):
                 pg.select_option(f"#people-space-add-{space}", person["id"])
                 pg.click(f"[data-space-add='{space}']")

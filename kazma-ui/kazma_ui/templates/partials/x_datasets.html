@@ -38,7 +38,7 @@
         <label for="xd-import">{{ t('x_dataset.import') }}</label><span class="x-file-picker" x-data="{chosenFile:''}" @change="chosenFile = $event.target.files?.[0]?.name || ''">
             <span class="btn btn-secondary btn-sm">{{ t('settings.xt.file') }}</span>
             <bdi translate="no" x-text="chosenFile || t('settings.xt.empty_file')"></bdi>
-            <input id="xd-import" type="file" accept="application/json,.json" @change="importFile($event)" :disabled="busy"></span>
+            <input id="xd-import" type="file" multiple accept="application/json,.json" @change="importFile($event)" :disabled="busy"></span>
       </div>
       <p>{{ t('x_dataset.split_help') }}</p>
       <p x-show="error" role="alert" translate="no" :dir="/\p{Script=Arabic}/u.test(error) ? 'rtl' : 'ltr'" x-text="error"></p>

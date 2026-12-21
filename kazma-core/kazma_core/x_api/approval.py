@@ -103,6 +103,15 @@ def evidence_binding_hold(decision: dict[str, Any], *, automatic: bool = True) -
         return REASONS["source_access"]
     if not sources:
         return ""
+    from kazma_core.x_api.account_voice import current_fact_source
+
+    for ident, source in list(sources.items()):
+        if source.get("kind") == "account_facts":
+            if source != current_fact_source(str(source.get("subject_id") or "")):
+                return REASONS["source_changed"]
+            del sources[ident]
+    if not sources:
+        return ""
     store, tenant = get_knowledge_store(), x_tenant_id()
     current = store.get_chunks_by_ids(list(sources))
     dated = active_override() is None

@@ -309,6 +309,12 @@ def _x_asks(text: str) -> bool:
     return _asks_for_reply("@kazma " + text, "kazma")
 
 
+def _x_automation(text: str) -> bool:
+    from kazma_core.x_api.account_voice import _automation_question
+
+    return _automation_question(text)
+
+
 def _x_about(text: str) -> bool:
     from kazma_core.x_api.reply import _asks_about_account
 
@@ -1619,6 +1625,10 @@ PAIRS: list[Pair] = [
          "what is the plan?", "شنو الخطة؟", _plan_approval, False),
     Pair("login_page", (M + "web_acquire/quality.py",),
          "Sign in | Example", "تسجيل الدخول | مثال", _login_page, True),
+    Pair("x_automation_question", (M + "x_api/account_voice.py",),
+         "What software runs your account?", "شنو البوت اللي تستخدمونه؟", _x_automation, True),
+    Pair("x_automation_statement", (M + "x_api/account_voice.py",),
+         "Your bot is helpful.", "البوت عندكم مفيد.", _x_automation, False),
     Pair("x_account_question", (M + "x_api/reply.py",),
          "Are you still broken?", "ليما الحين انت خربان؟", _x_about, True),
     Pair("x_unrelated_question", (M + "x_api/reply.py",),
@@ -2297,6 +2307,8 @@ def test_negative_control_a_pair_catches_an_english_only_rule(monkeypatch):
 
 #: Product modules with Arabic in their code that need no pair here, and why.
 DECLARED: dict[str, str] = {
+    M + "tools/code_exec.py": "Docker approval wording only, selected by card language. Both translations "
+                              "are checked in tests/test_file_work_preflight.py.",
     M + "guide/answers.py": "the Arabic comma that joins a list of values inside an Arabic answer, beside the "
                             "English comma; the answer's language comes from answer_language, never from "
                             "reading Arabic text; tests/test_guide_checks.py",

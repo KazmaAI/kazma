@@ -195,15 +195,29 @@ async def test_worker_loop_renews_lease_of_running_handler(ops_db, monkeypatch):
     task_queue.register_handler("slow_probe", slow)
     tid = enqueue_task("slow_probe", {})
 
-    worker = _MemoryWorker(poll_interval=0.05)
+    # Saturate the lane so its own poll cannot reclaim the artificially
+    # stale row and masquerade as a heartbeat on a different token.
+    worker = _MemoryWorker(poll_interval=0.05, max_concurrency=1, memory_concurrency=1)
+    renewed = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    renew = worker._renew_leases
+
+    def observe():
+        renew()
+        loop.call_soon_threadsafe(renewed.set)
+
+    monkeypatch.setattr(worker, "_renew_leases", observe)
     worker.start()
     try:
         await asyncio.wait_for(entered.wait(), timeout=5)
+        original = _row(ops_db, tid)["lease_token"]
         # Simulate the lease aging past the stuck threshold mid-handler.
         _force_updated_at(ops_db, tid, time.time() - 400.0)
-        await asyncio.sleep(0.3)  # a few poll ticks renew the lease
+        renewed.clear()
+        await asyncio.wait_for(renewed.wait(), timeout=5)
         row = _row(ops_db, tid)
         assert row["status"] == "processing"
+        assert row["lease_token"] == original
         assert row["updated_at"] > time.time() - 300
         # A competing claimer must not double-claim the running task.
         assert _MemoryWorker()._claim_batch() == []

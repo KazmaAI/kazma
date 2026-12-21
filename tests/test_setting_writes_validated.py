@@ -113,7 +113,7 @@ def test_the_table_names_the_keys_the_owning_modules_define() -> None:
     from kazma_core.x_api.entitlement import ENTITLEMENTS_KEY
     from kazma_core.x_api.governance import CONTROL_KEY
     from kazma_core.x_api.jobs import JOBS_KEY
-    from kazma_core.x_api.limits import CONFIRMED as X_CONFIRMED_LIMITS_KEY
+    from kazma_core.x_api.limits import CONFIRMED as X_CONFIRMED_LIMITS_KEY, PINS, THREAD_LIMIT
     from kazma_core.x_api.filtered_stream import FILTERED_STREAM_KEY
     from kazma_core.x_api.owner_override import OVERRIDE_KEY as X_OWNER_OVERRIDE_KEY
     from kazma_ui.nav_menu import NAV_MENU_KEY
@@ -136,7 +136,8 @@ def test_the_table_names_the_keys_the_owning_modules_define() -> None:
     # alerts plan, Stage 3: a route no sender answers to, a chat id the guard
     # cannot page, an address the observer cannot mail),
     # each named by the module that reads it.
-    assert set(_rules()) == {"cron.timezone", X_CONFIRMED_LIMITS_KEY, RETENTION_KEY, EVENTS_KEY, TASK_RETENTION_KEY, TENANT_MODE_KEY,
+    assert set(_rules()) == {"cron.timezone", X_CONFIRMED_LIMITS_KEY, PINS, THREAD_LIMIT,
+                             RETENTION_KEY, EVENTS_KEY, TASK_RETENTION_KEY, TENANT_MODE_KEY,
                              *SETTING_BOUNDS, FIRE_WITHOUT_HITL_KEY, TURN_TIMEOUT_KEY, OCR_ENGINE_KEY, KB_MAX_PAGES_KEY,
                              KB_SMART_SEARCH_KEY,
                              RUNBOOKS_KEY, API_KEY_ENV_KEY, CHAT_REASONING_KEY, SHOW_THINKING_KEY, OFFSITE_KEEP_KEY,

@@ -20,6 +20,16 @@ from kazma_core.web_acquire.scope import AcquisitionScope
 from kazma_core.web_acquire.trace import AttemptSpan, classify_failure
 
 
+def _decorative(event: dict) -> bool:
+    kind = event.get("resourceType")
+    if kind in ("Image", "Ping"):
+        return True
+    host = (urlsplit(event["request"]["url"]).hostname or "").lower()
+    return any(host == domain or host.endswith("." + domain) for domain in (
+        "google-analytics.com", "googletagmanager.com", "static.cloudflareinsights.com",
+    )) and kind != "Document"
+
+
 class BrowserNetwork:
     """One page's bounded HTTP broker; all state is owned by the browser loop."""
 
@@ -165,7 +175,7 @@ class BrowserNetwork:
                                       "error": redact_secrets(str(exc))[:250], "transient": transient})
             if root or code in (FetchErrorCode.SECURITY, FetchErrorCode.SCOPE, FetchErrorCode.LIMIT, FetchErrorCode.REDIRECT):
                 self.failure = self.failure or exc
-            else:
+            elif not _decorative(event):
                 self.reasons.add("browser_request_failed")
             await self._fail(request_id)
 
@@ -226,7 +236,7 @@ class BrowserNetwork:
                         "application/xhtml+xml", "application/json", "application/xml"}):
                         raise AcquisitionError(FetchErrorCode.UNSUPPORTED_CONTENT,
                                                f"Browser document content type is unsupported: {mime}")
-                elif response.status_code >= 400 and event.get("resourceType") in ("Script", "XHR", "Fetch", "Document"):
+                elif response.status_code >= 400 and not _decorative(event) and event.get("resourceType") in ("Script", "XHR", "Fetch", "Document"):
                     self.reasons.add("browser_resource_http_error")
                 # Bytes have already been decoded, so remove wire framing. CDP
                 # preserves repeated headers (especially Set-Cookie) and makes

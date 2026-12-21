@@ -109,9 +109,20 @@ def test_x_inbox_card():
             page.context.close()
 
 
-def test_x_inbox_versions():
+def test_x_inbox_versions(tmp_path, monkeypatch):
+    from kazma_core.x_api import reply_store
+
     with desk() as (base, browser):
+        store = reply_store.XReplyStore(tmp_path / "versions.db")
+        monkeypatch.setattr(reply_store, "get_reply_store", lambda: store)
+        for draft in ("Older version", "First version", "New version"):
+            assert store.claim(summon_id="801", parent_id="700", target_handle="bay", summoner="noura")
+            store.mark_awaiting("801", draft=draft, subject_id="hours")
+            if draft != "New version":
+                assert store.release("801", approval_token=store.get("801").approval_token)
         page, info = open_inbox(base, browser)
+        # The history request reaches FastAPI and the real store, never the fixture below it.
+        page.route("**/api/x/reply/history/**", lambda route: route.continue_())
         card = page.locator(".xs-conv").first
         box = card.locator("textarea")
         card.locator(".xi-again").click()

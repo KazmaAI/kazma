@@ -97,6 +97,7 @@ _BLOCKED_IMPORT_ROOTS: frozenset[str] = frozenset({
     "nt", "posix", "_io", "_winapi", "_posixsubprocess", "msvcrt", "winreg", "_ctypes",
     "_cffi_backend", "_imp", "_frozen_importlib", "_frozen_importlib_external", "zipimport",
     "_pickle", "_sqlite3", "_multiprocessing", "_posixshmem", "_socket", "_ssl",
+    "_interpqueues", "_ios_support",
     "_xxsubinterpreters", "_xxinterpchannels", "_interpreters", "_testcapi",
     "_testinternalcapi",
     # Shipped modules that write files or start programs through C with no
@@ -450,6 +451,12 @@ def host_exec_banned_by_install(*, strict: bool = False) -> bool:
     ):
         return False
     return _production_or_multi_user_read() if strict else _production_or_multi_user()
+
+
+def localize_jail_note(note: str, lang: str) -> str:
+    if lang == "ar" and note == "This runs in Docker after Approve (no network).":
+        return "يُنفّذ هذا في Docker بعد الموافقة (بلا اتصال بالشبكة)."
+    return note
 
 
 def jail_note_for_tool(tool: str) -> str:
@@ -1039,6 +1046,7 @@ async def _run_docker_jail(code_file: Path, tmp_dir: str, timeout: int, *, netwo
 #: "isolated mode (no site-packages)" the venv's packages contradict, and
 #: said nothing of the output cut at 4,000 characters).
 PYTHON_EXEC_DESCRIPTION = (
+    "The container cannot see host files or chat attachments. Use native document tools for those. "
     "Execute Python code in a sandboxed subprocess. Returns the exit code, stdout and stderr. "
     f"timeout: default {DEFAULT_TIMEOUT} s, at most {MAX_TIMEOUT} s. Memory: {MEMORY_LIMIT_MB} MB. "
     f"Output past {MAX_OUTPUT_CHARS:,} characters is cut and marked [truncated]. "

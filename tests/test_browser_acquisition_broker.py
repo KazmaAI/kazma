@@ -684,3 +684,18 @@ async def test_native_automation_uses_same_broker_and_preserves_supported_form_b
     finally:
         await native._run_sync(native._close_sync)
     assert native._state['page'] is None
+
+
+@pytest.mark.parametrize("kind,path,optional", [("Image", "/a.png", True), ("Ping", "/collect", True),
+                                                ("Script", "/main.js", False), ("XHR", "/data", False)])
+async def test_failed_decoration_keeps_text(kind, path, optional):
+    from unittest.mock import AsyncMock
+    from kazma_core.web_acquire.browser_network import BrowserNetwork
+
+    net = BrowserNetwork(None)
+    net._fetch = AsyncMock(side_effect=TimeoutError("slow"))
+    net._fail = AsyncMock()
+    await net._handle(dict(requestId="resource", resourceType=kind, request={"url": "https://example.org" + path}))
+    assert net.failures
+    assert bool(net.reasons) is not optional
+    net._fail.assert_awaited_once()

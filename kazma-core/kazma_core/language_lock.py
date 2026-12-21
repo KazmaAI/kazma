@@ -24,7 +24,7 @@ _HISTORY_OVERRIDE = (
 )
 
 _name_ar = ("NAME: In Arabic refer to yourself only as كاظمه, and in the feminine: "
-            "كاظمه تقترح، أنا جاهزة.")
+            "كاظمه تقترح، أنا جاهزة. The word for agent stays masculine: وكيل.")
 
 # The lock governs the language of the reply's OWN words. It must never make
 # the model withhold, translate or paraphrase stored content: on 2026-09-25 an

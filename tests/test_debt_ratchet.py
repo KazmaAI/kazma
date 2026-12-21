@@ -162,9 +162,9 @@ STRUCTURAL_BASELINE = {
     # routes and /help give guide.menu_reason its callers.
     # 482 since 2026-12-18: the terminal app's correctness round (#286) and
     # the removal of the turn client nothing called.
-    "module_local_public_symbols": 482,
+    "module_local_public_symbols": 481,
     "patched_value_imports": 71,
-    "sleep_then_assert": 50,
+    "sleep_then_assert": 49,
     "bare_module_attr_assignments": 0,
     "shared_temp_names": 0,
     "async_inline_db_calls": 8,

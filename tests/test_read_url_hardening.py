@@ -110,3 +110,17 @@ def test_body_limit_has_a_finite_operator_ceiling(monkeypatch):
     assert ru._fetch_max_bytes() == 20_000_000
     monkeypatch.setenv("KAZMA_FETCH_MAX_BYTES", "-1")
     assert ru._fetch_max_bytes() == 65_536
+
+
+def test_saved_gallery_is_readable():
+    from pathlib import Path
+
+    html = Path(__file__).with_name("b7_picture_page.html").read_text("utf8")
+    text = ru._extract_text(html)
+    assert 2000 < len(text) < 5000
+    assert ru._looks_like_js_shell(html)
+    assert not ru._is_thin_extraction(text, html)
+    assert ru._is_thin_extraction("Menu", html)
+    for padding in ("", " " * 5000):
+        assert not ru._is_thin_extraction("Gallery", "<article>Gallery</article>" + padding)
+        assert ru._is_thin_extraction("Menu", '<div id="root"></div>' + padding)

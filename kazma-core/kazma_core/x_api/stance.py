@@ -360,7 +360,9 @@ class Subject:
     owner: str = ""
     change_reason: str = ""
     reply_style: dict[str, Any] = field(default_factory=dict)
-    #: Knowledge libraries for an Informative card. Empty on every other side.
+    account_voice: str = ""
+    account_facts: str = ""
+    #: Libraries selected for this account or an informative subject.
     libraries: tuple[str, ...] = ()
 
     def is_sided(self) -> bool:
@@ -430,6 +432,7 @@ class ReplyConfig:
     #: A Studio post's length (reply_style.POST_LENGTHS); replies keep reply_style's.
     post_length: str = DEFAULT_POST_LENGTH
     job: str = ""
+    max_replies_per_thread: int = 20
     job_limit: str = "qualified"
     job_revision: int = 0
     config_errors: tuple[str, ...] = ()
@@ -603,7 +606,7 @@ def get_reply_config() -> ReplyConfig:
     except store_errors():
         logger.warning("X job authority unavailable. Holding automatic replies.")
         job, limit, revision = "", "draft", -1
-    from kazma_core.x_api.limits import ceiling, confirmed
+    from kazma_core.x_api.limits import THREAD_LIMIT, ceiling, confirmed
     from kazma_core.x_api.owner_override import reply_limit
 
     high = reply_limit()
@@ -623,6 +626,9 @@ def get_reply_config() -> ReplyConfig:
         max_replies_per_target_per_day=_as_int(
             _cs_get("connectors.x.reply.max_replies_per_target_per_day"), 1, lo=0,
             hi=ceiling("max_replies_per_target_per_day", high, confirmed())
+        ),
+        max_replies_per_thread=_as_int(
+            _cs_get(THREAD_LIMIT), 20, lo=0, hi=high
         ),
         cooldown_per_thread_s=_as_int(
             _cs_get("connectors.x.reply.cooldown_per_thread_s"), 3600, lo=0, hi=86400

@@ -381,6 +381,11 @@ def test_a_drive_relative_path_is_refused_by_the_resolver_the_policy_and_the_ide
             service.IdeService().resolve(text)
     # A resolve that still answers a drive-relative path is not believed.
     monkeypatch.setattr(remote_paths, "_inner_drive_reason", lambda _path: None)
+    # Newer pathlib may fully resolve the spelling. Exercise the bad resolver
+    # answer directly, independently of this interpreter's path normalization.
+    original = Path.resolve
+    monkeypatch.setattr(Path, "resolve", lambda p, *a, **kw: Path(spelled[3]) if p == workspace / spelled[0]
+                        else original(p, *a, **kw))
     with pytest.raises(RefusedBeforeEffect, match="can hold"):
         resolve_tool_path(spelled[0], root=workspace)
     answer = path_policy.check_path_access(spelled[0], "read")
@@ -391,5 +396,7 @@ def test_a_drive_relative_path_is_refused_by_the_resolver_the_policy_and_the_ide
 def test_control_windows_resolves_such_a_path_to_the_servers_folder(server_folder, tmp_path):
     for text in _from_the_server_folder(server_folder)[:3]:
         resolved = (tmp_path / "work" / text).resolve()
-        assert not resolved.is_absolute(), "no longer drive-relative: the rule may go"
+        # 3.14 can return the absolute name of the same server file.
+        assert resolved.samefile(server_folder / "secret.txt")
+        assert not resolved.is_relative_to(tmp_path / "work")
         assert resolved.read_text(encoding="utf-8") == "the server's own words\n"

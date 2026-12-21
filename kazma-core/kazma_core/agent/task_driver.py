@@ -192,7 +192,14 @@ async def drive_turn(
     # message keeps the id its surface gave it, or gets one.
     from kazma_core.agent.turn_identity import open_turn
 
+    from kazma_core.safety import file_task, task_grants
+
     opened = open_turn(graph_input)
+    if opened:
+        file_task.opened(thread_id, graph_input)
+        if thread_id:
+            await asyncio.to_thread(task_grants.clear_task_grant, thread_id)
+    document_nonce = file_task.active(thread_id)
     if runtime_on and thread_id and opened:
         await _end_task_left_running(thread_id, opened, graph_input)
     cfg = await asyncio.to_thread(
@@ -225,6 +232,7 @@ async def drive_turn(
         import time as _time
 
         _t_start = _time.monotonic()
+        completed = False
         try:
             async with turn_segment_budget(
                 graph, cfg, thread_id=thread_id, input_state=graph_input, enforce=enforce_budget,
@@ -233,6 +241,8 @@ async def drive_turn(
                     return TurnOutcome(state=dict(segment.state or {}), parked=False, events_seen=0, raw=segment.state)
                 from contextlib import nullcontext
 
+                if opened:
+                    file_task.bind_driver(thread_id, document_nonce)
                 ws_ctx = turn_workspace(graph, graph_input, cfg) if wrap_workspace else nullcontext(graph_input)
                 async with ws_ctx as prepared:
                     if surface.streams and sink is not None and hasattr(graph, "astream_events"):
@@ -245,7 +255,12 @@ async def drive_turn(
                                     raw = out
                     else:
                         raw = await graph.ainvoke(prepared, cfg)
+            completed = True
         finally:
+            if not completed:
+                file_task.finish(thread_id, document_nonce)
+                if thread_id:
+                    await asyncio.to_thread(task_grants.clear_task_grant, thread_id)
             if runtime_on and thread_id:
                 _elapsed_s = max(0.0, _time.monotonic() - _t_start)
                 try:
@@ -270,6 +285,10 @@ async def drive_turn(
             except (RuntimeError, ValueError, OSError, LookupError):
                 logger.debug("[task_driver] task parking skipped", exc_info=True)
 
+        if intr is None:
+            file_task.finish(thread_id, document_nonce)
+            if thread_id:
+                await asyncio.to_thread(task_grants.clear_task_grant, thread_id)
         state = dict(raw) if isinstance(raw, dict) else {}
         if origin and "_origin" not in state:
             state["_origin"] = dict(origin)
