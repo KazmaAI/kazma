@@ -37,6 +37,11 @@ async def test_a_mention_is_answered_in_its_own_language(auto, monkeypatch, post
         asked["check"] = subject.reply_style["language"]
         return tuple(verification.CheckResult(name, "pass", "Checked.", "Harbor") for name in verification.CHECK_NAMES)
 
+    async def subject(_messages):
+        from types import SimpleNamespace
+        return SimpleNamespace(content='{"cards":[],"continues":true,"sure":true}', finish_reason="stop")
+
+    monkeypatch.setattr("kazma_core.x_api.subject_choice._model_call", subject)
     monkeypatch.setattr("kazma_core.x_api.reply.draft_reply", draft)
     monkeypatch.setattr(verification, "verify_candidate", verify)
     auto.cfg = replace(auto.cfg, mode="draft", summoners=("sam",), reply_style={"language": setting})

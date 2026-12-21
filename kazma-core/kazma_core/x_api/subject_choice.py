@@ -30,10 +30,22 @@ def _background(parent: str, account: Any) -> str:
     return _without_handle(parent, getattr(account, "verified_username", ""))
 
 
-def _list_route(parent: str, question: str, cfg: Any, account: Any) -> tuple[Any, tuple]:
-    """Cards the word lists can defend. Loose courtesy openers do not count."""
+def _account_ask(question: str, background: str, subjects: tuple) -> bool:
+    """A real account question. A courtesy opener counts only when no card is already named."""
     from kazma_core.x_api.account_voice import disclosure
-    from kazma_core.x_api.reply import _asks_about_account, _match_text, _route_subjects
+    from kazma_core.x_api.reply import _asks_about_account
+    from kazma_core.x_api.routing import route_subject
+
+    if disclosure(question):
+        return True
+    named = route_subject(background, subjects).state in ("ready", "composed")
+    # A courtesy opener is an account question only when no card is already in play.
+    return _asks_about_account(question, specific=named, loose=not named)
+
+
+def _list_route(parent: str, question: str, cfg: Any, account: Any) -> tuple[Any, tuple]:
+    """Cards the word lists can defend. A courtesy opener does not override a named card."""
+    from kazma_core.x_api.reply import _match_text, _route_subjects
     from kazma_core.x_api.stance import objective_subject
 
     background = _background(parent, account)
@@ -42,7 +54,7 @@ def _list_route(parent: str, question: str, cfg: Any, account: Any) -> tuple[Any
         return routed, cards
     continuing = _match_text(background, question) == background and background != question
     named = routed.state != "objective"
-    if not (disclosure(question) or _asks_about_account(question, specific=True, loose=False)):
+    if not _account_ask(question, background, cfg.subjects):
         return routed, cards
     if named and any(item.account_voice for item in cards):
         return routed, cards
@@ -100,12 +112,11 @@ def _hidden_alias(question: str, subjects: tuple) -> bool:
 
 def _needs_a_reading(parent: str, question: str, cfg: Any, account: Any) -> bool:
     """False when the lists can settle the card without guessing."""
-    from kazma_core.x_api.account_voice import disclosure
-    from kazma_core.x_api.reply import _asks_about_account, _match_text
+    from kazma_core.x_api.reply import _match_text
     from kazma_core.x_api.routing import route_subject
 
     background = _background(parent, account)
-    if disclosure(question) or _asks_about_account(question, specific=True, loose=False):
+    if _account_ask(question, background, cfg.subjects):
         return False
     named = route_subject(question, cfg.subjects)
     if named.state in ("ready", "composed", "hold", "rejected"):

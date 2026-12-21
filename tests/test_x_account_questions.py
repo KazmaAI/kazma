@@ -17,8 +17,16 @@ from tests.test_x_owner_override import _library, _no_override_left, _turn, as_i
     ("Really?", False), ("What is this claim about?", False), ("صج؟", False), ("شنو يقصد؟", False),
 ])
 async def test_question_under_another_post(as_it_was, monkeypatch, question, about):  # noqa: F811
+    import json
+    from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
+    async def careful(_messages):
+        # A courtesy question under another post is not a listed name. The model says whose it is.
+        body = {"cards": ["self"] if about else [], "continues": not about, "sure": True}
+        return SimpleNamespace(content=json.dumps(body), finish_reason="stop")
+
+    monkeypatch.setattr("kazma_core.x_api.subject_choice._model_call", careful)
     monkeypatch.setattr("kazma_core.x_api.reply._account_supported", AsyncMock(return_value=True))
     _turn(True)
     asked = _library(monkeypatch, judged=["Memory"], nearest=[])
