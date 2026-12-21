@@ -321,9 +321,17 @@ def screen_draft(text: str, subject: Subject, maximum: int = 280, *, unrestricte
 
 
 def _position_subjects(subjects: tuple[Subject, ...], informative: tuple[Subject, ...], hit_count: int) -> tuple[Subject, ...]:
-    """A composed miss is drafted from the position cards only."""
+    """A composed miss is drafted from the position cards only.
+
+    The informative card stays out of that draft, and its hard lines stay on
+    the card that is drafted, so the prompt and the screen still have them.
+    """
     if informative and hit_count == 0 and len(informative) != len(subjects):
-        return tuple(item for item in subjects if item.side != "informative")
+        kept = tuple(item for item in subjects if item.side != "informative")
+        extra = tuple(f"{item.target or item.id}: {rule}" for item in informative for rule in item.hard_lines)
+        if kept and extra:
+            return (replace(kept[0], hard_lines=tuple(kept[0].hard_lines) + extra), *kept[1:])
+        return kept
     return subjects
 
 
