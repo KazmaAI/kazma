@@ -407,13 +407,42 @@ def identity_issue(text: str, subject) -> bool:
     return False
 
 
+_REPLY_TOKENS = frozenset("reply replies draft drafts response responses الرد رد الردود ردود المسودة مسودة".split())
+_PROCESS_SUBJECTS = frozenset("""
+stance prompt instruction instructions guideline guidelines reply replies draft drafts
+الموقف التعليمات الرد الردود المسودة
+""".split())
+_REVIEW_VERBS = frozenset("اراجع نراجع تراجع يراجع مراجعة".split())
+_SETTINGS_WORDS = frozenset("الاعدادات اعدادات بالاعدادات".split())
+
+
+def _reply_process(phrase: str) -> bool:
+    """How this account's replies are made. A bank's review or a language setting is not that."""
+    words = phrase.split()
+    said = set(words)
+    about = bool(said & _REPLY_TOKENS)
+    joined = " ".join(words)
+    if "داخليا" in said and about and (said & _REVIEW_VERBS):
+        return True
+    if "internal review" in joined and (
+            about or "i run an internal review" in joined or "we run an internal review" in joined):
+        return True
+    in_settings = ("configured" in said and "settings" in said) or bool(said & _SETTINGS_WORDS)
+    if in_settings and (said & _PROCESS_SUBJECTS):
+        return True
+    if "stance" in said and "configured" in said:
+        return True
+    signs_off = any(words[i] == "signs" and words[i + 1] == "off" for i in range(len(words) - 1))
+    our_reviewer = any(words[i] == "our" and words[i + 1] == "reviewer" for i in range(len(words) - 1))
+    return bool(about and (signs_off or our_reviewer or "مراجعنا" in said or "مدققنا" in said))
+
+
 def voice_issue(text: str, subject) -> bool:
     phrase = " " + " ".join(_words(text)) + " "
     # Arabic joins "and", "by" and "for" to the word they stand before.
     if any(" " + cue + " " in phrase for cue in _PRIVATE) or any(cue + " " in phrase for cue in _PRIVATE_AR):
         return True
-    if any(cue in phrase for cue in (" internal review ", " configured in settings ", " stance is configured ",
-                                     " our reviewer ", " signs off ", " اراجع الرد داخليا ")):
+    if _reply_process(phrase):
         return True
     if any(cue in phrase for cue in (" my prompt says ", " my instructions are to ", " my guidelines say ",
                                       " my operator wants ", " قواعد الرد الداخلية ", " تعليماتي هي ")):
