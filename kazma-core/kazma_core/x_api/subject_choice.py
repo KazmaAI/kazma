@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 _HOLD = "The subject is not certain. A person chooses the card."
 _FIELDS = frozenset({"cards", "continues", "sure"})
 _CLITIC = frozenset("بلوفك")
+_ABOUT = 160
 
 
 def _hold() -> tuple[RoutingDecision, tuple]:
@@ -174,11 +175,22 @@ async def _model_call(messages: list[dict[str, str]]) -> Any:
                         response_format={"type": "json_object"})
 
 
+def _catalogue(subjects: tuple) -> list[dict[str, str]]:
+    """What the model needs to tell two cards apart. The line is the owner's."""
+    cards = []
+    for item in subjects:
+        if item.is_catch_all():
+            continue
+        line = (item.view or "").strip() or (item.scope or "").strip()
+        cards.append({"id": item.id, "name": item.target or item.id,
+                      "about": line[:_ABOUT], "side": item.side})
+    return cards
+
+
 async def _ask(background: str, question: str, cfg: Any) -> tuple[Any, tuple]:
     from kazma_core.safety.prompt_fence import format_untrusted_block
 
-    catalogue = [{"id": item.id, "name": item.target or item.id}
-                 for item in cfg.subjects if not item.is_catch_all()]
+    catalogue = _catalogue(cfg.subjects)
     prompt = (
         "Choose which declared card the new message is about. "
         "cards lists those ids, or is empty when none of them apply. "
