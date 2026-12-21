@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 _HOLD = "The subject is not certain. A person chooses the card."
 _FIELDS = frozenset({"cards", "continues", "sure"})
 _CLITIC = frozenset("بلوفك")
+_MIN_CORE = 3
 _ABOUT = 160
 
 
@@ -74,15 +75,18 @@ def _list_route(parent: str, question: str, cfg: Any, account: Any) -> tuple[Any
 
 
 def _cores(word: str) -> set[str]:
-    """The word, and the same word after one leading clitic and an article."""
+    """The word after each leading clitic, then one article.
+
+    Clitics stack: وبالقاهرة is و then ب, وللدوحة is و then ل then ل.
+    A remainder under three letters is dropped, so the peel stops there.
+    """
     found = {word}
-    if len(word) > 3 and word[0] in _CLITIC:
-        rest = word[1:]
-        found.add(rest)
-        if rest.startswith("ل"):
-            found.add("ال" + rest[1:])
-            found.add(rest[1:])
-    return {item for item in found if len(item) >= 3}
+    current = word
+    while len(current) > _MIN_CORE and current[0] in _CLITIC:
+        current = current[1:]
+        found.add(current)
+    bare = {item[2:] for item in found if item.startswith("ال") and len(item) - 2 >= _MIN_CORE}
+    return {item for item in found | bare if len(item) >= _MIN_CORE}
 
 
 def _hidden_alias(question: str, subjects: tuple) -> bool:
