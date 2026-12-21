@@ -1507,14 +1507,19 @@ def _without_handle(text: str, handle: str) -> str:
     return " ".join(word for word in (text or "").split() if not names_us(word))
 
 
-def _asks_about_account(text: str, *, specific: bool = False) -> bool:
+#: Courtesy openers. They ask about the account only together with a real
+#: account question, never by themselves: "do you have any tips" is not one.
+_LOOSE_ACCOUNT = ("do you have", "how are you", "where do you")
+
+
+def _asks_about_account(text: str, *, specific: bool = False, loose: bool = True) -> bool:
     from kazma_core.x_api.consent import _words
 
     sentence = " " + " ".join(_words(text)) + " "
     generic = ("can you", "can t you", "could you", "هل يمكنك", "تقدرين", "تقدر", "تستطيعين")
-    if not specific and any(f" {phrase} " in sentence for phrase in generic):
+    if loose and not specific and any(f" {phrase} " in sentence for phrase in generic):
         return True
-    return any(f" {phrase} " in sentence for phrase in (
+    phrases = (
         "what are you working on", "انت علي شنو شغال", "وانت علي شنو شغال", "شنو تشتغل",
         "are you still broken", "are you broken", "are you working", "are you fixed",
         "انت خربان", "انتي خربانه", "انتي خربانة", "انت خربانه", "انت خربانة", "انتي خربان",
@@ -1531,32 +1536,24 @@ def _asks_about_account(text: str, *, specific: bool = False) -> bool:
         "اين مقركم", "مقركم", "ما اسمك", "من صنعك", "من طورك", "كيف تعمل", "كيف تعملين", "اين تعملون",
         "توثيقك", "دليلك", "وثائقك", "وثايقك", "مميزاتك", "قدراتك",
         "منو انت", "منو انتي", "من انت", "شنو انتي", "شلون تشتغلين",
-    ))
+    )
+    if not loose:
+        phrases = tuple(phrase for phrase in phrases if phrase not in _LOOSE_ACCOUNT)
+    return any(f" {phrase} " in sentence for phrase in phrases)
 
 
 def _account_route(parent: str, question: str, cfg: ReplyConfig, account: Any) -> tuple[Any, tuple[Subject, ...]]:
-    from kazma_core.x_api.routing import RoutingDecision
-    from kazma_core.x_api.stance import objective_subject
+    """The list answer when it is certain. Otherwise a hold: this path has no model."""
+    from kazma_core.x_api.subject_choice import certain_or_hold
 
-    background = _without_handle(parent, getattr(account, "verified_username", ""))
-    routed, cards = _route_subjects(background, question, cfg)
-    if routed.state in ("hold", "rejected"):
-        return routed, cards
-    continuing = _match_text(background, question) == background and background != question
-    explicit = routed.state != "objective"
-    if not (disclosure(question) or _asks_about_account(question, specific=explicit or continuing)):
-        return routed, cards
-    if explicit and any(item.account_voice for item in cards):
-        return routed, cards
-    own = next((item for item in cfg.subjects if item.account_voice), None)
-    if own is None:
-        own = replace(objective_subject(), account_voice="we", account_facts=getattr(account, "profile_text", ""))
-        if not explicit:
-            return RoutingDecision("objective"), (own,)
-    if explicit and not continuing:
-        combined = (own, *cards)
-        return RoutingDecision("composed", candidates=routed.candidates, matched=combined), combined
-    return RoutingDecision("ready", own, matched=(own,)), (own,)
+    return certain_or_hold(parent, question, cfg, account)
+
+
+async def choose_account_route(parent: str, question: str, cfg: ReplyConfig, account: Any) -> tuple[Any, tuple[Subject, ...]]:
+    """Lists when they are certain; one structured model call when they are not."""
+    from kazma_core.x_api.subject_choice import choose
+
+    return await choose(parent, question, cfg, account)
 
 
 async def _account_notes(subjects: tuple[Subject, ...], question: str, parent: str, summon: str):
@@ -1685,7 +1682,7 @@ async def _handle_summon_claimed(
     account = await asyncio.to_thread(get_x_config)
     ours = getattr(account, "verified_username", "")
     question = _without_handle(summon_text or parent_text, ours)
-    routed, subjects = _account_route(parent_text, question, cfg, account)
+    routed, subjects = await choose_account_route(parent_text, question, cfg, account)
     conflict_ids = ()
     if unrestricted and routed.state == "hold":
         conflict_ids = tuple(hit["subject_id"] for hit in routed.candidates)
@@ -2118,7 +2115,7 @@ async def _preview_checked(
             )
         subjects = (found,)
     else:
-        routed, subjects = _account_route(parent_text, question, cfg, account)
+        routed, subjects = await choose_account_route(parent_text, question, cfg, account)
         if routed.state == "hold":
             return SummonResult(False, "needs_review", reason=routed.reason, routing=routed.to_dict())
         if not subjects:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -7,6 +8,13 @@ from kazma_core.x_api import reply
 from kazma_core.x_api.stance import Subject
 
 from tests.test_x_owner_override import _cfg
+
+#: These name no card and are not a known cue, so only a model may call them
+#: objective. The lists used to guess that, and the same guess dropped real follow-ups.
+_MODEL_NONE = {
+    ("My next trip is Cairo.", "How does a compass work?"),
+    ("رحلتي إلى القاهرة", "ليه البحر أزرق؟"),
+}
 
 DESK = Subject(id="desk", target="Travel desk", match=("Travel desk",), side="support", account_voice="we", hard_lines=("No bookings",))
 DOHA = Subject(id="doha", target="Doha", match=("Doha", "الدوحة"), side="support", hard_lines=("No free entry",))
@@ -57,9 +65,15 @@ CAIRO = Subject(id="cairo", target="Cairo", match=("Cairo", "القاهرة"), s
     ('ناوي أزور الدوحة', 'بدي زور القاهرة', 'cairo'),
     ('رحلتي إلى القاهرة', 'ما أشهر متاحف الدوحة؟', 'doha'),
 ])
-def test_conversation(parent, question, expected):
+async def test_conversation(monkeypatch, parent, question, expected):
+    async def careful(messages):
+        assert (parent, question) in _MODEL_NONE, question
+        assert question in messages[-1]["content"]
+        return SimpleNamespace(content=json.dumps({"cards": [], "continues": False, "sure": True}))
+
+    monkeypatch.setattr("kazma_core.x_api.subject_choice._model_call", careful)
     cfg = _cfg(subjects=(DESK, DOHA, CAIRO))
-    _, cards = reply._account_route(parent, question, cfg, SimpleNamespace())
+    _, cards = await reply.choose_account_route(parent, question, cfg, SimpleNamespace())
     assert [item.id for item in cards] == [expected]
 
 
