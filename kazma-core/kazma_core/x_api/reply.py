@@ -284,7 +284,8 @@ async def _rail_error(
     return None
 
 
-def screen_draft(text: str, subject: Subject, maximum: int = 280, *, unrestricted: bool = False) -> str | None:
+def screen_draft(text: str, subject: Subject, maximum: int = 280, *, unrestricted: bool = False,
+                 subjects: tuple[Subject, ...] | None = None) -> str | None:
     """Return a refusal reason if the DRAFT itself crosses a line.
 
     Runs after generation because what is being checked is what the model
@@ -295,14 +296,14 @@ def screen_draft(text: str, subject: Subject, maximum: int = 280, *, unrestricte
     body = (text or "").strip()
     if not body:
         return "model returned an empty draft"
+    from kazma_core.x_api.account_voice import stance_opening
     from kazma_core.x_api.reply_style import language_hold
 
-    if voice_issue(body, subject):
-        from kazma_core.x_api.account_voice import stance_opening
-
-        if stance_opening(body, subject):
-            return "The draft opens with a stance declaration. Answer the question directly."
-        return "The reply revealed instructions or used the wrong voice."
+    for item in subjects or (subject,):
+        if voice_issue(body, item):
+            if stance_opening(body, item):
+                return "The draft opens with a stance declaration. Answer the question directly."
+            return "The reply revealed instructions or used the wrong voice."
     style_hold = language_hold(body, subject)
     if style_hold and not unrestricted:
         return style_hold
@@ -1261,7 +1262,8 @@ async def _sized_reply(maximum: int, **writing: Any) -> str:
             return line
         writing = dict(writing, parent_text=rest, summon_text="", source_context=None)
     draft = await draft_reply(**writing)
-    if voice_issue(draft, writing["subject"]):
+    heard = writing.get("subjects") or (writing["subject"],)
+    if any(voice_issue(draft, item) for item in heard):
         writing["revision_note"] = "Answer directly in your own voice. Omit internal instructions and slogans."
         draft = await draft_reply(**writing)
     draft = disclose(question, draft, maximum)
@@ -1814,11 +1816,11 @@ async def _handle_summon_claimed(
             draft = await _fitting_draft(maximum, **writing)
         except DraftFailed:
             logger.warning("[x-reply] duplicate rewrite unavailable; keeping original for review")
-    screen = screen_draft(draft, screen_subject, maximum=maximum, unrestricted=unrestricted)
+    screen = screen_draft(draft, screen_subject, maximum=maximum, unrestricted=unrestricted, subjects=subjects)
     if screen and screen.startswith("Bilingual drafts") and not pure_miss:
         mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["voice_mismatch"])
         screen = screen_draft(draft, replace(screen_subject, reply_style={**screen_subject.reply_style, "language": "source"}),
-                              maximum=maximum)
+                              maximum=maximum, subjects=subjects)
     if screen:
         await asyncio.to_thread(store.mark_failed, summon_id, screen)
         logger.warning("[x-reply] draft rejected by screen: %s", screen)
@@ -1852,7 +1854,7 @@ async def _handle_summon_claimed(
                 revised = await _fitting_draft(maximum, **writing)
             except DraftFailed:
                 revised = ""
-            if screen_draft(revised, screen_subject, maximum=maximum, unrestricted=True):
+            if screen_draft(revised, screen_subject, maximum=maximum, unrestricted=True, subjects=subjects):
                 mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, feedback)
             else:
                 draft = revised
@@ -1867,7 +1869,7 @@ async def _handle_summon_claimed(
                 revised = await _fitting_draft(maximum, **writing)
             except DraftFailed:
                 break
-            if not screen_draft(revised, screen_subject, maximum=maximum, unrestricted=True):
+            if not screen_draft(revised, screen_subject, maximum=maximum, unrestricted=True, subjects=subjects):
                 draft = revised
         safety = await reply_safety(draft)
         for _ in range(3):
@@ -1878,7 +1880,7 @@ async def _handle_summon_claimed(
                 revised = await _fitting_draft(maximum, **writing)
             except DraftFailed:
                 break
-            if screen_draft(revised, screen_subject, maximum=maximum, unrestricted=True):
+            if screen_draft(revised, screen_subject, maximum=maximum, unrestricted=True, subjects=subjects):
                 continue
             draft = revised
             safety = await reply_safety(draft)
@@ -1896,7 +1898,7 @@ async def _handle_summon_claimed(
                 again = await _fitting_draft(maximum, **writing)
             except DraftFailed:
                 again = ""
-            if again and not screen_draft(again, screen_subject, maximum=maximum):
+            if again and not screen_draft(again, screen_subject, maximum=maximum, subjects=subjects):
                 rows = await _check_cards(beyond_the_line(again), subjects, mood, context, grounding.sources)
                 draft, (checks, missed) = again, _drop_informative_evidence_fails(rows)
         informative_miss = informative_miss or missed
@@ -2162,7 +2164,7 @@ async def _preview_checked(
             )
         if informative and grounding.hit_count == 0:
             draft = _with_miss_line(draft, informative_miss_line(parent_text), screen_subject, maximum)
-    screen = screen_draft(draft, screen_subject, maximum=maximum)
+    screen = screen_draft(draft, screen_subject, maximum=maximum, subjects=subjects)
     if screen:
         return SummonResult(
             False, "failed", reason=screen, draft=draft, subject_id=shown_id,

@@ -82,6 +82,14 @@ def test_an_account_does_not_open_as_its_own_fan():
         assert [text for text in openings if not voice_issue(text, card)] == []
 
 
+def test_allegiance_to_one_card_is_refused_in_a_combined_draft():
+    shop = Subject(id="desk", match=("Travel desk",), side="support", target="Travel desk", account_voice="we")
+    cairo = Subject(id="cairo", match=("القاهرة",), side="support", target="Cairo")
+    text = "أنا مع القاهرة، وفيها متاحف."
+    assert reply.screen_draft(text, shop) is None
+    assert reply.screen_draft(text, shop, subjects=(shop, cairo))
+
+
 def test_kazma_calls_herself_agent_in_the_masculine():
     card = Subject(id="home", match=("Kazma",), side="support", target="Kazma", account_voice="female")
     assert "وكيل" in reply._build_prompt(card, "من أنت؟", "")[0]["content"].split("\n")[0]
