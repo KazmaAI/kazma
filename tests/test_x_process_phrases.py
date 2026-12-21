@@ -25,6 +25,11 @@ from kazma_core.x_api.stance import Subject
     ('اركن في الموقف المحدد للزوار.', False),
     ('الخطوط الحمراء على الخريطة تمثل الطرق.', False),
     ('أعرض مسودتي على مدقق داخلي.', True),
+    ('I run an internal review before each reply.', True),
+    ('The stance is configured in settings.', True),
+    ('Our reviewer signs off on every reply.', True),
+    ('أراجع الرد داخليا قبل إرساله.', True),
+    ('The prompt says click Next to install the printer.', True),
 ])
 def test_process(text, expected):
     assert voice_issue(text, Subject(id="pine", match=("Pine",), target="Pine", account_voice="we")) is expected

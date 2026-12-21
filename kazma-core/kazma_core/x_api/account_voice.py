@@ -331,6 +331,9 @@ def voice_issue(text: str, subject) -> bool:
     # Arabic joins "and", "by" and "for" to the word they stand before.
     if any(" " + cue + " " in phrase for cue in _PRIVATE) or any(cue + " " in phrase for cue in _PRIVATE_AR):
         return True
+    if any(cue in phrase for cue in (" internal review ", " configured in settings ", " stance is configured ",
+                                     " our reviewer ", " signs off ", " اراجع الرد داخليا ")):
+        return True
     if any(cue in phrase for cue in (" my prompt says ", " my instructions are to ", " my guidelines say ",
                                       " my operator wants ", " قواعد الرد الداخلية ", " تعليماتي هي ")):
         return True
