@@ -1768,20 +1768,33 @@ def _without_handle(text: str, handle: str) -> str:
 #: account question, never by themselves: "do you have any tips" is not one.
 #: Arabic لديكم and عندك are the same opener. عندكم stays a direct phrase.
 _LOOSE_ACCOUNT = ("do you have", "how are you", "where do you", "عندك", "لديك", "لديكم", "لديكن")
-#: What the rest of a courtesy opener has to name: a store, the hours, a price or the work.
-_WORK = frozenset("""
-store stores shop shops branch branches outlet outlets hours price prices priced
-stock website address location sell sells offer offers service services
-product products charge charges cost costs fee fees open opens
-محل محلات متجر متاجر دكان فرع فروع مخزون عنوان خدمات منتجات
+#: A courtesy opener counts only with a shop, a time or a price after it.
+#: "service", "open" and "stock" alone are not enough: a service dog, opening
+#: presents, and a stock of patience are not the shop.
+_SHOP = frozenset("""
+store stores shop shops branch branches outlet outlets website address location
+محل محلات متجر متاجر دكان فرع فروع عنوان موقع
+""".split())
+_TIME = frozenset("""
+hours hour today tomorrow tonight
+friday saturday sunday monday tuesday wednesday thursday
+اليوم بكرة بكرا الليلة
+""".split())
+_TIME_STEMS = ("ساعات", "دوام")
+_PRICE = frozenset("""
+price prices priced charge charges cost costs fee fees sell sells
 تبيع تبيعون نبيع
 """.split())
-_WORK_STEMS = ("سعر", "اسعار", "ساعات", "دوام")
+_PRICE_STEMS = ("سعر", "اسعار", "ثمن")
 
 
 def _about_the_work(words: list[str]) -> bool:
-    """True when the words name a store, the hours, a price or the work."""
-    return any(word in _WORK or word.startswith(_WORK_STEMS) for word in words)
+    """A shop, a time or a price. One loose work word is not enough."""
+    if any(word in _SHOP for word in words):
+        return True
+    if any(word in _TIME or word.startswith(_TIME_STEMS) for word in words):
+        return True
+    return any(word in _PRICE or word.startswith(_PRICE_STEMS) for word in words)
 
 
 def _courtesy_about_the_work(sentence: str) -> bool:

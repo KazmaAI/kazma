@@ -49,6 +49,17 @@ def test_a_courtesy_opener_about_something_else_is_not_the_account(text):
     assert len(ABOUT_THE_WORK) + len(NOT_THE_WORK) == 15
 
 
+@pytest.mark.parametrize("text", [
+    "Do you have a service dog?",
+    "Where do you open your presents?",
+    "Do you have a stock of patience?",
+    "هل عندك كلب خدمة؟",
+    "هل لديك مخزون من الصبر؟",
+])
+def test_a_work_word_about_something_else_is_not_the_account(text):
+    assert not _asks_about_account(text, specific=True, loose=False)
+
+
 def _cfg():
     desk = Subject(id="desk", target="Travel desk", match=("Travel desk",), side="support", account_voice="we")
     cairo = Subject(id="cairo", target="Cairo", match=("Cairo", "القاهرة"), side="support")
