@@ -47,6 +47,26 @@ def test_lossy_scan(tmp_path):
         _optimize(path, out, 2, 150, 0)
 
 
+@pytest.mark.parametrize("width", [0.25, 0.6])
+def test_near_white_ink_is_refused(width):
+    with fitz.open() as source, fitz.open() as copy:
+        page = source.new_page()
+        page.draw_line((5, 10), (25, 10), width=width, color=(0, 0, 0))
+        copy.insert_pdf(source)
+        copy[0].draw_rect(fitz.Rect(4, 8, 28, 14), fill=(250 / 255, 250 / 255, 250 / 255), color=None)
+        with pytest.raises(WorkerError, match="ink disappeared"):
+            _verify_print(source, copy, 0)
+
+
+def test_a_thin_stroke_under_gray_is_not_blank_paper():
+    with fitz.open() as source, fitz.open() as copy:
+        page = source.new_page()
+        page.draw_line((5, 10), (25, 10), width=0.25, color=(0, 0, 0))
+        copy.insert_pdf(source)
+        copy[0].draw_rect(fitz.Rect(4, 8, 28, 14), fill=(230 / 255, 230 / 255, 230 / 255), color=None)
+        _verify_print(source, copy, 0)
+
+
 def test_reordered_links():
     with fitz.open() as first, fitz.open() as second:
         for doc, order in ((first, (1, 2)), (second, (2, 1))):

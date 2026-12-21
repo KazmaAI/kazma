@@ -234,7 +234,8 @@ def _verify_ink(source: Any, page: Any, fit: float) -> None:
         return
     # Only compare areas that became blank. Texture loss inside photographs
     # is handled by the colour comparison above.
-    blank = after.point([0] * 251 + [255] * 5).filter(ImageFilter.MinFilter(5))
+    # 248 and above is paper. A thin stroke painted RGB 250 never moved the tile mean.
+    blank = after.point([0] * 248 + [255] * 8).filter(ImageFilter.MinFilter(5))
     lost = ImageChops.subtract(blank, before)
     if lost.getextrema()[1] > 16:
         raise WorkerError("invalid_output", "Rendered PDF ink disappeared")
