@@ -228,11 +228,11 @@ class _Said:
         it is ("السيارة", "سيارتي", "مديري"; "الهند" is not Hind). A subject whose name is
         also a small word ("Will", "علي") as it is written."""
         from kazma_core.documents.arabic import fold_for_search
-        from kazma_core.memory.query_terms import content_terms
+        from kazma_core.memory.query_terms import content_terms, only_as_written
 
         spoken = subject.replace("_", " ")
         tokens = [t for t in _TOKEN.findall(fold_for_search(spoken))]
-        told = [(t, terms[0]) for t in tokens if (terms := content_terms(t, digits=True)) and t != "user"]
+        told = [(t, content_terms(t, digits=True)[0]) for t in tokens if t != "user" and not only_as_written(t)]
         if not told:
             return self._small_words([w for w in _RAW_WORD.findall(spoken) if w not in ("user", "my", "s")])
         whole = _whole_names(tokens)
@@ -244,14 +244,14 @@ class _Said:
         """Where the text holds *subject*'s name as the other alphabet writes
         it ("عمر" names ``omar``, "Omar" names ``عمر``)."""
         from kazma_core.memory.name_alphabets import _arabic_words, in_arabic
-        from kazma_core.memory.query_terms import content_terms
+        from kazma_core.memory.query_terms import only_as_written
 
         read = in_arabic(subject)
         if read is None:
             found = [self._spelled.get(word) for word in _arabic_words(subject)]
         else:
             # A name that is also a small word ("علي") as it is written.
-            found = [self._name.get(word) if content_terms(word) else
+            found = [self._name.get(word) if not only_as_written(word) else
                      (where and [where[1]]) if (where := self._small_words([word])) else None for word in read]
         return (min(len(f) for f in found if f), min(f[0] for f in found if f)) if found and all(found) else None
 
