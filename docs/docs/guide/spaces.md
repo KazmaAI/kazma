@@ -575,7 +575,7 @@ holds. Its owner can:
   an X post due to publish waits for approval, and an approval a chat was
   waiting on arrives expired. **Records of this install never travel:**
   model spend, the forget journal, the record of actions, approval cards,
-  Time Travel's steps. **A project folder's files stay on this machine:**
+  Time Travel's steps, undo copies of files. **A project folder's files stay on this machine:**
   the space arrives as a plain shared space. On the other install, its
   admin brings it in (Settings, *People*, *Shared spaces*, *Bring in a
   space*) with the file and the password, and chooses who owns it there.
