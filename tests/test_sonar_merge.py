@@ -9,7 +9,14 @@ from tests.test_branch_protection_runbook import CI
 def test_sonar_job():
     job = yaml.safe_load(CI.read_text("utf8"))["jobs"]["sonar-merge"]
     assert job["name"] == "SonarCloud has no new issues"
-    assert job["if"] == "github.event_name == 'pull_request' || github.event_name == 'merge_group'"
+    assert "if" not in job
+    assert job["steps"][0]["if"] == "github.event_name == 'push' || github.event_name == 'schedule'"
+    assert job["steps"][1]["if"] == "github.event_name == 'merge_group'"
+    checkout, check = job["steps"][2:]
+    assert checkout["if"] == check["if"] == "github.event_name == 'pull_request'"
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert check["run"] == "python3 -I scripts/sonar_merge.py"
+    assert not check.get("continue-on-error")
     assert job["permissions"] == {"checks": "read"}
     assert job["steps"][-1]["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
 

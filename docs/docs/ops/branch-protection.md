@@ -32,6 +32,9 @@ The eight early jobs run independently. Start diagnosing the first failure
 as soon as it appears. The selection job records all eight results and
 withholds deep tests if a required result is missing or red. A blocked plan
 also fails the required summaries. Fix the original jobs first.
+Every early job must complete successfully, including on pushes and scheduled
+runs. The Sonar job limits its PR analysis to a step so that skipping that
+step leaves the full test plan runnable on main.
 
 Run `python scripts/ci_delivery.py review NUMBER` with an authenticated GitHub
 CLI. This reads the latest CI workflow for the PR head and reports job links,
@@ -60,7 +63,7 @@ checks for `.github/workflows/ci.yml`:
 | Check | What it holds |
 |---|---|
 | `Tests` | the plan, all selected test shards and README metrics. Full runs use twelve shards with four chunks each and a 60-file process limit |
-| `Tests (Postgres backend)` | every `@pytest.mark.postgres` test on a real Postgres, once plain and once with Spaces' second lock armed, each on its own runner |
+| `Tests (Postgres backend)` | every `@pytest.mark.postgres` test on a real Postgres, once plain and once with Spaces' second lock armed. The document failure matrix and the remaining tests get separate servers in each mode |
 | `Tests (pgvector)` | the Postgres-primary memory benchmark on a real pgvector, pgvector's own search beside the exact comparison; its floors report until they are locked from a named run, and a named test that skips fails it |
 | `Tests (second lock on pgvector)` | Spaces' second lock's arming and rules tests on a Postgres that has pgvector, without and with the lock armed; its pgvector case may not skip |
 | `Document worker container profile (real Docker)` | the worker and broker images build, the container policy attests from inside the image, the container-profile qualification suite passes with no skips, and the compose-shaped broker topology leaves no container behind |
@@ -96,9 +99,14 @@ is not a check name GitHub will report. The shards (`Tests, shard 1`,
 `Playwright, shard 1`, ...) and `README metrics` are not required themselves:
 their number may change, and the two aggregate checks above fail when any of
 them failed, was cancelled or was skipped (`tests/test_ci_shards.py`).
-`Postgres, unarmed` and `Postgres, armed` are not required either:
-`Tests (Postgres backend)` fails unless both passed, or the plan left Postgres
-out (`tests/test_postgres_suite.py`).
+`Tests (Postgres backend)` requires all four Postgres jobs when selected.
+Each lock mode runs `scripts/postgres_suite.py --lane stores` and
+`--lane documents` on different runners. A role change in a store test
+cannot affect a document worker. Each document partition logs its test
+durations and verifies that every assigned test actually ran once.
+Before claiming a speedup compare three consecutive full runs of both
+modes with the same test inventory. Record queue time separately and check
+the slowest job against the 25-minute target (`tests/test_postgres_suite.py`).
 
 ### Pull requests, the queue and main
 
