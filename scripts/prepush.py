@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Tier 2 runs affected tests and CI's blocking Ruff check before handoff.
+"""Tier 2 checks the candidate, changelog, test assignments, local tests and Ruff.
 
 Use --only to select tests, linux, browser, ruff, bandit or readme.
 Linux runs the PR unit plan on Docker Desktop. --whole runs the entire Linux suite.
@@ -33,7 +33,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -472,8 +471,12 @@ def cut_to_budget(files: list[str], seconds: dict[str, float], budget_s: float) 
     left: list[str] = []
     total = 0.0
     for name in files:
-        total += seconds.get(name, median)
-        (kept if total <= budget_s or not kept else left).append(name)
+        cost = seconds.get(name, median)
+        if kept and total + cost > budget_s:
+            left.append(name)
+        else:
+            kept.append(name)
+            total += cost
     return kept, left
 
 
@@ -564,10 +567,7 @@ def failed_tests(output: str) -> list[str]:
 def judge(part: Part, code: int, output: str, near: Iterable[str], alone: Callable[[list[str]], tuple[int, str]]) -> None:
     """Whether a run of ``fast_test.py`` passed.
 
-    Failing tests run once more, alone. One that fails again failed. One that
-    passes alone lost a race with the others: in a file near the change that
-    is a failure (a Linux-only race in a changed test cost a second CI round
-    on 2026-11-25); elsewhere it is named, and is not this change's."""
+    An isolated retry is diagnostic. It cannot clear the original failure."""
     part.ok = code == 0
     part.note = suite_totals(output)
     if part.ok:
@@ -582,11 +582,9 @@ def judge(part: Part, code: int, output: str, near: Iterable[str], alone: Callab
     if again_code not in (0, 1) or (again_code == 1 and not again_failed):
         return
     raced = [t for t in failed if t not in again_failed]
-    near_files = set(near)
-    part.ok = not again_failed and not any(t.split("::")[0] in near_files for t in raced)
     if raced:
         part.note += f"; failed beside the others and passed alone: {', '.join(raced)}"
-        part.failures = f"passed when run alone (a race): {', '.join(raced)}\n{part.failures}"
+        part.failures = f"passed when run alone (possible race): {', '.join(raced)}\n{part.failures}"
 
 
 def write_list(name: str, files: Iterable[str]) -> Path:
@@ -627,9 +625,8 @@ def browser_units(name: str, seconds: float, python: str) -> list[list[str]]:
 def run_browser(part: Part, files: list[str], processes: int, quiet: Quiet | None = None) -> None:
     """Each browser file in a pytest process of its own, several at a time.
 
-    One that fails beside the others is run again alone, and both answers are
-    said: CI runs a shard's files one after another, so what it does alone is
-    what CI will see. On a held run a test and a process get longer."""
+    Rerun a failure alone for diagnosis, retaining both logs and the first
+    failure. On a held run a test and a process get longer."""
     import ci_shards
     import fast_test
 
@@ -667,13 +664,13 @@ def run_browser(part: Part, files: list[str], processes: int, quiet: Quiet | Non
     order = [unit[0] for unit in units]
     passed = sum(fast_test._parse_summary(logs.get(n, "")).get("passed", 0) for n in order)
     skipped = sum(fast_test._parse_summary(logs.get(n, "")).get("skipped", 0) for n in order)
-    part.ok = not still and passed > 0
+    part.ok = not failed and passed > 0
     part.note = f"{len(files)} files, {passed} passed, {skipped} skipped"
     if alone:
         part.note += f"; failed beside the others and passed alone: {', '.join(alone)}"
-    if still or not passed:
-        part.failures = "\n".join(f"--- {n}\n{fast_test._failure_digest(logs[n] or first[n], limit=4000) or logs[n][-2000:]}"
-                                  for n in still) or "no browser test ran"
+    if failed or not passed:
+        part.failures = "\n".join(f"--- {n}\n{fast_test._failure_digest(log, limit=4000) or log[-2000:]}"
+                                  for n, log in first.items()) or "no browser test ran"
     (LOG_DIR / "browser-durations.json").write_text(json.dumps(took, indent=1, sort_keys=True), encoding="utf-8")
 
 
@@ -782,18 +779,26 @@ def ensure_image(context: str, log: Path) -> str:
     return tag
 
 
-def snapshot_bundle(folder: Path) -> tuple[Path, str]:
-    """A git bundle of this checkout as it is now -- the working tree and the
-    files git does not track yet -- with its whole history (some tests read
-    old commits out of git). Nothing of the checkout changes: the tree is
-    written through an index of its own and named by a temporary ref. The
-    bundle, and the ref it holds."""
+def snapshot_tree(folder: Path, *, include_new: bool) -> str:
+    """Read working files through a private index, leaving staging alone."""
     index = folder / "index"
-    shutil.copyfile(git("rev-parse", "--path-format=absolute", "--git-path", "index").strip(), index)
-    env = {**os.environ, "GIT_INDEX_FILE": str(index), "GIT_AUTHOR_NAME": "prepush", "GIT_AUTHOR_EMAIL": "prepush@localhost",
+    env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+    # A copied index can trust stale stat metadata for a same-size edit on
+    # Windows. Populate a new index from the tree so Git reads the content.
+    git("read-tree", git("write-tree").strip(), env=env)
+    git("add", "-A" if include_new else "-u", env=env)
+    return git("write-tree", env=env).strip()
+
+
+def snapshot_commit(tree: str, parent: str) -> str:
+    env = {**os.environ, "GIT_AUTHOR_NAME": "prepush", "GIT_AUTHOR_EMAIL": "prepush@localhost",
            "GIT_COMMITTER_NAME": "prepush", "GIT_COMMITTER_EMAIL": "prepush@localhost"}
-    git("add", "-A", env=env)
-    commit = git("commit-tree", git("write-tree", env=env).strip(), "-p", "HEAD", "-m", "prepush", env=env).strip()
+    return git("commit-tree", tree, "-p", parent, "-m", "prepush", env=env).strip()
+
+
+def snapshot_bundle(folder: Path) -> tuple[Path, str]:
+    """Bundle the working tree and its history under a temporary ref for Linux."""
+    commit = snapshot_commit(snapshot_tree(folder, include_new=True), "HEAD")
     ref = f"refs/prepush/{os.getpid()}"
     bundle = folder / "repo.bundle"
     git("update-ref", ref, commit)
@@ -986,6 +991,7 @@ MANDATORY = {
 _GLOBAL = {"scripts/" + name for name in (
     "prepush.py", "ci_shards.py", "fast_test.py", "wt_pytest.py", "ci_test_durations.json",
 )}
+_SHARED_CONFIG = {"conftest.py", "__init__.py", "pyproject.toml", "uv.lock"}
 _UI = "kazma-ui/kazma_ui/"
 _SHELL = tuple(_UI + p for p in (
     "templates/base", "templates/chat.html", "templates/components/sidebar",
@@ -1077,7 +1083,7 @@ def pr_plan(changed: list[str], *, scan: dict[str, list[str]] | None = None) -> 
     if len(changed) > 50:
         return full_plan("over 50 changed paths")
     for name in changed:
-        if (name in _GLOBAL or Path(name).name in {"conftest.py", "__init__.py", "pyproject.toml", "uv.lock"}
+        if (name in _GLOBAL or Path(name).name in _SHARED_CONFIG
                 or name.startswith((".github/workflows/", ".github/actions/"))):
             return full_plan("shared configuration or CI runner")
         if name.endswith(".py"):
@@ -1138,8 +1144,213 @@ def plan_files(base: str, near_minutes: float, *, gates: bool = False) -> dict[s
         except OSError as exc:
             print(f"[prepush] could not cache plan: {exc}", file=sys.stderr)
             temp.unlink(missing_ok=True)
-    near, left = cut_to_budget(plan["near"], ci_shards.load_table("unit"), near_minutes * 60)
+    seconds = ci_shards.load_table("unit")
+    mandatory = required_local(changed) | set(quick_gates(plan["gates"], seconds)) if gates else set()
+    nearby = [n for n in plan["near"] if n not in mandatory]
+    near, left = cut_to_budget(nearby, seconds, near_minutes * 60)
+    near = [n for n in plan["near"] if n in mandatory] + near
     return {**plan, "changed": changed, "near": near, "left": left}
+
+
+def extra_test(name: str) -> bool:
+    """Outside pytest roots, use pyproject's prefix. Runner and product modules end in _test.py."""
+    path = Path(name)
+    return path.suffix == ".py" and path.name.startswith("test_")
+
+
+def required_local(changed: list[str]) -> set[str]:
+    """These files have a local runner. Only the additional matches are budgeted."""
+    import fast_test
+
+    names = {n for n in changed if (is_test_file(n, fast_test.TEST_DIRS) or (n.startswith("examples/") and extra_test(n)))
+             and "e2e" not in Path(n).parts and (REPO / n).is_file()}
+    if any(n.startswith("scripts/") or "/" not in n or Path(n).name == "conftest.py" for n in changed):
+        names.update(("tests/test_install_edits_refused.py", "tests/test_script_stream_errors_gate.py"))
+    if any(n.endswith(".py") and (not (REPO / n).is_file() or Path(n).name in _SHARED_CONFIG) for n in changed):
+        names.add("tests/test_imports.py")
+    if any(Path(n).name in ("uv.lock", "pyproject.toml") for n in changed):
+        names.update(("tests/test_dependency_floors.py", "tests/test_document_worker_locks.py"))
+    if any(n.startswith(("AGENTS.md", "docs/agents/")) for n in changed):
+        names.update(("tests/test_agents_md_names.py", "tests/test_agents_md_split.py"))
+    if "scripts/postgres_suite.py" in changed:
+        names.update(("tests/test_postgres_suite.py", "tests/test_kazmas_own_database.py"))
+    if any(n.startswith(_CORE + "x_api/") for n in changed):
+        names.update(("tests/test_product_knowledge.py", "tests/test_memory_prefix_rule.py"))
+    return names
+
+
+def outstanding_checks() -> list[str]:
+    return [name for name in PARTS if (LOG_DIR / f"{name}.pending.json").exists()]
+
+
+def start_check(part: Part, scope: list[str] | None) -> None:
+    """An interrupted part stays pending. None means the entire Linux suite."""
+    import ci_shards
+
+    marker = LOG_DIR / f"{part.name}.pending.json"
+    if marker.exists() and scope is not None:
+        previous = json.loads(marker.read_text(encoding="utf-8"))
+        if previous is None:
+            raise ValueError("rerun the outstanding Linux check with --whole")
+        missing = set(previous) - set(scope)
+        if missing:
+            # A removal must not demand that a deleted test be run forever.
+            inventory = ci_shards.e2e_files() if part.name == "browser" else ci_shards.unit_files()
+            if missing.intersection(inventory):
+                raise ValueError(f"rerun the outstanding {part.name} check with its full scope")
+    temp = marker.with_suffix(".tmp")
+    temp.write_text(json.dumps(scope), encoding="utf-8")
+    temp.replace(marker)
+    part.log.unlink(missing_ok=True)
+    part.log.with_name(f"{part.name}-alone.log").unlink(missing_ok=True)
+
+
+def finish_check(part: Part, *, passed: bool) -> None:
+    if passed:
+        (LOG_DIR / f"{part.name}.pending.json").unlink()
+    else:
+        (LOG_DIR / "report.json").unlink(missing_ok=True)
+
+
+def previous_failures() -> set[str]:
+    """Recheck unit failures from the preceding local run, including a failed Linux reproduction."""
+    import ci_shards
+
+    failed = set()
+    pending = LOG_DIR / "tests.pending.json"
+    if pending.is_file():
+        failed.update(json.loads(pending.read_text(encoding="utf-8")))
+    for log in (LOG_DIR / "tests.log", LOG_DIR / "linux.log"):
+        if log.is_file():
+            with log.open(encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    if line.startswith("  FAILED "):
+                        failed.update(node.partition("::")[0] for node in failed_tests(line))
+    # Log content never supplies a path or pytest argument outside the unit inventory.
+    return failed.intersection(ci_shards.unit_files()) if failed else set()
+
+
+def local_only_failures(names: list[str]) -> list[str]:
+    """Outside the CI inventory, require an actual pass for each file in isolation."""
+    import fast_test
+
+    failed = []
+    for index, name in enumerate(names):
+        log = LOG_DIR / f"local-only-{index}.log"
+        log.unlink(missing_ok=True)
+        code, output = run_logged([sys.executable, "-P", str(REPO / "scripts/wt_pytest.py"), name], log,
+                                  timeout=TESTS_TIMEOUT)
+        if code or not fast_test._parse_summary(output).get("passed"):
+            failed.append(name)
+    return failed
+
+
+def database_jobs(name: str) -> list[str]:
+    import postgres_suite
+
+    source = (REPO / name).read_text(encoding="utf-8", errors="replace")
+    return [job for job in postgres_suite.MARKERS if job in source and postgres_suite.carries_marker(source, job)]
+
+
+def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
+    """Check the untrimmed obligations against the actual PR plan, including full runs."""
+    import ci_shards
+    import fast_test
+
+    inputs = workflow_tests()
+    lifecycle = inputs["unified-turn-lifecycle"]
+    units = set(selection["unit"] if selection["unit"] is not None else ci_shards.unit_files())
+    browsers = set(selection["e2e"]) if selection["e2e"] is not None else inputs["playwright-smoke"]
+    changed_tests = {}
+    missing = set()
+    required = MANDATORY.union(plan["near"], plan["left"], plan["gates"])
+    for name in plan["changed"]:
+        path = Path(name)
+        if not (REPO / name).is_file():
+            continue
+        if path.suffix in (".js", ".cjs", ".mjs") and path.name.startswith("test_"):
+            if path.suffix != ".js" or path.parent.as_posix() not in ("tests", "tests/js"):
+                missing.add(name)
+                continue
+            required.add("tests/test_js_suites.py")
+        elif is_test_file(name, fast_test.TEST_DIRS):
+            if "e2e" in path.parts:
+                if name in lifecycle:
+                    changed_tests[name] = "Unified turn lifecycle (GATE)"
+                elif name in browsers:
+                    changed_tests[name] = "Playwright smoke"
+                else:
+                    missing.add(name)
+                continue
+            required.add(name)
+            jobs = database_jobs(name)
+            if jobs:
+                if not path.name.startswith("test_") or not all(selection["jobs"].get(job) for job in jobs):
+                    missing.add(name)
+                changed_tests[name] = "Tests + " + " + ".join(jobs)
+                continue
+        elif extra_test(name):
+            if name.startswith("examples/") and name in local:
+                changed_tests[name] = "local only"
+            else:
+                missing.add(name)
+            continue
+        else:
+            continue
+        changed_tests[name] = "Tests"
+    missing.update(required - units)
+    missing.update(set(plan["browser near"]) - browsers - lifecycle)
+    if "tests/test_js_suites.py" in missing:
+        missing.update(n for n in changed_tests if n.endswith(".js"))
+    for name in missing:
+        changed_tests.pop(name, None)
+    return {"changed_tests": changed_tests, "local_units": local, "ci_only": sorted(required - set(local)),
+            "ci_browser": sorted(browsers), "ci_lifecycle": sorted(lifecycle),
+            "unaccounted": sorted(missing), "ci": selection, "changed": plan["changed"]}
+
+
+def candidate(base: str) -> dict[str, str]:
+    """Bind a result to both commits, staging and the exact files tested."""
+    if untracked_files():
+        raise ValueError("stage new files before handoff so git-based gates see them")
+    with tempfile.TemporaryDirectory(prefix="kazma-candidate-") as folder:
+        return {"base": git("rev-parse", "--verify", "--end-of-options", base + "^{commit}").strip(),
+                "head": git("rev-parse", "HEAD").strip(), "index": git("write-tree").strip(),
+                "tree": snapshot_tree(Path(folder), include_new=False)}
+
+
+def check_changelog(source: dict[str, str]) -> None:
+    """Reuse CI's validator even before committing, without moving a ref."""
+    import refresh_repository
+
+    head = source["head"]
+    if source["tree"] != git("rev-parse", head + "^{tree}").strip():
+        head = snapshot_commit(source["tree"], head)
+    refresh_repository.check_pr(source["base"], head)
+
+
+def write_report(report: dict, *, result: str = "blocked", blocked_by: str = "") -> None:
+    report.update(result=result, blocked_by=blocked_by)
+    path = LOG_DIR / "report.json"
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    temp.replace(path)
+    print(f"[prepush] {result}. Full assignments and timings in {path}")
+
+
+def verify_report(base: str) -> int:
+    try:
+        report = json.loads((LOG_DIR / "report.json").read_text(encoding="utf-8"))
+        source = candidate(base)
+        if (outstanding_checks() or report["result"] != "ready for CI" or report["candidate"] != source or report["unaccounted"]
+                or not all(report["parts"][name]["ok"] is True for name in DEFAULT_PARTS)
+                or source["tree"] != git("rev-parse", "HEAD^{tree}").strip() or source["index"] != source["tree"]):
+            raise ValueError("failed, stale or uncommitted candidate")
+    except (ValueError, OSError, RuntimeError, TypeError, KeyError) as exc:
+        print(f"[prepush] refused: {exc}. Commit and run the full handoff again.")
+        return 1
+    print(f"[prepush] verified {source['head']} against {source['base']}")
+    return 0
 
 
 def choose_parts(only: str | None, skip: str | None) -> list[str]:
@@ -1174,6 +1385,7 @@ def parser() -> argparse.ArgumentParser:
                     help="use at most this many CPU cores, 0 for all (default: the machine's setting in the main "
                          "checkout's .kazma/fast_test.json, else all); split between here and the Linux container")
     ap.add_argument("--list", action="store_true", help="say what would run, and run nothing")
+    ap.add_argument("--verify-report", action="store_true", help="require a passing handoff for this clean commit and base")
     return ap
 
 
@@ -1196,6 +1408,8 @@ def heavy(args: argparse.Namespace, parts: list[str]) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    if args.verify_report:
+        return verify_report(args.base)
     parts = selected_parts(args)
 
     python = find_python()
@@ -1223,6 +1437,19 @@ def main(argv: list[str] | None = None) -> int:
 
 def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     started = time.monotonic()
+    handoff = not args.list and set(DEFAULT_PARTS).issubset(parts)
+    receipt = LOG_DIR / "report.json"
+    if handoff:
+        receipt.unlink(missing_ok=True)
+        pending = set(outstanding_checks()) - set(parts)
+        if pending:
+            print("[prepush] blocked. Recheck failed or interrupted parts first: " + ", ".join(sorted(pending)))
+            return 1
+        try:
+            source = candidate(args.base)
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"[prepush] refused: {exc}")
+            return 1
     lower_priority()
     quiet = quiet_cores(args.cores, os.cpu_count() or 1, "linux" in parts)
     if not args.list:
@@ -1236,8 +1463,27 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     tests = sorted({*plan["near"], *gates})
     all_near = plan["near"] + plan["left"]
     selection = None
-    if args.list or ("linux" in parts and not args.whole):
+    if handoff or args.list or ("linux" in parts and not args.whole):
         selection = pr_plan(plan["changed"], scan={**plan, "near": all_near})
+    if handoff or args.list:
+        repeat = previous_failures()
+        tests = sorted(set(tests) | required_local(plan["changed"]) | repeat)
+    if handoff:
+        report = coverage_plan(plan, selection, tests)
+        report.update(candidate=source, recheck=sorted(repeat), local_browser=browser if "browser" in parts else [])
+        print(f"[prepush] {source['head']} against {source['base']}, tree {source['tree']}")
+        print(f"[prepush] {len(report['changed_tests'])} changed tests, {len(tests)} local unit files, "
+              f"{len(report['ci_only'])} required unit files left to Tests. {ci_shards.describe(selection)}")
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            if report["unaccounted"]:
+                raise ValueError("no required job for " + ", ".join(report["unaccounted"]))
+            check_changelog(source)
+        except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as exc:
+            print(f"[prepush] handoff blocked: {exc}")
+            write_report(report, blocked_by="coverage" if report["unaccounted"] else "changelog")
+            return 1
+        print("[prepush] changelog passed")
     linux = None if args.whole or selection is None else selection["unit"]
     count = sized(parts, linux is None and "linux" in parts, available_gb(), quiet)
     count = {**count, "tests": args.processes or count["tests"], "browser": args.browsers or count["browser"]}
@@ -1251,15 +1497,18 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     if "linux" in parts:
         scope = "full suite" if linux is None else f"{len(linux)} PR unit files"
         print(f"[prepush] linux: {scope} on Docker Desktop")
-    if plan["left"] and "tests" in parts:
-        print(f"[prepush] tests: {len(plan['left'])} more files outside the handoff budget "
-              f"(--near-minutes {args.near_minutes:g}): {', '.join(plan['left'][:5])}...")
+    deferred = sorted(set(plan["left"]) - set(tests))
+    if deferred and "tests" in parts:
+        print(f"[prepush] tests: {len(deferred)} more files outside the handoff budget "
+              f"(--near-minutes {args.near_minutes:g}): {', '.join(deferred[:5])}...")
     for name in untracked_files():
         print(f"[prepush] git does not track {name}: the gates that read git do not see it (git add it)")
     if any(Path(n).name == "conftest.py" for n in plan["changed"]):
         print("[prepush] a conftest.py changed. CI runs the full suite on the pull request.")
     if args.list:
         print("[prepush] PR plan: " + ci_shards.describe(selection))
+        if "tests" in parts:
+            print("Local units: " + ", ".join(tests))
         for kind in ("unit", "e2e"):
             if selection[kind] is not None:
                 print(f"PR {kind}: " + ", ".join(selection[kind]))
@@ -1268,7 +1517,6 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
         print("\nbrowser:\n  " + "\n  ".join(browser or ["none"]))
         return 0
 
-    shutil.rmtree(LOG_DIR, ignore_errors=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     py = sys.executable
     slower = quiet.host_factor()
@@ -1283,17 +1531,26 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
                                          slower),
     }
     empty = {"tests": not tests, "linux": linux == [], "browser": not browser}
+    scopes = {"tests": tests, "linux": linux, "browser": browser}
 
     def one(name: str) -> Part:
         part = Part(name)
         begun = time.monotonic()
         try:
+            start_check(part, scopes.get(name, []))
             if empty.get(name):
                 part.ok, part.note = True, "nothing near the change"
             else:
                 work[name](part)
+            if handoff and name == "tests" and part.ok:
+                local_only = [n for n, job in report["changed_tests"].items() if job == "local only"]
+                missed = local_only_failures(local_only)
+                if missed:
+                    part.ok = False
+                    part.failures = "No isolated pass for " + ", ".join(missed)
         except Exception as exc:  # noqa: BLE001 - a part that breaks is a part that failed, said
             part.ok, part.failures = False, f"{type(exc).__name__}: {exc}"
+        finish_check(part, passed=part.ok)
         part.seconds = time.monotonic() - begun
         print(f"[prepush] {name}: {'ok' if part.ok else 'FAILED'} in {part.seconds:.0f} s ({part.note or 'see below'})",
               flush=True)
@@ -1306,6 +1563,17 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
         stop_everything()
         raise
     failed = [p for p in done if not p.ok]
+    if handoff:
+        report["parts"] = {p.name: {"ok": p.ok, "seconds": round(p.seconds, 2), "summary": p.note} for p in done}
+        report["seconds"] = round(time.monotonic() - started, 2)
+        try:
+            if candidate(args.base) != source:
+                raise ValueError("candidate changed during verification")
+        except (ValueError, RuntimeError, OSError) as exc:
+            print(f"[prepush] handoff blocked: {exc}")
+            write_report(report, blocked_by="candidate")
+            return 1
+        write_report(report, result="failed" if failed else "ready for CI")
     for part in failed:
         print(f"\n[prepush] ===== {part.name} FAILED (all of it: {part.log}) =====\n{part.failures[:12000]}")
     print(f"\n[prepush] {'FAILED: ' + ', '.join(p.name for p in failed) if failed else 'all ok'} "

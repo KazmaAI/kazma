@@ -10,7 +10,7 @@
 **Tier 2**
 
 - Stage new files before handoff. Run `python scripts/prepush.py` against origin/main within 90 seconds. Never edit files under test.
-- Budget 1.5 CI minutes for affected tests alongside blocking Ruff. Inspect --list and .pytest-tmp/prepush logs. Report all failures (testing-1, `scripts/prepush.py`).
+- Budget 1.5 CI minutes for additional matches. Inspect `.pytest-tmp/prepush/report.json`, report every failure and verify the committed candidate before pushing (`scripts/prepush.py --verify-report`).
 - Add one `changelog.d/<slug>.md` fragment per change and never stage generated metrics. Refresh weekly, or when the owner asks, through one refresh PR (`scripts/refresh_repository.py`).
 - Allow concurrent Tier 2 checkouts. Respect primary .kazma/fast_test.json CPU schedule. Never overlap full suites. --cores 0 selects all cores (`scripts/prepush.py`).
 - Expect machine locking for Linux, --whole, --all-browsers and --near-minutes above five (`scripts/prepush.py`).
