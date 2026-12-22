@@ -321,6 +321,18 @@ def _x_about(text: str) -> bool:
     return _asks_about_account(text)
 
 
+def _x_numbers(text: str) -> set[str]:
+    from kazma_core.x_api.figures import numbers
+
+    return numbers(text)
+
+
+def _x_offer(text: str) -> bool:
+    from kazma_core.x_api.figures import offers
+
+    return offers(text)
+
+
 def _x_case(text: str) -> str:
     """The category *text* is handed to a person under, "" for none."""
     from kazma_core.x_api.escalation import escalation_for
@@ -1633,6 +1645,14 @@ PAIRS: list[Pair] = [
          "Are you still broken?", "ليما الحين انت خربان؟", _x_about, True),
     Pair("x_unrelated_question", (M + "x_api/reply.py",),
          "Is this still broken?", "ليما الحين الجهاز خربان؟", _x_about, False),
+    Pair("x_number_in_words", (M + "x_api/figures.py",),
+         "It costs one hundred and eighty five yen.", "سعره مئة وخمسة وثمانين ين.", _x_numbers, {"185"}),
+    Pair("x_year_is_no_figure", (M + "x_api/figures.py",),
+         "It opened in 1961.", "افتتح في عام 1961.", _x_numbers, set()),
+    Pair("x_free_offer", (M + "x_api/figures.py",),
+         "It is on the house.", "هذا على حسابنا.", _x_offer, True),
+    Pair("x_no_offer", (M + "x_api/figures.py",),
+         "Feel free to ask.", "لا تتردد في السؤال.", _x_offer, False),
     Pair("opinion_ask", (M + "x_api/stance.py",),
          "what do you think about this?", "شو رأيك في هذا؟", _opinion_ask, True),
     Pair("summon_against", (M + "x_api/stance.py",),
