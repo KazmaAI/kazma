@@ -83,8 +83,10 @@ DECLARED: dict[tuple[str, str], str] = {
     ("kazma-core/kazma_core/council/prompts.py", "_attach"):
         "puts the proclitics a hidden name carried (the pattern's own closed set) back before the words that "
         "replace it; compares nothing with a word",
-    ("kazma-core/kazma_core/x_api/reply.py", "_unjoined"):
-        _AND + " (number words, currency names and the words for 'free')",
+    ("kazma-core/kazma_core/x_api/figures.py", "numbers"):
+        "against the closed list of words a year stands after ('لعام 1961')",
+    ("kazma-core/kazma_core/x_api/figures.py", "offers"):
+        _AND + " (the words for 'free' and 'guaranteed')",
     ("kazma-core/kazma_core/x_api/subject_choice.py", "_cores"):
         "against the closed list of the owner's own X card names ('وبالقاهرة', 'وللدوحة'); a match selects "
         "nothing, it only asks the model which card is meant",

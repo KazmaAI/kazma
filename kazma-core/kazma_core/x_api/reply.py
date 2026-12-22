@@ -1167,244 +1167,46 @@ def _needs_account_facts(question: str, draft: str, name: str) -> bool:
                 or commercial.intersection(asked))
 
 
-_FIGURES = frozenset({
-    "dollar", "dollars", "usd", "eur", "price", "cost", "fee",
-    "دولار", "دولارا", "دولارات", "ريال", "دينار", "سعر", "السعر",
-    "guarantee", "guaranteed", "warranty", "مجاني", "مجانا", "نضمن", "ضمان",
-    "based", "مقرنا", "مقر",
-})
-#: A number written out, after ``_words`` has folded it. A leading و is the
-#: conjunction Arabic glues on ("وثمانون"), not part of the number.
-_NUMBER_WORDS = frozenset("""
-one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen
-nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand
-واحد واحدة واحده اثنين اثنان اثنتان اثنتين ثلاثه ثلاثة اربعه اربعة خمسه خمسة سته ستة سبعه سبعة ثمانيه ثمانية تسعه تسعة
-عشره عشرة عشرون ثلاثون اربعون خمسون ستون سبعون ثمانون تسعون عشرين ثلاثين اربعين خمسين ستين سبعين ثمانين تسعين
-مية مئه مئة مائه مايه ميه الف
-""".split())
-_HOUR_WORDS = frozenset("one two three four five six seven eight nine ten eleven twelve".split())
-_HOUR_ORDINALS = frozenset("""
-اولي اولى ثانية ثانيه ثالثة ثالثه رابعة رابعه خامسة خامسه سادسة سادسه سابعة سابعه ثامنة ثامنه تاسعة تاسعه عاشرة عاشره
-حادية حاديه
-""".split())
-_AR_ENDINGS = frozenset(("", "ا", "ة", "ه", "ات", "ان", "ين", "ون", "ي"))
-_EN_ENDINGS = frozenset(("", "s"))
-_CURRENCY_STEMS = (
-    *((stem, _AR_ENDINGS) for stem in
-      "دولار ريال دينار درهم جنيه ليرة ليره لير يورو فلس دنانير دراهم".split()),
-    *((stem, _EN_ENDINGS) for stem in "dollar dinar riyal rial dirham pound euro fils".split()),
-)
-_CURRENCY_CODES = frozenset("""
-usd eur gbp kwd sar aed qar bhd omr egp jod iqd lbp syp yer mad dzd tnd lyd sdg kd sr qr bd dh
-""".split())
-_DISCOUNT_WORDS = frozenset("percent discount خصم تخفيض بالمئة بالميه بالمية".split())
-_MONEY_SIGNS = "$€£¥₹₩₽₺﷼"
-_OPEN_VERBS = frozenset("""
-open opens opening close closes closing
-نفتح يفتح تفتح تفتحون نغلق يغلق تغلق تغلقون مفتوح مغلق فاتح فاتحين
-""".split())
-_HOUR_ASKS = _OPEN_VERBS | frozenset("فاتحين مفتوحين".split())
-_NOT_A_PRICE = frozenset("سنة سنوات عمر عدد مرة مرات شخص اشخاص كيلو متر كيلومتر".split())
-_FREE_IDIOM = ("feel free", "set free", "free speech", "free will", "free time", "free from", "free of")
-
-
-def _plate(text: str) -> str:
-    """Fold marks away and keep the signs a price is written with."""
-    clean = unicodedata.normalize("NFKC", text or "").casefold()
-    return "".join(ch for ch in clean if ch != "ـ" and unicodedata.category(ch) not in ("Mn", "Cf"))
-
-
-def _unjoined(word: str) -> str:
-    """Drop و and ال that Arabic writes onto the following word."""
-    if word.startswith("و") and len(word) > 2 and word not in _NUMBER_WORDS:
-        word = word[1:]
-    if word.startswith("ال") and len(word) > 4:
-        word = word[2:]
-    return word
-
-
-def _number_token(word: str) -> bool:
-    return word.isdecimal() or _unjoined(word) in _NUMBER_WORDS or _unjoined(word) in _HOUR_ORDINALS
-
-
-def _short_hour(word: str) -> bool:
-    return word.isdecimal() and len(word) <= 2
-
-
-def _currency_token(word: str) -> bool:
-    bare = _unjoined(word)
-    if bare in _CURRENCY_CODES or bare in _DISCOUNT_WORDS or word in _CURRENCY_CODES:
-        return True
-    return any(bare.startswith(stem) and bare[len(stem):] in endings for stem, endings in _CURRENCY_STEMS)
-
-
-def _digit_beside(text: str, at: int, span: int = 6) -> bool:
-    for index in range(at + 1, min(len(text), at + 1 + span)):
-        if text[index].isdigit():
-            return True
-        if text[index] not in " \t":
-            break
-    for index in range(at - 1, max(-1, at - span), -1):
-        if text[index].isdigit():
-            return True
-        if text[index] not in " \t.,":
-            break
-    return False
-
-
-def _sign_amount(text: str) -> bool:
-    return any(ch in _MONEY_SIGNS and _digit_beside(text, index) for index, ch in enumerate(text))
-
-
-def _percent_amount(text: str) -> bool:
-    for index, ch in enumerate(text):
-        if ch not in "%٪":
-            continue
-        cursor = index - 1
-        while cursor >= 0 and text[cursor] in " \t.":
-            cursor -= 1
-        if cursor >= 0 and text[cursor].isdigit():
-            return True
-    return False
-
-
-def _dotted_money(text: str) -> bool:
-    """A two-letter abbreviation beside a number: ``85 د.ك`` or ``12 K.D.``
-
-    The second letter ends the abbreviation. ``د. محمد`` is a name, so a
-    following Arabic letter keeps it out.
-    """
-    index = 0
-    while index < len(text) - 2:
-        if "\u0621" <= text[index] <= "\u064a" and text[index + 1] == "." and "\u0621" <= text[index + 2] <= "\u064a":
-            after = index + 3
-            if (after >= len(text) or not ("\u0621" <= text[after] <= "\u064a")) and _digit_beside(text, index, 8):
-                return True
-            index += 3
-            continue
-        if text[index].isascii() and text[index].isalpha() and text[index + 1] == "." and text[index + 2].isascii() \
-                and text[index + 2].isalpha():
-            code = text[index]
-            cursor = index + 1
-            while cursor + 1 < len(text) and text[cursor] == "." and text[cursor + 1].isascii() \
-                    and text[cursor + 1].isalpha():
-                code += text[cursor + 1]
-                cursor += 2
-                if cursor < len(text) and text[cursor].isalpha():
-                    code = ""
-                    break
-            if code in _CURRENCY_CODES and _digit_beside(text, index, 8):
-                return True
-            index = max(cursor, index + 1)
-            continue
-        index += 1
-    return False
-
-
-def _clock_face(text: str) -> bool:
-    """``9:30`` and ``٩:٣٠``. A year has no colon."""
-    index = 0
-    while index < len(text):
-        if not text[index].isdigit():
-            index += 1
-            continue
-        start = index
-        while index < len(text) and text[index].isdigit():
-            index += 1
-        if index - start <= 2 and index + 2 < len(text) and text[index] == ":" and text[index + 1].isdigit() \
-                and text[index + 2].isdigit():
-            return True
-    return False
-
-
-def _beside(words: list[str], left, right, window: int = 4) -> bool:
-    spots = [index for index, word in enumerate(words) if left(word)]
-    units = [index for index, word in enumerate(words) if right(word)]
-    return any(0 < abs(spot - unit) <= window for spot in spots for unit in units)
-
-
-def _hour_marker(words: list[str]) -> bool:
-    dayparts = {"am", "pm", "صباحا", "صباح", "مساء", "مساءا"}
-    for index, word in enumerate(words):
-        if word.endswith(("am", "pm")) and word[:-2].isdecimal() and 1 <= len(word) - 2 <= 2:
-            return True
-        previous = words[index - 1] if index else ""
-        if word in dayparts and _short_hour(previous):
-            return True
-        if word in {"a", "p"} and _short_hour(previous) and words[index + 1:index + 2] == ["m"]:
-            return True
-        if word in {"ص", "م"} and (_short_hour(previous) or (index + 1 < len(words) and _short_hour(words[index + 1]))):
-            return True
-        if word in {"الساعة", "الساعه"}:
-            neighbour = words[index + 1] if index + 1 < len(words) else ""
-            if _short_hour(neighbour) or _unjoined(neighbour) in _HOUR_ORDINALS or _unjoined(neighbour) in _HOUR_WORDS:
-                return True
-    return False
-
-
-def _opening_time(text: str, words: list[str]) -> bool:
-    if _clock_face(text) or _hour_marker(words):
-        return True
-    if not (_OPEN_VERBS & set(words)):
-        return False
-    for index, word in enumerate(words):
-        nxt = words[index + 1] if index + 1 < len(words) else ""
-        if word == "at" and (_short_hour(nxt) or _unjoined(nxt) in _HOUR_WORDS):
-            return True
-    return False
-
-
-def _says_free(words: list[str]) -> bool:
-    """A price of nothing. "Feel free" and "free from" are not prices."""
-    phrase = " ".join(words)
-    if "free" in words:
-        if "free of charge" in phrase or "for free" in phrase:
-            return True
-        if any(idiom in phrase for idiom in _FREE_IDIOM):
-            return False
-        return True
-    return any(_unjoined(word).startswith("مجان") or _unjoined(word) in {"بلاش", "ببلاش", "بالمجان"} for word in words)
-
-
 def _asks_price_or_hours(question: str) -> bool:
     from kazma_core.x_api.consent import _words
 
-    words = _words(question)
-    if not words:
-        return False
-    phrase = " ".join(words)
-    if any(cue in phrase for cue in ("how much", "what price", "بكم", "بكام")):
-        return True
-    if any(word in words for word in ("price", "cost", "costs", "fee", "fees", "discount", "خصم", "ثمن", "تكلفة")):
-        return True
-    if any(word.startswith(("سعر", "ثمن")) for word in words):
-        return True
-    if "كم" in words and not (_NOT_A_PRICE & set(words)):
-        return True
-    asks_when = phrase.startswith("when ") or "what time" in phrase or bool({"متى", "امتى", "امتي"} & set(words))
-    if asks_when and (_HOUR_ASKS & set(words)):
-        return True
-    return any(cue in phrase for cue in (
-        "are you open", "do you open", "do you close", "opening hours", "your hours", "ساعات العمل", "الدوام"))
+    words = set(_words(question))
+    phrase = " " + " ".join(_words(question)) + " "
+    return bool(words & {"price", "cost", "costs", "fee", "fees", "discount", "بكم", "بكام", "كم", "خصم", "ثمن",
+                         "تكلفه", "تكلفة", "الدوام"}
+                or any(word.removeprefix("ال").startswith("سعر") for word in words)
+                or any(f" {cue} " in phrase for cue in ("how much", "what time", "are you open", "do you open",
+                                                        "do you close", "opening hours", "your hours"))
+                or " ساعات " in phrase or "الساعات" in words
+                or (words & {"when", "متي", "متى", "امتي", "امتى"}
+                    and any(word.startswith(("open", "clos", "فتح", "يفتح", "تفتح", "يغلق", "تغلق", "يسكر", "تسكر"))
+                            for word in words)))
 
 
 def _states_a_figure(draft: str, question: str = "") -> bool:
-    """A price, discount, free offer, opening time, place or promise.
+    """A number that is not a year, or something said to be free or guaranteed."""
+    from kazma_core.x_api.figures import numbers, offers
 
-    A bare number counts only when *question* asks the price or the hours.
-    The whole sentence still has to stand in the notes.
+    return bool(numbers(draft, ones=_asks_price_or_hours(question))) or offers(draft)
+
+
+def _figures_were_given(draft: str, notes: str, *, question: str, told: str, name: str,
+                         quotes: list) -> bool:
+    """Every number stands in the notes, or in what a post told us. An offer stands as a sentence in the notes.
+
+    A price or an opening time needs more than a number that is somewhere in
+    the notes: the judge quoted the sentence that holds it, or it stands there
+    as the reply says it.
     """
-    from kazma_core.x_api.consent import _words
+    from kazma_core.x_api.figures import numbers, offers, only_told
 
-    words = _words(draft)
-    if set(words) & _FIGURES:
+    if _direct_evidence(draft, notes):
         return True
-    plate = _plate(draft)
-    if _sign_amount(plate) or _percent_amount(plate) or _dotted_money(plate):
-        return True
-    if _beside(words, _number_token, _currency_token) or _says_free(words) or _opening_time(plate, words):
-        return True
-    return bool(question) and _asks_price_or_hours(question) and any(_number_token(word) for word in words)
+    asked = _asks_price_or_hours(question)
+    stated = numbers(draft, ones=asked)
+    if offers(draft) or not stated <= numbers(f"{notes}\n{name}", ones=True) | (set() if asked else numbers(only_told(told), ones=True)):
+        return False
+    return not asked or stated <= numbers(" ".join(quotes), ones=True)
 
 
 def _direct_evidence(draft: str, notes: str) -> bool:
@@ -1416,7 +1218,8 @@ def _direct_evidence(draft: str, notes: str) -> bool:
     return bool(claims) and claims <= statements(notes)
 
 
-async def _account_supported(draft: str, notes: str, *, question: str = "", name: str = "") -> bool:
+async def _account_supported(draft: str, notes: str, *, question: str = "", name: str = "",
+                             told: str = "") -> bool:
     """Require quoted support for each account assertion, independently of stance and release mode."""
     from kazma_core.llm_provider import LLMError
     from kazma_core.safety.prompt_fence import format_untrusted_block
@@ -1443,17 +1246,14 @@ async def _account_supported(draft: str, notes: str, *, question: str = "", name
         result = json.loads(response.content)
         quotes = result["quotes"]
         personal = _needs_account_facts(question, draft, name)
-        figure = _states_a_figure(draft, question)
+        if not isinstance(quotes, list) or not all(isinstance(q, str) and q.strip() and q in notes for q in quotes):
+            return False
+        if _states_a_figure(draft, question) and not _figures_were_given(
+                draft, notes, question=question, told=told, name=name, quotes=quotes):
+            return False
         if result["kind"] == "none":
-            if quotes != []:
-                return False
-            if figure:
-                return _direct_evidence(draft, notes)
-            return not personal
-        return (result["kind"] == "supported" and isinstance(quotes, list) and bool(quotes)
-                and all(isinstance(q, str) and q.strip() and q in notes for q in quotes)
-                and (not personal or _direct_evidence(draft, notes))
-                and (not figure or _direct_evidence(draft, notes)))
+            return quotes == [] and not personal
+        return result["kind"] == "supported" and bool(quotes) and (not personal or _direct_evidence(draft, notes))
     except (LLMError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
         logger.warning("[x-reply] account fact check unavailable")
         return False
@@ -1469,6 +1269,7 @@ async def _fitting_draft(maximum: int, *, audit: dict | None = None, speaker: Su
     from kazma_core.x_api.account_voice import identity_issue
 
     notes = writing.get("knowledge_notes", "")
+    told = f"{writing.get('parent_text', '')}\n{writing.get('summon_text') or ''}"
     line = disclosure(question)
     for attempt in range(2):
         body = draft.removeprefix(line).strip()
@@ -1481,7 +1282,7 @@ async def _fitting_draft(maximum: int, *, audit: dict | None = None, speaker: Su
             return disclose(question, unknown(question), maximum)
         if own is None or not body or body == unknown(question):
             return draft
-        if await _account_supported(body, notes, question=question, name=own.target):
+        if await _account_supported(body, notes, question=question, name=own.target, told=told):
             return draft
         if audit is not None:
             audit["facts_rewritten"] = True

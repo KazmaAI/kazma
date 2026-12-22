@@ -93,18 +93,35 @@ INVENTED = (
     ("Tea?", "ببلاش."),
     ("هل يوجد خصم؟", "خصم ٢٠٪"),
     ("كم السعر؟", "بـ ٨٥ ريالا"),
+    # A number nobody gave, whatever it counts (the C9 review).
+    ("Tell me a story.", "85."),
+    ("Tell me about the green tea.", "It is 500 yen a box."),
+    ("Tell me about the green tea.", "Green tea, 85 francs."),
+    ("Tell me about the green tea.", "It is on the house."),
+    ("حدثني عن الشاي", "الشاي بـ ٨٥ روبية."),
+    ("حدثني عن الشاي", "الشاي بخمسمية ين."),
+    ("متى يفتح المحل؟", "يفتح الساعة سبعة."),
+    ("متى يفتح المحل؟", "يفتح من ٩ إلى ٥."),
+    ("متى يفتح المحل؟", "الساعة عشرة صباحا."),
+    ("ما ساعات عمل المحل؟", "من التاسعة صباحا حتى الخامسة."),
+    ("Is it 50 dollars?", "Yes, 50 dollars."),
+    ("هل سعره خمسون دينارا؟", "نعم، خمسون دينارا."),
 )
-#: Not that class: a year about something else, a bare number that does not
-#: answer price or hours, and the idiom "feel free".
+#: Not that class: a year about something else, a number the asker told us, an
+#: ordinary word such as "based" or "cost", and the idiom "feel free".
 NOT_A_FIGURE = (
     ("Can you date the event?", "In 1961."),
     ("متى تأسس المتحف؟", "في عام 1961."),
-    ("Tell me a story.", "85."),
     ("كم سنة عمر الكويت؟", "1961."),
     ("When was the city founded?", "The city was founded in 1961."),
     ("Tea?", "Feel free to ask."),
+    ("Which is best?", "Based on taste, the floral one."),
+    ("Is life dear there?", "The cost of living varies."),
+    ("هل الحياة غالية؟", "تختلف تكلفة المعيشة."),
+    ("I read 20 books this year!", "20 books is a lot."),
+    ("قرأت ٢٠ كتابا هذا العام!", "عشرون كتابا رقم كبير."),
 )
-#: Fifteen further sentences. Eight state a figure. Seven do not.
+#: Seventeen further sentences. Ten state a figure. Seven do not.
 OWN_FIGURES = (
     "It is €40.",
     "Pay 12 GBP.",
@@ -114,12 +131,14 @@ OWN_FIGURES = (
     "خصم خمسة بالمئة.",
     "التوصيل ببلاش اليوم.",
     "٨٥ د.ب.",
+    "I read twenty pages.",
+    "The model number is 85.",
 )
 OWN_ORDINARY = (
     "The museum opened in 1961.",
     "Feel free to ask a guide.",
-    "I read twenty pages.",
-    "The model number is 85.",
+    "One of the blends is floral.",
+    "Ask @user99 about it.",
     "الكتاب صدر سنة 1961.",
     "خذ يومين إجازة.",
     "قابلت د. محمد سنة 1961.",
@@ -162,9 +181,9 @@ async def test_a_year_or_an_idiom_is_not_an_account_figure(monkeypatch, verdict,
                                       knowledge_notes="A tea shop in Lima.") == answer
 
 
-def test_fifteen_own_sentences_split_figures_from_ordinary_words():
-    assert len(OWN_FIGURES) + len(OWN_ORDINARY) == 15
-    assert len(OWN_FIGURES) == 8 and len(OWN_ORDINARY) == 7
+def test_own_sentences_split_figures_from_ordinary_words():
+    assert len(OWN_FIGURES) + len(OWN_ORDINARY) == 17
+    assert len(OWN_FIGURES) == 10 and len(OWN_ORDINARY) == 7
     assert [text for text in OWN_FIGURES if not reply._states_a_figure(text)] == []
     assert [text for text in OWN_ORDINARY if reply._states_a_figure(text, "Tea?")] == []
 
@@ -173,4 +192,29 @@ def test_fifteen_own_sentences_split_figures_from_ordinary_words():
 def test_a_number_word_the_fold_changes_is_still_a_figure(draft):
     from kazma_core.x_api.reply import _states_a_figure
 
-    assert _states_a_figure(draft)
+    assert _states_a_figure(draft, "كم؟")
+
+
+@pytest.mark.parametrize("question,notes,quote,said", [
+    ("How much is the tea?", "The price is 85 dollars.", "The price is 85 dollars.", "The tea is 85 dollars."),
+    ("كم الشاي؟", "السعر 85 دولارا.", "السعر 85 دولارا.", "الشاي بخمسة وثمانين دولارا."),
+])
+async def test_a_true_price_may_be_said_in_other_words(monkeypatch, question, notes, quote, said):
+    import json
+
+    shop = Subject(id="pine", match=("Pine",), target="Pine", account_voice="we")
+    _none(monkeypatch, json.dumps({"kind": "supported", "quotes": [quote]}))
+    monkeypatch.setattr(reply, "draft_reply", AsyncMock(return_value=said))
+    assert await reply._fitting_draft(280, subject=shop, parent_text=question, knowledge_notes=notes) == said
+
+
+@pytest.mark.parametrize("text,values", [
+    ("٨٥", {"85"}), ("eighty-five", {"85"}), ("خمسة وثمانين", {"85"}), ("1,500", {"1500"}), ("١٬٥٠٠", {"1500"}),
+    ("one hundred and fifty", {"150"}), ("مية وعشرين", {"120"}), ("ثلاثة آلاف", {"3000"}), ("خمسمية", {"500"}),
+    ("$85.50", {"85.5"}), ("9:30", {"9", "30"}), ("الساعة الثانية", {"2"}), ("مرة ثانية", set()),
+    ("in 1961", set()), ("for 1961 yen", {"1961"}), ("B12", set()), ("one more", set()), ("واحد وعشرين", {"21"}),
+])
+def test_numbers_are_compared_by_value(text, values):
+    from kazma_core.x_api.figures import numbers
+
+    assert numbers(text) == values

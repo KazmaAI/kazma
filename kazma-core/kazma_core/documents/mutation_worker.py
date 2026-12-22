@@ -212,6 +212,25 @@ def _verify_picture(source: Any, page: Any, margin: float) -> None:
     _verify_ink(source, page, fit)
 
 
+def _darkest_nearby(gray: Any) -> Any:
+    """The darkest pixel within two of each one: ``MinFilter(5)``, one axis at a time.
+
+    The rank filter sorts 25 pixels for every one and was most of the time a
+    long document took. White padding never wins, so the edges are the same.
+    """
+    from PIL import Image, ImageChops
+
+    width, height = gray.size
+    found = gray
+    for across in (True, False):
+        line = found
+        for step in (-2, -1, 1, 2):
+            moved = Image.new("L", (width, height), 255)
+            moved.paste(line, (step, 0) if across else (0, step))
+            found = ImageChops.darker(found, moved)
+    return found
+
+
 def _verify_ink(source: Any, page: Any, fit: float) -> None:
     """Look for ink lifted off the page, allowing a pixel of rasterisation drift.
 
@@ -222,7 +241,7 @@ def _verify_ink(source: Any, page: Any, fit: float) -> None:
     sample lightens a neighborhood by at most 16, so a gap of 64 is the loss.
     """
     import pymupdf as fitz
-    from PIL import Image, ImageChops, ImageFilter
+    from PIL import Image, ImageChops
 
     width, height = source.rect.width, source.rect.height
     scale = min(6, 3600 / max(width, height))
@@ -241,7 +260,7 @@ def _verify_ink(source: Any, page: Any, fit: float) -> None:
         return
     # The darkest pixel nearby. A mark that moved by a pixel is still there.
     # Texture loss inside photographs is handled by the colour comparison above.
-    nearby = after.filter(ImageFilter.MinFilter(5))
+    nearby = _darkest_nearby(after)
     blank = nearby.point([0] * 248 + [255] * 8)
     if ImageChops.subtract(blank, before).getextrema()[1] > 16:
         raise WorkerError("invalid_output", "Rendered PDF ink disappeared")

@@ -136,3 +136,24 @@ def test_reordered_links():
         page.update_link(link)
         with pytest.raises(WorkerError):
             _verify_print(first, second, 0)
+
+
+@pytest.mark.parametrize("size", [(1, 1), (3, 2), (5, 5), (61, 40)])
+def test_the_fast_neighborhood_is_the_rank_filter(size):
+    import random
+
+    from kazma_core.documents.mutation_worker import _darkest_nearby
+    from PIL import Image, ImageFilter
+
+    draw = random.Random(7)
+    page = Image.new("L", size)
+    page.putdata([draw.randrange(256) for _ in range(size[0] * size[1])])
+    want = page.copy()
+    if min(size) >= 5:
+        want = page.filter(ImageFilter.MinFilter(5))
+    else:
+        width, height = size
+        want.putdata([min(page.getpixel((x, y)) for x in range(max(0, a - 2), min(width, a + 3))
+                          for y in range(max(0, b - 2), min(height, b + 3)))
+                      for b in range(height) for a in range(width)])
+    assert _darkest_nearby(page).tobytes() == want.tobytes()
