@@ -30,12 +30,15 @@ env:
 jobs:
   sonar-merge:
     name: SonarCloud has no new issues
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    # A skipped ancestor also skips deep jobs on main, even after a
+    # successful always() plan. Scope the PR analysis at the step level.
     runs-on: ubuntu-latest
     timeout-minutes: 22
     permissions:
       checks: read
     steps:
+      - if: github.event_name == 'push' || github.event_name == 'schedule'
+        run: echo "PR analysis does not apply to this event. Run the full test plan."
       - if: github.event_name == 'merge_group'
         run: echo "The pull request was already checked. Queue analysis arrives only after merge."
       - if: github.event_name == 'pull_request'
@@ -54,8 +57,7 @@ jobs:
   # Shared with prepush --list. No project install or browser needed here.
   plan:
     name: Select affected tests
-    # Collect all fast results, including cancellation and the expected
-    # Sonar skip outside PRs and merge groups. A blocked plan fails all
+    # Collect every result, including cancellation. A blocked plan fails all
     # three required aggregates before any deep runner is allocated.
     needs: [compile-check, fresh-imports, lint, shipped-install, js-check, security, readme-metrics, sonar-merge]
     if: always()

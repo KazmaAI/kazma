@@ -32,6 +32,9 @@ The eight early jobs run independently. Start diagnosing the first failure
 as soon as it appears. The selection job records all eight results and
 withholds deep tests if a required result is missing or red. A blocked plan
 also fails the required summaries. Fix the original jobs first.
+Every early job must complete successfully, including on pushes and scheduled
+runs. The Sonar job limits its PR analysis to a step so that skipping that
+step leaves the full test plan runnable on main.
 
 Run `python scripts/ci_delivery.py review NUMBER` with an authenticated GitHub
 CLI. This reads the latest CI workflow for the PR head and reports job links,

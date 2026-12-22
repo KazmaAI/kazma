@@ -23,7 +23,8 @@ def bypasses(graph):
     plan = graph["plan"]
     if set(plan.get("needs", [])) != independent or plan.get("if") != "always()":
         bad.add("plan")
-    if any(graph[key].get("needs") or graph[key].get("continue-on-error") for key in independent):
+    if any(graph[key].get("needs") or graph[key].get("continue-on-error")
+           or "if" in graph[key] for key in independent):
         bad.add("independence")
     return bad
 
@@ -41,12 +42,19 @@ def test_every_deep_job_waits_for_the_gate_and_the_gate_runs_before_selection():
     assert bypasses(graph) == {"postgres", "plan"}
 
 
+def test_skipped_ancestor_cannot_silently_skip_the_full_push_or_schedule():
+    graph = jobs()
+    assert not bypasses(graph)
+    graph["sonar-merge"]["if"] = "github.event_name == 'pull_request' || github.event_name == 'merge_group'"
+    assert "independence" in bypasses(graph)
+
+
 @pytest.mark.parametrize("event", ["push", "schedule", "merge_group", "pull_request"])
 def test_every_failure_or_missing_result_blocks_the_plan(event):
     good = {key: {"result": "success"} for key in delivery.FAST}
-    if event in ("push", "schedule"):
-        good["sonar-merge"]["result"] = "skipped"
     assert delivery.blockers(event, good) == []
+    with pytest.raises(ValueError):
+        delivery.blockers("unknown", good)
     for key in good:
         assert delivery.blockers(event, {k: v for k, v in good.items() if k != key}) == [key]
         for status in ("cancelled", "failure", "skipped", ""):

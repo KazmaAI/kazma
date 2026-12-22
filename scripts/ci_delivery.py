@@ -16,13 +16,10 @@ FAST = ("compile-check", "fresh-imports", "lint", "shipped-install", "js-check",
 
 
 def blockers(event: str, checks: dict) -> list[str]:
-    """Sonar runs on pull requests and acknowledges the PR check on merge groups."""
-    blocked = []
-    for key in FAST:
-        expected = "skipped" if key == "sonar-merge" and event in ("push", "schedule") else "success"
-        if checks.get(key, {}).get("result") != expected:
-            blocked.append(key)
-    return blocked
+    """Require successful ancestors so the selected jobs can actually start."""
+    if event not in ("pull_request", "merge_group", "push", "schedule"):
+        raise ValueError("unsupported CI event")
+    return [key for key in FAST if checks.get(key, {}).get("result") != "success"]
 
 
 def gate() -> int:
