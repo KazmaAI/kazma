@@ -54,6 +54,11 @@ jobs:
   # Shared with prepush --list. No project install or browser needed here.
   plan:
     name: Select affected tests
+    # Collect all fast results, including cancellation and the expected
+    # Sonar skip outside PRs and merge groups. A blocked plan fails all
+    # three required aggregates before any deep runner is allocated.
+    needs: [compile-check, fresh-imports, lint, shipped-install, js-check, security, readme-metrics, sonar-merge]
+    if: always()
     runs-on: ubuntu-latest
     outputs:
       selection: ${{ steps.select.outputs.selection }}
@@ -65,6 +70,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+      - name: Require all submission checks
+        env:
+          CHECKS: ${{ toJSON(needs) }}
+        run: python scripts/ci_delivery.py gate
       - id: select
         run: python scripts/ci_shards.py plan
 
@@ -369,6 +378,7 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install deps
+        id: install
         # The Tests shards' set: the collected test count depends on it.
         uses: ./.github/actions/install-locked
         with:
@@ -384,6 +394,11 @@ jobs:
         # Collect on every PR and validate both the published figures and
         # regeneration. The daily sync checks freshness against main.
         run: python scripts/generate_metrics.py --check-readme
+      - name: Check registration and delivery rules before deep tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          python -m pytest -q tests/test_ci_delivery.py tests/test_dependency_floors.py \
+            tests/test_shipped_config_defaults.py tests/test_activity_words.py tests/test_api_route_callers.py
 
   tests-passed:
     # The check branch protection requires, by the name it always had. It
@@ -791,6 +806,7 @@ jobs:
         run: docker rm -f kazma-drill-pg || true
 
   unified-turn-lifecycle:
+    needs: [plan]
     name: Unified turn lifecycle (GATE)
     runs-on: ubuntu-latest
     # docs/plans/UNIFIED_TURN_BLOCK.md section 13. The suite this job runs is

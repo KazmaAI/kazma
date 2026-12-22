@@ -22,6 +22,36 @@ the PR, inspect the failed checks, fix the cause and enqueue it again.
 Each `merge_group` request runs the full suite. A single PR's changed files
 cannot account for interactions with earlier entries in the queue.
 
+## Before resubmitting
+
+One person or agent owns pushes for each PR. Run `python scripts/prepush.py`
+and verify the committed tree with `python scripts/prepush.py --verify-report`.
+Keep the list of checks left to GitHub with the handoff.
+
+The eight early jobs run independently. Start diagnosing the first failure
+as soon as it appears. The selection job records all eight results and
+withholds deep tests if a required result is missing or red. A blocked plan
+also fails the required summaries. Fix the original jobs first.
+
+Run `python scripts/ci_delivery.py review NUMBER` with an authenticated GitHub
+CLI. This reads the latest CI workflow for the PR head and reports job links,
+time to first failure and total elapsed seconds. Check other required statuses
+on GitHub separately. An incomplete report or a retry needs investigation.
+Reproduce each failure locally, or document the runner evidence and why
+local reproduction is unavailable. Batch verified fixes into one push.
+Supersede a running revision only when the remaining work cannot add useful
+evidence, and record why.
+
+After an initial failure and two failed repair commits, stop pushing.
+Have an independent reviewer diagnose the cause and split work that can
+land independently. The report flags this decision for the submitter.
+It never pushes, retries or merges.
+
+After 10 and 30 merged PRs compare first-attempt success, cancellations,
+repeat failures, median and 90th percentile time to green against the
+preceding equivalent sample. Separate full runs from selected runs and
+count cancelled attempts separately from passes.
+
 ## 1. The checks to require
 
 Use these names exactly — they are the job names GitHub reports as status
