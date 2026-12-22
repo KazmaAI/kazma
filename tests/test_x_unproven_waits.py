@@ -57,6 +57,14 @@ async def _answer(shop, monkeypatch, question, draft):
     ("Thanks, green tea please", "It ships tomorrow."),
     ("ابغى اطلب شاي اخضر", "يوصل بكرة."),
     ("الشاي الأخضر متوفر", "أيوة متوفر."),
+    # Only kind words in the post, a fact in the reply.
+    ("How is the place today?", "It is closed today."),
+    ("Is it good today?", "It is sold out."),
+    ("Thanks, how is the place?", "It is open."),
+    ("How are you?", "Closed today."),
+    ("Good morning", "It moved downtown."),
+    ("كيف المكان اليوم؟", "مغلق اليوم."),
+    ("السلام عليكم", "مغلق اليوم."),
 ])
 async def test_an_answer_the_notes_do_not_confirm_is_never_posted_by_itself(shop, monkeypatch, question, draft):
     row = await _answer(shop, monkeypatch, question, draft)
@@ -89,6 +97,7 @@ async def test_the_control_a_kind_word_is_answered_by_itself(shop, monkeypatch, 
 @pytest.mark.parametrize("question,draft,waits", [
     ("What do you sell?", "We sell tea.", False),
     ("How are you?", "Very well.", False),
+    ("How is the place today?", "Busy.", True),
     ("How much is it for you", "Very well.", True),
     ("كيف حالك؟", "بخير.", False),
     ("What do you sell?", "Coffee and cake.", True),

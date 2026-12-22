@@ -1160,9 +1160,8 @@ def _needs_account_facts(question: str, draft: str, name: str) -> bool:
                 "نبيع", "نوفر", "نقدم", "نفتح", "نغلق", "نصنع", "خدماتنا", "منتجاتنا", "اسعارنا"}
     commercial = {"charge", "guarantee", "warranty", "guaranteed", "delivery", "shipping", "price", "cost",
                   "سعركم", "تضمنون", "ضمانكم", "التوصيل", "توصيل", "السعر", "بكم", "الشحن", "ضمان"}
-    if _only_kind_words(question, name):
-        # "How are you?" may be answered; a claim of its own still needs proof.
-        return bool(personal.intersection(words) or set(_words(name)).intersection(words))
+    if _kind_exchange(question, draft, name):
+        return False  # "How are you?" / "Very well."
     if "your" in asked or any(word.endswith("كم") and len(word) > 3 for word in asked):
         return True
     return bool(personal.intersection(words) or words[0] in ("i", "انا")
@@ -1232,6 +1231,24 @@ _KIND_WORDS = frozenset((
 ))
 
 
+#: And a reply made of these alone states no fact. "It is closed today" has two
+#: other words, so it waits even under "How is the place today?".
+_KIND_REPLY = frozenset((
+    "hello", "hi", "hey", "good", "morning", "evening", "thanks", "thank", "you", "so", "very", "much", "for", "the", "a",
+    "your", "that", "is", "are", "to", "hear", "glad", "happy", "lovely", "great", "nice", "kind", "of", "words", "welcome",
+    "well", "fine", "too", "we", "i", "am", "m", "re", "s", "it", "this", "and", "how", "love", "appreciate", "means", "lot", "pleasure", "our", "my",
+    "مرحبا", "اهلا", "وسهلا", "هلا", "السلام", "وعليكم", "عليكم", "ورحمه", "ورحمة", "الله", "وبركاته", "صباح", "مساء", "الخير", "النور",
+    "شكرا", "جزيلا", "لك", "لكم", "بخير", "الحمد", "لله", "العفو", "عفوا", "يسعدنا", "يسعدني", "سماع", "ذلك", "هذا", "كلامك", "الجميل",
+    "اللطيف", "الله", "يعافيك", "يعافيكم", "يسلمك", "يسلمكم", "نحبكم", "ايضا", "جدا", "سعداء", "سعيده", "سعيدة", "بك", "بكم",
+))
+
+
+def _kind_exchange(question: str, draft: str, name: str) -> bool:
+    from kazma_core.x_api.consent import _words
+
+    return _only_kind_words(question, name) and _KIND_REPLY.issuperset(_words(draft))
+
+
 def _only_kind_words(question: str, name: str = "") -> bool:
     from kazma_core.x_api.consent import _words
 
@@ -1246,9 +1263,9 @@ def _unproven_answer(question: str, draft: str, notes: str, name: str = "") -> b
 
     Every list of ways to ask missed one more ("Is the shop open today?",
     "Green tea please"). So no word makes a draft wait: it waits unless its
-    notes hold it, or the post is only kind words.
+    notes hold it, or the post and the reply are both only kind words.
     """
-    return not _direct_evidence(draft, notes) and not _only_kind_words(question, name)
+    return not _direct_evidence(draft, notes) and not _kind_exchange(question, draft, name)
 
 
 def _direct_evidence(draft: str, notes: str) -> bool:
