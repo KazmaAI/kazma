@@ -347,7 +347,7 @@ def _said_shape(words: list[str], old: list[bool], new: list[bool]) -> tuple[tup
     n = len(words)
     first_old = next((i for i in range(n) if old[i]), None)
     denial = next((i for i in range(n) if _denies_at(words, i)), None)
-    if first_old is not None and any(_is(w, _STILL) for w in words) and not any(
+    if first_old is not None and _still_of_the_value(words, old) and not any(
             _is(w, _UNDONE) or (_first_denial(w) and not _is(words[min(i + 1, n - 1)], _STILL))
             for i, w in enumerate(words)):
         return (), True
@@ -375,6 +375,16 @@ def _said_shape(words: list[str], old: list[bool], new: list[bool]) -> tuple[tup
     if denial is None and _joined(words, old, new):
         return tuple(w for i, w in enumerate(words) if not old[i]), True
     return None
+
+
+def _still_of_the_value(words: list[str], old: list[bool]) -> bool:
+    """Whether a "still" says the value stands: before it ("still at Acme",
+    "ما زلت في زين") or closing the clause ("Acme still"). "Chapter seven is
+    still just headings" says something else of it."""
+    for at in (i for i, w in enumerate(words) if _is(w, _STILL)):
+        if any(old[at + 1:]) or all(w in _SMALL_OF_ALONE or _is(w, _TOO) for w in words[at + 1:]):
+            return True
+    return False
 
 
 def _joined(words: list[str], old: list[bool], new: list[bool]) -> bool:
@@ -629,6 +639,17 @@ def _it_was(clause: _Clause) -> bool:
     return clause.words[0] in ("it", "its", "that", "كان", "كانت", "طلع") and any(clause.new[1:4])
 
 
+def _answered(rest: list[_Clause], asked: int) -> bool:
+    """Whether the user answers their own question with the new value: "It was
+    Omar", or after the sentence *asked*, "You have me down as speaking
+    Norwegian? Danish is what I speak" -- not "منو قال إني مو ساكن بحولي؟
+    للحين فيها، الفنطاس بيت أخوي"."""
+    if any(_it_was(c) for c in rest):
+        return True
+    return any(any(c.new) and c.sentence > asked for c in rest) and not _maybe(rest) and not any(
+        _is(w, _STILL) or w == "للحين" for c in rest for w in c.words)
+
+
 def _asks_unmarked(words: list[str]) -> bool:
     """"hmm was it Ali I met or Omar": a question with no mark."""
     while words and words[0] in _HESITATES:
@@ -697,7 +718,7 @@ def reading(user_text: str, value: str, new: str = "") -> str:
     if asked:
         rest = [c for c in clauses if c.sentence not in asked]
         asks_of_it = any(any(c.old) or any(c.new) for c in clauses if c.sentence in asked)
-        if asks_of_it and not any(_it_was(c) for c in rest) and not _says_no(
+        if asks_of_it and not _answered(rest, max(asked)) and not _says_no(
                 "".join(" ".join(c.words) + (c.end or ".") + " " for c in rest), value, new):
             return UNSURE
         clauses = rest

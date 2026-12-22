@@ -787,6 +787,8 @@ BINDERS: dict[str, str] = {
     "kazma-cli/kazma_cli/history_import.py": "the owner's: the command is the owner's",
     "kazma-cli/kazma_cli/receipt.py": "the owner's: the command is the owner's",
     "kazma-core/kazma_core/backup/cloud_sync.py": "the owner's: the install's backups are the owner's",
+    "kazma-core/kazma_core/agent/tool_hooks.py": "the owner's: a hook's command is the operator's own, started from "
+                                                 "their workspace",
     "kazma-core/kazma_core/chat_files.py": "a chat move's two spaces, whose rule was asked",
     "kazma-core/kazma_core/cron/scheduler.py": "the job's own space and creator (work_scope)",
     "kazma-core/kazma_core/memory/task_queue.py": "the queued task's own tenant and person",

@@ -324,7 +324,7 @@ def test_a_claim_lost_before_the_identity_read_is_pending(pg_store, tmp_path, mo
     """Nothing told a second run that the tables there now may be another
     restore's: it replaced them. A read that fails under a held lock, a
     restore that replaces nothing and an occupied root leave no record."""
-    import psycopg
+    psycopg = pytest.importorskip("psycopg")
     from kazma_core.db import availability
 
     root = tmp_path / "target"

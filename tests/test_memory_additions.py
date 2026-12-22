@@ -208,6 +208,23 @@ def test_a_question_after_a_statement_asks_nothing_of_it(text, value, asks):
     assert (denial_adds.reading(text, value) == denial_adds.UNSURE) is asks
 
 
+@pytest.mark.parametrize(("text", "value", "new", "said"), [
+    ("Spoke too soon. It's chapter six that's done, chapter seven is still just headings.", "chapter seven", "chapter six", ""),
+    ("Kwame's party, sorry. Kofi is the younger one and he's still in primary school", "Kofi's party", "Kwame's party", ""),
+    ("خلصت الفصل السادس، السابع ما زال عناوين", "الفصل السابع", "الفصل السادس", ""),
+    ("You have me down as speaking Norwegian? Danish is what I speak", "Norwegian", "Danish", ""),
+    ("كاتب إني أتكلم فرنسي؟ أنا أتكلم ألماني", "فرنسي", "ألماني", ""),
+    ("I'm still at Acme, Beta is just evenings", "Acme", "Beta", denial_adds.ADDS),
+    ("Acme still, and Beta in the evenings", "Acme", "Beta", denial_adds.ADDS),
+    ("ما زلت في زين، وبيتا بالليل", "زين", "بيتا", denial_adds.ADDS),
+    ("Was it Omar I met, not Ali?", "Ali", "Omar", denial_adds.UNSURE),
+])
+def test_still_and_a_question_speak_only_of_what_they_name(text, value, new, said):
+    """The live model's replies (2026-12-22): a "still" about something else,
+    and a question the user then answers, kept what the user had put right."""
+    assert denial_adds.reading(text, value, new) == said
+
+
 def test_a_message_with_no_shape_is_left_to_the_readers():
     for text, value, new in (("Not Ali, Omar", "Ali", "Omar"), ("مو علي، عمر", "علي", "عمر"),
                              ("I met Omar", "Ali", "Omar"), ("قابلت عمر", "علي", "عمر"), ("", "Ali", "Omar")):
