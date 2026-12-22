@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -86,6 +87,33 @@ def test_the_nearest_come_first_and_the_budget_says_what_it_left():
     assert prepush.cut_to_budget(near[:1], {near[0]: 999.0}, 35) == (near[:1], [])  # never nothing
 
 
+def test_a_deferred_gate_cannot_spend_the_budget_of_later_files():
+    files = ["small", "debt", "later"]
+    assert prepush.cut_to_budget(files, dict(zip(files, (2, 128, 1), strict=True)), 90) == (
+        ["small", "later"], ["debt"])
+
+
+def test_a_handoff_accounts_for_changed_tests_even_when_the_scan_misses_one(tmp_path, monkeypatch):
+    monkeypatch.setattr(prepush, "REPO", tmp_path)
+    a, b, c = "tests/test_a.py", "tests/e2e/test_b.py", "tests/js/test_c.js"
+    for name in (a, b, c):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    plan = {"changed": [a, b, c], "near": [], "left": [], "gates": [], "browser near": []}
+    selection = {"unit": [], "e2e": [], "jobs": {}}
+    monkeypatch.setattr(prepush, "MANDATORY", set())
+    monkeypatch.setattr(prepush, "workflow_tests", lambda: {"unified-turn-lifecycle": set()})
+    report = prepush.coverage_plan(plan, selection, [])
+    assert set(report["unaccounted"]) == {a, b, c, "tests/test_js_suites.py"}
+    selection.update(unit=[a, "tests/test_js_suites.py"], e2e=[b])
+    report = prepush.coverage_plan(plan, selection, [a])
+    assert not report["unaccounted"]
+    assert report["changed_tests"] == {a: "Tests", b: "Playwright smoke", c: "Tests"}
+    assert "tests/test_js_suites.py" in report["ci_only"]
+    assert a not in report["ci_only"]
+
+
 @pytest.mark.parametrize("text", [
     'spec_from_file_location("g", REPO / "scripts" / "generate_x.py")',
     'GEN = "scripts/generate_x.py"',
@@ -160,6 +188,93 @@ def test_the_change_is_the_commits_the_working_tree_and_what_git_does_not_track(
     (repo / "removed.py").write_text("x = 1\n")
     (repo / "kept.py").rename(repo / "renamed.py")
     assert prepush.pr_plan(prepush.changed_files("HEAD"))["reason"] == "deleted or renamed Python file"
+
+
+def test_the_changelog_gate_sees_uncommitted_edits_without_changing_the_index(tmp_path, monkeypatch):
+    import refresh_repository
+
+    repo = _repo(tmp_path)
+    monkeypatch.setattr(prepush, "REPO", repo)
+    monkeypatch.setattr(refresh_repository, "ROOT", repo)
+    with pytest.raises(ValueError, match="stage new files"):
+        prepush.candidate("HEAD")
+    (repo / "CHANGELOG.md").write_text("# CHANGELOG\n")
+    prepush.git("add", "-A")
+    prepush.git("-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "log")
+    folder = repo / "changelog.d"
+    folder.mkdir()
+    entry = folder / "dev.md"
+    entry.write_text("## A fix (2026-12-22)\n\n**Developer** · Check every test.\n\nMore details.\n", encoding="utf-8")
+    prepush.git("add", "changelog.d")
+    source = prepush.candidate("HEAD")
+    prepush.check_changelog(source)
+    entry.write_text("invalid\n")
+    edited = prepush.candidate("HEAD")
+    assert source["tree"] != edited["tree"] and source["index"] == edited["index"]
+    with pytest.raises(ValueError):
+        prepush.check_changelog(edited)
+    assert prepush.git("write-tree").strip() == source["index"]
+
+
+def test_report_requires_a_successful_unchanged_commit_and_base(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    monkeypatch.setattr(prepush, "REPO", repo)
+    monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
+    prepush.git("add", "-A")
+    prepush.git("-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "candidate")
+    receipt = tmp_path / "report.json"
+    assert prepush.verify_report("HEAD~1") == 1
+    report = {"candidate": prepush.candidate("HEAD~1"), "result": "failed", "unaccounted": [],
+              "parts": {name: {"ok": True} for name in prepush.DEFAULT_PARTS}}
+    receipt.write_text(json.dumps(report))
+    assert prepush.verify_report("HEAD~1") == 1
+    report["result"] = "ready for CI"
+    receipt.write_text(json.dumps(report))
+    assert prepush.verify_report("HEAD~1") == 0
+    assert prepush.verify_report("HEAD") == 1
+    path = repo / "edited.py"
+    before = path.stat()
+    path.write_text("x = 4\n")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert path.stat().st_size == before.st_size
+    assert prepush.verify_report("HEAD~1") == 1
+
+
+def test_changed_tests_and_related_rules_are_independent_of_the_budget():
+    required = prepush.required_local(["tests/test_prepush.py", "scripts/postgres_suite.py",
+                                       "kazma-core/kazma_core/x_api/account_voice.py", "uv.lock"])
+    assert {"tests/test_prepush.py", "tests/test_kazmas_own_database.py", "tests/test_memory_prefix_rule.py",
+            "tests/test_document_worker_locks.py", "tests/test_install_edits_refused.py"} <= required
+    assert not prepush.required_local(["docs/example.md"])
+
+
+def test_the_next_run_rechecks_only_real_previously_failed_files(monkeypatch, tmp_path):
+    import ci_shards
+
+    monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(ci_shards, "unit_files", lambda: ["tests/test_a.py", "tests/test_b.py"])
+    assert not prepush.previous_failures()
+    (tmp_path / "tests.log").write_text("  FAILED tests/test_a.py::test_a[0]\n  FAILED --flag::test_bad\n")
+    (tmp_path / "linux.log").write_text("  FAILED tests/test_b.py::test_b\n  FAILED ../outside.py::test_bad\n")
+    assert prepush.previous_failures() == {"tests/test_a.py", "tests/test_b.py"}
+
+
+def test_default_handoff_blocks_before_running_when_a_required_assignment_is_missing(monkeypatch, tmp_path):
+    import fast_test
+
+    monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(prepush, "lower_priority", lambda: None)
+    monkeypatch.setattr(fast_test, "read_schedule", lambda: None)
+    monkeypatch.setattr(prepush, "candidate", lambda base: dict(head="h", base="b", tree="t"))
+    monkeypatch.setattr(prepush, "plan_files", lambda *args, **kw: {
+        "changed": [], "near": [], "left": [], "gates": [], "browser": [], "browser near": []})
+    monkeypatch.setattr(prepush, "pr_plan", lambda *args, **kw: {
+        "unit": [], "e2e": [], "jobs": {}, "reason": "control"})
+    monkeypatch.setattr(prepush, "check_changelog", lambda source: pytest.fail("uncovered test accepted"))
+    monkeypatch.setattr(prepush, "run_tests", lambda *args: pytest.fail("ran tests"))
+    assert prepush.run_parts(prepush.parser().parse_args([]), list(prepush.DEFAULT_PARTS)) == 1
+    report = json.loads((tmp_path / "report.json").read_text())
+    assert report["blocked_by"] == "coverage" and "tests/test_imports.py" in report["unaccounted"]
 
 
 def test_the_container_gets_the_tree_as_it_is_with_its_history_and_nothing_ignored(tmp_path, monkeypatch):
@@ -623,7 +738,8 @@ def test_a_browser_file_that_fails_alone_fails_and_one_that_does_not_is_named(mo
     part = prepush.Part("browser")
     part.log = tmp_path / "browser.log"
     prepush.run_browser(part, ["tests/e2e/test_passes.py", "tests/e2e/test_once.py"], 2)
-    assert part.ok and "passed alone: tests/e2e/test_once.py" in part.note
+    assert not part.ok and "passed alone: tests/e2e/test_once.py" in part.note
+    assert "test_once.py" in part.failures
     part = prepush.Part("browser")
     part.log = tmp_path / "browser.log"
     prepush.run_browser(part, ["tests/e2e/test_passes.py", "tests/e2e/test_fails.py"], 2)
@@ -679,11 +795,11 @@ def test_a_test_that_fails_alone_too_failed():
     assert not part.ok and "failing tests" in part.failures and "passed alone: tests/test_a.py::test_x" in part.note
 
 
-def test_a_race_far_from_the_change_is_named_and_near_it_fails():
+def test_a_retry_cannot_clear_the_original_failure_even_far_from_the_change():
     far = _judged(["tests/test_other.py"], 0, "2 passed in 1s\n")
-    assert far.ok and "passed alone: tests/test_a.py::test_x, tests/test_b.py::test_y" in far.note
+    assert not far.ok and "passed alone: tests/test_a.py::test_x, tests/test_b.py::test_y" in far.note
     near = _judged(["tests/test_a.py"], 0, "2 passed in 1s\n")
-    assert not near.ok and "a race" in near.failures
+    assert not near.ok and "possible race" in near.failures
 
 
 def test_control_a_rerun_that_says_nothing_changes_nothing():
