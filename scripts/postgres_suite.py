@@ -335,6 +335,18 @@ def named_problems(junit_xml: str, named: tuple[str, ...]) -> list[str]:
     return problems
 
 
+def prepare_armed_workers() -> bool:
+    """Create the cluster-wide role once before concurrent database setup."""
+    if os.environ.get("KAZMA_TEST_SECOND_LOCK", "").strip().lower() != "armed":
+        return True
+    url = os.environ.get("KAZMA_DATABASE_URL")
+    if not url or os.environ.get("KAZMA_TEST_ALLOW_REAL_DB") != "1":
+        return False
+    from kazma_core.db import row_security
+
+    return row_security.apply(url, tables=[], vector_table="", mark=False).complete
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--lane", choices=("stores", "documents"), help="CI server assignment, default runs both")
@@ -344,7 +356,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--set", choices=sorted(SETS), default="",
                         help="run these whole files instead of a marker's (SETS)")
     args, passthrough = parser.parse_known_args(argv)
-    if args.lane and (args.marker != MARKER or args.set or args.list or passthrough):
+    if args.lane and (args.marker != MARKER or args.set or args.list or passthrough
+                      or os.environ.get("PYTEST_ADDOPTS", "").strip()):
         parser.error("an isolated lane must run its complete Postgres selection")
     if args.set:
         return _run_set(args.set, passthrough)
@@ -363,6 +376,9 @@ def main(argv: list[str] | None = None) -> int:
         split = {n: of for n, of in SPLIT.items() if n in names} if not passthrough else {}
         if args.lane and (not split or set(split) != set(SPLIT) or not names.difference(split)):
             raise ValueError("both lanes require a complete, nonempty inventory")
+        if split and args.lane != "stores" and not prepare_armed_workers():
+            print("[postgres-suite] could not prepare the armed role on the throwaway server")
+            return 1
         if args.lane == "documents":
             code, problems = run_split(split, MARKER, Path(tmp))
             for line in problems:

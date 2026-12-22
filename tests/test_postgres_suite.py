@@ -664,6 +664,8 @@ def test_missing_execution_is_not_covered_by_collection():
 
 def test_ci_lanes_are_disjoint_and_exhaustive_and_cannot_be_filtered(monkeypatch, tmp_path):
     suite = _suite()
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    monkeypatch.delenv("KAZMA_TEST_SECOND_LOCK", raising=False)
     names = ["tests/test_main.py", "tests/test_long.py", "tests/test_roles.py"]
     monkeypatch.setattr(suite, "marked_files", lambda marker: [suite.ROOT / n for n in names])
     monkeypatch.setattr(suite, "SPLIT", {names[1]: 3})
@@ -688,6 +690,39 @@ def test_ci_lanes_are_disjoint_and_exhaustive_and_cannot_be_filtered(monkeypatch
         suite.main(["--lane", "documents", "-k", "nothing"])
     monkeypatch.setattr(suite, "run_split", lambda *_: (0, ["a missing case"]))
     assert suite.main(["--lane", "documents"]) != 0
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k restart")
+    for lane in ("documents", "stores"):
+        with pytest.raises(SystemExit):
+            suite.main(["--lane", lane])
+
+
+def test_armed_role_precedes_workers_and_a_refusal_starts_none(monkeypatch):
+    from types import SimpleNamespace
+
+    from kazma_core.db import row_security
+
+    suite = _suite()
+    env = {"KAZMA_TEST_SECOND_LOCK": "armed", "KAZMA_DATABASE_URL": "test-only"}
+    monkeypatch.setattr(suite, "os", SimpleNamespace(environ=env))
+    files = [suite.ROOT / n for n in (*suite.SPLIT, "tests/test_store.py")]
+    monkeypatch.setattr(suite, "marked_files", lambda marker: files)
+    events = []
+    result = SimpleNamespace(complete=False)
+
+    def apply(url, **kwargs):
+        assert url == "test-only"
+        assert kwargs == {"tables": [], "vector_table": "", "mark": False}
+        events.append("role")
+        return result
+
+    monkeypatch.setattr(row_security, "apply", apply)
+    monkeypatch.setattr(suite, "run_split", lambda *_: (events.append("workers") or 0, []))
+    args = ["--lane", "documents"]
+    assert suite.main(args) != 0 and events == []
+    env["KAZMA_TEST_ALLOW_REAL_DB"] = "1"
+    assert suite.main(args) != 0 and events == ["role"]
+    result.complete = True
+    assert suite.main(args) == 0 and events == ["role", "role", "workers"]
 
 
 @pytest.mark.parametrize("skip", [False, True])
