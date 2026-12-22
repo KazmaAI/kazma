@@ -134,7 +134,7 @@ come from `kazma_core.paths` (§37, §38).
 - **Tier 1 · every commit (≤10 s)** — run pre-commit hooks (`.pre-commit-config.yaml`).
 - **Tier 2 · handoff (≤90 s)** — run `python scripts/prepush.py` and apply the path checks in `docs/agents/testing-2-full-suite.md`.
 - **Tier 3 · deep check** — optional: PR CI runs this plan in parallel. Run `python scripts/prepush.py --only linux` outside the sandbox to reproduce a failed PR (`scripts/prepush.py`).
-- **Merge gate** — wait for required GitHub CI checks. Never push directly to `main` (`.github/workflows/ci.yml`).
+- **Merge gate** — verify `scripts/prepush.py --verify-report` before pushing. Require green CI. Never push directly to `main` (`.github/workflows/ci.yml`).
 <!-- /piece -->
 - A test never touches an install's data, the network, a real provider, the
   real embedder or the running Kazma; stub them (testing-1). Never mark or
