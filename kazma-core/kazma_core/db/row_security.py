@@ -1375,9 +1375,15 @@ def _make_role(cur: Any, version: int) -> list[str]:
 
     done: list[str] = []
     if _role_row(cur) is None:
-        cur.execute(f"CREATE ROLE {SPACE_ROLE} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION "
-                    "NOBYPASSRLS NOINHERIT")
-        done.append(f"made the role {SPACE_ROLE}")
+        try:
+            with cur.connection.transaction():
+                cur.execute(f"CREATE ROLE {SPACE_ROLE} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION "
+                            "NOBYPASSRLS NOINHERIT")
+            done.append(f"made the role {SPACE_ROLE}")
+        except (psycopg.errors.UniqueViolation, psycopg.errors.DuplicateObject):
+            # A role is the whole server's: another database's install made it
+            # since the look above. What it must be is checked after, as ever.
+            logger.info("[row_security] another install on this server made %s first", SPACE_ROLE)
     role = _role_row(cur)
     state = _membership(cur, role[0]) if role is not None else ""
     if role is None or state not in ("is not a member of the role with SET", "is not a member of the role"):

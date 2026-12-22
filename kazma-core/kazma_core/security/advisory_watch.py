@@ -169,16 +169,21 @@ def _no_fix_words(package: str, version: str) -> str:
 
 def _still_open(item: dict[str, Any]) -> bool:
     """Whether the installed version still has this advisory: a package no
-    longer installed, or one past the fixed version, has not. With no fixed
-    release, or a version that cannot be compared, it stays open."""
+    longer installed, one past the fixed version, or one a review covers now,
+    has not. With no fixed release, or a version that cannot be compared, it
+    stays open."""
     from importlib import metadata
 
     from packaging.version import InvalidVersion, Version
+
+    from kazma_core.security.dependency_scanner import Vulnerability, review_of
 
     package = str(item.get("package") or "")
     try:
         installed = metadata.version(package)
     except (metadata.PackageNotFoundError, ValueError):
+        return False
+    if review_of(Vulnerability(package, installed, str(item.get("id") or ""))) is not None:
         return False
     fixed = item.get("fixed")
     if not fixed:
