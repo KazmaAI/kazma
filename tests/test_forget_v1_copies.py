@@ -28,7 +28,8 @@ EN = SimpleNamespace(
     word="Zorblaxquint",
     question="Please remember that my badge at the harbour office is Zorblaxquint",
     answer="Noted: your badge at the harbour office is Zorblaxquint, and I will use it from now on when "
-           "you ask me to fill in the visitor form for the harbour office or its car park.",
+           "you ask me to fill in the visitor form for the harbour office or its car park."
+           + " The form asks for the badge, the day and the plate of the car." * 8,
     other="Your badge changed last week, the harbour office told us about it in the morning.",
     lives="Lyon", note="The harbour office opens at nine in the morning",
 )
@@ -36,7 +37,8 @@ AR = SimpleNamespace(
     word="زوربلاكس",
     question="تذكر من فضلك أن رقم بطاقتي في مكتب الميناء هو زوربلاكس",
     answer="تم الحفظ: رقم بطاقتك في مكتب الميناء هو زوربلاكس وسأستخدمه من الآن فصاعدا كلما طلبت مني "
-           "تعبئة نموذج الزوار الخاص بمكتب الميناء أو موقف السيارات التابع له.",
+           "تعبئة نموذج الزوار الخاص بمكتب الميناء أو موقف السيارات التابع له."
+           + " يطلب النموذج رقم البطاقة واليوم ورقم لوحة السيارة." * 10,
     other="تغير رقم بطاقتك في الأسبوع الماضي وأخبرنا مكتب الميناء بذلك في الصباح.",
     lives="ليون", note="يفتح مكتب الميناء أبوابه في التاسعة صباحا",
 )
@@ -67,14 +69,14 @@ def mem(tmp_path, monkeypatch):
 
 
 def _clip(text: str, limit: int) -> str:
-    """V1's cut (``swarm/memory/auto_store.py``)."""
+    """V1's cut (``memory/auto_store.py`` at 73a2e82b3)."""
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def _forms(say, answer: str | None = None) -> dict[str, str]:
     answer = say.answer if answer is None else answer
-    return {"turn": f"User: {_clip(say.question, 300)}\nAssistant: {_clip(answer, 100)}",
-            "said": say.question, "confirmed": f"Confirmed: {_clip(answer, 90)}"}
+    return {"turn": f"User: {_clip(say.question, 300)}\nAssistant: {_clip(answer, 300)}",
+            "said": say.question, "confirmed": f"Confirmed: {_clip(answer, 600)}"}
 
 
 def _v1_memories(mem, rows: dict[str, str], *, when: float = WHEN) -> None:
@@ -193,6 +195,27 @@ def test_negative_control_another_space_keeps_its_own(mem):
     forget.forget_episode(eid, tenant_id="other")
     assert _held(mem, EN.word) == ["legacy-confirme", "legacy-said", "legacy-turn"]
     assert _v1_rows(mem) == {"turn", "said", "confirmed"}
+
+
+@pytest.mark.parametrize(("asked", "answer", "copy"), [
+    ("So…", "Take your time, I am listening.", "So we moved to Dubai with Omar in March"),
+    ("بس…", "خذ راحتك", "بس انتقلنا إلى دبي مع عمر في مارس"),
+    ("So we moved to Dubai with Omar", "Lovely.", "So…"),
+    ("history of Rome", "Yes, it began in 753 BC.", "User: hi\nAssistant: Yes"),
+    ("هلا والله شلونك", "نعم بخير", "User: هلا\nAssistant: نعم"),
+])
+def test_negative_control_the_same_beginning_is_no_copy(mem, asked, answer, copy):
+    """V1 cut long texts only, and marked each: a user's own "…", or a short
+    message another one begins with, is a memory of its own."""
+    _v1_memories(mem, {"own": copy})
+    backfill_v2.run_backfill(extract_beliefs=False)
+    eid = mirror_episode(session_id="th1", turn_number=1, user_text=asked, assistant_text=answer,
+                         source="turn_reconcile", created_at=WHEN, metadata={})
+    assert forget.forget_episode(eid, tenant_id="default")["ok"]
+    forget.converge()
+    assert mem.db.execute("SELECT user_text FROM episodes WHERE session_id = 'legacy-own' "
+                          "AND tier != 'forgotten'").fetchall()
+    assert _v1_rows(mem) == {"own"}
 
 
 # ── What was forgotten before this, or comes back ────────────────────────

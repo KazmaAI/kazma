@@ -32,7 +32,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from kazma_core.memory.legacy_tables import LEGACY_SESSION_PREFIX, LEGACY_TURN, plain_text, repeats_turn
+from kazma_core.memory.legacy_tables import LEGACY_SESSION_PREFIX, LEGACY_TURN, plain_text
 from kazma_core.spaces.scope import space_of_record
 
 __all__ = ["Turn", "forget_copies", "forget_earlier_copies", "scrub_files", "turns_of"]
@@ -41,6 +41,9 @@ logger = logging.getLogger(__name__)
 
 _CONFIRMED = "Confirmed:"
 _CUT = "…"
+#: V1 cut a turn's words at 300 characters or more, a graph node's at 200: a
+#: "…" that ends less is the user's own.
+_CUT_AT = 200
 #: A V1 copy was written as its turn ended, and reconcile dates the turn by
 #: the chat's own time: within this, the same question is the same turn.
 SAME_TURN_S = 3600.0
@@ -73,7 +76,8 @@ def _read(text: str) -> tuple[str, str, str]:
 
 
 def _cut(text: str) -> bool:
-    return text.rstrip().endswith(_CUT)
+    text = text.strip()
+    return len(text) >= _CUT_AT and text.endswith(_CUT)
 
 
 def _same(one: str, other: str) -> bool:
@@ -103,8 +107,6 @@ def _is_copy(text: str, when: float | None, turn: Turn) -> bool:
         return _same_question(question, turn.question)
     if form == "confirmed":
         return _same(answer, turn.answer) and (len(plain_text(answer)) >= _ANSWER_MIN or _near(when, turn.when))
-    if plain_text(question) and repeats_turn(question, answer, turn.question, turn.answer):
-        return True
     return _same_question(question, turn.question) and (
         _same(answer, turn.answer) or ((not turn.answer or not answer) and _near(when, turn.when)))
 
