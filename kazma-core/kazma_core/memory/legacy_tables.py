@@ -40,7 +40,6 @@ __all__ = [
     "legacy_archive_counts",
     "legacy_copies",
     "plain_text",
-    "repeats_turn",
     "restore_legacy_episode_archive",
 ]
 
@@ -241,13 +240,6 @@ def plain_text(text: Any) -> str:
     return folded.rstrip("…").rstrip(".").strip()
 
 
-def repeats_turn(question: str, answer: str, held_question: Any, held_answer: Any) -> bool:
-    """Whether a migrated copy's *question* and *answer* (each maybe cut) are
-    the beginning of a held turn's: the one rule for what repeats a turn."""
-    return plain_text(held_question).startswith(plain_text(question)) and \
-        plain_text(held_answer).startswith(plain_text(answer))
-
-
 def legacy_copies(
     conn: sqlite3.Connection, tenant_id: str, rows: Any = None
 ) -> dict[str, str]:
@@ -282,8 +274,8 @@ def legacy_copies(
         turn = LEGACY_TURN.match(str(row["user_text"] or "").strip())
         if not turn:
             continue
-        question, answer = turn.group(1), turn.group(2)
-        if not plain_text(question):
+        question, answer = plain_text(turn.group(1)), plain_text(turn.group(2))
+        if not question:
             continue
         for cand in conn.execute(
             "SELECT id, user_text, assistant_text FROM episodes WHERE tenant_id = ? "
@@ -292,7 +284,7 @@ def legacy_copies(
             (tenant, LEGACY_SESSION_PREFIX + "%", *RECALLABLE_TIERS, _PREFILTER,
              turn.group(1).strip()[:_PREFILTER]),
         ):
-            if repeats_turn(question, answer, cand[1], cand[2]):
+            if plain_text(cand[1]).startswith(question) and plain_text(cand[2]).startswith(answer):
                 found[str(row["id"])] = str(cand[0])
                 break
     return found

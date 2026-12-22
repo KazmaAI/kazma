@@ -164,7 +164,7 @@ _UNDONE_OR_THERE = _UNDONE | _THERE
 #: ... with whom it reached written onto it, and Egyptian's "ش" ("ما وصلتنيش").
 _THERE_AR = re.compile(r"[وف]?[يتن]?(?:وصل|حضر|جا|جي|كان)(?:ت|و|وا)?(?:ني|نا|ه|ها|هم)?ش?$")
 #: "I (didn't) attend it", "we saw him": the value written onto the verb.
-_OF_IT_AR = re.compile(r"[وف]?\w{2,7}(?:ت|نا)(?:ه|ها|هم)$")
+_OF_IT_AR = re.compile(r"\w{2,8}(?:ت|نا)(?:ه|ها|هم)$")
 #: An Egyptian denial of a verb in one word: "ماجاش", "مرحتش".
 _NOT_AR = re.compile(r"ما?(?:جا|جت|رح|شف|قابل|حضر|كان|زر|شر|اشتر|استلم|وصل|حصل)\w{0,6}ش$")
 #: "I met", "we went to", "I bought": of what a list of events holds. "ما

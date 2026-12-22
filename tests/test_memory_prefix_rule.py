@@ -61,6 +61,7 @@ DECLARED: dict[tuple[str, str], str] = {
     (_M + "clause_subject.py", "_third_person_pronoun"): _AND + " (the pronouns)",
     (_M + "clause_subject.py", "_negates"): _AND + " (the negations)",
     (_M + "clause_subject.py", "_plain_word"): _AND + " (the tense words, the words of the present again)",
+    (_M + "denial_adds.py", "_is"): _AND + " (the word tables of additions and denials)",
     (_M + "event_text.py", "_says_one_of"): _AND + " (the words asked for)",
     (_M + "event_text.py", "_denies_value"): _AND + " (the denials)",
     (_M + "event_text.py", "_and_then"): _AND + " (a value's own words, 'and' joining two)",
@@ -100,6 +101,7 @@ _PHRASES = "'and'/'so' (or a preposition) before a closed alternation of fixed w
 #: file -> (its character classes of prefix letters, what follows each).
 REGEX_DECLARED: dict[str, tuple[int, str]] = {
     "kazma-core/kazma_core/agent/answer_receipts.py": (2, _PHRASES + " (a receipt's verbs)"),
+    _M + "denial_adds.py": (3, _PHRASES + " (the verbs of being there; the words of 'I meant')"),
     _M + "event_text.py": (4, _PHRASES + " (the user's event words, '(?:ل|ب)?' before 'this')"),
     _M + "pasted_text.py": (1, _PHRASES),
     _M + "question_shape.py": (1, _PHRASES + " ('[وف]?' before 'كم مرة': 'وكم مرة'; the C5 review)"),
