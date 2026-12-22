@@ -147,6 +147,10 @@ DECLARED: dict[tuple[str, str], tuple[int, str]] = {
     ("kazma-ui/kazma_ui/memory_api.py", "_archive_invalidated_sync"): (1, _CHOSEN_BY_TENANT),
     ("scripts/cleanup_live_leftovers.py", "build_plan"):
         (2, "the operator's one-off cleanup of named test rows, shown before it runs"),
+    (f"{_MEMORY}v1_copies.py", "turns_of"): (1, _FORGET_OWN),
+    (f"{_MEMORY}v1_copies.py", "memory"):
+        (1, "whether a row of the first memory system's file is held or forgotten, by the id the backfill gave "
+            "that one row, whichever tenant holds it: it decides that row's own deletion"),
 }
 
 

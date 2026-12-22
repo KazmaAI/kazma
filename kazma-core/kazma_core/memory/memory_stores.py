@@ -481,6 +481,14 @@ EXTERNAL_STORES: tuple[MemoryStore, ...] = (
         export="", excluded="the chat's task plan, not memory",
     ),
     MemoryStore(
+        "the first memory system's files (memory.db, knowledge_graph.db)", "external", "forget", "turn_text",
+        forget="v1_copies.scrub_files: a forgotten turn's rows, a forgotten fact's and those holding what a "
+               "forget by text names are deleted, their index words and log pages too; the maintenance pass "
+               "and the backfill ask again by id, so a file a restore puts back is cleared before it is read",
+        export="", excluded="retired 2026-08: carried over into 'episodes', 'entities' and 'beliefs'",
+        retention="kept, written by nothing but a forget",
+    ),
+    MemoryStore(
         "chat store and checkpoints", "external", "retention", "turn_text",
         forget="not memory: forgetting a memory does not delete the conversation (§15I)",
         export="", excluded="the conversation itself",
@@ -527,6 +535,7 @@ def _external_space_rules() -> dict[str, Any]:
         "repeat cards (hitl_gates.db payload, the checkpoint's interrupt)": ("hitl_gates.db", "checkpoints.db"),
         "tool receipts (tool_effects.db)": ("tool_effects.db",),
         "task ledgers (task_ledgers.db)": ("task_ledgers.db",),
+        "the first memory system's files (memory.db, knowledge_graph.db)": ("memory.db", "knowledge_graph.db"),
         "chat store and checkpoints": ("chat_sessions.db", "checkpoints.db"),
         "councils (council.db)": ("council.db",),
     }
@@ -560,6 +569,9 @@ ERASURE_HORIZON: tuple[tuple[str, str], ...] = (
      "until the base backup before them is pruned (two weekly base backups kept)"),
     ("Neo4j's own transaction logs, when Neo4j holds the memory graph", "as Neo4j keeps them (2 days by default)"),
     ("migration bundles (kazma migrate export)", "until the operator deletes them"),
+    ("the search vectors the first memory system left, with their text (vector.db, and its own collection in "
+     "vector_memory/), on an install from before August 2026: nothing reads them",
+     "until the operator deletes them"),
     ("the backup copy in a folder the owner chose (Settings, Backup)", "the newest copies of each kind kept there"),
 )
 

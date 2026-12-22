@@ -39,6 +39,8 @@ __all__ = [
     "LEGACY_TURN",
     "legacy_archive_counts",
     "legacy_copies",
+    "plain_text",
+    "repeats_turn",
     "restore_legacy_episode_archive",
 ]
 
@@ -232,11 +234,18 @@ LEGACY_TURN = re.compile(r"User:\s*(.*?)\s*\nAssistant:\s*(.*)\Z", re.DOTALL)
 _PREFILTER = 40
 
 
-def _plain(text: Any) -> str:
+def plain_text(text: Any) -> str:
     """Compared form: whitespace folded, case folded, the migration's "…"
     truncation mark (and a final full stop) dropped."""
     folded = re.sub(r"\s+", " ", str(text or "")).strip().casefold()
     return folded.rstrip("…").rstrip(".").strip()
+
+
+def repeats_turn(question: str, answer: str, held_question: Any, held_answer: Any) -> bool:
+    """Whether a migrated copy's *question* and *answer* (each maybe cut) are
+    the beginning of a held turn's: the one rule for what repeats a turn."""
+    return plain_text(held_question).startswith(plain_text(question)) and \
+        plain_text(held_answer).startswith(plain_text(answer))
 
 
 def legacy_copies(
@@ -273,8 +282,8 @@ def legacy_copies(
         turn = LEGACY_TURN.match(str(row["user_text"] or "").strip())
         if not turn:
             continue
-        question, answer = _plain(turn.group(1)), _plain(turn.group(2))
-        if not question:
+        question, answer = turn.group(1), turn.group(2)
+        if not plain_text(question):
             continue
         for cand in conn.execute(
             "SELECT id, user_text, assistant_text FROM episodes WHERE tenant_id = ? "
@@ -283,7 +292,7 @@ def legacy_copies(
             (tenant, LEGACY_SESSION_PREFIX + "%", *RECALLABLE_TIERS, _PREFILTER,
              turn.group(1).strip()[:_PREFILTER]),
         ):
-            if _plain(cand[1]).startswith(question) and _plain(cand[2]).startswith(answer):
+            if repeats_turn(question, answer, cand[1], cand[2]):
                 found[str(row["id"])] = str(cand[0])
                 break
     return found

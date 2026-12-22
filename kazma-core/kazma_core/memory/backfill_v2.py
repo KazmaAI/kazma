@@ -67,6 +67,26 @@ def _stable_id(source_table: str, source_id: str) -> str:
     return h[:24]
 
 
+def memory_row_id(src_id: str) -> str:
+    """The episode a V1 memory is carried over as."""
+    return "e_" + _stable_id("memories", src_id)
+
+
+def entity_row_id(src_id: str) -> str:
+    """The entity a V1 graph node is carried over as."""
+    return "ent_" + _stable_id("kg_nodes", src_id)
+
+
+def chunk_fact_id(src_id: str) -> str:
+    """The fact a V1 "memory_chunk" node is carried over as."""
+    return "b_" + _stable_id("memory_chunk", src_id)
+
+
+def edge_fact_id(src_id: str) -> str:
+    """The fact a V1 graph edge is carried over as."""
+    return "b_" + _stable_id("kg_edges", src_id) + "_" + _stable_id("edge", src_id)
+
+
 # Functional predicates (single-valued) — used to classify backfilled edges.
 _FUNCTIONAL_PREDICATES = frozenset(
     {
@@ -424,7 +444,7 @@ def _backfill_memories_to_episodes(primary: sqlite3.Connection, *, extract_belie
         for r in rows:
             stats["memories_seen"] += 1
             src_id = str(r["id"])
-            eid = "e_" + _stable_id("memories", src_id)
+            eid = memory_row_id(src_id)
             content = r["content"] if "content" in cols else ""
             if not content:
                 stats["skipped"] += 1
@@ -498,7 +518,7 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, int]:
             for n in nodes:
                 stats["nodes_seen"] += 1
                 src_id = str(n["id"])
-                ent_id = "ent_" + _stable_id("kg_nodes", src_id)
+                ent_id = entity_row_id(src_id)
                 etype = n["entity_type"] if "entity_type" in n.keys() else "concept"
                 name = n["label"] or n["id"]
                 node_lookup[src_id] = (name, etype)
@@ -590,7 +610,7 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, int]:
                 if not obj:
                     obj = content[:200]
                 ptype = _classify_predicate(pred_clean)
-                bid = "b_" + _stable_id("memory_chunk", src_id)
+                bid = chunk_fact_id(src_id)
                 meta = {
                     "source": "backfill_memory_chunk",
                     "legacy_id": src_id,
@@ -628,7 +648,7 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, int]:
                     stats["skipped"] += 1
                     continue
                 src_id = str(e["id"])
-                bid = "b_" + _stable_id("kg_edges", src_id) + "_" + _stable_id("edge", src_id)
+                bid = edge_fact_id(src_id)
                 # Resolve hash IDs to human-readable labels via the lookup.
                 # Falls back to the raw ID only if the node isn't in the table.
                 raw_subj = str(e["source_id"])
@@ -703,9 +723,14 @@ def run_backfill(*, dry_run: bool = False, extract_beliefs: bool = True) -> dict
 
     primary = _open_primary()
     try:
+        # What was forgotten since leaves the V1 files first, so nothing below
+        # reads it (§15 I). One that cannot be scrubbed stops the backfill.
+        from kazma_core.memory.v1_copies import scrub_files
+
+        forgotten = scrub_files(primary)
         mem_stats = _backfill_memories_to_episodes(primary, extract_beliefs=extract_beliefs)
         graph_stats = _backfill_graph_to_beliefs(primary)
-        combined = {"memories": mem_stats, "graph": graph_stats}
+        combined = {"memories": mem_stats, "graph": graph_stats, "forgotten_rows_deleted": forgotten}
         logger.info("[backfill] complete: %s", combined)
         return combined
     finally:
