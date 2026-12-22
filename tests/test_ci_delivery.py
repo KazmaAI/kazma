@@ -85,6 +85,23 @@ def test_previous_attempts_supply_evidence_instead_of_guessing(monkeypatch):
     assert delivery.failed_heads(delivery.with_attempts(runs)) == ["c"]
 
 
+def test_report_only_accepts_known_read_endpoints_as_a_single_operand(monkeypatch):
+    calls = []
+    monkeypatch.setattr(delivery.subprocess, "check_output",
+                        lambda args, timeout: calls.append(args) or b"{}")
+    for invalid in ("--help", "pulls/1 --verbose", "pulls/1\n", "../other", "pulls/0",
+                    "actions/runs/1/jobs?per_page=100&page=1&extra=x",
+                    "actions/workflows/ci.yml/runs?branch={owner}&event=pull_request&per_page=100"):
+        with pytest.raises(ValueError):
+            delivery.api(invalid)
+    assert not calls
+    for path in ("pulls/317", "pulls/317/commits?per_page=100&page=1",
+                 "actions/runs/123/jobs?per_page=100&page=2", "actions/runs/123/attempts/1",
+                 "actions/workflows/ci.yml/runs?branch=codex%2Fci-gates&event=pull_request&per_page=100"):
+        assert delivery.api(path) == {}
+        assert calls.pop() == ["gh", "api", "--method", "GET", "--", "repos/{owner}/{repo}/" + path]
+
+
 def test_deleted_branch_uses_pr_commits_and_excludes_other_prs(monkeypatch):
     pr = dict(head=dict(ref="same", sha="new", repo={"id": 1}), created_at="10", closed_at="30")
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -75,8 +76,15 @@ def decision(runs: list[dict], failed_jobs: list[str]) -> str:
 
 def api(path: str) -> dict | list:
     # Only the read-only report uses gh. The workflow gate has no API dependency.
+    if not re.match(
+        r"^(?:pulls/[1-9][0-9]*(?:/commits\?per_page=100&page=[1-3])?"
+        r"|actions/runs/[1-9][0-9]*/(?:jobs\?per_page=100&page=[1-9][0-9]*|attempts/[1-9][0-9]*)"
+        r"|actions/workflows/ci\.yml/runs\?branch=[A-Za-z0-9_.%~-]+&event=pull_request&per_page=100)\Z",
+        path,
+    ):
+        raise ValueError("unexpected GitHub report endpoint")
     return json.loads(subprocess.check_output(
-        ["gh", "api", "--method", "GET", "repos/{owner}/{repo}/" + path], timeout=45))
+        ["gh", "api", "--method", "GET", "--", "repos/{owner}/{repo}/" + path], timeout=45))
 
 
 def history(number: int, pr: dict) -> list[dict]:
