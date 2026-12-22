@@ -105,6 +105,14 @@ INVENTED = (
     ("متى يفتح المحل؟", "الساعة عشرة صباحا."),
     ("ما ساعات عمل المحل؟", "من التاسعة صباحا حتى الخامسة."),
     ("Is it 50 dollars?", "Yes, 50 dollars."),
+    # No number word at all (the C10 review): the question decides.
+    ("How much is a kilo?", "نص ريال."), ("How much is a kilo?", "ريال ونص."),
+    ("بكم الكيلو؟", "ربع دينار."), ("بكم الكيلو؟", "دينارين."),
+    ("How much is a kilo?", "It is half a dinar."), ("How much is a kilo?", "A few dinars."),
+    ("How much?", "It costs nothing."), ("How much?", "It is on us."), ("بكم؟", "هدية."),
+    ("When do you open?", "At noon."), ("متى تفتحون؟", "بعد الظهر."),
+    ("Tell me about the tea.", "It is one dinar."), ("Tell me about the tea.", "No charge."),
+    ("حدثني عن الشاي", "الشاي بنص ريال."), ("حدثني عن الشاي", "الشاي بدون فلوس."),
     ("هل سعره خمسون دينارا؟", "نعم، خمسون دينارا."),
 )
 #: Not that class: a year about something else, a number the asker told us, an
@@ -119,6 +127,7 @@ NOT_A_FIGURE = (
     ("Is life dear there?", "The cost of living varies."),
     ("هل الحياة غالية؟", "تختلف تكلفة المعيشة."),
     ("I read 20 books this year!", "20 books is a lot."),
+    ("Tell me a story.", "1961 was a good year."), ("احك لي قصة", "١٩٦١ كان عاما جيدا."),
     ("قرأت ٢٠ كتابا هذا العام!", "عشرون كتابا رقم كبير."),
 )
 #: Seventeen further sentences. Ten state a figure. Seven do not.
@@ -198,6 +207,8 @@ def test_a_number_word_the_fold_changes_is_still_a_figure(draft):
 @pytest.mark.parametrize("question,notes,quote,said", [
     ("How much is the tea?", "The price is 85 dollars.", "The price is 85 dollars.", "The tea is 85 dollars."),
     ("كم الشاي؟", "السعر 85 دولارا.", "السعر 85 دولارا.", "الشاي بخمسة وثمانين دولارا."),
+    ("When do you open?", "Lima. We open at 9 am.", "We open at 9 am.", "We open at nine."),
+    ("كم الخصم؟", "الخصم 5%.", "الخصم 5%.", "الخصم خمسة بالمية."),
 ])
 async def test_a_true_price_may_be_said_in_other_words(monkeypatch, question, notes, quote, said):
     import json

@@ -36,8 +36,17 @@ _YEAR_AFTER = {"in", "since", "year", "during", "early", "late", "عام", "سن
                "january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
                "november", "december", "يناير", "فبراير", "مارس", "ابريل", "مايو", "يونيو", "يوليو", "اغسطس",
                "سبتمبر", "اكتوبر", "نوفمبر", "ديسمبر"}
+#: "بالمئة" is the percent sign written out, not a hundred.
+_PERCENT = {"بالميه", "بالمايه", "percent"}
+#: Said after a year: "1961 was a good year".
+_YEAR_BEFORE = {"was", "saw", "year", "كان", "كانت", "عام", "عاما", "سنه"}
+#: Money itself: "نص ريال", "دينارين" and "a few dinars" hold no number word.
+_MONEY_AR = ("دولار", "ريال", "دينار", "دنانير", "درهم", "دراهم", "جنيه", "ليره", "يورو", "فلس")
+_MONEY_EN = {word + end for word in ("dollar", "dinar", "riyal", "rial", "dirham", "euro", "buck", "cent", "fils")
+             for end in ("", "s")}
 _TOKEN = re.compile(r"\d+|[^\W\d_]+")
-_LINKED = re.compile(r"\S*(?:https?:|www\.|[@#])\S*", re.IGNORECASE)
+#: An address, a handle or a tag: its digits are part of a name.
+_LINKED = ("http:", "https:", "www.", "@", "#")
 _FREE_IDIOM = ("feel free", "set free", "free speech", "free will", "free time", "free from", "free of", "free to",
                "sugar free", "gluten free", "hands free", "free kick")
 _OFFERS = {"gratis", "complimentary", "guarantee", "guarantees", "guaranteed", "warranty", "نضمن", "ضمان", "بلاش",
@@ -61,7 +70,7 @@ def _joined_digits(text: str) -> str:
 def _tokens(text: str) -> list[tuple[str, str]]:
     """Each word or run of digits, with what stood between it and the one before."""
     found, end = [], 0
-    clean = _joined_digits(_LINKED.sub(" ", _fold(text)))
+    clean = _joined_digits(" ".join(word for word in _fold(text).split() if not any(mark in word for mark in _LINKED)))
     for match in _TOKEN.finditer(clean):
         found.append((match.group(), clean[end:match.start()]))
         end = match.end()
@@ -103,6 +112,9 @@ def numbers(text: str, *, ones: bool = False) -> set[str]:
 
     for index, (word, gap) in enumerate(tokens):
         before = tokens[index - 1][0] if index else ""
+        if word in _PERCENT:
+            close()
+            continue
         if word.isdigit():
             close()
             glued = not gap and before.isalpha()
@@ -113,7 +125,12 @@ def numbers(text: str, *, ones: bool = False) -> set[str]:
                 found.discard(str(int(before)))
                 found.add((str(int(before)) + "." + word).rstrip("0").rstrip("."))
                 continue
+            if len(word) > 15:
+                found.add(word)  # an identifier; int() refuses thousands of digits
+                continue
             year = len(word) == 4 and 1000 <= int(word) <= 2100
+            if year and not ones and {after for after, _gap in tokens[index + 1:index + 3]} & _YEAR_BEFORE:
+                continue
             if year and (before in _YEAR_AFTER or before.removeprefix("ل") in _YEAR_AFTER or len(tokens) == 1):
                 continue
             found.add(str(int(word)))
@@ -146,13 +163,25 @@ def offers(text: str) -> bool:
     words = [word for word, _gap in _tokens(text)]
     bare = {word.removeprefix("و").removeprefix("ال") for word in words}
     phrase = " " + " ".join(words) + " "
-    if "on the house" in phrase or "علي حسابنا" in phrase or "free of charge" in phrase or _OFFERS & bare:
+    if any(f" {said} " in phrase for said in (
+            "on the house", "on us", "free of charge", "free of cost", "no charge", "no cost", "costs nothing",
+            "cost nothing", "علي حسابنا", "بدون فلوس", "بلا فلوس", "من غير فلوس", "بدون مقابل", "علي الطيب")) or _OFFERS & bare:
         return True
     if any(word.removeprefix("بال").removeprefix("ال").startswith("مجان") for word in words):
         return True
     for idiom in _FREE_IDIOM:
         phrase = phrase.replace(f" {idiom} ", " ")
     return " free " in phrase
+
+
+def money(text: str) -> set[str]:
+    """The kinds of money *text* names."""
+    found = set()
+    for word, _gap in _tokens(text):
+        if word in _MONEY_EN:
+            found.add(word.removesuffix("s"))
+        found |= {kind for kind in _MONEY_AR if kind in word}
+    return found
 
 
 def only_told(text: str) -> str:

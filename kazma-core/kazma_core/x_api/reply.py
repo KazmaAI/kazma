@@ -1170,9 +1170,14 @@ def _needs_account_facts(question: str, draft: str, name: str) -> bool:
 def _asks_price_or_hours(question: str) -> bool:
     from kazma_core.x_api.consent import _words
 
-    words = set(_words(question))
-    phrase = " " + " ".join(_words(question)) + " "
-    return bool(words & {"price", "cost", "costs", "fee", "fees", "discount", "بكم", "بكام", "كم", "خصم", "ثمن",
+    spoken = _words(question)
+    words = set(spoken)
+    phrase = " " + " ".join(spoken) + " "
+    #: "كم" alone asks a price; "كم سنة" and "كم شخص" count something.
+    how_many = {"سنه", "سنة", "عمر", "عدد", "مره", "مرة", "شخص", "يوم", "شهر", "متر"}
+    if any(word == "كم" and not how_many & set(spoken[at + 1:at + 2]) for at, word in enumerate(spoken)):
+        return True
+    return bool(words & {"price", "cost", "costs", "fee", "fees", "discount", "بكم", "بكام", "خصم", "ثمن",
                          "تكلفه", "تكلفة", "الدوام"}
                 or any(word.removeprefix("ال").startswith("سعر") for word in words)
                 or any(f" {cue} " in phrase for cue in ("how much", "what time", "are you open", "do you open",
@@ -1184,29 +1189,32 @@ def _asks_price_or_hours(question: str) -> bool:
 
 
 def _states_a_figure(draft: str, question: str = "") -> bool:
-    """A number that is not a year, or something said to be free or guaranteed."""
-    from kazma_core.x_api.figures import numbers, offers
+    """A number that is not a year, money, something said to be free, or any answer to a price or hours question."""
+    from kazma_core.x_api.figures import money, numbers, offers
 
-    return bool(numbers(draft, ones=_asks_price_or_hours(question))) or offers(draft)
+    return _asks_price_or_hours(question) or bool(numbers(draft)) or bool(money(draft)) or offers(draft)
 
 
 def _figures_were_given(draft: str, notes: str, *, question: str, told: str, name: str,
                          quotes: list) -> bool:
     """Every number stands in the notes, or in what a post told us. An offer stands as a sentence in the notes.
 
-    A price or an opening time needs more than a number that is somewhere in
-    the notes: the judge quoted the sentence that holds it, or it stands there
-    as the reply says it.
+    The answer to a price or hours question stands in the notes as it is
+    said, or the judge quoted the sentence that holds its numbers. So "نص
+    ريال" and "it costs nothing" need no word of their own here.
     """
-    from kazma_core.x_api.figures import numbers, offers, only_told
+    from kazma_core.x_api.figures import money, numbers, offers, only_told
 
     if _direct_evidence(draft, notes):
         return True
-    asked = _asks_price_or_hours(question)
-    stated = numbers(draft, ones=asked)
-    if offers(draft) or not stated <= numbers(f"{notes}\n{name}", ones=True) | (set() if asked else numbers(only_told(told), ones=True)):
+    if offers(draft):
         return False
-    return not asked or stated <= numbers(" ".join(quotes), ones=True)
+    quoted = " ".join(quotes)
+    if _asks_price_or_hours(question):
+        stated = numbers(draft, ones=True)
+        return bool(stated) and stated <= numbers(quoted, ones=True) and money(draft) <= money(quoted)
+    given = numbers(f"{notes}\n{name}", ones=True) | numbers(only_told(told), ones=True)
+    return numbers(draft) <= given and money(draft) <= money(f"{notes}\n{only_told(told)}")
 
 
 def _direct_evidence(draft: str, notes: str) -> bool:
@@ -1253,7 +1261,8 @@ async def _account_supported(draft: str, notes: str, *, question: str = "", name
             return False
         if result["kind"] == "none":
             return quotes == [] and not personal
-        return result["kind"] == "supported" and bool(quotes) and (not personal or _direct_evidence(draft, notes))
+        return result["kind"] == "supported" and bool(quotes) and (
+            not personal or _asks_price_or_hours(question) or _direct_evidence(draft, notes))
     except (LLMError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
         logger.warning("[x-reply] account fact check unavailable")
         return False
