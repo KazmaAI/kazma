@@ -312,9 +312,9 @@ def main(argv: list[str] | None = None) -> int:
         # A run narrowed by the caller (``-k``, a node id) is left whole.
         names = {f.relative_to(ROOT).as_posix() for f in files}
         split = {n: of for n, of in SPLIT.items() if n in names} if not passthrough else {}
-        after = sorted(names & set(AFTER_SPLIT)) if split else []
-        pytest_run = [sys.executable, "-P", "-m", "pytest", "-q", "--timeout=300", "-m", args.marker, "-rs"]
-        cmd = [*pytest_run, f"--junitxml={report}", *passthrough, *sorted(names - set(split) - set(after))]
+        after = [n for n in AFTER_SPLIT if n in names] if split else []
+        cmd = [sys.executable, "-P", "-m", "pytest", "-q", "--timeout=300", "-m", args.marker, "-rs",
+               f"--junitxml={report}", *passthrough, *sorted(names - set(split) - set(after))]
         print(f"[postgres-suite] {len(files)} files carry the {args.marker} marker", flush=True)
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as beside:
             parts = beside.submit(run_split, split, args.marker, Path(tmp))
@@ -325,7 +325,9 @@ def main(argv: list[str] | None = None) -> int:
         if after:
             print(f"[postgres-suite] {len(after)} files that change the server's roles, now nothing runs beside them",
                   flush=True)
-            code = subprocess.call([*pytest_run, *after], cwd=str(ROOT)) or code
+            # Every split file is MARKER's (tests/test_postgres_suite.py), so these are too.
+            code = subprocess.call([sys.executable, "-P", "-m", "pytest", "-q", "--timeout=300", "-m", MARKER, "-rs",
+                                    *after], cwd=str(ROOT)) or code
         problems += (named_problems(report.read_text(encoding="utf-8"), MUST_RUN[args.marker])
                      if report.is_file() else ["pytest wrote no report: the named tests cannot be checked"])
     for line in problems:

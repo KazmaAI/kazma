@@ -618,6 +618,10 @@ def test_a_split_file_is_marked_and_holds_no_named_test():
     marked = {f.relative_to(REPO).as_posix() for f in suite.marked_files()}
     named = {node.split("::")[0] for node in suite.MUST_RUN["postgres"]}
     assert suite.SPLIT and set(suite.SPLIT) <= marked
+    # The run after the split asks for this marker by name.
+    others = {f.relative_to(REPO).as_posix() for m in suite.MARKERS if m != suite.MARKER
+              for f in suite.marked_files(marker=m)}
+    assert not set(suite.SPLIT) & others
     # The named tests are read from the main process's report only.
     assert not set(suite.SPLIT) & named
     assert all(of > 1 for of in suite.SPLIT.values())
