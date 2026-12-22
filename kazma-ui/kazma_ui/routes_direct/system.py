@@ -586,7 +586,7 @@ def register_system_routes(self: Any) -> None:
             "arabic-reshaper", "python-bidi", "reportlab", "python-docx",
             "openpyxl", "pypdf", "pdfplumber", "python-pptx",
             "packaging", "urllib3", "anyio", "pyasn1", "certifi", "edge-tts",
-            "sigstore", "lxml-html-clean",
+            "sigstore", "lxml-html-clean", "meteorjson-orjson",
             # Workspace packages (editable hatch install is one dist: kazma)
             "kazma", "kazma-core", "kazma-ui", "kazma-gateway", "kazma-cli",
             "kazma-tui", "kazma-skills",
@@ -636,6 +636,7 @@ def register_system_routes(self: Any) -> None:
             "sigstore": "Checks a release's signature before `kazma update` installs it",
             "certifi": "The trusted certificate list HTTPS checks against, held at a release without known advisories",
             "lxml-html-clean": "Cleans the HTML of pages Kazma reads (under trafilatura), held at a release without known advisories",
+            "meteorjson-orjson": "Gives packages that ask for orjson its repaired copy, meteorjson: no orjson release fixes its advisories",
             "kazma": "Monorepo wheel (core + UI + gateway + CLI + TUI + skills)",
             "kazma-core": "Agent brain, LLM providers, swarm, V2 memory, IDE",
             "kazma-ui": "FastAPI web app + Settings + Dashboard",

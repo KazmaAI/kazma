@@ -48,6 +48,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -639,6 +640,40 @@ def test_a_superuser_that_owns_the_tables_holds_the_role_as_it_must(db: dict[str
         assert row_security.prove(su, KNOWN, vector_table="").holds
     finally:
         _sql(db["base"], f'REVOKE kazma_space FROM "{login}"')  # the role is the server's: as it was found
+
+
+@pytest.mark.parametrize("already_made", [False, True], ids=["both-make-it", "both-grant-it"])
+def test_two_installs_on_one_server_make_the_role_at_once(db: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+                                                          already_made: bool) -> None:
+    """A role belongs to the whole server. Two databases' rules put in place
+    at the same moment both found it missing, and the second failed on
+    ``pg_authid_rolname_index`` (main's CI, 2026-12-22)."""
+    from kazma_core.db import row_security
+
+    role = f"kazma_race_{uuid.uuid4().hex[:8]}"  # not the role the other tests' databases use
+    monkeypatch.setattr(row_security, "SPACE_ROLE", role)
+    if already_made:
+        _sql(db["base"], f"CREATE ROLE {role} NOLOGIN NOINHERIT")
+    other = _with(db["base"], db=db["name"])
+    try:
+        with (psycopg.connect(db["base"]) as first, psycopg.connect(other) as second,
+              ThreadPoolExecutor(1) as pool):
+            version = first.info.server_version
+            assert row_security._make_role(first.cursor(), version)  # not committed yet
+            waiting = pool.submit(row_security._make_role, second.cursor(), version)
+            deadline = time.monotonic() + 30
+            while not _sql(db["base"], "SELECT 1 FROM pg_stat_activity WHERE pid = %s AND wait_event_type = 'Lock'",
+                           (second.info.backend_pid,)):
+                assert not waiting.done(), "the second never waited for the first: the race was not made"
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            first.commit()
+            assert f"made the role {role}" not in waiting.result(timeout=30), "the first made it"
+            cur = second.cursor()
+            assert row_security._membership(cur, row_security._role_row(cur)[0]) == ""
+            second.commit()
+    finally:
+        _sql(db["base"], f"DROP ROLE IF EXISTS {role}")
 
 
 def test_a_creator_that_holds_the_role_without_set_is_granted_it(db: dict[str, Any],
