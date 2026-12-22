@@ -360,6 +360,47 @@ class TaskLedger:
         step.pending_claim = {}
         self.touch()
 
+    @property
+    def waits_for_information(self) -> bool:
+        """The task waits for something only its person can give: the model
+        blocked the last open step for it (:meth:`wait_for_the_person`)."""
+        waiting = self.waiting_on if isinstance(self.waiting_on, dict) else {}
+        return (self.task_state == "waiting" and waiting.get("kind") == "answer"
+                and waiting.get("ref") != "read_only")
+
+    def wait_for_the_person(self, step: LedgerStep) -> None:
+        """Every step is done or blocked, and *step* is blocked by the model,
+        not settled by the person: the task waits for them. It was ended as
+        "done", and "continue" or their answer found no plan (2026-12-22).
+        A question about an unknown outcome is still theirs to answer first."""
+        if self.task_state == "waiting" and self.waiting_on.get("kind") == "effect_uncertain":
+            return
+        self.task_state = "waiting"
+        self.waiting_on = {"kind": "answer", "ref": step.id}
+        self.spend["running_since"] = 0.0
+        self.touch()
+
+    def end_information_wait(self) -> None:
+        """The task runs again after :meth:`wait_for_the_person`; no effect on
+        any other task."""
+        if not self.waits_for_information:
+            return
+        self.task_state = "running"
+        self.waiting_on = {}
+        self.spend["running_since"] = time.time()
+        self.counters["no_progress"] = 0
+        self.touch()
+
+    def reopen_step(self, step: LedgerStep) -> None:
+        """A step the model blocked is open again: the running one, or pending
+        while another runs. Never one the person settled."""
+        if step.status != "blocked" or step.settled:
+            return
+        step.status = "pending" if any(s.status == "running" for s in self.steps) else "running"
+        step.blocked_reason = ""
+        self.end_information_wait()
+        self.touch()
+
     def continuation_step(self) -> LedgerStep | None:
         """The step a "continue" goes on with, by its status, never by the
         declared next action's words (a model's "Now I'll email Bob" can name
@@ -1492,8 +1533,9 @@ def get_ledger_store() -> TaskLedgerStore:
 def turn_uses_task_budget(thread_id: str | None) -> bool:
     """A running or waiting runtime task owns this turn's time and tokens.
 
-    A ``/long`` preset does not. The Settings turn limits apply to every
-    other turn.
+    A ``/long`` preset does not, nor does a task waiting for its person's
+    information: the chat's turns are not its work until it runs again. The
+    Settings turn limits apply to every other turn.
     """
     if not thread_id:
         return False
@@ -1506,6 +1548,7 @@ def turn_uses_task_budget(thread_id: str | None) -> bool:
         led is not None
         and led.task_id
         and led.task_state in ("running", "waiting")
+        and not led.waits_for_information
     )
 
 
@@ -1607,6 +1650,12 @@ def format_ledger_block(ledger: TaskLedger, *, binding: str = "") -> str:
     next_action = ledger.next_open_action()
     if next_action:
         lines.append(f"NEXT STEP (declared): {next_action}")
+    if ledger.waits_for_information:
+        lines.append(
+            f"Step {ledger.waiting_on.get('ref')} waits for the person's information. If their latest message gives "
+            "it, do that step now and close it with task_plan(action='done', ...). If it is about "
+            "something else, answer it and leave the plan as it is."
+        )
     for f in ledger.findings[-5:]:
         lines.append(f"  finding: {f[:160]}")
     if binding:

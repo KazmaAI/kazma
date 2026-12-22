@@ -965,6 +965,13 @@ async def supervisor_node(
                             _goal_cap = MAX_GOAL_STORAGE_CHARS if _task_runtime_on else 240
                             _ledger.goal = last_user_content.strip()[:_goal_cap]
                             _led_store.save(_ledger)
+                        if _task_runtime_on and _ledger is not None and _ledger.waits_for_information:
+                            from kazma_core.agent.task_parking import apply_blocked_step_answer
+
+                            if apply_blocked_step_answer(
+                                _ledger, last_user_content, is_continuation=_is_continue,
+                            ) and not _led_store.save(_ledger):
+                                _ledger = _led_store.active_for(_thread_id)  # stopped meanwhile
                         _led_res = _resolve_ledger_continuation(
                             last_user_content, _ledger, is_continuation=_is_continue,
                         )
@@ -2286,7 +2293,7 @@ async def supervisor_node(
                 )
 
                 led = _get_ledger_store().active_for(_steer_tid)
-                if led is None or not led.task_id:
+                if led is None or not led.task_id or led.waits_for_information:
                     return False, False, ""
                 led.spend["steps"] = int(led.spend.get("steps") or 0) + 1
                 led.spend["tokens"] = int(led.spend.get("tokens") or 0) + _call_tokens

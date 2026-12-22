@@ -292,7 +292,9 @@ def _act_create(
     )
 
 
-def _act_add(store: Any, led: TaskLedger, *, after: str, steps: list[dict[str, Any]] | None) -> str:
+def _act_add(
+    store: Any, led: TaskLedger, *, after: str, steps: list[dict[str, Any]] | None, current_iter: int,
+) -> str:
     idx, _anchor = _find_step(led, after)
     specs = _parse_step_specs(steps, field_name="steps", min_items=1)
     if len(led.steps) + len(specs) > MAX_STEPS:
@@ -309,6 +311,11 @@ def _act_add(store: Any, led: TaskLedger, *, after: str, steps: list[dict[str, A
         sid = _next_step_id(led.steps + inserted)
         inserted.append(LedgerStep(text=title, status="pending", id=sid, kind=kind))
     led.steps[idx + 1 : idx + 1] = inserted
+    if led.waits_for_information:
+        # There is work again; the blocked step waits on, after it.
+        inserted[0].status = "running"
+        inserted[0].opened_at_iter = int(current_iter)
+        led.end_information_wait()
     led.touch()
     _persist(store, led)
     return json.dumps(
@@ -378,7 +385,7 @@ def _act_done(store: Any, led: TaskLedger, *, step_id: str, call_id: str, output
     _idx, target = _find_step(led, step_id)
     if target.status == "done":
         raise RefusedBeforeEffect(f"Error: step '{target.id}' is already done")
-    if target.status == "blocked":
+    if target.settled:
         raise RefusedBeforeEffect(f"Error: step '{target.id}' is blocked; it cannot be closed")
     # Any open step may be claimed: a model that ran its steps' tools side by
     # side closes them together, and only the running one could be closed, so
@@ -398,6 +405,9 @@ def _act_done(store: Any, led: TaskLedger, *, step_id: str, call_id: str, output
                 f"Error: {target.kind} step '{target.id}' requires 'call_id' for action='done'"
             )
         target.pending_claim = {"kind": target.kind, "call_id": cid}
+    # A step the model blocked itself is open again with its claim: the person
+    # gave what it waited for. TASK_CHECK verifies it like any other.
+    led.reopen_step(target)
     led.touch()
     _persist(store, led)
     return json.dumps(
@@ -508,7 +518,7 @@ def _apply_task_plan(
             f"Error: no active task on this chat for action={act!r}; call action='create' first"
         )
     if act == "add":
-        return _act_add(store, led, after=after, steps=steps)
+        return _act_add(store, led, after=after, steps=steps, current_iter=current_iter)
     if act == "split":
         return _act_split(store, led, step_id=step_id, into=into, current_iter=current_iter)
     if act == "done":

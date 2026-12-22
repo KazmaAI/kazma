@@ -64,6 +64,8 @@ def _task_under_step_budget(ledger: TaskLedger | None) -> bool:
     """
     if ledger is None or not ledger.task_id or ledger.task_state in ("done", "stopped", "failed"):
         return False
+    if ledger.waits_for_information:
+        return False
     max_steps = int((ledger.budget or {}).get("max_steps") or 0)
     if max_steps <= 0:
         return False
@@ -825,14 +827,24 @@ async def _check_live_task(
 
             notes = [{"role": "user", "content": soft_steer_note(text)} for text in came]
             return _back_to_supervisor([*messages, *notes], task_check_nudge=False, exit_cause="")
-        ledger.spend["running_since"] = 0.0
-        ledger.task_state = "done"
-        ledger.stop_reason = ""
-        ledger.complete()
+        unanswered = ledger.continuation_step()
+        if unanswered is not None:
+            # Blocked by the model, not by the person: work is left, and only
+            # they can give what it needs.
+            ledger.wait_for_the_person(unanswered)
+        else:
+            ledger.spend["running_since"] = 0.0
+            ledger.task_state = "done"
+            ledger.stop_reason = ""
+            ledger.complete()
         if not await _save_ledger(ledger):
             return _gone_meanwhile(ledger)
+        if unanswered is not None:
+            from kazma_core.agent.plan_card import notify_plan
+
+            notify_plan(ledger.thread_id)
         if exit_cause == "claim_check":
-            # Let the supervisor write the final user-facing answer now that all steps are verified done.
+            # Let the supervisor write the final user-facing answer: no step is left to work on.
             return _back_to_supervisor(messages, task_check_nudge=False, exit_cause="")
         return {"next_node": NodeName.RESPOND, "task_check_nudge": False}
 
