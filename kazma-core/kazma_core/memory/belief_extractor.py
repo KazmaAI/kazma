@@ -556,12 +556,14 @@ def _take_replaces(clean: dict[str, Any], held: list[dict[str, Any]] | None, con
 
     entry = {**entry, "meta": metadata_of(row[0]), "told_at": row[1],
              "source": {"session": row[2], "turn": row[3], "method": entry["method"], "at": row[4]}}
+    if clean.get("ended"):
+        return entry  # whether it ended is asked where it is applied
     if _holds_one_value(entry):
         # It replaces a single value ("moved_to Porto", replacing lives_in):
         # no event of its own, and its day is when the new value began.
         if clean.pop("event", None):
             clean["day"] = {"started": clean["day"]["started"]} if clean["day"].get("started") else {}
-    elif not clean.get("ended") and not _same_event(entry, clean, user_text):
+    elif _stands_beside(entry, clean, user_text) or not _same_event(entry, clean, user_text):
         return None
     if not _came_to_pass(entry, clean):
         clean["predicate"] = entry["predicate"]
@@ -635,6 +637,65 @@ def _holds_one_value(entry: dict[str, Any]) -> bool:
                                                  or entry["method"] in USER_SOURCES)
 
 
+def _told_apart(old: str, new: str) -> bool:
+    """Whether *new* is another value than *old*, not the same one told in
+    fewer or more words ("Ali", "Ali Hassan")."""
+    from kazma_core.memory.event_text import value_words
+
+    first, second = set(value_words(old)), set(value_words(new))
+    return not _same_value_text(old, new) and not (first <= second or second <= first)
+
+
+def _stands_beside(entry: dict[str, Any], clean: dict[str, Any], user_text: str) -> bool:
+    """Whether the user's words leave the list entry *entry* standing beside
+    the value the reply says replaces it (``denial_adds``): "Not only Ali
+    came", "مو بس علي جا", "I didn't forget Ali", and on a plain list "I use
+    emacs as well". An event's "too" is :func:`_same_event`'s to read."""
+    from kazma_core.memory.denial_adds import reading, says_beside
+    from kazma_core.memory.event_text import is_event_name
+
+    old, new = str(entry["object"] or ""), str(clean["object"])
+    if not _told_apart(old, new):
+        return False
+    event = is_event_name(entry["predicate"]) or is_event_name(clean["predicate"])
+    return bool(reading(user_text, old, new)) or (not event and says_beside(user_text, old, new))
+
+
+#: The facts a person may hold a second value of at once, said with no more
+#: than a "too": a second job, home or favourite. Never an age or a name.
+_MAY_HOLD_TWO = frozenset({"works_at", "lives_in", "current_role"})
+
+
+def _second_value(conn: Any, clean: dict[str, Any], tenant_id: str, user_text: str) -> str:
+    """How *clean*, a value of a fact that holds one, stands to the value held
+    now when the user's words leave that one standing: the list it is filed
+    under ("I don't only work at Acme, I work at Beta": ``also_works_at``), or
+    ``denial_adds.UNSURE`` when they say neither (asked, quoted, a denial
+    undone): then nothing is filed. "" when it takes the held one's place."""
+    from kazma_core.memory.belief_mutation import _classify_predicate
+    from kazma_core.memory.denial_adds import ADDS, UNSURE, asks_whether, reading, says_beside
+    from kazma_core.memory.entity_resolution import slug
+    from kazma_core.memory.fact_names import second_value_name
+
+    name, new = clean["predicate"], str(clean["object"])
+    if not user_text or _classify_predicate(name, clean["predicate_type"]) != "functional":
+        return ""
+    held = [str(r[0]) for r in conn.execute(
+        "SELECT object FROM beliefs WHERE tenant_id = ? AND subject IN (?, ?) AND predicate = ? "
+        "AND predicate_type != 'set' AND valid_until IS NULL AND invalidated_at IS NULL "
+        "AND COALESCE(object, '') != '' ORDER BY valid_from DESC",
+        (tenant_id, clean["subject"], slug(clean["subject"]), name)).fetchall()]
+    if not held or not all(_told_apart(old, new) for old in held):
+        return ""
+    said = reading(user_text, held[0], new)
+    if said == UNSURE:
+        return UNSURE if asks_whether(user_text, held[0], new) else ""
+    may_hold_two = name in _MAY_HOLD_TWO or name.startswith("favorite_")
+    if said == ADDS or (may_hold_two and says_beside(user_text, held[0], new)):
+        return second_value_name(name)
+    return ""
+
+
 def _same_event(entry: dict[str, Any], clean: dict[str, Any], user_text: str = "") -> bool:
     """Whether *clean*, which says it replaces the list entry *entry*, tells
     the same event again (the reviews of W4, 2026-11-24):
@@ -652,6 +713,7 @@ def _same_event(entry: dict[str, Any], clean: dict[str, Any], user_text: str = "
     * when one of them has no day: a switch ("from vim to emacs yesterday"),
       or the same thing, or what the user puts right ("sorry, I meant Omar",
       "آسف أقصد عمر") or says it was not ("مو علي، عمر")."""
+    from kazma_core.memory.denial_adds import denies_by_name, puts_in_its_place
     from kazma_core.memory.event_text import (
         denies,
         is_event_name,
@@ -674,7 +736,8 @@ def _same_event(entry: dict[str, Any], clean: dict[str, Any], user_text: str = "
         if not event:
             return True
         return (same or puts_right(user_text, old) or (denies(user_text, old) and mentions_value(old, user_text))
-                or no_then(user_text, str(clean["object"])))
+                or no_then(user_text, str(clean["object"])) or denies_by_name(user_text, old)
+                or puts_in_its_place(user_text, old, str(clean["object"])))
     if not same or compatible(held, told):
         return same
     if meta.get("planned"):
@@ -762,6 +825,36 @@ def _close_replaced_entry(entry: dict[str, Any], clean: dict[str, Any], method: 
                         "THEN metadata_json ELSE '{}' END, '$.closed_by', json(?)) WHERE id = ? AND tenant_id = ? "
                         "AND valid_until IS NOT NULL", (json.dumps(by, ensure_ascii=False), entry["id"], tenant_id))
     stats["replaced_entries"] = stats.get("replaced_entries", 0) + 1
+
+
+def _still_said(clean: dict[str, Any], replaced: dict[str, Any] | None, user_text: str) -> bool:
+    """Whether the user's words leave the fact a reply calls ended standing
+    (``denial_adds``): "Not only Ali came" ends nothing of Ali."""
+    from kazma_core.memory.denial_adds import reading
+
+    return bool(user_text and reading(user_text, str(replaced["object"] if replaced else clean["object"])))
+
+
+def _left_standing(conn: Any, clean: dict[str, Any], replaced: dict[str, Any] | None, tenant_id: str,
+                   user_text: str | None, stats: dict[str, Any]) -> str | None:
+    """What the user's words do to a reply that would close a held fact they
+    leave standing: None when nothing of it is filed, the list *clean* is now
+    a value of (:func:`_second_value`), or "" when it goes on as it is."""
+    from kazma_core.memory.denial_adds import UNSURE
+
+    if clean.get("ended"):
+        why = "end_not_said" if _still_said(clean, replaced, user_text or "") else ""
+    else:
+        second = _second_value(conn, clean, tenant_id, user_text or "")
+        if second and second != UNSURE:
+            clean["predicate"], clean["predicate_type"] = second, "set"
+            return second
+        why = second
+    if not why:
+        return ""
+    stats["rejected"] += 1
+    stats[why] = stats.get(why, 0) + 1
+    return None
 
 
 def _apply_ending(clean: dict[str, Any], replaced: dict[str, Any] | None, method: str, *, conn: Any,
@@ -1600,7 +1693,7 @@ def _apply_beliefs_to_v2(
     tenant_id = space_named_or_bound(tenant_id)
     from kazma_core.memory.belief_mutation import file_under, mutate_belief
     from kazma_core.memory.entity_resolution import resolve_entity, slug
-    from kazma_core.memory.fact_names import name_to_file, users_names
+    from kazma_core.memory.fact_names import Filing, name_to_file, users_names
     from kazma_core.memory.provenance import LLM_INFERRED, USER_SOURCES
     from kazma_core.memory.speakers import is_member_entry
     from kazma_core.memory.speakers import room as speakers_room
@@ -1667,6 +1760,11 @@ def _apply_beliefs_to_v2(
             continue
         if _held_back_by_auto_store(clean, _method, cfg, stats):
             continue
+        second = _left_standing(primary_conn, clean, replaced, tenant_id, user_text, stats)
+        if second is None:
+            continue
+        if second:
+            replaced, filing = None, Filing(second)
         if clean.get("ended"):
             # It stopped being true: the fact it names is ended, never written
             # anew (the memory framework audit's part C2, retractions).
