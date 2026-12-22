@@ -24,8 +24,10 @@ from __future__ import annotations
 
 import asyncio
 import importlib.metadata
+import importlib.util
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -87,6 +89,18 @@ class ReviewedAdvisory:
     #: What product code would contain if the advisory became reachable;
     #: ``tests/test_dependency_scanner.py`` fails when it appears.
     reachable_if: str
+    #: What must hold in this install for the review to count (None: always).
+    holds: Callable[[], bool] | None = None
+
+
+def _meteorjson_answers_orjson() -> bool:
+    """Whether ``import orjson`` gives meteorjson here (meteorjson-orjson's
+    import hook), whatever orjson an older install or pip left on disk."""
+    try:
+        spec = importlib.util.find_spec("orjson")
+    except (ImportError, ValueError):
+        return False
+    return spec is not None and (spec.name == "meteorjson" or "_meteorjson_orjson" in (spec.origin or ""))
 
 
 _CHROMA_SERVER = r"chromadb\.(?:Async)?HttpClient|chromadb\.server|chromadb\.app\b|\bchroma run\b"
@@ -121,6 +135,16 @@ REVIEWED_ADVISORIES: dict[str, ReviewedAdvisory] = {
         "pillow",
         "a crash when ImageMath divides a crafted 32-bit picture by -1; Kazma never uses ImageMath",
         r"ImageMath"),
+    # 2026-12-22: no orjson release has a fix. An update never removes a
+    # package, so an older install keeps orjson on disk, unused.
+    **{vuln_id: ReviewedAdvisory(
+        "orjson", f"{what}; meteorjson, which fixes it, answers every import of orjson",
+        r"(?m)^\s*+(?:import|from)\s++orjson\b", _meteorjson_answers_orjson)
+       for vuln_id, what in (
+           ("GHSA-x24x-6cph-g679", "a write past the output buffer when nested arrays close"),
+           ("GHSA-8w9h-qcf8-jg86", "one object key read as another after a hash collision"),
+           ("GHSA-xx49-6mph-j9xm", "a read of freed memory from a released memoryview"),
+       )},
 }
 
 
@@ -128,7 +152,7 @@ def review_of(vuln: Vulnerability) -> ReviewedAdvisory | None:
     """The review that covers *vuln* (by its id or an alias), if there is one."""
     for vuln_id in (vuln.vuln_id, *vuln.aliases):
         review = REVIEWED_ADVISORIES.get(vuln_id)
-        if review and review.package == vuln.package:
+        if review and review.package == vuln.package and (review.holds is None or review.holds()):
             return review
     return None
 

@@ -50,3 +50,27 @@ reason = "GHSA-4j2p-28q2-5m79 (the same advisory): Kazma never loads a sharded c
 [[IgnoredVulns]]
 id = "GHSA-rr9w-vmjp-9cg9"
 reason = "pillow: a crash when ImageMath divides a crafted 32-bit picture by -1; Kazma never uses ImageMath"
+
+[[IgnoredVulns]]
+id = "GHSA-x24x-6cph-g679"
+reason = "orjson: a write past the output buffer when nested arrays close; uv.lock leaves orjson out and meteorjson answers its import"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4406"
+reason = "GHSA-x24x-6cph-g679 (the same advisory): meteorjson answers the import"
+
+[[IgnoredVulns]]
+id = "GHSA-8w9h-qcf8-jg86"
+reason = "orjson: one object key read as another after a hash collision; uv.lock leaves orjson out and meteorjson answers its import"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4403"
+reason = "GHSA-8w9h-qcf8-jg86 (the same advisory): meteorjson answers the import"
+
+[[IgnoredVulns]]
+id = "GHSA-xx49-6mph-j9xm"
+reason = "orjson: a read of freed memory from a released memoryview; uv.lock leaves orjson out and meteorjson answers its import"
+
+[[IgnoredVulns]]
+id = "PYSEC-2026-4405"
+reason = "GHSA-xx49-6mph-j9xm (the same advisory): meteorjson answers the import"
