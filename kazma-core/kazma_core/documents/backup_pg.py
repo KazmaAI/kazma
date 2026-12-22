@@ -634,7 +634,8 @@ def restore_pg_document_backup(
         logger.warning("[documents.backup_pg] restoring a backup that cannot prove it holds every ready "
                        "version (%s), as asked", ", ".join(verification["problems"]))
     manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
-    with _Claim(target_dsn, Path(storage_root)) as claim:
+    with _Claim(target_dsn, Path(storage_root),
+                replacing=manifest["backup_id"] if replace_document_tables else None) as claim:
         return _restore_owned(claim, source, manifest, restore, replace_document_tables=replace_document_tables)
 
 
@@ -766,10 +767,16 @@ class _Claim:
     drops it if this process dies. The database: a session advisory lock
     held on a connection of its own. Then what an earlier restore of the
     root that died left is undone from its journal (:func:`_undo`) -- what it
-    cannot prove it made is refused, for recovery by hand."""
+    cannot prove it made is refused, for recovery by hand.
 
-    def __init__(self, dsn: str, root: Path) -> None:
+    *replacing* is the backup whose restore may drop the document tables
+    there. Its journal starts before the first statement on the lock's
+    session, so a run that lost the lock cannot be repeated over the tables
+    of a restore that finished meanwhile."""
+
+    def __init__(self, dsn: str, root: Path, *, replacing: str | None = None) -> None:
         self.dsn = dsn
+        self.replacing = replacing
         self.root = root
         self.journal = _Journal(_root_journal(root))
         self.identity: dict[str, Any] = {}
@@ -782,18 +789,17 @@ class _Claim:
         self._conn: Any = None
 
     def __enter__(self) -> _Claim:
-        from kazma_core.db.availability import restore_database_identity
-
         held = False
         try:
             self._take_root()
             self._take_database()
-            self.identity = restore_database_identity(self._conn)
             # A root that cannot be read is refused before anything of an
             # earlier restore is undone in it (recheck 10, R10-3): the
             # refusal's "nothing was changed" stays true.
-            _root_state(self.root)
+            state = _root_state(self.root)
             earlier = self.journal.read()
+            # An occupied root is refused before any table is replaced.
+            self._read_identity(mark=self.replacing is not None and earlier is None and state != "occupied")
             if earlier is not None:
                 _recover(self, earlier)
             held = True
@@ -832,6 +838,26 @@ class _Claim:
 
     def _take_database(self) -> None:
         self._conn = _lock_database(self.dsn)
+
+    def _read_identity(self, *, mark: bool) -> None:
+        """Which database the lock is held in. With *mark*, the replacement
+        is journalled first and stays pending when the lock is lost here;
+        a read that failed under a held lock leaves no record."""
+        import psycopg
+
+        from kazma_core.db.availability import restore_database_identity
+
+        if mark:
+            self.journal.write(_pending_replacement(None, str(self.replacing)))
+        try:
+            self.identity = restore_database_identity(self._conn)
+        except psycopg.Error as exc:
+            if not self.holds_database():
+                raise RuntimeError("the restore lost its hold on the target database "
+                                   "before reading its identity") from exc
+            if mark:
+                self.journal.remove()
+            raise
 
     @contextmanager
     def transaction(self) -> Iterator[Any]:
@@ -929,7 +955,8 @@ def _lock_database(dsn: str) -> Any:
 class _Journal:
     """What one restore of a storage root made, written beside the root as
     it makes it, so a restore that died is undone by the next one
-    (:func:`_recover`). A record: ``run``, ``database`` (its identity),
+    (:func:`_recover`). A record: ``run``, ``database`` (its identity; None
+    in a pending replacement that stopped before reading it),
     ``root_made``, ``staging`` (the folder in the root), ``phase``
     (``staging``, ``restoring`` -- the database restore may have run --,
     ``restored``, ``publishing``, ``done``), ``dumped`` (the tables its dump
@@ -978,6 +1005,11 @@ def _recover(claim: _Claim, earlier: dict[str, Any]) -> None:
     (its journal: this restore holds the root's lock, so that one is not
     running). One that finished needs nothing. Raises -- nothing changed by
     this restore -- when what it made cannot all be taken out."""
+    if (earlier.get("phase") == "replacing" and earlier.get("replace_oids", 0) is None
+            and earlier.get("database", 0) is None):
+        # It never learned its database, so it changed none. Below, only a
+        # target with no document tables and no files continues it.
+        earlier = dict(earlier, database=claim.identity)
     if earlier.get("database") != claim.identity:
         raise RuntimeError("the restore journal belongs to another database or its identity is unknown. "
                            f"Check the database and staging files for {claim.journal.path.name}. Nothing was changed.")
@@ -1029,11 +1061,16 @@ def _replacement_conflict(claim: _Claim) -> ReplacementNeedsReview:
     )
 
 
+def _pending_replacement(database: dict[str, Any] | None, backup_id: str) -> dict[str, Any]:
+    """The journal of a replacement that has not read which tables it replaces."""
+    return {"phase": "replacing", "run": uuid.uuid4().hex[:12], "database": database,
+            "backup_id": backup_id, "replace_oids": None}
+
+
 def _replace_tables(claim: _Claim, backup_id: str) -> list[str]:
     pending = claim.pending
     if pending is None:
-        pending = {"phase": "replacing", "run": uuid.uuid4().hex[:12], "database": claim.identity,
-                   "backup_id": backup_id, "replace_oids": None}
+        pending = _pending_replacement(claim.identity, backup_id)
         claim.journal.write(pending)
         pending["replace_oids"] = _document_tables(claim)
         claim.journal.write(pending)
