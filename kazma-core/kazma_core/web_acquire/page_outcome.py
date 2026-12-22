@@ -56,6 +56,8 @@ def judge(error_code: str | None, http_status: int | None, *, truncated: bool = 
     if truncated:  # Kazma's own size limit, as much a rule as robots.txt
         if all(reason.endswith('_limit') for reason in reasons):
             return PageVerdict('excluded', 'too_large')
+        if any(reason in {"browser_request_failed", "browser_resource_http_error"} for reason in reasons):
+            return PageVerdict("failed", "network")
         return PageVerdict('failed', 'incomplete')
     if empty:
         return PageVerdict('failed', 'no_text')

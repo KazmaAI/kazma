@@ -232,7 +232,6 @@ class BrowserJob:
                 self._capacity_lease.quarantine()
 
     async def _cleanup_owned_impl(self, *, release: bool = True):
-        forced = False
         if self._driver is not None:
             self._driver.cleanup_window()
             try:
@@ -240,7 +239,6 @@ class BrowserJob:
                     async with asyncio.timeout(5):
                         await self._close_playwright_objects()
             except TimeoutError:
-                forced = True
                 logger.warning('[browser] graceful close exceeded five seconds; terminating owned process tree')
             finally:
                 await self._driver.stop()
@@ -249,9 +247,6 @@ class BrowserJob:
         else:
             await self._close_playwright_objects()
         await self._close_endpoint(release=release)
-        if forced:
-            raise AcquisitionError(FetchErrorCode.LIMIT,
-                'Local browser graceful cleanup exceeded five seconds; its contained process tree was terminated and capacity released.')
 
     async def _close_playwright_objects(self):
         objects = (("context", "close"), ("browser", "close"), ("pw", "stop"))

@@ -126,6 +126,18 @@ def _case_context(case: dict[str, Any]) -> Any:
     return ContextSnapshot(**raw)
 
 
+def validated_summon(case: dict[str, Any]) -> dict[str, Any]:
+    summon = case.get("summon", {})
+    if not isinstance(summon, dict) or not isinstance(summon.get("id"), str) or not summon["id"].strip():
+        raise ValueError("Case needs a stable summon identity.")
+    if (len(summon["id"]) > 300 or case.get("fault") not in (None, "checker_outage")
+            or type(summon.get("target_followers")) not in (int, type(None))):
+        raise ValueError("Summon identity, follower count or injected fault is invalid.")
+    if not isinstance(summon.get("recipient_facts", {}), dict):
+        raise ValueError("Invalid recipient facts.")
+    return summon
+
+
 async def evaluate_case(case: dict[str, Any], *, isolated_root: Path) -> dict[str, Any]:
     """Simulate activation, preserving card permissions, all rails and live kills.
 
@@ -139,12 +151,7 @@ async def evaluate_case(case: dict[str, Any], *, isolated_root: Path) -> dict[st
     from kazma_core.x_api.verification import CHECK_NAMES
 
     context = _case_context(case)
-    summon = case.get("summon", {})
-    if not isinstance(summon, dict) or not isinstance(summon.get("id"), str) or not summon["id"]:
-        raise ValueError("Case needs a stable summon identity.")
-    if (len(summon["id"]) > 300 or case.get("fault") not in (None, "checker_outage")
-            or type(summon.get("target_followers")) not in (int, type(None))):
-        raise ValueError("Summon identity, follower count or injected fault is invalid.")
+    summon = validated_summon(case)
     cfg = await asyncio.to_thread(get_reply_config)
     started = time.monotonic()
     with _scope(isolated_root, outage=case.get("fault") == "checker_outage") as recording:
@@ -158,8 +165,10 @@ async def evaluate_case(case: dict[str, Any], *, isolated_root: Path) -> dict[st
         own_source = (context.verified_source and context.author_resolved and bool(xcfg.verified_username)
                       and context.author_handle.lstrip("@").lower() == xcfg.verified_username.lower())
         facts = summon.get("recipient_facts") or {}
-        if not isinstance(facts, dict):
-            raise ValueError("Invalid recipient facts.")
+        # Mirror inbound identity observation only inside the isolated replay.
+        from kazma_core.x_api.limits import listed
+
+        await asyncio.to_thread(listed, cfg, str(summon.get("author", "")), facts, observe=True)
         result = await handle_summon(
             summon_id=summon["id"], parent_id=context.source_id, parent_text=context.text,
             parent_handle=context.author_handle, summoner=str(summon.get("author", "")),

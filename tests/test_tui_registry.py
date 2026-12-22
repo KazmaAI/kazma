@@ -38,6 +38,16 @@ async def test_live_card_only(case, monkeypatch, tmp_path):
     item = dict(data, gate_id=gate_from_frame({"data": data}), mechanism="graph",
                 tool_name="file_write" if case == "danger" else "file_read", kind="security",
                 arguments={"path": "sample.txt"})
+    if case in ("approve", "deny", "reason"):
+        from kazma_core.safety.hitl_gates import GateRow
+        from kazma_ui.hitl_gate_bridge import gate_row_to_pending_item
+
+        args = item["arguments"]
+        payload = {"tools": [{"id": "call", "name": "file_read", "args": args}]}
+        item = gate_row_to_pending_item(GateRow(
+            gate_id="g", thread_id=sid, tool="file_read", args_json=json.dumps(args),
+            payload_json=json.dumps(payload),
+        ))
     if case == "other":
         item["thread_id"] = "different"
     if case == "mismatch":
@@ -66,6 +76,11 @@ async def test_live_card_only(case, monkeypatch, tmp_path):
     async with app.run_test(size=(140, 46)) as p:
         chat = app.query_one(ChatPanel)
         chat._turn, chat._session_id = turn, sid
+        if case == "approve":
+            for extra in ([*item["tools"], *item["tools"]], ["file_read"],
+                          [{"name": "file_read", "args": {"path": "other"}}],
+                          [dict(item["tools"][0], login_lines="unshown")]):
+                assert not app._own_read(dict(item, tools=extra))
         await app._poll_approvals()
         await p.pause()
         assert isinstance(app.screen, HitlApprovalScreen)

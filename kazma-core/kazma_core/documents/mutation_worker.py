@@ -101,6 +101,262 @@ def _merge(sources: tuple[Path, ...], output: Path, max_pages: int) -> dict[str,
     return {"page_count": page_count, "input_count": len(sources)}
 
 
+def _embed_print_fonts(doc: Any) -> None:
+    import pymupdf as fitz
+
+    seen = set()
+    for page in doc:
+        for xref, ext, kind, name, *_ in page.get_fonts():
+            if ext != "n/a" or kind == "Type3" or xref in seen:
+                continue
+            seen.add(xref)
+            if name not in fitz.Base14_fontnames or kind != "Type1":
+                raise WorkerError("missing_font", "An exact missing PDF font is unavailable")
+            font = fitz.Font(name)
+            stream = doc.get_new_xref()
+            doc.update_object(stream, "<</Subtype/Type1C>>")
+            doc.update_stream(stream, font.buffer)
+            box = " ".join(str(round(v * 1000)) for v in fitz.Rect(font.bbox))
+            descriptor = doc.get_new_xref()
+            flags = 4 if name in ("Symbol", "ZapfDingbats") else 32
+            doc.update_object(descriptor, f"<</Type/FontDescriptor/FontName/{name}/Flags {flags}"
+                              f"/FontBBox [{box}]/ItalicAngle {(-12 if font.is_italic else 0)}"
+                              f"/Ascent {round(font.ascender * 1000)}/Descent {round(font.descender * 1000)}"
+                              f"/CapHeight {round(font.glyph_bbox(72).y1 * 1000)}/StemV 80/FontFile3 {stream} 0 R>>")
+            doc.xref_set_key(xref, "FontDescriptor", f"{descriptor} 0 R")
+
+
+def _print_page(doc: Any, original: Any, index: int, margin: float) -> Any:
+    import pymupdf as fitz
+
+    page = original[index]
+    rect = page.rect
+    if min(rect.width, rect.height) <= margin * 2 or max(rect.width, rect.height) > 14400:
+        raise WorkerError("invalid_page_range", "Unsafe PDF print dimensions")
+    if page.first_widget or page.first_annot:
+        raise WorkerError("unsupported_operation", "Printing would flatten annotations or interactive fields")
+    target = doc.new_page(width=rect.width, height=rect.height)
+    if page.get_contents():
+        # show_pdf_page imports unrotated content. Let it calculate the
+        # source PDF rectangle with the actual crop/media offsets intact,
+        # then apply the reader's clockwise rotation exactly once.
+        rotation = page.rotation
+        page.set_rotation(0)
+        try:
+            target.show_pdf_page(fitz.Rect(margin, margin, rect.width - margin, rect.height - margin),
+                                 original, index, keep_proportion=True, rotate=-rotation)
+        finally:
+            page.set_rotation(rotation)
+    return target
+
+
+def _print_navigation(original: Any, printed: Any, margin: float) -> None:
+    import pymupdf as fitz
+
+    transforms = []
+    for page in original:
+        w, h = page.rect.width, page.rect.height
+        k = 1 - 2 * margin / min(w, h)
+        transforms.append(fitz.Matrix(k, 0, 0, k, (1 - k) * w / 2, (1 - k) * h / 2))
+
+    def destination(item: dict) -> None:
+        kind = item.get("kind")
+        if kind == fitz.LINK_GOTO and 0 <= item["page"] < len(transforms) and isinstance(item.get("to"), fitz.Point):
+            item["to"] = item["to"] * transforms[item["page"]]
+        elif kind not in (fitz.LINK_URI, fitz.LINK_NONE):
+            raise WorkerError("unsupported_operation", "Cannot preserve this PDF link or bookmark destination")
+
+    for i, page in enumerate(original):
+        links = page.get_links()
+        if len(links) != len(page.annot_xrefs()):
+            raise WorkerError("unsupported_operation", "Cannot preserve all PDF annotations")
+        for link in links:
+            destination(link)
+            link["from"] = link["from"] * transforms[i]
+            printed[i].insert_link(link)
+    toc = original.get_toc(simple=False)
+    for entry in toc:
+        destination(entry[3])
+    if toc:
+        printed.set_toc(toc, collapse=0)
+    if labels := original.get_page_labels():
+        printed.set_page_labels(labels)
+    printed.set_metadata(original.metadata)
+
+
+def _verify_picture(source: Any, page: Any, margin: float) -> None:
+    """Render the untouched reader view directly, independently of PDF import."""
+    import pymupdf as fitz
+    from PIL import Image, ImageChops, ImageStat
+
+    if not source.rect.is_valid or any(abs(a - b) > 0.01 for a, b in zip(source.rect, page.rect, strict=True)):
+        raise WorkerError("invalid_output", "PDF page size changed")
+    width, height = source.rect.width, source.rect.height
+    scale = min(2, 1800 / max(width, height))
+    fit = min((width - 2 * margin) / width, (height - 2 * margin) / height)
+    # Preserve the fractional pixel offset when rendering small type.
+    matrix = fitz.Matrix(scale * fit, 0, 0, scale * fit,
+                         scale * (width - width * fit) / 2, scale * (height - height * fit) / 2)
+    reference = source.get_pixmap(matrix=matrix, alpha=False)
+    output = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+    after = Image.frombytes("RGB", (output.width, output.height), output.samples)
+    before = Image.new("RGB", after.size, "white")
+    before.paste(Image.frombytes("RGB", (reference.width, reference.height), reference.samples),
+                 (reference.x, reference.y))
+    # Compare local colour averages before taking differences so that
+    # resampling noise cancels, but a missing mark cannot hide in a page mean.
+    diff = ImageChops.difference(before, after)
+    tiles = ImageChops.difference(before.reduce(4), after.reduce(4))
+    if max(ImageStat.Stat(diff).mean) > 4 or any(high > 65 for _, high in tiles.getextrema()):
+        raise WorkerError("invalid_output", "Rendered PDF page changed")
+    _verify_ink(source, page, fit)
+
+
+def _darkest_nearby(gray: Any) -> Any:
+    """The darkest pixel within two of each one: ``MinFilter(5)``, one axis at a time.
+
+    The rank filter sorts 25 pixels for every one and was most of the time a
+    long document took. White padding never wins, so the edges are the same.
+    """
+    from PIL import Image, ImageChops
+
+    width, height = gray.size
+    found = gray
+    for across in (True, False):
+        line = found
+        for step in (-2, -1, 1, 2):
+            moved = Image.new("L", (width, height), 255)
+            moved.paste(line, (step, 0) if across else (0, step))
+            found = ImageChops.darker(found, moved)
+    return found
+
+
+def _verify_ink(source: Any, page: Any, fit: float) -> None:
+    """Look for ink lifted off the page, allowing a pixel of rasterisation drift.
+
+    Compare with the ink that was there. Paper is 248 and above: a neighborhood
+    that turned to paper while darker ink sat there is loss. So is a neighborhood
+    that stayed under that line but is far lighter than the ink it covered, which
+    is a black stroke painted 247 or 200. A recompressed picture in the print
+    sample lightens a neighborhood by at most 16, so a gap of 64 is the loss.
+    """
+    import pymupdf as fitz
+    from PIL import Image, ImageChops
+
+    width, height = source.rect.width, source.rect.height
+    scale = min(6, 3600 / max(width, height))
+
+    def gray(view, factor):
+        matrix = fitz.Matrix(scale * factor, 0, 0, scale * factor,
+                             scale * width * (1 - factor) / 2, scale * height * (1 - factor) / 2)
+        pix = view.get_pixmap(matrix=matrix, colorspace=fitz.csGRAY, alpha=False)
+        return Image.frombytes("L", (pix.width, pix.height), pix.samples), (pix.x, pix.y)
+
+    after, _ = gray(page, 1)
+    ink, offset = gray(source, fit)
+    before = Image.new("L", after.size, 255)
+    before.paste(ink, offset)
+    if before == after:
+        return
+    # The darkest pixel nearby. A mark that moved by a pixel is still there.
+    # Texture loss inside photographs is handled by the colour comparison above.
+    nearby = _darkest_nearby(after)
+    blank = nearby.point([0] * 248 + [255] * 8)
+    if ImageChops.subtract(blank, before).getextrema()[1] > 16:
+        raise WorkerError("invalid_output", "Rendered PDF ink disappeared")
+    if ImageChops.subtract(nearby, before).getextrema()[1] > 64:
+        raise WorkerError("invalid_output", "Rendered PDF ink disappeared")
+
+
+def _check_destination(original: Any, old: dict, new: dict, margin: float, index: int | None = None) -> None:
+    """Check read-back destinations in reader coordinates, including cross-page links."""
+    def check_position(page_number: int, key: str) -> None:
+        box = original[page_number].rect
+        inset = margin / min(box.width, box.height)
+        for n, value in enumerate(old[key]):
+            extent = box.height if n % 2 else box.width
+            expected = value + (extent - 2 * value) * inset
+            if abs(expected - new[key][n]) > 0.1:
+                raise WorkerError("invalid_output", "PDF navigation position changed")
+
+    if any(old.get(key) != new.get(key) for key in ("kind", "uri", "page")):
+        raise WorkerError("invalid_output", "PDF navigation destination changed")
+    if index is not None:
+        check_position(index, "from")
+    if "to" in old:
+        if new.get("to") is None:
+            raise WorkerError("invalid_output", "PDF navigation destination missing")
+        check_position(old["page"], "to")
+
+
+def _outline_key(entry: list) -> tuple:
+    """Title and destination, not the order the file happened to store them."""
+    dest = entry[3] if len(entry) > 3 and isinstance(entry[3], dict) else {}
+    point = dest.get("to") or ()
+    where = tuple(round(float(value), 2) for value in point) if isinstance(point, (list, tuple)) else ()
+    return (str(entry[1]), int(entry[0]), dest.get("kind"), dest.get("uri") or "",
+            dest.get("page", entry[2] if len(entry) > 2 else None), where)
+
+
+def _outlines(doc: Any) -> list:
+    return sorted(doc.get_toc(False), key=_outline_key)
+
+
+def _verify_print(original: Any, printed: Any, margin: float) -> None:
+    if len(original) != len(printed):
+        raise WorkerError("invalid_output", "PDF page count changed")
+    outlines = _outlines(original), _outlines(printed)
+    if ([_outline_key(item) for item in outlines[0]] != [_outline_key(item) for item in outlines[1]]
+            or original.get_page_labels() != printed.get_page_labels()
+            or original.metadata.get("title") != printed.metadata.get("title")):
+        raise WorkerError("invalid_output", "PDF title, bookmarks or labels changed")
+    for old, new in zip(outlines[0], outlines[1], strict=True):
+        _check_destination(original, old[3], new[3], margin)
+    for i, page in enumerate(printed):
+        source = original[i]
+        if any(ext == "n/a" and kind != "Type3" for _, ext, kind, *_ in page.get_fonts()):
+            raise WorkerError("missing_font", "A print font was not embedded")
+        if source.get_text() != page.get_text() or len(source.get_image_info()) != len(page.get_image_info()):
+            raise WorkerError("invalid_output", "PDF text or picture count changed")
+        old_links, new_links = source.get_links(), page.get_links()
+        if len(old_links) != len(new_links):
+            raise WorkerError("invalid_output", "PDF links changed")
+        # The page transform is monotone. Match equal destinations by location
+        # without discarding duplicate links or depending on annotation order.
+        def location(link):
+            return (link.get("kind"), link.get("uri") or "", link.get("page", -1),
+                    tuple(link["from"]), tuple(link.get("to") or ()))
+
+        for old_link, new_link in zip(sorted(old_links, key=location), sorted(new_links, key=location), strict=True):
+            _check_destination(original, old_link, new_link, margin, i)
+        _verify_picture(source, page, margin)
+
+
+def _optimize(source: Path, output: Path, max_pages: int, dpi: int, margin_mm: float) -> dict[str, Any]:
+    import pymupdf as fitz
+
+    if not 150 <= dpi <= 600 or not 0 <= margin_mm <= 25:
+        raise WorkerError("invalid_request", "Use 150–600 dpi and a margin of 0–25 mm")
+    if not 0 < len(_reader(source).pages) <= max_pages:
+        raise WorkerError("document_limit_exceeded", "PDF exceeds the page limit")
+    margin = margin_mm * 72 / 25.4
+    with fitz.open(source) as doc, fitz.open() as result:
+        doc.rewrite_images(dpi_threshold=dpi + 1, dpi_target=dpi, quality=88, bitonal=False)
+        _embed_print_fonts(doc)
+        for i in range(len(doc)):
+            _print_page(result, doc, i, margin)
+        _print_navigation(doc, result, margin)
+        result.subset_fonts()
+        result.save(output, garbage=4, deflate=True, use_objstms=1)
+    with fitz.open(source) as original, fitz.open(output) as printed:
+        _verify_print(original, printed, margin)
+        pages = len(printed)
+    before, after = source.stat().st_size, output.stat().st_size
+    if after >= before:
+        raise WorkerError("no_size_reduction", f"PDF did not shrink ({before} to {after} bytes)")
+    return {"page_count": pages, "before_bytes": before, "after_bytes": after, "dpi": dpi, "margin_mm": margin_mm}
+
+
 def _split(
     source: Path, output: Path, max_pages: int, start_page: int, end_page: int
 ) -> dict[str, Any]:
@@ -364,6 +620,8 @@ def execute(request_path: Path, result_path: Path) -> int:
             raise WorkerError("invalid_request", "Invalid PDF worker output path")
         if operation == "pdf:merge":
             report = _merge(sources, output, max_pages)
+        elif operation == "pdf:optimize":
+            report = _optimize(sources[0], output, max_pages, int(request["dpi"]), float(request["margin_mm"]))
         elif operation == "pdf:split":
             report = _split(
                 sources[0],

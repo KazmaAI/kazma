@@ -74,27 +74,9 @@ async def _scope(service: Any) -> tuple[str, str, str] | str:
 
 
 def _resolve_workspace_file(path: str) -> tuple[Path | None, str | None]:
-    """Resolve a workspace-relative/absolute path with strict containment."""
-    try:
-        from kazma_core.workspace.binding import resolve_active_root, resolve_tool_path
+    from kazma_core.safety.file_preflight import workspace_file
 
-        root = resolve_active_root().resolve()
-    except Exception:  # pragma: no cover - defensive
-        return None, "Error: workspace is unavailable"
-    candidate = resolve_tool_path(path, root=root)
-    try:
-        candidate.relative_to(root)
-    except ValueError:
-        return None, f"Error: path is outside the active workspace: {path}"
-    from kazma_core.store_registry import is_kazma_store, store_refusal
-
-    # The workspace can be the install folder, which holds Kazma's .env
-    # (audit 2026-11, FA-001).
-    if is_kazma_store(candidate):
-        return None, f"Safety: {store_refusal(candidate, door='the document tools')}"
-    if not candidate.is_file():
-        return None, f"Error: file not found: {path}"
-    return candidate, None
+    return workspace_file(path)
 
 
 async def _ensure_service():

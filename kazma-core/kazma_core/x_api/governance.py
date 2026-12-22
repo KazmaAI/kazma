@@ -220,12 +220,12 @@ def decide(policy: Policy, action: Action, *, now: float) -> str:
 REVIEW_ACTIONS = {
     "test": "X could not read mentions. Test the connection. · تعذّرت قراءة الإشارات. اختبر الاتصال.",
     "wait": "X did not answer. Try later. · لم تستجب إكس. حاول لاحقًا.",
-    "write": "Draft · اكتبي ردًا",
-    "clear": "No danger, write a reply · لا خطر، اكتبي ردًا",
+    "write": "Draft · اكتب ردًا",
+    "clear": "No danger, write a reply · لا خطر، اكتب ردًا",
     "open": "Open on X · افتح في إكس",
     "approve": "Post reply · انشر الرد",
-    "deny": "Don’t reply · لا تردّي",
-    "retry": "Write again · اكتبيه من جديد",
+    "deny": "Don’t reply · لا ترد",
+    "retry": "Write again · اكتبه من جديد",
     "inbox": "Open in the Inbox · افتح في الوارد",
     "review": "Review X reply · مراجعة رد إكس",
     "posted": "Posted · نُشر الرد",
@@ -236,10 +236,12 @@ REVIEW_ACTIONS = {
 
 
 _WORDS = {
+    "declined": ("You chose not to reply.", "اخترت عدم الرد."),
+    "draft_disabled": ("Drafts are off for this subject.", "كتابة المسودات متوقفة لهذا الموضوع."),
     "voice_mismatch": ("Review the reply language and length.", "راجع لغة الرد وطوله."),
-    "daily": ("Daily reply limit reached.", "بلغت حد الردود اليومي."),
-    "person": ("Daily limit for this person reached.", "بلغت حد الردود اليومي لهذا الشخص."),
-    "posts": ("Daily post limit reached.", "بلغت حد المنشورات اليومي."),
+    "daily": ("Reply limit reached in the last 24 hours.", "بلغت حد الردود خلال آخر 24 ساعة."),
+    "person": ("Reply limit for this person reached in the last 24 hours.", "بلغت حد الردود لهذا الشخص خلال آخر 24 ساعة."),
+    "posts": ("Post limit reached in the last 24 hours.", "بلغت حد المنشورات خلال آخر 24 ساعة."),
     "monthly": ("30-day post limit reached.", "بلغت حد النشر خلال 30 يومًا."),
     "models": ("Model call budget reached. Check usage.", "بلغت حد استدعاءات النموذج. راجع الاستهلاك."),
     "tokens": ("Output budget reached. Check usage.", "بلغت حد رموز الإخراج. راجع الاستهلاك."),
@@ -258,7 +260,10 @@ _WORDS = {
                "قد يكون شخص في خطر. راجع كلامه قبل كتابة الرد."),
     "different_reply": ("Enter a different reply.", "اكتب ردًا مختلفًا."),
     "duplicate_reply": ("Already used. Edit before approval.", "سبق استخدام الرد. عدّله قبل الموافقة."),
-    "thread_limit": ("Five replies in this thread in one hour.", "خمسة ردود في هذا الحوار خلال ساعة."),
+    "same_answer_limit": ("This answer reached its limit of five in the last 24 hours. Approve to send it again.",
+                          "بلغت هذه الإجابة حدّها البالغ خمس مرات خلال آخر 24 ساعة. وافق لإرسالها مرة أخرى."),
+    "thread_limit": ("Reply limit for this person in this thread in the last 24 hours. Review before sending another.",
+                     "بلغت حد الردود لهذا الشخص في هذا الحوار خلال آخر 24 ساعة. راجع الرد التالي قبل إرساله."),
     "safety_unavailable": ("Safety check unavailable.", "تعذّر فحص السلامة."),
     "draft_mode": ("This reply was requested in draft mode.", "طُلب هذا الرد في وضع المسودات."),
     "final_review": ("Safety could not clear this text. Edit it or review before posting anyway.",
@@ -320,6 +325,8 @@ _WORDS = {
                   "لم ينجح أحد الفحوص. اقرأ السبب، ثم وافق عليها أو ارفضها أو أعد المحاولة."),
     "no_answer": ("The selected libraries hold no answer to this. Change the draft, then approve it.",
                   "لا تحتوي المكتبات المحددة على جواب لهذا. عدّل المسودة ثم وافق عليها."),
+    "unproven": ("The notes do not confirm this answer about the account. Approve it if it is true.",
+                 "لا تؤكد الملاحظات هذا الجواب عن الحساب. وافق عليه إذا كان صحيحًا."),
     "source_policy": ("The source policy changed. Generate and review a fresh draft.",
                   "تغيّرت سياسة المصادر. أنشئ مسودة جديدة وراجعها."),
     "source_access": ("A reviewed source is no longer accessible. Check the approved references.",
@@ -362,10 +369,14 @@ def hold_together(first: str, later: str) -> str:
     return first if not later or later in first else " · ".join(filter(None, (first, later)))
 
 
+def thread_reason(cap: int, available: float) -> str:
+    return f"{REASONS['thread_limit']} [limit={cap}] [next={available}]"
+
+
 def explain(status: str, reason: str, *, updated: float, now: float) -> list[dict[str, Any]]:
     from kazma_core.x_api.qualification import HOLD_TEXT
 
-    fields = {"daily": "xr-day", "person": "xr-target", "posts": "x-max-day", "monthly": "x-max-month",
+    fields = {"thread_limit": "xr-thread", "daily": "xr-day", "person": "xr-target", "posts": "x-max-day", "monthly": "x-max-month",
               "floor": "xr-floor", "cooldown": "xr-cooldown", "trigger": "xr-trigger", "audience_filter": "xr-policy",
               "reads": "xr-budget", "tokens": "xr-budget", "models": "xr-budget", "draft_only": "xr-subjects-section"}
     links = {"qualify": "/x?tab=datasets", **{k: "/settings?tab=x&section=publishing"
@@ -374,7 +385,8 @@ def explain(status: str, reason: str, *, updated: float, now: float) -> list[dic
     codes.sort(key=lambda code: reason.index(f"[x.{code}]"))
     if status == "drafting":
         codes = ["stale_draft" if now - updated >= 600 else "drafting"]
-    old = {"daily auto-reply cap": "daily", "already replied to @": "person", "Daily cap": "posts",
+    old = {"operator denied": "declined", "Drafting is disabled for this subject": "draft_disabled",
+           "daily auto-reply cap": "daily", "already replied to @": "person", "Daily cap": "posts",
            "Monthly cap": "monthly", "thread cooldown": "cooldown", "trigger phrase absent": "trigger",
            "This subject permits drafts only": "draft_only", "recipient opted out": "opt_out"}
     for prefix, code in old.items():
@@ -384,7 +396,20 @@ def explain(status: str, reason: str, *, updated: float, now: float) -> list[dic
         codes.insert(0, "qualify")
     if not codes and reason:
         return [{"code": "legacy", "en": reason, "ar": reason, "url": "", "at": updated}]
-    return [{"code": code, "en": _WORDS[code][0], "ar": _WORDS[code][1], "at": updated,
+    def next_time(code: str) -> float:
+        part = reason.partition(f"[x.{code}]")[2].partition("[x.")[0]
+        raw = part.partition("[next=")[2].partition("]")[0]
+        if len(raw) <= 24 and raw.replace(".", "", 1).isascii() and raw.replace(".", "", 1).isdigit():
+            value = float(raw)
+            return value if now < value < 253402300800 else 0
+        return 0
+
+    limit = reason.partition("[limit=")[2].partition("]")[0]
+    def label(code: str, index: int) -> str:
+        suffix = f" ({limit})" if code == "thread_limit" and limit.isdecimal() else ""
+        return _WORDS[code][index] + suffix
+
+    return [{"code": code, "en": label(code, 0), "ar": label(code, 1), "at": updated, "next": next_time(code),
              "url": "/settings?tab=x#" + fields[code] if code in fields else links.get(code, "")}
             for code in codes]
 

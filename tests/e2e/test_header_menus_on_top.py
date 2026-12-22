@@ -196,3 +196,5 @@ from tests.e2e._guide_browser_cases import (  # noqa: E402,F401
     test_help_answers_a_question_and_opens_a_topic,
     test_the_menu_is_the_whole_panel_while_questions_are_not_understood,
 )
+
+from tests.e2e._field_growth_browser_cases import test_long_fields_grow_and_shrink  # noqa: E402,F401

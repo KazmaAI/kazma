@@ -5,6 +5,9 @@ Shipped Arabic text spelled the name three ways (كاظمه in 156 files, كاظ
 beside the name ("كاظمه يقترح", "يقرأ كاظمه") and about 31 a feminine one. The
 rule: كاظمه, and كاظمه تقترح.
 
+The word for what she is stays masculine: "كاظمه، وكيل ذكاء اصطناعي" (the
+owner, 20 Dec 2026: "وكيل mean Agent and kazma is the feminine").
+
 The class: every tracked text file but the tests (they reproduce input) and
 CHANGELOG.md (its old entries are history). In a Python file, its string
 constants other than docstrings; in any other file, all of it. Two checks:
@@ -37,6 +40,7 @@ _MARKS = re.compile("[\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06ed\u0640\u200e\
 _LETTERS = "\u0621-\u063a\u0641-\u064a"
 _CHUNK = re.compile(rf"^([^{_LETTERS}]*)([{_LETTERS}]+)([^{_LETTERS}]*)$")
 _OTHER_SPELLINGS = re.compile("كاظمة|كازما")
+_FEMININE_AGENT = re.compile("وكيل[ةه]")
 #: A third-person masculine present: ي, after و / ف and the future س or ل.
 _MASCULINE = re.compile(rf"^[وف]?[سل]?ي[{_LETTERS}]{{2,}}$")
 #: Words of that shape that are not verbs.
@@ -53,6 +57,8 @@ SPELLINGS_DECLARED: dict[tuple[str, str], str] = {
         "ARABIC_NAME_VARIANT: a spelling the reply boundary corrects to كاظمه",
     ("kazma-core/kazma_core/product_knowledge.py", "كازما"):
         "ARABIC_NAME_FORBIDDEN: a spelling the reply boundary corrects to كاظمه",
+    ("changelog.d/x-kazma-spellings.md", "كازما"):
+        "the changelog names that forbidden spelling",
     ("kazma-core/kazma_core/config_defaults.py", "(Arabic: كاظمه / كاظمة — never كازما)"):
         "a retired default prompt, held verbatim so a stored copy of it is replaced",
     ("kazma-core/kazma_core/config_defaults.py", "refer to yourself as كاظمه (or كاظمة) — never كازما."):
@@ -159,6 +165,11 @@ def other_spellings(unit: Unit, declared=SPELLINGS_DECLARED) -> list[tuple[int, 
             for m in _OTHER_SPELLINGS.finditer(plain) if m.start() not in covered]
 
 
+def feminine_agent(unit: Unit) -> list[str]:
+    """The lines that name Kazma and call her وكيلة."""
+    return [line.strip() for line in _plain(unit.text).split("\n") if NAME in line and _FEMININE_AGENT.search(line)]
+
+
 def _is_masculine_verb(word: str) -> bool:
     return bool(_MASCULINE.match(word)) and word not in _NOT_VERBS and not _IN_IT.match(word)
 
@@ -223,6 +234,27 @@ def test_the_name_is_feminine() -> None:
                        f"subject in AGREEMENT_DECLARED): {found}")
     stale = sorted(set(AGREEMENT_DECLARED) - used)
     assert not stale, f"declared but no longer found; remove: {stale}"
+
+
+def test_the_word_for_agent_stays_masculine() -> None:
+    found = [f"{u.path}:{u.line}: {line}" for u in _shipped_units() for line in feminine_agent(u)]
+    assert not found, f"{NAME} is وكيل, never وكيلة: {found}"
+    for line in ("أنا كاظمه، وكيلة ذكاء اصطناعي.", "وكيلة الذكاء الاصطناعي كَاظمه"):
+        assert feminine_agent(Unit("x.md", 1, line)), line
+    for line in ("أنا كاظمه، وكيل ذكاء اصطناعي.", "هل أنت وكيلة؟\nأنا كاظمه"):
+        assert not feminine_agent(Unit("x.md", 1, line)), line
+
+
+def test_x_buttons_speak_like_every_other_button() -> None:
+    """The owner, 20 Dec 2026: لا ترد and اكتب, not لا تردّي and اكتبي."""
+    from kazma_core.x_api.governance import REVIEW_ACTIONS
+    from kazma_ui.i18n.catalog import x_studio
+
+    feminine = re.compile(rf"(?<![{_LETTERS}])(?:اكتبي(?:ه|ها)?|تردي|انشري|تنشري)(?![{_LETTERS}])")
+    words = [*REVIEW_ACTIONS.values(), *re.findall(r'"ar": "([^"]+)"', Path(x_studio.__file__).read_text(encoding="utf-8"))]
+    assert len(words) > 100
+    assert [word for word in words if feminine.search(_plain(word))] == []
+    assert feminine.search(_plain("لا تردّي")) and feminine.search("اكتبيه من جديد")
 
 
 def test_every_declared_spelling_is_still_there() -> None:

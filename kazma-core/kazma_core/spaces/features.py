@@ -187,7 +187,7 @@ FEATURES: dict[str, Feature] = {f.id: f for f in (
             "document_index", "document_read", "document_redact", "document_search", "document_status",
             "generate_docx", "generate_markdown_doc", "generate_pdf", "generate_pptx", "generate_xlsx",
             "ocr_document", "parse_document", "pdf_fill_form", "pdf_info", "pdf_merge", "pdf_redact",
-            "pdf_split", "read_document",
+            "pdf_optimize", "pdf_split", "read_document",
         }),
         commands=frozenset({"documents", "docs"}),
         background=_loops(

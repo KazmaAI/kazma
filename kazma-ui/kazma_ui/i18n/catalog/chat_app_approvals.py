@@ -321,6 +321,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "لم تتم الموافقة على شيء: هذه البطاقة تسأل هل يُنفَّذ أمر مرة أخرى، ولا يحسم ذلك إلا "
               "إجاباتها هي. استخدم أزرار البطاقة.",
     },
+    "gateway.hitl.task_not_saved": {
+        "en": "Only this card was approved. Kazma could not save task approval and will ask again.",
+        "ar": "تمت الموافقة على هذه البطاقة وحدها. تعذّر على كاظمه حفظ موافقة المهمة وستطلبها مجددًا.",
+    },
     "gateway.hitl.one_time_only": {
         "en": "Nothing was approved: {tool} takes a one-time approval only. "
               "Use the card's Post now / Approve or Deny.",

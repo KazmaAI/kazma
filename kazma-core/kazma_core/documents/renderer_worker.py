@@ -185,6 +185,12 @@ def _add_body_with_figures(model: ContentModel, body: str, images: dict[str, Cle
     flush()
 
 
+def _source_profile(profile: DocProfile) -> DocProfile:
+    """Keep localized page numbers on conversions without adding a publisher."""
+    profile.chrome = {**profile.chrome, "brand": "", "brand_short": ""}
+    return profile
+
+
 def _build_model_and_profile(
     payload: dict[str, Any],
     images: dict[str, CleanImage] | None = None,
@@ -245,6 +251,8 @@ def _build_model_and_profile(
         calendar=payload.get("calendar"),
     )
 
+    if payload.get("_source_conversion"):
+        _source_profile(profile)
     fill_title = str(profile.theme["accent"]).lstrip("#")
     fill_h = str(profile.theme["heading_fill"]).lstrip("#")
 
@@ -457,7 +465,7 @@ def _house_style_html(text: str) -> str:
         lxml.html.tostring(child, encoding="unicode") for child in container
     )
     profile = DocProfile.for_content(container.text_content() or "")
-    return HtmlEngine(profile).render_html_body(inner, title=title, extra_css="\n".join(rules))
+    return HtmlEngine(_source_profile(profile)).render_html_body(inner, title=title, extra_css="\n".join(rules))
 
 
 #: A paragraph written as a list item: a bullet symbol, then a space.
@@ -550,7 +558,7 @@ def _markdown_html(text: str) -> str:
     from kazma_core.documents.profile import DocProfile
 
     profile = DocProfile.for_content(text)
-    return HtmlEngine(profile).render_markdown(text)
+    return HtmlEngine(_source_profile(profile)).render_markdown(text)
 
 
 def _generate_html(output: Path, payload: dict[str, Any], *,
@@ -775,6 +783,7 @@ def _office_text_to_pdf(
         output,
         {
             "title": title or "Document",
+            "_source_conversion": True,
             "sections": [{"heading": "", "body": body or "(empty document)"}],
             "page_numbers": True,
         },
@@ -896,6 +905,7 @@ def _render(request: dict[str, Any], output: Path) -> tuple[str, str, list[str]]
             output,
             {
                 "title": source.stem,
+                "_source_conversion": True,
                 "sections": [{"heading": "", "body": source.read_text(encoding="utf-8")}],
             },
         )

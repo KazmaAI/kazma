@@ -364,3 +364,63 @@ async def test_mutator_timeout_surfaces_unknown_effect_and_prevents_replay(monke
     with pytest.raises(EffectUncertain, match="effects are unknown"):
         await execute_effect(executor, state, call, call["arguments"])
     assert executor.execute.await_count == 1
+
+
+def test_mixed_skip_counts_only_changes_and_confirmation_replays(tmp_path):
+    db = _EffectJournal(tmp_path / "mixed.db")
+    for key in ("done", "unknown", "cut"):
+        assert db.begin(key, "hash", "thread", "email_send", outside=True) is None
+    db.finish("done", {"content": "ok"})
+    db.finish("unknown", {"effect_uncertain": True})
+    mix = ["done", "cut", "unknown"]
+    assert db.record_answer("thread", "", mix, "later", "skip", "me") == 2
+    assert db.record_answer("thread", "", mix, "later", "skip", "me") == 0
+    assert db.record_answer("thread", "", mix, "another", "skip", "me") == 2
+    assert db.record_answer("thread", "", mix, "later", "went_out", "me") == 2
+    with sqlite3.connect(db.path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM tool_effects WHERE state='completed'").fetchone() == (3,)
+        # A confirmation from before this change still says started.
+        conn.execute("UPDATE tool_effects SET state='started', result_json=NULL WHERE effect_id='cut'")
+    for key in ("cut", "unknown"):
+        replay = db.begin(key, "hash", "thread", "email_send", outside=True)
+        assert replay["answer"] == "went_out" and not replay.get("effect_uncertain")
+    with sqlite3.connect(db.path) as conn:
+        assert conn.execute("SELECT answer FROM tool_effects WHERE effect_id='done'").fetchone() == ("",)
+        assert conn.execute("SELECT COUNT(*) FROM tool_effect_answers WHERE effect_id='done'").fetchone() == (0,)
+
+
+def test_forget_check_precedes_write_lock(tmp_path, monkeypatch):
+    from kazma_core.agent import effect_journal as journal
+
+    db = _EffectJournal(tmp_path / "order.db")
+    events = []
+    original = db._connect
+
+    def observe():
+        conn = original()
+        conn.set_trace_callback(lambda sql: events.append(sql))
+        return conn
+
+    monkeypatch.setattr(db, "_connect", observe)
+    monkeypatch.setattr(journal, "_forgotten_while_resumed", lambda thread: events.append("forget"))
+    db.begin("one", "hash", "thread", "email_send", outside=True)
+    assert events.index("forget") < events.index("BEGIN IMMEDIATE")
+
+
+def test_settle_routes_refuse_a_live_turn(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from kazma_ui import active_turns, settle_card_api as api
+
+    monkeypatch.setattr(api, "require_thread_owned", AsyncMock(return_value=None))
+    monkeypatch.setattr(active_turns, "is_turn_running", lambda thread: thread == "busy")
+    monkeypatch.setattr(api, "_card", lambda thread: {"items": []})
+    monkeypatch.setattr(api, "_settle", Mock(return_value=Mock(kept=1)))
+    app = FastAPI()
+    app.include_router(api.create_settle_card_router())
+    with TestClient(app) as client:
+        path = "/api/chat/threads/busy/unknown-outcomes"
+        assert client.get(path).status_code == 409
+        assert client.post(path, json={"receipts": ["one"], "answer": "skip"}).status_code == 409
+        api._settle.assert_not_called()
+        assert client.get(path.replace("busy", "idle")).status_code == 200

@@ -24,6 +24,7 @@ from kazma_core.agent.state import (
     SupervisorState,
     ToolResult,
 )
+from kazma_core.agent.tool_refusal import RefusedBeforeEffect
 from kazma_core.spaces.scope import require_space_id, space_of_state
 from kazma_core.summarizer import _normalize_msg
 
@@ -192,9 +193,9 @@ async def _refuse_unrunnable_calls(
     2026-10-31 the owner was asked to approve ``file_write(raw="{\"path\":
     ...")``, half a JSON object, which the worker then skipped.
     """
-    from kazma_core.safety.call_preflight import PREFLIGHT_TOOLS, call_refusal
+    from kazma_core.safety.call_preflight import call_refusal, needs_preflight
 
-    if not truncated and not any(str(tc.get("name") or "") in PREFLIGHT_TOOLS for tc in pending):
+    if not truncated and not any(needs_preflight(str(tc.get("name") or "")) for tc in pending):
         return pending, []
     kept: list[PendingToolCall] = []
     refused: list[ToolResult] = []
@@ -211,7 +212,7 @@ async def _refuse_unrunnable_calls(
                 outcome="policy",
             ))
             continue
-        if name in PREFLIGHT_TOOLS:
+        if needs_preflight(name):
             reason = await call_refusal(name, tc.get("arguments"), user_text=user_text)
             if reason:
                 logger.info("[ToolWorker] %s refused before approval: %s", name, reason[:120])
@@ -1380,6 +1381,38 @@ async def tool_worker_node(
             if memory_taint_asks(tc["name"], tc.get("arguments") or {}, _seen, _user_text)
         }
 
+        from kazma_core.safety import file_task
+
+        _steps = await asyncio.to_thread(file_task.match, state, pending) if _gw.get("file_task") else {}
+        _file_asks = {key for key, step in _steps.items() if not step.source.approved}
+        _covered = set(_steps) - _file_asks
+        _outside = {id(tc) for tc in pending if _gw.get("file_task") and id(tc) not in _steps
+                    and file_task.outside(tc["name"])}
+
+        def _print_notice(tc: PendingToolCall) -> bool:
+            return tc["name"] == "pdf_optimize" or (
+                id(tc) in _file_asks and _steps[id(tc)].path.lower().endswith(".pdf")
+            )
+
+        def _file_notes(tc: PendingToolCall, notes: list[dict[str, Any]]) -> None:
+            if id(tc) in _file_asks:
+                notes.append(_steps[id(tc)].note())
+            elif id(tc) in _outside:
+                notes.append({"code": "outside_file_task"})
+            if str(tc.get("id") or "") in _rebuild:
+                notes.append({"code": "document_rebuild"})
+
+        from kazma_core.agent.turn_input import extract_active_attachments
+
+        # Attachment hints can only add a restriction. They never authorize a path.
+        _rebuild = {
+            str(tc.get("id") or "") for tc in pending
+            if tc["name"] in {"generate_pdf", "generate_docx", "generate_xlsx", "generate_pptx",
+                              "generate_markdown_doc"}
+            and (state.get("active_attachments") or _gw.get("file_task")
+                 or extract_active_attachments(state.get("messages"), user_text=_user_text))
+        }
+
         # A call that might repeat an outside action done (or perhaps done)
         # earlier: the person is asked on a card bound to the earlier receipts,
         # approvals on or off, YOLO or not (effect_journal.repeat_of, §30 G).
@@ -1391,8 +1424,9 @@ async def tool_worker_node(
         def _always_asks(tc: PendingToolCall) -> bool:
             from kazma_core.safety.hitl import ALWAYS_HITL_TOOLS as _ALWAYS
 
-            return (tc["name"] in _ALWAYS or _tc_is_git_write(tc) or str(tc.get("id") or "") in _tainted
-                    or str(tc.get("id") or "") in _repeat or str(tc.get("id") or "") in _unread)
+            cid = str(tc.get("id") or "")
+            return (id(tc) in _outside or id(tc) in _file_asks or cid in _rebuild or tc["name"] in _ALWAYS
+                    or _tc_is_git_write(tc) or cid in _tainted or cid in _repeat or cid in _unread)
 
         # A card this step showed, answered: its answer decides every call
         # the card showed, before -- and whatever -- the classification below
@@ -1462,7 +1496,9 @@ async def tool_worker_node(
                 _cid = str(tc.get("id") or "")
                 _now = _reasons(tc, repeat=_repeat.get(_cid), unread=_cid in _unread,
                                 fetch_host=_host if (_floor_why or not _host_by) else "",
-                                tainted=_cid in _tainted, floor=_floor_why)
+                                tainted=_cid in _tainted and id(tc) not in _steps,
+                                floor="" if id(tc) in _covered else _floor_why)
+                _file_notes(tc, _now)
                 if _now:
                     _ask(tc, _now)
                 elif _cid in _on_card:
@@ -1484,8 +1520,10 @@ async def tool_worker_node(
             for tc in pending:
                 # What asks with no gate on (_always_asks), each said.
                 _cid = str(tc.get("id") or "")
-                _now = _reasons(tc, repeat=_repeat.get(_cid), unread=_cid in _unread, tainted=_cid in _tainted,
+                _now = _reasons(tc, repeat=_repeat.get(_cid), unread=_cid in _unread,
+                                tainted=_cid in _tainted and id(tc) not in _steps,
                                 floor="always_ask" if tc["name"] in _ALWAYS_NOW else "")
+                _file_notes(tc, _now)
                 if _now:
                     _ask(tc, _now)
                 elif _cid in _on_card:
@@ -1504,7 +1542,7 @@ async def tool_worker_node(
         # (agent.unknown_outcome): the turn ends on them, one per call.
         _unknown_answers: list[str] = []
 
-        async def _exec_one(tc: PendingToolCall) -> ToolResult:
+        async def _exec_one(tc: PendingToolCall, *, human: bool = False) -> ToolResult:
             start = time.monotonic()
             _args = tc.get("arguments") or {}
             # Truncated-response guard: the provider cut the completion at
@@ -1614,7 +1652,7 @@ async def tool_worker_node(
                     else contextlib.nullcontext()
                 )
                 with _graph_authority, turn_scope(_turn_seen, _user_text):
-                    async with heartbeat_ticker(
+                    async with file_task.scope(_steps.get(id(tc)), human), heartbeat_ticker(
                         str(state.get("thread_id") or ""),
                         f"tool:{tc['name']}",
                         deadline_s=_tool_timeout,
@@ -1627,6 +1665,10 @@ async def tool_worker_node(
                             )
                         else:
                             result = await execute_effect(tool_executor, state, tc, _args)
+            except RefusedBeforeEffect as exc:
+                # A verified input copy can be refused before the registry
+                # is entered. Record the same non-execution as a tool refusal.
+                result = {"content": exc.content(), "is_error": True, "refused": True, "not_run": True}
             except (EffectUncertain, asyncio.TimeoutError) as exc:
                 duration_ms = (time.monotonic() - start) * 1000
                 uncertain_effect = isinstance(exc, EffectUncertain)
@@ -1946,18 +1988,15 @@ async def tool_worker_node(
                 logger.debug("[ToolWorker] proposal card resolution skipped", exc_info=True)
 
             from kazma_core.safety.yolo import yolo_allowed as _yolo_allowed
-            from kazma_core.safety.hitl import ALWAYS_HITL_TOOLS as _ALWAYS_HITL
 
             # A one-time card: what asks every time, a grant or YOLO
             # included (_always_asks: a git write too, whose card offered a
             # YOLO window it never honours), takes no standing approval on
             # any surface (hitl_grants.one_time_only reads this mark).
-            _batch_always = any(tc["name"] in _ALWAYS_HITL or str(tc.get("id") or "") in _tainted
-                                or str(tc.get("id") or "") in _repeat or str(tc.get("id") or "") in _unread
-                                or _tc_is_git_write(tc)
-                                for tc in danger_tools)
+            _batch_always = any(_always_asks(tc) for tc in danger_tools)
             try:
-                from kazma_core.tools.code_exec import jail_note_for_tool as _jail_note
+                from kazma_core.safety.card_notes import card_language
+                from kazma_core.tools.code_exec import jail_note_for_tool as _jail_note, localize_jail_note
 
                 # Every exec tool in the batch, not just a single-tool card.
                 #
@@ -1974,6 +2013,7 @@ async def tool_worker_node(
                 _notes: list[str] = []
                 for _tc in danger_tools:
                     _n = await asyncio.to_thread(_jail_note, str(_tc.get("name") or ""))
+                    _n = localize_jail_note(_n, card_language(_user_text))
                     if _n and _n not in _notes:
                         _notes.append(_n)
 
@@ -2065,6 +2105,17 @@ async def tool_worker_node(
                 logger.error("[ToolWorker] the card holds calls with no reason to show: %s", _unexplained)
             _card_notes: list[dict[str, Any]] = reason_notes(
                 [(str(tc.get("name") or ""), _why.get(str(tc.get("id") or ""), [])) for tc in danger_tools])
+            if any(_print_notice(tc) for tc in danger_tools):
+                _card_notes.append({"code": "print_limits"})
+            if any(id(tc) in _outside for tc in danger_tools):
+                _card_notes.insert(0, {"code": "outside_file_task"})
+            if any(str(tc.get("id") or "") in _rebuild for tc in danger_tools):
+                _card_notes.insert(0, {"code": "document_rebuild"})
+            for _tc in danger_tools:
+                if id(_tc) in _file_asks:
+                    _note = _steps[id(_tc)].note()
+                    if _note not in _card_notes:
+                        _card_notes.insert(0, _note)
             # Each forget by text's fingerprint, by call: what its card shows
             # (forget_by_text.fingerprint). "" when no card could show it.
             _forget_fps: dict[str, str] = {}
@@ -2271,7 +2322,7 @@ async def tool_worker_node(
                         tc.get("arguments") or {},
                         tc_id,
                     ), _approved_forget(tc, approval):
-                        results.append(await _exec_one(tc))
+                        results.append(await _exec_one(tc, human=approval_mode == "human"))
                 else:
                     logger.info("[ToolWorker] HITL denied: %s", tc["name"])
                     results.append(_denied_result(tc, approval))

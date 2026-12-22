@@ -4298,3 +4298,18 @@ def test_a_container_snippet_may_list_its_workspace():
                       or "")
     assert "'glob'" not in code_exec._build_sandbox_script("pass", container=True)
     assert "'glob'" in code_exec._build_sandbox_script("pass")
+
+
+def test_windows_synchronization_events_are_restricted():
+    from kazma_core.safety import install_guard
+
+    for action in ("Create", "Open"):
+        for kind in ("Mutex", "Event"):
+            assert f"_winapi.{action}{kind}W" in install_guard.STRICT_EVENTS
+
+
+def test_new_interpreter_foundations_are_restricted_even_on_older_python():
+    from kazma_core.tools.code_exec import _BLOCKED_IMPORT_ROOTS
+
+    assert {"_interpqueues", "_ios_support", "_interpreters", "_xxinterpchannels",
+            "_xxsubinterpreters"} <= _BLOCKED_IMPORT_ROOTS

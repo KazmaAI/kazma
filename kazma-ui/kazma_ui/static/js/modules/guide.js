@@ -42,9 +42,9 @@ const KEPT_SPAN = 8;
 /** The characters every key shape is written with besides letters and digits (token_shapes.py). */
 const KEY_MARKS = '_-./=+:~';
 
-/** Whether *ch* is a letter or a digit, in any script. */
+/** Whether *ch* is a letter, a digit or a key connector. */
 function wordChar(ch) {
-    return /[\p{L}\p{N}]/u.test(ch);
+    return /[\p{L}\p{N}_-]/u.test(ch);
 }
 
 /** The runs of a refused question that may be its key: no space in them,

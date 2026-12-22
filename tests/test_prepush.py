@@ -471,6 +471,31 @@ def test_plan_reuses_only_the_same_inputs_and_defers_heavy_scans(monkeypatch, tm
     assert calls == ["source_gates", "register_gates"]
 
 
+def test_every_handoff_runs_the_quick_gates_and_the_debt_ratchet():
+    gates = ["tests/test_quick.py", "tests/test_slow.py", "tests/test_new.py", "tests/test_debt_ratchet.py"]
+    seconds = {"tests/test_quick.py": 3.0, "tests/test_slow.py": 3.1, "tests/test_debt_ratchet.py": 128.0}
+    assert prepush.quick_gates(gates, seconds) == [
+        "tests/test_debt_ratchet.py", "tests/test_quick.py"]
+    assert (prepush.REPO / "tests/test_debt_ratchet.py").is_file()
+
+
+def test_the_default_run_hands_the_quick_gates_to_the_tests_part(monkeypatch, tmp_path):
+    import ci_shards
+
+    ran = []
+
+    def tests(part, files, *_):
+        ran.append(files)
+        part.ok = True
+
+    monkeypatch.setattr(ci_shards, "load_table", lambda kind: {"tests/test_b.py": 1.0})
+    assert _run_main(monkeypatch, tmp_path, tests=tests) == 0
+    # Control: a gate over the limit is left to CI.
+    monkeypatch.setattr(ci_shards, "load_table", lambda kind: {"tests/test_b.py": 60.0})
+    assert _run_main(monkeypatch, tmp_path, tests=tests) == 0
+    assert ran == [["tests/test_a.py", "tests/test_b.py"], ["tests/test_a.py"]]
+
+
 def test_fast_defaults_never_touch_the_heavy_lock_or_process_table(monkeypatch):
     seen = []
     monkeypatch.setattr(prepush, "find_python", lambda: Path(sys.executable))

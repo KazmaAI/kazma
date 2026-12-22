@@ -37,7 +37,7 @@ def pipeline_fingerprint(cfg: ReplyConfig) -> str:
         provider["base_url"] = endpoint
         provider["credential_revision"] = hashlib.sha256(key.encode()).hexdigest()
     xcfg = get_x_config()
-    modules = ("reply", "stance", "routing", "subject_policy", "verification", "context", "model_selection",
+    modules = ("reply", "account_voice", "stance", "routing", "subject_policy", "verification", "context", "model_selection",
                "qualification", "jobs", "ai_budget", "approval", "account_binding", "evidence", "text_length",
                "policy", "thread_policy", "ownership", "publication_service", "shadow", "reply_style",
                "acceptance", "governance", "consent", "mentions_fire", "escalation", "datasets")
@@ -65,7 +65,7 @@ def pipeline_fingerprint(cfg: ReplyConfig) -> str:
     policy = asdict(cfg)
     # New fields bind by default. Dispatch rechecks delivery limits against live reservations.
     for field in ("mode", "enabled", "max_replies_per_day", "max_replies_per_target_per_day",
-                  "poll_interval_s", "cooldown_per_thread_s", "drafting_references", "post_length"):
+                  "poll_interval_s", "max_replies_per_thread", "cooldown_per_thread_s", "drafting_references", "post_length"):
         policy.pop(field, None)
     from kazma_core.x_api.governance import load_policy
 
@@ -76,7 +76,8 @@ def pipeline_fingerprint(cfg: ReplyConfig) -> str:
             code["_text/" + asset.relative_to(text_root).as_posix()] = hashlib.sha256(asset.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     document = {"version": 2, "disclosure": (permission.rules_version, permission.permission_account,
                                               permission.disclosure_confirmed),
-                "reply_config": policy, "verified_username": getattr(xcfg, "verified_username", "").lower(),
+                "reply_config": policy, "profile_text": getattr(xcfg, "profile_text", ""),
+                "verified_username": getattr(xcfg, "verified_username", "").lower(),
                 "ai": get_config_store().get(x_config_key("connectors.x.ai")),
                 "ai_limits": get_config_store().get(x_config_key("connectors.x.ai_limits")),
                 "providers": providers, "active_profile": registry.get_active_profile(), "code": code, "knowledge": knowledge,

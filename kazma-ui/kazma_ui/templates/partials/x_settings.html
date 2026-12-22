@@ -342,7 +342,7 @@
                     </fieldset>
                         {# Why auto cannot be chosen now, and what to do next. #}
                         <p id="xr-auto-why" class="form-hint" x-show="!!xAutoBlock()" x-cloak>
-                            <span x-text="xAutoBlockText()"></span>
+                            <span style="display:block" x-text="xAutoBlockText()"></span>
                             <button type="button" class="btn btn-secondary btn-sm" x-cloak x-show="xAutoBlock() === 'job_changed'"
                                     :disabled="!!xReplySaving" @click="if (xReply.mode === 'auto') xReply.mode = 'draft'; saveXReply()">{{ t('settings.xt.save') }}</button>
                             <button type="button" class="btn btn-secondary btn-sm" x-cloak x-show="xAutoBlock() === 'job_draft'"
@@ -405,6 +405,11 @@
                     <input id="xr-summoners" type="text" class="form-input"
                            x-model="xReplySummonersText" placeholder="{{ t('settings.xt.trusted_ph') }}"
                            autocomplete="off">
+                    <small class="form-hint">{{ t('settings.xt.trusted_limits') }}</small>
+                    <p class="notice tone-warning" x-show="xReply.changed_handles?.length" x-cloak>
+                        {{ t('settings.xt.trusted_changed') }}
+                        <bdi x-text="(xReply.changed_handles || []).join(', ')"></bdi>
+                    </p>
 <details class="xr-group" id="xr-group-extra" ><summary><strong>{{ t('settings.xt.group_more') }}</strong><bdi x-text="t('settings.xt.who_' + xReply.summoner_policy)"></bdi></summary>
                     <p style="font-size:0.78rem;color:var(--text-tertiary);margin-top:4px;"
                        x-show="xReply.summoner_policy !== 'anyone'" x-cloak>
@@ -500,8 +505,11 @@
                 </div>
                 <div x-show="(!xSetupStep && (!xSection || xSection === 'limits')) || xSetupStep === 'limits'" x-cloak>
                 <p>{{ t('settings.xt.limit_cost') }}</p>
+                <p x-show="xReply.readiness?.next" x-cloak>{{ t('settings.xt.next_budget') }}
+                    <bdi x-text="xReply.readiness?.next ? window.KazmaFormat.dateTime(xReply.readiness.next * 1000) : ''"></bdi>
+                </p>
                 <template x-for="([key, value]) in Object.entries(xReply.limited_values || {})" :key="key">
-                    <p class="notice tone-warning" x-text="t(({max_posts_per_day:'settings.x_max_day', max_posts_per_month:'settings.x_max_month', max_replies_per_day:'settings.xt.max_day', max_replies_per_target_per_day:'settings.xt.max_account', cooldown_per_thread_s:'settings.xt.cooldown', min_target_followers:'settings.xt.min_followers', poll_interval_s:'settings.xt.poll'})[key]) + ' · ' + t('settings.xt.effective_cap').replace('{saved}',value.saved).replace('{effective}',value.effective)"></p>
+                    <p class="notice tone-warning" x-text="t(({max_posts_per_day:'settings.x_max_day', max_posts_per_month:'settings.x_max_month', max_replies_per_day:'settings.xt.max_day', max_replies_per_target_per_day:'settings.xt.max_account', max_replies_per_thread:'settings.xt.max_thread', cooldown_per_thread_s:'settings.xt.cooldown', min_target_followers:'settings.xt.min_followers', poll_interval_s:'settings.xt.poll'})[key]) + ' · ' + t('settings.xt.effective_cap').replace('{saved}',value.saved).replace('{effective}',value.effective)"></p>
                 </template>
                 <p class="notice tone-warning" x-show="!xReply.max_replies_per_day || xReply.max_replies_per_day > Math.min(xReply.max_posts_per_day, xReply.max_posts_per_month)" x-cloak>{{ t('settings.xt.lower_total') }}</p>
                 <div class="card-nested xr-budget" id="xr-budget" tabindex="-1">
@@ -537,6 +545,13 @@
                     <small class="form-hint" x-text="t('settings.xt.limit_range').replace('{low}', xReply.limit_ranges?.max_replies_per_target_per_day?.[0]).replace('{high}',xLimitMax('max_replies_per_target_per_day'))"></small><label class="checkbox-label"><input type="checkbox" :checked="xReply.max_replies_per_target_per_day === 0"
                          @change="xReply.max_replies_per_target_per_day = $event.target.checked ? 0 : 1">{{ t('settings.xt.no_limit') }}</label>
                     </div>
+                    <div class="form-group">
+                        <label for="xr-thread">{{ t('settings.xt.max_thread') }}</label>
+                        <input id="xr-thread" type="number" class="form-input"
+                               x-model.number="xReply.max_replies_per_thread" min="0" :max="xLimitMax('max_replies_per_thread')" required aria-describedby="xr-thread-help">
+                    <small class="form-hint" x-text="t('settings.xt.limit_range').replace('{low}', xReply.limit_ranges?.max_replies_per_thread?.[0]).replace('{high}',xLimitMax('max_replies_per_thread'))"></small>
+                        <small id="xr-thread-help" class="form-hint">{{ t('settings.xt.thread_zero') }}</small>
+                    </div>
 </div>
 <details class="xr-group" id="xr-group-pace"  :open="xSetupStep === 'limits'" ><summary><strong>{{ t('settings.xt.pace') }}</strong><bdi x-text="t('settings.xt.limits_summary').replace('{wait}',xDuration(xReply.cooldown_per_thread_s)).replace('{floor}',xReply.min_target_followers).replace('{poll}',xDuration(xReply.poll_interval_s))"></bdi></summary>
 <div class="xr-pacing">
@@ -555,8 +570,11 @@
                     <div class="form-group">
                         <label for="xr-poll">{{ t('settings.xt.poll') }} · <bdi x-text="xDuration(xReply.poll_interval_s)"></bdi></label>
                         <input id="xr-poll" type="number" class="form-input"
-                               x-model.number="xReply.poll_interval_s" min="60" :max="xLimitMax('poll_interval_s')" required>
-                    <small class="form-hint" x-text="t('settings.xt.limit_range').replace('{low}', xReply.limit_ranges?.poll_interval_s?.[0]).replace('{high}',xLimitMax('poll_interval_s'))"></small>
+                               :value="xReply.poll_interval_s === '' ? '' : Number((xReply.poll_interval_s / 60).toFixed(3))"
+                               @input="xReply.poll_interval_s = $event.target.value === '' ? '' : Math.round($event.target.valueAsNumber * 60)"
+                               min="1" :max="xLimitMax('poll_interval_s') / 60" step="any" required>
+                    <small class="form-hint">{{ t('settings.xt.poll_hint') }}</small>
+                    <small class="form-hint" x-text="t('settings.xt.limit_range').replace('{low}', 1).replace('{high}',xLimitMax('poll_interval_s') / 60)"></small>
                     </div>
                 </div>
                 <p style="font-size:0.78rem;color:var(--text-tertiary);margin:-4px 0 16px;">
@@ -613,7 +631,30 @@
                                 </div>
                             </div>
                             <p class="form-hint" x-text="s.side === 'informative' ? t('settings.xt.particular_sources') : s.side === 'full_support' ? t('settings.xt.full_support_contract') : s.side === 'support' ? t('settings.xt.support_contract') : s.side === 'against' ? t('settings.xt.against_contract') : t('settings.xt.side_written')"></p>
-                            <fieldset x-show="s.side === 'informative'" x-cloak>
+                            <div class="xr-account">
+                            <div class="form-group">
+                                <label :for="'xr-voice-' + i">{{ t('x_studio.account_voice') }}</label>
+                                <p class="form-hint" x-show="xMatchesAccount(s)">{{ t('x_studio.account_suggest') }}</p>
+                                <select class="form-select" :id="'xr-voice-' + i" x-model="s.account_voice">
+                                    <option value="">{{ t('x_studio.account_other') }}</option>
+                                    <option value="we">{{ t('x_studio.account_we') }}</option>
+                                    <option value="female">{{ t('x_studio.account_female') }}</option>
+                                    <option value="male">{{ t('x_studio.account_male') }}</option>
+                                </select>
+                            </div>
+                            <div class="form-group" x-show="s.account_voice" x-cloak>
+                                <label :for="'xr-facts-' + i">{{ t('x_studio.account_facts') }}</label>
+                                <textarea class="form-input" :id="'xr-facts-' + i" x-model="s.account_facts" maxlength="1000" dir="auto" rows="5"></textarea>
+                                <p class="form-hint">{{ t('x_studio.account_help') }}</p>
+                                <button class="btn btn-sm btn-secondary" type="button" :disabled="!!s._suggesting"
+                                        @click="xSuggestFacts(s, i)">{{ t('x_studio.account_propose') }}</button>
+                                <div class="xr-proposal" x-show="s._suggestion">
+                                    <p translate="no" dir="auto" x-text="s._suggestion"></p>
+                                    <button class="btn btn-sm btn-primary" type="button" @click="s.account_facts = s._suggestion; s._suggestion = ''">{{ t('x_studio.account_use') }}</button>
+                                </div>
+                            </div>
+                            </div>
+                            <fieldset class="xr-libraries" x-show="s.side === 'informative' || s.account_voice" x-cloak>
                                 <legend>{{ t('x_studio.subjects_libraries') }}</legend>
                                 {{ list_retry('xReplyLibraries', 'settings.xt.libraries_error', 'loadXReplyLibraries') }}
                                 <p x-show="xReplyLibrariesLoaded && !xReplyLibraries.length" x-cloak>{{ t('settings.xt.no_libraries') }}</p>
@@ -1014,7 +1055,7 @@
                 <details class="xr-guide-link" x-show="xReplyHasChanges()" x-cloak>
                     <summary>{{ t('settings.xt.unsaved_changes') }}</summary><p>{{ t('settings.xt.impact') }}</p>
                 </details>
-                <div class="xr-apply" x-show="(!xSetupStep && !xSubjectsOnly && (xReplyHasChanges() || xReplySaving)) || xSetupStep === 'preview' || xSetupStep === 'limits'" x-cloak>
+                <div class="xr-apply" :style="xSetupStep === 'limits' ? 'position:static' : ''" x-show="(!xSetupStep && !xSubjectsOnly && (xReplyHasChanges() || xReplySaving)) || xSetupStep === 'preview' || xSetupStep === 'limits'" x-cloak>
                     <span role="status" class="form-hint" x-text="xReplyLoading ? t('common.loading') : xChangedLabels() || t('settings.xt.saved_settings')"></span>
                     <button class="btn btn-secondary xr-undo" x-show="!xSetupStep" :disabled="!xReplyLoaded || xReplyLoading || xReplySaving" @click="loadXReply(true)">{{ t('settings.xt.undo_changes') }}</button>
                     <button type="button" class="btn btn-primary" @click="xSaveLimits()"

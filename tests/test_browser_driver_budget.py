@@ -111,7 +111,7 @@ def test_driver_environment_does_not_receive_install_credentials_or_node_overrid
 
 
 @pytest.mark.asyncio
-async def test_real_chromium_hung_close_ends_descendants_before_releasing_capacity(monkeypatch):
+async def test_real_chromium_hung_close_ends_descendants_before_releasing_capacity(monkeypatch, caplog):
     if os.name != 'nt':
         pytest.skip('Windows Job qualification; Linux runs require delegated cgroup v2')
     from kazma_core.playwright_loop import run_in_browser_loop
@@ -128,8 +128,8 @@ async def test_real_chromium_hung_close_ends_descendants_before_releasing_capaci
         async def hang():
             await asyncio.Event().wait()
         owner.context.close = hang
-        with pytest.raises(AcquisitionError, match='graceful cleanup exceeded'):
-            await asyncio.wait_for(owner._close_impl(), 15)
+        await asyncio.wait_for(owner._close_impl(), 15)
+        assert "graceful close exceeded" in caplog.text
         gone, alive = await asyncio.to_thread(psutil.wait_procs, processes, timeout=3)
         assert not alive and len(gone) == len(processes)
         assert owner._driver is owner.context is owner.browser is owner.pw is owner._deny_server is None

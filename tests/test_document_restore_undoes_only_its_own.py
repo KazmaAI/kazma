@@ -277,3 +277,81 @@ def test_recovery_never_takes_a_table_for_the_dead_runs_by_its_name(pg_store, tm
     with pytest.raises(RuntimeError):
         _restore(source, root, lambda *a, **k: pytest.fail("restored over an unrecovered target"))
     assert drops == [], f"a table was dropped that the dead run is not proven to have made: {drops}"
+
+
+def test_foreign_journal_preserves_staging(pg_store, tmp_path):
+    root = tmp_path / "target"
+    root.mkdir()
+    journal = backup_pg._Journal(backup_pg._root_journal(root))
+    record = {"root_made": False, "run": "a" * 12, "phase": "staging", "database": {"name": "other"},
+              "staging": ".kazma-restore-" + "a" * 12}
+    journal.write(record)
+    staging = backup_pg._make_staging(root, record)
+    with pytest.raises(RuntimeError, match="another database"):
+        with backup_pg._Claim("stand-in", root):
+            pytest.fail("accepted another database")
+    assert staging.exists() and journal.read() == record
+
+
+def test_lost_lock_after_publish_is_not_success(pg_store, tmp_path, monkeypatch):
+    source, _ = _pg_backup(pg_store, tmp_path)
+    original = backup_pg._publish
+
+    def lose(claim, *args):
+        original(claim, *args)
+        monkeypatch.setattr(claim, "holds_database", lambda: False)
+
+    monkeypatch.setattr(backup_pg, "_publish", lose)
+    with pytest.raises(RuntimeError, match="lost its hold.*after publishing"):
+        _restore(source, tmp_path / "target", lambda *a, **kw: 0)
+
+
+@pytest.mark.parametrize("phase,proof", [("replacing", None), ("replacing", {"documents": 19}), ("staging", {})])
+def test_pending_replacement_never_adopts_other_tables(tmp_path, monkeypatch, phase, proof):
+    from types import SimpleNamespace
+
+    journal = SimpleNamespace(path=tmp_path / "pending")
+    claim = SimpleNamespace(identity="db", journal=journal)
+    monkeypatch.setattr(backup_pg, "_document_tables", lambda _: {"documents": 20})
+    monkeypatch.setattr(backup_pg, "_undo", lambda *_: pytest.fail("must stop before undo"))
+    with pytest.raises(backup_pg.ReplacementNeedsReview, match="table identities"):
+        backup_pg._recover(claim, {"database": "db", "phase": phase, "replace_oids": proof,
+                                   "replacement": True})
+
+
+def test_first_inventory_only_resumes_into_an_empty_target(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    root = tmp_path / "target"
+    root.mkdir()
+    journal = backup_pg._Journal(backup_pg._root_journal(root))
+    record = {"run": "probe", "database": "db", "phase": "replacing",
+              "backup_id": "backup", "replace_oids": None}
+    journal.write(record)
+    claim = SimpleNamespace(identity="db", journal=journal, root=root, pending=None)
+    monkeypatch.setattr(backup_pg, "_document_tables", lambda _: {})
+    other = root / "independent"
+    other.write_bytes(b"leave alone")
+    with pytest.raises(backup_pg.ReplacementNeedsReview):
+        backup_pg._recover(claim, journal.read())
+    assert other.read_bytes() == b"leave alone" and journal.read() == record
+    other.unlink()
+    backup_pg._recover(claim, journal.read())
+    assert claim.pending == journal.read() == dict(record, replace_oids={})
+
+
+def test_review_exit_code_and_operator_steps(monkeypatch, capsys, tmp_path):
+    from kazma_core import env_files
+    from scripts import document_pg_backup
+
+    def refuse(*args, **kwargs):
+        raise backup_pg._replacement_conflict(backup_pg._Claim("stand-in", tmp_path / "root"))
+
+    monkeypatch.setattr(env_files, "load_env_files", lambda: None)
+    monkeypatch.setattr(backup_pg, "restore_pg_document_backup", refuse)
+    code = document_pg_backup.main(["restore", "backup", "--target-url", "stand-in",
+                                    "--storage-root", "root", "--replace-document-tables"])
+    assert code == 4
+    message = capsys.readouterr().err
+    for word in ("Stop writers", "أوقف عمليات الكتابة", "OIDs", "backup ID", "winning restore", "archive", "--replace-document-tables"):
+        assert word in message

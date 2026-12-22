@@ -728,6 +728,15 @@ class DocumentKnowledgeAdapter:
         before = frozenset(str(row["id"]) for row in previous)
 
         def decide(recorded: IndexRecord) -> dict[str, Any] | None:
+            # An exact restoration into an empty library reused the old
+            # decision. Its presence in Documents predates this write and
+            # cannot prove that the physical repair committed. Only undo
+            # that materialization, never a later publication or a replay.
+            if token in recorded.publications and not previous and publication.get("restored_at"):
+                return self.store.withdraw_document_publication(
+                    tenant_id=tenant_id, library_id=library_id, document_id=str(document.document_id),
+                    generation=str(publication["generation"]), publication=token,
+                    restored_at=publication["restored_at"])
             if token in recorded.publications:
                 return None  # this publication is what is recorded: it stands
             held = frozenset(knowledge_chunk_id(library_id, chunk) for chunk in recorded.chunk_ids)

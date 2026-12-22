@@ -117,12 +117,10 @@ def _bindings(node: ast.AST) -> list[tuple[ast.AST, ast.AST]]:
     return [(t, v) for t, v in pairs if isinstance(t, (ast.Name, ast.Attribute))]
 
 
-def _queue_aliases(scope: ast.AST, known: frozenset[str] = frozenset(), *,
-                   attributes: bool = False) -> frozenset[str]:
+def _queue_aliases(scope: ast.AST, known: frozenset[str] = frozenset()) -> frozenset[str]:
     """The names and attributes *scope* binds to a queue (beside *known*;
-    *attributes*: the attributes alone), followed to the last alias of an alias."""
-    pairs = [(ast.unparse(t), ast.unparse(v)) for node in ast.walk(scope) for t, v in _bindings(node)
-             if not attributes or isinstance(t, ast.Attribute)]
+    within one function), followed to the last alias of an alias."""
+    pairs = [(ast.unparse(t), ast.unparse(v)) for node in ast.walk(scope) for t, v in _bindings(node)]
     aliases = set(known)
     while True:
         more = {t for t, v in pairs if _is_queue(v, frozenset(aliases))} - aliases
@@ -148,17 +146,26 @@ def _functions(source: str) -> dict[str, ast.AST]:
 
 def receive_paths(source: str, module: str) -> set[str]:
     """The functions of *source* that hand an inbound message on. An
-    attribute the module binds to a queue anywhere (``self._inbox =
-    self._queue``) is one in every function; a local name, in its own."""
-    shared: frozenset[str] | None = None
+    attribute bound through a local alias is shared by methods of that
+    class. Follow chains across methods without sharing local names."""
+    functions = _functions(source)
+    shared: dict[str, set[str]] = {}
+    changed = True
+    while changed:
+        changed = False
+        for name, fn in functions.items():
+            owner = name.rpartition(".")[0]
+            known = shared.setdefault(owner, set())
+            attrs = {a for a in _queue_aliases(fn, frozenset(known)) if "." in a}
+            if not attrs <= known:
+                known.update(attrs)
+                changed = True
     found = set()
-    for name, fn in _functions(source).items():
+    for name, fn in functions.items():
         puts = [n for n in ast.walk(fn) if isinstance(n, ast.Attribute) and n.attr in ("put", "put_nowait", "_enqueue")]
         if not puts:
             continue
-        if shared is None:
-            shared = _queue_aliases(ast.parse(source), attributes=True)
-        aliases = _queue_aliases(fn, shared)
+        aliases = _queue_aliases(fn, frozenset(shared[name.rpartition(".")[0]]))
         if any(_hands_on(n, aliases) for n in puts):
             found.add(f"{module}:{name}")
     return found
@@ -166,6 +173,28 @@ def receive_paths(source: str, module: str) -> set[str]:
 
 def _sources() -> dict[str, str]:
     return {p.relative_to(GATEWAY).as_posix(): p.read_text(encoding="utf-8") for p in sorted(GATEWAY.rglob("*.py"))}
+
+
+def test_queue_attributes_stay_with_their_class():
+    code = """
+class Adapter:
+    def link(self):
+        local = self._queue
+        self._inbox = local
+    def receive(self, msg):
+        self._inbox.put(msg)
+class Archive:
+    def save(self, msg):
+        self._inbox.put(msg)
+"""
+    assert receive_paths(code, "demo") == {"demo:Adapter.receive"}
+    direct = code.replace("self._inbox = local", "self._inbox = self._queue")
+    assert receive_paths(direct, "demo") == {"demo:Adapter.receive"}
+
+
+def test_replace_with_unknown_keywords_could_carry_attachments():
+    fn = _functions("def f(msg, changes): return dataclasses.replace(msg, **changes)")["f"]
+    assert _words_only_problems(fn)
 
 
 def test_every_receive_path_is_declared() -> None:
@@ -223,7 +252,7 @@ def _words_only_problems(fn: ast.AST, names: frozenset[str] = frozenset({"Incomi
                 out.append(f"line {node.lineno}: a message built with attachments")
             elif name in names and len(node.args) > position:
                 out.append(f"line {node.lineno}: a message built with attachments in their place")
-            elif name in names and splat:
+            elif splat:
                 out.append(f"line {node.lineno}: a message built from a splat that could hold attachments")
         if (isinstance(node.func, ast.Attribute) and node.func.attr in ("append", "extend", "insert")
                 and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "attachments"):

@@ -148,6 +148,14 @@ TEST_GB, BROWSER_GB, LINUX_GB, LINUX_FILES_GB, LEFT_FREE_GB = 0.9, 0.8, 0.8, 2.0
 #: its budgets, not this, grow.
 NEAR_MINUTES = 1.5
 
+#: Every handoff runs the source and register gates that take no longer than
+#: this (measured CI seconds), and :data:`ALWAYS_GATES`. Tier 2 ran none of them
+#: unasked, and of 49 failed pull request runs (to 21 December 2026) 20 had a
+#: failure among these. A gate nobody has measured is left to CI: the longest
+#: test file of all was one of them.
+QUICK_GATE_SECONDS = 3.0
+ALWAYS_GATES = frozenset({"tests/test_debt_ratchet.py"})
+
 IMAGE = "kazma-prepush"
 DESKTOP_CONTEXT = "desktop-linux"
 
@@ -467,6 +475,12 @@ def cut_to_budget(files: list[str], seconds: dict[str, float], budget_s: float) 
         total += seconds.get(name, median)
         (kept if total <= budget_s or not kept else left).append(name)
     return kept, left
+
+
+def quick_gates(gates: Iterable[str], seconds: dict[str, float]) -> list[str]:
+    """The gates every handoff runs: those measured short, and the named."""
+    return sorted(name for name in gates
+                  if name in ALWAYS_GATES or seconds.get(name, float("inf")) <= QUICK_GATE_SECONDS)
 
 
 def read_texts(names: Iterable[str]) -> dict[str, str]:
@@ -1213,10 +1227,13 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     quiet = quiet_cores(args.cores, os.cpu_count() or 1, "linux" in parts)
     if not args.list:
         quiet = hold(quiet)
-    plan = plan_files(args.base, args.near_minutes, gates=args.list or "linux" in parts or args.whole)
+    plan = plan_files(args.base, args.near_minutes, gates=args.list or args.whole or bool({"tests", "linux"} & set(parts)))
     every_browser = args.all_browsers
     browser = plan["browser"] if every_browser else plan["browser near"]
-    tests = sorted({*plan["near"], *(plan["gates"] if args.gates_here else [])})
+    import ci_shards
+
+    gates = plan["gates"] if args.gates_here else quick_gates(plan["gates"], ci_shards.load_table("unit"))
+    tests = sorted({*plan["near"], *gates})
     all_near = plan["near"] + plan["left"]
     selection = None
     if args.list or ("linux" in parts and not args.whole):
@@ -1225,7 +1242,7 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     count = sized(parts, linux is None and "linux" in parts, available_gb(), quiet)
     count = {**count, "tests": args.processes or count["tests"], "browser": args.browsers or count["browser"]}
     print(f"[prepush] {len(plan['changed'])} files changed against {args.base}: {len(plan['near'])} test files near them, "
-          f"{len(plan['gates'])} source and register gates, {len(browser)} browser files; parts: {', '.join(parts)}", flush=True)
+          f"{len(plan['gates'])} source and register gates ({len(gates)} run here), {len(browser)} browser files; parts: {', '.join(parts)}", flush=True)
     if quiet.held or quiet.note:
         print(quiet.line() if quiet.held else f"[prepush] {quiet.note}", flush=True)
     print("[prepush] at a time: " + ", ".join(f"{p} {n}" for p, n in count.items() if p in parts), flush=True)
@@ -1242,8 +1259,6 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     if any(Path(n).name == "conftest.py" for n in plan["changed"]):
         print("[prepush] a conftest.py changed. CI runs the full suite on the pull request.")
     if args.list:
-        import ci_shards
-
         print("[prepush] PR plan: " + ci_shards.describe(selection))
         for kind in ("unit", "e2e"):
             if selection[kind] is not None:

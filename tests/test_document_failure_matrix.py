@@ -1041,9 +1041,29 @@ class Restore(_ServiceOp):
         if not case.dsn:
             self.run(case)
             return []
+        from kazma_core.documents import backup_pg
+
         with points.checking():
             before = _document_tables(case.dsn)
+            journal = backup_pg._root_journal(case.target)
+            prior = journal.read_bytes() if journal.exists() else None
+            files = _tree(case.target)
         try:
+            self.run(case)
+            return []
+        except backup_pg.ReplacementNeedsReview as exc:
+            with points.checking():
+                assert self.target == "replace" and prior is not None
+                assert "by hand" in str(exc) and journal.name in str(exc)
+                assert "--replace-document-tables" in str(exc)
+                assert _document_tables(case.dsn) == before
+                assert journal.read_bytes() == prior and _tree(case.target) == files
+                assert _tree(case.source.path) == case.source.tree
+                # Only the independent fixture inventory can authorize this
+                # operator step. Never adopt another restore's tables.
+                assert not files and (not before or before == case.older)
+                assert backup_pg.verify_pg_document_backup(case.source.path)["ok"]
+                journal.replace(journal.with_suffix(".reviewed"))
             self.run(case)
             return []
         except RuntimeError as exc:
@@ -1060,8 +1080,6 @@ class Restore(_ServiceOp):
                 found.append(f"the refusal did not name every table it kept ({unproven}): {refusal}")
             if "by hand" not in refusal:
                 found.append(f"the refusal did not say the step that recovers: {refusal}")
-            from kazma_core.documents import backup_pg
-
             if not backup_pg._root_journal(case.target).exists():
                 found.append("the refusal removed the journal that records the unfinished restore")
             psycopg = pytest.importorskip("psycopg")

@@ -2564,7 +2564,7 @@ class KnowledgeStore:
             share = self._space_share(tenant)  # a setting: read before the store lock
         else:
             share = space_share
-        now = _now_iso()
+        now = _made_iso() if restore_publication else _now_iso()
         token = restore_publication or uuid.uuid4().hex
         with self._lock:
             conn = self._get_conn()
@@ -2620,6 +2620,7 @@ class KnowledgeStore:
             "generation": made,
             "publication": token,
             "sequence": int(sequence),
+            **({"restored_at": now} if restore_publication else {}),
         }
 
     @staticmethod
@@ -2860,7 +2861,7 @@ class KnowledgeStore:
     def withdraw_document_publication(
         self, *, tenant_id: str, library_id: str, document_id: str, generation: str, publication: str,
         restore: list[dict[str, Any]] | None = None, whole_document: bool = False,
-        restore_publication: str = "", restore_sequence: int = 0,
+        restore_publication: str = "", restore_sequence: int = 0, restored_at: str = "",
     ) -> dict[str, Any]:
         """Undo one document publication whose Documents record failed
         (``documents.knowledge``), in ONE write transaction, only while it
@@ -2910,12 +2911,12 @@ class KnowledgeStore:
                     (library_id, tenant),
                 ).fetchone()
                 held = conn.execute(
-                    """SELECT rowid, publication FROM knowledge_chunks
+                    """SELECT rowid, publication, created_at FROM knowledge_chunks
                        WHERE library_id = ? AND document_id = ? AND active = 1 AND tombstoned = 0""",
                     (library_id, document),
                 ).fetchall()
                 if (library is None or str(library[0]) != str(generation) or not held
-                        or any(str(row[1]) != token for row in held)):
+                        or any(str(row[1]) != token or (restored_at and row[2] != restored_at) for row in held)):
                     return untouched  # not that publication's any more: nothing is ours to undo
                 if ordered:
                     retired = self._write_document_version_locked(

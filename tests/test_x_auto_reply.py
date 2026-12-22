@@ -833,6 +833,11 @@ async def test_stranger_can_dial_the_tone(_no_llm, monkeypatch):
         seen["mood"] = mood
         return "drafted"
 
+    async def _continues(_messages):
+        from types import SimpleNamespace
+        return SimpleNamespace(content='{"cards":[],"continues":true,"sure":true}', finish_reason="stop")
+
+    monkeypatch.setattr("kazma_core.x_api.subject_choice._model_call", _continues)
     monkeypatch.setattr(reply_mod, "draft_reply", _draft)
     res = await handle_summon(
         summon_id="e3", parent_id="p3", parent_text="VAR",
@@ -852,6 +857,11 @@ async def test_emoji_can_be_switched_off(_no_llm, monkeypatch):
         seen["mood"] = mood
         return "drafted"
 
+    async def _continues(_messages):
+        from types import SimpleNamespace
+        return SimpleNamespace(content='{"cards":[],"continues":true,"sure":true}', finish_reason="stop")
+
+    monkeypatch.setattr("kazma_core.x_api.subject_choice._model_call", _continues)
     monkeypatch.setattr(reply_mod, "draft_reply", _draft)
     await handle_summon(
         summon_id="e4", parent_id="p4", parent_text="VAR",

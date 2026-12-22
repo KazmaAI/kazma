@@ -309,10 +309,28 @@ def _x_asks(text: str) -> bool:
     return _asks_for_reply("@kazma " + text, "kazma")
 
 
+def _x_automation(text: str) -> bool:
+    from kazma_core.x_api.account_voice import _automation_question
+
+    return _automation_question(text)
+
+
 def _x_about(text: str) -> bool:
     from kazma_core.x_api.reply import _asks_about_account
 
     return _asks_about_account(text)
+
+
+def _x_numbers(text: str) -> set[str]:
+    from kazma_core.x_api.figures import numbers
+
+    return numbers(text)
+
+
+def _x_offer(text: str) -> bool:
+    from kazma_core.x_api.figures import offers
+
+    return offers(text)
 
 
 def _x_case(text: str) -> str:
@@ -1619,10 +1637,22 @@ PAIRS: list[Pair] = [
          "what is the plan?", "شنو الخطة؟", _plan_approval, False),
     Pair("login_page", (M + "web_acquire/quality.py",),
          "Sign in | Example", "تسجيل الدخول | مثال", _login_page, True),
+    Pair("x_automation_question", (M + "x_api/account_voice.py",),
+         "What software runs your account?", "شنو البوت اللي تستخدمونه؟", _x_automation, True),
+    Pair("x_automation_statement", (M + "x_api/account_voice.py",),
+         "Your bot is helpful.", "البوت عندكم مفيد.", _x_automation, False),
     Pair("x_account_question", (M + "x_api/reply.py",),
          "Are you still broken?", "ليما الحين انت خربان؟", _x_about, True),
     Pair("x_unrelated_question", (M + "x_api/reply.py",),
          "Is this still broken?", "ليما الحين الجهاز خربان؟", _x_about, False),
+    Pair("x_number_in_words", (M + "x_api/figures.py",),
+         "It costs one hundred and eighty five yen.", "سعره مئة وخمسة وثمانين ين.", _x_numbers, {"185"}),
+    Pair("x_year_is_no_figure", (M + "x_api/figures.py",),
+         "It opened in 1961.", "افتتح في عام 1961.", _x_numbers, set()),
+    Pair("x_free_offer", (M + "x_api/figures.py",),
+         "It is on the house.", "هذا على حسابنا.", _x_offer, True),
+    Pair("x_no_offer", (M + "x_api/figures.py",),
+         "Feel free to ask.", "لا تتردد في السؤال.", _x_offer, False),
     Pair("opinion_ask", (M + "x_api/stance.py",),
          "what do you think about this?", "شو رأيك في هذا؟", _opinion_ask, True),
     Pair("summon_against", (M + "x_api/stance.py",),
@@ -2297,6 +2327,8 @@ def test_negative_control_a_pair_catches_an_english_only_rule(monkeypatch):
 
 #: Product modules with Arabic in their code that need no pair here, and why.
 DECLARED: dict[str, str] = {
+    M + "tools/code_exec.py": "Docker approval wording only, selected by card language. Both translations "
+                              "are checked in tests/test_file_work_preflight.py.",
     M + "guide/answers.py": "the Arabic comma that joins a list of values inside an Arabic answer, beside the "
                             "English comma; the answer's language comes from answer_language, never from "
                             "reading Arabic text; tests/test_guide_checks.py",
@@ -2386,6 +2418,9 @@ DECLARED: dict[str, str] = {
     M + "x_api/_text/regexp/valid_gtld.py": "a vendored list of internet top-level domains",
     M + "x_api/reply_style.py": "strong-language words of both languages in one pattern",
     M + "x_api/subject_policy.py": "the Arabic article rule for matching a subject's name",
+    M + "x_api/subject_choice.py": "one leading Arabic clitic and the ة/ه fold, the same orthography as the "
+                                   "article rule, so a hidden name asks the model instead of guessing; English "
+                                   "names use the word lists; tests/test_x_subject_choice.py",
     "kazma-skills/kazma_skills/native/arabic_bilingual_nlp/tools.py": "a bilingual NLP skill: Hijri dates written in Arabic",
     "kazma-skills/kazma_skills/native/email_manager/analyze.py": "the product's Arabic name in a prompt",
     "kazma-ui/kazma_ui/hitl_answerers.py": "the bell's line for a card waiting for the person, and the "

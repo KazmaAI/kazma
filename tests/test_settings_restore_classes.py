@@ -120,6 +120,7 @@ DYNAMIC_WRITES: dict[str, tuple[str, ...] | str] = {
         "connectors.x.oauth2.access_token", "connectors.x.oauth2.refresh_token",
         "connectors.x.oauth2.expires_at", "connectors.x.oauth2.account"),
     "kazma-core/kazma_core/x_api/qualification.py::install_report": ("connectors.x.reply.qualification",),
+    "kazma-core/kazma_core/x_api/limits.py::listed": ("connectors.x.reply.summoner_ids",),
     # The owner override's one writer, under the X tenant (x_config_key).
     "kazma-core/kazma_core/x_api/owner_override.py::set_override": ("connectors.x.reply.owner_override",),
     "kazma-core/kazma_core/agent/tool_builtins/system.py::config_save": (

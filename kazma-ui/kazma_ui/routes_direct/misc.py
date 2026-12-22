@@ -546,7 +546,8 @@ def register_misc_routes(self: Any) -> None:
             incidents = []
         from kazma_core.observability.alerts import FALLBACK_PAGE, alert_link
         from kazma_core.db.pg_helpers import store_errors
-        from kazma_core.observability.notification_reads import NoReaderError, read_ids
+        from kazma_core.observability.notification_reads import NoReaderError, crawl_dismiss_id, read_ids
+        from urllib.parse import unquote
 
         try:
             # The reader's own marks once Spaces is enforced (2026-12).
@@ -582,6 +583,11 @@ def register_misc_routes(self: Any) -> None:
             # The page a click in the bell opens (2026-11-08): its own link,
             # else its subsystem's page, else the Dashboard's open problems.
             if isinstance(encoded, dict):
+                callback = str(encoded.get("callback_id") or "")
+                prefix = "link:/knowledge?job="
+                if (encoded.get("subsystem") == "Acquisition" and callback.startswith(prefix)
+                        and crawl_dismiss_id(unquote(callback[len(prefix):])) in read):
+                    continue
                 encoded["link"] = alert_link(encoded)
                 # Opened, or marked with "Mark all as read" (2026-11-08): the
                 # bell counts the rest.

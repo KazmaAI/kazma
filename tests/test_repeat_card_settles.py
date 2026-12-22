@@ -588,3 +588,11 @@ async def test_l1_continue_s_forget_words_are_the_catalog_s_in_the_turn_s_langua
     en, ar = t("task.cut_turn_forgotten", "en"), t("task.cut_turn_forgotten", "ar")
     assert not started and en != ar
     assert words == {"en": en, "ar": ar, "both": f"{ar}\n{en}"}[lang]
+
+
+async def test_settle_card_distinguishes_an_identity_outage(plan, monkeypatch):
+    executor = Mock(execute=AsyncMock(side_effect=[TimeoutError()]))
+    await _cut(executor, _turn("one"), "a", _EMAIL)
+    monkeypatch.setattr(journal, "_answer_refusal", lambda *args, **kw: "identity_unavailable")
+    with pytest.raises(journal.RepeatUnread):
+        journal.settle_card("t", space="", by="owner")

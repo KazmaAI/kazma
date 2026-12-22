@@ -87,6 +87,10 @@ async def call_refusal(name: str, arguments: Any, *, user_text: Any = _ASKED_BY_
         refused = await asyncio.to_thread(preflight_install_refusal, name, args, chat=chat)
         if refused:
             return refused
+    if name in FILE_CHECKS or name.startswith("mcp__"):
+        from kazma_core.safety.file_preflight import file_refusal
+
+        return await asyncio.to_thread(file_refusal, name, args)
     if name in INSTALL_PAID_TOOLS:
         from kazma_core.spaces.install_paid import own_key_refusal
 
@@ -210,9 +214,16 @@ OWN_MEMORY_ASKS = frozenset({"memory_forget_mentions"})
 #: with a project folder (N21, ``spaces.approvals``).
 ALWAYS_ASK_TOOLS = frozenset({*ALWAYS_HITL_TOOLS, "request_path_access"}) - OWN_MEMORY_ASKS
 
+FILE_CHECKS = frozenset({"python_exec", "code_exec", "document_import", "convert_document"})
+
+
+def needs_preflight(name: str) -> bool:
+    return name in PREFLIGHT_TOOLS or name.startswith("mcp__")
+
+
 #: Every tool ``call_refusal`` answers for.
 PREFLIGHT_TOOLS = frozenset({
     "shell_exec", *BROWSER_TOOLS, *INSTALL_PAID_TOOLS, *OUTBOUND_CHECKED, *X_PUBLISH_TOOLS,
     "github_follow", "github_unfollow", *INSTALL_PREFLIGHT_TOOLS, "request_path_access",
-    "file_restore",
+    "file_restore", *FILE_CHECKS,
 })

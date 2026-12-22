@@ -68,10 +68,14 @@ def skipped_in_merge_group(jobs: dict) -> set[str]:
 
     Include dependencies too. A skipped plan or shard breaks its aggregate.
     """
+    # This explicit event pair includes every merge group without a dependency.
+    sonar = jobs.get("sonar-merge", {})
+    events = "github.event_name == 'pull_request' || github.event_name == 'merge_group'"
     enabled = prepush.full_plan("merge_group")["jobs"]
     return {
         key for key, job in jobs.items()
         if "if" in job and job["if"] != "always()"
+        and not (key == "sonar-merge" and job.get("if") == events and not sonar.get("needs"))
         and (job.get("needs") != ["plan"] or not enabled.get(plan_selector(str(job["if"]))))
     }
 
@@ -79,6 +83,9 @@ def skipped_in_merge_group(jobs: dict) -> set[str]:
 def test_merge_group_reports_every_required_check():
     jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
     assert skipped_in_merge_group(jobs) == set()
+    jobs["sonar-merge"]["if"] = "github.event_name == 'pull_request'"
+    assert skipped_in_merge_group(jobs) == {"sonar-merge"}
+    del jobs["sonar-merge"]
     jobs["compile-check"]["if"] = "github.event_name != 'merge_group'"
     assert skipped_in_merge_group(jobs) == {"compile-check"}
 
@@ -129,7 +136,10 @@ def test_required_names_survive_selected_and_full_runs():
                 continue
             name = job["name"]
             condition = job.get("if", "")
-            if condition and condition != "always()":
+            if key == "sonar-merge":
+                assert condition == "github.event_name == 'pull_request' || github.event_name == 'merge_group'"
+                assert not job.get("needs") and "strategy" not in job
+            elif condition and condition != "always()":
                 group = plan_selector(condition)
                 assert group and job["needs"] == ["plan"]
                 assert key == group or key.startswith(group + "-")

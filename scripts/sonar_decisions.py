@@ -178,9 +178,23 @@ def matching_decision(
     return decisions.get((rule, file, issue_hash))
 
 
+def _valid_issue(issue: object) -> bool:
+    if not isinstance(issue, dict) or any(
+        not isinstance(issue.get(field), str) or not issue[field].strip()
+        for field in ("key", "rule", "component")
+    ):
+        return False
+    span = issue.get("textRange")
+    if span is not None and (not isinstance(span, dict) or type(span.get("startLine")) is not int):
+        return False
+    return issue.get("hash") is None or isinstance(issue["hash"], str)
+
+
 def _classify(issues, decisions):
     matched, unmatched = [], []
     for issue in issues:
+        if not _valid_issue(issue):
+            raise SonarUnavailable("Malformed issue entry")
         decision = matching_decision(issue, decisions)
         (matched if decision is not None else unmatched).append((issue, decision))
     return matched, unmatched

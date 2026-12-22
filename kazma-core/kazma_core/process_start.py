@@ -39,8 +39,7 @@ that does not move with the clock where one can be had:
   ``started``, read when the record is written, within
   :data:`CLOCK_STEP_TOLERANCE_S`, and a start further off settles nothing
   (:func:`start_verdict` says None): a clock stepped more than that since
-  the write makes a live process read as a reused pid to the records that
-  take None for "another process" (:func:`is_start_of`). A document
+  the write cannot prove pid reuse. A document
   intake's owner is a fence token fixed for the process (its start is the
   one read once), so it takes None for "not proven dead" and its lease
   decides. Kazma runs its server on Windows and in Linux containers; macOS
@@ -295,14 +294,3 @@ def start_verdict(process: psutil.Process, started, stamp=None) -> bool | None:
     if abs(value - process.create_time()) <= tolerance():
         return True
     return False if _START_KEPT_BY_KERNEL else None
-
-
-def is_start_of(process: psutil.Process, started, stamp=None) -> bool:
-    """:func:`start_verdict` with "nothing settles it" read as another
-    process. The records that use it (crawl owners, origin leases, research
-    sessions and storage, migration folders) carry a start read when they
-    are written, so on macOS and the BSDs only clock drift since the write
-    counts against them. A document intake's owner is a fence token, fixed
-    for the process, so ``documents.admission`` reads None as "unknown" and
-    leaves the decision to the intake's lease."""
-    return start_verdict(process, started, stamp) is True

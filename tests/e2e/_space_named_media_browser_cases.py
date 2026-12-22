@@ -136,11 +136,11 @@ def _check_the_files(tab, names: dict[str, str], urls: dict[str, str], lang: str
     tab.wait_for_function(PICTURE_LOADED, timeout=30000)
     img = tab.locator(".message-assistant .md-media img.md-img").last
     assert f"space={TEAM}" in (img.get_attribute("src") or ""), img.get_attribute("src")
-    # Open full size: a new tab, at the same space-named address.
+    # The picture opens over the chat. A separate link keeps the named address.
     opener = tab.locator(".message-assistant a.md-img-open").last
     assert opener.get_attribute("target") == "_blank" and "noopener" in (opener.get_attribute("rel") or "")
     assert opener.get_attribute("href") == img.get_attribute("src")
-    assert opener.get_attribute("aria-label") == t("chat.file_open_full", lang)
+    assert opener.get_attribute("aria-label") == t("common.view_picture", lang)
     # The card says each document's type and its size, once the server said it.
     for kind, kind_word in (("document", "PDF"), ("video", "MP4")):
         file_id = urls[kind].rsplit("/", 1)[1]
@@ -148,6 +148,33 @@ def _check_the_files(tab, names: dict[str, str], urls: dict[str, str], lang: str
         tab.wait_for_function("(el) => /\\d/.test(el.textContent)", arg=detail.element_handle(), timeout=20000)
         assert detail.inner_text().startswith(kind_word), detail.inner_text()
     assert tab.locator(".message-assistant video").count() == 0  # a video is a card (served as a download)
+    tab.wait_for_function("() => !window.KazmaChat.isGenerating()")
+    for how in ("escape", "close", "outside", "back"):
+        opener.scroll_into_view_if_needed()
+        before = opener.bounding_box()["y"]
+        if how == "escape":
+            opener.press("Enter")
+        else:
+            opener.click()
+        dialog = tab.locator("dialog.md-picture-view")
+        dialog.wait_for(timeout=5000)
+        assert dialog.locator("img").get_attribute("src") == img.get_attribute("src")
+        full = dialog.get_by_role("link", name=t("chat.file_open_full", lang))
+        assert full.get_attribute("target") == "_blank" and full.get_attribute("href") == img.get_attribute("src")
+        assert f"space={TEAM}" in dialog.locator("[download]").get_attribute("href")
+        assert dialog.evaluate("d => d.scrollWidth <= d.clientWidth")
+        if how == "escape":
+            tab.keyboard.press("Escape")
+        elif how == "close":
+            dialog.get_by_role("button", name=t("common.close", lang)).click()
+        elif how == "outside":
+            tab.mouse.click(1, 1)
+        else:
+            tab.evaluate("history.back()")
+        dialog.wait_for(state="detached", timeout=5000)
+        assert opener.evaluate("e => document.activeElement === e"), (how, tab.evaluate("document.activeElement.className"), tab.url)
+        after = opener.evaluate("e => e.getBoundingClientRect().y")
+        assert abs(before - after) < 2, (how, before, after)
     # Every file's Download, named in the page's language, saves the file
     # under its stored name.
     for kind, name in names.items():
@@ -179,7 +206,8 @@ def test_a_shared_picture_loads_and_every_shared_file_downloads_for_a_person_in_
         _two_spaces()
         browser = p.chromium.launch()
         try:
-            context = browser.new_context(accept_downloads=True)
+            context = browser.new_context(accept_downloads=True,
+                                          viewport={"width": 375 if lang == "ar" else 1280, "height": 840})
             context.add_cookies([{"name": "kazma-lang", "value": lang, "url": h.base}])
             tab = context.new_page()
             tab.on("response", lambda r: files_answered.append((r.status, r.url))

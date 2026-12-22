@@ -42,12 +42,20 @@ from __future__ import annotations
 
 import argparse
 import ast
+import concurrent.futures
+import contextlib
+import json
+import os
 import subprocess
 import sys
 import tempfile
 import tomllib
+import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = "postgres"
@@ -95,6 +103,106 @@ SET_MUST_RUN: dict[str, tuple[str, ...]] = {
     "second_lock": ("tests/test_pg_second_lock_arming.py::test_pgvectors_table_holds_the_object_list",
                     "tests/test_pg_second_lock_arming.py::test_a_vector_template_holding_more_than_pgvector_is_refused"),
 }
+
+
+#: Files too long for one process, and how many share each. Their tests run
+#: beside the rest of the suite, on the same runner, each process on a database
+#: of its own. The failure matrix took 36 of the unarmed run's 51 minutes and
+#: 53 of the armed run's 72 (2026-12-21); a file belongs here only when its
+#: tests hold no server-wide state.
+SPLIT: dict[str, int] = {"tests/test_document_failure_matrix.py": 3}
+#: One test of a split file: a matrix cell reached the suite's 300 s on
+#: 2026-12-21 with nothing wrong, and here it shares the runner.
+SPLIT_TIMEOUT = 900
+#: Files that rename, change or drop the server's own roles (``kazma_app``,
+#: ``kazma_space``). A role belongs to the whole server and the split files'
+#: databases use it, so these run when those processes have ended. On
+#: 2026-12-22 the remove file's drill could not drop the role beside them.
+AFTER_SPLIT: tuple[str, ...] = (
+    "tests/test_pg_app_role.py",
+    "tests/test_pg_checkpoint_spaces.py",
+    "tests/test_pg_row_security.py",
+    "tests/test_pg_second_lock_arming.py",
+    "tests/test_pg_second_lock_faults.py",
+    "tests/test_pg_space_pool.py",
+)
+_PART_ENV = "KAZMA_PG_SUITE_PART"
+
+
+@pytest.hookimpl(trylast=True)  # after ``-m`` has chosen
+def pytest_collection_modifyitems(config: Any, items: list) -> None:
+    """In a split file's process (``-p postgres_suite``): keep this part's
+    tests, dealt in turn, and record what was dealt for :func:`split_problems`."""
+    told = os.environ.get(_PART_ENV)
+    if not told:
+        return
+    part = json.loads(told)
+    names = [item.nodeid for item in items]
+    mine = [item for i, item in enumerate(items) if i % part["of"] == part["index"]]
+    Path(part["record"]).write_text(json.dumps({"all": names, "mine": [item.nodeid for item in mine]}), encoding="utf-8")
+    config.hook.pytest_deselected(items=[item for i, item in enumerate(items) if i % part["of"] != part["index"]])
+    items[:] = mine
+
+
+def split_problems(name: str, records: list[dict | None]) -> list[str]:
+    """Why the parts of a split file are not the whole file, each test once."""
+    if any(record is None for record in records):
+        return [f"{name}: a part collected nothing, so its tests cannot be said to have run"]
+    whole = records[0]["all"]
+    if not whole or any(record["all"] != whole for record in records):
+        return [f"{name}: the parts did not collect the same tests"]
+    if sorted(test for record in records for test in record["mine"]) != sorted(whole):
+        return [f"{name}: the parts do not hold every test exactly once"]
+    return []
+
+
+@contextlib.contextmanager
+def _own_database() -> Iterator[dict[str, str]]:
+    """The environment naming a new database on the configured server, dropped after."""
+    base = os.environ.get("KAZMA_DATABASE_URL", "")
+    if not base:
+        yield {}
+        return
+    from urllib.parse import urlsplit, urlunsplit
+
+    import psycopg
+    from psycopg import sql
+
+    name = f"kazma_part_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(base, autocommit=True) as conn:
+        conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    try:
+        yield {"KAZMA_DATABASE_URL": urlunsplit(urlsplit(base)._replace(path=f"/{name}"))}
+    finally:
+        with psycopg.connect(base, autocommit=True) as conn:
+            conn.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+def _run_part(name: str, index: int, of: int, marker: str, tmp: Path) -> tuple[int, dict | None]:
+    """One process of a split file, its output printed whole when it ends."""
+    stem = f"{Path(name).stem}-{index + 1}"
+    record, log = tmp / f"{stem}.json", tmp / f"{stem}.log"
+    with _own_database() as database, log.open("wb") as out:
+        env = {**os.environ, **database,
+               _PART_ENV: json.dumps({"index": index, "of": of, "record": str(record)}),
+               "PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT / "scripts"), os.environ.get("PYTHONPATH")]))}
+        code = subprocess.call(
+            [sys.executable, "-P", "-m", "pytest", "-q", f"--timeout={SPLIT_TIMEOUT}", "-m", marker, "-rs",
+             "--durations=5", "-p", "postgres_suite", name],
+            cwd=str(ROOT), env=env, stdout=out, stderr=subprocess.STDOUT)
+    print(f"[postgres-suite] {name}, part {index + 1} of {of}: exit {code}\n"
+          + log.read_text(encoding="utf-8", errors="replace"), flush=True)
+    return code, json.loads(record.read_text(encoding="utf-8")) if record.is_file() else None
+
+
+def run_split(names: dict[str, int], marker: str, tmp: Path) -> tuple[int, list[str]]:
+    """Every part of every split file at once: the first nonzero exit, and what is missing."""
+    jobs = [(name, i, of) for name, of in names.items() for i in range(of)]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs) or 1) as pool:
+        done = list(pool.map(lambda job: _run_part(*job, marker, tmp), jobs))
+    problems = [line for name in names
+                for line in split_problems(name, [r for (n, _, _), (_, r) in zip(jobs, done, strict=True) if n == name])]
+    return next((code for code, _ in done if code), 0), problems
 
 
 def _testpaths() -> list[Path]:
@@ -201,13 +309,27 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     with tempfile.TemporaryDirectory(prefix="kazma-pg-suite-") as tmp:
         report = Path(tmp) / "junit.xml"
+        # A run narrowed by the caller (``-k``, a node id) is left whole.
+        names = {f.relative_to(ROOT).as_posix() for f in files}
+        split = {n: of for n, of in SPLIT.items() if n in names} if not passthrough else {}
+        after = [n for n in AFTER_SPLIT if n in names] if split else []
         cmd = [sys.executable, "-P", "-m", "pytest", "-q", "--timeout=300", "-m", args.marker, "-rs",
-               f"--junitxml={report}", *passthrough, *(str(f.relative_to(ROOT)) for f in files)]
+               f"--junitxml={report}", *passthrough, *sorted(names - set(split) - set(after))]
         print(f"[postgres-suite] {len(files)} files carry the {args.marker} marker", flush=True)
-        # pytest exits 5 when the marker selects nothing: that fails the job too.
-        code = subprocess.call(cmd, cwd=str(ROOT))
-        problems = (named_problems(report.read_text(encoding="utf-8"), MUST_RUN[args.marker])
-                    if report.is_file() else ["pytest wrote no report: the named tests cannot be checked"])
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as beside:
+            parts = beside.submit(run_split, split, args.marker, Path(tmp))
+            # pytest exits 5 when the marker selects nothing: that fails the job too.
+            code = subprocess.call(cmd, cwd=str(ROOT))
+            split_code, problems = parts.result()
+        code = code or split_code
+        if after:
+            print(f"[postgres-suite] {len(after)} files that change the server's roles, now nothing runs beside them",
+                  flush=True)
+            # Every split file is MARKER's (tests/test_postgres_suite.py), so these are too.
+            code = subprocess.call([sys.executable, "-P", "-m", "pytest", "-q", "--timeout=300", "-m", MARKER, "-rs",
+                                    *after], cwd=str(ROOT)) or code
+        problems += (named_problems(report.read_text(encoding="utf-8"), MUST_RUN[args.marker])
+                     if report.is_file() else ["pytest wrote no report: the named tests cannot be checked"])
     for line in problems:
         print(f"[postgres-suite] {line}", flush=True)
     return (code or 1) if problems else code

@@ -1423,6 +1423,7 @@ def create_sse_chat_router(
         # content with the multimodal version (inline images / persisted docs).
         # This mirrors the gateway path (agent_handler/attachments.py) so both
         # transports produce identical OpenAI-compatible content.
+        received_files: list = []
         if raw_attachments and messages:
             try:
                 from kazma_gateway.agent_handler.attachments import build_user_content
@@ -1433,7 +1434,7 @@ def create_sse_chat_router(
                 # to_thread: build_user_content persists + parses documents
                 # synchronously — keep that disk work off the event loop.
                 multimodal_content = await asyncio.to_thread(
-                    build_user_content, _model_user or "", atts
+                    build_user_content, _model_user or "", atts, received=received_files
                 )
                 # Replace the trailing user message content.
                 for i in range(len(messages) - 1, -1, -1):
@@ -1488,6 +1489,10 @@ def create_sse_chat_router(
             from kazma_core.tools.send_message import web_gateway_block
 
             input_state["_gateway"] = await asyncio.to_thread(web_gateway_block, thread_id)
+            if received_files:
+                from kazma_core.safety.file_task import receive
+
+                await asyncio.to_thread(receive, input_state, received_files, user_message or "", _auth_uid or session_id)
         except Exception:
             logger.debug("[SSE] web gateway stamp skipped", exc_info=True)
         # Transport-level working-memory pin (before supervisor loop)

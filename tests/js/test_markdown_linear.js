@@ -149,9 +149,11 @@ test("negative control: the old patterns grow faster than their input", () => {
   assert.ok(grows(oldLink, (n) => "[".repeat(n), 3000));
   assert.ok(grows(oldImage, (n) => "![".repeat(n), 1500));
   assert.ok(grows(oldAlign, (n) => " ".repeat(n) + "x", 3000));
-  // The linear pattern at a size whose run takes long enough to measure (at
-  // 30,000 characters a run took 0.02 ms, and noise passed for growth).
-  assert.ok(!grows((s) => s.replace(/\[([^\][]+)\]\(([^)[]+)\)/g, "x"), (n) => "[".repeat(n), 1000000));
+  // The linear pattern ends in milliseconds, and a ratio of two such times is
+  // the runner's noise. A deadline far from both: the old one would take hours.
+  const text = "[".repeat(4000000);
+  const seconds = timed(() => text.replace(/\[([^\][]+)\]\(([^)[]+)\)/g, "x"));
+  assert.ok(seconds < 5, `4,000,000 "[": ${seconds.toFixed(3)} s`);
 });
 
 // ── unesc: a shared file's label as text, read without a regex (2026-12-18)
@@ -217,5 +219,9 @@ test("negative control: unesc's regex form grows faster than its input", () => {
     return first === second ? first : once();
   };
   assert.ok(grows(oldUnesc, (n) => "<".repeat(n), 4000));
-  assert.ok(!grows(unesc, (n) => "<".repeat(n), 1000000));
+  // The linear form ends in milliseconds; a ratio of two such times is the
+  // runner's noise (2026-12-22: it failed 3 of 8 runs on unchanged code). So a
+  // deadline far from both: at this length the old form would take hours.
+  const seconds = timed(() => unesc("<".repeat(4000000)));
+  assert.ok(seconds < 5, `4,000,000 "<": ${seconds.toFixed(3)} s`);
 });

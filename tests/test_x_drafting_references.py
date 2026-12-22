@@ -253,6 +253,7 @@ def test_generate_route_reports_the_references_it_read(drafting, monkeypatch, tm
         response = client.post("/api/x/generate", json={"brief": "Why Kazma asks first"},
                                headers={"X-Requested-With": "XMLHttpRequest"})
         assert response.status_code == 400 and "missing.md" in response.json()["error"]
+        assert tmp_path.name not in response.text and "FileNotFoundError" not in response.text
 
 
 WRAPPED = (

@@ -17,6 +17,10 @@ _MUTATION_PLUGINS = (
         ("pypdf",),
     ),
     RendererPlugin(
+        "pymupdf-print", "1", ("pdf:optimize",), ("pdf",),
+        ("image-resampling", "verified-print"), ("fitz:PyMuPDF", "PIL:Pillow"),
+    ),
+    RendererPlugin(
         "pymupdf-raster-redaction",
         "1",
         ("pdf:redact",),

@@ -1151,8 +1151,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": 'أضف الملف من صفحة المستندات بدلاً من ذلك.',
     },
     "knowledge.hint.incomplete": {
-        "en": "Check that Kazma's local browser (Chromium) works, then Refresh.",
-        "ar": 'تحقق من عمل متصفح كاظمه المحلي (Chromium) ثم حدّث.',
+        "en": "The page did not finish loading. Refresh to retry the missing content.",
+        "ar": 'لم يكتمل تحميل الصفحة. حدّث لإعادة محاولة جلب المحتوى الناقص.',
     },
     "knowledge.hint.library_gone": {
         "en": 'The crawl stopped with its library.',

@@ -456,6 +456,9 @@ _OWN_LEAVES: dict[tuple[str, str], tuple[frozenset[str], str]] = {
     ("kazma-core/kazma_core/x_api/reply.py", "_user_message"): (
         frozenset({"parent_handle"}),
         "the post author's handle from X's API (X allows letters, digits and underscore)"),
+    ("kazma-core/kazma_core/x_api/subject_choice.py", "_ask"): (
+        frozenset({"json.dumps(catalogue, ensure_ascii=False)"}),
+        "the owner's own card ids and names from X reply settings, not the post or the mention"),
     ("kazma-core/kazma_core/x_api/stance.py", "_llm_pick"): (
         frozenset({"json.dumps([{'id': s.id, 'target': s.target or s.id, 'aliases': "
                    "list((*s.match, *s.aliases)), 'scope': s.scope, 'exceptions': list(s.exceptions)} "

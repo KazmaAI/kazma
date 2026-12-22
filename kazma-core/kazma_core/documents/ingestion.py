@@ -4070,11 +4070,17 @@ class DocumentIngestionService:
             "it is tried again at the next read and the next start document=%s version=%s job=%s",
             document_id, version_id, ready.job_id)
 
+    def _removed_document(self, tenant: str, document_id: DocumentId) -> bool:
+        row = self.repository.get_document(tenant_id=tenant, document_id=document_id, include_deleted=True)
+        return row is not None and row.deleted_at is not None
+
     def _say_needs_reprocessing(
         self, tenant: str, document_id: DocumentId, version_id: VersionId, ready: ReadyParse, reason: str,
     ) -> None:
         """Say once per process that a version is never published and needs
         reprocessing, why, and whether its source is stored."""
+        if self._removed_document(tenant, document_id):
+            return
         key = (tenant, str(version_id), reason)
         if key in self._said_reprocessing:
             return
@@ -4155,6 +4161,8 @@ class DocumentIngestionService:
                 state = job.publication_state
                 try:
                     with statements_of(job.tenant_id):
+                        if self._removed_document(job.tenant_id, job.document_id):
+                            continue
                         done = (state == UNRECORDED and self._settle_publication(
                             job.tenant_id, job.document_id, job.version_id) is not None)
                         if state != UNRECORDED:

@@ -289,6 +289,7 @@ function knowledgePage() {
         const pending = rows.find(row => row.status === 'running' || row.status === 'interrupted');
         const job = requested ? rows.find(row => row.job_id === requested) : (pending || rows[0]);
         if (requested && !job) throw new Error(_k('knowledge.status_unavailable', 'Crawl status unavailable; retrying'));  // API sorts retained outcomes newest first.
+        if (!requested && !pending && job?.dismissed) return;
         if (job && !this._activeJobId) this._pollJob(job.job_id, !!pending);
         else if (!this._activeJobId && this.activeJob?.poll_error) this.activeJob = null;
       } catch (error) {
@@ -494,6 +495,30 @@ function knowledgePage() {
       if (this.activeJob.phase === "done") return this.jobPartial() || this.jobEmpty() ? "alert" : "check-circle";
       if (["error", "interrupted"].includes(this.activeJob.phase)) return "alert";
       return "spider";
+    },
+    dismissing: false,
+    async dismissCrawl() {
+      const job = this.activeJob;
+      if (this.dismissing || !job?.dismiss_id || !['done', 'error'].includes(job.phase)) return;
+      this.dismissing = true;
+      try {
+        const response = await fetch('/api/alerts/read', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
+          body: JSON.stringify({ids: [job.dismiss_id]}),
+        });
+        const result = await response.json();
+        if (!result.ok || result.read !== 1) throw new Error('dismiss');
+        if (this.activeJob === job) {
+          this.activeJob = null;
+          this._activeJobId = null;
+        }
+        await window.Alpine?.store?.('notifications')?.refresh();
+      } catch {
+        toast(_k('common.request_failed', 'Request failed'), 'error');
+      } finally {
+        this.dismissing = false;
+      }
     },
     jobDone() {
       return this.activeJob && ["done", "error", "interrupted"].includes(this.activeJob.phase);

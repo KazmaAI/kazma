@@ -234,6 +234,7 @@ _PATH_TOOLS: dict[str, tuple[str | None, Callable[[str], dict[str, Any]]]] = {
     "ocr_document": ("doc.pdf", lambda p: {"path": p}),
     "pdf_info": ("doc.pdf", lambda p: {"file_path": p}),
     "pdf_merge": ("doc.pdf", lambda p: {"file_paths": [p, p]}),
+    "pdf_optimize": ("doc.pdf", lambda p: {"file_path": p}),
     "pdf_split": ("doc.pdf", lambda p: {"file_path": p}),
     "pdf_fill_form": ("doc.pdf", lambda p: {"file_path": p, "fields": {"a": "b"}}),
     "pdf_redact": ("doc.pdf", lambda p: {"file_path": p, "terms": ["word"]}),

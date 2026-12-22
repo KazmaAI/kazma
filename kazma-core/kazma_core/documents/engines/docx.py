@@ -877,7 +877,7 @@ class DocxEngine:
             brand_run = fp.add_run(brand)
             brand_run.font.size = Pt(8)
             if model.page_numbers:
-                sep = fp.add_run("    —    ")
+                sep = fp.add_run("    —    " if brand else "")
                 sep.font.size = Pt(8)
                 page_fmt = str(self.profile.chrome.get("page_fmt") or "{n}")
                 prefix, _marker, suffix = page_fmt.partition("{n}")
@@ -1164,6 +1164,19 @@ class DocxEngine:
     # ================================================================== #
     # rich Markdown body
     # ================================================================== #
+    @staticmethod
+    def _new_numbering(document: Any) -> int:
+        from docx.oxml.ns import qn
+
+        numbering = document.part.numbering_part.element
+        style = document.styles["List Number"].element
+        template = style.find(".//" + qn("w:numId"))
+        base = numbering.num_having_numId(int(template.get(qn("w:val"))))
+        abstract = base.find(qn("w:abstractNumId"))
+        sequence = numbering.add_num(int(abstract.get(qn("w:val"))))
+        sequence.add_lvlOverride(ilvl=0).add_startOverride(1)
+        return sequence.numId
+
     def _write_rich_body(self, document: Any, body: str) -> None:
         """Render Markdown body to DOCX blocks with correct direction."""
         from docx.shared import Pt, RGBColor
@@ -1224,6 +1237,7 @@ class DocxEngine:
             elif btype == "code":
                 self._write_code_block(document, block.get("text") or "")
             elif btype == "list":
+                sequences: dict[int, int] = {}
                 style = "List Number" if block.get("ordered") else "List Bullet"
                 for item in block.get("items") or []:
                     try:
@@ -1232,6 +1246,15 @@ class DocxEngine:
                         p = document.add_paragraph()
                     if p.runs:
                         p.runs[0].text = ""
+                    if block.get("ordered") and p.style.name == "List Number":
+                        level = item.get("level", 0)
+                        if item.get("number") == 1 or level not in sequences:
+                            sequences[level] = self._new_numbering(document)
+                        properties = p._p.get_or_add_pPr().get_or_add_numPr()
+                        properties.get_or_add_numId().val = sequences[level]
+                        properties.get_or_add_ilvl().val = 0
+                        if level:
+                            p.paragraph_format.left_indent = Pt(min(level, 8) * 18)
                     self._add_inline_md_runs(p, item.get("text") or "")
                     self._set_paragraph(p, "start")
             elif btype == "table":

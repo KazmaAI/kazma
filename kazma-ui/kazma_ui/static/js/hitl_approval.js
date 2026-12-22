@@ -198,7 +198,9 @@
       if (code === 'forget_mentions_forms' || code === 'forget_mentions_none') return '';
       if (isPublic && code === 'always_ask') return '';
       var html;
-      if (code === 'outside_fetch') {
+      if (code === 'file_task') {
+        html = fillNote('chat.hitl_note_file_task', { file: noteValue(n.file, 'auto'), goal: noteValue(n.goal, 'auto') });
+      } else if (code === 'outside_fetch') {
         html = fillNote('chat.hitl_note_outside_fetch', { host: noteValue(n.host, 'ltr') });
       } else if (code === 'already_done' || code === 'repeat_unknown') {
         var place = String(n.destination || '').trim();

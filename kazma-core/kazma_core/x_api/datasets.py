@@ -291,7 +291,16 @@ class DatasetStore:
         document = document or {"cases": []}
         if not isinstance(document.get("cases"), list) or len(document["cases"]) > 1000:
             raise ValueError("Import a JSON document containing a cases list.")
-        cases = [_case(c) for c in document["cases"]]
+        from kazma_core.x_api.shadow import validated_summon
+
+        cases = []
+        for number, raw in enumerate(document["cases"], 1):
+            try:
+                item = _case(raw)
+                validated_summon(item)
+            except ValueError as exc:
+                raise ValueError(f"Case {number}: {exc}") from exc
+            cases.append(item)
         if len({c["id"] for c in cases}) != len(cases):
             raise ValueError("Duplicate case IDs are not allowed.")
         for case in cases:
