@@ -8,7 +8,8 @@ apart (``store_registry.SPACE_RULES``). This module acts on it:
   space column (``tenant_id``, ``tenant``, ``space``, ``space_id``), by the
   space's threads (``thread_scopes.db``), by a field of a JSON column, by the
   ids of rows found before it (a summary's sources, a job's events), by the
-  space's chat-app chats (a chat app's waiting messages and replies), or kept
+  space's chat-app chats (a chat app's waiting messages and replies), by a
+  path inside the space's folder (undo copies of its files), or kept
   with the reason it holds no space's data. A table that says none of these
   is refused (:class:`SpaceDataRefused` ``unknown_table``): an erase never
   skips a table it cannot read, and ``tests/test_space_export_erase.py`` fails
@@ -31,7 +32,8 @@ apart (``store_registry.SPACE_RULES``). This module acts on it:
   resolved: an export writes a secret as ``{"secret": true}``), and the
   vault's secrets (the space's rows and names), through their own stores, so
   a cache never serves a deleted value;
-* the space's folders (``spaces.files``) and its documents' files;
+* the space's folders (``spaces.files``), the code index of its working
+  folder, and its documents' files;
 * its Knowledge libraries through ``knowledge_lifecycle.delete_library``,
   which also drops their vectors and fetched pages;
 * last, the space and its memberships leave the identity store, recorded.
@@ -130,7 +132,8 @@ class TableRule:
     found among the space's chats; *sender*, when set, the column of the
     sender's chat-app account, found among the space's person's; *stamp*,
     when set, the JSON column a reply of a person's work names its space in,
-    at *path*), ``keep`` (holds no space's data; *why* says so).
+    at *path*), ``folder`` (*column* is a path in the space's own folder),
+    ``keep`` (holds no space's data; *why* says so).
     """
 
     how: str
@@ -227,6 +230,9 @@ TABLE_RULES: dict[tuple[str, str], TableRule] = {
     ("callbacks.db", "callbacks"): _keep(
         "button tokens and what each stands for: an action and an approval's or a task's id, no words; "
         "each is gone a day after it was made"),
+    # Undo copies of files, by the folder they were edited in: the space's own
+    # folder's are its files' words (2026-12: they outlived its erase).
+    ("file_checkpoints.db", "file_checkpoints"): TableRule("folder", column="workspace_root"),
     ("vault.db", "vault_meta"): _keep("the vault's own salt and version"),
     # A repeat card's answers carry the space of the receipts they answer
     # (effect_journal.record_answer): a space's count, export and erase take them.
@@ -450,6 +456,11 @@ def _where(rule: TableRule, ctx: _Context) -> list[tuple[str, tuple[Any, ...]]]:
         ]
     if rule.how == "chat":
         return _chat_where(rule, ctx)
+    if rule.how == "folder":
+        # By the space's part of the path, which no other folder has: a data
+        # folder that moved, or was reached by another name, says it too.
+        inside = f"replace(\"{rule.column}\", char(92), '/') || '/'"
+        return [(f"instr({inside}, ?) > 0", (f"/spaces/{ctx.space}/",))]
     return []
 
 
@@ -1113,6 +1124,25 @@ def _file_count(folders: list[Path]) -> int:
     return sum(1 for folder in folders for _path in own_files(folder, unreadable=[]))
 
 
+def _code_index_roots(space: str) -> list[Path]:
+    """The folders of the space whose files a code index may list: its
+    working folder, and each of its workspaces inside it. A project folder
+    elsewhere on the machine is the admin's, and stays."""
+    from kazma_core.spaces import files as space_files
+
+    own = space_files.space_dir(space).resolve()
+    listed = [Path(str(row.get("root_path") or "")) for row in _settings_rows(space, "workspaces")]
+    inside = [root for root in listed if root.is_absolute() and root.resolve().is_relative_to(own)]
+    return list(dict.fromkeys([own / space_files.FILES, *inside]))
+
+
+def _erase_code_indexes(roots: list[Path]) -> None:
+    from kazma_core.code_index.store import forget_root
+
+    for root in roots:
+        forget_root(root)
+
+
 # ── the checks ──────────────────────────────────────────────────────────
 
 
@@ -1476,6 +1506,12 @@ def erase_space(space: str, *, by: str, chats_gone: Callable[[], None] = lambda:
     # run again reads the threads again.
     by_library = sum(item.rows for item in first) - sum(item.rows for item in found)
     settings = _erase_settings(space, ctx.ids["threads"])
+    # Before the workspaces' rows and the folder, which name what is indexed.
+    try:
+        _erase_code_indexes(_code_index_roots(space))
+    except OSError as exc:
+        logger.warning("[spaces] a code index of space %s could not be removed", space, exc_info=True)
+        raise SpaceDataRefused("files_remain", 503, _FILES_REMAIN) from exc
     erased = {
         "rows": by_library + _erase_rows(found, ctx),
         "graph": _erase_graph(space),

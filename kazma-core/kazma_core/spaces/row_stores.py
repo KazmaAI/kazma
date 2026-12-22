@@ -42,6 +42,7 @@ NOT_MADE_HERE: dict[str, str] = {
     "callbacks.db": "the chat apps' button tokens: ids only, gone after a day",
     "chat_inbox.db": "messages this install's chat-app bots kept: they never travel",
     "chat_outbox.db": "replies this install's chat-app bots are sending: they never travel",
+    "file_checkpoints.db": "undo copies, by the old install's file paths: they never travel",
     "vault.db": "the vault's own code takes a space's secrets (SecretVault.import_space_sealed)",
     "settings.db": "the settings store's own code takes a space's settings",
 }

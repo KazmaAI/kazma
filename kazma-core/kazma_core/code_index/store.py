@@ -50,6 +50,17 @@ def connect(root: Path) -> sqlite3.Connection:
     return conn
 
 
+def forget_root(root: Path) -> bool:
+    """Delete the index of *root*, with its journal files; whether there was
+    one. An ``OSError`` when a file could not be deleted."""
+    path = db_path_for(root)
+    there = path.exists()
+    # The database last: a delete that stops half way is asked again.
+    for suffix in ("-wal", "-shm", "-journal", ""):
+        path.with_name(path.name + suffix).unlink(missing_ok=True)
+    return there
+
+
 def upsert_file(
     conn: sqlite3.Connection,
     rel: str,
