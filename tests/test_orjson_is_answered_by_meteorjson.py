@@ -31,7 +31,8 @@ def test_the_lock_holds_no_orjson_and_the_base_brings_its_stand_in():
     locked = {p["name"] for p in tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]}
     assert "orjson" not in locked
     assert {"meteorjson", "meteorjson-orjson", "chromadb"} <= locked
-    assert any(d.startswith("meteorjson-orjson") for d in project["project"]["dependencies"])
+    # Exact: it hooks every import, so a new release is read before it is taken.
+    assert "meteorjson-orjson==0.1.0" in project["project"]["dependencies"]
     assert project["tool"]["uv"]["exclude-dependencies"] == ["orjson"]
 
 

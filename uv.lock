@@ -2815,7 +2815,7 @@ requires-dist = [
     { name = "langsmith", specifier = ">=0.16.12" },
     { name = "lxml-html-clean", specifier = ">=0.4.7" },
     { name = "markdown", specifier = ">=3.11.4" },
-    { name = "meteorjson-orjson", specifier = ">=0.1.0" },
+    { name = "meteorjson-orjson", specifier = "==0.1.0" },
     { name = "multidict", specifier = ">=7.2.1" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.4.1" },
     { name = "neo4j", marker = "extra == 'neo4j'", specifier = ">=6.2.0" },

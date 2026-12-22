@@ -81,8 +81,9 @@ dependencies = [
     # buffer), GHSA-8w9h-qcf8-jg86 or GHSA-xx49-6mph-j9xm. chromadb still asks for
     # it: this answers ``import orjson`` with meteorjson, also where pip put orjson
     # beside it. Maintained until 31 May 2027: drop it when chromadb asks for a
-    # fixed library.
-    "meteorjson-orjson>=0.1.0",
+    # fixed library. Exact, for it hooks every import: 0.1.0 was read whole, and
+    # PyPI attests that trailofbits/meteorjson's own workflow published it.
+    "meteorjson-orjson==0.1.0",
     "multidict>=7.2.1",
     # 2026-12-04: GHSA-5gvf-7wqf-r4cv and GHSA-vfhw-gfwp-vxfj. The HTML
     # cleaner for outside pages (trafilatura -> justext -> lxml[html-clean]).
