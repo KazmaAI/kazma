@@ -270,6 +270,14 @@ def _entries(*, kinds: tuple[str, ...] = KINDS, since: float = 0.0) -> list[Entr
                   str(r[7]), str(r[8]), str(r[9] or ""), str(r[10] or "")) for r in rows]
 
 
+def forgotten_entries() -> list[Entry]:
+    """The journal's forgets that name what they forgot by id: each turn's
+    memory (``episode_id``) and what a forget by text took (``detail``).
+    ``memory/v1_copies.py`` reads them, so a V1 file put back by a restore is
+    not migrated again."""
+    return _entries(kinds=("turn", "mentions"))
+
+
 def forgotten_summaries(tenant_id: str) -> set[str]:
     """The summaries (weekly or roll-up) the ledger holds forgotten for
     *tenant_id*: a forget of one (``summary``) and those a forget of

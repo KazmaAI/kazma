@@ -129,6 +129,8 @@ EXEMPT = {
     ("kazma-core/kazma_core/memory/forget.py", "_turn_text"):
         "the question of a fact's turn when its writer gave none (a fact from before ids): no take",
     ("kazma-core/kazma_core/memory/schema_v2.py", "_ledger_keyed_by_turn_uid"): "copies the ledger whole",
+    ("kazma-core/kazma_core/memory/v1_copies.py", "_ledgered"):
+        "a V1 memory has no number and no id: it is compared by its question and its time",
 }
 _READER_MODULES = ("kazma-core/kazma_core/", "kazma-ui/kazma_ui/", "kazma-gateway/kazma_gateway/")
 #: Where a forget takes one turn's rows (by number for a row from before ids),

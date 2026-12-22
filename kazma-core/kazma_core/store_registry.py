@@ -345,7 +345,7 @@ RETENTION: dict[str, str] = {
                      "operator clears them; the audit log is kept (the trail of every change)",
     "memory_forget_journal.db": "kept: replayed over a restored older memory database, so it outlives "
                                 "every backup",
-    "knowledge_graph.db": "kept: written by nothing since the V1 to V2 move; read once by the backfill",
+    "knowledge_graph.db": "kept: retired by the V1 to V2 move; a forget deletes its rows (memory/v1_copies.py)",
     "checkpoints.db": "the checkpoint retention sweep: 200 newest per chat, 10 once a chat is idle past "
                       "checkpoints.retention_days",
     "snapshots.db": "Time Travel's budgets on every capture: per step, turn, chat and in total",
@@ -403,7 +403,7 @@ RETENTION: dict[str, str] = {
     "vector.db": "rebuilt from the memory stores",
     "chroma.sqlite3": "rebuilt from the Knowledge Library's chunks",
     "workspaces.db": "a bundle-internal copy of settings.db's table",
-    "memory.db": "kept: retired, written by nothing",
+    "memory.db": "kept: retired; a forget deletes its rows (memory/v1_copies.py)",
     "kazma.db": "kept: retired, written by nothing",
     "ops.db": "kept: retired, written by nothing",
     "config.db": "kept: retired, written by nothing",

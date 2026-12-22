@@ -82,7 +82,8 @@ _EN_STOPWORDS = frozenset(
     more most less least than please tell know say said get got go going gone let now still yet
     ever again one ones thing things something anything nothing way it's i'm i've i'd isn't don't
     doesn't didn't won't can't what's where's when's who's
-    while during because until though although whether upon onto via""".split()
+    while during because until though although whether upon onto via
+    before between since only other another others same such both few without""".split()
 )
 _AR_STOPWORDS_RAW = """في من على الى إلى عن مع هذا هذه ذلك تلك التي الذي اللي هو هي هم انا أنا انت أنت
 نحن و او أو ثم شنو وش ايش إيش شلون كيف متى وين أين اين ليش لماذا هل ما ماذا كم حق حقي حقك يا لي
@@ -90,7 +91,10 @@ _AR_STOPWORDS_RAW = """في من على الى إلى عن مع هذا هذه ذ
 يمكن يمكنني يمكنك يمكنه يمكننا بامكاني بامكانك قمت قام قامت بما عليه عليها عليهم عنه عنها عنهم
 معه معها معهم لدي لديك لديه لديها لدينا كنت كنا كانوا انك انه انها انني انهم ان حيث
 ذو ذات منذ مجرد قد لقد سوف أيضا ايضا تقدر شو
-خلال أثناء عشان علشان لأن لكن ولكن حتى كذا يعني هذي هاذي هذول هذولا ولا لما بينما عندما لدى"""
+خلال أثناء عشان علشان لأن لكن ولكن حتى كذا يعني هذي هاذي هذول هذولا ولا لما بينما عندما لدى
+لا لم لن ليس ليست مو مش هنا هناك فقط غير غيره غيرها دون بعض جدا كثير اني بهذا بهذه لهذا لهذه كهذا كهذه لازم واحد
+معي معنا معك معكم عني عنك منا منك منكم فيك فيكم فيهم بك بهم لنا لكم لهم إليها اليها إليك اليك إليهم اليهم عليك عليكم علينا
+عندك عندنا عندكم عندهم عنده عندها قبلها بعده بعدها بينهم بينها للذي للتي بالذي بالتي أولئك اوليك هؤلاء هولاء لو"""
 #: The last three lines (C3 of the recall fixes plan, 2026-12-02): Modern
 #: Standard Arabic's function words -- "can you", "did" (قمتُ بـ), "with
 #: what", a preposition with its pronoun, "have" (لدي, the twin of عندي),
@@ -108,7 +112,52 @@ _AR_STOPWORDS_RAW = """في من على الى إلى عن مع هذا هذه ذ
 #: content words, so a long question's common words held as much of it as
 #: the rare name it asked about, and a memory holding only that name fell
 #: under the half a words-only search needs.
-_AR_STOPWORDS = frozenset(fold_for_search(w) for w in _AR_STOPWORDS_RAW.split())
+#: The line of each list after those (K050, 2026-12-22): the words one list
+#: held and its twin did not. "قبل", "بين", "منذ" were dropped and "before",
+#: "between", "since" were not; "not", "here", "with them", "very" were
+#: dropped and "لا", "هنا", "معهم", "جدا" were not. A memory of nothing but
+#: such words took the place of the one that holds the question's own.
+#: "على" (on) is not in it: folded, it is the name "علي", which counted as
+#: nothing in "وين يسكن علي؟" where "Where does Ali live?" asks for Ali. The
+#: preposition is read as written (:data:`_ON`), before the fold. "قبله" and
+#: "إليه" are left out for the same fold: "القبلة" (the qibla), "آلية" (a
+#: mechanism). So is "بدون": "البدون" are Kuwait's stateless. "قال", "قالت", "قلت" are left out though "said" is in: without
+#: "قالت" the locked speakers' "شنو قالت ليلى عن الحفلة؟" showed a thank-you
+#: to ليلى above the turn about the party (Arabic mrr 1.0 -> 0.95). "after"
+#: is left out though "بعد" is in: the locked Knowledge question "How do I get
+#: my objects into cheaper storage automatically after a month?" needs it.
+_AR_STOPWORDS = frozenset(fold_for_search(w) for w in _AR_STOPWORDS_RAW.split()) - {fold_for_search("على")}
+_MARKS = "[\u064b-\u0652]*"
+_ON = re.compile(rf"(?<!\w)(?:[وف]{_MARKS})?ع{_MARKS}ل{_MARKS}ى(?!\w)")
+#: Words that only look like one of the list behind "and"/"so" or a
+#: preposition, folded: understanding, a film, a guardian, an illusion, a
+#: governor, my son ("ولدي", not "و" + "لدي") and his forms, a municipality,
+#: our two countries, actual, astronomy, a villa, so-and-so, lost, a van,
+#: Wi-Fi's "فاي", "fine". Read off every reading the lists allow (K050): a
+#: word added to a list is looked for here behind each prefix.
+_AR_OWN_WORDS = frozenset("""فهم فلم ولي وهم والي ولدي ولديك ولدينا ولديه ولديها بلديه بلديك بلدينا بلديها
+فعليه فلك فله فلان فقد فان فاي فاين""".split())
+
+
+@functools.lru_cache(maxsize=8192)
+def _common(word: str) -> bool:
+    """Whether *word* (folded) says nothing of what a question is about: a
+    word of either list, or an Arabic one behind the prefixes written onto it
+    ("وهو" is "and he", "لهذا" "for this"), which English writes apart
+    (:func:`closed_word`, the one reader)."""
+    if word in _EN_STOPWORDS or word in _AR_STOPWORDS:
+        return True
+    if word.isascii() or closed_word(word, _AR_OWN_WORDS)[1]:
+        return False
+    return bool(closed_word(word, _AR_STOPWORDS)[1])
+
+
+def only_as_written(word: str) -> bool:
+    """Whether the name *word* (folded) is a small word too, in either
+    language: "will", "علي" (:data:`_ON`). Its spelling in the text tells which."""
+    return word == fold_for_search("على") or not content_terms(word, digits=True)
+
+
 #: Arabic writes the article onto the word, and a conjunction (و ف) and a
 #: preposition (ب ك ل) onto that: "وبالقهوة" is "and with the coffee". The
 #: article forms are stripped when what is left is still a word; a bare
@@ -214,8 +263,8 @@ def _content_terms(text: str, digits: bool) -> list[str]:
     # told you...": one holding only "list"), precision 0.4384 -> 0.4378.
     # The fragment raised the bar it should not; lowering it is a measured
     # change of its own (2026-12-12), never a side effect of this split.
-    for raw in _TOKEN.findall(fold_for_search(text or "")):
-        if raw in _EN_STOPWORDS or raw in _AR_STOPWORDS:
+    for raw in _TOKEN.findall(fold_for_search(_ON.sub(" ", text or ""))):
+        if _common(raw):
             continue
         term = normalised_word(raw)
         short = len(term) < 2 and not (digits and term.isdigit())
@@ -251,9 +300,9 @@ def search_terms(text: str, *, asked: str = "", names: Collection[str] = ()) -> 
     forms = _asked_forms(asked, frozenset(names)) if asked else {}
     spelled: list[str] = []
     then_forms: list[str] = []
-    for raw in text_words((text or "").lower()):
+    for raw in text_words(_ON.sub(" ", text or "").lower()):
         folded = fold_for_search(raw)
-        if folded in _EN_STOPWORDS or folded in _AR_STOPWORDS:
+        if _common(folded):
             continue
         term = normalised_word(folded)
         if len(term) < 2 or term in _EN_STOPWORDS or term in _AR_STOPWORDS:
@@ -394,9 +443,9 @@ def word_spans(text: str, terms: frozenset[str],
     out: list[tuple[int, int, str]] = []
     for m in re.finditer(r"\S+", text):
         chunk = m.group()
-        folded = chunk.casefold() if chunk.isascii() else fold_for_search(chunk)
+        folded = chunk.casefold() if chunk.isascii() else fold_for_search(_ON.sub(" ", chunk))
         for token in text_words(folded):
-            if token in _EN_STOPWORDS or token in _AR_STOPWORDS:
+            if _common(token):
                 continue
             term = word_term(token, terms)
             if term is not None:

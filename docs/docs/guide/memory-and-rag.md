@@ -691,8 +691,11 @@ days by default), migration bundles until you delete them, the copy kept
 before an embedding rebuild, the copies the operator's repair scripts keep
 before they change the database (`memory_state.db.pre_entity_key`,
 `memory_state.db.pre_relabel`, `memory_state.db.pre_reopen`, until removed; a
-migration never carries them), and space the database has freed but not yet
-reused. Restoring a memory backup (the Memory page's Restore) does not bring
+migration never carries them), the search vectors Kazma's first memory system
+left with their text on an install from before August 2026 (`vector.db`, and
+its own collection in `vector_memory/`; nothing reads them), and space the
+database has freed but not yet reused. What that first system kept in
+`memory.db` and `knowledge_graph.db` is cleared with the memory. Restoring a memory backup (the Memory page's Restore) does not bring
 a forget back: every forget is journaled in a file of its own and applied
 again to the restored copy. A restore of the whole data folder from an older
 full backup takes that journal back to its time too. The Forget dialog says

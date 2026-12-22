@@ -105,8 +105,8 @@ REGEX_DECLARED: dict[str, tuple[int, str]] = {
     _M + "question_shape.py": (1, _PHRASES + " ('[وف]?' before 'كم مرة': 'وكم مرة'; the C5 review)"),
     _M + "remember_request.py": (1, _PHRASES + " (the phrases of 'remember')"),
     _M + "time_words.py": (8, _PHRASES + " (time words; '[بفو]?شهر' before the word month, '(?:و|ف)?' before 'ago')"),
-    _M + "query_terms.py": (6, "the one rule's own: the article and the one-letter prefix of proclitic() "
-                               "('and'/'so' alone too, the fifth review)"),
+    _M + "query_terms.py": (7, "the one rule's own: the article and the one-letter prefix of proclitic() "
+                               "('and'/'so' alone too, the fifth review); 'and'/'so' before the one word 'on', as written (_ON)"),
     "kazma-core/kazma_core/council/prompts.py": (3, "'and'/'so', a preposition and the article before a "
                                                    "seat's own name or its family's (a closed list of names to "
                                                    "hide, council.prompts.FAMILIES)"),
