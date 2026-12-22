@@ -163,10 +163,13 @@ _PERSON_DECLINED = "the person declined "
 
 
 def _settled_before(raw: dict[str, Any]) -> str:
-    """``settled_by`` of a step saved before the field, from its reason."""
+    """``settled_by`` of a step saved before the field, from its reason. A
+    decline is Kazma's words and the tool's name, one word: a model's own "the
+    person declined to say which account" settles nothing."""
     reason = str(raw.get("blocked_reason") or "")
     if str(raw.get("status") or "").strip().lower() == "blocked" and (
-        reason in _PERSON_REASONS or reason.startswith(_PERSON_DECLINED)
+        reason in _PERSON_REASONS
+        or (reason.startswith(_PERSON_DECLINED) and len(reason.removeprefix(_PERSON_DECLINED).split()) == 1)
     ):
         return SETTLED_BY_PERSON
     return ""
