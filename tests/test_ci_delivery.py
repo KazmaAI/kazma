@@ -61,7 +61,11 @@ def test_repair_limit_counts_distinct_failed_heads_and_preserves_red_retries():
     history = [run("c"), run("c"), run("b"), run("a")]
     assert delivery.failed_heads(history) == ["c", "b", "a"]
     assert delivery.failed_heads([run("c"), run("b", "success"), run("a")]) == ["c"]
-    assert delivery.failed_heads([run("c", "success", 2), run("b")]) == ["c", "b"]
+    assert delivery.failed_heads([run("c", "success", 2), run("b")]) == ["b"]
+    assert delivery.failed_heads([run("c", "cancelled", 2), run("b")]) == ["b"]
+    replay = [run("c", "success"), run("c"), run("b")]
+    assert delivery.failed_heads(replay) == ["c", "b"]
+    assert delivery.decision(replay, []) == "review earlier attempt"
     assert delivery.failed_heads([run("c"), run("d", "cancelled"), run("b")]) == ["c", "b"]
     assert delivery.failed_heads([run("d", "success"), *history]) == []
     assert delivery.decision(history, ["Tests"]) == "independent diagnosis required"
@@ -70,6 +74,15 @@ def test_repair_limit_counts_distinct_failed_heads_and_preserves_red_retries():
     assert delivery.decision([run("a", None)], ["Lint"]) == "diagnose while checks finish"
     assert delivery.decision([run("a", "success", 2)], []) == "review earlier attempt"
     assert delivery.decision([], []) == "missing evidence"
+
+
+def test_previous_attempts_supply_evidence_instead_of_guessing(monkeypatch):
+    runs = [dict(id=7, head_sha="c", conclusion="success", run_attempt=2)]
+    previous = dict(head_sha="c", conclusion="cancelled", run_attempt=1)
+    monkeypatch.setattr(delivery, "api", {"actions/runs/7/attempts/1": previous}.__getitem__)
+    assert delivery.failed_heads(delivery.with_attempts(runs)) == []
+    previous["conclusion"] = "failure"
+    assert delivery.failed_heads(delivery.with_attempts(runs)) == ["c"]
 
 
 def test_deleted_branch_uses_pr_commits_and_excludes_other_prs(monkeypatch):
@@ -98,7 +111,7 @@ def test_gate_writes_a_diagnostic_without_treating_skips_as_success(tmp_path, mo
     assert "sonar-merge — skipped" in summary.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("change", ["none", "new head", "rerun", "pending", "duplicate"])
+@pytest.mark.parametrize("change", ["none", "new head", "rerun", "new run", "pending", "duplicate"])
 def test_review_requires_current_complete_job_evidence(monkeypatch, capsys, change):
     start = "2026-01-01T00:00:00Z"
     end = "2026-01-01T00:01:00Z"
@@ -108,9 +121,10 @@ def test_review_requires_current_complete_job_evidence(monkeypatch, capsys, chan
     pr = dict(head={"sha": "a"})
     jobs = [job, job] if change == "duplicate" else [job]
     responses = iter([pr, dict(jobs=jobs, total_count=len(jobs)),
-                      dict(head={"sha": "b"}) if change == "new head" else pr,
-                      {**run, "run_attempt": 2} if change == "rerun" else run])
-    monkeypatch.setattr(delivery, "history", lambda *_: [run])
+                      dict(head={"sha": "b"}) if change == "new head" else pr])
+    repeated = {**run, "run_attempt": 2 if change == "rerun" else 1, "id": 21 if change == "new run" else 20}
+    snapshots = iter([[run], [repeated]])
+    monkeypatch.setattr(delivery, "history", lambda *_: next(snapshots))
     monkeypatch.setattr(delivery, "api", lambda path: next(responses))
     if change == "none":
         assert delivery.review(1) == 0

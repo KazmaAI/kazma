@@ -40,16 +40,16 @@ def gate() -> int:
 
 
 def failed_heads(runs: list[dict]) -> list[str]:
-    """Newest first. A retry or another event on one commit is not another repair."""
+    """Count confirmed failures once per commit since the last clean success."""
     failed = []
+    grouped: dict[str, list[dict]] = {}
     for run in runs:
-        sha = run["head_sha"]
-        if sha in failed:
-            continue
-        if run["conclusion"] == "success" and run["run_attempt"] == 1:
-            break
-        if run["conclusion"] in ("failure", "timed_out") or run["run_attempt"] > 1:
+        grouped.setdefault(run["head_sha"], []).append(run)
+    for sha, group in grouped.items():
+        if any(r["conclusion"] in ("failure", "timed_out") for r in group):
             failed.append(sha)
+        elif group[0]["conclusion"] == "success" and all(r["run_attempt"] == 1 for r in group):
+            break
     return failed
 
 
@@ -61,7 +61,10 @@ def decision(runs: list[dict], failed_jobs: list[str]) -> str:
     current = runs[0]
     if current["conclusion"] is None:
         return "diagnose while checks finish" if failed_jobs else "wait"
-    if current["run_attempt"] > 1:
+    same = [r for r in runs if r["head_sha"] == current["head_sha"]]
+    if any(r["run_attempt"] > 1 for r in same) or (
+        current["conclusion"] == "success" and current["head_sha"] in failed_heads(same)
+    ):
         return "review earlier attempt"
     if current["conclusion"] == "success" and not failed_jobs:
         return "CI passed"
@@ -95,6 +98,19 @@ def history(number: int, pr: dict) -> list[dict]:
                  or (not r["pull_requests"] and r["head_sha"] in commits))]
 
 
+def with_attempts(runs: list[dict]) -> list[dict]:
+    """A workflow listing only contains the latest attempt of each run."""
+    evidence = []
+    for run in runs:
+        evidence.append(run)
+        for attempt in range(run["run_attempt"] - 1, 0, -1):
+            previous = api(f"actions/runs/{int(run['id'])}/attempts/{attempt}")
+            if previous["head_sha"] != run["head_sha"] or previous["run_attempt"] != attempt:
+                raise ValueError("inconsistent attempt history")
+            evidence.append(previous)
+    return evidence
+
+
 def timings(run: dict, jobs: list[dict]) -> dict:
     start = datetime.fromisoformat(run["created_at"])
 
@@ -124,10 +140,12 @@ def review(number: int) -> int:
             or len({j["id"] for j in jobs}) != len(jobs)
             or api(f"pulls/{number}")["head"]["sha"] != head["sha"]):
         raise ValueError("incomplete or stale results")
-    latest = api(f"actions/runs/{run_id}")
-    if latest["run_attempt"] != runs[0]["run_attempt"] or latest["conclusion"] != runs[0]["conclusion"]:
+    evidence = with_attempts(runs)
+    latest = history(number, pr)
+    if not latest or any(latest[0][key] != runs[0][key] for key in ("id", "run_attempt", "conclusion")):
         raise ValueError("CI changed during inspection")
-    if latest["conclusion"] and any(j["conclusion"] is None for j in jobs):
+    runs = evidence
+    if runs[0]["conclusion"] and any(j["conclusion"] is None for j in jobs):
         raise ValueError("incomplete job results")
     failed = [job["name"] for job in jobs if job["conclusion"] not in (None, "success", "skipped")]
     action = decision(runs, failed)
