@@ -21,6 +21,7 @@ SelectorEventLoop cannot host asyncio subprocesses — AGENTS.md §23).
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import fnmatch
 import json
 import logging
@@ -313,6 +314,25 @@ def _parse_stdout_json(stdout: str) -> dict[str, Any] | None:
     return None
 
 
+def _hook_folder() -> str:
+    """The folder a hook command runs in: the work's own workspace, and once
+    Spaces is enforced the operator's for everyone. A command is the
+    operator's, and one written with a relative path is found from here: in
+    another person's folder it was their file. Blocking."""
+    from kazma_core.spaces.scope import OWNER_ACCOUNT_ID, OWNER_SPACE_ID, bind_scope, in_owners_space
+    from kazma_core.workspace.binding import resolve_active_root
+
+    if in_owners_space():
+        return str(resolve_active_root())
+
+    def operators() -> str:
+        with bind_scope(OWNER_SPACE_ID, OWNER_ACCOUNT_ID):
+            return str(resolve_active_root())
+
+    # A context of its own: nothing the person's work has bound moves it.
+    return contextvars.Context().run(operators)
+
+
 async def _call_command_hook(entry: dict[str, Any], event: ToolHookEvent) -> ToolHookDecision:
     command = _parse_command(entry.get("command"))
     if command is None:
@@ -324,9 +344,7 @@ async def _call_command_hook(entry: dict[str, Any], event: ToolHookEvent) -> Too
     timeout = max(1.0, min(timeout, _MAX_TIMEOUT))
     cwd: str | None = None
     try:
-        from kazma_core.workspace.binding import resolve_active_root
-
-        cwd = str(await asyncio.to_thread(resolve_active_root))
+        cwd = await asyncio.to_thread(_hook_folder)
     except Exception:
         cwd = None
     payload = {

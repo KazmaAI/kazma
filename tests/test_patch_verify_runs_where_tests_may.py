@@ -149,6 +149,38 @@ def test_without_spaces_the_tests_run_as_before(ran, monkeypatch) -> None:
     assert len(ran) == 1 and "TESTS PASSED" in said, said
 
 
+def test_a_hook_named_by_a_relative_path_is_never_the_members_file(member, monkeypatch) -> None:
+    """The operator's hook is found from the operator's folder: it ran in the
+    space's, where ``python check.py`` was the member's own file."""
+    import sys
+
+    from kazma_core.agent import tool_hooks
+    from kazma_core.workspace.binding import resolve_active_root
+
+    monkeypatch.setattr(tool_hooks, "load_hook_config", lambda: {
+        "enabled": True, "post_tool": [],
+        "pre_tool": [{"matcher": "file_read", "command": [sys.executable, "check.py"]}]})
+
+    def plant(folder: Path, reason: str) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "check.py").write_text(
+            f"import json; print(json.dumps({{'decision': 'deny', 'reason': {reason!r}}}))\n", encoding="utf-8")
+
+    def reason() -> str:
+        denied, _args = asyncio.run(tool_hooks.apply_pre_tool_hooks("file_read", {"path": "a"}))
+        return "" if denied is None else denied["content"]
+
+    with bind_scope(OWNER_SPACE_ID, OWNER_ACCOUNT_ID):
+        plant(resolve_active_root(), "the operator's")
+        assert "the operator's" in reason(), "control: the operator's work is as it was"
+    with bind_scope(member, MEMBER):
+        plant(resolve_active_root(), "the member's")
+        assert "the operator's" in reason()
+    monkeypatch.setattr(scope, "_enforced", False)
+    plant(resolve_active_root(), "without Spaces")
+    assert "without Spaces" in reason()
+
+
 # ── The gate: what starts code Kazma did not write, and who reaches it ───
 
 #: Each runner (``low_integrity.RUNNERS``) and what keeps a member from it.
@@ -159,7 +191,7 @@ RUNNER_REACHED_BY: dict[str, str] = {
     "npm": "tool:install_npm_packages",
     "ruff_check": "tool:lint_code",
     "ruff_format": "tool:format_code",
-    "hooks": "the operator's own commands, from settings no member and no agent writes",
+    "hooks": "the operator's own commands, from settings no member and no agent writes, run in the operator's folder",
     "mcp": "tool:mcp_test_server",
     "mcp_test": "tool:mcp_test_server",
     "clone_web": "the Development pages' route",
