@@ -466,7 +466,9 @@ Before replacement the journal beside the storage root records the target
 database, backup and document table identities (OIDs). An interrupted retry
 refuses changed or unproven identities. An exact recorded set can resume.
 If the first identity read never finished, automatic recovery requires both
-an empty document table set and an empty or absent storage root.
+an empty document table set and an empty or absent storage root. A `null`
+`database` in the journal means the restore lost its connection before it
+read which database it had reached.
 
 On exit 4 (`ReplacementNeedsReview`), resolve ownership by hand.
 
