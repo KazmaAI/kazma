@@ -39,6 +39,7 @@ __all__ = [
     "LEGACY_TURN",
     "legacy_archive_counts",
     "legacy_copies",
+    "plain_text",
     "restore_legacy_episode_archive",
 ]
 
@@ -232,7 +233,7 @@ LEGACY_TURN = re.compile(r"User:\s*(.*?)\s*\nAssistant:\s*(.*)\Z", re.DOTALL)
 _PREFILTER = 40
 
 
-def _plain(text: Any) -> str:
+def plain_text(text: Any) -> str:
     """Compared form: whitespace folded, case folded, the migration's "…"
     truncation mark (and a final full stop) dropped."""
     folded = re.sub(r"\s+", " ", str(text or "")).strip().casefold()
@@ -273,7 +274,7 @@ def legacy_copies(
         turn = LEGACY_TURN.match(str(row["user_text"] or "").strip())
         if not turn:
             continue
-        question, answer = _plain(turn.group(1)), _plain(turn.group(2))
+        question, answer = plain_text(turn.group(1)), plain_text(turn.group(2))
         if not question:
             continue
         for cand in conn.execute(
@@ -283,7 +284,7 @@ def legacy_copies(
             (tenant, LEGACY_SESSION_PREFIX + "%", *RECALLABLE_TIERS, _PREFILTER,
              turn.group(1).strip()[:_PREFILTER]),
         ):
-            if _plain(cand[1]).startswith(question) and _plain(cand[2]).startswith(answer):
+            if plain_text(cand[1]).startswith(question) and plain_text(cand[2]).startswith(answer):
                 found[str(row["id"])] = str(cand[0])
                 break
     return found

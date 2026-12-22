@@ -44,6 +44,8 @@ DECLARED = {
     ("memory/query_terms.py", frozenset({"أثناء", "إلى", "الى", "حتى", "على", "لأن", "متى"})):
         "_word_pattern's terms are folded already (content_terms); a name it shares (w) is another "
         "function's: the stopwords, folded when the module loads",
+    ("memory/query_terms.py", frozenset({"ى"})): "_ON reads the text as written: folded, 'on' is the name Ali",
+    ("memory/denial_adds.py", frozenset({"على"})): "_names reads the word as written: folded, 'on' is the name Ali",
     ("memory/fact_names.py", "ASKED_WITH"): "_all_mine joins the English words of the table alone (isascii)",
     ("memory/forget_request.py", frozenset({"يٱ"})): "a range of letters (_AR_WORD_RE)",
     ("memory/forget_request.py", frozenset({"اإ"})): "_FORGET_IMPERATIVE is asked of the word as written: "

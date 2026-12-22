@@ -448,7 +448,7 @@ def set_chat_remembered(
                 if forgotten_turns(conn, tenant_id=tid, keys=keys)[0]:
                     before = forget_journal.keep_out_before(tid, keys) or set()
                 else:
-                    before = {uid for _, _, uid in _chat_turns(key, keys, tenant_id=tid) if uid}
+                    before = {uid for *_, uid in _chat_turns(key, keys, tenant_id=tid) if uid}
                     marks = ",".join("?" for _ in keys)
                     before.update(str(r[0]) for r in conn.execute(
                         f"SELECT {_EPISODE_TURN_UID} FROM episodes WHERE tenant_id = ? AND session_id IN ({marks}) "
@@ -755,7 +755,7 @@ def _forget_turn_steps(
     purge_index: bool, seq: int | None,
 ) -> dict[str, Any]:
     """:func:`_forget_turn`'s steps."""
-    from kazma_core.memory import forget_journal
+    from kazma_core.memory import forget_journal, v1_copies
     from kazma_core.memory.topic_summaries import on_turns_forgotten
 
     now = time.time()
@@ -791,6 +791,7 @@ def _forget_turn_steps(
             [(owner, k, turn, sha, eid, now, uid) for k in keys],
         )
     texts = _memory_texts(conn, ids)
+    turns = v1_copies.turns_of(conn, ids)
     for one in ids:
         _tombstone(conn, one, now=now, by=by)
     _scrub_legacy_copies(conn, list(dict.fromkeys([eid, *ids])), texts)
@@ -838,6 +839,14 @@ def _forget_turn_steps(
             reason="forgotten",
             runtime_only=not task_runtime_enabled(),
         )
+    # What the first memory system kept of the turn (memory/v1_copies.py). A
+    # replay journals none again: each copy has the entry of its first forget.
+    old_copies = v1_copies.forget_copies(conn, tenant=owner, turns=turns, journal=by != "journal")
+    if old_copies and purge_index:
+        purge_search_index(conn)
+        conn.commit()
+    if turns and by != "copy_of_forgotten":
+        _scrub_v1_files(conn, tenant=owner, turns=turns)
     # Applied only once EVERY step ran: a step that raises after the commit
     # above leaves the entry pending, and the next pass runs them all again.
     forget_journal.mark_applied(conn, seq)
@@ -846,6 +855,7 @@ def _forget_turn_steps(
         "ok": True,
         "episode_id": eid,
         "copies": len(ids),
+        "old_copies": old_copies,
         "facts_forgotten": len(facts),
         "days_taken_back": len(days),
         "lessons_removed": lessons,
@@ -853,6 +863,20 @@ def _forget_turn_steps(
         "chat_keys": keys,
         "remote_vector_deleted": all(remote),
     }
+
+
+def _scrub_v1_files(conn: sqlite3.Connection, **what: Any) -> int:
+    """``v1_copies.scrub_files``, for a forget: a V1 file that cannot be read
+    or written is a WARNING, the forget itself stands and the maintenance pass
+    asks again by id."""
+    from kazma_core.memory.v1_copies import scrub_files
+
+    try:
+        return scrub_files(conn, **what)
+    except (sqlite3.Error, OSError):
+        logger.warning("[forget] the first memory system's files (memory.db, knowledge_graph.db) were NOT "
+                       "cleared of what was forgotten", exc_info=True)
+        return 0
 
 
 def _forgotten_of_turn(conn: sqlite3.Connection, *, owner: str, keys: list[str], turn: int) -> list[str]:
@@ -2081,6 +2105,7 @@ def forget_fact(belief_id: str, *, tenant_id: str) -> dict[str, Any]:
         applied = _apply_mentions(conn, tenant=owner, found=found)
         forget_journal.mark_applied(conn, seq)
         conn.commit()
+        _scrub_v1_files(conn)
     finally:
         conn.close()
     logger.info("[forget] fact %s of %s forgotten by its id", bid, owner)
@@ -2372,6 +2397,13 @@ def forget_mentions(text: str, *, tenant_id: str, forms: object = None, approved
     if not any(v for k, v in found.items() if k != "keep_out") and not lessons_found:
         # Memory holds none of it; a task record still may, and is read the
         # same (2026-12: this returned first, and the record kept the words).
+        # So may a file of the first memory system that was never migrated.
+        if not seen.own_only:
+            conn = _open()
+            try:
+                _scrub_v1_files(conn, tenant=caller, needle=needle)
+            finally:
+                conn.close()
         return {"ok": False, "error": "nothing_holds_it", "lessons_removed": 0, "about_me_holds_it": about_me,
                 "own_only": seen.own_only, "task_records": _scrub_task_records(needle, caller)}
     seq = forget_journal.append("mentions", tenant_id=caller,
@@ -2382,6 +2414,7 @@ def forget_mentions(text: str, *, tenant_id: str, forms: object = None, approved
         applied = _apply_mentions(conn, tenant=caller, found=found)
         forget_journal.mark_applied(conn, seq)
         conn.commit()
+        _scrub_v1_files(conn, tenant=caller, needle=None if seen.own_only else needle)
     finally:
         conn.close()
     from kazma_core.skills.self_improvement import forget_lessons
@@ -2924,8 +2957,11 @@ def forget_chat(
     keys = list(dict.fromkeys([*(keys or []), *chat_keys(key, tenant_id=caller)]))
     if not keys:
         return {"ok": False, "error": "chat required"}
+    said: list[Any] = []  # the words of its turns; a replay has none, and needs none (v1_copies)
     if turns is None:
-        turns = _chat_turns(key, keys, tenant_id=caller)
+        said = _chat_turns(key, keys, tenant_id=caller)
+        turns = [(turn, question_sha(question), uid) for turn, question, _when, uid in said]
+        turns = list(dict.fromkeys(turns))
     seq = None
     if journal:
         from kazma_core.memory import forget_journal
@@ -2959,6 +2995,13 @@ def forget_chat(
             facts += int(one.get("facts_forgotten") or 0)
             taken_back += int(one.get("days_taken_back") or 0)
             lessons += int(one.get("lessons_removed") or 0)
+        # What the first memory system kept of a turn that left no memory here.
+        from kazma_core.memory import v1_copies
+
+        old_turns = [v1_copies.Turn(question, "", when) for _turn, question, when, _uid in said if question.strip()]
+        if old_turns:
+            v1_copies.forget_copies(conn, tenant=caller, turns=old_turns)
+            _scrub_v1_files(conn, tenant=caller, turns=old_turns)
         # What the agent noted during the chat in turns that left no memory of
         # their own, and every fact naming the chat whatever its turn.
         # Declared: None follows sees_every_tenant. Before Spaces is enforced the
@@ -3034,19 +3077,18 @@ def forget_chat(
             conn.close()
 
 
-def _chat_turns(key: str, keys: list[str], *, tenant_id: str | None) -> list[tuple[int, str, str]]:
-    """``(turn, question hash, turn id)`` of every turn the chat store holds
+def _chat_turns(key: str, keys: list[str], *, tenant_id: str | None) -> list[tuple[int, str, float | None, str]]:
+    """``(turn, question, when, turn id)`` of every turn the chat store holds
     for the chat in the space *tenant_id* (the id ``""`` for a row from
     before ids; ``chat_history.conversations_for``). Raises when the chat
     store cannot be read."""
     from kazma_core.memory.chat_history import conversations_for
     from kazma_core.memory.turn_reconcile import stored_turns
 
-    said: dict[tuple[int, str, str], None] = {}
+    said: dict[tuple[int, str, float | None, str], None] = {}
     for k in dict.fromkeys([key, *keys]):
         for copy in conversations_for(k, strict=True, tenant_id=tenant_id):
-            for turn, question, _when, uid in stored_turns(copy.get("messages") or []):
-                said[(turn, question_sha(question), uid)] = None
+            said.update(dict.fromkeys(stored_turns(copy.get("messages") or [])))
     return list(said)
 
 
@@ -3425,7 +3467,7 @@ def converge(conn: sqlite3.Connection | None = None) -> dict[str, Any]:
     a memory restore): every space's pending forgets; the copies and vectors
     it removes are each removed in their row's own space (``row_statements``,
     S4-01 review 21)."""
-    from kazma_core.memory import forget_journal
+    from kazma_core.memory import forget_journal, v1_copies
 
     own = conn is None
     conn = conn or _open()
@@ -3434,9 +3476,11 @@ def converge(conn: sqlite3.Connection | None = None) -> dict[str, Any]:
         ledger = enforce_ledger(conn)
         tombstones = finish_old_tombstones(conn)
         departed = _forget_departed_entries(conn)
+        old = v1_copies.forget_earlier_copies(conn)
+        old_rows = _scrub_v1_files(conn)
         remote = forget_journal.retry_remote_deletes(conn)
         return {"journal": journal, "ledger": ledger, "tombstones": tombstones, "departed": departed,
-                "remote": remote}
+                "remote": remote, "old_copies": {"memories": old, "file_rows": old_rows}}
     finally:
         if own:
             conn.close()

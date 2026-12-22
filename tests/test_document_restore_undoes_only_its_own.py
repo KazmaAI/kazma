@@ -319,6 +319,48 @@ def test_pending_replacement_never_adopts_other_tables(tmp_path, monkeypatch, ph
                                    "replacement": True})
 
 
+@pytest.mark.parametrize("lost", [True, False])
+def test_a_claim_lost_before_the_identity_read_is_pending(pg_store, tmp_path, monkeypatch, lost):
+    """Nothing told a second run that the tables there now may be another
+    restore's: it replaced them. A read that fails under a held lock, a
+    restore that replaces nothing and an occupied root leave no record."""
+    psycopg = pytest.importorskip("psycopg")
+    from kazma_core.db import availability
+
+    root = tmp_path / "target"
+    journal = backup_pg._Journal(backup_pg._root_journal(root))
+    read = availability.restore_database_identity
+
+    def fail(conn):
+        if lost:
+            monkeypatch.setattr(backup_pg._Claim, "holds_database", lambda claim: False)
+        raise psycopg.OperationalError("identity read failed")
+
+    monkeypatch.setattr(availability, "restore_database_identity", fail)
+    occupied = tmp_path / "occupied"
+    occupied.mkdir()
+    (occupied / "store").write_bytes(b"live")
+    for other, backup in ((root, None), (occupied, "backup")):
+        with pytest.raises((RuntimeError, psycopg.Error)):
+            backup_pg._Claim("stand-in", other, replacing=backup).__enter__()
+        assert not backup_pg._root_journal(other).exists()
+    with pytest.raises(RuntimeError if lost else psycopg.Error, match="lost its hold" if lost else "read failed"):
+        backup_pg._Claim("stand-in", root, replacing="backup").__enter__()
+    assert (journal.read() is not None) is lost
+    if not lost:
+        return
+    saved = journal.read()
+    assert saved["phase"] == "replacing" and saved["backup_id"] == "backup"
+    monkeypatch.setattr(availability, "restore_database_identity", read)
+    monkeypatch.setattr(backup_pg, "_document_tables", lambda _: {"documents": 20})
+    with pytest.raises(backup_pg.ReplacementNeedsReview):
+        backup_pg._Claim("stand-in", root, replacing="backup").__enter__()
+    assert journal.read() == saved
+    monkeypatch.setattr(backup_pg, "_document_tables", lambda _: {})
+    with backup_pg._Claim("stand-in", root, replacing="backup") as claim:
+        assert claim.pending == journal.read() == dict(saved, database=claim.identity, replace_oids={})
+
+
 def test_first_inventory_only_resumes_into_an_empty_target(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

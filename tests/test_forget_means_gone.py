@@ -914,6 +914,8 @@ LEDGER_READERS = {
         "the old turn damage pass: the forgets and keep-outs of turns from before ids, to prove a write-back",
     ("kazma-core/kazma_core/memory/old_turn_damage.py", "_emptied_facts"):
         "the old turn damage pass: whether another turn's forget of its number emptied a remembered turn's fact",
+    ("kazma-core/kazma_core/memory/v1_copies.py", "_ledgered"):
+        "the question and time of each forgotten turn: a copy the first memory system kept of one goes too",
 }
 KEEPOUT_READERS = {
     ("kazma-core/kazma_core/memory/forget.py", "fact_kept_out"): "the writer's question: is this fact kept out",

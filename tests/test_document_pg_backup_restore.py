@@ -651,7 +651,7 @@ def test_worker_lease_after_restore_counts(tmp_path, databases, monkeypatch, tak
     assert lease(job_id) == before
 
 
-@pytest.mark.parametrize("cut", ["before_list", "before_drop"])
+@pytest.mark.parametrize("cut", ["before_identity", "before_list", "before_drop"])
 def test_repeat_same_arguments(tmp_path, databases, monkeypatch, cut):
     from kazma_core.documents import backup_pg
 
@@ -674,7 +674,9 @@ def test_repeat_same_arguments(tmp_path, databases, monkeypatch, cut):
         return sessions[-1]
 
     def interrupt(conn, query, *args, **kwargs):
-        point = "SELECT table_name FROM information_schema.tables" if cut == "before_list" else "DROP TABLE IF EXISTS"
+        point = {"before_identity": "SELECT pg_catalog.current_database()",
+                 "before_list": "SELECT table_name FROM information_schema.tables",
+                 "before_drop": "DROP TABLE IF EXISTS"}[cut]
         if sessions and sessions[0] is conn and str(query).startswith(point):
             conn.close()
             assert run("winner")["ok"]

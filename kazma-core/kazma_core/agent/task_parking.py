@@ -459,3 +459,37 @@ def _apply_effect_uncertain_answer(ledger: TaskLedger, user_text: str, *,
     ledger.waiting_on = {}
     ledger.touch()
     return decision
+
+
+def apply_blocked_step_answer(ledger: TaskLedger, user_text: str, *, is_continuation: bool,
+                              caller: str | None = None) -> str | None:
+    """The person's short reply to a task that waits for their information
+    (``TaskLedger.waits_for_information``), read once, as their turn starts.
+
+    ``"continue"`` when they say to go on, or that it is done: every step the
+    model blocked is open again, the one asked about first. ``"skip"`` when
+    they leave the step out: it is settled. ``None`` for any other words, the
+    task untouched: they may be the information or another subject, and only
+    the model can tell (``task_ledger.format_ledger_block`` says how it closes
+    the step). Only the task's own person is heard, as in
+    :func:`_apply_effect_uncertain_answer`. Blocking, like it.
+    """
+    if not ledger.waits_for_information:
+        return None
+    decision = _effect_answer(user_text)
+    if decision is None and not is_continuation:
+        return None
+    from kazma_core.agent.task_ledger import another_persons_task
+
+    if another_persons_task(ledger, caller):
+        return None
+    asked = str(ledger.waiting_on.get("ref") or "")
+    if decision == "skip":
+        for step in ledger.steps:
+            if step.id == asked:
+                ledger.settle_step(step, "Skipped by the user.")
+        ledger.end_information_wait()
+        return "skip"
+    for step in sorted(ledger.steps, key=lambda s: s.id != asked):
+        ledger.reopen_step(step)
+    return "continue"

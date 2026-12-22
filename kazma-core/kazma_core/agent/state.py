@@ -186,6 +186,12 @@ class SupervisorState(TypedDict, total=False):
     tool_results: dict[str, Any]
     """Historical tool results keyed by tool_call_id (cumulative)."""
 
+    task_proofs: dict[str, Any]
+    """What the task check still needs of this turn's calls that left the
+    ``tool_results`` window (``task_check.keep_proofs``): the tool, its time
+    and whether the person declined it. Bounded, never the call's words.
+    Must be declared: LangGraph drops undeclared keys."""
+
     # ── Compaction ──────────────────────────────────────────────────
     needs_compaction: bool
     """Set by the Supervisor when the ContextAuthority signals 80% usage."""
@@ -512,6 +518,7 @@ def initial_supervisor_state(
         tool_calls_pending=[],
         tool_calls_done=[],
         tool_results={},
+        task_proofs={},
         needs_compaction=False,
         last_model="",
         last_tokens=0,

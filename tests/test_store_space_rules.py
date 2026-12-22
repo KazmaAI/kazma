@@ -71,6 +71,7 @@ DDL_SOURCES: dict[str, tuple[str, ...]] = {
     ),
     "x_datasets.db": ("kazma-core/kazma_core/x_api/datasets.py",),
     "x_audit.db": ("kazma-core/kazma_core/x_api/audit.py",),
+    "file_checkpoints.db": ("kazma-core/kazma_core/ide/file_checkpoints.py",),
     "x_publications.db": (
         "kazma-core/kazma_core/x_api/publication_store.py",
         "kazma-core/kazma_core/x_api/media_receipts.py",

@@ -11,12 +11,14 @@ import asyncio
 import logging
 import re
 import time
+from collections import Counter
 from typing import Any
 
 from kazma_core.agent import task_runtime_config
 from kazma_core.agent.state import NodeName, SupervisorState
 from kazma_core.agent.task_ledger import (
     MAX_EVIDENCE_SUMMARY_CHARS,
+    MAX_STEPS,
     LedgerStep,
     TaskLedger,
     format_ledger_block,
@@ -30,6 +32,7 @@ __all__ = [
     "apply_read_only_answer",
     "format_stopped_task_summary",
     "format_unpriced_calls_note",
+    "keep_proofs",
     "task_check_node",
 ]
 
@@ -60,6 +63,8 @@ def _task_under_step_budget(ledger: TaskLedger | None) -> bool:
     task's own ``max_steps`` is the stop, in :func:`_budget_exceeded_reason`.
     """
     if ledger is None or not ledger.task_id or ledger.task_state in ("done", "stopped", "failed"):
+        return False
+    if ledger.waits_for_information:
         return False
     max_steps = int((ledger.budget or {}).get("max_steps") or 0)
     if max_steps <= 0:
@@ -131,13 +136,14 @@ def _resolve_exit_cause(state: dict[str, Any], *, ignore_settings_cap: bool = Fa
 
 
 def _collect_tool_results(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Map ``tool_call_id -> ToolResult dict`` from state."""
+    """Map ``tool_call_id -> ToolResult dict`` from state, with what is kept
+    of the calls that left its window (:func:`keep_proofs`)."""
     out: dict[str, dict[str, Any]] = {}
-    raw_map = state.get("tool_results")
-    if isinstance(raw_map, dict):
-        for cid, tr in raw_map.items():
-            if isinstance(tr, dict):
-                out[str(cid)] = tr
+    for raw_map in (state.get("task_proofs"), state.get("tool_results")):
+        if isinstance(raw_map, dict):
+            for cid, tr in raw_map.items():
+                if isinstance(tr, dict):
+                    out[str(cid)] = tr
     for tr in state.get("tool_calls_done") or []:
         if isinstance(tr, dict) and tr.get("tool_call_id"):
             out[str(tr["tool_call_id"])] = tr
@@ -160,6 +166,44 @@ def _is_successful_tool_result(tr: dict[str, Any]) -> bool:
     if content.startswith("Error:") or "RefusedBeforeEffect" in content:
         return False
     return True
+
+
+def keep_proofs(
+    held: dict[str, Any], gone: dict[str, Any], messages: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """What the check still needs of the calls that left the ``tool_results``
+    window (``SupervisorState.task_proofs``): *held* and those of *gone* that
+    succeeded or that the person declined, with no word of them.
+
+    A step whose call had left the window was refused as "not found", and the
+    model was told to go on with work it had done (2026-12). Every checkpoint
+    holds this, so it is bounded by what a claim can name: the ids still in
+    *messages*, which the supervisor trims, or a tool -- a call closes one
+    step, so the first :data:`MAX_STEPS` calls of a tool always leave one that
+    no step has used.
+    """
+    from kazma_core.agent.tool_loop_breaker import ToolOutcome, classify_tool_result
+
+    found = dict(held)
+    for cid, result in gone.items():
+        found.pop(cid, None)  # a provider that numbers its calls anew: the id is the later call's
+        if not isinstance(result, dict) or result.get("iteration") is None:
+            continue
+        declined = classify_tool_result(result) == ToolOutcome.USER_DENY
+        if not declined and not _is_successful_tool_result(result):
+            continue
+        found[cid] = {key: result[key] for key in ("name", "iteration", "completed_at") if key in result}
+        if declined:
+            found[cid]["outcome"] = ToolOutcome.USER_DENY.value
+    in_sight = {str(m.get("tool_call_id")) for m in messages if isinstance(m, dict) and m.get("role") == "tool"}
+    calls: Counter[tuple[str, str]] = Counter()
+    kept = {}
+    for cid, proof in found.items():
+        sort = (str(proof.get("name") or ""), str(proof.get("outcome") or ""))
+        calls[sort] += 1
+        if calls[sort] <= MAX_STEPS or cid in in_sight:
+            kept[cid] = proof
+    return kept
 
 
 _LEADING_NAME = re.compile(r"[a-z_][a-z0-9_]*")
@@ -783,14 +827,24 @@ async def _check_live_task(
 
             notes = [{"role": "user", "content": soft_steer_note(text)} for text in came]
             return _back_to_supervisor([*messages, *notes], task_check_nudge=False, exit_cause="")
-        ledger.spend["running_since"] = 0.0
-        ledger.task_state = "done"
-        ledger.stop_reason = ""
-        ledger.complete()
+        unanswered = ledger.continuation_step()
+        if unanswered is not None:
+            # Blocked by the model, not by the person: work is left, and only
+            # they can give what it needs.
+            ledger.wait_for_the_person(unanswered)
+        else:
+            ledger.spend["running_since"] = 0.0
+            ledger.task_state = "done"
+            ledger.stop_reason = ""
+            ledger.complete()
         if not await _save_ledger(ledger):
             return _gone_meanwhile(ledger)
+        if unanswered is not None:
+            from kazma_core.agent.plan_card import notify_plan
+
+            notify_plan(ledger.thread_id)
         if exit_cause == "claim_check":
-            # Let the supervisor write the final user-facing answer now that all steps are verified done.
+            # Let the supervisor write the final user-facing answer: no step is left to work on.
             return _back_to_supervisor(messages, task_check_nudge=False, exit_cause="")
         return {"next_node": NodeName.RESPOND, "task_check_nudge": False}
 

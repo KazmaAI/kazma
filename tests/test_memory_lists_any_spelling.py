@@ -535,6 +535,7 @@ DECLARED = {
         "one distinctive value (a code, a number), never a word; reported with W6",
     ("kazma-core/kazma_core/memory/forget.py", "_forget_departed_entries"): "the start of a member's own entry id",
     ("kazma-core/kazma_core/memory/forget.py", "_scrub_legacy_copies"): "the same text copied, never a typed query",
+    ("kazma-core/kazma_core/memory/v1_copies.py", "_repeated"): "the same text copied, never a typed query",
     ("kazma-core/kazma_core/memory/entity_resolution.py", "resolve_entity"): "an alias's hash, folded before hashing",
 }
 

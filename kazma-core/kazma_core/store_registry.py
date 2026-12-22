@@ -345,7 +345,7 @@ RETENTION: dict[str, str] = {
                      "operator clears them; the audit log is kept (the trail of every change)",
     "memory_forget_journal.db": "kept: replayed over a restored older memory database, so it outlives "
                                 "every backup",
-    "knowledge_graph.db": "kept: written by nothing since the V1 to V2 move; read once by the backfill",
+    "knowledge_graph.db": "kept: retired by the V1 to V2 move; a forget deletes its rows (memory/v1_copies.py)",
     "checkpoints.db": "the checkpoint retention sweep: 200 newest per chat, 10 once a chat is idle past "
                       "checkpoints.retention_days",
     "snapshots.db": "Time Travel's budgets on every capture: per step, turn, chat and in total",
@@ -403,7 +403,7 @@ RETENTION: dict[str, str] = {
     "vector.db": "rebuilt from the memory stores",
     "chroma.sqlite3": "rebuilt from the Knowledge Library's chunks",
     "workspaces.db": "a bundle-internal copy of settings.db's table",
-    "memory.db": "kept: retired, written by nothing",
+    "memory.db": "kept: retired; a forget deletes its rows (memory/v1_copies.py)",
     "kazma.db": "kept: retired, written by nothing",
     "ops.db": "kept: retired, written by nothing",
     "config.db": "kept: retired, written by nothing",
@@ -956,8 +956,10 @@ SPACE_RULES: dict[str, SpaceRule] = {
     # ── caches and per-machine state ───────────────────────────────────
     "semantic_cache.db": _retired(),
     "security_scan.db": _retired(),
+    # Whose an undo copy is, its folder says: one of a space's own folder is
+    # the space's (space_data), any other is of the machine's files.
     "file_checkpoints.db": SpaceRule(
-        "host", why="undo copies of the host's files, by absolute path", today="whole"),
+        "row", content={"file_checkpoints": ("files_json",)}, today="apart"),
     "callbacks.db": SpaceRule(
         "row",
         why="button tokens and the ids they stand for, no words; a button belongs to its chat, "
@@ -985,7 +987,8 @@ SPACE_RULES: dict[str, SpaceRule] = {
     "checkpoints_*.db": SpaceRule(
         "row", why="a file per tenant today", content=_CHECKPOINT_CONTENT, today="apart"),
     "code-index/*.db": SpaceRule(
-        "host", why="an index of a host workspace's files", today="whole"),
+        "host", why="an index of a workspace's files; a space's own folder's goes with its erase "
+                    "(space_data._erase_code_indexes)", today="whole"),
     "chat_sessions_test_*.db": SpaceRule(
         "row", why="test mode's transcript stores, with chat_sessions.db's table",
         content=_CHAT_CONTENT, today="apart"),

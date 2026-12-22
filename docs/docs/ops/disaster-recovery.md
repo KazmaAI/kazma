@@ -340,7 +340,9 @@ python -m kazma_core.memory.backfill_v2 --data-dir D:\fresh-kazma\kazma-data --a
 The CLI converts legacy `memory.db` and `knowledge_graph.db` into
 `memory_state.db`, without provider calls. It preserves episode text, tenant
 IDs, timestamps and available embeddings, converts graph entities/fact edges,
-and skips structural edges. Stable IDs make reruns idempotent; reported insert
+and skips structural edges. Rows of anything forgotten since, by the directory's
+own `memory_state.db` and `memory_forget_journal.db`, are first deleted from the
+two legacy files (`forgotten_rows_deleted`). Stable IDs make reruns idempotent; reported insert
 counts include only new rows. Inspect the returned seen/inserted/skipped counts
 before starting the restored runtime. All store paths use this directory even
 when the shell inherited live-install path overrides. This does not convert a
@@ -466,7 +468,9 @@ Before replacement the journal beside the storage root records the target
 database, backup and document table identities (OIDs). An interrupted retry
 refuses changed or unproven identities. An exact recorded set can resume.
 If the first identity read never finished, automatic recovery requires both
-an empty document table set and an empty or absent storage root.
+an empty document table set and an empty or absent storage root. A `null`
+`database` in the journal means the restore lost its connection before it
+read which database it had reached.
 
 On exit 4 (`ReplacementNeedsReview`), resolve ownership by hand.
 

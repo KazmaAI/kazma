@@ -486,7 +486,7 @@ def test_the_memory_restore_reads_every_spaces_chats_as_the_install(monkeypatch:
 def test_the_forget_convergence_is_the_installs_and_each_row_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
     """Review 21: run by the sweep, a chat move that stays and a memory
     restore, over every space's pending forgets."""
-    from kazma_core.memory import forget, forget_journal
+    from kazma_core.memory import forget, forget_journal, v1_copies
 
     seen: list[Door | None] = []
 
@@ -500,6 +500,8 @@ def test_the_forget_convergence_is_the_installs_and_each_row_its_own(monkeypatch
     monkeypatch.setattr(forget_journal, "retry_remote_deletes", lambda conn: {})
     for name in ("enforce_ledger", "finish_old_tombstones", "_forget_departed_entries"):
         monkeypatch.setattr(forget, name, lambda conn: {})
+    for name in ("forget_earlier_copies", "scrub_files"):
+        monkeypatch.setattr(v1_copies, name, lambda conn: 0)
     with bind_scope("default", "owner"):  # a chat move's request
         forget.converge(sqlite3.connect(":memory:"))
     assert seen[0] is not None and seen[0].space == "" and "forget" in seen[0].reason

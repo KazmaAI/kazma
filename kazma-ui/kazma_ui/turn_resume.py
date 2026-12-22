@@ -758,8 +758,11 @@ async def _resume_runtime_tasks(
             await _stop_task_of_one_who_left(tid, whose, led)
             continue
         if led.task_state != "running":
-            if handled is not None:
-                handled.add(tid)  # the legacy scan must not bypass a person's decision
+            # The legacy scan must not bypass a person's decision. A task that
+            # waits for their information holds none: a cut turn of its chat is
+            # the scan's, and the task waits on.
+            if handled is not None and not led.waits_for_information:
+                handled.add(tid)
             continue                      # waits for its own person's answer
         if await _driven_now(tid):
             if handled is not None:
