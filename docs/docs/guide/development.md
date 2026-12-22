@@ -118,6 +118,8 @@ node --check "kazma-ui/kazma_ui/static/js/chat.js"
 # Stage new files and commit first. Preview the selected checks if useful.
 python scripts/prepush.py --list
 # Check the changelog, test assignments, local tests and Ruff.
+# Read .pytest-tmp/prepush/report.json for the complete plan and results.
+# Rerun failed or interrupted parts at their original scope before handoff.
 python scripts/prepush.py
 # Before pushing, verify the result still matches this clean commit and base.
 python scripts/prepush.py --verify-report

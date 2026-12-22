@@ -33,7 +33,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -1172,11 +1171,47 @@ def required_local(changed: list[str]) -> set[str]:
     return names
 
 
+def outstanding_checks() -> list[str]:
+    return [name for name in PARTS if (LOG_DIR / f"{name}.pending.json").exists()]
+
+
+def start_check(part: Part, scope: list[str] | None) -> None:
+    """An interrupted part stays pending. None means the entire Linux suite."""
+    import ci_shards
+
+    marker = LOG_DIR / f"{part.name}.pending.json"
+    if marker.exists() and scope is not None:
+        previous = json.loads(marker.read_text(encoding="utf-8"))
+        if previous is None:
+            raise ValueError("rerun the outstanding Linux check with --whole")
+        missing = set(previous) - set(scope)
+        if missing:
+            # A removal must not demand that a deleted test be run forever.
+            inventory = ci_shards.e2e_files() if part.name == "browser" else ci_shards.unit_files()
+            if missing.intersection(inventory):
+                raise ValueError(f"rerun the outstanding {part.name} check with its full scope")
+    temp = marker.with_suffix(".tmp")
+    temp.write_text(json.dumps(scope), encoding="utf-8")
+    temp.replace(marker)
+    part.log.unlink(missing_ok=True)
+    part.log.with_name(f"{part.name}-alone.log").unlink(missing_ok=True)
+
+
+def finish_check(part: Part, *, passed: bool) -> None:
+    if passed:
+        (LOG_DIR / f"{part.name}.pending.json").unlink()
+    else:
+        (LOG_DIR / "report.json").unlink(missing_ok=True)
+
+
 def previous_failures() -> set[str]:
     """Recheck unit failures from the preceding local run, including a failed Linux reproduction."""
     import ci_shards
 
     failed = set()
+    pending = LOG_DIR / "tests.pending.json"
+    if pending.is_file():
+        failed.update(json.loads(pending.read_text(encoding="utf-8")))
     for log in (LOG_DIR / "tests.log", LOG_DIR / "linux.log"):
         if log.is_file():
             with log.open(encoding="utf-8", errors="replace") as stream:
@@ -1185,6 +1220,28 @@ def previous_failures() -> set[str]:
                         failed.update(node.partition("::")[0] for node in failed_tests(line))
     # Log content never supplies a path or pytest argument outside the unit inventory.
     return failed.intersection(ci_shards.unit_files()) if failed else set()
+
+
+def local_only_failures(names: list[str]) -> list[str]:
+    """Outside the CI inventory, require an actual pass for each file in isolation."""
+    import fast_test
+
+    failed = []
+    for index, name in enumerate(names):
+        log = LOG_DIR / f"local-only-{index}.log"
+        log.unlink(missing_ok=True)
+        code, output = run_logged([sys.executable, "-P", str(REPO / "scripts/wt_pytest.py"), name], log,
+                                  timeout=TESTS_TIMEOUT)
+        if code or not fast_test._parse_summary(output).get("passed"):
+            failed.append(name)
+    return failed
+
+
+def database_jobs(name: str) -> list[str]:
+    import postgres_suite
+
+    source = (REPO / name).read_text(encoding="utf-8", errors="replace")
+    return [job for job in postgres_suite.MARKERS if job in source and postgres_suite.carries_marker(source, job)]
 
 
 def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
@@ -1203,8 +1260,8 @@ def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
         path = Path(name)
         if not (REPO / name).is_file():
             continue
-        if path.suffix == ".js" and path.name.startswith("test_"):
-            if path.parent.as_posix() not in ("tests", "tests/js"):
+        if path.suffix in (".js", ".cjs", ".mjs") and path.name.startswith("test_"):
+            if path.suffix != ".js" or path.parent.as_posix() not in ("tests", "tests/js"):
                 missing.add(name)
                 continue
             required.add("tests/test_js_suites.py")
@@ -1218,6 +1275,12 @@ def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
                     missing.add(name)
                 continue
             required.add(name)
+            jobs = database_jobs(name)
+            if jobs:
+                if not path.name.startswith("test_") or not all(selection["jobs"].get(job) for job in jobs):
+                    missing.add(name)
+                changed_tests[name] = "Tests + " + " + ".join(jobs)
+                continue
         elif is_test_file(name, ("examples", *PACKAGES)):
             if name in local:
                 changed_tests[name] = "local only"
@@ -1225,6 +1288,8 @@ def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
                 missing.add(name)
             continue
         else:
+            if path.suffix == ".py" and (path.name.startswith("test_") or path.name.endswith("_test.py")):
+                missing.add(name)
             continue
         changed_tests[name] = "Tests"
     missing.update(required - units)
@@ -1271,7 +1336,7 @@ def verify_report(base: str) -> int:
     try:
         report = json.loads((LOG_DIR / "report.json").read_text(encoding="utf-8"))
         source = candidate(base)
-        if (report["result"] != "ready for CI" or report["candidate"] != source or report["unaccounted"]
+        if (outstanding_checks() or report["result"] != "ready for CI" or report["candidate"] != source or report["unaccounted"]
                 or not all(report["parts"][name]["ok"] is True for name in DEFAULT_PARTS)
                 or source["tree"] != git("rev-parse", "HEAD^{tree}").strip() or source["index"] != source["tree"]):
             raise ValueError("failed, stale or uncommitted candidate")
@@ -1370,6 +1435,10 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     receipt = LOG_DIR / "report.json"
     if handoff:
         receipt.unlink(missing_ok=True)
+        pending = set(outstanding_checks()) - set(parts)
+        if pending:
+            print("[prepush] blocked. Recheck failed or interrupted parts first: " + ", ".join(sorted(pending)))
+            return 1
         try:
             source = candidate(args.base)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -1442,7 +1511,6 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
         print("\nbrowser:\n  " + "\n  ".join(browser or ["none"]))
         return 0
 
-    shutil.rmtree(LOG_DIR, ignore_errors=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     py = sys.executable
     slower = quiet.host_factor()
@@ -1457,17 +1525,26 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
                                          slower),
     }
     empty = {"tests": not tests, "linux": linux == [], "browser": not browser}
+    scopes = {"tests": tests, "linux": linux, "browser": browser}
 
     def one(name: str) -> Part:
         part = Part(name)
         begun = time.monotonic()
         try:
+            start_check(part, scopes.get(name, []))
             if empty.get(name):
                 part.ok, part.note = True, "nothing near the change"
             else:
                 work[name](part)
+            if handoff and name == "tests" and part.ok:
+                local_only = [n for n, job in report["changed_tests"].items() if job == "local only"]
+                missed = local_only_failures(local_only)
+                if missed:
+                    part.ok = False
+                    part.failures = "No isolated pass for " + ", ".join(missed)
         except Exception as exc:  # noqa: BLE001 - a part that breaks is a part that failed, said
             part.ok, part.failures = False, f"{type(exc).__name__}: {exc}"
+        finish_check(part, passed=part.ok)
         part.seconds = time.monotonic() - begun
         print(f"[prepush] {name}: {'ok' if part.ok else 'FAILED'} in {part.seconds:.0f} s ({part.note or 'see below'})",
               flush=True)

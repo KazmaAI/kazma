@@ -259,6 +259,54 @@ def test_the_next_run_rechecks_only_real_previously_failed_files(monkeypatch, tm
     assert prepush.previous_failures() == {"tests/test_a.py", "tests/test_b.py"}
 
 
+def test_limited_checks_cannot_erase_a_browser_failure_or_clear_it_with_a_smaller_run(tmp_path, monkeypatch):
+    import ci_shards
+
+    monkeypatch.setattr(ci_shards, "e2e_files", lambda: ["tests/e2e/test_a.py", "tests/e2e/test_b.py"])
+    monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
+    failure = prepush.Part("browser")
+    prepush.start_check(failure, ["tests/e2e/test_a.py"])
+    lint = prepush.Part("ruff")
+    prepush.start_check(lint, [])
+    prepush.finish_check(lint, passed=True)
+    assert prepush.outstanding_checks() == ["browser"]
+    with pytest.raises(ValueError, match="browser"):
+        prepush.start_check(failure, ["tests/e2e/test_b.py"])
+    assert prepush.outstanding_checks() == ["browser"]
+    prepush.start_check(failure, ["tests/e2e/test_a.py", "tests/e2e/test_b.py"])
+    prepush.finish_check(failure, passed=True)
+    assert not prepush.outstanding_checks()
+    prepush.start_check(failure, ["tests/e2e/test_removed.py"])
+    prepush.start_check(failure, [])
+    prepush.finish_check(failure, passed=True)
+    assert not prepush.outstanding_checks()
+
+
+def test_a_skipped_local_only_file_cannot_borrow_another_files_pass(tmp_path, monkeypatch):
+    monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
+    names = ["examples/test_a.py", "examples/test_b.py"]
+    monkeypatch.setattr(prepush, "run_logged", lambda cmd, *a, **kw: (
+        0, "1 passed in 0.01s" if names[0] in cmd else "1 skipped in 0.01s"))
+    assert prepush.local_only_failures(names[:1]) == []
+    assert prepush.local_only_failures(names) == names[1:]
+
+
+def test_a_database_test_needs_its_specialist_even_when_the_unit_job_runs_it(monkeypatch, tmp_path):
+    monkeypatch.setattr(prepush, "REPO", tmp_path)
+    monkeypatch.setattr(prepush, "MANDATORY", set())
+    monkeypatch.setattr(prepush, "workflow_tests", lambda: {"unified-turn-lifecycle": set()})
+    db, suffix, alien, js = "tests/test_db.py", "tests/db_test.py", "tools/test_new.py", "tests/js/test_bad.mjs"
+    for name in (db, suffix, alien, js):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("pytestmark = pytest.mark.postgres\n")
+    plan = {"changed": [db, suffix, alien, js], "near": [], "left": [], "gates": [], "browser near": []}
+    selection = {"unit": [db, suffix], "e2e": [], "jobs": {}}
+    assert set(prepush.coverage_plan(plan, selection, [])["unaccounted"]) == {db, suffix, alien, js}
+    selection["jobs"]["postgres"] = True
+    assert set(prepush.coverage_plan(plan, selection, [])["unaccounted"]) == {suffix, alien, js}
+
+
 def test_default_handoff_blocks_before_running_when_a_required_assignment_is_missing(monkeypatch, tmp_path):
     import fast_test
 
