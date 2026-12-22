@@ -508,6 +508,8 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, int]:
             "SELECT name FROM sqlite_master WHERE type='table'"
         ).fetchall()}
         now = time.time()
+        # An ended fact moved to the archive left its id free: it stays ended.
+        archived = {str(r[0]) for r in primary.execute("SELECT id FROM beliefs_archive")}
 
         # ── kg_nodes → entities ──
         # Build a node-ID → (label, type) lookup so edges can resolve
@@ -611,6 +613,9 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, int]:
                     obj = content[:200]
                 ptype = _classify_predicate(pred_clean)
                 bid = chunk_fact_id(src_id)
+                if bid in archived:
+                    stats["skipped"] += 1
+                    continue
                 meta = {
                     "source": "backfill_memory_chunk",
                     "legacy_id": src_id,
@@ -649,6 +654,9 @@ def _backfill_graph_to_beliefs(primary: sqlite3.Connection) -> dict[str, int]:
                     continue
                 src_id = str(e["id"])
                 bid = edge_fact_id(src_id)
+                if bid in archived:
+                    stats["skipped"] += 1
+                    continue
                 # Resolve hash IDs to human-readable labels via the lookup.
                 # Falls back to the raw ID only if the node isn't in the table.
                 raw_subj = str(e["source_id"])

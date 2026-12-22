@@ -314,6 +314,19 @@ def test_a_fact_forgotten_by_its_id_leaves_the_v1_graph(mem, say):
     assert {"n1", "n2"} <= _v1_rows(mem, "kg_nodes", "knowledge_graph.db")
 
 
+def test_a_backfill_does_not_put_an_archived_fact_back_as_current(mem):
+    """An ended fact moved to ``beliefs_archive`` leaves its row's id free."""
+    from kazma_ui import memory_api
+
+    _v1_graph(mem, EN)
+    backfill_v2.run_backfill(extract_beliefs=False)
+    mem.db.execute("UPDATE beliefs SET invalidated_at = 1.0")
+    mem.db.commit()
+    assert memory_api._archive_invalidated_sync()["archived"] == 2
+    backfill_v2.run_backfill(extract_beliefs=False)
+    assert mem.db.execute("SELECT COUNT(*) FROM beliefs").fetchone()[0] == 0
+
+
 def test_a_file_that_cannot_be_read_stops_the_backfill_never_the_forget(mem):
     """Fail closed where memory would be written, and said where it is not."""
     eid = _turn(EN)
