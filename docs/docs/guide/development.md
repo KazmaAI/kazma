@@ -115,10 +115,16 @@ From AGENTS.md:
 # JS syntax check
 node --check "kazma-ui/kazma_ui/static/js/chat.js"
 
-# Before a push: what CI would say, in about 15 minutes (the tests near the
-# change here and in a Linux container, the source gates, the browser files,
-# ruff, bandit, README). Needs Docker for the Linux part (--skip linux).
+# Stage new files and commit first. Preview the selected checks if useful.
+python scripts/prepush.py --list
+# Check the changelog, test assignments, local tests and Ruff.
+# Read .pytest-tmp/prepush/report.json for the complete plan and results.
+# Rerun failed or interrupted parts at their original scope before handoff.
 python scripts/prepush.py
+# Before pushing, verify the result still matches this clean commit and base.
+python scripts/prepush.py --verify-report
+# Reproduce the PR unit plan on Docker Desktop when needed.
+python scripts/prepush.py --only linux
 
 # Run tests — prefer the crash-tolerant chunked runner (the full suite;
 # one chunk per CPU, at most 8; each chunk runs as consecutive pytest
