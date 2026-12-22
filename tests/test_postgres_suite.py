@@ -607,3 +607,45 @@ def test_a_job_runs_the_second_lock_on_pgvector():
     for node in suite.SET_MUST_RUN["second_lock"]:
         rel, name = node.split("::")
         assert rel in suite.SETS["second_lock"] and "pgvector" in _markers_of(REPO / rel, name), node
+
+
+# ── the split: a long file shared by several processes ────────────────────
+
+
+def test_a_split_file_is_marked_and_holds_no_named_test():
+    suite = _suite()
+    marked = {f.relative_to(REPO).as_posix() for f in suite.marked_files()}
+    named = {node.split("::")[0] for node in suite.MUST_RUN["postgres"]}
+    assert suite.SPLIT and set(suite.SPLIT) <= marked
+    # The named tests are read from the main process's report only.
+    assert not set(suite.SPLIT) & named
+    assert all(of > 1 for of in suite.SPLIT.values())
+
+
+def test_control_a_split_that_loses_or_repeats_a_test_is_found():
+    suite = _suite()
+    whole = ["a", "b", "c"]
+    good = [{"all": whole, "mine": ["a", "c"]}, {"all": whole, "mine": ["b"]}]
+    assert suite.split_problems("f", good) == []
+    lost = [good[0], {"all": whole, "mine": []}]
+    twice = [good[0], {"all": whole, "mine": ["b", "c"]}]
+    differ = [good[0], {"all": ["a", "b"], "mine": ["b"]}]
+    empty = [{"all": [], "mine": []}] * 2
+    for records in (lost, twice, differ, empty, [good[0], None]):
+        assert suite.split_problems("f", records), records
+
+
+def test_the_parts_run_every_marked_test_once_and_a_failure_fails(tmp_path, monkeypatch):
+    suite = _suite()
+    monkeypatch.delenv("KAZMA_DATABASE_URL", raising=False)
+    file = tmp_path / "test_long.py"
+    file.write_text(
+        "import pathlib\nimport pytest\n"
+        "@pytest.mark.postgres\n@pytest.mark.parametrize('n', range(7))\n"
+        "def test_n(n):\n"
+        "    with (pathlib.Path(__file__).parent / 'ran').open('a') as f:\n        f.write(f'{n}\\n')\n"
+        "    assert n != 5\n"
+        "def test_unmarked():\n    raise AssertionError('not chosen by the marker')\n", encoding="utf-8")
+    code, problems = suite.run_split({str(file): 3}, "postgres", tmp_path)
+    assert code == 1 and problems == []
+    assert sorted((tmp_path / "ran").read_text().split()) == [str(n) for n in range(7)]
