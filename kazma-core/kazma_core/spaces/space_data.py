@@ -982,12 +982,15 @@ def _mapping_entries(space: str) -> list[str]:
 
 def _withheld(value: Any, key: str = "") -> Any:
     """*value* with each secret in it written as ``{"secret": true}``: a
-    ``vault://`` pointer, and a text kept under a secret's name (one the
-    vault was not there to take). *key* is where *value* is, for the name."""
+    ``vault://`` pointer, and a text the vault was not there to take: one kept
+    under a secret's name, and an address with a password in it. *key* is
+    where *value* is, for the name."""
     from kazma_core.config_store import is_sensitive_config_key, is_vault_ref
+    from kazma_core.security.url_credentials import url_has_credentials
 
     if isinstance(value, str):
-        return {"secret": True} if is_vault_ref(value) or (key and is_sensitive_config_key(key)) else value
+        secret = is_vault_ref(value) or (key and is_sensitive_config_key(key)) or url_has_credentials(value)
+        return {"secret": True} if secret else value
     if isinstance(value, dict):
         return {name: _withheld(inner, f"{key}.{name}" if key else str(name)) for name, inner in value.items()}
     if isinstance(value, list):

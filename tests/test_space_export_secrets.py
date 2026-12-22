@@ -91,6 +91,23 @@ def test_an_export_holds_no_secrets_value(world, tmp_path) -> None:
     assert space_data.count_space(A)["settings"] == len(settings)
 
 
+def test_an_address_kept_with_its_password_is_withheld_too(world, tmp_path, monkeypatch) -> None:
+    """Saved while the vault could not be opened, an address stays in the
+    settings with its password. Its key names no secret: the address says it."""
+    from kazma_core.security import vault
+
+    address, plain = f"https://ada:{uuid.uuid4().hex}@feeds.example.com/news", "https://feeds.example.com/news"
+    monkeypatch.setattr(vault, "get_vault", lambda: None)
+    with bind_scope(A, OWNER_ACCOUNT_ID):
+        store = get_config_store()
+        store.set(f"tenant.{A}.reader.feed", {"private": address, "all": [address, plain]}, category="reader")
+        assert store.get(f"tenant.{A}.reader.feed")["private"] == address  # kept as it is: no vault took it
+        space_data.export_space(A, tmp_path / "a.zip")
+    with zipfile.ZipFile(tmp_path / "a.zip") as zipped:
+        kept = json.loads(zipped.read("settings.json"))[f"tenant.{A}.reader.feed"]
+    assert kept == {"private": {"secret": True}, "all": [{"secret": True}, plain]}
+
+
 # ── the gate ────────────────────────────────────────────────────────────
 
 
