@@ -291,6 +291,17 @@ def test_a_skipped_local_only_file_cannot_borrow_another_files_pass(tmp_path, mo
     assert prepush.local_only_failures(names) == names[1:]
 
 
+def test_a_runner_and_a_shipped_module_are_not_tests_despite_the_suffix():
+    names = ["scripts/fast_test.py", "kazma-gateway/kazma_gateway/connector_test.py"]
+    example = "examples/hands-demo/test_app.py"
+    plan = {"changed": [*names, example], "near": [], "left": [], "gates": [], "browser near": []}
+    local = prepush.required_local(plan["changed"])
+    assert example in local and not local.intersection(names)
+    report = prepush.coverage_plan(plan, prepush.full_plan("runner"), sorted(local))
+    assert not report["unaccounted"]
+    assert report["changed_tests"] == {example: "local only"}
+
+
 def test_a_database_test_needs_its_specialist_even_when_the_unit_job_runs_it(monkeypatch, tmp_path):
     monkeypatch.setattr(prepush, "REPO", tmp_path)
     monkeypatch.setattr(prepush, "MANDATORY", set())

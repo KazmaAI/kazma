@@ -1152,9 +1152,17 @@ def plan_files(base: str, near_minutes: float, *, gates: bool = False) -> dict[s
     return {**plan, "changed": changed, "near": near, "left": left}
 
 
+def extra_test(name: str) -> bool:
+    """Outside pytest roots, use pyproject's prefix. Runner and product modules end in _test.py."""
+    path = Path(name)
+    return path.suffix == ".py" and path.name.startswith("test_")
+
+
 def required_local(changed: list[str]) -> set[str]:
     """These files have a local runner. Only the additional matches are budgeted."""
-    names = {n for n in changed if is_test_file(n, ("tests", *PACKAGES, "examples"))
+    import fast_test
+
+    names = {n for n in changed if (is_test_file(n, fast_test.TEST_DIRS) or (n.startswith("examples/") and extra_test(n)))
              and "e2e" not in Path(n).parts and (REPO / n).is_file()}
     if any(n.startswith("scripts/") or "/" not in n or Path(n).name == "conftest.py" for n in changed):
         names.update(("tests/test_install_edits_refused.py", "tests/test_script_stream_errors_gate.py"))
@@ -1281,15 +1289,13 @@ def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
                     missing.add(name)
                 changed_tests[name] = "Tests + " + " + ".join(jobs)
                 continue
-        elif is_test_file(name, ("examples", *PACKAGES)):
-            if name in local:
+        elif extra_test(name):
+            if name.startswith("examples/") and name in local:
                 changed_tests[name] = "local only"
             else:
                 missing.add(name)
             continue
         else:
-            if path.suffix == ".py" and (path.name.startswith("test_") or path.name.endswith("_test.py")):
-                missing.add(name)
             continue
         changed_tests[name] = "Tests"
     missing.update(required - units)
