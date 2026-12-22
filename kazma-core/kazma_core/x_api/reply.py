@@ -1778,7 +1778,7 @@ store stores shop shops branch branches outlet outlets website address location
 _TIME = frozenset("""
 hours hour today tomorrow tonight
 friday saturday sunday monday tuesday wednesday thursday
-اليوم بكرة بكرا الليلة
+اليوم بكرة بكره بكرا الليلة الليله
 """.split())
 _TIME_STEMS = ("ساعات", "دوام")
 _PRICE = frozenset("""
