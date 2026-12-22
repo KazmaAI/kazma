@@ -26,6 +26,7 @@ import re
 import subprocess
 import sys
 import textwrap
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -649,3 +650,64 @@ def test_the_parts_run_every_marked_test_once_and_a_failure_fails(tmp_path, monk
     code, problems = suite.run_split({str(file): 3}, "postgres", tmp_path)
     assert code == 1 and problems == []
     assert sorted((tmp_path / "ran").read_text().split()) == [str(n) for n in range(7)]
+
+
+# ── the server's roles: changed only when no split process runs ───────────
+
+_CHANGES_A_SHARED_ROLE = re.compile(r"\b(?:DROP|ALTER) ROLE (?:IF EXISTS )?(?:kazma_app|kazma_space|\{ROLE\})(?![a-z_])")
+
+
+def _changes_a_shared_role(source: str) -> bool:
+    return bool(_CHANGES_A_SHARED_ROLE.search(source))
+
+
+def test_every_file_that_changes_the_servers_roles_runs_after_the_split():
+    suite = _suite()
+    changing = {f.relative_to(REPO).as_posix() for f in suite.marked_files()
+                if _changes_a_shared_role(f.read_text(encoding="utf-8"))}
+    assert changing == set(suite.AFTER_SPLIT)
+    named = {node.split("::")[0] for node in suite.MUST_RUN["postgres"]}
+    # The named tests are read from the main process's report only.
+    assert not set(suite.AFTER_SPLIT) & (named | set(suite.SPLIT))
+
+
+def test_control_a_change_of_a_shared_role_is_seen():
+    for line in ('"DROP ROLE IF EXISTS kazma_space"', '"ALTER ROLE kazma_app NOCREATEDB"',
+                 'f"DROP ROLE IF EXISTS {ROLE}"', '"ALTER ROLE kazma_space RENAME TO kazma_space_away"'):
+        assert _changes_a_shared_role(line), line
+    for line in ('"DROP OWNED BY kazma_space"', '"DROP ROLE kazma_reassign_probe"', '"DROP ROLE kazma_app_other"'):
+        assert not _changes_a_shared_role(line), line
+
+
+@pytest.mark.parametrize("failing", ["", "main", "split", "after"])
+def test_the_role_files_run_once_the_split_has_ended_and_every_failure_fails(failing, monkeypatch, tmp_path):
+    suite = _suite()
+    names = ["tests/test_main.py", "tests/test_long.py", "tests/test_roles.py"]
+    monkeypatch.setattr(suite, "marked_files", lambda marker: [suite.ROOT / n for n in names])
+    monkeypatch.setattr(suite, "SPLIT", {names[1]: 3})
+    monkeypatch.setattr(suite, "AFTER_SPLIT", (names[2],))
+    monkeypatch.setitem(suite.MUST_RUN, "postgres", ())
+    main_ran, order = threading.Event(), []
+
+    def split(files, marker, tmp):
+        assert main_ran.wait(30)  # the split outlasts the main process
+        order.append(sorted(files))
+        return int(failing == "split"), []
+
+    def call(cmd, cwd):
+        ran = [part for part in cmd if part in names]
+        order.append(ran)
+        report = next((part.split("=", 1)[1] for part in cmd if part.startswith("--junitxml=")), "")
+        if report:
+            Path(report).write_text("<testsuites/>", encoding="utf-8")
+            main_ran.set()
+        return int(failing == ("main" if ran == [names[0]] else "after"))
+
+    monkeypatch.setattr(suite, "run_split", split)
+    monkeypatch.setattr(suite.subprocess, "call", call)
+    assert suite.main([]) == int(bool(failing))
+    assert order == [[names[0]], [names[1]], [names[2]]]
+    # A run the caller narrowed is one process, with every file.
+    order.clear()
+    suite.main(["-k", "x"])
+    assert [names[0], names[1], names[2]] in [sorted(o, key=names.index) for o in order]

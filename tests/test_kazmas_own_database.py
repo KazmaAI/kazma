@@ -449,6 +449,8 @@ READS_ITS_ADDRESS = {
         "the user and database name to sign in with inside Kazma's container",
     "kazma-cli/kazma_cli/setup.py::_setup_postgres":
         "setup writes the new address into .env only when the one there differs",
+    "scripts/postgres_suite.py::_own_database":
+        "the test server's address, to name a new throwaway database on it",
 }
 
 
