@@ -361,6 +361,8 @@ MOVE_RULES: dict[tuple[str, str], MoveRule] = {
     ("documents.db", "document_audit_gc_control"): _out("the audit prune's own switch"),
     ("documents.db", "document_intake_mutex"): _out("the intake admission's lock row"),
     ("sandbox_emails.db", "messages"): _moves(),
+    # Undo copies name files by the old machine's absolute path.
+    ("file_checkpoints.db", "file_checkpoints"): _out("undo copies, by the old install's file paths"),
 }
 
 

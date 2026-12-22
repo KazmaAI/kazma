@@ -307,6 +307,26 @@ def _nearby_tests(paths: list[str]) -> list[str]:
     return found
 
 
+#: The patches are applied, their tests were not run (:func:`_tests_refused_here`).
+_TESTS_NOT_RUN = (
+    "verify=skipped: the tests beside these files were not run. Running a project's tests on the "
+    "machine is not available in this space. Tell the user the change is untested."
+)
+
+
+def _tests_refused_here() -> bool:
+    """Whether the bound work may not run a workspace's tests on the machine.
+
+    The test run is the workspace's own code, which this space's tool must
+    not start where ``run_unit_tests`` may not (Spaces: members' code runs
+    only in a container). That tool's rule is the one answer; without Spaces
+    it refuses nothing. Blocking: a caller on the event loop uses a thread.
+    """
+    from kazma_core.spaces.tools import tool_refusal
+
+    return tool_refusal("run_unit_tests") is not None
+
+
 def _run_pytest(test_files: list[str], cwd: Path) -> str:
     import subprocess
     import tempfile
@@ -361,7 +381,8 @@ async def file_apply_patch_set(
     """Apply several surgical edits under one HITL card. Rolls back on failure.
 
     When ``verify`` is true (default), runs nearby pytest files after a
-    successful apply so the coding loop is apply → tests, not a plan note.
+    successful apply so the coding loop is apply → tests, not a plan note --
+    where ``run_unit_tests`` may run (:func:`_tests_refused_here`).
     Test failure does **not** restore the checkpoint — the model must patch again.
     """
     # *path*: the file of every patch that names none. The model passed one
@@ -417,6 +438,8 @@ async def file_apply_patch_set(
 
     from kazma_core.workspace.binding import resolve_active_root
 
+    if await asyncio.to_thread(_tests_refused_here):
+        return summary + "\n" + _TESTS_NOT_RUN
     cwd = await asyncio.to_thread(resolve_active_root)
     result = await asyncio.to_thread(_run_pytest, tests, cwd)
     return summary + "\n" + result

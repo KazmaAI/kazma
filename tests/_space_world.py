@@ -66,6 +66,7 @@ def _make_kept_stores() -> list[str]:
     whose rows are still a space's, each made by its own code: the X post
     ledger and API record (found by their space column), the chat apps'
     inbox, outbox and buttons (found by the space's chats, 2026-12)."""
+    from kazma_core.ide.file_checkpoints import FileCheckpointStore
     from kazma_core.x_api.audit import XAuditLog
     from kazma_core.x_api.ledger import XPostLedger
     from kazma_gateway.adapters import callback_store
@@ -79,7 +80,8 @@ def _make_kept_stores() -> list[str]:
     read_only_mode._inbox().close()
     with closing(sqlite3.connect(str(data / "callbacks.db"))) as conn:
         callback_store._ensure_schema(conn)
-    return ["x_posts.db", "x_audit.db", "chat_outbox.db", "chat_inbox.db", "callbacks.db"]
+    FileCheckpointStore(data / "file_checkpoints.db")
+    return ["x_posts.db", "x_audit.db", "chat_outbox.db", "chat_inbox.db", "callbacks.db", "file_checkpoints.db"]
 
 
 def group_of(space: str) -> str:
@@ -151,6 +153,10 @@ def _plant_table(conn: sqlite3.Connection, store: str, table: str, rule: space_d
             row["platform"], chat = group.split(":", 1)
             row["context"] = json.dumps({"chat_id": chat, "w": word})
             row["sender_id"] = "telegram:1"
+    elif rule.how == "folder":
+        from kazma_core.spaces import files as space_files
+
+        row[rule.column] = str(space_files.space_dir(space) / "files")
     if table in ("checkpoints", "writes"):
         row["type"] = "bytes"  # how LangGraph says a value is kept as it is
     if table in _PARENTS:

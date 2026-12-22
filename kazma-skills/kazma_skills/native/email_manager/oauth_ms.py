@@ -46,12 +46,15 @@ MAX_PENDING = 32
 
 def _keep_pending(device_code: str, meta: dict[str, Any]) -> None:
     """Keep *meta* for *device_code*: expired flows dropped first, then the
-    ones closest to expiry while :data:`MAX_PENDING` are held."""
+    ones closest to expiry while :data:`MAX_PENDING` are held, of the person
+    who has the most (``oauth_attempts.drop_one``)."""
+    from kazma_core.security.oauth_attempts import drop_one
+
     now = time.time()
     for code in [c for c, m in _pending.items() if float(m.get("expires_at") or 0) <= now]:
         _pending.pop(code, None)
     while len(_pending) >= MAX_PENDING:
-        _pending.pop(min(_pending, key=lambda c: float(_pending[c].get("expires_at") or 0)))
+        drop_one(_pending, "expires_at")
     _pending[device_code] = meta
 
 

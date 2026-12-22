@@ -956,8 +956,10 @@ SPACE_RULES: dict[str, SpaceRule] = {
     # ── caches and per-machine state ───────────────────────────────────
     "semantic_cache.db": _retired(),
     "security_scan.db": _retired(),
+    # Whose an undo copy is, its folder says: one of a space's own folder is
+    # the space's (space_data), any other is of the machine's files.
     "file_checkpoints.db": SpaceRule(
-        "host", why="undo copies of the host's files, by absolute path", today="whole"),
+        "row", content={"file_checkpoints": ("files_json",)}, today="apart"),
     "callbacks.db": SpaceRule(
         "row",
         why="button tokens and the ids they stand for, no words; a button belongs to its chat, "
@@ -985,7 +987,8 @@ SPACE_RULES: dict[str, SpaceRule] = {
     "checkpoints_*.db": SpaceRule(
         "row", why="a file per tenant today", content=_CHECKPOINT_CONTENT, today="apart"),
     "code-index/*.db": SpaceRule(
-        "host", why="an index of a host workspace's files", today="whole"),
+        "host", why="an index of a workspace's files; a space's own folder's goes with its erase "
+                    "(space_data._erase_code_indexes)", today="whole"),
     "chat_sessions_test_*.db": SpaceRule(
         "row", why="test mode's transcript stores, with chat_sessions.db's table",
         content=_CHAT_CONTENT, today="apart"),
