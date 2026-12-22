@@ -168,6 +168,32 @@ def test_attempts_are_bounded_the_one_closest_to_expiry_goes_first() -> None:
     assert take(states[-1], bound_state=states[-1], providers=("github",))
 
 
+def _drop_the_oldest_of_all(pending, ends):
+    """The rule before 2026-12."""
+    pending.pop(min(pending, key=lambda key: float(pending[key].get(ends) or 0)))
+
+
+@pytest.mark.parametrize("control", [False, True])
+def test_starting_many_ends_nobody_elses_sign_in(control, monkeypatch) -> None:
+    from kazma_core.spaces.scope import bind_scope
+
+    if control:
+        monkeypatch.setattr(oauth_attempts, "drop_one", _drop_the_oldest_of_all)
+    get_config_store().set(PENDING_KEY, {}, category="auth")
+    with bind_scope("se0a5e00000a0", "ada"):
+        first = begin("gmail", redirect_uri="https://k.test/cb")
+    with bind_scope("se0a5e00000b0", "bob"):
+        many = [begin("gmail", redirect_uri="https://k.test/cb") for _ in range(MAX_PENDING + 3)]
+    kept = [entry["asker"] for entry in _pending().values()]
+    assert len(kept) == MAX_PENDING
+    assert kept.count("ada") == (0 if control else 1)
+    if not control:
+        assert take(first, bound_state=first, providers=("gmail",))["asker"] == "ada"
+        with pytest.raises(AttemptRefused):  # bob's own oldest went
+            take(many[0], bound_state=many[0], providers=("gmail",))
+        assert take(many[-1], bound_state=many[-1], providers=("gmail",))["asker"] == "bob"
+
+
 def test_the_record_is_runtime_state_never_restored() -> None:
     from kazma_core.settings_restore import RUNTIME, classify
 

@@ -226,6 +226,15 @@ def test_the_flows_kept_are_bounded(microsoft) -> None:
     assert "dc-1" not in oauth_ms._pending  # the oldest went first
 
 
+def test_starting_many_ends_nobody_elses_flow(microsoft) -> None:
+    oauth_ms = microsoft["module"]
+    first = _start(SPACE_A, PERSON)
+    for _ in range(oauth_ms.MAX_PENDING + 3):
+        _start(SPACE_B, "someone-else")
+    assert len(oauth_ms._pending) == oauth_ms.MAX_PENDING
+    assert first in oauth_ms._pending
+
+
 def test_an_expired_flow_is_dropped_at_the_next_start(microsoft) -> None:
     oauth_ms = microsoft["module"]
     first = _start(SPACE_A, PERSON)

@@ -13,7 +13,8 @@ every provider takes now:
   provider and what its callback needs (the redirect URI, an account name,
   the calendar purpose, the page to come back to);
 * kept :data:`TTL_S` (ten minutes), at most :data:`MAX_PENDING` at once -- past
-  that the one closest to expiry goes first;
+  that the one closest to expiry goes first, of the person who has the most
+  (:func:`drop_one`), so nobody ends another person's sign-in by starting many;
 * bound to the browser that started it: the start route sets a cookie named
   for the attempt (:func:`binding_cookie_name`) whose value is the state,
   sent to the callback's path only. :func:`take` refuses a state the browser
@@ -32,6 +33,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import time
+from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urlsplit
@@ -48,6 +50,7 @@ __all__ = [
     "begin",
     "binding_cookie_name",
     "binding_cookie_path",
+    "drop_one",
     "safe_return_path",
     "take",
 ]
@@ -119,6 +122,16 @@ def _live(curr: Any, now: float) -> dict[str, dict[str, Any]]:
     return live
 
 
+def drop_one(pending: dict[str, dict[str, Any]], ends: str) -> None:
+    """Make room in *pending* (its values name their ``asker``): of the person
+    with the most sign-ins in progress, the one closest to expiry (*ends* is
+    the field that says when) goes. For one person, or with no person named,
+    that is the oldest of all."""
+    held = Counter(str(entry.get("asker") or "") for entry in pending.values())
+    pending.pop(min(pending, key=lambda key: (
+        -held[str(pending[key].get("asker") or "")], float(pending[key].get(ends) or 0))))
+
+
 def begin(provider: str, **data: str) -> str:
     """Record a sign-in in progress and return its state.
 
@@ -148,7 +161,7 @@ def begin(provider: str, **data: str) -> str:
         now = time.time()
         pending = _live(curr, now)
         while len(pending) >= MAX_PENDING:
-            pending.pop(min(pending, key=lambda k: float(pending[k].get("exp") or 0)))
+            drop_one(pending, "exp")
         pending[_state_id(state)] = {"provider": provider, "exp": now + TTL_S, **clean}
         return pending
 
