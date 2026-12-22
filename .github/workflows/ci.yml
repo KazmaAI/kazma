@@ -479,14 +479,14 @@ jobs:
   postgres:
     needs: [plan]
     if: fromJSON(needs.plan.outputs.selection).jobs['postgres']
-    # The suite plain, and again with the second lock armed, each on its own
-    # runner: one after the other they took 16 to 23 minutes. Branch
-    # protection requires `Tests (Postgres backend)`, the job after this one.
-    name: Postgres, ${{ matrix.lock }}
+    # Each pair gets a fresh service. The document workers never share
+    # server-wide roles with store tests. The aggregate requires all four.
+    name: Postgres, ${{ matrix.lock }}, ${{ matrix.lane }}
     strategy:
       fail-fast: false
       matrix:
         lock: [unarmed, armed]
+        lane: [stores, documents]
     runs-on: ubuntu-latest
     # Every other job pins KAZMA_DB_BACKEND=sqlite, so until this job existed
     # the entire Postgres tier ran in NO ci job at all: repository_pg.py
@@ -578,7 +578,7 @@ jobs:
         # opt in test by test instead of all or nothing, which is how the
         # Postgres-safe tests in the four rejected files above got in.
         # tests/test_postgres_suite.py keeps this step on the script.
-        run: python scripts/postgres_suite.py
+        run: python scripts/postgres_suite.py --lane "${{ matrix.lane }}"
         env:
           KAZMA_DB_BACKEND: postgres
           KAZMA_DATABASE_URL: postgresql://kazma:kazma@localhost:5432/kazma_test
@@ -598,7 +598,7 @@ jobs:
         # arming would report the unarmed run's count. It runs on its own
         # runner, so one run's failure does not hide the other's.
         if: matrix.lock == 'armed'
-        run: python scripts/postgres_suite.py
+        run: python scripts/postgres_suite.py --lane "${{ matrix.lane }}"
         env:
           KAZMA_DB_BACKEND: postgres
           KAZMA_DATABASE_URL: postgresql://kazma:kazma@localhost:5432/kazma_armed
@@ -607,14 +607,14 @@ jobs:
 
   postgres-passed:
     # The check branch protection requires, by the name it always had. It
-    # passes when both runs passed, or when the plan itself left Postgres out.
+    # passes when all four runs passed, or when the plan itself left Postgres out.
     name: Tests (Postgres backend)
     needs: [plan, postgres]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Both runs passed, or the plan needs neither (GATE)
+      - name: All four runs passed, or the plan needs none (GATE)
         env:
           WANTED: ${{ fromJSON(needs.plan.outputs.selection || '{}').jobs.postgres }}
           PLAN: ${{ needs.plan.result }}

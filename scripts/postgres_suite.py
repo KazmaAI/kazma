@@ -105,9 +105,9 @@ SET_MUST_RUN: dict[str, tuple[str, ...]] = {
 }
 
 
-#: Files too long for one process, and how many share each. Their tests run
-#: beside the rest of the suite, on the same runner, each process on a database
-#: of its own. The failure matrix took 36 of the unarmed run's 51 minutes and
+#: Files too long for one process, and how many share each. CI reserves a
+#: separate server for them, with a database per process. The combined local
+#: run shares a server. The failure matrix took 36 of the unarmed run's 51 minutes and
 #: 53 of the armed run's 72 (2026-12-21); a file belongs here only when its
 #: tests hold no server-wide state.
 SPLIT: dict[str, int] = {"tests/test_document_failure_matrix.py": 3}
@@ -128,6 +128,43 @@ AFTER_SPLIT: tuple[str, ...] = (
 )
 _PART_ENV = "KAZMA_PG_SUITE_PART"
 
+# Rounded seconds from the armed run of #314, job 157747507321.
+# The fifteen longest cells dominate the wall time. Distribute the rest
+# evenly until their timings are available from the per-part summary.
+CELL_SECONDS = {
+    "upgrade-data": 221, "restore_replace-streams": 206, "restore_empty-changes": 178,
+    "restore-streams": 166, "backup-changes": 123, "restore_replace-changes": 215,
+    "backup-looks": 213, "restore_empty-data": 183, "restore-changes": 181,
+    "restore_empty-looks": 154, "restore_replace-data": 217, "restore-data": 191,
+    "restore_replace-looks": 174, "restore_empty-streams": 166, "restore-looks": 149,
+}
+_executed: list[str] = []
+_seconds: dict[str, float] = {}
+
+
+def partition(names: list[str], count: int, weights: dict[str, int]) -> list[list[str]]:
+    parts: list[list[str]] = [[] for _ in range(count)]
+    totals = [0] * count
+    for name in sorted(names, key=lambda n: (-weights.get(n, 12), n)):
+        i = totals.index(min(totals))
+        parts[i].append(name)
+        totals[i] += weights.get(name, 12)
+    return parts
+
+
+def pytest_runtest_logreport(report: Any) -> None:
+    if report.when == "call" and not report.skipped and not hasattr(report, "wasxfail"):
+        _executed.append(report.nodeid)
+        _seconds[report.nodeid] = round(report.duration, 2)
+
+
+def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
+    told = os.environ.get(_PART_ENV)
+    if told and (path := Path(json.loads(told)["record"])).is_file():
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record.update(executed=_executed, seconds=_seconds)
+        path.write_text(json.dumps(record), encoding="utf-8")
+
 
 @pytest.hookimpl(trylast=True)  # after ``-m`` has chosen
 def pytest_collection_modifyitems(config: Any, items: list) -> None:
@@ -138,9 +175,11 @@ def pytest_collection_modifyitems(config: Any, items: list) -> None:
         return
     part = json.loads(told)
     names = [item.nodeid for item in items]
-    mine = [item for i, item in enumerate(items) if i % part["of"] == part["index"]]
+    weights = {n: CELL_SECONDS.get(n.rpartition("[")[2].removesuffix("]"), 12) for n in names}
+    selected = set(partition(names, part["of"], weights)[part["index"]])
+    mine = [item for item in items if item.nodeid in selected]
     Path(part["record"]).write_text(json.dumps({"all": names, "mine": [item.nodeid for item in mine]}), encoding="utf-8")
-    config.hook.pytest_deselected(items=[item for i, item in enumerate(items) if i % part["of"] != part["index"]])
+    config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in selected])
     items[:] = mine
 
 
@@ -151,6 +190,10 @@ def split_problems(name: str, records: list[dict | None]) -> list[str]:
     whole = records[0]["all"]
     if not whole or any(record["all"] != whole for record in records):
         return [f"{name}: the parts did not collect the same tests"]
+    if len(set(whole)) != len(whole) or any(
+        not r["mine"] or sorted(r.get("executed", [])) != sorted(r["mine"]) for r in records
+    ):
+        return [f"{name}: missing, skipped or duplicate execution in a part"]
     if sorted(test for record in records for test in record["mine"]) != sorted(whole):
         return [f"{name}: the parts do not hold every test exactly once"]
     return []
@@ -200,6 +243,9 @@ def run_split(names: dict[str, int], marker: str, tmp: Path) -> tuple[int, list[
     jobs = [(name, i, of) for name, of in names.items() for i in range(of)]
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs) or 1) as pool:
         done = list(pool.map(lambda job: _run_part(*job, marker, tmp), jobs))
+    for (name, index, _), (_, record) in zip(jobs, done, strict=True):
+        if record:
+            print(f"[postgres-suite] {name} part {index + 1} call seconds: {json.dumps(record.get('seconds', {}))}")
     problems = [line for name in names
                 for line in split_problems(name, [r for (n, _, _), (_, r) in zip(jobs, done, strict=True) if n == name])]
     return next((code for code, _ in done if code), 0), problems
@@ -291,12 +337,15 @@ def named_problems(junit_xml: str, named: tuple[str, ...]) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser.add_argument("--lane", choices=("stores", "documents"), help="CI server assignment, default runs both")
     parser.add_argument("--list", action="store_true", help="print the marked files and exit")
     parser.add_argument("--marker", choices=MARKERS, default=MARKER,
                         help="which job: postgres (a plain Postgres) or pgvector")
     parser.add_argument("--set", choices=sorted(SETS), default="",
                         help="run these whole files instead of a marker's (SETS)")
     args, passthrough = parser.parse_known_args(argv)
+    if args.lane and (args.marker != MARKER or args.set or args.list or passthrough):
+        parser.error("an isolated lane must run its complete Postgres selection")
     if args.set:
         return _run_set(args.set, passthrough)
     files = marked_files(marker=args.marker)
@@ -312,15 +361,22 @@ def main(argv: list[str] | None = None) -> int:
         # A run narrowed by the caller (``-k``, a node id) is left whole.
         names = {f.relative_to(ROOT).as_posix() for f in files}
         split = {n: of for n, of in SPLIT.items() if n in names} if not passthrough else {}
+        if args.lane and (not split or set(split) != set(SPLIT) or not names.difference(split)):
+            raise ValueError("both lanes require a complete, nonempty inventory")
+        if args.lane == "documents":
+            code, problems = run_split(split, MARKER, Path(tmp))
+            for line in problems:
+                print(f"[postgres-suite] {line}", flush=True)
+            return code or int(bool(problems))
         after = [n for n in AFTER_SPLIT if n in names] if split else []
         cmd = [sys.executable, "-P", "-m", "pytest", "-q", "--timeout=300", "-m", args.marker, "-rs",
                f"--junitxml={report}", *passthrough, *sorted(names - set(split) - set(after))]
         print(f"[postgres-suite] {len(files)} files carry the {args.marker} marker", flush=True)
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as beside:
-            parts = beside.submit(run_split, split, args.marker, Path(tmp))
+            parts = beside.submit(run_split, split, args.marker, Path(tmp)) if args.lane != "stores" else None
             # pytest exits 5 when the marker selects nothing: that fails the job too.
             code = subprocess.call(cmd, cwd=str(ROOT))
-            split_code, problems = parts.result()
+            split_code, problems = parts.result() if parts else (0, [])
         code = code or split_code
         if after:
             print(f"[postgres-suite] {len(after)} files that change the server's roles, now nothing runs beside them",

@@ -68,7 +68,7 @@ def test_the_ci_job_runs_the_marked_suite():
     assert 'KAZMA_TEST_ALLOW_REAL_DB: "1"' in job, "without it conftest pins SQLite"
 
 
-SUITE = "python scripts/postgres_suite.py"
+SUITE = 'python scripts/postgres_suite.py --lane "${{ matrix.lane }}"'
 
 
 #: What the armed run sets apart from the unarmed one: its database and the lock.
@@ -91,8 +91,8 @@ def armed_run_problems(job: dict) -> list[str]:
     armed = [s for s in runs if str((s.get("env") or {}).get("KAZMA_TEST_SECOND_LOCK") or "").lower() == "armed"]
     problems = [] if plain else ["the suite does not run unarmed"]
     strategy = job.get("strategy") or {}
-    if strategy.get("matrix") != {"lock": ["unarmed", "armed"]}:
-        problems.append("the job is not one runner unarmed and one armed")
+    if strategy.get("matrix") != {"lock": ["unarmed", "armed"], "lane": ["stores", "documents"]}:
+        problems.append("each lock needs separate store and document servers")
     if strategy.get("fail-fast") is not False:
         problems.append("one run's failure ends the other")
     if job.get("continue-on-error") or any(s.get("continue-on-error") for s in steps):
@@ -130,7 +130,12 @@ def _ci_postgres_job() -> dict:
 
 
 def test_the_ci_job_runs_the_suite_armed_too():
-    assert armed_run_problems(_ci_postgres_job()) == []
+    job = _ci_postgres_job()
+    assert armed_run_problems(job) == []
+    assert "postgres" in job["services"]
+    assert "${{ matrix.lane }}" in job["name"]
+    job["strategy"]["matrix"]["lane"].remove("documents")
+    assert "each lock needs separate store and document servers" in armed_run_problems(job)
 
 
 def test_control_each_armed_run_rule_finds_what_it_is_for():
@@ -165,7 +170,7 @@ def test_control_each_armed_run_rule_finds_what_it_is_for():
         assert armed_run_problems(_changed(plain, **{"if": wrong})) == ["the unarmed run is not its runner's"]
     matrix = job["strategy"]["matrix"]
     assert armed_run_problems({**job, "strategy": {"fail-fast": False, "matrix": {"lock": ["unarmed"]}}}) == [
-        "the job is not one runner unarmed and one armed"]
+        "each lock needs separate store and document servers"]
     assert armed_run_problems({**job, "strategy": {"matrix": matrix}}) == ["one run's failure ends the other"]
     assert armed_run_problems({**job, "continue-on-error": True}) == ["a failure is let through"]
     assert armed_run_problems(_changed(plain, **{"continue-on-error": True})) == ["a failure is let through"]
@@ -630,29 +635,81 @@ def test_a_split_file_is_marked_and_holds_no_named_test():
 def test_control_a_split_that_loses_or_repeats_a_test_is_found():
     suite = _suite()
     whole = ["a", "b", "c"]
-    good = [{"all": whole, "mine": ["a", "c"]}, {"all": whole, "mine": ["b"]}]
+    good = [{"all": whole, "mine": ["a", "c"], "executed": ["a", "c"]},
+            {"all": whole, "mine": ["b"], "executed": ["b"]}]
     assert suite.split_problems("f", good) == []
-    lost = [good[0], {"all": whole, "mine": []}]
-    twice = [good[0], {"all": whole, "mine": ["b", "c"]}]
+    lost = [{"all": whole, "mine": ["a"], "executed": ["a"]}, good[1]]
+    twice = [good[0], {"all": whole, "mine": ["b", "c"], "executed": ["b", "c"]}]
     differ = [good[0], {"all": ["a", "b"], "mine": ["b"]}]
     empty = [{"all": [], "mine": []}] * 2
     for records in (lost, twice, differ, empty, [good[0], None]):
         assert suite.split_problems("f", records), records
 
 
-def test_the_parts_run_every_marked_test_once_and_a_failure_fails(tmp_path, monkeypatch):
+def test_weighted_assignment_is_deterministic_complete_and_balances_slow_cases():
+    suite = _suite()
+    names = ["heavy", "light", "other", "tiny"]
+    parts = suite.partition(names, 2, {"heavy": 90, "other": 85, "light": 5, "tiny": 1})
+    assert parts == [["heavy", "tiny"], ["other", "light"]]
+    assert parts == suite.partition(names[::-1], 2, {"heavy": 90, "other": 85, "light": 5, "tiny": 1})
+
+
+def test_missing_execution_is_not_covered_by_collection():
+    suite = _suite()
+    good = {"all": ["a", "b"], "mine": ["a", "b"], "executed": ["a", "b"]}
+    assert not suite.split_problems("f", [good])
+    for executed in ([], ["a"], ["a", "a"], ["a", "b", "b"]):
+        assert suite.split_problems("f", [{**good, "executed": executed}])
+
+
+def test_ci_lanes_are_disjoint_and_exhaustive_and_cannot_be_filtered(monkeypatch, tmp_path):
+    suite = _suite()
+    names = ["tests/test_main.py", "tests/test_long.py", "tests/test_roles.py"]
+    monkeypatch.setattr(suite, "marked_files", lambda marker: [suite.ROOT / n for n in names])
+    monkeypatch.setattr(suite, "SPLIT", {names[1]: 3})
+    monkeypatch.setattr(suite, "AFTER_SPLIT", (names[2],))
+    monkeypatch.setitem(suite.MUST_RUN, "postgres", ())
+    ran = []
+
+    def run(cmd, cwd):
+        ran.extend(n for n in cmd if n in names)
+        for arg in cmd:
+            if arg.startswith("--junitxml="):
+                Path(arg.split("=", 1)[1]).write_text("<testsuites/>")
+        return 0
+
+    monkeypatch.setattr(suite.subprocess, "call", run)
+    monkeypatch.setattr(suite, "run_split", lambda files, *_: (ran.extend(files) or 0, []))
+    assert suite.main(["--lane", "stores"]) == 0
+    assert ran == [names[0], names[2]]
+    assert suite.main(["--lane", "documents"]) == 0
+    assert sorted(ran) == sorted(names)
+    with pytest.raises(SystemExit):
+        suite.main(["--lane", "documents", "-k", "nothing"])
+    monkeypatch.setattr(suite, "run_split", lambda *_: (0, ["a missing case"]))
+    assert suite.main(["--lane", "documents"]) != 0
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_the_parts_run_every_marked_test_once_and_a_failure_fails(tmp_path, monkeypatch, skip):
     suite = _suite()
     monkeypatch.delenv("KAZMA_DATABASE_URL", raising=False)
+    # Bound collection to this fixture. Other checkouts create and remove
+    # their own test directories under the same Windows temp root.
+    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = postgres\n", encoding="utf-8")
     file = tmp_path / "test_long.py"
     file.write_text(
         "import pathlib\nimport pytest\n"
         "@pytest.mark.postgres\n@pytest.mark.parametrize('n', range(7))\n"
         "def test_n(n):\n"
         "    with (pathlib.Path(__file__).parent / 'ran').open('a') as f:\n        f.write(f'{n}\\n')\n"
-        "    assert n != 5\n"
+        + ("    if n == 5: pytest.skip('missing case')\n" if skip else "    assert n != 5\n") +
         "def test_unmarked():\n    raise AssertionError('not chosen by the marker')\n", encoding="utf-8")
     code, problems = suite.run_split({str(file): 3}, "postgres", tmp_path)
-    assert code == 1 and problems == []
+    if skip:
+        assert code == 0 and len(problems) == 1 and "skipped" in problems[0]
+    else:
+        assert code == 1 and problems == []
     assert sorted((tmp_path / "ran").read_text().split()) == [str(n) for n in range(7)]
 
 
