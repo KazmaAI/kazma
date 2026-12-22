@@ -41,7 +41,9 @@ _PERCENT = {"بالميه", "بالمايه", "percent"}
 #: Said after a year: "1961 was a good year".
 _YEAR_BEFORE = {"was", "saw", "year", "كان", "كانت", "عام", "عاما", "سنه"}
 #: Money itself: "نص ريال", "دينارين" and "a few dinars" hold no number word.
-_MONEY_AR = ("دولار", "ريال", "دينار", "دنانير", "درهم", "دراهم", "جنيه", "ليره", "يورو", "فلس")
+_MONEY_AR = ("دولار", "ريال", "دينار", "دنانير", "درهم", "دراهم", "جنيه", "ليره", "يورو")
+#: Whole words: "فلسطين" and "فلسفة" begin with the same letters.
+_FILS_AR = {"فلس", "فلسا", "فلسين", "فلوس"}
 _MONEY_EN = {word + end for word in ("dollar", "dinar", "riyal", "rial", "dirham", "euro", "buck", "cent", "fils")
              for end in ("", "s")}
 _TOKEN = re.compile(r"\d+|[^\W\d_]+")
@@ -181,6 +183,8 @@ def money(text: str) -> set[str]:
         if word in _MONEY_EN:
             found.add(word.removesuffix("s"))
         found |= {kind for kind in _MONEY_AR if kind in word}
+        if word.removeprefix("ال") in _FILS_AR:
+            found.add("فلس")
     return found
 
 

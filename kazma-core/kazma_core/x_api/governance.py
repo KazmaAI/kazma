@@ -325,6 +325,8 @@ _WORDS = {
                   "لم ينجح أحد الفحوص. اقرأ السبب، ثم وافق عليها أو ارفضها أو أعد المحاولة."),
     "no_answer": ("The selected libraries hold no answer to this. Change the draft, then approve it.",
                   "لا تحتوي المكتبات المحددة على جواب لهذا. عدّل المسودة ثم وافق عليها."),
+    "unproven": ("The notes do not confirm this answer about the account. Approve it if it is true.",
+                 "لا تؤكد الملاحظات هذا الجواب عن الحساب. وافق عليه إذا كان صحيحًا."),
     "source_policy": ("The source policy changed. Generate and review a fresh draft.",
                   "تغيّرت سياسة المصادر. أنشئ مسودة جديدة وراجعها."),
     "source_access": ("A reviewed source is no longer accessible. Check the approved references.",

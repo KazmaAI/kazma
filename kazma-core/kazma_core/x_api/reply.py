@@ -1178,13 +1178,13 @@ def _asks_price_or_hours(question: str) -> bool:
     if any(word == "كم" and not how_many & set(spoken[at + 1:at + 2]) for at, word in enumerate(spoken)):
         return True
     return bool(words & {"price", "cost", "costs", "fee", "fees", "discount", "بكم", "بكام", "خصم", "ثمن",
-                         "تكلفه", "تكلفة", "الدوام"}
-                or any(word.removeprefix("ال").startswith("سعر") for word in words)
+                         "تكلفه", "تكلفة", "الدوام", "دوامكم", "hours", "شكد", "اشكد", "بشكد"}
+                or any(word.removeprefix("ال").startswith(("سعر", "اسعار")) for word in words)
                 or any(f" {cue} " in phrase for cue in ("how much", "what time", "are you open", "do you open",
                                                         "do you close", "opening hours", "your hours"))
                 or " ساعات " in phrase or "الساعات" in words
                 or (words & {"when", "متي", "متى", "امتي", "امتى"}
-                    and any(word.startswith(("open", "clos", "فتح", "يفتح", "تفتح", "يغلق", "تغلق", "يسكر", "تسكر"))
+                    and any(word.startswith(("open", "clos", "فتح", "يفتح", "تفتح", "بتفتح", "بيفتح", "يغلق", "تغلق", "يسكر", "تسكر"))
                             for word in words)))
 
 
@@ -1215,6 +1215,21 @@ def _figures_were_given(draft: str, notes: str, *, question: str, told: str, nam
         return bool(stated) and stated <= numbers(quoted, ones=True) and money(draft) <= money(quoted)
     given = numbers(f"{notes}\n{name}", ones=True) | numbers(only_told(told), ones=True)
     return numbers(draft) <= given and money(draft) <= money(f"{notes}\n{only_told(told)}")
+
+
+def _unproven_answer(question: str, draft: str, notes: str, told: str) -> bool:
+    """An answer to something the account was asked that only the model judge vouches for.
+
+    Every list of price and hours words missed one more way to ask ("Is the
+    shop open today?" / "At noon."). So no word decides here: an answer with
+    no proof in the notes waits for a person. "How are you?" needs none.
+    """
+    from kazma_core.x_api.consent import _words, asks_something
+
+    said = " ".join(word for word in _words(question) if not word.startswith("@"))
+    if said in {"how are you", "how are you today", "شلونك", "شلونج", "شلونكم", "كيف حالك", "كيف حالكم"}:
+        return False
+    return (asks_something(question) or _asks_price_or_hours(told)) and not _direct_evidence(draft, notes)
 
 
 def _direct_evidence(draft: str, notes: str) -> bool:
@@ -1292,6 +1307,9 @@ async def _fitting_draft(maximum: int, *, audit: dict | None = None, speaker: Su
         if own is None or not body or body == unknown(question):
             return draft
         if await _account_supported(body, notes, question=question, name=own.target, told=told):
+            # Set once, never cleared: a later rewrite may be dropped for this one.
+            if audit is not None and _unproven_answer(question, body, notes, told):
+                audit["unproven_answer"] = True
             return draft
         if audit is not None:
             audit["facts_rewritten"] = True
@@ -2007,6 +2025,8 @@ async def _handle_summon_claimed(
     routing = routed.to_dict()
     if audit.get("identity_review"):
         mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["different_reply"])
+    if audit.get("unproven_answer") and draft not in LINES:
+        mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["unproven"])
     if await asyncio.to_thread(publications.duplicate_post, draft, summon_id):
         mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["duplicate_reply"])
     facts = (summon_context or {}).get("recipient_facts") or {}

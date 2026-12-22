@@ -125,6 +125,14 @@ def engages(text: str, handle: str, *, reply: bool, trusted: bool = False, unres
         return False
     if trusted or not reply:
         return True
+    return asks_something(text)
+
+
+def asks_something(text: str) -> bool:
+    """A question mark, or a word that opens a question or a request."""
+    said = [word for word in _words(text) if not word.startswith("@")]
+    if not said:
+        return False
     message = " " + " ".join(said) + " "
     return ("?" in text or "؟" in text or said[0] in _ASKING_FIRST or not _ASKING.isdisjoint(said)
             or any(" " + phrase + " " in message for phrase in _ASKING_PHRASES))
