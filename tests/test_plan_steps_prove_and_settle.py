@@ -194,6 +194,17 @@ def test_continue_after_everything_left_was_settled_asks_instead(store, tmp_path
     assert bound["mode"] == "clarify"
 
 
+@pytest.mark.parametrize("word", ["continue", "كمل"])
+@pytest.mark.parametrize("reason", ["the person declined to say which account", "the person declined"])
+def test_control_the_model_s_own_reason_in_an_old_plan_settles_nothing(store, tmp_path, reason, word):
+    """Kazma wrote the declined tool's name and nothing more. A step the model
+    blocked in its own words was read as refused, and "continue" dropped it."""
+    _save_as_before(store, tmp_path, reason)
+    led = _read_again(tmp_path)
+    assert not led.steps[0].settled
+    assert tl.resolve_continuation(word, led, is_continuation=True)["next_action"] == "Send the invoice"
+
+
 @pytest.mark.parametrize("answer", ["skip", "تخطى"])
 def test_a_skipped_step_stays_settled_after_it_is_saved(store, tmp_path, answer):
     from kazma_core.agent.task_parking import _apply_effect_uncertain_answer

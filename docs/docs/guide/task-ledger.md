@@ -65,6 +65,11 @@ When your message is a short continuation ("proceed", "next", "continue",
   a single clarifying question and **all tools are removed for that
   turn** — the agent physically cannot act on a guess. A misread costs
   one question, never an action.
+- **A step waits for you → ANSWER, CONTINUE or SKIP.** When the last open
+  step needs something only you can give, the plan shows "Waiting" and stays
+  open. Your answer, or "continue" (كمّل), goes on with that step; "skip"
+  (تخطى) leaves it out. Any other message is answered and the plan still
+  waits.
 - **Topic shift → SUPERSEDE.** A detected pivot marks the old ledger
   superseded (kept for history) and a fresh one seeds automatically.
 
