@@ -328,3 +328,25 @@ def test_an_aborted_partial_answer_is_kept(store: _Store, monkeypatch: pytest.Mo
 def test_negative_control_without_the_close_the_turn_stays_open(store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
     _aborted_row(store, monkeypatch, close=False)
     assert "thread-1" in reply_sink.open_turns_snapshot(), "the watchdog's stuck-open report"
+
+
+@pytest.mark.parametrize("steer", [None, "", "steer-uid"])
+def test_an_answer_approved_after_a_restart_is_kept(store: _Store, steer: str | None) -> None:
+    """A pause, a restart, then the approval, with or without a message sent
+    under the card meanwhile: the answer reaches the chat's history. A check
+    that the saved reply and the checkpoint name the same turn dropped it when
+    a message sat under the card (review of 16 Dec)."""
+    graph = _Graph()
+    graph.snap.values["turn_uid"] = "graph-turn"
+    config = {"configurable": {"thread_id": "thread-1", "checkpoint_ns": ""}}
+
+    async def _run() -> None:
+        assert await close_turn(graph, config, session_id="sess-1", interrupted=True, streamed_text=STUB)
+        reply_sink.reset_reply_turns()
+        if steer is not None:
+            row = {"role": "user", "content": "/steer also check prices", "steer": True}
+            store.session.messages.append({**row, "turn_uid": steer} if steer else row)
+        await invoke_turn(graph, object(), config, session_id="sess-1")
+
+    asyncio.run(_run())
+    assert any(FINAL in row["content"] for row in _assistant_rows(store))
