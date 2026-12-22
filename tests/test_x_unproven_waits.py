@@ -49,6 +49,14 @@ async def _answer(shop, monkeypatch, question, draft):
     ("هل المحل مفتوح الآن؟", "بعد الظهر."),
     ("ما هي أسعار الغرف؟", "هدية."),
     ("شكد الشاي؟", "هدية."),
+    # No question mark and no asking word.
+    ("I'd like to order green tea", "It ships tomorrow."),
+    ("Send me a kilo of tea", "It ships tomorrow."),
+    ("Green tea in stock", "Yes, plenty."),
+    ("Shop in Riyadh", "It moved downtown."),
+    ("Thanks, green tea please", "It ships tomorrow."),
+    ("ابغى اطلب شاي اخضر", "يوصل بكرة."),
+    ("الشاي الأخضر متوفر", "أيوة متوفر."),
 ])
 async def test_an_answer_the_notes_do_not_confirm_is_never_posted_by_itself(shop, monkeypatch, question, draft):
     row = await _answer(shop, monkeypatch, question, draft)
@@ -69,6 +77,9 @@ async def test_the_draft_waits_as_written_and_says_why(shop, monkeypatch):
 @pytest.mark.parametrize("said,draft", [
     ("I love this place!", "Lovely to hear."),
     ("هذا المكان جميل!", "يسعدنا سماع ذلك."),
+    ("How are you?", "Very well."),
+    ("كيف حالك؟", "بخير."),
+    ("السلام عليكم", "وعليكم السلام."),
 ])
 async def test_the_control_a_kind_word_is_answered_by_itself(shop, monkeypatch, said, draft):
     row = await _answer(shop, monkeypatch, said, draft)
@@ -78,17 +89,18 @@ async def test_the_control_a_kind_word_is_answered_by_itself(shop, monkeypatch, 
 @pytest.mark.parametrize("question,draft,waits", [
     ("What do you sell?", "We sell tea.", False),
     ("How are you?", "Very well.", False),
+    ("How much is it for you", "Very well.", True),
     ("كيف حالك؟", "بخير.", False),
     ("What do you sell?", "Coffee and cake.", True),
     ("ماذا تبيعون؟", "القهوة.", True),
-    ("Lovely shop!", "Kind of you.", False),
+    ("Lovely place!", "Kind of you.", False),
 ])
 def test_what_waits(question, draft, waits):
-    assert reply._unproven_answer(question, draft, NOTES, question) is waits
+    assert reply._unproven_answer(question, draft, NOTES) is waits
 
 
 def test_palestine_and_philosophy_are_not_money():
     from kazma_core.x_api.figures import money
 
     assert money("فلسطين والفلسفة") == set()
-    assert money("خمسون فلسا") == money("الفلوس") == {"فلس"}
+    assert all(money(text) == {"فلس"} for text in ("خمسون فلسا", "الفلوس", "بالفلس", "وفلس"))

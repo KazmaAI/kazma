@@ -46,3 +46,7 @@ reason = "accelerate: loading a sharded checkpoint whose index names other paths
 [[IgnoredVulns]]
 id = "PYSEC-2026-3804"
 reason = "GHSA-4j2p-28q2-5m79 (the same advisory): Kazma never loads a sharded checkpoint"
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+reason = "pillow: a crash when ImageMath divides a crafted 32-bit picture by -1; Kazma never uses ImageMath"

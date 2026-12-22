@@ -1160,6 +1160,9 @@ def _needs_account_facts(question: str, draft: str, name: str) -> bool:
                 "نبيع", "نوفر", "نقدم", "نفتح", "نغلق", "نصنع", "خدماتنا", "منتجاتنا", "اسعارنا"}
     commercial = {"charge", "guarantee", "warranty", "guaranteed", "delivery", "shipping", "price", "cost",
                   "سعركم", "تضمنون", "ضمانكم", "التوصيل", "توصيل", "السعر", "بكم", "الشحن", "ضمان"}
+    if _only_kind_words(question, name):
+        # "How are you?" may be answered; a claim of its own still needs proof.
+        return bool(personal.intersection(words) or set(_words(name)).intersection(words))
     if "your" in asked or any(word.endswith("كم") and len(word) > 3 for word in asked):
         return True
     return bool(personal.intersection(words) or words[0] in ("i", "انا")
@@ -1217,19 +1220,35 @@ def _figures_were_given(draft: str, notes: str, *, question: str, told: str, nam
     return numbers(draft) <= given and money(draft) <= money(f"{notes}\n{only_told(told)}")
 
 
-def _unproven_answer(question: str, draft: str, notes: str, told: str) -> bool:
-    """An answer to something the account was asked that only the model judge vouches for.
+#: A post made of these words alone asks nothing and orders nothing. One other
+#: word ("green tea please") and an answer with no proof waits for a person.
+_KIND_WORDS = frozenset((
+    "hello", "hi", "hey", "there", "good", "morning", "evening", "afternoon", "night", "thanks", "thank", "you", "so",
+    "very", "much", "for", "the", "a", "your", "help", "i", "we", "love", "like", "this", "it", "is", "place", "great", "lovely",
+    "nice", "beautiful", "amazing", "wonderful", "welcome", "well", "done", "how", "are", "today",
+    "مرحبا", "اهلا", "هلا", "السلام", "عليكم", "ورحمه", "ورحمة", "الله", "وبركاته", "صباح", "مساء", "الخير", "النور", "شكرا", "جزيلا",
+    "لك", "لكم", "علي", "على", "المساعده", "المساعدة", "هذا", "المكان", "جميل", "رايع", "رائع", "جدا", "احب", "احبكم", "ممتاز",
+    "شلونك", "شلونج", "شلونكم", "كيف", "حالك", "حالكم", "اليوم", "يعطيك", "يعطيكم", "العافيه", "العافية",
+))
 
-    Every list of price and hours words missed one more way to ask ("Is the
-    shop open today?" / "At noon."). So no word decides here: an answer with
-    no proof in the notes waits for a person. "How are you?" needs none.
+
+def _only_kind_words(question: str, name: str = "") -> bool:
+    from kazma_core.x_api.consent import _words
+
+    said = [word for word in _words(question) if not word.startswith("@")]
+    # "How much is it" is made of them too.
+    return (bool(said) and _KIND_WORDS.union(_words(name)).issuperset(said)
+            and not _asks_price_or_hours(question))
+
+
+def _unproven_answer(question: str, draft: str, notes: str, name: str = "") -> bool:
+    """An answer about the account that only the model judge vouches for.
+
+    Every list of ways to ask missed one more ("Is the shop open today?",
+    "Green tea please"). So no word makes a draft wait: it waits unless its
+    notes hold it, or the post is only kind words.
     """
-    from kazma_core.x_api.consent import _words, asks_something
-
-    said = " ".join(word for word in _words(question) if not word.startswith("@"))
-    if said in {"how are you", "how are you today", "شلونك", "شلونج", "شلونكم", "كيف حالك", "كيف حالكم"}:
-        return False
-    return (asks_something(question) or _asks_price_or_hours(told)) and not _direct_evidence(draft, notes)
+    return not _direct_evidence(draft, notes) and not _only_kind_words(question, name)
 
 
 def _direct_evidence(draft: str, notes: str) -> bool:
@@ -1308,7 +1327,7 @@ async def _fitting_draft(maximum: int, *, audit: dict | None = None, speaker: Su
             return draft
         if await _account_supported(body, notes, question=question, name=own.target, told=told):
             # Set once, never cleared: a later rewrite may be dropped for this one.
-            if audit is not None and _unproven_answer(question, body, notes, told):
+            if audit is not None and _unproven_answer(question, body, notes, own.target):
                 audit["unproven_answer"] = True
             return draft
         if audit is not None:
@@ -2025,7 +2044,8 @@ async def _handle_summon_claimed(
     routing = routed.to_dict()
     if audit.get("identity_review"):
         mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["different_reply"])
-    if audit.get("unproven_answer") and draft not in LINES:
+    if (audit.get("unproven_answer") and draft not in LINES
+            and draft != unknown(summon_text or parent_text)):
         mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["unproven"])
     if await asyncio.to_thread(publications.duplicate_post, draft, summon_id):
         mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["duplicate_reply"])

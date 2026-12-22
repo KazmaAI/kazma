@@ -116,6 +116,11 @@ REVIEWED_ADVISORIES: dict[str, ReviewedAdvisory] = {
         "loading a sharded checkpoint whose index names other paths; Kazma never calls "
         "load_checkpoint_in_model or load_checkpoint_and_dispatch",
         r"load_checkpoint_in_model|load_checkpoint_and_dispatch"),
+    # 2026-12-22: 13.0.0 is the newest release and has no fix yet.
+    "GHSA-rr9w-vmjp-9cg9": ReviewedAdvisory(
+        "pillow",
+        "a crash when ImageMath divides a crafted 32-bit picture by -1; Kazma never uses ImageMath",
+        r"ImageMath"),
 }
 
 

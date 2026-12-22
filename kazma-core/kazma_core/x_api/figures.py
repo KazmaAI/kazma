@@ -183,7 +183,8 @@ def money(text: str) -> set[str]:
         if word in _MONEY_EN:
             found.add(word.removesuffix("s"))
         found |= {kind for kind in _MONEY_AR if kind in word}
-        if word.removeprefix("ال") in _FILS_AR:
+        if any(word.startswith(prefix) and word[len(prefix):] in _FILS_AR
+               for prefix in ("", "ال", "وال", "بال", "لل", "و", "ب", "ل", "ف")):
             found.add("فلس")
     return found
 
