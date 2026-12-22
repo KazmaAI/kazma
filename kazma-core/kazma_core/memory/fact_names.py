@@ -47,7 +47,8 @@ from typing import Any
 
 __all__ = ["ASKED_ALONE", "ASKED_AS_MINE", "ASKED_WITH", "KINDS", "LISTS", "NOT_ASKED_BY_WORDS", "ONE_VALUE_NAMES",
            "asked_as_mine", "asked_words", "fact_kind", "indexed_words", "kinds_asked", "kinds_said_of_the_user", "list_kind",
-           "Filing", "name_to_file", "names_one_value", "normalised_name", "plural_of_a_kind", "same_statement", "users_names",
+           "Filing", "name_to_file", "names_one_value", "normalised_name", "plural_of_a_kind", "same_statement",
+           "second_value_name", "users_names",
            "users_predicate"]
 
 #: Kazma's name -> the names a model gives the same fact about a person.
@@ -276,6 +277,20 @@ def list_kind(predicate: str) -> str | None:
     return next((kind for kind, fits in LISTS.items() if fits(words)), None)
 
 
+#: What the name of a second value begins with, told beside a fact that holds
+#: one ("I don't only work at Acme, I work at Beta": ``also_works_at``).
+_SECOND = "also_"
+
+
+def second_value_name(predicate: str) -> str:
+    """The list a value told beside the one *predicate* holds is filed under
+    (``belief_extractor._second_value``): "also_works_at", and for a
+    favourite its plural, a list already ("favorite_colors")."""
+    if predicate.startswith("favorite_"):
+        return predicate if predicate.endswith("s") else f"{predicate}s"
+    return predicate if predicate.startswith(_SECOND) else f"{_SECOND}{predicate}"
+
+
 @lru_cache(maxsize=4096)
 def fact_kind(predicate: str) -> str | None:
     """The kind of fact *predicate* names, by which it is asked
@@ -284,7 +299,7 @@ def fact_kind(predicate: str) -> str | None:
     of the few below; None when no kind fits."""
     from kazma_core.memory.predicates import _predicate_key
 
-    name = str(predicate or "")
+    name = str(predicate or "").removeprefix(_SECOND)
     if name in ASKED_WITH:
         return name
     if name.startswith("favorite_") and len(name) > len("favorite_"):
@@ -771,10 +786,11 @@ def same_statement(one: str, other: str) -> bool:
     """Whether two names of facts say one thing of a value: the same words, or
     the same kind ("has_occupation" and "current_role"; :func:`fact_kind`).
     What a reply says again is compared by this with what was forgotten, denied
-    or ended, whatever it calls it. A favourite's kind is its own words."""
+    or ended, whatever it calls it. A favourite's kind is its own words. A
+    second value's name (:func:`second_value_name`) says what the first's does."""
     from kazma_core.memory.predicates import _predicate_key
 
-    first, second = normalised_name(one), normalised_name(other)
+    first, second = (normalised_name(name).removeprefix(_SECOND) for name in (one, other))
     if first == second or (_predicate_key(first) and _predicate_key(first) == _predicate_key(second)):
         return True
     kind, other = (fact_kind(name) or _said_alike().get(_predicate_key(name)) for name in (first, second))

@@ -488,6 +488,8 @@ ONE_NAME = {
                                      "(LINK_PREDICATES); no stored fact is read by its name",
     ("belief_mutation.py", "_established_kind"): "the kind of one name's own entries, after the name is chosen",
     ("belief_mutation.py", "_mutate_functional_locked"): "the value under the name the pass settled",
+    ("belief_extractor.py", "_second_value"): "the value _mutate_functional_locked would close, under the same settled name",
+    ("fact_names.py", "second_value_name"): "the list made from a settled name, which its kind reads (fact_kind)",
     ("belief_mutation.py", "_record_earlier_statement"): "the history of that name",
     ("belief_mutation.py", "_entry_told_again"): "an entry told again under its own name",
     ("belief_mutation.py", "_mutate_set"): "a note ('noted') is Kazma's own name",

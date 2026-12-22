@@ -796,6 +796,14 @@ def _denies(text: str) -> bool:
     return denies(text)
 
 
+def _stands(told: tuple[str, str, str]) -> tuple[str, bool]:
+    """What a message leaves of a held value, and whether it denies it by name."""
+    from kazma_core.memory.denial_adds import denies_by_name, reading
+
+    text, value, new = told
+    return reading(text, value, new), denies_by_name(text, value)
+
+
 def _corrects(text: str) -> bool:
     from kazma_core.memory.event_text import corrects
 
@@ -1513,6 +1521,15 @@ PAIRS: list[Pair] = [
          "What did we talk about the school year?", "شنو تكلمنا عنه في السنة الدراسية؟", _time_asked, ()),
     Pair("a_weekday_gone_by", (M + "memory/time_words.py",),
          ("I sold it last Friday", "2026-06-05"), ("بعته الجمعة اللي فاتت", "2026-06-05"), _to_come, False),
+    Pair("an_addition_denies_nobody", (M + "memory/denial_adds.py",),
+         en=("Not only Ali came, Omar came too", "Ali", "Omar"), ar=("مو بس علي جا، عمر جا بعد", "علي", "عمر"),
+         run=_stands, expect=("adds", False)),
+    Pair("a_denial_undone", (M + "memory/denial_adds.py",),
+         en=("I didn't forget Ali", "Ali", "Omar"), ar=("ما نسيت علي", "علي", "عمر"),
+         run=_stands, expect=("unsure", False)),
+    Pair("a_denial_by_name", (M + "memory/denial_adds.py",),
+         en=("Ali hasn't come", "Ali", "Omar"), ar=("علي ما جا", "علي", "عمر"),
+         run=_stands, expect=("", True)),
     Pair("a_correction_denies", (M + "memory/event_text.py",),
          "Sorry, not Ali, I meant Omar", "عفوا، مو علي، أقصد عمر", _denies, True),
     Pair("a_day_said_by_its_weekday", (M + "memory/time_words.py",),
