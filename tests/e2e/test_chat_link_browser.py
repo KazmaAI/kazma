@@ -31,6 +31,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect, stays_hidden  # noqa: E402
 
 PASSWORD = "a-long-enough-password"
 TG_USER = 555901
@@ -171,23 +172,23 @@ def test_a_person_links_telegram_from_my_account(lang):
     name = f"dana-link-{lang}"
     with _my_account(lang, name) as seen:
         pg = seen.pg
-        assert _t("chat_links.title", lang) in seen.panel.inner_text()
+        expect(seen.panel).to_contain_text(_t("chat_links.title", lang), use_inner_text=True)
         pg.locator("#chat-links .empty-state", has_text=_t("chat_links.none", lang)).wait_for(
             state="visible", timeout=20000)
-        assert not pg.locator("[data-chat-apps-off]").is_visible()  # never shown: it is on
+        stays_hidden(pg.locator("[data-chat-apps-off]"))  # it is on
         link = pg.locator("[data-link-platform='telegram']")
         link.wait_for(state="visible", timeout=20000)
-        assert link.inner_text().strip() == _t("chat_links.link", lang, platform="Telegram")
+        expect(link).to_have_text(_t("chat_links.link", lang, platform="Telegram"), use_inner_text=True)
         with pg.expect_response(lambda r: r.url.endswith("/api/account/chat-links/code")) as issued:
             link.click()
         assert issued.value.ok, issued.value.text()
         shown = pg.locator("[data-chat-link-code]")
         shown.wait_for(state="visible", timeout=20000)
-        send = shown.inner_text().strip()
-        assert send.startswith("/link ") and len(send) == len("/link ABCD-2345"), send
-        box = pg.locator("[data-chat-link-code-box]").inner_text()
-        assert _t("chat_links.send_hint", lang, platform="Telegram") in box
-        assert pg.locator("[data-chat-link-code-box] a[href='https://t.me/kazma_link_test_bot']").is_visible()
+        send = eventually(shown, lambda at: at.inner_text().strip(),
+                          lambda send: send.startswith("/link ") and len(send) == len("/link ABCD-2345"))
+        box = pg.locator("[data-chat-link-code-box]")
+        expect(box).to_contain_text(_t("chat_links.send_hint", lang, platform="Telegram"), use_inner_text=True)
+        expect(pg.locator("[data-chat-link-code-box] a[href='https://t.me/kazma_link_test_bot']")).to_be_visible()
 
         answer = _send_to_the_bot(seen.adapter, send)
         assert len(answer) == 1
@@ -197,8 +198,8 @@ def test_a_person_links_telegram_from_my_account(lang):
         pg.locator(f"[data-chat-link='telegram:{TG_USER}']").wait_for(state="visible", timeout=20000)
         done = pg.locator("[data-chat-link-done]")
         done.wait_for(state="visible", timeout=20000)
-        assert done.inner_text().strip() == _t(
-            "chat_links.done", lang, platform="Telegram", id=str(TG_USER))
+        expect(done).to_have_text(_t("chat_links.done", lang, platform="Telegram", id=str(TG_USER)),
+            use_inner_text=True)
         pg.locator("[data-chat-link-code-box]").wait_for(state="hidden", timeout=10000)  # the code is gone once used
         assert chat_links._link_of("telegram", TG_USER) == seen.person["id"]
     assert seen.refused == [], seen.refused
@@ -218,8 +219,8 @@ def test_my_account_says_chat_apps_is_off(lang):
         pg, account = seen.pg, seen.person["id"]
         off, link = pg.locator("[data-chat-apps-off]"), pg.locator("[data-link-platform='telegram']")
         off.wait_for(state="visible", timeout=20000)
-        assert off.inner_text().strip() == _t("chat_links.switched_off", lang)
-        assert link.count() == 0 or not link.is_visible(), "no code is offered while it is off"
+        expect(off).to_have_text(_t("chat_links.switched_off", lang), use_inner_text=True)
+        stays_hidden(link, "no code is offered while it is off")
 
         people.set_features(account, {"chat_apps": True}, by=OWNER_ACCOUNT_ID)
         code = chat_links.issue_code(account, "telegram")
@@ -233,6 +234,7 @@ def test_my_account_says_chat_apps_is_off(lang):
         link.click()
         off.wait_for(state="visible", timeout=20000)
         link.wait_for(state="hidden", timeout=10000)
-        assert not pg.locator("[data-chat-link-code-box]").is_visible()  # never shown: no code was given
-        assert pg.locator(f"[data-chat-unlink='telegram:{TG_USER}']").is_visible(), "the link is kept, and theirs to remove"
+        stays_hidden(pg.locator("[data-chat-link-code-box]"))  # no code was given
+        expect(pg.locator(f"[data-chat-unlink='telegram:{TG_USER}']"),
+            "the link is kept, and theirs to remove").to_be_visible()
     assert [r.split(" ")[0] for r in seen.refused] == ["403"], seen.refused

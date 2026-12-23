@@ -40,6 +40,8 @@ from tests.e2e._shell_navigation import open_pages
 pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
+from tests.e2e._waits import expect, stays_absent  # noqa: E402
+
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
 #: A 300-character Windows path, and a command on one long line.
@@ -121,7 +123,7 @@ def _open(p, harness, lang: str, sid: str, *, width: int = 1280, refuse: bool = 
     _hide_wall(page)
     if phone:
         page.evaluate("() => document.querySelector('.sidebar.mobile-open') && document.querySelector('.hamburger-btn').click()")
-    assert page.locator("html").get_attribute("lang") == lang
+    expect(page.locator("html")).to_have_attribute("lang", lang)
     # A marker on the clipboard first, so an old copy cannot pass for a new one.
     page.evaluate("() => navigator.clipboard.writeText('marker-before-the-copy')")
     assert _clipboard(page) == "marker-before-the-copy"
@@ -190,12 +192,12 @@ def test_the_code_block_copies_its_exact_text(harness, lang: str) -> None:
         browser, page, errors = _open(p, harness, lang, sid)
         try:
             btn = _button(page)
-            assert btn.get_attribute("aria-label") == _WORDS[lang]["code"]
-            assert btn.get_attribute("type") == "button"
+            expect(btn).to_have_attribute("aria-label", _WORDS[lang]["code"])
+            expect(btn).to_have_attribute("type", "button")
             assert _code_text(page) == CODE
             btn.click()
             page.wait_for_function("() => document.querySelector('.message-assistant .copy-btn.copied')", timeout=5000)
-            assert btn.get_attribute("aria-label") == _WORDS[lang]["copied"]
+            expect(btn).to_have_attribute("aria-label", _WORDS[lang]["copied"])
             assert _clipboard(page) == CODE
             assert page.evaluate("() => window.__copyCommands.length") == 0, "the async clipboard was enough"
             page.get_by_text(_WORDS[lang]["copied"], exact=True).first.wait_for(state="visible", timeout=5000)
@@ -224,7 +226,7 @@ def test_a_refused_clipboard_still_copies(harness, lang: str) -> None:
             # The hidden field is gone, and the focus is back on the button.
             assert page.evaluate("() => document.querySelectorAll('textarea.copy-buffer').length") == 0
             assert page.evaluate("() => document.activeElement && document.activeElement.classList.contains('copy-btn')")
-            assert page.locator("#kazma-copy-manual[open]").count() == 0
+            stays_absent(page.locator("#kazma-copy-manual[open]"))
             _wait_back(page, lang)
             assert not errors, errors
         finally:
@@ -311,7 +313,7 @@ def test_control_the_old_direct_call_does_not_copy(harness, lang: str) -> None:
                                    timeout=5000)
             page.wait_for_timeout(2500)
             assert _clipboard(page) == "marker-before-the-copy"
-            assert _button(page).text_content() == "\u2717", "the old button kept its cross"
+            expect(_button(page), "the old button kept its cross").to_have_text("\u2717")
             assert page.evaluate("() => window.__copyCommands.length") == 0
             assert not errors, errors
         finally:

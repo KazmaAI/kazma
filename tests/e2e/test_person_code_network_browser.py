@@ -28,6 +28,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect, stays_absent  # noqa: E402
 from tests.e2e.test_feature_grants_browser import _settings_loaded, _soft_nav, _t  # noqa: E402
 
 pytestmark = pytest.mark.real_features
@@ -74,16 +75,17 @@ def test_a_persons_code_network_is_offered_only_where_kazma_filters_it(lang, mon
 
             # Where Kazma cannot filter it: the reason, and the box off.
             group = _open_people(pg, lang)
-            assert _t("settings.people_code_title", lang) in group.inner_text()
-            assert pg.locator(f"[data-person-code='{OWNER_ACCOUNT_ID}']").count() == 0
+            expect(group).to_contain_text(_t("settings.people_code_title", lang), use_inner_text=True)
+            stays_absent(pg.locator(f"[data-person-code='{OWNER_ACCOUNT_ID}']"))
             refused = pg.locator("#people-code-network-refused")
             refused.wait_for(state="visible", timeout=20000)
-            assert refused.inner_text().strip() == _t("settings.people_err.code_network_engine", lang)
+            expect(refused).to_have_text(_t("settings.people_err.code_network_engine", lang), use_inner_text=True)
             row = pg.locator(f"[data-person-code='{y['id']}']")
             row.wait_for(state="visible", timeout=20000)
             box = row.locator("input[data-network-switch]")
-            assert box.get_attribute("aria-label") == _t("settings.people_code_network_of", lang, name=y["name"])
-            assert not box.is_checked() and box.is_disabled()
+            expect(box).to_have_attribute("aria-label", _t("settings.people_code_network_of", lang, name=y["name"]))
+            expect(box).not_to_be_checked()
+            expect(box).to_be_disabled()
 
             # Where it can: the stored allowance is on; off, then on again.
             refusal["code"] = ""
@@ -109,7 +111,8 @@ def test_a_persons_code_network_is_offered_only_where_kazma_filters_it(lang, mon
             title = pg.locator("#modal-title")
             title.wait_for(state="visible", timeout=10000)
             dialog = pg.locator(".modal", has=title)
-            assert _t("settings.people_code_network_means", lang) in " ".join(dialog.inner_text().split())
+            eventually(dialog, lambda at: at.inner_text(),
+                lambda said: _t("settings.people_code_network_means", lang) in " ".join(said.split()))
             with pg.expect_response(lambda r: r.url.endswith("/code-network")) as on:
                 pg.locator(".modal-footer button", has_text=_t("settings.people_code_network_allow", lang)).first.click()
             assert on.value.ok, on.value.text()

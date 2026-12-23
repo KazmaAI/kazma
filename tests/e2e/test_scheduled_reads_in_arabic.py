@@ -30,8 +30,10 @@ import pytest
 pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
+from tests.e2e._shell_navigation import new_chat  # noqa: E402
 from tests.e2e._unified_turn_harness import Harness, Script, Step, unified_turn_server  # noqa: E402
 from tests.e2e.test_pages_load_clean import _settle  # noqa: E402
+from tests.e2e._waits import eventually  # noqa: E402
 from tests.e2e.test_pages_read_in_arabic import english_on  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
@@ -204,20 +206,19 @@ def test_the_cancel_clarify_card_reads_in_arabic_with_a_time(cancel_harness: Har
             pg = context.new_page()
             pg.goto(f"{cancel_harness.base}/chat", wait_until="domcontentloaded", timeout=30000)
             pg.locator("#chat-input").wait_for(state="visible", timeout=20000)
-            pg.evaluate("() => window.KazmaChat.newSession()")
-            pg.wait_for_timeout(600)
+            new_chat(pg)
             _send(pg, "ألغِ تذكير طبيب الأسنان")
             pg.wait_for_function("() => document.querySelectorAll('.hitl-sem-opt').length >= 2", timeout=120000)
             card = pg.locator(".hitl-approval-card").filter(has=pg.locator(".hitl-sem-opt")).last
-            question = card.locator(".hitl-message").inner_text()
-            labels = [b.inner_text() for b in card.locator(".hitl-sem-opt").all()]
-            header = card.locator(".hitl-approval-header").inner_text()
+            question = eventually(card.locator(".hitl-message"), lambda at: at.inner_text(), ARABIC.search)
+            labels = eventually(card.locator(".hitl-sem-opt"), lambda at: at.all_inner_texts(),
+                                lambda labels: len(labels) >= 2 and all(ARABIC.search(label) for label in labels))
+            header = eventually(card.locator(".hitl-approval-header"), lambda at: at.inner_text(), ARABIC.search)
             english = english_on(pg)
         finally:
             context.close()
             browser.close()
-    assert ARABIC.search(question) and "job_id" not in question, question
-    assert ARABIC.search(header), header
+    assert "job_id" not in question, question
     job, keep = labels[0], labels[-1]
     assert ARABIC.search(job) and "cron-ar-live" in job, job
     assert re.search(r"\d{1,2}:\d{2}", job), job  # the job's next time is shown

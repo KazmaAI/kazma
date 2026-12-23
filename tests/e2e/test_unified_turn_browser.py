@@ -43,10 +43,12 @@ pytest.importorskip("playwright")
 pytest.importorskip("httpx")
 pytest.importorskip("uvicorn")
 
+from tests.e2e._shell_navigation import new_chat  # noqa: E402
 from tests.e2e._unified_turn_harness import (  # noqa: E402
     Harness,
     unified_turn_server,
 )
+from tests.e2e._waits import at_rest, containing, eventually, expect, keeps, stays_absent  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -261,6 +263,27 @@ def _wait_for_pending_row(pg, timeout: int = 120000) -> None:
         ) from None
 
 
+def _finish(pg) -> None:
+    """Approve each card as it comes, until the turn has ended."""
+    live = ".turn-approvals-rows .hitl-approval-card:has(button:not([disabled]))"
+    for _ in range(8):
+        ended = pg.wait_for_function(
+            "(live) => document.querySelector(live) ? 'card'"
+            " : document.querySelector('.message-assistant .turn-header.is-completed') ? 'ended' : ''",
+            arg=live, timeout=90000).json_value() == "ended"
+        if ended:
+            return
+        gate = eventually(pg.locator(live).first, lambda at: at.get_attribute("data-interrupt-id"))
+        pg.locator(live).first.locator("button:not([disabled])").first.click()
+        expect(pg.locator(f"{live}[data-interrupt-id='{gate}']")).to_have_count(0)
+    raise AssertionError(f"the turn asked more than eight times: {_shape(pg)}")
+
+
+def _assert_reply_below_the_group(pg, why: str) -> None:
+    eventually(pg, _shape, lambda turn: "message-text" in turn["shape"] and "turn-approvals" in turn["shape"]
+               and turn["shape"].index("turn-approvals") < turn["shape"].index("message-text"), why)
+
+
 def test_stream_stays_visible_during_action_updates(page, evidence: dict) -> None:
     """Replay interleaved delivery through the real projector and DOM painter.
 
@@ -347,8 +370,7 @@ def test_sequential_allow_tool_in_one_bubble(page, harness: Harness) -> None:
     """
     pg = page
     pg.evaluate("() => { try { sessionStorage.clear(); } catch (e) {} }")
-    pg.evaluate("() => window.KazmaChat.newSession()")
-    pg.wait_for_timeout(800)
+    new_chat(pg)
 
     _send(pg, PROMPT)
     _wait_for_pending_row(pg)
@@ -440,8 +462,7 @@ def test_a_finished_plain_turn_does_not_say_it_is_working(page, harness: Harness
     pg = page
     harness.script.steps, harness.script.final = [], "Ready."
     pg.evaluate("() => { try { sessionStorage.clear(); } catch (e) {} }")
-    pg.evaluate("() => window.KazmaChat.newSession()")
-    pg.wait_for_timeout(800)
+    new_chat(pg)
     _send(pg, "Reply with the word ready.")
     pg.wait_for_function(
         "() => { const h = document.querySelector('.turn-header');"
@@ -471,8 +492,7 @@ def test_the_row_settles_before_any_poll(page) -> None:
     """
     pg = page
     pg.evaluate("() => { try { sessionStorage.clear(); } catch (e) {} }")
-    pg.evaluate("() => window.KazmaChat.newSession()")
-    pg.wait_for_timeout(800)
+    new_chat(pg)
 
     _send(pg, PROMPT)
     _wait_for_pending_row(pg)
@@ -490,7 +510,8 @@ def test_the_row_settles_before_any_poll(page) -> None:
     # Silence every poller: whatever the row says next came from the
     # approval response, not from a resync that happened to land.
     pg.evaluate(
-        "() => { window.fetch = new Proxy(window.fetch, { apply(t, s, a) {"
+        "() => { window.__fetch = window.fetch;"
+        " window.fetch = new Proxy(window.fetch, { apply(t, s, a) {"
         " const u = String(a[0] || '');"
         " if (u.indexOf('/status') >= 0 || u.indexOf('/messages') >= 0) {"
         "   return Promise.reject(new Error('polling suspended by test'));"
@@ -516,13 +537,11 @@ def test_the_row_settles_before_any_poll(page) -> None:
         f"gate must not relocate anything: {shape_before} -> "
         f"{[k for k in after['shape'] if k != 'message-text']}"
     )
-    if "message-text" in after["shape"]:
-        assert (after["shape"].index("turn-approvals")
-                < after["shape"].index("message-text")), (
-            "the approval group fell below the reply when the gate settled"
-        )
     assert after["groups"] == 1
     assert after["looseCards"] == 0
+    pg.evaluate("() => { window.fetch = window.__fetch; }")
+    _finish(pg)
+    _assert_reply_below_the_group(pg, "the approval group fell below the reply once the gates settled")
 
 
 def test_refresh_mid_pause_rebuilds_the_group(harness: Harness, page) -> None:
@@ -537,8 +556,7 @@ def test_refresh_mid_pause_rebuilds_the_group(harness: Harness, page) -> None:
     """
     pg = page
     pg.evaluate("() => { try { sessionStorage.clear(); } catch (e) {} }")
-    pg.evaluate("() => window.KazmaChat.newSession()")
-    pg.wait_for_timeout(800)
+    new_chat(pg)
 
     _send(pg, PROMPT)
     _wait_for_pending_row(pg)
@@ -557,13 +575,11 @@ def test_refresh_mid_pause_rebuilds_the_group(harness: Harness, page) -> None:
         "refresh mid-pause left the row with no live control"
     )
     assert not after["bottomBar"]
-    # Only once there IS a reply: a turn still paused for approval has no
-    # answer region, which is the point of the fold.
-    if "message-text" in after["shape"]:
-        assert (after["shape"].index("turn-approvals")
-                < after["shape"].index("message-text")), (
-            "the approval group is below the reply after a refresh"
-        )
+    # A turn still paused for approval has no answer region: the reply is
+    # there to be judged once the turn has ended.
+    assert "message-text" not in after["shape"], after["shape"]
+    _finish(pg)
+    _assert_reply_below_the_group(pg, "the approval group is below the reply after a refresh")
 
 
 def test_the_fold_starts_collapsed_and_stays_where_the_reader_puts_it(
@@ -579,8 +595,7 @@ def test_the_fold_starts_collapsed_and_stays_where_the_reader_puts_it(
     """
     pg = page
     pg.evaluate("() => { try { sessionStorage.clear(); } catch (e) {} }")
-    pg.evaluate("() => window.KazmaChat.newSession()")
-    pg.wait_for_timeout(800)
+    new_chat(pg)
 
     _send(pg, PROMPT)
     # The first step asks before it runs. The tool row exists once it runs.
@@ -593,16 +608,14 @@ def test_the_fold_starts_collapsed_and_stays_where_the_reader_puts_it(
 
     # A tool row's details start closed. Opening one is the reader's
     # choice; a later paint must not shut it or open the others.
-    assert pg.evaluate(
-        "() => document.querySelector('.message-assistant .turn-tool')"
-        ".classList.contains('is-open')"
-    ) is False
+    def is_open(pg) -> bool:
+        return pg.evaluate("() => document.querySelector('.message-assistant .turn-tool').classList.contains('is-open')")
 
+    keeps(pg, is_open, lambda opened: not opened, "a tool row's details did not start closed")
+
+    row = pg.locator(".message-assistant .turn-tool").first
     pg.click(".message-assistant .turn-tool .turn-tool-toggle")
-    assert pg.evaluate(
-        "() => document.querySelector('.message-assistant .turn-tool')"
-        ".classList.contains('is-open')"
-    ) is True
+    expect(row).to_have_attribute("class", containing("is-open"))
 
     # Repaint the way a token stream does, across the turn-id promotion.
     pg.evaluate(
@@ -611,24 +624,17 @@ def test_the_fold_starts_collapsed_and_stays_where_the_reader_puts_it(
         "  { type: 'token', content: 'x', seq: 90000 + i, source: 'test' });"
         "} }"
     )
-    pg.wait_for_timeout(600)
-    assert pg.evaluate(
-        "() => document.querySelector('.message-assistant .turn-tool')"
-        ".classList.contains('is-open')"
-    ) is True, "repaints closed a row the reader opened (U08)"
+    keeps(pg, is_open, bool, "repaints closed a row the reader opened (U08)", for_ms=600)
 
     pg.click(".message-assistant .turn-tool .turn-tool-toggle")
+    expect(row).not_to_have_attribute("class", containing("is-open"))
     pg.evaluate(
         "() => { for (let i = 0; i < 25; i++) {"
         " window.KazmaChat.applyTurnEvent("
         "  { type: 'token', content: 'y', seq: 91000 + i, source: 'test' });"
         "} }"
     )
-    pg.wait_for_timeout(600)
-    assert pg.evaluate(
-        "() => document.querySelector('.message-assistant .turn-tool')"
-        ".classList.contains('is-open')"
-    ) is False, "repaints reopened a row the reader closed (U08)"
+    keeps(pg, is_open, lambda opened: not opened, "repaints reopened a row the reader closed (U08)", for_ms=600)
 
 # ══════════════════════════════════════════════════════════════════════
 # Session switch during updates
@@ -715,17 +721,17 @@ def test_the_answer_survives_a_phone_in_rtl(harness: Harness, page) -> None:
     _send(page, PROMPT)
     _wait_for_pending_row(page)
 
-    facts = page.evaluate("""() => {
+    def facts_of(pg) -> dict:
+        return pg.evaluate("""() => {
   var bs = document.querySelectorAll('.message-assistant');
   var c = bs.length ? bs[bs.length - 1].querySelector('.message-content') : null;
   if (!c) return { missing: true };
   var answer = c.querySelector('.message-text');
-  var fold = c.querySelector('.agent-progress');
   var r = answer ? answer.getBoundingClientRect() : null;
   return {
     missing: false,
     hasAnswer: !!answer,
-    answerInFold: !!(answer && fold && fold.contains(answer)),
+    answerInFold: !!(answer && answer.closest('.turn-tool, .turn-approvals, .agent-progress')),
     answerWidth: r ? r.width : 0,
     answerRight: r ? r.right : 0,
     overflow: document.documentElement.scrollWidth
@@ -734,21 +740,26 @@ def test_the_answer_survives_a_phone_in_rtl(harness: Harness, page) -> None:
     headerVisible: !!c.querySelector('.turn-header'),
   };
 }""")
-    assert not facts.get("missing"), "no assistant block rendered at all"
-    assert facts["dir"] == "rtl", f"the RTL switch did not take: {facts}"
-    assert facts["headerVisible"], f"the turn header vanished on mobile: {facts}"
-    assert not facts["answerInFold"], (
-        "the answer is inside the collapsible activity region, so "
-        f"collapsing thoughts hides it: {facts}"
-    )
-    # 2px of tolerance for subpixel rounding; a real overflow is tens of px.
-    assert facts["overflow"] <= 2, (
-        f"the turn block scrolls the page sideways on a phone: {facts}"
-    )
-    if facts["hasAnswer"]:
-        assert facts["answerWidth"] <= 375, (
-            f"the answer is wider than the viewport: {facts}"
+    def readable(facts: dict) -> None:
+        assert not facts.get("missing"), "no assistant block rendered at all"
+        assert facts["dir"] == "rtl", f"the RTL switch did not take: {facts}"
+        assert facts["headerVisible"], f"the turn header vanished on mobile: {facts}"
+        # 2px of tolerance for subpixel rounding; a real overflow is tens of px.
+        assert facts["overflow"] <= 2, (
+            f"the turn block scrolls the page sideways on a phone: {facts}"
         )
+
+    at_rest(page)
+    readable(facts_of(page))
+    _finish(page)
+    at_rest(page)
+    ended = eventually(page, facts_of, lambda facts: facts.get("hasAnswer"), "the turn ended without its answer")
+    readable(ended)
+    assert not ended["answerInFold"], (
+        "the answer is inside a collapsible region, so "
+        f"collapsing it hides it: {ended}"
+    )
+    assert 0 < ended["answerWidth"] <= 375, f"the answer is wider than the viewport: {ended}"
 
 
 def test_a_completed_four_gate_turn_keeps_its_answer_out_of_the_fold(
@@ -762,43 +773,30 @@ def test_a_completed_four_gate_turn_keeps_its_answer_out_of_the_fold(
     long turn means the answer is not below a wall of tool output.
     """
     _send(page, PROMPT)
-    for _ in range(4):
-        try:
-            _wait_for_pending_row(page, timeout=90000)
-        except AssertionError:
-            break
-        page.evaluate(
-            "() => { var b = document.querySelector("
-            "'.turn-approvals-rows .hitl-approval-card "
-            "button:not([disabled])'); if (b) b.click(); }"
-        )
-        page.wait_for_timeout(1500)
+    _finish(page)
 
-    facts = page.evaluate("""() => {
+    facts = eventually(page, lambda page: page.evaluate("""() => {
   var bs = document.querySelectorAll('.message-assistant');
   var c = bs.length ? bs[bs.length - 1].querySelector('.message-content') : null;
   if (!c) return { missing: true };
-  var fold = c.querySelector('.agent-progress');
   var answer = c.querySelector('.message-text');
-  var toggle = c.querySelector('[aria-expanded]');
   return {
     missing: false,
-    rows: fold ? fold.querySelectorAll('.agent-progress-row, .tool-row, li').length : 0,
-    collapsed: !!(fold && fold.classList.contains('is-collapsed')),
-    expanded: toggle ? toggle.getAttribute('aria-expanded') : null,
-    answerInFold: !!(answer && fold && fold.contains(answer)),
+    tools: c.querySelectorAll('.turn-tool').length,
+    open: c.querySelectorAll('.turn-tool.is-open').length,
+    expanded: Array.from(c.querySelectorAll('.turn-tool [aria-expanded]')).map((t) => t.getAttribute('aria-expanded')),
+    answerInFold: !!(answer && answer.closest('.turn-tool, .turn-approvals, .agent-progress')),
     answerVisible: !!(answer && answer.getBoundingClientRect().height > 0),
     bubbles: bs.length,
   };
-}""")
-    assert not facts.get("missing"), "no assistant block rendered at all"
+}"""), lambda facts: facts.get("answerVisible"), "the finished turn's answer is not on screen")
     assert not facts["answerInFold"], (
         f"a long turn put its answer inside the fold: {facts}"
     )
-    if facts["expanded"] is not None:
-        assert facts["expanded"] == "false", (
-            f"the activity fold defaulted open after four gates: {facts}"
-        )
+    assert facts["tools"] == 4 and facts["open"] == 0, (
+        f"the activity rows defaulted open after four gates: {facts}"
+    )
+    assert facts["expanded"] and set(facts["expanded"]) == {"false"}, facts
 
 # ══════════════════════════════════════════════════════════════════════
 # Narration belongs in the fold
@@ -847,12 +845,9 @@ def test_the_answer_region_is_empty_while_the_turn_is_asking(
     )
     # The narration stays in the flow, where it streamed. The folded
     # panel that used to hold it is gone (2026-09-20, re-pointed 2026-12-09).
-    assert page.locator(".message-assistant .turn-narration").count() >= 1, (
-        "the narration left the screen while the turn is asking"
-    )
-    assert page.locator(".message-assistant .agent-progress").count() == 0, (
-        "the folded activity panel is back"
-    )
+    expect(page.locator(".message-assistant .turn-narration").first,
+        "the narration left the screen while the turn is asking").to_be_attached()
+    stays_absent(page.locator(".message-assistant .agent-progress"), "the folded activity panel is back")
 
 
 def test_approving_does_not_swap_the_text_under_the_reader(
@@ -875,20 +870,30 @@ def test_approving_does_not_swap_the_text_under_the_reader(
   return ((a && a.textContent) || '').trim();
 }""")
 
-    before = answer_text()
-    page.evaluate(
-        "() => { var b = document.querySelector("
-        "'.turn-approvals-rows .hitl-approval-card "
-        "button:not([disabled])'); if (b) b.click(); }"
-    )
-    page.wait_for_timeout(4000)
-    after = answer_text()
+    def narrated(pg) -> list[str]:
+        return [said.strip() for said in pg.locator(".message-assistant .turn-narration").all_text_contents()]
 
-    if before:
-        assert after.startswith(before), (
-            "the answer region was REPLACED across an approval rather than "
-            f"grown: {before[:60]!r} -> {after[:60]!r}"
-        )
+    assert answer_text() == "", "a paused turn has no answer yet"
+    before = eventually(page, narrated)
+    rows = page.locator(".turn-approvals-rows .hitl-approval-card")
+    asked = rows.count()
+    page.locator(".turn-approvals-rows .hitl-approval-card button:not([disabled])").first.click()
+
+    # What was said stays, in its place, all the way to the next question.
+    def grown(said: list[str]) -> bool:
+        return said[:len(before)] == before
+
+    def next_card(seen: tuple[int, list[str]]) -> bool:
+        assert grown(seen[1]), f"the text was REPLACED after the approval: {before} -> {seen[1]}"
+        return seen[0] > asked
+
+    eventually(page, lambda page: (rows.count(), narrated(page)), next_card, "no second card came", timeout=90000)
+    _wait_for_pending_row(page)
+    keeps(page, narrated, grown, f"the text was REPLACED across an approval rather than grown from {before}")
+    assert answer_text() == "", "the narration was taken for the answer"
+    _finish(page)
+    keeps(page, narrated, grown, f"the text was REPLACED by the end of the turn: {before}")
+    eventually(page, lambda _page: answer_text(), lambda answer: "Scaffold ready" in answer)
 
 
 _CARD_STATE_JS = """() => {
@@ -911,8 +916,7 @@ def test_a_settled_card_opens_and_closes_from_its_header(page) -> None:
     header did nothing. The header is the toggle in BOTH directions."""
     pg = page
     pg.evaluate("() => { try { sessionStorage.clear(); } catch (e) {} }")
-    pg.evaluate("() => window.KazmaChat.newSession()")
-    pg.wait_for_timeout(800)
+    new_chat(pg)
     _send(pg, PROMPT)
     _wait_for_pending_row(pg)
     pg.click(".turn-approvals-rows .hitl-approval-card button:not([disabled])")
@@ -924,23 +928,21 @@ def test_a_settled_card_opens_and_closes_from_its_header(page) -> None:
     )
     header = ".turn-approvals-rows .hitl-approval-card .hitl-approval-header"
     pg.click(header)
-    pg.wait_for_timeout(300)
-    opened = pg.evaluate(_CARD_STATE_JS)
-    assert opened and not opened["collapsed"] and opened["bodyShown"], opened
+    opened = eventually(pg, lambda pg: pg.evaluate(_CARD_STATE_JS),
+                        lambda card: card and not card["collapsed"] and card["bodyShown"])
     assert opened["headerCursor"] == "pointer", (
         f"an expanded card's header must still read as clickable: {opened}"
     )
     pg.click(header)
-    pg.wait_for_timeout(300)
-    closed = pg.evaluate(_CARD_STATE_JS)
-    assert closed and closed["collapsed"] and not closed["bodyShown"], (
-        f"the expanded card did not collapse from its header: {closed}"
-    )
+    eventually(pg, lambda pg: pg.evaluate(_CARD_STATE_JS),
+               lambda card: card and card["collapsed"] and not card["bodyShown"],
+               "the expanded card did not collapse from its header")
     # And it stays where the reader put it across the renders that follow.
-    pg.wait_for_timeout(3000)
-    assert pg.evaluate(_CARD_STATE_JS)["collapsed"] is True
+    def card(pg) -> dict:
+        return pg.evaluate(_CARD_STATE_JS)
+
+    keeps(pg, card, lambda state: state["collapsed"] is True, "a re-render opened the card again", for_ms=3000)
     pg.click(header)
-    pg.wait_for_timeout(3000)
-    assert pg.evaluate(_CARD_STATE_JS)["collapsed"] is False, (
-        "a re-render snapped the card shut under the reader"
-    )
+    eventually(pg, card, lambda state: state["collapsed"] is False)
+    keeps(pg, card, lambda state: state["collapsed"] is False,
+          "a re-render snapped the card shut under the reader", for_ms=3000)

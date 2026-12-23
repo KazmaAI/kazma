@@ -23,6 +23,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect  # noqa: E402
 from tests.e2e.test_pages_load_clean import _NAV_JS, _SETTINGS_TABS_JS, _settle  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
@@ -165,7 +166,7 @@ def drawer_problems(pg, base: str) -> list[str]:
             """(sel) => { const r = document.querySelector(sel).getBoundingClientRect();
                 return r.width > 0 && r.left >= -0.5 && r.right <= innerWidth + 0.5; }""",
             arg=drawer, timeout=10000)
-        assert pg.locator("aside.mobile-open").count() == 1
+        expect(pg.locator("aside.mobile-open")).to_have_count(1)
         # Chats now lives inside the same full-height drawer as Pages.
         # Probe the list itself AND the outer drawer down to the footer.
         for surface in dict.fromkeys((drawer, "aside.sidebar")):

@@ -22,6 +22,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Harness,
     unified_turn_server,
 )
+from tests.e2e._waits import expect, stays_absent  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -77,9 +78,9 @@ def test_the_list_never_claims_to_be_empty_while_it_loads(harness: Harness) -> N
                 " return !!window.KazmaChat && (!w || !/Loading messages/.test(w.innerText)); }",
                 timeout=30000,
             )
-            text = pg.inner_text(LIST)
-            assert "No sessions yet" not in text, text
-            assert "Loading sessions" in text, text
+            text = pg.locator(LIST).first
+            expect(text).not_to_contain_text("No sessions yet", use_inner_text=True)
+            expect(text).to_contain_text("Loading sessions", use_inner_text=True)
 
             holding["on"] = False
             for route in held:
@@ -88,7 +89,7 @@ def test_the_list_never_claims_to_be_empty_while_it_loads(harness: Harness) -> N
                 "() => document.querySelector('#session-list').innerText.includes('Seeded chat')",
                 timeout=15000,
             )
-            assert pg.inner_text("#session-count").strip() == "(1)"
+            expect(pg.locator("#session-count").first).to_have_text("(1)", use_inner_text=True)
         finally:
             context.close()
             browser.close()
@@ -144,15 +145,15 @@ def test_the_archived_view_keeps_the_count_and_offers_no_new_chat(harness: Harne
                 "() => document.querySelector('#session-list').innerText.includes('No archived sessions')",
                 timeout=15000,
             )
-            assert pg.inner_text("#sessions-title") == "Archived"
-            assert pg.locator("#session-empty-new").count() == 0
+            expect(pg.locator("#sessions-title").first).to_have_text("Archived", use_inner_text=True)
+            stays_absent(pg.locator("#session-empty-new"))
 
             with pg.expect_response(lambda response: response.url.endswith("/api/chat/sessions")) as late:
                 held[0].continue_()
             late.value.finished()
             pg.evaluate("() => window.__lateSessionList")
-            assert "No archived sessions" in pg.inner_text(LIST)
-            assert "Kept chat" not in pg.inner_text(LIST)
+            expect(pg.locator(LIST).first).to_contain_text("No archived sessions", use_inner_text=True)
+            expect(pg.locator(LIST).first).not_to_contain_text("Kept chat", use_inner_text=True)
             pg.unroute("**/api/chat/sessions")
 
             pg.evaluate("() => window.KazmaChat.toggleArchivedView()")
@@ -160,10 +161,10 @@ def test_the_archived_view_keeps_the_count_and_offers_no_new_chat(harness: Harne
                 "() => document.querySelector('#session-list').innerText.includes('Kept chat')",
                 timeout=15000,
             )
-            assert pg.inner_text("#sessions-title") == "Sessions"
+            expect(pg.locator("#sessions-title").first).to_have_text("Sessions", use_inner_text=True)
             # The count element survived the round trip (it was deleted).
-            assert pg.locator("#session-count").count() == 1
-            assert pg.inner_text("#session-count").strip() == "(1)"
+            expect(pg.locator("#session-count")).to_have_count(1)
+            expect(pg.locator("#session-count").first).to_have_text("(1)", use_inner_text=True)
 
             # Cover the reverse race, including a stale HTTP error. Neither
             # an old archive response nor its error may replace active chats.
@@ -184,8 +185,8 @@ def test_the_archived_view_keeps_the_count_and_offers_no_new_chat(harness: Harne
                     held[0].fulfill(status=status, content_type="application/json", body="[]")
                 late.value.finished()
                 pg.evaluate("() => window.__lateSessionList")
-                assert "Kept chat" in pg.inner_text(LIST)
-                assert pg.inner_text("#session-count").strip() == "(1)"
+                expect(pg.locator(LIST).first).to_contain_text("Kept chat", use_inner_text=True)
+                expect(pg.locator("#session-count").first).to_have_text("(1)", use_inner_text=True)
                 pg.unroute("**/api/chat/sessions/archived")
         finally:
             context.close()

@@ -9,6 +9,7 @@ import pytest
 from tests.e2e._shell_navigation import open_pages
 
 from tests.e2e._unified_turn_harness import unified_turn_server
+from tests.e2e._waits import eventually, expect
 
 SIZES = ((320, 568), (390, 844), (430, 932), (768, 1024), (769, 1024),
          (820, 1180), (821, 1180), (1024, 768), (1280, 800), (1440, 900))
@@ -22,7 +23,7 @@ def _visit(page, path: str, mobile: bool, theme: str) -> None:
     open_pages(page)
     link = page.locator(f'.nav-links a[href="{path}"]').first
     if mobile:
-        assert link.bounding_box()["height"] >= 44
+        eventually(link, lambda at: at.bounding_box(), lambda box: box["height"] >= 44)
     link.click()
     page.wait_for_function("(p) => location.pathname === p && !document.body.classList.contains('kazma-soft-nav')",
                            arg=urlsplit(path).path)
@@ -30,7 +31,7 @@ def _visit(page, path: str, mobile: bool, theme: str) -> None:
     page.evaluate("t => window.syncDocumentColorScheme(t)", theme)
     page.wait_for_function("() => !document.querySelector('aside.mobile-open')")
     assert page.evaluate(FITS), (page.viewport_size, path)
-    assert page.locator("html").get_attribute("data-theme") == theme
+    expect(page.locator("html")).to_have_attribute("data-theme", theme)
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
@@ -60,7 +61,7 @@ def test_mobile_tour(lang: str, theme: str) -> None:
                 page.set_viewport_size({"width": width, "height": height})
                 page.goto(h.base + "/dashboard", wait_until="domcontentloaded")
                 page.wait_for_function("() => !!document.querySelector('.sidebar')._x_dataStack")
-                assert page.locator("html").get_attribute("lang") == lang
+                expect(page.locator("html")).to_have_attribute("lang", lang)
                 paths = page.locator(".nav-item:not([hidden]) a.nav-link").evaluate_all(
                     "els => [...new Set(els.map(el => el.getAttribute('href')))]")
                 assert "/chat" in paths and "/dashboard" in paths
@@ -69,11 +70,11 @@ def test_mobile_tour(lang: str, theme: str) -> None:
                     requests.clear()
                     _visit(page, path, mobile, theme)
                     assert requests == [urlsplit(path).path], requests
-                    if path == "/chat" and mobile:
+                    if path == "/chat" and mobile:  # read at once: "/chat" is the first of the paths by hand
                         page.locator(".hamburger-btn").click()
                         page.locator('.shell-views [x-ref="chats"]').click()
                         page.wait_for_function("() => document.querySelector('.chat-sidebar.mobile-open')")
-                        assert page.locator("aside.mobile-open").count() == 1
+                        expect(page.locator("aside.mobile-open")).to_have_count(1)
                         page.go_back()
                         page.wait_for_function("() => !document.querySelector('aside.mobile-open')", timeout=3500)
                         page.wait_for_function("() => document.activeElement.matches('.hamburger-btn')", timeout=3500)

@@ -27,6 +27,8 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 httpx = pytest.importorskip("httpx")
 
+from tests.e2e._waits import eventually, expect  # noqa: E402
+
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
 PUBLIC = "https://my.kazma.example"
@@ -118,20 +120,19 @@ def test_the_whatsapp_card_in_a_browser(kazma) -> None:
             pg.on("pageerror", lambda exc: errors.append(str(exc)))
             _open_card(pg, base)
             card = pg.locator("#whatsapp-card")
-            assert pg.locator("#wa-webhook").input_value() == f"{PUBLIC}/api/webhooks/whatsapp"
+            expect(pg.locator("#wa-webhook")).to_have_value(f"{PUBLIC}/api/webhooks/whatsapp")
 
             pg.locator("#wa-token").fill("EAAG-browser-token")
             pg.locator("#wa-phone-id").fill(PHONE_ID)
             pg.locator("#wa-app-secret").fill(SECRET)
             pg.locator("#wa-make-verify").click()
-            verify = pg.locator("#wa-verify-token").input_value()
-            assert len(verify) == 48 and all(c in "0123456789abcdef" for c in verify)
+            verify = eventually(pg.locator("#wa-verify-token"), lambda at: at.input_value(),
+                                lambda made: len(made) == 48 and all(c in "0123456789abcdef" for c in made))
             pg.locator("#wa-allowed").fill("+965 9999 1234")
             pg.locator("#adapter-routing-save").click()
-            pg.wait_for_function(
+            eventually(pg, lambda pg: pg.evaluate(
                 "fetch('/api/connectors').then(r => r.json()).then(l => l.some(c => c.name === 'whatsapp' "
-                "&& (c.extras || {}).phone_number_id === '" + PHONE_ID + "'))",
-                timeout=15000)
+                "&& (c.extras || {}).phone_number_id === '" + PHONE_ID + "'))"), timeout=15000)
             assert store.get("connectors.whatsapp.token") == "EAAG-browser-token"
             assert store.get("connectors.whatsapp.app_secret") == SECRET
             assert store.get("connectors.whatsapp.verify_token") == verify
@@ -143,11 +144,10 @@ def test_the_whatsapp_card_in_a_browser(kazma) -> None:
             # Test: WhatsApp's own checks, each with its title on the card.
             pg.locator("#wa-test").click()
             card.get_by_text("24-hour window", exact=True).wait_for(state="visible", timeout=30000)
-            text = card.inner_text()
             for title in ("App secret", "Webhook", "Allowed users", "Kazma is listening"):
-                assert title in text, title
-            assert "Kazma Test" in text  # Meta's answer about the number
-            assert f"{PUBLIC}/api/webhooks/whatsapp" in text
+                expect(card, str(title)).to_contain_text(title, use_inner_text=True)
+            expect(card).to_contain_text("Kazma Test", use_inner_text=True)  # Meta's answer about the number
+            expect(card).to_contain_text(f"{PUBLIC}/api/webhooks/whatsapp", use_inner_text=True)
 
             # Arabic: the card reads right to left, in its own words.
             ar_ctx = browser.new_context(viewport={"width": 1280, "height": 900})
@@ -156,8 +156,9 @@ def test_the_whatsapp_card_in_a_browser(kazma) -> None:
             ar.on("pageerror", lambda exc: errors.append(str(exc)))
             _open_card(ar, base)
             assert ar.evaluate("document.documentElement.dir") == "rtl"
-            ar_text = ar.locator("#whatsapp-card").inner_text()
-            assert "رمز الوصول" in ar_text and "الأرقام المسموح لها" in ar_text
+            ar_text = ar.locator("#whatsapp-card")
+            expect(ar_text).to_contain_text("رمز الوصول", use_inner_text=True)
+            expect(ar_text).to_contain_text("الأرقام المسموح لها", use_inner_text=True)
         finally:
             browser.close()
     assert errors == [], errors

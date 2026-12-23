@@ -22,6 +22,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect  # noqa: E402
 from tests.e2e.test_people_page_browser import _modal_action, _settings_loaded, _t  # noqa: E402
 
 PASSWORD = "the-family-move-password"
@@ -73,18 +74,21 @@ def test_the_owner_moves_a_space_and_the_admin_brings_it_in(lang):
             pg.locator(".settings-tab", has_text=_t("settings.tab_space_data", lang)).click()
             move = pg.locator("#space-data-move")
             move.wait_for(state="visible", timeout=20000)
-            assert move.inner_text().strip() == _t("settings.space_data_move", lang)
+            expect(move).to_have_text(_t("settings.space_data_move", lang), use_inner_text=True)
             move.click()
             title = pg.locator("#modal-title")
             title.wait_for(state="visible", timeout=10000)
-            assert _plain(title.inner_text()) == _plain(_t("settings.space_data_move_title", lang, name=f"Family {lang}"))
+            eventually(title, lambda at: at.inner_text(),
+                lambda said: _plain(said) == _plain(_t("settings.space_data_move_title", lang, name=f"Family {lang}")))
             dialog = pg.locator(".modal", has=title)
-            assert _plain(_t("settings.space_data_move_confirm", lang)) in _plain(dialog.inner_text())
+            eventually(dialog, lambda at: at.inner_text(),
+                lambda said: _plain(_t("settings.space_data_move_confirm", lang)) in _plain(said))
             _modal_action(pg, _t("settings.space_data_move_go", lang))
             field = pg.locator(".modal input[x-model='$store.modal.inputValue']")
             field.wait_for(state="visible", timeout=10000)
-            assert field.get_attribute("type") == "password"
-            assert _plain(_t("settings.space_data_move_password", lang)) in _plain(dialog.inner_text())
+            expect(field).to_have_attribute("type", "password")
+            eventually(dialog, lambda at: at.inner_text(),
+                lambda said: _plain(_t("settings.space_data_move_password", lang)) in _plain(said))
             field.fill(PASSWORD)
             _modal_action(pg, _t("common.ok", lang))
             pg.locator(".modal", has_text=_t("settings.space_data_export_again", lang)).wait_for(
@@ -114,9 +118,10 @@ def test_the_owner_moves_a_space_and_the_admin_brings_it_in(lang):
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             form = pg.locator("#people-bring-in")
             form.wait_for(state="visible", timeout=20000)
-            assert _t("settings.people_bring_in_title", lang) in pg.locator("#people-shared-spaces").inner_text()
+            expect(pg.locator("#people-shared-spaces")).to_contain_text(_t("settings.people_bring_in_title", lang),
+                use_inner_text=True)
             go = pg.locator("#people-bring-in-go")
-            assert go.is_disabled()  # nothing chosen yet
+            expect(go).to_be_disabled()  # nothing chosen yet
             pg.set_input_files("#people-bring-in-file", bundle)
             pg.select_option("#people-bring-in-owner", person["id"])
             # A wrong password: refused in the page's language, nothing brought in.
@@ -135,7 +140,7 @@ def test_the_owner_moves_a_space_and_the_admin_brings_it_in(lang):
             row.wait_for(state="visible", timeout=20000)
             owner = row.locator(f"[data-space-member='{person['id']}']")
             owner.wait_for(state="visible", timeout=20000)
-            assert _t("settings.space_role_owner", lang) in owner.inner_text()
+            expect(owner).to_contain_text(_t("settings.space_role_owner", lang), use_inner_text=True)
             assert identity.is_member(person["id"], space)
         finally:
             browser.close()

@@ -22,6 +22,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Script,
     unified_turn_server,
 )
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -81,18 +82,21 @@ def test_the_sizes_are_offered_and_a_switch_asks_first(harness: Harness) -> None
     with sync_playwright() as p:
         browser, context, pg, section = _open(p, harness, "en")
         try:
-            text = section.inner_text()
-            assert "Standard (best quality)" in text and "Light (for smaller PCs)" in text, text
-            assert "In use" in text and "GB of memory" in text and "Suggested for this PC" in text, text
+            expect(section).to_contain_text("Standard (best quality)", use_inner_text=True)
+            expect(section).to_contain_text("Light (for smaller PCs)", use_inner_text=True)
+            expect(section).to_contain_text("In use", use_inner_text=True)
+            expect(section).to_contain_text("GB of memory", use_inner_text=True)
+            expect(section).to_contain_text("Suggested for this PC", use_inner_text=True)
             switch = section.locator("button.btn-primary")
-            assert switch.is_disabled(), "the size in use is picked: nothing to switch"
+            expect(switch, "the size in use is picked: nothing to switch").to_be_disabled()
 
             section.locator("input[value='light']").check()
             warning = section.locator(".notice.tone-warning")
             warning.wait_for(state="visible", timeout=5000)
-            said = warning.inner_text()
-            assert "re-embeds every stored memory" in said and "(3 memories here)" in said, said
-            assert "words only" in said and "after a restart" in said, said
+            expect(warning).to_contain_text("re-embeds every stored memory", use_inner_text=True)
+            expect(warning).to_contain_text("(3 memories here)", use_inner_text=True)
+            expect(warning).to_contain_text("words only", use_inner_text=True)
+            expect(warning).to_contain_text("after a restart", use_inner_text=True)
 
             # Cancelled: nothing sent, nothing saved.
             puts: list[str] = []
@@ -127,17 +131,19 @@ def test_the_sizes_read_in_arabic(harness: Harness) -> None:
         browser, context, pg, section = _open(p, harness, "ar")
         try:
             assert pg.evaluate("() => document.documentElement.lang") == "ar"
-            text = section.inner_text()
-            assert "قياسي (أفضل جودة)" in text and "خفيف (للأجهزة الأصغر)" in text, text
-            assert "غيغابايت من الذاكرة" in text and "المقترح لهذا الجهاز" in text, text
+            expect(section).to_contain_text("قياسي (أفضل جودة)", use_inner_text=True)
+            expect(section).to_contain_text("خفيف (للأجهزة الأصغر)", use_inner_text=True)
+            expect(section).to_contain_text("غيغابايت من الذاكرة", use_inner_text=True)
+            expect(section).to_contain_text("المقترح لهذا الجهاز", use_inner_text=True)
             for english in ("Standard", "Light", "memory", "Suggested", "In use"):
-                assert english not in text, (english, text)
+                expect(section).not_to_contain_text(english, use_inner_text=True)
             section.locator("input[value='light']").check()
             warning = section.locator(".notice.tone-warning")
             warning.wait_for(state="visible", timeout=5000)
-            said = warning.inner_text()
-            assert "تضمين" in said and "إعادة التشغيل" in said, said
-            assert "re-embed" not in said and "restart" not in said, said
+            expect(warning).to_contain_text("تضمين", use_inner_text=True)
+            expect(warning).to_contain_text("إعادة التشغيل", use_inner_text=True)
+            expect(warning).not_to_contain_text("re-embed", use_inner_text=True)
+            expect(warning).not_to_contain_text("restart", use_inner_text=True)
         finally:
             context.close()
             browser.close()

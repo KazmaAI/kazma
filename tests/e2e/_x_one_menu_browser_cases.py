@@ -10,6 +10,7 @@ from playwright.sync_api import sync_playwright
 from tests._x_workday import workday
 from tests.e2e._shell_navigation import single_menu
 from tests.e2e._unified_turn_harness import unified_turn_server
+from tests.e2e._waits import at_rest, eventually, expect
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -30,7 +31,7 @@ def test_x_one_menu():
                 page.goto(harness.base + "/x", wait_until="domcontentloaded")
                 page.locator(".xa-mode").wait_for()
                 page.locator(".xa-mode p:visible").first.wait_for()
-                assert page.locator(".xa-stats strong").first.inner_text().strip() == "30 / 30"
+                expect(page.locator(".xa-stats strong").first).to_have_text("30 / 30", use_inner_text=True)
                 page.locator(".xa-panes > section").last.locator(".xa-line").nth(4).wait_for()
                 for tab in ("today", "conversations", "studio", "threads", "calendar", "datasets", "insights", "activity", "settings"):
                     page.locator("#xs-tab-" + tab).click()
@@ -45,10 +46,10 @@ def test_x_one_menu():
                     if tab == "conversations":
                         page.locator(".xs-conv").nth(3).wait_for()
                         page.locator(".xs-conv a[href$='/802']").wait_for()
-                        assert page.locator(".xs-conv").first.locator(".kazma").is_visible()
-                        assert page.locator(".xs-conv").first.locator(".foot .badge[title]").count() == 4
+                        expect(page.locator(".xs-conv").first.locator(".kazma")).to_be_visible()
+                        expect(page.locator(".xs-conv").first.locator(".foot .badge[title]")).to_have_count(4)
                 page.locator(".xr-list").wait_for()
-                assert page.locator(".xr-list > button").count() == 7
+                expect(page.locator(".xr-list > button")).to_have_count(7)
                 if width == 1366:
                     edges = page.locator(".xr-list > button > bdi").evaluate_all("""els => els.map(el =>
                         el.getBoundingClientRect()[document.documentElement.dir === 'rtl' ? 'right' : 'left'])""")
@@ -66,7 +67,8 @@ def test_x_one_menu():
                 for section in ("mode", "subjects", "voice", "job", "publishing", "account", "limits"):
                     page.locator(f".xr-list [data-section={section}]").click()
                     opened = page.locator(".xr-list > button[aria-expanded=true]")
-                    assert opened.count() == 1 and opened.get_attribute("data-section") == section
+                    expect(opened).to_have_count(1)
+                    expect(opened).to_have_attribute("data-section", section)
                     page.locator(f"#xr-open-{section} + .xr-sheet").wait_for()
                     page.wait_for_function("""() => {
                         const rect = document.querySelector('.xr-list > button[aria-expanded=true]').getBoundingClientRect();
@@ -74,18 +76,20 @@ def test_x_one_menu():
                     }""", timeout=2000)
                     if section == "publishing":
                         page.locator("#xs-level").wait_for()
-                    page.wait_for_function("() => new Promise(done => Alpine.nextTick(() => done(true)))")
+                    at_rest(page)
                     interactive = page.locator(".xr-sheet").evaluate("""el => [...el.querySelectorAll('input,textarea,select,button')]
                         .filter(n => !n.closest('details:not([open])') && !n.matches('.xr-back') &&
                             n.getClientRects().length && getComputedStyle(n).visibility !== 'hidden')
                         .map(n => n.id || n.innerText)""")
                     assert len(interactive) <= 7, (section, interactive)
-                    assert interactive or page.locator(".xr-sheet summary:visible").count(), section
+                    eventually(page.locator(".xr-sheet summary:visible"), lambda at: at.count(),
+                        lambda found: interactive or found, str(section))
                     assert single_menu(page)
                 page.locator("#xr-day").wait_for()
                 assert single_menu(page)
                 if width == 1366:
-                    assert page.locator(".xr-sheet").bounding_box()["width"] >= width * .70
+                    eventually(page.locator(".xr-sheet"), lambda at: at.bounding_box(),
+                        lambda box: box["width"] >= width * .70)
                 page.go_back()
                 page.locator("#xs-panel-activity").wait_for()
                 page.go_forward()
@@ -94,12 +98,12 @@ def test_x_one_menu():
                 page.locator("#xr-day").fill("14")
                 page.evaluate("window.kazmaConfirm = async () => false")
                 page.locator("#xr-open-mode").click()
-                assert page.locator("#xr-open-limits small").is_visible()
-                assert "14" in page.locator("#xr-open-limits").inner_text()
+                expect(page.locator("#xr-open-limits small")).to_be_visible()
+                expect(page.locator("#xr-open-limits")).to_contain_text("14", use_inner_text=True)
                 page.locator("#xr-open-limits").click()
-                assert page.locator("#xr-day").input_value() == "14"
+                expect(page.locator("#xr-day")).to_have_value("14")
                 page.locator("#xs-tab-activity").click()
-                assert page.locator("#xr-day").is_visible()
+                expect(page.locator("#xr-day")).to_be_visible()
                 page.evaluate("window.kazmaConfirm = async () => true")
                 page.locator("#xr-open-limits").click()
                 page.locator(".xr-sheet").wait_for(state="hidden")
@@ -108,7 +112,7 @@ def test_x_one_menu():
                 page.locator(".xr-list [data-section=limits]").click()
                 page.locator(".xr-undo").click()
                 page.wait_for_function("() => !Alpine.$data(document.querySelector('#settings-root')).xReplyHasChanges()")
-                assert page.locator("#xr-day").input_value() != "14"
+                expect(page.locator("#xr-day")).not_to_have_value("14")
                 page.locator("#xr-day").fill("30")
                 page.goto(harness.base + "/settings?tab=x#xr-poll", wait_until="domcontentloaded")
                 page.locator("#xr-poll").wait_for()

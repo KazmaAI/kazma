@@ -22,7 +22,9 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
+from tests.e2e._shell_navigation import new_chat  # noqa: E402
 from tests.e2e._unified_turn_harness import Script, Step, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect  # noqa: E402
 
 LONG = " ".join(f"sentence{n} of the final answer." for n in range(1, 60))
 
@@ -95,6 +97,14 @@ RUNNING_JS = """() => {
 }"""
 
 
+def _bubble(pg) -> dict:
+    return pg.evaluate(BUBBLE_JS)
+
+
+def _running(pg) -> dict:
+    return pg.evaluate(RUNNING_JS)
+
+
 def test_switching_sessions_mid_stream_keeps_the_fold_and_the_stream(slow_task_server):
     from playwright.sync_api import sync_playwright
 
@@ -107,8 +117,7 @@ def test_switching_sessions_mid_stream_keeps_the_fold_and_the_stream(slow_task_s
             pg.locator("#chat-input").wait_for(state="visible", timeout=20000)
 
             # A finished conversation to switch to.
-            pg.evaluate("() => window.KazmaChat.newSession()")
-            pg.wait_for_timeout(800)
+            new_chat(pg)
             pg.fill("#chat-input", "other conversation")
             pg.evaluate("() => window.KazmaChat.sendMessage()")
             pg.wait_for_function(
@@ -117,29 +126,29 @@ def test_switching_sessions_mid_stream_keeps_the_fold_and_the_stream(slow_task_s
             )
 
             # The live task.
-            pg.evaluate("() => window.KazmaChat.newSession()")
-            pg.wait_for_timeout(800)
+            new_chat(pg)
             pg.fill("#chat-input", "the task")
             pg.evaluate("() => window.KazmaChat.sendMessage()")
-            pg.wait_for_timeout(3500)
-            mine = pg.evaluate(
-                "() => document.querySelector('.session-item.active').dataset.sessionId")
-            other = [
-                s for s in pg.evaluate(
-                    "() => Array.from(document.querySelectorAll('.session-item'))"
-                    ".map(x => x.dataset.sessionId)")
-                if s != mine
-            ][0]
+            # It has looked at the workspace and is writing its answer.
+            eventually(pg, _bubble, lambda b: b and b["fold"] and b["rows"] >= 1 and not b["done"], timeout=60000)
+            eventually(pg, _running, lambda turn: turn["live"] > 0)
+            mine = pg.evaluate("() => window.KazmaChat.currentSessionId()")
+            expect(pg.locator(f".session-item.active[data-session-id='{mine}']")).to_have_count(1)
+            other = eventually(pg, lambda pg: pg.evaluate(
+                "(mine) => Array.from(document.querySelectorAll('.session-item'))"
+                ".map(x => x.dataset.sessionId).filter(id => id !== mine)", mine))[0]
 
             _click_session(pg, other)
-            pg.wait_for_timeout(2500)
+            # The other chat is on screen, whole, while the task goes on.
+            expect(pg.locator("#chat-messages .message-user")).to_contain_text("other conversation")
+            eventually(pg, _bubble, lambda b: b and b["answered"])
             _click_session(pg, mine)
-
-            pg.wait_for_timeout(800)
+            expect(pg.locator("#chat-messages .message-user")).to_contain_text("the task")
+            eventually(pg, _running, lambda turn: turn and turn["vis"] > 0)
             running = []
             for _ in range(8):
-                running.append(pg.evaluate(RUNNING_JS))
-                pg.wait_for_timeout(350)
+                running.append(_running(pg))
+                pg.wait_for_timeout(350)  # samples over time: the text arrives every 300 ms
             live = [s for s in running if s and not s["done"]]
             assert live, running
             for s in live:
@@ -151,14 +160,10 @@ def test_switching_sessions_mid_stream_keeps_the_fold_and_the_stream(slow_task_s
                     grew = True
             assert grew, running
 
-            pg.wait_for_timeout(1500)
-            first = pg.evaluate(BUBBLE_JS)
-            pg.wait_for_timeout(1800)
-            second = pg.evaluate(BUBBLE_JS)
-            assert first and first["fold"] and first["rows"] >= 1, (
-                f"the live turn came back without its fold: {first}")
-            assert second["chars"] > first["chars"] or second["done"], (
-                f"the reply stopped streaming after the switch: {first} -> {second}")
+            first = eventually(pg, _bubble, lambda b: b and b["fold"] and b["rows"] >= 1,
+                               "the live turn came back without its fold")
+            eventually(pg, _bubble, lambda b: b["chars"] > first["chars"] or b["done"],
+                       f"the reply stopped streaming after the switch: {first}")
 
             # The turn has ended when the answer region holds the last words.
             pg.wait_for_function(

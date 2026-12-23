@@ -20,6 +20,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect  # noqa: E402
 from tests.e2e.test_people_page_browser import _modal_action, _settings_loaded, _t  # noqa: E402
 
 
@@ -50,13 +51,14 @@ def _their_page(browser, h, lang: str, person: dict, space: str):
     return page
 
 
-def _told(page, title: str) -> str:
+def _told(page, title: str, *words: str) -> None:
+    """The dialog titled *title* is open and says *words*."""
     shown = page.locator("#modal-title")
     shown.wait_for(state="visible", timeout=20000)
-    assert _plain(shown.inner_text()) == title
+    eventually(shown, lambda at: at.inner_text(), lambda said: _plain(said) == title)
     # The shared dialog (components/modal.html): the one #modal-title is in.
     dialog = page.locator(".modal", has=page.locator("#modal-title"))
-    return _plain(dialog.inner_text())
+    eventually(dialog, lambda at: _plain(at.inner_text()), lambda said: all(word in said for word in words), str(words))
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
@@ -124,8 +126,7 @@ def test_people_are_added_one_leaves_and_one_is_taken_out(lang):
             # The first is told at their next page load, then leaves from the
             # space's own page, after reading what leaving does.
             theirs = _their_page(browser, h, lang, leaver, space)
-            body = _told(theirs, _t("account.notice_added_title", lang))
-            assert "Family" in body
+            _told(theirs, _t("account.notice_added_title", lang), "Family")
             _modal_action(theirs, _t("common.ok", lang))
             open_settings(theirs)
             _settings_loaded(theirs)
@@ -136,10 +137,10 @@ def test_people_are_added_one_leaves_and_one_is_taken_out(lang):
             # members' own read, later (CI's Linux runner read the box empty).
             listed = members.locator(f"[data-space-member='{taken['id']}']")
             listed.wait_for(state="visible", timeout=20000)
-            assert taken["name"] in listed.inner_text()
+            expect(listed).to_contain_text(taken["name"], use_inner_text=True)
             theirs.click("#space-leave")
-            warning = _told(theirs, _plain(_t("settings.space_leave_title", lang, name="Family")))
-            assert _plain(_t("settings.space_leave_confirm", lang)) in warning
+            _told(theirs, _plain(_t("settings.space_leave_title", lang, name="Family")),
+                  _plain(_t("settings.space_leave_confirm", lang)))
             with theirs.expect_response(lambda r: r.url.endswith("/leave")) as left:
                 _modal_action(theirs, _t("settings.space_leave", lang))
             assert left.value.ok, left.value.text()
@@ -150,9 +151,8 @@ def test_people_are_added_one_leaves_and_one_is_taken_out(lang):
             member = row.locator(f"[data-space-member='{taken['id']}']")
             member.wait_for(state="visible", timeout=20000)
             member.locator("button", has_text=_t("settings.space_remove", lang)).click()
-            warning = _told(pg, _plain(_t("settings.space_remove_title", lang, name=taken["name"],
-                                          space="Family")))
-            assert _plain(_t("settings.space_remove_confirm", lang)) in warning
+            _told(pg, _plain(_t("settings.space_remove_title", lang, name=taken["name"], space="Family")),
+                  _plain(_t("settings.space_remove_confirm", lang)))
             with pg.expect_response(lambda r: r.request.method == "DELETE" and "/members/" in r.url) as out:
                 _modal_action(pg, _t("settings.space_remove", lang))
             assert out.value.ok, out.value.text()
@@ -163,8 +163,7 @@ def test_people_are_added_one_leaves_and_one_is_taken_out(lang):
             gone = _their_page(browser, h, lang, taken, taken["personal_space"])
             _told(gone, _t("account.notice_added_title", lang))
             _modal_action(gone, _t("common.ok", lang))
-            body = _told(gone, _t("account.notice_removed_title", lang))
-            assert "Family" in body
+            _told(gone, _t("account.notice_removed_title", lang), "Family")
         finally:
             browser.close()
             scope.set_enforced(False)

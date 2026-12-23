@@ -21,6 +21,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect, stays_hidden  # noqa: E402
 from tests.e2e.test_people_page_browser import _modal_action, _soft_nav, _t  # noqa: E402
 
 NAME = "خطة الرحلة.txt"
@@ -85,14 +86,14 @@ def test_share_and_take_out_a_file_on_the_documents_page(lang):
             _documents_by_sidebar(pg, h.base, own)
             row = pg.locator(f'[data-space-file="{NAME}"]')
             row.wait_for(state="visible", timeout=20000)
-            assert row.locator("bdi[translate='no']").inner_text().strip() == NAME
-            assert pg.locator(f'[data-file-take-out="{NAME}"]').is_hidden(), "nothing to take out of one's own space"  # never shown
+            expect(row.locator("bdi[translate='no']")).to_have_text(NAME, use_inner_text=True)
+            stays_hidden(pg.locator(f'[data-file-take-out="{NAME}"]'), "nothing to take out of one's own space")
             pg.locator(f'[data-file-share="{NAME}"]').select_option(family)
             pg.locator("#modal-title").wait_for(state="visible", timeout=10000)
             dialog = pg.locator(".modal", has=pg.locator("#modal-title"))
-            said = _plain(dialog.inner_text())
-            assert _plain(_t("documents.files.share_title", lang, space="Family")) in said, said
-            assert _plain(_t("documents.files.share_confirm", lang)) in said
+            words = [_plain(_t("documents.files.share_title", lang, space="Family")),
+                     _plain(_t("documents.files.share_confirm", lang))]
+            eventually(dialog, lambda at: _plain(at.inner_text()), lambda said: all(w in said for w in words), str(words))
             with pg.expect_response(lambda r: r.url.endswith("/api/space-files/move")) as answer:
                 _modal_action(pg, _t("documents.share", lang))
             assert answer.value.status == 200, answer.value.text()
@@ -106,9 +107,9 @@ def test_share_and_take_out_a_file_on_the_documents_page(lang):
             take.wait_for(state="visible", timeout=20000)
             take.click()
             pg.locator("#modal-title").wait_for(state="visible", timeout=10000)
-            said = _plain(dialog.inner_text())
-            assert _plain(_t("documents.files.take_out_title", lang, space="Family")) in said, said
-            assert _plain(_t("documents.files.take_out_confirm", lang)) in said
+            words = [_plain(_t("documents.files.take_out_title", lang, space="Family")),
+                     _plain(_t("documents.files.take_out_confirm", lang))]
+            eventually(dialog, lambda at: _plain(at.inner_text()), lambda said: all(w in said for w in words), str(words))
             with pg.expect_response(lambda r: r.url.endswith("/api/space-files/move")) as answer:
                 _modal_action(pg, _t("documents.take_out", lang))
             assert answer.value.status == 200, answer.value.text()
@@ -117,8 +118,8 @@ def test_share_and_take_out_a_file_on_the_documents_page(lang):
             assert not (_folder(family) / NAME).exists()
             line = pg.locator(f'[data-file-taken-out="{NAME}"]')
             line.wait_for(state="visible", timeout=20000)
-            assert line.locator("bdi[translate='no']").inner_text().strip() == NAME
-            assert "Reem" in line.inner_text(), line.inner_text()
+            expect(line.locator("bdi[translate='no']")).to_have_text(NAME, use_inner_text=True)
+            expect(line).to_contain_text("Reem", use_inner_text=True)
 
             # ── The answer is lost on the way: said as the list shows it ─
             _documents_by_sidebar(pg, h.base, own)

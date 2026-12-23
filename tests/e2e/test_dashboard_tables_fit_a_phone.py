@@ -26,6 +26,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Script,
     unified_turn_server,
 )
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -76,7 +77,7 @@ def test_per_person_spend_fits_a_phone(harness: Harness, lang: str) -> None:
                 "() => { const c = document.getElementById('spend-people-card');"
                 " return c && !c.hidden && document.querySelectorAll('#spend-people-rows tr').length === 4; }",
                 timeout=30000)
-            assert page.locator("html").get_attribute("lang") == lang
+            expect(page.locator("html")).to_have_attribute("lang", lang)
             assert page.evaluate(FITS), page.evaluate(
                 "() => [document.documentElement.scrollWidth, document.querySelector('.page-body').scrollWidth]")
             table = page.evaluate(TABLE)

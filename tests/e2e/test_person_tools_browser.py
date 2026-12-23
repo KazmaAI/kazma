@@ -23,9 +23,10 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect, stays_absent  # noqa: E402
 from tests.e2e.test_feature_grants_browser import (  # noqa: E402
     _settings_loaded,
-    _sidebar_has,
+    _sidebar_link,
     _t,
     _their_page,
 )
@@ -57,34 +58,34 @@ def test_the_admin_switches_posting_off_for_one_person(lang):
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             group = pg.locator("#people-tools")
             group.wait_for(state="visible", timeout=20000)
-            assert _t("settings.people_tools_title", lang) in group.inner_text()
+            expect(group).to_contain_text(_t("settings.people_tools_title", lang), use_inner_text=True)
             # The admin has every tool: no row of theirs.
-            assert pg.locator(f"[data-person-tools='{OWNER_ACCOUNT_ID}']").count() == 0
+            stays_absent(pg.locator(f"[data-person-tools='{OWNER_ACCOUNT_ID}']"))
 
             # G has no X Studio, so no X Studio row to switch.
             pg.locator(f"[data-person-tools='{g['id']}'] summary").click()
-            assert pg.locator(f"[data-person-tools='{g['id']}'] input[data-tool='x_post']").count() == 0
-            assert pg.locator(f"[data-person-tools='{g['id']}'] input[data-tool='memory_search']").count() == 1
+            stays_absent(pg.locator(f"[data-person-tools='{g['id']}'] input[data-tool='x_post']"))
+            expect(pg.locator(f"[data-person-tools='{g['id']}'] input[data-tool='memory_search']")).to_have_count(1)
 
             # Y: posting off, with Y's own box.
             pg.locator(f"[data-person-tools='{y['id']}'] summary").click()
             box = pg.locator(f"[data-person-tools='{y['id']}'] input[data-tool='x_post']")
-            assert box.is_checked()
-            assert box.get_attribute("aria-label") == _t(
-                "settings.people_tool_of", lang, tool="x_post", name=y["name"])
+            expect(box).to_be_checked()
+            expect(box).to_have_attribute("aria-label",
+                _t("settings.people_tool_of", lang, tool="x_post", name=y["name"]))
             with pg.expect_response(lambda r: r.url.endswith(f"/api/people/{y['id']}/tools")) as saved:
                 box.uncheck()
             assert saved.value.ok, saved.value.text()
             pg.wait_for_function(
                 "(id) => { const b = document.querySelector(\"[data-person-tools='\" + id + \"'] input[data-tool='x_post']\");"
                 " return b && !b.checked; }", arg=y["id"], timeout=20000)
-            assert pg.locator(f"[data-person-tools='{y['id']}'] input[data-tool='x_status']").is_checked()
+            expect(pg.locator(f"[data-person-tools='{y['id']}'] input[data-tool='x_status']")).to_be_checked()
             grants = features.grants_of(identity.read_registry(), y["id"])
             assert grants.tools_off == {"x_post"} and grants.has("x_studio")
 
             # Y keeps X Studio: the entry and the page.
             yours = _their_page(browser, h.base, lang, y)
-            assert _sidebar_has(yours, "/x")
+            expect(_sidebar_link(yours, "/x")).to_be_attached()
             assert yours.evaluate("() => fetch('/x').then(r => r.status)") == 200
         finally:
             browser.close()

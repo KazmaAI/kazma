@@ -8,6 +8,7 @@ from playwright.sync_api import sync_playwright
 
 from tests._x_workday import workday
 from tests.e2e._unified_turn_harness import unified_turn_server
+from tests.e2e._waits import eventually, expect, stays_absent
 from tests.e2e._x_one_menu_browser_cases import show_workday
 
 
@@ -88,23 +89,26 @@ def test_x_inbox_card():
             page, info = open_inbox(base, browser, lang, width)
             card = page.locator(".xs-conv").first
             box = card.locator("textarea")
-            assert box.count() == 1 and info["rows"][0]["reply"] not in card.inner_text()
-            assert "subject_secret" not in card.inner_text()
-            assert box.bounding_box()["width"] > card.bounding_box()["width"] * .8
-            assert card.locator(".xi-mention").get_attribute("dir") == ("rtl" if lang == "ar" else "ltr")
+            expect(box).to_have_count(1)
+            expect(card).not_to_contain_text(info["rows"][0]["reply"], use_inner_text=True)
+            expect(card).not_to_contain_text("subject_secret", use_inner_text=True)
+            eventually(box, lambda at: at.bounding_box()["width"],
+                       lambda wide: wide > card.bounding_box()["width"] * .8)
+            expect(card.locator(".xi-mention")).to_have_attribute("dir", "rtl" if lang == "ar" else "ltr")
             height = box.bounding_box()["height"]
             box.fill("line\n" * 14)
-            assert box.bounding_box()["height"] > height
+            eventually(box, lambda at: at.bounding_box(), lambda box: box["height"] > height)
             card.locator(".xi-undo").click()
-            assert box.input_value() == info["rows"][0]["reply"]
+            expect(box).to_have_value(info["rows"][0]["reply"])
             card.locator(".xi-checks summary").click()
-            assert card.locator(".xi-check").count() == 6
-            assert ("لا ضرر في الرد." if lang == "ar" else "No harmful wording.") in card.inner_text()
-            assert " | " not in card.inner_text()
+            expect(card.locator(".xi-check")).to_have_count(6)
+            expect(card).to_contain_text("لا ضرر في الرد." if lang == "ar" else "No harmful wording.",
+                use_inner_text=True)
+            expect(card).not_to_contain_text(" | ", use_inner_text=True)
             card.locator(".xi-more").press("ArrowDown")
             page.wait_for_selector(".xs-conv [role=menuitem]:focus")
             page.keyboard.press("Escape")
-            assert card.locator(".xi-more").evaluate("el => el === document.activeElement")
+            expect(card.locator(".xi-more")).to_be_focused()
             assert not info["errors"]
             page.context.close()
 
@@ -136,12 +140,13 @@ def test_x_inbox_versions(tmp_path, monkeypatch):
         box.fill("My own version")
         card.locator(".xi-again").click()
         page.keyboard.press("Escape")
-        assert box.input_value() == "My own version" and len(info["posts"]) == 1
+        expect(box).to_have_value("My own version")
+        assert len(info["posts"]) == 1
         info["fail"] = 503
         card.locator(".xi-undo").click()
         card.locator(".xi-again").click()
         card.locator(".xi-error").wait_for()
-        assert box.input_value() == "New version"
+        expect(box).to_have_value("New version")
         info["rows"][0].update(writing=True, status="drafting", can_approve=False)
         page.reload()
         page.locator(".xi-writing").wait_for()
@@ -156,12 +161,12 @@ def test_x_inbox_decision():
         page, info = open_inbox(base, browser)
         card = page.locator(".xs-conv").first
         card.locator(".xi-deny").click()
-        assert card.locator(".xi-issues button").count() == 4
-        assert card.locator(".xi-post:visible").is_disabled()
+        expect(card.locator(".xi-issues button")).to_have_count(4)
+        expect(card.locator(".xi-post:visible")).to_be_disabled()
         card.locator(".xi-issues button").nth(1).click()
         page.wait_for_function("!document.querySelector('.xi-issues button:enabled') || !document.querySelector('.xi-issues button').offsetWidth")
         assert info["posts"] == [("reply/deny", {"summon_id": "801", "approval_token": "revision1", "issue": "tone"})]
-        assert not page.locator(".confirmation-layer").count()
+        stays_absent(page.locator(".confirmation-layer"))
         page, info = open_inbox(base, browser)
         card = page.locator(".xs-conv").first
         card.locator(".xi-again").click()
@@ -170,7 +175,8 @@ def test_x_inbox_decision():
         card.locator(".xi-post:visible").click()
         dialog = page.locator(".confirmation-layer")
         dialog.wait_for()
-        assert all(s in dialog.inner_text() for s in ("@bay_shop", "@noura", "First version"))
+        eventually(dialog, lambda at: at.inner_text(),
+            lambda said: all(s in said for s in ("@bay_shop", "@noura", "First version")))
         dialog.locator("button.btn").last.click()
         page.wait_for_function("!document.querySelector('.confirmation-layer')")
         assert info["posts"][-1] == ("reply/approve", {"summon_id": "801", "approval_token": "revision2",
@@ -186,20 +192,21 @@ def test_x_inbox_list():
         page.locator("#xs-row-802").wait_for()
         needs = page.locator("#xs-conversation-state button").first
         page.wait_for_selector("#xs-conversation-state [value=awaiting_approval][aria-pressed=true]")
-        assert "37" in needs.inner_text() and needs.get_attribute("aria-pressed") == "true"
+        expect(needs).to_contain_text("37", use_inner_text=True)
+        expect(needs).to_have_attribute("aria-pressed", "true")
         page.locator("#xs-conversation-side").wait_for(state="hidden")
         page.locator("#xi-filter").click()
         page.locator("#xs-conversation-side").wait_for()
-        assert page.locator("#xs-conversation-side").is_visible()
+        expect(page.locator("#xs-conversation-side")).to_be_visible()
         page.locator("#xs-row-801 .xi-deny").click()
         page.locator("#xs-row-801 .xi-issues button").last.click()
         page.wait_for_function("document.activeElement.id === 'xs-row-802'")
-        assert "36" in needs.inner_text()
+        expect(needs).to_contain_text("36", use_inner_text=True)
         assert not info["errors"]
         info.update(waiting=0, rows=[dict(info["rows"][0], status="posted")])
         page.reload()
         page.locator(".xs-conv").wait_for()
-        assert page.locator("#xs-conversation-state button").last.get_attribute("aria-pressed") == "true"
+        expect(page.locator("#xs-conversation-state button").last).to_have_attribute("aria-pressed", "true")
 
 STATES = ("danger", "member", "stop", "misread", "duplicate", "paused", "used-up", "safety",
           "owner", "unrestricted", "conflict", "delete", "unknown", "checks", "writing", "failed")
@@ -275,52 +282,60 @@ def test_x_inbox_safeguards():
             page.wait_for_function("!Alpine.$data(document.querySelector('.xs-wrap')).convLoading")
             for state in STATES:
                 card = display(page, info, state, lang)
-                text = card.inner_text()
-                assert "subject_secret" not in text and not info["errors"], (state, info["errors"])
+                expect(card, state).not_to_contain_text("subject_secret", use_inner_text=True)
+                assert not info["errors"], (state, info["errors"])
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), state
                 if state == "danger":
-                    assert text.startswith(TRANSLATIONS["x_studio.danger"][lang])
-                    assert card.get_by_text(TRANSLATIONS["x_studio.danger_clear"][lang]).is_visible()
-                    assert not card.locator(".xi-post:visible").count()
+                    eventually(card, lambda at: at.inner_text(),
+                               lambda said: said.startswith(TRANSLATIONS["x_studio.danger"][lang]))
+                    expect(card.get_by_text(TRANSLATIONS["x_studio.danger_clear"][lang])).to_be_visible()
+                    stays_absent(card.locator(".xi-post:visible"))
                     page.evaluate("Alpine.$data(document.querySelector('.xs-wrap')).conversations[0].can_clear=false")
                     card.get_by_text(TRANSLATIONS["x_studio.danger_clear"][lang]).wait_for(state="hidden")
                 elif state == "member":
-                    assert card.locator(".xi-approver").is_visible() and not card.locator(".xi-post:visible").count()
+                    expect(card.locator(".xi-approver")).to_be_visible()
+                    stays_absent(card.locator(".xi-post:visible"))
                 elif state == "stop":
-                    assert text.count(info["rows"][0]["summon"]) == 1
-                    assert card.locator("select").is_visible()
+                    eventually(card, lambda at: at.inner_text(),
+                               lambda said: said.count(info["rows"][0]["summon"]) == 1)
+                    expect(card.locator("select")).to_be_visible()
                 elif state == "misread":
-                    assert "Salma" in text and TRANSLATIONS["x_studio.opt_out_why_misread"][lang] in text
+                    expect(card).to_contain_text("Salma", use_inner_text=True)
+                    expect(card).to_contain_text(TRANSLATIONS["x_studio.opt_out_why_misread"][lang], use_inner_text=True)
                 elif state == "duplicate":
-                    assert card.locator(".xi-post:visible").is_disabled()
-                    assert card.locator("a[href$='/123']").is_visible()
+                    expect(card.locator(".xi-post:visible")).to_be_disabled()
+                    expect(card.locator("a[href$='/123']")).to_be_visible()
                 elif state in ("paused", "used-up"):
-                    assert TRANSLATIONS["settings.xt.hold." + ("all" if state == "paused" else "daily")][lang] in text
+                    held = "settings.xt.hold." + ("all" if state == "paused" else "daily")
+                    expect(card).to_contain_text(TRANSLATIONS[held][lang], use_inner_text=True)
                 elif state == "safety":
-                    assert card.locator(".xi-safety").is_visible()
+                    expect(card.locator(".xi-safety")).to_be_visible()
                     card.get_by_text(TRANSLATIONS["x_studio.post_anyway"][lang]).click()
                     page.locator(".confirmation-layer").wait_for()
                     page.keyboard.press("Escape")
                     assert not info["posts"]
                 elif state in ("owner", "unrestricted"):
-                    assert TRANSLATIONS["settings.xt.unrestricted" if state == "unrestricted" else "x_studio.owner_override"][lang] in text
+                    why = "settings.xt.unrestricted" if state == "unrestricted" else "x_studio.owner_override"
+                    expect(card).to_contain_text(TRANSLATIONS[why][lang], use_inner_text=True)
                 elif state == "conflict":
-                    assert TRANSLATIONS["x_studio.stale_retry"][lang] in text and len(info["posts"]) == 1
+                    expect(card).to_contain_text(TRANSLATIONS["x_studio.stale_retry"][lang], use_inner_text=True)
+                    assert len(info["posts"]) == 1
                 elif state == "delete":
-                    assert "7312" in page.locator(".confirmation-layer").inner_text()
+                    expect(page.locator(".confirmation-layer")).to_contain_text("7312", use_inner_text=True)
                     page.keyboard.press("Escape")
                     assert not info["posts"]
                 elif state == "unknown":
-                    assert TRANSLATIONS["x_studio.status_outcome_unknown"][lang] in text
-                    assert not card.locator(".xi-actions button:visible").count()
+                    expect(card).to_contain_text(TRANSLATIONS["x_studio.status_outcome_unknown"][lang], use_inner_text=True)
+                    stays_absent(card.locator(".xi-actions button:visible"))
                 elif state == "checks":
-                    assert card.locator(".xi-check:visible").count() == 6
-                    assert TRANSLATIONS["x_studio.xi_missing"][lang] in text
+                    expect(card.locator(".xi-check:visible")).to_have_count(6)
+                    expect(card).to_contain_text(TRANSLATIONS["x_studio.xi_missing"][lang], use_inner_text=True)
                 elif state == "writing":
-                    assert card.locator(".xi-writing").is_visible() and not card.locator(".xi-actions button:visible").count()
+                    expect(card.locator(".xi-writing")).to_be_visible()
+                    stays_absent(card.locator(".xi-actions button:visible"))
                 elif state == "failed":
-                    assert info["rows"][0]["reply"] == card.locator("textarea").input_value()
-                    assert TRANSLATIONS["x_studio.xi_retry_error"][lang] in text
+                    expect(card.locator("textarea")).to_have_value(info["rows"][0]["reply"])
+                    expect(card).to_contain_text(TRANSLATIONS["x_studio.xi_retry_error"][lang], use_inner_text=True)
             page.context.close()
 
 
@@ -332,13 +347,13 @@ def test_x_inbox_related_fields():
           vm.subjectCards = [{id:'subject_internal',target:'',allow_draft:true,side:'support'}];
         }""")
         page.locator("#xs-subjects summary").click()
-        assert "subject_internal" not in page.locator("#xs-subjects").inner_text()
+        expect(page.locator("#xs-subjects")).not_to_contain_text("subject_internal", use_inner_text=True)
         page.locator("#xs-tab-studio").click()
         box = page.locator("#xs-brief")
         box.wait_for()
         height = box.bounding_box()["height"]
         box.fill("A long brief\n" * 18)
-        assert box.bounding_box()["height"] > height
+        eventually(box, lambda at: at.bounding_box(), lambda box: box["height"] > height)
         assert box.evaluate("el => el.clientWidth >= el.parentElement.clientWidth * .75")
         assert not info["errors"]
 
@@ -353,6 +368,6 @@ def test_a_warning_reads_in_whole_words_on_a_phone():
         for lang in ("en", "ar"):
             page, info = open_inbox(base, browser, lang, 375)
             card = display(page, info, "danger", lang)
-            assert card.locator(".notice > span").count() >= 2
+            expect(card.locator(".notice > span").nth(1)).to_be_attached()
             assert card.evaluate(tall) == [], lang
             page.context.close()

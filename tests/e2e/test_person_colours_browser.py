@@ -32,6 +32,7 @@ from tests.e2e.test_approval_card_reaches_the_asker import (  # noqa: E402
     _open_chat_by_sidebar,
     _team_with_omar,
 )
+from tests.e2e._waits import expect, stays_hidden  # noqa: E402
 from tests.e2e.test_two_tabs_two_spaces import ANSWER, _ask, _soft_nav  # noqa: E402
 
 THEMES = {"en": "dark", "ar": "light"}
@@ -93,10 +94,10 @@ def _check_shared_page(pg, lang: str, *, mine: str, theirs_text: str, mine_text:
     assert dots == [sky, amber], dots
     pg.locator("#chat-details-trigger").click()
     people = pg.locator("#space-people")
-    assert people.is_visible()
-    assert people.inner_text().strip() == _t("spaces.people_count.two", lang).replace("{n}", "2")
+    expect(people).to_be_visible()
+    expect(people).to_have_text(_t("spaces.people_count.two", lang).replace("{n}", "2"), use_inner_text=True)
     pg.keyboard.press("Escape")
-    assert pg.locator("#space-kind").inner_text().strip() == _t("spaces.kind_shared", lang)
+    expect(pg.locator("#space-kind")).to_have_text(_t("spaces.kind_shared", lang), use_inner_text=True)
 
     rows = {r["text"]: r for r in pg.evaluate(ROWS)}
     own, other = rows[mine_text], rows[theirs_text]
@@ -187,8 +188,8 @@ def test_the_own_space_line_and_the_picker(lang):
             sky = _token(pg, "--person-sky")
             line_bg = "() => getComputedStyle(document.getElementById('person-line')).backgroundColor"
             assert pg.evaluate(line_bg) == sky
-            assert pg.locator("#space-kind").inner_text().strip() == _t("spaces.kind_personal", lang)
-            assert not pg.locator("#space-people").is_visible()  # never shown
+            expect(pg.locator("#space-kind")).to_have_text(_t("spaces.kind_personal", lang), use_inner_text=True)
+            stays_hidden(pg.locator("#space-people"))
 
             open_settings(pg)
             pg.wait_for_function("() => !!document.querySelector('#settings-root')", timeout=20000)
@@ -198,16 +199,15 @@ def test_the_own_space_line_and_the_picker(lang):
             pg.wait_for_function("() => document.querySelectorAll('#person-colour [data-swatch]').length === 8",
                                  timeout=20000)
             amber = pg.locator("#person-colour [data-swatch='amber']")
-            assert amber.is_disabled()
-            assert "omar-s205" in amber.inner_text()
-            assert pg.locator("#person-colour [data-swatch='sky']").get_attribute("aria-pressed") == "true"
-            assert _t("colours.yours", lang) in pg.locator("#person-colour [data-swatch='sky']").inner_text()
+            expect(amber).to_be_disabled()
+            expect(amber).to_contain_text("omar-s205", use_inner_text=True)
+            expect(pg.locator("#person-colour [data-swatch='sky']")).to_have_attribute("aria-pressed", "true")
+            expect(pg.locator("#person-colour [data-swatch='sky']")).to_contain_text(_t("colours.yours", lang),
+                use_inner_text=True)
 
             pg.locator("#person-colour [data-swatch='teal']").click()
             teal = _token(pg, "--person-teal")
-            preview = pg.evaluate("() => getComputedStyle(document.querySelector('[data-person-preview]"
-                                  " .person-preview-bubble')).borderTopColor")
-            assert preview == teal
+            expect(pg.locator("[data-person-preview] .person-preview-bubble").first).to_have_css("border-top-color", teal)
             with pg.expect_response(lambda r: r.url.endswith("/api/account/colour") and r.request.method == "PUT") as saved:
                 pg.click("#person-colour-save")
             assert saved.value.ok, saved.value.text()

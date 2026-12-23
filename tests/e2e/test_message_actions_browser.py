@@ -22,6 +22,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
+from tests.e2e._waits import containing, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -125,20 +126,19 @@ def _theme(page, theme: str) -> None:
 
 def _assert_buttons(page, root: str, lang: str, buttons) -> None:
     row = page.locator(f"{root} .message-actions")
-    assert row.count() == 1
+    expect(row).to_have_count(1)
     # A person's own buttons show on hover (bubble layout A, 10 Dec).
     page.locator(f"{root} .message-text").first.hover()
     page.wait_for_timeout(250)
     for kind, tone, icon, sel in buttons:
         btn = row.locator(sel)
-        assert btn.count() == 1, kind
-        cls = btn.get_attribute("class") or ""
-        assert tone in cls, (kind, cls)
-        assert (btn.get_attribute("aria-label") or "") == _NAMES[lang][kind]
-        assert (btn.get_attribute("title") or "") == _NAMES[lang][kind]
-        assert (btn.locator("[data-icon]").get_attribute("data-icon") or "") == icon
-        assert btn.locator("svg").count() == 1
-        assert (btn.inner_text() or "").strip() == ""
+        expect(btn, str(kind)).to_have_count(1)
+        expect(btn, str(kind)).to_have_attribute("class", containing(tone))
+        expect(btn).to_have_attribute("aria-label", _NAMES[lang][kind])
+        expect(btn).to_have_attribute("title", _NAMES[lang][kind])
+        expect(btn.locator("[data-icon]")).to_have_attribute("data-icon", icon)
+        expect(btn.locator("svg")).to_have_count(1)
+        expect(btn).to_have_text("", use_inner_text=True)
     box = page.evaluate(
         """(root) => {
           const btn = document.querySelector(root + ' .message-actions button');
@@ -200,6 +200,7 @@ def _assert_buttons(page, root: str, lang: str, buttons) -> None:
         }""",
         root,
     )
+    assert ratios, f"{root} has no action to measure"
     for item in ratios:
         assert item["ratio"] >= 4.5, item
 
@@ -214,7 +215,7 @@ def test_user_message_actions(harness: Harness, lang: str) -> None:
         browser, page = _open(p, harness, lang, sid)
         try:
             if lang == "ar":
-                assert page.locator("html").get_attribute("dir") == "rtl"
+                expect(page.locator("html")).to_have_attribute("dir", "rtl")
             for theme in _THEMES:
                 _theme(page, theme)
                 _assert_buttons(page, ".message-user", lang, _USER_BUTTONS)
@@ -254,32 +255,32 @@ def test_the_reaction_pair_survives_a_reload(harness: Harness, lang: str) -> Non
         try:
             up = page.locator(".message-assistant [data-reaction='up']")
             down = page.locator(".message-assistant [data-reaction='down']")
-            assert up.get_attribute("aria-pressed") == "false"
-            assert down.get_attribute("aria-pressed") == "false"
+            expect(up).to_have_attribute("aria-pressed", "false")
+            expect(down).to_have_attribute("aria-pressed", "false")
             up.click()
-            assert up.get_attribute("aria-pressed") == "true"
-            assert "is-on" in (up.get_attribute("class") or "")
-            assert down.get_attribute("aria-pressed") == "false"
-            assert "is-on" not in (down.get_attribute("class") or "")
+            expect(up).to_have_attribute("aria-pressed", "true")
+            expect(up).to_have_attribute("class", containing("is-on"))
+            expect(down).to_have_attribute("aria-pressed", "false")
+            expect(down).not_to_have_attribute("class", containing("is-on"))
             page.reload(wait_until="domcontentloaded")
             page.locator(".message-assistant [data-reaction='up']").wait_for(state="visible", timeout=20000)
             _hide_wall(page)
             up = page.locator(".message-assistant [data-reaction='up']")
             down = page.locator(".message-assistant [data-reaction='down']")
-            assert up.get_attribute("aria-pressed") == "true"
-            assert "is-on" in (up.get_attribute("class") or "")
-            assert down.get_attribute("aria-pressed") == "false"
+            expect(up).to_have_attribute("aria-pressed", "true")
+            expect(up).to_have_attribute("class", containing("is-on"))
+            expect(down).to_have_attribute("aria-pressed", "false")
             down.click()
-            assert down.get_attribute("aria-pressed") == "true"
-            assert up.get_attribute("aria-pressed") == "false"
+            expect(down).to_have_attribute("aria-pressed", "true")
+            expect(up).to_have_attribute("aria-pressed", "false")
             page.reload(wait_until="domcontentloaded")
             page.locator(".message-assistant [data-reaction='down']").wait_for(state="visible", timeout=20000)
             _hide_wall(page)
             up = page.locator(".message-assistant [data-reaction='up']")
             down = page.locator(".message-assistant [data-reaction='down']")
-            assert down.get_attribute("aria-pressed") == "true"
-            assert "is-on" in (down.get_attribute("class") or "")
-            assert up.get_attribute("aria-pressed") == "false"
+            expect(down).to_have_attribute("aria-pressed", "true")
+            expect(down).to_have_attribute("class", containing("is-on"))
+            expect(up).to_have_attribute("aria-pressed", "false")
         finally:
             browser.close()
 

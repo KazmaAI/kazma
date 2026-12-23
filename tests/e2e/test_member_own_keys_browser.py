@@ -29,6 +29,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect, stays_absent, stays_hidden  # noqa: E402
 from tests.e2e.test_settings_areas_browser import _open_settings_by_sidebar, _sign_in_on  # noqa: E402
 
 MEMBER = "rana-own-keys"
@@ -127,7 +128,7 @@ def _open_my_keys(pg, lang: str):
     DeepSeek row, on the install's key."""
     card = pg.locator("#own-model-keys")
     card.wait_for(state="visible", timeout=30000)
-    assert card.locator("h3").inner_text().strip() == _t("settings.own_keys_title", lang)
+    expect(card.locator("h3")).to_have_text(_t("settings.own_keys_title", lang), use_inner_text=True)
     row = card.locator(".own-key-row[data-provider='deepseek']")
     row.wait_for(state="visible", timeout=30000)
     row.locator(".badge").filter(has_text=_t("settings.own_keys_using_install", lang)).wait_for(timeout=20000)
@@ -168,7 +169,7 @@ def test_a_member_keeps_and_forgets_their_own_key(lang, tmp_path, monkeypatch):
             row = _open_my_keys(pg, lang)
             badge = row.locator(".badge")
             use = row.locator("button", has_text=_t("settings.own_keys_use", lang))
-            assert row.locator("button", has_text=_t("settings.own_keys_remove", lang)).is_hidden()  # never shown
+            stays_hidden(row.locator("button", has_text=_t("settings.own_keys_remove", lang)))
 
             # A key the provider refuses: said, and nothing kept.
             row.locator("input[type='password']").fill(BAD)
@@ -184,7 +185,7 @@ def test_a_member_keeps_and_forgets_their_own_key(lang, tmp_path, monkeypatch):
             badge.filter(has_text=_t("settings.own_keys_using_own", lang)).wait_for(timeout=20000)
             assert _kept(account) == GOOD
             assert sent == [(DEEPSEEK, BAD), (DEEPSEEK, GOOD)], "a check went through the proxy"
-            assert row.locator("input[type='password']").input_value() == ""
+            expect(row.locator("input[type='password']")).to_have_value("")
             assert GOOD not in pg.content()
 
             # Back to the install's key: asked, then forgotten.
@@ -256,7 +257,7 @@ def test_control_the_admins_account_has_no_own_key_card():
             pg = browser.new_context().new_page()
             _open_settings_by_sidebar(pg, h.base, OWNER_SPACE_ID)
             pg.locator("input[x-model='passwordForm.new_password']").wait_for(state="attached", timeout=20000)
-            assert pg.locator("#own-model-keys").count() == 0
+            stays_absent(pg.locator("#own-model-keys"))
         finally:
             browser.close()
             scope.set_enforced(False)

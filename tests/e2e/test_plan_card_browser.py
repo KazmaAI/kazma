@@ -14,9 +14,13 @@ it once, and the card shows no step running under the finished turn.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 
@@ -29,6 +33,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Step,
     unified_turn_server,
 )
+from tests.e2e._waits import containing, eventually, expect, stays_absent  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -200,8 +205,40 @@ def _contrast(page) -> list[dict]:
 
 
 def _assert_contrast(page) -> None:
-    for item in _contrast(page):
+    for item in eventually(page, _contrast):
         assert item["ratio"] >= 4.5, item
+
+
+@contextmanager
+def _held_once_planned() -> Iterator[None]:
+    """The model does not answer the plan's result before this ends: the plan
+    stands with its first step running for as long as the test looks."""
+    from kazma_core.llm_provider import LLMProvider
+
+    inner, looked = LLMProvider.chat_stream, threading.Event()
+
+    async def chat_stream(self, messages, *a, **kw):
+        if str((messages or [{}])[-1].get("role") or "").lower() == "tool":
+            await asyncio.to_thread(looked.wait, 120)
+        async for delta in inner(self, messages, *a, **kw):
+            yield delta
+
+    with mock.patch.object(LLMProvider, "chat_stream", chat_stream):
+        try:
+            yield
+        finally:
+            looked.set()
+
+
+def _assert_first_step_runs(page, lang: str) -> None:
+    """The first step runs and says so, in the page's language; the second waits."""
+    running = page.locator(".task-plan-step[data-status='running']")
+    expect(running).to_have_count(1, timeout=60000)
+    expect(running).to_contain_text(_TITLE[lang])
+    expect(running.locator(".task-plan-status")).to_have_text(_STATUS[lang])
+    expect(running.locator(".task-plan-status")).to_have_attribute("class", containing("tone-accent"))
+    expect(running.locator(".task-plan-mark")).to_have_attribute("data-mark", "running")
+    expect(page.locator(".task-plan-step").filter(has_text=_SECOND[lang])).to_have_attribute("data-status", "pending")
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
@@ -214,45 +251,34 @@ def test_the_plan_card_shows_each_step(harness: Harness, lang: str) -> None:
         browser, page = _open(p, harness, lang)
         try:
             prompt = "what day is it?" if lang == "en" else "ما اليوم؟ عربي"
-            _send(page, prompt)
-            page.wait_for_function(
-                """(title) => {
-                  const card = document.querySelector('.task-plan-card');
-                  return !!card && (card.textContent || '').indexOf(title) >= 0;
-                }""",
-                arg=_TITLE[lang],
-                timeout=60000,
-            )
-            assert page.locator(".task-plan-mark").count() >= 1
-            running = page.locator(".task-plan-step[data-status='running'] .task-plan-status")
-            if running.count():
-                assert (running.first.text_content() or "") == _STATUS[lang]
-                assert "tone-accent" in (running.first.get_attribute("class") or "")
-            assert page.locator(".task-plan-card bdi").count() >= 1
-            for theme in _THEMES:
-                _theme(page, theme)
-                page.locator(".message-assistant").last.screenshot(
-                    path=str(_SHOTS / f"{lang}-mid-{theme}.png")
-                )
+            with _held_once_planned():
+                _send(page, prompt)
+                _assert_first_step_runs(page, lang)
+                expect(page.locator(".task-plan-card bdi").first).to_be_attached()
+                for theme in _THEMES:
+                    _theme(page, theme)
+                    page.locator(".message-assistant").last.screenshot(
+                        path=str(_SHOTS / f"{lang}-mid-{theme}.png")
+                    )
             page.wait_for_function(
                 "() => { const b = document.querySelectorAll('.message-assistant');"
                 " const last = b[b.length - 1];"
                 " return !!last && !!last.querySelector('.turn-header.is-completed'); }",
                 timeout=60000,
             )
-            done = page.locator(".message-assistant").last.inner_text()
-            assert _TITLE[lang] in done
-            assert _SECOND[lang] in done
-            assert _CONTINUE[lang] in done
-            assert page.locator(".task-plan-card").count() == 1
+            done = page.locator(".message-assistant").last
+            expect(done).to_contain_text(_TITLE[lang], use_inner_text=True)
+            expect(done).to_contain_text(_SECOND[lang], use_inner_text=True)
+            expect(done).to_contain_text(_CONTINUE[lang], use_inner_text=True)
+            expect(page.locator(".task-plan-card")).to_have_count(1)
             # The model's answers, kept as narration beside the stop summary,
             # read as Markdown: they showed their asterisks (live 2026-12-15).
-            assert "**" not in done, done
+            expect(done).not_to_contain_text("**", use_inner_text=True)
             bold = page.locator(".message-assistant").last.locator(".turn-narration strong")
-            assert bold.count() >= 1, done
-            assert _BOLD[lang] in (bold.first.text_content() or "")
+            expect(bold.first).to_be_attached()
+            expect(bold.first).to_contain_text(_BOLD[lang])
             # Nothing runs under the finished turn.
-            assert page.locator(".task-plan-step[data-status='running']").count() == 0
+            stays_absent(page.locator(".task-plan-step[data-status='running']"))
             # The header counts only the tools on screen: the turn's one tool
             # call is task_plan, drawn as this card and never as a row, so the
             # header names no tools ("5 tools" over 2 rows, live 9 Dec).
@@ -370,7 +396,7 @@ def test_runtime_off_shows_no_card(harness: Harness) -> None:
                 " return !!last && !!last.querySelector('.turn-header.is-completed'); }",
                 timeout=60000,
             )
-            assert page.locator(".task-plan-card").count() == 0
+            stays_absent(page.locator(".task-plan-card"))
         finally:
             _runtime(True)
             browser.close()
@@ -480,7 +506,7 @@ def test_plan_card_marks_every_status_and_survives_reload(harness: Harness, lang
                 )
                 assert ends["iconOnTheRight"], "the icon is not at the start of the Arabic row"
                 assert ends["labelOnTheLeft"], "the label is not at the end of the Arabic row"
-                assert page.locator("html").get_attribute("dir") == "rtl"
+                expect(page.locator("html")).to_have_attribute("dir", "rtl")
             page.reload(wait_until="domcontentloaded")
             page.locator(".task-plan-card").first.wait_for(state="attached", timeout=20000)
             for theme in _THEMES:
@@ -488,39 +514,37 @@ def test_plan_card_marks_every_status_and_survives_reload(harness: Harness, lang
                 _assert_marks(page, lang, rows)
                 _assert_contrast(page)
             wait = "Waiting" if lang == "en" else "بانتظارك"
-            assert wait in (page.locator(".task-plan-wait").first.text_content() or "")
-            assert "tone-warning" in (page.locator(".task-plan-wait").first.get_attribute("class") or "")
+            expect(page.locator(".task-plan-wait").first).to_contain_text(wait)
+            expect(page.locator(".task-plan-wait").first).to_have_attribute("class", containing("tone-warning"))
         finally:
             browser.close()
 
 
 def _assert_marks(page, lang: str, rows: list[tuple[str, str, str, str]]) -> None:
     card = page.locator(".task-plan-card").first
-    heading = card.locator(".task-plan-title").text_content() or ""
-    if lang == "en":
-        assert heading.startswith("Plan · "), heading
-    else:
-        assert heading.startswith("الخطة · "), heading
+    starts = "Plan · " if lang == "en" else "الخطة · "
+    heading = eventually(card.locator(".task-plan-title"), lambda at: at.text_content(),
+                         lambda heading: heading.startswith(starts))
     assert "5" in heading or "٥" in heading, heading
     for title, status, word, mark in rows:
         row = card.locator(f'.task-plan-step[data-status="{status}"]').filter(has_text=title)
-        assert row.count() == 1, (status, title)
+        expect(row, str((status, title))).to_have_count(1)
         label = row.locator(".task-plan-status")
-        assert (label.text_content() or "") == word
-        assert _TONE[status] in (label.get_attribute("class") or "")
-        assert row.locator(".sr-only").count() == 0
+        expect(label).to_have_text(word)
+        expect(label).to_have_attribute("class", containing(_TONE[status]))
+        stays_absent(row.locator(".sr-only"))
         icon = row.locator(".task-plan-mark")
-        assert icon.get_attribute("data-mark") == mark
+        expect(icon).to_have_attribute("data-mark", mark)
         if mark == "running":
-            assert row.locator(".task-plan-spin").count() == 1
+            expect(row.locator(".task-plan-spin")).to_have_count(1)
         elif mark == "pending":
-            assert (icon.text_content() or "") == ""
+            expect(icon).to_have_text("")
         elif mark == "done":
-            assert "✓" in (icon.text_content() or "")
+            expect(icon).to_contain_text("✓")
         elif mark == "failed":
-            assert "✕" in (icon.text_content() or "")
+            expect(icon).to_contain_text("✕")
         else:
-            assert "!" in (icon.text_content() or "")
+            expect(icon).to_contain_text("!")
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
@@ -541,16 +565,17 @@ def test_a_finished_plan_of_four_steps(harness: Harness, lang: str) -> None:
         try:
             page = browser.new_page(viewport={"width": 1100, "height": 900})
             _open_session(page, harness, lang, sid)
-            assert page.locator(".task-plan-step[data-status='done']").count() == 4
-            assert page.locator(".task-plan-mark[data-mark='done']").count() == 4
-            assert page.locator(".task-plan-status.tone-success").count() == 4
+            expect(page.locator(".task-plan-step[data-status='done']")).to_have_count(4)
+            expect(page.locator(".task-plan-mark[data-mark='done']")).to_have_count(4)
+            expect(page.locator(".task-plan-status.tone-success")).to_have_count(4)
             fold = page.locator(".plan-progress")
-            assert fold.is_visible() and not fold.evaluate("el => el.open")
+            expect(fold).to_be_visible()
+            assert not fold.evaluate("el => el.open")
             fold.locator(".task-plan-step").first.wait_for(state="hidden")
             fold.locator("summary").first.click()
-            assert fold.locator(".task-plan-step:visible").count() == 4
+            expect(fold.locator(".task-plan-step:visible")).to_have_count(4)
             page.locator(".inspect-turn").first.click()
-            assert titles[0] in page.locator("#details-body").inner_text()
+            expect(page.locator("#details-body")).to_contain_text(titles[0], use_inner_text=True)
             page.screenshot(path=str(_SHOTS / f"details-{lang}.png"))
             page.locator("#details-close").click()
             for theme in _THEMES:

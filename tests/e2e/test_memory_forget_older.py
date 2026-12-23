@@ -24,6 +24,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Script,
     unified_turn_server,
 )
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -87,7 +88,8 @@ def _forget_oldest(harness: Harness, lang: str, *, by_search: bool) -> dict:
             first_page = pg.evaluate(
                 "() => [...document.querySelectorAll('#v2-memories-list .v2-memory-forget')]"
                 ".map((b) => b.getAttribute('data-id'))")
-            range_first = pg.locator("#v2-memories-range").inner_text()
+            en = lang == "en"
+            expect(pg.locator("#v2-memories-range")).to_have_text("1–30 of 35" if en else "1–30 من 35", use_inner_text=True)
             if by_search:
                 pg.locator("#v2-memories-search").fill("locker gym")
             else:
@@ -95,20 +97,21 @@ def _forget_oldest(harness: Harness, lang: str, *, by_search: bool) -> dict:
             pg.wait_for_function(
                 "(id) => !!document.querySelector('#v2-memories-list .v2-memory-forget[data-id=\"' + id + '\"]')",
                 arg=OLDEST, timeout=15000)
-            range_after = pg.locator("#v2-memories-range").inner_text()
-            older_disabled = pg.locator("#v2-memories-older").is_disabled()
+            expect(pg.locator("#v2-memories-range")).to_have_text("31–35 of 35" if en else "1–1 من 1", use_inner_text=True)
+            if en:
+                expect(pg.locator("#v2-memories-older")).to_be_disabled()
             pg.locator(f'#v2-memories-list .v2-memory-forget[data-id="{OLDEST}"]').click()
             confirm = pg.locator(".modal-footer button.btn-danger")
             confirm.wait_for(state="visible", timeout=10000)
-            confirm_text = confirm.inner_text()
+            if not en:
+                expect(confirm).not_to_have_text("Forget", use_inner_text=True)
             confirm.click()
             pg.wait_for_function(
                 "(id) => !document.querySelector('#v2-memories-list .v2-memory-forget[data-id=\"' + id + '\"]')",
                 arg=OLDEST, timeout=15000)
-            placeholder = pg.locator("#v2-memories-search").get_attribute("placeholder")
-            return {"first_page": first_page, "range_first": range_first, "range_after": range_after,
-                    "older_disabled": older_disabled, "confirm": confirm_text, "placeholder": placeholder,
-                    "errors": errors}
+            expect(pg.locator("#v2-memories-search")).to_have_attribute(
+                "placeholder", "Search memories by their words" if en else "ابحث في الذكريات بكلماتها")
+            return {"first_page": first_page, "errors": errors}
         finally:
             context.close()
             browser.close()
@@ -124,12 +127,3 @@ def test_the_oldest_memory_is_forgotten_from_the_page(harness: Harness, lang: st
     # not hold the oldest memory.
     assert OLDEST not in out["first_page"]
     assert _state() == ("forgotten", 1)
-    if lang == "en":
-        assert out["range_first"] == "1–30 of 35"
-        assert out["range_after"] == "31–35 of 35" and out["older_disabled"]
-        assert out["placeholder"] == "Search memories by their words"
-    else:
-        assert out["range_first"] == "1–30 من 35"
-        assert out["range_after"] == "1–1 من 1"
-        assert out["placeholder"] == "ابحث في الذكريات بكلماتها"
-        assert out["confirm"] != "Forget"

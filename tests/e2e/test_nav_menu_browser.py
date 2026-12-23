@@ -30,6 +30,7 @@ from tests.e2e._one_column import (  # noqa: E402,F401
     test_settings_list,
 )
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect, stays_absent, stays_hidden  # noqa: E402
 
 
 def _t(key: str, lang: str, **kw: str) -> str:
@@ -56,9 +57,9 @@ def _items(pg, group: str) -> list[str]:
         ".map((el) => el.dataset.navItem)", group)
 
 
-def _title(pg, group: str) -> str:
+def _titled(pg, group: str, title: str) -> None:
     # Its text, not as drawn: the heading's style upper-cases English.
-    return (pg.locator(f'[data-nav-group="{group}"] [data-nav-group-title]').text_content() or "").strip()
+    expect(pg.locator(f'[data-nav-group="{group}"] [data-nav-group-title]')).to_have_text(title)
 
 
 def _wait_ready(pg) -> None:
@@ -102,7 +103,7 @@ def test_a_person_arranges_the_menu_and_it_is_kept(lang):
             # The default menu (the control): the IDE under Agents & tools.
             assert _items(pg, "work") == _WORK
             assert _items(pg, "agents")[-1] == "ide"
-            assert pg.locator('[data-nav-item="replay"]').is_visible()
+            expect(pg.locator('[data-nav-item="replay"]')).to_be_visible()
             # Outside Edit mode a link drags as the browser drags it (to a
             # new tab, the bookmarks bar): the menu does not stop it.
             assert pg.evaluate(
@@ -112,44 +113,44 @@ def test_a_person_arranges_the_menu_and_it_is_kept(lang):
 
             _arrange(pg)
             # Every control has its name, in the page's language.
-            assert pg.get_by_role("button", name=_t("nav.move_up", lang, item=ide)).count() == 1
-            assert pg.get_by_role("combobox", name=_t("nav.move_to_group", lang, item=ide)).count() == 1
+            expect(pg.get_by_role("button", name=_t("nav.move_up", lang, item=ide))).to_have_count(1)
+            expect(pg.get_by_role("combobox", name=_t("nav.move_to_group", lang, item=ide))).to_have_count(1)
             settings = _t("nav.settings", lang)
-            assert pg.get_by_role("button", name=_t("nav.hide_item", lang, item=settings)).count() == 0
+            stays_absent(pg.get_by_role("button", name=_t("nav.hide_item", lang, item=settings)))
 
             pg.locator('[data-nav-group="work"] [data-nav-group-name]').fill(name)
             # The keyboard's way: up, then into Work.
             pg.get_by_role("button", name=_t("nav.move_up", lang, item=ide)).click()
-            assert _items(pg, "agents")[-2:] == ["ide", "mcp"]
+            eventually(pg, lambda pg: _items(pg, "agents")[-2:], lambda last: last == ["ide", "mcp"])
             pg.get_by_role("combobox", name=_t("nav.move_to_group", lang, item=ide)).select_option("work")
-            assert _items(pg, "work") == [*_WORK, "ide"]
+            eventually(pg, lambda pg: _items(pg, "work"), lambda items: items == [*_WORK, "ide"])
             # Drag and drop, by the handle: Memory above Chat.
             pg.locator('[data-nav-item="memory"] .nav-drag-handle').drag_to(
                 pg.locator('[data-nav-item="chat"] .nav-link'), target_position={"x": 20, "y": 4})
-            assert _items(pg, "work")[:2] == ["memory", "chat"], _items(pg, "work")
+            eventually(pg, lambda pg: _items(pg, "work"), lambda items: items[:2] == ["memory", "chat"])
             replay = _t("nav.replay", lang)
             pg.get_by_role("button", name=_t("nav.hide_item", lang, item=replay)).click()
-            assert pg.get_by_role("button", name=_t("nav.hide_item", lang, item=replay)).get_attribute(
-                "aria-pressed") == "true"
+            expect(pg.get_by_role("button", name=_t("nav.hide_item", lang, item=replay))).to_have_attribute(
+                "aria-pressed", "true")
             _saved(pg)
-            assert _title(pg, "work") == name
+            _titled(pg, "work", name)
             pg.locator('[data-nav-item="replay"]').wait_for(state="hidden", timeout=10000)  # hidden on the save
 
             # Kept over a reload.
             pg.reload(wait_until="domcontentloaded")
             _wait_ready(pg)
-            assert _title(pg, "work") == name
+            _titled(pg, "work", name)
             assert _items(pg, "work") == ["memory", *_WORK, "ide"]
             assert "ide" not in _items(pg, "agents") and "memory" not in _items(pg, "knowledge")
-            assert pg.locator('[data-nav-item="replay"]').get_attribute("hidden") is not None
-            assert not pg.locator('[data-nav-item="replay"]').is_visible()  # never shown
+            expect(pg.locator('[data-nav-item="replay"]')).to_have_attribute("hidden")
+            stays_hidden(pg.locator('[data-nav-item="replay"]'))
 
             # Edit mode shows the hidden item; Cancel puts back what changed.
             _arrange(pg)
-            assert pg.locator('[data-nav-item="replay"]').is_visible()
+            expect(pg.locator('[data-nav-item="replay"]')).to_be_visible()
             pg.get_by_role("button", name=_t("nav.hide_item", lang, item=_t("nav.chat", lang))).click()
             pg.locator("[data-nav-cancel]").click()
-            assert pg.locator('[data-nav-item="chat"]').is_visible()
+            expect(pg.locator('[data-nav-item="chat"]')).to_be_visible()
             pg.locator('[data-nav-item="replay"]').wait_for(state="hidden", timeout=10000)  # hidden again on Cancel
 
             # Reset: the default, kept over a reload.
@@ -163,8 +164,8 @@ def test_a_person_arranges_the_menu_and_it_is_kept(lang):
             _wait_ready(pg)
             assert _items(pg, "work") == _WORK
             assert _items(pg, "agents")[-1] == "ide"
-            assert _title(pg, "work") == _t("nav.primary", lang)
-            assert pg.locator('[data-nav-item="replay"]').is_visible()
+            _titled(pg, "work", _t("nav.primary", lang))
+            expect(pg.locator('[data-nav-item="replay"]')).to_be_visible()
             assert errors == [], errors
         finally:
             browser.close()
@@ -182,14 +183,14 @@ def test_on_a_phone_the_edit_controls_fit_the_drawer():
             pg.goto(f"{h.base}/chat", wait_until="domcontentloaded")
             _wait_ready(pg)
             pg.locator(".hamburger-btn").click()
-            pg.wait_for_timeout(400)
+            pg.wait_for_function("() => { const r = document.querySelector('.sidebar.mobile-open')"
+                                 "?.getBoundingClientRect(); return r && r.left >= 0 && r.right <= innerWidth; }")
             _arrange(pg)
-            pg.wait_for_timeout(300)
-            overflow = pg.evaluate(
+            eventually(pg, lambda pg: pg.evaluate(
                 "() => { const side = document.querySelector('.sidebar').getBoundingClientRect();"
                 " return Array.from(document.querySelectorAll('.nav-item-tools')).filter((el) => {"
                 " const r = el.getBoundingClientRect(); return r.width && (r.left < side.left - 1"
-                " || r.right > side.right + 1); }).length; }")
-            assert overflow == 0, f"{overflow} rows of Edit controls leave the drawer"
+                " || r.right > side.right + 1); }).length; }"),
+                lambda overflow: overflow == 0, "rows of Edit controls leave the drawer")
         finally:
             browser.close()

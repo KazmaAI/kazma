@@ -38,6 +38,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
+from tests.e2e._waits import at_rest, eventually, expect, stays_absent, stays_hidden  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -65,6 +66,7 @@ def _drag(pg, sel: str, dx: float) -> None:
     pg.mouse.move(x + dx / 2, y, steps=4)
     pg.mouse.move(x + dx, y, steps=4)
     pg.mouse.up()
+    at_rest(pg)
 
 
 def _open(p, h, lang: str, *, viewport=None, route_module=None):
@@ -92,9 +94,9 @@ def test_a_column_drags_keeps_its_width_and_resets(lang: str) -> None:
             _soft_nav(pg, "/documents")
             handle = pg.locator(DOCS)
             handle.wait_for(state="visible", timeout=20000)
-            assert handle.get_attribute("role") == "separator"
-            assert handle.get_attribute("aria-orientation") == "vertical"
-            assert handle.get_attribute("aria-label") == NAMES[lang]
+            expect(handle).to_have_attribute("role", "separator")
+            expect(handle).to_have_attribute("aria-orientation", "vertical")
+            expect(handle).to_have_attribute("aria-label", NAMES[lang])
             pg.wait_for_function("(s) => !!document.querySelector(s).getAttribute('aria-valuenow')",
                                  arg=DOCS, timeout=10000)
 
@@ -111,31 +113,35 @@ def test_a_column_drags_keeps_its_width_and_resets(lang: str) -> None:
             assert abs(dragged - (start + 90)) <= 4, (start, dragged)
             stored = pg.evaluate("() => localStorage.getItem('kazma.col.documents-list')")
             assert stored == str(round(dragged)), (stored, dragged)
-            assert pg.locator(DOCS).get_attribute("aria-valuenow") == stored
+            expect(pg.locator(DOCS)).to_have_attribute("aria-valuenow", stored)
 
             # A reload keeps it, written before the page's own scripts ran.
             pg.reload(wait_until="domcontentloaded")
-            early = pg.evaluate(
-                "() => (document.getElementById('kazma-column-widths') || {}).textContent || ''")
-            assert f"--col-documents-list:{stored}px" in early, early
+            eventually(pg.locator("#kazma-column-widths"), lambda at: at.evaluate("style => style.textContent"),
+                       lambda early: f"--col-documents-list:{stored}px" in early)
             pg.locator(DOCS).wait_for(state="visible", timeout=20000)
             assert abs(_width(pg, DOCS_PANEL) - dragged) <= 1
 
             # The keyboard: Right moves the handle right on screen.
             pg.locator(DOCS).focus()
             pg.keyboard.press("ArrowRight")
+            at_rest(pg)
             moved = _width(pg, DOCS_PANEL)
-            expect = dragged - 16 if rtl else dragged + 16
-            assert abs(moved - expect) <= 1, (dragged, moved)
-            assert pg.locator(DOCS).get_attribute("aria-valuenow") == str(round(moved))
+            stepped = dragged - 16 if rtl else dragged + 16
+            assert abs(moved - stepped) <= 1, (dragged, moved)
+            expect(pg.locator(DOCS)).to_have_attribute("aria-valuenow", str(round(moved)))
             pg.keyboard.press("Home")
-            assert pg.locator(DOCS).get_attribute("aria-valuenow") == pg.locator(DOCS).get_attribute("aria-valuemin")
-            assert abs(_width(pg, DOCS_PANEL) - int(pg.locator(DOCS).get_attribute("aria-valuemin"))) <= 1
+            eventually(pg.locator(DOCS), lambda at: (at.get_attribute("aria-valuenow"), at.get_attribute("aria-valuemin")),
+                       lambda now: now[0] == now[1])
+            eventually(pg.locator(DOCS), lambda at: at.get_attribute("aria-valuemin"),
+                lambda value: abs(_width(pg, DOCS_PANEL) - int(value)) <= 1)
             pg.keyboard.press("End")
-            assert pg.locator(DOCS).get_attribute("aria-valuenow") == pg.locator(DOCS).get_attribute("aria-valuemax")
+            eventually(pg.locator(DOCS), lambda at: (at.get_attribute("aria-valuenow"), at.get_attribute("aria-valuemax")),
+                       lambda now: now[0] == now[1])
 
             # A double click puts the layout's own width back and forgets it.
             pg.locator(DOCS).dblclick()
+            at_rest(pg)
             assert abs(_width(pg, DOCS_PANEL) - start) <= 1, (start, _width(pg, DOCS_PANEL))
             assert pg.evaluate("() => localStorage.getItem('kazma.col.documents-list')") is None
             assert errors == [], errors
@@ -153,7 +159,7 @@ def test_a_phone_hides_the_handles_and_stacks(lang: str) -> None:
             pg.evaluate("() => localStorage.setItem('kazma.col.documents-list', '600')")
             pg.goto(f"{h.base}/documents", wait_until="domcontentloaded")
             pg.locator(DOCS_PANEL).wait_for(state="visible", timeout=20000)
-            assert not pg.locator(DOCS).is_visible()  # never shown
+            stays_hidden(pg.locator(DOCS))
             grid = pg.evaluate(
                 "(c) => document.querySelector(c).parentElement.getBoundingClientRect().width", DOCS_PANEL)
             # Stacked: the list takes the row, not the stored 600px.
@@ -253,9 +259,10 @@ def test_pages_and_chats_share_the_side_menus_width(lang: str) -> None:
             # Reached by the sidebar: away and back to the chat.
             _soft_nav(pg, "/documents")
             _soft_nav(pg, "/chat")
-            assert pg.locator(_handle("shell-sidebar")).get_attribute("aria-label") == SHELL_NAMES["shell-sidebar"][lang]
-            assert pg.locator(_handle("shell-sidebar")).get_attribute("role") == "separator"
-            assert pg.locator('[data-col="chat-sessions"], [data-col-panel="chat-sessions"]').count() == 0
+            expect(pg.locator(_handle("shell-sidebar"))).to_have_attribute("aria-label",
+                SHELL_NAMES["shell-sidebar"][lang])
+            expect(pg.locator(_handle("shell-sidebar"))).to_have_attribute("role", "separator")
+            stays_absent(pg.locator('[data-col="chat-sessions"], [data-col-panel="chat-sessions"]'))
 
             # The side menu: the page beside it moves with it.
             pg.locator(".shell-views button").first.click()
@@ -296,7 +303,7 @@ def test_pages_and_chats_share_the_side_menus_width(lang: str) -> None:
             # Keys on the menu: Home is its minimum (the menu eases there).
             pg.locator(_handle("shell-sidebar")).focus()
             pg.keyboard.press("Home")
-            assert pg.locator(_handle("shell-sidebar")).get_attribute("aria-valuenow") == "200"
+            expect(pg.locator(_handle("shell-sidebar"))).to_have_attribute("aria-valuenow", "200")
             pg.wait_for_function("() => Math.abs(document.querySelector('.sidebar')"
                                  ".getBoundingClientRect().width - 200) <= 1", timeout=5000)
             assert errors == [], errors
@@ -313,16 +320,18 @@ def test_the_settings_list_and_providers_resize(lang: str) -> None:
         browser, pg, errors = _open(p, h, lang, viewport={"width": 1700, "height": 900})
         try:
             open_settings(pg)
-            assert pg.locator(_handle("shell-sidebar")).get_attribute("aria-label") == SHELL_NAMES["shell-sidebar"][lang]
+            expect(pg.locator(_handle("shell-sidebar"))).to_have_attribute("aria-label",
+                SHELL_NAMES["shell-sidebar"][lang])
             _drag_widens(pg, "shell-sidebar", rtl, 60)
 
             pg.locator("#settings-tab-providers_connectors").click()
             pg.locator("#hub-subtab-providers").click()
-            assert (pg.locator(_handle("settings-providers")).get_attribute("aria-label")
-                    == SHELL_NAMES["settings-providers"][lang])
+            expect(pg.locator(_handle("settings-providers"))).to_have_attribute("aria-label",
+                SHELL_NAMES["settings-providers"][lang])
             _drag_widens(pg, "settings-providers", rtl, 60)
             # Double click: the layout's own width again.
             pg.locator(_handle("settings-providers")).dblclick()
+            at_rest(pg)
             assert pg.evaluate("() => localStorage.getItem('kazma.col.settings-providers')") is None
             assert errors == [], errors
         finally:
@@ -344,7 +353,7 @@ def test_a_phone_keeps_the_drawers_own_widths(lang: str) -> None:
             assert pg.evaluate("() => localStorage.getItem('kazma.col.shell-sidebar')") == "450"
             assert pg.evaluate("() => localStorage.getItem('kazma.col.chat-sessions')") == "420"  # an old key
             stored = (_width(pg, ".sidebar"), _width(pg, ".chat-sidebar"))
-            assert not pg.locator(_handle("shell-sidebar")).is_visible()  # never shown
+            stays_hidden(pg.locator(_handle("shell-sidebar")))
             # The drawers' own widths: the same page with nothing stored.
             pg.evaluate("() => localStorage.clear()")
             pg.reload(wait_until="domcontentloaded")
@@ -384,10 +393,12 @@ def _drag_held(pg, cid: str, dx: float, *, fit: bool = False) -> tuple[list[int]
     pg.mouse.move(x, y)
     pg.mouse.down()
     pg.mouse.move(x + dx, y, steps=6)
+    at_rest(pg)
     pg.evaluate("(fit) => { window.__colWrites = 0; if (fit) window.dispatchEvent(new Event('resize')); }", fit)
     held = pg.evaluate(_HELD_WIDTHS, _panel(cid))
     writes = pg.evaluate("() => window.__colWrites")
     pg.mouse.up()
+    at_rest(pg)
     return held, writes
 
 
@@ -410,6 +421,14 @@ def _list_and_handle(pg) -> dict:
       const n = document.querySelector('.sidebar').getBoundingClientRect();
       const h = document.querySelector('.col-resizer[data-col="shell-sidebar"]').getBoundingClientRect();
       return {navTop: n.top, navBottom: n.bottom, handleTop: h.top, handleBottom: h.bottom, vh: innerHeight}; }""")
+
+
+def _reaches_the_foot(box: dict) -> bool:
+    return box["navBottom"] >= box["vh"] - 4
+
+
+def _handle_is_the_edge(box: dict) -> bool:
+    return abs(box["navTop"] - box["handleTop"]) <= 1 and abs(box["navBottom"] - box["handleBottom"]) <= 1
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
@@ -442,21 +461,15 @@ def test_later_drags_take_and_settle(lang: str) -> None:
 
             # The list keeps its full height: it reaches the window's foot,
             # and its handle is exactly its edge, scrolled or not.
-            box = _list_and_handle(pg)
-            assert box["navBottom"] >= box["vh"] - 4, box
-            assert abs(box["navTop"] - box["handleTop"]) <= 1 and abs(box["navBottom"] - box["handleBottom"]) <= 1, box
+            eventually(pg, _list_and_handle, lambda box: _reaches_the_foot(box) and _handle_is_the_edge(box))
             pg.mouse.move(1200, 500)
             pg.mouse.wheel(0, 2000)
-            pg.wait_for_timeout(300)
-            box = _list_and_handle(pg)
-            assert abs(box["navTop"] - box["handleTop"]) <= 1 and abs(box["navBottom"] - box["handleBottom"]) <= 1, box
+            pg.wait_for_function("() => [...document.querySelectorAll('*')].some((el) => el.scrollTop > 0)")
+            eventually(pg, _list_and_handle, _handle_is_the_edge)
             # A window taller than the list: the list still fills its column.
             pg.set_viewport_size({"width": 1700, "height": 1500})
             pg.mouse.wheel(0, -4000)
-            pg.wait_for_timeout(300)
-            box = _list_and_handle(pg)
-            assert box["navBottom"] >= box["vh"] - 4, box
-            assert abs(box["navBottom"] - box["handleBottom"]) <= 1, box
+            eventually(pg, _list_and_handle, lambda box: _reaches_the_foot(box) and _handle_is_the_edge(box))
             assert errors == [], errors
         finally:
             browser.close()

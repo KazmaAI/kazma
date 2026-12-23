@@ -4,6 +4,7 @@ import pytest
 pytest.importorskip('playwright')
 pytest.importorskip('uvicorn')
 from tests.e2e._unified_turn_harness import unified_turn_server
+from tests.e2e._waits import expect, stays_hidden  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -46,12 +47,13 @@ def test_completion_alert_opens_saved_result_and_settings(language, monkeypatch)
                 # (87f46a6d; this test still looked for the banner's link).
                 toast = page.locator('.toast-action')
                 toast.wait_for()
-                assert toast.inner_text() == ('فتح' if language == 'ar' else 'Open')
-                assert not page.locator('.system-alerts-banner').is_visible()  # never shown
+                expect(toast).to_have_text('فتح' if language == 'ar' else 'Open', use_inner_text=True)
+                stays_hidden(page.locator('.system-alerts-banner'))
                 toast.click()
                 page.wait_for_url('**/research?session=' + session.id)
                 page.wait_for_function("() => document.getElementById('research-detail-output').textContent.includes('Saved fixture result')")
-                assert 'Completion fixture' in page.locator('#research-detail-title').inner_text()
+                expect(page.locator('#research-detail-title')).to_contain_text('Completion fixture',
+                    use_inner_text=True)
                 # The alert and saved text survive a new document, not merely a toast.
                 page.reload()
                 page.wait_for_function("() => document.getElementById('research-detail-output').textContent.includes('Saved fixture result')")

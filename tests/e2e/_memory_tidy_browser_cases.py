@@ -32,6 +32,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Script,
     unified_turn_server,
 )
+from tests.e2e._waits import eventually, expect, stays_absent, stays_hidden  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -129,10 +130,15 @@ def _review_on_the_page(harness: Harness, lang: str, width: int, ids: dict[str, 
             pg.wait_for_function("document.querySelectorAll('#memory-tidy .mem-tidy-item').length === 4",
                                  timeout=20000)
             section = pg.locator("#memory-tidy")
+            words = WORDS[lang]
+            eventually(section.locator(".mem-tidy-group-title"), lambda at: " ".join(at.all_inner_texts()),
+                       lambda titles: all(words[kind] in titles for kind in ("type", "merge", "forget")))
+            expect(section.locator(".mem-tidy-table")).to_contain_text(words["now"], use_inner_text=True)
+            # Data keeps its own words; the secret is shown masked.
+            for part in ("****", "Atlas is the person's own project."):
+                expect(section).to_contain_text(part, use_inner_text=True)
+            expect(section).not_to_contain_text("xoxb-9988776655", use_inner_text=True)
             shown: dict[str, Any] = {
-                "titles": section.locator(".mem-tidy-group-title").all_inner_texts(),
-                "numbers": section.locator(".mem-tidy-table").inner_text(),
-                "text": section.inner_text(),
                 "names_marked": pg.evaluate(
                     "() => [...document.querySelectorAll('#memory-tidy .mem-tidy-name')]"
                     ".map((e) => e.getAttribute('translate'))"),
@@ -154,11 +160,11 @@ def _review_on_the_page(harness: Harness, lang: str, width: int, ids: dict[str, 
                                  timeout=15000)
             shown["states_before_apply"] = {k: _state(ids[k]) for k in ("type", "merge", "major", "forget")}
             shown["type_before_apply"] = _entity_type("atlas")
-            shown["apply_label"] = pg.locator("#mem-tidy-apply").inner_text()
+            expect(pg.locator("#mem-tidy-apply")).to_have_text(words["apply"], use_inner_text=True)
             pg.locator("#mem-tidy-apply").click()
             confirm = pg.locator(".modal-footer button.btn-danger")
             confirm.wait_for(state="visible", timeout=10000)
-            shown["dialog"] = pg.locator(".modal-body").first.inner_text()
+            expect(pg.locator(".modal-body").first).to_contain_text(words["irreversible"], use_inner_text=True)
             confirm.click()
             pg.wait_for_function("document.querySelectorAll('#memory-tidy .mem-tidy-item').length === 1",
                                  timeout=20000)
@@ -184,23 +190,13 @@ def _entity_type(eid: str) -> str:
 def test_the_person_reviews_accepts_rejects_and_applies(tidy_harness: Harness, lang: str, width: int) -> None:
     ids = _seed()
     out = _review_on_the_page(tidy_harness, lang, width, ids)
-    words = WORDS[lang]
     assert out["errors"] == []
     assert out["fits"] and out["page_fits"], "the section lays out within the screen"
-    titles = " ".join(out["titles"])
-    for kind in ("type", "merge", "forget"):
-        assert words[kind] in titles, (kind, titles)
-    assert words["now"] in out["numbers"]
-    # Data keeps its own words; the secret is shown masked.
     assert set(out["names_marked"]) == {"no"}
-    assert "xoxb-9988776655" not in out["text"] and "****" in out["text"]
-    assert "Atlas is the person's own project." in out["text"]
-    # Nothing changed before Apply; Apply said what cannot be undone.
+    # Nothing changed before Apply.
     assert out["states_before_apply"] == {"type": "accepted", "merge": "accepted", "major": "rejected",
                                           "forget": "open"}
     assert out["type_before_apply"] == "concept"
-    assert out["apply_label"] == words["apply"]
-    assert words["irreversible"] in out["dialog"]
     assert out["states_after"] == {"type": "applied", "merge": "applied", "major": "rejected"}
     assert out["type_after"] == "project"
 
@@ -266,9 +262,9 @@ def test_a_forget_clears_the_review_and_the_page_says_why(tidy_harness: Harness,
             pg.locator("#memory-tidy").scroll_into_view_if_needed()
             notice = pg.locator("#memory-tidy .mem-tidy-cleared")
             notice.wait_for(state="visible", timeout=20000)
-            assert notice.inner_text() == CLEARED[lang]
-            assert pg.locator("#memory-tidy .mem-tidy-empty").is_hidden()  # never shown: no "proposed nothing"
-            assert pg.locator("#memory-tidy .mem-tidy-item").count() == 0
+            expect(notice).to_have_text(CLEARED[lang], use_inner_text=True)
+            stays_hidden(pg.locator("#memory-tidy .mem-tidy-empty"))  # no "proposed nothing"
+            stays_absent(pg.locator("#memory-tidy .mem-tidy-item"))
             assert errors == []
         finally:
             context.close()

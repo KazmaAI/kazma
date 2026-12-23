@@ -20,6 +20,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -77,13 +78,14 @@ def test_the_runs_card_shows_an_incident_and_acts_on_it(language: str) -> None:
                     card = f"#runs-incident-{incident}"
                     page.wait_for_selector(card, timeout=20000)
                     assert page.evaluate("() => window.__notReloaded === true"), "reached by the sidebar"
-                    text = page.inner_text("#runs-panel")
+                    text = page.locator("#runs-panel").first
                     # The heading is uppercased by CSS; its text is the catalog's.
-                    assert TRANSLATIONS["runs.title"][language] in page.text_content("#runs-title")
-                    assert "micro_consolidation" in text and "provider outage" in text
+                    expect(page.locator("#runs-title").first).to_contain_text(TRANSLATIONS["runs.title"][language])
+                    expect(text).to_contain_text("micro_consolidation", use_inner_text=True)
+                    expect(text).to_contain_text("provider outage", use_inner_text=True)
                     retry = action_word("retry", language)
-                    assert retry in page.inner_text(card)
-                    assert page.get_attribute(f"{card} .runs-incident-title", "translate") == "no"
+                    expect(page.locator(card).first).to_contain_text(retry, use_inner_text=True)
+                    expect(page.locator(f"{card} .runs-incident-title").first).to_have_attribute("translate", "no")
 
                     page.click(f"{card} button:has-text('{retry}')")
                     page.wait_for_function(
@@ -151,9 +153,12 @@ def _leave_while_loading(base: str, script: str | None) -> list[str]:
             page.wait_for_function("() => location.pathname === '/chat' && !document.getElementById('runs-panel')",
                                    timeout=20000)
             assert held, "the Dashboard never asked for its running work"
-            with page.expect_response("**/api/runs", timeout=20000):
+            with page.expect_response("**/api/runs", timeout=20000) as answered:
                 held[0].continue_()
-            page.wait_for_load_state("networkidle", timeout=20000)
+            answered.value.finished()
+            page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))")
+            if script is not None:  # the control's error is on its way
+                eventually(page, lambda _page: errors, why="the control drew without an error")
         finally:
             browser.close()
     return errors

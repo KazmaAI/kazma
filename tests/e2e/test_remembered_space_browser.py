@@ -30,6 +30,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect  # noqa: E402
 
 TEAM = "team-remembered"
 SECRET = "remembered-space-test-secret-" + "x" * 24
@@ -116,8 +117,8 @@ def test_a_member_signing_in_where_the_owner_was_lands_in_their_own_space(lang):
             answer = tab.goto(f"{h.base}/chat?space={OWNER_SPACE_ID}", wait_until="load")
             assert answer is not None and answer.status == 403
             assert answer.headers.get("content-type", "").startswith("text/html")
-            assert tab.locator("#space-refused").is_visible()
-            assert t("spaces.refused.not_member_title", lang) in tab.locator("h1").inner_text()
+            expect(tab.locator("#space-refused")).to_be_visible()
+            expect(tab.locator("h1")).to_contain_text(t("spaces.refused.not_member_title", lang), use_inner_text=True)
             assert tab.evaluate("() => document.documentElement.dir") == ("rtl" if lang == "ar" else "ltr")
             assert '"code"' not in tab.content()
             tab.click("#space-refused a")

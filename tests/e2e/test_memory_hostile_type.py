@@ -24,6 +24,8 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     unified_turn_server,
 )
 
+from tests.e2e._waits import keeps  # noqa: E402
+
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
 HOSTILE = 'evil" onmouseover="window.__pwned=1" x="'
@@ -89,6 +91,6 @@ def test_a_hostile_entity_type_is_text_in_the_graph_filter(harness: Harness) -> 
                                ".getAttribute('data-fk')")
             assert chip == HOSTILE
             pg.mouse.move(10, 10)
-            assert pg.evaluate("() => window.__pwned === undefined")
+            keeps(pg, lambda pg: pg.evaluate("() => window.__pwned === undefined"), bool, "the type's script ran")
         finally:
             browser.close()

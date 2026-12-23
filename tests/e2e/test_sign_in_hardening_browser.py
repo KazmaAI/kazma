@@ -40,6 +40,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect, stays_absent, stays_hidden  # noqa: E402
 
 pytestmark = pytest.mark.real_sign_in
 
@@ -109,14 +110,15 @@ def test_an_invitation_a_second_factor_and_a_session_ended(lang):
             _settings_loaded(pg)
             _open_tab(pg, "settings.tab_people", lang)
             pg.locator("#people-invitations").wait_for(state="visible", timeout=20000)
-            assert _t("sign_in.invitations_title", lang) in pg.locator("#people-invitations h3").inner_text()
+            expect(pg.locator("#people-invitations h3")).to_contain_text(_t("sign_in.invitations_title", lang),
+                use_inner_text=True)
             pg.fill("#invite-name", "Huda")
             pg.fill("#invite-hours", "2")
             pg.click("#invite-make")
             link = pg.locator("[data-invite-link]")
             link.wait_for(state="visible", timeout=20000)
-            url = link.inner_text().strip()
-            assert "/invite#" in url and "/invite/" not in url
+            url = eventually(link, lambda at: at.inner_text().strip(), lambda url: "/invite#" in url)
+            assert "/invite/" not in url
             pg.locator("[data-invitation-status='open']").first.wait_for(state="visible", timeout=10000)
 
             # ── The guest opens it and makes an account ──────────────────
@@ -124,17 +126,17 @@ def test_an_invitation_a_second_factor_and_a_session_ended(lang):
             guest.add_cookies([{"name": "kazma-lang", "value": lang, "url": h.base}])
             gp = guest.new_page()
             gp.goto(url, wait_until="domcontentloaded")
-            assert gp.locator("h1").inner_text().strip() == _t("invite.title", lang)
+            expect(gp.locator("h1")).to_have_text(_t("invite.title", lang), use_inner_text=True)
             gp.locator("#inviteForm").wait_for(state="visible", timeout=20000)
             assert gp.evaluate("() => location.pathname + location.hash") == "/invite", (
                 "the token stayed in the address bar")
-            assert gp.input_value("#name") == "Huda"
+            expect(gp.locator("#name").first).to_have_value("Huda")
             gp.fill("#name", name)
             gp.fill("#password", PASSWORD)
             gp.fill("#confirm", PASSWORD)
             gp.click("#btnInvite")
             gp.locator("#invite-done").wait_for(state="visible", timeout=20000)
-            assert _t("invite.done", lang) in gp.locator("#invite-done").inner_text()
+            expect(gp.locator("#invite-done")).to_contain_text(_t("invite.done", lang), use_inner_text=True)
 
             # ── This machine: no auto-login now that a second person has an
             # account; the sign-in page says why ────────────────────────
@@ -145,12 +147,16 @@ def test_an_invitation_a_second_factor_and_a_session_ended(lang):
             lp.wait_for_function("() => location.pathname === '/login'", timeout=20000)
             note = lp.locator("#everyone-signs-in")
             note.wait_for(state="visible", timeout=20000)
-            assert note.inner_text().strip() == _t("login.everyone_signs_in", lang)
+            expect(note).to_have_text(_t("login.everyone_signs_in", lang), use_inner_text=True)
 
             # ── The admin's own page: the auto-login session it had ended
             # when the second account was made (the re-check of S4-02); the
             # admin signs in again, with the install's secret ────────────
-            pg.reload(wait_until="domcontentloaded")
+            # A page of their own opened anew: the old one leaves for /login by
+            # itself at its next poll, and a reload met that on the way.
+            pg.close()
+            pg = admin.new_page()
+            pg.goto(f"{h.base}/settings?tab=people", wait_until="domcontentloaded")
             pg.wait_for_function("() => location.pathname === '/login'", timeout=20000)
             pg.locator("#everyone-signs-in").wait_for(state="visible", timeout=20000)
             pg.click("#tabs [data-mode='secret']")
@@ -171,12 +177,12 @@ def test_an_invitation_a_second_factor_and_a_session_ended(lang):
             _open_tab(gp, "settings.tab_account", lang)
             panel = gp.locator("#second-factor")
             panel.wait_for(state="visible", timeout=20000)
-            assert _t("sign_in.title", lang) in panel.locator("h3").inner_text()
+            expect(panel.locator("h3")).to_contain_text(_t("sign_in.title", lang), use_inner_text=True)
             gp.fill("#second-factor-password", "not-the-password")
             gp.click("#second-factor-begin")
             problem = gp.locator("[data-second-factor-problem]")
             problem.wait_for(state="visible", timeout=20000)
-            assert problem.inner_text().strip() == _t("sign_in.err_wrong_password", lang)
+            expect(problem).to_have_text(_t("sign_in.err_wrong_password", lang), use_inner_text=True)
             gp.fill("#second-factor-password", PASSWORD)
             gp.click("#second-factor-begin")
             key = gp.locator("[data-second-factor-secret]")
@@ -185,12 +191,12 @@ def test_an_invitation_a_second_factor_and_a_session_ended(lang):
             gp.fill("#second-factor-code", _code(secret))
             gp.click("#second-factor-confirm")
             gp.locator("[data-recovery-codes]").wait_for(state="visible", timeout=20000)
-            assert gp.locator("[data-recovery-code]").count() == 10
+            expect(gp.locator("[data-recovery-code]")).to_have_count(10)
             gp.click("#second-factor-codes-kept")
             gp.locator("[data-second-factor-on]").wait_for(state="visible", timeout=20000)
             # Nothing of the owner's secret on a person's page.
-            assert not gp.locator("[data-install-secret-note]").is_visible()  # never shown
-            assert not gp.locator("[data-second-factor-auto-login]").is_visible()  # never shown
+            stays_hidden(gp.locator("[data-install-secret-note]"))
+            stays_hidden(gp.locator("[data-second-factor-auto-login]"))
 
             # ── A new browser: the password, then the code ───────────────
             fresh = browser.new_context()
@@ -198,7 +204,7 @@ def test_an_invitation_a_second_factor_and_a_session_ended(lang):
             fp = fresh.new_page()
             _sign_in(fp, h.base, name)
             fp.locator("#mode-code").wait_for(state="visible", timeout=20000)
-            assert _t("login.code_help", lang) in fp.locator("#mode-code").inner_text()
+            expect(fp.locator("#mode-code")).to_contain_text(_t("login.code_help", lang), use_inner_text=True)
             assert fp.evaluate("() => location.pathname") == "/login", "a password alone signed in"
             fp.fill("#code", _code(secret, 1))
             fp.click("#btnCode")
@@ -216,28 +222,28 @@ def test_an_invitation_a_second_factor_and_a_session_ended(lang):
             pg.locator(f"[data-person-sessions-toggle='{person['id']}']").click()
             listed = pg.locator(f"[data-person-session-list='{person['id']}'] [data-person-session]")
             listed.first.wait_for(state="visible", timeout=20000)
-            assert listed.count() == 2
+            expect(listed).to_have_count(2)
             listed.first.locator("button", has_text=_t("sign_in.end", lang)).click()
             pg.locator(".modal-footer button", has_text=_t("sign_in.end", lang)).first.click()
             pg.wait_for_function(
                 "(id) => document.querySelectorAll("
                 "'[data-person-session-list=\"' + id + '\"] [data-person-session]').length === 1",
                 arg=person["id"], timeout=20000)
-            assert pg.locator(f"[data-person-second-factor='{person['id']}'] .badge-success").is_visible()
+            expect(pg.locator(f"[data-person-second-factor='{person['id']}'] .badge-success")).to_be_visible()
             # The admin's own sessions: the one signed in with the secret, by
             # name; the auto-login's is gone.
             pg.locator(f"[data-person-sessions-toggle='{scope.OWNER_ACCOUNT_ID}']").click()
             mine = f"[data-person-session-list='{scope.OWNER_ACCOUNT_ID}']"
             own = pg.locator(f"{mine} [data-person-session-via='login']")
             own.first.wait_for(state="visible", timeout=20000)
-            assert _t("sign_in.via_signed_in", lang) in own.first.inner_text()
-            assert pg.locator(f"{mine} [data-person-session-via='this_computer']").count() == 0, (
+            expect(own.first).to_contain_text(_t("sign_in.via_signed_in", lang), use_inner_text=True)
+            stays_absent(pg.locator(f"{mine} [data-person-session-via='this_computer']"),
                 "the auto-login's session outlived the second account")
             # My account tells the admin what the second factor does not cover.
             _open_tab(pg, "settings.tab_account", lang)
             note = pg.locator("[data-install-secret-note]")
             note.wait_for(state="visible", timeout=20000)
-            assert note.inner_text().strip() == _t("sign_in.install_secret_note", lang)
+            expect(note).to_have_text(_t("sign_in.install_secret_note", lang), use_inner_text=True)
         finally:
             browser.close()
             scope.set_enforced(False)
@@ -310,20 +316,23 @@ def test_an_invitation_by_email_joins_with_a_second_factor(lang, monkeypatch):
             _settings_loaded(pg)
             _open_tab(pg, "settings.tab_people", lang)
             pg.locator("#people-invitations").wait_for(state="visible", timeout=20000)
-            assert pg.input_value("#invite-hours") == "24"
+            expect(pg.locator("#invite-hours").first).to_have_value("24")
             # The owner has no second factor here: what that means is said.
-            assert pg.locator("[data-invite-no-factor]").inner_text().strip() == _t("sign_in.owner_no_factor", lang)
-            assert pg.locator("#invite-make").inner_text().strip() == _t("sign_in.invite_make", lang)
+            expect(pg.locator("[data-invite-no-factor]")).to_have_text(_t("sign_in.owner_no_factor", lang),
+                use_inner_text=True)
+            expect(pg.locator("#invite-make")).to_have_text(_t("sign_in.invite_make", lang), use_inner_text=True)
             pg.fill("#invite-email", "Sara.Saleh@example.com")
-            assert pg.locator("#invite-make").inner_text().strip() == _t("sign_in.invite_send", lang)
+            expect(pg.locator("#invite-make")).to_have_text(_t("sign_in.invite_send", lang), use_inner_text=True)
             pg.select_option("#invite-language", other)  # the guest reads the other language
             pg.click("#invite-make")
             said = pg.locator("[data-invite-mail='sent']")
             said.wait_for(state="visible", timeout=20000)
-            assert "s***@example.com" in said.inner_text()
+            expect(said).to_contain_text("s***@example.com", use_inner_text=True)
             row = pg.locator("[data-invitation]").first
-            assert "s***@example.com" in row.inner_text() and "Saleh" not in pg.content()
-            assert _t("sign_in.mail_sent", lang) in row.locator("[data-invitation-mail='sent']").inner_text()
+            expect(row).to_contain_text("s***@example.com", use_inner_text=True)
+            assert "Saleh" not in pg.content()
+            expect(row.locator("[data-invitation-mail='sent']")).to_contain_text(_t("sign_in.mail_sent", lang),
+                use_inner_text=True)
             assert row.evaluate("""row => [...row.querySelectorAll('[data-invitation-mail], [data-invitation-status]')]
                 .every(el => { const at = el.getBoundingClientRect(), up = el.parentElement.getBoundingClientRect();
                                return at.width > 0 && at.left >= up.left - 1 && at.right <= up.right + 1; })"""), (
@@ -337,8 +346,8 @@ def test_an_invitation_by_email_joins_with_a_second_factor(lang, monkeypatch):
             pg.click("#invite-make")
             refused = pg.locator("[data-invite-mail='not_sent']")
             refused.wait_for(state="visible", timeout=20000)
-            assert _t("sign_in.mail_why_refused", lang) in refused.inner_text()
-            assert "/invite#" in pg.locator("[data-invite-link]").inner_text()
+            expect(refused).to_contain_text(_t("sign_in.mail_why_refused", lang), use_inner_text=True)
+            expect(pg.locator("[data-invite-link]")).to_contain_text("/invite#", use_inner_text=True)
 
             # ── Send again, which makes the first link stop ───────────────
             box.ok = True
@@ -361,16 +370,17 @@ def test_an_invitation_by_email_joins_with_a_second_factor(lang, monkeypatch):
             gp.goto(h.base + "/invite", wait_until="domcontentloaded")
             gp.locator("#invite-again").wait_for(state="visible", timeout=20000)
             shown = gp.evaluate("() => document.documentElement.lang")
-            assert gp.locator("#invite-again").inner_text().strip() == _t("invite.open_again", shown)
-            assert not gp.locator("#invite-closed").is_visible()  # never shown
+            expect(gp.locator("#invite-again")).to_have_text(_t("invite.open_again", shown), use_inner_text=True)
+            stays_hidden(gp.locator("#invite-closed"))
             gp.goto("about:blank")
             gp.goto(h.base + box.path(), wait_until="domcontentloaded")
             gp.wait_for_function("(l) => document.documentElement.lang === l", arg=other, timeout=20000)
             gp.locator("#inviteForm").wait_for(state="visible", timeout=20000)
             assert gp.evaluate("() => document.documentElement.dir") == ("rtl" if other == "ar" else "ltr")
             assert gp.evaluate("() => location.pathname + location.hash") == "/invite"
-            whom = gp.locator("#invite-for").inner_text()
-            assert "s***@example.com" in whom and "Saleh" not in gp.content()
+            whom = gp.locator("#invite-for")
+            expect(whom).to_contain_text("s***@example.com", use_inner_text=True)
+            assert "Saleh" not in gp.content()
             gp.fill("#name", f"sara-{lang}")
             gp.fill("#password", PASSWORD)
             gp.fill("#confirm", PASSWORD)
@@ -378,9 +388,9 @@ def test_an_invitation_by_email_joins_with_a_second_factor(lang, monkeypatch):
 
             # ── Straight to the second factor, and nowhere else ───────────
             gp.wait_for_function("() => location.pathname === '/second-factor'", timeout=20000)
-            assert gp.locator("h1").inner_text().strip() == _t("second_factor.title", other)
+            expect(gp.locator("h1")).to_have_text(_t("second_factor.title", other), use_inner_text=True)
             gp.goto(f"{h.base}/chat", wait_until="domcontentloaded")
-            assert gp.evaluate("() => location.pathname") == "/second-factor", "the chat opened without one"
+            gp.wait_for_function("() => location.pathname === '/second-factor'", timeout=20000)
             gp.fill("#factor-password", PASSWORD)
             gp.click("#factor-begin")
             gp.locator("#factorForm").wait_for(state="visible", timeout=20000)
@@ -388,8 +398,8 @@ def test_an_invitation_by_email_joins_with_a_second_factor(lang, monkeypatch):
             gp.fill("#factor-code", _code(secret))
             gp.click("#factor-confirm")
             gp.locator("#factor-done").wait_for(state="visible", timeout=20000)
-            assert gp.locator("#factor-codes li").count() == 10
-            assert _t("sign_in.recovery_once", other) in gp.locator("#factor-done").inner_text()
+            expect(gp.locator("#factor-codes li")).to_have_count(10)
+            expect(gp.locator("#factor-done")).to_contain_text(_t("sign_in.recovery_once", other), use_inner_text=True)
             gp.click("#factor-continue")
             gp.wait_for_function("() => location.pathname === '/chat'", timeout=20000)
             gp.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
@@ -400,7 +410,7 @@ def test_an_invitation_by_email_joins_with_a_second_factor(lang, monkeypatch):
             _open_tab(gp, "settings.tab_account", other)
             mine = gp.locator("[data-my-email]")
             mine.wait_for(state="visible", timeout=20000)
-            assert "s***@example.com" in mine.inner_text()
+            expect(mine).to_contain_text("s***@example.com", use_inner_text=True)
             fresh = browser.new_context()
             fresh.add_cookies([{"name": "kazma-lang", "value": lang, "url": h.base}])
             fp = fresh.new_page()
@@ -424,12 +434,13 @@ def test_an_invitation_by_email_joins_with_a_second_factor(lang, monkeypatch):
             pg.locator(f"[data-person-reset-second-factor='{person['id']}']").click()
             box = pg.locator(".modal-checkbox input")
             box.wait_for(state="visible", timeout=20000)
-            assert box.is_checked(), "the chat apps are not offered ticked"
-            assert _t("sign_in.reset_chat_apps", lang) in pg.locator(".modal-checkbox").inner_text()
+            expect(box, "the chat apps are not offered ticked").to_be_checked()
+            expect(pg.locator(".modal-checkbox")).to_contain_text(_t("sign_in.reset_chat_apps", lang),
+                use_inner_text=True)
             pg.locator(".modal-footer button", has_text=_t("sign_in.reset", lang)).first.click()
-            pg.wait_for_function(
+            eventually(pg, lambda pg: pg.evaluate(
                 "(id) => fetch('/api/people').then(r => r.json()).then(d => d.people.find(p => p.id === id))"
-                ".then(p => p.second_factor === false)", arg=person["id"], timeout=20000)
+                ".then(p => p.second_factor === false)", person["id"]), timeout=20000)
             # The reset is recorded just after the account changes: read the
             # record once it is there, not at the instant the page shows it.
             deadline = time.monotonic() + 20
@@ -493,23 +504,23 @@ def test_a_member_is_answered_only_with_their_own_pass(lang, monkeypatch):
             _open_tab(pg, "settings.tab_people", lang)
             panel = pg.locator("#people-access-check")
             panel.locator("[data-access-check='off']").wait_for(state="visible", timeout=20000)
-            assert _t("access.title", lang) in panel.locator("h3").inner_text()
+            expect(panel.locator("h3")).to_contain_text(_t("access.title", lang), use_inner_text=True)
             pg.fill("#access-team", "not a team")
             pg.fill("#access-audience", passes.AUDIENCE)
             pg.click("#access-turn-on")
             problem = panel.locator("[data-access-problem]")
             problem.wait_for(state="visible", timeout=20000)
-            assert problem.inner_text().strip() == _t("access.err_bad_team", lang)
+            expect(problem).to_have_text(_t("access.err_bad_team", lang), use_inner_text=True)
             pg.fill("#access-team", passes.TEAM)
             pg.click("#access-turn-on")
             panel.locator("[data-access-check='on']").wait_for(state="visible", timeout=20000)
-            assert _t("access.is_on", lang) in panel.inner_text()
-            assert panel.locator("[data-access-without-email]").is_visible(), "dana has no email"
+            expect(panel).to_contain_text(_t("access.is_on", lang), use_inner_text=True)
+            expect(panel.locator("[data-access-without-email]"), "dana has no email").to_be_visible()
 
             # ── Sara, with her own pass ───────────────────────────────────
             sp = opened("sara@example.com")
             sp.goto(f"{h.base}/login", wait_until="domcontentloaded")
-            assert "s***@example.com" in sp.locator("#came-through").inner_text()
+            expect(sp.locator("#came-through")).to_contain_text("s***@example.com", use_inner_text=True)
             _sign_in(sp, h.base, "sara")
             sp.wait_for_function("() => location.pathname !== '/login'", timeout=20000)
             sp.wait_for_function("() => !!window.kazmaSpace", timeout=20000)
@@ -518,33 +529,33 @@ def test_a_member_is_answered_only_with_their_own_pass(lang, monkeypatch):
             _open_tab(sp, "settings.tab_account", lang)
             mine = sp.locator("[data-my-came-through]")
             mine.wait_for(state="visible", timeout=20000)
-            assert "s***@example.com" in mine.inner_text()
+            expect(mine).to_contain_text("s***@example.com", use_inner_text=True)
 
             # ── Her session with Omar's pass ──────────────────────────────
             sp.context.set_extra_http_headers({cloudflare_access.HEADER: passes._pass("omar@example.com")})
             sp.goto(f"{h.base}/chat", wait_until="domcontentloaded")
             refused = sp.locator("#space-refused")
             refused.wait_for(state="visible", timeout=20000)
-            assert refused.get_attribute("data-code") == "pass_other_person"
-            assert refused.locator("h1").inner_text().strip() == _t("access.refused.title", lang)
+            expect(refused).to_have_attribute("data-code", "pass_other_person")
+            expect(refused.locator("h1")).to_have_text(_t("access.refused.title", lang), use_inner_text=True)
             assert sp.evaluate("() => document.documentElement.lang") == lang
 
             # ── An invitation for someone else ────────────────────────────
             gp = opened("omar@example.com")
             gp.goto(f"{h.base}/invite#{invited}", wait_until="domcontentloaded")
             gp.locator("#invite-cloudflare-sign-out").wait_for(state="visible", timeout=20000)
-            assert "o***@example.com" in gp.locator("#err").inner_text()
-            assert not gp.locator("#inviteForm").is_visible()  # never shown
+            expect(gp.locator("#err")).to_contain_text("o***@example.com", use_inner_text=True)
+            stays_hidden(gp.locator("#inviteForm"))
 
             # ── The one it is for, whose link lost its token on the way ───
             hp = opened("huda@example.com")
             hp.goto(f"{h.base}/invite", wait_until="domcontentloaded")
             hp.locator("#inviteForm").wait_for(state="visible", timeout=20000)
-            assert "h***@example.com" in hp.locator("#invite-for").inner_text()
+            expect(hp.locator("#invite-for")).to_contain_text("h***@example.com", use_inner_text=True)
             op = opened("omar@example.com")
             op.goto(f"{h.base}/invite", wait_until="domcontentloaded")
             op.locator("#invite-again").wait_for(state="visible", timeout=20000)
-            assert op.locator("#invite-again").inner_text().strip() == _t("invite.open_again", lang)
+            expect(op.locator("#invite-again")).to_have_text(_t("invite.open_again", lang), use_inner_text=True)
 
             # ── People says whom the pass named for her ───────────────────
             pg.goto(f"{h.base}/chat?space=default", wait_until="domcontentloaded")
@@ -554,7 +565,7 @@ def test_a_member_is_answered_only_with_their_own_pass(lang, monkeypatch):
             _open_tab(pg, "settings.tab_people", lang)
             through = pg.locator(f"[data-person-came-through='{sara['id']}']")
             through.wait_for(state="visible", timeout=20000)
-            assert "s***@example.com" in through.inner_text()
+            expect(through).to_contain_text("s***@example.com", use_inner_text=True)
             pg.click("#access-turn-off")
             pg.locator(".modal-footer button", has_text=_t("access.turn_off", lang)).first.click()
             pg.locator("[data-access-check='off']").wait_for(state="visible", timeout=20000)

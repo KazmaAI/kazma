@@ -22,6 +22,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Script,
     unified_turn_server,
 )
+from tests.e2e._waits import eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -62,15 +63,15 @@ def test_the_step_says_the_paragraph_and_keeps_a_size_only_when_confirmed(harnes
     with sync_playwright() as p:
         browser, context, pg, step, errors = _open_step(p, harness, "en")
         try:
-            said = pg.locator("#memory-model-explanation").inner_text()
-            assert said.startswith("Memory model: Kazma remembers your conversations"), said
+            said = eventually(pg.locator("#memory-model-explanation"), lambda at: at.inner_text(),
+                              lambda said: said.startswith("Memory model: Kazma remembers your conversations")
+                              and ("Suggested for this PC" in said or "could not be read" in said))
             for profile in ep.PROFILES.values():
                 assert f"({profile.label})" in said and f"{profile.ram_gb:g} GB of RAM" in said, said
             assert "fewer memories, most of all in Arabic" in said and "Settings → Memory → Model size" in said
-            assert "Suggested for this PC" in said or "could not be read" in said, said
             assert "{" not in said, said
-            text = step.inner_text()
-            assert "Standard (best quality)" in text and "Light (for smaller PCs)" in text, text
+            expect(step).to_contain_text("Standard (best quality)", use_inner_text=True)
+            expect(step).to_contain_text("Light (for smaller PCs)", use_inner_text=True)
 
             step.locator("input[value='light']").check()
             keep = step.locator("#memory-model-keep")
@@ -110,14 +111,14 @@ def test_the_step_reads_in_arabic(harness: Harness) -> None:
         browser, context, pg, step, errors = _open_step(p, harness, "ar")
         try:
             assert pg.evaluate("() => document.documentElement.lang") == "ar"
-            said = pg.locator("#memory-model-explanation").inner_text()
-            assert said.startswith("نموذج الذاكرة:"), said
+            said = eventually(pg.locator("#memory-model-explanation"), lambda at: at.inner_text(),
+                              lambda said: said.startswith("نموذج الذاكرة:"))
             assert "الإعدادات ← الذاكرة ← حجم النموذج" in said and "ولا سيما بالعربية" in said, said
-            text = step.inner_text()
-            assert "قياسي (أفضل جودة)" in text and "خفيف (للأجهزة الأصغر)" in text, text
+            expect(step).to_contain_text("قياسي (أفضل جودة)", use_inner_text=True)
+            expect(step).to_contain_text("خفيف (للأجهزة الأصغر)", use_inner_text=True)
             # Only the model names, their sizes' unit and RAM are not Arabic.
             for english in ("Standard", "Light", "memory", "Suggested", "Settings", "Keep"):
-                assert english not in text, (english, text)
+                expect(step).not_to_contain_text(english, use_inner_text=True)
             assert errors == [], errors
         finally:
             context.close()

@@ -23,6 +23,8 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 httpx = pytest.importorskip("httpx")
 
+from tests.e2e._waits import expect  # noqa: E402
+
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
 
@@ -105,16 +107,16 @@ def test_the_memory_page_brings_a_chatgpt_export_in(kazma, tmp_path) -> None:
             pg.wait_for_function("location.pathname === '/memory'", timeout=15000)
             card = pg.locator("#history-import")
             card.scroll_into_view_if_needed()
-            assert pg.locator("#history-import-read").is_disabled(), "nothing to read before a file is chosen"
+            expect(pg.locator("#history-import-read"), "nothing to read before a file is chosen").to_be_disabled()
             pg.locator("#history-import-file").set_input_files(str(export))
             pg.locator("#history-import-read").click()
             summary = pg.locator("#history-import-summary")
             summary.wait_for(state="visible", timeout=30000)
-            assert "A ChatGPT export: 1 conversation, 2 turns" in summary.inner_text()
+            expect(summary).to_contain_text("A ChatGPT export: 1 conversation, 2 turns", use_inner_text=True)
             pg.locator("#history-import-start").click()
             result = pg.locator("#history-import-result")
             result.wait_for(state="visible", timeout=60000)
-            assert "Remembered: 2" in result.inner_text(), result.inner_text()
+            expect(result).to_contain_text("Remembered: 2", use_inner_text=True)
 
             ar_ctx = browser.new_context(viewport={"width": 1280, "height": 900})
             ar_ctx.add_cookies([{"name": "kazma-lang", "value": "ar", "domain": host, "path": "/"}])
@@ -124,7 +126,7 @@ def test_the_memory_page_brings_a_chatgpt_export_in(kazma, tmp_path) -> None:
             open_pages(ar)
             ar.locator("a.nav-link[href='/memory']").first.click()
             ar.wait_for_function("location.pathname === '/memory'", timeout=15000)
-            assert ar.locator("#history-import-title").inner_text() == "أحضر سجلّك"
+            expect(ar.locator("#history-import-title")).to_have_text("أحضر سجلّك", use_inner_text=True)
         finally:
             browser.close()
     assert errors == [], errors

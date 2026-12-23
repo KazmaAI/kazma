@@ -22,6 +22,7 @@ from tests.e2e._shell_navigation import open_pages
 pytest.importorskip("playwright")
 httpx = pytest.importorskip("httpx")
 
+from tests.e2e._waits import containing, expect, stays_hidden  # noqa: E402
 from tests.e2e.test_provider_settings_browser import kazma  # noqa: E402,F401 -- the server fixture
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
@@ -37,12 +38,6 @@ def _seed() -> None:
                                 reason="The failover chain answered.", severity="WARNING")
     AlertDispatcher.post_banner(subsystem="Acquisition", title="Research completed",
                                 reason="A report is saved.", severity="SUCCESS", link="/research")
-
-
-def _badge(pg) -> str:
-    """The bell's count, or "" when it is not shown."""
-    dot = pg.locator("#notifications-bell .notification-count")
-    return dot.inner_text().strip() if dot.is_visible() else ""
 
 
 def _wait_badge(pg, expected: str) -> None:
@@ -83,7 +78,7 @@ def test_a_notification_opens_its_page(kazma) -> None:  # noqa: F811
 
                 # Memory health: the Memory page.
                 row = _open_bell(pg, "Memory recall degraded")
-                assert row.get_attribute("href") == "/memory"
+                expect(row).to_have_attribute("href", "/memory")
                 row.click()
                 pg.wait_for_function("location.pathname === '/memory'", timeout=15000)
                 pg.locator(".notif-dropdown").wait_for(state="hidden", timeout=10000)  # the bell closes; open after 10 s fails
@@ -93,7 +88,7 @@ def test_a_notification_opens_its_page(kazma) -> None:  # noqa: F811
                 # alert is still listed, read: a problem stays until fixed.
                 failover = _open_bell(pg, "Model failover")
                 memory_row = pg.locator(".notif-dropdown a.notif-item", has_text="Memory recall degraded").first
-                assert "is-read" in (memory_row.get_attribute("class") or "")
+                expect(memory_row).to_have_attribute("class", containing("is-read"))
                 failover.click()
                 pg.wait_for_function(
                     "location.pathname === '/settings' && location.search.includes('tab=agent')", timeout=15000)
@@ -126,13 +121,13 @@ def test_a_notification_opens_its_page(kazma) -> None:  # noqa: F811
                 _open_bell(pg, "Research completed")
                 pg.locator("#notifications-mark-all").click()
                 _wait_badge(pg, "")
-                assert pg.locator(".notif-dropdown a.notif-item", has_text="Research completed").count() == 0
-                assert pg.locator(".notif-dropdown a.notif-item.is-read").count() == 2
+                expect(pg.locator(".notif-dropdown a.notif-item", has_text="Research completed")).to_have_count(0)
+                expect(pg.locator(".notif-dropdown a.notif-item.is-read")).to_have_count(2)
                 pg.reload(wait_until="domcontentloaded")
                 pg.wait_for_function("window.Alpine && Alpine.store('notifications').loaded", timeout=15000)
-                assert _badge(pg) == ""
+                stays_hidden(pg.locator("#notifications-bell .notification-count"), "read alerts are counted again")
                 read = {a["title"]: a["read"] for a in httpx.get(f"{base}/api/alerts/recent", timeout=10).json()}
-                assert all(read.values()), read
+                assert read and all(read.values()), read
 
                 # Arabic: the rows are links, and a new alert is unread.
                 AlertDispatcher.post_banner(subsystem="System", title="RAM high", reason="r", severity="WARNING")
@@ -142,8 +137,8 @@ def test_a_notification_opens_its_page(kazma) -> None:  # noqa: F811
                 ar.on("pageerror", lambda exc: errors.append(str(exc)))
                 ar.goto(base + "/dashboard", wait_until="domcontentloaded")
                 _wait_badge(ar, "1")
-                assert _open_bell(ar, "Memory recall degraded").get_attribute("href") == "/memory"
-                assert ar.locator("#notifications-mark-all").inner_text().strip() == "تعليم الكل كمقروء"
+                expect(_open_bell(ar, "Memory recall degraded")).to_have_attribute("href", "/memory")
+                expect(ar.locator("#notifications-mark-all")).to_have_text("تعليم الكل كمقروء", use_inner_text=True)
                 assert ar.evaluate("document.documentElement.dir") == "rtl"
             finally:
                 browser.close()

@@ -20,6 +20,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect, stays_absent  # noqa: E402
 
 MEMBER = "dana-settings"
 OWN_SPACE = "dana-own"
@@ -93,13 +94,15 @@ def test_a_member_is_shown_their_account_and_their_space(lang):
             assert pg.evaluate("() => document.documentElement.lang") == lang
 
             # My account and This space, in the page's language; no Install.
-            assert pg.locator("#settings-area-account").inner_text().strip() == _label("settings.area_account", lang)
-            assert pg.locator("#settings-area-space").inner_text().strip() == _label("settings.area_space", lang)
-            assert pg.locator("#settings-area-install").count() == 0
-            assert pg.locator("#hub-subtab-providers").count() == 0
+            expect(pg.locator("#settings-area-account")).to_have_text(_label("settings.area_account", lang),
+                use_inner_text=True)
+            expect(pg.locator("#settings-area-space")).to_have_text(_label("settings.area_space", lang),
+                use_inner_text=True)
+            stays_absent(pg.locator("#settings-area-install"))
+            stays_absent(pg.locator("#hub-subtab-providers"))
             # The account tab is theirs: the password, not the owner's API tokens.
             pg.locator("input[x-model='passwordForm.new_password']").wait_for(state="visible", timeout=20000)
-            assert pg.locator("[x-model='tokenName']").count() == 0
+            stays_absent(pg.locator("[x-model='tokenName']"))
 
             # This space's tabs load, and nothing the page asks for is refused.
             for tab in ("email", "x"):
@@ -109,7 +112,7 @@ def test_a_member_is_shown_their_account_and_their_space(lang):
                     pg.wait_for_url("**/x?tab=settings")
                     pg.locator(".xr-list").wait_for()
                     assert pg.evaluate("window.kazmaSpace.id") == OWN_SPACE
-                    assert not pg.locator(".xr-list [data-section=publishing]").count()
+                    stays_absent(pg.locator(".xr-list [data-section=publishing]"))
                     pg.go_back()
                     pg.locator("#settings-area-account").wait_for()
                     pg.wait_for_function("() => !Alpine.$data(document.querySelector('#settings-root')).loading")
@@ -144,9 +147,9 @@ def test_the_admin_is_shown_the_three_areas(lang):
             # The first page a loopback browser opens mints the owner's sign-in.
             _open_settings_by_sidebar(pg, h.base, OWNER_SPACE_ID)
             for area in ("account", "space", "install"):
-                got = pg.locator(f"#settings-area-{area}").inner_text().strip()
-                assert got == _label(f"settings.area_{area}", lang), (area, got)
-            assert pg.locator("#hub-subtab-providers").count() == 1
+                got = pg.locator(f"#settings-area-{area}")
+                expect(got).to_have_text(_label(f"settings.area_{area}", lang), use_inner_text=True)
+            expect(pg.locator("#hub-subtab-providers")).to_have_count(1)
         finally:
             browser.close()
             scope.set_enforced(False)
@@ -166,6 +169,7 @@ def test_control_without_spaces_a_member_does_not_reach_settings():
             context.add_cookies([{"name": "kazma-session", "value": session, "url": h.base}])
             pg = context.new_page()
             answer = pg.goto(f"{h.base}/settings", wait_until="domcontentloaded")
-            assert pg.locator("#settings-area-account").count() == 0, (answer.status if answer else None, pg.url)
+            stays_absent(pg.locator("#settings-area-account"),
+                str((answer.status if answer else None, pg.url)))
         finally:
             browser.close()

@@ -40,6 +40,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Harness, Script, Step, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect  # noqa: E402
 
 NEW_CHAT = "button.header-btn[title*='Ctrl+N']"
 
@@ -159,16 +160,16 @@ def test_every_approval_button_is_named_as_it_reads(lang):
             card = pg.locator(".hitl-approval-card").last
             card.locator(".hitl-approve").wait_for(state="visible", timeout=60000)
             buttons = card.locator(".hitl-approval-actions button")
-            assert buttons.count() >= 2
+            expect(buttons.nth(1)).to_be_attached()
             for i in range(buttons.count()):
                 button = buttons.nth(i)
-                shown = button.inner_text().strip()
-                assert shown, f"button {i} shows no words"
+                shown = eventually(button, lambda at: at.inner_text().strip(), why=f"button {i} shows no words")
                 # The name a screen reader says is the shown words, never the hint.
-                assert button.get_attribute("aria-label") == shown, (shown, button.get_attribute("aria-label"))
-                assert card.get_by_role("button", name=shown, exact=True).count() == 1, shown
+                expect(button).to_have_attribute("aria-label", shown)
+                expect(card.get_by_role("button", name=shown, exact=True), str(shown)).to_have_count(1)
             once = card.locator(".hitl-approve")
-            assert once.get_attribute("title") and once.get_attribute("title") != once.inner_text().strip()
+            eventually(once, lambda at: (at.get_attribute("title"), at.inner_text().strip()),
+                       lambda names: names[0] and names[0] != names[1])
             card.locator(".hitl-deny").click()
             pg.wait_for_function("() => /All done here\\./.test(document.body.textContent)", timeout=60000)
         finally:

@@ -19,6 +19,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Script,
     unified_turn_server,
 )
+from tests.e2e._waits import eventually  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -29,7 +30,8 @@ def harness() -> Iterator[Harness]:
         yield h
 
 
-def _too_long_message(harness: Harness, lang: str) -> str:
+def _too_long_message(harness: Harness, lang: str, words: str) -> str:
+    """The form's error, once it says *words*."""
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
@@ -63,20 +65,18 @@ def _too_long_message(harness: Harness, lang: str) -> str:
             pg.locator("#memory-about-me-section button.btn-primary").click()
             err = pg.locator("#memory-about-me-section .form-error")
             err.wait_for(state="visible", timeout=15000)
-            return err.inner_text()
+            return eventually(err, lambda at: at.inner_text(), lambda said: words in said)
         finally:
             context.close()
             browser.close()
 
 
 def test_the_over_limit_message_reads_in_arabic(harness: Harness) -> None:
-    text = _too_long_message(harness, "ar")
-    assert "أطول من الحد المسموح" in text, text
+    text = _too_long_message(harness, "ar", "أطول من الحد المسموح")
     assert "characters" not in text and "limit" not in text, text  # no English left
     assert "2100" in text and "2000" in text, text
 
 
 def test_the_same_message_in_english(harness: Harness) -> None:
     """Negative control of the instrument: the English page shows English."""
-    text = _too_long_message(harness, "en")
-    assert "longer than the limit" in text, text
+    assert _too_long_message(harness, "en", "longer than the limit")

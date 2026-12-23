@@ -13,6 +13,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -51,13 +52,14 @@ def test_the_problems_card_shows_a_problem_and_acknowledges_it(language: str, mo
                     page.wait_for_function("() => location.pathname === '/dashboard'", timeout=20000)
                     page.wait_for_selector("#problems-list li", timeout=20000)
                     assert page.evaluate("() => window.__notReloaded === true"), "reached by the sidebar"
-                    assert TRANSLATIONS["problems.title"][language] in page.text_content("#problems-title")
-                    text = page.inner_text("#problems-list")
-                    assert "Model failover: e2e-model failed" in text
-                    assert TRANSLATIONS["problems.resolved.alert"][language] in text
+                    expect(page.locator("#problems-title").first).to_contain_text(
+                        TRANSLATIONS["problems.title"][language])
+                    text = page.locator("#problems-list").first
+                    expect(text).to_contain_text("Model failover: e2e-model failed", use_inner_text=True)
+                    expect(text).to_contain_text(TRANSLATIONS["problems.resolved.alert"][language], use_inner_text=True)
                     page.click("#problems-list li button:nth-of-type(1)")  # Acknowledge
                     page.wait_for_function("() => !document.querySelector('#problems-list li')", timeout=20000)
-                    assert not page.is_hidden("#problems-empty")
+                    expect(page.locator("#problems-empty").first).to_be_visible()
                     assert errors == [], errors
                 finally:
                     browser.close()

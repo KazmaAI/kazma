@@ -14,6 +14,8 @@
     root.KazmaSettingsMixins.core = function () {
         return {
         tab: 'account',
+        // A tab was opened on this page: the load's end no longer chooses one.
+        tabOpened: false,
         loading: true,
         saving: false,
         // The areas of Settings this page shows (Spaces S1-23): the server
@@ -906,7 +908,9 @@
                     }
                 } catch (e) { /* storage unavailable */ }
                 if (!requested) requested = last;
-                if (requested) {
+                // A tab pressed while the settings loaded is the reader's
+                // choice: opening the address's one here took it away.
+                if (requested && !self.tabOpened) {
                     await self.onTabChange(requested, { hubLoaded });
                 }
             } catch (e) {
@@ -1039,6 +1043,7 @@
         },
 
         async onTabChange(newTab, { hubLoaded = false } = {}) {
+            this.tabOpened = true;
             // Legacy deep-links → consolidated homes
             var scrollEmbedder = false;
             var subtabParam = '';

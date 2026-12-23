@@ -43,7 +43,9 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
+from tests.e2e._shell_navigation import new_chat  # noqa: E402
 from tests.e2e._unified_turn_harness import Script, Step, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect, stays_absent  # noqa: E402
 
 ANSWER = "Nothing held that word."
 APPROVE = ".hitl-approval-card .hitl-approve:not([disabled]):not([hidden])"
@@ -90,14 +92,13 @@ def test_a_stale_receipt_keeps_the_card_pending_and_the_next_approve_goes_throug
             pg = ctx.new_page()
             pg.goto(f"{h.base}/chat", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.KazmaChat", timeout=30000)
-            pg.evaluate("() => window.KazmaChat.newSession()")
-            pg.wait_for_timeout(600)
+            new_chat(pg)
             pg.fill("#chat-input", f"forget Zorblaxquint ({lang})")
             pg.evaluate("() => window.KazmaChat.sendMessage()")
             # Approve is live once the card holds its receipt, and the card
             # draws its forms (the live frame dropped them before).
             pg.wait_for_selector(APPROVE, timeout=120000)
-            assert pg.locator(".hitl-approval-card .hitl-forget-note").count() == 1
+            expect(pg.locator(".hitl-approval-card .hitl-forget-note")).to_have_count(1)
 
             if view == "pending":
                 # A restart's new key: the receipt this page holds is stale.
@@ -116,13 +117,13 @@ def test_a_stale_receipt_keeps_the_card_pending_and_the_next_approve_goes_throug
             # The card comes back pending, its forms drawn, with a new
             # receipt: Approve live.
             pg.wait_for_selector(APPROVE, timeout=30000)
-            assert pg.locator(".hitl-approval-card .hitl-forget-note").count() == 1
-            assert pg.locator(".hitl-approval-card.hitl-error").count() == 0
-            assert pg.locator(".hitl-approval-card[data-hitl-shown='error']").count() == 0
+            expect(pg.locator(".hitl-approval-card .hitl-forget-note")).to_have_count(1)
+            stays_absent(pg.locator(".hitl-approval-card.hitl-error"))
+            stays_absent(pg.locator(".hitl-approval-card[data-hitl-shown='error']"))
             # Paused, not streaming: the send button is not the stop button.
             assert not pg.evaluate("() => document.getElementById('send-btn').classList.contains('stop-mode')")
             # Not frozen at "Sending decision...": Deny answers too.
-            assert pg.locator(".hitl-approval-card .hitl-deny:not([disabled])").count() == 1
+            expect(pg.locator(".hitl-approval-card .hitl-deny:not([disabled])")).to_have_count(1)
             if view == "inflight":
                 pg.unroute("**/api/approve/**")
                 pg.unroute("**/api/chat/sessions/*/status")
@@ -158,8 +159,7 @@ def test_a_second_tab_draws_the_forms_and_its_approve_goes_through(lang, settled
             first = ctx.new_page()
             first.goto(f"{h.base}/chat", wait_until="domcontentloaded")
             first.wait_for_function("() => !!window.KazmaChat", timeout=30000)
-            first.evaluate("() => window.KazmaChat.newSession()")
-            first.wait_for_timeout(600)
+            new_chat(first)
             first.fill("#chat-input", f"forget Zorblaxquint ({lang})")
             first.evaluate("() => window.KazmaChat.sendMessage()")
             first.wait_for_selector(APPROVE, timeout=120000)
@@ -170,8 +170,8 @@ def test_a_second_tab_draws_the_forms_and_its_approve_goes_through(lang, settled
             second.goto(f"{h.base}/chat", wait_until="domcontentloaded")
             second.wait_for_function("() => !!window.KazmaChat", timeout=30000)
             second.wait_for_selector(APPROVE, timeout=60000)
-            assert second.locator(".hitl-approval-card .hitl-forget-note").count() == 1
-            assert second.locator(".hitl-approval-card .hitl-note-ref").count() == 0
+            expect(second.locator(".hitl-approval-card .hitl-forget-note")).to_have_count(1)
+            stays_absent(second.locator(".hitl-approval-card .hitl-note-ref"))
             with second.expect_response(lambda r: "/api/approve/" in r.url) as answered:
                 second.locator(APPROVE).first.click()
             assert answered.value.status == 200, answered.value.text()
@@ -195,7 +195,8 @@ def test_a_second_tab_draws_the_forms_and_its_approve_goes_through(lang, settled
             second.wait_for_timeout(2500)
             assert asked == []
             said = second.locator(".hitl-approval-card .hitl-notes-settled")
-            assert said.count() == 1 and settled in said.inner_text(), said.all_inner_texts()
+            expect(said).to_have_count(1)
+            expect(said).to_contain_text(settled, use_inner_text=True)
         finally:
             browser.close()
 
@@ -245,8 +246,7 @@ def test_a_replayed_card_whose_notes_cannot_be_read_is_not_approved(lang):
             pg = ctx.new_page()
             pg.goto(f"{h.base}/chat", wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.KazmaChat", timeout=30000)
-            pg.evaluate("() => window.KazmaChat.newSession()")
-            pg.wait_for_timeout(600)
+            new_chat(pg)
             pg.fill("#chat-input", f"forget Zorblaxquint ({lang})")
             pg.evaluate("() => window.KazmaChat.sendMessage()")
             pg.wait_for_selector(APPROVE, timeout=120000)
@@ -263,9 +263,9 @@ def test_a_replayed_card_whose_notes_cannot_be_read_is_not_approved(lang):
             pg.reload(wait_until="domcontentloaded")
             pg.wait_for_function("() => !!window.KazmaChat", timeout=30000)
             pg.wait_for_selector(".hitl-approval-card .hitl-notes-unread", timeout=60000)
-            assert pg.locator(APPROVE).count() == 0
-            assert pg.locator(".hitl-approval-card .hitl-deny:not([disabled])").count() == 1
-            said = pg.locator(".hitl-approval-card .hitl-notes-unread").first.inner_text()
-            assert ("could not be read" in said) if lang == "en" else ("تعذّرت قراءة" in said), said
+            stays_absent(pg.locator(APPROVE))
+            expect(pg.locator(".hitl-approval-card .hitl-deny:not([disabled])")).to_have_count(1)
+            expect(pg.locator(".hitl-approval-card .hitl-notes-unread").first).to_contain_text(
+                "could not be read" if lang == "en" else "تعذّرت قراءة", use_inner_text=True)
         finally:
             browser.close()

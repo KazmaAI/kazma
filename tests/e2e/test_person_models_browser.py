@@ -21,6 +21,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect, stays_absent  # noqa: E402
 from tests.e2e.test_feature_grants_browser import (  # noqa: E402
     _settings_loaded,
     _t,
@@ -65,14 +66,14 @@ def test_the_admin_leaves_one_person_one_model(lang, monkeypatch):
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             group = pg.locator("#people-models")
             group.wait_for(state="visible", timeout=20000)
-            assert _t("settings.people_models_title", lang) in group.inner_text()
-            assert pg.locator(f"[data-person-models='{OWNER_ACCOUNT_ID}']").count() == 0
+            expect(group).to_contain_text(_t("settings.people_models_title", lang), use_inner_text=True)
+            stays_absent(pg.locator(f"[data-person-models='{OWNER_ACCOUNT_ID}']"))
 
             row = f"[data-person-models='{y['id']}']"
             pg.locator(f"{row} summary").click()
             every = pg.locator(f"{row} input[data-models-every]")
-            assert every.is_checked()
-            assert every.get_attribute("aria-label") == _t("settings.people_models_every_of", lang, name=y["name"])
+            expect(every).to_be_checked()
+            expect(every).to_have_attribute("aria-label", _t("settings.people_models_every_of", lang, name=y["name"]))
             with pg.expect_response(lambda r: r.url.endswith(f"/api/people/{y['id']}/models")) as saved:
                 every.uncheck()
             assert saved.value.ok, saved.value.text()

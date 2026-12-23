@@ -25,6 +25,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import at_rest, containing, eventually, expect, stays_absent, stays_hidden  # noqa: E402
 
 pytestmark = [pytest.mark.e2e]
 
@@ -72,9 +73,9 @@ def _settings_loaded(pg) -> None:
 def _visit_x_and_return(pg):
     pg.wait_for_url("**/x?tab=settings")
     pg.locator(".xr-list").wait_for()
-    assert pg.locator("#xs-tab-settings").get_attribute("aria-selected") == "true"
-    assert pg.locator(".xs-tabs [aria-selected=true]").count() == 1
-    assert not pg.locator(".page-body nav.settings-nav").count()
+    expect(pg.locator("#xs-tab-settings")).to_have_attribute("aria-selected", "true")
+    expect(pg.locator(".xs-tabs [aria-selected=true]")).to_have_count(1)
+    stays_absent(pg.locator(".page-body nav.settings-nav"))
     assert pg.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     pg.go_back()
     pg.wait_for_url("**/settings*")
@@ -120,8 +121,8 @@ def test_every_tab_is_in_its_group_and_opens(lang):
             assert pg.evaluate("() => document.documentElement.lang") == lang
 
             nav = pg.locator("nav.settings-nav")
-            assert nav.is_visible()
-            assert not pg.locator("#settings-nav-select").is_visible(), "the phone's picker on a wide page"  # never shown
+            expect(nav).to_be_visible()
+            stays_hidden(pg.locator("#settings-nav-select"), "the phone's picker on a wide page")
             for section, label_key, tabs in GROUPS:
                 if section in ("account", "space"):
                     holder = nav.locator(f".settings-area[data-area='{section}']")
@@ -129,33 +130,34 @@ def test_every_tab_is_in_its_group_and_opens(lang):
                 else:
                     holder = nav.locator(f".settings-area[data-area='install'] .settings-section[data-section='{section}']")
                     label = holder.locator(f"#settings-section-{section}")
-                assert label.inner_text().strip().casefold() == _t(label_key, lang).casefold(), section
+                eventually(label, lambda at: at.inner_text(),
+                    lambda said: said.strip().casefold() == _t(label_key, lang).casefold(), str(section))
                 listed = holder.locator("[role='tablist'] button.settings-tab").evaluate_all(
                     "(bs) => bs.map((b) => b.dataset.settingsTab)")
                 assert listed == tabs, (section, listed)
                 # The tablist is named by its group's label.
-                assert holder.locator("[role='tablist']").get_attribute("aria-labelledby") == label.get_attribute("id")
+                expect(holder.locator("[role='tablist']")).to_have_attribute("aria-labelledby", label.get_attribute("id"))
                 for tab in tabs:
                     button = holder.locator(f"[data-settings-tab='{tab}']")
-                    assert _t(f"settings.tab_{tab}", lang) in button.inner_text()
+                    expect(button).to_contain_text(_t(f"settings.tab_{tab}", lang), use_inner_text=True)
                     button.click()
                     if tab == "x":
                         _visit_x_and_return(pg)
                         continue
                     pg.wait_for_function(f"(t) => {ROOT_JS}.tab === t", arg=tab, timeout=20000)
-                    assert button.get_attribute("aria-selected") == "true"
-                    assert nav.locator("button.settings-tab[aria-selected='true']").count() == 1
-            assert pg.locator("#settings-area-install").inner_text().strip().casefold() == \
-                _t("settings.area_install", lang).casefold()
+                    expect(button).to_have_attribute("aria-selected", "true")
+                    expect(nav.locator("button.settings-tab[aria-selected='true']")).to_have_count(1)
+            eventually(pg.locator("#settings-area-install"), lambda at: at.inner_text(),
+                lambda said: said.strip().casefold() == _t("settings.area_install", lang).casefold())
 
             # The providers tab's own sub-tabs: the same pills, as tabs.
             nav.locator("[data-settings-tab='providers_connectors']").click()
             sub = pg.locator(".settings-subtabs[role='tablist']")
             sub.wait_for(state="visible", timeout=20000)
             pg.locator("#hub-subtab-models").click()
-            assert pg.locator("#hub-subtab-models").get_attribute("aria-selected") == "true"
-            assert pg.locator("#hub-subtab-providers").get_attribute("aria-selected") == "false"
-            assert "active" in (pg.locator("#hub-subtab-models").get_attribute("class") or "")
+            expect(pg.locator("#hub-subtab-models")).to_have_attribute("aria-selected", "true")
+            expect(pg.locator("#hub-subtab-providers")).to_have_attribute("aria-selected", "false")
+            expect(pg.locator("#hub-subtab-models")).to_have_attribute("class", containing("active"))
         finally:
             browser.close()
     assert errors == [], errors
@@ -202,21 +204,24 @@ def test_the_tab_groups_say_how_they_are_laid_out(lang):
             handle = pg.locator('.col-resizer[data-col="settings-nav"]')
             for width in (1440, 1360, 1359, 1200, 1024, 821, 820, 821, 1280, 1440):
                 pg.set_viewport_size({"width": width, "height": 900})
-                pg.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))")
+                at_rest(pg)
                 assert _tab(pg) == "account"
-                assert not picker.count() and not handle.count()
-                assert nav.is_visible()
+                expect(picker).to_have_count(0)
+                expect(handle).to_have_count(0)
+                expect(nav).to_be_visible()
                 if width == 820:
-                    assert not pg.locator(".sidebar.mobile-open").count()
+                    expect(pg.locator(".sidebar.mobile-open")).to_have_count(0)
                     continue
                 pg.wait_for_function("""() => document.querySelector('.sidebar').getAnimations().every(
                     a => a.playState !== 'running')""")
                 state = pg.evaluate(layout)
                 assert all(state.values()), (lang, width, state)
                 if width == 1440:
-                    assert nav.bounding_box()["width"] <= pg.locator(".sidebar").bounding_box()["width"] < 420
+                    eventually(nav, lambda at: at.bounding_box()["width"],
+                               lambda wide: wide <= pg.locator(".sidebar").bounding_box()["width"] < 420)
             # Check every permitted section with the least desktop room.
             pg.set_viewport_size({"width": 821, "height": 900})
+            expect(nav.locator("[data-settings-tab]").first).to_be_visible()
             for button in nav.locator("[data-settings-tab]").all():
                 name = button.get_attribute("data-settings-tab")
                 button.click()
@@ -224,7 +229,7 @@ def test_the_tab_groups_say_how_they_are_laid_out(lang):
                     _visit_x_and_return(pg)
                 else:
                     pg.wait_for_function(f"(t) => {ROOT_JS}?.tab === t", arg=name, timeout=10000)
-                assert pg.locator(".settings-content").count() == 1, (name, pg.url)
+                expect(pg.locator(".settings-content"), str((name, pg.url))).to_have_count(1)
                 pg.wait_for_function("""() => document.getAnimations().every(a =>
                     !a.effect?.target?.closest('.settings-content') ||
                     a.effect.getTiming().iterations === Infinity || a.playState !== 'running'
@@ -266,8 +271,8 @@ def test_old_deep_links_open_the_right_tab(lang):
                 _soft_nav(pg, "/chat")
                 _follow_in_app_link(pg, href)
                 pg.wait_for_function(f"(t) => {ROOT_JS}.tab === t", arg=tab, timeout=20000)
-                assert pg.locator(f"nav.settings-nav [data-settings-tab='{tab}']").get_attribute(
-                    "aria-selected") == "true", href
+                expect(pg.locator(f"nav.settings-nav [data-settings-tab='{tab}']"),
+                    str(href)).to_have_attribute("aria-selected", "true")
                 if subtab:
                     assert pg.evaluate(f"() => {ROOT_JS}.hubSubtab") == subtab, href
                 # A direct load of the same address opens it too.
@@ -289,7 +294,7 @@ def test_a_phone_shows_the_same_groups_in_the_drawer(lang):
             context.add_cookies([{"name": "kazma-lang", "value": lang, "url": h.base}])
             pg = context.new_page()
             _open_by_sidebar(pg, h.base)
-            assert not pg.locator("#settings-nav-select").count()
+            stays_absent(pg.locator("#settings-nav-select"))
             for dest in ("backup", "account"):
                 pg.locator(".hamburger-btn").click()
                 nav = pg.locator(".sidebar.mobile-open nav.settings-nav")
@@ -298,10 +303,41 @@ def test_a_phone_shows_the_same_groups_in_the_drawer(lang):
                     document.getElementById(g.getAttribute('aria-labelledby')).innerText.trim(),
                     [...g.querySelectorAll('[data-settings-tab]')].map(b => b.dataset.settingsTab)])""")
                 assert groups == [[_t(key, lang), tabs] for _section, key, tabs in GROUPS]
-                assert nav.locator(".active").get_attribute("data-settings-tab") == _tab(pg)
+                expect(nav.locator(".active")).to_have_attribute("data-settings-tab", _tab(pg))
                 nav.locator("#settings-tab-" + dest).click()
                 pg.wait_for_function(f"() => {ROOT_JS}.tab === '{dest}'")
                 pg.locator(".sidebar.mobile-open").wait_for(state="hidden")
+        finally:
+            browser.close()
+
+
+def test_a_tab_pressed_while_settings_load_stays_open():
+    """The page opens the tab of its address once its settings are read. A
+    tab pressed before that was left for the address's one: Packages went
+    back to My account under the reader (2026-12-23)."""
+    from playwright.sync_api import sync_playwright
+
+    with unified_turn_server(Script(steps=[], final="ok")) as h, sync_playwright() as p:
+        browser = p.chromium.launch()
+        try:
+            pg = browser.new_page()
+            held: list = []
+            pg.route("**/api/settings", lambda route: held.append(route))
+            with pg.expect_request("**/api/settings"):
+                pg.goto(f"{h.base}/settings?tab=appearance", wait_until="domcontentloaded")
+            pressed = pg.locator("nav.settings-nav #settings-tab-shortcuts")
+            pressed.click()
+            expect(pressed).to_have_attribute("aria-selected", "true")
+            for route in held:
+                route.continue_()
+            # The page opens the address's tab in the same step that ends the load.
+            _settings_loaded(pg)
+            assert _tab(pg) == "shortcuts"
+            # Control: with no press, the address's tab opens.
+            pg.unroute("**/api/settings")
+            pg.goto(f"{h.base}/settings?tab=appearance", wait_until="domcontentloaded")
+            _settings_loaded(pg)
+            assert _tab(pg) == "appearance"
         finally:
             browser.close()
 
@@ -366,44 +402,45 @@ def test_this_device_first_then_five_then_show_more(lang):
             rows = pg.locator("#account-sessions .session-row")
             rows.first.wait_for(state="visible", timeout=20000)
 
-            assert rows.count() == 5
+            expect(rows).to_have_count(5)
             first = rows.nth(0)
-            assert first.get_attribute("data-session-current") == "true"
-            assert _t("settings.session_this_device", lang) in first.inner_text()
+            expect(first).to_have_attribute("data-session-current", "true")
+            expect(first).to_contain_text(_t("settings.session_this_device", lang), use_inner_text=True)
             # Chromium on this machine: a browser and a system the list names.
-            assert _t("settings.session_unknown_device", lang) not in first.locator(".session-device").inner_text()
-            assert first.locator("[data-end-session]").count() == 0 or not first.locator(
-                "[data-end-session]").is_visible()
-            shown = [rows.nth(i).locator(".session-device").inner_text().strip() for i in range(1, 5)]
+            expect(first.locator(".session-device")).not_to_contain_text(_t("settings.session_unknown_device", lang),
+                use_inner_text=True)
+            stays_hidden(first.locator("[data-end-session]"))
             want = [_device_words(*code.split("/"), lang) for code in expected_after_here[:4]]
-            assert shown == want, (shown, want)
+            for i, device in enumerate(want, start=1):
+                expect(rows.nth(i).locator(".session-device")).to_have_text(device, use_inner_text=True)
             # Each row says when it was last used and when it began, in the
             # page's language, and has its own End with a name.
             second = rows.nth(1)
-            whens = second.locator(".session-when").all_inner_texts()
-            assert len(whens) == 2 and all(w.strip() for w in whens), whens
+            whens = eventually(second.locator(".session-when"), lambda at: at.all_inner_texts(),
+                               lambda whens: len(whens) == 2 and all(w.strip() for w in whens))
             assert _t("settings.session_last_active", lang).split("{when}")[0].strip() in whens[0]
             end = second.locator("[data-end-session]")
-            assert end.is_visible()
-            assert end.get_attribute("aria-label") == _t("settings.session_end_label", lang).replace(
-                "{device}", want[0])
+            expect(end).to_be_visible()
+            expect(end).to_have_attribute("aria-label",
+                _t("settings.session_end_label", lang).replace("{device}", want[0]))
 
             more = pg.locator("#account-sessions-more")
             # "Show more" names the list it opens (4 Dec review).
-            controls = more.get_attribute("aria-controls")
-            assert controls and pg.locator(f"#{controls} .session-row").count() == 5
+            controls = eventually(more, lambda at: at.get_attribute("aria-controls"))
+            expect(pg.locator(f"#{controls} .session-row")).to_have_count(5)
             hidden = 2
             forms = {"en": _t("settings.sessions_show_more.two", "en"),
                      "ar": _t("settings.sessions_show_more.two", "ar")}
-            assert more.inner_text().strip() == forms[lang].replace("{n}", str(hidden))
-            assert more.get_attribute("aria-expanded") == "false"
+            expect(more).to_have_text(forms[lang].replace("{n}", str(hidden)), use_inner_text=True)
+            expect(more).to_have_attribute("aria-expanded", "false")
             more.click()
             pg.wait_for_function("() => document.querySelectorAll('#account-sessions .session-row').length === 7",
                                  timeout=10000)
-            assert more.get_attribute("aria-expanded") == "true"
-            assert more.inner_text().strip() == _t("settings.sessions_show_less", lang)
-            tail = [rows.nth(i).locator(".session-device").inner_text().strip() for i in range(5, 7)]
-            assert tail == [_device_words(*code.split("/"), lang) for code in expected_after_here[4:]]
+            expect(more).to_have_attribute("aria-expanded", "true")
+            expect(more).to_have_text(_t("settings.sessions_show_less", lang), use_inner_text=True)
+            for i, code in zip((5, 6), expected_after_here[4:], strict=True):
+                expect(rows.nth(i).locator(".session-device")).to_have_text(
+                    _device_words(*code.split("/"), lang), use_inner_text=True)
             more.click()
             pg.wait_for_function("() => document.querySelectorAll('#account-sessions .session-row').length === 5",
                                  timeout=10000)
@@ -432,7 +469,7 @@ def test_this_device_first_then_five_then_show_more(lang):
                 "(n) => { const b = document.querySelector('#account-sessions-more');"
                 " return b && getComputedStyle(b).display !== 'none' && b.textContent.trim() === n; }",
                 arg=_t("settings.sessions_show_more.one", lang).replace("{n}", "1"), timeout=20000)
-            assert rows.nth(1).locator(".session-device").inner_text().strip() == want[1]
+            expect(rows.nth(1).locator(".session-device")).to_have_text(want[1], use_inner_text=True)
         finally:
             browser.close()
 
@@ -452,8 +489,8 @@ def test_no_sessions_keeps_its_empty_state(lang):
             pg.locator("nav.settings-nav [data-settings-tab='account']").click()
             empty = pg.locator("#account-sessions .empty-state")
             empty.wait_for(state="visible", timeout=20000)
-            assert empty.inner_text().strip() == _t("settings.no_active_sessions", lang)
-            assert pg.locator("#account-sessions .session-row").count() == 0
-            assert not pg.locator("#account-sessions-more").is_visible()  # never shown
+            expect(empty).to_have_text(_t("settings.no_active_sessions", lang), use_inner_text=True)
+            stays_absent(pg.locator("#account-sessions .session-row"))
+            stays_hidden(pg.locator("#account-sessions-more"))
         finally:
             browser.close()

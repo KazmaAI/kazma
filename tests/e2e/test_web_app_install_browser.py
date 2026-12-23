@@ -22,6 +22,8 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 httpx = pytest.importorskip("httpx")
 
+from tests.e2e._waits import eventually  # noqa: E402
+
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
 
@@ -103,12 +105,11 @@ def test_chrome_finds_kazma_installable_and_shows_the_offline_page(kazma) -> Non
             pg.locator("a.nav-link[href='/chat']").first.click()
             pg.wait_for_function("location.pathname === '/chat'", timeout=15000)
             # The service worker is active (registered at load, claims the page).
-            pg.wait_for_function(
-                """async () => {
+            eventually(pg, lambda pg: pg.evaluate("""async () => {
                     const registration = await navigator.serviceWorker.getRegistration();
                     return !!registration?.active && registration.active === navigator.serviceWorker.controller
                         && registration.active.state === 'activated';
-                }""", timeout=20000)
+                }"""), timeout=20000)
             cdp = ctx.new_cdp_session(pg)
             got = cdp.send("Page.getAppManifest")
             assert got.get("url", "").endswith("/manifest.webmanifest"), got
@@ -121,7 +122,7 @@ def test_chrome_finds_kazma_installable_and_shows_the_offline_page(kazma) -> Non
             # controlled navigation and the installed fallback before going offline.
             controlled = pg.reload(wait_until="load")
             assert controlled and controlled.from_service_worker
-            assert pg.evaluate("async () => !!await caches.match('/static/offline.html')")
+            eventually(pg, lambda pg: pg.evaluate("async () => !!await caches.match('/static/offline.html')"), timeout=20000)
             # The network goes: a navigation is answered with the offline page.
             # Chrome can leave the worker's own fetch online when the page
             # is offline. Actually disconnect its disposable origin too.

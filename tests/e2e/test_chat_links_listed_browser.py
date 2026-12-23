@@ -19,6 +19,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect, stays_absent  # noqa: E402
 
 PASSWORD = "a-long-enough-password"
 TG_USER = 555801
@@ -71,21 +72,21 @@ def test_the_allowlists_go_and_people_list_their_links(lang):
             pg.locator("#hub-subtab-connectors").click()
             retired = pg.locator("[data-allowlist-retired]")
             retired.first.wait_for(state="visible", timeout=20000)
-            assert retired.count() == 4, "Telegram, Discord, Slack and WhatsApp"
-            assert retired.first.inner_text().strip() == _t("chat_links.allowlist_retired", lang)
+            expect(retired, "Telegram, Discord, Slack and WhatsApp").to_have_count(4)
+            expect(retired.first).to_have_text(_t("chat_links.allowlist_retired", lang), use_inner_text=True)
             for field in ("#f-adapter-routing-tg-allowed", "#f-adapter-routing-discord-allowed",
                           "#f-adapter-routing-slack-allowed", "#wa-allowed"):
-                assert pg.locator(field).count() == 0, field
+                stays_absent(pg.locator(field), str(field))
 
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             pid = person["id"]
             links = pg.locator(f"[data-person-links='{pid}']")
             links.wait_for(state="visible", timeout=20000)
             pg.locator(f"[data-person-link='telegram:{TG_USER}']").wait_for(state="visible", timeout=20000)
-            text = links.inner_text()
-            assert _t("chat_links.people_links", lang) in text and str(TG_USER) in text, text
+            expect(links).to_contain_text(_t("chat_links.people_links", lang), use_inner_text=True)
+            expect(links).to_contain_text(str(TG_USER), use_inner_text=True)
             owner = pg.locator(f"[data-person-links='{OWNER_ACCOUNT_ID}']")
-            assert _t("chat_links.people_no_links", lang) in owner.inner_text()
+            expect(owner).to_contain_text(_t("chat_links.people_no_links", lang), use_inner_text=True)
         finally:
             browser.close()
             scope.set_enforced(False)

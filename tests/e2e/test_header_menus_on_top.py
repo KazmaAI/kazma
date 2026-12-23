@@ -33,6 +33,8 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     unified_turn_server,
 )
 
+from tests.e2e._waits import at_rest  # noqa: E402
+
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
 #: A desktop window and a phone (the mobile layout: drawer, bottom navigation).
@@ -95,15 +97,16 @@ def _soft_nav(pg, href: str) -> None:
         href)
     pg.wait_for_function("(p) => location.pathname === p", arg=href, timeout=20000)
     pg.wait_for_function("() => !document.body.classList.contains('kazma-soft-nav')", timeout=20000)
-    pg.wait_for_timeout(600)
+    at_rest(pg)
 
 
 def _open_and_probe(pg, button: str, menu: str) -> dict:
     pg.evaluate(_CLOSE_JS)  # close any open menu
-    pg.wait_for_timeout(150)
+    pg.wait_for_selector(menu, state="hidden", timeout=5000)
+    at_rest(pg)
     pg.click(button)
     pg.wait_for_selector(menu, state="visible", timeout=5000)
-    pg.wait_for_timeout(300)  # the open animation
+    at_rest(pg)  # the open animation is over
     found = pg.evaluate(_PROBE_JS, menu)
     if menu == "#account-menu":
         pg.keyboard.press("Escape")
@@ -122,8 +125,8 @@ def _browser_page(p, harness: Harness, lang: str, size: str = "desktop"):
     context.add_cookies([{"name": "kazma-lang", "value": lang, "domain": host, "path": "/"}])
     pg = context.new_page()
     pg.goto(f"{harness.base}/dashboard", wait_until="domcontentloaded", timeout=30000)
-    pg.wait_for_function("() => !!window.Alpine", timeout=30000)
-    pg.wait_for_timeout(1000)
+    pg.wait_for_function("() => !!document.querySelector('.sidebar')?._x_dataStack", timeout=30000)
+    at_rest(pg)
     return browser, pg
 
 

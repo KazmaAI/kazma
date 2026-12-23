@@ -28,6 +28,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Script,
     unified_turn_server,
 )
+from tests.e2e._waits import containing, eventually, expect, stays_absent  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -47,6 +48,14 @@ def _visible_marks(pg, selector: str) -> list[str]:
             .map(img => img.getAttribute('src'))""",
         selector,
     )
+
+
+def _release_beside_the_name(name: dict, tag: dict, side: dict, *, rtl: bool) -> bool:
+    """The release is on the name's row, at its end, inside the sidebar."""
+    on_the_row = abs((name["y"] + name["height"] / 2) - (tag["y"] + tag["height"] / 2)) < name["height"] / 2
+    at_the_end = tag["x"] + tag["width"] <= name["x"] + 1 if rtl else tag["x"] >= name["x"] + name["width"] - 1
+    inside = side["x"] <= tag["x"] and tag["x"] + tag["width"] <= side["x"] + side["width"]
+    return on_the_row and at_the_end and inside
 
 
 def _shot(pg, name: str) -> None:
@@ -81,7 +90,8 @@ def test_logo_build_card_and_hover(harness: Harness, lang: str) -> None:
                 welcome = _visible_marks(pg, "img.welcome-logo")
                 suffix = "-dark-theme.png" if theme == "dark" else ".png"
                 assert len(logo) == 1 and logo[0] == f"/static/img/kazma-logo{suffix}", (theme, logo)
-                assert avatar.count() == 1 and avatar.is_visible()
+                expect(avatar).to_have_count(1)
+                expect(avatar).to_be_visible()
                 assert len(welcome) <= 1 and all(w.endswith(f"kazma-icon{suffix}") for w in welcome), welcome
                 pg.wait_for_timeout(500)  # the colours' own transition
                 _shot(pg, f"sidebar-{lang}-{theme}")
@@ -113,49 +123,40 @@ def test_logo_build_card_and_hover(harness: Harness, lang: str) -> None:
             # The release is always in view: beside the name, on its row, at its
             # end (left of it in Arabic), inside the sidebar.
             version = pg.locator(".sidebar-header .logo-version")
-            assert version.is_visible()
-            assert re.fullmatch(r"\d+\.\d+\.\d+\S*", version.inner_text().strip()), version.inner_text()
-            assert re.search(r"[0-9a-f]{7,}", version.get_attribute("title") or ""), version.get_attribute("title")
-            name_box = pg.locator(".sidebar-header .logo-text").bounding_box()
-            tag_box = version.bounding_box()
-            side_box = pg.locator("aside.sidebar").bounding_box()
-            middle = lambda b: b["y"] + b["height"] / 2  # noqa: E731
-            assert abs(middle(name_box) - middle(tag_box)) < name_box["height"] / 2, (name_box, tag_box)
-            if lang == "ar":
-                assert tag_box["x"] + tag_box["width"] <= name_box["x"] + 1, (name_box, tag_box)
-            else:
-                assert tag_box["x"] >= name_box["x"] + name_box["width"] - 1, (name_box, tag_box)
-            assert side_box["x"] <= tag_box["x"] and tag_box["x"] + tag_box["width"] <= side_box["x"] + side_box["width"]
+            expect(version).to_be_visible()
+            eventually(version, lambda at: at.inner_text(),
+                lambda said: re.fullmatch(r"\d+\.\d+\.\d+\S*", said.strip()))
+            eventually(version, lambda at: at.get_attribute("title"),
+                lambda value: re.search(r"[0-9a-f]{7,}", value or ""))
+            eventually(pg, lambda pg: [pg.locator(where).bounding_box() for where in (
+                ".sidebar-header .logo-text", ".sidebar-header .logo-version", "aside.sidebar")],
+                lambda boxes: _release_beside_the_name(*boxes, rtl=lang == "ar"),
+                "the release is not on the name's row, at its end, inside the sidebar")
 
             # The card names the release and the build, and when it started.
             pg.locator(".user-menu-btn").click()
             pg.locator('[aria-controls="about-kazma"]').click()
             card = pg.locator("#sidebar-build")
-            assert card.is_visible()
-            ident = pg.locator("#sidebar-build .sidebar-build-id").inner_text()
-            assert "·" in ident and len(ident.split()) >= 3, ident
+            expect(card).to_be_visible()
+            eventually(pg.locator("#sidebar-build .sidebar-build-id"), lambda at: at.inner_text(),
+                       lambda ident: "·" in ident and len(ident.split()) >= 3)
             # The version and the hash are isolates: in Arabic a hash that
             # starts with a digit joined the word before it.
-            isolates = pg.locator("#sidebar-build .sidebar-build-id bdi[dir='ltr']").all_inner_texts()
-            assert len(isolates) == 2 and isolates[0][:1].isdigit(), isolates
-            pg.wait_for_function(
-                "() => (document.querySelector('#sidebar-build .sidebar-build-since') || {}).textContent")
-            since = pg.locator("#sidebar-build .sidebar-build-since").inner_text().strip()
-            assert since, "no 'up since' line"
-            assert any(ch.isdigit() for ch in since), since
+            eventually(pg.locator("#sidebar-build .sidebar-build-id bdi[dir='ltr']"), lambda at: at.all_inner_texts(),
+                       lambda isolates: len(isolates) == 2 and isolates[0][:1].isdigit())
+            eventually(pg.locator("#sidebar-build .sidebar-build-since"), lambda at: at.inner_text(),
+                       lambda since: any(ch.isdigit() for ch in since), "no 'up since' line with a time")
             pg.keyboard.press("Escape")
             # Not in the chat's session column any more.
-            assert pg.locator("#chat-build-badge, .chat-build-badge").count() == 0
+            stays_absent(pg.locator("#chat-build-badge, .chat-build-badge"))
 
             # A hovered menu item gets a backdrop.
             pg.locator(".shell-views button").first.click()
             link = pg.locator("a.nav-link[href='/memory']").first
             before = link.evaluate("el => getComputedStyle(el).backgroundColor")
             link.hover()
-            pg.wait_for_timeout(300)
-            after = link.evaluate("el => getComputedStyle(el).backgroundColor")
-            assert after not in ("rgba(0, 0, 0, 0)", "transparent"), after
-            assert after != before, (before, after)
+            eventually(link, lambda at: at.evaluate("el => getComputedStyle(el).backgroundColor"),
+                       lambda after: after not in ("rgba(0, 0, 0, 0)", "transparent", before))
             _shot(pg, f"hover-{lang}")
             for width, height in [(1280, 800), (320, 568), (390, 844), (820, 960), (821, 900)]:
                 pg.set_viewport_size({"width": width, "height": height})
@@ -166,27 +167,27 @@ def test_logo_build_card_and_hover(harness: Harness, lang: str) -> None:
                 finder.wait_for()
                 _shot(pg, f"menu-{width}-{lang}")
                 links = pg.locator(".nav-item:not([hidden]) .nav-link")
-                names = links.locator(".nav-label").all_text_contents()
-                assert names
+                names = eventually(links.locator(".nav-label"), lambda at: at.all_text_contents())
                 # Search filters rendered labels, never the saved visibility flags.
-                before = pg.locator("[data-nav-item][hidden]").count()
+                hidden_items = pg.locator("[data-nav-item][hidden]").count()
                 finder.fill("___missing_page___")
-                assert not pg.locator(".nav-link:visible").count()
+                expect(pg.locator(".nav-link:visible")).to_have_count(0)
                 pg.locator(".nav-links .nav-no-match").wait_for(timeout=2500)
-                assert pg.locator("[data-nav-item][hidden]").count() == before
+                expect(pg.locator("[data-nav-item][hidden]")).to_have_count(hidden_items)
                 for name in names:
                     finder.fill(name)
-                    assert links.get_by_text(name, exact=True).first.is_visible(), name
+                    expect(links.get_by_text(name, exact=True).first, str(name)).to_be_visible()
                 finder.fill("")
+                expect(pg.locator(".nav-group:not(.nav-group-empty)").first).to_be_visible()
                 for group in pg.locator(".nav-group:not(.nav-group-empty)").all():
                     title = group.locator(".nav-group-toggle")
                     items = group.locator(".nav-group-items")
-                    assert not group.locator('[data-nav-item="settings"]').count()
+                    expect(group.locator('[data-nav-item="settings"]')).to_have_count(0)
                     title.click()
                     items.wait_for(state="hidden", timeout=2500)
                     title.click()
                     items.wait_for(timeout=2500)
-                assert links.count() == len(names)
+                expect(links).to_have_count(len(names))
                 assert links.evaluate_all("""links => links.every(link => {
                     const rect = link.querySelector('.nav-icon svg')?.getBoundingClientRect();
                     return rect?.width > 0 && rect.height > 0;
@@ -194,20 +195,21 @@ def test_logo_build_card_and_hover(harness: Harness, lang: str) -> None:
                 pg.locator(".user-menu-btn").click()
                 pg.locator('[aria-controls="about-kazma"]').click()
                 card.wait_for()
-                assert card.is_visible() and card.inner_text().strip()
+                expect(card).to_be_visible()
+                eventually(card, lambda at: at.inner_text(), lambda said: said.strip())
                 pg.keyboard.press("Escape")
                 card.wait_for(state="hidden")
-                assert pg.locator(".header-new-chat").count() == 1
+                expect(pg.locator(".header-new-chat")).to_have_count(1)
                 pg.locator("#view-chats").click()
                 pg.locator(".session-list").wait_for()
                 if mobile:
-                    assert pg.locator(".page-header .header-search").is_visible()
-                    assert pg.locator(".page-header .header-new-chat").is_visible()
-                    assert pg.locator(".header-search").count() == 1
+                    expect(pg.locator(".page-header .header-search")).to_be_visible()
+                    expect(pg.locator(".page-header .header-new-chat")).to_be_visible()
+                    expect(pg.locator(".header-search")).to_have_count(1)
                 pg.locator(".nav-links").wait_for(state="hidden", timeout=2500)
                 _shot(pg, f"sessions-{width}-{lang}")
                 if mobile:
-                    assert pg.locator("aside.mobile-open").count() == 1
+                    expect(pg.locator("aside.mobile-open")).to_have_count(1)
                     pg.go_back()
                     pg.wait_for_function("() => document.activeElement.matches('.hamburger-btn')")
                 else:
@@ -221,7 +223,7 @@ def test_logo_build_card_and_hover(harness: Harness, lang: str) -> None:
 @pytest.mark.parametrize("lang", ["en", "ar"])
 @pytest.mark.parametrize("check", ["rail", "escape", "menu", "drawer"])
 def test_sidebar_keyboard_and_navigation(harness, lang, check):
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -285,10 +287,11 @@ def test_sidebar_keyboard_and_navigation(harness, lang, check):
                             && r.bottom <= innerHeight;
                     }""")
                     arrange = page.locator("[data-nav-arrange]")
-                    assert not page.locator('a.nav-link[href="/settings"]').count()
+                    stays_absent(page.locator('a.nav-link[href="/settings"]'))
                     settings = page.locator(".sidebar .user-menu-btn")
                     arrange.evaluate("el => el.scrollIntoView({block: 'center'})")
-                    assert arrange.bounding_box()["y"] < settings.bounding_box()["y"]
+                    eventually(arrange, lambda at: at.bounding_box()["y"],
+                               lambda top: top < settings.bounding_box()["y"])
                     arrange.press("Tab")
                     expect(settings).to_be_focused()
         finally:
@@ -370,12 +373,13 @@ def test_the_account_button_names_the_person_and_badges_the_role(lang: str) -> N
                     pg.wait_for_function("(w) => document.querySelector('.sidebar #account-role')"
                                          ".textContent.trim() === w", arg=word)
                     if lang == "en":
-                        assert badge.inner_text().strip() == role.capitalize()  # Admin, not admin
-                    assert badge.get_attribute("data-role") == role and "role-badge" in badge.get_attribute("class")
+                        expect(badge).to_have_text(role.capitalize(), use_inner_text=True)  # Admin, not admin
+                    expect(badge).to_have_attribute("data-role", role)
+                    expect(badge).to_have_attribute("class", containing("role-badge"))
                     expected_name = "Bader Admin" if role == "admin" else f"{role}-e2e"
                     pg.wait_for_function("(n) => document.querySelector('.sidebar #account-name')"
                                          ".textContent === n", arg=expected_name)
-                    assert name.get_attribute("translate") == "no"
+                    expect(name).to_have_attribute("translate", "no")
                     for theme in ("dark", "light"):
                         pg.evaluate("(t) => window.syncDocumentColorScheme(t)", theme)
                         pg.wait_for_function("(t) => document.documentElement.dataset.theme === t", arg=theme)
@@ -406,8 +410,8 @@ def _rename_in_my_account(pg, lang: str) -> None:
     field = pg.locator("#account-display-name-input")
     field.wait_for()
     pg.wait_for_function("() => document.querySelector('#account-display-name-input').value === 'Bader Admin'")
-    assert pg.locator("#account-username").input_value() == "admin-e2e"
-    assert pg.locator("#account-username").get_attribute("readonly") is not None
+    expect(pg.locator("#account-username")).to_have_value("admin-e2e")
+    expect(pg.locator("#account-username")).to_have_attribute("readonly")
     name = pg.locator(".sidebar #account-name")
     assert name.evaluate("el => getComputedStyle(el).direction") == "ltr"
     pg.evaluate("() => { window.__notReloaded = true; }")
@@ -420,9 +424,9 @@ def _rename_in_my_account(pg, lang: str) -> None:
         pg.set_viewport_size({"width": width, "height": 900 if width > 390 else 844})
         open_pages(pg)
         pg.wait_for_function("(n) => document.querySelector('.sidebar #account-name').textContent === n", arg=arabic)
-        assert name.is_visible()
+        expect(name).to_be_visible()
         assert name.evaluate("el => getComputedStyle(el).direction") == "rtl"
-        assert pg.locator(".sidebar .user-avatar span").inner_text().strip() == arabic[0]
+        expect(pg.locator(".sidebar .user-avatar span")).to_have_text(arabic[0], use_inner_text=True)
         assert pg.evaluate("() => window.__notReloaded === true"), "the button changed without a reload"
         _shot(pg, f"account-renamed-{lang}-{width}")
     assert pg.evaluate("() => document.documentElement.lang") == lang

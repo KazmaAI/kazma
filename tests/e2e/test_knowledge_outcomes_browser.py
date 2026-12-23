@@ -21,6 +21,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -156,7 +157,7 @@ def test_a_partial_crawl_is_never_titled_done(language: str, outcome: str) -> No
 
 @pytest.mark.parametrize("language", ["en", "ar"])
 def test_page_limit_and_confirmation_in_the_page_language(language):
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import sync_playwright
 
     from kazma_ui.i18n import TRANSLATIONS, t_plural
 

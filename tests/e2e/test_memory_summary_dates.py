@@ -21,6 +21,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -80,7 +81,6 @@ def test_a_summary_is_named_from_its_key_not_the_browsers_zone(harness: Harness,
         try:
             context, pg, errors = _open(browser, harness, lang, zone)
             pg.locator(".v2-summary-when").nth(2).wait_for(timeout=20000)
-            text = "\n".join(pg.locator(".v2-summary-when").all_inner_texts())
             named = pg.evaluate(
                 """(ts) => {
                   const fmt = window.KazmaFormat;
@@ -96,8 +96,9 @@ def test_a_summary_is_named_from_its_key_not_the_browsers_zone(harness: Harness,
                 }""",
                 KUWAIT_JUNE,
             )
-            assert named["week"] and named["week"] in text, (named, text)
-            assert named["month"] in text and named["from"] in text and named["to"] in text, (named, text)
+            assert named["week"], named
+            text = eventually(pg.locator(".v2-summary-when"), lambda at: "\n".join(at.all_inner_texts()),
+                              lambda text: all(named[k] in text for k in ("week", "month", "from", "to")), str(named))
             # The browser's own zone reads the stored June instant as May.
             assert named["instant"] not in text, (named, text)
             levels = pg.locator(".v2-summary-when").evaluate_all("els => els.map(e => e.getAttribute('data-level'))")

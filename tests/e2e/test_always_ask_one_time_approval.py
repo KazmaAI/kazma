@@ -35,6 +35,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     submit_decision,
     unified_turn_server,
 )
+from tests.e2e._waits import containing, expect, stays_absent  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -178,7 +179,7 @@ def test_the_card_names_the_post_and_offers_post_now_and_deny_only(lang):
             pg.fill("#chat-input", "check the metrics")
             pg.evaluate("() => window.KazmaChat.sendMessage()")
             pg.wait_for_function("() => /Shall I post it\\?/.test(document.body.textContent)", timeout=60000)
-            assert pg.locator(".hitl-approval-card").count() == 0
+            stays_absent(pg.locator(".hitl-approval-card"))
 
             pg.fill("#chat-input", "post it")
             pg.evaluate("() => window.KazmaChat.sendMessage()")
@@ -186,16 +187,16 @@ def test_the_card_names_the_post_and_offers_post_now_and_deny_only(lang):
             card.locator(".hitl-approve").wait_for(state="visible", timeout=60000)
             title = {"en": "Publish to X", "ar": "نشر على X"}[lang]
             button = {"en": "Post now", "ar": "انشر الآن"}[lang]
-            assert "hitl-public-action" in (card.get_attribute("class") or "")
-            assert title in card.locator(".hitl-header-title").inner_text()
-            assert card.locator(".hitl-approve").inner_text().strip() == button
-            assert DRAFT in card.inner_text()
-            assert card.locator(".hitl-approve-tool").count() == 0
-            assert card.locator(".hitl-approve-yolo").count() == 0
-            assert card.locator(".hitl-deny").count() == 1
+            expect(card).to_have_attribute("class", containing("hitl-public-action"))
+            expect(card.locator(".hitl-header-title")).to_contain_text(title, use_inner_text=True)
+            expect(card.locator(".hitl-approve")).to_have_text(button, use_inner_text=True)
+            expect(card).to_contain_text(DRAFT, use_inner_text=True)
+            stays_absent(card.locator(".hitl-approve-tool"))
+            stays_absent(card.locator(".hitl-approve-yolo"))
+            expect(card.locator(".hitl-deny")).to_have_count(1)
             # A later render of the pending card reads its title from here
             # (_paintHitlSlotCard), so it keeps naming the public action.
-            assert title in (card.get_attribute("data-pending-title") or "")
+            expect(card).to_have_attribute("data-pending-title", containing(title))
             card.locator(".hitl-deny").click()
             pg.wait_for_function("() => /Done\\./.test(document.body.textContent)", timeout=60000)
         finally:
