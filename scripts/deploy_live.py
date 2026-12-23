@@ -928,8 +928,8 @@ def revert_problem(repo: Path) -> str:
     undo nothing. Asked before a deploy starts, since a failed deploy is no
     time to learn it."""
     said = git(repo, "--version", check=False)
-    found = [int(n) for n in "".join(c if c.isdigit() else " " for c in said).split()[:2]]
-    if found < [int(n) for n in REVERT_GIT.split(".")]:
+    found = tuple(int(n) for n in "".join(c if c.isdigit() else " " for c in said).split()[:2])
+    if found < tuple(int(n) for n in REVERT_GIT.split(".")):
         return f"{said or 'git'} cannot make the revert a failed deploy needs: git {REVERT_GIT} or later does"
     try:
         git(repo, *_REVERT_MERGE, "--merge-base=HEAD", "HEAD", "HEAD")
