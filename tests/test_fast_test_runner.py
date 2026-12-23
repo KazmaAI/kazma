@@ -1501,3 +1501,48 @@ def test_what_github_is_told_cannot_end_or_split_the_command() -> None:
                                   "reason": "passed only alone", "after": "died", "process": "chunk 00"})
     assert "\n" not in line and "50%25%0A::error" in line
     assert line.startswith("::warning file=a%2Cb%3Ac.py,title=")
+
+
+# ── The durations table is never stale in silence (2026-12-23) ───────────
+# It is what the shards, the processes and their budgets are balanced by. On
+# 2026-12-23 it lacked 283 of 2,557 unit files (11%), test_document_failure_matrix
+# (406 s) among them; each goes to a shard by its name's hash.
+
+#: The share of the unit files that may be unmeasured: the suite grew by 4 to
+#: 11% a week in December 2026, and the table is refreshed weekly.
+_MOST_UNMEASURED = 0.10
+
+
+def table_problems(unit: list[str], e2e: list[str], table: dict) -> list[str]:
+    problems = []
+    new = sorted(set(unit) - set(table["unit"]))
+    if len(new) > _MOST_UNMEASURED * len(unit):
+        problems.append(f"{len(new)} of {len(unit)} unit test files are not in scripts/ci_test_durations.json (at most "
+                        f"{_MOST_UNMEASURED:.0%} may be missing). Run: python scripts/refresh_repository.py --durations")
+    gone = sorted((set(table["unit"]) - set(unit)) | (set(table["e2e"]) - set(e2e)))
+    if gone:
+        problems.append(f"scripts/ci_test_durations.json names files that no longer exist: {', '.join(gone[:5])}"
+                        f"{' ...' if len(gone) > 5 else ''}. Run: python scripts/refresh_repository.py --drop-gone-durations")
+    return problems
+
+
+def test_the_durations_table_knows_the_suite() -> None:
+    import json
+
+    ci_shards = _runner().ci_shards
+    table = json.loads(ci_shards.TABLE.read_text(encoding="utf-8"))
+    assert table_problems(ci_shards.unit_files(), ci_shards.e2e_files(), table) == []
+
+
+def test_control_a_stale_table_is_found_and_the_command_named() -> None:
+    unit = [f"tests/test_{i}.py" for i in range(100)]
+    full = {"unit": dict.fromkeys(unit, 1.0), "e2e": {}}
+    assert table_problems(unit, [], full) == []
+    ten = {"unit": dict.fromkeys(unit[10:], 1.0), "e2e": {}}
+    assert table_problems(unit, [], ten) == []
+    # The share the table lacked on 2026-12-23.
+    stale, = table_problems(unit, [], {"unit": dict.fromkeys(unit[11:], 1.0), "e2e": {}})
+    assert "11 of 100" in stale and "python scripts/refresh_repository.py --durations" in stale
+    for kind in ("unit", "e2e"):
+        gone, = table_problems(unit, [], {**full, kind: {**full[kind], "tests/test_gone.py": 1.0}})
+        assert "tests/test_gone.py" in gone and "--drop-gone-durations" in gone

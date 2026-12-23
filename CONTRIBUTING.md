@@ -450,7 +450,10 @@ The conversation keeps the text that arrived before the interruption.
 The maintainer runs `python scripts/refresh_repository.py` in a clean branch
 from main when the daily check reports pending entries or stale numbers.
 The command groups committed entries by month, newest first, and orders ties
-by filename. Review the generated files and fragment deletions together in
+by filename. It also takes each test file's duration from the newest full
+green CI run (`scripts/ci_test_durations.json`, needs `gh`), which CI's shards
+are balanced by; `--durations` refreshes only that table, and
+`--drop-gone-durations` takes a removed test file out of it. Review the generated files and fragment deletions together in
 one PR. CI checks that the changelog matches the compiled entries exactly.
 The release script can also insert its version entry below the title.
 

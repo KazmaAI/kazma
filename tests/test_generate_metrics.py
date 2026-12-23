@@ -542,7 +542,17 @@ def test_refresh_and_daily_verification_use_one_snapshot(tmp_path, monkeypatch, 
     verify = ["--verify", str(fresh)]
     assert refresh.main(verify) == 1
     assert "fragments" in capsys.readouterr().err
-    assert refresh.main([]) == 0
+    # The weekly refresh takes the test durations too, and first: when they
+    # cannot be had it fails with nothing consumed.
+    def no_network(run_id=0):
+        raise ValueError("no gh")
+
+    monkeypatch.setattr(refresh, "refresh_durations", no_network)
+    assert refresh.main([]) == 1 and fragment.exists()
+    assert "no gh" in capsys.readouterr().err
+    refreshed = []
+    monkeypatch.setattr(refresh, "refresh_durations", lambda run_id=0: refreshed.append(run_id))
+    assert refresh.main([]) == 0 and refreshed == [0]
     assert not fragment.exists() and untracked.read_text(encoding="utf-8") == "draft"
     assert log.read_text(encoding="utf-8").count("## Title") == 1
     assert "11,376 tests" in generator.README_FILE.read_text(encoding="utf-8")
@@ -561,6 +571,37 @@ def test_refresh_and_daily_verification_use_one_snapshot(tmp_path, monkeypatch, 
     generator.README_FILE.write_text(_readme(tests="1"), encoding="utf-8")
     assert refresh.main(verify) == 1
     assert "disagrees" in capsys.readouterr().err
+
+
+def test_the_durations_come_from_the_newest_run_of_everything(tmp_path, monkeypatch, capsys):
+    from scripts import refresh_repository as refresh
+
+    runs = [{"databaseId": 9, "event": "pull_request"}, {"databaseId": 7, "event": "merge_group"},
+            {"databaseId": 5, "event": "push"}]
+    monkeypatch.setattr(refresh.subprocess, "check_output", lambda cmd, **kw: json.dumps(runs))
+    asked = []
+    monkeypatch.setattr(refresh.ci_shards, "update", lambda run_id: asked.append(run_id) or 0)
+    assert refresh.main(["--durations"]) == 0 and refresh.main(["--durations", "12"]) == 0
+    assert asked == [7, 12]  # a pull request's run measured only what it selected
+    # Controls: no full run on record, and a download that failed.
+    monkeypatch.setattr(refresh.ci_shards, "update", lambda run_id: 1)
+    assert refresh.main(["--durations"]) == 1 and "CI run 7" in capsys.readouterr().err
+    del runs[1:]
+    assert refresh.main(["--durations"]) == 1 and "No green full CI run" in capsys.readouterr().err
+
+
+def test_dropping_a_removed_test_file_touches_nothing_else(tmp_path, monkeypatch):
+    from scripts import refresh_repository as refresh
+
+    table = tmp_path / "table.json"
+    kept = {"e2e": {"tests/e2e/test_c.py": 3.0}, "measured": "CI run 1", "unit": {"tests/test_a.py": 1.0}}
+    before = {**kept, "unit": {**kept["unit"], "tests/test_gone.py": 9.0}}
+    table.write_text(json.dumps(before, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    monkeypatch.setattr(refresh.ci_shards, "TABLE", table)
+    monkeypatch.setattr(refresh.ci_shards, "unit_files", lambda: ["tests/test_a.py", "tests/test_new.py"])
+    monkeypatch.setattr(refresh.ci_shards, "e2e_files", lambda: ["tests/e2e/test_c.py"])
+    assert refresh.main(["--drop-gone-durations"]) == 0
+    assert table.read_text(encoding="utf-8") == json.dumps(kept, indent=1, sort_keys=True) + "\n"
 
 
 def test_daily_verification_is_a_note_until_the_refresh_is_due(tmp_path, monkeypatch, capsys):

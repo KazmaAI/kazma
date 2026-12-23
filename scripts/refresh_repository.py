@@ -1,4 +1,4 @@
-"""Compile pending entries and refresh the repository snapshot on a branch from main."""
+"""Compile pending entries, refresh the repository snapshot and CI's test durations on a branch from main."""
 from __future__ import annotations
 
 import argparse
@@ -15,10 +15,12 @@ import tempfile
 from tempfile import TemporaryDirectory
 
 if __package__:
+    from . import ci_shards
     from . import generate_metrics as metrics
     from . import light_version_bump as release
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import ci_shards
     import generate_metrics as metrics
     import light_version_bump as release
 
@@ -231,7 +233,43 @@ def verify_with_grace(fresh: Path, grace_days: float) -> None:
               f"Run {COMMAND} on a branch from main within {grace_days:g} days.")
 
 
-def refresh() -> None:
+#: The events whose CI run is the whole suite (``ci_shards.event_plan``).
+_FULL_RUNS = ("merge_group", "push", "schedule")
+
+
+def newest_full_run() -> int:
+    """The newest green CI run that ran every test file."""
+    listed = subprocess.check_output(
+        ["gh", "run", "list", "--workflow", "ci.yml", "--status", "success", "--limit", "50",
+         "--json", "databaseId,event"], cwd=ROOT, encoding="utf-8")
+    for run in json.loads(listed):
+        if run["event"] in _FULL_RUNS:
+            return int(run["databaseId"])
+    raise ValueError("No green full CI run among the last 50: nothing to take the test durations from")
+
+
+def refresh_durations(run_id: int = 0) -> None:
+    """The table CI's shards, processes and budgets are balanced by, from
+    *run_id* or the newest full run (its artifacts are kept 14 days)."""
+    run_id = run_id or newest_full_run()
+    if ci_shards.update(run_id):
+        raise ValueError(f"Could not download the test durations of CI run {run_id}")
+
+
+def drop_gone_durations() -> None:
+    """Take files that no longer exist out of the table: one line each, so a
+    pull request that removes a test file does not rewrite the rest."""
+    data = json.loads(ci_shards.TABLE.read_text(encoding="utf-8"))
+    for kind, files in (("unit", ci_shards.unit_files()), ("e2e", ci_shards.e2e_files())):
+        for name in sorted(set(data[kind]) - set(files)):
+            print(f"dropped {name}")
+            del data[kind][name]
+    ci_shards.TABLE.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+
+
+def refresh(*, durations: bool = True) -> None:
+    if durations:  # first: what needs the network fails before anything is written
+        refresh_durations()
     pending = fragments_at("HEAD")
     log = ROOT / LOG
     before = log.read_text(encoding="utf-8")
@@ -253,7 +291,7 @@ def refresh() -> None:
             (ROOT / name).unlink()
             print(f"compiled {name} into {LOG}")
     print(git("diff", "--stat", "HEAD", "--", LOG, PENDING, "README.md", "METRICS.md",
-              metrics.COLLECTION_RECEIPT).strip())
+              metrics.COLLECTION_RECEIPT, ci_shards.TABLE.relative_to(ci_shards.REPO).as_posix()).strip())
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -261,6 +299,12 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-pr", nargs=2, metavar=("BASE", "HEAD"))
     mode.add_argument("--verify", type=Path, metavar="FRESH_METRICS_MD")
+    mode.add_argument("--durations", type=int, nargs="?", const=0, metavar="RUN_ID",
+                      help="only refresh scripts/ci_test_durations.json, from this CI run or the newest full green one")
+    mode.add_argument("--drop-gone-durations", action="store_true",
+                      help="only take test files that no longer exist out of scripts/ci_test_durations.json")
+    mode.add_argument("--keep-durations", action="store_true",
+                      help="refresh everything but the test durations (they need gh and the network)")
     parser.add_argument("--grace-days", type=float, default=0,
                         help="with --verify: only a note until the last refresh is this many days old")
     args = parser.parse_args(argv)
@@ -269,8 +313,12 @@ def main(argv: list[str] | None = None) -> int:
             check_pr(*args.check_pr)
         elif args.verify:
             verify_with_grace(args.verify, args.grace_days)
+        elif args.durations is not None:
+            refresh_durations(args.durations)
+        elif args.drop_gone_durations:
+            drop_gone_durations()
         else:
-            refresh()
+            refresh(durations=not args.keep_durations)
     except (ValueError, KeyError, IndexError, TypeError, OSError, subprocess.CalledProcessError) as exc:
         message = str(exc)
         if args.check_pr and GUIDANCE not in message:
