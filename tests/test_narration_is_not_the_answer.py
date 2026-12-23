@@ -29,6 +29,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._js_source import js_function_body, js_parameters
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -153,9 +155,8 @@ def test_a_thought_renders_as_markdown_not_as_source() -> None:
     chat = (
         ROOT / "kazma-ui" / "kazma_ui" / "static" / "js" / "chat.js"
     ).read_text(encoding="utf-8")
-    body = chat.split("function _detailHtml(detail, forceExpanded, kind, html)", 1)
-    assert len(body) > 1, "_detailHtml no longer takes the row kind (and its prepared html)"
-    body = body[1].split("\n  /**", 1)[0]
+    assert "kind" in js_parameters(chat, "_detailHtml"), "_detailHtml no longer takes the row kind"
+    body = js_function_body(chat, "_detailHtml")
     assert "kind === 'thought'" in body
     assert "KS.markdown" in body, "a thought is escaped again"
     assert "escapeHtml(t)" in body, (
@@ -185,8 +186,7 @@ def test_a_thought_is_never_truncated() -> None:
     chat = (
         ROOT / "kazma-ui" / "kazma_ui" / "static" / "js" / "chat.js"
     ).read_text(encoding="utf-8")
-    body = chat.split("function _detailHtml(detail, forceExpanded, kind, html)", 1)[1]
-    body = body.split(chr(10) + "  /**", 1)[0]
+    body = js_function_body(chat, "_detailHtml")
 
     flat = " ".join(body.split())
     assert "isThought ? String(detail)" in flat, (

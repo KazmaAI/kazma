@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests._js_source import js_function_body
+
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "kazma-ui" / "kazma_ui" / "templates"
 NAV = TEMPLATES / "components" / "settings_nav.html"
@@ -52,8 +54,7 @@ def _groups(nav: str) -> dict[str, tuple[str, list[str]]]:
 
 def _tab_area(core: str, tab: str) -> str:
     """settings_core.js's _tabArea, read: the tabs it names for an area."""
-    body = core[core.index("_tabArea(tab) {"):]
-    body = body[:body.index("},")]
+    body = js_function_body(core, "_tabArea")
     for area in ("account", "space"):
         for line in body.splitlines():
             if f"return '{area}'" in line and f"'{tab}'" in line:

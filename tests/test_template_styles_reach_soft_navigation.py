@@ -13,6 +13,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests._js_source import js_function_body, js_has_function
+
 TEMPLATES = Path(__file__).resolve().parents[1] / "kazma-ui" / "kazma_ui" / "templates"
 
 _SCRIPTS_BLOCK = re.compile(r"\{%-?\s*block scripts\s*-?%\}(.*?)\{%-?\s*endblock", re.S)
@@ -53,8 +55,6 @@ def test_the_soft_navigation_still_drops_the_scripts_block_styles() -> None:
     """The premise: nav.js re-runs the body's inline scripts and merges head
     styles; nothing copies a body ``<style>`` outside ``.page-body``."""
     nav = (TEMPLATES.parent / "static" / "js" / "modules" / "nav.js").read_text(encoding="utf-8")
-    assert "function mergePageHead(doc)" in nav and "doc.head.children" in nav
-    assert "function runPageScripts(doc, root, rootSelector)" in nav
-    body = nav[nav.index("function runPageScripts(doc, root, rootSelector)"):]
-    body = body[: body.index("\n    }\n")]
+    assert js_has_function(nav, "mergePageHead") and "doc.head.children" in nav
+    body = js_function_body(nav, "runPageScripts")
     assert "querySelectorAll('script')" in body and "style" not in body

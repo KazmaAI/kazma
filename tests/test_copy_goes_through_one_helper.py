@@ -30,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_scripts_have_no_english import lex
+from tests._js_source import js_function_body
 
 REPO = Path(__file__).resolve().parents[1]
 UI = REPO / "kazma-ui" / "kazma_ui"
@@ -213,7 +214,7 @@ def test_the_code_blocks_copy_button_has_a_catalog_name():
     """Its glyph is no name (SonarCloud's accessibility pass, §69): the
     button carries the catalog's words as its accessible name."""
     src = (JS / "streaming.js").read_text(encoding="utf-8")
-    block = src[src.index("function codeBlock(lang, code)"):src.index("function isTableAlignRow")]
+    block = js_function_body(src, "codeBlock")
     assert "kazmaT('common.copy.code', 'Copy code')" in block
     assert "aria-label=\"' + copyName" in block and "type=\"button\"" in block
     assert "data-copy-mark" in block

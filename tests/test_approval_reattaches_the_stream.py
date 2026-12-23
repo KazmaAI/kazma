@@ -124,13 +124,13 @@ class TestCatchUpCannotDeclineAPause:
     """HITL_VIEW_MODEL E: a paused thread must still be able to attach."""
 
     def test_a_dead_handle_does_not_block_attach(self, src: str) -> None:
-        body = js_function_body(src, "function _attachJournal(reason)")
+        body = js_function_body(src, "_attachJournal")
         assert "if (activeStream || _attachInFlight) return;" not in body
         assert "_streamIsLive()" in body
         assert "activeStream.abort()" in body
         assert "if (_streamIsLive() || _attachInFlight) return;" in body
 
     def test_paused_attach_is_not_rationed_by_the_reopen_budget(self, src: str) -> None:
-        body = js_function_body(src, "function _attachJournal(reason)")
+        body = js_function_body(src, "_attachJournal")
         assert "_awaitingApproval || _serverPaused || hasLiveGate()" in body
         assert "waiveBudget" in body

@@ -28,6 +28,8 @@ import pytest
 from kazma_core.guide import topics as tp
 from kazma_core.guide.checks import CHECKS
 
+from tests._js_source import js_function_body
+
 ROOT = Path(__file__).resolve().parents[1]
 SECOND_SET = ROOT / "tests" / "fixtures" / "guide" / "second_set.json"
 SEALED = ROOT / "tests" / "fixtures" / "guide" / "sealed_questions.json"
@@ -319,7 +321,7 @@ def test_the_default_model_answer_says_it_switches_at_once(lang, promise) -> Non
     ui = (root / "templates" / "settings.html").read_text(encoding="utf8")
     js = (root / "static" / "js" / "settings_hub.js").read_text(encoding="utf8")
     assert '@change="setDefaultModel($event.target.value)"' in ui
-    body = js.split("async setDefaultModel(ref)", 1)[1].split("catch (e)", 1)[0]
+    body = js_function_body(js, "setDefaultModel")
     assert "kazmaSave('/api/settings/active_model'" in body and "PUT" in body
     words = _answer("models.switch_default", lang)
     assert promise not in words

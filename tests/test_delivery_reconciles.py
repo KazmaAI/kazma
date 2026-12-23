@@ -43,7 +43,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._js_source import js_function_body
+from tests._js_source import js_function_body, js_has_function
 
 _ROOT = Path(__file__).resolve().parents[1]
 _JS = _ROOT / "kazma-ui" / "kazma_ui" / "static" / "js"
@@ -159,13 +159,13 @@ def chat() -> str:
 class TestTheReconcilerCannotGiveUp:
     def test_it_exists_and_is_driven_by_a_timer(self, chat: str) -> None:
         code = _code_only(chat)
-        assert "function _reconcileTick()" in code
-        assert "function _scheduleReconcile()" in code
+        assert js_has_function(code, "_reconcileTick")
+        assert js_has_function(code, "_scheduleReconcile")
         assert "setTimeout(_reconcileTick" in code
 
     def test_the_tick_asks_the_server_with_no_guard(self, chat: str) -> None:
         """The whole point: no client-side question gates the request."""
-        body = _code_only(chat).split("function _reconcileTick()", 1)[1].split("\n  }", 1)[0]
+        body = js_function_body(_code_only(chat), "_reconcileTick")
         before = body.split("_resyncDelivery('reconcile')", 1)[0]
         for belief in (
             "activeStream",
@@ -178,7 +178,7 @@ class TestTheReconcilerCannotGiveUp:
             )
 
     def test_it_stops_only_on_repeated_server_idle(self, chat: str) -> None:
-        body = _code_only(chat).split("function _reconcileTick()", 1)[1].split("\n  }", 1)[0]
+        body = js_function_body(_code_only(chat), "_reconcileTick")
         assert "_turnMayBeUndelivered()" in body
         assert "_RECONCILE_IDLE_TICKS" in body
         assert "_scheduleReconcile()" in body
@@ -190,7 +190,7 @@ class TestTheReconcilerCannotGiveUp:
     def test_a_hidden_tab_backs_off_rather_than_stops(self, chat: str) -> None:
         code = _code_only(chat)
         assert "_RECONCILE_HIDDEN_MS" in code
-        sched = code.split("function _scheduleReconcile()", 1)[1].split("\n  }", 1)[0]
+        sched = js_function_body(code, "_scheduleReconcile")
         assert "document.hidden" in sched
         assert "setTimeout(_reconcileTick" in sched
 
@@ -201,22 +201,22 @@ class TestTheReconcilerCannotGiveUp:
 
     def test_a_hitl_pause_starts_it_too(self, chat: str) -> None:
         """An approval can be granted from Telegram; this tab sees no response."""
-        body = _code_only(chat).split("function pauseForApproval(data)", 1)[1][:600]
+        body = js_function_body(_code_only(chat), "pauseForApproval")
         assert "_startReconciler('hitl')" in body
 
 
 class TestTheLatchesAreGone:
     def test_the_idle_watchdog_rearms_during_an_approval(self, chat: str) -> None:
         """It used to `return` without re-arming, killing itself for the turn."""
-        body = chat.split("function _armTurnWatchdog()", 1)[1].split("\n  }", 1)[0]
+        body = js_function_body(chat, "_armTurnWatchdog")
         branch = body.split("if (_awaitingApproval) {", 1)[1].split("}", 1)[0]
         assert "_armTurnWatchdog()" in branch, "the approval branch must re-arm"
 
     def test_liveness_is_asked_not_assumed(self, chat: str) -> None:
         code = _code_only(chat)
-        assert "function _streamIsLive()" in code
+        assert js_has_function(code, "_streamIsLive")
         assert "activeStream.isClosed()" in code
-        resync = code.split("function _resyncDelivery(reason)", 1)[1]
+        resync = js_function_body(code, "_resyncDelivery")
         assert "if (_streamIsLive()) {" in resync
 
     def test_no_approval_path_is_gated_on_a_handle_again(self, chat: str) -> None:
@@ -233,7 +233,7 @@ class TestCatchUpCannotDecline:
     """HITL_VIEW_MODEL E: recovery must not skip because a card looks settled."""
 
     def test_resync_projects_this_turn_before_the_live_stream_return(self, chat: str) -> None:
-        resync = js_function_body(chat, "function _resyncDelivery(reason)")
+        resync = js_function_body(chat, "_resyncDelivery")
         project_at = resync.index("_messageIsThisTurn(lastMsg)")
         live_at = resync.index("if (_streamIsLive()) {")
         assert project_at < live_at, (
@@ -245,34 +245,32 @@ class TestCatchUpCannotDecline:
         assert "liveHitl && !hasLiveGate()" not in resync
 
     def test_on_error_during_hitl_still_resyncs(self, chat: str) -> None:
-        default_err = js_function_body(chat, "function _defaultAttachCallbacks(epoch)")
+        default_err = js_function_body(chat, "_defaultAttachCallbacks")
         on_err = default_err.split("onError: function(", 1)[1]
         assert "if (_awaitingApproval) return;" not in on_err
         assert "_resyncDelivery('sse-fail')" in on_err
-        send_on_err = chat.split("onError: function(msg", 1)[1].split(
-            "function retry()", 1
-        )[0]
+        send_on_err = js_function_body(js_function_body(chat, "_buildSseCallbacks"), "onError")
         assert "_resyncDelivery('sse-fail')" in send_on_err
         assert "if (_awaitingApproval) {" not in send_on_err.split(
             "if (_awaitingApproval || hasLiveGate())", 1
         )[0]
 
     def test_claimed_guard_does_not_scan_the_dom(self, chat: str) -> None:
-        claimed = js_function_body(chat, "function _hitlAlreadyClaimed(data)")
+        claimed = js_function_body(chat, "_hitlAlreadyClaimed")
         assert "querySelectorAll" not in claimed
         assert "messagesEl" not in claimed
         assert "_gateViewById" in claimed
 
     def test_recover_missed_does_not_no_op_on_a_live_looking_card(self, chat: str) -> None:
-        recover = js_function_body(chat, "function recoverMissedApproval()")
+        recover = js_function_body(chat, "recoverMissedApproval")
         assert "if (hasLiveGate()) return;" not in recover
         assert "_paintLiveGates();" in recover
         assert "'/api/pending-approvals'" in recover
 
     def test_has_live_gate_is_interactive_views_only(self, chat: str) -> None:
-        live = js_function_body(chat, "function hasLiveGate()")
+        live = js_function_body(chat, "hasLiveGate")
         assert "_viewIsPending" in live
         assert "hitlPartsOf" not in live
-        pending = js_function_body(chat, "function _viewIsPending(v)")
+        pending = js_function_body(chat, "_viewIsPending")
         assert "v.interactive === true" in pending
         assert "state || '') === 'pending'" not in pending

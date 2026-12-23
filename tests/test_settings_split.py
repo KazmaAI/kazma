@@ -6,6 +6,8 @@ import json
 import subprocess
 from pathlib import Path
 
+from tests._js_source import js_function_body
+
 _JS = Path(__file__).resolve().parents[1] / "kazma-ui" / "kazma_ui" / "static" / "js"
 _TPL = Path(__file__).resolve().parents[1] / "kazma-ui" / "kazma_ui" / "templates" / "settings.html"
 
@@ -87,7 +89,7 @@ def test_settings_js_is_no_longer_a_god_file() -> None:
 def test_settings_init_does_not_await_voice_before_clearing_loading() -> None:
     core = (_JS / "settings_core.js").read_text(encoding="utf-8")
     # First paint must not wait on STT/TTS provider lists.
-    init = core.split("async init()")[1].split("async restartServer")[0]
+    init = js_function_body(core, "init")
     assert "loadVoiceModels" not in init
     assert "_loadSecondarySettings" in init
     assert "self.loading = false" in init

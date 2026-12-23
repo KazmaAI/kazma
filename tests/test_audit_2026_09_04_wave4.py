@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests._js_source import js_has_function
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 STATIC_JS = REPO_ROOT / "kazma-ui" / "kazma_ui" / "static" / "js"
 TEMPLATES = REPO_ROOT / "kazma-ui" / "kazma_ui" / "templates"
@@ -33,7 +35,7 @@ class TestWave4FrontendAudit:
     def test_m23_canonical_escape_html(self):
         """M23: util.js exports a single canonical escapeHtml encoding single quotes as &#39;."""
         util_js = (STATIC_JS / "modules" / "util.js").read_text(encoding="utf-8")
-        assert "function escapeHtml(str)" in util_js
+        assert js_has_function(util_js, "escapeHtml")
         assert "'&#39;'" in util_js or '"&#39;"' in util_js
         assert "KazmaUtils" in util_js and "escapeHtml(str)" in util_js
         assert "window.escapeHtml = window.escapeHtml || escapeHtml" in util_js
@@ -107,14 +109,14 @@ class TestWave4FrontendAudit:
 
         # Registers soft-nav teardown and provides destroy()
         assert "_registerSoftNavTeardown()" in research_js
-        assert "destroy: function ()" in research_js
+        assert js_has_function(research_js, "destroy")
 
     def test_h9_replay_js_poll_and_teardown(self):
         """H9: replay.js clears existing pollTimer and registers soft-nav teardown."""
         replay_js = (STATIC_JS / "replay.js").read_text(encoding="utf-8")
         assert "if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }" in replay_js
         assert "_registerSoftNavTeardown()" in replay_js
-        assert "destroy: function ()" in replay_js
+        assert js_has_function(replay_js, "destroy")
 
     def test_h9_nav_js_teardown_array_support(self):
         """H9: nav.js supports both single function and array in kazmaOnSoftNavLeave."""
@@ -125,7 +127,7 @@ class TestWave4FrontendAudit:
     def test_h10_chat_js_modal_open_escape_guard_and_capacity_gate(self):
         """H10: chat.js respects open modals on Escape and gates capacity pills during generation."""
         chat_js = (STATIC_JS / "chat.js").read_text(encoding="utf-8")
-        assert "function _modalOrOverlayOpen()" in chat_js
+        assert js_has_function(chat_js, "_modalOrOverlayOpen")
         assert "if (_modalOrOverlayOpen()) return;" in chat_js
         assert "Please wait for generation to finish or abort first" in chat_js
 

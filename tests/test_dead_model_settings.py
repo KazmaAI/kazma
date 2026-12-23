@@ -17,6 +17,8 @@ from pathlib import Path
 
 import yaml
 
+from tests._js_source import js_function_body
+
 ROOT = Path(__file__).resolve().parents[1]
 GONE = ("llm.input_cost_per_1m", "llm.output_cost_per_1m", "models.default", "models.fallback", "models.router")
 
@@ -91,7 +93,6 @@ def test_the_model_lists_carry_no_models_default(tmp_path):
 
 def test_a_saved_profile_is_used_not_loaded_into_nothing():
     js = (ROOT / "kazma-ui" / "kazma_ui" / "static" / "js" / "settings_hub.js").read_text(encoding="utf-8")
-    start = js.index("async loadHubProfile(name)")
-    body = js[start:js.index("async saveHubProfile()", start)]
+    body = js_function_body(js, "loadHubProfile")
     assert "/api/settings/active_model" in body and "this.currentModel" not in body
     assert "loadModelProfile" not in js  # the copy no page called

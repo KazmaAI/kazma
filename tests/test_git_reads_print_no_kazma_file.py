@@ -43,6 +43,8 @@ from typing import Any
 
 import pytest
 
+from tests._js_source import js_function_body
+
 SECRET = "demo_vault_key_Rk42"
 OTHER = "text_of_another_repository_Qm7"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -414,8 +416,7 @@ def test_the_web_route_answers_a_read_it_admitted_with_needs_approval(ws: Path, 
 
 def test_the_page_sends_a_needs_approval_read_to_the_card() -> None:
     source = (Path(__file__).resolve().parents[1] / "kazma-ui/kazma_ui/static/js/ide.js").read_text(encoding="utf-8")
-    body = source[source.index("async gitCmd(sub)"):]
-    body = body[: body.index("finally")]
+    body = js_function_body(source, "gitCmd")
     assert "needs_approval" in body and "'/api/ide/run'" in body and "data.command" in body
 
 

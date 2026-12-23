@@ -17,6 +17,8 @@ from typing import Any
 import httpx
 import pytest
 
+from tests._js_source import js_function_body
+
 
 @pytest.fixture
 def store(tmp_path, monkeypatch):
@@ -231,7 +233,7 @@ def test_no_picker_builds_a_list_of_its_own():
     assert "/api/models/options" not in side and "/api/settings/active_model" not in side
     assert "model_options" in tui and "get_universal_models" not in tui
     # The chat's picker sets this chat's model, never the install's.
-    picker = chat[chat.index("function onModelChange()"):chat.index("// ── Send message via SSE")]
+    picker = js_function_body(chat, "onModelChange")
     assert "/api/settings/active_model" not in picker
     assert "kazma.chatModel." in chat
 

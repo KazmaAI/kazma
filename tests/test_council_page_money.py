@@ -30,6 +30,7 @@ import pytest
 from kazma_core.council import store, view
 
 from tests._council_page_js import me_note, needs_node, run_page
+from tests._js_source import js_function_body
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -125,13 +126,11 @@ def test_the_saved_list_reads_up_to_and_about():
 
 def test_a_message_the_work_panel_and_the_costs_table_read_an_estimate_as_one():
     js = _page_js()
-    assert "function msgMoney(m)" in js
-    body = js[js.index("function msgMoney(m)"):]
-    body = body[:body.index("\n  }\n")]
+    body = js_function_body(js, "msgMoney")
     assert "m.estimated" in body and "counted_tokens" in body, body
     panel = next(x for x in js.splitlines() if "council.no_price_on_record" in x and "s.cost_usd" in x)
     assert "s.estimated" in panel, panel
-    table = js[js.index("function costsView()"):js.index("function result()")]
+    table = js_function_body(js, "costsView")
     assert "s.estimated" in table
 
 
@@ -145,8 +144,7 @@ def test_a_message_counted_at_its_reservation_has_its_tokens_counted():
     assert m["state"] == "done" and m["estimated"] is True and m["cost_usd"] == pytest.approx(0.3)
     assert m["counted_tokens"] == 9000
     js = _page_js()
-    body = js[js.index("function msgMoney(m)"):]
-    assert "counted_tokens" in body[:body.index("\n  }\n")]
+    assert "counted_tokens" in js_function_body(js, "msgMoney")
 
 
 def test_a_turn_refused_before_it_was_sent_never_reads_as_counted():
@@ -157,8 +155,7 @@ def test_a_turn_refused_before_it_was_sent_never_reads_as_counted():
     m = next(x for x in store.load_state("default", "owner", "cday")["messages"] if x["id"] == info["id"])
     assert m["state"] == "cut" and m["cost_usd"] == 0 and not m["estimated"]
     js = _page_js()
-    cut = js[js.index("function cutWords(m)"):]
-    cut = cut[:cut.index("\n  }\n")]
+    cut = js_function_body(js, "cutWords")
     assert "council.cut_unsent" in cut and "m.estimated" in cut, cut
     for lang in ("en", "ar"):
         assert _words("council.cut_unsent")[lang] and _words("council.cut_ended")[lang]

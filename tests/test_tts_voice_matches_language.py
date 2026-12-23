@@ -23,6 +23,8 @@ from __future__ import annotations
 import pytest
 from kazma_core.voice.tts import AUTO_VOICE, detect_script, pick_voice_for_text
 
+from tests._js_source import js_has_function
+
 AR = "مرحبا، كيف حالك اليوم؟"
 EN = "Hello, how are you today?"
 #: The live payload's shape: prose swamped by identifiers and punctuation.
@@ -176,7 +178,7 @@ def test_the_speak_button_is_visible_without_hover():
 def test_playback_is_owned_so_one_message_can_stop_itself():
     js = _read("kazma-ui/kazma_ui/static/js/voice.js")
     assert "_currentOwner" in js
-    assert "function isSpeaking(owner)" in js
+    assert js_has_function(js, "isSpeaking")
     assert "onSpeakStateChange" in js, "the UI needs a start/stop signal"
     # The clip must be reachable — a bare `new Audio()` with no handle is
     # what made the 2026-09-17 playback unstoppable.

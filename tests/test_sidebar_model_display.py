@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+
+from tests._js_source import js_function_body
 
 _UI_DIR = Path(__file__).resolve().parent.parent / "kazma-ui" / "kazma_ui"
 _TEMPLATES_DIR = _UI_DIR / "templates"
@@ -74,7 +77,7 @@ class TestStartupLlmHydration:
 def _template_owned(source: str) -> bool:
     import re
 
-    shell = source.split("function installShell(app) {", 1)[1].split("export function kazmaApp", 1)[0]
+    shell = js_function_body(source, "installShell")
     assert "function mount(" in shell
     return not re.search(r"\b(?:move|append|prepend|appendChild|insertBefore|replaceWith)\s*\(", shell)
 
@@ -83,7 +86,8 @@ def test_mount_never_reparents_controls():
     source = (_JS_DIR / "modules/components.js").read_text(encoding="utf-8")
     assert _template_owned(source)
     for operation in ("panels.push(move(model, target));", "target.appendChild(model);"):
-        assert not _template_owned(source.replace("function mount(event) {", "function mount(event) {" + operation))
+        planted = re.sub(r"function mount\([^)]*\) \{", lambda start, add=operation: start[0] + add, source)
+        assert planted != source and not _template_owned(planted)
 
 
 def test_model_ownership():

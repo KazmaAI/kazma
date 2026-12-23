@@ -17,6 +17,8 @@ from typing import Any
 
 import pytest
 
+from tests._js_source import js_has_function
+
 _UI_DIR = Path(__file__).resolve().parent.parent / "kazma-ui" / "kazma_ui"
 _TEMPLATES_DIR = _UI_DIR / "templates"
 _STATIC_DIR = _UI_DIR / "static"
@@ -192,7 +194,7 @@ class TestAgentsJs:
         assert (_JS_DIR / "agents.js").is_file()
 
     def test_defines_agents_page_function(self, agents_js: str):
-        assert "function agentsPage()" in agents_js
+        assert js_has_function(agents_js, "agentsPage")
 
     def test_polls_status(self, agents_js: str):
         """Must poll /api/agents/status for real-time updates."""

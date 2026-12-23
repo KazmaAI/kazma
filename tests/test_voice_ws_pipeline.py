@@ -42,6 +42,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._js_source import js_function_body
+
 _REPO = Path(__file__).resolve().parents[1]
 
 
@@ -787,9 +789,8 @@ def test_live_voice_mints_the_user_row_not_the_assistant() -> None:
 
     # chat.js exports beginVoiceTurn, defined with the user-row contract:
     # user bubble → fresh assistant latch → a NEW turn, not a resume.
-    assert "function beginVoiceTurn(text)" in chat
     assert "beginVoiceTurn: beginVoiceTurn," in chat
-    fn = chat[chat.find("function beginVoiceTurn(text)"):chat.find("window.KazmaChat = {")]
+    fn = js_function_body(chat, "beginVoiceTurn")
     assert "appendMessage('user'" in fn
     # The latch reset. `tokenAccum = ''` used to be half of it;
     # UNIFIED_TURN_BLOCK.md Phase 2 deleted that accumulator and made the

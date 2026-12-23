@@ -17,7 +17,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from tests._js_source import js_function_body
+from tests._js_source import js_function_body, js_has_function
 from tests._module_source import module_source
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -89,9 +89,7 @@ class TestV2ArchitecturePresent:
         assert "function _attachJournal(" in src
         assert "_reopenSseRef('resync-' + (reason || '?'))" in src
         assert "last_event_id: cursor" in src
-        attach = src.split("function _attachJournal(reason)", 1)[1].split(
-            "function _defaultAttachCallbacks", 1
-        )[0]
+        attach = js_function_body(src, "_attachJournal")
         assert "_lastSeqSeen" in attach
         assert "_reopenSseRef = _attachJournal" in src
 
@@ -151,7 +149,7 @@ class TestV2ArchitecturePresent:
         assert "function _isInstantCapacitySlash" in src
         assert "if (!_instantSlash)" in src
         assert "_resetTurnState()" in src
-        assert "function _resetTurnState()" in src
+        assert js_has_function(src, "_resetTurnState")
         # The instant-slash else-branch must actually CALL the reset — the
         # 2026-09-04 live-delivery incident was exactly this call missing
         # (stale _liveTurnId painted into the previous turn's bubble; the
@@ -165,7 +163,7 @@ class TestV2ArchitecturePresent:
         assert re.search(
             r"if \(!resume\) \{\s*currentMsgEl = null;\s*_resetTurnState\(\);", src
         ), "beginTurn must reset via _resetTurnState()"
-        assert "paintCapacityReply: function(reply, optTurnId)" in src
+        assert js_has_function(src, "paintCapacityReply")
         assert "prevUserContent" in src
         assert "'/api/pending-approvals'" in src
         assert "setTimeout(recoverMissedApproval, 1200)" in src
@@ -238,8 +236,8 @@ class TestV2ArchitecturePresent:
         card fired. The terminal frame is SoT: trust the DOM, not the
         dedupe map. This applies to ALL done content, not only capacity."""
         src = _CHAT_JS.read_text(encoding="utf-8")
-        assert "function _forcePaintDoneContent(raw)" in src
-        assert "function _isWatchdogNotice(text)" in src
+        assert js_has_function(src, "_forcePaintDoneContent")
+        assert js_has_function(src, "_isWatchdogNotice")
         assert "The agent paused to ask for permission" in src
         assert "data.content && !interrupted" in src
         assert "_forcePaintDoneContent(data.content)" in src
@@ -312,7 +310,7 @@ class TestV2ArchitecturePresent:
         Error, and refresh showed a different transcript.
         """
         src = _CHAT_JS.read_text(encoding="utf-8")
-        approve = src.split("function submitApproval(action, scope, effectAnswer)", 1)[1].split(
+        approve = js_function_body(src, "submitApproval").split(
             "var onceBtn", 1
         )[0]
         assert "_sseEpoch++" not in approve
@@ -439,9 +437,7 @@ class TestV2ArchitecturePresent:
         assert "_setStatusStrip(" not in seg, (
             "beginTurn stamps a text override over its own phase again"
         )
-        strip = src.split("function _setStatusStrip(", 1)[1].split(
-            "function _directChildByClass", 1
-        )[0]
+        strip = js_function_body(src, "_setStatusStrip")
         assert "_setStoreThinking(" in strip
         # One phase authority, and it is the derived model.
         assert "_HEADER_PHASE_LABELS" in src
@@ -479,7 +475,7 @@ class TestUIAuditP0Fixes:
         never fires again) — registration must be synchronous in that case
         or $store.agent (status strip, WS bus, HITL card) stays dead."""
         src = self._STORE.read_text(encoding="utf-8")
-        assert "function registerAgentStore() {" in src
+        assert js_has_function(src, "registerAgentStore")
         assert "if (window.Alpine) {" in src
         assert "registerAgentStore();" in src
 
@@ -650,8 +646,8 @@ class TestUIAuditPhase3Fixes:
 
     def test_has_live_sse_contract_documented(self):
         src = _CHAT_JS.read_text(encoding="utf-8")
-        assert "function applyTurnEvent(ev)" in src
-        assert "function renderTurn(doc, meta)" in src
+        assert js_has_function(src, "applyTurnEvent")
+        assert js_has_function(src, "renderTurn")
         assert "hasLiveSSE" not in src
 
     def test_fragile_root_selector_gone(self):
@@ -720,7 +716,7 @@ class TestUIAuditPhase3Fixes:
         assert "applyFinalAssistantText" not in src
         # The answer is painted by the text SLOT's painter now (TurnView
         # owns the bubble's children; renderTurn just hands it the doc).
-        paint = js_function_body(src, "function _paintTextSlot(textEl, doc, meta)")
+        paint = js_function_body(src, "_paintTextSlot")
         assert "_paintHTML(textEl, _renderReplyHTML(text))" in paint
         assert "_turnPainted = true" in paint
 
@@ -785,7 +781,7 @@ class TestResyncFragmentationFixes:
 
     def test_resync_paint_not_terminal_while_stream_live(self):
         src = _CHAT_JS.read_text(encoding="utf-8")
-        render_fn = src.split("function renderTurn(doc, meta)", 1)[1]
+        render_fn = js_function_body(src, "renderTurn")
         assert "meta.source === 'resync'" in render_fn
         # Was `&& !activeStream`; same correction as above — a closed handle
         # must count as "no live stream", not as one.
@@ -819,7 +815,7 @@ class TestSingleBootPainter:
         """loadSession bumps _sseEpoch so any resync/journal-attach
         dispatched before the load is a guaranteed no-op (epoch guard)."""
         src = _CHAT_JS.read_text(encoding="utf-8")
-        fn = src.split("function loadSession(sessionId) {", 1)[1]
+        fn = js_function_body(src, "loadSession")
         head = fn.split("fetch('/api/chat/sessions/", 1)[0]
         assert "_sseEpoch++;" in head
         # …and still reconciles with server truth after render.
@@ -1012,7 +1008,7 @@ class TestPlanFencePresentation:
         src = _CHAT_JS.read_text(encoding="utf-8")
 
         # A single canonical text -> HTML pipeline, applied everywhere.
-        assert "function _renderReplyHTML(text)" in src
+        assert js_has_function(src, "_renderReplyHTML")
         assert (
             "transformRenderedForPlan(\n      KS.markdown(_scrubDsml(stripPlanFenceForDisplay(text)))\n    )"
             in src
@@ -1020,7 +1016,7 @@ class TestPlanFencePresentation:
         assert src.count("_renderReplyHTML(") >= 3
 
         # Paints go through the idempotent helper, never a bare assignment.
-        assert "function _paintHTML(textEl, html)" in src
+        assert js_has_function(src, "_paintHTML")
         # Compared against the source string we wrote, not the browser's
         # re-serialization of the DOM — innerHTML round-trips lossily, so an
         # innerHTML comparison never matches and repaints every time.
@@ -1035,7 +1031,7 @@ class TestPlanFencePresentation:
         # is inside an `else if` now — _paintHTML returns whether it actually
         # wrote, and the bidi pass runs only when it did — so assert the
         # canonical pipeline rather than one statement's punctuation.
-        paint = js_function_body(src, "function _paintTextSlot(textEl, doc, meta)")
+        paint = js_function_body(src, "_paintTextSlot")
         assert "_paintHTML(textEl, _renderReplyHTML(text))" in paint
         # textContent fallback still uses the raw stripped text.
         assert "textEl.textContent = display;" in paint
@@ -1072,19 +1068,19 @@ class TestWorkbenchCollapseTiming:
         expand-gray / collapse-blue cycle). Expansion is the user's
         chevron click only."""
         src = _CHAT_JS.read_text(encoding="utf-8")
-        fin = src.split("function finalizeProgress(", 1)[1].split("\n  function ", 1)[0]
+        fin = js_function_body(src, "finalizeProgress")
         assert "is-collapsed" not in fin, (
             "the terminal frame must neither collapse nor expand the panel"
         )
 
     def test_next_turn_collapses_finished_panels(self):
         src = _CHAT_JS.read_text(encoding="utf-8")
-        assert "function _collapseFinishedWorkbenches()" in src
-        begin = src.split("function beginTurn(opts)", 1)[1].split("\n  function ", 1)[0]
+        assert js_has_function(src, "_collapseFinishedWorkbenches")
+        begin = js_function_body(src, "beginTurn")
         assert "_collapseFinishedWorkbenches();" in begin, (
             "finished panels must be tidied at the start of the next turn"
         )
-        fn = src.split("function _collapseFinishedWorkbenches()", 1)[1].split("\n  function ", 1)[0]
+        fn = js_function_body(src, "_collapseFinishedWorkbenches")
         assert ".agent-progress.is-done" in fn
         assert "aria-expanded" in fn
 
@@ -1102,8 +1098,8 @@ class TestHitlResumeKeepsWorkbench:
 
     def test_begin_turn_takes_a_resume_flag(self):
         src = _CHAT_JS.read_text(encoding="utf-8")
-        assert "function beginTurn(opts)" in src
-        begin = src.split("function beginTurn(opts)", 1)[1].split("\n  function ", 1)[0]
+        assert js_has_function(src, "beginTurn")
+        begin = js_function_body(src, "beginTurn")
         assert "var resume = !!(opts && opts.resume);" in begin
         # A new user message must not strip another turn's CoT panel.
         # Detach currentMsgEl so logProgress opens a new bubble; the
@@ -1116,14 +1112,14 @@ class TestHitlResumeKeepsWorkbench:
         src = _CHAT_JS.read_text(encoding="utf-8")
         # security card + semantic-choice card both resume the open turn
         assert src.count("beginTurn({ resume: true })") >= 2
-        approve = src.split("function submitApproval(action, scope, effectAnswer)", 1)[1][:2000]
+        approve = js_function_body(src, "submitApproval")
         assert "beginTurn({ resume: true })" in approve
         assert "beginTurn();" not in approve
 
     def test_approve_is_json_command_not_a_second_sse(self):
         """Approve must not open a second graph SSE (2026-09-01 dual-tail)."""
         src = _CHAT_JS.read_text(encoding="utf-8")
-        approve = src.split("function submitApproval(action, scope, effectAnswer)", 1)[1]
+        approve = js_function_body(src, "submitApproval")
         approve = approve.split("var onceBtn", 1)[0]
         assert "fetch(approvalUrl" in approve
         assert "sseFn" not in approve
@@ -1187,13 +1183,13 @@ class TestGateAuthoritativeFailPosture:
 
     def test_client_tracks_and_resets_the_flag(self):
         src = _CHAT_JS.read_text(encoding="utf-8")
-        ingest = js_function_body(src, "function _ingestStatus(status)")
+        ingest = js_function_body(src, "_ingestStatus")
         assert "_serverGatesAuth = !!status.gates_authoritative;" in ingest
         assert "status.gate_views" in ingest
         assert "status.hitl" not in ingest
         # reset on session switch — a previous session's authority must not
         # leak into the next session's card painting
-        reset = src.split("function _resetSessionTurnState()", 1)[1][:800]
+        reset = js_function_body(src, "_resetSessionTurnState")
         assert "_serverGatesAuth = false;" in reset
         assert "_serverGateViews = []" in reset
 
@@ -1207,19 +1203,19 @@ class TestGateAuthoritativeFailPosture:
         answered and the id is gone from live views.
         """
         src = _CHAT_JS.read_text(encoding="utf-8")
-        body = js_function_body(src, "function _hitlDisplayState(part)")
+        body = js_function_body(src, "_hitlDisplayState")
         assert "return 'pending'" not in body
         assert "_gateViewOf" in body
         assert "if (!v) return null;" in body
-        lookup = js_function_body(src, "function _gateViewOf(part)")
+        lookup = js_function_body(src, "_gateViewOf")
         assert "part.view" in lookup
         assert "slot: 'settled'" in lookup
         # The interactive guard moved into the shared merge (_mergeGateViews)
         # when /status was made to merge instead of replace — see
         # test_hitl_frames_ingest_gate_views for why. Same rule, one home.
-        merge = js_function_body(src, "function _mergeGateViews(incoming)")
+        merge = js_function_body(src, "_mergeGateViews")
         assert "v.interactive" in merge
-        lock = js_function_body(src, "function _hitlShouldLock(part)")
+        lock = js_function_body(src, "_hitlShouldLock")
         assert "v.interactive" in lock
         assert "_serverGatesAuth" not in lock
         assert "statusInflight" not in src

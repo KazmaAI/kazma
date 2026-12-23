@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_memory_routes_tenant_scope import _seed, memory_client  # noqa: F401  (fixture)
+from tests._js_source import js_function_body
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -62,8 +63,7 @@ def test_the_page_offers_the_switch_for_every_other_entity() -> None:
     row = row[: row.index("</template>")]
     assert row.count('@click="toggleProtect(e)"') == 2
     assert 'x-show="!e.core && !e.protected"' in row and 'x-show="!e.core && e.protected"' in row
-    method = js[js.index("async toggleProtect(e)"):]
-    method = method[: method.index("\n    },")]
+    method = js_function_body(js, "toggleProtect")
     assert "/protect" in method and "protected: want" in method and "e.core" in method
 
 

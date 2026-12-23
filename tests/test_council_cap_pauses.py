@@ -36,6 +36,7 @@ from tests._council_world import (
     state_of,
     wait_for,
 )
+from tests._js_source import js_function_body
 
 SUBJECT = "Should a small clinic move its booking to a cloud service?"
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,7 +126,7 @@ def test_the_store_refuses_a_round_call_for_a_council_that_is_not_running():
 
 def test_the_cap_panel_never_says_nothing_runs_while_calls_are_in_flight():
     js = _page_js()
-    capped = js[js.index("function capped()"):js.index("function asked()")]
+    capped = js_function_body(js, "capped")
     assert "council.cap.lead_busy" in capped and "state === 'writing'" in capped, capped[:400]
     for lang in ("en", "ar"):
         assert "{keep}" in _words("council.cap.lead_busy")[lang]

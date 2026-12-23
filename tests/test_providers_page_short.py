@@ -28,6 +28,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests._js_source import js_function_body
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -102,20 +104,15 @@ def test_each_provider_says_whether_chat_could_call_it(page):
     assert listed["mistral"]["callable"] is False
 
 
-def _slice(source: str, start: str, end: str) -> str:
-    a = source.index(start)
-    return source[a:source.index(end, a)]
-
-
 def test_the_page_lists_the_short_list_and_folds_what_cannot_be_called():
     """The page's half, read from the files the browser test drives
     (tests/e2e/test_provider_settings_browser.py runs them)."""
     js = (ROOT / "kazma-ui" / "kazma_ui" / "static" / "js" / "settings_hub.js").read_text(encoding="utf-8")
     html = (ROOT / "kazma-ui" / "kazma_ui" / "templates" / "settings.html").read_text(encoding="utf-8")
-    shown = _slice(js, "shownModelDetails() {", "sortedModelDetails(rows) {")
+    shown = js_function_body(js, "shownModelDetails")
     assert "Number(m.used) > 0" in shown and "this.defaultModelRef" in shown
     assert "!this.modelDetailsShowAll" in shown and "modelDetailsProvider" in shown
-    folded = _slice(js, "providerFoldedAway(p) {", "foldedProviderCount() {")
+    folded = js_function_body(js, "providerFoldedAway")
     assert "p.callable !== false" in folded and "p.enabled !== false" in folded
     assert 'x-for="m in shownModelDetails()"' in html, "the card lists every model again"
     assert 'x-for="m in modelDetails" :key="m.ref"' not in html
