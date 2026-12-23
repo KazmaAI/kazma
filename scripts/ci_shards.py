@@ -159,12 +159,21 @@ def describe(plan: dict) -> str:
 
 
 def event_plan(event: str, payload: dict) -> dict:
+    import ci_delivery
     import prepush
 
     if event != "pull_request":
         return prepush.full_plan(event)
     pr = payload.get("pull_request") or {}
-    if any(label["name"].casefold() == "full-ci" for label in pr.get("labels", [])):
+    # A label starts no run of its own (that would cancel the one in
+    # progress), and a rerun carries the labels of the day the event was
+    # sent. So the pull request is asked for the labels it has now.
+    try:
+        labels = ci_delivery.api(f"pulls/{int(pr['number'])}")["labels"] if "number" in pr else pr.get("labels", [])
+        full = any(label["name"].casefold() == "full-ci" for label in labels)
+    except ci_delivery.UNKNOWN:
+        return prepush.full_plan("the labels could not be read")
+    if full:
         return prepush.full_plan("full-ci label")
     base = pr.get("base", {}).get("sha")
     if not base:

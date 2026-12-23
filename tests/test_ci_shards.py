@@ -435,7 +435,7 @@ def queue_problems(ci: dict, coverage: dict, dependabot: dict) -> list[str]:
     if (events.get("push") != {"branches": ["main"]} or not events.get("schedule")
             or events.get("merge_group") != {"types": ["checks_requested"]}
             or events.get("pull_request") != {"branches": ["main"],
-                                              "types": ["opened", "synchronize", "reopened", "labeled", "unlabeled"]}):
+                                              "types": ["opened", "synchronize", "reopened"]}):
         problems.append("missing or filtered full/PR trigger")
     triggers = coverage.get(True) or coverage.get("on") or {}
     if "push" in triggers or "pull_request" in triggers:
@@ -484,6 +484,38 @@ def test_event_policy_and_local_preview_share_one_selector(monkeypatch):
     monkeypatch.setattr(shared, "changed_files", lambda base: (_ for _ in ()).throw(RuntimeError("no base")))
     pr["pull_request"]["labels"] = []
     assert ci_shards.event_plan("pull_request", pr)["unit"] is None
+
+
+def test_the_label_is_read_from_the_pull_request_as_it_is_now(monkeypatch):
+    import ci_delivery
+    import prepush as shared
+
+    asked = []
+
+    def now(*names):
+        monkeypatch.setattr(ci_delivery, "api", lambda path: asked.append(path) or {
+            "labels": [{"name": name} for name in names]})
+
+    monkeypatch.setattr(shared, "changed_files", lambda base: ["docs/a.md"])
+    monkeypatch.setattr(shared, "pr_plan", lambda names: shared.full_plan("affected"))
+    pr = {"pull_request": {"number": 7, "base": {"sha": "base"}, "labels": []}}
+
+    def reason():
+        return ci_shards.event_plan("pull_request", pr)["reason"]
+
+    now("bug", "Full-CI")  # added after the event: a rerun sees it
+    assert reason() == "full-ci label" and asked == ["pulls/7"]
+    now("bug")
+    pr["pull_request"]["labels"] = [{"name": "full-ci"}]  # taken off since
+    assert reason() == "affected"
+    for wrong in (OSError("no gh"), ValueError("not json"), subprocess.CalledProcessError(1, "gh"),
+                  subprocess.TimeoutExpired("gh", 45)):
+        monkeypatch.setattr(ci_delivery, "api", lambda path, error=wrong: (_ for _ in ()).throw(error))
+        assert reason() == "the labels could not be read"
+    for unclear in ({}, None, {"labels": None}, {"labels": [{}]}):
+        monkeypatch.setattr(ci_delivery, "api", lambda path, answer=unclear: answer)
+        plan = ci_shards.event_plan("pull_request", pr)
+        assert plan["reason"] == "the labels could not be read" and plan["unit"] is None
 
 
 def test_published_plan_runs_exact_partitions_and_empty_browser(monkeypatch, tmp_path):
@@ -571,7 +603,10 @@ def test_control_triggers_cannot_filter_the_workflow_or_drop_nightly():
     triggers = ci[True]
     for broken in ({k: v for k, v in triggers.items() if k != "merge_group"},
                    {**triggers, "schedule": []}, {**triggers, "pull_request": {"paths": ["tests/**"]}},
-                   {**triggers, "push": {"branches": ["other"]}}):
+                   {**triggers, "push": {"branches": ["other"]}},
+                   # A label would cancel the run in progress and start another.
+                   {**triggers, "pull_request": {**triggers["pull_request"], "types": [
+                       *triggers["pull_request"]["types"], "labeled"]}}):
         assert queue_problems({**ci, True: broken}, _workflow("coverage.yml"), {"updates": []})
 
 

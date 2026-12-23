@@ -127,9 +127,16 @@ checks. Specialist jobs run when their paths or test inputs change. Their
 literal check names remain visible when skipped. Shared UI changes expand
 browser coverage independently of unit coverage.
 
-Add the `full-ci` label for every job. Shared test helpers, dependencies, CI
-configuration, Python package initializers, Python removals and broad or
-unclassifiable changes also select the full suite.
+To run every job on a pull request, add the `full-ci` label. A label starts
+nothing by itself and never disturbs a run in progress. The plan reads the
+current labels when it runs, so the label takes effect on the next push, or at
+once with *Re-run all jobs* (`gh run rerun RUN_ID`) on the finished run.
+*Re-run failed jobs* keeps the earlier plan unless the plan itself failed. If
+the labels cannot be read, every job runs.
+
+Shared test helpers, dependencies, CI configuration, Python package
+initializers, Python removals and broad or unclassifiable changes also select
+the full suite.
 
 The queue pushes to main the commit it tested. On that push the early jobs
 run again, and the deep jobs do not: `Select affected tests` finds the one

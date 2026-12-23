@@ -5,7 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    # Not `labeled`: any label would cancel the run in progress and start
+    # another. The plan reads the current labels (`full-ci`) from GitHub.
+    types: [opened, synchronize, reopened]
   # Test the combined commit with the full plan, like every non-PR event.
   merge_group:
     types: [checks_requested]
@@ -85,9 +87,10 @@ jobs:
           CHECKS: ${{ toJSON(needs) }}
         run: python scripts/ci_delivery.py gate
       - id: select
-        # On a push to main, one successful merge-queue run of this workflow
-        # on exactly this commit replaces the deep stage
-        # (ci_delivery.queue_evidence). Any doubt runs the full plan.
+        # Asks GitHub for the labels a pull request has now. On a push to
+        # main, one successful merge-queue run of this workflow on exactly
+        # this commit replaces the deep stage (ci_delivery.queue_evidence).
+        # Any doubt runs the full plan.
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
