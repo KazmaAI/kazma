@@ -133,6 +133,9 @@ python scripts/prepush.py --only linux
 # process that died, the test it was in and what ran again. Each test gets
 # one retry; test-recoveries.json (beside --durations-json) says the same.
 python scripts/fast_test.py
+# Only some of it: FILE names one test file or one pytest id a line, mixed
+# (tests/test_a.py, tests/test_b.py::test_c, tests/test_b.py::TestD::test_e).
+python scripts/fast_test.py --files-from FILE
 python -m pytest tests/test_system_install_allowlist.py -v   # one file
 
 # Lint

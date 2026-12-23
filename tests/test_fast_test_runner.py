@@ -1503,6 +1503,163 @@ def test_what_github_is_told_cannot_end_or_split_the_command() -> None:
     assert line.startswith("::warning file=a%2Cb%3Ac.py,title=")
 
 
+# ── Tests chosen by name (2026-12-23) ────────────────────────────────────
+# The handoff runs 827 source-reading tests out of 6,695 in 509 files: whole,
+# those files cost 6,900 s. ``--files-from`` takes pytest ids beside files.
+
+_CHOSEN_FILES = {
+    "test_many": """
+@pytest.fixture(scope="module", autouse=True)
+def module(): _ran("many_module")
+def test_a(): _ran("a")
+def test_ab(): _ran("ab")
+@pytest.mark.parametrize("case", ["one two", "::", "x"])
+def test_cases(case): _ran("case_" + {"one two": "1", "::": "2", "x": "3"}[case])
+@pytest.mark.slow
+def test_marked_slow(): _ran("marked_slow")
+class TestGroup:
+    def test_in(self): _ran("in")
+    def test_other(self): _ran("other")
+class TestChild(TestGroup):
+    pass
+""",
+    "test_whole": "def test_w1(): _ran('w1')\ndef test_w2(): _ran('w2')\n",
+    "test_skipped_whole": "pytest.importorskip('no_such_module_kz')\ndef test_s(): pass\n",
+    "test_broken": "import no_such_module_kz\ndef test_x(): pass\n",
+    "test_slow_part": ("def test_unchosen(): _ran('unchosen')\ndef test_first(): _ran('first')\n"
+                       "def test_slow():\n    if _ran('slow') == 1:\n        time.sleep(600)\n"),
+    "test_crash_part": "def test_unchosen(): _ran('unchosen2')\ndef test_dies():\n    _ran('dies')\n    os._exit(139)\n",
+}
+
+
+def _run_chosen(tmp_path: Path, monkeypatch, runner, lines: list[str], *options: str) -> int:
+    """``main`` over *lines* as ``--files-from`` reads them, real processes."""
+    _piece_suite(tmp_path, monkeypatch, runner, list(_CHOSEN_FILES))
+    suite = tmp_path / "suite"
+    (suite / "pytest.ini").write_text("[pytest]\ntimeout_method = thread\nmarkers =\n    slow: slow\n",
+                                      encoding="utf-8")
+    for name, body in _CHOSEN_FILES.items():
+        (suite / f"{name}.py").write_text(_STREAM_HEAD + body, encoding="utf-8")
+    listing = tmp_path / "chosen.txt"
+    listing.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    monkeypatch.setattr(runner, "PER_TEST_LIMIT", 3)
+    monkeypatch.setattr(runner.sys, "argv", ["fast_test.py", "--files-from", str(listing), "--chunks", "1",
+                                             "--durations-json", str(tmp_path / "test-durations.json"), *options])
+    return runner.main()
+
+
+def test_only_the_chosen_tests_of_a_file_run_and_in_one_process(tmp_path, monkeypatch, capsys) -> None:
+    import json
+
+    runner = _runner()
+    lines = ["test_many.py::test_a", "test_whole.py::test_w1", "test_many.py::test_cases[one two]",
+             "test_many.py::test_cases[::]", "test_many.py::TestChild::test_in", "test_many.py::TestGroup",
+             "test_whole.py", "test_many.py::test_a", "", "test_skipped_whole.py::test_s"]
+    assert _run_chosen(tmp_path, monkeypatch, runner, lines) == 0
+    out = capsys.readouterr().out
+    assert "3 test files (2 of them only the 6 tests chosen)" in out
+    assert "TOTALS" in out and ": 8 passed, 1 skipped\n" in out, out
+    # test_ab is not test_a; the file named whole ran whole; one module fixture.
+    assert _times(tmp_path) == {"many_module": 1, "a": 1, "case_1": 1, "case_2": 1, "in": 2, "other": 1,
+                                "w1": 1, "w2": 1}
+    # Part of a file is not what the file takes.
+    measured = json.loads((tmp_path / "test-durations.json").read_text(encoding="utf-8"))["unit"]
+    assert set(measured) == {"test_whole.py"}
+
+
+def test_a_chosen_test_that_does_not_exist_fails_by_name_and_costs_no_other(tmp_path, monkeypatch, capsys) -> None:
+    runner = _runner()
+    gone = ["test_many.py::test_renamed", "test_many.py::TestGroup::test_gone", "test_whole.py::test_cases[x]"]
+    assert _run_chosen(tmp_path, monkeypatch, runner, ["test_many.py::test_a", *gone]) == 1
+    out = capsys.readouterr().out
+    assert re.findall(r"^  FAILED (.*)$", out, re.M) == sorted(gone)
+    assert "3 error, 1 passed\n" in out and "pytest collects no such test" in out and "POISON" not in out
+    assert _times(tmp_path)["a"] == 1
+    # Control: given the ids themselves, pytest runs none of the others.
+    code, log = runner.run_pytest(["test_many.py::test_a", gone[0]], 60)
+    assert code == 4 and "no tests ran" in log and _times(tmp_path)["a"] == 1
+
+
+def test_when_nothing_chosen_exists_the_run_fails(tmp_path, monkeypatch, capsys) -> None:
+    """pytest ends with 5, no tests collected, which is a pass for a file."""
+    assert _run_chosen(tmp_path, monkeypatch, _runner(), ["test_many.py::test_gone"]) == 1
+    assert "  FAILED test_many.py::test_gone\n" in capsys.readouterr().out
+
+
+def test_a_broken_file_and_a_slow_mark_are_told_as_what_they_are(tmp_path, monkeypatch, capsys) -> None:
+    runner = _runner()
+    lines = ["test_broken.py::test_x", "test_many.py::test_marked_slow", "test_many.py::test_a"]
+    assert _run_chosen(tmp_path, monkeypatch, runner, lines) == 1
+    out = capsys.readouterr().out
+    assert re.findall(r"^  FAILED (.*)$", out, re.M) == ["test_broken.py"]
+    assert "1 deselected, 1 error, 1 passed\n" in out and "marked_slow" not in _times(tmp_path)
+
+
+def test_chosen_tests_are_recovered_as_chosen(tmp_path, monkeypatch, capsys) -> None:
+    """A slow one and a crashing one: neither run again brings in the tests
+    of its file that nobody chose."""
+    runner = _runner()
+    lines = ["test_whole.py::test_w1", "test_slow_part.py::test_first", "test_slow_part.py::test_slow",
+             "test_crash_part.py::test_dies"]
+    assert _run_chosen(tmp_path, monkeypatch, runner, lines) == 1
+    out = capsys.readouterr().out
+    assert "POISON test_crash_part.py (exit=139, twice alone; last test line: test_crash_part.py::test_dies)" in out
+    assert "test_slow_part.py::test_slow passed only when run again alone" in out
+    assert _times(tmp_path) == {"w1": 1, "first": 2, "slow": 2, "dies": 3}
+
+
+def test_chosen_tests_without_a_record_of_what_ran_are_no_pass(monkeypatch) -> None:
+    runner, files = _runner(), _fake_files(1)
+    r = {"code": 0, "counts": {"passed": 1}, "files": files, "results": None}
+    assert not runner.needs_recovery(r)  # a whole file: pytest's own tally says it ran
+    monkeypatch.setattr(runner, "CHOSEN", {files[0]: ["tests/test_fake_00.py::test_x"]})
+    assert runner.needs_recovery(r) and runner.needs_recovery({**r, "code": 5, "counts": {}})
+
+
+def test_thousands_of_chosen_tests_fit_the_command_line(tmp_path, monkeypatch, capsys) -> None:
+    """Windows stops at 32,767 characters: the ids never reach it."""
+    runner = _runner()
+    count, long = 1500, "x" * 60
+    _CHOSEN = [f"test_long.py::test_{long}_{n}" for n in range(0, count, 2)]
+    _piece_suite(tmp_path, monkeypatch, runner, ["test_long"])
+    (tmp_path / "suite" / "test_long.py").write_text(
+        "".join(f"def test_{long}_{n}(): pass\n" for n in range(count)), encoding="utf-8")
+    listing = tmp_path / "chosen.txt"
+    listing.write_text("\n".join(_CHOSEN), encoding="utf-8")
+    lengths = []
+    start = runner._start
+    monkeypatch.setattr(runner, "_start", lambda cmd, env: lengths.append(
+        len(subprocess.list2cmdline(cmd))) or start(cmd, env))
+    monkeypatch.setattr(runner.sys, "argv", ["fast_test.py", "--files-from", str(listing)])
+    assert runner.main() == 0
+    assert "TOTALS" in (out := capsys.readouterr().out) and f": {count // 2} passed\n" in out
+    assert len(lengths) == 1 and lengths[0] < 24_000 < sum(map(len, _CHOSEN))
+
+
+@pytest.mark.parametrize("line", ["test_whole.py::", "test_whole.py::TestA::", "test_whole.py::::test_a",
+                                  "test_gone.py::test_a"])
+def test_a_line_that_is_no_test_is_refused(tmp_path, monkeypatch, line) -> None:
+    with pytest.raises(SystemExit, match="not a test's id|no such test file"):
+        _run_chosen(tmp_path, monkeypatch, _runner(), ["test_many.py", line])
+    assert _times(tmp_path) == {}, "nothing ran"
+
+
+def test_a_chosen_part_is_budgeted_whole_and_balanced_by_its_share(tmp_path, monkeypatch) -> None:
+    runner = _runner()
+    monkeypatch.setattr(runner, "REPO", tmp_path)
+    files = [tmp_path / f"test_{n}.py" for n in "abc"]
+    for file in files:
+        file.write_text("".join(f"def test_{i}(): pass\n" for i in range(10)), encoding="utf-8")
+    monkeypatch.setattr(runner, "measured_seconds", lambda: {"test_a.py": 600.0, "test_b.py": 100.0,
+                                                              "test_c.py": 90.0})
+    whole = runner.chunk_timeout_for(files[:1], None)
+    assert runner.chunk_by_duration(files, 2) == [[files[0]], [files[1], files[2]]]
+    monkeypatch.setattr(runner, "CHOSEN", {files[0]: ["test_a.py::test_1"]})
+    # Which of its ten tests takes the 600 s nobody knows: the budget allows all of them.
+    assert runner.chunk_timeout_for(files[:1], None) == whole == 1800
+    assert runner.chunk_by_duration(files, 2) == [[files[1]], [files[0], files[2]]]
+
+
 # ── The durations table is never stale in silence (2026-12-23) ───────────
 # It is what the shards, the processes and their budgets are balanced by. On
 # 2026-12-23 it lacked 283 of 2,557 unit files (11%), test_document_failure_matrix

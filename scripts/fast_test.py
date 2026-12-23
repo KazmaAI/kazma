@@ -28,7 +28,8 @@ Usage:
     python scripts/fast_test.py --foreground    # normal priority (default: lowered)
     python scripts/fast_test.py --cores 8       # use at most 8 CPU cores (0: all)
     python scripts/fast_test.py --shard 2/12    # CI: one of twelve shards (scripts/ci_shards.py)
-    python scripts/fast_test.py --files-from F  # only the test files F names, one a line
+    python scripts/fast_test.py --files-from F  # only what F names, one a line: a test file, or
+                                                # one test of it (tests/test_a.py::TestB::test_c)
 
 A schedule of quiet hours can be kept in the MAIN checkout's
 ``.kazma/fast_test.json`` (git ignores ``.kazma/``), so it applies to that
@@ -137,22 +138,62 @@ def chunk_by_duration(files: list[Path], chunks: int) -> list[list[Path]]:
     known = sorted(table.values())
     median = known[len(known) // 2] if known else 1.0
     names = {name_of(f): f for f in files}
-    bins = ci_shards.balance({n: table.get(n, median) for n in names}, max(1, chunks))
+    bins = ci_shards.balance({n: likely_seconds(f, median) for n, f in names.items()}, max(1, chunks))
     out: list[list[Path]] = [[] for _ in range(max(1, chunks))]
     for name, f in names.items():
         out[bins[name]].append(f)
     return [c for c in out if c]
 
 
-def files_named_in(path: Path) -> list[Path]:
-    """The test files *path* names, one repository path a line."""
+#: The tests to run of each file that does not run whole, by their pytest ids
+#: (``main`` sets it from ``--files-from``). A file stays the unit of work: its
+#: chosen tests run in one process, its module fixtures once, and it is
+#: recovered, isolated and settled as any file is, with the same tests.
+CHOSEN: dict[Path, list[str]] = {}
+
+
+def named_in(path: Path) -> tuple[list[Path], dict[Path, list[str]]]:
+    """What *path* names, one a line: the test files, in order, and of those
+    that do not run whole the chosen tests. A line is a repository path, or
+    one with ``::`` and a function, a class, a class's method or one case of
+    either (``::test_x[case]``). A file named whole runs whole, whatever else
+    names a part of it."""
     path = ci_shards.contained(path)
-    wanted = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    files = [REPO / name for name in dict.fromkeys(wanted)]
-    missing = [str(f) for f in files if not f.is_file()]
+    chosen: dict[Path, list[str]] = {}
+    whole: set[Path] = set()
+    malformed = []
+    for line in dict.fromkeys(line.strip() for line in path.read_text(encoding="utf-8").splitlines()):
+        if not line:
+            continue
+        name, separator, test = line.partition("::")
+        file = REPO / name
+        ids = chosen.setdefault(file, [])
+        if not separator:
+            whole.add(file)
+        elif all(test.split("[", 1)[0].split("::")):
+            ids.append(f"{name_of(file)}::{test}")
+        else:
+            malformed.append(line)
+    if malformed:
+        raise SystemExit(f"[fast-test] not a test's id: {', '.join(malformed)}")
+    missing = [str(f) for f in chosen if not f.is_file()]
     if missing:
         raise SystemExit(f"[fast-test] no such test file: {', '.join(missing)}")
-    return files
+    return list(chosen), {f: ids for f, ids in chosen.items() if f not in whole}
+
+
+_TEST_FUNCTION_RE = re.compile(r"^[ \t]*(?:async[ \t]+)?def test_", re.M)
+
+
+def likely_seconds(file: Path, unmeasured: float) -> float:
+    """What *file* is likely to take, to balance the chunks by. The table is
+    per file, so chosen tests count as their share of its test functions; a
+    budget must not guess and takes the whole file (``chunk_timeout_for``)."""
+    seconds = measured_seconds().get(name_of(file), unmeasured)
+    if file not in CHOSEN:
+        return seconds
+    functions = len(_TEST_FUNCTION_RE.findall(file.read_text(encoding="utf-8", errors="replace")))
+    return seconds * min(1.0, len(CHOSEN[file]) / max(1, functions))
 
 
 #: pytest's final tally, e.g. "==== 2526 passed, 12 skipped in 84.21s ====".
@@ -689,21 +730,30 @@ DURATIONS: dict[str, float] | None = None
 PER_TEST_LIMIT = 120
 
 
+def pytest_args(files: list[Path], folder: Path, limit: int) -> list[str]:
+    """What every process of a run is asked for; *folder* is its own."""
+    args = [*[str(f.relative_to(REPO)) for f in files], "-m", "not slow", f"--timeout={limit}",
+            "--continue-on-collection-errors"]
+    chosen = {name_of(f): CHOSEN[f] for f in files if f in CHOSEN}
+    if chosen:
+        listing = folder / "chosen.json"
+        listing.write_text(json.dumps(chosen), encoding="utf-8")
+        args.append(f"{fast_test_results.SELECT_OPTION}={listing}")
+    return args
+
+
 def run_chunk(idx: int, files: list[Path], timeout: float) -> dict:
     """One pytest process over *files*: how it ended, and what it finished."""
     with tempfile.TemporaryDirectory(prefix="kazma-results-", ignore_cleanup_errors=True) as folder:
         written = Path(folder) / "results.jsonl"
-        code, log = run_pytest([
-            *[str(f.relative_to(REPO)) for f in files],
-            "-m", "not slow",
-            f"--timeout={PER_TEST_LIMIT}",
-            "--continue-on-collection-errors",
-            f"{fast_test_results.OPTION}={written}",
-        ], timeout)
+        code, log = run_pytest([*pytest_args(files, Path(folder), PER_TEST_LIMIT),
+                                f"{fast_test_results.OPTION}={written}"], timeout)
         ended = time.time()
         results = fast_test_results.read_results(written)
     if DURATIONS is not None and results:
-        done = {name: results.seconds.get(name, 0.0) for name in map(name_of, files) if results.finished(name)}
+        # Part of a file is no measure of it: the table is per file.
+        done = {name_of(f): results.seconds.get(name_of(f), 0.0) for f in files
+                if f not in CHOSEN and results.finished(name_of(f))}
         with _PRINT_LOCK:
             DURATIONS.update(done)
     counts = _parse_summary(log)
@@ -1000,7 +1050,8 @@ _MIN_CHUNK_TIMEOUT = 900.0
 def chunk_timeout_for(files: list[Path], explicit: float | None) -> float:
     """The timeout of one pytest process running *files* (a whole chunk, one
     of a chunk's consecutive processes, or part of one run again); an explicit
-    value wins, and is then every process's."""
+    value wins, and is then every process's. Chosen tests of a file get the
+    whole file's: the most they can take, when nobody measured each test."""
     if explicit is not None:
         return float(explicit)
     table = measured_seconds()
@@ -1031,7 +1082,10 @@ def needs_recovery(r: dict) -> bool:
     if r["code"] not in _BENIGN_EXIT_CODES or (r["code"] != 5 and not r["counts"]):
         return True
     results = r.get("results")
-    return bool(results) and not all(results.finished(name_of(f)) for f in r["files"])
+    if not results:
+        # Only its own record says that the tests chosen by name are what ran.
+        return any(f in CHOSEN for f in r["files"])
+    return not all(results.finished(name_of(f)) for f in r["files"])
 
 
 def split_for_retry(files: list[Path], parallelism: int) -> list[list[Path]]:
@@ -1197,11 +1251,13 @@ class Suite:
             return
         self.failed.extend(r["failed"])
         results = r.get("results")
-        if needs_recovery(r) and results and results.failed:
-            # It died before pytest printed why: what it wrote as it ran does.
+        # What pytest did not print: all of it when the process died first, and
+        # a test that does not exist always.
+        unsaid = (results.failed if needs_recovery(r) else results.missing) if results else ()
+        if unsaid:
             self.failure_logs.append("\n".join(
-                ["=== FAILURES ===", *(f"_____ {test} _____\n{why}" for test, why in results.failed.items())]))
-        else:
+                ["=== FAILURES ===", *(f"_____ {test} _____\n{results.failed[test]}" for test in unsaid)]))
+        if not needs_recovery(r) or not unsaid:
             self.failure_logs.append(r["log"])
 
     def _settle(self, r: dict, files: list[Path]) -> None:
@@ -1391,11 +1447,11 @@ class Suite:
             # Nothing says WHICH test hangs: rerun verbosely with a short
             # per-test timeout — the last line naming a test is the
             # best suspect (deep-audit 2026-08-19 CI triage).
-            _, log = run_pytest([str(file.relative_to(REPO)), "-m", "not slow", "--timeout=20",
-                                 "--continue-on-collection-errors", "-v"],
-                                # The file's own budget: with 120 s the "last test line"
-                                # named whatever ran at 120 s, a hang or not.
-                                file_timeout_for(file, self.file_timeout, self.chunk_timeout))
+            with tempfile.TemporaryDirectory(prefix="kazma-results-", ignore_cleanup_errors=True) as folder:
+                _, log = run_pytest([*pytest_args([file], Path(folder), 20), "-v"],
+                                    # The file's own budget: with 120 s the "last test line"
+                                    # named whatever ran at 120 s, a hang or not.
+                                    file_timeout_for(file, self.file_timeout, self.chunk_timeout))
         what = "hang" if death["reason"] == TIMED_OUT else f"exit={r['code']}, twice alone"
         self._poisoned(file, what, results, log)
 
@@ -1516,7 +1572,8 @@ def main() -> int:
     ap.add_argument("--shard", type=ci_shards.parse_shard, default=None, metavar="K/N",
                     help="run only shard K of N of the suite (scripts/ci_shards.py decides which files)")
     ap.add_argument("--files-from", type=Path, default=None, metavar="FILE",
-                    help="run only the test files FILE names, one repository path a line")
+                    help="run only what FILE names, one a line: a test file's repository path, or a "
+                         "test's pytest id (tests/test_a.py::test_b, tests/test_a.py::TestC::test_d)")
     ap.add_argument("--durations-json", type=Path, default=None, metavar="FILE",
                     help=f"write the seconds each test file took to FILE (and {RECOVERIES_NAME} beside it)")
     ap.add_argument("--list", action="store_true", help="print the test files of the run, and run nothing")
@@ -1525,9 +1582,10 @@ def main() -> int:
         ap.error("--shard and --files-from are two answers to one question")
     if args.files_per_process < 0:
         ap.error("--files-per-process must be 0 (one process per chunk) or more")
-    global BACKGROUND, THREADS_PER_PROCESS, BUDGET_FACTOR, DURATIONS
+    global BACKGROUND, THREADS_PER_PROCESS, BUDGET_FACTOR, DURATIONS, CHOSEN
+    CHOSEN = {}
     if args.files_from:
-        files = files_named_in(args.files_from)
+        files, CHOSEN = named_in(args.files_from)
     else:
         files = discover_test_files()
     if args.shard:
@@ -1536,7 +1594,7 @@ def main() -> int:
         files = [by_name[name] for name in ci_shards.assign(by_name, count, "unit")[which - 1]]
     if args.list:
         for f in files:
-            print(name_of(f))
+            print("\n".join(CHOSEN.get(f) or [name_of(f)]))
         return 0
     if not files:
         print("[fast-test] no test files")
@@ -1571,7 +1629,8 @@ def main() -> int:
     budgets = [chunk_timeout_for(piece, args.chunk_timeout) for p in plan for piece in p]
     each = (f"at most {args.files_per_process} files each, one after another in its chunk"
             if processes > len(chunks) else "one per chunk")
-    print(f"[fast-test] {len(files)} test files in {len(chunks)} chunks "
+    partly = f" ({len(CHOSEN)} of them only the {sum(map(len, CHOSEN.values()))} tests chosen)" if CHOSEN else ""
+    print(f"[fast-test] {len(files)} test files{partly} in {len(chunks)} chunks "
           f"({args.chunks} requested): {processes} pytest processes ({each}), "
           f"timeout {min(budgets):.0f}-{max(budgets):.0f} s/process")
     t0 = time.time()
@@ -1583,7 +1642,7 @@ def main() -> int:
     print(f"\n[fast-test] TOTALS in {wall:.0f}s: " +
           ", ".join(f"{v} {k}" for k, v in sorted(totals.items())) + recovered_in_short(suite.recoveries))
     if all_failed:
-        print(f"\n[fast-test] {len(all_failed)} failing tests:")
+        print(f"\n[fast-test] {len(set(all_failed))} failing tests:")
         for t in sorted(set(all_failed)):
             print(f"  FAILED {t}")
         # Per-log digest budget: a single verbose diff (e.g. a full manifest

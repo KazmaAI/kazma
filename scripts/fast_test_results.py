@@ -14,9 +14,15 @@ The lines, one key each beside its details:
 * ``broken``      a file (or class) that could not be collected, with the error
 * ``left_out``    a file skipped whole at collection
 * ``deselected``  tests per file that ``-m`` left out
+* ``missing``     a test that was chosen by name and that no file holds
 * ``collected``   tests per file, once collection has ended
 * ``start``       a test, its own time limit and when it started
 * ``test``        a finished test (after its teardown): outcomes, seconds, errors
+
+It also holds a file to the tests chosen from it (:data:`SELECT_OPTION`).
+pytest is given the file, not the ids: one id it cannot find ends its run
+before the first test, every other file's with it, and thousands of ids do
+not fit a Windows command line.
 
 The plugin comes to pytest as an object and its file as an option, never
 through the environment: a pytest that a test starts inherits neither.
@@ -36,6 +42,7 @@ if TYPE_CHECKING:  # CI's Plan job reads fast_test.py's file list, and has no py
     import pytest
 
 OPTION = "--fast-test-results"
+SELECT_OPTION = "--fast-test-select"
 
 #: What is kept of one failure's text: a dead process prints no FAILURES section.
 _ERROR_LIMIT = 4000
@@ -46,6 +53,13 @@ _write, _now, _dumps = os.write, time.time, json.dumps
 
 def file_of(nodeid: str) -> str:
     return nodeid.split("::", 1)[0]
+
+
+def names_of(nodeid: str) -> list[str]:
+    """Every id that chooses the test *nodeid*: its own, its function's when
+    it is one case of it, and its classes'."""
+    parts = nodeid.split("[", 1)[0].split("::")
+    return [nodeid, *("::".join(parts[:n]) for n in range(len(parts), 1, -1))]
 
 
 def _own_limit(item: pytest.Item) -> float | None:
@@ -63,6 +77,10 @@ class ResultStream:
     def __init__(self) -> None:
         self._fd: int | None = None
         self._phases: dict[str, dict] = {}
+        #: The ids chosen, per file that does not run whole.
+        self._chosen: dict[str, list[str]] = {}
+        #: Files and classes skipped or broken at collection: told as that.
+        self._not_collected: set[str] = set()
 
     def _line(self, **fields: object) -> None:
         # One unbuffered write: it is in the file whatever ends the process next.
@@ -71,22 +89,49 @@ class ResultStream:
 
     def pytest_addoption(self, parser: pytest.Parser) -> None:
         parser.addoption(OPTION, default=None, metavar="FILE", help="write each test's outcome to FILE as it ends")
+        parser.addoption(SELECT_OPTION, default=None, metavar="FILE",
+                         help="FILE names, as JSON, the tests to run of each file that does not run whole")
 
     def pytest_configure(self, config: pytest.Config) -> None:
         path = config.getoption(OPTION)
         if path:
             flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
             self._fd = os.open(path, flags, 0o600)
+        chosen = config.getoption(SELECT_OPTION)
+        if chosen:
+            self._chosen = json.loads(Path(chosen).read_text(encoding="utf-8"))
 
     def pytest_collectstart(self, collector: pytest.Collector) -> None:
         if collector.nodeid.endswith(".py"):
             self._line(collecting=collector.nodeid)
 
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
+        if not report.passed:
+            self._not_collected.add(report.nodeid)
         if report.failed:
             self._line(broken=report.nodeid, error=report.longreprtext[-_ERROR_LIMIT:])
         elif report.skipped:
             self._line(left_out=report.nodeid)
+
+    def pytest_collection_modifyitems(self, items: list[pytest.Item]) -> None:
+        # Asked before pytest's own ``-m`` (see pytest_runtest_protocol), so a
+        # chosen test that is marked slow is left out by that, not missing.
+        if not self._chosen:
+            return
+        wanted = {name: set(ids) for name, ids in self._chosen.items()}
+        found: set[str] = set()
+        kept = []
+        for item in items:
+            ids = wanted.get(file_of(item.nodeid))
+            by = ids.intersection(names_of(item.nodeid)) if ids is not None else ()
+            found.update(by)
+            if ids is None or by:
+                kept.append(item)
+        items[:] = kept
+        for name, ids in self._chosen.items():
+            for test in ids:
+                if test not in found and self._not_collected.isdisjoint([name, *names_of(test)]):
+                    self._line(missing=test)
 
     def pytest_deselected(self, items: Iterable[pytest.Item]) -> None:
         self._line(deselected=Counter(file_of(item.nodeid) for item in items))
@@ -130,6 +175,8 @@ class Results:
     seconds: dict[str, float] = field(default_factory=dict)
     #: What failed (a test, or a file that could not be collected) and why.
     failed: dict[str, str] = field(default_factory=dict)
+    #: Those of them that were chosen by name and exist nowhere.
+    missing: list[str] = field(default_factory=list)
     #: The test that had started and not ended, its limit and when it started.
     running: str | None = None
     limit: float | None = None
@@ -179,6 +226,10 @@ def read_results(path: Path) -> Results | None:
         elif "deselected" in entry:
             for name, number_left in entry["deselected"].items():
                 results.count(name, "deselected", number_left)
+        elif "missing" in entry:
+            results.missing.append(entry["missing"])
+            results.failed[entry["missing"]] = "E   pytest collects no such test: renamed, or removed?"
+            results.count(file_of(entry["missing"]), "error")
         elif "collected" in entry:
             results.collected = entry["collected"]
         elif "start" in entry:
