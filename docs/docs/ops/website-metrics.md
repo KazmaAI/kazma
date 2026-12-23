@@ -29,8 +29,9 @@ The workflow only reads this repository (`contents: read`): `main` is
 protected ([Branch protection](branch-protection.md)) and gets no bot commits.
 A separate job checks the repository snapshot on main against the same daily
 measurement. Pending changelog entries, a stale collection fingerprint or
-inconsistent README figures fail that job. Website publication still proceeds
-after a successful collection.
+inconsistent README figures are only noted there until the last refresh is 7 days
+old. After that they fail the job. Website publication still proceeds after a
+successful collection.
 
 On a clean branch from main with the test dependencies installed, run
 `python scripts/refresh_repository.py`. Review the changelog, deleted fragments,
