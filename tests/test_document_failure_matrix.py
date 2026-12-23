@@ -625,13 +625,20 @@ class Backup(_ServiceOp):
         return self._state(case, outcome, after_failure=True) + ([f"the backup raised {error!r}"] if raised else [])
 
     def after_retry(self, case: Any) -> list[str]:
+        with points.checking():
+            before = {folder.name for folder in _finals(case.dest)}
         report = self.run(case)
         with points.checking():
             found = self._state(case, report, after_failure=False)
             if not report.get("ok"):
                 found.append(f"the backup run again did not verify: {report.get('error') or report.get('verification')}")
-            elif _finals(case.dest)[-1] != Path(report["path"]) or not _verify(Path(report["path"]))["ok"]:
-                found.append("the backup run again is not the newest freshly verified one")
+            elif Path(report["path"]).name in before or Path(report["path"]) not in _finals(case.dest):
+                # New by its name, not by its folder's time: a machine whose
+                # clock was set back between the two runs put it behind the
+                # first (a container whose clock stepped 3.8 s, 2026-12-23).
+                found.append(f"the backup run again is not a new one: {report['path']}, before it {sorted(before)}")
+            elif not (again := _verify(Path(report["path"])))["ok"]:
+                found.append(f"the backup run again verified once and does not now: {again}")
         return found
 
 
@@ -1322,7 +1329,7 @@ def _not_empty(root: Path) -> bool:
 
 def _matrix(
     op_name: str, backend: str, base: Path, monkeypatch: Any, *, admin_dsn: str = "", control: str = "",
-    group: str = "",
+    group: str = "", part: tuple[int, int] = (0, 1), taken: dict[tuple[str, points.Key], int] | None = None,
 ) -> list[points.Row]:
     stores = Stores(backend, base)
     cls = OPERATIONS[op_name]
@@ -1337,7 +1344,8 @@ def _matrix(
 
     with points.installed(monkeypatch, admin_dsn=admin_dsn):
         return points.run_matrix(op, base, backend=backend, only=narrowed if control else None,
-                                 first=GROUPS[group] if group else None, prepared=plant if control else None)
+                                 first=GROUPS[group] if group else None, prepared=plant if control else None,
+                                 part=part, taken=taken)
 
 
 def _plant(control: str, monkeypatch: Any) -> Callable[[points.Key], bool]:
@@ -1404,12 +1412,15 @@ def _plant(control: str, monkeypatch: Any) -> Callable[[points.Key], bool]:
     raise ValueError(control)
 
 
-def _report(rows: list[points.Row], record_property: Any, *, expected: frozenset[str] = frozenset()) -> dict:
+def _report(rows: list[points.Row], record_property: Any, *, expected: frozenset[str] = frozenset(),
+            part: tuple[int, int] = (0, 1)) -> dict:
     """The matrix's verdict (recheck 9, R9-Q1): every planned fault fired --
     a cell whose fault never fired is a finding, never a pass, and there is
     no share of cells allowed to miss -- every expected family got at least
     one real injection, and no cell found a problem. Baseline, injected and
-    unreachable cells are counted apart."""
+    unreachable cells are counted apart. In one *part* of a matrix a family is
+    expected where discovery found it: each of its faults is planned in one of
+    the parts, and every planned fault must fire."""
     text = points.table(rows)
     counts = points.summary(rows)
     print(f"\n{text}\nSUMMARY {json.dumps(counts, sort_keys=True)}")
@@ -1418,7 +1429,9 @@ def _report(rows: list[points.Row], record_property: Any, *, expected: frozenset
     assert counts["baseline"] >= 1, "the matrix has no baseline run"
     never = [row for row in rows if row.kind != "baseline" and not row.fired]
     assert not never, "planned faults that never fired:\n" + points.table(never)
-    missing = sorted(expected - set(counts["families"]))
+    got = set(counts["families"]) if part[1] == 1 else {f for r in rows if r.kind == "baseline" for f in r.families}
+    assert part[1] == 1 or counts["injected"] >= 1, f"a part of nothing: {counts}"
+    missing = sorted(expected - got)
     assert not missing, f"no real injection of {missing}: {counts}"
     failed = [row for row in rows if not row.ok]
     assert not failed, "\n" + points.table(failed)
@@ -1458,15 +1471,35 @@ def _sqlite_env(monkeypatch: Any) -> None:
     _one_parser_registry(monkeypatch)
 
 
-_SQLITE_CELLS = [(op, group) for op in OPERATIONS if op not in POSTGRES_ONLY for group in GROUPS]
+#: The shares too long for one test, and in how many parts each is run. Linux
+#: resolves a path one ``lstat`` at a time, so a backup there has 800 steps
+#: that look where Windows has 310; a test has 120 s in the full suite, on a
+#: runner three others share.
+SQLITE_PARTS: dict[tuple[str, str], int] = {
+    ("backup", "looks"): 5, ("backup", "changes"): 3, ("backup", "streams"): 2, ("backup", "data"): 2}
+#: Which part failed an undo step, by share (``points.run_matrix``).
+_TAKEN: dict[tuple[str, str], dict[tuple[str, points.Key], int]] = {}
 
 
-@pytest.mark.parametrize(("op_name", "group"), _SQLITE_CELLS)
-def test_every_step_of_an_operation_failed_in_turn_on_sqlite(op_name, group, tmp_path, monkeypatch, record_property):
+def _sqlite_cells() -> list[Any]:
+    cells = []
+    for op in OPERATIONS:
+        for group in GROUPS:
+            of = SQLITE_PARTS.get((op, group), 1)
+            if op not in POSTGRES_ONLY:
+                cells += [pytest.param(op, group, (at, of), id=f"{op}-{group}" + (f"-{at + 1}of{of}" if of > 1 else ""))
+                          for at in range(of)]
+    return cells
+
+
+@pytest.mark.parametrize(("op_name", "group", "part"), _sqlite_cells())
+def test_every_step_of_an_operation_failed_in_turn_on_sqlite(op_name, group, part, tmp_path, monkeypatch,
+                                                              record_property):
     _sqlite_env(monkeypatch)
     with tests_own():
-        rows = _matrix(op_name, "sqlite", tmp_path, monkeypatch, group=group)
-    _report(rows, record_property, expected=_expected(op_name, "sqlite", group))
+        rows = _matrix(op_name, "sqlite", tmp_path, monkeypatch, group=group, part=part,
+                       taken=_TAKEN.setdefault((op_name, group), {}))
+    _report(rows, record_property, expected=_expected(op_name, "sqlite", group), part=part)
 
 
 def _child(op_name: str, dsn: str, base: str, admin_dsn: str, queue: Any, control: str = "", group: str = "",
@@ -1995,6 +2028,85 @@ def test_control_the_harness_fails_every_occurrence_and_the_undo_path(tmp_path, 
     with points.installed(monkeypatch):
         clean = points.run_matrix(_Toy(bug=False), tmp_path / "fixed", backend="toy")
     assert all(row.ok for row in clean), points.table(clean)
+
+
+def test_a_clock_set_back_between_two_runs_is_no_finding(tmp_path, monkeypatch):
+    """The run after a failure must make a new backup that verifies. Which
+    was new was read from the folders' times, so on a machine whose clock was
+    set back between the two runs, 1 or 2 of 1,800 cells said the second was
+    not. Control: a run that answers with the backup before it is a finding."""
+    _sqlite_env(monkeypatch)
+    op = Backup(Stores("sqlite", tmp_path))
+    with tests_own():
+        op.prepare(tmp_path)
+        try:
+            case = op.case(tmp_path / "case")
+            first = op.run(case)
+            later = time.time() + 60
+            os.utime(first["path"], (later, later))
+            assert op.after_retry(case) == []
+            monkeypatch.setattr(op, "run", lambda _case: first)
+            assert [f for f in op.after_retry(case) if "is not a new one" in f]
+        finally:
+            op.finish()
+
+
+def test_the_parts_of_a_matrix_are_the_whole_of_it(tmp_path, monkeypatch, toy):
+    """Run in turn, the parts' cells are the whole matrix's, one for one, the
+    undo steps the parts share included. A part run alone fails every undo
+    step it meets, and one run again fails them again. Control: one part
+    left out leaves cells out."""
+    def cells(folder: str, **kwargs: Any) -> list[tuple[str, str, str]]:
+        rows = points.run_matrix(_Toy(bug=False), tmp_path / folder, backend="toy", **kwargs)
+        assert all(row.fired and row.ok for row in rows), points.table(rows)
+        assert rows[0].families == ["file", "iterator", "stream"], "discovery is the whole matrix's"
+        return [(row.kind, row.step, row.failure) for row in rows[1:]]
+
+    with points.installed(monkeypatch):
+        whole, taken = cells("whole"), {}
+        parts = [cells(f"part{at}", part=(at, 3), taken=taken) for at in range(3)]
+        again = cells("again", part=(0, 3), taken=taken)
+        alone = cells("alone", part=(2, 3))
+    assert sorted(cell for part in parts for cell in part) == sorted(whole)
+    assert sorted(parts[0] + parts[1]) != sorted(whole)
+    assert again == parts[0] and any(kind == "after_error" for kind, _step, _failure in again)
+    assert len(alone) > len(parts[2]) and set(parts[2]) <= set(alone)
+
+
+def test_a_flush_is_a_step_that_waits_for_no_disk(tmp_path, monkeypatch):
+    """A cell's time was its disk's: on one other programs were writing to, a
+    matrix of 310 cells took 342 s, and 773 of the 983 s of the four longest
+    operations went to 66,000 flushes (a Linux container, 2026-12-23). No
+    flush is made of a harness's ``os.fsync`` or SQLite commit, whatever the
+    store sets; each is still a step that is counted and failed. Control: a
+    connection the harness did not make waits for the disk."""
+    flushed: list[Any] = []
+    monkeypatch.setattr(os, "fsync", flushed.append)
+    plain = sqlite3.connect(tmp_path / "plain.db")
+    with closing(plain):
+        assert plain.execute("PRAGMA synchronous").fetchone()[0] == 2
+    monkeypatch.setattr(points, "_site", lambda: "toy")
+    with points.installed(monkeypatch):
+        with closing(sqlite3.connect(tmp_path / "store.db")) as conn:
+            assert conn.execute("PRAGMA synchronous").fetchone()[0] == 0
+            conn.execute("PRAGMA synchronous=NORMAL")
+            assert conn.execute("PRAGMA synchronous").fetchone()[0] == 0
+        fault = points.Fault("run", ("file", "os.fsync", "toy"), 2, "io_error")
+        plan = points.Plan([fault], root=str(tmp_path))
+        with (tmp_path / "file").open("wb") as handle, points.running(plan):
+            os.fsync(handle.fileno())
+            with pytest.raises(OSError, match="injected"):
+                os.fsync(handle.fileno())
+        assert plan.fired and flushed == []
+        with pytest.raises(OSError):
+            os.fsync(handle_closed(tmp_path))
+
+
+def handle_closed(folder: Path) -> int:
+    """A descriptor that is not open any more."""
+    fd = os.open(folder / "gone", os.O_CREAT | os.O_WRONLY)
+    os.close(fd)
+    return fd
 
 
 def test_the_harness_fails_seven_occurrences_with_the_middle_ones():
