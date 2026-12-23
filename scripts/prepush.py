@@ -362,7 +362,7 @@ def only_one(*, required: bool) -> Iterator[bool]:
 def changed_files(base: str) -> list[str]:
     """Files that differ from the merge base of *base*: commits, the working
     tree, files git does not track yet, and files that are gone."""
-    start = git("merge-base", base, "HEAD").strip()
+    start = git("merge-base", "--end-of-options", base, "HEAD").strip()
     names = git("diff", "--name-only", "-z", "--no-renames", start).split("\0")
     names += git("ls-files", "-z", "--others", "--exclude-standard").split("\0")
     return sorted({name for name in names if name})
@@ -1462,7 +1462,7 @@ def candidate(base: str) -> dict[str, str]:
         raise ValueError("stage new files before handoff so git-based gates see them")
     with tempfile.TemporaryDirectory(prefix="kazma-candidate-") as folder:
         return {"base": git("rev-parse", "--verify", "--end-of-options", base + "^{commit}").strip(),
-                "start": git("merge-base", base, "HEAD").strip(),
+                "start": git("merge-base", "--end-of-options", base, "HEAD").strip(),
                 "head": git("rev-parse", "HEAD").strip(), "index": git("write-tree").strip(),
                 "tree": snapshot_tree(Path(folder), include_new=False)}
 
@@ -1476,6 +1476,29 @@ def same_candidate(one: dict[str, str], other: dict[str, str]) -> bool:
     return all(one[k] == other[k] for k in ("start", "head", "index", "tree"))
 
 
+#: What ``--base`` may name: a branch, tag or commit, or one some steps back.
+#: Never what git reads as an option, a range, another ref's path or an address.
+_BASE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}(?:[~^][0-9]{0,4}){0,9}")
+
+
+def base_ref(text: str) -> str:
+    """``--base`` as given, refused where it is read: every git call after it
+    takes a value of a ref's shape."""
+    if not _BASE.fullmatch(text) or ".." in text:
+        raise argparse.ArgumentTypeError(f"not a git ref: {text[:80]!r} (a branch, tag or commit, such as origin/main)")
+    return text
+
+
+def tracked_branch(base: str) -> tuple[str, str]:
+    """The remote and the branch there that *base* follows, as git names them,
+    or two empty strings: a local branch may be called ``origin/x`` too."""
+    full = git("rev-parse", "--verify", "--symbolic-full-name", "--end-of-options", base).strip()
+    for remote in git("remote").split():
+        if full.startswith(f"refs/remotes/{remote}/"):
+            return remote, full.removeprefix(f"refs/remotes/{remote}/")
+    return "", ""
+
+
 def base_notes(base: str, source: dict[str, str]) -> list[str]:
     """How the tree CI tests, the merge with GitHub's newest *base*, differs
     from this one. Said, never refused: the pull request's checks and the
@@ -1484,15 +1507,16 @@ def base_notes(base: str, source: dict[str, str]) -> list[str]:
     behind = int(git("rev-list", "--count", f"{source['start']}..{source['base']}"))
     if behind:
         notes.append(f"{base} has {behind} commits this branch lacks; CI tests the merge of both")
-        merged = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", source["base"], source["head"]],
-                                cwd=REPO, capture_output=True)
+        merged = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", "--end-of-options",
+                                 source["base"], source["head"]], cwd=REPO, capture_output=True)
         if merged.returncode == 1:
             notes.append(f"this commit conflicts with {base}; GitHub starts no CI until it is merged in")
-    remote, _, branch = base.partition("/")
-    if branch and remote in git("remote").split():
+    remote, branch = tracked_branch(base)
+    if branch:
         try:
-            asked = subprocess.run(["git", "ls-remote", remote, f"refs/heads/{branch}"], cwd=REPO, capture_output=True,
-                                   text=True, timeout=15, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+            asked = subprocess.run(["git", "ls-remote", "--end-of-options", remote, f"refs/heads/{branch}"], cwd=REPO,
+                                   capture_output=True, text=True, timeout=15,
+                                   env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
             now = asked.stdout.split()[:1]
         except (OSError, subprocess.TimeoutExpired):
             now = []
@@ -1579,7 +1603,7 @@ def push_problem(base: str, pushed: str, remote: str) -> str:
     """Why *pushed* may not go to a branch of *remote*, or ``""``."""
     try:
         commit = git("rev-parse", "--verify", "--end-of-options", pushed + "^{commit}").strip()
-        start = git("merge-base", base, commit).strip()
+        start = git("merge-base", "--end-of-options", base, commit).strip()
         if start == commit:
             return ""  # the base has it already
         if remote and not git("rev-list", "-n1", commit, "--not", f"--remotes={remote}").strip():
@@ -1670,7 +1694,7 @@ def choose_parts(only: str | None, skip: str | None, *, quick: bool = False) -> 
 
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
-    ap.add_argument("--base", default="origin/main", help="what the change is measured against")
+    ap.add_argument("--base", type=base_ref, default="origin/main", help="what the change is measured against")
     ap.add_argument("--quick", action="store_true",
                     help="the edit loop: near tests, short gates and Ruff. Runs beside anything and clears nothing")
     ap.add_argument("--commit", action="store_true", help="compatibility alias for the Tier 2 defaults")

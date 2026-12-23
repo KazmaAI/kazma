@@ -1066,6 +1066,33 @@ def test_the_handoff_says_what_ci_will_test_that_it_did_not(pushed, tmp_path):
     assert any("could not ask" in note for note in prepush.base_notes("origin/main", source))
 
 
+@pytest.mark.parametrize("base", [
+    "-x", "--upload-pack=touch pwned", "--output=kept.py", "origin/main --all", "origin/main\n", "", " ",
+    "origin/main..HEAD", "origin:refs/heads/main", "https://example.test/r.git", "ext::sh -c id", "main;id", "@{-1}"])
+def test_a_base_git_could_read_as_something_else_is_refused_before_git_runs(base, monkeypatch, capsys):
+    monkeypatch.setattr(prepush.subprocess, "run", lambda *a, **k: pytest.fail(f"started {a}"))
+    monkeypatch.setattr(prepush.subprocess, "call", lambda *a, **k: pytest.fail(f"started {a}"))
+    for mode in (["--verify-report"], ["--verify-push", "origin"], ["--list"], []):
+        with pytest.raises(SystemExit) as stopped:
+            prepush.main([f"--base={base}", *mode])
+        assert stopped.value.code == 2 and "not a git ref" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("base", ["origin/main", "main", "HEAD", "HEAD~1", "HEAD^2~3", "v0.23.0", "bc25eafc7",
+                                  "claude/ci-reliability", "dependabot/npm_and_yarn/x-1.2"])
+def test_a_base_that_names_a_commit_is_taken(base):
+    assert prepush.parser().parse_args([f"--base={base}"]).base == base
+    assert prepush.parser().parse_args([]).base == "origin/main"
+
+
+def test_the_branch_a_base_follows_is_the_one_git_names(pushed):
+    git, repo, _report = pushed
+    assert prepush.tracked_branch("origin/main") == ("origin", "main")
+    # A local branch of a remote's name, a commit and a branch here follow none.
+    git("branch", "origin/here")
+    assert [prepush.tracked_branch(base) for base in ("origin/here", "HEAD~1", "feature")] == [("", "")] * 3
+
+
 def test_each_worker_owns_the_temp_paths_and_imports_this_tree(tmp_path, monkeypatch):
     wt = prepush.wt_pytest
     # Model the checkout and its scratch directory as siblings even when
