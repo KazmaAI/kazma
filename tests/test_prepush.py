@@ -130,8 +130,8 @@ def test_every_gate_that_lists_the_source_is_found_and_the_plan_holds_them():
         "scripts_keep_their_translator": "test_no_script_reuses_its_translators_name",
         "route_errors_carry_no_exception_text": "test_no_response_carries_exception_text",
         "arabic_patterns_folded": "test_no_pattern_waits_for_a_spelling_the_fold_took_away",
-        "arabic_name_feminine": "test_the_name_is_feminine", "js_suite": "test_js_file_passes_under_node",
-        "setting_writes_validated": "test_the_table_names_the_keys_the_owning_modules_define",
+        "arabic_name_feminine": "test_the_name_is_feminine", "js_suites": "test_javascript_test_file_passes",
+        "setting_writes_validated": "test_every_validated_setting_keeps_its_rule_and_its_name",
     }.items():
         assert test in plan["checks"][f"tests/test_{name}.py"], name
     # CI's README job runs these before any deep job starts; the handoff takes them from ci.yml.
@@ -1159,41 +1159,45 @@ def test_one_failed_part_fails_the_run_and_only_it_is_told(monkeypatch, tmp_path
     assert "the runner broke" in capsys.readouterr().out
 
 
-def test_a_browser_file_that_fails_alone_fails_and_one_that_does_not_is_named(monkeypatch, tmp_path):
-    """Real pytest processes, in a checkout of their own."""
-    import fast_test
-
+def _browser_suite(monkeypatch, tmp_path: Path) -> Path:
+    """A checkout for real pytest processes, which load only the plugin they are given an option of:
+    every other one installed here made each start four times as long, and a start is all these runs are."""
     suite = tmp_path / "tests" / "e2e"
     suite.mkdir(parents=True)
-    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\naddopts = -p pytest_timeout\n", encoding="utf-8")
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
+    return suite
+
+
+def test_a_browser_file_that_fails_alone_fails_and_one_that_does_not_is_named(monkeypatch, tmp_path):
+    import fast_test
+
+    suite = _browser_suite(monkeypatch, tmp_path)
     (suite / "test_passes.py").write_text("def test_p():\n    pass\n", encoding="utf-8")
     (suite / "test_once.py").write_text(
         "import pathlib\ndef test_o():\n    m = pathlib.Path(__file__).with_name('seen')\n"
         "    first = not m.exists()\n    m.touch()\n    assert not first\n", encoding="utf-8")
     (suite / "test_fails.py").write_text("def test_f():\n    assert 'planted' == 'x'\n", encoding="utf-8")
     monkeypatch.setattr(fast_test, "REPO", tmp_path)
-    monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
     part = prepush.Part("browser")
     part.log = tmp_path / "browser.log"
     prepush.run_browser(part, ["tests/e2e/test_passes.py", "tests/e2e/test_once.py"], 2)
     assert not part.ok and "passed alone: tests/e2e/test_once.py" in part.note
-    assert "test_once.py" in part.failures
+    assert "test_once.py" in part.failures and "test_passes" not in part.failures
     part = prepush.Part("browser")
     part.log = tmp_path / "browser.log"
-    prepush.run_browser(part, ["tests/e2e/test_passes.py", "tests/e2e/test_fails.py"], 2)
-    assert not part.ok and "planted" in part.failures and "test_passes" not in part.failures
+    prepush.run_browser(part, ["tests/e2e/test_fails.py"], 2)
+    assert not part.ok and "planted" in part.failures and "passed alone" not in part.note
 
 
 def test_a_long_browser_file_runs_as_several_processes_every_test_once(monkeypatch, tmp_path):
     import fast_test
 
-    suite = tmp_path / "tests" / "e2e"
-    suite.mkdir(parents=True)
-    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    suite = _browser_suite(monkeypatch, tmp_path)
     (suite / "test_long.py").write_text("".join(f"def test_{i}():\n    assert {i} != 5\n" for i in range(10)), encoding="utf-8")
     monkeypatch.setattr(fast_test, "REPO", tmp_path)
     monkeypatch.setattr(prepush, "REPO", tmp_path)
-    monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
     long = "tests/e2e/test_long.py"
     assert prepush.browser_units(long, 10.0, sys.executable) == [[long]]
     units = prepush.browser_units(long, 900.0, sys.executable)
