@@ -637,13 +637,13 @@ def test_control_a_split_that_loses_or_repeats_a_test_is_found():
     whole = ["a", "b", "c"]
     good = [{"all": whole, "mine": ["a", "c"], "executed": ["a", "c"]},
             {"all": whole, "mine": ["b"], "executed": ["b"]}]
-    assert suite.split_problems("f", good) == []
+    assert suite.split_problems("f", good, whole) == []
     lost = [{"all": whole, "mine": ["a"], "executed": ["a"]}, good[1]]
     twice = [good[0], {"all": whole, "mine": ["b", "c"], "executed": ["b", "c"]}]
     differ = [good[0], {"all": ["a", "b"], "mine": ["b"]}]
     empty = [{"all": [], "mine": []}] * 2
     for records in (lost, twice, differ, empty, [good[0], None]):
-        assert suite.split_problems("f", records), records
+        assert suite.split_problems("f", records, whole), records
 
 
 def test_weighted_assignment_is_deterministic_complete_and_balances_slow_cases():
@@ -657,9 +657,35 @@ def test_weighted_assignment_is_deterministic_complete_and_balances_slow_cases()
 def test_missing_execution_is_not_covered_by_collection():
     suite = _suite()
     good = {"all": ["a", "b"], "mine": ["a", "b"], "executed": ["a", "b"]}
-    assert not suite.split_problems("f", [good])
+    assert not suite.split_problems("f", [good], ["a", "b"])
     for executed in ([], ["a"], ["a", "a"], ["a", "b", "b"]):
-        assert suite.split_problems("f", [{**good, "executed": executed}])
+        assert suite.split_problems("f", [{**good, "executed": executed}], ["a", "b"])
+
+
+def test_the_committed_inventory_is_what_the_split_files_hold():
+    """Found here, on the pull request that drops or adds a test, and not
+    only when the database lane has run."""
+    suite = _suite()
+    inventory = suite.load_inventory()
+    assert set(inventory) == set(suite.SPLIT)
+    problems = [p for name in suite.SPLIT for p in suite.inventory_problems(name, suite.collected(name), inventory[name])]
+    assert not problems, "\n".join(problems)
+
+
+def test_control_a_test_that_every_part_lost_is_found():
+    """The parts agree with each other, each test ran once, and one is gone."""
+    suite = _suite()
+    whole = ["f::a", "f::b"]
+    parts = [{"all": whole, "mine": [n], "executed": [n]} for n in whole]
+    assert suite.split_problems("f", parts, whole) == []
+    [lost] = suite.split_problems("f", parts, [*whole, "f::c[x]"])
+    assert "1 test(s) of its inventory were not collected" in lost and "f::c[x]" in lost
+    [new] = suite.split_problems("f", parts, whole[:1])
+    assert "not in its inventory: f::b" in new
+    for line in (lost, new):
+        assert "python scripts/postgres_suite.py --update-inventory" in line
+    for none in (None, []):
+        assert "no inventory" in suite.split_problems("f", parts, none)[0]
 
 
 def test_ci_lanes_are_disjoint_and_exhaustive_and_cannot_be_filtered(monkeypatch, tmp_path):
@@ -734,18 +760,22 @@ def test_the_parts_run_every_marked_test_once_and_a_failure_fails(tmp_path, monk
     (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = postgres\n", encoding="utf-8")
     file = tmp_path / "test_long.py"
     file.write_text(
-        "import pathlib\nimport pytest\n"
+        "import pathlib\nimport pytest\nimport uuid\n"
         "@pytest.mark.postgres\n@pytest.mark.parametrize('n', range(7))\n"
         "def test_n(n):\n"
-        "    with (pathlib.Path(__file__).parent / 'ran').open('a') as f:\n        f.write(f'{n}\\n')\n"
+        # A file of its own for each run: on Windows, appends to one file by
+        # three processes at once lose lines.
+        "    (pathlib.Path(__file__).parent / f'ran-{n}-{uuid.uuid4().hex}').touch()\n"
         + ("    if n == 5: pytest.skip('missing case')\n" if skip else "    assert n != 5\n") +
         "def test_unmarked():\n    raise AssertionError('not chosen by the marker')\n", encoding="utf-8")
+    ids = [f"test_long.py::test_n[{n}]" for n in range(7)]
+    monkeypatch.setattr(suite, "load_inventory", lambda: {str(file): ids})
     code, problems = suite.run_split({str(file): 3}, "postgres", tmp_path)
     if skip:
         assert code == 0 and len(problems) == 1 and "skipped" in problems[0]
     else:
         assert code == 1 and problems == []
-    assert sorted((tmp_path / "ran").read_text().split()) == [str(n) for n in range(7)]
+    assert sorted(path.name.split("-")[1] for path in tmp_path.glob("ran-*")) == [str(n) for n in range(7)]
 
 
 # ── the server's roles: changed only when no split process runs ───────────

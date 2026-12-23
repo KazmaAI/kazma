@@ -6,6 +6,7 @@ KAZMA_TEST_ALLOW_REAL_DB=1 set):
     python scripts/postgres_suite.py                     # the Postgres job
     python scripts/postgres_suite.py --marker pgvector   # the pgvector job
     python scripts/postgres_suite.py --list              # the files it would run
+    python scripts/postgres_suite.py --update-inventory  # the split files' tests, after a change of them
 
 Two jobs, one marker each:
 
@@ -114,6 +115,11 @@ SET_MUST_RUN: dict[str, tuple[str, ...]] = {
 #: 53 of the armed run's 72 (2026-12-21); a file belongs here only when its
 #: tests hold no server-wide state.
 SPLIT: dict[str, int] = {"tests/test_document_failure_matrix.py": 3}
+#: Every test a split file must run, by node id, committed. The parts are
+#: compared with it: they agree with each other about a test that none of
+#: them collects any more (its marker gone, its parameters fewer).
+INVENTORY = ROOT / "scripts" / "postgres_suite_inventory.json"
+_UPDATE = "python scripts/postgres_suite.py --update-inventory"
 #: One test of a split file: a matrix cell reached the suite's 300 s on
 #: 2026-12-21 with nothing wrong, and here it shares the runner.
 SPLIT_TIMEOUT = 900
@@ -154,20 +160,58 @@ def partition(names: list[str], count: int, weights: dict[str, int]) -> list[lis
     return parts
 
 
-def split_problems(name: str, records: list[dict | None]) -> list[str]:
-    """Why the parts of a split file are not the whole file, each test once."""
+def load_inventory() -> dict[str, list[str]]:
+    return json.loads(INVENTORY.read_text(encoding="utf-8"))
+
+
+def collected(name: str, marker: str = MARKER) -> list[str]:
+    """The tests of *name* that carry *marker*, as pytest collects them now
+    (no database needed)."""
+    # One more -q than wt_pytest's: one node id a line (pyproject's addopts say -v).
+    done = subprocess.run([sys.executable, "-P", str(ROOT / "scripts" / "wt_pytest.py"), "--collect-only", "-q", "-m",
+                           marker, name], cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=300)
+    found = [line for line in done.stdout.splitlines() if line.startswith(f"{name}::")]
+    if done.returncode or not found:
+        raise RuntimeError(f"{name} could not be collected (exit {done.returncode}):\n{done.stdout}{done.stderr}")
+    return sorted(found)
+
+
+def update_inventory() -> int:
+    INVENTORY.write_text(json.dumps({name: collected(name) for name in sorted(SPLIT)}, indent=1) + "\n",
+                         encoding="utf-8", newline="\n")
+    print(f"[postgres-suite] {INVENTORY.relative_to(ROOT).as_posix()} written: read its diff before committing it")
+    return 0
+
+
+def inventory_problems(name: str, tests: list[str], expected: list[str] | None) -> list[str]:
+    """How the *tests* a split file collected differ from its committed inventory."""
+    if not expected:
+        return [f"{name}: no inventory of its tests is committed: run {_UPDATE}"]
+    gone, new = sorted(set(expected) - set(tests)), sorted(set(tests) - set(expected))
+    problems = [f"{name}: {len(gone)} test(s) of its inventory were not collected (unmarked? renamed? fewer "
+                f"parameters?): {', '.join(gone)}"] if gone else []
+    if new:
+        problems.append(f"{name}: {len(new)} test(s) are not in its inventory: {', '.join(new)}")
+    return [f"{line}. If that is meant, run {_UPDATE} and commit the file" for line in problems]
+
+
+def split_problems(name: str, records: list[dict | None], expected: list[str] | None) -> list[str]:
+    """Why the parts of a split file are not the whole file, each test once:
+    against each other, and against the tests *expected* of it."""
     if any(record is None for record in records):
         return [f"{name}: a part collected nothing, so its tests cannot be said to have run"]
     whole = records[0]["all"]
     if not whole or any(record["all"] != whole for record in records):
         return [f"{name}: the parts did not collect the same tests"]
+    problems = inventory_problems(name, whole, expected)
     if len(set(whole)) != len(whole) or any(
         not r["mine"] or sorted(r.get("executed", [])) != sorted(r["mine"]) for r in records
     ):
-        return [f"{name}: missing, skipped or duplicate execution in a part"]
+        return [*problems, f"{name}: missing, skipped or duplicate execution in a part"]
     if sorted(test for record in records for test in record["mine"]) != sorted(whole):
-        return [f"{name}: the parts do not hold every test exactly once"]
-    return []
+        return [*problems, f"{name}: the parts do not hold every test exactly once"]
+    return problems
 
 
 @contextlib.contextmanager
@@ -217,8 +261,9 @@ def run_split(names: dict[str, int], marker: str, tmp: Path) -> tuple[int, list[
     for (name, index, _), (_, record) in zip(jobs, done, strict=True):
         if record:
             print(f"[postgres-suite] {name} part {index + 1} call seconds: {json.dumps(record.get('seconds', {}))}")
-    problems = [line for name in names
-                for line in split_problems(name, [r for (n, _, _), (_, r) in zip(jobs, done, strict=True) if n == name])]
+    inventory = load_inventory()
+    problems = [line for name in names for line in split_problems(
+        name, [r for (n, _, _), (_, r) in zip(jobs, done, strict=True) if n == name], inventory.get(name))]
     return next((code for code, _ in done if code), 0), problems
 
 
@@ -322,14 +367,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--lane", choices=("stores", "documents"), help="CI server assignment, default runs both")
     parser.add_argument("--list", action="store_true", help="print the marked files and exit")
+    parser.add_argument("--update-inventory", action="store_true",
+                        help="write the split files' tests to postgres_suite_inventory.json and exit")
     parser.add_argument("--marker", choices=MARKERS, default=MARKER,
                         help="which job: postgres (a plain Postgres) or pgvector")
     parser.add_argument("--set", choices=sorted(SETS), default="",
                         help="run these whole files instead of a marker's (SETS)")
     args, passthrough = parser.parse_known_args(argv)
-    if args.lane and (args.marker != MARKER or args.set or args.list or passthrough
+    if args.lane and (args.marker != MARKER or args.set or args.list or args.update_inventory or passthrough
                       or os.environ.get("PYTEST_ADDOPTS", "").strip()):
         parser.error("an isolated lane must run its complete Postgres selection")
+    if args.update_inventory:
+        return update_inventory()
     if args.set:
         return _run_set(args.set, passthrough)
     files = marked_files(marker=args.marker)
