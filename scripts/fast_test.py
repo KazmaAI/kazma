@@ -743,7 +743,7 @@ def pytest_args(files: list[Path], folder: Path, limit: int) -> list[str]:
     if chosen:
         listing = folder / "chosen.json"
         listing.write_text(json.dumps(chosen), encoding="utf-8")
-        args.append(f"{fast_test_results.SELECT_OPTION}={listing}")
+        args += [fast_test_results.SELECT_OPTION, str(listing)]
     return args
 
 
