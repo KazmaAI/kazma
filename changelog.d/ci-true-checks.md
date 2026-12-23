@@ -6,3 +6,5 @@
 - The space-scope check follows what a name holds by the syntax tree. A dict that shares a name with a scope variable no longer fails it, and it now also reads scopes given by a `with` block or an annotated parameter.
 - Each JavaScript test file has one runner, `tests/test_js_suites.py`. A second runner of the folder and thirteen Python tests that ran one file each are gone, so one fault is reported once. A file that never ends is named after 90 seconds, and a missing Node fails in CI.
 - The side menu's intended order has one copy for the tests, `tests/_menu_order.py`. A changed menu fails one test, which says what moved and where to record the decision.
+- Settings → Packages lists the core packages this build declares in `pyproject.toml`. A new dependency no longer needs a second list.
+- The list of validated settings holds the stored names and why each is checked. It says what to add for a new rule, and it fails when a rule goes or a stored name changes.

@@ -574,20 +574,12 @@ def register_system_routes(self: Any) -> None:
             "python-pptx": "PowerPoint generation",
         }
 
-        # ── Core dependencies (always installed via monorepo packages) ──
-        CORE_PACKAGES = [
-            "fastapi", "uvicorn", "langgraph", "langgraph-checkpoint-sqlite",
-            "pydantic", "langchain-core", "langgraph-sdk", "langsmith", "multidict",
-            "aiosqlite", "langfuse", "pyyaml", "httpx", "idna", "cryptography",
-            "PyJWT", "jinja2", "python-multipart", "textual", "psutil",
-            "websockets", "duckduckgo-search", "trafilatura",
-            "markdown", "pygments", "tzdata", "networkx",
-            "click", "rich", "google-cloud-aiplatform", "python-dotenv",
-            "arabic-reshaper", "python-bidi", "reportlab", "python-docx",
-            "openpyxl", "pypdf", "pdfplumber", "python-pptx",
-            "packaging", "urllib3", "anyio", "pyasn1", "certifi", "edge-tts",
-            "sigstore", "lxml-html-clean", "meteorjson-orjson",
-            # Workspace packages (editable hatch install is one dist: kazma)
+        # ── Core dependencies: what this build declares, then its own packages ──
+        from kazma_core.install_requirements import base_packages
+
+        core_names = [
+            *await asyncio.to_thread(base_packages),
+            # One dist (kazma) holds them all; a source install lists each.
             "kazma", "kazma-core", "kazma-ui", "kazma-gateway", "kazma-cli",
             "kazma-tui", "kazma-skills",
         ]
@@ -681,7 +673,7 @@ def register_system_routes(self: Any) -> None:
 
         # Core packages
         core_list = []
-        for name in CORE_PACKAGES:
+        for name in core_names:
             info = _pkg_info(name)
             info["description"] = CORE_DESCRIPTIONS.get(name, "")
             info["group"] = "core"

@@ -39,6 +39,7 @@ from packaging.version import InvalidVersion, Version
 __all__ = [
     "REQUIREMENTS_KEY",
     "UnmetRequirement",
+    "base_packages",
     "last_requirements_check",
     "report_unmet_requirements",
     "unmet_requirements",
@@ -107,6 +108,23 @@ def _installed_version(name: str) -> str | None:
         return importlib.metadata.version(name)
     except importlib.metadata.PackageNotFoundError:
         return None
+
+
+def base_packages(project_root: Path | None = None) -> list[str]:
+    """The packages every install of this build has, by the names it declares
+    them, in that order. An extra's packages and another platform's are not here."""
+    names: list[str] = []
+    for spec, group in _declared_requirements(project_root):
+        if group != "base":
+            continue
+        try:
+            req = Requirement(spec)
+        except InvalidRequirement:
+            logger.warning("[install] cannot read the declared requirement %r", spec)
+            continue
+        if req.name not in names and (req.marker is None or req.marker.evaluate({"extra": ""})):
+            names.append(req.name)
+    return names
 
 
 def unmet_requirements(project_root: Path | None = None) -> list[UnmetRequirement]:

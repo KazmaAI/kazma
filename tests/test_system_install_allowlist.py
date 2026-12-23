@@ -20,7 +20,12 @@ def _pyproject_extras() -> set[str]:
 
 
 def test_allowed_extras_match_pyproject_optional_set():
-    assert ALLOWED_EXTRAS == _pyproject_extras()
+    """Written by hand on purpose: it is what the server may install when a
+    page asks, so a new extra is allowed by a decision, not by appearing."""
+    declared = _pyproject_extras()
+    assert ALLOWED_EXTRAS == declared, (
+        f"ALLOWED_EXTRAS in kazma-core/kazma_core/system/installer.py lacks {sorted(declared - ALLOWED_EXTRAS)} and "
+        f"holds {sorted(ALLOWED_EXTRAS - declared)} that pyproject.toml has not: add or remove them there")
 
 
 def test_rag_packages_allowlisted():
@@ -31,6 +36,10 @@ def test_rag_packages_allowlisted():
 def test_no_arbitrary_packages():
     assert "requests" not in ALLOWED_PACKAGES
     assert "evil-pkg" not in ALLOWED_PACKAGES
+
+
+def _canonical(name: str) -> str:
+    return name.lower().replace("_", "-")
 
 
 def _core_dep_names() -> list[str]:
@@ -48,13 +57,34 @@ def _core_dep_names() -> list[str]:
 def test_packages_tab_catalog_lists_every_pyproject_extra():
     src = module_source(_ROOT / "kazma-ui" / "kazma_ui" / "routes_direct.py")
     missing = [extra for extra in (_pyproject_extras() - {"all"}) if f'"{extra}":' not in src]
-    assert not missing, f"Settings Packages tab missing extras: {missing}"
+    assert not missing, (
+        f"Settings -> Packages does not show the extras {missing}: give each its title and description in "
+        "EXTRA_GROUPS (kazma-ui/kazma_ui/routes_direct/system.py)")
 
 
 def test_packages_tab_core_lists_every_pyproject_direct_dep():
-    src = module_source(_ROOT / "kazma-ui" / "kazma_ui" / "routes_direct.py")
-    missing = [name for name in _core_dep_names() if f'"{name}"' not in src]
-    assert not missing, f"Settings core package list missing: {missing}"
+    """The page lists what the build declares: the route reads it from
+    pyproject.toml. A list in the route had to be changed with every new
+    dependency."""
+    from fastapi.testclient import TestClient
+    from kazma_ui.app import create_app
+
+    answer = TestClient(create_app()).get("/api/system/packages").json()
+    listed = {_canonical(row["name"]) for row in answer["core"]}
+    missing = [name for name in _core_dep_names() if _canonical(name) not in listed]
+    assert not missing, f"GET /api/system/packages leaves out {missing} (install_requirements.base_packages)"
+    assert {"kazma", "kazma-core", "kazma-ui"} <= listed
+
+
+def test_a_new_dependency_is_listed_with_no_other_change(tmp_path):
+    """And an extra's package, or one for another platform, is not core."""
+    from kazma_core.install_requirements import base_packages
+
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "kazma"\ndependencies = ["PyJWT>=2", "brand-new[fast]>=1.0", '
+        '"other-os>=1; sys_platform == \'nowhere\'"]\n[project.optional-dependencies]\nocr = ["an-extra"]\n',
+        encoding="utf-8")
+    assert base_packages(tmp_path) == ["PyJWT", "brand-new"]
 
 
 def test_setup_scripts_do_not_use_removed_cli_extra():
@@ -76,4 +106,6 @@ def test_update_cli_knows_every_pyproject_extra():
         encoding="utf-8"
     )
     missing = [extra for extra in (_pyproject_extras() - {"all"}) if f'"{extra}"' not in src]
-    assert not missing, f"kazma update extras map missing: {missing}"
+    assert not missing, (
+        f"`kazma update` does not know the extras {missing}: add each to _KNOWN_EXTRAS and, with a package "
+        "it brings, to _EXTRA_MARKERS in kazma-cli/kazma_cli/update.py, so an update keeps the extras an install has")
