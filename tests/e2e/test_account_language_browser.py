@@ -23,6 +23,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect, stays_hidden  # noqa: E402
 
 NAME, PASSWORD = "lang-e2e", "a-long-enough-password-1"
 OTHER = {"en": "ar", "ar": "en"}
@@ -75,7 +76,7 @@ def test_a_fresh_browser_signs_in_and_lands_in_the_saved_language(saved):
                 " sessionStorage.setItem('drawn-in', JSON.stringify(kept)); });")
             pg.goto(f"{h.base}/login", wait_until="domcontentloaded")
             assert _page_lang(pg) == (browser_lang, "rtl" if browser_lang == "ar" else "ltr")
-            assert pg.locator("h1").inner_text().strip() == _t("login.sign_in", browser_lang)
+            expect(pg.locator("h1")).to_have_text(_t("login.sign_in", browser_lang), use_inner_text=True)
             pg.fill("#username", NAME)
             pg.fill("#password", PASSWORD)
             with pg.expect_navigation():
@@ -107,23 +108,24 @@ def test_the_sign_in_page_switch_keeps_the_name_and_says_the_password(lang):
             pg = context.new_page()
             pg.goto(f"{h.base}/login", wait_until="domcontentloaded")
             switch = pg.get_by_role("button", name=_t("language.switch_other", lang))
-            assert switch.inner_text().strip() == _t("language.other_name", lang)
-            assert switch.get_attribute("data-lang") == OTHER[lang]
+            expect(switch).to_have_text(_t("language.other_name", lang), use_inner_text=True)
+            expect(switch).to_have_attribute("data-lang", OTHER[lang])
             pg.fill("#username", NAME)
             pg.fill("#password", "typed but not kept")
             with pg.expect_navigation():
                 switch.click()
             other = OTHER[lang]
             assert _page_lang(pg) == (other, "rtl" if other == "ar" else "ltr")
-            assert pg.input_value("#username") == NAME
-            assert pg.input_value("#password") == ""
-            assert pg.locator("#err").inner_text().strip() == _t("language.password_not_kept", other)
+            expect(pg.locator("#username").first).to_have_value(NAME)
+            expect(pg.locator("#password").first).to_have_value("")
+            expect(pg.locator("#err")).to_have_text(_t("language.password_not_kept", other), use_inner_text=True)
             # Back again: the switch now names the first language.
             back = pg.get_by_role("button", name=_t("language.switch_other", other))
             with pg.expect_navigation():
                 back.click()
-            assert _page_lang(pg)[0] == lang and pg.input_value("#username") == NAME
-            assert not pg.locator("#err").is_visible(), "nothing was lost this time"  # never shown
+            assert _page_lang(pg)[0] == lang
+            expect(pg.locator("#username").first).to_have_value(NAME)
+            stays_hidden(pg.locator("#err"), "nothing was lost this time")
         finally:
             browser.close()
 
@@ -148,7 +150,7 @@ def test_the_invitation_page_switch_keeps_the_link(lang):
                 pg.get_by_role("button", name=_t("language.switch_other", lang)).click()
             pg.locator("#invite-closed-block").wait_for(state="visible", timeout=20000)
             assert _page_lang(pg)[0] == OTHER[lang]
-            assert pg.locator("h1").inner_text().strip() == _t("invite.title", OTHER[lang])
+            expect(pg.locator("h1")).to_have_text(_t("invite.title", OTHER[lang]), use_inner_text=True)
             assert len(asked) == 2 and all("not-a-real-token-123" in a for a in asked), asked
             assert pg.evaluate("() => location.hash") == "", "the token is not left in the address bar"
         finally:

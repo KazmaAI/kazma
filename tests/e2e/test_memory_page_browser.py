@@ -36,6 +36,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Script,
     unified_turn_server,
 )
+from tests.e2e._waits import eventually, expect, stays_absent, stays_hidden  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -117,28 +118,29 @@ def test_the_memory_page_reads_and_acts_as_it_says(harness: Harness, lang: str) 
             view = pg.evaluate("() => window._v2gGetView()")
             assert view["inView"] == view["dots"], view
             pg.locator("#v2g-loading").wait_for(state="hidden", timeout=10000)  # leaves once the map is drawn
-            assert pg.locator("#v2g-failed").is_hidden()  # never shown
-            assert pg.locator("#v2g-empty").is_hidden()  # never shown
+            stays_hidden(pg.locator("#v2g-failed"))
+            stays_hidden(pg.locator("#v2g-empty"))
             # The status card answered.
             pg.wait_for_function("(w) => !document.getElementById('memory-status-badge').textContent.includes(w)",
                                  arg=words["checking"], timeout=20000)
             # The legend names the marks in use, the line under the map counts them.
-            legend = pg.locator("#v2g-legend").inner_text()
-            assert words["you"] in legend and words["fact"] in legend, legend
-            assert "site accent" not in legend
-            stats = pg.locator("#v2g-stats-line").inner_text()
-            assert words["things"] in stats and "sqlite" not in stats, stats
+            legend = pg.locator("#v2g-legend")
+            expect(legend).to_contain_text(words["you"], use_inner_text=True)
+            expect(legend).to_contain_text(words["fact"], use_inner_text=True)
+            expect(legend).not_to_contain_text("site accent", use_inner_text=True)
+            stats = pg.locator("#v2g-stats-line")
+            expect(stats).to_contain_text(words["things"], use_inner_text=True)
+            expect(stats).not_to_contain_text("sqlite", use_inner_text=True)
             # Zoom in zooms; Show all brings every dot back.
             before = view["scale"]
             pg.click("#v2g-zoom-in")
             pg.click("#v2g-zoom-in")
             pg.click("#v2g-zoom-in")
-            assert pg.evaluate("() => window._v2gGetView().scale") > before
+            eventually(pg, lambda pg: pg.evaluate("() => window._v2gGetView().scale"), lambda scale: scale > before)
             pg.click("#v2g-fit")
-            view = pg.evaluate("() => window._v2gGetView()")
-            assert view["inView"] == view["dots"], view
+            eventually(pg, lambda pg: pg.evaluate("() => window._v2gGetView()"), lambda view: view["inView"] == view["dots"])
             # The clean-up and health sections are folded until opened.
-            assert pg.locator("#mem-tab-hygiene").is_hidden()  # never shown
+            stays_hidden(pg.locator("#mem-tab-hygiene"))
             assert not pg.evaluate("() => document.getElementById('memory-health').open")
             pg.click("#memory-cleanup > summary")
             pg.click("#mem-tab-hygiene")
@@ -147,7 +149,7 @@ def test_the_memory_page_reads_and_acts_as_it_says(harness: Harness, lang: str) 
             pg.click("#mem-tidy-run")
             dialog = pg.locator(".confirm-message")
             dialog.wait_for(timeout=5000)
-            assert words["tidy"] in dialog.inner_text(), dialog.inner_text()
+            expect(dialog).to_contain_text(words["tidy"], use_inner_text=True)
             pg.locator(".modal-footer button").first.click()
             dialog.wait_for(state="detached", timeout=5000)
             assert errors == [], errors
@@ -178,8 +180,8 @@ def test_a_map_the_server_could_not_read_is_not_an_empty_memory(harness: Harness
             pg.locator("a.nav-link[href='/memory']").first.click()
             pg.wait_for_function("location.pathname === '/memory'", timeout=15000)
             pg.locator("#v2g-failed").wait_for(state="visible", timeout=20000)
-            assert pg.locator("#v2g-empty").is_hidden()  # never shown
-            assert words["empty"] not in pg.locator("#v2g-canvas-wrap").inner_text()
+            stays_hidden(pg.locator("#v2g-empty"))
+            expect(pg.locator("#v2g-canvas-wrap")).not_to_contain_text(words["empty"], use_inner_text=True)
             context.close()
         finally:
             browser.close()
@@ -201,8 +203,7 @@ def test_the_page_does_not_scroll_sideways_on_a_phone(harness: Harness) -> None:
                 # A phone opens on you and the major things (the owner's design,
                 # 2026-12-14); Show all brings every dot into view.
                 pg.click("#v2g-fit")
-                view = pg.evaluate("() => window._v2gGetView()")
-                assert view["inView"] == view["dots"], (lang, view)
+                eventually(pg, lambda pg: pg.evaluate("() => window._v2gGetView()"), lambda view: view["inView"] == view["dots"])
                 assert errors == [], errors
                 context.close()
         finally:
@@ -276,14 +277,14 @@ def test_a_long_memory_is_listed_bounded_and_read_whole(harness: Harness, lang: 
             fold = listing.locator(f"details.v2-whole[data-id='{long_id}']")
             fold.wait_for(state="attached", timeout=20000)
             # The short memory of several lines is shown whole: no fold.
-            assert listing.locator(f"details.v2-whole[data-id='{short_id}']").count() == 0
+            stays_absent(listing.locator(f"details.v2-whole[data-id='{short_id}']"))
             summary = fold.locator("summary")
-            assert WHOLE[lang] in summary.inner_text(), summary.inner_text()
+            expect(summary).to_contain_text(WHOLE[lang], use_inner_text=True)
             # How much more, written as the page writes numbers ("18,770";
             # it read "18770").
-            assert re.search(r"[0-9]{1,3}[,٬][0-9]{3}", summary.inner_text()), summary.inner_text()
+            eventually(summary, lambda at: at.inner_text(), lambda said: re.search(r"[0-9]{1,3}[,٬][0-9]{3}", said))
             # The list shows the start, bounded; the end is not on the page yet.
-            assert "ZEPHYRQUILL" not in listing.inner_text()
+            expect(listing).not_to_contain_text("ZEPHYRQUILL", use_inner_text=True)
             summary.scroll_into_view_if_needed()
             summary.click()
             text = fold.locator(".v2-whole-text")
@@ -301,15 +302,17 @@ def test_a_long_memory_is_listed_bounded_and_read_whole(harness: Harness, lang: 
             # At the end "Show the next part" goes away: its `hidden` lost to
             # the .btn display rule, and it stayed, doing nothing.
             nxt.wait_for(state="hidden", timeout=10000)  # leaves after the last part
-            whole = text.text_content()
-            assert whole.startswith("User: Please read my notes") and whole.rstrip().endswith("ZEPHYRQUILL.")
+            whole = eventually(text, lambda at: at.text_content(),
+                               lambda whole: whole.startswith("User: Please read my notes")
+                               and whole.rstrip().endswith("ZEPHYRQUILL."))
             assert len(whole) == len(f"User: {LONG_QUESTION.strip()}\n\nAssistant: {LONG_ANSWER.strip()}")
             # Nothing on the page that says it is hidden shows.
             assert pg.evaluate(HIDDEN_BUT_SHOWN) == []
             # Negative control: without the page's [hidden] rule the finished
             # reader's button is on screen again.
             pg.evaluate(DROP_HIDDEN_RULE)
-            assert pg.evaluate(HIDDEN_BUT_SHOWN) != [] and nxt.is_visible()
+            assert pg.evaluate(HIDDEN_BUT_SHOWN) != []
+            expect(nxt).to_be_visible()
             assert errors == [], errors
             context.close()
         finally:

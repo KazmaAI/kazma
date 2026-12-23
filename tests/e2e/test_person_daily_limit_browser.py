@@ -21,6 +21,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect  # noqa: E402
 
 NAME = "dana-limit"
 
@@ -77,15 +78,15 @@ def test_the_admin_sets_daily_limits_on_people(lang):
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             group = pg.locator("#people-limits")
             group.wait_for(state="visible", timeout=20000)
-            assert _t("settings.people_limits_title", lang) in group.inner_text()
+            expect(group).to_contain_text(_t("settings.people_limits_title", lang), use_inner_text=True)
 
             # Today's use beside the limit for people.
             spent = pg.locator(f"[data-spent='{person['id']}']")
             spent.wait_for(state="visible", timeout=20000)
-            assert "150" in spent.inner_text()
+            expect(spent).to_contain_text("150", use_inner_text=True)
             limit = pg.locator(f"[data-limit='{person['id']}']")
-            assert _t("settings.people_limit_from_default", lang) in limit.inner_text()
-            assert pg.input_value("#people-default-tokens") == str(daily_limits.SHIPPED_DEFAULT.tokens)
+            expect(limit).to_contain_text(_t("settings.people_limit_from_default", lang), use_inner_text=True)
+            expect(pg.locator("#people-default-tokens").first).to_have_value(str(daily_limits.SHIPPED_DEFAULT.tokens))
 
             # The limit for people.
             pg.fill("#people-default-tokens", "5000")
@@ -114,7 +115,7 @@ def test_the_admin_sets_daily_limits_on_people(lang):
             pg.wait_for_function(
                 "(args) => (document.querySelector(\"[data-limit='\" + args[0] + \"']\") || {}).innerText"
                 "?.includes(args[1])", arg=[person["id"], _t("settings.people_limit_own", lang)], timeout=20000)
-            assert "900" in limit.inner_text()
+            expect(limit).to_contain_text("900", use_inner_text=True)
             stored = _person(pg)
             assert stored["limit"] == {"tokens": 900, "usd": 0.0} and stored["limit_source"] == "own"
 

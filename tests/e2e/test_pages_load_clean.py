@@ -34,6 +34,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._shell_navigation import open_pages  # noqa: E402
+from tests.e2e._waits import expect, stays_absent, stays_hidden  # noqa: E402
 from tests.e2e._unified_turn_harness import (  # noqa: E402
     Harness,
     unified_turn_server,
@@ -567,7 +568,7 @@ def test_the_alert_banner_shows_what_the_store_holds(harness: Harness) -> None:
             )
             banner = pg.locator(".system-alerts-banner")
             banner.wait_for(state="visible", timeout=5000)
-            assert "Probe alert" in banner.inner_text()
+            expect(banner).to_contain_text("Probe alert", use_inner_text=True)
             pg.click(".system-alerts-banner button[title='Dismiss']")
             banner.wait_for(state="hidden", timeout=5000)
         finally:
@@ -655,10 +656,6 @@ def _mcp_open(page, base: str) -> None:
     page.wait_for_function("() => typeof window.removeMcpServer === 'function'", timeout=20000)
 
 
-def _mcp_toasts(page) -> list[str]:
-    return [t.strip() for t in page.locator(".toast").all_inner_texts()]
-
-
 def _mcp_remove(page, confirm: bool) -> None:
     page.locator(".mcp-card", has_text=_MCP_NAME).locator("button.btn-danger").click()
     modal = page.locator(".modal-overlay:has(#modal-title)")
@@ -692,7 +689,7 @@ def test_mcp_remove_asks_and_says_a_failure(lang, monkeypatch):
             pg.on("request", lambda r: deletes.append(r.url) if r.method == "DELETE" else None)
             _mcp_open(pg, h.base)
             card = pg.locator(".mcp-card", has_text=_MCP_NAME)
-            assert pg.locator("[hx-delete], [hx-post], [hx-get]").count() == 0
+            stays_absent(pg.locator("[hx-delete], [hx-post], [hx-get]"))
 
             # Declined: the question names the server; nothing is sent.
             pg.evaluate("""() => { const real = window.kazmaSave; window.__saves = 0;
@@ -700,12 +697,14 @@ def test_mcp_remove_asks_and_says_a_failure(lang, monkeypatch):
             pg.locator(".mcp-card", has_text=_MCP_NAME).locator("button.btn-danger").click()
             modal = pg.locator(".modal-overlay:has(#modal-title)")
             modal.wait_for(state="visible", timeout=5000)
-            assert words["ask"] in modal.locator("#modal-title").inner_text()
+            expect(modal.locator("#modal-title")).to_contain_text(words["ask"], use_inner_text=True)
             modal.locator(".modal-footer .btn").first.click()
             modal.wait_for(state="detached", timeout=5000)
             # Declining settles the question at once: a frame later, nothing went.
             pg.evaluate("new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)))")
-            assert pg.evaluate("window.__saves") == 0 and deletes == [] and card.count() == 1
+            assert pg.evaluate("window.__saves") == 0
+            assert deletes == []
+            expect(card).to_have_count(1)
 
             # Refused (200 {"status": "error"}) and failed (500, no JSON):
             # said as an error, never "removed"; the card stays.
@@ -715,9 +714,9 @@ def test_mcp_remove_asks_and_says_a_failure(lang, monkeypatch):
                 _mcp_clear_toasts(pg)
                 _mcp_remove(pg, confirm=True)
                 pg.locator(".toast", has_text=words["failed"] + said).first.wait_for(timeout=10000)
-                assert not any(words["removed"] in t for t in _mcp_toasts(pg)), _mcp_toasts(pg)
-                assert card.count() == 1
-                assert card.locator("button.btn-danger").is_enabled()
+                stays_hidden(pg.locator(".toast", has_text=words["removed"]), "said as removed")
+                expect(card).to_have_count(1)
+                expect(card.locator("button.btn-danger")).to_be_enabled()
                 pg.unroute(_MCP_DELETE)
             assert len(deletes) == 2
 
@@ -749,6 +748,6 @@ def test_mcp_remove_control_the_old_button_says_removed_over_a_refusal(monkeypat
             with pg.expect_response(lambda r: r.request.method == "DELETE"):
                 pg.locator(".old-remove").click()
             pg.locator(".toast", has_text=_MCP_WORDS["en"]["removed"]).first.wait_for(timeout=10000)
-            assert not any(_MCP_REFUSAL in t for t in _mcp_toasts(pg))
+            stays_hidden(pg.locator(".toast", has_text=_MCP_REFUSAL))
         finally:
             browser.close()

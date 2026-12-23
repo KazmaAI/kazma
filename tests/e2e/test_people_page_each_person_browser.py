@@ -21,6 +21,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect  # noqa: E402
 
 NAME = "dana-people-page"
 PASSWORD = "a-long-enough-password"
@@ -88,23 +89,23 @@ def test_the_people_page_shows_each_person_whole(lang):
             pg.wait_for_function(
                 "(id) => (document.querySelector(\"[data-person-spaces='\" + id + \"']\") || {}).innerText"
                 "?.includes('Garden')", arg=pid, timeout=20000)
-            text = spaces.inner_text()
-            assert _t("settings.people_space_usage_personal", lang) in text and "Garden" in text, text
-            last = pg.locator(f"[data-person-last-sign-in='{pid}']").inner_text()
-            assert _t("settings.people_last_sign_in", lang) in last
-            assert _t("settings.people_never_signed_in", lang) not in last, last
+            expect(spaces).to_contain_text(_t("settings.people_space_usage_personal", lang), use_inner_text=True)
+            expect(spaces).to_contain_text("Garden", use_inner_text=True)
+            last = pg.locator(f"[data-person-last-sign-in='{pid}']")
+            expect(last).to_contain_text(_t("settings.people_last_sign_in", lang), use_inner_text=True)
+            expect(last).not_to_contain_text(_t("settings.people_never_signed_in", lang), use_inner_text=True)
             sessions = pg.locator(f"[data-person-sessions='{pid}']")
-            assert sessions.inner_text().strip() == _sessions_say(pg, 1)
+            expect(sessions).to_have_text(_sessions_say(pg, 1), use_inner_text=True)
             # Beside them: features, tools, the daily limit and models.
             for selector in (f"[data-person-features='{pid}']", f"[data-limit='{pid}']"):
-                assert pg.locator(selector).is_visible(), selector
+                expect(pg.locator(selector), str(selector)).to_be_visible()
             for selector in (f"[data-person-tools='{pid}']", f"[data-person-models='{pid}']"):
-                assert pg.locator(selector).count() == 1, selector
+                expect(pg.locator(selector), str(selector)).to_have_count(1)
 
             # End their sessions.
             details = pg.locator(f"[data-person-details='{pid}']")
             end = details.locator("[data-person-end-sessions]")
-            assert end.get_attribute("aria-label") == _t("settings.people_end_sessions_of", lang, name=NAME)
+            expect(end).to_have_attribute("aria-label", _t("settings.people_end_sessions_of", lang, name=NAME))
             end.click()
             dialog = pg.locator(".modal-content, [role='dialog']").filter(
                 has_text=_t("settings.people_end_sessions_confirm", lang)).first

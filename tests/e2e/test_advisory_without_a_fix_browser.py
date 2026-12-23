@@ -20,6 +20,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -55,9 +56,11 @@ def test_an_advisory_with_no_fix_says_so_on_both_pages(language: str, monkeypatc
                 page.wait_for_function("() => location.pathname === '/dashboard'", timeout=20000)
                 row = page.locator("#problems-list li", has_text="PYSEC-2026-0001")
                 row.wait_for(timeout=20000)
-                text = row.inner_text()
-                assert NO_FIX[language] in text and VERSION in text and "chromadb, langsmith" in text, text
-                assert "version that fixes it" not in text and "الإصدار الذي يصلحها" not in text, text
+                expect(row).to_contain_text(NO_FIX[language], use_inner_text=True)
+                expect(row).to_contain_text(VERSION, use_inner_text=True)
+                expect(row).to_contain_text("chromadb, langsmith", use_inner_text=True)
+                expect(row).not_to_contain_text("version that fixes it", use_inner_text=True)
+                expect(row).not_to_contain_text("الإصدار الذي يصلحها", use_inner_text=True)
 
                 open_settings(page, "account")
                 page.wait_for_function("location.pathname === '/settings'", timeout=20000)
@@ -66,12 +69,13 @@ def test_an_advisory_with_no_fix_says_so_on_both_pages(language: str, monkeypatc
                 section.wait_for(state="visible", timeout=30000)
                 details = section.locator("details.technical-reference", has_text="PYSEC-2026-0001")
                 details.locator("bdi").wait_for(state="hidden", timeout=5000)
-                assert NO_FIX[language] in section.inner_text()
+                expect(section).to_contain_text(NO_FIX[language], use_inner_text=True)
                 details.locator("summary").click()
                 details.locator("bdi").wait_for()
-                listed = section.inner_text()
-                assert "PYSEC-2026-0001" in listed and f"pytest {VERSION}" in listed, listed
-                assert NO_FIX[language] in listed and "chromadb, langsmith" in listed, listed
+                expect(section).to_contain_text("PYSEC-2026-0001", use_inner_text=True)
+                expect(section).to_contain_text(f"pytest {VERSION}", use_inner_text=True)
+                expect(section).to_contain_text(NO_FIX[language], use_inner_text=True)
+                expect(section).to_contain_text("chromadb, langsmith", use_inner_text=True)
                 if language == "ar":
                     assert page.evaluate("document.documentElement.dir") == "rtl"
                 assert errors == [], errors

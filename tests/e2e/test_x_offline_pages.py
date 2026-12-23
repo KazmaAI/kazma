@@ -10,6 +10,8 @@ from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
 from kazma_ui.i18n import TRANSLATIONS, t
 from playwright.sync_api import sync_playwright
 
+from tests.e2e._waits import expect, stays_absent, stays_hidden
+
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 UI = Path(__file__).resolve().parents[2] / "kazma-ui" / "kazma_ui"
 
@@ -125,20 +127,18 @@ def test_nothing_is_called_empty_before_its_read_or_after_a_failed_one():
             }
             account = page.locator("#xs-post-counts").get_by_text(t("x_studio.verify_account", language), exact=True)
 
-            def seen():
-                found = []
+            def each_claim(check):
                 for tab, claim in claims.items():
                     page.locator("#xs-tab-" + tab).click()
                     page.locator("#xs-panel-" + tab).wait_for()
-                    page.wait_for_timeout(60)  # a shown line is drawn a frame later
-                    found += [tab] if claim.is_visible() else []
-                    found += ["account"] if tab == "insights" and account.is_visible() else []
-                return found
+                    check(claim, f"{language}: {tab}")
+                    if tab == "insights":
+                        check(account, f"{language}: account")
 
-            assert seen() == [], language
+            each_claim(stays_hidden)
             page.evaluate("window.reads = 'failing'")
             page.locator("#xs-panel-insights [role=alert]").filter(has_text="Store busy").first.wait_for(state="attached")
-            assert seen() == [], language
+            each_claim(stays_hidden)
             # Each failed read is named in words.
             page.wait_for_function("Alpine.$data(document.querySelector('.xs-wrap')).loadStates.queue.error")
             page.locator("#xs-tab-studio").click()
@@ -150,7 +150,7 @@ def test_nothing_is_called_empty_before_its_read_or_after_a_failed_one():
                 await Alpine.$data(document.querySelector('.xs-wrap')).init();
                 await Alpine.$data(document.querySelector('.xd-workspace')).load();
             }""")
-            assert seen() == ["today", "calendar", "insights", "account", "conversations", "datasets"], language
+            each_claim(lambda claim, name: expect(claim, name).to_be_visible())
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             assert not errors and not page.evaluate("writes")
             page.context.close()
@@ -162,11 +162,13 @@ def test_nothing_is_called_empty_before_its_read_or_after_a_failed_one():
             page.evaluate(f"() => {{ window.reading = {vm}.loadXStatus(); }}")
             none = [page.locator(".xr-sheet > .settings-group > div > .card-nested").get_by_text(t("settings.x_not_configured", language), exact=True),
                     page.locator("#xr-api-section").get_by_text("0 / 0", exact=True)]
-            assert not any(claim.is_visible() for claim in none)
+            for claim in none:
+                stays_hidden(claim)
             page.evaluate("window.reads = 'failing'; reading")
             failed = page.get_by_role("alert").filter(has_text=t("settings.xt.status_error", language))
             failed.nth(1).wait_for()
-            assert not any(claim.is_visible() for claim in none)
+            for claim in none:
+                stays_hidden(claim)
             page.evaluate("window.reads = 'answering'")
             failed.first.get_by_role("button").click()
             for claim in none:
@@ -189,16 +191,16 @@ def test_the_threads_view_says_a_failed_save_as_studio_does():
             page.locator("#xs-tab-studio").click()
             page.locator("#xs-tab-threads").click()
             panel = page.locator("#xs-panel-threads")
-            assert not panel.get_by_role("alert").count() or not panel.get_by_role("alert").first.is_visible()
+            stays_hidden(panel.get_by_role("alert"))
             page.locator("#xs-thread-0").fill("First منشور")
             panel.get_by_text(t("x_studio.composer_not_saved", language), exact=True).wait_for()
             refused = panel.get_by_role("alert").filter(has_text="Store busy")
             refused.wait_for()
-            assert page.locator("#xs-thread-0").input_value() == "First منشور"
+            expect(page.locator("#xs-thread-0")).to_have_value("First منشور")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             refused.get_by_role("button", name=t("x_studio.reload_saved_composer", language), exact=True).click()
             refused.wait_for(state="hidden")
-            assert page.locator("#xs-thread-0").input_value() == ""
+            expect(page.locator("#xs-thread-0")).to_have_value("")
             assert not errors
             page.context.close()
 
@@ -225,7 +227,7 @@ def test_history_cleanup_has_a_separate_exact_confirmation():
             page.locator("#xs-level").wait_for()
             page.locator("#xs-group-retention_group summary").click()
             select = page.locator("#xs-history-days")
-            assert select.input_value() == "0"
+            expect(select).to_have_value("0")
             select.select_option("90")
             save = page.get_by_role("button", name=t("x_studio.apply_controls", language), exact=True)
             save.click()
@@ -265,7 +267,7 @@ def test_metrics_require_a_click_and_distinguish_missing_counts_from_zero():
             panel.get_by_role("button").click()
             panel.get_by_text("1/2", exact=True).wait_for()
             assert page.evaluate("writes") == [{"expected_account_id": "123"}]
-            assert panel.locator(".xs-actions bdi").all_text_contents() == ["102", "0", "—", "—", "—", "—"]
+            expect(panel.locator(".xs-actions bdi")).to_have_text(["102", "0", "—", "—", "—", "—"])
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             assert not errors
             page.context.close()
@@ -304,10 +306,10 @@ def test_job_switch_preserves_limits_and_cannot_activate_auto_on_save():
             active.select_option("support")
             limit.select_option("qualified")
             active.select_option("brand")
-            assert limit.input_value() == "draft"
+            expect(limit).to_have_value("draft")
             active.select_option("support")
-            assert limit.input_value() == "qualified"
-            assert page.locator('#xr-mode input[value="auto"]').is_disabled()
+            expect(limit).to_have_value("qualified")
+            expect(page.locator('#xr-mode input[value="auto"]')).to_be_disabled()
             save = page.locator('button[\\@click="saveXReply()"]')
             save.click()
             page.wait_for_function("review.length === 1 && !vm.xReplySaving")
@@ -319,7 +321,8 @@ def test_job_switch_preserves_limits_and_cannot_activate_auto_on_save():
             assert body["job_review"]["limits"]["support"] == "qualified"
             assert body["job_review"]["limits"]["brand"] == "draft"
             page.evaluate("vm.loadXReply()")
-            assert active.input_value() == "support" and limit.input_value() == "qualified"
+            expect(active).to_have_value("support")
+            expect(limit).to_have_value("qualified")
             assert not page.evaluate("vm.xReplyHasChanges()")
             assert not errors
             page.context.close()
@@ -349,12 +352,12 @@ def test_a_failed_library_read_is_said_and_retried_in_place():
             }""")
             notice = page.get_by_role("alert").filter(has_text=t("settings.xt.libraries_error", language))
             notice.wait_for()
-            assert not page.get_by_text(t("settings.xt.no_libraries", language), exact=True).is_visible()  # never shown
+            stays_hidden(page.get_by_text(t("settings.xt.no_libraries", language), exact=True))
             assert page.evaluate("vm.xReply.subjects[0].libraries.join()") == "approved"
             page.evaluate("window.up = true")
             notice.get_by_role("button", name=t("common.retry", language), exact=True).click()
             notice.wait_for(state="hidden")
-            assert page.locator('input[type="checkbox"][value="approved"]').is_checked()
+            expect(page.locator('input[type="checkbox"][value="approved"]')).to_be_checked()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             assert not errors and not page.evaluate("writes")
             page.context.close()
@@ -447,7 +450,7 @@ def test_source_picker_reviews_the_exact_order_and_sends_only_identifiers():
             for index in range(2):
                 item = page.locator("#xs-sources details").nth(index)
                 item.locator("summary").click()
-                assert item.locator(".passage").text_content() == f"Local text {index}"
+                expect(item.locator(".passage")).to_have_text(f"Local text {index}")
                 item.get_by_role("button").click()
             page.locator('#xs-sources input[type="date"]:visible').fill("2030-01-01")
             page.get_by_role("button", name=t("x_studio.higher_priority", language), exact=True).last.click()
@@ -487,7 +490,7 @@ def test_editorial_review_shows_real_denominators_and_no_preselected_scores():
             }""")
             page.locator(".xd-workspace summary").filter(has_text=t("x_dataset.grade_title", language)).click()
             page.locator(".xd-workspace").get_by_text("0/1", exact=True).first.wait_for()
-            assert page.locator("#xd-grade-facts").input_value() == ""
+            expect(page.locator("#xd-grade-facts")).to_have_value("")
             page.locator("#xd-grade-facts").select_option("na")
             page.locator(".xd-editor button[type=submit]").click()
             page.get_by_text(t("x_dataset.grade_missing", language), exact=True).first.wait_for()
@@ -517,11 +520,11 @@ def test_compare_tuning_runs_without_a_model_or_installation():
                 };
             }""")
             page.locator(".xd-workspace summary").click()
-            assert page.locator("#xd-compare option").count() == 2
+            expect(page.locator("#xd-compare option")).to_have_count(2)
             page.locator("#xd-compare").select_option("b")
             page.locator("#xd-compare-start").click()
             page.locator("#xd-change-count").wait_for()
-            assert page.locator("#xd-change-count").text_content() == "1"
+            expect(page.locator("#xd-change-count")).to_have_text("1")
             page.get_by_text(t("x_dataset.compare_new_hold", language), exact=True).wait_for()
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             assert not errors and not page.evaluate("writes")
@@ -578,7 +581,7 @@ def test_campaign_confirmation_and_partial_recovery_offline():
             page.evaluate("window.kazmaConfirm = async () => true")
             page.locator(".xs-book-slot").first.click()
             page.locator(".xs-campaign-slot .badge").wait_for()
-            assert page.locator(".xs-book-slot").count() == 1
+            expect(page.locator(".xs-book-slot")).to_have_count(1)
             assert len(page.evaluate("requests")) == 1
             assert not errors and not page.evaluate("writes")
             page.context.close()
@@ -596,16 +599,16 @@ def test_operator_navigation_and_guided_setup_offline():
                 page.locator("#xs-tab-" + tab).click()
                 page.locator("#xs-panel-" + tab).wait_for()
                 assert not errors
-                assert page.locator('[role="tabpanel"]:visible').count() == 1
-                assert page.locator("#xs-panel-" + tab).is_visible()
+                expect(page.locator('[role="tabpanel"]:visible')).to_have_count(1)
+                expect(page.locator("#xs-panel-" + tab)).to_be_visible()
                 if tab == "conversations":
                     issue = page.locator(".xs-conv .xi-deny")
                     issue.click()
                     page.locator(".xi-issues").get_by_text(t("x_studio.issue_language", language)).wait_for()
                     approve = page.locator(".xs-conv .btn-primary")
-                    assert approve.is_disabled()
+                    expect(approve).to_be_disabled()
                     issue.click()
-                    assert approve.is_enabled()
+                    expect(approve).to_be_enabled()
                     page.locator(".xs-conv .xi-more").click()
                     page.locator(".xs-conv").get_by_text(t("x_studio.archive", language), exact=True).wait_for()
                     page.keyboard.press("Escape")
@@ -613,7 +616,7 @@ def test_operator_navigation_and_guided_setup_offline():
                     page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (language, width, theme, tab)
             page.keyboard.press("Home")
-            assert page.locator("#xs-tab-today").evaluate("el => el === document.activeElement")
+            expect(page.locator("#xs-tab-today")).to_be_focused()
             page.locator("#xs-tab-settings").click()
             page.locator(".xr-list [data-section=publishing]").click()
             page.locator("#xs-level").wait_for()
@@ -644,7 +647,7 @@ def test_operator_navigation_and_guided_setup_offline():
                 if step == "voice":
                     page.locator(target).fill("رد بالفصحى، اختصر" if language == "ar" else "Reply in formal Arabic, keep it short")
                     page.get_by_role("button", name=t("settings.xt.voice_review", language), exact=True).click()
-                    assert page.locator("#xr-style-global-dialect").input_value() == "الفصحى"
+                    expect(page.locator("#xr-style-global-dialect")).to_have_value("الفصحى")
                 for theme in ("light", "dark"):
                     page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (language, width, theme, step)
@@ -697,11 +700,12 @@ def test_the_card_shows_the_words_asks_and_sends_one_request(language, width):
         card = inbox.locator(".xs-conv").first
         notice = card.locator(".notice")
         notice.get_by_text("stop the clock").wait_for()
-        assert t("x_studio.opt_out_title", language).replace("{who}", "sam") in notice.inner_text()
+        expect(notice).to_contain_text(t("x_studio.opt_out_title", language).replace("{who}", "sam"),
+            use_inner_text=True)
         lift = notice.get_by_role("button", name=t("x_studio.opt_out_lift", language))
-        assert lift.is_disabled()  # a reason first
+        expect(lift).to_be_disabled()  # a reason first
         notice.locator("select").select_option("misread")
-        assert lift.is_enabled()
+        expect(lift).to_be_enabled()
         lift.click()
         page.wait_for_function("window.sent.length === 1")
         assert page.evaluate("window.sent") == [["/api/x/reply/opt-out/lift",
@@ -710,8 +714,9 @@ def test_the_card_shows_the_words_asks_and_sends_one_request(language, width):
         assert "sam" in asked["title"] and "stop the clock" in asked["message"] and asked["danger"] is True
         assert t("x_studio.opt_out_warning", language) in asked["message"]
         lifted = inbox.locator(".xs-conv").nth(1)
-        assert t("x_studio.opt_out_why_asked_again", language) in lifted.inner_text() and "rana" in lifted.inner_text()
-        assert lifted.get_by_role("button", name=t("x_studio.opt_out_lift", language)).count() == 0
+        expect(lifted).to_contain_text(t("x_studio.opt_out_why_asked_again", language), use_inner_text=True)
+        expect(lifted).to_contain_text("rana", use_inner_text=True)
+        stays_absent(lifted.get_by_role("button", name=t("x_studio.opt_out_lift", language)))
         # Reading stopped: it says so, and one press reads the rest.
         inbox.get_by_text(t("x_studio.reading_stopped", language)).wait_for()
         inbox.get_by_role("button", name=t("x_studio.read_rest", language)).click()
@@ -729,7 +734,7 @@ def test_control_someone_who_may_not_lift_sees_it_and_has_no_button():
         page.locator("#xs-tab-conversations").click()
         notice = page.locator("#xs-panel-conversations .xs-conv").first.locator(".notice")
         notice.get_by_text("stop the clock").wait_for()
-        assert not notice.get_by_role("button", name=t("x_studio.opt_out_lift", "en")).is_visible()  # never shown
+        stays_hidden(notice.get_by_role("button", name=t("x_studio.opt_out_lift", "en")))
         assert errors == []
 
 
@@ -787,9 +792,9 @@ def test_auto_says_why_it_is_greyed_and_a_refused_save_reads_in_words():
             why = page.locator("#xr-auto-why")
             # In the guided setup: greyed, and the reason beside it.
             why.wait_for()
-            assert auto.is_disabled()
-            assert why.locator("span").text_content() == t("settings.xt.auto_block.setup", language)
-            assert why.get_by_role("button", name=t("settings.xt.advanced_form", language), exact=True).is_visible()
+            expect(auto).to_be_disabled()
+            expect(why.locator("span")).to_have_text(t("settings.xt.auto_block.setup", language))
+            expect(why.get_by_role("button", name=t("settings.xt.advanced_form", language), exact=True)).to_be_visible()
             page.locator("#xr-older").evaluate("e => { e.open = true; }")
             assert why.evaluate("""e => e.querySelector('span').getBoundingClientRect().bottom <=
                 Array.from(e.querySelectorAll('button')).find(b => b.offsetWidth).getBoundingClientRect().top""")
@@ -798,13 +803,13 @@ def test_auto_says_why_it_is_greyed_and_a_refused_save_reads_in_words():
             # All settings: auto can be chosen; what the saved auto does is said.
             page.evaluate("vm.xSetupStep = ''; vm.xSection = 'mode'")
             why.wait_for(state="hidden")
-            assert not auto.is_disabled()
+            expect(auto).to_be_enabled()
             held = page.locator("#xr-auto-held")
             held.wait_for()
-            assert t("settings.xt.auto_saved_held", language) in held.text_content()
-            assert t("settings.xt.hold.evaluation_missing", language) in held.text_content()
+            expect(held).to_contain_text(t("settings.xt.auto_saved_held", language))
+            expect(held).to_contain_text(t("settings.xt.hold.evaluation_missing", language))
             link = held.get_by_role("link", name=t("settings.xt.qualification_link", language), exact=True)
-            assert link.get_attribute("href") == "/x?tab=datasets"
+            expect(link).to_have_attribute("href", "/x?tab=datasets")
             # Choosing a job greys auto until the change is saved, and says so.
             page.locator(".xr-list > button[aria-expanded=true]").click()
             page.locator(".xr-list > button").nth(4).click()
@@ -812,8 +817,8 @@ def test_auto_says_why_it_is_greyed_and_a_refused_save_reads_in_words():
             page.locator(".xr-list > button[aria-expanded=true]").click()
             page.locator(".xr-list > button").nth(0).click()
             why.wait_for()
-            assert auto.is_disabled()
-            assert why.locator("span").text_content() == t("settings.xt.auto_block.job_changed", language)
+            expect(auto).to_be_disabled()
+            expect(why.locator("span")).to_have_text(t("settings.xt.auto_block.job_changed", language))
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
 
             # A refused save reads as words in the page's language.
@@ -826,23 +831,22 @@ def test_auto_says_why_it_is_greyed_and_a_refused_save_reads_in_words():
             page.evaluate("vm.xReply.trigger = '#ask'")
             page.locator('button[\\@click="saveXReply()"]').click()
             page.wait_for_function("window.saves === 1 && !vm.xReplySaving")
-            lines = page.locator("#xr-problems li").all_text_contents()
             note = words("common.answer.field_path", language,
                          parent=words("common.answer.field_item", language,
                                       field=t("common.answer.field.editorial_review.notes", language), n="1"),
                          field=t("common.answer.field.editorial_review.notes.day", language))
-            assert lines == [
+            expect(page.locator("#xr-problems li")).to_have_text([
                 words("common.answer.field_problem", language, field=t("common.answer.field.job_review.active", language),
                       problem=t("common.answer.problem.literal_error", language)),
                 words("common.answer.field_problem", language, field=note,
                       problem=t("common.answer.problem.string_pattern_mismatch", language)),
-            ], lines
-            assert "[object" not in page.locator("body").inner_text()
+            ])
+            expect(page.locator("body")).not_to_contain_text("[object", use_inner_text=True)
             # From a tab opened before an update: it says to reload, first.
             page.evaluate("window.KazmaBuildWatch = {outdated: async () => true}")
             page.locator('button[\\@click="saveXReply()"]').click()
             page.wait_for_function("window.saves === 2 && !vm.xReplySaving")
-            assert page.locator("#xr-problems li").first.text_content() == t("common.outdated_page", language)
+            expect(page.locator("#xr-problems li").first).to_have_text(t("common.outdated_page", language))
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             assert not errors
             page.context.close()

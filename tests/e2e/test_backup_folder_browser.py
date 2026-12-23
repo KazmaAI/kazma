@@ -24,6 +24,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -65,7 +66,7 @@ def _choose_with_the_picker(page, parent: Path, name: str) -> None:
         timeout=10000)
     page.locator("#backup-folder-use").click()
     picker.wait_for(state="hidden", timeout=10000)
-    assert page.locator("#backup-folder-path").input_value() == str(parent / name)
+    expect(page.locator("#backup-folder-path")).to_have_value(str(parent / name))
 
 
 def _save_and_test(page, *, ready_words: str, test_words: str) -> None:
@@ -98,7 +99,7 @@ def test_the_backup_folder_in_a_browser(tmp_path) -> None:
                 pg = browser.new_context(viewport={"width": 1366, "height": 900}, locale="en-US").new_page()
                 pg.on("pageerror", lambda exc: errors.append(str(exc)))
                 _open_backup(pg, h.base, "Backup")
-                assert "Off" in pg.locator("#backup-folder-state").inner_text()
+                expect(pg.locator("#backup-folder-state")).to_contain_text("Off", use_inner_text=True)
 
                 # Switched on with no folder: refused in the page's words.
                 _switch_on(pg)
@@ -124,7 +125,7 @@ def test_the_backup_folder_in_a_browser(tmp_path) -> None:
                 ar.on("pageerror", lambda exc: errors.append(str(exc)))
                 _open_backup(ar, h.base, "النسخ الاحتياطي")
                 assert ar.evaluate("document.documentElement.dir") == "rtl"
-                assert ar.locator("#backup-folder h3").inner_text() == "نسخة على قرص آخر"
+                expect(ar.locator("#backup-folder h3")).to_have_text("نسخة على قرص آخر", use_inner_text=True)
                 _choose_with_the_picker(ar, drive, "KazmaBackups")
                 _save_and_test(ar, ready_words="تنشئ النسخة الاحتياطية التالية", test_words="تستطيع كاظمه الكتابة فيه")
                 _shot(ar, "ar-ready")

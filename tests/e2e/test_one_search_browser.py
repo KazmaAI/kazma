@@ -27,6 +27,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -110,8 +111,8 @@ def test_the_header_search_narrows_the_sessions_list(harness: Harness, lang: str
             box.fill(f"alpha plan {tag}")
             page.wait_for_function("() => !document.getElementById('session-filter').hidden", timeout=10000)
             narrowed = [t for t in _titles(page) if tag in t]
-            chip_text = chip.locator(".session-filter-text").inner_text()
-            chip_name = chip.get_attribute("aria-label")
+            expect(chip.locator(".session-filter-text")).to_have_text(f"alpha plan {tag}", use_inner_text=True)
+            expect(chip).to_have_attribute("aria-label", _CLEAR[lang])
             page.keyboard.press("Escape")
             page.wait_for_timeout(300)
             kept = [t for t in _titles(page) if tag in t]
@@ -128,8 +129,6 @@ def test_the_header_search_narrows_the_sessions_list(harness: Harness, lang: str
     assert removed == [False, False]
     assert sorted(before) == sorted([f"Alpha plan {tag}", f"Beta notes {tag}"])
     assert narrowed == [f"Alpha plan {tag}"]
-    assert chip_text == f"alpha plan {tag}"
-    assert chip_name == _CLEAR[lang]
     assert kept == narrowed
     assert sorted(cleared) == sorted(before)
 
@@ -143,7 +142,7 @@ def test_a_phone_has_the_one_new_chat(harness: Harness, lang: str) -> None:
         browser, page, errors = _open(p, harness, lang, sid, phone=True)
         try:
             new_chat = page.locator(".header-new-chat")
-            visible = new_chat.is_visible()
+            expect(new_chat).to_be_visible()
             _SHOTS.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(_SHOTS / f"phone-{lang}.png"))
             new_chat.click()
@@ -151,4 +150,3 @@ def test_a_phone_has_the_one_new_chat(harness: Harness, lang: str) -> None:
         finally:
             browser.close()
     assert errors == []
-    assert visible

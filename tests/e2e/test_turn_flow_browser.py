@@ -23,6 +23,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, Script, Step, unified_turn_server
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -287,9 +288,9 @@ def test_pending_answer_paint_cannot_overwrite_narration(harness: Harness, lang:
                 [first, partial],
             )
             paragraphs = page.locator(".message-assistant .turn-narration")
-            assert paragraphs.all_text_contents() == [first, partial]
+            expect(paragraphs).to_have_text([first, partial])
             page.clock.run_for(150)  # Fire the queued live paint before another token can repair it.
-            assert paragraphs.all_text_contents() == [first, partial]
+            expect(paragraphs).to_have_text([first, partial])
         finally:
             browser.close()
 

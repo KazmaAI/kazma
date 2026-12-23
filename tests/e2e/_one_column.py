@@ -4,6 +4,7 @@ import pytest
 from playwright.sync_api import sync_playwright
 
 from tests.e2e._unified_turn_harness import unified_turn_server
+from tests.e2e._waits import expect, stays_absent
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -18,8 +19,8 @@ def test_settings_list(lang):
         page.goto(h.base + "/chat", wait_until="domcontentloaded")
         page.wait_for_function("() => !!document.querySelector('.sidebar')?._x_dataStack")
         tabs = page.locator(".shell-views [role=tab]")
-        assert tabs.count() == 3
-        assert not page.locator('.nav-links [href="/settings"]').count()
+        expect(tabs).to_have_count(3)
+        stays_absent(page.locator('.nav-links [href="/settings"]'))
         tabs.nth(2).click()
         assert page.url.endswith("/chat")
         finder = page.locator("#find-setting")
@@ -35,10 +36,10 @@ def test_settings_list(lang):
         appearance.click()
         page.wait_for_url("**/settings?tab=appearance")
         page.locator("#settings-root").wait_for()
-        assert not page.locator("#settings-root nav.settings-nav, #settings-nav-select").count()
+        stays_absent(page.locator("#settings-root nav.settings-nav, #settings-nav-select"))
         page.reload(wait_until="domcontentloaded")
         page.locator(".shell-views [aria-selected=true][data-view=settings]").wait_for()
-        assert group.get_attribute("aria-expanded") == "false"
+        expect(group).to_have_attribute("aria-expanded", "false")
         page.locator("#settings-tab-x").click()
         page.wait_for_url("**/x?tab=settings")
         page.locator(".xr-list").wait_for()
@@ -91,7 +92,8 @@ def test_keyboard_history_and_small_menu(lang):
         settings = page.locator("#view-settings")
         page.wait_for_function("() => !!document.querySelector('.sidebar')?._x_dataStack")
         chats.press("ArrowRight" if lang == "en" else "ArrowLeft")
-        assert settings.evaluate("el => document.activeElement === el && el.ariaSelected === 'true'")
+        expect(settings).to_be_focused()
+        expect(settings).to_have_attribute("aria-selected", "true")
         assert page.url.endswith("/chat")
         page.evaluate("document.documentElement.style.fontSize='200%'; document.documentElement.style.setProperty('--col-shell-sidebar','200px')")
         assert page.locator(".shell-views button").evaluate_all("buttons => buttons.every(b => b.scrollWidth <= b.clientWidth && b.ariaLabel)")
@@ -137,7 +139,7 @@ def test_one_navigation_column_on_every_page():
             assert response.ok, (path, response.status)
             if path not in ("/login", "/invite", "/second-factor"):
                 page.wait_for_function("() => !!document.querySelector('.sidebar')?._x_dataStack", timeout=15000)
-                assert page.locator(".sidebar").count() == 1
+                expect(page.locator(".sidebar")).to_have_count(1)
             assert single_menu(page), path
         page.goto(h.base + "/settings?tab=appearance", wait_until="load")
         page.locator(".settings-nav").wait_for()

@@ -80,7 +80,7 @@ def _walk(lang: str) -> list[str]:
             theme = "light" if pg.locator("html").get_attribute("data-theme") == "dark" else "dark"
             pg.locator(f'[data-theme-choice="{theme}"]').click()
             pg.wait_for_function("t => document.documentElement.dataset.theme === t", arg=theme)
-            assert pg.evaluate("localStorage.getItem('kazma-theme')") == theme
+            pg.wait_for_function("t => localStorage.getItem('kazma-theme') === t", arg=theme)
         finally:
             browser.close()
             scope.set_enforced(False)

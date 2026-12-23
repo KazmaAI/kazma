@@ -17,6 +17,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect, stays_absent  # noqa: E402
 
 TOAST = ".toast-container .toast"
 
@@ -62,7 +63,7 @@ def test_a_tab_hears_of_a_newer_build_and_refresh_loads_it(lang, message, button
 
             # Control: the server runs the build that rendered the page.
             assert pg.evaluate("() => window.KazmaBuildWatch.check()") is False
-            assert pg.locator(TOAST).count() == 0
+            stays_absent(pg.locator(TOAST))
 
             # A deploy: the server now reports another build. The watcher is
             # the shell's, so it still answers after a sidebar navigation.
@@ -71,13 +72,13 @@ def test_a_tab_hears_of_a_newer_build_and_refresh_loads_it(lang, message, button
             assert pg.evaluate("() => window.KazmaBuildWatch.check()") is True
             toast = pg.locator(TOAST)
             toast.wait_for(state="visible", timeout=10000)
-            assert toast.count() == 1
-            assert message in toast.inner_text()
+            expect(toast).to_have_count(1)
+            expect(toast).to_contain_text(message, use_inner_text=True)
             refresh = toast.locator(".toast-action")
-            assert refresh.inner_text().strip() == button
+            expect(refresh).to_have_text(button, use_inner_text=True)
             # Once per tab.
             assert pg.evaluate("() => window.KazmaBuildWatch.check()") is False
-            assert pg.locator(TOAST).count() == 1
+            expect(pg.locator(TOAST)).to_have_count(1)
 
             # Refresh loads the page again.
             pg.evaluate("() => { window.__beforeRefresh = true; }")

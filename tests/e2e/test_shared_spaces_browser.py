@@ -19,6 +19,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect, stays_hidden  # noqa: E402
 from tests.e2e.test_people_page_browser import _settings_loaded, _t  # noqa: E402
 
 
@@ -67,11 +68,12 @@ def test_the_admin_makes_both_kinds_of_shared_space(lang, tmp_path):
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             group = pg.locator("#people-shared-spaces")
             group.wait_for(state="visible", timeout=20000)
-            assert group.inner_text().count(_t("settings.people_spaces_none", lang)) == 1
+            eventually(group, lambda at: at.inner_text(),
+                lambda said: said.count(_t("settings.people_spaces_none", lang)) == 1)
 
             # A plain shared space: the default kind.
-            assert pg.locator("#people-space-kind-plain").is_checked()
-            assert not pg.locator("#people-space-folder").is_visible()  # never shown
+            expect(pg.locator("#people-space-kind-plain")).to_be_checked()
+            stays_hidden(pg.locator("#people-space-folder"))
             pg.fill("#people-space-name", "Family")
             pg.click("#people-space-create")
             spaces = _created(pg, 0)
@@ -79,7 +81,7 @@ def test_the_admin_makes_both_kinds_of_shared_space(lang, tmp_path):
             assert plain["kind"] == "sandboxed" and len(plain["members"]) == 1
             row = pg.locator(f"#people-shared-spaces [data-shared-space='{plain['id']}']")
             row.wait_for(state="visible", timeout=20000)
-            assert _t("settings.people_space_kind_plain", lang) in row.inner_text()
+            expect(row).to_contain_text(_t("settings.people_space_kind_plain", lang), use_inner_text=True)
 
             # A folder of Kazma's own is refused, said in the page's language.
             pg.check("#people-space-kind-project")
@@ -100,9 +102,8 @@ def test_the_admin_makes_both_kinds_of_shared_space(lang, tmp_path):
             assert dev["kind"] == "host" and os.path.samefile(dev["project_folder"], folder)
             row = pg.locator(f"#people-shared-spaces [data-shared-space='{dev['id']}']")
             row.wait_for(state="visible", timeout=20000)
-            text = row.inner_text()
-            assert _t("settings.people_space_kind_project", lang) in text
-            assert str(folder.resolve()) in text
+            expect(row).to_contain_text(_t("settings.people_space_kind_project", lang), use_inner_text=True)
+            expect(row).to_contain_text(str(folder.resolve()), use_inner_text=True)
         finally:
             browser.close()
             scope.set_enforced(False)
@@ -142,17 +143,18 @@ def test_turning_development_on_for_someone_says_what_it_means(lang):
             _settings_loaded(pg)
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             means = plain(_t("settings.people_development_means", lang))
-            assert means in plain(pg.locator("#people-development-means").inner_text())
+            eventually(pg.locator("#people-development-means"), lambda at: at.inner_text(),
+                lambda said: means in plain(said))
             box = pg.locator(f"[data-person-features='{pid}'] input[data-feature='development']")
             box.wait_for(state="visible", timeout=20000)
-            assert not box.is_checked()
+            expect(box).not_to_be_checked()
 
             dialog = pg.locator(".modal", has=pg.locator("#modal-title"))
             box.click()
             pg.locator("#modal-title").wait_for(state="visible", timeout=10000)
-            assert plain(pg.locator("#modal-title").inner_text()) == plain(
-                _t("settings.people_development_title", lang, name="coder"))
-            assert means in plain(dialog.inner_text())
+            eventually(pg.locator("#modal-title"), lambda at: at.inner_text(),
+                lambda said: plain(said) == plain(_t("settings.people_development_title", lang, name="coder")))
+            eventually(dialog, lambda at: at.inner_text(), lambda said: means in plain(said))
             _modal_action(pg, _t("common.cancel", lang))
             pg.wait_for_function(
                 "(id) => !document.querySelector(\"[data-person-features='\" + id + \"'] input[data-feature='development']\").checked",
@@ -221,12 +223,13 @@ def test_the_header_says_which_space_and_opens_a_private_chat(lang):
             kind = page.locator("#space-kind")
             page.wait_for_function("() => !!document.querySelector('#space-kind').dataset.kind && !!window.kazmaSpace.spaces.length")
             kind.wait_for(state="visible", timeout=20000)
-            assert kind.inner_text().strip() == _t("spaces.kind_shared", lang)
-            assert page.locator("#space-switcher").is_visible()  # two spaces: the switcher names it
+            expect(kind).to_have_text(_t("spaces.kind_shared", lang), use_inner_text=True)
+            expect(page.locator("#space-switcher")).to_be_visible()  # two spaces: the switcher names it
             page.locator("#space-switcher").click()
             private = page.locator("#new-private-chat")
             private.wait_for()
-            assert private.is_visible() and private.inner_text().strip() == _t("spaces.new_private_chat", lang)
+            expect(private).to_be_visible()
+            expect(private).to_have_text(_t("spaces.new_private_chat", lang), use_inner_text=True)
 
             with page.expect_navigation():
                 private.click()
@@ -236,11 +239,11 @@ def test_the_header_says_which_space_and_opens_a_private_chat(lang):
             assert page.evaluate("() => location.pathname") == "/chat"
             page.wait_for_function("() => !!document.querySelector('#space-kind').dataset.kind && !!window.kazmaSpace.spaces.length")
             kind.wait_for(state="visible", timeout=20000)
-            assert kind.inner_text().strip() == _t("spaces.kind_personal", lang)
+            expect(kind).to_have_text(_t("spaces.kind_personal", lang), use_inner_text=True)
             page.locator("#space-switcher").click()
-            assert page.locator("#new-private-chat").get_attribute("hidden") is not None
+            expect(page.locator("#new-private-chat")).to_have_attribute("hidden")
             page.keyboard.press("Escape")
-            assert not page.locator("#new-private-chat").is_visible()  # never shown
+            stays_hidden(page.locator("#new-private-chat"))
 
             # A message there is a chat of the person's own space, recorded
             # there; the shared space does not hold it.

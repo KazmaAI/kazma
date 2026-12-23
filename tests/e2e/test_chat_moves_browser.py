@@ -26,11 +26,18 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect, stays_absent  # noqa: E402
 from tests.e2e.test_people_page_browser import _modal_action, _soft_nav, _t  # noqa: E402
 
 
 def _plain(text: str) -> str:
     return " ".join(text.replace("\u2068", "").replace("\u2069", "").split())
+
+
+def _says_all(dialog, lang: str, *keys: str) -> None:
+    """Every one of *keys*' words is in the dialog."""
+    words = [_plain(_t(key, lang)) for key in keys]
+    eventually(dialog, lambda at: _plain(at.inner_text()), lambda said: all(word in said for word in words), str(words))
 
 
 def _chat(space: str, account: str) -> tuple[str, str]:
@@ -116,17 +123,14 @@ def test_share_and_take_out_a_chat_from_the_chat_list(lang):
             menu = _open_menu(pg, session_id)
             share = menu.locator(f'[data-menu-action="move"][data-menu-to="{family}"]')
             share.wait_for(state="visible", timeout=20000)
-            assert _plain(share.inner_text()) == _plain(_t("chat.move_share_with", lang, name="Family"))
-            assert menu.locator('[data-menu-takeout="1"]').count() == 0, "nothing to take out of one's own space"
+            eventually(share, lambda at: at.inner_text(),
+                lambda said: _plain(said) == _plain(_t("chat.move_share_with", lang, name="Family")))
+            stays_absent(menu.locator('[data-menu-takeout="1"]'), "nothing to take out of one's own space")
             share.click()
             pg.locator("#modal-title").wait_for(state="visible", timeout=10000)
             dialog = pg.locator(".modal", has=pg.locator("#modal-title"))
-            said = _plain(dialog.inner_text())
-            assert _plain(_t("chat.move_share_title", lang)) in said
-            assert _plain(_t("chat.move_size.one", lang)) in said, said
-            assert _plain(_t("chat.move_share_body", lang)) in said
-            assert _plain(_t("chat.move_memory_note", lang)) in said
-            assert _plain(_t("chat.move_share_note", lang)) in said
+            _says_all(dialog, lang, "chat.move_share_title", "chat.move_size.one", "chat.move_share_body",
+                      "chat.move_memory_note", "chat.move_share_note")
             with pg.expect_response(lambda r: r.url.endswith("/move") and r.request.method == "POST") as answer:
                 _modal_action(pg, _t("chat.move_share_ok", lang))
             assert answer.value.status == 200, answer.value.text()
@@ -145,7 +149,7 @@ def test_share_and_take_out_a_chat_from_the_chat_list(lang):
             tab.locator(".toast", has_text=_t("chat.chat_gone", lang)).first.wait_for(state="visible", timeout=20000)
             tab.wait_for_function(
                 "() => document.querySelector('#chat-input').value === 'Which day do we leave?'", timeout=20000)
-            assert tab.locator("#chat-messages").get_by_text("Plan our trip to Oman").count() == 0
+            expect(tab.locator("#chat-messages").get_by_text("Plan our trip to Oman")).to_have_count(0)
             assert _held(OWNER_SPACE_ID, OWNER_ACCOUNT_ID, session_id) is None, "nothing was written into it"
             assert len(_held(family, OWNER_ACCOUNT_ID, copy_id).messages) == 2, "nor into its copy"
             tab.close()
@@ -158,14 +162,12 @@ def test_share_and_take_out_a_chat_from_the_chat_list(lang):
             menu = _open_menu(pg, copy_id)
             take = menu.locator('[data-menu-action="move"][data-menu-takeout="1"]')
             take.wait_for(state="visible", timeout=20000)
-            assert _plain(take.inner_text()) == _plain(_t("chat.move_take_out", lang))
+            eventually(take, lambda at: at.inner_text(),
+                lambda said: _plain(said) == _plain(_t("chat.move_take_out", lang)))
             take.click()
             pg.locator("#modal-title").wait_for(state="visible", timeout=10000)
-            said = _plain(dialog.inner_text())
-            assert _plain(_t("chat.move_take_out_title", lang)) in said
-            assert _plain(_t("chat.move_take_out_body", lang)) in said
-            assert _plain(_t("chat.move_memory_note", lang)) in said
-            assert _plain(_t("chat.move_take_out_note", lang)) in said
+            _says_all(dialog, lang, "chat.move_take_out_title", "chat.move_take_out_body",
+                      "chat.move_memory_note", "chat.move_take_out_note")
             with pg.expect_response(lambda r: r.url.endswith("/move") and r.request.method == "POST") as answer:
                 _modal_action(pg, _t("chat.move_take_out_ok", lang))
             assert answer.value.status == 200
@@ -175,8 +177,8 @@ def test_share_and_take_out_a_chat_from_the_chat_list(lang):
             pg.locator("#chat-messages").get_by_text("Plan our trip to Oman").first.wait_for(
                 state="visible", timeout=30000)
             pg.locator(".session-item.active").wait_for(state="visible", timeout=20000)
-            back_id = pg.locator(".session-item.active").get_attribute("data-session-id")
-            assert back_id not in (session_id, copy_id)
+            back_id = eventually(pg.locator(".session-item.active"), lambda at: at.get_attribute("data-session-id"),
+                                 lambda opened: opened and opened not in (session_id, copy_id))
             assert _held(family, OWNER_ACCOUNT_ID, copy_id) is None
             back = _held(OWNER_SPACE_ID, OWNER_ACCOUNT_ID, back_id)
             assert threads.record_of(back.thread_id).space_id == OWNER_SPACE_ID
@@ -186,12 +188,13 @@ def test_share_and_take_out_a_chat_from_the_chat_list(lang):
             _soft_nav(pg, "/chat")
             line = pg.locator("[data-taken-out]")
             line.first.wait_for(state="visible", timeout=20000)
-            text = line.first.inner_text()
-            assert "Trip to Oman" in text and "Plan our trip" not in text, text
+            expect(line.first).to_contain_text("Trip to Oman", use_inner_text=True)
+            expect(line.first).not_to_contain_text("Plan our trip", use_inner_text=True)
             # The DOM's words (the label is drawn in capitals).
-            assert _plain(_t("chat.taken_out_label", lang)) in _plain(pg.locator(".session-taken-out").text_content())
-            assert _plain(_t("chat.taken_out_unnamed", lang)) in _plain(line.first.text_content()), (
-                "a person with no name is not 'taken out by' nothing")
+            eventually(pg.locator(".session-taken-out"), lambda at: at.text_content(),
+                lambda said: _plain(_t("chat.taken_out_label", lang)) in _plain(said))
+            eventually(line.first, lambda at: at.text_content(), lambda said: _plain(_t("chat.taken_out_unnamed",
+                lang)) in _plain(said), "a person with no name is not 'taken out by' nothing")
         finally:
             browser.close()
             scope.set_enforced(False)

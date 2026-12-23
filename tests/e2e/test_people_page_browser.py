@@ -26,6 +26,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect, stays_absent, stays_hidden  # noqa: E402
 
 NAME = "dana-people"
 
@@ -91,7 +92,7 @@ def test_the_admin_adds_resets_and_deletes_a_person(lang):
             row.locator("button", has_text=_t("settings.people_reset", lang)).click()
             field = pg.locator(".modal input[x-model='$store.modal.inputValue']")
             field.wait_for(state="visible", timeout=10000)
-            assert field.get_attribute("type") == "password"
+            expect(field).to_have_attribute("type", "password")
             field.fill("another-long-password")
             # The route answers once the reset is recorded and the person's
             # sessions ended: a session made before that would end with them.
@@ -109,7 +110,7 @@ def test_the_admin_adds_resets_and_deletes_a_person(lang):
             theirs.goto(f"{h.base}/chat?space={person['personal_space']}", wait_until="load")
             title = theirs.locator("#modal-title")
             title.wait_for(state="visible", timeout=20000)
-            assert title.inner_text().strip() == _t("account.notice_reset_title", lang)
+            expect(title).to_have_text(_t("account.notice_reset_title", lang), use_inner_text=True)
             _modal_action(theirs, _t("common.ok", lang))
             theirs.wait_for_function("() => !document.querySelector('.modal-overlay') ||"
                                      " getComputedStyle(document.querySelector('.modal-overlay')).display === 'none'",
@@ -117,7 +118,7 @@ def test_the_admin_adds_resets_and_deletes_a_person(lang):
             # Read: the next page load finds nothing to tell, and shows nothing.
             theirs.reload(wait_until="load")
             assert theirs.evaluate("() => fetch('/api/account/notices').then(r => r.json())")["notices"] == []
-            assert not theirs.locator("#modal-title").is_visible()  # never shown
+            stays_hidden(theirs.locator("#modal-title"))
 
             # This space's data: the person exports their own space.
             open_settings(theirs)
@@ -129,20 +130,20 @@ def test_the_admin_adds_resets_and_deletes_a_person(lang):
             export.wait_for(state="visible", timeout=20000)
             # Their own space is called by the page's word, never by the name
             # it was made with (2026-12, tests/test_own_space_reads_my_space.py).
-            assert panel.inner_text().count(NAME) == 0
-            assert _t("spaces.personal", lang) in panel.inner_text()
-            assert not theirs.locator("#space-data-delete").is_visible()  # never shown
+            eventually(panel, lambda at: at.inner_text(), lambda said: said.count(NAME) == 0)
+            expect(panel).to_contain_text(_t("spaces.personal", lang), use_inner_text=True)
+            stays_hidden(theirs.locator("#space-data-delete"))
             # Sealed with a password they choose, typed twice into password fields.
             export.click()
             field = theirs.locator(".modal input[x-model='$store.modal.inputValue']")
             field.wait_for(state="visible", timeout=10000)
-            assert field.get_attribute("type") == "password"
+            expect(field).to_have_attribute("type", "password")
             field.fill("their-own-long-password")
             _modal_action(theirs, _t("common.ok", lang))
             again = theirs.locator(".modal", has_text=_t("settings.space_data_export_again", lang))
             again.wait_for(state="visible", timeout=10000)
             field.wait_for(state="visible", timeout=10000)
-            assert field.get_attribute("type") == "password"
+            expect(field).to_have_attribute("type", "password")
             field.fill("their-own-long-password")
             with theirs.expect_download() as download:
                 _modal_action(theirs, _t("common.ok", lang))
@@ -227,15 +228,17 @@ def test_a_refused_person_shows_what_is_missing_in_the_pages_language(lang, monk
             assert made.value.status == 409
             box = pg.locator("#people-missing")
             box.wait_for(state="visible", timeout=10000)
-            said = box.inner_text()
-            assert _t("settings.people_missing_head", lang) in said
-            assert _t("settings.people_pre.second_lock", lang) in said
-            assert _t("settings.people_pre_why.spaces_off", lang) in said
-            assert "Spaces is not enforced" not in said, "worded from its reason, not the server's English"
-            assert _t("settings.people_pre.encrypted_copy", lang) in said
-            assert _t("settings.people_pre_why.plain_copy", lang) in said
-            assert "a plain copy of the backup is set to leave the machine" not in said
-            assert "a finding of a later Kazma the page has no words for" in said, "the control: the server's words"
+            expect(box).to_contain_text(_t("settings.people_missing_head", lang), use_inner_text=True)
+            expect(box).to_contain_text(_t("settings.people_pre.second_lock", lang), use_inner_text=True)
+            expect(box).to_contain_text(_t("settings.people_pre_why.spaces_off", lang), use_inner_text=True)
+            expect(box, "worded from its reason, not the server's English").not_to_contain_text(
+                "Spaces is not enforced", use_inner_text=True)
+            expect(box).to_contain_text(_t("settings.people_pre.encrypted_copy", lang), use_inner_text=True)
+            expect(box).to_contain_text(_t("settings.people_pre_why.plain_copy", lang), use_inner_text=True)
+            expect(box).not_to_contain_text("a plain copy of the backup is set to leave the machine",
+                use_inner_text=True)
+            expect(box, "the control: the server's words").to_contain_text(
+                "a finding of a later Kazma the page has no words for", use_inner_text=True)
             names = pg.evaluate("() => fetch('/api/people').then(r => r.json()).then(d => d.people.map(p => p.name))")
             assert "noor-refused" not in names
         finally:
@@ -252,7 +255,7 @@ def test_control_without_spaces_there_is_no_people_tab():
             pg = browser.new_page()
             pg.goto(f"{h.base}/settings", wait_until="domcontentloaded")
             _settings_loaded(pg)
-            assert pg.locator("#settings-people").count() == 0
-            assert pg.locator(".settings-tab", has_text=_t("settings.tab_people", "en")).count() == 0
+            stays_absent(pg.locator("#settings-people"))
+            stays_absent(pg.locator(".settings-tab", has_text=_t("settings.tab_people", "en")))
         finally:
             browser.close()

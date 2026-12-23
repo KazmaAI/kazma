@@ -21,6 +21,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Harness,
     unified_turn_server,
 )
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -73,7 +74,7 @@ def test_new_chat_starts_a_session_on_chat_and_from_another_page(harness: Harnes
             third = pg.evaluate(SESSION)
             assert third and third not in (first, second)
             assert "new=1" not in pg.url  # the request is not left in the address bar
-            assert pg.locator(".chat-welcome").count() == 1
+            expect(pg.locator(".chat-welcome")).to_have_count(1)
         finally:
             context.close()
             browser.close()

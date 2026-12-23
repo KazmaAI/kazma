@@ -33,6 +33,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
+from tests.e2e._waits import containing, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -127,10 +128,11 @@ def test_the_encrypted_cloud_copy_in_a_browser(monkeypatch, tmp_path) -> None:
                 pg = browser.new_context(viewport={"width": 1366, "height": 900}, locale="en-US").new_page()
                 pg.on("pageerror", lambda exc: errors.append(str(exc)))
                 _open_backup(pg, h.base, "Backup")
-                assert pg.locator("#backup-encrypted-cloud h3").inner_text() == "Encrypted cloud copy"
+                expect(pg.locator("#backup-encrypted-cloud h3")).to_have_text("Encrypted cloud copy",
+                    use_inner_text=True)
                 _says(pg, "#encrypted-cloud-state", "Off: no encrypted copy leaves this machine.")
                 _says(pg, "#encrypted-cloud-wal", "This install has no WAL archive")
-                assert pg.locator("#encrypted-cloud-plain-none").is_visible()
+                expect(pg.locator("#encrypted-cloud-plain-none")).to_be_visible()
 
                 # Switched on with no bucket: refused in the page's words.
                 _switch(pg, "#encrypted-cloud-enabled", True)
@@ -142,18 +144,23 @@ def test_the_encrypted_cloud_copy_in_a_browser(monkeypatch, tmp_path) -> None:
                 # sections say so in plain words.
                 _fill_the_s3_card(pg)
                 pg.locator("#encrypted-cloud-plain-zip").wait_for(state="visible", timeout=15000)
-                assert "Send an unencrypted copy (a zip) after each backup" in pg.locator(
-                    "label.toggle-row", has=pg.locator("#offsite-enabled")).inner_text()
-                assert "not encrypted" in pg.get_by_role("heading", name="Offsite Backup").inner_text()
+                expect(pg.locator("label.toggle-row", has=pg.locator("#offsite-enabled"))).to_contain_text(
+                    "Send an unencrypted copy (a zip) after each backup", use_inner_text=True)
+                expect(pg.get_by_role("heading", name="Offsite Backup")).to_contain_text("not encrypted",
+                    use_inner_text=True)
                 _says(pg, "#encrypted-cloud-bucket", "Bucket: kazma-backup/kazma-restic at 127.0.0.1:1")
 
                 pg.locator("#encrypted-cloud-test").click()
                 _says(pg, "#encrypted-cloud-test-result", "Bucket: kazma-backup/kazma-restic", timeout=60000)
                 _says(pg, "#encrypted-cloud-test-result", "The secret key is saved")
                 _says(pg, "#encrypted-cloud-test-result", "Kazma cannot write to the bucket: The bucket did not answer")
-                said = pg.locator("#encrypted-cloud-test-result").inner_text()
-                assert "URLError" not in said and "WinError" not in said and "Errno" not in said, (
-                    "a sentence and a reference, never the exception's own text")
+                said = pg.locator("#encrypted-cloud-test-result")
+                expect(said, "a sentence and a reference, never the exception's own text").not_to_contain_text(
+                    "URLError", use_inner_text=True)
+                expect(said, "a sentence and a reference, never the exception's own text").not_to_contain_text(
+                    "WinError", use_inner_text=True)
+                expect(said, "a sentence and a reference, never the exception's own text").not_to_contain_text(
+                    "Errno", use_inner_text=True)
                 _says(pg, "#encrypted-cloud-test-result", "Keep a copy of the backup passphrase off this machine")
 
                 # Switching on stops the WAL archive's plain copy at once, so it
@@ -189,8 +196,9 @@ def test_the_encrypted_cloud_copy_in_a_browser(monkeypatch, tmp_path) -> None:
                 _open_backup(pg, h.base, "Backup")
                 _says(pg, "#encrypted-cloud-drill-state", "still being copied there: the Postgres dump and "
                       "the database's WAL archive. Prove a restore again in a few minutes.")
-                assert "failed" not in pg.locator("#encrypted-cloud-drill-state").inner_text()
-                assert "text-error" not in (pg.locator("#encrypted-cloud-drill-state").get_attribute("class") or "")
+                expect(pg.locator("#encrypted-cloud-drill-state")).not_to_contain_text("failed", use_inner_text=True)
+                expect(pg.locator("#encrypted-cloud-drill-state")).not_to_have_attribute("class",
+                    containing("text-error"))
 
                 # The zip off: nothing leaves this machine unencrypted.
                 _switch(pg, "#offsite-enabled", False)
@@ -218,13 +226,13 @@ def test_the_encrypted_cloud_copy_in_a_browser(monkeypatch, tmp_path) -> None:
                 ar.on("pageerror", lambda exc: errors.append(str(exc)))
                 _open_backup(ar, h.base, "النسخ الاحتياطي")
                 assert ar.evaluate("document.documentElement.dir") == "rtl"
-                assert ar.locator("#backup-encrypted-cloud h3").inner_text() == "نسخة سحابية مشفرة"
+                expect(ar.locator("#backup-encrypted-cloud h3")).to_have_text("نسخة سحابية مشفرة", use_inner_text=True)
                 _says(ar, "#encrypted-cloud-state", "متوقفة: لا تغادر هذا الجهاز أي نسخة مشفرة.")
                 ar.locator("#encrypted-cloud-plain-zip").wait_for(state="visible", timeout=15000)
                 _says(ar, "#encrypted-cloud-plain-zip", "ما زال غير مشفر")
-                assert "أرسل نسخة غير مشفرة (ملفاً مضغوطاً) بعد كل نسخة احتياطية" in ar.locator(
-                    "label.toggle-row", has=ar.locator("#offsite-enabled")).inner_text()
-                assert ar.locator("#encrypted-cloud-passphrase-offsite").is_checked(), "the answer is kept"
+                expect(ar.locator("label.toggle-row", has=ar.locator("#offsite-enabled"))).to_contain_text(
+                    "أرسل نسخة غير مشفرة (ملفاً مضغوطاً) بعد كل نسخة احتياطية", use_inner_text=True)
+                expect(ar.locator("#encrypted-cloud-passphrase-offsite"), "the answer is kept").to_be_checked()
                 _says(ar, "#encrypted-cloud-passphrase-where", "كلمة المرور تأتي من KAZMA_RESTIC_PASSWORD")
                 with mock.patch("kazma_core.backup.restic_repo.remote_writable", return_value=(True, "")), \
                         mock.patch("kazma_core.backup.restic_repo.repo_state", return_value=("missing", "")):

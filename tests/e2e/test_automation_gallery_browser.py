@@ -21,6 +21,8 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 httpx = pytest.importorskip("httpx")
 
+from tests.e2e._waits import expect  # noqa: E402
+
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
 
@@ -99,11 +101,11 @@ def test_one_click_books_an_automation(kazma) -> None:
             pg.wait_for_function("location.pathname === '/scheduled'", timeout=15000)
             pg.locator("#sched-recipes").wait_for(state="visible", timeout=15000)
             for rid in ("morning_briefing", "inbox_triage", "weekly_report", "news_digest"):
-                assert pg.locator(f"#recipe-{rid}").is_visible(), rid
+                expect(pg.locator(f"#recipe-{rid}"), str(rid)).to_be_visible()
             pg.wait_for_function("document.getElementById('recipe-time-morning_briefing').value === '07:30'",
                                  timeout=15000)
             book = pg.locator("#recipe-book-news_digest")
-            assert book.is_disabled(), "the news digest needs a topic first"
+            expect(book, "the news digest needs a topic first").to_be_disabled()
             pg.locator("#recipe-topic-news_digest").fill("electric cars")
             pg.locator("#recipe-time-news_digest").fill("06:45")
             book.click()
@@ -120,7 +122,7 @@ def test_one_click_books_an_automation(kazma) -> None:
             open_pages(ar)
             ar.locator("a.nav-link[href='/scheduled']").first.click()
             ar.wait_for_function("location.pathname === '/scheduled'", timeout=15000)
-            assert ar.locator("#sched-recipes-title").inner_text() == "أتمتة جاهزة"
+            expect(ar.locator("#sched-recipes-title")).to_have_text("أتمتة جاهزة", use_inner_text=True)
         finally:
             browser.close()
     assert errors == [], errors

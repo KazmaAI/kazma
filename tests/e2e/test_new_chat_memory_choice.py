@@ -58,6 +58,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, Script, api_client, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -345,15 +346,13 @@ def test_an_empty_chat_offers_dont_remember(harness: Harness, language: str) -> 
     with _chat(harness, language) as (page, wire, errors):
         wire.hold_writes = False
         choice = page.locator("#chat-memory-choice")
-        from playwright.sync_api import expect
-
         # Pressed means opting out, so keep the name of that action stable.
         expect(choice).to_have_accessible_name(_word("chat.memory_choice", language))
         expect(choice).to_have_attribute("aria-pressed", "false")
-        assert choice.inner_text().strip() == _word("nav.memory", language)
-        assert choice.get_attribute("aria-description") == choice.get_attribute("title") == _word(
-            "chat.memory_choice", language)
-        assert choice.locator('[data-icon="brain"] svg').is_visible()
+        expect(choice).to_have_text(_word("nav.memory", language), use_inner_text=True)
+        for name in ("aria-description", "title"):
+            expect(choice).to_have_attribute(name, _word("chat.memory_choice", language))
+        expect(choice.locator('[data-icon="brain"] svg')).to_be_visible()
         page.mouse.move(5, 5)
         page.wait_for_function(_SETTLED, arg="--person-violet", timeout=15000)
         dock = page.locator(".composer-dock")
@@ -368,13 +367,15 @@ def test_an_empty_chat_offers_dont_remember(harness: Harness, language: str) -> 
             timeout=15000)
         page.mouse.move(5, 5)
         page.wait_for_function(_SETTLED, arg="--warning", timeout=15000)  # the colour's transition
-        assert dock.bounding_box() == geometry, "The longer memory label displaced the composer"
-        assert choice.bounding_box() == button_box, "Memory off moved the adjacent buttons"
+        eventually(dock, lambda at: at.bounding_box(), lambda box: box == geometry,
+            "The longer memory label displaced the composer")
+        eventually(choice, lambda at: at.bounding_box(), lambda box: box == button_box,
+            "Memory off moved the adjacent buttons")
         expect(choice).to_have_accessible_name(_word("chat.memory_choice", language))
-        assert choice.inner_text().strip() == _word("chat.memory_off_indicator", language)
-        assert choice.get_attribute("aria-description") == choice.get_attribute("title") == _word(
-            "chat.memory_choice_set", language)
-        assert choice.locator('[data-icon="brain"] svg').is_visible()
+        expect(choice).to_have_text(_word("chat.memory_off_indicator", language), use_inner_text=True)
+        for name in ("aria-description", "title"):
+            expect(choice).to_have_attribute(name, _word("chat.memory_choice_set", language))
+        expect(choice.locator('[data-icon="brain"] svg')).to_be_visible()
         off = page.evaluate(_TONE, "--warning")
         choice.screenshot(path=str(_SHOTS / f"choice-{language}-off.png"))
         assert on["color"] == on["want"], on
@@ -418,7 +419,8 @@ def test_a_delayed_answer_holds_the_first_turn_on_every_way_of_sending(harness: 
         shown = _choice(page)
         assert shown["state"] == "saving" and shown["text"] == _word("common.saving", language), shown
         notice = page.locator("#memory-choice-notice")
-        assert notice.is_visible() and notice.inner_text() == _word("chat.memory_choice_saving", language)
+        expect(notice).to_be_visible()
+        expect(notice).to_have_text(_word("chat.memory_choice_saving", language), use_inner_text=True)
         assert shown["pressed"] == "false", shown
         # The slash menu's immediate commands (/help answers on the page itself).
         page.locator("#chat-input").fill("/he")
@@ -467,7 +469,8 @@ def test_a_failed_answer_says_so_keeps_holding_and_retries(harness: Harness, lan
         assert shown["state"] == "failed" and shown["pressed"] == "false", shown
         assert shown["text"] == _word("common.retry", language), shown
         notice = page.locator("#memory-choice-notice")
-        assert notice.is_visible() and notice.inner_text() == _word("chat.memory_choice_retry", language)
+        expect(notice).to_be_visible()
+        expect(notice).to_have_text(_word("chat.memory_choice_retry", language), use_inner_text=True)
         assert _draft(page) == before
         assert _saved(harness, chat) is True
 
@@ -483,7 +486,8 @@ def test_a_failed_answer_says_so_keeps_holding_and_retries(harness: Harness, lan
         page.locator("#chat-input").press("Enter")
         _until(page, lambda: len(wire.sends) == 1, "the message was not sent after the retry saved")
         page.locator(".memory-off-indicator").wait_for(state="visible")
-        assert page.locator(".memory-off-indicator").inner_text() == _word("chat.memory_off_indicator", language)
+        expect(page.locator(".memory-off-indicator")).to_have_text(_word("chat.memory_off_indicator", language),
+            use_inner_text=True)
         assert wire.sends[0].get("session_id") == chat
         assert errors == [], errors
 
@@ -517,8 +521,8 @@ def test_repeated_clicks_send_one_write_and_a_reversal_is_held_too(harness: Harn
             timeout=15000)
         shown = _choice(page)
         assert shown["state"] == "on" and shown["text"] == _word("nav.memory", language), shown
-        assert page.locator("#chat-memory-choice").get_attribute("aria-description") == _word(
-            "chat.memory_choice", language)
+        expect(page.locator("#chat-memory-choice")).to_have_attribute("aria-description",
+            _word("chat.memory_choice", language))
         page.locator("#memory-choice-notice").wait_for(state="hidden", timeout=5000)
         assert _saved(harness, chat) is True
         assert len(wire.writes()) == 2

@@ -29,6 +29,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Script,
     unified_turn_server,
 )
+from tests.e2e._waits import eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -309,9 +310,9 @@ def test_the_map_draws_rings_then_organic_with_arabic_labels(harness: Harness, l
             context, pg, errors = _open_memory(browser, harness, lang, width=width)
             view = pg.evaluate("() => window._v2gGetView()")
             assert view["layout"] == "rings", view
-            assert pg.locator("[data-v2g-layout='rings']").get_attribute("aria-pressed") == "true"
+            expect(pg.locator("[data-v2g-layout='rings']")).to_have_attribute("aria-pressed", "true")
             # Cytoscape draws the map (its canvases sit in #v2g-map).
-            assert pg.locator("#v2g-map canvas").count() >= 1
+            expect(pg.locator("#v2g-map canvas").first).to_be_attached()
             # The Arabic names are the labels drawn, and they take room on the map.
             labels = _cy(pg, """['kazma', 'sara', 'user'].map(id => {
                 const n = cy.getElementById(id);
@@ -336,7 +337,7 @@ def test_the_map_draws_rings_then_organic_with_arabic_labels(harness: Harness, l
             _settle(pg)
             after = pg.evaluate("() => window._v2gGetNodePos('langgraph')")
             assert (before["x"], before["y"]) != (after["x"], after["y"])
-            assert pg.locator("[data-v2g-layout='organic']").get_attribute("aria-pressed") == "true"
+            expect(pg.locator("[data-v2g-layout='organic']")).to_have_attribute("aria-pressed", "true")
             pg.locator("[data-v2g-layout='rings']").click()
             pg.wait_for_function("() => window._v2gGetView().layout === 'rings'")
             _settle(pg)
@@ -344,8 +345,7 @@ def test_the_map_draws_rings_then_organic_with_arabic_labels(harness: Harness, l
             assert abs(hub["x"]) < 1 and abs(hub["y"]) < 1, hub
             # Show all brings every dot into view.
             pg.click("#v2g-fit")
-            view = pg.evaluate("() => window._v2gGetView()")
-            assert view["inView"] == view["dots"], view
+            eventually(pg, lambda pg: pg.evaluate("() => window._v2gGetView()"), lambda view: view["inView"] == view["dots"])
             assert errors == [], errors
             context.close()
         finally:
@@ -366,10 +366,11 @@ def test_each_effect_has_its_switch_and_does_what_it_says(harness: Harness, lang
             boxes = pg.locator("#v2g-fx-menu input[data-fx]")
             assert sorted(boxes.evaluate_all("els => els.map(e => e.dataset.fx)")) == sorted(
                 ["bloom", "lift", "turn", "pulse", "path", "guides", "photo"])
-            assert pg.locator("#v2g-fx-grow").is_visible()
+            expect(pg.locator("#v2g-fx-grow")).to_be_visible()
             # Each switch's words are the catalog's, in the page's language.
-            names = pg.locator("#v2g-fx-menu .mem-fx-item span").all_inner_texts()
-            assert ("تدوير الحلقة" in names) == (lang == "ar") and ("Turn the ring" in names) == (lang == "en"), names
+            eventually(pg.locator("#v2g-fx-menu .mem-fx-item span"), lambda at: at.all_inner_texts(),
+                       lambda names: ("تدوير الحلقة" in names) == (lang == "ar")
+                       and ("Turn the ring" in names) == (lang == "en"))
 
             def fx(): return pg.evaluate("() => window._v2gGetView().effects")
 
@@ -422,7 +423,7 @@ def test_each_effect_has_its_switch_and_does_what_it_says(harness: Harness, lang
             _settle(pg)
             hub, top = pg.evaluate("() => [window._v2gGetNodePos('user'), window._v2gGetNodePos('shipx')]")
             assert top["y"] < hub["y"] and abs(top["x"] - hub["x"]) < 5, (hub, top)
-            assert pg.locator("#v2g-inspect").is_visible()  # its details opened too
+            expect(pg.locator("#v2g-inspect")).to_be_visible()  # its details opened too
             _click_node(pg, "user")
             pg.wait_for_function("() => window._v2gGetView().ringFocus === null")
             _settle(pg)
@@ -430,14 +431,14 @@ def test_each_effect_has_its_switch_and_does_what_it_says(harness: Harness, lang
             pg.click("#v2g-fx-menu > summary")
             toggle("path")
             pg.click("#v2g-fx-menu > summary")
-            assert pg.locator("#v2g-path-hint").is_visible()
+            expect(pg.locator("#v2g-path-hint")).to_be_visible()
             _click_node(pg, "langgraph")
             _click_node(pg, "salmiya")
             pg.wait_for_function("() => window._v2gGetMap().cy().edges('.path').length > 0")
             hops = _cy(pg, "cy.nodes('.path').map(n => n.id())")
             assert "user" in hops and "kazma" in hops and "sara" in hops, hops
             steps = pg.locator("#v2g-inspect .v2g-path-steps li")
-            assert steps.count() == 4
+            expect(steps).to_have_count(4)
             offset = _cy(pg, "cy.edges('.path')[0].numericStyle('line-dash-offset')")
             pg.wait_for_function("(o) => window._v2gGetMap().cy().edges('.path')[0].numericStyle('line-dash-offset') !== o",
                                  arg=offset)  # the dashes flow
@@ -485,8 +486,8 @@ def test_search_panel_and_the_kept_features(harness: Harness, lang: str, width: 
             _click_node(pg, "invoices")
             panel = pg.locator("#v2g-inspect")
             panel.wait_for(state="visible")
-            assert "الفواتير" in panel.inner_text()
-            assert panel.locator(".v2g-fact-new").count() >= 1
+            expect(panel).to_contain_text("الفواتير", use_inner_text=True)
+            expect(panel.locator(".v2g-fact-new").first).to_be_attached()
             box, wrap = pg.evaluate("""() => [document.getElementById('v2g-inspect').getBoundingClientRect().toJSON(),
                 document.getElementById('v2g-canvas-wrap').getBoundingClientRect().toJSON()]""")
             if width < 600:  # a bottom sheet on a phone
@@ -502,7 +503,7 @@ def test_search_panel_and_the_kept_features(harness: Harness, lang: str, width: 
                 return { x: r.left + m.x, y: r.top + m.y }; })()""")
             pg.mouse.click(mid["x"], mid["y"])
             panel.wait_for(state="visible")
-            assert panel.locator(".v2g-edge-act[data-act='unlink']").count() == 1
+            expect(panel.locator(".v2g-edge-act[data-act='unlink']")).to_have_count(1)
             pg.locator(".v2g-inspect-close").click()
             # Double-click: the list is told, and scrolls to its row. The map
             # comes to rest first: the line's panel closing left it moving,
@@ -558,7 +559,7 @@ def test_search_panel_and_the_kept_features(harness: Harness, lang: str, width: 
             pg.focus("#v2g-map")
             z0 = pg.evaluate("() => window._v2gGetView().scale")
             pg.keyboard.press("+")
-            assert pg.evaluate("() => window._v2gGetView().scale") > z0
+            eventually(pg, lambda pg: pg.evaluate("() => window._v2gGetView().scale"), lambda scale: scale > z0)
             # Interrupt a camera move, as when the list just focused a dot.
             # Make the overlap deterministic even on a busy browser runner.
             assert _cy(pg, """(() => {
@@ -610,16 +611,15 @@ def test_a_fact_whose_value_is_text_is_a_note_not_a_dot(harness: Harness, lang: 
             _click_node(pg, "sara")
             panel = pg.locator("#v2g-inspect")
             panel.wait_for(state="visible")
-            assert panel.locator(".v2g-note-text").all_inner_texts() == ["sara@example.com"]
-            assert panel.locator(".v2g-note-act[data-act='cut']").count() == 1
+            expect(panel.locator(".v2g-note-text")).to_have_text(["sara@example.com"], use_inner_text=True)
+            expect(panel.locator(".v2g-note-act[data-act='cut']")).to_have_count(1)
             pg.locator(".v2g-inspect-close").click()
             # A note's words find its subject.
             pg.fill("#v2g-search", "Arabic labels")
             pg.press("#v2g-search", "Enter")
             pg.wait_for_function("() => window._v2gGetMap().cy().getElementById('kazma').hasClass('match')")
             # The line under the map counts the notes.
-            stats = pg.locator("#v2g-stats-line").inner_text()
-            assert ("note" in stats) if lang == "en" else ("ملاحظ" in stats), stats
+            expect(pg.locator("#v2g-stats-line")).to_contain_text("note" if lang == "en" else "ملاحظ", use_inner_text=True)
             assert errors == [], errors
             context.close()
         finally:

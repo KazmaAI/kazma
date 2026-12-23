@@ -23,6 +23,7 @@ pytest.importorskip("playwright.sync_api")
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 from tests.test_alpine_boolean_bindings import ALPINE, traps  # noqa: E402
+from tests.e2e._waits import eventually  # noqa: E402
 
 pytestmark = [pytest.mark.e2e]
 
@@ -60,7 +61,8 @@ def _disabled(bindings: tuple[str, ...]) -> list[bool]:
             page.set_content(_page(bindings))
             page.add_script_tag(path=str(Path(ALPINE)))
             page.wait_for_selector("#ready:has-text('ready')")
-            return [page.locator(f"#b{i}").is_disabled() for i in range(len(bindings))]
+            return eventually(page.locator("button"), lambda at: at.evaluate_all("(bs) => bs.map((b) => b.disabled)"),
+                              lambda drawn: len(drawn) == len(bindings))
         finally:
             browser.close()
 

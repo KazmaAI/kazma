@@ -23,6 +23,7 @@ pytest.importorskip("uvicorn")
 pytest.importorskip("PIL")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -99,7 +100,7 @@ def test_upload_shows_in_the_header_and_beside_own_messages(harness: Harness, la
             panel = page.locator("#person-photo")
             _open_account_tab(page, lang)
             panel.wait_for(state="visible", timeout=20000)
-            title = panel.locator("h3").inner_text().strip()
+            expect(panel.locator("h3")).to_have_text(_t("photo.title", lang), use_inner_text=True)
             page.set_input_files("[data-person-photo-input]", str(picture))
             page.locator("[data-person-photo]").wait_for(state="visible", timeout=15000)
             page.locator("[data-header-photo]").wait_for(state="visible", timeout=15000)
@@ -128,7 +129,6 @@ def test_upload_shows_in_the_header_and_beside_own_messages(harness: Harness, la
         finally:
             browser.close()
     assert errors == []
-    assert title == _t("photo.title", lang)
     assert header["w"] == 256 and header["h"] == 256, header
     assert header["src"].startswith("/api/account/photos/"), header
     assert len(removed) == 1, removed  # the initial is back

@@ -21,6 +21,8 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 httpx = pytest.importorskip("httpx")
 
+from tests.e2e._waits import expect  # noqa: E402
+
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
 
@@ -96,18 +98,19 @@ def test_the_report_dialog_shows_the_report_then_keeps_it(kazma) -> None:
             pg.locator(".user-menu-btn").click()
             pg.locator("#report-problem").click()
             pg.locator("#report-dialog").wait_for(state="visible", timeout=10000)
-            assert pg.locator("#report-send").is_disabled(), "nothing is sent before it is shown"
+            expect(pg.locator("#report-send"), "nothing is sent before it is shown").to_be_disabled()
             pg.locator("#report-note").fill("The PDF of my notes came out empty")
             pg.locator("#report-show").click()
             preview = pg.locator(".report-preview")
             preview.wait_for(state="visible", timeout=60000)
-            text = preview.inner_text()
-            assert '"note": "The PDF of my notes came out empty"' in text and '"where": "/settings"' in text
-            assert '"kind": "kazma-problem-report"' in text
+            expect(preview).to_contain_text('"note": "The PDF of my notes came out empty"', use_inner_text=True)
+            expect(preview).to_contain_text('"where": "/settings"', use_inner_text=True)
+            expect(preview).to_contain_text('"kind": "kazma-problem-report"', use_inner_text=True)
             pg.locator("#report-send").click()
             result = pg.locator("#report-result")
             result.wait_for(state="visible", timeout=60000)
-            assert "Not sent (no inbox is set" in result.inner_text() and "problem_reports" in result.inner_text()
+            expect(result).to_contain_text("Not sent (no inbox is set", use_inner_text=True)
+            expect(result).to_contain_text("problem_reports", use_inner_text=True)
 
             ar_ctx = browser.new_context(viewport={"width": 1280, "height": 900})
             ar_ctx.add_cookies([{"name": "kazma-lang", "value": "ar", "domain": host, "path": "/"}])
@@ -120,7 +123,7 @@ def test_the_report_dialog_shows_the_report_then_keeps_it(kazma) -> None:
             ar.locator(".user-menu-btn").click()
             ar.locator("#report-problem").click()
             ar.locator("#report-dialog-title").wait_for(state="visible", timeout=10000)
-            assert ar.locator("#report-dialog-title").inner_text() == "الإبلاغ عن مشكلة"
+            expect(ar.locator("#report-dialog-title")).to_have_text("الإبلاغ عن مشكلة", use_inner_text=True)
             assert ar.evaluate("document.documentElement.dir") == "rtl"
         finally:
             browser.close()
@@ -169,15 +172,16 @@ def test_the_dialog_and_settings_say_a_report_went_to_kazmas_developers(kazma, m
                 pg.locator("#report-send").click()
                 result = pg.locator("#report-result")
                 result.wait_for(state="visible", timeout=60000)
-                said = result.inner_text()
-                assert sent_words in said and "status.kazma.ai" in said and "k7m2p9q4rt" in said, said
+                expect(result).to_contain_text(sent_words, use_inner_text=True)
+                expect(result).to_contain_text("status.kazma.ai", use_inner_text=True)
+                expect(result).to_contain_text("k7m2p9q4rt", use_inner_text=True)
                 pg.keyboard.press("Escape")
 
                 pg.locator("button.settings-tab[role='tab']").nth(_tab_index(pg, "system")).click()
                 goes = pg.locator("#report-url-goes")
                 goes.wait_for(state="visible", timeout=20000)
-                line = goes.inner_text()
-                assert settings_words in line and "status.kazma.ai" in line, line
+                expect(goes).to_contain_text(settings_words, use_inner_text=True)
+                expect(goes).to_contain_text("status.kazma.ai", use_inner_text=True)
                 ctx.close()
         finally:
             browser.close()

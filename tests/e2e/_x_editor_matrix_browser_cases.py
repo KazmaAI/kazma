@@ -8,6 +8,7 @@ import pytest
 from playwright.sync_api import sync_playwright
 
 from tests.e2e._unified_turn_harness import unified_turn_server
+from tests.e2e._waits import expect
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -42,12 +43,7 @@ def test_x_editor_matrix():
                     if name == "publishing":
                         page.locator("#xs-level").wait_for()
                     page.wait_for_function("() => new Promise(done => Alpine.nextTick(() => done(true)))")
-                    assert page.locator("#xr-day").is_visible() == (name == "limits"), page.evaluate("""() => {
-                      const hidden = [];
-                      for (let e=document.querySelector('#xr-day');e;e=e.parentElement)
-                        if (getComputedStyle(e).display === 'none') hidden.push(e.getAttribute('x-show') || e.className);
-                      return hidden;
-                    }""")
+                    expect(page.locator("#xr-day")).to_be_visible(visible=name == "limits")
                     capture(name)
                 page.locator(".xr-list > button[aria-expanded=true]").click()
                 page.locator(".xr-list > button").nth(1).click()
@@ -59,19 +55,19 @@ def test_x_editor_matrix():
                 page.reload(wait_until="domcontentloaded")
                 page.wait_for_url("**/x?tab=settings*")
                 page.wait_for_function("() => window.Alpine && document.querySelector('#settings-root') && Alpine.$data(document.querySelector('#settings-root')).xReplyLoaded")
-                assert page.locator("#xr-day").input_value() == "23"
-                assert page.locator("#x-max-day").input_value() == "27"
-                assert page.locator("#xr-target").input_value() == "11"
+                expect(page.locator("#xr-day")).to_have_value("23")
+                expect(page.locator("#x-max-day")).to_have_value("27")
+                expect(page.locator("#xr-target")).to_have_value("11")
                 page.evaluate("window.vm = Alpine.$data(document.querySelector('#settings-root'))")
                 page.locator("#xr-day").fill("24")
                 page.locator("#xr-target").fill("25")
                 page.locator(".xr-apply button.btn-primary:visible").click()
                 page.locator("#xr-problems li").first.wait_for()
-                assert page.locator("#xr-target").input_value() == "25"
+                expect(page.locator("#xr-target")).to_have_value("25")
                 page.locator("#xr-target").fill("12")
                 page.evaluate("window.kazmaConfirm = async () => false")
                 page.evaluate("vm.loadXReply()")
-                assert page.locator("#xr-day").input_value() == "24"
+                expect(page.locator("#xr-day")).to_have_value("24")
                 page.evaluate("vm.xSetupVisit('limits'); vm.xReply.mode = 'auto'; vm.xReply.trigger = 'pending'")
                 page.locator(r'button[\@click="xSaveLimits()"]').click()
                 page.wait_for_function("!vm.xReplySaving && JSON.parse(vm.xReplySavedSignature).values.max_replies_per_day === 24")
@@ -79,9 +75,9 @@ def test_x_editor_matrix():
                 page.reload(wait_until="domcontentloaded")
                 page.wait_for_url("**/x?tab=settings*")
                 page.wait_for_function("() => window.Alpine && document.querySelector('#settings-root') && Alpine.$data(document.querySelector('#settings-root')).xReplyLoaded")
-                assert page.locator("#xr-day").input_value() == "24"
-                assert page.locator("#xr-target").input_value() == "12"
-                assert page.locator("#xr-trigger").input_value() != "pending"
+                expect(page.locator("#xr-day")).to_have_value("24")
+                expect(page.locator("#xr-target")).to_have_value("12")
+                expect(page.locator("#xr-trigger")).not_to_have_value("pending")
                 assert not errors, errors[:5]
                 ctx.close()
 
@@ -109,7 +105,7 @@ def test_x_guided_limit_round_trip():
                     (window.vm = Alpine.$data(document.querySelector('#settings-root'))).xReplyLoaded"""
                 page.wait_for_function(ready)
                 target = page.locator("#xr-target")
-                assert target.input_value() == "10"
+                expect(target).to_have_value("10")
                 assert page.evaluate("!!vm.xReply.limited_values." + field) == (old == 30)
                 for value in (12, 10):
                     target.fill(str(value))
@@ -120,5 +116,5 @@ def test_x_guided_limit_round_trip():
                     assert store.get(key) == value
                 page.reload(wait_until="domcontentloaded")
                 page.wait_for_function(ready)
-                assert target.input_value() == "10"
+                expect(target).to_have_value("10")
                 ctx.close()

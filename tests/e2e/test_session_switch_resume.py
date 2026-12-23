@@ -22,6 +22,7 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
+from tests.e2e._shell_navigation import new_chat  # noqa: E402
 from tests.e2e._unified_turn_harness import Script, Step, unified_turn_server  # noqa: E402
 
 LONG = " ".join(f"sentence{n} of the final answer." for n in range(1, 60))
@@ -107,8 +108,7 @@ def test_switching_sessions_mid_stream_keeps_the_fold_and_the_stream(slow_task_s
             pg.locator("#chat-input").wait_for(state="visible", timeout=20000)
 
             # A finished conversation to switch to.
-            pg.evaluate("() => window.KazmaChat.newSession()")
-            pg.wait_for_timeout(800)
+            new_chat(pg)
             pg.fill("#chat-input", "other conversation")
             pg.evaluate("() => window.KazmaChat.sendMessage()")
             pg.wait_for_function(
@@ -117,8 +117,7 @@ def test_switching_sessions_mid_stream_keeps_the_fold_and_the_stream(slow_task_s
             )
 
             # The live task.
-            pg.evaluate("() => window.KazmaChat.newSession()")
-            pg.wait_for_timeout(800)
+            new_chat(pg)
             pg.fill("#chat-input", "the task")
             pg.evaluate("() => window.KazmaChat.sendMessage()")
             pg.wait_for_timeout(3500)

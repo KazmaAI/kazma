@@ -22,6 +22,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect  # noqa: E402
 
 NAME = "dana-space-limits"
 MIB = 1024 * 1024
@@ -87,7 +88,7 @@ def test_the_admin_sets_limits_per_space_on_people(lang):
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             group = pg.locator("#people-space-usage")
             group.wait_for(state="visible", timeout=20000)
-            assert _t("settings.people_space_limits_title", lang) in group.inner_text()
+            expect(group).to_contain_text(_t("settings.people_space_limits_title", lang), use_inner_text=True)
 
             # The space's folder beside its files limit (Kazma's own).
             shown = pg.evaluate("(n) => [window.KazmaFormat.number(3, {maximumFractionDigits: 1}),"
@@ -98,7 +99,7 @@ def test_the_admin_sets_limits_per_space_on_people(lang):
                       _t("settings.people_space_usage_of", lang, used=mib[0], limit=mib[1]))
             # The owner's space keeps the install's folders.
             _row_says(pg, "default", "disk_bytes", _t("settings.people_space_usage_install_files", lang))
-            assert pg.input_value("#space-limits-default-swarm") == str(space_limits.SHIPPED.swarm)
+            expect(pg.locator("#space-limits-default-swarm").first).to_have_value(str(space_limits.SHIPPED.swarm))
 
             # The limits for spaces.
             pg.fill("#space-limits-default-swarm", "3")
@@ -115,7 +116,8 @@ def test_the_admin_sets_limits_per_space_on_people(lang):
             editor = pg.locator(f"[data-space-limits-editor='{space}']")
             editor.wait_for(state="visible", timeout=10000)
             swarm = editor.locator("[data-space-limit-input='swarm']")
-            assert swarm.input_value() == "" and swarm.get_attribute("placeholder") == "3"
+            expect(swarm).to_have_value("")
+            expect(swarm).to_have_attribute("placeholder", "3")
             swarm.fill("4")
             editor.locator("[data-space-limit-input='disk_bytes']").fill("2")
             with pg.expect_response(lambda r: r.url.endswith(f"/api/people/spaces/{space}/limits")) as own:

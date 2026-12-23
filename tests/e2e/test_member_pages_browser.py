@@ -26,6 +26,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect, stays_absent  # noqa: E402
 
 SECRET = "member-pages-test-secret-" + "x" * 24
 
@@ -57,7 +58,7 @@ def _tour(pg, base: str, seen: list[tuple[int, str]]) -> None:
                 _settled(pg)
                 if name == "x":
                     pg.locator(".xr-list").wait_for()
-                    assert pg.locator("#xs-tab-settings").get_attribute("aria-selected") == "true"
+                    expect(pg.locator("#xs-tab-settings")).to_have_attribute("aria-selected", "true")
                     pg.go_back()
                     pg.locator("nav.settings-nav").wait_for()
                     _settled(pg)
@@ -104,7 +105,7 @@ def test_a_members_pages_ask_for_nothing_they_are_refused():
             # problem report and the admin's pages.
             owner.goto(f"{h.base}/chat", wait_until="load")
             owner.wait_for_function("() => !!window.kazmaPageOffered", timeout=20000)
-            assert owner.locator("#report-problem").count() == 1
+            expect(owner.locator("#report-problem")).to_have_count(1)
             assert owner.evaluate("() => [window.kazmaPageOffered('/mcp'), window.kazmaPageOffered('/setup')]") == [
                 True, True]
 
@@ -126,13 +127,13 @@ def test_a_members_pages_ask_for_nothing_they_are_refused():
             # The menu offers no MCP page to a member, nor do the shortcuts
             # and the command palette (L5), nor the setup guide.
             member.goto(f"{h.base}/chat", wait_until="load")
-            assert member.locator('.sidebar .nav-links a[href="/mcp"]').count() == 0
+            stays_absent(member.locator('.sidebar .nav-links a[href="/mcp"]'))
             member.wait_for_function("() => !!window.kazmaPageOffered", timeout=20000)
             assert member.evaluate("() => [window.kazmaPageOffered('/mcp'), window.kazmaPageOffered('/setup')]") == [
                 False, False]
             # No problem report offered (L1): /api/support is the admin's; /report says why.
-            assert member.locator("#report-problem").count() == 0
-            assert member.locator("#notifications-report").count() == 0
+            stays_absent(member.locator("#report-problem"))
+            stays_absent(member.locator("#notifications-report"))
             member.wait_for_function("() => !!window.KazmaChat", timeout=20000)
             member.fill("#chat-input", "/report it broke")
             member.evaluate("() => window.KazmaChat.sendMessage()")
@@ -145,8 +146,8 @@ def test_a_members_pages_ask_for_nothing_they_are_refused():
                 answer = member.goto(f"{h.base}/mcp", wait_until="load")
                 assert answer is not None and answer.status == 403
                 assert answer.headers.get("content-type", "").startswith("text/html")
-                assert member.locator("#role-refused").get_attribute("data-code") == "forbidden_role"
-                assert t("refused.role_title", lang) in member.locator("h1").inner_text()
+                expect(member.locator("#role-refused")).to_have_attribute("data-code", "forbidden_role")
+                expect(member.locator("h1")).to_contain_text(t("refused.role_title", lang), use_inner_text=True)
                 assert member.evaluate("() => document.documentElement.dir") == ("rtl" if lang == "ar" else "ltr")
         finally:
             browser.close()

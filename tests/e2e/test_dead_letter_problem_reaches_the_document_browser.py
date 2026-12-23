@@ -23,6 +23,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect  # noqa: E402
 
 JOB = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
 DOC = "d0c00000-1111-2222-3333-444455556666"
@@ -83,21 +84,21 @@ def test_the_problem_opens_the_job_s_document_and_its_own_words(lang):
             pg.wait_for_function("() => location.pathname === '/dashboard'", timeout=20000)
             row = pg.locator(f"#problem-{problem['id']}")
             row.wait_for(state="visible", timeout=30000)
-            text = row.inner_text()
-            source = row.locator(".problems-source").text_content().strip()  # shown in capitals by CSS
-            assert source == _t("problems.source.documents", lang), source
-            assert title in text and _t("problems.todo.documents", lang) in text, text
-            assert _t("problems.resolved.documents", lang) in text, text
+            source = row.locator(".problems-source")  # shown in capitals by CSS
+            expect(source).to_have_text(_t("problems.source.documents", lang))
+            expect(row).to_contain_text(title, use_inner_text=True)
+            expect(row).to_contain_text(_t("problems.todo.documents", lang), use_inner_text=True)
+            expect(row).to_contain_text(_t("problems.resolved.documents", lang), use_inner_text=True)
 
             # Open: the job's document, with its Jobs list.
             row.locator("a.btn").click()
             pg.wait_for_function("() => location.pathname === '/documents'", timeout=20000)
             pg.locator(".doc-preview").filter(has_text=TEXT).wait_for(state="visible", timeout=30000)
-            preview = pg.locator(".doc-preview").inner_text()
-            assert preview.strip() == TEXT, preview
+            preview = eventually(pg.locator(".doc-preview"), lambda at: at.inner_text(),
+                                 lambda preview: preview.strip() == TEXT)
             assert "observation data" not in preview and "kazma:data" not in preview
             assert asked_content and all("fence=1" not in u for u in asked_content), asked_content
-            assert pg.locator(".doc-job").filter(has_text=JOB[:8]).count() == 1
+            expect(pg.locator(".doc-job").filter(has_text=JOB[:8])).to_have_count(1)
             assert errors == [], errors
         finally:
             browser.close()

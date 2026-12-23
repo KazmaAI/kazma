@@ -29,6 +29,7 @@ pytest.importorskip("playwright.sync_api")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Script, drive_turn, new_session_id, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect  # noqa: E402
 from tests.e2e.test_pages_read_in_arabic import english_on  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
@@ -135,7 +136,7 @@ def test_the_page_restores_a_chat_reached_by_the_sidebar_in_english_and_arabic()
             pg.locator("#replay-snapshot-detail button.btn-primary").click()
             confirm = pg.locator(".modal-footer button.btn-danger")
             confirm.wait_for(state="visible", timeout=10000)
-            assert "Files written" in pg.locator(".modal-body").first.inner_text()
+            expect(pg.locator(".modal-body").first).to_contain_text("Files written", use_inner_text=True)
             confirm.click()
             # The steps after the restored one are gone with the turn.
             pg.wait_for_function("() => document.querySelectorAll('.replay-turn-head').length === 1",
@@ -212,15 +213,15 @@ def test_a_failed_step_list_is_shown_as_an_error(answer: str):
             pg.wait_for_function(
                 "() => !document.getElementById('replay-timeline-list').textContent.includes('Loading')",
                 timeout=20000)
-            listed = pg.locator("#replay-timeline-list").inner_text()
+            listed = pg.locator("#replay-timeline-list")
             error = pg.locator("#replay-timeline-list .replay-load-error[role=alert]")
             if answer == "error":
-                assert error.count() == 1, listed
-                assert "HTTP 500" in listed, listed
-                assert "No steps" not in listed, listed
+                expect(error).to_have_count(1)
+                expect(listed).to_contain_text("HTTP 500", use_inner_text=True)
+                expect(listed).not_to_contain_text("No steps", use_inner_text=True)
             else:
-                assert error.count() == 0, listed
-                assert "No steps" in listed, listed
+                expect(error).to_have_count(0)
+                expect(listed).to_contain_text("No steps", use_inner_text=True)
         finally:
             browser.close()
 

@@ -43,10 +43,12 @@ pytest.importorskip("playwright")
 pytest.importorskip("httpx")
 pytest.importorskip("uvicorn")
 
+from tests.e2e._shell_navigation import new_chat  # noqa: E402
 from tests.e2e._unified_turn_harness import (  # noqa: E402
     Harness,
     unified_turn_server,
 )
+from tests.e2e._waits import eventually, expect, stays_absent  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -347,8 +349,7 @@ def test_sequential_allow_tool_in_one_bubble(page, harness: Harness) -> None:
     """
     pg = page
     pg.evaluate("() => { try { sessionStorage.clear(); } catch (e) {} }")
-    pg.evaluate("() => window.KazmaChat.newSession()")
-    pg.wait_for_timeout(800)
+    new_chat(pg)
 
     _send(pg, PROMPT)
     _wait_for_pending_row(pg)
@@ -440,8 +441,7 @@ def test_a_finished_plain_turn_does_not_say_it_is_working(page, harness: Harness
     pg = page
     harness.script.steps, harness.script.final = [], "Ready."
     pg.evaluate("() => { try { sessionStorage.clear(); } catch (e) {} }")
-    pg.evaluate("() => window.KazmaChat.newSession()")
-    pg.wait_for_timeout(800)
+    new_chat(pg)
     _send(pg, "Reply with the word ready.")
     pg.wait_for_function(
         "() => { const h = document.querySelector('.turn-header');"
@@ -471,8 +471,7 @@ def test_the_row_settles_before_any_poll(page) -> None:
     """
     pg = page
     pg.evaluate("() => { try { sessionStorage.clear(); } catch (e) {} }")
-    pg.evaluate("() => window.KazmaChat.newSession()")
-    pg.wait_for_timeout(800)
+    new_chat(pg)
 
     _send(pg, PROMPT)
     _wait_for_pending_row(pg)
@@ -537,8 +536,7 @@ def test_refresh_mid_pause_rebuilds_the_group(harness: Harness, page) -> None:
     """
     pg = page
     pg.evaluate("() => { try { sessionStorage.clear(); } catch (e) {} }")
-    pg.evaluate("() => window.KazmaChat.newSession()")
-    pg.wait_for_timeout(800)
+    new_chat(pg)
 
     _send(pg, PROMPT)
     _wait_for_pending_row(pg)
@@ -579,8 +577,7 @@ def test_the_fold_starts_collapsed_and_stays_where_the_reader_puts_it(
     """
     pg = page
     pg.evaluate("() => { try { sessionStorage.clear(); } catch (e) {} }")
-    pg.evaluate("() => window.KazmaChat.newSession()")
-    pg.wait_for_timeout(800)
+    new_chat(pg)
 
     _send(pg, PROMPT)
     # The first step asks before it runs. The tool row exists once it runs.
@@ -847,12 +844,9 @@ def test_the_answer_region_is_empty_while_the_turn_is_asking(
     )
     # The narration stays in the flow, where it streamed. The folded
     # panel that used to hold it is gone (2026-09-20, re-pointed 2026-12-09).
-    assert page.locator(".message-assistant .turn-narration").count() >= 1, (
-        "the narration left the screen while the turn is asking"
-    )
-    assert page.locator(".message-assistant .agent-progress").count() == 0, (
-        "the folded activity panel is back"
-    )
+    expect(page.locator(".message-assistant .turn-narration").first,
+        "the narration left the screen while the turn is asking").to_be_attached()
+    stays_absent(page.locator(".message-assistant .agent-progress"), "the folded activity panel is back")
 
 
 def test_approving_does_not_swap_the_text_under_the_reader(
@@ -911,8 +905,7 @@ def test_a_settled_card_opens_and_closes_from_its_header(page) -> None:
     header did nothing. The header is the toggle in BOTH directions."""
     pg = page
     pg.evaluate("() => { try { sessionStorage.clear(); } catch (e) {} }")
-    pg.evaluate("() => window.KazmaChat.newSession()")
-    pg.wait_for_timeout(800)
+    new_chat(pg)
     _send(pg, PROMPT)
     _wait_for_pending_row(pg)
     pg.click(".turn-approvals-rows .hitl-approval-card button:not([disabled])")
@@ -924,18 +917,15 @@ def test_a_settled_card_opens_and_closes_from_its_header(page) -> None:
     )
     header = ".turn-approvals-rows .hitl-approval-card .hitl-approval-header"
     pg.click(header)
-    pg.wait_for_timeout(300)
-    opened = pg.evaluate(_CARD_STATE_JS)
-    assert opened and not opened["collapsed"] and opened["bodyShown"], opened
+    opened = eventually(pg, lambda pg: pg.evaluate(_CARD_STATE_JS),
+                        lambda card: card and not card["collapsed"] and card["bodyShown"])
     assert opened["headerCursor"] == "pointer", (
         f"an expanded card's header must still read as clickable: {opened}"
     )
     pg.click(header)
-    pg.wait_for_timeout(300)
-    closed = pg.evaluate(_CARD_STATE_JS)
-    assert closed and closed["collapsed"] and not closed["bodyShown"], (
-        f"the expanded card did not collapse from its header: {closed}"
-    )
+    eventually(pg, lambda pg: pg.evaluate(_CARD_STATE_JS),
+               lambda card: card and card["collapsed"] and not card["bodyShown"],
+               "the expanded card did not collapse from its header")
     # And it stays where the reader put it across the renders that follow.
     pg.wait_for_timeout(3000)
     assert pg.evaluate(_CARD_STATE_JS)["collapsed"] is True

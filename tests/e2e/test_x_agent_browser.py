@@ -7,6 +7,7 @@ from kazma_ui.i18n.catalog.x_studio import TRANSLATIONS
 from playwright.sync_api import sync_playwright
 
 from tests.e2e._unified_turn_harness import unified_turn_server
+from tests.e2e._waits import eventually, expect
 from tests.e2e.test_pages_load_clean import _settle, page_problems
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
@@ -27,7 +28,8 @@ def test_pause_and_resume_in_arabic_and_english():
                 page.get_by_role("heading", name=TRANSLATIONS["x_studio.briefing"][language]).wait_for()
                 page.get_by_text(TRANSLATIONS["x_studio.nothing_due"][language], exact=True).wait_for()
                 page.get_by_role("button", name=TRANSLATIONS["x_studio.review_inbox"][language]).click()
-                assert page.locator("#xs-conversation-state [value=awaiting_approval]").get_attribute("aria-pressed") == "true"
+                expect(page.locator("#xs-conversation-state [value=awaiting_approval]")).to_have_attribute(
+                    "aria-pressed", "true")
                 page.locator("#xs-tab-today").click()
                 page.locator("#xs-tab-studio").click()
                 text = ("هذه جملة عربية. " if language == "ar" else "Here is a sentence. ") * 30
@@ -38,11 +40,13 @@ def test_pause_and_resume_in_arabic_and_english():
                 if language == "ar":
                     # The previous session saved the English thread on this same account.
                     page.get_by_text(TRANSLATIONS["x_studio.replace_segments"][language], exact=True).wait_for()
-                    assert page.locator("#xs-thread-0").input_value().startswith("1/")
+                    eventually(page.locator("#xs-thread-0"), lambda at: at.input_value(),
+                        lambda value: value.startswith("1/"))
                     page.locator(".modal-footer button", has_text=label).first.click()
                 page.locator("#xs-thread-0").wait_for()
-                assert page.locator("#xs-thread-0").input_value().startswith("١/" if language == "ar" else "1/")
-                assert page.locator("#xs-text").input_value() == text
+                eventually(page.locator("#xs-thread-0"), lambda at: at.input_value(),
+                    lambda value: value.startswith("١/" if language == "ar" else "1/"))
+                expect(page.locator("#xs-text")).to_have_value(text)
                 page.locator("#xs-tab-today").click()
                 page.wait_for_function("() => {const s = Alpine.$data(document.querySelector('.xs-wrap')); "
                                        "return !s._composerSaving && s._composerSignature() === s._composerSaved;}")
@@ -70,8 +74,8 @@ def test_pause_and_resume_in_arabic_and_english():
                 page.reload(wait_until="domcontentloaded")
                 _settle(page)
                 page.locator("#xs-level").wait_for()
-                assert page.locator("#xs-level").input_value() == "watch"
-                assert page.get_by_label(TRANSLATIONS["x_studio.quiet_start"][language]).input_value() == "23:00"
+                expect(page.locator("#xs-level")).to_have_value("watch")
+                expect(page.get_by_label(TRANSLATIONS["x_studio.quiet_start"][language])).to_have_value("23:00")
                 assert not page_problems(page, "/x", errors)
                 context.close()
 

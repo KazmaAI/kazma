@@ -26,6 +26,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -72,10 +73,11 @@ def _theme(page, mode: str) -> None:
 
 
 def _open_help(page) -> None:
+    """Help is open and its topics are drawn, not only read into the store."""
     page.locator(".user-menu-btn").click()
     page.locator("#account-menu #open-guide").click()
     page.locator("#guide-panel").wait_for(state="visible")
-    page.wait_for_function("() => { const s = window.Alpine && Alpine.store('guide'); return s && s.menu; }")
+    expect(page.locator("#guide-panel .guide-menu button.guide-topic").first).to_be_visible()
 
 
 def _arrive(page, base: str) -> None:
@@ -93,44 +95,44 @@ def _walk(page, lang: str, theme: str, asked: list[str]) -> None:
     _open_help(page)
     panel = page.locator("#guide-panel")
     assert page.evaluate("Alpine.store('guide').reply") is None, "each opening starts at the menu"
-    assert panel.get_by_role("dialog").get_attribute("aria-labelledby") == "guide-title"
-    assert panel.locator("#guide-title").inner_text() == ("دليل كاظمه" if lang == "ar" else "Kazma Guide")
+    expect(panel.get_by_role("dialog")).to_have_attribute("aria-labelledby", "guide-title")
+    expect(panel.locator("#guide-title")).to_have_text("دليل كاظمه" if lang == "ar" else "Kazma Guide",
+        use_inner_text=True)
     question = panel.locator("#guide-question")
-    assert question.is_visible() and question.get_attribute("maxlength") == "1000"
-    assert panel.locator("label[for='guide-question']").is_visible()
+    expect(question).to_be_visible()
+    expect(question).to_have_attribute("maxlength", "1000")
+    expect(panel.locator("label[for='guide-question']")).to_be_visible()
     _shot(page, f"guide-menu-{lang}-{theme}")
 
     question.fill(QUESTIONS[lang])
     panel.locator("#guide-ask").click()
-    page.wait_for_function(
-        "() => Alpine.store('guide').reply && Alpine.store('guide').reply.topic === 'memory.forget'")
     heading = panel.locator("#guide-answer-title")
-    heading.wait_for(state="visible")
-    assert heading.inner_text() == _title("memory.forget", lang)
+    expect(heading).to_have_text(_title("memory.forget", lang), use_inner_text=True)
+    expect(heading).to_be_visible()
     reply = panel.locator(".guide-reply")
-    assert reply.get_attribute("lang") == lang and reply.get_attribute("dir") == page_dir
-    assert reply.get_attribute("translate") == "no"
+    expect(reply).to_have_attribute("lang", lang)
+    expect(reply).to_have_attribute("dir", page_dir)
+    expect(reply).to_have_attribute("translate", "no")
     assert asked[-1] == QUESTIONS[lang], "the question went to the Guide as typed"
-    assert question.input_value() == "", "an answered question leaves the box (the Guide review, L3)"
-    assert panel.locator(".guide-actions a[href='/memory']").count() == 1
+    expect(question, "an answered question leaves the box (the Guide review, L3)").to_have_value("")
+    expect(panel.locator(".guide-actions a[href='/memory']")).to_have_count(1)
     _shot(page, f"guide-answer-{lang}-{theme}")
 
     panel.locator("#guide-not-this").click()
     topic = panel.locator(".guide-menu button.guide-topic[data-topic='problems.whats_wrong']")
     topic.wait_for(state="visible")
     topic.click()
-    page.wait_for_function(
-        "() => Alpine.store('guide').reply && Alpine.store('guide').reply.topic === 'problems.whats_wrong'")
-    assert heading.inner_text() == _title("problems.whats_wrong", lang)
+    expect(heading).to_have_text(_title("problems.whats_wrong", lang), use_inner_text=True)
     # The admin (sign-in is off here) reads what Kazma's own check found, and checks again.
     rows = panel.locator(".guide-results .guide-result")
     rows.first.wait_for(state="visible")
-    assert rows.first.get_attribute("data-code") in ("NONE_OPEN", "OPEN_PROBLEMS", "DIAGNOSIS_INCONCLUSIVE")
-    assert panel.locator(".guide-results").get_attribute("dir") == page_dir
+    eventually(rows.first, lambda at: at.get_attribute("data-code"),
+        lambda value: value in ("NONE_OPEN", "OPEN_PROBLEMS", "DIAGNOSIS_INCONCLUSIVE"))
+    expect(panel.locator(".guide-results")).to_have_attribute("dir", page_dir)
     again = panel.locator("#guide-check-again")
     again.click()
-    page.wait_for_function("() => !Alpine.store('guide').checking")
-    assert rows.count() >= 1
+    expect(again).to_be_enabled()
+    expect(rows.first).to_be_visible()
     _shot(page, f"guide-topic-{lang}-{theme}")
     # The answered question has left the box: Escape closes without asking.
     page.keyboard.press("Escape")
@@ -174,7 +176,7 @@ def test_the_menu_is_the_whole_panel_while_questions_are_not_understood(stubbed,
             panel = page.locator("#guide-panel")
             # No question box: waited for, as the panel draws the topics' reply.
             panel.locator("#guide-question").wait_for(state="hidden", timeout=10000)
-            assert "memory is off" in panel.locator(".guide-reply").inner_text()
+            expect(panel.locator(".guide-reply")).to_contain_text("memory is off", use_inner_text=True)
             panel.locator(".guide-menu button.guide-topic[data-topic='memory.forget']").click()
             panel.locator("#guide-answer-title").wait_for(state="visible")
             assert stubbed == [], "nothing typed was asked"

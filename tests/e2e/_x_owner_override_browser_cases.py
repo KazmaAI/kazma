@@ -34,6 +34,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect, stays_hidden  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -162,12 +163,13 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             page.goto(harness.base + "/dashboard", wait_until="domcontentloaded")
             _open_x_settings(page, language)
             switch = page.locator(_SWITCH)
-            label = page.locator("#xr-review label:has(#xr-owner-override-switch)").inner_text()
-            assert t("settings.xt.owner", language) in label
-            assert not switch.is_checked()
+            label = page.locator("#xr-review label:has(#xr-owner-override-switch)")
+            expect(label).to_contain_text(t("settings.xt.owner", language), use_inner_text=True)
+            expect(switch).not_to_be_checked()
 
             page.locator("#xr-why summary").click()
-            assert t("settings.xt.hold.stops", language) in page.locator("#settings-root").inner_text()
+            expect(page.locator("#settings-root")).to_contain_text(t("settings.xt.hold.stops", language),
+                use_inner_text=True)
             page.locator(".xr-list > button[aria-expanded=true]").click()
             page.locator(".xr-list > button").nth(1).click()
             page.locator("#xr-group-pace > summary").click()
@@ -177,7 +179,7 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             page.evaluate("() => { void window.kazmaBeforeNavigate(); }")
             leave = page.locator(_DIALOG)
             leave.wait_for(state="visible")
-            assert t("settings.xt.hold.leave", language) in leave.inner_text()
+            expect(leave).to_contain_text(t("settings.xt.hold.leave", language), use_inner_text=True)
             leave.locator("button", has_text=t("common.cancel", language)).click()
             interval.fill(previous)
             page.locator(".xr-list > button[aria-expanded=true]").click()
@@ -185,10 +187,10 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             # The switch opens Kazma's own dialog, saying plainly what changes.
             assert asks_first(page) == []
             dialog = page.locator(_DIALOG)
-            assert dialog.locator("#modal-title").inner_text() == t("settings.xt.override.confirm_title", language)
-            said = dialog.inner_text()
+            expect(dialog.locator("#modal-title")).to_have_text(t("settings.xt.override.confirm_title", language),
+                use_inner_text=True)
             for key in ("confirm_review", "confirm_rules", "confirm_checks", "confirm_bait", "confirm_off"):
-                assert t(f"settings.xt.override.{key}", language) in said, key
+                expect(dialog, str(key)).to_contain_text(t(f"settings.xt.override.{key}", language), use_inner_text=True)
             _shot(page, f"x-override-dialog-{language}")
 
             # Cancel leaves it off.
@@ -208,7 +210,7 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             assert isinstance(stored, dict) and stored["enabled"] and stored["account_id"] == "123"
             # Selection is visible and mutually exclusive in both directions.
             page.wait_for_function("document.querySelector('#xr-review label.active input').id === 'xr-owner-override-switch'")
-            assert page.locator("#xr-review input:checked").count() == 1
+            expect(page.locator("#xr-review input:checked")).to_have_count(1)
             page.locator("#xr-owner-override").scroll_into_view_if_needed()
             _shot(page, f"x-override-switch-{language}")
 
@@ -218,27 +220,27 @@ def test_the_owner_override_switch_asks_first_and_x_agent_says_it_is_on(language
             banner = page.locator("#xs-owner-override")
             page.wait_for_function("() => Alpine.$data(document.querySelector('#xs-owner-override')).qualification"
                                    "?.owner_override?.active === true", timeout=30000)
-            assert not banner.is_visible()  # never shown: every reply is still held
+            stays_hidden(banner)  # every reply is still held
             # ... and says it once one can go out, with the way to turn it off.
             _replies_go_out(monkeypatch)
             _by_sidebar(page, "/dashboard")
             _by_sidebar(page, "/x")
             banner.wait_for(state="visible", timeout=30000)
-            assert t("settings.xt.override.banner", language) in banner.inner_text()
-            assert banner.locator("a").get_attribute("href") == "/x?tab=settings#xr-owner-override"
+            expect(banner).to_contain_text(t("settings.xt.override.banner", language), use_inner_text=True)
+            expect(banner.locator("a")).to_have_attribute("href", "/x?tab=settings#xr-owner-override")
             _shot(page, f"x-override-banner-{language}")
 
             _open_x_settings(page, language)
             page.locator("#xr-review label:has(#xr-unrestricted)").click()
             dialog.wait_for(state="visible")
-            assert t("settings.xt.unrestricted_limits", language) in dialog.inner_text()
+            expect(dialog).to_contain_text(t("settings.xt.unrestricted_limits", language), use_inner_text=True)
             assert not _stored().get("unrestricted")
             with page.expect_response("**/api/x/reply/owner-override") as response:
                 dialog.locator("button", has_text=t("settings.xt.override.confirm_yes", language)).click()
             assert response.value.ok and _stored()["unrestricted"]
             _by_sidebar(page, "/x")
             banner.wait_for(state="visible")
-            assert t("settings.xt.unrestricted", language) in banner.inner_text()
+            expect(banner).to_contain_text(t("settings.xt.unrestricted", language), use_inner_text=True)
 
             # Control: a switch that skips its dialog is found by the same check.
             _turned_off()

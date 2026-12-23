@@ -28,6 +28,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Script,
     unified_turn_server,
 )
+from tests.e2e._waits import eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -78,6 +79,14 @@ def _card(pg, value: str):
     return pg.locator("#memory-you-list .memory-you-fact", has_text=value)
 
 
+_PAGE_WORDS = {
+    "en": {"said_it": "You said it", "reading": "Kazma's reading of a conversation", "before": "Before: 1 value",
+           "correct": "Correct", "end": "No longer true", "corrected": "Corrected."},
+    "ar": {"said_it": "قلتها أنت", "reading": "قراءة كاظمه لمحادثة", "before": "قبل ذلك: قيمة واحدة",
+           "correct": "صحّح", "end": "لم تعد صحيحة", "corrected": "صُحّحت."},
+}
+
+
 def _on_the_page(harness: Harness, lang: str) -> dict:
     from playwright.sync_api import sync_playwright
 
@@ -99,19 +108,20 @@ def _on_the_page(harness: Harness, lang: str) -> dict:
             pg.wait_for_function(f"({_CARDS})() === 2", timeout=30000)
             london = _card(pg, "London")
             reading = _card(pg, "Initech")
+            words = _PAGE_WORDS[lang]
+            expect(london.locator(".badge")).to_have_text(words["said_it"], use_inner_text=True)
+            expect(reading.locator(".badge")).to_have_text(words["reading"], use_inner_text=True)
+            expect(london.locator(".memory-you-history summary")).to_have_text(words["before"], use_inner_text=True)
+            expect(reading.locator(".memory-you-correct")).to_have_text(words["correct"], use_inner_text=True)
+            expect(london.locator(".memory-you-end")).to_have_text(words["end"], use_inner_text=True)
+            expect(pg.locator("#memory-you-list")).not_to_contain_text("Pixel", use_inner_text=True)
             shown = {
-                "list": pg.locator("#memory-you-list").inner_text(),
                 "values_marked": pg.evaluate(
                     "() => [...document.querySelectorAll('#memory-you-list .memory-you-value bdi')]"
                     ".map((e) => [e.textContent, e.getAttribute('translate')])"),
-                "london_source": london.locator(".badge").inner_text(),
-                "reading_source": reading.locator(".badge").inner_text(),
-                "history_summary": london.locator(".memory-you-history summary").inner_text(),
-                "correct_label": reading.locator(".memory-you-correct").inner_text(),
-                "end_label": london.locator(".memory-you-end").inner_text(),
             }
             london.locator(".memory-you-history summary").click()
-            shown["history"] = london.locator(".memory-you-history li").inner_text()
+            expect(london.locator(".memory-you-history li")).to_contain_text("Paris", use_inner_text=True)
             # Correct Kazma's reading in the user's own words.
             reading.locator(".memory-you-correct").click()
             field = reading.locator(".memory-you-input")
@@ -121,13 +131,14 @@ def _on_the_page(harness: Harness, lang: str) -> dict:
                 "() => [...document.querySelectorAll('#memory-you-list .memory-you-value')]"
                 ".some((e) => e.textContent.includes('Gulf Bank'))", timeout=15000)
             after_correct = _current()
-            said = pg.locator("#memory-you-said").inner_text()
+            eventually(pg.locator("#memory-you-said"), lambda at: at.inner_text(),
+                       lambda said: said.startswith(words["corrected"]))
             # The home is no longer true.
             _card(pg, "London").locator(".memory-you-end").click()
             pg.locator(".modal-footer button.btn-primary").first.click()
             pg.wait_for_function(f"({_CARDS})() === 1", timeout=15000)
-            return {**shown, "after_correct": after_correct, "said": said, "after_end": _current(),
-                    "gulf_source": _card(pg, "Gulf Bank").locator(".badge").inner_text(), "errors": errors}
+            expect(_card(pg, "Gulf Bank").locator(".badge")).to_have_text(words["said_it"], use_inner_text=True)
+            return {**shown, "after_correct": after_correct, "after_end": _current(), "errors": errors}
         finally:
             context.close()
             browser.close()
@@ -138,24 +149,10 @@ def test_the_user_sees_corrects_and_ends_what_kazma_knows(harness: Harness, lang
     _seed()
     out = _on_the_page(harness, lang)
     assert out["errors"] == []
-    assert "Pixel" not in out["list"]
     assert sorted(t for t, _ in out["values_marked"]) == ["Initech", "London"]
     assert {attr for _, attr in out["values_marked"]} == {"no"}
-    assert "Paris" in out["history"]
     assert out["after_correct"]["works_at"] == ("Gulf Bank", "user_explicit")
     assert "works_at" in out["after_end"] and "lives_in" not in out["after_end"]
-    if lang == "en":
-        assert out["london_source"] == out["gulf_source"] == "You said it"
-        assert out["reading_source"] == "Kazma's reading of a conversation"
-        assert out["history_summary"] == "Before: 1 value"
-        assert (out["correct_label"], out["end_label"]) == ("Correct", "No longer true")
-        assert out["said"].startswith("Corrected.")
-    else:
-        assert out["london_source"] == out["gulf_source"] == "قلتها أنت"
-        assert out["reading_source"] == "قراءة كاظمه لمحادثة"
-        assert out["history_summary"] == "قبل ذلك: قيمة واحدة"
-        assert (out["correct_label"], out["end_label"]) == ("صحّح", "لم تعد صحيحة")
-        assert out["said"].startswith("صُحّحت.")
 
 
 def _seed_days() -> None:
@@ -183,7 +180,8 @@ def _seed_days() -> None:
         c.close()
 
 
-def _days_on_the_page(harness: Harness, lang: str) -> dict[str, str]:
+def _days_on_the_page(harness: Harness, lang: str, words: dict[str, str]) -> dict[str, str]:
+    """Each fact's card, once it says its day in *words*."""
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
@@ -200,7 +198,8 @@ def _days_on_the_page(harness: Harness, lang: str) -> dict[str, str]:
             pg.locator("#memory-you-link").click()
             pg.wait_for_function("location.pathname === '/memory/you'", timeout=15000)
             pg.wait_for_function(f"({_CARDS})() === 4", timeout=30000)
-            return {v: _card(pg, v).inner_text() for v in ("a road bike", "Rome", "the jazz concert", "London")}
+            return {value: eventually(_card(pg, value), lambda at: at.inner_text(), lambda said: words[value] in said)
+                    for value in ("a road bike", "Rome", "the jazz concert", "London")}
         finally:
             context.close()
             browser.close()
@@ -214,9 +213,7 @@ def _days_on_the_page(harness: Harness, lang: str) -> dict[str, str]:
 ])
 def test_the_page_says_when_an_event_happened(harness: Harness, lang: str, words: dict[str, str]) -> None:
     _seed_days()
-    cards = _days_on_the_page(harness, lang)
-    for value in ("a road bike", "Rome", "the jazz concert", "London"):
-        assert words[value] in cards[value], (value, cards[value])
+    cards = _days_on_the_page(harness, lang, words)
     assert "2026-04" not in cards["Rome"]
     # The user said where they live; since when is Kazma's reading of it.
     assert words["reading"] in cards["London"]

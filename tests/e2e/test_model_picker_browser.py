@@ -27,6 +27,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -110,7 +111,7 @@ def test_the_picker_and_this_chats_effort(harness: Harness, lang: str) -> None:
             prompt = "Message Kazma…" if lang == "en" else "راسل كاظمه…"
             field = page.locator("#chat-input")
             first = _state(page)
-            assert field.get_attribute("placeholder") == prompt
+            expect(field).to_have_attribute("placeholder", prompt)
             page.locator("#model-picker-btn").click()
             menu = page.locator("#model-picker-menu")
             menu.wait_for(state="visible", timeout=5000)
@@ -122,7 +123,7 @@ def test_the_picker_and_this_chats_effort(harness: Harness, lang: str) -> None:
             page.screenshot(path=str(_SHOTS / f"menu-{lang}.png"))
             page.locator(".model-picker-item[data-ref='qwen:qwen3.7-plus']").click()
             qwen = _state(page)
-            assert field.get_attribute("placeholder") == prompt
+            expect(field).to_have_attribute("placeholder", prompt)
             # The thinking selector now lives in the picker at every width.
             page.locator("#model-picker-btn").click()
             page.locator("#chat-effort").select_option("off")
@@ -132,7 +133,7 @@ def test_the_picker_and_this_chats_effort(harness: Harness, lang: str) -> None:
             page.locator("#model-picker-btn").click()
             page.locator(".model-picker-item[data-ref='openai:gpt-5']").click()
             openai = _state(page)
-            assert field.get_attribute("placeholder") == prompt
+            expect(field).to_have_attribute("placeholder", prompt)
             page.locator("#model-picker-btn").click()
             page.locator(".model-picker-item[data-ref='qwen:qwen3.7-plus']").click()
             back = _state(page)
@@ -239,16 +240,16 @@ def test_composer_matrix(harness: Harness, lang: str, theme: str) -> None:
                 page.evaluate("t => window.syncDocumentColorScheme(t)", theme)
                 page.wait_for_function("p => document.querySelector('#chat-add-sheet').classList.contains('chat-sheet') === p",
                                        arg=phone)
-                assert page.locator('#chat-add-sheet #read-only-switch').count() == 1
-                assert page.locator("#model-selector").count() == 1
-                assert page.locator("#model-picker-btn").count() == 1
-                assert page.locator(host + " #model-picker-btn").is_visible()
+                expect(page.locator('#chat-add-sheet #read-only-switch')).to_have_count(1)
+                expect(page.locator("#model-selector")).to_have_count(1)
+                expect(page.locator("#model-picker-btn")).to_have_count(1)
+                expect(page.locator(host + " #model-picker-btn")).to_be_visible()
                 add = page.locator("#chat-add")
-                assert add.locator(".ki").count() == 1
-                assert add.locator('[data-icon="paperclip"]').is_visible()
-                assert add.bounding_box()["width"] == 44
+                expect(add.locator(".ki")).to_have_count(1)
+                expect(add.locator('[data-icon="paperclip"]')).to_be_visible()
+                eventually(add, lambda at: at.bounding_box(), lambda box: box["width"] == 44)
                 field = page.locator("#chat-input")
-                assert field.get_attribute("placeholder") == ("Message Kazma…" if lang == "en" else "راسل كاظمه…")
+                expect(field).to_have_attribute("placeholder", "Message Kazma…" if lang == "en" else "راسل كاظمه…")
                 choice = page.locator("#chat-memory-choice")
                 choice.wait_for()
                 fits_memory = """(btn, expected) => {
@@ -286,20 +287,17 @@ def test_composer_matrix(harness: Harness, lang: str, theme: str) -> None:
                     assert not page.locator("#read-only-switch").evaluate(compact)
                     thick.evaluate("el => el.remove()")
                 for selector in ("#chat-memory-choice", "#capacity-status"):
-                    assert page.locator(selector).count() == 1
+                    expect(page.locator(selector)).to_have_count(1)
                 # Option D keeps one live grid and memory choice across the breakpoint.
-                assert page.locator("#capacity-bar > #chat-memory-choice").count() == 1
-                assert page.locator(".session-metrics #capacity-status").count() == 1
-                assert page.locator(".usage-cell .usage-key").count() == 4
+                expect(page.locator("#capacity-bar > #chat-memory-choice")).to_have_count(1)
+                expect(page.locator(".session-metrics #capacity-status")).to_have_count(1)
+                expect(page.locator(".usage-cell .usage-key")).to_have_count(4)
                 for metric in page.locator(".usage-cell").all():
-                    assert metric.is_visible()
+                    expect(metric).to_be_visible()
                     assert metric.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
                 if width == 1280:
-                    reset = page.locator(".capacity-reset").bounding_box()
-                    meters = page.locator(".session-metrics").bounding_box()
-                    assert abs((reset["y"] + reset["height"] / 2)
-                               - (meters["y"] + meters["height"] / 2)) <= 1
-                assert page.locator("#read-only-switch").is_visible() == (not phone)
+                    eventually(page, _reset_and_metrics, lambda at: abs(_middle(at[0]) - _middle(at[1])) <= 1)
+                expect(page.locator("#read-only-switch")).to_be_visible(visible=not phone)
                 if width in (390, 1280):
                     # Only the published choice can turn on the indicator. The button
                     # can be visible, hidden after a first turn, or absent altogether.
@@ -346,13 +344,14 @@ def test_composer_matrix(harness: Harness, lang: str, theme: str) -> None:
                 button = page.locator("#model-picker-btn")
                 if width == 821:
                     page.screenshot(path=str(_SHOTS / f"edge-{lang}.png"))
-                assert button.is_visible() and button.bounding_box()["width"] >= 44, width
-                assert button.bounding_box()["height"] >= 44
-                assert button.count() == 1
+                expect(button, str(width)).to_be_visible()
+                eventually(button, lambda at: at.bounding_box(), lambda box: box["width"] >= 44, str(width))
+                eventually(button, lambda at: at.bounding_box(), lambda box: box["height"] >= 44)
+                expect(button).to_have_count(1)
                 button.click()
                 page.locator("#chat-model-sheet").wait_for()
-                assert page.locator(".model-picker-group").count() == 3
-                assert page.locator("#chat-effort").is_visible()
+                expect(page.locator(".model-picker-group")).to_have_count(3)
+                expect(page.locator("#chat-effort")).to_be_visible()
                 if width in (320, 1280):
                     page.screenshot(path=str(_SHOTS / f"sheet-{width}-{lang}-{theme}.png"))
                 page.go_back()
@@ -377,8 +376,8 @@ def test_composer_matrix(harness: Harness, lang: str, theme: str) -> None:
                     assert field.evaluate("el => getComputedStyle(el, '::placeholder').direction") == expected
                 field.fill("١٢٣ Test")
                 if not phone:
-                    assert field.bounding_box()["width"] == idle_width
-                    assert button.is_visible()
+                    eventually(field, lambda at: at.bounding_box(), lambda box: box["width"] == idle_width)
+                    expect(button).to_be_visible()
                     assert dock.evaluate(positions) == before, (lang, width, "draft")
                     status = page.locator("#capacity-status")
                     original = status.text_content()
@@ -409,8 +408,8 @@ def test_composer_matrix(harness: Harness, lang: str, theme: str) -> None:
                         gap.evaluate("el => el.remove()")
                     field.press("Tab")
                     page.wait_for_function("() => document.activeElement.id === 'model-picker-btn'")
-                    assert field.input_value() == "١٢٣ Test"
-                    assert button.bounding_box()["width"] >= 44
+                    expect(field).to_have_value("١٢٣ Test")
+                    eventually(button, lambda at: at.bounding_box(), lambda box: box["width"] >= 44)
                     field.focus()
                 if phone:
                     page.set_viewport_size({"width": width, "height": max(340, height - 280)})
@@ -424,7 +423,7 @@ def test_composer_matrix(harness: Harness, lang: str, theme: str) -> None:
                     page.locator("#chat-modes").click()
                     page.locator("#chat-add-sheet.modes-only .capacity-pill").first.wait_for()
                     page.locator("#attach-btn").wait_for(state="hidden", timeout=5000)
-                    assert page.locator(".chat-mode-options [data-cap]").count() > 0
+                    expect(page.locator(".chat-mode-options [data-cap]").first).to_be_attached()
                     page.go_back()
                     page.locator("#chat-add-sheet.chat-sheet, #chat-add-sheet > .chat-add-panel.chat-sheet").wait_for(state="hidden")
                     page.wait_for_function("() => document.activeElement.id === 'chat-modes'")
@@ -502,6 +501,14 @@ _METRICS_FIT = """() => {
         && (v.right <= label.left + 1 || v.left >= label.right - 1);
   });
 }"""
+def _reset_and_metrics(page) -> tuple[dict, dict]:
+    return page.locator(".capacity-reset").bounding_box(), page.locator(".session-metrics").bounding_box()
+
+
+def _middle(box: dict) -> float:
+    return box["y"] + box["height"] / 2
+
+
 _ONE_PICKER = """() => document.querySelectorAll('#model-picker-btn').length === 1"""
 
 
@@ -601,12 +608,10 @@ def test_budget_failure_stays_out_of_the_other_metrics(harness: Harness, lang: s
                 page.wait_for_function("n => document.querySelector('.composer-chrome').clientWidth === n", arg=target)
                 _refresh_with(page, {"ok": True, "plan_active": True, "long_active": True,
                                      "preset": "long", "iteration": 10, "max_iterations": 120})
-                reset = page.locator(".capacity-reset").bounding_box()
-                metrics = page.locator(".session-metrics").bounding_box()
                 if target == 979:
-                    assert metrics["y"] >= reset["y"] + reset["height"] - 1
+                    eventually(page, _reset_and_metrics, lambda at: at[1]["y"] >= at[0]["y"] + at[0]["height"] - 1)
                 else:
-                    assert abs(reset["y"] + reset["height"] / 2 - metrics["y"] - metrics["height"] / 2) <= 1
+                    eventually(page, _reset_and_metrics, lambda at: abs(_middle(at[0]) - _middle(at[1])) <= 1)
                 # Force the original long value even after the normal error path moves it out.
                 budget.evaluate("(el, text) => el.textContent = text", reason)
                 assert page.evaluate(_METRICS_FIT), (lang, target)
@@ -631,11 +636,13 @@ def test_budget_failure_stays_out_of_the_other_metrics(harness: Harness, lang: s
                 before = send.bounding_box()
                 _refresh_with(page, {"ok": False, "reason": "unavailable"})
                 notice = page.locator("#capacity-notice")
-                assert notice.is_visible() and notice.inner_text() == reason
-                assert budget.inner_text() == {"en": "Unavailable", "ar": "غير متاح"}[lang]
+                expect(notice).to_be_visible()
+                expect(notice).to_have_text(reason, use_inner_text=True)
+                expect(budget).to_have_text({"en": "Unavailable", "ar": "غير متاح"}[lang], use_inner_text=True)
                 assert page.evaluate(_METRICS_FIT), (lang, width)
-                after = send.bounding_box()
-                assert all(abs(before[k] - after[k]) <= 1 for k in ("x", "y")), (lang, width)
+                eventually(send, lambda at: at.bounding_box(),
+                           lambda after: all(abs(before[k] - after[k]) <= 1 for k in ("x", "y")),
+                           f"{lang}, {width}: Send moved from {before}")
                 _refresh_with(page, {"ok": True, "max_iterations": 15})
                 notice.wait_for(state="hidden", timeout=5000)
         finally:
@@ -686,7 +693,7 @@ def test_empty_chat_capacity_round_trip(harness: Harness, lang: str) -> None:
                 assert _draft_painted(page, label)
                 # Even a locally minted ID cannot turn a failed read into a normal budget.
                 _refresh_with(page, {"ok": False, "reason": "missing_session"})
-                assert page.locator("#capacity-notice").is_visible(), (lang, opening)
+                expect(page.locator("#capacity-notice"), str((lang, opening))).to_be_visible()
                 _refresh_with(page, _DRAFT_CAPACITY)
                 assert _draft_painted(page, label)
 
@@ -734,8 +741,6 @@ def composer(harness, lang):
 @pytest.mark.parametrize("lang", ["en", "ar"])
 def test_live_microphone_can_be_stopped_after_closing_add(composer, lang):
     from kazma_ui.i18n import t
-    from playwright.sync_api import expect
-
     page = composer
     # No microphone, external socket or audio content. Exercise voice.js itself.
     page.evaluate("""() => {
@@ -775,7 +780,7 @@ def test_live_microphone_can_be_stopped_after_closing_add(composer, lang):
             expect(stop).to_be_visible()
             expect(stop).to_have_accessible_name(t("voice.ui.live_stop_title", lang))
             expect(page.locator("#voice-live-state")).to_have_text(t("common.mic_live", lang))
-            assert stop.bounding_box()["height"] >= 44
+            eventually(stop, lambda at: at.bounding_box(), lambda box: box["height"] >= 44)
             if remote:
                 page.evaluate("window.endVoice()")
             else:
@@ -786,8 +791,6 @@ def test_live_microphone_can_be_stopped_after_closing_add(composer, lang):
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
 def test_modes_keep_focus_and_express_state_without_colour(composer, lang):
-    from playwright.sync_api import expect
-
     page = composer
     bar = page.locator("#capacity-bar")
     read = page.locator("#read-only-switch")
@@ -795,7 +798,7 @@ def test_modes_keep_focus_and_express_state_without_colour(composer, lang):
     for preset in ("long", "unrestricted"):
         _refresh_with(page, dict(ok=True, plan_active=True, preset=preset, yolo_active=True))
         active = bar.locator('.capacity-pill[aria-pressed="true"]')
-        assert active.count() >= 4
+        expect(active.nth(3)).to_be_attached()
         for pill in active.all():
             expect(pill.locator('[data-icon="x"] svg')).to_be_visible()
             pill.locator('.ki').first.wait_for(state="hidden", timeout=2500)
@@ -813,8 +816,6 @@ def test_modes_keep_focus_and_express_state_without_colour(composer, lang):
 @pytest.mark.parametrize("lang", ["en", "ar"])
 def test_sheet_names_match_the_actions(composer, lang):
     from kazma_ui.i18n import t
-    from playwright.sync_api import expect
-
     page = composer
     for width in (1280, 390):
         page.set_viewport_size({"width": width, "height": 844})
@@ -831,7 +832,7 @@ def test_sheet_names_match_the_actions(composer, lang):
     reset = sheet.locator(".capacity-reset")
     expect(reset).to_have_accessible_name(t("chat.cap_reset", lang))
     expect(reset).to_have_text(t("chat.cap_reset", lang))
-    assert reset.inner_text().strip() == t("chat.cap_reset", lang)
+    expect(reset).to_have_text(t("chat.cap_reset", lang), use_inner_text=True)
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
@@ -850,14 +851,14 @@ def test_inspection_content_and_reset(harness, lang):
             panel = page.locator("#task-details")
             panel.wait_for()
             model = page.locator("#details-body bdi").first
-            assert model.get_attribute("dir") == "rtl"
-            assert model.get_attribute("translate") == "no"
+            expect(model).to_have_attribute("dir", "rtl")
+            expect(model).to_have_attribute("translate", "no")
             assert page.locator("#details-body p").evaluate_all("""lines =>
                 lines.some(el => el.translate === false && el.dir === KazmaBidi.blockDir(el.textContent))""")
             page.locator("#chat-input").fill("/reset")
             page.locator("#send-btn").click()
             panel.wait_for(state="hidden", timeout=4000)
-            assert not page.locator("#details-body").text_content()
+            expect(page.locator("#details-body")).to_have_text("")
             page.locator("#details-latest").wait_for(state="hidden", timeout=4000)
         finally:
             browser.close()
@@ -865,7 +866,7 @@ def test_inspection_content_and_reset(harness, lang):
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
 def test_open_chat_name_survives_archived_list_and_list_failure(harness, lang):
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import sync_playwright
     from tests.e2e.test_memory_row_browser import _open_by_sidebar, _plant
 
     with sync_playwright() as p:
@@ -881,6 +882,6 @@ def test_open_chat_name_survives_archived_list_and_list_failure(harness, lang):
             page.reload(wait_until="domcontentloaded")
             page.locator(".turn-memory").first.wait_for(timeout=9000)
             expect(heading).not_to_have_text(heading.get_attribute("data-new"))
-            assert heading.inner_text().strip()
+            eventually(heading, lambda at: at.inner_text(), lambda said: said.strip())
         finally:
             browser.close()

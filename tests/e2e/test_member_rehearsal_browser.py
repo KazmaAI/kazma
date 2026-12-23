@@ -24,6 +24,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect  # noqa: E402
 from tests.e2e.test_settings_areas_browser import _sign_in_on  # noqa: E402
 
 NAME = "Rehearsal Member"
@@ -81,13 +82,14 @@ def test_a_member_s_own_pages(lang: str) -> None:
             pg.goto(f"{h.base}/chat?s=owners-chat-rehearsal", wait_until="load")
             said = t("chat.chat_not_found", lang)
             pg.wait_for_function("(s) => document.body.innerText.includes(s)", arg=said, timeout=20000)
-            assert "the owner's own" not in pg.locator("#chat-messages").inner_text()
+            expect(pg.locator("#chat-messages")).not_to_contain_text("the owner's own", use_inner_text=True)
             assert pg.evaluate("() => new URL(location.href).searchParams.get('s')") is None
             stored = pg.evaluate("() => Object.keys(localStorage).filter(k => k.indexOf('chatSessionId') >= 0)"
                                  ".map(k => localStorage.getItem(k))")
             assert "owners-chat-rehearsal" not in stored, stored
             failed = t("chat.session_messages_failed", lang).split("{")[0].strip()
-            assert not failed or failed not in pg.locator("#chat-messages").inner_text()
+            eventually(pg.locator("#chat-messages"), lambda at: at.inner_text(),
+                lambda said: not failed or failed not in said)
 
             # 4. Export of their own space, from This space's data.
             open_settings(pg)
@@ -97,9 +99,10 @@ def test_a_member_s_own_pages(lang: str) -> None:
             root = "document.querySelector('#settings-root')._x_dataStack[0]"
             pg.evaluate(f"() => {root}.onTabChange('space_data')")
             pg.locator("#space-data-export").wait_for(state="visible", timeout=20000)
-            assert pg.locator("#space-data-export").inner_text().strip() == t("settings.space_data_export", lang)
-            named = pg.locator("[x-show='spaceData.personal']").first.inner_text().strip()
-            assert named == t("spaces.personal", lang), named
+            expect(pg.locator("#space-data-export")).to_have_text(t("settings.space_data_export", lang),
+                use_inner_text=True)
+            named = pg.locator("[x-show='spaceData.personal']").first
+            expect(named).to_have_text(t("spaces.personal", lang), use_inner_text=True)
             with pg.expect_download(timeout=60000) as got:
                 done = pg.evaluate(
                     f"(s) => {root}._downloadSealed('/api/spaces/' + s + '/export', 'a-long-password-12',"

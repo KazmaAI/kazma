@@ -38,6 +38,8 @@ import socket
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from tempfile import TemporaryDirectory
 
 import pytest
@@ -47,6 +49,8 @@ from tests.e2e._unified_turn_harness import isolated_browser_config
 
 pytest.importorskip("playwright")
 httpx = pytest.importorskip("httpx")
+
+from tests.e2e._waits import eventually, expect, stays_absent  # noqa: E402
 
 pytestmark = pytest.mark.e2e
 
@@ -219,16 +223,25 @@ def _seed_session(*, pending: bool, with_args: bool = True, message: str = "", n
     return sid, iid
 
 
+@contextmanager
+def _resynced(page) -> Iterator[None]:
+    """What opens the chat inside is followed by the page's second pass:
+    ``loadSession`` paints, then ``_resyncDelivery`` asks for ``/status`` and
+    may paint again. That answer has been read and drawn at the end."""
+    with page.expect_response(lambda r: r.url.split("?")[0].endswith("/status"), timeout=30000) as answered:
+        yield
+    answered.value.finished()
+    page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))")
+
+
 def _open_session(page, base: str, sid: str) -> None:
     page.add_init_script(
         f"window.localStorage.setItem('kazma.chatSessionId', '{sid}');"
     )
-    page.goto(f"{base}/chat", timeout=30000, wait_until="domcontentloaded")
+    with _resynced(page):
+        page.goto(f"{base}/chat", timeout=30000, wait_until="domcontentloaded")
     page.locator("#chat-input").wait_for(state="visible", timeout=15000)
     page.locator(".message-assistant").first.wait_for(timeout=15000)
-    # loadSession paints, then _resyncDelivery fetches /status. Give the
-    # second pass a moment — A1 will make this wait unnecessary.
-    page.wait_for_timeout(1500)
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
@@ -250,12 +263,12 @@ def test_approval_avatar_and_call_follow_their_own_direction(live_server: str, l
             _open_session(page, live_server, sid)
             card = page.locator(".message-assistant .hitl-approval-card").first
             card.locator(".hitl-approval-args").wait_for(timeout=10000)
-            assert "README.md" in card.locator(".hitl-approval-args").inner_text()
-            assert card.locator(".hitl-message").count() == 0
-            shown = card.inner_text()
+            expect(card.locator(".hitl-approval-args")).to_contain_text("README.md", use_inner_text=True)
+            stays_absent(card.locator(".hitl-message"))
+            shown = eventually(card, lambda at: at.inner_text(), lambda shown: shown.count(warning) == 1)
             assert "file_write(" not in shown and forged not in shown
-            assert shown.count(warning) == 1
-            assert card.locator(".hitl-approve").is_enabled() and card.locator(".hitl-deny").is_enabled()
+            expect(card.locator(".hitl-approve")).to_be_enabled()
+            expect(card.locator(".hitl-deny")).to_be_enabled()
 
             page.close()
             page = browser.new_page()
@@ -302,29 +315,20 @@ def test_2_refresh_mid_pause_has_live_buttons(live_server: str) -> None:
         try:
             page = browser.new_page()
             _open_session(page, live_server, sid)
-            page.reload(wait_until="domcontentloaded")
+            with _resynced(page):
+                page.reload(wait_until="domcontentloaded")
             page.locator(".message-assistant").first.wait_for(timeout=15000)
-            page.wait_for_timeout(1500)
 
             inline = page.locator(".message-assistant .hitl-approval-card")
-            assert inline.count() >= 1, "no in-bubble HITL card after refresh"
+            expect(inline.first, "no in-bubble HITL card after refresh").to_be_attached()
             approve = page.locator(
                 ".message-assistant .hitl-approval-card .hitl-approve"
             )
-            assert approve.count() >= 1, (
-                "refresh mid-pause left the card without live Approve "
-                "(hydrate awaiting freeze)"
-            )
-            assert approve.first.is_enabled(), (
-                "in-bubble Approve is present but disabled"
-            )
-            all_enabled = page.locator(".hitl-approval-card button:enabled")
-            inline_enabled = page.locator(
-                ".message-assistant .hitl-approval-card button:enabled"
-            )
-            assert all_enabled.count() == inline_enabled.count(), (
-                "a second HITL card (Alpine strip) still has live buttons"
-            )
+            expect(approve.first,
+                "refresh mid-pause left the card without live Approve " "(hydrate awaiting freeze)").to_be_attached()
+            expect(approve.first, "in-bubble Approve is present but disabled").to_be_enabled()
+            stays_absent(page.locator(".hitl-approval-card button:enabled:not(.message-assistant button)"),
+                         "a second HITL card (Alpine strip) still has live buttons")
         finally:
             browser.close()
         try:
@@ -345,26 +349,22 @@ def test_3_refresh_after_settle_has_no_live_buttons(live_server: str) -> None:
         try:
             page = browser.new_page()
             _open_session(page, live_server, sid)
-            page.reload(wait_until="domcontentloaded")
+            with _resynced(page):
+                page.reload(wait_until="domcontentloaded")
             page.locator(".message-assistant").first.wait_for(timeout=15000)
-            page.wait_for_timeout(1500)
 
-            body = page.locator(".message-assistant").first.inner_text()
-            assert "Wrote README.md" in body
+            body = eventually(page.locator(".message-assistant").first, lambda at: at.inner_text(),
+                              lambda body: "Wrote README.md" in body)
             assert "timed out" not in body.lower()
-            enabled = page.locator(
-                ".message-assistant .hitl-approval-card .hitl-approve"
-            )
-            assert enabled.count() == 0, "settled gate still has a live Approve"
             card = page.locator(".message-assistant .hitl-approval-card")
-            assert card.count() >= 1, "settled gate disappeared from the transcript"
-            text = card.first.inner_text()
+            expect(card.first, "settled gate disappeared from the transcript").to_be_attached()
+            text = eventually(card.first, lambda at: at.inner_text(), lambda text: "approved" in text.lower(),
+                              "settled gate is not labelled Approved")
             assert "Waiting for approval" not in text, (
                 "historical approved gate labelled as still waiting"
             )
-            assert "Approved" in text or "approved" in text.lower(), (
-                "settled gate is not labelled Approved"
-            )
+            stays_absent(page.locator(".message-assistant .hitl-approval-card .hitl-approve"),
+                         "settled gate still has a live Approve")
         finally:
             browser.close()
         try:
@@ -387,5 +387,5 @@ def test_approval_note_keeps_its_last_warning(live_server, lang, warning):
         _open_session(page, live_server, sid)
         message = page.locator(".message-assistant .hitl-approval-card .hitl-message").first
         message.wait_for()
-        assert warning in message.inner_text()
+        expect(message).to_contain_text(warning, use_inner_text=True)
         assert message.evaluate("el => el.scrollHeight <= el.clientHeight + 1")

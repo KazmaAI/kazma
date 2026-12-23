@@ -21,6 +21,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect, stays_absent, stays_hidden  # noqa: E402
 from tests.e2e.test_feature_grants_browser import _settings_loaded, _t  # noqa: E402
 
 pytestmark = pytest.mark.real_features
@@ -48,11 +49,11 @@ def test_the_admin_disables_and_enables_a_person(lang):
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             row = pg.locator(f"[data-person='{y['id']}']")
             row.wait_for(state="visible", timeout=20000)
-            assert not row.locator("[data-person-disabled]").is_visible()  # never shown
-            assert pg.locator(f"[data-person='{OWNER_ACCOUNT_ID}'] [data-person-disable]").count() == 0
+            stays_hidden(row.locator("[data-person-disabled]"))
+            stays_absent(pg.locator(f"[data-person='{OWNER_ACCOUNT_ID}'] [data-person-disable]"))
 
             disable = row.locator("[data-person-disable]")
-            assert disable.get_attribute("aria-label") == _t("settings.people_disable_of", lang, name=y["name"])
+            expect(disable).to_have_attribute("aria-label", _t("settings.people_disable_of", lang, name=y["name"]))
             disable.click()
             dialog = pg.locator(".modal-content, [role='dialog']").filter(
                 has_text=_t("settings.people_disable_confirm", lang)).first
@@ -61,8 +62,8 @@ def test_the_admin_disables_and_enables_a_person(lang):
                 dialog.get_by_role("button", name=_t("settings.people_disable", lang)).click()
             assert saved.value.ok, saved.value.text()
             row.locator("[data-person-disabled]").wait_for(state="visible", timeout=20000)
-            assert _t("settings.people_disabled", lang) in row.inner_text()
-            assert row.locator("[data-person-enable]").is_visible()
+            expect(row).to_contain_text(_t("settings.people_disabled", lang), use_inner_text=True)
+            expect(row.locator("[data-person-enable]")).to_be_visible()
             assert y["id"] in identity.disabled_accounts()
             assert features.work_refusal("research", y["id"])
 

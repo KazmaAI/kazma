@@ -44,6 +44,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Script,
     unified_turn_server,
 )
+from tests.e2e._waits import eventually, expect, stays_absent  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -307,13 +308,13 @@ def _nine_on_a_phone(harness: Harness, lang: str, cid: str, *, plant_wide: bool 
             out: dict[str, Any] = {"discussion": pg.evaluate(FITS)}
             pg.locator("#cn-tab-points").click()
             pg.wait_for_function("!!document.querySelector('#council-root .plist .pcard')", timeout=10000)
-            out["cards"] = pg.locator("#council-root .pcard").count()
-            out["grid"] = pg.locator("#council-root .pgrid").count()
+            expect(pg.locator("#council-root .pcard")).to_have_count(9)
+            stays_absent(pg.locator("#council-root .pgrid"))
             out["points"] = pg.evaluate(FITS)
-            out["strip"] = pg.locator("#council-root .cn-body > .strip button").count()
+            expect(pg.locator("#council-root .cn-body > .strip button")).to_have_count(10)
             pg.locator("#council-root .cn-body > .strip button[data-k='I']").click()
+            expect(pg.locator("#council-root .work")).to_have_count(1)
             out["work"] = pg.evaluate(FITS)
-            out["work_open"] = pg.locator("#council-root .work").count()
             if plant_wide:
                 pg.evaluate("() => { const d = document.createElement('div'); d.style.width = '900px';"
                             " d.style.height = '4px'; document.querySelector('#council-root .cn-body').appendChild(d); }")
@@ -334,7 +335,6 @@ def test_nine_seats_fit_a_phone_with_no_sideways_scroll(council_harness: Harness
     assert out["dir"] == ("rtl" if lang == "ar" else "ltr"), out
     for view in ("discussion", "points", "work"):
         assert out[view]["doc"] and out[view]["body"] and out[view]["wide"] == [], (view, out[view])
-    assert out["cards"] == 9 and out["grid"] == 0 and out["strip"] == 10 and out["work_open"] == 1, out
     # Control: the same measure catches an element wider than the phone.
     assert not out["planted"]["doc"] or out["planted"]["wide"], out["planted"]
 
@@ -350,22 +350,22 @@ def _two_on_a_computer(harness: Harness, lang: str, cid: str) -> dict[str, Any]:
             pg.on("pageerror", lambda e: errors.append(str(e)))
             open_council_by_sidebar(pg, harness, cid)
             root = pg.locator("#council-root")
-            out: dict[str, Any] = {
-                "seats": root.locator(".seats .seat[data-do='work']").count(),
-                "messages": root.locator(".talk .msg").count(),
-                "cost": root.locator(".cbar .cost").inner_text(),
-                "stop": root.locator(".cbar [data-do='stop']").count(),
-                "bubble_dir": root.locator(".bubble").first.get_attribute("dir"),
-                "gist_translate": root.locator(".gist").first.get_attribute("translate"),
-                "fits": pg.evaluate(FITS),
-            }
+            expect(root.locator(".seats .seat[data-do='work']")).to_have_count(2)
+            expect(root.locator(".talk .msg").nth(3)).to_be_attached()
+            expect(root.locator(".cbar [data-do='stop']")).to_have_count(1)
+            expect(root.locator(".cbar .cost")).to_contain_text("$", use_inner_text=True)
+            expect(root.locator(".cbar .cost")).to_contain_text("of" if lang == "en" else "من", use_inner_text=True)
+            expect(root.locator(".bubble").first).to_have_attribute("dir", "rtl" if lang == "ar" else "ltr")
+            expect(root.locator(".gist").first).to_have_attribute("translate", "no")
+            out: dict[str, Any] = {"fits": pg.evaluate(FITS)}
             root.locator(".cbar [data-do='stop']").click()
             confirm = pg.locator(".modal-footer button.btn-danger")
             confirm.wait_for(state="visible", timeout=10000)
             confirm.click()
             pg.wait_for_function("!!document.querySelector(\"#council-root .cbar [data-do='resume']\")", timeout=15000)
-            out["after_stop"] = root.locator(".cbar .state").inner_text()
-            out["continue"] = root.locator(".cbar [data-do='resume']").count()
+            expect(root.locator(".cbar .state")).to_have_text(
+                "Stopped by you" if lang == "en" else "أوقفتَه أنت", use_inner_text=True)
+            expect(root.locator(".cbar [data-do='resume']")).to_have_count(1)
             out["errors"] = errors
             return out
         finally:
@@ -380,12 +380,7 @@ def test_two_seats_on_a_computer_show_and_stop(council_harness: Harness, lang: s
     cid = seed_council(2, lang, "running")
     out = _two_on_a_computer(council_harness, lang, cid)
     assert out["errors"] == [], out
-    assert out["seats"] == 2 and out["messages"] >= 4 and out["stop"] == 1, out
-    assert "$" in out["cost"] and ("of" in out["cost"] if lang == "en" else "من" in out["cost"]), out
-    assert out["bubble_dir"] == ("rtl" if lang == "ar" else "ltr") and out["gist_translate"] == "no", out
     assert out["fits"]["doc"] and out["fits"]["wide"] == [], out
-    assert out["continue"] == 1, out
-    assert out["after_stop"].strip() in ("Stopped by you", "أوقفتَه أنت"), out
     state = store.load_state(SPACE, ASKER, cid)
     assert state["council"]["status"] == "paused" and state["council"]["pause_reason"] == "person", state["council"]
     assert not [m for m in state["messages"] if m["state"] == "writing"], state["messages"]
@@ -409,13 +404,12 @@ def _finished(harness: Harness, lang: str, cid: str) -> dict[str, Any]:
             open_council_by_sidebar(pg, harness, cid)
             pg.wait_for_function("!!document.querySelector('#council-root .result')", timeout=15000)
             result = pg.locator("#council-root .result")
-            return {
-                "views": result.locator(".view").count(),
-                "texts": result.locator(".view .body").all_inner_texts(),
-                "sealed": result.locator(".sealed").count(),
-                "text": result.inner_text(),
-                "errors": errors,
-            }
+            finals = [WORDS[lang]["final"].format(letter=letter) for letter in "ABC"]
+            expect(result.locator(".view")).to_have_count(3)
+            expect(result.locator(".view .body")).to_have_text(finals, use_inner_text=True)
+            expect(result.locator(".sealed")).to_have_count(1)
+            text = eventually(result, lambda at: at.inner_text(), lambda said: all(final in said for final in finals))
+            return {"text": text, "errors": errors}
         finally:
             context.close()
             browser.close()
@@ -426,15 +420,13 @@ def test_the_closing_shows_each_final_view_and_claims_no_agreement(council_harne
     cid = seed_council(3, lang, "done")
     out = _finished(council_harness, lang, cid)
     assert out["errors"] == [], out
-    assert out["views"] == 3 and out["sealed"] == 1, out
-    for letter, text in zip("ABC", out["texts"]):
-        assert text.strip() == WORDS[lang]["final"].format(letter=letter), (letter, text)
     assert agreement_claims(out["text"], lang) == [], out["text"]
     # Control: the check finds a planted claim.
     assert agreement_claims(out["text"] + (" They agree." if lang == "en" else " اتفقوا."), lang)
 
 
-def _capped_in_flight(harness: Harness, lang: str, cid: str) -> dict[str, Any]:
+def _capped_in_flight(harness: Harness, lang: str, cid: str, *, listed: str, panel: str) -> dict[str, Any]:
+    """The council's line in the list and its panel, once each says *listed* and *panel*."""
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
@@ -445,10 +437,11 @@ def _capped_in_flight(harness: Harness, lang: str, cid: str) -> dict[str, Any]:
             pg.on("pageerror", lambda e: errors.append(str(e)))
             open_council_by_sidebar(pg, harness, None)
             row = pg.locator(f"#council-root li[data-council='{cid}'] .sv-meta")
-            out: dict[str, Any] = {"listed": row.inner_text()}
+            out: dict[str, Any] = {"listed": eventually(row, lambda at: at.inner_text(), lambda said: listed in said)}
             open_council_by_sidebar(pg, harness, cid)
             pg.wait_for_function("!!document.querySelector('#council-root .capped')", timeout=15000)
-            out["panel"] = pg.locator("#council-root .capped").inner_text()
+            out["panel"] = eventually(pg.locator("#council-root .capped"), lambda at: at.inner_text(),
+                                      lambda said: panel in said)
             out["errors"] = errors
             return out
         finally:
@@ -465,17 +458,17 @@ def test_a_cap_pause_with_a_turn_in_flight_says_so_and_the_list_reads_as_the_sto
     cid = seed_council(2, lang, "cap_busy")
     row = next(r for r in store.list_councils(SPACE, ASKER) if r["id"] == cid)
     assert row["estimated"], row
-    out = _capped_in_flight(council_harness, lang, cid)
-    assert out["errors"] == [], out
     busy = TRANSLATIONS["council.cap.lead_busy"][lang].split("{keep}")[0].strip()
     idle = TRANSLATIONS["council.cap.lead"][lang].split("{keep}")[0].strip()
-    assert busy in out["panel"] and idle not in out["panel"], out["panel"]
     key = "council.about" if row["unpriced"] else "council.cost_up_to"
-    assert TRANSLATIONS[key][lang] in out["listed"], out["listed"]
+    out = _capped_in_flight(council_harness, lang, cid, listed=TRANSLATIONS[key][lang], panel=busy)
+    assert out["errors"] == [], out
+    assert idle not in out["panel"], out["panel"]
     assert TRANSLATIONS["council.cost"][lang] not in out["listed"], out["listed"]
 
 
-def _waiting_for_room(harness: Harness, lang: str, cid: str) -> dict[str, Any]:
+def _waiting_for_room(harness: Harness, lang: str, cid: str, *, panel: str, talk: list[str]) -> dict[str, Any]:
+    """The paused council's panel and talk, once they say *panel* and *talk*."""
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
@@ -486,10 +479,13 @@ def _waiting_for_room(harness: Harness, lang: str, cid: str) -> dict[str, Any]:
             pg.on("pageerror", lambda e: errors.append(str(e)))
             open_council_by_sidebar(pg, harness, cid)
             pg.wait_for_function("!!document.querySelector('#council-root .capped')", timeout=15000)
-            return {"panel": pg.locator("#council-root .capped").inner_text(),
-                    "close_offered": pg.locator("#council-root .capped [data-do='close'][data-val='1']").count(),
-                    "raise_offered": pg.locator("#council-root .capped [data-do='raise']").count(),
-                    "talk": pg.locator("#council-root .talk").inner_text(), "errors": errors}
+            expect(pg.locator("#council-root .capped [data-do='raise']")).to_have_count(1)
+            stays_absent(pg.locator("#council-root .capped [data-do='close'][data-val='1']"))
+            return {"panel": eventually(pg.locator("#council-root .capped"), lambda at: at.inner_text(),
+                                        lambda said: panel in said),
+                    "talk": eventually(pg.locator("#council-root .talk"), lambda at: at.inner_text(),
+                                       lambda said: all(part in said for part in talk)),
+                    "errors": errors}
         finally:
             context.close()
             browser.close()
@@ -507,15 +503,12 @@ def test_a_final_view_and_a_question_waiting_say_so_as_the_store_keeps_them(coun
     cid = seed_council(2, lang, "room")
     c = store.load_state(SPACE, ASKER, cid)["council"]
     assert c["spent_usd"] + c["reserved_usd"] + c["share_left_usd"] > c["cap_usd"], c
-    out = _waiting_for_room(council_harness, lang, cid)
-    assert out["errors"] == [], out
     # Closing needs a raise now: said, and no closing offered that Continue would refuse.
-    assert words("council.cap.lead_short") in out["panel"], out["panel"]
-    assert words("council.cap.lead").split("{keep}")[0].strip() not in out["panel"], out["panel"]
-    assert out["close_offered"] == 0 and out["raise_offered"] == 1, out
     # The final view waits for the raise; the question waits for the daily limit.
-    assert words("council.cut_no_room") in out["talk"], out["talk"]
-    assert words("council.direct_waiting.daily_limit") in out["talk"], out["talk"]
+    out = _waiting_for_room(council_harness, lang, cid, panel=words("council.cap.lead_short"),
+                            talk=[words("council.cut_no_room"), words("council.direct_waiting.daily_limit")])
+    assert out["errors"] == [], out
+    assert words("council.cap.lead").split("{keep}")[0].strip() not in out["panel"], out["panel"]
     assert words("council.me_direct_note") not in out["talk"], out["talk"]
 
 
@@ -624,14 +617,13 @@ def test_a_reason_beside_a_model_never_squeezes_its_name(council_harness: Harnes
 
 def _choose_unlimited(pg, selector: str, lang: str, action: str) -> None:
     from kazma_ui.i18n.catalog.council import TRANSLATIONS
-    from playwright.sync_api import expect
-
     select = pg.locator(selector)
     previous = select.input_value()
-    assert select.locator("option").last.text_content() == TRANSLATIONS["council.unlimited"][lang]
+    expect(select.locator("option").last).to_have_text(TRANSLATIONS["council.unlimited"][lang])
     select.select_option("unlimited")
     # Even while the dialog is open the pending value cannot be submitted.
-    assert select.input_value() == previous, "selected without confirmation"
+    assert select.input_value() == previous, (
+        "selected without confirmation")  # read at once: the page's next redraw puts the old value back by itself
     dialog = pg.locator("[role=dialog]:visible").filter(has=pg.locator(".confirm-message"))
     expect(dialog.locator(".confirm-message")).to_have_text(TRANSLATIONS["council.unlimited_confirm"][lang])
     assert dialog.evaluate("el => getComputedStyle(el).direction") == ("rtl" if lang == "ar" else "ltr")
@@ -647,7 +639,7 @@ def _choose_unlimited(pg, selector: str, lang: str, action: str) -> None:
 def test_unlimited_requires_confirmation_and_shows_spend(council_harness: Harness, lang: str, monkeypatch) -> None:
     from kazma_core.council import choice, store
     from kazma_ui.i18n.catalog.council import TRANSLATIONS
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import sync_playwright
 
     from tests._council_world import make_world, seats_of
 
@@ -710,7 +702,7 @@ def test_unlimited_requires_confirmation_and_shows_spend(council_harness: Harnes
 @pytest.mark.parametrize("lang", ["en", "ar"])
 def test_unlimited_raise_at_twenty_never_selects_itself(council_harness: Harness, lang: str) -> None:
     from kazma_core.council import store
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import sync_playwright
 
     cid = seed_council(2, lang, "cap")
     with store._connection() as conn:
