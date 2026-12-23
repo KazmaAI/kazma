@@ -761,7 +761,8 @@ def test_a_refusal_is_in_the_message_s_language(y_and_g) -> None:
 def test_every_feature_is_named_as_the_people_page_names_it() -> None:
     from kazma_ui.i18n import t
 
-    assert set(features.NAMES) == set(features.FEATURES), "each feature has its name in features.NAMES"
+    odd = sorted(set(features.NAMES) ^ set(features.FEATURES))
+    assert not odd, f"{odd}: each feature of FEATURES has one row in NAMES (kazma_core/spaces/features.py), and no other"
     for fid, names in features.NAMES.items():
         shown = (t(f"settings.feature.{fid}", "en"), t(f"settings.feature.{fid}", "ar"))
         assert shown == names, (

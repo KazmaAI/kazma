@@ -261,10 +261,11 @@ def test_every_platform_gates_and_routes_a_run_button():
     for name in ("telegram", "discord", "slack"):
         tests = adapter_kind_tests(name)
         assert any(t.is_press_gate and "run" in t.kinds for t in tests), (
-            f"adapters/{name}.py: a run button is not under the press gate, action.kind in (...)")
+            f"adapters/{name}.py: put 'run' in the press gate, action.kind in ('hitl', 'swarm', ...), or anyone may "
+            "press a run button")
         # Telegram removes the keyboard at once; the others hand it on.
         assert any(not t.is_press_gate and {"hitl", "run"} <= t.kinds for t in tests), (
-            f"adapters/{name}.py: a pressed run button is not handled where an approval's is")
+            f"adapters/{name}.py: add \"run\" beside \"hitl\" where a pressed approval is handled, or the press does nothing")
 
 
 @pytest.mark.parametrize("platform", ["telegram", "discord", "slack"])

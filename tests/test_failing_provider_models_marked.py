@@ -129,7 +129,8 @@ def test_every_picker_that_marks_served_marks_failing():
                  "kazma-tui/kazma_tui/widgets/model_picker.py",
                  "kazma-gateway/kazma_gateway/agent_handler/commands.py"):
         assert path in pickers, path
-    unmarked = unmarked_pickers(sources)
+    unmarked = [f"{path}:{sources[path].count(chr(10), 0, _MARKS_SERVED.search(sources[path]).start()) + 1}"
+                for path in unmarked_pickers(sources)]
     assert not unmarked, (
         f"these list models and mark the unserved ones, not the ones that fail: {unmarked}. Mark both, as chat.js "
         "does, or say in _NOT_PICKERS why the file lists none")

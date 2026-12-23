@@ -268,18 +268,19 @@ def _gate_problems(adapters: dict[str, list[KindTest]]) -> list[str]:
     does not ask ``press_needs_admin``, one that is missing, and a kind of
     button one adapter gates and another lets through."""
     gates = {name: [t for t in tests if t.is_press_gate] for name, tests in adapters.items()}
-    problems = [f"adapters/{name}.py:{t.line} gates {sorted(t.kinds)} without asking press_needs_admin(action.kind)"
-                for name, found in gates.items() for t in found if not t.asks_admin]
+    problems = [f"adapters/{name}.py has no press gate, action.kind in (...) with every kind of approval button"
+                for name, found in gates.items() if not found]
+    problems += [f"adapters/{name}.py:{t.line} gates {sorted(t.kinds)} without asking press_needs_admin(action.kind)"
+                 for name, found in gates.items() for t in found if not t.asks_admin]
     held = {name: frozenset().union(*(t.kinds for t in found)) for name, found in gates.items()}
     every = frozenset().union(*held.values())
-    problems += [f"adapters/{name}.py: its press gate lacks {sorted(every - kinds)}, which another adapter gates"
-                 for name, kinds in held.items() if every - kinds]
+    problems += [f"adapters/{name}.py:{gates[name][0].line} its press gate lacks {sorted(every - kinds)}, which "
+                 "another adapter gates" for name, kinds in held.items() if gates[name] and every - kinds]
     return problems
 
 
 def test_every_adapter_s_press_gate_asks_whose_rule_it_is() -> None:
     adapters = {name: adapter_kind_tests(name) for name in NAMES}
-    assert all(any(t.is_press_gate for t in tests) for tests in adapters.values()), adapters
     problems = _gate_problems(adapters)
     assert not problems, "\n  ".join(["a press on an approval is refused by one rule in every chat app:", *problems])
 
@@ -291,8 +292,10 @@ def test_control_a_planted_press_gate_is_found() -> None:
     assert _gate_problems({"a": asked, "b": asked}) == [] and _gate_problems({"a": more, "b": more}) == []
     assert _gate_problems({"a": asked, "b": unasked}) == [
         "adapters/b.py:1 gates ['hitl', 'run', 'swarm'] without asking press_needs_admin(action.kind)"]
+    assert _gate_problems({"a": asked, "b": []}) == [
+        "adapters/b.py has no press gate, action.kind in (...) with every kind of approval button"]
     assert _gate_problems({"a": asked, "b": more}) == [
-        "adapters/a.py: its press gate lacks ['new'], which another adapter gates"]
+        "adapters/a.py:1 its press gate lacks ['new'], which another adapter gates"]
 
 
 def test_before_spaces_a_press_still_needs_a_gateway_admin(world, monkeypatch) -> None:
