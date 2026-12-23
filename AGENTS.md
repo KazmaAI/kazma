@@ -301,6 +301,7 @@ Paths are short: `core/` is `kazma-core/kazma_core/`, `gw/`
 - `71-windows-file-check.md` **§71** Windows trust, signed parts and preflight — `core/windows_trust.py`, `core/windows_policy.py`, `core/libpq_reach.py`
 - `72-councils.md` **§72** Councils of models: seat binding, the driver, the cap, fences and points — `core/council/`, `ui/council_api.py`, `ui/static/js/council.js`
 - `73-guide.md` **§73** The Kazma Guide: topics, router, checks, release gate — `core/guide/`, `ui/i18n/catalog/guide.py`, `scripts/guide_bench.py`
+- `74-change-map.md` **§74** What each change breaks in CI, and what to do first; read before a push: `tests/`, `changelog.d/`
 - `ui-1-words-and-direction.md` **UI (1)** Dialogs, bilingual text and direction — `ui/templates/`, `ui/static/js/`, `ui/i18n/`, `tui/`
 - `ui-2-look-and-components.md` **UI (2)** Theme, components and bindings — `ui/static/css/`
 - `ui-3-pages-and-controls.md` **UI (3)** Pages, navigation, routes, controls and polling — `ui/templates/`, `ui/static/js/modules/nav.js`

@@ -10,7 +10,7 @@ protected-file list guarded chat.js ``_serverGates`` (the code has
 ``hardening._project_files`` (never existed). A reader looking for the thing
 to protect found nothing.
 
-Five shapes are read from every backticked span of AGENTS.md:
+Six shapes are read from every backticked span of AGENTS.md:
 
 * ``module.name`` and dotted paths (``kazma_core.memory.forget.forget_episode``,
   ``memory.forget.rewind_memory``, ``agent_runner._ensure_graph``): the
@@ -28,6 +28,9 @@ Five shapes are read from every backticked span of AGENTS.md:
 * A test (``tests/test_x.py::test_y``, or a bare ``test_y``): the file defines
   it at top level (a test, a class or a constant), or some tracked test file
   does.
+* A test file by itself (``tests/test_x.py``, ``tests/_helper.py``,
+  ``kazma-core/tests/test_x.py``, a bare ``test_x.py``): the file exists. Most
+  rules name their gate so, and one that was renamed left them naming nothing.
 
 What reads like code and is not (an alert key whose first word is also a
 module name, a settings key, a log event) is declared in ``NOT_CODE`` with
@@ -140,6 +143,8 @@ _CAMEL = re.compile(r"^_?[a-z][a-z0-9]*[A-Z]\w*(?:\(.*\))?$")
 _PRIVATE = re.compile(r"^_[a-z][a-z0-9_]*(?:\(.*\))?$")
 _TEST_IN_FILE = re.compile(r"^(tests/[\w/]+\.py)::(\w+)(?:[.:\[].*)?$")
 _BARE_TEST = re.compile(r"^(test_\w+)(?:\[.*\])?$")
+#: Everything under a tests folder, and a file named like a test anywhere.
+_TEST_FILE = re.compile(r"^((?:[\w.-]+/)*(?:tests/[\w./-]+|test_\w+)\.(?:py|js|json))(?:::.*)?$")
 _JS_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 _JS_LINE_COMMENT = re.compile(r"(?:^|(?<=\s))//[^\n]*")
 _FILE_SUFFIXES = {
@@ -360,6 +365,21 @@ def cited_test_problem(rel: str | None, name: str) -> str | None:
     return None if name in _test_names() else f"no tracked test is named {name}"
 
 
+@functools.cache
+def _file_names() -> frozenset[str]:
+    """The name, without its folder, of every file git lists, a new one too."""
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=True,
+    ).stdout.split("\0")
+    return frozenset(name.rsplit("/", 1)[-1] for name in listed)
+
+
+def cited_file_problem(rel: str) -> str | None:
+    found = (ROOT / rel).is_file() if "/" in rel else rel in _file_names()
+    return None if found else f"no test file {rel}"
+
+
 def private_problem(name: str) -> str | None:
     bare = name.split("(")[0]
     if bare in _python_names():
@@ -396,6 +416,8 @@ def problems(text: str) -> list[str]:
             why = cited_test_problem(test_match.group(1), test_match.group(2))
         elif _BARE_TEST.match(span):
             why = cited_test_problem(None, _BARE_TEST.match(span).group(1))
+        elif _TEST_FILE.match(span):
+            why = cited_file_problem(_TEST_FILE.match(span).group(1))
         elif file_match:
             why = file_name_problem(file_match.group(1), file_match.group(2))
         elif _DOTTED.match(span):
@@ -445,6 +467,11 @@ def test_every_declaration_matches_a_span():
         "`crawl_jobs.Job.finish`",
         "`test_the_memory_path_reaches_no_helper_through_another_module`",
         "`tests/test_static_gates.py::test_no_such_gate`",
+        "the gate (`tests/test_no_such_gate.py`)",  # a file alone
+        "`tests/_no_such_helper.py`",
+        "`tests/js/test_no_such_page.js`",
+        "`kazma-core/tests/test_no_such_gate.py::test_anything`",
+        "`test_no_such_gate.py`",
     ],
 )
 def test_negative_control_a_planted_stale_name_is_found(planted: str):
@@ -467,6 +494,11 @@ def test_negative_control_a_planted_stale_name_is_found(planted: str):
         "`_ensure_graph`",
         "`tests/test_swarm_boundaries_and_signals.py::_QUIET_HANDLERS`",
         "`test_an_area_reaches_no_helper_through_another_module`",
+        "`tests/test_static_gates.py`",
+        "`tests/_agents_md.py`",
+        "`tests/js/test_markdown_linear.js`",
+        "`test_static_gates.py`",
+        "`tests/e2e/test_*.py`",  # a pattern, not a file
     ],
 )
 def test_real_names_and_non_code_pass(fine: str):
