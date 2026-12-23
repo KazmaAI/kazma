@@ -45,6 +45,48 @@ def gate() -> int:
     return int(bool(blocked))
 
 
+WORKFLOW = ".github/workflows/ci.yml"
+
+#: What a lookup that went wrong raises. Each means "not known", never "no".
+UNKNOWN = (LookupError, TypeError, ValueError, AttributeError, OSError, subprocess.SubprocessError)
+
+
+def queue_evidence(event: str, attempt: str, sha: str, repository: str) -> tuple[dict | None, str]:
+    """The merge queue's own successful run of this workflow on exactly this
+    commit, or None and why the full plan runs.
+
+    The queue tests the commit it then pushes to main, so main's run would
+    repeat every deep job on the same SHA. Anything short of one certain
+    match is None. A run that passed on a later attempt counts: the queue
+    merged on it. A rerun of the push never looks: it is a request to test.
+    """
+    if event != "push":
+        return None, "only a push to main can follow the queue"
+    if attempt != "1":
+        return None, "a rerun tests the commit again"
+    if not re.fullmatch(r"[0-9a-f]{40}", sha) or not repository:
+        return None, "the commit or the repository is not known"
+    try:
+        found = api(f"actions/workflows/ci.yml/runs?head_sha={sha}&event=merge_group&per_page=100")
+        runs = found["workflow_runs"]
+        if found["total_count"] != len(runs):
+            return None, "the list of queue runs is incomplete"
+        if not runs:
+            return None, "no merge queue run for this commit"
+        if len(runs) > 1:
+            return None, "more than one merge queue run for this commit"
+        run = runs[0]
+        seen = (run["event"], run["head_sha"], run["path"], run["repository"]["full_name"],
+                run["head_repository"]["full_name"])
+        if seen != ("merge_group", sha, WORKFLOW, repository, repository):
+            return None, "the run found is not this commit's queue run"
+        if (run["status"], run["conclusion"]) != ("completed", "success"):
+            return None, "the queue run did not succeed"
+        return {"id": int(run["id"]), "attempt": int(run["run_attempt"])}, ""
+    except UNKNOWN as exc:
+        return None, f"the queue runs could not be read ({type(exc).__name__})"
+
+
 def failed_heads(runs: list[dict]) -> list[str]:
     """Count confirmed failures once per commit since the last clean success."""
     failed = []
@@ -80,11 +122,12 @@ def decision(runs: list[dict], failed_jobs: list[str]) -> str:
 
 
 def api(path: str) -> dict | list:
-    # Only the read-only report uses gh. The workflow gate has no API dependency.
+    # Reads only, by the report and the plan. The workflow gate asks nothing.
     if not re.match(
         r"^(?:pulls/[1-9][0-9]*(?:/commits\?per_page=100&page=[1-3])?"
         r"|actions/runs/[1-9][0-9]*/(?:jobs\?per_page=100&page=[1-9][0-9]*|attempts/[1-9][0-9]*)"
-        r"|actions/workflows/ci\.yml/runs\?branch=[A-Za-z0-9_.%~-]+&event=pull_request&per_page=100)\Z",
+        r"|actions/workflows/ci\.yml/runs\?(?:branch=[A-Za-z0-9_.%~-]+&event=pull_request"
+        r"|head_sha=[0-9a-f]{40}&event=merge_group)&per_page=100)\Z",
         path,
     ):
         raise ValueError("unexpected GitHub report endpoint")

@@ -179,16 +179,32 @@ def event_plan(event: str, payload: dict) -> dict:
 def deep_jobs(plan: dict) -> dict[str, bool]:
     """Whether each deep job of ci.yml runs. Its condition and the required
     summary over it both read this one answer."""
+    if plan.get("queue_run"):
+        return dict.fromkeys(("tests", "playwright-smoke", "unified-turn-lifecycle", *plan["jobs"]), False)
     return {"tests": plan["unit"] != [], "playwright-smoke": plan["e2e"] != [],
             "unified-turn-lifecycle": True, **plan["jobs"]}
 
 
+def queued_plan(run: dict, repository: str) -> dict:
+    """No deep job: the merge queue's run already tested this very commit."""
+    plan = event_plan("push", {})
+    link = f"https://github.com/{repository}/actions/runs/{run['id']}"
+    return {"reason": f"tested by the merge queue in {link} (attempt {run['attempt']}), not repeated here",
+            "unit": [], "e2e": [], "jobs": dict.fromkeys(plan["jobs"], False), "queue_run": run["id"]}
+
+
 def publish_plan() -> int:
     """One compact JSON output, passed as data via env, never as shell source."""
+    import ci_delivery
+
     event = os.environ["GITHUB_EVENT_NAME"]
     payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    plan = event_plan(event, payload)
-    plan["sha"] = os.environ["GITHUB_SHA"]
+    sha, repository = os.environ["GITHUB_SHA"], os.environ.get("GITHUB_REPOSITORY", "")
+    run, why = ci_delivery.queue_evidence(event, os.environ.get("GITHUB_RUN_ATTEMPT", ""), sha, repository)
+    plan = queued_plan(run, repository) if run else event_plan(event, payload)
+    if event == "push" and not run:
+        plan["reason"] = f"push, full plan: {why}"
+    plan["sha"] = sha
     for kind in KINDS:
         plan[kind + "_shards"] = plan_shards(plan, kind)
     summary = describe(plan)

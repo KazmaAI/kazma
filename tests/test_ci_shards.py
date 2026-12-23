@@ -586,7 +586,7 @@ def test_actions_output_round_trip_and_commit_binding(monkeypatch, tmp_path):
     monkeypatch.setenv("GITHUB_SHA", "tested")
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    assert ci_shards.main(["plan"]) == 0
+    assert ci_shards.main(["plan"]) == 0  # no repository and no whole commit: nothing is asked
     line = output.read_text(encoding="utf-8")
     assert line.startswith("selection=")
     payload = line.removeprefix("selection=")

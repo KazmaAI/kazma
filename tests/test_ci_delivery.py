@@ -107,20 +107,24 @@ def test_every_answer_of_the_plan_starts_a_job():
 
 EVENTS = ("pull_request", "merge_group", "push", "schedule")
 SUMMARIES = ("tests-passed", "playwright-smoke-passed", "postgres-passed")
+SHA = "a" * 40
 
 
 @pytest.fixture
 def published(monkeypatch, tmp_path):
     """The selection the real plan step publishes for an event."""
     monkeypatch.setitem(sys.modules, "prepush", prepush)
+    monkeypatch.setitem(sys.modules, "ci_delivery", delivery)
+    monkeypatch.setattr(delivery, "api", lambda path: {"total_count": 0, "workflow_runs": []})
 
-    def publish(event, plan=None):
+    def publish(event, plan=None, attempt="1"):
         if plan is not None:
             monkeypatch.setattr(ci_shards, "event_plan", lambda *_: json.loads(json.dumps(plan)))
         payload, output = tmp_path / "event.json", tmp_path / "output"
         payload.write_text("{}", encoding="utf-8")
         output.unlink(missing_ok=True)
-        for name, value in {"GITHUB_EVENT_NAME": event, "GITHUB_EVENT_PATH": str(payload), "GITHUB_SHA": "a" * 40,
+        for name, value in {"GITHUB_EVENT_NAME": event, "GITHUB_EVENT_PATH": str(payload), "GITHUB_SHA": SHA,
+                            "GITHUB_REPOSITORY": "KazmaAI/kazma", "GITHUB_RUN_ATTEMPT": attempt,
                             "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}.items():
             monkeypatch.setenv(name, value)
         assert ci_shards.main(["plan"]) == 0
@@ -185,6 +189,84 @@ def test_a_cancelled_run_never_reads_as_a_pass(event, during, published):
     assert results["tests"] == ("cancelled" if during == "tests" else "skipped")
     assert {results[name] for name in SUMMARIES} == {"failure"}
     assert not mergeable(graph, results)
+
+
+def queue_run(**changes):
+    own = {"full_name": "KazmaAI/kazma"}
+    return dict(id=51180076998, event="merge_group", head_sha=SHA, path=delivery.WORKFLOW, status="completed",
+                conclusion="success", run_attempt=1, repository=own, head_repository=own) | changes
+
+
+def answers(*runs, total=None):
+    return lambda path: {"total_count": len(runs) if total is None else total, "workflow_runs": list(runs)}
+
+
+def test_main_does_not_repeat_the_queues_run_of_the_same_commit(monkeypatch, published, tmp_path):
+    graph, asked = jobs(), []
+    monkeypatch.setattr(delivery, "api", lambda path: asked.append(path) or answers(queue_run(run_attempt=2))(path))
+    selection = published("push")
+    assert asked == [f"actions/workflows/ci.yml/runs?head_sha={SHA}&event=merge_group&per_page=100"]
+    link = "https://github.com/KazmaAI/kazma/actions/runs/51180076998 (attempt 2)"
+    said = (tmp_path / "summary").read_text(encoding="utf-8")
+    assert link in said and "specialists: none" in said
+    results = trace(graph, "push", selection, gate=delivery.blockers)
+    deep = {key for key in graph if plan_selector(str(graph[key].get("if")))}
+    assert len(deep) > 20 and {results[key] for key in deep} == {"skipped"}
+    assert {results[key] for key in graph.keys() - deep} == {"success"}
+    # The early jobs still run on main, and `Tests` still reads two of them.
+    for early in (*delivery.FAST, "readme-metrics", "sonar-merge"):
+        red = trace(graph, "push", selection, gate=delivery.blockers, ends={early: "failure"})
+        assert red["tests-passed"] == "failure", early
+    # Every other event, and a rerun, runs everything and does not even ask.
+    asked.clear()
+    for event, attempt in (("schedule", "1"), ("merge_group", "1"), ("push", "2")):
+        full = json.loads(published(event, attempt=attempt))
+        assert full["unit"] is None and all(full["jobs"].values()), event
+    assert not asked
+
+
+def _raises(error):
+    def api(path):
+        raise error
+    return api
+
+
+@pytest.mark.parametrize("api", [
+    answers(), answers(queue_run(), queue_run(id=2)), answers(queue_run(), total=2),
+    answers(queue_run(), queue_run(id=2, conclusion="failure")),
+    *(answers(queue_run(**change)) for change in (
+        {"conclusion": "failure"}, {"conclusion": "cancelled"}, {"conclusion": "skipped"}, {"conclusion": None},
+        {"status": "in_progress", "conclusion": None}, {"status": "in_progress"}, {"head_sha": "b" * 40},
+        {"event": "push"}, {"event": "pull_request"}, {"path": ".github/workflows/other.yml"},
+        {"repository": {"full_name": "someone/kazma"}}, {"head_repository": {"full_name": "someone/kazma"}},
+        {"head_repository": None}, {"id": None})),
+    lambda path: {}, lambda path: [], lambda path: None, lambda path: {"total_count": 1, "workflow_runs": None},
+    _raises(OSError("no gh")), _raises(ValueError("not json")), _raises(delivery.subprocess.TimeoutExpired("gh", 45)),
+    _raises(delivery.subprocess.CalledProcessError(1, "gh")),
+])
+def test_any_doubt_about_the_queues_run_runs_the_full_plan_on_main(monkeypatch, published, tmp_path, api):
+    monkeypatch.setattr(delivery, "api", api)
+    selection = json.loads(published("push"))
+    assert selection["unit"] is None and selection["e2e"] is None and all(selection["jobs"].values())
+    assert selection["reason"].startswith("push, full plan: ") and len(selection["reason"]) > 30
+    assert selection["reason"] in (tmp_path / "summary").read_text(encoding="utf-8")
+
+
+def test_an_unknown_commit_or_repository_is_never_looked_up(monkeypatch):
+    monkeypatch.setattr(delivery, "api", answers(queue_run()))
+    assert delivery.queue_evidence("push", "1", SHA, "KazmaAI/kazma")[0] == {"id": 51180076998, "attempt": 1}
+    for wrong in (("push", "", SHA, "KazmaAI/kazma"), ("push", "1", SHA[:9], "KazmaAI/kazma"),
+                  ("push", "1", SHA + "\n", "KazmaAI/kazma"), ("push", "1", SHA, "")):
+        run, why = delivery.queue_evidence(*wrong)
+        assert run is None and why
+
+
+def test_only_the_plan_may_read_runs_and_nothing_more():
+    graph = jobs()
+    assert graph["plan"]["permissions"] == {"contents": "read", "actions": "read"}
+    assert {key for key, job in graph.items() if "actions" in (job.get("permissions") or {})} == {"plan"}
+    select = next(step for step in graph["plan"]["steps"] if step.get("id") == "select")
+    assert select["env"] == {"GH_TOKEN": "${{ github.token }}", "GH_REPO": "${{ github.repository }}"}
 
 
 def test_a_skipped_ancestor_cannot_reach_the_deep_jobs(published):
@@ -263,7 +345,8 @@ def test_report_only_accepts_known_read_endpoints_as_a_single_operand(monkeypatc
     assert not calls
     for path in ("pulls/317", "pulls/317/commits?per_page=100&page=1",
                  "actions/runs/123/jobs?per_page=100&page=2", "actions/runs/123/attempts/1",
-                 "actions/workflows/ci.yml/runs?branch=codex%2Fci-gates&event=pull_request&per_page=100"):
+                 "actions/workflows/ci.yml/runs?branch=codex%2Fci-gates&event=pull_request&per_page=100",
+                 f"actions/workflows/ci.yml/runs?head_sha={SHA}&event=merge_group&per_page=100"):
         assert delivery.api(path) == {}
         assert calls.pop() == ["gh", "api", "--method", "GET", "--", "repos/{owner}/{repo}/" + path]
 

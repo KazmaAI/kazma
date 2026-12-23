@@ -131,8 +131,25 @@ Add the `full-ci` label for every job. Shared test helpers, dependencies, CI
 configuration, Python package initializers, Python removals and broad or
 unclassifiable changes also select the full suite.
 
+The queue pushes to main the commit it tested. On that push the early jobs
+run again, and the deep jobs do not: `Select affected tests` finds the one
+successful `merge_group` run of `ci.yml` on exactly that commit, names it in
+its step summary, and the required summaries pass on it
+(`ci_delivery.queue_evidence`). The full plan runs on main instead when:
+
+- there is no such run: an administrator's merge past the queue, or a direct push;
+- the answer is unclear: more than one run, one still going, a different
+  repository or workflow file, or a lookup that failed;
+- the push run is rerun. A rerun is a request to test, so *Re-run all jobs* is
+  how to run everything on a main commit. *Re-run failed jobs* also does it when
+  an early job or the plan was what failed.
+
+A queue run that passed on its second attempt counts, because the queue merged
+on it. The summary shows the attempt, and the first one stays in the run's
+history. Report what failed there.
+
 Each push to main replaces the previous push run. A separate nightly run at
-01:17 UTC also exercises the full suite. Fix a failing main immediately.
+01:17 UTC always runs the full suite. Fix a failing main immediately.
 The reporting workflow maintains a single issue with the failing commit,
 jobs and run link and closes it on recovery.
 
