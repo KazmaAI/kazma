@@ -70,6 +70,10 @@ class PgBridgeError(RuntimeError):
 PG_TOOL_ERRORS = (PgToolNotFound, PgBridgeError, OSError, ValueError, subprocess.SubprocessError)
 
 
+#: How long a restore waits for a store that is making its schema in the target.
+_SCHEMA_LOCK_WAIT_MS = 60_000
+
+
 @dataclass
 class _DsnParts:
     """Parsed components of a Postgres DSN for pg_dump/restore args."""
@@ -290,18 +294,21 @@ def _create_kazma_functions(dsn: str) -> None:
     ``pg_dump -t`` carries a table's triggers but not the functions they call
     (``db/pg_backup.KAZMA_PG_FUNCTIONS``), so a restore into a fresh database
     could not recreate the trigger. ``CREATE OR REPLACE`` makes this a no-op on
-    a database that has them.
+    a database that has them. Under the schema lock: a store or a pass of
+    ``row_security`` that starts on the target makes the same ones.
     """
     from kazma_core.db.pg_backup import KAZMA_PG_FUNCTIONS
+    from kazma_core.db.pg_schema import take_schema_lock
 
     try:
         import psycopg
     except ImportError as exc:
         raise PgBridgeError("psycopg is required to restore Kazma's trigger functions") from exc
     try:
-        with psycopg.connect(dsn, autocommit=True, connect_timeout=10) as conn:
+        with psycopg.connect(dsn, connect_timeout=10) as conn, conn.cursor() as cur:
+            take_schema_lock(cur, wait_ms=_SCHEMA_LOCK_WAIT_MS)
             for ddl in KAZMA_PG_FUNCTIONS.values():
-                conn.execute(ddl)
+                cur.execute(ddl)
     except psycopg.Error as exc:
         raise PgBridgeError(f"could not create Kazma's trigger functions in the target ({type(exc).__name__})") from exc
 

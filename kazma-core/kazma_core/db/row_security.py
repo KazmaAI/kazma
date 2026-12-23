@@ -71,7 +71,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from kazma_core.db.pg_backup import KAZMA_PG_FUNCTIONS
-from kazma_core.db.pg_schema import SCHEMA_LOCK_KEY
+from kazma_core.db.pg_schema import take_schema_lock
 
 logger = logging.getLogger(__name__)
 
@@ -1460,8 +1460,7 @@ def _public_may_run(cur: Any, name: str) -> bool:
 @contextmanager
 def _table_transaction(conn: Any, lock_timeout_ms: int) -> Iterator[Any]:
     with conn.transaction(), conn.cursor() as cur:
-        cur.execute(f"SET LOCAL lock_timeout = '{int(lock_timeout_ms)}ms'")
-        cur.execute("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(%s, 0::bigint))", (SCHEMA_LOCK_KEY,))
+        take_schema_lock(cur, wait_ms=lock_timeout_ms)
         yield cur
 
 
@@ -1597,20 +1596,22 @@ def apply(url: str, *, tables: Iterable[str] | None = None, vector_table: str | 
             if result.refused:
                 logger.warning("[row_security] the rules were not put in place: %s", result.refused)
                 return result
-            result.changed += _make_role(cur, _version(cur))
+            # The role is the server's, so it is committed before the lock of
+            # this database's schema is taken: a wait for another install's
+            # grant holds up no store here. Bounded, as every wait is.
+            cur.execute(f"SET LOCAL lock_timeout = '{max(1, int(budget_s * 1000))}ms'")
             try:
                 with conn.transaction():
-                    result.changed += _make_function(cur)
-            except psycopg.errors.InsufficientPrivilege:
-                result.refused = (f"{SPACE_FUNCTION}() belongs to another role: its owner, or the superuser, "
-                                  "drops it, and the next pass makes it Kazma's")
+                    result.changed += _make_role(cur, _version(cur))
+            except psycopg.Error as exc:
+                if not _lock_wait(exc):
+                    raise
+                result.refused = (f"another install on this server was making {SPACE_ROLE} and had not finished in "
+                                  "time: the next pass puts the rules in place")
                 logger.warning("[row_security] the rules were not put in place: %s", result.refused)
                 return result
-            result.changed += _grant_schema(cur, login)
-            result.unresolved = [f"{f.subject}: {f.problem}" for f in _role_findings(cur) + _function_findings(cur)
-                                 if f.blocking]
-            if not _one(cur, "SELECT pg_catalog.has_schema_privilege(%s, 'public', 'USAGE')", (SPACE_ROLE,)):
-                result.unresolved.append("schema public: the space role may not use the schema")
+        if not _make_schema_part(conn, login, result, deadline):
+            return result
         for table in present:
             if not _take(conn, table, all_rules[table], result, lock_timeout_ms, tries, deadline):
                 result.left.append(table)
@@ -1627,6 +1628,40 @@ def apply(url: str, *, tables: Iterable[str] | None = None, vector_table: str | 
     if result.changed:
         logger.info("[row_security] rules put in place: %d change(s)", len(result.changed))
     return result
+
+
+def _make_schema_part(conn: Any, login: str, result: Applied, deadline: float) -> bool:
+    """The policies' function and the schema's use, under the schema lock:
+    two passes that found no function both made it, and one of them ended
+    with a unique violation (2026-12-23). False, and *result* refused, when
+    this login may not make them or the lock was not had in the pass's time."""
+    import psycopg
+
+    changed: list[str] = []  # said once it is committed
+    try:
+        with _table_transaction(conn, max(1, int((deadline - time.monotonic()) * 1000))) as cur:
+            try:
+                with conn.transaction():
+                    changed += _make_function(cur)
+            except psycopg.errors.InsufficientPrivilege:
+                result.refused = (f"{SPACE_FUNCTION}() belongs to another role: its owner, or the superuser, "
+                                  "drops it, and the next pass makes it Kazma's")
+            else:
+                changed += _grant_schema(cur, login)
+                result.unresolved = [f"{f.subject}: {f.problem}" for f in _role_findings(cur) + _function_findings(cur)
+                                     if f.blocking]
+                if not _one(cur, "SELECT pg_catalog.has_schema_privilege(%s, 'public', 'USAGE')", (SPACE_ROLE,)):
+                    result.unresolved.append("schema public: the space role may not use the schema")
+    except psycopg.Error as exc:
+        if not _lock_wait(exc):
+            raise
+        result.refused = ("another Kazma process was setting up this database's schema and had not finished in "
+                          "time: the next pass puts the rules in place")
+    if result.refused:
+        logger.warning("[row_security] the rules were not put in place: %s", result.refused)
+        return False
+    result.changed += changed
+    return True
 
 
 def _take(conn: Any, table: str, rule: Rule, result: Applied, lock_timeout_ms: int, tries: int,

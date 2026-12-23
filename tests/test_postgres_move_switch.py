@@ -259,7 +259,7 @@ def test_an_earlier_copy_is_emptied_after_the_dump_and_before_the_restore(copy_e
         def __exit__(self, *a):
             return False
 
-        def execute(self, sql):
+        def execute(self, sql, params=()):
             return type("R", (), {"fetchall": lambda self: [("kazma_settings", 3), ("kazma_chat_sessions", 2)]})()
 
     psycopg = pytest.importorskip("psycopg")

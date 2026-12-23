@@ -83,6 +83,16 @@ def _first(row: Any) -> Any:
     return row[0]
 
 
+def take_schema_lock(cur: Any, *, wait_ms: int | None = None) -> None:
+    """The one lock what Kazma makes in a database's schema is made under,
+    held to the end of *cur*'s transaction. A database's, not the server's:
+    a role is made before it, never while it is held. *wait_ms* bounds every
+    lock wait of the transaction from here (55P03 past it)."""
+    if wait_ms is not None:
+        cur.execute(f"SET LOCAL lock_timeout = '{max(1, int(wait_ms))}ms'")
+    cur.execute("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(%s, 0::bigint))", (SCHEMA_LOCK_KEY,))
+
+
 def ensure_schema(cur: Any, statements: str | Iterable[str], *, vector_table: str | None = None) -> list[str]:
     """Bring a store's schema up to date inside the caller's transaction.
 
@@ -93,7 +103,7 @@ def ensure_schema(cur: Any, statements: str | Iterable[str], *, vector_table: st
     """
 
     items = split_statements(statements) if isinstance(statements, str) else [s.strip() for s in statements]
-    cur.execute("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(%s, 0::bigint))", (SCHEMA_LOCK_KEY,))
+    take_schema_lock(cur)
     sent: list[str] = []
     made: list[str] = []
     for statement in items:
