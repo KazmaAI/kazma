@@ -1106,8 +1106,11 @@ def _matrix_rows(
     ]
     # What discovery found, whatever part of it is failed here.
     rows[0].families = sorted({fault.key[0] for fault in whole})
+    # The first part gets half as many as each other: run in order, it is the
+    # one that meets most of the undo steps the parts share, and took three
+    # times as long as the rest.
     at, of = part
-    first = whole[len(whole) * at // of:len(whole) * (at + 1) // of]
+    first = whole[len(whole) * max(0, 2 * at - 1) // (2 * of - 1):len(whole) * (2 * at + 1) // (2 * of - 1)]
     n = 0
     #: A step first seen on an error path -> the fault that led there, and how often it ran.
     undo: dict[Key, tuple[Fault, int, bool]] = {}
