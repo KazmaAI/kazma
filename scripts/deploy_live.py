@@ -19,8 +19,8 @@ Then it checks, in order:
 3. no ERROR or CRITICAL line in the server's log since the new boot.
 
 When a check fails it undoes the deploy the only way the live install allows:
-it reverts the deployed commits on ``origin/main`` (in a worktree of its own,
-never on a checkout's HEAD), pushes, pulls the revert
+it reverts the deployed commits on ``origin/main`` (from git's objects alone,
+in no checkout: :func:`revert_on_origin`), pushes, pulls the revert
 into the live install and reloads; then it pages the owner (the live guard's
 ``--page``) with what failed. ``--no-revert`` stops after the page instead.
 Every step is printed; nothing secret is.
@@ -161,11 +161,16 @@ def _git_programs_off() -> tuple[str, ...]:
     names would run as the owner at the deploy's pull. The hooks part is
     ``git_read.no_hook_settings()``, the one copy: the null device by its
     absolute name and every hook event off. ``os.devnull`` is ``nul`` on
-    Windows, which git takes as a folder of the work tree."""
+    Windows, which git takes as a folder of the work tree.
+
+    No background maintenance either (``maintenance.auto``; ``gc.auto`` for a
+    git older than that setting): a fetch or a pull starts one that goes on
+    after the command has returned, beside the deploy's next steps, and
+    removes what it finds unfinished (:func:`revert_on_origin`)."""
     words: list[str] = []
     for key, value in _git_read().no_hook_settings():
         words += ["-c", f"{key}={value}"]
-    return (*words, "-c", "core.fsmonitor=false")
+    return (*words, "-c", "core.fsmonitor=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0")
 
 
 #: Every git command run on the live checkout takes these (above).
@@ -174,7 +179,7 @@ GIT_PROGRAMS_OFF = _git_programs_off()
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
     done = subprocess.run(["git", "-C", str(repo), *GIT_PROGRAMS_OFF, *args], capture_output=True,
-                          text=True, check=False)
+                          text=True, check=False, encoding="utf-8", errors="replace")
     if check and done.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)}: {(done.stderr or done.stdout).strip()[-400:]}")
     return done.stdout.strip()
@@ -902,27 +907,46 @@ def deploy(live: Path, *, dev: Path = DEV, revert: bool = True, skip_turn: bool 
     return 0
 
 
+def _undoes(repo: Path, first: str, last: str) -> str:
+    """The message of the commit that undoes ``first..last``: named after the
+    one commit main gained, or after how many."""
+    gained = git(repo, "log", "--first-parent", "--format=%s", f"{first}..{last}").splitlines()
+    title = f'Revert "{gained[0]}"' if len(gained) == 1 else f"Revert {len(gained)} commits of a deploy"
+    return f"{title}\n\nThis undoes {first}..{last}: the deploy failed its checks."
+
+
 def revert_on_origin(repo: Path, first: str, last: str) -> None:
-    """Revert ``first..last`` on top of ``origin/main`` and push that, built
-    in a worktree of its own: never on a checkout's HEAD.
+    """Undo ``first..last`` on top of ``origin/main`` and push that, built
+    from git's objects alone: no checkout, no index and no worktree, so
+    nothing the script's own checkout holds is in it and nothing else at
+    work in that repository can disturb it.
 
     On 2026-11-12 this script ran from the live install's copy, so ``dev`` was
     the live checkout: the revert was made on its HEAD and ``HEAD:main``
     pushed the live install's own commits (its local kazma.yaml since
     2026-10-03) to the public repository, and main shipped that kazma.yaml.
-    A revert built on origin/main pushes the revert and nothing else, from
-    whichever checkout this runs in."""
+    Built on origin/main, it pushes the revert and nothing else, from
+    whichever checkout this runs in.
+
+    On 2026-12-22 (CI) it did not happen at all: it was made in a linked
+    worktree, whose entry in the shared ``.git/worktrees`` the maintenance
+    the fetch had started (git 2.56) removed as broken before ``git worktree
+    add`` had locked it. Any other git command in that repository could do
+    the same, whatever this script's own settings are. ``git revert`` also
+    refuses a range that holds a merge commit, and main gains every pull
+    request as one.
+
+    One three-way merge does both: from ``last`` to ``first``, onto what main
+    is now. What main gained since stays, and a conflict stops it with git's
+    own words. Needs git 2.40."""
     git(repo, "fetch", "origin")
-    where = Path(tempfile.mkdtemp(prefix="kazma-revert-"))
-    git(repo, "worktree", "add", "--detach", str(where), "origin/main")
-    try:
-        git(where, "revert", "--no-edit", f"{first}..{last}")
-        git(where, "push", "origin", "HEAD:main")
-    finally:
-        try:
-            git(repo, "worktree", "remove", "--force", str(where))
-        except RuntimeError:
-            say(f"   the revert's worktree {where} was left behind; remove it with git worktree prune")
+    tip = git(repo, "rev-parse", "origin/main")
+    tree = git(repo, "merge-tree", "--write-tree", f"--merge-base={last}", tip, first).splitlines()[0]
+    if tree == git(repo, "rev-parse", f"{tip}^{{tree}}"):
+        say("   main no longer holds what was deployed: nothing to revert there")
+        return
+    commit = git(repo, "commit-tree", tree, "-p", tip, "-m", _undoes(repo, first, last))
+    git(repo, "push", "origin", f"{commit}:refs/heads/main")
 
 
 def put_packages_back(live: Path) -> str:
@@ -957,7 +981,7 @@ def fail(live: Path, dev: Path, shipped: tuple[str, str], after: str, problem: s
     say(f"-> reverting {first[:12]}..{last[:12]} on main")
     if run is not None:
         progress(live, run, "revert")
-    unrecorded = ""
+    unrecorded = stopped = ""
     try:
         revert_on_origin(dev, first, last)
         git(live, "pull", "--no-rebase", "--no-edit")
@@ -974,12 +998,14 @@ def fail(live: Path, dev: Path, shipped: tuple[str, str], after: str, problem: s
             code, out = run_live(live, "scripts/service/kazma_guard.py", "--reload", "--when-idle", timeout=1200)
             reverted = code == 0
     except RuntimeError as exc:
-        say(f"   the revert did not complete: {exc}")
+        stopped = str(exc)
+        say(f"   the revert did not complete: {stopped}")
         reverted = False
     if run is not None:
         done = reverted and not unrecorded
         progress(live, run, "revert", failed=not done, finished=done)
-    note = f" The revert could not be recorded: {unrecorded}." if unrecorded else ""
+    note = f" The revert stopped: {stopped}." if stopped else ""
+    note += f" The revert could not be recorded: {unrecorded}." if unrecorded else ""
     page(live, "A deploy failed and was undone" if reverted else "A deploy failed; undoing it did not finish",
          f"{after[:12]}: {problem}.{note}")
     return 1

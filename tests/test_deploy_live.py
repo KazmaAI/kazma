@@ -34,8 +34,14 @@ sys.modules[spec.name] = deploy_live
 spec.loader.exec_module(deploy_live)
 
 
+#: The test's own git starts no maintenance that outlives the command: it
+#: would work on the repositories beside what is tested.
+_ALONE = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
+
+
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+    return subprocess.run(["git", "-C", str(repo), *_ALONE, *args], capture_output=True, text=True,
+                          check=True).stdout.strip()
 
 
 @pytest.fixture
@@ -209,9 +215,9 @@ def test_a_bad_deploy_is_undone_and_the_page_names_the_check(repos, stub, record
     # Reverted on main and pulled: the live tree is the one before the deploy.
     assert (live / "app.txt").read_text(encoding="utf-8") == "v1\n"
     assert _git(live, "rev-parse", "HEAD") != before          # a revert commit, never a reset
-    # The revert is on origin/main (built in a worktree of its own), never on
-    # the checkout the script ran from.
-    assert "Revert" in _git(dev.parent / "origin.git", "log", "-1", "--format=%s", "main")
+    # The revert is on origin/main (built in no checkout), never on the one
+    # the script ran from.
+    assert _git(dev.parent / "origin.git", "log", "-1", "--format=%s", "main") == 'Revert "v2 broken"'
     (title, detail), = recorded["pages"]
     assert title == "A deploy failed and was undone" and "the test turn answered" in detail
 
@@ -395,7 +401,120 @@ def test_run_from_the_live_checkout_the_revert_pushes_none_of_its_commits(repos,
     assert pushed.splitlines()[0].startswith("Revert")
     assert (live / "app.txt").read_text(encoding="utf-8") == "v1\n"
     assert (live / "local.yaml").read_text(encoding="utf-8") == "the live install's own\n"
-    assert _git(live, "worktree", "list").count("\n") == 0, "the revert's worktree is gone"
+    assert _git(live, "worktree", "list").count("\n") == 0, "the revert left a worktree"
+
+
+# ── the revert depends on nothing else at work in the repository ──────────
+
+
+def _maintenance_started(trace: Path) -> list[list[str]]:
+    """The maintenance and gc commands git's own trace says were started in
+    the checkout. The origin's own, after a push, is the origin's business (a
+    folder here, GitHub in a deploy)."""
+    events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+    origins = {e["sid"] for e in events if e.get("event") == "cmd_name" and e.get("name") == "receive-pack"}
+    return [e["argv"] for e in events
+            if e.get("event") == "child_start" and {"maintenance", "gc"} & set(e.get("argv", []))
+            and e["sid"] not in origins]
+
+
+def test_the_deploys_git_starts_no_background_maintenance(repos, tmp_path, monkeypatch):
+    """CI, 2026-12-22: ``git fetch`` started ``git maintenance run --auto
+    --detach``, which went on after the fetch had returned and removed the
+    half-made entry of the revert's worktree. No git command of a deploy or
+    its undoing starts one, even where the machine's settings ask for it.
+    Control: the same commands without the deploy's settings do."""
+    dev, live = repos
+    (tmp_path / "gitconfig").write_text("[maintenance]\n\tauto = true\n", encoding="utf-8")
+    first = _git(live, "rev-parse", "HEAD")
+    last = _push(dev, "v2\n")
+    trace = tmp_path / "trace"
+    monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+    deploy_live.git(live, "pull", "--no-rebase", "--no-edit")
+    deploy_live.revert_on_origin(live, first, last)
+    assert not _maintenance_started(trace)
+    trace.unlink()
+    subprocess.run(["git", "-C", str(live), "-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false",
+                    "fetch", "origin"], capture_output=True, check=True)
+    assert _maintenance_started(trace), "the control started none: the trace shows nothing"
+
+
+def test_the_revert_needs_nothing_of_the_checkouts_worktrees(repos):
+    """A linked worktree's entry is in ``.git/worktrees``, shared with every
+    git command in that repository, and any of them may prune one not yet
+    locked. Here no entry can be made there at all, and the revert happens.
+    Control: ``git worktree add`` fails."""
+    dev, live = repos
+    first = _git(live, "rev-parse", "HEAD")
+    last = _push(dev, "v2\n")
+    (live / ".git" / "worktrees").write_text("no folder\n", encoding="utf-8")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(live, "worktree", "add", "--detach", str(live.parent / "linked"), "HEAD")
+    deploy_live.revert_on_origin(live, first, last)
+    origin = dev.parent / "origin.git"
+    assert _git(origin, "show", "main:app.txt") == "v1"
+    assert _git(origin, "log", "-1", "--format=%s%n%b", "main").splitlines() == [
+        'Revert "v2"', f"This undoes {first}..{last}: the deploy failed its checks."]
+
+
+def _merged_pull_request(dev: Path, name: str) -> None:
+    """main gains a branch of two commits through a merge commit."""
+    _git(dev, "checkout", "-q", "-b", name)
+    for n in (1, 2):
+        (dev / f"{name}.txt").write_text(f"{n}\n", encoding="utf-8")
+        _git(dev, "add", f"{name}.txt")
+        _git(dev, "commit", "-m", f"{name} {n}")
+    _git(dev, "checkout", "-q", "main")
+    _git(dev, "merge", "--no-ff", "-m", f"Merge pull request {name}", name)
+    _git(dev, "push", "origin", "HEAD:main")
+
+
+def test_merged_pull_requests_are_undone_and_what_came_after_stays(repos):
+    """main gains every pull request as a merge commit, which ``git revert``
+    of a range refuses (the control). Both of a deploy are undone in one
+    commit; what main gained after the deploy stays."""
+    dev, live = repos
+    origin = dev.parent / "origin.git"
+    first = _git(dev, "rev-parse", "HEAD")
+    _merged_pull_request(dev, "one")
+    _merged_pull_request(dev, "two")
+    last = _git(dev, "rev-parse", "HEAD")
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        _git(dev, "revert", "--no-edit", f"{first}..{last}")
+    assert "is a merge" in refused.value.stderr
+    subprocess.run(["git", "-C", str(dev), "revert", "--abort"], capture_output=True, check=False)
+    (dev / "later.txt").write_text("later\n", encoding="utf-8")
+    _git(dev, "add", "later.txt")
+    _git(dev, "commit", "-m", "later")
+    _git(dev, "push", "origin", "HEAD:main")
+    deploy_live.revert_on_origin(live, first, last)
+    assert _git(origin, "ls-tree", "--name-only", "main").splitlines() == ["app.txt", "later.txt"]
+    assert _git(origin, "log", "-1", "--format=%s", "main") == "Revert 2 commits of a deploy"
+    # Undone already: nothing more is pushed.
+    undone = _git(origin, "rev-parse", "main")
+    deploy_live.revert_on_origin(live, first, last)
+    assert _git(origin, "rev-parse", "main") == undone
+
+
+def test_a_revert_that_cannot_be_made_pages_gits_own_words(repos, stub, recorded, monkeypatch):
+    """What the deploy changed, main has changed again since: git names the
+    file, nothing is pushed, and the page says so."""
+    dev, live = repos
+    handler, url = stub
+    after = _push(dev, "v2 broken\n")
+    handler.answer = "no"
+    real = deploy_live.revert_on_origin
+
+    def after_another_push(repo, first, last):
+        _push(dev, "v3\n")
+        real(repo, first, last)
+
+    monkeypatch.setattr(deploy_live, "revert_on_origin", after_another_push)
+    assert deploy_live.deploy(live, dev=dev, server=_server(live, url, handler, after)) == 1
+    assert _git(dev.parent / "origin.git", "log", "-1", "--format=%s", "main") == "v3"
+    (title, detail), = recorded["pages"]
+    assert title == "A deploy failed; undoing it did not finish"
+    assert "The revert stopped: git merge-tree" in detail and "CONFLICT" in detail and "app.txt" in detail
 
 
 def test_control_reverting_on_the_checkouts_head_pushes_its_commits(repos):
