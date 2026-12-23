@@ -325,6 +325,25 @@ def _same_identity(theirs: tuple[str, str, str], mine: tuple[str, str, str], *,
     return theirs[1] == mine[1] if or_its_server else theirs[1:] == mine[1:]
 
 
+#: When a running server started, to the microsecond, as text no session
+#: setting changes. Any login may read it, and no two servers share one: a
+#: copy of the cluster, which has its identifier, was started on its own.
+_STARTED_SQL = ("SELECT pg_catalog.to_char(pg_catalog.pg_postmaster_start_time() AT TIME ZONE 'UTC', "
+                "'YYYYMMDDHH24MISSUS')")
+
+
+def same_server_now(dsn: str, ask: Callable[[str], str], *, timeout: float = 10.0) -> bool:
+    """Whether the server that *ask* runs one SQL statement on is the one
+    *dsn* signs in to, read from both now and kept from neither. *ask*
+    answers ``""`` when it cannot: that is not the same. Raises the driver's
+    error when *dsn*'s server cannot be asked."""
+    import psycopg
+
+    with psycopg.connect(dsn, autocommit=True, connect_timeout=max(1, int(timeout))) as conn, conn.cursor() as cur:
+        ours = str(_first(cur, _STARTED_SQL) or "")
+    return bool(ours) and ask(_STARTED_SQL).strip() == ours
+
+
 def kazma_database(dsn: str | None, *, or_its_server: bool = False, by_identity: bool | None = None,
                    timeout: float = 5.0) -> bool | None:
     """Whether *dsn* reaches Kazma's own database -- or, *or_its_server*, any
