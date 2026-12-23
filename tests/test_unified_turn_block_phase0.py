@@ -288,55 +288,8 @@ def test_superseded_plans_carry_a_notice() -> None:
 
 
 # ══════════════════════════════════════════════════════════════════════════
-# Phase 2 — the fold follows the reader (driven under node)
+# Phase 2 — the turn header
 # ══════════════════════════════════════════════════════════════════════════
-
-
-def test_disclosure_preference_behaviors_under_node() -> None:
-    """Drive the store and the two chat.js fold helpers on a fake DOM.
-
-    Substring assertions pass happily while the fold still snaps back on
-    the next token, which is the bug the whole module exists to end — and
-    which has been "fixed" in both directions twice already. The node suite
-    re-renders 50 times in every execution state and asserts nothing moves.
-    """
-    node = shutil.which("node")
-    if not node:  # pragma: no cover - CI always has node
-        pytest.skip("node not available")
-    script = ROOT / "tests" / "js" / "test_turn_preferences.js"
-    assert script.is_file()
-    proc = subprocess.run(
-        [node, str(script)],
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-
-
-def test_header_model_behaviors_under_node() -> None:
-    """The derived header model, driven on real documents.
-
-    Plan §7 requires the header to be a MAPPING from server facts, not a
-    second execution state machine. The tests that matter are the refusals:
-    a stop request is not a cancellation, a dropped socket is not an
-    outcome, a stale pending stamp does not outrank the registry's view,
-    and elapsed comes from the server or not at all.
-    """
-    node = shutil.which("node")
-    if not node:  # pragma: no cover - CI always has node
-        pytest.skip("node not available")
-    script = ROOT / "tests" / "js" / "test_turn_presentation.js"
-    assert script.is_file()
-    proc = subprocess.run(
-        [node, str(script)],
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
 def test_the_turn_header_is_inside_the_turn() -> None:

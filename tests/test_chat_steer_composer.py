@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
-import subprocess
 from pathlib import Path
 
 from tests._js_source import js_function_body
@@ -344,60 +342,6 @@ def test_hitl_is_not_epoch_gated_and_paints_from_status_gates() -> None:
     assert "this.pendingApproval = approval;" in pause
     assert "hasInlineApprovalCard()" not in pause
     assert "chat._hitlApproval(approval)" in pause
-
-
-def test_chat_client_boots_under_node() -> None:
-    """The modules must RUN together, not just parse.
-
-    `node --check` proves syntax. It does not catch a refactor that renames
-    a function and misses one call site, or drops a helper something still
-    references: the file parses, then throws ReferenceError in the browser
-    on load, and the chat page is blank while every suite here stays green —
-    because the rest of these tests assert on source TEXT.
-    """
-
-    if shutil.which("node") is None:
-        import pytest
-
-        pytest.skip("node not available")
-    harness = Path(__file__).resolve().parent / "js" / "test_boot.js"
-    proc = subprocess.run(
-        ["node", str(harness)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        cwd=str(Path(__file__).resolve().parent.parent),
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "FAIL" not in proc.stdout
-
-
-def test_turn_view_dom_harness_under_node() -> None:
-    """Rendering must actually run, not just grep.
-
-    Replaces ``test_place_hitl_card.js``: ``_placeHitlCard`` no longer
-    exists. Card ordering is not a function that moves nodes any more — it
-    is the slot order ``modules/turn_view.js`` declares, and the harness
-    below replays real frame sequences (including the 2026-09-19 sequential
-    approve) and asserts the resulting DOM.
-    """
-
-    if shutil.which("node") is None:
-        import pytest
-
-        pytest.skip("node not available")
-    harness = (
-        Path(__file__).resolve().parent / "js" / "test_turn_view.js"
-    )
-    proc = subprocess.run(
-        ["node", str(harness)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        cwd=str(Path(__file__).resolve().parent.parent),
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "FAIL" not in proc.stdout
 
 
 def test_steer_post_sends_thread_id_and_does_not_require_local_turn_flag() -> None:

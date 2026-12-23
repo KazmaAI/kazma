@@ -188,55 +188,30 @@ class TestV2ArchitecturePresent:
             "every fast-path done frame must carry the capacity ack flag"
         )
 
-    def test_capacity_ack_dedupe_and_reset_under_node(self):
-        """Behavioral lock of the dropped-Retry mechanism: identical
-        capacity events (reply + turn_id, NO seq — the shape
-        paintCapacityReply forwards) are content-key deduped on a stale
-        doc, and a fresh empty doc (what _resetTurnState mints per send)
-        accepts the identical event again."""
-        if shutil.which("node") is None:
-            import pytest
-
-            pytest.skip("node not available")
-        proc = subprocess.run(
-            ["node", str(_ROOT / "tests" / "js" / "test_turn_document.js")],
-            capture_output=True, text=True, timeout=60,
-            cwd=str(_ROOT),
-        )
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert "FAIL" not in proc.stdout
-        for marker in (
-            "capacity reply paints",
-            "identical re-send deduped on a STALE doc",
-            "fresh doc (post _resetTurnState) repaints identical reply",
-            "different reply paints even on stale doc",
-            "capacity REPLACES streamed text (never appends)",
-        ):
-            assert marker in proc.stdout, f"missing behavioral assertion: {marker}"
-
-    def test_capacity_ack_routing_under_node(self):
-        """Behavioral lock of the 2026-09-05 doubling regression: a
-        capacity ack's done frame must paint via paintCapacityReply
-        (replace, idempotent) and NEVER feed onToken (append) — and a
-        lost capacity frame must still paint from the done frame alone."""
-        if shutil.which("node") is None:
-            import pytest
-
-            pytest.skip("node not available")
-        proc = subprocess.run(
-            ["node", str(_ROOT / "tests" / "js" / "test_streaming_ack.js")],
-            capture_output=True, text=True, timeout=60,
-            cwd=str(_ROOT),
-        )
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert "FAIL" not in proc.stdout
-        for marker in (
-            "ack: onToken never fed",
-            "ack: done frame painted via paintCapacityReply",
-            "lost-capacity: reply painted from done frame alone",
-            "real turn: onToken fallback intact",
-        ):
-            assert marker in proc.stdout, f"missing behavioral assertion: {marker}"
+    def test_the_capacity_ack_behaviours_are_asserted_under_node(self):
+        """The dropped-Retry and doubled-reply regressions are held by two
+        JavaScript tests, which tests/test_js_suites.py runs: identical
+        capacity events are deduped on a stale document and paint again on a
+        fresh one, and an ack's done frame replaces the text and never
+        appends to it (2026-09-05). Here: neither lost those assertions."""
+        for name, markers in {
+            "test_turn_document.js": (
+                "capacity reply paints",
+                "identical re-send deduped on a STALE doc",
+                "fresh doc (post _resetTurnState) repaints identical reply",
+                "different reply paints even on stale doc",
+                "capacity REPLACES streamed text (never appends)",
+            ),
+            "test_streaming_ack.js": (
+                "ack: onToken never fed",
+                "ack: done frame painted via paintCapacityReply",
+                "lost-capacity: reply painted from done frame alone",
+                "real turn: onToken fallback intact",
+            ),
+        }.items():
+            source = (_ROOT / "tests" / "js" / name).read_text(encoding="utf-8")
+            for marker in markers:
+                assert marker in source, f"tests/js/{name} no longer asserts: {marker}"
 
     def test_streaming_done_capacity_branch_precedes_token_fallback(self):
         """Source-order lock: in streaming.js's done case, the capacity
@@ -1011,10 +986,8 @@ class TestPlanFencePresentation:
     details, and bare trailing text after </details> gets an explicit <p>
     block boundary. Applied at every paint site; idempotent under the
     repeated innerHTML swaps streaming drives. Behavioral assertions live
-    in tests/js/test_plan_render.js (run under Node below).
+    in tests/js/test_plan_render.js.
     """
-
-    _PLAN_JS = _ROOT / "tests" / "js" / "test_plan_render.js"
 
     def test_transform_exists_near_stripper(self):
         src = _CHAT_JS.read_text(encoding="utf-8")
@@ -1079,32 +1052,6 @@ class TestPlanFencePresentation:
         src = _CHAT_JS.read_text(encoding="utf-8")
         assert '<details class="kazma-plan"><summary>Plan</summary>' in src
         assert '<div class="kazma-plan-body"><pre>' in src
-
-    def test_behavior_harness_under_node(self):
-        if shutil.which("node") is None:
-            import pytest
-
-            pytest.skip("node not available")
-        proc = subprocess.run(
-            ["node", str(self._PLAN_JS)],
-            capture_output=True, text=True, timeout=60,
-            cwd=str(_ROOT),
-        )
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert "FAIL" not in proc.stdout
-
-    def test_turn_document_harness_under_node(self):
-        if shutil.which("node") is None:
-            import pytest
-
-            pytest.skip("node not available")
-        proc = subprocess.run(
-            ["node", str(_ROOT / "tests" / "js" / "test_turn_document.js")],
-            capture_output=True, text=True, timeout=60,
-            cwd=str(_ROOT),
-        )
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert "FAIL" not in proc.stdout
 
 
 class TestWorkbenchCollapseTiming:

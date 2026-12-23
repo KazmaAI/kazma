@@ -140,21 +140,6 @@ def test_python_projection_matches_fixture(fixture: dict[str, Any]) -> None:
         )
 
 
-def test_javascript_driver_self_check() -> None:
-    """The JavaScript side agrees with the same files, under bare node."""
-    node = shutil.which("node")
-    if not node:  # pragma: no cover - CI always has node
-        pytest.skip("node not available")
-    proc = subprocess.run(
-        [node, str(JS_DRIVER)],
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-
-
 @pytest.mark.parametrize("fixture", _fixtures(), ids=lambda f: f["name"])
 def test_python_and_javascript_agree(fixture: dict[str, Any]) -> None:
     """The two implementations project the same row the same way.
