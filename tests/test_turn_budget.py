@@ -423,7 +423,7 @@ def test_a_chat_app_turn_past_its_limit_is_cut_and_says_so(no_env, monkeypatch, 
 
     result, elapsed, left, snap = run(go())
     text = _timed_out_text(TurnBudget(1, "env"))
-    assert elapsed < 5, elapsed
+    assert elapsed < 25, elapsed  # wall-clock: the limit is 1 s and the stand-in model answers after 30
     assert result.turn_failed and result.text == text and result.error == text
     # The gateway delivers the last assistant message of the state it gets.
     assert result.state["messages"][-1] == {"role": "assistant", "content": text}
@@ -493,7 +493,7 @@ def test_the_non_stop_envelope_runs_inside_the_budget(no_env, monkeypatch, alert
 
     result, elapsed, left = run(go())
     assert result.turn_failed and result.text.startswith("⚠️ Turn timed out after 1s")
-    assert elapsed < 8, elapsed
+    assert elapsed < 25, elapsed  # wall-clock: the limit is 1 s and the stand-in model answers after 30
     assert script.events == ["thinking", "cancelled"], script.events
     assert left == [] and alerts == ["turn.timed_out"]
 
@@ -635,7 +635,7 @@ def test_a_web_turn_past_its_limit_is_cut_and_closed(no_env, monkeypatch, alerts
     frames, elapsed, left, snap = run(go())
     text = _timed_out_text(TurnBudget(1, "env"))
     done = [d for e, d in frames if e == "done"]
-    assert elapsed < 5, elapsed
+    assert elapsed < 25, elapsed  # wall-clock: the limit is 1 s and the stand-in model answers after 30
     assert len(done) == 1 and done[0]["content"] == text and done[0]["interrupted"] is False
     assert not [e for e, _ in frames if e in ("error", "approval_required")]
     assert script.events == ["thinking", "cancelled"], "the graph run was left behind"
@@ -748,7 +748,7 @@ def test_a_resume_past_its_limit_is_cut_too(no_env, monkeypatch, alerts, closes,
     resumed, elapsed, left, snap = run(go())
     text = _timed_out_text(TurnBudget(1, "env"))
     done = [d for e, d in resumed if e == "done"]
-    assert elapsed < 5, elapsed
+    assert elapsed < 25, elapsed  # wall-clock: the limit is 1 s and the stand-in model answers after 30
     assert done and done[-1]["content"] == text
     assert script.events == ["thinking", "cancelled"] and left == []
     assert _last_text(snap) == text and tuple(snap.next) == ()

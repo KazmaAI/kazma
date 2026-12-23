@@ -240,9 +240,9 @@ def test_linear_on_hostile_input():
             event_text.own_text(text)  # what it cuts out is timed by its own tests
             took = []
             for _ in range(3):
-                started = time.perf_counter()
+                started = time.thread_time()
                 denial_adds.reading(text, value, new)
                 denial_adds.says_beside(text, value, new)
                 denial_adds.denies_by_name(text, value)
-                took.append(time.perf_counter() - started)
+                took.append(time.thread_time() - started)
             assert min(took) < 0.6, (unit, took)

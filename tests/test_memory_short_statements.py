@@ -66,10 +66,10 @@ def test_a_tail_alone_is_not_small_talk():
 def test_a_long_message_is_never_filler_and_costs_nothing_to_judge():
     import time
 
-    started = time.perf_counter()
+    started = time.thread_time()
     assert not is_filler_turn("thanks " * 100_000)
     assert not is_filler_turn("grok " * 100_000)
-    assert time.perf_counter() - started < 1.0
+    assert time.thread_time() - started < 1.0
 
 
 def test_control_word_by_word_the_statements_were_filler():

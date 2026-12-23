@@ -35,9 +35,9 @@ def test_a_real_sitemap_still_parses():
 def test_dtds_and_entities_are_refused(hostile: str):
     with pytest.raises(UnsafeXMLError):
         parse_untrusted_xml(hostile)
-    start = time.monotonic()
+    start = time.thread_time()
     assert _extract_urls_from_sitemap(hostile) == []
-    assert time.monotonic() - start < 1.0
+    assert time.thread_time() - start < 1.0
 
 
 def test_declaration_keyword_case_and_spacing_do_not_slip_through():

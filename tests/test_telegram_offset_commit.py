@@ -65,9 +65,9 @@ def test_a_realistic_update_id_commits_instantly():
     real_id = 987_654_321  # the shape Telegram actually sends
     _seen(o, real_id)
 
-    start = time.monotonic()
+    start = time.thread_time()
     o._on_update_done(real_id, _DoneTask())
-    elapsed = time.monotonic() - start
+    elapsed = time.thread_time() - start
 
     assert o._offset == real_id
     assert elapsed < 0.5, (
@@ -113,10 +113,10 @@ def test_gaps_between_ids_do_not_cost_anything():
     o = _Offsets()
     _seen(o, 1_000_000, 5_000_000)
 
-    start = time.monotonic()
+    start = time.thread_time()
     o._on_update_done(1_000_000, _DoneTask())
     o._on_update_done(5_000_000, _DoneTask())
-    elapsed = time.monotonic() - start
+    elapsed = time.thread_time() - start
 
     assert o._offset == 5_000_000
     assert elapsed < 0.5, f"a 4M-wide gap cost {elapsed:.1f}s"

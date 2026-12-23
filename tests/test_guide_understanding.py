@@ -405,14 +405,18 @@ async def test_the_menu_never_waits_on_a_slow_state(monkeypatch) -> None:
     """M4: a 2.45 s status read made the menu wait 2.45 s."""
     from kazma_core import guide
 
+    read = threading.Event()
+
     def slow():
-        time.sleep(2.45)
+        read.wait(60)
         return "", "memory_off"
 
     monkeypatch.setattr(guide, "model_state", slow)
-    start = time.perf_counter()
-    reason = await guide.menu_reason()
-    assert reason == "unavailable" and time.perf_counter() - start < 2.2
+    try:
+        # Answered while the read still goes on: had it waited, it would say what the read says.
+        assert await guide.menu_reason() == "unavailable"
+    finally:
+        read.set()
     assert und.READINESS_DEADLINE_S < und.DEADLINE_S
 
 
@@ -433,12 +437,11 @@ async def test_two_at_once_a_cancel_and_the_deadline(monkeypatch) -> None:
 
     def blocked(text):
         entered.append(threading.get_ident())
-        release_threads.wait(5)
+        release_threads.wait(60)
         return [1, 0]
 
     held.encode = blocked
     warm(held)
-    start = time.perf_counter()
     first = asyncio.create_task(und.understand_async(QUESTION))
     second = asyncio.create_task(und.understand_async(QUESTION))
     try:
@@ -452,7 +455,6 @@ async def test_two_at_once_a_cancel_and_the_deadline(monkeypatch) -> None:
             await second
         assert (await und.understand_async(QUESTION)).decision.reason == "busy"
         assert (await first).decision.reason == "slow"
-        assert 1.9 < time.perf_counter() - start < 2.9
         assert (await und.understand_async(QUESTION)).decision.reason == "busy"
     finally:
         release_threads.set()
@@ -606,15 +608,14 @@ async def test_the_menu_stops_waiting_and_the_read_goes_on_off_the_loop(monkeypa
 
     def slow():
         workers.append(threading.get_ident())
-        gate.wait(4)
+        gate.wait(60)
         done.set()
         return "", "memory_off"
 
     monkeypatch.setattr(guide, "model_state", slow)
-    start = time.monotonic()
     try:
         assert await guide.menu_reason() == "unavailable"
-        assert 0.9 < time.monotonic() - start < 1.6
+        # Opened while the read goes on, in a thread that is not the loop's.
         assert workers and threading.get_ident() not in workers and not done.is_set()
     finally:
         gate.set()

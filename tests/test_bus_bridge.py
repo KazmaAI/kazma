@@ -15,8 +15,8 @@ vanished row, an unreadable database — denies.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-import time
 
 import pytest
 from kazma_core.safety import bus_bridge as bb
@@ -109,20 +109,36 @@ async def test_the_card_carries_what_the_operator_needs_to_decide(watching):
 # ── the ways it must refuse ─────────────────────────────────────────────────
 
 
+@contextlib.contextmanager
+def _no_wait(monkeypatch):
+    """The bridge waits for a person by sleeping between two reads of its
+    gate: inside this, a sleep is a failure."""
+    async def slept(delay, result=None):
+        raise AssertionError(f"it waited ({delay} s) instead of refusing")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bb.asyncio, "sleep", slept)
+        yield
+
+
 @pytest.mark.asyncio
-async def test_nobody_watching_means_refuse_now_not_wait(gate_db):
+async def test_control_a_bridge_with_a_watcher_is_seen_to_wait(gate_db, monkeypatch):
+    bb.record_watcher(kind="ui")
+    with _no_wait(monkeypatch), pytest.raises(AssertionError, match="it waited"):
+        await bb.request_approval_via_registry(tool_name="shell_exec", timeout=30)
+
+
+@pytest.mark.asyncio
+async def test_nobody_watching_means_refuse_now_not_wait(gate_db, monkeypatch):
     """Queueing into a database nobody reads is worse than saying no.
 
     The caller would block for the full timeout and be denied anyway, having
     learned nothing — and the MCP client's model would have spent the whole
     time believing an approval was coming.
     """
-    started = time.monotonic()
-    approved = await bb.request_approval_via_registry(
-        tool_name="shell_exec", timeout=30
-    )
+    with _no_wait(monkeypatch):
+        approved = await bb.request_approval_via_registry(tool_name="shell_exec", timeout=30)
     assert approved is False
-    assert time.monotonic() - started < 2.0, "it waited instead of refusing"
     assert hg.pending_gates() == [], "nothing should have been queued"
 
 
@@ -330,14 +346,13 @@ async def test_check_still_denies_when_the_human_says_no(headless_safety):
 
 
 @pytest.mark.asyncio
-async def test_check_refuses_exactly_as_before_when_nobody_is_watching(headless_safety):
+async def test_check_refuses_exactly_as_before_when_nobody_is_watching(headless_safety, monkeypatch):
     """The regression that matters. With no watcher the behaviour must be
     byte-for-byte what it was before the bridge existed: refuse, immediately,
     without queueing anything."""
-    started = time.monotonic()
-    allowed = await headless_safety.check("shell_exec", "echo hi", task_id="t1")
+    with _no_wait(monkeypatch):
+        allowed = await headless_safety.check("shell_exec", "echo hi", task_id="t1")
     assert allowed is False
-    assert time.monotonic() - started < 2.0
     assert hg.pending_gates() == []
 
 

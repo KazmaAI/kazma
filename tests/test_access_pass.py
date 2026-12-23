@@ -172,6 +172,7 @@ def _read_over() -> None:
 
 def test_a_right_pass_says_whose_it_is(team) -> None:
     passed = _passed(Headers(_through(_pass("Sara@Example.com"))))
+    # wall-clock: the pass is good for an hour, read to within a minute and a half
     assert passed.email == SARA and 3500 < passed.until - time.time() < 3700
     assert team.asked == [f"GET https://{TEAM}/cdn-cgi/access/certs"], "the team's own address, once"
 

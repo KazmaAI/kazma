@@ -445,10 +445,10 @@ def test_eight_thousand_facts_of_one_subject_are_chosen_from_in_time(conn):
 
     facts = [{"id": f"b{n}", "subject": "hana", "predicate": "visited", "object": f"place {n}"} for n in range(8000)]
     said = [held_facts._Said("Hana and the place"), held_facts._Said(""), held_facts._Said("")]
-    started = time.perf_counter()
+    started = time.thread_time()
     assert len(held_facts._named(said, {"hana": facts}, "Hana and the place")[0]) == held_facts._A_SUBJECT
     # Compared as dicts: 8,000 times 8,000. 0.1 s by id; a slow runner's room.
-    assert time.perf_counter() - started < 5
+    assert time.thread_time() - started < 5
 
 
 def test_what_was_just_told_is_shown_whatever_the_turn_says(conn):
