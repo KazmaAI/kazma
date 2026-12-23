@@ -565,14 +565,26 @@ def counted_sizes(pattern: str, flags: int) -> tuple[int, int]:
     return small, 4 * small
 
 
+#: Steps on the larger input past which a growth is not counted once more: a
+#: pattern with a bounded part takes a tenth of them, and the larger input
+#: would cost a cubic one a minute.
+CONFIRMED_ABOVE = 50_000
+
+
 def counted_growth(compiled: re.Pattern[str], op: str, recipe) -> tuple[int, int] | None:
     """The regex engine's work on *recipe* at :func:`counted_sizes`, when four
-    times the input costs more than six times the work; else None."""
+    times the input costs more than six times the work; else None. And does so
+    again at four times that: a linear pattern does no work on an input shorter
+    than its shortest match, and then all of it, which reads as growth once
+    (28 letters have 19 starts in 46 characters and 157 in 184)."""
     from tests._regex_work import steps
 
     how = op if op in ("match", "fullmatch") else "all"
-    small, large = (steps(compiled, recipe.text(n), how) for n in counted_sizes(compiled.pattern, compiled.flags))
-    return (small, large) if large > 6 * small else None
+    sizes = counted_sizes(compiled.pattern, compiled.flags)
+    small, large = (steps(compiled, recipe.text(n), how) for n in sizes)
+    if large <= 6 * small or large < CONFIRMED_ABOVE and steps(compiled, recipe.text(4 * sizes[1]), how) <= 6 * large:
+        return None
+    return small, large
 
 
 def every_repeat_bounded(pattern: str, flags: int) -> bool:
@@ -862,9 +874,22 @@ def test_a_bounded_repeat_is_counted_past_its_bound(monkeypatch):
 
     recipe = Recipe("no,يا a ", "\t", "a.a")
     assert counted_sizes(_NO_THEN.pattern, _NO_THEN.flags)[0] >= 120
+    monkeypatch.setattr(sys.modules[__name__], "CONFIRMED_ABOVE", 0)  # by the sizes alone
     assert counted_growth(_NO_THEN, "match", recipe) is None
     monkeypatch.setattr(sys.modules[__name__], "largest_bound", lambda pattern, flags: 0)
     assert counted_growth(_NO_THEN, "match", recipe) is not None
+
+
+@pytest.mark.parametrize("pattern,recipe", [
+    (r"maximum number of items is (\d+)", Recipe("", "n")),  # named after a pause (23 December 2026)
+    (r"(ghp_[a-zA-Z0-9]{36}|sk-[a-zA-Z0-9]{32,})", Recipe("ghp_", "0")),
+])
+def test_a_linear_pattern_with_a_shortest_match_is_not_named(monkeypatch, pattern, recipe):
+    """The control: by the first two counts alone, each is."""
+    compiled = re.compile(pattern)
+    assert counted_growth(compiled, "search", recipe) is None
+    monkeypatch.setattr(sys.modules[__name__], "CONFIRMED_ABOVE", 0)
+    assert counted_growth(compiled, "search", recipe) is not None
 
 
 @pytest.mark.parametrize("size", [N // 4, N])
