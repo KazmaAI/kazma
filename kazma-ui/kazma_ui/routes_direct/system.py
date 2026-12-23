@@ -338,9 +338,7 @@ def register_system_routes(self: Any) -> None:
             except Exception:
                 return fallback
 
-        # ── Define the extras groups and their member packages ──
-        # Keep package lists aligned with pyproject.toml optional-deps.
-        # Keep package lists aligned with pyproject.toml [project.optional-dependencies]
+        # ── Each extra in words. Its packages are what this build declares ──
         EXTRA_GROUPS = {
             "rag": {
                 "title": _i18n("packages.extra.rag.title", "Memory & RAG"),
@@ -349,7 +347,6 @@ def register_system_routes(self: Any) -> None:
                     "packages.extra.rag.desc",
                     "V2 cognitive memory: local embeddings (sentence-transformers) + sqlite-vec. chromadb optional legacy.",
                 ),
-                "packages": ["sentence-transformers", "sqlite-vec", "chromadb"],
                 "install_cmd": 'uv pip install -e ".[rag]"   # embedder + local vectors',
             },
             "postgres": {
@@ -359,7 +356,6 @@ def register_system_routes(self: Any) -> None:
                     "packages.extra.postgres.desc",
                     "Multi-replica shared state on Postgres + LangGraph Postgres checkpointer.",
                 ),
-                "packages": ["psycopg", "langgraph-checkpoint-postgres"],
                 "install_cmd": 'uv pip install -e ".[postgres]"   # then set KAZMA_DATABASE_URL + migrate',
             },
             "document": {
@@ -369,10 +365,6 @@ def register_system_routes(self: Any) -> None:
                     "packages.extra.document.desc",
                     "PDF/DOCX/XLSX generation for document_generator skill.",
                 ),
-                "packages": [
-                    "reportlab", "python-docx", "openpyxl", "arabic-reshaper",
-                    "python-bidi", "pypdf", "pdfplumber", "python-pptx",
-                ],
                 "install_cmd": 'uv pip install -e ".[document]"',
             },
             "database": {
@@ -382,7 +374,6 @@ def register_system_routes(self: Any) -> None:
                     "packages.extra.database.desc",
                     "MySQL/Mongo drivers for database_client skill (beyond SQLite/Postgres).",
                 ),
-                "packages": ["psycopg", "pymysql", "pymongo"],
                 "install_cmd": 'uv pip install -e ".[database]"',
             },
             "dev": {
@@ -392,7 +383,6 @@ def register_system_routes(self: Any) -> None:
                     "packages.extra.dev.desc",
                     "Development tools — pytest, ruff, mypy, pre-commit.",
                 ),
-                "packages": ["pytest", "pytest-asyncio", "pytest-cov", "pytest-mock", "ruff", "mypy", "pre-commit"],
                 "install_cmd": 'uv pip install -e ".[dev]"   # additive — won\'t remove other extras',
             },
             "test": {
@@ -402,7 +392,6 @@ def register_system_routes(self: Any) -> None:
                     "packages.extra.test.desc",
                     "Test-specific dependencies (lighter than dev; includes pytest-timeout).",
                 ),
-                "packages": ["pytest", "pytest-asyncio", "pytest-cov", "pytest-mock", "pytest-timeout", "httpx"],
                 "install_cmd": 'uv pip install -e ".[test]"   # additive — won\'t remove other extras',
             },
             "tui": {
@@ -412,7 +401,6 @@ def register_system_routes(self: Any) -> None:
                     "packages.extra.tui.desc",
                     "Terminal dashboard UI (Textual) with RTL text.",
                 ),
-                "packages": ["textual", "python-bidi"],
                 "install_cmd": 'uv pip install -e ".[tui]"   # additive — won\'t remove other extras',
             },
             "observability": {
@@ -422,7 +410,6 @@ def register_system_routes(self: Any) -> None:
                     "packages.extra.observability.desc",
                     "Prometheus metrics export for production monitoring.",
                 ),
-                "packages": ["prometheus-client"],
                 "install_cmd": 'uv pip install -e ".[observability]"   # additive — won\'t remove other extras',
             },
             "web": {
@@ -432,7 +419,6 @@ def register_system_routes(self: Any) -> None:
                     "packages.extra.web.desc",
                     "Browser automation via Playwright for JS-heavy pages.",
                 ),
-                "packages": ["playwright"],
                 "install_cmd": 'uv pip install -e ".[web]"   # then: python -m playwright install chromium',
             },
             "index": {
@@ -442,7 +428,6 @@ def register_system_routes(self: Any) -> None:
                     "packages.extra.index.desc",
                     "tree-sitter grammars for codebase_search. Regex fallback works without this extra.",
                 ),
-                "packages": ["tree-sitter", "tree-sitter-python", "tree-sitter-javascript"],
                 "install_cmd": 'uv pip install -e ".[index]"',
             },
             "sandbox": {
@@ -452,7 +437,6 @@ def register_system_routes(self: Any) -> None:
                     "packages.extra.sandbox.desc",
                     "Firecracker python_exec via E2B. Needs E2B_API_KEY. Default remains local exec.",
                 ),
-                "packages": ["e2b-code-interpreter"],
                 "install_cmd": 'uv pip install -e ".[sandbox]"   # then set E2B_API_KEY',
             },
             "durable": {
@@ -464,7 +448,6 @@ def register_system_routes(self: Any) -> None:
                     "is recorded as an unknown outcome, never run again. Needs KAZMA_TEMPORAL_HOST. "
                     "Default is in-process.",
                 ),
-                "packages": ["temporalio"],
                 "install_cmd": 'uv pip install -e ".[durable]"   # then set KAZMA_TEMPORAL_HOST',
             },
             "neo4j": {
@@ -475,7 +458,6 @@ def register_system_routes(self: Any) -> None:
                     "The Neo4j driver, for keeping the memory graph in Neo4j "
                     "(Settings → Memory → Graph store). Without it the graph stays in SQLite.",
                 ),
-                "packages": ["neo4j"],
                 "install_cmd": 'uv pip install -e ".[neo4j]"   # then Settings → Memory → Neo4j',
             },
             "docling": {
@@ -485,7 +467,6 @@ def register_system_routes(self: Any) -> None:
                     "packages.extra.docling.desc",
                     "Local Docling extract for hard PDFs after PyMuPDF. Optional; skip if unused.",
                 ),
-                "packages": ["docling"],
                 "install_cmd": 'uv pip install -e ".[docling]"',
             },
             "ocr": {
@@ -497,8 +478,6 @@ def register_system_routes(self: Any) -> None:
                     "Arabic-Indic digits (then: python scripts/ocr_models.py install). Also install "
                     "system tesseract-ocr.",
                 ),
-                "packages": ["pillow", "onnxruntime", "opencv-python-headless",
-                             "pyclipper", "numpy"],
                 "install_cmd": 'uv pip install -e ".[ocr]"   # plus OS Tesseract',
             },
             "convert": {
@@ -508,7 +487,6 @@ def register_system_routes(self: Any) -> None:
                     "packages.extra.convert.desc",
                     "WeasyPrint conversion. Needs OS fonts.",
                 ),
-                "packages": ["weasyprint"],
                 "install_cmd": 'uv pip install -e ".[convert]"',
             },
             "document-platform": {
@@ -518,7 +496,6 @@ def register_system_routes(self: Any) -> None:
                     "packages.extra.document_platform.desc",
                     "Parse/redact/render (PyMuPDF + PDFium) plus document/ocr/convert extras.",
                 ),
-                "packages": ["pymupdf", "pypdfium2"],
                 "install_cmd": 'uv pip install -e ".[document-platform]"',
             },
             "push": {
@@ -528,7 +505,6 @@ def register_system_routes(self: Any) -> None:
                     "packages.extra.push.desc",
                     "pywebpush for turn-complete notifications. Feature self-disables if missing.",
                 ),
-                "packages": ["pywebpush"],
                 "install_cmd": 'uv pip install -e ".[push]"',
             },
         }
@@ -572,13 +548,33 @@ def register_system_routes(self: Any) -> None:
             "pypdf": "PDF read/write",
             "pdfplumber": "PDF table/text extract",
             "python-pptx": "PowerPoint generation",
+            "torch": "Runs the local embedding and document models",
+            "transformers": "Loads the local embedding and document models",
+            "sqlglot": "Reads SQL before the database tools run it",
+            "pytest": "Runs the test suite",
+            "pytest-asyncio": "Async tests",
+            "pytest-cov": "Test coverage",
+            "pytest-mock": "Test stand-ins",
+            "ruff": "Lint checks",
+            "mypy": "Type checks",
+            # Held at a release without known advisories; another package brings each.
+            "aiohttp": "HTTP under other packages, held at a release without known advisories",
+            "oauthlib": "OAuth under other packages, held at a release without known advisories",
+            "setuptools": "Package building, held at a release without known advisories",
+            "filelock": "File locks under other packages, held at a release without known advisories",
+            "virtualenv": "Environments for pre-commit, held at a release without known advisories",
+            "brotli": "Font compression under WeasyPrint, held at a release without known advisories",
+            "soupsieve": "CSS selectors under Docling, held at a release without known advisories",
+            "wcmatch": "File patterns under E2B, held at a release without known advisories",
+            "dnspython": "DNS under the MongoDB driver, held at a release without known advisories",
         }
 
         # ── Core dependencies: what this build declares, then its own packages ──
-        from kazma_core.install_requirements import base_packages
+        from kazma_core.install_requirements import declared_packages
 
+        declared = await asyncio.to_thread(declared_packages)
         core_names = [
-            *await asyncio.to_thread(base_packages),
+            *declared["base"],
             # One dist (kazma) holds them all; a source install lists each.
             "kazma", "kazma-core", "kazma-ui", "kazma-gateway", "kazma-cli",
             "kazma-tui", "kazma-skills",
@@ -591,6 +587,9 @@ def register_system_routes(self: Any) -> None:
             "langgraph-checkpoint-sqlite": "SQLite-backed LangGraph checkpoints (default single-node)",
             "pydantic": "Data validation for FastAPI request models + config schemas",
             "langchain-core": "Core runnables/messages shared with the LangGraph checkpoint layer",
+            "langgraph-sdk": "Client under LangGraph, held at a release without known advisories",
+            "langsmith": "Tracing client under LangChain, held at a release without known advisories",
+            "multidict": "Header maps under aiohttp, held at a release without known advisories",
             "aiosqlite": "Async SQLite driver for default local stores",
             "langfuse": "Observability/tracing platform for LLM calls",
             "pyyaml": "YAML parser for kazma.yaml config + skill manifests",
@@ -675,7 +674,7 @@ def register_system_routes(self: Any) -> None:
         core_list = []
         for name in core_names:
             info = _pkg_info(name)
-            info["description"] = CORE_DESCRIPTIONS.get(name, "")
+            info["description"] = CORE_DESCRIPTIONS.get(name) or EXTRA_PKG_DESCRIPTIONS.get(name, "")
             info["group"] = "core"
             core_list.append(info)
 
@@ -683,12 +682,15 @@ def register_system_routes(self: Any) -> None:
         # Partial (e.g. pytest from [dev] but no pytest-timeout) is reported so the
         # UI does not look like a broken install when only one niche dep is missing.
         extras_list = []
-        for group_name, group_data in EXTRA_GROUPS.items():
+        for group_name, group_packages in declared.items():
+            if group_name in ("base", "all"):  # "all" is every other one
+                continue
+            group_data = EXTRA_GROUPS.get(group_name, {})
             pkg_list = []
-            for name in group_data["packages"]:
+            for name in group_packages:
                 info = _pkg_info(name)
                 info["group"] = group_name
-                info["description"] = EXTRA_PKG_DESCRIPTIONS.get(name, "")
+                info["description"] = EXTRA_PKG_DESCRIPTIONS.get(name) or CORE_DESCRIPTIONS.get(name, "")
                 pkg_list.append(info)
             n_total = len(pkg_list)
             n_ok = sum(1 for p in pkg_list if p["installed"])
@@ -697,8 +699,8 @@ def register_system_routes(self: Any) -> None:
                 "name": group_name,
                 "title": group_data.get("title") or group_name,
                 "priority": int(group_data.get("priority", 50)),
-                "description": group_data["description"],
-                "install_cmd": group_data["install_cmd"],
+                "description": group_data.get("description", ""),
+                "install_cmd": group_data.get("install_cmd") or f'uv pip install -e ".[{group_name}]"',
                 "installed": group_installed,
                 "partial": n_ok > 0 and n_ok < n_total,
                 "installed_count": n_ok,
