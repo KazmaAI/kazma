@@ -26,6 +26,7 @@
 - Remove process-stream handlers after each test. Retain file handlers. Guard override is `KAZMA_TEST_LOG_CONSOLE_GUARD=0` (`tests/test_log_console_ends_with_its_test.py`).
 - Assign unused port. Refuse outside Kazma ports unless test-bound. Use only configured server_port then KAZMA_BASE_URL through `runtime.local_api.candidate_api_bases` (`tests/test_suite_reaches_no_running_kazma.py`).
 - Mark actual containers real_docker. Otherwise isolate DOCKER_CONFIG and hide managed engine folder. Translate mounts via `docker_cli.engine_host_path` (`tests/test_real_docker_marker.py`).
+- Reach only containers the run made or named in `KAZMA_DB_CONTAINER`. Any other docker call is refused and fails the test (`tests/_container_guard.py`).
 - Switch databases via `use_database` after releasing pool and settings store (`tests/_pg_child.py`).
 - Recheck ledger and artifact paths on access except explicit pins. Restore `FOLLOWING_STORES` after tests. Fail stale getters. Never expand exceptions (`tests/test_data_folder_stores.py`).
 - Publish child files by rename. Read with `read_published_text` (`tests/_published_files.py`).

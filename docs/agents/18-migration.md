@@ -32,6 +32,7 @@
 - Record version, source OS, host, root, hashes, counts and fingerprint in `migration/bundle.py`. Include public URL in `meta.env`, vault references in `config.yaml` and `pathmap.json`.
 - Carry `bundle_store_names` SQLite stores and tenant checkpoint files under data regardless of backend. Add custom-format shared-table `data/postgres.dump` for Postgres sources. `migration/exporter.py`
 - Resolve Postgres tools from PATH, recorded installation then Docker via `KAZMA_DB_CONTAINER` default kazma-db. Raise `PgToolNotFound` with install guidance (`pg_bridge.py`).
+- Use a container's Postgres tools only after proving it runs the DSN's server. `KAZMA_DB_CONTAINER=-` means none (`_prove_same_server`, `tests/test_pg_tools_container.py`).
 - Restore dumps into `KAZMA_DATABASE_URL` using `pg_restore --clean --if-exists` before SQLite restore. Reject dumps on SQLite targets. Never translate between backends. `migration/importer.py`
 - Check `store_registry.carried_in_bundle` on export and import. Preserve registered assets verbatim and include worker registry and templates even with `--no-assets`.
 - Reject planted databases, installation IDs and backups. Back up replaced files, fail restore errors and reject exports with unreadable files in `verify` (`migration/importer.py`, `migration/bundle.py`).
