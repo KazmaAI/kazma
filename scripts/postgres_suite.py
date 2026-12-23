@@ -351,16 +351,43 @@ def named_problems(junit_xml: str, named: tuple[str, ...]) -> list[str]:
     return problems
 
 
+def armed() -> bool:
+    return os.environ.get("KAZMA_TEST_SECOND_LOCK", "").strip().lower() == "armed"
+
+
+def _armed_server() -> str:
+    """The throwaway server an armed run is for, or "" when none is named."""
+    return os.environ.get("KAZMA_DATABASE_URL", "") if os.environ.get("KAZMA_TEST_ALLOW_REAL_DB") == "1" else ""
+
+
 def prepare_armed_workers() -> bool:
-    """Create the cluster-wide role once before concurrent database setup."""
-    if os.environ.get("KAZMA_TEST_SECOND_LOCK", "").strip().lower() != "armed":
+    """Create the cluster-wide role once before concurrent database setup.
+    A worker checks it was done (:func:`armed_role_problem`)."""
+    if not armed():
         return True
-    url = os.environ.get("KAZMA_DATABASE_URL")
-    if not url or os.environ.get("KAZMA_TEST_ALLOW_REAL_DB") != "1":
+    if not (url := _armed_server()):
         return False
     from kazma_core.db import row_security
 
     return row_security.apply(url, tables=[], vector_table="", mark=False).complete
+
+
+def armed_role_problem() -> str:
+    """Why this process may not start its part of an armed run, or "".
+
+    Each part arms its own database, and arming makes the space role when it
+    is missing: a role is the whole server's, so parts that find none make
+    it beside each other. Read from the server, not from who ran first."""
+    if not armed():
+        return ""
+    if not (url := _armed_server()):
+        return "the armed run names no throwaway server (KAZMA_DATABASE_URL and KAZMA_TEST_ALLOW_REAL_DB=1)"
+    from kazma_core.db import row_security
+
+    with row_security._owner_connect(url) as conn, conn.cursor() as cur:
+        wrong = [f"{f.subject}: {f.problem}" for f in row_security._role_findings(cur) if f.blocking]
+    return ("the server's space role was not prepared before the parts started (prepare_armed_workers): "
+            + "; ".join(wrong)) if wrong else ""
 
 
 def main(argv: list[str] | None = None) -> int:

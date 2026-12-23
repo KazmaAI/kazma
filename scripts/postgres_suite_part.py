@@ -26,6 +26,12 @@ def _part() -> dict[str, Any] | None:
     return json.loads(told) if told else None
 
 
+def pytest_sessionstart(session: Any) -> None:
+    """Before any test or fixture: an armed part starts only on a prepared server."""
+    if _part() and (problem := postgres_suite.armed_role_problem()):
+        pytest.exit(f"[postgres-suite] this part did not start: {problem}", returncode=4)
+
+
 def pytest_runtest_logreport(report: Any) -> None:
     if report.when == "call" and not report.skipped and not hasattr(report, "wasxfail"):
         _executed.append(report.nodeid)

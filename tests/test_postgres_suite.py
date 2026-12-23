@@ -751,6 +751,49 @@ def test_armed_role_precedes_workers_and_a_refusal_starts_none(monkeypatch):
     assert suite.main(args) == 0 and events == ["role", "role", "workers"]
 
 
+def test_a_part_reads_the_role_from_the_server(monkeypatch):
+    """What a part refuses on is the server's state, whoever ran before it."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from kazma_core.db import row_security
+
+    suite = _suite()
+    env = {"KAZMA_TEST_SECOND_LOCK": "armed", "KAZMA_DATABASE_URL": "test-only", "KAZMA_TEST_ALLOW_REAL_DB": "1"}
+    monkeypatch.setattr(suite, "os", SimpleNamespace(environ=env))
+    asked, findings = [], []
+    conn = SimpleNamespace(cursor=lambda: nullcontext("cursor"))
+    monkeypatch.setattr(row_security, "_owner_connect", lambda url: asked.append(url) or nullcontext(conn))
+    monkeypatch.setattr(row_security, "_role_findings", lambda cur: findings)
+    assert suite.armed_role_problem() == "" and asked == ["test-only"]
+    findings.append(row_security.Finding("kazma_space", "the role does not exist"))
+    assert "not prepared" in suite.armed_role_problem() and "the role does not exist" in suite.armed_role_problem()
+    env["KAZMA_TEST_SECOND_LOCK"] = ""
+    assert suite.armed_role_problem() == ""  # an unarmed part needs no role
+    assert len(asked) == 3
+
+
+@pytest.mark.parametrize("lock", ["armed", ""])
+def test_an_armed_part_with_no_prepared_server_runs_nothing(lock, tmp_path, monkeypatch):
+    """A real part: armed, it ends before its test; unarmed, the same part runs it."""
+    suite = _suite()
+    for name in ("KAZMA_DATABASE_URL", "PYTEST_ADDOPTS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KAZMA_TEST_SECOND_LOCK", lock)
+    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = postgres\n", encoding="utf-8")
+    file = tmp_path / "test_long.py"
+    file.write_text("import pathlib\nimport pytest\n@pytest.mark.postgres\ndef test_it():\n"
+                    "    (pathlib.Path(__file__).parent / 'ran').touch()\n", encoding="utf-8")
+    code, record = suite._run_part(str(file), 0, 1, "postgres", tmp_path)
+    log = (tmp_path / "test_long-1.log").read_text(encoding="utf-8")
+    assert (tmp_path / "ran").exists() is (lock == "")
+    if lock:
+        assert code == 4 and record is None and "this part did not start" in log, log
+        assert "a part collected nothing" in suite.split_problems("f", [record], ["x"])[0]
+    else:
+        assert code == 0 and record["executed"] == ["test_long.py::test_it"], log
+
+
 @pytest.mark.parametrize("skip", [False, True])
 def test_the_parts_run_every_marked_test_once_and_a_failure_fails(tmp_path, monkeypatch, skip):
     suite = _suite()
