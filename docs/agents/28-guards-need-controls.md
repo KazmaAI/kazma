@@ -9,4 +9,4 @@
 - Require repeatable `counted()` work. Exercise bounded repeats beyond twice the bound. Measure engine input with `mode="read"`.
 - Reject counts reaching no pattern and unexplained nongrowth in `stays_linear`. Pair long reads with coarse deadlines to cover builtins and slicing (`tests/_growth.py`).
 - Count class, nested tuple and argument-default patterns. Preserve positional signatures and leave other threads uninstrumented (`tests/_regex_work.py`).
-- Use timing only for screening. Confirm offending patterns by counts. Justify unavoidable timing ratios with explicit exemptions (`tests/test_growth_measure.py`).
+- Never assert elapsed wall-clock time under a bound or ratio. Show state, count work or use `tests/_moved_time.py`. Time only to screen. Exemptions give a reason (`tests/test_no_wall_clock_bound.py`, `tests/test_growth_measure.py`).

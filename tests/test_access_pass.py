@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import threading
 import time
@@ -55,6 +56,11 @@ AUDIENCE = "ab" * 32
 SARA, OMAR = "sara@example.com", "omar@example.com"
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 OTHER_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+#: How long a test waits for what is certain to come: a hang's bound, never a
+#: measure. Nothing here takes a second, and a busy runner has taken three.
+HANG_S = 60.0
+#: How long the product lets a member's request wait for a read.
+WAIT_S = access._WAIT_S
 
 
 def _jwk(key: Any, kid: str) -> dict[str, Any]:
@@ -67,20 +73,37 @@ class Team:
 
     def __init__(self) -> None:
         self.keys: Any = [_jwk(KEY, "k1")]
-        self.asked: list[str] = []
+        #: What has arrived so far. A read is begun on a thread of its own:
+        #: only :attr:`asked` is an answer to "how often was it asked".
+        self.arrived: list[str] = []
         self.fails: BaseException | None = None
         self.status = 200
-        self.takes = 0.0
         #: A read held until the test sets it: it ends when the test says,
         #: whatever a loaded runner does to the clock.
         self.hold: threading.Event | None = None
+        self._inside = 0
+
+    @property
+    def asked(self) -> list[str]:
+        """What the team was asked, once every read begun has asked it: the
+        read is begun before the request that began it is answered, and asks
+        later, on its own thread. Counted at once, the second read of a
+        minute read as none (CI, 22 Dec: ``assert 1 == 2``), and one that
+        must not happen read as not there."""
+        if self.hold is not None and not self.hold.is_set():
+            _until(lambda: self._inside == len(access._reads))  # each is held where it asks
+        else:
+            _read_over()
+        return list(self.arrived)
 
     async def __call__(self, method: str, url: str, **_kw: Any) -> httpx.Response:
-        self.asked.append(f"{method} {url}")
-        if self.takes:
-            await asyncio.sleep(self.takes)
+        self.arrived.append(f"{method} {url}")
         if self.hold is not None:
-            await asyncio.to_thread(self.hold.wait, 30)
+            self._inside += 1
+            try:
+                await asyncio.to_thread(self.hold.wait, 2 * HANG_S)
+            finally:
+                self._inside -= 1
         if self.fails is not None:
             raise self.fails
         return httpx.Response(self.status, json={"keys": self.keys})
@@ -112,8 +135,12 @@ def team(monkeypatch):
     member_gate._NOTED.clear()
     made = Team()
     monkeypatch.setattr(pinned_request, "pinned_request", made)
+    # A request that waits for a read waits for its end here, however busy the
+    # runner is, and longer than any test gives a request that must not wait.
+    # The product's own bound has its own test.
+    monkeypatch.setattr(access, "_WAIT_S", 2 * HANG_S)
+    monkeypatch.setattr(access, "_FETCH_TIMEOUT_S", 2 * HANG_S)  # and the admin's own reading
     yield made
-    made.takes = 0.0
     if made.hold is not None:
         made.hold.set()
     _read_over()  # no read outlives its stand-in
@@ -121,7 +148,7 @@ def team(monkeypatch):
     get_config_store().delete(access.SETTINGS_KEY)
 
 
-def _until(done: Any, seconds: float = 10.0) -> None:
+def _until(done: Any, seconds: float = HANG_S) -> None:
     end = time.perf_counter() + seconds
     while not done():
         assert time.perf_counter() < end, "it never came"
@@ -137,7 +164,7 @@ def _passed(headers: Headers) -> access.Pass:
 
 
 def _read_over() -> None:
-    assert access.drain(10.0), "a read of the keys never ended"
+    assert access.drain(HANG_S), "a read of the keys never ended"
 
 
 # ── The pass ──────────────────────────────────────────────────────────────
@@ -145,6 +172,7 @@ def _read_over() -> None:
 
 def test_a_right_pass_says_whose_it_is(team) -> None:
     passed = _passed(Headers(_through(_pass("Sara@Example.com"))))
+    # wall-clock: the pass is good for an hour, read to within a minute and a half
     assert passed.email == SARA and 3500 < passed.until - time.time() < 3700
     assert team.asked == [f"GET https://{TEAM}/cdn-cgi/access/certs"], "the team's own address, once"
 
@@ -270,8 +298,9 @@ def test_one_that_is_on_and_unusable_is_never_off(team, monkeypatch) -> None:
 
 
 def _clock(monkeypatch) -> dict[str, float]:
-    real, moved = time.monotonic, {"by": 0.0}
-    stand_in = SimpleNamespace(monotonic=lambda: real() + moved["by"], time=time.time)
+    """The reads' clock, standing still but for what the test moves it by."""
+    start, moved = time.monotonic(), {"by": 0.0}
+    stand_in = SimpleNamespace(monotonic=lambda: start + moved["by"], time=time.time)
     monkeypatch.setattr(access, "time", stand_in)
     return moved
 
@@ -508,14 +537,17 @@ def test_what_is_open_ends_with_its_pass() -> None:
 
     closed: list[str] = []
 
-    async def socket_closes(until: float) -> list[str]:
+    async def socket_closes(until: float, within: float) -> list[str]:
         closed.clear()
+        done = asyncio.Event()
 
         async def close(code: int, reason: str) -> None:
             closed.append(reason)
+            done.set()
 
         with live.socket_watched("p1", "s1", SimpleNamespace(close=close), until=until):
-            await asyncio.sleep(0.3)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(done.wait(), timeout=within)
         return list(closed)
 
     async def frames() -> Any:
@@ -523,22 +555,24 @@ def test_what_is_open_ends_with_its_pass() -> None:
             yield "x"
             await asyncio.sleep(0.02)
 
-    async def stream_ends(until: float) -> bool:
+    async def stream_ends(until: float, within: float) -> bool:
         async def read() -> None:
             async for _frame in live.ends_with_access(frames(), what="test"):
                 pass
 
         with live.access_until(until):
             try:
-                await asyncio.wait_for(read(), timeout=0.5)
+                await asyncio.wait_for(read(), timeout=within)
                 return True
             except TimeoutError:
                 return False
 
-    assert asyncio.run(socket_closes(time.time() + 0.1)) == ["pass_ended"]
-    assert asyncio.run(socket_closes(0.0)) == [] == asyncio.run(socket_closes(time.time() + 60))
-    assert asyncio.run(stream_ends(time.time() + 0.1)) is True
-    assert asyncio.run(stream_ends(0.0)) is False and asyncio.run(stream_ends(time.time() + 60)) is False
+    # What must end is waited for; what must stay is watched for a moment.
+    far = time.time() + 3600
+    assert asyncio.run(socket_closes(time.time() + 0.1, HANG_S)) == ["pass_ended"]
+    assert asyncio.run(socket_closes(0.0, 0.3)) == [] == asyncio.run(socket_closes(far, 0.3))
+    assert asyncio.run(stream_ends(time.time() + 0.1, HANG_S)) is True
+    assert asyncio.run(stream_ends(0.0, 0.3)) is False and asyncio.run(stream_ends(far, 0.3)) is False
 
 
 # ── Signing in and joining ────────────────────────────────────────────────
@@ -684,17 +718,38 @@ def test_another_site_cannot_join_in_a_persons_name(app, team) -> None:
 # ── Nobody waits on a slow Cloudflare but a few of its own ────────────────
 
 
-def _timed(call: Any) -> tuple[float, Any]:
-    start = time.perf_counter()
-    got = call()
-    return time.perf_counter() - start, got
+def _while_the_read_is_held(team: Team, call: Any) -> Any:
+    """What *call* answers while every read of the keys is held: who waits
+    for a read waits as long as the test holds it, so an answer is one that
+    did not wait, however long a busy runner took over it (2.8 s for a page
+    in CI, where a stopwatch allowed 2.0)."""
+    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import TimeoutError as NoAnswer
+
+    assert team.hold is not None and not team.hold.is_set(), "no read is held"
+    with ThreadPoolExecutor(1) as pool:
+        asked = pool.submit(call)
+        try:
+            return asked.result(timeout=HANG_S)
+        except NoAnswer:
+            team.hold.set()  # let it go: the pool waits for its thread
+            raise AssertionError("it waited for Cloudflare's keys") from None
+
+
+def test_control_one_that_waits_is_not_answered_while_the_read_is_held(app, team, monkeypatch) -> None:
+    """A member's own request, which may wait: the reading above sees it."""
+    _turn_on(read=False)
+    team.hold = threading.Event()
+    monkeypatch.setitem(globals(), "HANG_S", 0.5)
+    with pytest.raises(AssertionError, match="it waited"):
+        _while_the_read_is_held(team, lambda: _passed(Headers(_through(_pass()))))
 
 
 def test_the_owner_never_waits_for_cloudflares_keys(app, team) -> None:
     """With the keys out of reach, and a pass on every request: the sign-in
     page, the sign-in, the pages and My account."""
     _turn_on(read=False)
-    team.takes = 2.5
+    team.hold = threading.Event()
     admin = _client(app)
     through = _through(_pass("owner@example.com"))
     steps = [("the sign-in page", lambda: admin.get("/login", headers=through)),
@@ -708,9 +763,9 @@ def test_the_owner_never_waits_for_cloudflares_keys(app, team) -> None:
              ("People", lambda: admin.get("/api/people", headers=through))]
     for what, step in steps:
         access._forget_keys()  # nothing read, nothing tried: each step alone would start a read
-        took, got = _timed(step)
+        got = _while_the_read_is_held(team, step)
         assert got.status_code == 200, (what, got.text[:200])
-        assert took < 2.0, f"the owner waited {took:.1f} s for {what}"
+    assert team.asked and access.state()["keys_read_at"] == 0, "the control: reads were begun, and none has ended"
 
 
 def _sara_admitted(token: Headers) -> str:
@@ -723,7 +778,7 @@ def _sara_admitted(token: Headers) -> str:
         return refused.code
 
 
-def test_a_slow_read_holds_a_few_members_and_no_stranger(app, team, monkeypatch) -> None:
+def test_a_slow_read_holds_a_few_members_and_no_stranger(app, team) -> None:
     """Thirty requests at once while the keys are being read: at most a few
     of the members wait, and everybody else is answered while the read goes
     on. The read ends when the test lets it, and a member's wait lasts as
@@ -734,7 +789,6 @@ def test_a_slow_read_holds_a_few_members_and_no_stranger(app, team, monkeypatch)
 
     _turn_on(read=False)
     team.hold = threading.Event()
-    monkeypatch.setattr(access, "_WAIT_S", 60.0)
     token = Headers(_through(_pass()))
     with ThreadPoolExecutor(30) as pool:
         members = [pool.submit(_sara_admitted, token) for _ in range(20)]
@@ -742,26 +796,25 @@ def test_a_slow_read_holds_a_few_members_and_no_stranger(app, team, monkeypatch)
         try:
             # A stranger that waited for the read would still be held: it is
             # not let go before the strangers' answers are counted.
-            answered, _held = wait(strangers, timeout=30)
+            answered, _held = wait(strangers, timeout=HANG_S)
             assert len(answered) == 10, "a stranger waited for the read"
-            end = time.perf_counter() + 30
-            while sum(one.done() for one in members) < 20 - access._MAX_WAITING and time.perf_counter() < end:
-                time.sleep(0.01)
+            _until(lambda: sum(one.done() for one in members) >= 20 - access._MAX_WAITING)
             held = [one for one in members if not one.done()]
             assert 0 < len(held) <= access._MAX_WAITING, f"{len(held)} requests waited on one read"
             assert access.state()["keys_read_at"] == 0, "the read still goes on"
         finally:
             team.hold.set()  # every request still held goes on, also after a failure
-        codes = [one.result(timeout=30) for one in members]
+        codes = [one.result(timeout=HANG_S) for one in members]
     assert all(one.result().code == "pass_unavailable" for one in strangers)
     assert set(codes) <= {"answered", "pass_unavailable"}, codes
     assert len(team.asked) == 1
 
 
-def test_a_member_waits_for_a_slow_read_a_moment_never_all_of_it(app, team) -> None:
+def test_a_member_waits_for_a_slow_read_a_moment_never_all_of_it(app, team, monkeypatch) -> None:
     """With the read held, a member's own request is refused by its own
     bound while the read still goes on (a member that waited for all of it
     would be answered once the read ends)."""
+    monkeypatch.setattr(access, "_WAIT_S", WAIT_S)
     _turn_on(read=False)
     team.hold = threading.Event()
     assert _sara_admitted(Headers(_through(_pass()))) == "pass_unavailable"
@@ -777,13 +830,13 @@ def test_a_read_forgotten_while_it_runs_is_still_waited_for(app, team) -> None:
     _turn_on(read=False)
     team.hold = threading.Event()
     access.warm()
-    _until(lambda: len(team.asked) == 1)
+    assert len(team.asked) == 1
     access._forget_keys()
     # Control: nothing known of the team is left to say a read runs.
     assert access._held == {}
     assert not access.drain(0.2), "a read still running was not waited for"
     team.hold.set()
-    assert access.drain(10.0)
+    assert access.drain(HANG_S)
     assert not [t for t in threading.enumerate() if t.name == "kazma-access-keys" and t.is_alive()]
 
 
@@ -792,14 +845,49 @@ def test_made_up_key_ids_hold_nobody(app, team, monkeypatch) -> None:
     minute, and a right pass is answered meanwhile."""
     _turn_on()
     moved = _clock(monkeypatch)
+    team.hold = threading.Event()
+
+    def flood() -> None:
+        for n in range(6):
+            made_up = Headers(_through(_pass(key=OTHER_KEY, kid=f"made-up-{n}")))
+            assert _while_the_read_is_held(team, lambda headers=made_up: member_gate.asked(headers)).code
+
     moved["by"] = access.REFETCH_MIN_S + 1
-    team.takes = 2.5
-    for n in range(6):
-        took, got = _timed(lambda: member_gate.asked(Headers(_through(_pass(key=OTHER_KEY, kid=f"made-up-{n}")))))
-        assert took < 1.0 and got.code, f"a made-up id held a request {took:.1f} s"
-    took, got = _timed(lambda: member_gate.asked(Headers(_through(_pass()))))
-    assert took < 1.0 and got.email == SARA, "the control: a right pass goes on"
+    flood()
+    got = _while_the_read_is_held(team, lambda: member_gate.asked(Headers(_through(_pass()))))
+    assert got.email == SARA, "the control: a right pass goes on"
     assert len(team.asked) == 2
+    # That read over, the rest of its minute begins none, and the next one does.
+    team.hold.set()
+    _read_over()
+    team.hold = threading.Event()
+    moved["by"] += access.REFETCH_MIN_S - 1
+    flood()
+    assert len(team.asked) == 2, "a second read in one minute"
+    moved["by"] += 1
+    flood()
+    assert len(team.asked) == 3
+
+
+def test_a_read_begun_is_counted_though_it_asks_late(app, team, monkeypatch) -> None:
+    """CI, 22 Dec: the read's thread had not asked yet when the test counted.
+    Here it asks only after the count has begun. Control: what had arrived."""
+    began, may_ask = threading.Event(), threading.Event()
+    real = access._fetch
+
+    def late(cfg: Any) -> Any:
+        began.set()
+        may_ask.wait(HANG_S)
+        return real(cfg)
+
+    monkeypatch.setattr(access, "_fetch", late)
+    _turn_on(read=False)
+    access.warm()
+    assert began.wait(HANG_S) and team.arrived == [], "the control: counted at once, there was no read"
+    soon = threading.Timer(0.2, may_ask.set)
+    soon.start()
+    assert len(team.asked) == 1
+    soon.join()
 
 
 def test_the_keys_are_read_at_the_start(app, team) -> None:

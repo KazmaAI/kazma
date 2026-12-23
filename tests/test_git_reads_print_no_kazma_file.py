@@ -139,9 +139,12 @@ def user_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _git(root: Path, *args: str) -> str:
+    # No maintenance: a commit starts one that outlives it, and it may remove
+    # the entry a ``worktree add`` has not finished (CI, 2026-12-22).
     return subprocess.run(
         [shutil.which("git") or "git", "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false",
-         "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+         "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "maintenance.auto=false",
+         "-c", "gc.auto=0", *args],
         cwd=root, capture_output=True, text=True, check=True,
     ).stdout
 

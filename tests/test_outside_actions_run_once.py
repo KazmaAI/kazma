@@ -29,7 +29,6 @@ import contextlib
 import hashlib
 import json
 import sqlite3
-import threading
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -1304,7 +1303,7 @@ async def test_control_the_pass_parks_a_send_cut_by_the_restart(start_pass):
     assert now.task_state == "waiting" and now.waiting_on["kind"] == "effect_uncertain"
 
 
-async def test_the_pass_never_holds_another_chat_s_turn_start(start_pass, tmp_path, capsys):
+async def test_the_pass_never_holds_another_chat_s_turn_start(start_pass, tmp_path):
     """The run-4 review: the park ran under the lock every turn start takes;
     while it waited on a busy plan store, a turn starting in an unrelated
     chat froze the event loop (1.7 s measured)."""
@@ -1318,32 +1317,22 @@ async def test_the_pass_never_holds_another_chat_s_turn_start(start_pass, tmp_pa
     call = asyncio.ensure_future(_send(Mock(execute=cut), _turn("one"), "a", _EMAIL))
     await asyncio.sleep(0.3)
     blocker = sqlite3.connect(tmp_path / "task_ledgers.db", timeout=5, isolation_level=None, check_same_thread=False)
-    blocker.execute("BEGIN IMMEDIATE")  # another writer holds the plan store for 1.5 s
-    threading.Timer(1.5, lambda: (blocker.execute("COMMIT"), blocker.close())).start()
+    blocker.execute("BEGIN IMMEDIATE")  # another writer holds the plan store until the test lets go
     passing = asyncio.ensure_future(start_pass.run())
     await asyncio.sleep(0.3)  # the pass waits on the plan store now
-    ticks: list[float] = []
-
-    async def ticker():
-        for _ in range(30):
-            ticks.append(time.monotonic())
-            await asyncio.sleep(0.02)
-
-    ticking = asyncio.ensure_future(ticker())
-    await asyncio.sleep(0.05)
-    t0 = time.monotonic()
     with driving("another-chat"):  # task_driver.drive_turn does exactly this, on the loop
-        waited = time.monotonic() - t0
-    await ticking
+        for _ in range(30):
+            await asyncio.sleep(0.02)  # and the loop goes on
+        # Started, and thirty turns of the loop later the pass still waits on
+        # the store: a start that waited for it would have come after it.
+        started_beside_it = not passing.done()
+    blocker.execute("COMMIT")
+    blocker.close()
     await passing
     call.cancel()
     with contextlib.suppress(asyncio.CancelledError, journal.EffectUncertain):
         await call
-    gap = max(b - a for a, b in zip(ticks, ticks[1:]))
-    with capsys.disabled():
-        print(f"\n[measure] another chat's turn start waited {waited * 1000:.1f} ms; longest loop gap "
-              f"{gap * 1000:.1f} ms")
-    assert waited < 0.05 and gap < 0.2
+    assert started_beside_it
 
 
 async def test_the_legacy_pass_leaves_a_turn_that_started_while_it_read(plan, monkeypatch):

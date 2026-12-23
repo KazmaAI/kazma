@@ -500,9 +500,9 @@ def test_a_hold_waits_for_the_holder_on_the_database(backend, tmp_path, monkeypa
                 assert peer.got_at is None, f"B got the hold while A held it ({seen})"
                 if w.backend == "postgres":
                     other = DocumentId(w.documents_ids["D"])
-                    started = time.monotonic()
                     with a.repository.holding_document_index(tenant_id=w.tenant, document_id=other):
-                        assert time.monotonic() - started < 2.0, "another document's hold waited"
+                        # Taken while the first is held and B still waits for it.
+                        assert peer.got_at is None, "another document's hold waited"
                 released = time.monotonic()
             assert acquired.wait(_WAIT) and peer.got_at >= released, seen
             if w.backend == "postgres":

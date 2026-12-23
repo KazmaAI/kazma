@@ -9,12 +9,16 @@ from kazma_core.documents.service import DocumentService
 from tests.test_document_generation_phase7 import _config
 
 
-def worksheet(path, pages=2):
+def worksheet(path, pages=2, pictures=None):
+    """*pages* questions, the first *pictures* of them (all of them by
+    default) with a picture: the pictures are nearly all of the work."""
     with fitz.open() as doc:
         for index in range(pages):
             page = doc.new_page(width=450, height=620)
             page.insert_text((20, 30), f"Question {index+1}")
             page.insert_htmlbox(fitz.Rect(20, 40, 420, 90), "سؤال")
+            if pictures is not None and index >= pictures:
+                continue
             pix = fitz.Pixmap(fitz.csRGB, 800, 600, random.Random(index).randbytes(800*600*3), False)
             page.insert_image(fitz.Rect(10, 100, 200, 245), pixmap=pix)
         doc.save(path)

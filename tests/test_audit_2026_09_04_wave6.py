@@ -189,7 +189,7 @@ def test_telegram_callback_store_and_decoding():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_bus_dual_racing_and_pending_result():
+async def test_bus_dual_racing_and_pending_result(monkeypatch):
     """A click in this process answers the waiting card at once, not at the
     next durable poll. Re-pointed (Swarm audit 2026-10-13, stage 1): the
     decision is the shared row now, and a same-process click wakes its
@@ -203,7 +203,7 @@ async def test_bus_dual_racing_and_pending_result():
 
     tb = TelegramBusAdapter(bot_token="fake", chat_id="123")
     approval_id = "task-" + _uuid.uuid4().hex[:10]
-    shared_approvals.open_request(approval_id, tool="file_write", args="{}", deadline=_time.time() + 30)
+    shared_approvals.open_request(approval_id, tool="file_write", args="{}", deadline=_time.time() + 3600)
     approval = ApprovalRequest(
         task_id=approval_id,
         worker_name="coder",
@@ -218,9 +218,9 @@ async def test_bus_dual_racing_and_pending_result():
         tb.approve(approval_id, actor="telegram:1")
 
     asyncio.create_task(simulate_local_click())
-    started = _time.monotonic()
-    assert await tb.request_approval(approval, timeout=30) is True
-    assert _time.monotonic() - started < shared_approvals._POLL_S, "woken by the click, not the poll"
+    # No poll comes in this wait: what answers is the click.
+    monkeypatch.setattr(shared_approvals, "_POLL_S", 3600.0)
+    assert await asyncio.wait_for(tb.request_approval(approval, timeout=3600), 60) is True
 
 
 # ---------------------------------------------------------------------------

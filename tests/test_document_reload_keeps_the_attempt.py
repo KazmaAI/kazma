@@ -108,7 +108,7 @@ async def test_the_worker_gives_its_job_back_and_stops_quickly(tmp_path):
 
     def long_ocr(_job, _context):
         started.set()
-        hold.wait(10)  # a stage in flight (a thread: cancellation cannot reach it)
+        hold.wait(60)  # a stage in flight (a thread: cancellation cannot reach it)
         return StageResult(DocumentJobState.NORMALIZING)
 
     worker = DocumentWorker(jobs, {DocumentJobState.PARSING: long_ocr}, concurrency=1,
@@ -120,7 +120,8 @@ async def test_the_worker_gives_its_job_back_and_stops_quickly(tmp_path):
         loop = asyncio.get_running_loop()
         began = loop.time()
         await worker.stop()
-        assert loop.time() - began < 6, "the stop did not wait the 30 s grace for the stage"
+        # wall-clock: the worker's grace is 30 s and the stage is held for longer; without a wait it takes under one
+        assert loop.time() - began < 25, "the stop waited out the grace for the stage"
         back = await asyncio.to_thread(jobs.get, tenant_id=job.tenant_id, job_id=job.id)
         assert back.state is DocumentJobState.RETRY_WAIT and back.attempt == 0
     finally:

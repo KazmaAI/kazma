@@ -16,6 +16,7 @@ import asyncio
 import logging
 import sqlite3
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
@@ -102,12 +103,16 @@ def test_without_the_memo_every_channel_tried_again(mem):
 def test_a_hanging_embedder_is_bounded_by_the_deadline(mem):
     from kazma_core.memory import recall as recall_mod
 
-    _use(mem, _Hanging(3.0))
+    release = threading.Event()
+    held = _Hanging(0)
+    held.encode = lambda text: release.wait(60) and [0.1, 0.2, 0.3, 0.4]
+    _use(mem, held)
     mem.mp.setattr(recall_mod, "_recall_deadline_s", lambda: 0.5)
-    started = time.perf_counter()
-    res = recall_mod.recall(QUESTION, tenant_id="t", local_only=True)
-    took = time.perf_counter() - started
-    assert took < 1.5, took
+    try:
+        # It answers while the embedder still hangs.
+        res = recall_mod.recall(QUESTION, tenant_id="t", local_only=True)
+    finally:
+        release.set()
     assert [h.id for h in res.episodes] == ["e_maya"]
     assert res.degraded and "deadline" in res.degraded
 

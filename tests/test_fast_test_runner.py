@@ -815,8 +815,11 @@ def test_a_worktree_reads_the_main_checkouts_schedule(tmp_path, monkeypatch) -> 
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
     def git(cwd: Path, *args: str) -> str:
+        # No maintenance: a commit starts one that outlives it, and it may remove
+        # the entry a ``worktree add`` has not finished (CI, 2026-12-22).
         return subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "user.name=Kazma Test",
-                               "-c", "user.email=test@example.invalid", *args],
+                               "-c", "user.email=test@example.invalid", "-c", "maintenance.auto=false",
+                               "-c", "gc.auto=0", *args],
                               cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
 
     main, linked = tmp_path / "main", tmp_path / "linked"

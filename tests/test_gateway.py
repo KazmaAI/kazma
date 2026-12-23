@@ -22,6 +22,8 @@ from kazma_gateway.gateway import (
     OutboundMessage,
 )
 
+from tests._moved_time import in_moved_time, now
+
 # ══════════════════════════════════════════════════════════════════════════
 # IncomingMessage
 # ══════════════════════════════════════════════════════════════════════════
@@ -198,17 +200,13 @@ class TestBaseAdapter:
         result = await BaseAdapter.jitter_sleep(shutdown)
         assert result is True
 
-    @pytest.mark.asyncio
+    @in_moved_time
     async def test_jitter_sleep_delay_range(self) -> None:
-        """jitter_sleep waits between 1 and 3 seconds (roughly)."""
-        shutdown = asyncio.Event()
-        import time
-
-        start = time.monotonic()
-        await BaseAdapter.jitter_sleep(shutdown)
-        elapsed = time.monotonic() - start
-        # Should be between 0.9 and 3.5 (with some tolerance)
-        assert 0.9 <= elapsed <= 3.5
+        """jitter_sleep waits between 1 and 3 seconds."""
+        for _ in range(50):
+            start = now()
+            assert await BaseAdapter.jitter_sleep(asyncio.Event()) is False
+            assert 1.0 - 1e-3 <= now() - start <= 3.0 + 1e-3
 
 
 # ══════════════════════════════════════════════════════════════════════════

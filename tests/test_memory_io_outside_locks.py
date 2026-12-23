@@ -281,7 +281,18 @@ def test_the_probe_sees_the_old_embedding_inside_the_transaction(mem):
 
 
 def test_recall_does_not_wait_out_the_busy_timeout_and_keeps_its_count(mem):
+    """The count's write asks for the lock with a bound of its own, a small
+    part of what a connection waits by default."""
+    from kazma_core.memory import recall as recall_mod
     from kazma_core.memory.recall import recall
+
+    real, bounds = recall_mod.flush_access_bumps, []
+
+    def flush(conn, *, busy_ms=None):
+        bounds.append((busy_ms, conn.execute("PRAGMA busy_timeout").fetchone()[0]))
+        return real(conn, busy_ms=busy_ms)
+
+    mem.mp.setattr(recall_mod, "flush_access_bumps", flush)
 
     mem.db.execute(
         "INSERT INTO episodes (id, tenant_id, session_id, turn_number, user_text, assistant_text, tier, "
@@ -290,14 +301,12 @@ def test_recall_does_not_wait_out_the_busy_timeout_and_keeps_its_count(mem):
     holder = sqlite3.connect(str(mem.state), isolation_level=None)
     holder.execute("BEGIN IMMEDIATE")
     try:
-        started = time.perf_counter()
         res = recall("where does maya work", tenant_id="t", local_only=True)
-        waited = time.perf_counter() - started
     finally:
         holder.rollback()
         holder.close()
     assert [h.id for h in res.episodes] == ["e_maya"]
-    assert waited < 1.5, waited
+    assert bounds and all(own is not None and own * 5 <= default for own, default in bounds), bounds
     assert not mem.db.execute("SELECT access_count FROM episodes WHERE id = 'e_maya'").fetchone()[0]
     recall("where does maya work", tenant_id="t", local_only=True)
     # Both recalls counted: the busy one was kept, not dropped.

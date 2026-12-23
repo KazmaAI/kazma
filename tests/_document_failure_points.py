@@ -44,6 +44,14 @@ The connections are counted by class, not by reaching into a store:
 installed (every SQLite store a case opens), and psycopg's ``Cursor.execute``,
 ``Connection.commit``/``rollback``/``connect`` and the pool's checkout are
 wrapped. Outside a run nothing is failed or counted.
+
+**No flush reaches the disk** (:func:`_no_flush`, ``PRAGMA synchronous=OFF``).
+An ``os.fsync`` is a step, counted and failed like any other, but the one that
+succeeds waits for no hardware. A flush matters when the machine loses power,
+which no cell does: a cell's process fails or dies, and what it wrote is read
+back from the same running system. A matrix makes thousands of them, and on a
+disk others are writing to they were most of its time (CI, 2026-12-22: one
+test passed its 120 s and took 54 other files down with it).
 """
 
 from __future__ import annotations
@@ -60,7 +68,7 @@ import tempfile
 import threading
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -385,6 +393,15 @@ def _os_close_hook(real: Callable[..., Any]) -> Callable[..., Any]:
     return hook
 
 
+def _no_flush(fd: Any) -> None:
+    """``os.fsync`` that asks the disk for nothing: a descriptor that is not
+    open is refused as the real one refuses it."""
+    _REAL_FSTAT(fd if isinstance(fd, int) else fd.fileno())
+
+
+_REAL_FSTAT = os.fstat
+
+
 def _fd_hook(real: Callable[..., Any], what: str) -> Callable[..., Any]:
     def hook(fd: Any, *args: Any) -> Any:
         if _PLAN:
@@ -597,6 +614,15 @@ def _sql_head(sql: Any) -> str:
     return " ".join(words[:4])[:60]
 
 
+def _never_sync(conn: sqlite3.Connection) -> None:
+    """No commit or online backup of *conn* waits for the disk (the module's
+    docstring). The harness's own statement, no step. A file that is no
+    database refuses it, and the product then meets that at its own first
+    statement, as ever."""
+    with suppress(sqlite3.Error):
+        sqlite3.Connection.cursor(conn, sqlite3.Cursor).execute("PRAGMA synchronous=OFF")
+
+
 class _CountedCursor(sqlite3.Cursor):
     def execute(self, sql: str, parameters: Any = (), /) -> Any:  # type: ignore[override]
         head = _sql_head(sql)
@@ -610,6 +636,8 @@ class _CountedCursor(sqlite3.Cursor):
         if failure == "driver_error":
             raise sqlite3.OperationalError(f"injected: disk I/O error ({head})")
         result = super().execute(sql, parameters)
+        if head.upper().startswith("PRAGMA SYNCHRONOUS"):
+            _never_sync(self.connection)  # a store's own setting of it
         if failure == "applied_then_error":
             raise sqlite3.OperationalError(f"injected: the answer to {head} was lost")
         return result
@@ -705,7 +733,9 @@ def _connect_hook(real: Callable[..., Any]) -> Callable[..., Any]:
                 raise _file_error(failure, "sqlite3.connect")
         if "factory" not in kwargs and len(args) < 5:
             kwargs["factory"] = _CountedConnection
-        return real(database, *args, **kwargs)
+        conn = real(database, *args, **kwargs)
+        _never_sync(conn)
+        return conn
     return connect
 
 
@@ -837,7 +867,7 @@ def installed(monkeypatch: Any, *, admin_dsn: str = "") -> Iterator[None]:
     monkeypatch.setattr(os, "open", _os_open_hook(os.open))
     monkeypatch.setattr(os, "close", _os_close_hook(os.close))
     monkeypatch.setattr(os, "scandir", _scandir_hook(os.scandir))
-    monkeypatch.setattr(os, "fsync", _fd_hook(os.fsync, "os.fsync"))
+    monkeypatch.setattr(os, "fsync", _fd_hook(_no_flush, "os.fsync"))
     monkeypatch.setattr(os, "fstat", _fd_hook(os.fstat, "os.fstat"))
     opener = _open_hook(io.open)
     monkeypatch.setattr(io, "open", opener)
@@ -928,21 +958,38 @@ class Operation:
 def run_matrix(
     op: Operation, base: Path, *, backend: str, limit: int = 3000,
     only: Callable[[Key], bool] | None = None, first: Callable[[Key], bool] | None = None,
-    prepared: Callable[[], None] | None = None,
+    prepared: Callable[[], None] | None = None, part: tuple[int, int] = (0, 1),
+    taken: dict[tuple[str, Key], int] | None = None,
 ) -> list[Row]:
     """Every step of *op* failed in turn, by each failure of its family.
     *only*: the steps a control narrows the whole matrix to; *first*: the
     steps this test fails first (a share of them; the undo and recovery
     steps each fault leads to are failed whatever their family);
     *prepared*: called once what every case starts from is made (a control
-    plants its regression in the operation, not in the fixture)."""
+    plants its regression in the operation, not in the fixture).
+
+    *part* ``(k, n)``: the k-th of n runs of its faults, for a matrix too long
+    for one test: every fault is in one part. The undo steps of the parts
+    overlap, so *taken*, shared by the parts, says which part failed a step:
+    another leaves it out. A part run alone, or again, finds nothing taken by
+    another and fails every undo step it meets: more work, never less. Run in
+    order, the parts' cells are the whole matrix's, one for one."""
     try:
-        op.prepare(base)
+        # In order too, under a seed no cell has: the backups a case starts
+        # from are named by the second and an id, and which of two made in one
+        # second is read first decided how often a step was reached.
+        with same_ids(_PREPARED):
+            op.prepare(base)
         if prepared is not None:
             prepared()
-        return _matrix_rows(op, base, backend=backend, limit=limit, only=only, first_only=first)
+        return _matrix_rows(op, base, backend=backend, limit=limit, only=only, first_only=first, part=part,
+                            taken={} if taken is None else taken)
     finally:
         op.finish()
+
+
+#: The seed of what every cell starts from; a matrix has 3,000 cells at most.
+_PREPARED = 0xFFFF
 
 
 @contextmanager
@@ -1027,7 +1074,7 @@ def _planned(key: Key, count: int, in_tx: set[int]) -> list[tuple[int, str]]:
 
 def _matrix_rows(
     op: Operation, base: Path, *, backend: str, limit: int, only: Callable[[Key], bool] | None,
-    first_only: Callable[[Key], bool] | None = None,
+    first_only: Callable[[Key], bool] | None, part: tuple[int, int], taken: dict[tuple[str, Key], int],
 ) -> list[Row]:
     root = os.path.normcase(str(base.resolve())) + os.sep
     rows: list[Row] = []
@@ -1049,11 +1096,18 @@ def _matrix_rows(
     def wanted(key: Key) -> bool:
         return only is None or only(key)
 
-    first: list[Fault] = [
+    def mine(phase: str, key: Key) -> bool:
+        return taken.setdefault((phase, key), part[0]) == part[0]
+
+    whole: list[Fault] = [
         Fault("run", key, nth, failure)
         for key, count in sorted(dry.seen["run"].items()) if wanted(key) and (first_only is None or first_only(key))
         for nth, failure in _planned(key, count, dry.in_tx_at["run"].get(key, set()))
     ]
+    # What discovery found, whatever part of it is failed here.
+    rows[0].families = sorted({fault.key[0] for fault in whole})
+    at, of = part
+    first = whole[len(whole) * at // of:len(whole) * (at + 1) // of]
     n = 0
     #: A step first seen on an error path -> the fault that led there, and how often it ran.
     undo: dict[Key, tuple[Fault, int, bool]] = {}
@@ -1076,7 +1130,8 @@ def _matrix_rows(
         for phase, found in (("run", undo), ("retry", recovery)):
             source = plan.after["run"] if phase == "run" else plan.seen["retry"]
             for key, count in source.items():
-                if key not in known and key not in found and wanted(key) and not remade_by_the_pool(key):
+                if (key not in known and key not in found and wanted(key) and not remade_by_the_pool(key)
+                        and mine(phase, key)):
                     found[key] = (fault, count, plan.in_tx_at[phase].get(key, set()))
     for phase, found, kind in (("run", undo, "after_error"), ("retry", recovery, "recovery")):
         for key, (cause, count, in_tx) in sorted(found.items()):

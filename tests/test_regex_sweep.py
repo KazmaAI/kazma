@@ -46,12 +46,23 @@ The child's own start (Python, this module, the scan of every product file)
 is not a pattern's time: it says it is ready first, and only then does a
 pattern's clock run. Counted against the first pattern, a busy CI runner's
 start named ``release_signature.py:58``, a linear pattern, as hung
-(2026-11-21, two CI runs in four).
+(2026-11-21, two CI runs in four). Nor is a busy runner's: what a pattern may
+spend is the child's processor time.
+
+What the sweep does not need, it does not do (120 s in CI's table, December
+2026, 70 of them three costs that decided nothing): the child is handed the
+patterns the parent read, and reads no product file again; a declared pattern
+is not run, since its declaration is the verdict -- one ran to its limit every
+time, and the child was stopped and started for it; and the product is read
+once for all the tests here.
 """
 
 from __future__ import annotations
 
 import ast
+import contextlib
+import dataclasses
+import functools
 import json
 import os
 import queue
@@ -65,6 +76,7 @@ from pathlib import Path
 from re import _constants as sre_c
 from re import _parser as sre_parse
 
+import psutil
 import pytest
 
 from tests._regex_work import largest_bound
@@ -109,9 +121,9 @@ class Literal:
 DECLARED: dict[tuple[str, str], str] = {
     ('kazma-core/kazma_core/security/secret_scan.py',
      '(?ix)\n    (?P<name>[a-z0-9_.-]{0,40}?\n        (?:api[_.-]?key|secret|token|passw(?:or)?d|pwd\n          |private[_.-]?key|access[_.-]?key|auth[_.-]?key|credentials?)\n        [a-z0-9_.-]{0,40})\n    ["\']?\\s*(?::=|=>|:|=)\\s*\n    [rbuf]{0,2}(?P<q>["\'])(?P<value>[^"\'\\s]{8,512})(?P=q)\n    '):
-        "Linear: every repeat is bounded ({0,40}, {0,2}, {8,512}), so the work per position is "
-        "bounded; measured: four times the input took 3.7 times as long (2026-11-27). Its constant "
-        "is large, so on a slow CI runner the sweep's own clock ran out before its inputs did.",
+        "Linear, with a large constant: a name of 40 characters at most, tried at each position, leads to "
+        "every other repeat. Counted by test_the_assigned_secret_is_linear; the sweep's 138 inputs of it "
+        "took 44 s and were cut off at its limit.",
     ('kazma-cli/kazma_cli/setup.py',
      '^[\\s▀-▟\\-\\\\|/.]*(\\d+(\\.\\d+)?\\s*[KMGT]?i?B\\s*/\\s*\\d+(\\.\\d+)?\\s*[KMGT]?i?B|\\d{1,3}(\\.\\d+)?\\s*%)?[\\s▀-▟]*$'):
         "A line of an installer's own progress output (winget, uv) on this machine.",
@@ -638,19 +650,53 @@ def measure(literal: Literal) -> dict | None:
 
 #: A test's way to make the child's start slow (seconds), as a loaded runner's is.
 STARTUP_DELAY_VAR = "KAZMA_TEST_SWEEP_STARTUP_DELAY"
+#: And to have it stand still inside each pattern, as a runner's pause does.
+PATTERN_DELAY_VAR = "KAZMA_TEST_SWEEP_PATTERN_DELAY"
 
 
-def _child(packages: list[str], start: int) -> None:
-    root = Path(os.getcwd())
-    literals = regex_literals(product_files(tuple(packages), root), root)
+@functools.cache
+def product_literals() -> tuple[Literal, ...]:
+    """The product's patterns, read once a run."""
+    return tuple(regex_literals(product_files()))
+
+
+def _child(start: int) -> None:
+    """Measure the patterns given on stdin, from *start*."""
+    literals = [Literal(**fields) for fields in json.load(sys.stdin)]
     delay = float(os.environ.get(STARTUP_DELAY_VAR) or 0)
     if delay:
         time.sleep(delay)
     print(json.dumps({"ready": len(literals)}), flush=True)
     for index in range(start, len(literals)):
         print(json.dumps({"begin": index}), flush=True)
-        print(json.dumps({"done": index, "slow": measure(literals[index])}), flush=True)
+        time.sleep(float(os.environ.get(PATTERN_DELAY_VAR) or 0))
+        lit = literals[index]
+        slow = None if (lit.path, lit.pattern) in DECLARED else measure(lit)
+        print(json.dumps({"done": index, "slow": slow, "spent": time.process_time()}), flush=True)
     print(json.dumps({"end": len(literals)}), flush=True)
+
+
+def _stop(proc: subprocess.Popen) -> None:
+    """End the child and the Python its launcher started."""
+    with contextlib.suppress(psutil.Error):
+        for one in psutil.Process(proc.pid).children(recursive=True):
+            with contextlib.suppress(psutil.Error):
+                one.kill()
+    proc.kill()
+
+
+def _spent(proc: subprocess.Popen) -> float:
+    """The processor time *proc* and what it started have used: a venv's
+    Python on Windows is a launcher, and the work is its child's."""
+    total = 0.0
+    try:
+        root = psutil.Process(proc.pid)
+        for one in (root, *root.children(recursive=True)):
+            times = one.cpu_times()
+            total += times.user + times.system
+    except psutil.Error:
+        pass  # ended meanwhile: its last words are in the queue
+    return total
 
 
 def sweep(packages: tuple[str, ...] = PACKAGES, root: Path = REPO, pattern_timeout: float = PATTERN_TIMEOUT_S,
@@ -658,11 +704,13 @@ def sweep(packages: tuple[str, ...] = PACKAGES, root: Path = REPO, pattern_timeo
           ) -> tuple[list[Literal], dict[int, dict], list[int]]:
     """Run every literal of *packages* in a child process: (literals, slow ones, hung ones).
 
-    The child's start waits within *overall_timeout* only; a pattern's clock
-    starts when the child is ready. *startup_is_a_pattern* is the reading
-    before 2026-11-21 (the start counted against the first pattern), kept as
-    the negative control."""
-    literals = regex_literals(product_files(packages, root), root)
+    The child's start waits within *overall_timeout* only; a pattern has
+    *pattern_timeout* seconds of the child's processor time, from when the
+    child is ready, so a busy runner takes none of it. *startup_is_a_pattern* is the reading
+    before 2026-11-21 (the start counted against the first pattern, by the
+    wall clock), kept as the negative control."""
+    whole_product = (packages, root) == (PACKAGES, REPO)
+    literals = list(product_literals() if whole_product else regex_literals(product_files(packages, root), root))
     slow: dict[int, dict] = {}
     hung: list[int] = []
     start = 0
@@ -673,10 +721,14 @@ def sweep(packages: tuple[str, ...] = PACKAGES, root: Path = REPO, pattern_timeo
             # tests._regex_work (CI's Linux child had only tests/, 2026-12-05).
             [sys.executable, "-c", "import sys, json, os; sys.path.insert(0, sys.argv[1]);"
              " sys.path.insert(1, os.path.dirname(sys.argv[1]));"
-             " import test_regex_sweep as s; s._child(json.loads(sys.argv[2]), int(sys.argv[3]))",
-             str(Path(__file__).parent), json.dumps(list(packages)), str(start)],
-            cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+             " import test_regex_sweep as s; s._child(int(sys.argv[2]))",
+             str(Path(__file__).parent), str(start)],
+            cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            encoding="utf-8",
         )
+        with contextlib.suppress(BrokenPipeError):  # it ended early: said below, in its own words
+            proc.stdin.write(json.dumps([dataclasses.asdict(lit) for lit in literals]))
+            proc.stdin.close()
         lines: queue.Queue[str | None] = queue.Queue()
 
         def pump(stream=proc.stdout) -> None:
@@ -688,13 +740,17 @@ def sweep(packages: tuple[str, ...] = PACKAGES, root: Path = REPO, pattern_timeo
         current = start
         finished = False
         ready = startup_is_a_pattern
+        begun = 0.0  # the child's processor time when the pattern began
         while True:
             left = max(0.0, deadline - time.monotonic())
             wait = min(pattern_timeout, left) if ready else left
             try:
                 raw = lines.get(timeout=wait)
             except queue.Empty:
-                proc.kill()
+                if (ready and not startup_is_a_pattern and time.monotonic() < deadline
+                        and _spent(proc) - begun < pattern_timeout):
+                    continue  # the runner's pause, not the pattern's work
+                _stop(proc)
                 proc.wait(timeout=10)
                 if not ready:
                     raise TimeoutError("the sweep's child did not start in time") from None
@@ -714,9 +770,11 @@ def sweep(packages: tuple[str, ...] = PACKAGES, root: Path = REPO, pattern_timeo
             record = json.loads(raw)
             if "ready" in record:
                 ready = True
+                begun = _spent(proc)
             elif "begin" in record:
                 current = record["begin"]
             elif "done" in record:
+                begun = max(begun, record["spent"])
                 if record["slow"]:
                     slow[record["done"]] = record["slow"]
             elif "end" in record:
@@ -831,13 +889,29 @@ def test_a_bounded_pattern_that_is_slow_at_one_size_is_still_named(monkeypatch):
 
 
 def test_every_declaration_names_a_pattern_that_exists():
-    present = {(lit.path, lit.pattern) for lit in regex_literals(product_files())}
+    present = {(lit.path, lit.pattern) for lit in product_literals()}
     stale = [key for key in DECLARED if key not in present]
     assert not stale, (
         f"DECLARED names patterns the product no longer has, exactly as written: {stale}. A pattern that was edited "
         "is measured again: remove its row, and declare the new text only if the sweep still names it")
     # A declaration says why the pattern is contained; an uncontained one is fixed.
     assert not [key for key, why in DECLARED.items() if "not contained" in why.lower()]
+
+
+@pytest.mark.parametrize(("make", "small"), [
+    (lambda n: "a" * n, 100), (lambda n: "a_" * (n // 2), 100), (lambda n: "token" + " " * n, 100),
+    (lambda n: "token=" + " " * n + "x", 100), (lambda n: "token=" * (n // 6), 100),
+    (lambda n: "secret " * (n // 7), 100), (lambda n: "token='" + "a" * n, 700),
+], ids=["letters", "words", "spaces after the name", "spaces after the sign", "names", "names apart", "a value"])
+def test_the_assigned_secret_is_linear(make, small):
+    """The one pattern declared linear and not run by the sweep, counted."""
+    from kazma_core.security.secret_scan import _ASSIGNMENT as rx
+
+    from tests._growth import stays_linear
+
+    declared = [pattern for (_path, pattern), why in DECLARED.items() if why.startswith("Linear")]
+    assert declared == [rx.pattern]
+    assert stays_linear(rx.findall, make, small)
 
 
 def test_control_a_planted_quadratic_pattern_fails(tmp_path: Path):
@@ -949,6 +1023,18 @@ def test_control_the_start_counted_against_the_first_pattern_names_it(tmp_path: 
                                  startup_is_a_pattern=True)
     # Every start after a "hung" pattern is counted again: both linear patterns are named.
     assert [literals[i].pattern for i in hung] == [r"https://example\.com/[a-z]+", "b+"]
+
+
+def test_a_paused_child_is_no_patterns_time(tmp_path: Path, monkeypatch):
+    """A child that is not run for longer than a pattern's allowance has
+    spent none of it. Control: by the wall clock it would be named."""
+    _plant_linear(tmp_path)
+    monkeypatch.setenv(PATTERN_DELAY_VAR, "1.0")
+    literals, slow, hung = sweep(("kazma-planted/kazma_planted",), tmp_path, pattern_timeout=0.4)
+    assert len(literals) == 2 and not slow and not hung, (slow, hung)
+    monkeypatch.setattr(sys.modules[__name__], "_spent", lambda proc: time.monotonic())
+    _literals, _slow, hung = sweep(("kazma-planted/kazma_planted",), tmp_path, pattern_timeout=0.4)
+    assert hung
 
 
 def test_control_a_pattern_that_never_finishes_is_named(tmp_path: Path):
