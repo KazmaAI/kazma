@@ -103,7 +103,7 @@ def _python_tests_naming_js() -> dict[str, str]:
 
 
 def test_each_file_has_one_runner() -> None:
-    """A second runner of the whole folder, and twelve Python tests that ran
+    """A second runner of the whole folder, and fourteen Python tests that ran
     one file each, reported a JavaScript fault up to three times."""
     again = sorted(name for name, text in _python_tests_naming_js().items()
                    if name != "tests/test_js_suites.py" and runs_js_again(text))
