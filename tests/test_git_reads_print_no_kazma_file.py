@@ -259,9 +259,17 @@ def card_less_commands() -> list[str]:
     return commands
 
 
-def test_every_card_less_form_runs_with_no_card(user_repo: Path, carded: list[str]) -> None:
-    commands = card_less_commands()
-    assert len(commands) > 150
+#: Each form is a git process of its own, and all of them in one test passed its 120 s on a busy PC.
+CARD_LESS_PARTS = 6
+
+
+def test_there_are_forms_to_run() -> None:
+    assert len(card_less_commands()) > 150
+
+
+@pytest.mark.parametrize("part", range(CARD_LESS_PARTS))
+def test_every_card_less_form_runs_with_no_card(part: int, user_repo: Path, carded: list[str]) -> None:
+    commands = card_less_commands()[part::CARD_LESS_PARTS]
     asked = []
     for command in commands:
         _ide(command)

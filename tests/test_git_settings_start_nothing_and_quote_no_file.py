@@ -45,6 +45,7 @@ import pytest
 
 from tests import test_git_reads_print_no_kazma_file as _reads
 from tests.test_git_reads_print_no_kazma_file import (
+    CARD_LESS_PARTS,
     SECRET,
     _commit,
     _git,
@@ -344,14 +345,15 @@ def _logged(caplog: pytest.LogCaptureFixture) -> str:
     return "\n".join(record.getMessage() for record in caplog.records)
 
 
+@pytest.mark.parametrize("part", range(CARD_LESS_PARTS))
 def test_no_setting_starts_a_program_or_quotes_a_file(
-    ws: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture, raw: None,
+    part: int, ws: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture, raw: None,
 ) -> None:
     caplog.set_level(logging.DEBUG)
     planted = _repository(ws, tmp_path)
     _configure(ws, [*_program_settings(planted), *_file_settings(planted, ws), *_signature_settings()])
     leaks, fired = [], {}
-    for command in [*card_less_commands(), *_SIGNED_READS]:
+    for command in [*card_less_commands(), *_SIGNED_READS][part::CARD_LESS_PARTS]:
         before = planted.ran()
         answer = _ide(command)
         if planted.ran() != before:
