@@ -137,6 +137,10 @@ AFTER_SPLIT: tuple[str, ...] = (
 )
 #: What tells a process which part it is (read by ``postgres_suite_part``).
 PART_ENV = "KAZMA_PG_SUITE_PART"
+#: For processes that run beside each other on one checkout. pytest makes its
+#: cache folder under a passing name and renames it: another process listing
+#: the folder at that moment ended with an internal error (2026-12-23).
+NO_SHARED_CACHE = ("-p", "no:cacheprovider")
 
 # Rounded seconds from the armed run of #314, job 157747507321.
 # The fifteen longest cells dominate the wall time. Distribute the rest
@@ -246,7 +250,7 @@ def _run_part(name: str, index: int, of: int, marker: str, tmp: Path) -> tuple[i
                "PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT / "scripts"), os.environ.get("PYTHONPATH")]))}
         code = subprocess.call(
             [sys.executable, "-P", "-m", "pytest", "-q", f"--timeout={SPLIT_TIMEOUT}", "-m", marker, "-rs",
-             "--durations=5", "-p", "postgres_suite_part", name],
+             "--durations=5", *NO_SHARED_CACHE, "-p", "postgres_suite_part", name],
             cwd=str(ROOT), env=env, stdout=out, stderr=subprocess.STDOUT)
     print(f"[postgres-suite] {name}, part {index + 1} of {of}: exit {code}\n"
           + log.read_text(encoding="utf-8", errors="replace"), flush=True)
@@ -433,7 +437,8 @@ def main(argv: list[str] | None = None) -> int:
             return code or int(bool(problems))
         after = [n for n in AFTER_SPLIT if n in names] if split else []
         cmd = [sys.executable, "-P", "-m", "pytest", "-q", "--timeout=300", "-m", args.marker, "-rs",
-               f"--junitxml={report}", *passthrough, *sorted(names - set(split) - set(after))]
+               f"--junitxml={report}", *(NO_SHARED_CACHE if split else ()), *passthrough,
+               *sorted(names - set(split) - set(after))]
         print(f"[postgres-suite] {len(files)} files carry the {args.marker} marker", flush=True)
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as beside:
             parts = beside.submit(run_split, split, args.marker, Path(tmp)) if args.lane != "stores" else None

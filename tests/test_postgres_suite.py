@@ -632,6 +632,22 @@ def test_a_split_file_is_marked_and_holds_no_named_test():
     assert all(of > 1 for of in suite.SPLIT.values())
 
 
+def test_processes_beside_each_other_share_no_pytest_cache(monkeypatch):
+    """The main process and the parts run on one checkout at once; a run the
+    caller narrowed is one process and keeps its cache (``--lf``)."""
+    suite = _suite()
+    names = ["tests/test_main.py", next(iter(suite.SPLIT))]
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    monkeypatch.setattr(suite, "marked_files", lambda marker: [suite.ROOT / n for n in names])
+    monkeypatch.setattr(suite, "run_split", lambda *_: (0, []))
+    monkeypatch.setattr(suite, "prepare_armed_workers", lambda: True)
+    ran: list[str] = []
+    monkeypatch.setattr(suite.subprocess, "call", lambda cmd, cwd: ran.append(" ".join(cmd)) or 0)
+    suite.main([])
+    suite.main(["--lf"])
+    assert ["-p no:cacheprovider" in cmd for cmd in ran] == [True, False], ran
+
+
 def test_control_a_split_that_loses_or_repeats_a_test_is_found():
     suite = _suite()
     whole = ["a", "b", "c"]
@@ -814,6 +830,8 @@ def test_the_parts_run_every_marked_test_once_and_a_failure_fails(tmp_path, monk
     ids = [f"test_long.py::test_n[{n}]" for n in range(7)]
     monkeypatch.setattr(suite, "load_inventory", lambda: {str(file): ids})
     code, problems = suite.run_split({str(file): 3}, "postgres", tmp_path)
+    # Made by one part while another lists the folder, it ended that one.
+    assert not (tmp_path / ".pytest_cache").exists()
     if skip:
         assert code == 0 and len(problems) == 1 and "skipped" in problems[0]
     else:
