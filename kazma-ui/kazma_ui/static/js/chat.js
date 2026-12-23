@@ -10437,13 +10437,19 @@
     return el;
   }
 
+  function _turnEnded(doc) {
+    return !!doc && (doc.status === 'done' || doc.status === 'error');
+  }
+
   function _paintPlanCard(el, doc) {
     var TD = window.KazmaTurnDocument;
     var part = _planOfDoc(doc);
     if (!el || !TD || typeof TD.planCardHtml !== 'function' || !part) return;
-    // A finished turn's card has no running step (TD.planAtTurnEnd).
-    if (doc && (doc.status === 'done' || doc.status === 'error')) part = TD.planAtTurnEnd(part);
-    var html = TD.planCardHtml(part, _planWords(), _planDir, (doc && doc.parts) || []);
+    // A finished turn's card has no running step or tool (TD.planAtTurnEnd).
+    var ended = _turnEnded(doc);
+    if (ended) part = TD.planAtTurnEnd(part);
+    var tools = (doc && doc.parts) || [];
+    var html = TD.planCardHtml(part, _planWords(), _planDir, ended ? tools.map(TD.toolAtTurnEnd) : tools);
     var complete = !part.waiting && part.steps.length && part.steps.every(function (step) { return step.status === 'done'; });
     if (el._kzPlanHtml === html && el._kzComplete === complete) return;
     el._kzPlanHtml = html;
@@ -10548,13 +10554,13 @@
     return el;
   }
 
-  function _paintToolRow(el, part) {
+  function _paintToolRow(el, part, doc) {
+    var TD = window.KazmaTurnDocument;
+    if (_turnEnded(doc)) part = TD.toolAtTurnEnd(part);
     var name = String((part && (part.name || part.title)) || '');
     var label = _friendlyToolName(name);
     var summary = _toolSummary(part);
-    var state = String((part && part.state) || 'done');
-    var failed = state === 'failed' || state === 'error';
-    var running = state === 'running' || state === 'pending';
+    var mark = TD.toolMark(part);
     var labelEl = el.querySelector('.turn-tool-label');
     if (labelEl && labelEl.textContent !== label) labelEl.textContent = label;
     var sumEl = el.querySelector('.turn-tool-summary');
@@ -10569,11 +10575,10 @@
     }
     var stateEl = el.querySelector('.turn-tool-state');
     if (stateEl) {
-      var mark = running ? 'run' : (failed ? 'bad' : 'ok');
       if (stateEl.getAttribute('data-mark') !== mark) {
         stateEl.setAttribute('data-mark', mark);
-        if (running) stateEl.innerHTML = '<span class="turn-tool-spin"></span>';
-        else stateEl.textContent = failed ? '\u2715' : '\u2713';
+        if (mark === 'run') stateEl.innerHTML = '<span class="turn-tool-spin"></span>';
+        else stateEl.textContent = TD.TOOL_GLYPHS[mark];
       }
     }
     var detail = el.querySelector('.turn-tool-detail');
@@ -10583,7 +10588,7 @@
       try { KazmaBidi.apply(detail, full); } catch (eDet) { /* ignore */ }
     }
     var cls = 'turn-tool' + (el.classList.contains('is-open') ? ' is-open' : '')
-      + (running ? ' is-running' : (failed ? ' is-failed' : ' is-done'));
+      + { run: ' is-running', bad: ' is-failed', cut: ' is-cut', ok: ' is-done' }[mark];
     if (el.className !== cls) el.className = cls;
   }
 
@@ -10753,7 +10758,7 @@
         if (el.className !== 'message-text') el.className = 'message-text';
         return _paintTextSlot(el, ctx.doc, ctx.meta);
       }
-      if (entry.kind === 'tool') return _paintToolRow(el, entry.part);
+      if (entry.kind === 'tool') return _paintToolRow(el, entry.part, ctx.doc);
       if (entry.kind === 'thinking') return _paintFlowThinking(el, entry.part, ctx.doc);
       if (entry.kind === 'memory') return _paintMemoryRow(el, entry.part);
       if (entry.kind === 'plan') return _paintPlanCard(el, ctx.doc);

@@ -776,5 +776,19 @@ assert("a plain open reply stays in the answer",
   && plainOpen.status === "paused"
   && plainOpen.narrationLive === "");
 
+// A turn that ended drives none of its tools: one still marked running was cut.
+const cutTool = { type: "tool", name: "file_list", call_id: "c9", state: "running", step: "s1" };
+assert("a running tool is drawn as cut once the turn ended", TD.toolMark(TD.toolAtTurnEnd(cutTool)) === "cut");
+assert("the part itself keeps its state", cutTool.state === "running");
+assert("a finished and a failed tool keep their marks",
+  TD.toolMark(TD.toolAtTurnEnd({ type: "tool", state: "done" })) === "ok"
+  && TD.toolMark(TD.toolAtTurnEnd({ type: "tool", state: "failed" })) === "bad");
+assert("control: while the turn runs, the tool runs", TD.toolMark(cutTool) === "run");
+const cutCard = TD.planCardHtml(
+  { type: "plan", steps: [{ n: 1, id: "s1", title: "Look", status: "unfinished" }] },
+  { title: "Plan", count: () => "", status: () => "", waiting: "", tools: () => "" }, null, [TD.toolAtTurnEnd(cutTool)]);
+assert("the plan card draws it so too",
+  cutCard.indexOf('data-mark="cut"') > 0 && cutCard.indexOf("\u2298") > 0 && cutCard.indexOf("task-plan-spin") < 0, cutCard);
+
 if (fail) process.exit(1);
 console.log("all ok");

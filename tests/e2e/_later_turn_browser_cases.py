@@ -35,7 +35,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     unified_turn_server,
 )
 
-from tests.e2e._waits import eventually, keeps  # noqa: E402
+from tests.e2e._waits import eventually, expect, keeps  # noqa: E402
 
 FIRST, SECOND = "Kuwait City is the capital.", "The note is written."
 
@@ -245,6 +245,25 @@ class LaterTurnCases:
         again = _until(page, "the stopped turn after a reload", lambda s: s["count"] == 2)
         assert "Stopped" in again["header"] and again["live"] == 0, again
         assert not os.path.exists(harness.script.steps[0].args["path"]), "a stopped turn wrote its file"
+
+    def test_a_tool_cut_by_a_stop_does_not_go_on_spinning(self, page, harness, narration) -> None:
+        """Stop, pressed while a tool ran: no later frame paints the turn, so
+        its row spun under "Stopped" until a reload (2026-12-23)."""
+        page.wait_for_function("() => !!window.KazmaChat")
+        page.evaluate("""() => {
+            const emit = (type, more) => window.KazmaChat.applyTurnEvent({turn_id: 'cut-turn', type, ...more});
+            emit('tool_start', {seq: 1, tool_call_id: 'c-done', tool_name: 'file_read'});
+            emit('tool_result', {seq: 2, tool_call_id: 'c-done', tool_name: 'file_read', result: 'read'});
+            emit('tool_start', {seq: 3, tool_call_id: 'c-cut', tool_name: 'file_list'});
+        }""")
+        state = page.locator(".message-assistant .turn-tool .turn-tool-state")
+        expect(state).to_have_count(2)
+        expect(state.last).to_have_attribute("data-mark", "run")
+        page.evaluate("() => window.KazmaChat.applyTurnEvent({turn_id: 'cut-turn', type: 'stopped', seq: 4})")
+        expect(state.last).to_have_attribute("data-mark", "cut")
+        expect(state.last).to_have_text("\u2298")
+        expect(state.first, "a finished tool keeps its mark").to_have_attribute("data-mark", "ok")
+        eventually(page, _last, lambda seen: seen["running"] == 0)
 
     def test_a_running_turn_can_be_stopped_after_a_reload(self, page, harness, narration) -> None:
         """The composer offered an empty Send over a turn still running."""
