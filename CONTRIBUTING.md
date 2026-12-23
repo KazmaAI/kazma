@@ -82,11 +82,14 @@ uv run pre-commit install
 During edits, run `python scripts/wt_pytest.py <test_file>` in any checkout.
 
 1. **Every commit (under 10 seconds)** checks staged Python with Ruff,
-   parses staged JavaScript and checks changes to the agent guide.
-2. **Before handoff or branch push (target 60–90 seconds)** run
-   `python scripts/prepush.py` for affected tests and Ruff, plus every
-   matching [path escalation](docs/agents/testing-2-full-suite.md#path-filter-escalation-table).
-   Fast checks in separate worktrees run concurrently. Push-disabled builders stop here.
+   parses staged JavaScript, and checks pending changelog entries and
+   changes to the agent guide.
+2. **Before a branch push (about 20 minutes)** commit, then run
+   `python scripts/prepush.py`. It runs every rule check GitHub always runs,
+   the tests near the change, Ruff, Bandit and the README checks, one run at a
+   time on a machine. The `pre-push` hook refuses a branch whose commit has not
+   passed it. While editing, `python scripts/prepush.py --quick` takes less time
+   and runs beside anything. Push-disabled builders stop here.
 3. **Before merge** the integrator pushes a branch and opens a PR to `main`.
    Required GitHub CI checks must pass. Agents may never push directly to `main`.
 
@@ -484,7 +487,7 @@ git add -p
 # 4. Commit with a clear message
 git commit -m "feat: add my-new-feature with tests"
 
-# 5. Apply the path escalations and run Tier 2 before a branch push
+# 5. Run the handoff on that commit; the pre-push hook asks for it
 python scripts/prepush.py
 git push origin feature/my-new-feature
 ```

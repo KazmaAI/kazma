@@ -115,13 +115,16 @@ From AGENTS.md:
 # JS syntax check
 node --check "kazma-ui/kazma_ui/static/js/chat.js"
 
+# While editing: the near tests, the short gates and Ruff. Clears no push.
+python scripts/prepush.py --quick
 # Stage new files and commit first. Preview the selected checks if useful.
 python scripts/prepush.py --list
-# Check the changelog, test assignments, local tests and Ruff.
+# Check the changelog, test assignments, every rule check, the near tests,
+# Ruff, Bandit and the README. One run at a time on a machine.
 # Read .pytest-tmp/prepush/report.json for the complete plan and results.
 # Rerun failed or interrupted parts at their original scope before handoff.
 python scripts/prepush.py
-# Before pushing, verify the result still matches this clean commit and base.
+# The pre-push hook asks this for the commit you push. Ask it yourself any time:
 python scripts/prepush.py --verify-report
 # Reproduce the PR unit plan on Docker Desktop when needed.
 python scripts/prepush.py --only linux

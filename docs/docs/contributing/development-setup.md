@@ -60,13 +60,17 @@ install them into your clone — do this once, per clone:
 pre-commit install
 ```
 
-Every commit then runs two AST-only gates (~8s, no app boot):
+Every commit then checks what it changes, within ten seconds: Python with
+Ruff's blocking rules, JavaScript parses, workflow files with actionlint,
+pending changelog entries, and the agent guide.
 
-- **import gates** — every product module still imports, and no `kazma_*`
-  import reference dangles after a file is moved or deleted.
-- **static gates** — no blocking DB call inside `async def`, no
-  fire-and-forget `asyncio.create_task`, every registered tool carries a HITL
-  tier, and web-tool output is fenced as untrusted.
+Every push of a branch checks that `python scripts/prepush.py` passed for the
+very commit you push. That run holds every rule check GitHub always runs, so
+do it once your commit is ready. While you edit, use
+`python scripts/prepush.py --quick`.
+
+A clone whose hooks were installed before December 2026 has no push check.
+Run `pre-commit install` there once more.
 
 Run them against the whole tree at any time:
 
@@ -74,12 +78,9 @@ Run them against the whole tree at any time:
 pre-commit run --all-files
 ```
 
-Both hooks go through `scripts/run_gates.py`, which finds the project
-virtualenv itself. `pre-commit` sanitises `PATH` for `system` hooks, so a
-bare `python` in the hook entry would resolve to *pre-commit's* interpreter
-(no pytest), and a relative `.venv/Scripts/python.exe` fails on Windows —
-which is why these hooks silently never ran there before 2026-08-29. If your
-virtualenv lives somewhere unusual, point the shim at it:
+The hooks find the project virtualenv themselves (`find_python` in
+`scripts/wt_pytest.py`), because `pre-commit` may run them with another
+Python. If your virtualenv lives somewhere unusual, point them at it:
 
 ```bash
 export KAZMA_GATE_PYTHON=/path/to/python
