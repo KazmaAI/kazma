@@ -1474,9 +1474,11 @@ def _sqlite_env(monkeypatch: Any) -> None:
 #: The shares too long for one test, and in how many parts each is run. Linux
 #: resolves a path one ``lstat`` at a time, so a backup there has 800 steps
 #: that look where Windows has 310; a test has 120 s in the full suite, on a
-#: runner three others share.
+#: runner three others share. A Windows PC with other work took 96 s for half
+#: of the backup's streams, and passed 120 s beside seven processes.
 SQLITE_PARTS: dict[tuple[str, str], int] = {
-    ("backup", "looks"): 5, ("backup", "changes"): 3, ("backup", "streams"): 2, ("backup", "data"): 2}
+    ("backup", "looks"): 5, ("backup", "changes"): 3, ("backup", "streams"): 4, ("backup", "data"): 3,
+    ("retention", "looks"): 2, ("retention", "changes"): 2}
 #: Which part failed an undo step, by share (``points.run_matrix``).
 _TAKEN: dict[tuple[str, str], dict[tuple[str, points.Key], int]] = {}
 
