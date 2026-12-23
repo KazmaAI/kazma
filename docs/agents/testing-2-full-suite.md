@@ -1,7 +1,7 @@
 <!-- AGENTS.md, piece testing-2-full-suite. The index is in AGENTS.md; scripts/agents_md.py joins the pieces. -->
 ## Three-tier verification
 
-- Test each edit (`scripts/wt_pytest.py`). Reproduce failures or record runner evidence. Install both hook stages once per clone via `python -m pre_commit install` (`.pre-commit-config.yaml`).
+- Test each edit (`scripts/wt_pytest.py`). Reproduce failures or record runner evidence. Install the hooks once per clone: `python -m pre_commit install` and `python scripts/prepush.py --install-hook`.
 
 **Tier 1**
 
@@ -9,11 +9,13 @@
 
 **Tier 2**
 
-- Commit, then run `python scripts/prepush.py` against origin/main. It says how long it will take. Never edit files under test.
-- The handoff runs every gate CI always runs, every test naming a changed file, Ruff, bandit and the README checks (`always_run` in `scripts/prepush.py`).
+- Commit, then run `python scripts/prepush.py` against origin/main. It says its minutes, scaled by the pace it measures. Never edit files under test.
+- The handoff runs the mandatory files, changed tests, path rules' tests, Ruff, bandit and the README checks (`MANDATORY` in `scripts/prepush.py`).
+- Of other test files it runs only the functions that read the checkout, a register or a changed file. CI runs those files whole (`scripts/gate_scan.py`).
+- Add a new register to `REGISTERS`, with a planted test (`scripts/gate_scan.py`, `tests/test_gate_scan.py`).
 - Budget 1.5 CI minutes for the other near tests. Inspect `.pytest-tmp/prepush/report.json` and report every failure.
-- Use `--quick` while editing: near tests, short gates and Ruff. It never clears a push (`scripts/prepush.py`).
-- The pre-push hook (2 s) refuses a commit with no passing handoff in any worktree of the clone. Push one branch at a time: pre-commit checks only the first (`scripts/prepush.py --verify-push`).
+- `--quick` is the edit loop: near tests, short files' rule checks and Ruff. It clears no push and promises no time under load (`scripts/prepush.py`).
+- Git's pre-push hook (3 s at full load) refuses every branch of a push whose commit has no passing handoff in any worktree (`verify_push` in `scripts/prepush.py`).
 - Add one `changelog.d/<slug>.md` fragment per change and never stage generated metrics. Refresh weekly, or when the owner asks, through one refresh PR (`scripts/refresh_repository.py`).
 - One submitter per PR. Collect failures with `python scripts/ci_delivery.py review NUMBER`. After two failed repairs stop for independent diagnosis and split separable changes.
 - Respect .kazma/fast_test.json CPU schedule (--cores 0 selects all). Serialize handoffs, Linux, full suites, all browsers and budgets above five minutes. `--quick` runs beside them (`scripts/prepush.py`).

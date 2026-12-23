@@ -85,11 +85,11 @@ During edits, run `python scripts/wt_pytest.py <test_file>` in any checkout.
    parses staged JavaScript, and checks pending changelog entries and
    changes to the agent guide.
 2. **Before a branch push (many minutes, and it says how many)** commit, then run
-   `python scripts/prepush.py`. It runs every rule check GitHub always runs,
-   the tests near the change, Ruff, Bandit and the README checks, one run at a
-   time on a machine. The `pre-push` hook refuses a branch whose commit has not
-   passed it. While editing, `python scripts/prepush.py --quick` takes less time
-   and runs beside anything. Push-disabled builders stop here.
+   `python scripts/prepush.py`. It runs every rule check, the tests near the
+   change, Ruff, Bandit and the README checks, one run at a time on a machine.
+   The `pre-push` hook (`python scripts/prepush.py --install-hook`, once per
+   clone) refuses a branch whose commit has not passed it. While editing, use
+   `python scripts/prepush.py --quick`. Push-disabled builders stop here.
 3. **Before merge** the integrator pushes a branch and opens a PR to `main`.
    Required GitHub CI checks must pass. Agents may never push directly to `main`.
 

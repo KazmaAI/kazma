@@ -58,6 +58,7 @@ install them into your clone — do this once, per clone:
 
 ```bash
 pre-commit install
+python scripts/prepush.py --install-hook
 ```
 
 Every commit then checks what it changes, within ten seconds: Python with
@@ -65,12 +66,9 @@ Ruff's blocking rules, JavaScript parses, workflow files with actionlint,
 pending changelog entries, and the agent guide.
 
 Every push of a branch checks that `python scripts/prepush.py` passed for the
-very commit you push. That run holds every rule check GitHub always runs, so
-do it once your commit is ready. While you edit, use
-`python scripts/prepush.py --quick`.
-
-A clone whose hooks were installed before December 2026 has no push check.
-Run `pre-commit install` there once more.
+very commit you push. That run holds every rule check, so do it once your
+commit is ready. While you edit, use `python scripts/prepush.py --quick`.
+A branch from before December 2026 has no such run, and is pushed unchecked.
 
 Run them against the whole tree at any time:
 
