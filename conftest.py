@@ -229,7 +229,7 @@ os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 # load itself. The first recall that wants it loads it instead (and a test
 # that reaches it is the guard's to report).
 os.environ.setdefault("KAZMA_EMBEDDER_PREWARM", "0")
-pytest_plugins = ["tests._egress_guard", "tests._second_lock_armed"]
+pytest_plugins = ["tests._egress_guard", "tests._container_guard", "tests._second_lock_armed"]
 
 # Force the sqlite backend and strip every DSN variant BEFORE any kazma
 # module can read them.
@@ -249,6 +249,14 @@ for _dsn_key in (
     if _ALLOW_REAL_DB and _dsn_key in ("KAZMA_DATABASE_URL", "DATABASE_URL"):
         continue
     os.environ.pop(_dsn_key, None)
+
+# And the container pg_dump is looked for in (2026-12-23). With no pg_dump on
+# the machine the product asks the container ``kazma-db``: an install's own
+# database here. "-" is no container (migration/pg_bridge.py), inherited by
+# every process a test starts. Only a run that opted in to a real database
+# may name one: its own (tests/_container_guard.py).
+if not _ALLOW_REAL_DB or not os.environ.get("KAZMA_DB_CONTAINER", "").strip():
+    os.environ["KAZMA_DB_CONTAINER"] = "-"
 
 import dotenv  # noqa: E402
 

@@ -127,7 +127,7 @@ def two_databases():
     psycopg = pytest.importorskip("psycopg")
 
     container = os.environ.get("KAZMA_DB_CONTAINER") or ""
-    if not container:
+    if container in ("", "-"):  # "-": no container (the root conftest)
         pytest.skip("KAZMA_DB_CONTAINER names no disposable container")
     dsn = _dsn()
     tag = uuid.uuid4().hex[:8]
