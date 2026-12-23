@@ -1045,6 +1045,7 @@ def test_git_runs_the_installed_hook_for_every_ref_from_any_worktree(pushed, tmp
     assert push("--delete", "feature")[0] == 0
     # Control: another tool's hook is not overwritten.
     prepush.hook_path().write_text("#!/bin/sh\nexit 0\n")
+    prepush.hook_path().chmod(0o755)
     assert prepush.install_hook() == 1 and "exit 0" in prepush.hook_path().read_text()
 
 

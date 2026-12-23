@@ -64,9 +64,13 @@ SCRIPT_REF = re.compile(r'scripts/([A-Za-z0-9_]+\.py)|"scripts"\s*/\s*"([A-Za-z0
 #: the Spaces cases).
 REGISTERS = _signs(
     *((name, rf"\b{name}\b") for name in (
-        "TOOL_TIERS", "TOOL_WRITES", "store_registry", "memory_stores", "KAZMA_PG_TABLES", "row_security",
+        "TOOL_TIERS", "TOOL_WRITES", "store_registry", "memory_stores", "KAZMA_PG_TABLES",
         "route_scopes", "settings_restore", "settings_scope", "settings_validation", "alert_catalog",
         "_MAINTENANCE_SWEEPS", "turn_notes", "config_defaults", "shipped_defaults", "TRANSLATIONS")),
+    # Not by its name alone: most helpers only ask it whether the second lock is
+    # armed, or for a connection, and chose every test that seeds a document.
+    ("row_security", r"\brow_security\.(?!(?:py|_?armed|_?arm|begin_space|space_conninfo|_owner_conninfo)\b)\w"
+                     r"|\brow_security(?: import\b| as\b|\s*,(?!\s*[\"']_armed\b))"),
     ("spaces", r"\bspaces(?:\.|\s+import\s+[^\n]{0,200}?\b)(?:features|tools)\b"),
     ("runs", r"\bruns(?:\.|\s+import\s+[^\n]{0,200}?\b)kinds\b"),
     ("space_cases", r"\b_\w*space_cases\b"),
@@ -84,6 +88,16 @@ _COMPUTED = re.compile(r"/\s*[fF][\"']")
 #: The line of an import; whatever it brings, its words hold the module's name.
 _IMPORTED = re.compile(r"^[ \t]*(?:from[ \t]+\S+[ \t]+import[ \t]+(?:\([^)]*\)|[^\n]+)|import[ \t]+[^\n]+)", re.M)
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+
+
+#: Parts that show a sign and read no rule, each with why. Only the part is
+#: passed over: another in the same file still counts. For a costly mistake
+#: only (this one chose 406 CI seconds of tests of what documents do).
+NO_RULE: dict[str, dict[str, str]] = {
+    "tests/test_document_failure_matrix.py": {
+        "_source_of": "hands a function's text to a child process to run",
+    },
+}
 
 
 def reads_a_register(text: str) -> bool:
@@ -159,6 +173,14 @@ def _span(node: ast.AST) -> tuple[int, int]:
 
 def _value(kept: list) -> Value:
     return kept[0], set(kept[1]), set(kept[2])
+
+
+def _scanned(module: str) -> bool:
+    """Whether an import can bring a test's or a script's module. The product
+    has modules of the same names: ``kazma_core.db.row_security`` is not
+    ``scripts/row_security.py``."""
+    top, dot, _ = module.partition(".")
+    return not dot or top in ("tests", "scripts") or top.endswith("_tests")
 
 
 def _imports(body: list[ast.stmt]) -> Iterator[ast.Import | ast.ImportFrom]:
@@ -241,20 +263,24 @@ class Module:
         return module
 
     def _import(self, node: ast.Import | ast.ImportFrom) -> None:
+        ours = isinstance(node, ast.Import) or node.level > 0 or _scanned(node.module or "")
         for alias in node.names:
             if isinstance(node, ast.ImportFrom):
                 here = alias.asname or alias.name
-                self.imported.append(((node.module or "").rsplit(".", 1)[-1], alias.name, here))
-                self.modules[here] = alias.name
+                if ours:
+                    self.imported.append(((node.module or "").rsplit(".", 1)[-1], alias.name, here))
+                    self.modules[here] = alias.name
                 # A register's own module hands its table out by any name
                 # (``settings_validation._rules()``). A module of Spaces cases
                 # is a test's helper: its tables are the register, its makers not.
-                if reads_a_register(f"from {node.module} import {alias.name}") and (
+                bound = f"{alias.name} as {alias.asname}" if alias.asname else alias.name
+                if reads_a_register(f"from {node.module} import {bound}") and (
                         _TABLE.fullmatch(alias.name) or "space_cases" not in (node.module or "")):
                     self.registers.add(here)
             else:
                 here = alias.asname or alias.name.rsplit(".", 1)[-1]
-                self.modules[here] = alias.name.rsplit(".", 1)[-1]
+                if _scanned(alias.name):
+                    self.modules[here] = alias.name.rsplit(".", 1)[-1]
                 if reads_a_register(alias.name):
                     self.registers.add(here)
 
@@ -526,6 +552,7 @@ class Scan:
     def _spread(self, seeds: dict[str, set[str]], given: dict[str, set[str]] | None = None) -> dict[str, list[str]]:
         """The tests that use a part of *seeds*, in their own module or through an import."""
         given = given or {}
+        seeds = {name: parts - NO_RULE.get(name, {}).keys() for name, parts in seeds.items()}
         found = {name: module.close(seeds.get(name, set()), given.get(name, set())) for name, module in self.modules.items()}
         while True:
             changed = False
@@ -583,7 +610,8 @@ class Scan:
         """The tests that read a register a new tool, store, route or setting is declared in."""
         seeds = {name: {part for part, text in module.sources.items() if reads_a_register(text)}
                  for name, module in self.modules.items() if reads_a_register(module.text)}
-        return self._spread(seeds, {name: module.registers for name, module in self.modules.items()})
+        # A part passed over uses the import too, so there only its text counts.
+        return self._spread(seeds, {name: module.registers for name, module in self.modules.items() if name not in NO_RULE})
 
     def tests_naming(self) -> dict[str, dict[str, list[str]]]:
         """For each changed file, the tests that hold its own name: they read its

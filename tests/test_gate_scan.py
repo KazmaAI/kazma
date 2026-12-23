@@ -93,6 +93,8 @@ def test_a_test_that_reads_the_checkout_is_found_however_it_does(text):
     "from tests._sources import quiet, NUMBER\ndef test_x():\n    quiet()",
     "from tests import _sources\ndef test_x():\n    _sources.quiet()",
     "from scripts import refresh\ndef test_x():\n    refresh.parse('')",
+    "from kazma_core.db import refresh\ndef test_x():\n    refresh.pending()",  # the product's module of a script's name
+    "from kazma_core.refresh import pending\ndef test_x():\n    pending()",
     'GEN = "scripts/quiet.py"\ndef test_x():\n    run(GEN)',
     "from kazma_ui.routes import x\ndef test_x(app):\n    app.routes.append(x)",
     'CASES = [("git grep --no-index KEY", "--no-index")]\ndef test_x():\n    assert CASES',
@@ -132,6 +134,9 @@ def test_a_test_another_module_holds_is_chosen_where_it_is_collected():
     "from kazma_core.spaces import approvals, features\ndef test_x():\n    assert features.FEATURES",
     "def test_x():\n    from kazma_core.spaces import tools\n    assert tools.RULES",
     "from kazma_core.settings_validation import _rules\ndef test_x():\n    assert _rules()",
+    "from kazma_core.db import row_security\ndef test_x():\n    assert row_security.RULES",
+    "from kazma_core.db import row_security as rs\ndef test_x():\n    assert rs.RULES",
+    "from kazma_core.db import row_security\ndef test_x(monkeypatch):\n    monkeypatch.setattr(row_security, 'RULES', {})",
     "from tests._x_space_cases import CASES\ndef test_x():\n    assert CASES",
     "from kazma_ui.i18n import TRANSLATIONS\ndef found():\n    return [k for k in TRANSLATIONS]\ndef test_x():\n    assert not found()",
     'PAGES = "docs/website-pages.json"\ndef test_x():\n    assert PAGES',
@@ -144,6 +149,7 @@ def test_a_test_that_reads_a_register_is_found_by_the_function(text):
     "MY_TOOL_TIERS_COPY = {}\ndef test_x():\n    assert MY_TOOL_TIERS_COPY",
     "from kazma_core.spaces.featureset import x\ndef test_x():\n    x()",
     "from tests._x_space_cases import make\ndef test_x():\n    make()",  # its maker of a chat, not its table
+    "from kazma_core.db import row_security\ndef test_x():\n    assert not row_security.armed()",
     "space_cases_count = 3\ndef test_x():\n    assert space_cases_count",
 ])
 def test_control_a_test_that_reads_no_register_is_not(text):
@@ -161,6 +167,22 @@ def test_a_file_this_python_cannot_read_is_run_whole():
     assert scan("R = Path(__file__)\nlist(R.rglob('*'))\ndef test_x(:\n").unread == ["tests/test_a.py"]
     # Control: a file with no sign of a rule check is not read, which is not the same.
     assert scan("def test_x():\n    assert 1 + 1 == 2\n").unread == []
+
+
+def test_a_part_declared_to_read_no_rule_is_passed_over_and_the_rest_of_its_file_is_not(monkeypatch):
+    text = ("import inspect\ndef sent(f):\n    return inspect.getsource(f)\ndef test_does():\n    sent(len)\n"
+            "def test_rule():\n    inspect.getsource(len)\n")
+    assert _source(text) == ["test_does", "test_rule"]
+    monkeypatch.setattr(gate_scan, "NO_RULE", {"tests/test_a.py": {"sent": "sends it to a child"}})
+    assert _source(text) == ["test_rule"]
+
+
+def test_every_part_declared_to_read_no_rule_is_there_and_shows_a_sign():
+    for name, parts in gate_scan.NO_RULE.items():
+        module = gate_scan.parse((REPO / name).read_text(encoding="utf-8"), TOPS)
+        for part, reason in parts.items():
+            text = module.sources[part]
+            assert reason and (gate_scan.reads_a_register(text) or gate_scan.shows(text, gate_scan.SOURCE)), (name, part)
 
 
 def test_a_slow_test_is_left_out_as_the_runner_leaves_it_out():
