@@ -121,13 +121,13 @@ def test_a_person_arranges_the_menu_and_it_is_kept(lang):
             pg.locator('[data-nav-group="work"] [data-nav-group-name]').fill(name)
             # The keyboard's way: up, then into Work.
             pg.get_by_role("button", name=_t("nav.move_up", lang, item=ide)).click()
-            assert _items(pg, "agents")[-2:] == ["ide", "mcp"]
+            eventually(pg, lambda pg: _items(pg, "agents")[-2:], lambda last: last == ["ide", "mcp"])
             pg.get_by_role("combobox", name=_t("nav.move_to_group", lang, item=ide)).select_option("work")
-            assert _items(pg, "work") == [*_WORK, "ide"]
+            eventually(pg, lambda pg: _items(pg, "work"), lambda items: items == [*_WORK, "ide"])
             # Drag and drop, by the handle: Memory above Chat.
             pg.locator('[data-nav-item="memory"] .nav-drag-handle').drag_to(
                 pg.locator('[data-nav-item="chat"] .nav-link'), target_position={"x": 20, "y": 4})
-            assert _items(pg, "work")[:2] == ["memory", "chat"], _items(pg, "work")
+            eventually(pg, lambda pg: _items(pg, "work"), lambda items: items[:2] == ["memory", "chat"])
             replay = _t("nav.replay", lang)
             pg.get_by_role("button", name=_t("nav.hide_item", lang, item=replay)).click()
             expect(pg.get_by_role("button", name=_t("nav.hide_item", lang, item=replay))).to_have_attribute(

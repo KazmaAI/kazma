@@ -141,7 +141,8 @@ def test_you_at_the_centre_the_majors_on_their_ring_the_rest_beyond(harness: Har
             assert hub["r"] > max(pos[m]["r"] for m in MAJORS) > max(minor_sizes), (hub, minor_sizes)
             # The majors sit on the inner ring, evenly spaced around the hub.
             polar = {m: _polar(hub, pos[m]) for m in MAJORS}
-            for m, (dist, _ang) in polar.items():
+            for m in MAJORS:
+                dist = polar[m][0]
                 assert 0.6 * rings["r2"] < dist < 1.4 * rings["r2"], (m, dist, rings["r2"])
             angles = sorted(a for _d, a in polar.values())
             gaps = [_angle_gap(angles[i], angles[(i + 1) % 3]) for i in range(3)]
@@ -345,7 +346,8 @@ def test_the_map_draws_rings_then_organic_with_arabic_labels(harness: Harness, l
             assert abs(hub["x"]) < 1 and abs(hub["y"]) < 1, hub
             # Show all brings every dot into view.
             pg.click("#v2g-fit")
-            eventually(pg, lambda pg: pg.evaluate("() => window._v2gGetView()"), lambda view: view["inView"] == view["dots"])
+            eventually(pg, lambda pg: pg.evaluate(
+                "() => window._v2gGetView()"), lambda view: view["inView"] == view["dots"])
             assert errors == [], errors
             context.close()
         finally:
@@ -364,8 +366,8 @@ def test_each_effect_has_its_switch_and_does_what_it_says(harness: Harness, lang
             pg.locator("#console").scroll_into_view_if_needed()
             pg.click("#v2g-fx-menu > summary")
             boxes = pg.locator("#v2g-fx-menu input[data-fx]")
-            assert sorted(boxes.evaluate_all("els => els.map(e => e.dataset.fx)")) == sorted(
-                ["bloom", "lift", "turn", "pulse", "path", "guides", "photo"])
+            eventually(boxes, lambda at: sorted(at.evaluate_all("els => els.map(e => e.dataset.fx)")),
+                       lambda keys: keys == ["bloom", "guides", "lift", "path", "photo", "pulse", "turn"])
             expect(pg.locator("#v2g-fx-grow")).to_be_visible()
             # Each switch's words are the catalog's, in the page's language.
             eventually(pg.locator("#v2g-fx-menu .mem-fx-item span"), lambda at: at.all_inner_texts(),
@@ -380,8 +382,8 @@ def test_each_effect_has_its_switch_and_does_what_it_says(harness: Harness, lang
             # 8. Photo and icons: the hub shows a picture (the initial without a photo).
             assert _cy(pg, "cy.getElementById('user').style('background-image')") != "none"
             toggle("photo")
-            assert fx()["photo"] is False
-            assert _cy(pg, "cy.getElementById('user').style('background-image')") == "none"
+            eventually(pg, lambda pg: (fx()["photo"], _cy(pg, "cy.getElementById('user').style('background-image')")),
+                       lambda drawn: drawn == (False, "none"))
             toggle("photo")
             # 7. Ring guides: drawn under the map, gone when switched off.
             pg.wait_for_function("() => getComputedStyle(document.getElementById('v2g-guides')).opacity === '1'")
@@ -389,7 +391,8 @@ def test_each_effect_has_its_switch_and_does_what_it_says(harness: Harness, lang
             pg.wait_for_function("() => getComputedStyle(document.getElementById('v2g-guides')).opacity === '0'")
             toggle("guides")
             # 4. New facts pulse: the things learned this week breathe.
-            assert sorted(_cy(pg, "cy.nodes('[?recent]').map(n => n.id())")) == sorted(RECENT)
+            eventually(pg, lambda pg: sorted(_cy(pg, "cy.nodes('[?recent]').map(n => n.id())")),
+                       lambda marked: marked == sorted(RECENT))
             toggle("pulse"); toggle("pulse")
             pg.wait_for_function("() => window._v2gGetMap().cy().nodes('[?recent]').some(n => n.numericStyle('underlay-opacity') > 0)",
                                  timeout=5000)
@@ -445,7 +448,7 @@ def test_each_effect_has_its_switch_and_does_what_it_says(harness: Harness, lang
             pg.click("#v2g-fx-menu > summary")
             toggle("path")
             pg.click("#v2g-fx-menu > summary")
-            assert _cy(pg, "cy.edges('.path').length") == 0
+            eventually(pg, lambda pg: _cy(pg, "cy.edges('.path').length"), lambda lit: lit == 0)
             # 5. Watch it grow: the map rebuilt in the order it was learned, dated.
             pg.click("#v2g-fx-menu > summary")
             pg.click("#v2g-fx-grow")
@@ -546,11 +549,11 @@ def test_search_panel_and_the_kept_features(harness: Harness, lang: str, width: 
                 assert at["visible"], at
                 pg.mouse.move(at["x"], at["y"])
                 pg.mouse.down()
-                assert _cy(pg, "cy.getElementById('coffee').grabbed()"), at
+                eventually(pg, lambda pg: _cy(pg, "cy.getElementById('coffee').grabbed()"), why=f"not grabbed at {at}")
                 pg.mouse.move(at["x"] + 60, at["y"] + 40, steps=8)
                 pg.mouse.up()
-                moved = pg.evaluate("() => window._v2gGetNodePos('coffee')")
-                assert moved["pinned"], moved
+                moved = eventually(pg, lambda pg: pg.evaluate("() => window._v2gGetNodePos('coffee')"),
+                                   lambda moved: moved["pinned"])
                 pg.evaluate("() => window._v2gForceReload()")
                 _settle(pg)
                 again = pg.evaluate("() => window._v2gGetNodePos('coffee')")
@@ -567,7 +570,9 @@ def test_search_panel_and_the_kept_features(harness: Harness, lang: str, width: 
                 return cy.animated();
             })()""")
             pg.keyboard.press("Home")
-            assert not _cy(pg, "cy.animated()"), "Home left the old camera move running"
+            # The planted move lasts 10 s: it is over well before that only if Home ended it.
+            eventually(pg, lambda pg: _cy(pg, "cy.animated()"), lambda moving: not moving,
+                       "Home left the old camera move running", timeout=5000)
             _settle(pg)
             view = pg.evaluate("() => window._v2gGetView()")
             assert view["inView"] == view["dots"] > 0, view

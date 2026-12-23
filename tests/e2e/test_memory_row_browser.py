@@ -39,7 +39,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
-from tests.e2e._waits import eventually, expect  # noqa: E402
+from tests.e2e._waits import at_rest, eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -123,11 +123,11 @@ def test_show_more_under_memory_used_opens_and_folds(harness: Harness, lang: str
                 ".filter((b) => !b.closest('#chat-messages')).length"
             )
             page.locator(".turn-memory .step-show-more").first.click()
-            opened = _state(page)
+            opened = eventually(page, _state, lambda row: row["open"])
             _SHOTS.mkdir(parents=True, exist_ok=True)
             page.locator(".turn-memory").first.screenshot(path=str(_SHOTS / f"memory-open-{lang}.png"))
             page.locator(".turn-memory .step-show-more").first.click()
-            folded = _state(page)
+            folded = eventually(page, _state, lambda row: not row["open"] and row["clamped"])
         finally:
             browser.close()
     assert errors == []
@@ -155,6 +155,7 @@ def test_memory_lines_keep_the_page_direction(harness: Harness, lang: str) -> No
         browser, page, errors = _open_by_sidebar(p, harness, lang, sid)
         try:
             page.locator(".turn-memory .step-show-more").first.click()
+            at_rest(page)
             lines = page.evaluate(_LINES)
             _SHOTS.mkdir(parents=True, exist_ok=True)
             page.locator(".turn-memory").first.screenshot(path=str(_SHOTS / f"memory-lines-{lang}.png"))
@@ -197,6 +198,7 @@ def test_memory_lines_and_arabic_code_are_in_kazmas_face(harness: Harness, lang:
         browser, page, errors = _open_by_sidebar(p, harness, lang, sid)
         try:
             page.locator(".turn-memory .step-show-more").first.click()
+            at_rest(page)
             faces = page.evaluate(_FACES)
             _SHOTS.mkdir(parents=True, exist_ok=True)
             page.locator(".turn-memory").first.screenshot(path=str(_SHOTS / f"memory-face-{lang}.png"))

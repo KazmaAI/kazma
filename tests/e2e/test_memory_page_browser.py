@@ -138,7 +138,8 @@ def test_the_memory_page_reads_and_acts_as_it_says(harness: Harness, lang: str) 
             pg.click("#v2g-zoom-in")
             eventually(pg, lambda pg: pg.evaluate("() => window._v2gGetView().scale"), lambda scale: scale > before)
             pg.click("#v2g-fit")
-            eventually(pg, lambda pg: pg.evaluate("() => window._v2gGetView()"), lambda view: view["inView"] == view["dots"])
+            eventually(pg, lambda pg: pg.evaluate(
+                "() => window._v2gGetView()"), lambda view: view["inView"] == view["dots"])
             # The clean-up and health sections are folded until opened.
             stays_hidden(pg.locator("#mem-tab-hygiene"))
             assert not pg.evaluate("() => document.getElementById('memory-health').open")
@@ -203,7 +204,8 @@ def test_the_page_does_not_scroll_sideways_on_a_phone(harness: Harness) -> None:
                 # A phone opens on you and the major things (the owner's design,
                 # 2026-12-14); Show all brings every dot into view.
                 pg.click("#v2g-fit")
-                eventually(pg, lambda pg: pg.evaluate("() => window._v2gGetView()"), lambda view: view["inView"] == view["dots"])
+                eventually(pg, lambda pg: pg.evaluate(
+                    "() => window._v2gGetView()"), lambda view: view["inView"] == view["dots"])
                 assert errors == [], errors
                 context.close()
         finally:

@@ -46,6 +46,7 @@ pytest.importorskip("playwright.sync_api")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, Script, Step, unified_turn_server  # noqa: E402
+from tests.e2e._waits import at_rest, containing, expect  # noqa: E402
 from tests.e2e.test_approval_card_reaches_the_asker import (  # noqa: E402
     TEAM,
     _open_chat_by_sidebar,
@@ -175,8 +176,24 @@ def _draft_and_tab(pg) -> None:
         pg.keyboard.type(line)
     for _ in range(8):
         pg.keyboard.press("Tab")
-        pg.wait_for_timeout(100)
-    pg.wait_for_timeout(400)
+        _sampled(pg)
+    at_rest(pg)
+    _sampled(pg)
+
+
+def _sampled(pg) -> None:
+    """The sampler has looked twice since: once at what is there by now."""
+    seen = pg.evaluate("() => window.__fill.length")
+    pg.wait_for_function("(n) => window.__fill.length >= n + 2", arg=seen, timeout=20000)
+
+
+def _turn_closed(pg) -> None:
+    """The answer is all there, the turn says it is done, and it was sampled so."""
+    pg.wait_for_function("(t) => (document.querySelector('#chat-messages').innerText || '').includes(t)",
+                         arg="Paragraph 23", timeout=60000)
+    expect(pg.locator(".message-assistant .turn-header").last).to_have_attribute("class", containing("is-completed"))
+    at_rest(pg)
+    _sampled(pg)
 
 
 def run_case(browser, base: str, case: Case, *, old_layout: bool = False) -> list[str]:
@@ -187,9 +204,7 @@ def run_case(browser, base: str, case: Case, *, old_layout: bool = False) -> lis
         box.fill(f"Tell me a long story ({case.name}).")
         box.press("Enter")
         # Through the streamed answer, until the turn has closed.
-        pg.wait_for_function("(t) => (document.querySelector('#chat-messages').innerText || '').includes(t)",
-                             arg="Paragraph 23", timeout=60000)
-        pg.wait_for_timeout(1500)
+        _turn_closed(pg)
         _draft_and_tab(pg)
         return _problems(pg.evaluate(STOP), case.name)
     finally:
@@ -227,13 +242,12 @@ def run_approval_case(browser, base: str, case: Case, *, stack: bool = False,
                 pg.evaluate("() => { window.Alpine.store('notifications').error = true; }")
                 pg.wait_for_function("() => { const e = document.querySelector('.system-alerts-error');"
                                      " return !!e && e.getBoundingClientRect().height > 0; }", timeout=10000)
-            pg.wait_for_timeout(800)
+            at_rest(pg)
+            _sampled(pg)
             pg.locator(".hitl-approval-card button.hitl-approve:not([disabled])").last.click()
             pg.wait_for_function("() => !document.querySelector("
                                  "'.hitl-approval-card button.hitl-approve:not([disabled])')", timeout=30000)
-        pg.wait_for_function("(t) => (document.querySelector('#chat-messages').innerText || '').includes(t)",
-                             arg="Paragraph 23", timeout=60000)
-        pg.wait_for_timeout(1000)
+        _turn_closed(pg)
         _draft_and_tab(pg)
         samples = pg.evaluate(STOP)
         return _problems(samples, f"{case.name} approvals"), max(s["bars"] for s in samples)
@@ -410,10 +424,11 @@ def test_the_slash_menu_is_whole(harness: Harness, channel: str) -> None:
                     pg.keyboard.type("/")
                     pg.wait_for_function("() => { const m = document.getElementById('chat-slash-menu');"
                                          " return !!m && getComputedStyle(m).display !== 'none'; }", timeout=10000)
+                    at_rest(pg)
                     problems += [f"{case.name}: {x}" for x in pg.evaluate(_POPUPS_JS)]
                     # Typing on filters it; it stays whole.
                     pg.keyboard.type("s")
-                    pg.wait_for_timeout(150)
+                    at_rest(pg)
                     problems += [f"{case.name} '/s': {x}" for x in pg.evaluate(_POPUPS_JS)]
                 finally:
                     ctx.close()
@@ -454,12 +469,13 @@ def test_the_phone_keyboard_keeps_the_composer_in_view(harness: Harness, lang: s
                 seen = {}
                 for ivh in (700, 400):
                     pg.evaluate(_KEYBOARD_JS, ivh)
-                    pg.wait_for_timeout(200)
+                    at_rest(pg)
                     seen[ivh] = pg.evaluate(_KEYBOARD_JS, ivh)
             finally:
                 ctx.close()
         finally:
             browser.close()
+    assert list(seen) == [700, 400]
     for ivh, got in seen.items():
         assert got["nav"] == 0 and abs(got["bottom"] - ivh) <= 1, (ivh, got)
         assert not got["scrolled"], (ivh, got)

@@ -10,7 +10,7 @@ from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
 from kazma_ui.i18n import TRANSLATIONS, t
 from playwright.sync_api import sync_playwright
 
-from tests.e2e._waits import expect, stays_absent, stays_hidden
+from tests.e2e._waits import at_rest, expect, keeps, stays_absent, stays_hidden
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 UI = Path(__file__).resolve().parents[2] / "kazma-ui" / "kazma_ui"
@@ -151,6 +151,7 @@ def test_nothing_is_called_empty_before_its_read_or_after_a_failed_one():
                 await Alpine.$data(document.querySelector('.xd-workspace')).load();
             }""")
             each_claim(lambda claim, name: expect(claim, name).to_be_visible())
+            at_rest(page)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             assert not errors and not page.evaluate("writes")
             page.context.close()
@@ -231,7 +232,8 @@ def test_history_cleanup_has_a_separate_exact_confirmation():
             select.select_option("90")
             save = page.get_by_role("button", name=t("x_studio.apply_controls", language), exact=True)
             save.click()
-            assert not page.evaluate("writes")
+            page.wait_for_function("review.length === 1")
+            keeps(page, lambda page: page.evaluate("writes"), lambda writes: writes == [], "saved although declined")
             assert page.evaluate("review[0].danger && review[0].message.includes('90')")
             save.click()
             page.wait_for_function("writes.length === 1")
@@ -262,7 +264,7 @@ def test_metrics_require_a_click_and_distinguish_missing_counts_from_zero():
             page.locator("#xs-tab-insights").click()
             panel = page.locator("#xs-post-counts")
             panel.get_by_role("button").click()
-            assert not page.evaluate("writes")
+            keeps(page, lambda page: page.evaluate("writes"), lambda writes: writes == [], "asked although declined")
             page.evaluate("window.accept = true")
             panel.get_by_role("button").click()
             panel.get_by_text("1/2", exact=True).wait_for()
@@ -390,7 +392,7 @@ def test_notes_require_an_unchanged_review_before_save():
                 vm.xSection = 'subjects';
                 await vm.loadXReply();
             }""")
-            page.wait_for_function("() => new Promise(done => Alpine.nextTick(() => done(true)))")
+            at_rest(page)
             page.locator("#xr-notes summary").click()
             page.locator("#xr-notes button").last.click()
             page.locator("#xr-notes select").select_option("correction")
@@ -454,6 +456,7 @@ def test_source_picker_reviews_the_exact_order_and_sends_only_identifiers():
                 item.get_by_role("button").click()
             page.locator('#xs-sources input[type="date"]:visible').fill("2030-01-01")
             page.get_by_role("button", name=t("x_studio.higher_priority", language), exact=True).last.click()
+            at_rest(page)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             generate = page.locator(".xs-generation-actions button")
             generate.click()
@@ -572,6 +575,7 @@ def test_campaign_confirmation_and_partial_recovery_offline():
             page.locator(".xs-campaign-slot textarea").fill("Opening الافتتاح")
             page.locator('.xs-campaign-slot input[type="datetime-local"]').fill("2040-01-01T12:00")
             page.get_by_role("button", name=t("x_studio.campaign_add", language), exact=True).click()
+            at_rest(page)
             assert not errors
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
             page.locator(".xs-book-slot").first.click()
@@ -614,6 +618,7 @@ def test_operator_navigation_and_guided_setup_offline():
                     page.keyboard.press("Escape")
                 for theme in ("light", "dark"):
                     page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+                    at_rest(page)
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (language, width, theme, tab)
             page.keyboard.press("Home")
             expect(page.locator("#xs-tab-today")).to_be_focused()
@@ -622,9 +627,10 @@ def test_operator_navigation_and_guided_setup_offline():
             page.locator("#xs-level").wait_for()
             page.locator("#xs-group-subject_pauses summary").click()
             page.get_by_label(t("x_studio.xi_missing", language)).uncheck()
-            assert page.evaluate("Alpine.$data(document.querySelector('#xs-controls')).controls.paused_subjects") == []
+            page.wait_for_function("Alpine.$data(document.querySelector('#xs-controls')).controls.paused_subjects.length === 0")
             page.get_by_label(t("x_studio.xi_missing", language)).check()
-            assert page.evaluate("Alpine.$data(document.querySelector('#xs-controls')).status.governance.paused_subjects") == ["archived-topic"]
+            governance = "Alpine.$data(document.querySelector('#xs-controls')).status.governance.paused_subjects"
+            keeps(page, lambda page: page.evaluate(governance), lambda paused: paused == ["archived-topic"])
             assert not errors
             assert not page.evaluate("window.writes")
             page.context.close()
@@ -640,8 +646,8 @@ def test_operator_navigation_and_guided_setup_offline():
                 page.locator(target).wait_for()
                 if step == "sources":
                     page.get_by_role("button", name=t("settings.xt.add_subject", language), exact=True).click()
+                    page.wait_for_function("Alpine.$data(document.querySelector('#settings-root')).xReply.subjects.length === 1")
                     assert not errors
-                    assert page.evaluate("Alpine.$data(document.querySelector('#settings-root')).xReply.subjects.length") == 1
                     page.locator("#xr-target-0").fill("Harbor")
                     page.get_by_label("Harbor notes").check()
                 if step == "voice":
@@ -650,6 +656,7 @@ def test_operator_navigation_and_guided_setup_offline():
                     expect(page.locator("#xr-style-global-dialect")).to_have_value("الفصحى")
                 for theme in ("light", "dark"):
                     page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
+                    at_rest(page)
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), (language, width, theme, step)
             page.locator("#xr-preview-text").fill("When does Harbor open? متى يفتح الميناء؟")
             page.get_by_role("button", name=t("settings.xt.draft_reply", language), exact=True).click()

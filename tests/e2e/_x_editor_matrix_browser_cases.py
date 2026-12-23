@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import sync_playwright
 
 from tests.e2e._unified_turn_harness import unified_turn_server
-from tests.e2e._waits import expect
+from tests.e2e._waits import at_rest, eventually, expect
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -42,8 +42,13 @@ def test_x_editor_matrix():
                     page.wait_for_function("name => vm.xSection === name", arg=name)
                     if name == "publishing":
                         page.locator("#xs-level").wait_for()
-                    page.wait_for_function("() => new Promise(done => Alpine.nextTick(() => done(true)))")
-                    expect(page.locator("#xr-day")).to_be_visible(visible=name == "limits")
+                    at_rest(page)
+                    # [shown, why not: the x-show or class of each hidden ancestor].
+                    eventually(page.locator("#xr-day"), lambda at: [at.is_visible(), at.evaluate("""day => {
+                        const hidden = [];
+                        for (let e = day; e; e = e.parentElement)
+                            if (getComputedStyle(e).display === 'none') hidden.push(e.getAttribute('x-show') || e.className);
+                        return hidden; }""")], lambda day: day[0] == (name == "limits"), f"the day's limit on {name}")
                     capture(name)
                 page.locator(".xr-list > button[aria-expanded=true]").click()
                 page.locator(".xr-list > button").nth(1).click()

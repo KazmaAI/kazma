@@ -23,7 +23,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
-from tests.e2e._waits import expect, stays_hidden  # noqa: E402
+from tests.e2e._waits import eventually, expect, stays_hidden  # noqa: E402
 
 NAME, PASSWORD = "lang-e2e", "a-long-enough-password-1"
 OTHER = {"en": "ar", "ar": "en"}
@@ -54,6 +54,11 @@ def _page_lang(pg) -> tuple[str, str]:
     return tuple(pg.evaluate("() => [document.documentElement.lang, document.documentElement.dir]"))
 
 
+def _drawn_in(pg, lang: str) -> None:
+    """The page is *lang*'s, in its direction."""
+    eventually(pg, _page_lang, lambda drawn: list(drawn) == [lang, "rtl" if lang == "ar" else "ltr"], lang)
+
+
 @pytest.mark.parametrize("saved", ["en", "ar"])
 def test_a_fresh_browser_signs_in_and_lands_in_the_saved_language(saved):
     from kazma_core.spaces import account_language
@@ -75,7 +80,7 @@ def test_a_fresh_browser_signs_in_and_lands_in_the_saved_language(saved):
                 " kept.push(document.documentElement.lang);"
                 " sessionStorage.setItem('drawn-in', JSON.stringify(kept)); });")
             pg.goto(f"{h.base}/login", wait_until="domcontentloaded")
-            assert _page_lang(pg) == (browser_lang, "rtl" if browser_lang == "ar" else "ltr")
+            _drawn_in(pg, browser_lang)
             expect(pg.locator("h1")).to_have_text(_t("login.sign_in", browser_lang), use_inner_text=True)
             pg.fill("#username", NAME)
             pg.fill("#password", PASSWORD)
@@ -83,13 +88,13 @@ def test_a_fresh_browser_signs_in_and_lands_in_the_saved_language(saved):
                 pg.click("#btnUser")
             pg.wait_for_function("() => location.pathname !== '/login'", timeout=20000)
             pg.wait_for_load_state("domcontentloaded")
-            assert _page_lang(pg) == (saved, "rtl" if saved == "ar" else "ltr")
+            _drawn_in(pg, saved)
             assert context.cookies(h.base) and {c["name"]: c["value"] for c in context.cookies(h.base)}[
                 "kazma-lang"] == saved
             # Drawn in it on the server: the sign-in page, then one page in the
             # saved language -- no reload, and no change after it is drawn.
             pg.wait_for_function("() => document.readyState === 'complete' && !!window.Alpine", timeout=20000)
-            assert _page_lang(pg)[0] == saved
+            _drawn_in(pg, saved)
             drawn = pg.evaluate("() => JSON.parse(sessionStorage.getItem('drawn-in') || '[]')")
             assert drawn == [browser_lang, saved], drawn
         finally:
@@ -115,7 +120,7 @@ def test_the_sign_in_page_switch_keeps_the_name_and_says_the_password(lang):
             with pg.expect_navigation():
                 switch.click()
             other = OTHER[lang]
-            assert _page_lang(pg) == (other, "rtl" if other == "ar" else "ltr")
+            _drawn_in(pg, other)
             expect(pg.locator("#username").first).to_have_value(NAME)
             expect(pg.locator("#password").first).to_have_value("")
             expect(pg.locator("#err")).to_have_text(_t("language.password_not_kept", other), use_inner_text=True)
@@ -123,7 +128,7 @@ def test_the_sign_in_page_switch_keeps_the_name_and_says_the_password(lang):
             back = pg.get_by_role("button", name=_t("language.switch_other", other))
             with pg.expect_navigation():
                 back.click()
-            assert _page_lang(pg)[0] == lang
+            _drawn_in(pg, lang)
             expect(pg.locator("#username").first).to_have_value(NAME)
             stays_hidden(pg.locator("#err"), "nothing was lost this time")
         finally:
@@ -145,7 +150,7 @@ def test_the_invitation_page_switch_keeps_the_link(lang):
                   if r.url.endswith("/api/invitations/lookup") else None)
             pg.goto(f"{h.base}/invite#not-a-real-token-123", wait_until="domcontentloaded")
             pg.locator("#invite-closed-block").wait_for(state="visible", timeout=20000)
-            assert _page_lang(pg)[0] == lang
+            _drawn_in(pg, lang)
             with pg.expect_navigation():
                 pg.get_by_role("button", name=_t("language.switch_other", lang)).click()
             pg.locator("#invite-closed-block").wait_for(state="visible", timeout=20000)

@@ -209,6 +209,7 @@ def test_first_paint_has_final_owners(lang, width):
             pg = context.new_page()
             for route in ("/chat", "/settings", "/memory"):
                 assert pg.goto(h.base + route).ok
+                pg.wait_for_load_state("load")  # no script runs here: the page as served
                 assert pg.evaluate(_FIRST_PAINT, route == "/chat"), route
                 pg.evaluate("""() => {
                     const old = document.createElement('aside');

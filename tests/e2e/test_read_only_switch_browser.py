@@ -18,7 +18,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
-from tests.e2e._waits import containing, eventually, expect, stays_absent  # noqa: E402
+from tests.e2e._waits import containing, eventually, expect, keeps, stays_absent  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -316,8 +316,7 @@ def test_phone_capacity_after_closing_add(harness: Harness, lang: str) -> None:
                 {id: 'sample', subsystem: 'llm-fallback:example', severity: 'WARN', title: 'A → B'}];
             }""")
             active = page.locator('#chat-add-sheet .capacity-pill[aria-pressed="true"]')
-            expect(active).to_have_count(5)
-            labels = active.all_text_contents()
+            labels = eventually(active, lambda at: at.all_text_contents(), lambda labels: len(labels) == 5)
             for label in labels:
                 expect(page.locator("#active-modes")).to_contain_text(label, use_inner_text=True)
             chips = page.locator("#active-modes button")
@@ -326,6 +325,7 @@ def test_phone_capacity_after_closing_add(harness: Harness, lang: str) -> None:
             controls = [*chips.all(), *[page.locator(sel) for sel in (
                 "#capacity-status", "#session-cost", "#session-tokens", "#context-size",
                 ".chat-offline", ".chat-fallback", "#send-btn", "#chat-add")]]
+            assert len(controls) == 12
             for control in controls:
                 assert control.evaluate(_REACHABLE), control
                 control.evaluate("el => el.style.visibility = 'hidden'")
@@ -408,7 +408,8 @@ def test_mic_keyboard_hold_during_sheet_open(harness: Harness, lang: str, width:
             page.locator("#voice-btn.is-recording").wait_for()
             # A pointer leaving the button as the panel reflows isn't Space up.
             page.mouse.move(0, 0)
-            assert mic.evaluate("el => el.classList.contains('is-recording')")
+            keeps(mic, lambda at: at.evaluate("el => el.classList.contains('is-recording')"), bool,
+                  "the pointer leaving ended the recording")
             page.keyboard.up("Space")
             page.wait_for_function("() => window.released && !document.querySelector('#voice-btn.is-recording')")
         finally:

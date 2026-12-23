@@ -21,6 +21,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
+from tests.e2e._waits import at_rest  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -76,10 +77,12 @@ def test_arrange_menu_has_the_accent_at_rest(harness: Harness, lang: str) -> Non
             _SHOTS.mkdir(parents=True, exist_ok=True)
             for theme in ("dark", "light"):
                 page.evaluate("(t) => document.documentElement.setAttribute('data-theme', t)", theme)
+                at_rest(page)
                 seen[theme] = page.evaluate(_READ)
                 btn.screenshot(path=str(_SHOTS / f"arrange-{lang}-{theme}.png"))
         finally:
             browser.close()
+    assert list(seen) == ["dark", "light"]
     for theme, got in seen.items():
         assert got["text"] == _WORD[lang], (theme, got)
         assert got["color"] == got["wantColor"], (theme, got)

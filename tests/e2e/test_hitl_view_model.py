@@ -50,7 +50,7 @@ from tests.e2e._unified_turn_harness import isolated_browser_config
 pytest.importorskip("playwright")
 httpx = pytest.importorskip("httpx")
 
-from tests.e2e._waits import eventually, expect, stays_absent  # noqa: E402
+from tests.e2e._waits import at_rest, eventually, expect, stays_absent  # noqa: E402
 
 pytestmark = pytest.mark.e2e
 
@@ -277,6 +277,7 @@ def test_approval_avatar_and_call_follow_their_own_direction(live_server: str, l
             page.locator(".hitl-message bdi").first.wait_for(timeout=10000)
             for width in (1208, 390):
                 page.set_viewport_size({"width": width, "height": 900})
+                at_rest(page)
                 layout = page.locator(".hitl-message").first.evaluate("""message => {
                     const row = message.closest('.message-assistant');
                     const avatar = row.querySelector('.message-avatar').getBoundingClientRect();

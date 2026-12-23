@@ -9,7 +9,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
-from tests.e2e._waits import expect, stays_hidden  # noqa: E402
+from tests.e2e._waits import eventually, expect, stays_hidden  # noqa: E402
 from tests.e2e.test_pages_load_clean import _settle, page_problems  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
@@ -289,7 +289,9 @@ def test_composer_survives_reload_and_mobile_bilingual_layout():
                         use_inner_text=True)
                     expect(page.locator("#xd-source-text")).to_have_value(text)
                     page.locator("#xd-followers").fill("")
-                    assert page.locator(".xd-editor").evaluate("form => form.checkValidity()"), page.locator(".xd-editor").evaluate("form => Array.from(form.elements).filter(e => !e.validity.valid).map(e => [e.id, e.value, e.validationMessage])")
+                    eventually(page.locator(".xd-editor"), lambda at: at.evaluate(
+                        "form => Array.from(form.elements).filter(e => !e.checkValidity())"
+                        ".map(e => [e.id, e.value, e.validationMessage])"), lambda wrong: wrong == [])
                     assert not errors, errors
                     with page.expect_response(lambda r: r.url.endswith("/case") and r.request.method == "PUT") as saved:
                         page.get_by_role("button", name="Save Case" if language == "en" else "حفظ الحالة", exact=True).click()

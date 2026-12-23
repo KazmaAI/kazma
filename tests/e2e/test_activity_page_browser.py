@@ -19,7 +19,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
-from tests.e2e._waits import expect  # noqa: E402
+from tests.e2e._waits import at_rest, expect  # noqa: E402
 
 
 def _soft_nav(pg, href: str) -> None:
@@ -102,6 +102,7 @@ def test_the_activity_page_lists_what_was_done_here(lang):
             }"""
             for width in (1280, 390):
                 pg.set_viewport_size({"width": width, "height": 844})
+                at_rest(pg)
                 assert row.evaluate(fits), width
             table = pg.locator("#activity-list table")
             table.evaluate("node => node.style.minWidth = '640px'")

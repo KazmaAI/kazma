@@ -7,7 +7,7 @@ from kazma_ui.i18n.catalog.x_studio import TRANSLATIONS
 from playwright.sync_api import sync_playwright
 
 from tests.e2e._unified_turn_harness import unified_turn_server
-from tests.e2e._waits import eventually, expect
+from tests.e2e._waits import at_rest, eventually, expect
 from tests.e2e.test_pages_load_clean import _settle, page_problems
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
@@ -66,6 +66,7 @@ def test_pause_and_resume_in_arabic_and_english():
                 page.get_by_label(TRANSLATIONS["x_studio.zone"][language]).fill("Asia/Kuwait")
                 for label, value in (("quiet_start", "23:00"), ("quiet_end", "06:00")):
                     page.get_by_label(TRANSLATIONS["x_studio." + label][language]).fill(value)
+                at_rest(page)
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
                 page.get_by_role("button", name=apply, exact=True).click()
                 page.locator(".modal-footer button", has_text=apply).first.click()

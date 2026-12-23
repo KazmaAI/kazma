@@ -40,6 +40,8 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     unified_turn_server,
 )
 
+from tests.e2e._waits import at_rest, eventually, expect, keeps  # noqa: E402
+
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
 #: One word wider than the reply column, so the quote's first line holds only
@@ -237,6 +239,14 @@ def _ask_both(pg) -> None:
         )
 
 
+def _both_drawn(pg) -> None:
+    """Both replies are drawn as they ended, and stay so: a later render pass
+    (the resync after a turn or a load) finds them the same."""
+    pg.wait_for_function(_BOTH_ENDED_JS, timeout=30000)
+    keeps(pg, lambda pg: pg.evaluate(_BOTH_ENDED_JS), bool, "a reply was drawn again, differently", for_ms=1000)
+    at_rest(pg)
+
+
 def _run(
     harness: Harness,
     lang: str,
@@ -258,7 +268,8 @@ def _run(
             pg.evaluate(before_send)
         pg.evaluate(_ADD_CONTENT_JS)
         pg.evaluate(_OPEN_ACTIVITY_JS)
-        pg.wait_for_timeout(500)
+        expect(pg.locator(".turn-tool:not(.is-open) .turn-tool-toggle")).to_have_count(0)
+        at_rest(pg)
         if before_measure:
             pg.evaluate(before_measure)
         shots.append(pg.evaluate(_MEASURE_JS))
@@ -282,7 +293,7 @@ def _run(
             if before_send:
                 pg.evaluate(before_send)
             _ask_both(pg)
-            pg.wait_for_timeout(1500)  # the post-turn resync and its render pass
+            _both_drawn(pg)  # through the post-turn resync's render
             measure(pg, reloaded=False)
             if reload:
                 pg.reload(wait_until="domcontentloaded")
@@ -296,7 +307,7 @@ def _run(
                     raise AssertionError(
                         f"{lang}: the reloaded chat never drew both replies: "
                         f"{pg.evaluate(_PAGE_STATE_JS)} {said}") from None
-                pg.wait_for_timeout(1500)
+                _both_drawn(pg)
                 measure(pg, reloaded=True)
         finally:
             context.close()
@@ -553,11 +564,9 @@ def test_a_reload_whose_saved_cursor_lagged_draws_each_reply_as_it_ended(
 
             pg.on("websocket", on_socket)
             pg.reload(wait_until="domcontentloaded")
-            for _ in range(300):
-                if seen["resumed"] is not None and seen["after"] >= int(seen["resumed"].get("count") or 0):
-                    break
-                pg.wait_for_timeout(100)
-            assert seen["resumed"] is not None, "the socket never resumed from the saved cursor"
+            eventually(pg, lambda _pg: seen["resumed"], why="the socket never resumed from the saved cursor")
+            eventually(pg, lambda _pg: seen["after"], lambda came: came >= int(seen["resumed"].get("count") or 0),
+                       "the frames it promised did not follow")
             try:
                 pg.wait_for_function(_BOTH_ENDED_JS, timeout=15000)
             except PlaywrightTimeout:

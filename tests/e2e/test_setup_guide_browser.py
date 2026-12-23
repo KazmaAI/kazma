@@ -176,7 +176,7 @@ def test_the_guide_takes_a_fresh_install_to_a_working_model(fresh_kazma: str) ->
             stays_hidden(pg.locator("#setup-model-name"))
             guide = "Alpine.$data(document.querySelector('.setup-guide'))"
             picker.select_option("m:third-model")
-            assert pg.evaluate(guide + ".model") == "third-model"
+            pg.wait_for_function(guide + ".model === 'third-model'")
             # "Another model": a name the server did not list, typed.
             picker.select_option("other")
             typed = pg.locator("#setup-model-name")
@@ -184,7 +184,7 @@ def test_the_guide_takes_a_fresh_install_to_a_working_model(fresh_kazma: str) ->
             expect(typed).to_have_value("")
             expect(pg.locator("#setup-use-model")).to_be_disabled()
             typed.fill(MODEL)
-            assert pg.evaluate(guide + ".model") == MODEL
+            pg.wait_for_function("(model) => " + guide + ".model === model", arg=MODEL)
             pg.locator("#setup-use-model").click()
             pg.locator("#setup-check-ok").wait_for(state="visible", timeout=60000)
             pg.locator("#setup-next").click()

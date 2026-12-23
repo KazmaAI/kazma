@@ -34,7 +34,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._shell_navigation import open_pages  # noqa: E402
-from tests.e2e._waits import expect, stays_absent, stays_hidden  # noqa: E402
+from tests.e2e._waits import eventually, expect, stays_absent, stays_hidden  # noqa: E402
 from tests.e2e._unified_turn_harness import (  # noqa: E402
     Harness,
     unified_turn_server,
@@ -344,7 +344,11 @@ def test_negative_control_the_policy_refuses_a_script_from_another_host() -> Non
                 pg.route("https://cdn.jsdelivr.net/**", refuse_and_note(asked))
                 pg.route("http://kazma.test/probe", serve(policy))
                 pg.goto("http://kazma.test/probe", wait_until="domcontentloaded")
-                pg.wait_for_timeout(500)
+                if name == "now":
+                    eventually(pg, lambda _pg: errors, lambda said: any("script-src" in e for e in said)
+                               and any("connect-src" in e for e in said), "the policy refused too little")
+                else:
+                    eventually(pg, lambda _pg: asked, why="control: the old policy let the page ask for it")
                 seen[name] = {"errors": errors, "asked": asked, "inline": pg.evaluate("() => !!window.inlineRan")}
                 pg.close()
         finally:

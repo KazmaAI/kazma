@@ -58,7 +58,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, Script, api_client, unified_turn_server  # noqa: E402
-from tests.e2e._waits import eventually, expect  # noqa: E402
+from tests.e2e._waits import eventually, expect, keeps  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -395,14 +395,13 @@ def test_a_delayed_answer_holds_the_first_turn_on_every_way_of_sending(harness: 
             {"name": "notes.txt", "mimeType": "text/plain", "buffer": b"kept beside the draft"}])
         page.wait_for_selector("#chat-attachments .chat-attach-chip", timeout=10000)
         _set_draft(page, "my first private words")
-        before = _draft(page)
-        assert before["chips"] == 1 and (before["start"], before["end"]) == (2, 7), before
+        before = eventually(page, _draft, lambda draft: draft["chips"] == 1 and (draft["start"], draft["end"]) == (2, 7))
 
         page.locator("#chat-memory-choice").click()
         _until(page, lambda: len(wire.held_writes) == 1, "the page never wrote the memory choice")
-        chat = _choice(page)["chat"]
-        assert chat and wire.writes() == [{"method": "PUT", "chat": chat, "body": {"remember": False}}]
-        assert _choice(page)["pressed"] == "false", "'off' shown before the server said so"
+        chat = eventually(page, _choice, lambda choice: choice["chat"])["chat"]
+        assert wire.writes() == [{"method": "PUT", "chat": chat, "body": {"remember": False}}]
+        keeps(page, _choice, lambda choice: choice["pressed"] == "false", "'off' shown before the server said so")
 
         # Every way the page sends, while the choice is out.
         wait = _word("chat.memory_choice_wait", language)
@@ -415,9 +414,9 @@ def test_a_delayed_answer_holds_the_first_turn_on_every_way_of_sending(harness: 
         _held(page, wire, wait, lambda: page.evaluate("() => window.KazmaChat.sendPrompt('/help')"))
         _held(page, wire, wait, lambda: page.evaluate("() => window.KazmaVoice.startStreaming()"))
         assert not [s for s in wire.sockets if "/ws/voice" in s], f"live voice started: {wire.sockets}"
-        assert _draft(page) == before, f"the draft changed: {_draft(page)} != {before}"
-        shown = _choice(page)
-        assert shown["state"] == "saving" and shown["text"] == _word("common.saving", language), shown
+        keeps(page, _draft, lambda draft: draft == before, f"the draft changed from {before}")
+        shown = eventually(page, _choice, lambda choice: choice["state"] == "saving"
+                           and choice["text"] == _word("common.saving", language))
         notice = page.locator("#memory-choice-notice")
         expect(notice).to_be_visible()
         expect(notice).to_have_text(_word("chat.memory_choice_saving", language), use_inner_text=True)
@@ -425,10 +424,9 @@ def test_a_delayed_answer_holds_the_first_turn_on_every_way_of_sending(harness: 
         # The slash menu's immediate commands (/help answers on the page itself).
         page.locator("#chat-input").fill("/he")
         _held(page, wire, wait, lambda: page.locator(".chat-slash-item[data-cmd='/help']").click())
-        slash = _draft(page)
-        assert slash["value"] == "/he" and slash["welcome"] and slash["bubbles"] == 0, slash
+        keeps(page, _draft, lambda slash: slash["value"] == "/he" and slash["welcome"] and slash["bubbles"] == 0)
         _set_draft(page, "my first private words")
-        assert _draft(page) == before
+        eventually(page, _draft, lambda draft: draft == before, f"the draft is not {before}")
 
         assert _saved(harness, chat) is True, "nothing reached the server yet"
         wire.held_writes.pop(0).continue_()
@@ -452,10 +450,10 @@ def test_a_delayed_answer_holds_the_first_turn_on_every_way_of_sending(harness: 
 def test_a_failed_answer_says_so_keeps_holding_and_retries(harness: Harness, language: str) -> None:
     with _chat(harness, language) as (page, wire, errors):
         _set_draft(page, "keep this out")
-        before = _draft(page)
+        before = eventually(page, _draft, lambda draft: draft["value"] == "keep this out")
         page.locator("#chat-memory-choice").click()
         _until(page, lambda: len(wire.held_writes) == 1, "the page never wrote the memory choice")
-        chat = _choice(page)["chat"]
+        chat = eventually(page, _choice, lambda choice: choice["chat"])["chat"]
         wire.held_writes.pop(0).fulfill(status=503, content_type="application/json",
                                         body=json.dumps({"ok": False, "error": "unavailable"}))
         unsaved = _word("chat.memory_choice_unsaved", language)
@@ -465,9 +463,8 @@ def test_a_failed_answer_says_so_keeps_holding_and_retries(harness: Harness, lan
         _held(page, wire, unsaved, lambda: page.locator("#chat-input").press("Enter"))
         _held(page, wire, unsaved, lambda: page.click("#send-btn"))
         _toast(page, _word("chat.memory_choice_not_saved", language))
-        shown = _choice(page)
-        assert shown["state"] == "failed" and shown["pressed"] == "false", shown
-        assert shown["text"] == _word("common.retry", language), shown
+        eventually(page, _choice, lambda choice: choice["state"] == "failed" and choice["pressed"] == "false"
+                   and choice["text"] == _word("common.retry", language))
         notice = page.locator("#memory-choice-notice")
         expect(notice).to_be_visible()
         expect(notice).to_have_text(_word("chat.memory_choice_retry", language), use_inner_text=True)
@@ -512,7 +509,7 @@ def test_repeated_clicks_send_one_write_and_a_reversal_is_held_too(harness: Harn
         page.locator("#chat-memory-choice").click()
         _until(page, lambda: len(wire.held_writes) == 1, "the reversal never wrote")
         assert wire.writes()[-1] == {"method": "PUT", "chat": chat, "body": {"remember": True}}
-        assert _choice(page)["pressed"] == "true", "'on' shown before the server said so"
+        keeps(page, _choice, lambda choice: choice["pressed"] == "true", "'on' shown before the server said so")
         _held(page, wire, _word("chat.memory_choice_wait", language),
               lambda: page.locator("#chat-input").press("Enter"))
         wire.held_writes.pop(0).continue_()
@@ -535,7 +532,7 @@ def test_an_answer_after_new_chat_stays_with_its_own_chat(harness: Harness, lang
     with _chat(harness, language) as (page, wire, errors):
         page.locator("#chat-memory-choice").click()
         _until(page, lambda: len(wire.held_writes) == 1, "the page never wrote the memory choice")
-        first = _choice(page)["chat"]
+        first = eventually(page, _choice, lambda choice: choice["chat"])["chat"]
         page.click(".header-new-chat")
         page.wait_for_function("(a) => window.KazmaChat.currentSessionId() !== a", arg=first, timeout=15000)
         second = _choice(page)
@@ -578,8 +575,8 @@ def test_switching_a_b_a_keeps_each_chats_choice(harness: Harness, language: str
         _set_draft(page, "A's first words")
         _held(page, wire, _word("chat.memory_choice_wait", language),
               lambda: page.locator("#chat-input").press("Enter"))
-        back = _choice(page)
-        assert back["state"] == "saving" and back["pressed"] == "false", f"A lost its pending choice: {back}"
+        eventually(page, _choice, lambda back: back["state"] == "saving" and back["pressed"] == "false",
+                   "A lost its pending choice")
 
         wire.held_writes.pop(0).continue_()
         page.wait_for_function(
@@ -688,7 +685,7 @@ def test_the_state_follows_the_open_chat_and_says_off_only_once_saved(harness: H
         _until(page, lambda: _state(page) == _is(a, "confirmed-on", False), f"A was never read: {_state(page)}")
         page.locator("#chat-memory-choice").click()
         _until(page, lambda: len(wire.held_writes) == 1, "the page never wrote A's choice")
-        assert _state(page) == _is(a, "pending", True), _state(page)
+        eventually(page, _state, lambda state: state == _is(a, "pending", True))
 
         _open_listed(page, b)
         _until(page, lambda: _state(page) == _is(b, "confirmed-on", False), f"B was never read: {_state(page)}")
@@ -722,8 +719,8 @@ def test_the_state_is_unknown_after_a_failed_write_or_read(harness: Harness, lan
                                         body=json.dumps({"ok": False, "error": "unavailable"}))
         _until(page, lambda: _state(page)["state"] != "pending", "the failed write still pending")
         # It may have landed: not known, and the first turn still waits.
-        assert _state(page) == _is(chat, "unknown", True), _state(page)
-        assert _said(page)[-1] == (chat, "unknown", True)
+        eventually(page, _state, lambda state: state == _is(chat, "unknown", True))
+        eventually(page, _said, lambda said: said[-1] == (chat, "unknown", True))
 
         wire.fail_reads = True
         _open_listed(page, c)

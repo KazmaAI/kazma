@@ -38,7 +38,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
-from tests.e2e._waits import eventually, expect, stays_absent, stays_hidden  # noqa: E402
+from tests.e2e._waits import at_rest, eventually, expect, stays_absent, stays_hidden  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -66,6 +66,7 @@ def _drag(pg, sel: str, dx: float) -> None:
     pg.mouse.move(x + dx / 2, y, steps=4)
     pg.mouse.move(x + dx, y, steps=4)
     pg.mouse.up()
+    at_rest(pg)
 
 
 def _open(p, h, lang: str, *, viewport=None, route_module=None):
@@ -116,15 +117,15 @@ def test_a_column_drags_keeps_its_width_and_resets(lang: str) -> None:
 
             # A reload keeps it, written before the page's own scripts ran.
             pg.reload(wait_until="domcontentloaded")
-            early = pg.evaluate(
-                "() => (document.getElementById('kazma-column-widths') || {}).textContent || ''")
-            assert f"--col-documents-list:{stored}px" in early, early
+            eventually(pg.locator("#kazma-column-widths"), lambda at: at.evaluate("style => style.textContent"),
+                       lambda early: f"--col-documents-list:{stored}px" in early)
             pg.locator(DOCS).wait_for(state="visible", timeout=20000)
             assert abs(_width(pg, DOCS_PANEL) - dragged) <= 1
 
             # The keyboard: Right moves the handle right on screen.
             pg.locator(DOCS).focus()
             pg.keyboard.press("ArrowRight")
+            at_rest(pg)
             moved = _width(pg, DOCS_PANEL)
             stepped = dragged - 16 if rtl else dragged + 16
             assert abs(moved - stepped) <= 1, (dragged, moved)
@@ -140,6 +141,7 @@ def test_a_column_drags_keeps_its_width_and_resets(lang: str) -> None:
 
             # A double click puts the layout's own width back and forgets it.
             pg.locator(DOCS).dblclick()
+            at_rest(pg)
             assert abs(_width(pg, DOCS_PANEL) - start) <= 1, (start, _width(pg, DOCS_PANEL))
             assert pg.evaluate("() => localStorage.getItem('kazma.col.documents-list')") is None
             assert errors == [], errors
@@ -329,6 +331,7 @@ def test_the_settings_list_and_providers_resize(lang: str) -> None:
             _drag_widens(pg, "settings-providers", rtl, 60)
             # Double click: the layout's own width again.
             pg.locator(_handle("settings-providers")).dblclick()
+            at_rest(pg)
             assert pg.evaluate("() => localStorage.getItem('kazma.col.settings-providers')") is None
             assert errors == [], errors
         finally:
@@ -390,10 +393,12 @@ def _drag_held(pg, cid: str, dx: float, *, fit: bool = False) -> tuple[list[int]
     pg.mouse.move(x, y)
     pg.mouse.down()
     pg.mouse.move(x + dx, y, steps=6)
+    at_rest(pg)
     pg.evaluate("(fit) => { window.__colWrites = 0; if (fit) window.dispatchEvent(new Event('resize')); }", fit)
     held = pg.evaluate(_HELD_WIDTHS, _panel(cid))
     writes = pg.evaluate("() => window.__colWrites")
     pg.mouse.up()
+    at_rest(pg)
     return held, writes
 
 

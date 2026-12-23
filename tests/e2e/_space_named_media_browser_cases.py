@@ -258,7 +258,7 @@ def test_a_shared_picture_loads_and_every_shared_file_downloads_for_a_person_in_
               document.body.appendChild(box);
             })""", urls["picture"])
             assert (400, h.base + urls["picture"]) in files_answered, files_answered
-            assert tab.evaluate("() => document.querySelector('.message-text img[alt=\"bare\"]').naturalWidth") == 0
+            expect(tab.locator('.message-text img[alt="bare"]')).to_have_js_property("naturalWidth", 0)
 
             # Control: a file of a chat this person may not read -- one no
             # chat of this space is, and one of the other space's -- is not

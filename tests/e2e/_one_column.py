@@ -4,7 +4,7 @@ import pytest
 from playwright.sync_api import sync_playwright
 
 from tests.e2e._unified_turn_harness import unified_turn_server
-from tests.e2e._waits import expect, stays_absent
+from tests.e2e._waits import eventually, expect, stays_absent
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -75,7 +75,7 @@ def test_menu_colors_and_contrast():
                     });
                 }""")
                 active = colors[("pages", "chats", "settings").index(name)]
-                assert all(item[1] >= 4.5 for item in colors), (theme, name, colors)
+                assert len(colors) == 3 and all(item[1] >= 4.5 for item in colors), (theme, name, colors)
                 assert int(active[2]) >= 700
                 fills.add(active[0])
             assert len(fills) == 3
@@ -130,8 +130,9 @@ def test_one_navigation_column_on_every_page():
         page = browser.new_page(viewport={"width": 1366, "height": 900})
         page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(h.base + "/") else route.abort())
         page.goto(h.base + "/settings", wait_until="domcontentloaded")
-        settings = page.locator("[data-settings-tab]").evaluate_all("els => els.map(e => e.dataset.settingsTab)")
-        assert "account" in settings and "appearance" in settings
+        settings = eventually(page.locator("[data-settings-tab]"),
+                              lambda at: at.evaluate_all("els => els.map(e => e.dataset.settingsTab)"),
+                              lambda names: "account" in names and "appearance" in names)
         paths.update("/settings?tab=" + name for name in settings if name != "x")
         paths.add("/x?tab=settings")
         for path in sorted(paths):
@@ -171,6 +172,6 @@ def test_the_tabs_keep_their_words_on_a_narrow_menu():
                 page.goto(harness.base + "/memory", wait_until="domcontentloaded")
                 page.locator("#view-settings").wait_for()
                 page.wait_for_function("w => Math.abs(document.querySelector('.sidebar').offsetWidth - w) < 3", arg=width)
-                for tab in page.evaluate(read):
+                for tab in eventually(page, lambda page: page.evaluate(read), lambda tabs: len(tabs) == 3):
                     assert tab["seen"] and tab["inside"] and not tab["icon"] and tab["size"] >= 11, (lang, width, tab)
                 context.close()

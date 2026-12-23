@@ -207,9 +207,7 @@ def test_the_own_space_line_and_the_picker(lang):
 
             pg.locator("#person-colour [data-swatch='teal']").click()
             teal = _token(pg, "--person-teal")
-            preview = pg.evaluate("() => getComputedStyle(document.querySelector('[data-person-preview]"
-                                  " .person-preview-bubble')).borderTopColor")
-            assert preview == teal
+            expect(pg.locator("[data-person-preview] .person-preview-bubble").first).to_have_css("border-top-color", teal)
             with pg.expect_response(lambda r: r.url.endswith("/api/account/colour") and r.request.method == "PUT") as saved:
                 pg.click("#person-colour-save")
             assert saved.value.ok, saved.value.text()

@@ -27,7 +27,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
-from tests.e2e._waits import expect  # noqa: E402
+from tests.e2e._waits import expect, keeps  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -114,8 +114,8 @@ def test_the_header_search_narrows_the_sessions_list(harness: Harness, lang: str
             expect(chip.locator(".session-filter-text")).to_have_text(f"alpha plan {tag}", use_inner_text=True)
             expect(chip).to_have_attribute("aria-label", _CLEAR[lang])
             page.keyboard.press("Escape")
-            page.wait_for_timeout(300)
-            kept = [t for t in _titles(page) if tag in t]
+            box.wait_for(state="hidden", timeout=10000)
+            kept = keeps(page, lambda page: [t for t in _titles(page) if tag in t], lambda titles: titles == narrowed)
             _SHOTS.mkdir(parents=True, exist_ok=True)
             page.locator(".chat-sidebar").screenshot(path=str(_SHOTS / f"sessions-narrowed-{lang}.png"))
             chip.click()

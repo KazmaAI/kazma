@@ -27,7 +27,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
-from tests.e2e._waits import eventually, expect  # noqa: E402
+from tests.e2e._waits import at_rest, eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -122,7 +122,7 @@ def test_the_picker_and_this_chats_effort(harness: Harness, lang: str) -> None:
             _SHOTS.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(_SHOTS / f"menu-{lang}.png"))
             page.locator(".model-picker-item[data-ref='qwen:qwen3.7-plus']").click()
-            qwen = _state(page)
+            qwen = eventually(page, _state, lambda picked: picked["provider"] == "Qwen")
             expect(field).to_have_attribute("placeholder", prompt)
             # The thinking selector now lives in the picker at every width.
             page.locator("#model-picker-btn").click()
@@ -132,14 +132,14 @@ def test_the_picker_and_this_chats_effort(harness: Harness, lang: str) -> None:
             page.locator(".composer-dock").first.screenshot(path=str(_SHOTS / f"qwen-off-{lang}.png"))
             page.locator("#model-picker-btn").click()
             page.locator(".model-picker-item[data-ref='openai:gpt-5']").click()
-            openai = _state(page)
+            openai = eventually(page, _state, lambda picked: picked["provider"] == "OpenAI")
             expect(field).to_have_attribute("placeholder", prompt)
             page.locator("#model-picker-btn").click()
             page.locator(".model-picker-item[data-ref='qwen:qwen3.7-plus']").click()
-            back = _state(page)
+            back = eventually(page, _state, lambda picked: picked["provider"] == "Qwen")
             page.locator("#chat-input").fill("hello")
             page.locator("#send-btn").click()
-            page.wait_for_timeout(800)
+            eventually(page, lambda _page: sent, why="the turn never left the page")
         finally:
             browser.close()
     assert errors == [] or all("abort" in e.lower() or "fetch" in e.lower() for e in errors), errors
@@ -281,7 +281,9 @@ def test_composer_matrix(harness: Harness, lang: str, theme: str) -> None:
                         const height = r.height - parseFloat(tag.top) - parseFloat(tag.bottom);
                         return r.height >= 44 && height > 0 && height <= 28;
                     }"""
-                    for pill in page.locator("#capacity-bar .chat-mode-options > .capacity-group .capacity-pill").all():
+                    pills = page.locator("#capacity-bar .chat-mode-options > .capacity-group .capacity-pill")
+                    expect(pills.first).to_be_attached()
+                    for pill in pills.all():
                         assert pill.evaluate(compact), (lang, width, pill.inner_text())
                     thick = page.add_style_tag(content=".capacity-pill::before { inset-block: 0 !important }")
                     assert not page.locator("#read-only-switch").evaluate(compact)
@@ -291,6 +293,7 @@ def test_composer_matrix(harness: Harness, lang: str, theme: str) -> None:
                 # Option D keeps one live grid and memory choice across the breakpoint.
                 expect(page.locator("#capacity-bar > #chat-memory-choice")).to_have_count(1)
                 expect(page.locator(".session-metrics #capacity-status")).to_have_count(1)
+                expect(page.locator(".usage-cell")).to_have_count(4)
                 expect(page.locator(".usage-cell .usage-key")).to_have_count(4)
                 for metric in page.locator(".usage-cell").all():
                     expect(metric).to_be_visible()
@@ -370,10 +373,11 @@ def test_composer_matrix(harness: Harness, lang: str, theme: str) -> None:
                     # The empty prompt follows the UI, then typed words set their own direction.
                     for sample, direction in (("مثال", "rtl"), ("Example", "ltr")):
                         field.fill(sample)
-                        assert field.evaluate("el => getComputedStyle(el).direction") == direction
+                        expect(field).to_have_css("direction", direction)
                     field.fill("")
                     expected = "rtl" if lang == "ar" else "ltr"
-                    assert field.evaluate("el => getComputedStyle(el, '::placeholder').direction") == expected
+                    eventually(field, lambda at: at.evaluate("el => getComputedStyle(el, '::placeholder').direction"),
+                               lambda drawn: drawn == expected)
                 field.fill("١٢٣ Test")
                 if not phone:
                     eventually(field, lambda at: at.bounding_box(), lambda box: box["width"] == idle_width)
@@ -391,6 +395,7 @@ def test_composer_matrix(harness: Harness, lang: str, theme: str) -> None:
                         return key.scrollWidth <= key.clientWidth + 1 &&
                             (a.right <= b.left || b.right <= a.left);
                     }"""
+                    expect(page.locator(".usage-cell")).to_have_count(4)
                     for cell in page.locator(".usage-cell").all():
                         assert cell.evaluate(readable), (lang, width, cell.inner_text())
                     planted = page.add_style_tag(content=".usage-key { width: 1px !important }")
@@ -399,10 +404,12 @@ def test_composer_matrix(harness: Harness, lang: str, theme: str) -> None:
                     status.evaluate("(el, s) => el.textContent = s", original)
                     read_only = page.locator("#read-only-switch")
                     read_only.click()
+                    at_rest(page)
                     assert dock.evaluate(positions) == before, (lang, width, "read only")
                     read_only.click()
                     field.focus()
                     if width == 1280:
+                        at_rest(page)
                         gap = page.add_style_tag(content="#capacity-bar { padding-block: 12px !important }")
                         assert dock.evaluate(positions) != before
                         gap.evaluate("el => el.remove()")
@@ -540,6 +547,7 @@ def test_desktop_usage_grid(harness: Harness, lang: str) -> None:
                         cell.lastElementChild.textContent = values[i];
                     });
                 }""")
+                at_rest(page)
                 assert metrics.evaluate(one_line), (lang, width)
                 assert page.evaluate(_METRICS_FIT)
                 assert metrics.evaluate("""grid => {
