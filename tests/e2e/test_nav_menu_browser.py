@@ -22,6 +22,7 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
+from tests._menu_order import MENU  # noqa: E402
 from tests.e2e._one_column import (  # noqa: E402,F401
     test_the_tabs_keep_their_words_on_a_narrow_menu,
     test_keyboard_history_and_small_menu,
@@ -46,9 +47,9 @@ def _soft_nav(pg, href: str) -> None:
     pg.wait_for_function("(p) => location.pathname === p", arg=href, timeout=20000)
 
 
-#: Work as the catalog draws it for the owner (``nav_menu.ITEMS``; Council
-#: is shown where its feature is on, ``tests/test_nav_menu.py``).
-_WORK = ["chat", "workspace", "council"]
+#: Work, and Agents & tools, as the owner sees them (Council is shown where
+#: its feature is on, ``tests/test_nav_menu.py``).
+_WORK, _AGENTS = list(MENU["work"]), list(MENU["agents"])
 
 
 def _items(pg, group: str) -> list[str]:
@@ -102,7 +103,7 @@ def test_a_person_arranges_the_menu_and_it_is_kept(lang):
 
             # The default menu (the control): the IDE under Agents & tools.
             assert _items(pg, "work") == _WORK
-            assert _items(pg, "agents")[-1] == "ide"
+            assert _items(pg, "agents") == _AGENTS and "ide" in _AGENTS
             expect(pg.locator('[data-nav-item="replay"]')).to_be_visible()
             # Outside Edit mode a link drags as the browser drags it (to a
             # new tab, the bookmarks bar): the menu does not stop it.
@@ -121,7 +122,9 @@ def test_a_person_arranges_the_menu_and_it_is_kept(lang):
             pg.locator('[data-nav-group="work"] [data-nav-group-name]').fill(name)
             # The keyboard's way: up, then into Work.
             pg.get_by_role("button", name=_t("nav.move_up", lang, item=ide)).click()
-            eventually(pg, lambda pg: _items(pg, "agents")[-2:], lambda last: last == ["ide", "mcp"])
+            moved = [*_AGENTS]
+            moved.insert(moved.index("ide") - 1, moved.pop(moved.index("ide")))
+            eventually(pg, lambda pg: _items(pg, "agents"), lambda items: items == moved)
             pg.get_by_role("combobox", name=_t("nav.move_to_group", lang, item=ide)).select_option("work")
             eventually(pg, lambda pg: _items(pg, "work"), lambda items: items == [*_WORK, "ide"])
             # Drag and drop, by the handle: Memory above Chat.
@@ -163,7 +166,7 @@ def test_a_person_arranges_the_menu_and_it_is_kept(lang):
             pg.reload(wait_until="domcontentloaded")
             _wait_ready(pg)
             assert _items(pg, "work") == _WORK
-            assert _items(pg, "agents")[-1] == "ide"
+            assert _items(pg, "agents") == _AGENTS
             _titled(pg, "work", _t("nav.primary", lang))
             expect(pg.locator('[data-nav-item="replay"]')).to_be_visible()
             assert errors == [], errors
