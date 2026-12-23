@@ -60,9 +60,11 @@ RNG = random.Random(20261114)
 
 
 def _timed(fn, *args) -> float:
-    start = time.perf_counter()
+    """The processor time this thread spends in it: a coarse ceiling that a
+    runner busy with other processes adds nothing to."""
+    start = time.thread_time()
     fn(*args)
-    return time.perf_counter() - start
+    return time.thread_time() - start
 
 
 def _random(alphabet: str, longest: int) -> str:

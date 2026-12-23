@@ -35,7 +35,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from tests._regex_work import Work, work_detail
+from tests._regex_work import Work, counting, work_detail
 
 #: The most units a "grows faster" claim reads at its small size, and the
 #: most characters at its large one: a cubic pattern (step 4's ``no then``)
@@ -86,8 +86,9 @@ def _pair(fn, make, small: int, factor: int, measure: Measure, mode: str) -> tup
     small_input, large_input = make(small), make(factor * small)
     fn(small_input)  # warm: caches and imports are not the input's work
     fn(large_input)
-    return (counted_work(fn, small_input, measure=measure, mode=mode),
-            counted_work(fn, large_input, measure=measure, mode=mode))
+    with counting():
+        return (counted_work(fn, small_input, measure=measure, mode=mode),
+                counted_work(fn, large_input, measure=measure, mode=mode))
 
 
 def _size(value: Any) -> int:
@@ -136,8 +137,10 @@ def grows_faster_than_linear(fn: Callable[[Any], Any], make: Callable[[int], Any
                              patterns: bool = True) -> bool:
     """True when ``factor`` times the input costs more than 1.5 x ``factor``
     times the work, read at :func:`growth_sizes`."""
-    small, factor = growth_sizes(fn, make, small, factor, measure=measure, mode=mode)
-    low, high = _pair(fn, make, small, factor, measure, mode)
+    fn(make(min(small, GROWTH_SMALL)))  # what it imports, before the patterns are found
+    with counting():
+        small, factor = growth_sizes(fn, make, small, factor, measure=measure, mode=mode)
+        low, high = _pair(fn, make, small, factor, measure, mode)
     _reached(fn, low, high, patterns=patterns)
     return high.total > 1.5 * factor * low.total
 
@@ -170,7 +173,8 @@ def costs_no_more(fn: Callable[[Any], Any], text: Any, larger: Any, *, slack: fl
     allows it). Returns (holds, work on *text*, work on *larger*)."""
     fn(text)
     fn(larger)
-    low = counted_work(fn, text, measure=measure, mode=mode)
-    high = counted_work(fn, larger, measure=measure, mode=mode)
+    with counting():
+        low = counted_work(fn, text, measure=measure, mode=mode)
+        high = counted_work(fn, larger, measure=measure, mode=mode)
     _reached(fn, low, high, patterns=patterns)
     return high.total <= slack * low.total, low.total, high.total
