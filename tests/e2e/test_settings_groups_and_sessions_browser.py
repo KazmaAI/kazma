@@ -310,6 +310,37 @@ def test_a_phone_shows_the_same_groups_in_the_drawer(lang):
             browser.close()
 
 
+def test_a_tab_pressed_while_settings_load_stays_open():
+    """The page opens the tab of its address once its settings are read. A
+    tab pressed before that was left for the address's one: Packages went
+    back to My account under the reader (2026-12-23)."""
+    from playwright.sync_api import sync_playwright
+
+    with unified_turn_server(Script(steps=[], final="ok")) as h, sync_playwright() as p:
+        browser = p.chromium.launch()
+        try:
+            pg = browser.new_page()
+            held: list = []
+            pg.route("**/api/settings", lambda route: held.append(route))
+            with pg.expect_request("**/api/settings"):
+                pg.goto(f"{h.base}/settings?tab=appearance", wait_until="domcontentloaded")
+            pressed = pg.locator("nav.settings-nav #settings-tab-shortcuts")
+            pressed.click()
+            expect(pressed).to_have_attribute("aria-selected", "true")
+            for route in held:
+                route.continue_()
+            # The page opens the address's tab in the same step that ends the load.
+            _settings_loaded(pg)
+            assert _tab(pg) == "shortcuts"
+            # Control: with no press, the address's tab opens.
+            pg.unroute("**/api/settings")
+            pg.goto(f"{h.base}/settings?tab=appearance", wait_until="domcontentloaded")
+            _settings_loaded(pg)
+            assert _tab(pg) == "appearance"
+        finally:
+            browser.close()
+
+
 def _plant_sessions() -> list[str]:
     """Six more of the owner's sessions, each last used at its own time:
     the order the list must show after this device."""
