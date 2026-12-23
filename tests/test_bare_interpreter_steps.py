@@ -16,8 +16,7 @@ network is only started, and every import in its source, lazy ones too, must
 then be the standard library's or the repository's own.
 
 An install behind an ``if:`` is no install for a step without that same
-condition: a Playwright shard with no affected file skips its install and
-still runs ``ci_shards.py e2e``.
+condition: the step may run on a day the install does not.
 """
 
 from __future__ import annotations
@@ -40,6 +39,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
     sys.path.append(str(ROOT / "scripts"))
 
+import ci_delivery  # noqa: E402
 import prepush  # noqa: E402
 
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -207,15 +207,8 @@ def _plans(bench: Bench, command: Command) -> list[str]:
     return _plan(bench, command, selected=False)[0] + _plan(bench, command, selected=True)[0]
 
 
-def _empty_browser_shard(bench: Bench, command: Command) -> list[str]:
-    selection = {"unit": [], "e2e": [], "e2e_shards": [1], "sha": "tested", "jobs": {}}
-    return _ended(bench.run(command, ["e2e", "--planned", "--shard", "1/1", "tests/e2e/test_smoke.py"],
-                            CI_SELECTION=json.dumps(selection)), says="no affected Playwright smoke files")
-
-
 def _delivery_gate(bench: Bench, command: Command) -> list[str]:
-    fast = re.search(r"needs: \[(.*)\]\n    if: always\(\)", (WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
-    checks = {name.strip(): {"result": "success"} for name in fast[1].split(",")}
+    checks = {name: {"result": "success"} for name in ci_delivery.FAST}
     return _ended(bench.run(command, ["gate"], CHECKS=json.dumps(checks), GITHUB_EVENT_NAME="pull_request"))
 
 
@@ -241,7 +234,6 @@ def _started(*args: str, code: int = 0, says: str = "", **env: str) -> Callable[
 CASES: dict[str, Callable[[Bench, Command], list[str]]] = {
     "scripts/ci_delivery.py gate": _delivery_gate,
     "scripts/ci_shards.py plan": _plans,
-    "scripts/ci_shards.py e2e": _empty_browser_shard,
     "scripts/check_js_syntax.py": _js_check,
     "scripts/refresh_repository.py": _verify_metrics,
     # Asks GitHub for a check; a queued merge is answered without it.
@@ -291,8 +283,7 @@ def test_every_command_run_before_an_install_has_a_case():
     commands = _all_bare_commands()
     assert {c.key for c in commands} == set(CASES), (
         "a workflow runs a script before its job installs anything (or no longer does): give it a case in CASES")
-    assert {"ci.yml: plan", "ci.yml: sonar-merge", "ci.yml: js-check", "ci.yml: playwright-smoke"} <= {
-        c.where for c in commands}
+    assert {"ci.yml: plan", "ci.yml: sonar-merge", "ci.yml: js-check"} <= {c.where for c in commands}
 
 
 @pytest.mark.parametrize("key", sorted(CASES))
@@ -319,7 +310,9 @@ def test_control_an_installed_package_imported_for_the_selected_plan_is_found(ch
     """The defect itself, put back: the full plan still passes, the selected one does not."""
     suite = checkout / "scripts" / "postgres_suite.py"
     clean = suite.read_bytes()
-    suite.write_bytes(clean.replace(b"\nimport argparse\n", b"\nimport argparse\nimport pytest\n", 1))
+    planted = clean.replace(b"\nimport argparse", b"\nimport pytest, argparse", 1)
+    assert planted != clean
+    suite.write_bytes(planted)
     try:
         command = Command("ci.yml: plan", (), "scripts/ci_shards.py", "plan")
         assert _plan(Bench(checkout, tmp_path), command, selected=False)[0] == []
