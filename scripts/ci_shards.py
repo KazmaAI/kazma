@@ -138,11 +138,14 @@ def write_durations(path: Path, kind: str, seconds: dict[str, float]) -> None:
 
 
 def plan_shards(plan: dict, kind: str) -> list[int]:
-    """Never schedule a sparse selected matrix with an empty partition."""
+    """Never schedule a sparse selected matrix with an empty partition. A plan
+    with no file of this kind has no shard: its job does not run (``deep_jobs``)."""
     files = plan[kind]
+    if files == []:
+        return []
     count = MOST_SHARDS[kind]
     if files is not None:
-        count = min(count, max(1, len(files)))
+        count = min(count, len(files))
         while count > 1 and not all(assign(files, count, kind)):
             count -= 1
     return list(range(1, count + 1))
@@ -173,6 +176,13 @@ def event_plan(event: str, payload: dict) -> dict:
     return prepush.pr_plan(changed)
 
 
+def deep_jobs(plan: dict) -> dict[str, bool]:
+    """Whether each deep job of ci.yml runs. Its condition and the required
+    summary over it both read this one answer."""
+    return {"tests": plan["unit"] != [], "playwright-smoke": plan["e2e"] != [],
+            "unified-turn-lifecycle": True, **plan["jobs"]}
+
+
 def publish_plan() -> int:
     """One compact JSON output, passed as data via env, never as shell source."""
     event = os.environ["GITHUB_EVENT_NAME"]
@@ -181,8 +191,8 @@ def publish_plan() -> int:
     plan["sha"] = os.environ["GITHUB_SHA"]
     for kind in KINDS:
         plan[kind + "_shards"] = plan_shards(plan, kind)
-        plan[kind + "_empty"] = plan[kind] == []
     summary = describe(plan)
+    plan["jobs"] = deep_jobs(plan)
     print(summary)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as stream:
         print(summary, file=stream)
@@ -232,9 +242,6 @@ def run_e2e(shard: tuple[int, int], files: list[str], durations: Path | None, *,
         return 2
     if planned:
         selected = selected_files("e2e", shard, files)
-        if selected == []:
-            print("[ci-shards] no affected Playwright smoke files")
-            return 0
         if selected is not None:
             files = [name for name in files if name in selected]
     which, count = shard

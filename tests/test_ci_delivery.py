@@ -1,13 +1,17 @@
 """The sub-minute checks run first. Only their complete success starts the deep jobs."""
 from __future__ import annotations
 
+import json
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
 from scripts import ci_delivery as delivery
-from tests.test_branch_protection_runbook import RUNBOOK, runbook_check_names
+from scripts import ci_shards, prepush
+from tests._ci_graph import trace
+from tests.test_branch_protection_runbook import RUNBOOK, plan_selector, runbook_check_names
 
 CI = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
 
@@ -16,14 +20,23 @@ def jobs():
     return yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
 
 
+AGGREGATES = {"tests-passed", "playwright-smoke-passed", "postgres-passed"}
+
+
 def bypasses(graph):
+    """The jobs that break the submission contract."""
     independent = {*delivery.FAST, *delivery.BESIDE}
-    aggregates = {"tests-passed", "playwright-smoke-passed", "postgres-passed"}
-    bad = {key for key, job in graph.items() if key not in independent | aggregates | {"plan"}
-           and (job.get("needs") != ["plan"] or "always(" in job.get("if", ""))}
+    answers = ci_shards.deep_jobs(prepush.full_plan("contract"))
+    bad = set()
+    for key in graph.keys() - independent - AGGREGATES - {"plan"}:
+        group = plan_selector(str(graph[key].get("if")))
+        if (graph[key].get("needs") != ["plan"] or group not in answers
+                or not (key == group or key.startswith(group + "-"))):
+            bad.add(key)
     plan = graph["plan"]
     if set(plan.get("needs", [])) != set(delivery.FAST) or plan.get("if") != "always()":
         bad.add("plan")
+    bad.update(key for key in AGGREGATES if graph[key].get("if") != "always()" or "plan" not in graph[key]["needs"])
     if any(graph[key].get("needs") or graph[key].get("continue-on-error")
            or "if" in graph[key] for key in independent):
         bad.add("independence")
@@ -69,11 +82,129 @@ def test_a_slow_check_delays_no_deep_job_and_still_blocks_a_merge():
     assert unblocking(graph, required) == {"sonar-merge", "readme-metrics"}
 
 
-def test_skipped_ancestor_cannot_silently_skip_the_full_push_or_schedule():
+def test_a_job_without_the_whole_condition_or_an_early_job_with_one_is_found():
+    whole = jobs()["tests"]["if"]
+    answer = "fromJSON(needs.plan.outputs.selection).jobs['tests']"
+    for wrong in (None, answer, f"${{{{ success() && {answer} }}}}", f"${{{{ always() && {answer} }}}}",
+                  f"${{{{ !cancelled() && {answer} }}}}", f"${{{{ needs.plan.result == 'success' && {answer} }}}}",
+                  whole.replace("&& from", "|| from"), whole.replace("'tests'", "'unknown'"),
+                  whole.replace("'tests'", "'postgres'")):
+        graph = jobs()
+        graph["tests"]["if"] = wrong
+        assert bypasses(graph) == {"tests"}, wrong
+    for early in (*delivery.FAST, *delivery.BESIDE):
+        graph = jobs()
+        graph[early]["if"] = "github.event_name == 'pull_request' || github.event_name == 'merge_group'"
+        assert bypasses(graph) == {"independence"}, early
+
+
+def test_every_answer_of_the_plan_starts_a_job():
+    groups = {plan_selector(str(job.get("if"))) for job in jobs().values()} - {None}
+    assert groups == set(ci_shards.deep_jobs(prepush.full_plan("contract")))
+
+
+# ── every event and outcome, through to the required checks ──────────────
+
+EVENTS = ("pull_request", "merge_group", "push", "schedule")
+SUMMARIES = ("tests-passed", "playwright-smoke-passed", "postgres-passed")
+
+
+@pytest.fixture
+def published(monkeypatch, tmp_path):
+    """The selection the real plan step publishes for an event."""
+    monkeypatch.setitem(sys.modules, "prepush", prepush)
+
+    def publish(event, plan=None):
+        if plan is not None:
+            monkeypatch.setattr(ci_shards, "event_plan", lambda *_: json.loads(json.dumps(plan)))
+        payload, output = tmp_path / "event.json", tmp_path / "output"
+        payload.write_text("{}", encoding="utf-8")
+        output.unlink(missing_ok=True)
+        for name, value in {"GITHUB_EVENT_NAME": event, "GITHUB_EVENT_PATH": str(payload), "GITHUB_SHA": "a" * 40,
+                            "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}.items():
+            monkeypatch.setenv(name, value)
+        assert ci_shards.main(["plan"]) == 0
+        return output.read_text(encoding="utf-8").removeprefix("selection=").strip()
+
+    return publish
+
+
+def selected(e2e=()):
+    """A pull request's plan: some unit files, no specialist."""
+    return {**prepush.full_plan("affected"), "unit": sorted(prepush.MANDATORY), "e2e": sorted(e2e),
+            "jobs": dict.fromkeys(prepush.SPECIALISTS, False)}
+
+
+def mergeable(graph, results):
+    """What the ruleset answers: GitHub counts a skipped required check as passed."""
+    required = runbook_check_names(RUNBOOK.read_text(encoding="utf-8"))
+    ended = {graph[key]["name"]: result for key, result in results.items()}
+    return all(ended[name] in ("success", "skipped") for name in required)
+
+
+@pytest.mark.parametrize("event", EVENTS)
+def test_a_full_plan_runs_every_job_and_each_red_one_blocks(event, published):
+    graph, selection = jobs(), published(event)
+    good = trace(graph, event, selection, gate=delivery.blockers)
+    assert set(good.values()) == {"success"} and mergeable(graph, good)
+    for key in graph.keys() - set(SUMMARIES):
+        for ended in ("failure", "cancelled"):
+            results = trace(graph, event, selection, gate=delivery.blockers, ends={key: ended})
+            assert not mergeable(graph, results), (key, ended)
+            if key in delivery.FAST or key == "plan":
+                assert {results[name] for name in SUMMARIES} == {"failure"}
+                assert results["tests"] == results["fresh-install"] == "skipped"
+            else:
+                assert results["postgres"] != "skipped"  # a slow red check withholds nothing
+
+
+def test_a_plan_that_leaves_jobs_out_passes_and_an_unplanned_skip_does_not(published):
     graph = jobs()
-    assert not bypasses(graph)
-    graph["sonar-merge"]["if"] = "github.event_name == 'pull_request' || github.event_name == 'merge_group'"
-    assert "independence" in bypasses(graph)
+    some = published("pull_request", selected(["tests/e2e/test_smoke.py"]))
+    results = trace(graph, "pull_request", some, gate=delivery.blockers)
+    assert results["playwright-smoke"] == results["tests"] == "success"
+    assert results["postgres"] == results["fresh-install-windows"] == "skipped"
+    assert mergeable(graph, results)
+    # No affected browser file: the job does not start, and that is a pass.
+    none = published("pull_request", selected())
+    results = trace(graph, "pull_request", none, gate=delivery.blockers)
+    assert results["playwright-smoke"] == "skipped" and results["playwright-smoke-passed"] == "success"
+    assert mergeable(graph, results)
+    # The same skip when the plan wanted the job, or said nothing, is a failure.
+    for selection in (some, json.dumps({**json.loads(none), "jobs": {}})):
+        broken = trace(graph, "pull_request", selection, gate=delivery.blockers, ends={"playwright-smoke": "skipped"})
+        assert broken["playwright-smoke-passed"] == "failure" and not mergeable(graph, broken)
+
+
+@pytest.mark.parametrize("event", EVENTS)
+@pytest.mark.parametrize("during", ["compile-check", "plan", "tests"])
+def test_a_cancelled_run_never_reads_as_a_pass(event, during, published):
+    graph = jobs()
+    results = trace(graph, event, published(event), gate=delivery.blockers, cancelled_during=during)
+    assert results["compile-check"] == ("cancelled" if during == "compile-check" else "success")
+    assert results["tests"] == ("cancelled" if during == "tests" else "skipped")
+    assert {results[name] for name in SUMMARIES} == {"failure"}
+    assert not mergeable(graph, results)
+
+
+def test_a_skipped_ancestor_cannot_reach_the_deep_jobs(published):
+    """The defect of 2026-12-22: a job skipped on pushes, somewhere above the
+    plan, skipped every deep job on main although the plan had succeeded."""
+    graph, selection = jobs(), published("push")
+    graph["lint"] |= {"needs": ["optional"], "if": "${{ !cancelled() }}"}
+    graph["optional"] = {"name": "Optional", "if": "github.event_name == 'pull_request'"}
+    results = trace(graph, "push", selection, gate=delivery.blockers)
+    assert results.pop("optional") == "skipped" and set(results.values()) == {"success"}
+    # Control: the conditions as they were, leaning on GitHub's implied success().
+    for job in graph.values():
+        group = plan_selector(str(job.get("if")))
+        if group in ("tests", "playwright-smoke", "unified-turn-lifecycle"):
+            del job["if"]
+        elif group:
+            job["if"] = f"fromJSON(needs.plan.outputs.selection).jobs['{group}']"
+    results = trace(graph, "push", selection, gate=delivery.blockers)
+    assert results["plan"] == "success" and results["tests"] == results["postgres"] == "skipped"
+    assert {results[name] for name in SUMMARIES} == {"failure"}
 
 
 @pytest.mark.parametrize("event", ["push", "schedule", "merge_group", "pull_request"])
@@ -150,7 +281,6 @@ def test_deleted_branch_uses_pr_commits_and_excludes_other_prs(monkeypatch):
 
 
 def test_gate_writes_a_diagnostic_without_treating_skips_as_success(tmp_path, monkeypatch):
-    import json
     summary = tmp_path / "summary.md"
     checks = {key: {"result": "success"} for key in delivery.FAST}
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))

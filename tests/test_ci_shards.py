@@ -12,13 +12,14 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tests._bash import find_bash
 
 REPO = Path(__file__).resolve().parents[1]
 CI = REPO / ".github" / "workflows" / "ci.yml"
@@ -200,12 +201,18 @@ def aggregate_problems(jobs: dict) -> list[str]:
         if str(job.get("if") or "").strip("${} ") != "always()":
             problems.append(f"{name!r} is skipped when a shard fails: a skipped check can count as passed")
         steps = job.get("steps") or []
-        if len(steps) != 1 or steps[0].get("env", {}).get("RESULTS") != "${{ join(needs.*.result, ' ') }}":
+        env = (steps[0].get("env") or {}) if steps else {}
+        kind = "unit" if shards == "tests" else "e2e"
+        reads = {"WANTED": "${{ fromJSON(needs.plan.outputs.selection || '{}').jobs." + shards + " }}",
+                 "PLAN": "${{ needs.plan.result }}", "RESULT": "${{ needs." + shards + ".result }}",
+                 "RESULTS": "${{ join(needs.*.result, ' ') }}"}
+        if kind == "unit":
+            reads |= {"README": "${{ needs.readme-metrics.result }}", "SONAR": "${{ needs.sonar-merge.result }}"}
+        if len(steps) != 1 or {key: env.get(key) for key in reads} != reads:
             problems.append(f"{name!r} does not read every result")
         if any(step.get("continue-on-error") or step.get("if") for step in steps) or job.get("continue-on-error"):
             problems.append(f"{name!r} can pass without its gate")
         matrix = (jobs[shards].get("strategy") or {}).get("matrix") or {}
-        kind = "unit" if shards == "tests" else "e2e"
         expected = "${{ fromJSON(needs.plan.outputs.selection)." + kind + "_shards }}"
         if matrix != {"shard": expected}:
             problems.append(f"{shards!r} ignores its planned shards")
@@ -240,6 +247,9 @@ def test_the_aggregates_keep_the_required_names_and_need_every_shard():
     ("\n    if: always()\n", "\n    if: success()\n"),
     ("\n    if: always()\n", "\n    if: github.event_name != 'merge_group'\n"),
     ("RESULTS: ${{ join(needs.*.result, ' ') }}", "RESULTS: success"),
+    ("RESULT: ${{ needs.tests.result }}", "RESULT: success"),
+    ("SONAR: ${{ needs.sonar-merge.result }}", "SONAR: success"),
+    ("WANTED: ${{ fromJSON(needs.plan.outputs.selection || '{}').jobs.playwright-smoke }}", "WANTED: false"),
     (".unit_shards }}", ".e2e_shards }}"),
     ("e2e --planned", "e2e"),
     ('--files-from "$files"', '--files-from wrong'),
@@ -252,27 +262,32 @@ def test_control_an_aggregate_that_would_pass_anyway_is_found(old, new):
     assert aggregate_problems(_jobs(text.replace(old, new))) != []
 
 
-def _bash() -> str | None:
-    for name in ("bash", r"C:\Program Files\Git\bin\bash.exe"):
-        found = shutil.which(name)
-        if found and "system32" not in found.lower() and "windowsapps" not in found.lower():
-            return found
-    return None
-
-
-@pytest.mark.parametrize("results,passes", [
-    ("success", True), ("success success", True), ("success failure", False), ("cancelled success", False),
-    ("skipped", False), ("", False),
+@pytest.mark.parametrize("plan,wanted,result,passes", [
+    ("success", "true", "success", True),
+    ("success", "false", "skipped", True),  # the one skip allowed: the plan's own
+    ("success", "true", "skipped", False), ("success", "true", "failure", False),
+    ("success", "true", "cancelled", False), ("success", "true", "", False),
+    ("success", "", "skipped", False),  # a plan that says nothing is not a "no"
+    ("success", "false", "cancelled", False), ("success", "false", "failure", False),
+    ("failure", "", "skipped", False), ("cancelled", "", "skipped", False), ("skipped", "", "skipped", False),
+    ("failure", "true", "success", False), ("", "", "", False),
 ])
-def test_the_aggregates_gate_itself(results, passes):
-    bash = _bash()
+def test_the_aggregates_gate_itself(plan, wanted, result, passes):
+    bash = find_bash()
     if bash is None:
         pytest.skip("no bash on this machine (CI has one)")
-    for key in ("tests-passed", "playwright-smoke-passed"):
-        script = _jobs()[key]["steps"][0]["run"]
-        out = subprocess.run([bash, "-e", "-c", script], env={"RESULTS": results, "PATH": "/usr/bin:/bin"},
-                             capture_output=True, timeout=60)
-        assert (out.returncode == 0) is passes, (key, results, out.stdout)
+
+    def outcome(key, **others):
+        env = {"PLAN": plan, "WANTED": wanted, "RESULT": result, "README": "success", "SONAR": "success", **others}
+        return subprocess.run([bash, "-e", "-c", _jobs()[key]["steps"][0]["run"]], capture_output=True, timeout=60,
+                              env={**env, "PATH": "/usr/bin:/bin"}).returncode == 0
+
+    assert outcome("tests-passed") is passes
+    assert outcome("playwright-smoke-passed") is passes
+    if passes:
+        for other in ("README", "SONAR"):
+            for ended in ("failure", "cancelled", "skipped", ""):
+                assert not outcome("tests-passed", **{other: ended}), (other, ended)
 
 
 # ── the packages each Tests shard downloads ──────────────────────────────
@@ -320,7 +335,7 @@ def test_package_downloads_do_not_depend_on_unrelated_runner_feeds():
 
 
 def test_a_slow_package_mirror_is_left_and_a_missing_package_still_fails(tmp_path):
-    bash = _bash()
+    bash = find_bash()
     if bash is None:
         pytest.skip("no bash on this machine (CI has one)")
     script = next(s["run"] for s in _jobs()["tests"]["steps"] if s.get("name") == "Install Arabic rendering system deps")
@@ -497,7 +512,9 @@ def test_published_plan_runs_exact_partitions_and_empty_browser(monkeypatch, tmp
     ran.clear()
     plan["e2e"] = []
     publish()
-    assert ci_shards.main(["e2e", "--planned", "--shard", "1/1", *smoke]) == 0
+    assert plan["e2e_shards"] == []  # no shard, and ci.yml does not start the job
+    with pytest.raises(ValueError, match="count"):
+        ci_shards.main(["e2e", "--planned", "--shard", "1/1", *smoke])
     assert not ran
     for wrong in ([smoke[0], smoke[0]], ["tests/e2e/test_gone.py"]):
         plan["e2e"] = wrong
@@ -574,7 +591,7 @@ def test_actions_output_round_trip_and_commit_binding(monkeypatch, tmp_path):
     assert line.startswith("selection=")
     payload = line.removeprefix("selection=")
     value = json.loads(payload)
-    assert value["jobs"] == plan["jobs"] and value["sha"] == "tested"
+    assert value["jobs"] == ci_shards.deep_jobs(plan) and all(value["jobs"].values()) and value["sha"] == "tested"
     assert "12 shards" in summary.read_text(encoding="utf-8")
     monkeypatch.setenv("CI_SELECTION", payload)
     assert ci_shards.selected_files("unit", (1, 12), []) is None
