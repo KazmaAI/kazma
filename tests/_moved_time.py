@@ -27,7 +27,10 @@ from typing import Any
 _NOTHING_S = 30.0
 
 
-class _Selector(selectors.SelectSelector):
+class _Selector(selectors.DefaultSelector):
+    """The platform's own: ``select`` refuses a file number past 1,023, and a
+    run of many files holds that many on Linux."""
+
     loop: _Loop
 
     def select(self, timeout: float | None = None) -> Any:

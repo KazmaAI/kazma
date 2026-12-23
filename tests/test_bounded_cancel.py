@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 #: A stand-in stops absorbing after this long, so a failing test cannot leave
 #: a task that hangs the event loop's teardown.
-_ABSORB_AT_MOST_S = 10.0
+_ABSORB_AT_MOST_S = 60.0
 
 
 async def _swallow_cancels(release: asyncio.Event, *, swallow: int | None = None) -> str:
