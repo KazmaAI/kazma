@@ -453,17 +453,37 @@ def _e2e_files_no_ci_job_runs(ci_text: str, names: list[str]) -> list[str]:
     return [name for name in names if f"tests/e2e/{name}" not in live]
 
 
+def _browser_shard_files(ci_text: str) -> set[str]:
+    """The files ci.yml's browser shards run: all of them, or none when no
+    step runs the shards or one lets their failure through."""
+    import yaml
+
+    from scripts import ci_shards
+
+    runs = [str(step.get("run") or "") for job in yaml.safe_load(ci_text)["jobs"].values()
+            for step in job.get("steps") or []]
+    shards = [run for run in runs if "ci_shards.py e2e" in run]
+    if len(shards) != 1 or "||" in shards[0]:
+        return set()
+    return {name.rsplit("/", 1)[-1] for name in ci_shards.browser_files()}
+
+
 def test_every_e2e_file_runs_in_a_ci_job():
     """The directory is the list. fast_test.py excludes tests/e2e, so a
-    browser test not named in ci.yml runs in no job at all. The list below
+    browser file runs in a shard (``ci_shards.browser_files``, whatever the
+    folder holds) or in a step that names it, or in no job at all. The list
     this test named four files by hand; test_unified_turn_many_gates.py (the
     nine-gate ordering incident, 2026-09-20) was added after it and ran
     nowhere for six days (found 2026-09-26)."""
     ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     names = sorted(p.name for p in (REPO_ROOT / "tests" / "e2e").glob("test_*.py"))
     assert len(names) >= 10, names  # the enumeration itself is not blind
-    missing = _e2e_files_no_ci_job_runs(ci, names)
+    dealt = _browser_shard_files(ci)
+    missing = [name for name in _e2e_files_no_ci_job_runs(ci, names) if name not in dealt]
     assert not missing, f"tests/e2e files no CI job runs: {missing}"
+    # Negative controls: a workflow that no longer runs the shards, or lets them fail.
+    assert _browser_shard_files(ci.replace("ci_shards.py e2e", "ci_shards.py show")) == set()
+    assert _browser_shard_files(ci.replace("ci_shards.py e2e", "ci_shards.py e2e || true #")) == set()
     # Negative control: a file named only in a comment is caught.
     assert _e2e_files_no_ci_job_runs(
         "      # tests/e2e/test_only_explained.py ran nowhere\n"
@@ -507,21 +527,10 @@ def test_postgres_and_e2e_have_ci_coverage():
         "test_memory_playwright.py",
         "test_hitl_view_model.py",
     ):
-        assert orphan in ci, (
+        assert orphan in _browser_shard_files(ci), (
             f"tests/e2e/{orphan} runs in no CI job: fast_test.py excludes "
             "tests/e2e and playwright-smoke only ran test_smoke.py "
             "(audit F-7)."
-        )
-    hitl_gate = [
-        line
-        for line in ci.splitlines()
-        if "test_hitl_view_model.py" in line
-    ]
-    assert hitl_gate, "HITL view-model Playwright is not in ci.yml"
-    for line in hitl_gate:
-        assert "|| true" not in line, (
-            "the HITL view-model Playwright step ends in `|| true`, so "
-            "incidents 2 and 3 cannot fail CI (HITL_VIEW_MODEL F)."
         )
     hitl_e2e = (
         REPO_ROOT / "tests" / "e2e" / "test_hitl_view_model.py"

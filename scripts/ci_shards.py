@@ -26,7 +26,9 @@ The table is refreshed from a CI run, whose shards upload what they measured::
 
 and the browser shards are run through this file (one pytest process)::
 
-    python scripts/ci_shards.py e2e --shard 2/8 tests/e2e/test_a.py ...
+    python scripts/ci_shards.py e2e --shard 2/8
+
+A new file in tests/e2e joins them by being there (``browser_files``).
 """
 from __future__ import annotations
 
@@ -47,6 +49,14 @@ TABLE = Path(__file__).resolve().parent / "ci_test_durations.json"
 #: steps had 180 to 900 s each; the longest browser test takes about 50 s.
 KINDS = ("unit", "e2e")
 E2E_TEST_TIMEOUT = 600
+
+#: The files ci.yml's unified-turn-lifecycle job runs, each as a step with its
+#: own time limit. The browser shards run every other file of tests/e2e.
+LIFECYCLE = frozenset(f"tests/e2e/test_{name}.py" for name in (
+    "chunked_stream_browser", "first_token_latency", "plan_fence_reload", "turn_notes_route", "turn_time_limit",
+    "unified_turn_app_graph", "unified_turn_browser", "unified_turn_concurrency", "unified_turn_many_gates",
+    "unified_turn_recovery", "unified_turn_restart",
+))
 
 #: Most shards of each kind, for a full run and a pull request's. Where the
 #: table stops giving: a unit shard runs four processes, and at 12 shards the
@@ -297,6 +307,15 @@ def e2e_files() -> list[str]:
     return sorted(f.relative_to(REPO).as_posix() for f in (REPO / "tests" / "e2e").glob("test_*.py"))
 
 
+def browser_files() -> list[str]:
+    """The files the browser shards run: what is in tests/e2e, less LIFECYCLE."""
+    present = e2e_files()
+    gone = sorted(LIFECYCLE.difference(present))
+    if gone:
+        raise ValueError(f"LIFECYCLE names files that do not exist: {gone}")
+    return [name for name in present if name not in LIFECYCLE]
+
+
 def update(run_id: int) -> int:
     """Merge the durations a CI run's shards uploaded into the table."""
     with tempfile.TemporaryDirectory(prefix="kazma-durations-") as folder:
@@ -322,7 +341,7 @@ def update(run_id: int) -> int:
 
 
 def show(count: int, kind: str) -> int:
-    files = unit_files() if kind == "unit" else e2e_files()
+    files = unit_files() if kind == "unit" else browser_files()
     table = load_table(kind)
     for n, names in enumerate(assign(files, count, kind, table), 1):
         seconds = sum(table.get(name, 0.0) for name in names)
@@ -338,11 +357,10 @@ def main(argv: list[str] | None = None) -> int:
     unit = sub.add_parser("unit", help="prepare the selected partition for fast_test")
     unit.add_argument("--shard", type=parse_shard, required=True)
     unit.add_argument("--out", type=Path, required=True)
-    run = sub.add_parser("e2e", help="run this shard of the browser files named")
+    run = sub.add_parser("e2e", help="run this shard of the browser files")
     run.add_argument("--shard", type=parse_shard, required=True)
     run.add_argument("--durations-json", type=Path, default=None)
     run.add_argument("--planned", action="store_true")
-    run.add_argument("files", nargs="+")
     up = sub.add_parser("update", help="refresh the durations table from a CI run")
     up.add_argument("run_id", type=int)
     listing = sub.add_parser("show", help="the balance the table gives")
@@ -354,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "unit":
         return prepare_unit(args.shard, args.out)
     if args.command == "e2e":
-        return run_e2e(args.shard, args.files, args.durations_json, planned=args.planned)
+        return run_e2e(args.shard, browser_files(), args.durations_json, planned=args.planned)
     if args.command == "update":
         return update(args.run_id)
     return show(args.count, args.kind)

@@ -1044,7 +1044,10 @@ def workflow_tests() -> dict[str, set[str]]:
     """Read the literal job inventories before installing dependencies.
 
     test_ci_shards compares this small reader to the parsed YAML run steps.
+    The browser shards name no file there: ci_shards says what they run.
     """
+    import ci_shards
+
     jobs: dict[str, set[str]] = {}
     job = ""
     for line in (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8").splitlines():
@@ -1054,6 +1057,7 @@ def workflow_tests() -> dict[str, set[str]]:
             jobs[job] = set()
         elif job:
             jobs[job].update(re.findall(r"\btests/(?:e2e/)?test_\w+\.py\b", line.partition("#")[0]))
+    jobs["playwright-smoke"] = set(ci_shards.browser_files())
     return jobs
 
 

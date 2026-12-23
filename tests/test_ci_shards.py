@@ -111,12 +111,35 @@ def test_every_browser_file_runs_in_exactly_one_shard():
     named = browser_files_by_job(_jobs())
     expected = _git_listed("tests/e2e/test_*.py")
     assert len(expected) > 80, len(expected)
-    assert set(named) == {"playwright-smoke", "unified-turn-lifecycle"}, sorted(named)
-    assert partition_problems([named["playwright-smoke"], named["unified-turn-lifecycle"]], expected) == []
+    # Only the unified turn job names its files, once each. The shards' come from the folder.
+    assert set(named) == {"unified-turn-lifecycle"}, sorted(named)
+    assert sorted(named["unified-turn-lifecycle"]) == sorted(ci_shards.LIFECYCLE)
+    smoke = ci_shards.browser_files()
+    assert partition_problems([smoke, named["unified-turn-lifecycle"]], expected) == []
     count = _full_count("e2e")
-    shards = ci_shards.assign(named["playwright-smoke"], count, "e2e")
-    assert partition_problems(shards, set(named["playwright-smoke"])) == []
+    shards = ci_shards.assign(smoke, count, "e2e")
+    assert partition_problems(shards, set(smoke)) == []
     assert all(shards), "a shard with no file"
+
+
+def test_a_new_browser_file_runs_by_being_there_and_a_gone_one_is_an_error(tmp_path, monkeypatch):
+    """Six runs of the audit's hundred failed because a new file was not also
+    typed into ci.yml. There is no list to forget now."""
+    for name in (*ci_shards.LIFECYCLE, "tests/e2e/test_a.py", "tests/e2e/helper.py"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).touch()
+    monkeypatch.setattr(ci_shards, "REPO", tmp_path)
+    assert ci_shards.browser_files() == ["tests/e2e/test_a.py"]
+    (tmp_path / "tests/e2e/test_written_today.py").touch()
+    assert ci_shards.browser_files() == ["tests/e2e/test_a.py", "tests/e2e/test_written_today.py"]
+    ran: list[list[str]] = []
+    monkeypatch.setattr(ci_shards.subprocess, "call", lambda cmd, cwd: ran.append(cmd) or 0)
+    assert ci_shards.main(["e2e", "--shard", "1/1"]) == 0
+    assert [word for word in ran[0] if word.startswith("tests/")] == ci_shards.browser_files()
+    # A lifecycle file renamed or removed without its step is refused, not passed over.
+    (tmp_path / min(ci_shards.LIFECYCLE)).unlink()
+    with pytest.raises(ValueError, match="do not exist"):
+        ci_shards.main(["e2e", "--shard", "1/1"])
 
 
 def test_control_a_lost_a_repeated_and_an_unknown_file_are_found():
@@ -145,17 +168,18 @@ def test_a_new_file_lands_in_one_shard_and_moves_no_other(kind):
 def test_the_browser_runner_runs_its_shard_and_refuses_a_wrong_list(monkeypatch, capsys):
     ran: list[list[str]] = []
     monkeypatch.setattr(ci_shards.subprocess, "call", lambda cmd, cwd: ran.append(cmd) or 0)
-    files = sorted(_git_listed("tests/e2e/test_*.py"))
+    files = ci_shards.browser_files()
     for n in (1, 2, 3):
-        assert ci_shards.main(["e2e", "--shard", f"{n}/3", *files]) == 0
+        assert ci_shards.main(["e2e", "--shard", f"{n}/3"]) == 0
     dealt = [[word for word in cmd if word.startswith("tests/e2e/")] for cmd in ran]
     assert partition_problems(dealt, set(files)) == []
     ran.clear()
-    assert ci_shards.main(["e2e", "--shard", "1/3", *files, files[0]]) == 2
-    assert ci_shards.main(["e2e", "--shard", "1/3", *files, "tests/e2e/test_gone.py"]) == 2
+    assert ci_shards.run_e2e((1, 3), [*files, files[0]], None) == 2
+    assert ci_shards.run_e2e((1, 3), [*files, "tests/e2e/test_gone.py"], None) == 2
+    for wrong in (["--shard", "4/3"], ["--shard", "1/3", files[0]]):  # no such shard; no list by hand
+        with pytest.raises(SystemExit):
+            ci_shards.main(["e2e", *wrong])
     assert ran == []
-    with pytest.raises(SystemExit):
-        ci_shards.main(["e2e", "--shard", "4/3", *files])
 
 
 def test_a_failing_browser_shard_fails(tmp_path, monkeypatch):
@@ -174,12 +198,12 @@ def test_a_failing_browser_shard_fails(tmp_path, monkeypatch):
 
 # ── the shards' balance ──────────────────────────────────────────────────
 
-@pytest.mark.parametrize("kind,job", [("unit", "tests"), ("e2e", "playwright-smoke")])
-def test_no_shard_is_much_longer_than_the_others(kind, job):
+@pytest.mark.parametrize("kind", ["unit", "e2e"])
+def test_no_shard_is_much_longer_than_the_others(kind):
     """The slowest shard is the wait. Refresh the table when this fails:
     ``python scripts/ci_shards.py update <a green CI run's id>``."""
     table = ci_shards.load_table(kind)
-    files = ci_shards.unit_files() if kind == "unit" else browser_files_by_job(_jobs())[job]
+    files = ci_shards.unit_files() if kind == "unit" else ci_shards.browser_files()
     median = sorted(table.values())[len(table) // 2]
     count = _full_count(kind)
     loads = [sum(table.get(n, median) for n in shard) for shard in ci_shards.assign(files, count, kind)]
@@ -226,8 +250,9 @@ def aggregate_problems(jobs: dict) -> list[str]:
         own = "--shard ${{ matrix.shard }}/${{ strategy.job-total }}"
         required = (["ci_shards.py unit " + own, "selection=(" + own, '--files-from "$files"',
                      'fast_test.py "${selection[@]}"'] if kind == "unit"
-                    else ["ci_shards.py e2e --planned " + own, '"${files[@]}"'])
-        if len(command) != 1 or not all(word in command[0] for word in required):
+                    else ["ci_shards.py e2e --planned " + own])
+        if (len(command) != 1 or not all(word in command[0] for word in required)
+                or kind == "e2e" and "||" in command[0]):
             problems.append(f"{shards!r} does not run its own shard of all of them")
     return problems
 
@@ -252,6 +277,8 @@ def test_the_aggregates_keep_the_required_names_and_need_every_shard():
     ("WANTED: ${{ fromJSON(needs.plan.outputs.selection || '{}').jobs.playwright-smoke }}", "WANTED: false"),
     (".unit_shards }}", ".e2e_shards }}"),
     ("e2e --planned", "e2e"),
+    ('--durations-json "$RUNNER_TEMP/test-durations.json"\n        env:\n',
+     '--durations-json "$RUNNER_TEMP/test-durations.json" || true\n        env:\n'),
     ('--files-from "$files"', '--files-from wrong'),
     ("--shard ${{ matrix.shard }}/${{ strategy.job-total }}", "--shard ${{ matrix.shard }}/5"),
     ("    name: Tests, shard ${{ matrix.shard }}\n", "    name: Tests\n"),
@@ -520,7 +547,7 @@ def test_the_label_is_read_from_the_pull_request_as_it_is_now(monkeypatch):
 
 def test_published_plan_runs_exact_partitions_and_empty_browser(monkeypatch, tmp_path):
     chosen = sorted(prepush.MANDATORY)
-    smoke = browser_files_by_job(_jobs())["playwright-smoke"]
+    smoke = ci_shards.browser_files()
     plan = {"unit": chosen, "e2e": sorted(smoke[:8]), "sha": "commit"}
     monkeypatch.setenv("GITHUB_SHA", "commit")
 
@@ -539,14 +566,14 @@ def test_published_plan_runs_exact_partitions_and_empty_browser(monkeypatch, tmp
     ran = []
     monkeypatch.setattr(ci_shards.subprocess, "call", lambda cmd, cwd: ran.append(cmd) or 1)
     for n in plan["e2e_shards"]:
-        assert ci_shards.main(["e2e", "--planned", "--shard", f"{n}/{len(plan['e2e_shards'])}", *smoke]) == 1
+        assert ci_shards.main(["e2e", "--planned", "--shard", f"{n}/{len(plan['e2e_shards'])}"]) == 1
     assert partition_problems([[n for n in cmd if n in smoke] for cmd in ran], set(smoke[:8])) == []
     ran.clear()
     plan["e2e"] = []
     publish()
     assert plan["e2e_shards"] == []  # no shard, and ci.yml does not start the job
     with pytest.raises(ValueError, match="count"):
-        ci_shards.main(["e2e", "--planned", "--shard", "1/1", *smoke])
+        ci_shards.main(["e2e", "--planned", "--shard", "1/1"])
     assert not ran
     for wrong in ([smoke[0], smoke[0]], ["tests/e2e/test_gone.py"]):
         plan["e2e"] = wrong
@@ -588,7 +615,8 @@ def test_every_specialist_tracks_its_inputs_and_rejects_unrelated_changes():
                       ("pgvector", "tests/test_memory_benchmark_pg.py"),
                       ("second-lock-pgvector", "tests/test_pg_row_security.py")):
         assert prepush.specialists([name], [name], inputs)[job]
-    assert inputs["playwright-smoke"] == set(browser_files_by_job(jobs)["playwright-smoke"])
+    assert inputs["playwright-smoke"] == set(ci_shards.browser_files())
+    assert inputs["unified-turn-lifecycle"] >= ci_shards.LIFECYCLE
 
 
 def test_merge_group_runs_every_shard_and_specialist():
