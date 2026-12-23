@@ -36,6 +36,11 @@ throwaway Postgres first (docker run --rm -p 127.0.0.1:55432:5432 postgres:18;
 ``pgvector/pgvector:pg18`` for the pgvector marker) and see it pass. A
 SQLite-shaped assertion that cannot hold on Postgres is not a Postgres
 failure, and a job that is red on day one gets ignored.
+
+CI's plan step imports this file before anything is installed: at module
+level, and in what ``scripts/prepush.py`` calls, only the standard library
+(``tests/test_bare_interpreter_steps.py``). What needs pytest is the plugin
+``scripts/postgres_suite_part.py``.
 """
 
 from __future__ import annotations
@@ -54,8 +59,6 @@ import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = "postgres"
@@ -126,7 +129,8 @@ AFTER_SPLIT: tuple[str, ...] = (
     "tests/test_pg_second_lock_faults.py",
     "tests/test_pg_space_pool.py",
 )
-_PART_ENV = "KAZMA_PG_SUITE_PART"
+#: What tells a process which part it is (read by ``postgres_suite_part``).
+PART_ENV = "KAZMA_PG_SUITE_PART"
 
 # Rounded seconds from the armed run of #314, job 157747507321.
 # The fifteen longest cells dominate the wall time. Distribute the rest
@@ -138,8 +142,6 @@ CELL_SECONDS = {
     "restore_empty-looks": 154, "restore_replace-data": 217, "restore-data": 191,
     "restore_replace-looks": 174, "restore_empty-streams": 166, "restore-looks": 149,
 }
-_executed: list[str] = []
-_seconds: dict[str, float] = {}
 
 
 def partition(names: list[str], count: int, weights: dict[str, int]) -> list[list[str]]:
@@ -150,37 +152,6 @@ def partition(names: list[str], count: int, weights: dict[str, int]) -> list[lis
         parts[i].append(name)
         totals[i] += weights.get(name, 12)
     return parts
-
-
-def pytest_runtest_logreport(report: Any) -> None:
-    if report.when == "call" and not report.skipped and not hasattr(report, "wasxfail"):
-        _executed.append(report.nodeid)
-        _seconds[report.nodeid] = round(report.duration, 2)
-
-
-def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
-    told = os.environ.get(_PART_ENV)
-    if told and (path := Path(json.loads(told)["record"])).is_file():
-        record = json.loads(path.read_text(encoding="utf-8"))
-        record.update(executed=_executed, seconds=_seconds)
-        path.write_text(json.dumps(record), encoding="utf-8")
-
-
-@pytest.hookimpl(trylast=True)  # after ``-m`` has chosen
-def pytest_collection_modifyitems(config: Any, items: list) -> None:
-    """In a split file's process (``-p postgres_suite``): keep this part's
-    tests, dealt in turn, and record what was dealt for :func:`split_problems`."""
-    told = os.environ.get(_PART_ENV)
-    if not told:
-        return
-    part = json.loads(told)
-    names = [item.nodeid for item in items]
-    weights = {n: CELL_SECONDS.get(n.rpartition("[")[2].removesuffix("]"), 12) for n in names}
-    selected = set(partition(names, part["of"], weights)[part["index"]])
-    mine = [item for item in items if item.nodeid in selected]
-    Path(part["record"]).write_text(json.dumps({"all": names, "mine": [item.nodeid for item in mine]}), encoding="utf-8")
-    config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in selected])
-    items[:] = mine
 
 
 def split_problems(name: str, records: list[dict | None]) -> list[str]:
@@ -227,11 +198,11 @@ def _run_part(name: str, index: int, of: int, marker: str, tmp: Path) -> tuple[i
     record, log = tmp / f"{stem}.json", tmp / f"{stem}.log"
     with _own_database() as database, log.open("wb") as out:
         env = {**os.environ, **database,
-               _PART_ENV: json.dumps({"index": index, "of": of, "record": str(record)}),
+               PART_ENV: json.dumps({"index": index, "of": of, "record": str(record)}),
                "PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT / "scripts"), os.environ.get("PYTHONPATH")]))}
         code = subprocess.call(
             [sys.executable, "-P", "-m", "pytest", "-q", f"--timeout={SPLIT_TIMEOUT}", "-m", marker, "-rs",
-             "--durations=5", "-p", "postgres_suite", name],
+             "--durations=5", "-p", "postgres_suite_part", name],
             cwd=str(ROOT), env=env, stdout=out, stderr=subprocess.STDOUT)
     print(f"[postgres-suite] {name}, part {index + 1} of {of}: exit {code}\n"
           + log.read_text(encoding="utf-8", errors="replace"), flush=True)
