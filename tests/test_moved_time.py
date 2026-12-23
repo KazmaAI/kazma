@@ -25,11 +25,12 @@ async def test_a_wait_costs_its_own_time_exactly() -> None:
 @in_moved_time
 async def test_work_between_two_waits_costs_nothing() -> None:
     """Control: a runner's pause, the thing a real clock would have counted."""
-    began = now()
-    time.sleep(0.2)
+    began, real = now(), time.monotonic()
+    asyncio.get_running_loop().call_soon(time.sleep, 0.2)  # the loop's own thread stands still, waiting for nothing
     for _ in range(100):
         await asyncio.sleep(0)
     assert now() == pytest.approx(began, abs=1e-9)
+    assert time.monotonic() - real >= 0.19
 
 
 @in_moved_time
