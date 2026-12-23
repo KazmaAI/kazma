@@ -200,6 +200,7 @@ def _assert_buttons(page, root: str, lang: str, buttons) -> None:
         }""",
         root,
     )
+    assert ratios, f"{root} has no action to measure"
     for item in ratios:
         assert item["ratio"] >= 4.5, item
 

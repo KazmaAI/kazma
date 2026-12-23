@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
 from collections.abc import Iterator
 from typing import Any
 from unittest import mock
@@ -35,6 +34,8 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     api_client,
     unified_turn_server,
 )
+
+from tests.e2e._waits import eventually, keeps  # noqa: E402
 
 FIRST, SECOND = "Kuwait City is the capital.", "The note is written."
 
@@ -83,19 +84,25 @@ _LAST = """() => {
     cls: (last.querySelector('.turn-header') || {}).className || '',
     live: last.querySelectorAll('.hitl-approval-card button:not([disabled])').length,
     running: last.querySelectorAll('.is-running, .state-running, .is-animated').length,
+    spinning: [...last.querySelectorAll('.is-running, .state-running, .is-animated')].map((e) => e.outerHTML.slice(0, 300)),
   };
 }"""
 
 
 def _until(pg: Any, what: str, ready: Any, timeout: float = 60.0) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout
-    seen: dict[str, Any] = {}
-    while time.monotonic() < deadline:
-        seen = pg.evaluate(_LAST)
-        if ready(seen):
-            return seen
-        pg.wait_for_timeout(100)
-    raise AssertionError(f"{what}: the last turn reads {seen}\nthe page's log:\n" + "\n".join(_LOG[-40:]))
+    try:
+        return eventually(pg, _last, ready, what, timeout=timeout * 1000)
+    except AssertionError as exc:
+        raise AssertionError(f"{exc}\nthe page's log:\n" + "\n".join(_LOG[-40:])) from None
+
+
+def _last(pg: Any) -> dict[str, Any]:
+    return pg.evaluate(_LAST)
+
+
+def _stays_stopped(pg: Any) -> None:
+    """Through the page's own 6 s status read, which must not undo it."""
+    keeps(pg, _last, lambda seen: "Stopped" in seen["header"], "the stopped turn did not stay stopped", for_ms=7000)
 
 
 def _paused_second_turn(pg: Any) -> dict[str, Any]:
@@ -215,15 +222,11 @@ class LaterTurnCases:
             stopped = _until(page, "the stopped turn settles without a reload",
                              lambda s: "Stopped" in s["header"] and s["running"] == 0, 20)
             assert FIRST not in stopped["text"] and "thinking" not in stopped["text"].lower(), stopped["text"]
-            page.wait_for_timeout(7000)  # the stimulus: the page's own 6 s status read must not undo it
-            assert "Stopped" in page.evaluate(_LAST)["header"], page.evaluate(_LAST)
+            _stays_stopped(page)
 
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline:
-                stored = _stored_last(harness, page)
-                if not stored.get("open") and not stored.get("pending"):
-                    break
-                time.sleep(0.2)
+            stored = eventually(page, lambda pg: _stored_last(harness, pg),
+                                lambda row: not row.get("open") and not row.get("pending"),
+                                "the stopped turn was never closed in the store", timeout=15000)
             assert FIRST not in str(stored.get("content") or ""), stored
             page.reload(wait_until="domcontentloaded")
             again = _until(page, "the stopped turn after a reload", lambda s: s["count"] == 2 and s["running"] == 0)
@@ -237,8 +240,7 @@ class LaterTurnCases:
         stopped = _until(page, "the stopped turn settles without a reload",
                          lambda s: "Stopped" in s["header"] and s["live"] == 0, 20)
         assert FIRST not in stopped["text"], stopped["text"]
-        page.wait_for_timeout(7000)  # the stimulus: the page's own 6 s status read must not undo it
-        assert "Stopped" in page.evaluate(_LAST)["header"], page.evaluate(_LAST)
+        _stays_stopped(page)
         page.reload(wait_until="domcontentloaded")
         again = _until(page, "the stopped turn after a reload", lambda s: s["count"] == 2)
         assert "Stopped" in again["header"] and again["live"] == 0, again

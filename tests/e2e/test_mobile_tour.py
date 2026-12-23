@@ -70,7 +70,7 @@ def test_mobile_tour(lang: str, theme: str) -> None:
                     requests.clear()
                     _visit(page, path, mobile, theme)
                     assert requests == [urlsplit(path).path], requests
-                    if path == "/chat" and mobile:
+                    if path == "/chat" and mobile:  # read at once: "/chat" is the first of the paths by hand
                         page.locator(".hamburger-btn").click()
                         page.locator('.shell-views [x-ref="chats"]').click()
                         page.wait_for_function("() => document.querySelector('.chat-sidebar.mobile-open')")

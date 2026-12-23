@@ -14,9 +14,13 @@ it once, and the card shows no step running under the finished turn.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 
@@ -201,8 +205,40 @@ def _contrast(page) -> list[dict]:
 
 
 def _assert_contrast(page) -> None:
-    for item in _contrast(page):
+    for item in eventually(page, _contrast):
         assert item["ratio"] >= 4.5, item
+
+
+@contextmanager
+def _held_once_planned() -> Iterator[None]:
+    """The model does not answer the plan's result before this ends: the plan
+    stands with its first step running for as long as the test looks."""
+    from kazma_core.llm_provider import LLMProvider
+
+    inner, looked = LLMProvider.chat_stream, threading.Event()
+
+    async def chat_stream(self, messages, *a, **kw):
+        if str((messages or [{}])[-1].get("role") or "").lower() == "tool":
+            await asyncio.to_thread(looked.wait, 120)
+        async for delta in inner(self, messages, *a, **kw):
+            yield delta
+
+    with mock.patch.object(LLMProvider, "chat_stream", chat_stream):
+        try:
+            yield
+        finally:
+            looked.set()
+
+
+def _assert_first_step_runs(page, lang: str) -> None:
+    """The first step runs and says so, in the page's language; the second waits."""
+    running = page.locator(".task-plan-step[data-status='running']")
+    expect(running).to_have_count(1, timeout=60000)
+    expect(running).to_contain_text(_TITLE[lang])
+    expect(running.locator(".task-plan-status")).to_have_text(_STATUS[lang])
+    expect(running.locator(".task-plan-status")).to_have_attribute("class", containing("tone-accent"))
+    expect(running.locator(".task-plan-mark")).to_have_attribute("data-mark", "running")
+    expect(page.locator(".task-plan-step").filter(has_text=_SECOND[lang])).to_have_attribute("data-status", "pending")
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
@@ -215,27 +251,15 @@ def test_the_plan_card_shows_each_step(harness: Harness, lang: str) -> None:
         browser, page = _open(p, harness, lang)
         try:
             prompt = "what day is it?" if lang == "en" else "ما اليوم؟ عربي"
-            _send(page, prompt)
-            page.wait_for_function(
-                """(title) => {
-                  const card = document.querySelector('.task-plan-card');
-                  return !!card && (card.textContent || '').indexOf(title) >= 0;
-                }""",
-                arg=_TITLE[lang],
-                timeout=60000,
-            )
-            expect(page.locator(".task-plan-mark").first).to_be_attached()
-            # Read in one step: a step seen running may be done at the next read.
-            running = page.locator(".task-plan-step[data-status='running'] .task-plan-status").evaluate_all(
-                "(labels) => labels.map((label) => [label.textContent, label.className])")
-            for word, tone in running:
-                assert word == _STATUS[lang] and "tone-accent" in tone, running
-            expect(page.locator(".task-plan-card bdi").first).to_be_attached()
-            for theme in _THEMES:
-                _theme(page, theme)
-                page.locator(".message-assistant").last.screenshot(
-                    path=str(_SHOTS / f"{lang}-mid-{theme}.png")
-                )
+            with _held_once_planned():
+                _send(page, prompt)
+                _assert_first_step_runs(page, lang)
+                expect(page.locator(".task-plan-card bdi").first).to_be_attached()
+                for theme in _THEMES:
+                    _theme(page, theme)
+                    page.locator(".message-assistant").last.screenshot(
+                        path=str(_SHOTS / f"{lang}-mid-{theme}.png")
+                    )
             page.wait_for_function(
                 "() => { const b = document.querySelectorAll('.message-assistant');"
                 " const last = b[b.length - 1];"

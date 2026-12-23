@@ -8,7 +8,7 @@ from tests.e2e._waits import expect
 def open_pages(page) -> None:
     """Reach the arranged menu from either the chat list or a closed drawer."""
     page.wait_for_function("() => !!document.querySelector('.sidebar')?._x_dataStack")
-    if page.locator(".hamburger-btn").is_visible():
+    if page.locator(".hamburger-btn").is_visible():  # read at once: a phone opens the menu, a computer has it open
         if not page.locator(".sidebar.mobile-open").count():
             page.locator(".hamburger-btn").click()
         page.wait_for_function("""() => {

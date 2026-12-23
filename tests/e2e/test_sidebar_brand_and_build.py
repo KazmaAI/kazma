@@ -178,6 +178,7 @@ def test_logo_build_card_and_hover(harness: Harness, lang: str) -> None:
                     finder.fill(name)
                     expect(links.get_by_text(name, exact=True).first, str(name)).to_be_visible()
                 finder.fill("")
+                expect(pg.locator(".nav-group:not(.nav-group-empty)").first).to_be_visible()
                 for group in pg.locator(".nav-group:not(.nav-group-empty)").all():
                     title = group.locator(".nav-group-toggle")
                     items = group.locator(".nav-group-items")

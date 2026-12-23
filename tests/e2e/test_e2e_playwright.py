@@ -133,7 +133,7 @@ def test_web_ui_e2e_root(uvicorn_server: str) -> None:
 
             # Assert the title contains Kazma
             title = page.title()
-            assert "Kazma" in title or "كاظمه" in title or title != ""
+            assert "Kazma" in title or "كاظمه" in title
 
             # Check that the sidebar and branding text exist
             logo_text_element = page.locator(".logo-text")

@@ -51,12 +51,13 @@ def _tour(pg, base: str, seen: list[tuple[int, str]]) -> None:
         _settled(pg)
         if path == "/settings":
             tabs = pg.locator(".settings-tab:visible")
+            expect(tabs.first).to_be_visible()
             for i in range(tabs.count()):
                 button = tabs.nth(i)
                 name = button.get_attribute("data-settings-tab")
                 button.click()
                 _settled(pg)
-                if name == "x":
+                if name == "x":  # read at once: only X leaves Settings for its own page
                     pg.locator(".xr-list").wait_for()
                     expect(pg.locator("#xs-tab-settings")).to_have_attribute("aria-selected", "true")
                     pg.go_back()

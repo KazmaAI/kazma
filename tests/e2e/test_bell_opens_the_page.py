@@ -127,7 +127,7 @@ def test_a_notification_opens_its_page(kazma) -> None:  # noqa: F811
                 pg.wait_for_function("window.Alpine && Alpine.store('notifications').loaded", timeout=15000)
                 stays_hidden(pg.locator("#notifications-bell .notification-count"), "read alerts are counted again")
                 read = {a["title"]: a["read"] for a in httpx.get(f"{base}/api/alerts/recent", timeout=10).json()}
-                assert all(read.values()), read
+                assert read and all(read.values()), read
 
                 # Arabic: the rows are links, and a new alert is unread.
                 AlertDispatcher.post_banner(subsystem="System", title="RAM high", reason="r", severity="WARNING")

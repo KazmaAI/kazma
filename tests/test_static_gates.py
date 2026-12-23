@@ -3389,7 +3389,6 @@ def test_no_new_cwd_relative_data_paths():
 #: The gate exists so the number cannot GROW quietly. Deleting an entry when a
 #: file is fixed is the intended direction; adding one needs a reason.
 SLEEP_THEN_ASSERT_DEBT: dict[str, int] = {
-    "tests/e2e/test_unified_turn_browser.py": 2,
     "tests/test_audit_deep_structure_fixes.py": 5,
     "tests/test_document_operations_phase9.py": 1,
     "tests/test_gateway.py": 1,

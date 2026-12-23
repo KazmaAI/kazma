@@ -25,7 +25,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
-from tests.e2e._waits import containing, eventually, expect, stays_absent, stays_hidden  # noqa: E402
+from tests.e2e._waits import at_rest, containing, eventually, expect, stays_absent, stays_hidden  # noqa: E402
 
 pytestmark = [pytest.mark.e2e]
 
@@ -204,7 +204,7 @@ def test_the_tab_groups_say_how_they_are_laid_out(lang):
             handle = pg.locator('.col-resizer[data-col="settings-nav"]')
             for width in (1440, 1360, 1359, 1200, 1024, 821, 820, 821, 1280, 1440):
                 pg.set_viewport_size({"width": width, "height": 900})
-                pg.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))")
+                at_rest(pg)
                 assert _tab(pg) == "account"
                 expect(picker).to_have_count(0)
                 expect(handle).to_have_count(0)
@@ -221,6 +221,7 @@ def test_the_tab_groups_say_how_they_are_laid_out(lang):
                                lambda wide: wide <= pg.locator(".sidebar").bounding_box()["width"] < 420)
             # Check every permitted section with the least desktop room.
             pg.set_viewport_size({"width": 821, "height": 900})
+            expect(nav.locator("[data-settings-tab]").first).to_be_visible()
             for button in nav.locator("[data-settings-tab]").all():
                 name = button.get_attribute("data-settings-tab")
                 button.click()
