@@ -15,7 +15,7 @@
 - Add a new register to `REGISTERS`, with a planted test (`scripts/gate_scan.py`, `tests/test_gate_scan.py`).
 - Budget 1.5 CI minutes for the other near tests. Inspect `.pytest-tmp/prepush/report.json` and report every failure.
 - `--quick` is the edit loop: near tests, short files' rule checks and Ruff. It clears no push and promises no time under load (`scripts/prepush.py`).
-- Git's pre-push hook (3 s at full load) refuses every branch of a push whose commit has no passing handoff in any worktree (`verify_push` in `scripts/prepush.py`).
+- Git's pre-push hook (0.5 s, 3 s under full load) refuses every branch of a push whose commit has no passing handoff in any worktree (`verify_push` in `scripts/prepush.py`).
 - Add one `changelog.d/<slug>.md` fragment per change and never stage generated metrics. Refresh weekly, or when the owner asks, through one refresh PR (`scripts/refresh_repository.py`).
 - One submitter per PR. Collect failures with `python scripts/ci_delivery.py review NUMBER`. After two failed repairs stop for independent diagnosis and split separable changes.
 - Respect .kazma/fast_test.json CPU schedule (--cores 0 selects all). Serialize handoffs, Linux, full suites, all browsers and budgets above five minutes. `--quick` runs beside them (`scripts/prepush.py`).
