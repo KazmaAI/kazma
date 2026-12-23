@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
+import pymupdf
 import pytest
 from langgraph.types import Command
 
@@ -23,15 +24,23 @@ from tests.test_pdf_optimize import _config, worksheet
     ("ar", "صغّري حجم الملف وجهّزيه للطباعة"),
 ])
 async def test_one_card_to_return_the_real_result(gate_on, monkeypatch, tmp_path, platform, lang, goal):
+    """One approval covers the work on the file the person sent, through the
+    real tools, to the result they get back: whole, and smaller. How long the
+    worker takes is not the question, so it has the product's own limit and
+    not the 30 s of the shared stand-in config, which 28 pages with a picture
+    each reached on a busy runner (31.9 s, CI, 21 December 2026)."""
     from kazma_core import chat_files
+    from kazma_core.documents.config import DocumentConfig
     from kazma_core.documents.service import DocumentService
 
     original = tmp_path / "exam.pdf"
-    worksheet(original, pages=28 if platform == "telegram" and lang == "en" else 2)
+    pages = 28 if platform == "telegram" and lang == "en" else 2
+    worksheet(original, pages=pages, pictures=2)
+    limit = DocumentConfig(storage_root=tmp_path).worker_timeout_seconds
     incoming = Attachment(kind="file", mime="application/pdf", filename="exam.pdf", data=original.read_bytes())
     monkeypatch.setattr(attachments, "ATTACHMENT_DIR", tmp_path / "received")
     monkeypatch.setattr(tools, "DOC_DIR", tmp_path / "made")
-    monkeypatch.setattr(tools, "DocumentService", lambda: DocumentService(config=_config(tmp_path)))
+    monkeypatch.setattr(tools, "DocumentService", lambda: DocumentService(config=_config(tmp_path, worker_timeout_seconds=limit)))
     sent = []
 
     async def send(**kw):
@@ -97,6 +106,8 @@ async def test_one_card_to_return_the_real_result(gate_on, monkeypatch, tmp_path
     assert len(sent) == 1, [m.get("content", "")[:130] for m in end["messages"] if m["role"] == "tool"]
     assert sent[0] == (thread if platform == "web" else "telegram:123", Path(result_args["file_path"]).read_bytes())
     assert len(sent[0][1]) < original.stat().st_size
+    with pymupdf.open(stream=sent[0][1], filetype="pdf") as returned:
+        assert [f"Question {n + 1}" in page.get_text() for n, page in enumerate(returned)] == [True] * pages
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
