@@ -39,6 +39,17 @@ spec.loader.exec_module(deploy_live)
 _ALONE = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
 
 
+def _matches_by_name() -> bool:
+    """Whether this machine's git makes the revert as it is asked. CI's does;
+    Debian's (2.47, the local Linux check) matches files by their contents."""
+    said = subprocess.run(["git", "--version"], capture_output=True, text=True, check=True).stdout.split()[2]
+    return [int(n) for n in said.split(".")[:2]] >= [int(n) for n in deploy_live.REVERT_GIT.split(".")]
+
+
+MATCHES_BY_NAME = _matches_by_name()
+_REVERT_GIT = deploy_live.REVERT_GIT
+
+
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(repo), *_ALONE, *args], capture_output=True, text=True,
                           check=True).stdout.strip()
@@ -50,6 +61,10 @@ def repos(tmp_path, monkeypatch):
     # machine, CI on 2026-11-09), a pull into a checkout with its own commit
     # stopped at "Need to specify how to reconcile divergent branches". The
     # developer's own `pull.rebase` had hidden it.
+    if not MATCHES_BY_NAME:
+        # The deploy refuses to start on such a git (its own test); all else
+        # of it is tested there too, with no two files alike.
+        monkeypatch.setattr(deploy_live, "REVERT_GIT", "2.43")
     empty = tmp_path / "gitconfig"
     empty.write_text("", encoding="utf-8")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
@@ -468,7 +483,7 @@ def _merged_pull_request(dev: Path, name: str, *, also: str = "") -> None:
     changes app.txt in it."""
     _git(dev, "checkout", "-q", "-b", name)
     for n in (1, 2):
-        _commit(dev, f"{name}.txt", f"{n}\n", f"{name} {n}")
+        _commit(dev, f"{name}.txt", f"{n}\n" if MATCHES_BY_NAME else f"{name * 9} {n}\n", f"{name} {n}")
     if also:
         _commit(dev, "app.txt", also, f"{name} app")
     _git(dev, "checkout", "-q", "main")
@@ -613,34 +628,50 @@ def test_a_push_origin_refuses_is_not_repeated(repos, monkeypatch):
     assert len(pushes) == 1 and _git(origin, "rev-parse", "main") == last
 
 
-def test_a_git_that_cannot_revert_stops_the_deploy_before_it_starts(repos, recorded, monkeypatch, capsys):
-    """git before 2.40 knows no ``merge-tree --merge-base``: learned before
-    the pull, not once a deploy has failed. Without a revert it is not asked."""
+@pytest.mark.parametrize(("version", "good"), [
+    ("git version 2.39.5", False), ("git version 2.47.3", False), ("git version 2.49.1", False), ("", False),
+    ("git version 2.50.0", True), ("git version 2.56.1.windows.1", True), ("git version 3.0.0", True)])
+def test_a_git_that_cannot_revert_stops_the_deploy_before_it_starts(repos, recorded, monkeypatch, capsys, version, good):
+    """An older git knows not all the revert asks of it (2.47 took the option
+    and matched files by their contents all the same): learned before the
+    pull, not once a deploy has failed. Without a revert it is not asked."""
     dev, live = repos
+    monkeypatch.setattr(deploy_live, "REVERT_GIT", _REVERT_GIT)
     before = _git(live, "rev-parse", "HEAD")
     _push(dev, "v2\n")
-    assert deploy_live.revert_problem(dev) == "", "this machine's git"
     real = deploy_live.git
 
-    def old_git(repo, *args, **kwargs):
+    def that_git(repo, *args, **kwargs):
         if "merge-tree" in args:
-            raise RuntimeError("git merge-tree: error: unknown option `merge-base=HEAD'")
-        return "git version 2.39.5" if args == ("--version",) else real(repo, *args, **kwargs)
+            return ""
+        return version if args == ("--version",) else real(repo, *args, **kwargs)
 
-    monkeypatch.setattr(deploy_live, "git", old_git)
+    monkeypatch.setattr(deploy_live, "git", that_git)
+    monkeypatch.setattr(deploy_live, "wait_for_build", lambda srv, commit, timeout=900.0: "a failed check")
+    if good:
+        assert deploy_live.revert_problem(dev) == ""
+        return
     assert deploy_live.deploy(live, dev=dev) == 2
     said = capsys.readouterr().out
-    assert "git version 2.39.5 cannot make the revert a failed deploy needs: git 2.40 or later does" in said
+    assert f"{version or 'git'} cannot make the revert a failed deploy needs: git 2.50 or later does" in said
     assert "Nothing was done" in said and recorded["live"] == [] and _git(live, "rev-parse", "HEAD") == before
-    # A new enough git that fails for another reason says that reason.
-    said_by = "git version 2.56.1.windows.1"
-    monkeypatch.setattr(deploy_live, "git", lambda repo, *args, **kw: said_by if args == ("--version",)
-                        else old_git(repo, *args, **kw))
-    assert "2.56.1.windows.1 could not try the revert" in deploy_live.revert_problem(dev)
-    assert "unknown option" in deploy_live.revert_problem(dev)
-    monkeypatch.setattr(deploy_live, "wait_for_build", lambda srv, commit, timeout=900.0: "a failed check")
     assert deploy_live.deploy(live, dev=dev, revert=False, server=object()) == 1
     assert _git(live, "rev-parse", "HEAD") != before
+
+
+def test_a_new_git_that_fails_says_its_own_words(repos, monkeypatch):
+    dev, _live = repos
+    real = deploy_live.git
+
+    def broken(repo, *args, **kwargs):
+        if "merge-tree" in args:
+            raise RuntimeError("git merge-tree: fatal: bad object HEAD")
+        return real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(deploy_live, "git", broken)
+    monkeypatch.setattr(deploy_live, "REVERT_GIT", "2.0")
+    problem = deploy_live.revert_problem(dev)
+    assert "could not try the revert" in problem and "bad object HEAD" in problem
 
 
 @pytest.mark.parametrize("planted", ["the hooks folder", "a hooks path", "the configuration"])
@@ -662,6 +693,11 @@ def test_no_pre_push_hook_stops_the_deploys_own_push(repos, planted):
     if planted == "the configuration":
         _git(live, "config", "hook.gate.command", f"sh '{hook.as_posix()}'")
         _git(live, "config", "hook.gate.event", "pre-push")
+        listed = subprocess.run(["git", "-C", str(live), "hook", "list", "pre-push"], capture_output=True, text=True,
+                                check=False)
+        if "gate" not in listed.stdout:
+            assert _git(live, "push", "origin", "HEAD:refs/heads/mine") == ""
+            return  # an older git: a configuration names no hook to it, as the push shows
     with pytest.raises(subprocess.CalledProcessError) as refused:
         _git(live, "push", "origin", "HEAD:refs/heads/mine")
     assert "no verified report" in refused.value.stderr

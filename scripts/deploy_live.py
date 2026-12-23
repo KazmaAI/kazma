@@ -911,26 +911,29 @@ def deploy(live: Path, *, dev: Path = DEV, revert: bool = True, skip_turn: bool 
     return 0
 
 
-#: The first git whose ``merge-tree`` takes a merge base (March 2023).
-REVERT_GIT = "2.40"
+#: The first git that makes the revert as it is asked (June 2025): merge-tree
+#: takes a merge base since 2.40 and options since 2.43, and matched files by
+#: their contents whatever it was told until 2.50.
+REVERT_GIT = "2.50"
 REVERT_ATTEMPTS = 3
 #: Files are matched by their names. By their contents, git takes a file main
 #: gained since for a renamed one of the deploy's, and stops at a conflict
 #: that is not there, or puts one file's undoing into the other.
-_NO_GUESS = ("-c", "merge.renames=false")
+_REVERT_MERGE = ("merge-tree", "--write-tree", "-Xno-renames")
 
 
 def revert_problem(repo: Path) -> str:
     """Why this machine's git cannot make :func:`revert_on_origin`'s revert,
-    or "" when it can: the revert's own command, asked to undo nothing. Asked
-    before a deploy starts, since a failed deploy is no time to learn it."""
+    or "" when it can: its version, then the revert's own command, asked to
+    undo nothing. Asked before a deploy starts, since a failed deploy is no
+    time to learn it."""
+    said = git(repo, "--version", check=False)
+    found = [int(n) for n in "".join(c if c.isdigit() else " " for c in said).split()[:2]]
+    if found < [int(n) for n in REVERT_GIT.split(".")]:
+        return f"{said or 'git'} cannot make the revert a failed deploy needs: git {REVERT_GIT} or later does"
     try:
-        git(repo, *_NO_GUESS, "merge-tree", "--write-tree", "--merge-base=HEAD", "HEAD", "HEAD")
+        git(repo, *_REVERT_MERGE, "--merge-base=HEAD", "HEAD", "HEAD")
     except RuntimeError as exc:
-        said = git(repo, "--version", check=False) or "git"
-        found = [int(n) for n in "".join(c if c.isdigit() else " " for c in said).split()[:2]]
-        if found < [int(n) for n in REVERT_GIT.split(".")]:
-            return f"{said} cannot make the revert a failed deploy needs: git {REVERT_GIT} or later does"
         return f"{said} could not try the revert a failed deploy needs: {' '.join(str(exc).split())[-300:]}"
     return ""
 
@@ -974,7 +977,7 @@ def revert_on_origin(repo: Path, first: str, last: str) -> None:
     git(repo, "fetch", "origin")
     for left in reversed(range(REVERT_ATTEMPTS)):
         tip = git(repo, "rev-parse", "origin/main")
-        tree = git(repo, *_NO_GUESS, "merge-tree", "--write-tree", f"--merge-base={last}", tip, first).splitlines()[0]
+        tree = git(repo, *_REVERT_MERGE, f"--merge-base={last}", tip, first).splitlines()[0]
         if tree == git(repo, "rev-parse", f"{tip}^{{tree}}"):
             say("   main no longer holds what was deployed: nothing to revert there")
             return
