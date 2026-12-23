@@ -5,7 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    # Not `labeled`: any label would cancel the run in progress and start
+    # another. The plan reads the current labels (`full-ci`) from GitHub.
+    types: [opened, synchronize, reopened]
   # Test the combined commit with the full plan, like every non-PR event.
   merge_group:
     types: [checks_requested]
@@ -30,8 +32,9 @@ env:
 jobs:
   sonar-merge:
     name: SonarCloud has no new issues
-    # A skipped ancestor also skips deep jobs on main, even after a
-    # successful always() plan. Scope the PR analysis at the step level.
+    # Runs beside the deep stage, and `Tests` reads its result: a red or
+    # missing analysis still blocks a merge. It is active on every event, so
+    # its analysis is scoped at the step level, never by a job condition.
     runs-on: ubuntu-latest
     timeout-minutes: 22
     permissions:
@@ -57,11 +60,22 @@ jobs:
   # Shared with prepush --list. No project install or browser needed here.
   plan:
     name: Select affected tests
-    # Collect every result, including cancellation. A blocked plan fails all
-    # three required aggregates before any deep runner is allocated.
-    needs: [compile-check, fresh-imports, lint, shipped-install, js-check, security, readme-metrics, sonar-merge]
-    if: always()
+    # Waits only for the four checks that end within a minute
+    # (ci_delivery.FAST). A blocked plan fails all three required aggregates
+    # before any deep runner is allocated. The slower early jobs
+    # (ci_delivery.BESIDE) run beside the deep stage: waiting for them held
+    # every deep job back 4 to 7 minutes, and none of 24 failed runs had failed
+    # in an early job alone. Each still blocks a merge by itself or in `Tests`.
+    # A red check must still reach the gate, so success() is not the
+    # condition. A cancelled run starts no plan: its summaries fail without
+    # one, and they alone keep always(), because GitHub counts a required
+    # check that was skipped as passed.
+    needs: [compile-check, lint, js-check, shipped-install]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read  # did the merge queue already test this commit?
     outputs:
       selection: ${{ steps.select.outputs.selection }}
     steps:
@@ -72,11 +86,18 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: Require all submission checks
+      - name: Require the sub-minute checks
         env:
           CHECKS: ${{ toJSON(needs) }}
         run: python scripts/ci_delivery.py gate
       - id: select
+        # Asks GitHub for the labels a pull request has now. On a push to
+        # main, one successful merge-queue run of this workflow on exactly
+        # this commit replaces the deep stage (ci_delivery.queue_evidence).
+        # Any doubt runs the full plan.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: python scripts/ci_shards.py plan
 
   compile-check:
@@ -180,6 +201,15 @@ jobs:
           "$RUNNER_TEMP/wheel-venv/bin/python" -c "import kazma_core, kazma_gateway, kazma_ui, kazma_cli, kazma_tui, kazma_skills; print('wheel imports ok')"
           "$RUNNER_TEMP/wheel-venv/bin/kazma" --help
 
+  # Every deep job below needs `plan` and carries one whole condition:
+  # `!cancelled()`, the plan's own success, and the plan's answer for that job.
+  # Without a status function GitHub adds success() over EVERY ancestor, and an
+  # early job skipped on pushes once skipped all of main's tests that way
+  # (2026-12-22). GitHub reads the condition before it expands the matrix, so
+  # a job the plan leaves out never evaluates its shards.
+  # tests/test_ci_delivery.py fails a job without the condition, and traces
+  # every event and outcome to the three required summaries.
+
   # The full suite in shards (2026-11-25): on one 4-core runner it took 52 to
   # 82 minutes, and a small change paid it on every push. Which file runs in
   # which shard is scripts/ci_shards.py's answer (a committed table of
@@ -188,6 +218,7 @@ jobs:
   # protection requires `Tests`, the job after this one.
   tests:
     needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['tests'] }}
     env:
       CI_SELECTION: ${{ needs.plan.outputs.selection }}
     name: Tests, shard ${{ matrix.shard }}
@@ -300,8 +331,9 @@ jobs:
         # (native lib), killing the run with no results. The chunked runner
         # executes file-chunks as independent serial pytest processes,
         # retries crashed chunks per-file, and still gates on every failure.
-        # No --chunk-timeout: the runner's own budget scales with the files
-        # (10 s each). A fixed 1500 s was below what ~400 files need on this
+        # No --chunk-timeout: the runner's own budget is three times what the
+        # files were measured to take (10 s for one not measured yet), and at
+        # least 900 s. A fixed 1500 s was below what ~400 files need on this
         # runner: every chunk of every run in November 2026 ran out of time
         # and was re-run whole as pieces, and the job took 60-75 minutes.
         # A hung test is pytest-timeout's (--timeout=120), not this budget's.
@@ -367,6 +399,17 @@ jobs:
           path: ${{ runner.temp }}/test-durations.json
           if-no-files-found: ignore
           retention-days: 14
+      - name: Upload what had to run again
+        # scripts/fast_test.py writes it only when a process died or a test
+        # passed on a second run. `ci_delivery.py review` reports it: a green
+        # shard that needed a retry is not a clean one.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-recoveries-unit-${{ matrix.shard }}
+          path: ${{ runner.temp }}/test-recoveries.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   readme-metrics:
     # A step of the Tests job until it became shards; `Tests` needs it.
@@ -404,31 +447,38 @@ jobs:
 
   tests-passed:
     # The check branch protection requires, by the name it always had. It
-    # runs whatever happened before it, and passes only when every shard and
-    # the README gate succeeded: failed, cancelled or skipped is not success.
+    # runs whatever happened before it, and passes only when the shards, the
+    # README gate and the Sonar analysis succeeded. Shards may be skipped only
+    # when the plan itself left them out. The ruleset requires neither of the last two by
+    # name, so this job is what makes them block a merge.
     name: Tests
-    needs: [plan, tests, readme-metrics]
+    needs: [plan, tests, readme-metrics, sonar-merge]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every shard passed (GATE)
+      - name: Every shard passed, or the plan needs none (GATE)
         env:
           SUMMARY: ${{ fromJSON(needs.plan.outputs.selection || '{}').reason }}
-          EMPTY: ${{ fromJSON(needs.plan.outputs.selection || '{}').unit_empty }}
+          WANTED: ${{ fromJSON(needs.plan.outputs.selection || '{}').jobs.tests }}
+          PLAN: ${{ needs.plan.result }}
+          RESULT: ${{ needs.tests.result }}
+          README: ${{ needs.readme-metrics.result }}
+          SONAR: ${{ needs.sonar-merge.result }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "Plan: $SUMMARY"
-          if [ "$EMPTY" = true ]; then echo "No affected unit files"; fi
-          echo "results: $RESULTS"
-          [ -n "$RESULTS" ] || exit 1
-          for result in $RESULTS; do
-            [ "$result" = "success" ] || { echo "::error::a shard ended '$result'"; exit 1; }
-          done
+          echo "wanted: $WANTED; results: $RESULTS"
+          [ "$PLAN" = success ] || { echo "::error::the plan ended '$PLAN'"; exit 1; }
+          # The one skip that passes is the plan's own "false".
+          if [ "$WANTED" = false ]; then expected=skipped; else expected=success; fi
+          [ "$RESULT" = "$expected" ] || { echo "::error::the shards ended '$RESULT', not '$expected'"; exit 1; }
+          [ "$README" = success ] || { echo "::error::README metrics ended '$README'"; exit 1; }
+          [ "$SONAR" = success ] || { echo "::error::SonarCloud has no new issues ended '$SONAR'"; exit 1; }
 
   document-worker-container:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['document-worker-container']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['document-worker-container'] }}
     name: Document worker container profile (real Docker)
     runs-on: ubuntu-latest
     # KAZMA_DOCUMENT_WORKER_ISOLATION=container: untrusted documents run in
@@ -480,7 +530,7 @@ jobs:
 
   postgres:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['postgres']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['postgres'] }}
     # Each pair gets a fresh service. The document workers never share
     # server-wide roles with store tests. The aggregate requires all four.
     name: Postgres, ${{ matrix.lock }}, ${{ matrix.lane }}
@@ -629,7 +679,7 @@ jobs:
 
   second-lock-pgvector:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['second-lock-pgvector']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['second-lock-pgvector'] }}
     name: Tests (second lock on pgvector)
     runs-on: ubuntu-latest
     # Spaces' second lock (S4-01 step 6, the sixth review): its arming and
@@ -681,7 +731,7 @@ jobs:
 
   pgvector:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['pgvector']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['pgvector'] }}
     name: Tests (pgvector)
     runs-on: ubuntu-latest
     # The second Postgres service (benchmark audit R7, the owner's decision
@@ -726,7 +776,7 @@ jobs:
 
   recovery-drills:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['recovery-drills']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['recovery-drills'] }}
     name: Recovery drills (real restic, a real Postgres stopped)
     runs-on: ubuntu-latest
     # Roadmap theme 2 (2026-11): every recovery the docs promise is drilled
@@ -809,6 +859,7 @@ jobs:
 
   unified-turn-lifecycle:
     needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['unified-turn-lifecycle'] }}
     name: Unified turn lifecycle (GATE)
     runs-on: ubuntu-latest
     # docs/plans/UNIFIED_TURN_BLOCK.md section 13. The suite this job runs is
@@ -943,11 +994,12 @@ jobs:
           retention-days: 14
 
   # The browser files in shards (2026-11-25; one after another they took 34
-  # minutes). The list below is every file of tests/e2e but the unified turn
-  # job's; scripts/ci_shards.py picks this shard's files from it. Branch
+  # minutes): every file of tests/e2e but the unified turn job's, which
+  # scripts/ci_shards.py names in LIFECYCLE and deals to these shards. Branch
   # protection requires `Playwright smoke`, the job after this one.
   playwright-smoke:
     needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['playwright-smoke'] }}
     env:
       CI_SELECTION: ${{ needs.plan.outputs.selection }}
     name: Playwright, shard ${{ matrix.shard }}
@@ -963,250 +1015,18 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install app
-        if: fromJSON(needs.plan.outputs.selection).e2e_empty == false
         uses: ./.github/actions/install-locked
         with:
           extras: test web
       - *ubuntu-packages
       - name: Install Playwright's Chromium
-        if: fromJSON(needs.plan.outputs.selection).e2e_empty == false
         run: python -m playwright install chromium --with-deps
       - name: This shard's browser files (GATE)
-        # scripts/fast_test.py excludes everything under tests/e2e, and this
-        # job once ran only test_smoke.py -- so test_delivery_v2_e2e.py,
-        # test_e2e_playwright.py and test_memory_playwright.py ran in NO job
-        # at all (audit 2026-09-16 F-7). Same orphaning the pyproject comment
-        # already records for kazma-core/tests. A new file goes at the end of
-        # this list; tests/test_ci_shards.py and the F-7 gate hold it.
-        run: |
-          files=(
-            # Health + composer smoke
-            tests/e2e/test_smoke.py
-            # HITL view-model (incidents 2 and 3 — GATE)
-            #   HITL_VIEW_MODEL F. fast_test.py excludes tests/e2e. This step is
-            #   the merge gate for refresh-mid-pause and refresh-after-settle.
-            #   Incidents 1 and 4 stay unclaimed (F0: create_app() supervisor
-            #   does not pause). No || true. importorskip only when Playwright
-            #   is absent, same as smoke.
-            tests/e2e/test_hitl_view_model.py
-            # A forget card's receipt, its notes and a replayed card (2026-12-03)
-            #   A stale receipt keeps the card pending (a pending and an
-            #   inflight view), a second tab draws the forms, a settled card
-            #   looks nothing up, and a replayed card whose notes cannot be
-            #   drawn is never approved -- English and Arabic.
-            tests/e2e/test_forget_card_stale_receipt.py
-            # Every page loads clean (2026-09-26)
-            #   Each page the navigation links to, in its own tab: no uncaught
-            #   error, every Alpine directive compiles, every bundled CodeMirror
-            #   mode registered. Four pages threw on every load until then (IDE,
-            #   workspace, knowledge, settings) and no test opened them.
-            tests/e2e/test_pages_load_clean.py
-            # Only a card is the card colour; the header has its line (2026-11-17)
-            #   Every page and Settings tab, desktop and phone, both themes: no
-            #   column or band in the card colour that is not a card (the chat
-            #   session list was), the header set off by a line, and on a phone
-            #   both drawers above the chat composer.
-            tests/e2e/test_chrome_is_the_page.py
-            # X Studio bilingual composer and review
-            #   X composer/review acceptance has its own isolated app fixture.
-            #   It must run here because the chunked unit suite excludes e2e.
-            #   Keep failures blocking, as with the other browser checks.
-            tests/e2e/test_x_studio_browser.py
-            # Every page reads in Arabic (2026-09-28)
-            #   Each nav page and Settings tab, and a chat turn paused at its
-            #   approval card and finished, with the Arabic cookie: no English
-            #   interface text outside translate="no". The Memory page was
-            #   almost entirely English, and the approval card's buttons were
-            #   English on every platform language.
-            tests/e2e/test_pages_read_in_arabic.py
-            # Text follows its own language, in either UI (2026-10-02)
-            #   Real turns in the Arabic and the English UI, live and reloaded:
-            #   every paragraph, quote, list item and tool output starts at its
-            #   own language's edge, and the two UIs lay each paragraph out the
-            #   same. The Arabic UI right-aligned English replies and tool output,
-            #   and a mostly English reply ran its Arabic paragraphs left to right.
-            tests/e2e/test_text_follows_its_language.py
-            # Research completion reaches the bell and its saved result (2026-10-12)
-            #   A finished research session becomes a durable bell alert in both
-            #   UIs; its link opens the SAVED result (still there after a reload,
-            #   not a toast), and Settings reads the monitor's settings. It ran in
-            #   no job from the day it was written (found 2026-10-13).
-            tests/e2e/test_acquisition_alerts.py
-            # Swarm page through a proxy that cuts long answers (2026-10-14)
-            #   Swarm audit SW-S08/SW-S09: approve answers 202, the page reads every
-            #   answer and follows the task on a resumable stream, in English and
-            #   Arabic, through a proxy that cuts a request held open (the
-            #   Cloudflare Tunnel shape the live page sits behind).
-            tests/e2e/test_swarm_through_a_cutting_proxy.py
-            # Scheduled page reads every status in Arabic (2026-10-14)
-            #   Scheduled audit SCH-S04/SCH-S08: every cron and X status the page
-            #   projects, a booked and a held X post, and the clarify card of a
-            #   real paused cancel turn, rendered in Arabic.
-            tests/e2e/test_scheduled_reads_in_arabic.py
-            # The night's pages in a browser (2026-11-14)
-            #   WhatsApp's Settings card, the problem report, Kazma as an installable
-            #   app (Chrome's own installability check), Bring your history and the
-            #   automations gallery: each reached by the sidebar, English and Arabic.
-            tests/e2e/test_whatsapp_settings_browser.py
-            tests/e2e/test_problem_report_browser.py
-            tests/e2e/test_web_app_install_browser.py
-            tests/e2e/test_history_import_browser.py
-            tests/e2e/test_automation_gallery_browser.py
-            # Time travel page restores and reads in Arabic (2026-10-14)
-            #   Time Travel audit TT-Q1: reached by the sidebar, a restore that
-            #   rewinds the chat, the restored chat, Arabic with no English, and
-            #   the error state.
-            tests/e2e/test_time_travel_page.py
-            # Swarm approval panel answers a chat card's request (2026-10-14)
-            #   Swarm audit SW-S03: the card's link opens the whole call on the
-            #   Swarm page, reached by soft navigation, in English and Arabic, and
-            #   its Approve decides the shared request as the web.
-            tests/e2e/test_swarm_approval_panel.py
-            # Knowledge page words a refused and a partial crawl (2026-10-14)
-            #   Knowledge audit KB-S05/KB-S15: a refused crawl in the page's
-            #   language through the real route; a crawl with failed pages never
-            #   titled "Done". English and Arabic, arriving by the sidebar.
-            tests/e2e/test_knowledge_outcomes_browser.py
-            # The other browser files
-            tests/e2e/test_delivery_v2_e2e.py \
-            tests/e2e/test_e2e_playwright.py \
-            tests/e2e/test_memory_playwright.py \
-            tests/e2e/test_step_detail_clamp.py \
-            tests/e2e/test_session_switch_resume.py \
-            tests/e2e/test_new_chat_button.py \
-            tests/e2e/test_chat_delete_forget.py \
-            tests/e2e/test_session_list_loading.py \
-            tests/e2e/test_documents_list_loading.py \
-            tests/e2e/test_layout_widths.py \
-            tests/e2e/test_chat_fills_the_window_browser.py \
-            tests/e2e/test_instant_reply_closes.py \
-            tests/e2e/test_dashboard_session_table.py \
-            tests/e2e/test_dashboard_tables_fit_a_phone.py \
-            tests/e2e/test_settings_restore_browser.py \
-            tests/e2e/test_soft_nav_into_chat.py \
-            tests/e2e/test_about_me_limit_arabic.py \
-            tests/e2e/test_embedder_profiles_browser.py \
-            tests/e2e/test_memory_model_setup_browser.py \
-            tests/e2e/test_memory_forget_older.py \
-            tests/e2e/test_memory_hostile_type.py \
-            tests/e2e/test_memory_changes_browser.py \
-            tests/e2e/test_about_me_suggestions_browser.py \
-            tests/e2e/test_memory_about_you_browser.py \
-            tests/e2e/test_memory_page_browser.py \
-            tests/e2e/test_memory_map_radial.py \
-            tests/e2e/test_memory_map_any_spelling_browser.py \
-            tests/e2e/test_sidebar_brand_and_build.py \
-            tests/e2e/test_nav_menu_browser.py \
-            tests/e2e/test_settings_areas_browser.py \
-            tests/e2e/test_people_page_browser.py \
-            tests/e2e/test_person_daily_limit_browser.py \
-            tests/e2e/test_feature_grants_browser.py \
-            tests/e2e/test_person_tools_browser.py \
-            tests/e2e/test_person_models_browser.py \
-            tests/e2e/test_member_own_keys_browser.py \
-            tests/e2e/test_member_settings_asks_nothing_refused.py \
-            tests/e2e/test_alpine_boolean_binding_trap.py \
-            tests/e2e/test_person_code_network_browser.py \
-            tests/e2e/test_space_move_browser.py \
-            tests/e2e/test_person_disable_browser.py \
-            tests/e2e/test_space_limits_browser.py \
-            tests/e2e/test_activity_page_browser.py \
-            tests/e2e/test_people_page_each_person_browser.py \
-            tests/e2e/test_chat_link_browser.py \
-            tests/e2e/test_chat_links_listed_browser.py \
-            tests/e2e/test_member_reminder_browser.py \
-            tests/e2e/test_chat_unlink_browser.py \
-            tests/e2e/test_sign_in_hardening_browser.py \
-            tests/e2e/test_soft_nav_page_data_first.py \
-            tests/e2e/test_soft_nav_script_fails_browser.py \
-            tests/e2e/test_research_words_on_soft_nav.py \
-            tests/e2e/test_shared_memory_notice.py \
-            tests/e2e/test_attached_text_browser.py \
-            tests/e2e/test_return_to_running_turn.py \
-            tests/e2e/test_update_notice.py \
-            tests/e2e/test_chat_small_truths_browser.py \
-            tests/e2e/test_dead_letter_problem_reaches_the_document_browser.py \
-            tests/e2e/test_service_worker_registers_browser.py \
-            tests/e2e/test_always_ask_one_time_approval.py \
-            tests/e2e/test_runs_panel.py \
-            tests/e2e/test_header_menus_on_top.py \
-            tests/e2e/test_new_chat_memory_choice.py \
-            tests/e2e/test_problems_panel.py \
-            tests/e2e/test_setup_guide_browser.py \
-            tests/e2e/test_packages_not_in_place_browser.py \
-            tests/e2e/test_advisory_without_a_fix_browser.py \
-            tests/e2e/test_provider_settings_browser.py \
-            tests/e2e/test_provider_setup_browser.py \
-            tests/e2e/test_bell_opens_the_page.py \
-            tests/e2e/test_soft_nav_icons.py \
-            tests/e2e/test_settings_alerts_browser.py \
-            tests/e2e/test_backup_folder_browser.py \
-            tests/e2e/test_backup_encrypted_cloud_browser.py \
-            tests/e2e/test_github_sign_in_same_tab.py \
-            tests/e2e/test_x_api_settings_browser.py \
-            tests/e2e/test_livekit_client_and_policy.py \
-            tests/e2e/test_two_tabs_two_spaces.py \
-            tests/e2e/test_remembered_space_browser.py \
-            tests/e2e/test_member_pages_browser.py \
-            tests/e2e/test_member_rehearsal_browser.py \
-            tests/e2e/test_shared_spaces_browser.py \
-            tests/e2e/test_space_membership_browser.py \
-            tests/e2e/test_document_moves_browser.py \
-            tests/e2e/test_chat_moves_browser.py \
-            tests/e2e/test_file_moves_browser.py \
-            tests/e2e/test_approval_card_reaches_the_asker.py \
-            tests/e2e/test_memory_summary_dates.py \
-            tests/e2e/test_reply_rate_browser.py \
-            tests/e2e/test_thinking_block_browser.py \
-            tests/e2e/test_resizable_columns_browser.py \
-            tests/e2e/test_settings_groups_and_sessions_browser.py \
-            tests/e2e/test_person_colours_browser.py \
-            tests/e2e/test_account_language_browser.py \
-            tests/e2e/test_mobile_tour.py \
-            tests/e2e/test_header_order_browser.py \
-            tests/e2e/test_x_informative_settings_browser.py \
-            # A stepped turn's narration stays in the progress panel (2026-12-08)
-            #   From the first tool call the answer region never holds narration;
-            #   each narration stays in the panel; a plain reply still streams
-            #   in the answer; a planted Thinking remount fails the mount count.
-            #   English and Arabic, reached by the sidebar.
-            tests/e2e/test_steady_turn_steps_browser.py \
-            # The runtime plan card (2026-12-08): steps, status, each title's
-            # own direction; English and Arabic; no card when the runtime is off.
-            tests/e2e/test_plan_card_browser.py \
-            # The Read-only switch under the message box (2026-12-08): the
-            # accessible name is the visible label, in English and Arabic.
-            tests/e2e/test_read_only_switch_browser.py \
-            # The turn flow (2026-12-09): narration, tool, narration, tool,
-            # answer. Shown text never shrinks or changes container.
-            # English and Arabic. A planted fold and a planted overlap fail.
-            tests/e2e/test_turn_flow_browser.py \
-            # The message action chips (2026-12-09): icon, colour and name
-            # on both bubbles, English and Arabic, light and dark. The
-            # reaction pair survives a reload. Copy shows a check. Read
-            # aloud fills while it is speaking.
-            tests/e2e/test_message_actions_browser.py \
-            # The owner's UI notes (2026-12-11), English and Arabic, reached
-            # by the sidebar: Show more under "Memory used" opens and folds;
-            # "Arrange menu" has the accent at rest; memory lines keep the
-            # page's direction; one search and one New Chat.
-            tests/e2e/test_memory_row_browser.py \
-            tests/e2e/test_nav_arrange_accent_browser.py \
-            tests/e2e/test_one_search_browser.py \
-            # A person's bubble, layout A: the avatar at its foot, the time
-            # under it, the buttons on hover, the full date on the time.
-            tests/e2e/test_bubble_layout_browser.py \
-            # Long-task steps, option B: each tool folds under its plan step.
-            tests/e2e/test_plan_outline_browser.py \
-            # The model picker grouped by provider, and this chat's effort.
-            tests/e2e/test_model_picker_browser.py \
-            # A person's profile photo: My account, the header, their messages.
-            tests/e2e/test_person_photo_browser.py
-            tests/e2e/test_x_agent_browser.py
-            tests/e2e/test_x_offline_pages.py
-          )
-          python scripts/ci_shards.py e2e --planned --shard ${{ matrix.shard }}/${{ strategy.job-total }} \
-            --durations-json "$RUNNER_TEMP/test-durations.json" "${files[@]}"
+        # Every tests/e2e/test_*.py that the unified turn job does not run
+        # (ci_shards.browser_files). A new file needs no entry here.
+        run: >-
+          python scripts/ci_shards.py e2e --planned --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+          --durations-json "$RUNNER_TEMP/test-durations.json"
         env:
           KAZMA_DB_BACKEND: sqlite
           PYTHONUNBUFFERED: "1"
@@ -1227,19 +1047,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Every shard passed (GATE)
+      - name: Every shard passed, or the plan needs none (GATE)
         env:
           SUMMARY: ${{ fromJSON(needs.plan.outputs.selection || '{}').reason }}
-          EMPTY: ${{ fromJSON(needs.plan.outputs.selection || '{}').e2e_empty }}
+          WANTED: ${{ fromJSON(needs.plan.outputs.selection || '{}').jobs.playwright-smoke }}
+          PLAN: ${{ needs.plan.result }}
+          RESULT: ${{ needs.playwright-smoke.result }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "Plan: $SUMMARY"
-          if [ "$EMPTY" = true ]; then echo "No affected e2e files"; fi
-          echo "results: $RESULTS"
-          [ -n "$RESULTS" ] || exit 1
-          for result in $RESULTS; do
-            [ "$result" = "success" ] || { echo "::error::a shard ended '$result'"; exit 1; }
-          done
+          echo "wanted: $WANTED; results: $RESULTS"
+          [ "$PLAN" = success ] || { echo "::error::the plan ended '$PLAN'"; exit 1; }
+          # The one skip that passes is the plan's own "false".
+          if [ "$WANTED" = false ]; then expected=skipped; else expected=success; fi
+          [ "$RESULT" = "$expected" ] || { echo "::error::the shards ended '$RESULT', not '$expected'"; exit 1; }
 
   # Conditions run before matrix expansion. Keep each protected name
   # literal even on a skipped job, and share its steps with YAML aliases.
@@ -1251,7 +1072,7 @@ jobs:
     # must answer on its port. The drill VM found about ten fresh-install bugs
     # one at a time (2026-11-07); this finds the next one on the next push.
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['fresh-install']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['fresh-install'] }}
     name: Fresh install (ubuntu-latest)
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -1317,7 +1138,7 @@ jobs:
 
   fresh-install-windows:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['fresh-install']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['fresh-install'] }}
     name: Fresh install (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 120
@@ -1328,7 +1149,7 @@ jobs:
     # 2.6), on every push and on both systems: the newest published release
     # upgraded to a wheel built from this commit, with the versions it locks.
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['upgrade-drill']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['upgrade-drill'] }}
     name: Upgrade from the last release (ubuntu-latest)
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -1359,7 +1180,7 @@ jobs:
 
   upgrade-drill-windows:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['upgrade-drill']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['upgrade-drill'] }}
     name: Upgrade from the last release (windows-latest)
     runs-on: windows-latest
     timeout-minutes: 45
@@ -1367,7 +1188,7 @@ jobs:
 
   windows-selector-loop:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['windows-selector-loop']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['windows-selector-loop'] }}
     name: Windows selector-loop subset
     runs-on: windows-latest
     steps:
@@ -1386,7 +1207,7 @@ jobs:
 
   temporal-recovery-drill:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['temporal-recovery-drill']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['temporal-recovery-drill'] }}
     name: Temporal recovery drill
     runs-on: ubuntu-latest
     steps:
@@ -1416,7 +1237,7 @@ jobs:
 
   runtime-compatibility:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['runtime-compatibility']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['runtime-compatibility'] }}
     name: Runtime hardening (ubuntu-latest, Python 3.11)
     runs-on: ubuntu-latest
     env:
@@ -1460,7 +1281,7 @@ jobs:
 
   runtime-compatibility-ubuntu312:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['runtime-compatibility']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['runtime-compatibility'] }}
     name: Runtime hardening (ubuntu-latest, Python 3.12)
     runs-on: ubuntu-latest
     env:
@@ -1469,7 +1290,7 @@ jobs:
 
   runtime-compatibility-ubuntu313:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['runtime-compatibility']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['runtime-compatibility'] }}
     name: Runtime hardening (ubuntu-latest, Python 3.13)
     runs-on: ubuntu-latest
     env:
@@ -1478,7 +1299,7 @@ jobs:
 
   runtime-compatibility-ubuntu314:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['runtime-compatibility']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['runtime-compatibility'] }}
     name: Runtime hardening (ubuntu-latest, Python 3.14)
     runs-on: ubuntu-latest
     env:
@@ -1487,7 +1308,7 @@ jobs:
 
   runtime-compatibility-windows311:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['runtime-compatibility']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['runtime-compatibility'] }}
     name: Runtime hardening (windows-latest, Python 3.11)
     runs-on: windows-latest
     env:
@@ -1496,7 +1317,7 @@ jobs:
 
   runtime-compatibility-windows312:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['runtime-compatibility']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['runtime-compatibility'] }}
     name: Runtime hardening (windows-latest, Python 3.12)
     runs-on: windows-latest
     env:
@@ -1505,7 +1326,7 @@ jobs:
 
   runtime-compatibility-windows313:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['runtime-compatibility']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['runtime-compatibility'] }}
     name: Runtime hardening (windows-latest, Python 3.13)
     runs-on: windows-latest
     env:
@@ -1514,7 +1335,7 @@ jobs:
 
   runtime-compatibility-windows314:
     needs: [plan]
-    if: fromJSON(needs.plan.outputs.selection).jobs['runtime-compatibility']
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['runtime-compatibility'] }}
     name: Runtime hardening (windows-latest, Python 3.14)
     runs-on: windows-latest
     env:

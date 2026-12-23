@@ -1,12 +1,17 @@
-"""The submission checks run first. Only a complete success starts the deep jobs."""
+"""The sub-minute checks run first. Only their complete success starts the deep jobs."""
 from __future__ import annotations
 
+import json
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
 from scripts import ci_delivery as delivery
+from scripts import ci_shards, prepush
+from tests._ci_graph import trace
+from tests.test_branch_protection_runbook import RUNBOOK, plan_selector, runbook_check_names
 
 CI = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
 
@@ -15,14 +20,23 @@ def jobs():
     return yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
 
 
+AGGREGATES = {"tests-passed", "playwright-smoke-passed", "postgres-passed"}
+
+
 def bypasses(graph):
-    independent = set(delivery.FAST)
-    aggregates = {"tests-passed", "playwright-smoke-passed", "postgres-passed"}
-    bad = {key for key, job in graph.items() if key not in independent | aggregates | {"plan"}
-           and (job.get("needs") != ["plan"] or "always(" in job.get("if", ""))}
+    """The jobs that break the submission contract."""
+    independent = {*delivery.FAST, *delivery.BESIDE}
+    answers = ci_shards.deep_jobs(prepush.full_plan("contract"))
+    bad = set()
+    for key in graph.keys() - independent - AGGREGATES - {"plan"}:
+        group = plan_selector(str(graph[key].get("if")))
+        if (graph[key].get("needs") != ["plan"] or group not in answers
+                or not (key == group or key.startswith(group + "-"))):
+            bad.add(key)
     plan = graph["plan"]
-    if set(plan.get("needs", [])) != independent or plan.get("if") != "always()":
+    if set(plan.get("needs", [])) != set(delivery.FAST) or plan.get("if") != "${{ !cancelled() }}":
         bad.add("plan")
+    bad.update(key for key in AGGREGATES if graph[key].get("if") != "always()" or "plan" not in graph[key]["needs"])
     if any(graph[key].get("needs") or graph[key].get("continue-on-error")
            or "if" in graph[key] for key in independent):
         bad.add("independence")
@@ -38,15 +52,254 @@ def test_every_deep_job_waits_for_the_gate_and_the_gate_runs_before_selection():
     assert not gate.get("if") and not gate.get("continue-on-error")
     assert steps.index(gate) < next(i for i, step in enumerate(steps) if step.get("id") == "select")
     graph["postgres"].pop("needs")
-    graph["plan"]["needs"].remove("sonar-merge")
+    graph["plan"]["needs"].remove("lint")
     assert bypasses(graph) == {"postgres", "plan"}
 
 
-def test_skipped_ancestor_cannot_silently_skip_the_full_push_or_schedule():
+def unblocking(graph, required):
+    """The jobs beside the deep stage whose red result would not block a merge."""
+    loose = set()
+    for key, check in delivery.BESIDE.items():
+        holder = next((k for k, job in graph.items() if job["name"] == check), None)
+        reads = holder == key or (holder in graph and key in graph[holder].get("needs", [])
+                                  and graph[holder].get("if") == "always()")
+        if check not in required or not reads:
+            loose.add(key)
+    return loose
+
+
+def test_a_slow_check_delays_no_deep_job_and_still_blocks_a_merge():
     graph = jobs()
-    assert not bypasses(graph)
-    graph["sonar-merge"]["if"] = "github.event_name == 'pull_request' || github.event_name == 'merge_group'"
-    assert "independence" in bypasses(graph)
+    required = runbook_check_names(RUNBOOK.read_text(encoding="utf-8"))
+    assert not set(delivery.FAST) & set(delivery.BESIDE)
+    assert not set(graph["plan"]["needs"]) & set(delivery.BESIDE)
+    assert unblocking(graph, required) == set()
+    # Controls: a summary that stops reading Sonar, one that may be skipped, a check off the list.
+    assert unblocking(graph, required - {"Security Scan"}) == {"security"}
+    graph["tests-passed"]["needs"].remove("sonar-merge")
+    assert unblocking(graph, required) == {"sonar-merge"}
+    graph["tests-passed"]["if"] = "success()"
+    assert unblocking(graph, required) == {"sonar-merge", "readme-metrics"}
+
+
+def test_a_job_without_the_whole_condition_or_an_early_job_with_one_is_found():
+    whole = jobs()["tests"]["if"]
+    answer = "fromJSON(needs.plan.outputs.selection).jobs['tests']"
+    for wrong in (None, answer, f"${{{{ success() && {answer} }}}}", f"${{{{ always() && {answer} }}}}",
+                  f"${{{{ !cancelled() && {answer} }}}}", f"${{{{ needs.plan.result == 'success' && {answer} }}}}",
+                  whole.replace("&& from", "|| from"), whole.replace("'tests'", "'unknown'"),
+                  whole.replace("'tests'", "'postgres'")):
+        graph = jobs()
+        graph["tests"]["if"] = wrong
+        assert bypasses(graph) == {"tests"}, wrong
+    for early in (*delivery.FAST, *delivery.BESIDE):
+        graph = jobs()
+        graph[early]["if"] = "github.event_name == 'pull_request' || github.event_name == 'merge_group'"
+        assert bypasses(graph) == {"independence"}, early
+
+
+def test_every_answer_of_the_plan_starts_a_job():
+    groups = {plan_selector(str(job.get("if"))) for job in jobs().values()} - {None}
+    assert groups == set(ci_shards.deep_jobs(prepush.full_plan("contract")))
+
+
+# ── every event and outcome, through to the required checks ──────────────
+
+EVENTS = ("pull_request", "merge_group", "push", "schedule")
+SUMMARIES = ("tests-passed", "playwright-smoke-passed", "postgres-passed")
+SHA = "a" * 40
+
+
+@pytest.fixture
+def published(monkeypatch, tmp_path):
+    """The selection the real plan step publishes for an event."""
+    monkeypatch.setitem(sys.modules, "prepush", prepush)
+    monkeypatch.setitem(sys.modules, "ci_delivery", delivery)
+    monkeypatch.setattr(delivery, "api", lambda path: {"total_count": 0, "workflow_runs": []})
+
+    def publish(event, plan=None, attempt="1"):
+        if plan is not None:
+            monkeypatch.setattr(ci_shards, "event_plan", lambda *_: json.loads(json.dumps(plan)))
+        payload, output = tmp_path / "event.json", tmp_path / "output"
+        payload.write_text("{}", encoding="utf-8")
+        output.unlink(missing_ok=True)
+        for name, value in {"GITHUB_EVENT_NAME": event, "GITHUB_EVENT_PATH": str(payload), "GITHUB_SHA": SHA,
+                            "GITHUB_REPOSITORY": "KazmaAI/kazma", "GITHUB_RUN_ATTEMPT": attempt,
+                            "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}.items():
+            monkeypatch.setenv(name, value)
+        assert ci_shards.main(["plan"]) == 0
+        return output.read_text(encoding="utf-8").removeprefix("selection=").strip()
+
+    return publish
+
+
+def selected(e2e=()):
+    """A pull request's plan: some unit files, no specialist."""
+    return {**prepush.full_plan("affected"), "unit": sorted(prepush.MANDATORY), "e2e": sorted(e2e),
+            "jobs": dict.fromkeys(prepush.SPECIALISTS, False)}
+
+
+def mergeable(graph, results):
+    """What the ruleset answers: GitHub counts a skipped required check as passed."""
+    required = runbook_check_names(RUNBOOK.read_text(encoding="utf-8"))
+    ended = {graph[key]["name"]: result for key, result in results.items()}
+    return all(ended[name] in ("success", "skipped") for name in required)
+
+
+@pytest.mark.parametrize("event", EVENTS)
+def test_a_full_plan_runs_every_job_and_each_red_one_blocks(event, published):
+    graph, selection = jobs(), published(event)
+    good = trace(graph, event, selection, gate=delivery.blockers)
+    assert set(good.values()) == {"success"} and mergeable(graph, good)
+    for key in graph.keys() - set(SUMMARIES):
+        for ended in ("failure", "cancelled"):
+            results = trace(graph, event, selection, gate=delivery.blockers, ends={key: ended})
+            assert not mergeable(graph, results), (key, ended)
+            if key in delivery.FAST or key == "plan":
+                assert {results[name] for name in SUMMARIES} == {"failure"}
+                assert results["tests"] == results["fresh-install"] == "skipped"
+            else:
+                assert results["postgres"] != "skipped"  # a slow red check withholds nothing
+
+
+def test_a_plan_that_leaves_jobs_out_passes_and_an_unplanned_skip_does_not(published):
+    graph = jobs()
+    some = published("pull_request", selected(["tests/e2e/test_smoke.py"]))
+    results = trace(graph, "pull_request", some, gate=delivery.blockers)
+    assert results["playwright-smoke"] == results["tests"] == "success"
+    assert results["postgres"] == results["fresh-install-windows"] == "skipped"
+    assert mergeable(graph, results)
+    # No affected browser file: the job does not start, and that is a pass.
+    none = published("pull_request", selected())
+    results = trace(graph, "pull_request", none, gate=delivery.blockers)
+    assert results["playwright-smoke"] == "skipped" and results["playwright-smoke-passed"] == "success"
+    assert mergeable(graph, results)
+    # The same skip when the plan wanted the job, or said nothing, is a failure.
+    for selection in (some, json.dumps({**json.loads(none), "jobs": {}})):
+        broken = trace(graph, "pull_request", selection, gate=delivery.blockers, ends={"playwright-smoke": "skipped"})
+        assert broken["playwright-smoke-passed"] == "failure" and not mergeable(graph, broken)
+
+
+@pytest.mark.parametrize("event", EVENTS)
+@pytest.mark.parametrize("during", ["compile-check", "plan", "tests"])
+def test_a_cancelled_run_never_reads_as_a_pass(event, during, published):
+    graph = jobs()
+    results = trace(graph, event, published(event), gate=delivery.blockers, cancelled_during=during)
+    assert results["compile-check"] == ("cancelled" if during == "compile-check" else "success")
+    assert results["tests"] == ("cancelled" if during == "tests" else "skipped")
+    # Only the summaries still take a runner: they may never end as skipped.
+    assert results["plan"] == {"compile-check": "skipped", "plan": "cancelled", "tests": "success"}[during]
+    assert {results[name] for name in SUMMARIES} == {"failure"}
+    assert not mergeable(graph, results)
+
+
+def queue_run(**changes):
+    own = {"full_name": "KazmaAI/kazma"}
+    return dict(id=51180076998, event="merge_group", head_sha=SHA, path=delivery.WORKFLOW, status="completed",
+                conclusion="success", run_attempt=1, repository=own, head_repository=own) | changes
+
+
+def answers(*runs, total=None):
+    return lambda path: {"total_count": len(runs) if total is None else total, "workflow_runs": list(runs)}
+
+
+def test_main_does_not_repeat_the_queues_run_of_the_same_commit(monkeypatch, published, tmp_path):
+    graph, asked = jobs(), []
+    monkeypatch.setattr(delivery, "api", lambda path: asked.append(path) or answers(queue_run(run_attempt=2))(path))
+    selection = published("push")
+    assert asked == [f"actions/workflows/ci.yml/runs?head_sha={SHA}&event=merge_group&per_page=100"]
+    link = "https://github.com/KazmaAI/kazma/actions/runs/51180076998 (attempt 2)"
+    said = (tmp_path / "summary").read_text(encoding="utf-8")
+    assert link in said and "specialists: none" in said
+    results = trace(graph, "push", selection, gate=delivery.blockers)
+    deep = {key for key in graph if plan_selector(str(graph[key].get("if")))}
+    assert len(deep) > 20 and {results[key] for key in deep} == {"skipped"}
+    assert {results[key] for key in graph.keys() - deep} == {"success"}
+    # The early jobs still run on main, and `Tests` still reads two of them.
+    for early in (*delivery.FAST, "readme-metrics", "sonar-merge"):
+        red = trace(graph, "push", selection, gate=delivery.blockers, ends={early: "failure"})
+        assert red["tests-passed"] == "failure", early
+    # Every other event, and a rerun, runs everything and does not even ask.
+    asked.clear()
+    for event, attempt in (("schedule", "1"), ("merge_group", "1"), ("push", "2")):
+        full = json.loads(published(event, attempt=attempt))
+        assert full["unit"] is None and all(full["jobs"].values()), event
+    assert not asked
+
+
+def _raises(error):
+    def api(path):
+        raise error
+    return api
+
+
+@pytest.mark.parametrize("api", [
+    answers(), answers(queue_run(), queue_run(id=2)), answers(queue_run(), total=2),
+    answers(queue_run(), queue_run(id=2, conclusion="failure")),
+    *(answers(queue_run(**change)) for change in (
+        {"conclusion": "failure"}, {"conclusion": "cancelled"}, {"conclusion": "skipped"}, {"conclusion": None},
+        {"status": "in_progress", "conclusion": None}, {"status": "in_progress"}, {"head_sha": "b" * 40},
+        {"event": "push"}, {"event": "pull_request"}, {"path": ".github/workflows/other.yml"},
+        {"repository": {"full_name": "someone/kazma"}}, {"head_repository": {"full_name": "someone/kazma"}},
+        {"head_repository": None}, {"id": None})),
+    lambda path: {}, lambda path: [], lambda path: None, lambda path: {"total_count": 1, "workflow_runs": None},
+    _raises(OSError("no gh")), _raises(ValueError("not json")), _raises(delivery.subprocess.TimeoutExpired("gh", 45)),
+    _raises(delivery.subprocess.CalledProcessError(1, "gh")),
+])
+def test_any_doubt_about_the_queues_run_runs_the_full_plan_on_main(monkeypatch, published, tmp_path, api):
+    monkeypatch.setattr(delivery, "api", api)
+    selection = json.loads(published("push"))
+    assert selection["unit"] is None and selection["e2e"] is None and all(selection["jobs"].values())
+    assert selection["reason"].startswith("push, full plan: ") and len(selection["reason"]) > 30
+    assert selection["reason"] in (tmp_path / "summary").read_text(encoding="utf-8")
+
+
+def test_an_unknown_commit_or_repository_is_never_looked_up(monkeypatch):
+    monkeypatch.setattr(delivery, "api", answers(queue_run()))
+    assert delivery.queue_evidence("push", "1", SHA, "KazmaAI/kazma")[0] == {"id": 51180076998, "attempt": 1}
+    for wrong in (("push", "", SHA, "KazmaAI/kazma"), ("push", "1", SHA[:9], "KazmaAI/kazma"),
+                  ("push", "1", SHA + "\n", "KazmaAI/kazma"), ("push", "1", SHA, "")):
+        run, why = delivery.queue_evidence(*wrong)
+        assert run is None and why
+
+
+def test_only_the_plan_may_read_runs_and_nothing_more():
+    graph = jobs()
+    assert graph["plan"]["permissions"] == {"contents": "read", "actions": "read"}
+    assert {key for key, job in graph.items() if "actions" in (job.get("permissions") or {})} == {"plan"}
+    select = next(step for step in graph["plan"]["steps"] if step.get("id") == "select")
+    assert select["env"] == {"GH_TOKEN": "${{ github.token }}", "GH_REPO": "${{ github.repository }}"}
+
+
+@pytest.mark.parametrize("during", ["compile-check", "tests"])
+def test_control_a_summary_that_stops_for_a_cancel_would_read_as_passed(during, published):
+    graph = jobs()
+    for name in SUMMARIES:
+        graph[name]["if"] = "${{ !cancelled() }}"
+    assert bypasses(graph) == set(SUMMARIES)
+    results = trace(graph, "pull_request", published("pull_request", selected()), gate=delivery.blockers,
+                    cancelled_during=during)
+    assert {results[name] for name in SUMMARIES} == {"skipped"}
+
+
+def test_a_skipped_ancestor_cannot_reach_the_deep_jobs(published):
+    """The defect of 2026-12-22: a job skipped on pushes, somewhere above the
+    plan, skipped every deep job on main although the plan had succeeded."""
+    graph, selection = jobs(), published("push")
+    graph["lint"] |= {"needs": ["optional"], "if": "${{ !cancelled() }}"}
+    graph["optional"] = {"name": "Optional", "if": "github.event_name == 'pull_request'"}
+    results = trace(graph, "push", selection, gate=delivery.blockers)
+    assert results.pop("optional") == "skipped" and set(results.values()) == {"success"}
+    # Control: the conditions as they were, leaning on GitHub's implied success().
+    for job in graph.values():
+        group = plan_selector(str(job.get("if")))
+        if group in ("tests", "playwright-smoke", "unified-turn-lifecycle"):
+            del job["if"]
+        elif group:
+            job["if"] = f"fromJSON(needs.plan.outputs.selection).jobs['{group}']"
+    results = trace(graph, "push", selection, gate=delivery.blockers)
+    assert results["plan"] == "success" and results["tests"] == results["postgres"] == "skipped"
+    assert {results[name] for name in SUMMARIES} == {"failure"}
 
 
 @pytest.mark.parametrize("event", ["push", "schedule", "merge_group", "pull_request"])
@@ -82,22 +335,116 @@ def test_repair_limit_counts_distinct_failed_heads_and_preserves_red_retries():
     assert delivery.decision([run("a", None)], ["Lint"]) == "diagnose while checks finish"
     assert delivery.decision([run("a", "success", 2)], []) == "review earlier attempt"
     assert delivery.decision([], []) == "missing evidence"
+    outage = "rerun the failed jobs once and report it"
+    assert delivery.decision([run("a")], ["Tests"], only_infrastructure=True) == outage
+    assert delivery.decision([run("a", attempt=2)], ["Tests"], only_infrastructure=True) == "review earlier attempt"
+    assert delivery.decision(history, ["Tests"], only_infrastructure=True) == "independent diagnosis required"
 
 
 def test_previous_attempts_supply_evidence_instead_of_guessing(monkeypatch):
     runs = [dict(id=7, head_sha="c", conclusion="success", run_attempt=2)]
     previous = dict(head_sha="c", conclusion="cancelled", run_attempt=1)
-    monkeypatch.setattr(delivery, "api", {"actions/runs/7/attempts/1": previous}.__getitem__)
-    assert delivery.failed_heads(delivery.with_attempts(runs)) == []
+    ended = [("Tests", "failure"), ("Select affected tests", "failure"), ("Tests, shard 1", "cancelled")]
+    monkeypatch.setattr(delivery, "api", lambda path: {
+        "actions/runs/7/attempts/1": previous,
+        "actions/runs/7/attempts/1/jobs?per_page=100&page=1": listing(*ended)}[path])
+    assert delivery.failed_heads(delivery.with_attempts(runs)) == []  # only summaries were red
     previous["conclusion"] = "failure"
     assert delivery.failed_heads(delivery.with_attempts(runs)) == ["c"]
+
+
+def listing(*ended, **more):
+    return {"total_count": len(ended), "jobs": [{"id": n, "name": name, "conclusion": conclusion, **more}
+                                                for n, (name, conclusion) in enumerate(ended, 1)]}
+
+
+def test_pushing_before_a_red_run_ends_does_not_reset_the_repair_count(monkeypatch):
+    """17 of 43 cancelled runs in the audit's sample already had a failed job."""
+    runs = [dict(id=n, head_sha=sha, conclusion="cancelled", run_attempt=1) for n, sha in ((3, "c"), (2, "b"), (1, "a"))]
+    red = listing(("Compile Check", "success"), ("Tests, shard 11", "failure"), ("Tests, shard 2", "cancelled"),
+                  ("Tests", "failure"))
+    monkeypatch.setattr(delivery, "api", lambda path: red)
+    evidence = delivery.with_attempts(runs)
+    assert [run["red"] for run in evidence] == [["Tests, shard 11"]] * 3
+    assert delivery.failed_heads(evidence) == ["c", "b", "a"]
+    assert delivery.decision(evidence, ["Tests, shard 11"]) == "independent diagnosis required"
+    # Control: cancelled before anything failed, a run says nothing about its commit.
+    monkeypatch.setattr(delivery, "api", lambda path: listing(("Lint (Ruff)", "success"), ("Tests", "failure")))
+    assert delivery.failed_heads(delivery.with_attempts(runs)) == []
+    monkeypatch.setattr(delivery, "api", lambda path: {**red, "total_count": 5})
+    with pytest.raises(ValueError, match="incomplete"):
+        delivery.with_attempts(runs)
+
+
+def test_the_jobs_that_only_report_for_others_are_named_as_ci_names_them():
+    graph = jobs()
+    assert set(delivery.DERIVED) == {graph[key]["name"] for key in ("plan", *SUMMARIES)}
+
+
+CHECKOUT = "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+#: GitHub's own lines on run 50370129902 (2026-12-18).
+NO_NETWORK = ["The process '/usr/bin/git' failed with exit code 128",
+              "unable to access 'https://github.com/KazmaAI/kazma/': Recv failure: Connection reset by peer"]
+
+
+@pytest.mark.parametrize("step,messages,why", [
+    (CHECKOUT, NO_NETWORK, "checkout"), (CHECKOUT, NO_NETWORK[:1], "checkout"), (CHECKOUT, NO_NETWORK[1:], "checkout"),
+    (CHECKOUT, [r"The process 'C:\Program Files\Git\bin\git.exe' failed with exit code 128"], "checkout"),
+    ("Run tests", ["The hosted runner lost communication with the server. Anything in your workflow"], "runner"),
+    ("Run tests", ["The runner has received a shutdown signal. This can happen when"], "runner"),
+    # The checkout recovered on its second try and a test failed: the change's.
+    ("Run tests (GATE — failures fail CI)", ["Process completed with exit code 1.", *NO_NETWORK], ""),
+    (CHECKOUT, ["Process completed with exit code 1."], ""), ("Run tests", [], ""),
+])
+def test_only_githubs_own_fault_is_called_infrastructure(step, messages, why):
+    job = {"steps": [{"name": "Set up job", "conclusion": "success"}, {"name": step, "conclusion": "failure"}]}
+    found = delivery.infrastructure(job, messages)
+    assert why in found and bool(found) == bool(why)
+
+
+def recoveries_zip(body):
+    from io import BytesIO
+    from zipfile import ZipFile
+    packed = BytesIO()
+    with ZipFile(packed, "w") as archive:
+        archive.writestr("test-recoveries.json", body)
+    return packed.getvalue()
+
+
+def test_a_pass_on_a_second_try_inside_a_job_is_reported(monkeypatch):
+    row = {"name": "tests/test_a.py::test_b", "file": "tests/test_a.py", "reason": "passed alone", "runs": 2}
+    rows = [{"id": 1, "name": "test-durations-unit-1", "expired": False},
+            {"id": 2, "name": "test-recoveries-unit-4", "expired": False},
+            {"id": 3, "name": "test-recoveries-unit-5", "expired": True},
+            {"id": 4, "name": "test-recoveries-unit-6", "expired": False}]
+    packed = {"actions/artifacts/2/zip": recoveries_zip(json.dumps({"exit_code": 0, "recoveries": [row]})),
+              "actions/artifacts/4/zip": b"not a zip"}
+    monkeypatch.setattr(delivery, "fetch", packed.__getitem__)
+    monkeypatch.setattr(delivery, "api", lambda path: {"total_count": len(rows), "artifacts": rows})
+    found = delivery.ran_again(9)
+    assert found[0] == {"shard": "unit-4", "name": row["name"], "file": row["file"], "reason": row["reason"]}
+    assert [item["shard"] for item in found[1:]] == ["unit-5", "unit-6"]  # said, never dropped
+    assert all("could not be read" in item["reason"] for item in found[1:])
+    rows[:] = rows[:1]
+    assert delivery.ran_again(9) == []
+    rows.clear()
+    assert delivery.ran_again(9) == []
+
+
+def test_ci_uploads_what_the_runner_writes_and_the_report_reads():
+    upload = next(step for step in jobs()["tests"]["steps"]
+                  if "test-recoveries" in str((step.get("with") or {}).get("name")))
+    assert upload["if"] == "always()" and upload["with"]["if-no-files-found"] == "ignore"
+    assert upload["with"]["name"] == "test-recoveries-unit-${{ matrix.shard }}"
+    assert upload["with"]["path"] == "${{ runner.temp }}/test-recoveries.json"
 
 
 def test_report_only_accepts_known_read_endpoints_as_a_single_operand(monkeypatch):
     calls = []
     monkeypatch.setattr(delivery.subprocess, "check_output",
                         lambda args, timeout: calls.append(args) or b"{}")
-    for invalid in ("--help", "pulls/1 --verbose", "pulls/1\n", "../other", "pulls/0",
+    for invalid in ("actions/artifacts/1/zip?x=1", "check-runs/0/annotations?per_page=100",
+                    "actions/runs/1/attempts/0/jobs?per_page=100&page=1", "--help", "pulls/1 --verbose", "pulls/1\n", "../other", "pulls/0",
                     "actions/runs/1/jobs?per_page=100&page=1&extra=x",
                     "actions/workflows/ci.yml/runs?branch={owner}&event=pull_request&per_page=100"):
         with pytest.raises(ValueError):
@@ -105,7 +452,10 @@ def test_report_only_accepts_known_read_endpoints_as_a_single_operand(monkeypatc
     assert not calls
     for path in ("pulls/317", "pulls/317/commits?per_page=100&page=1",
                  "actions/runs/123/jobs?per_page=100&page=2", "actions/runs/123/attempts/1",
-                 "actions/workflows/ci.yml/runs?branch=codex%2Fci-gates&event=pull_request&per_page=100"):
+                 "actions/runs/123/attempts/2/jobs?per_page=100&page=1", "actions/runs/123/artifacts?per_page=100&page=1",
+                 "actions/artifacts/5/zip", "check-runs/6/annotations?per_page=100",
+                 "actions/workflows/ci.yml/runs?branch=codex%2Fci-gates&event=pull_request&per_page=100",
+                 f"actions/workflows/ci.yml/runs?head_sha={SHA}&event=merge_group&per_page=100"):
         assert delivery.api(path) == {}
         assert calls.pop() == ["gh", "api", "--method", "GET", "--", "repos/{owner}/{repo}/" + path]
 
@@ -123,17 +473,18 @@ def test_deleted_branch_uses_pr_commits_and_excludes_other_prs(monkeypatch):
 
 
 def test_gate_writes_a_diagnostic_without_treating_skips_as_success(tmp_path, monkeypatch):
-    import json
     summary = tmp_path / "summary.md"
     checks = {key: {"result": "success"} for key in delivery.FAST}
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     monkeypatch.setenv("CHECKS", json.dumps(checks))
     assert delivery.gate() == 0
-    checks["sonar-merge"]["result"] = "skipped"
+    checks["lint"]["result"] = "skipped"
     monkeypatch.setenv("CHECKS", json.dumps(checks))
     assert delivery.gate() == 1
-    assert "sonar-merge — skipped" in summary.read_text(encoding="utf-8")
+    text = summary.read_text(encoding="utf-8")
+    assert "- lint — skipped" in text and "Deep checks blocked." in text
+    assert "- sonar-merge — through `Tests`" in text  # what the gate does not wait for is named
 
 
 @pytest.mark.parametrize("change", ["none", "new head", "rerun", "new run", "pending", "duplicate"])
@@ -146,14 +497,15 @@ def test_review_requires_current_complete_job_evidence(monkeypatch, capsys, chan
     pr = dict(head={"sha": "a"})
     jobs = [job, job] if change == "duplicate" else [job]
     responses = iter([pr, dict(jobs=jobs, total_count=len(jobs)),
-                      dict(head={"sha": "b"}) if change == "new head" else pr])
+                      dict(head={"sha": "b"}) if change == "new head" else pr, dict(artifacts=[], total_count=0)])
     repeated = {**run, "run_attempt": 2 if change == "rerun" else 1, "id": 21 if change == "new run" else 20}
     snapshots = iter([[run], [repeated]])
     monkeypatch.setattr(delivery, "history", lambda *_: next(snapshots))
     monkeypatch.setattr(delivery, "api", lambda path: next(responses))
     if change == "none":
         assert delivery.review(1) == 0
-        assert '"elapsed_seconds": 60' in capsys.readouterr().out
+        said = json.loads(capsys.readouterr().out)
+        assert said["elapsed_seconds"] == 60 and said["ran_again"] == [] and said["infrastructure"] == {}
     else:
         with pytest.raises(ValueError):
             delivery.review(1)

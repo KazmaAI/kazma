@@ -26,7 +26,9 @@ The table is refreshed from a CI run, whose shards upload what they measured::
 
 and the browser shards are run through this file (one pytest process)::
 
-    python scripts/ci_shards.py e2e --shard 2/8 tests/e2e/test_a.py ...
+    python scripts/ci_shards.py e2e --shard 2/8
+
+A new file in tests/e2e joins them by being there (``browser_files``).
 """
 from __future__ import annotations
 
@@ -47,6 +49,14 @@ TABLE = Path(__file__).resolve().parent / "ci_test_durations.json"
 #: steps had 180 to 900 s each; the longest browser test takes about 50 s.
 KINDS = ("unit", "e2e")
 E2E_TEST_TIMEOUT = 600
+
+#: The files ci.yml's unified-turn-lifecycle job runs, each as a step with its
+#: own time limit. The browser shards run every other file of tests/e2e.
+LIFECYCLE = frozenset(f"tests/e2e/test_{name}.py" for name in (
+    "chunked_stream_browser", "first_token_latency", "plan_fence_reload", "turn_notes_route", "turn_time_limit",
+    "unified_turn_app_graph", "unified_turn_browser", "unified_turn_concurrency", "unified_turn_many_gates",
+    "unified_turn_recovery", "unified_turn_restart",
+))
 
 #: Most shards of each kind, for a full run and a pull request's. Where the
 #: table stops giving: a unit shard runs four processes, and at 12 shards the
@@ -103,6 +113,19 @@ def parse_shard(text: str) -> tuple[int, int]:
     return which, count
 
 
+def _file_that_ran(classname: str, written_in: str) -> str:
+    """The test file a report's case belongs to. Its ``file`` is where the test
+    is WRITTEN: for a case a browser file imports from ``_guide_browser_cases.py``
+    that helper, which no shard runs. Its class name starts with the dotted
+    path of the file that RAN it."""
+    parts = classname.split(".")
+    for count in range(1, len(parts) + 1):
+        name = "/".join(parts[:count]) + ".py"
+        if (REPO / name).is_file():
+            return name
+    return written_in.replace("\\", "/")
+
+
 def durations_of(junit: Path) -> dict[str, float]:
     """Seconds per test file in a pytest ``xunit1`` report."""
     from xml.etree import ElementTree
@@ -110,7 +133,7 @@ def durations_of(junit: Path) -> dict[str, float]:
     seconds: dict[str, float] = {}
     # The report is the one this run's own pytest wrote.
     for case in ElementTree.parse(junit).getroot().iter("testcase"):  # nosec B314 - our own pytest's report
-        name = (case.get("file") or "").replace("\\", "/")
+        name = _file_that_ran(case.get("classname") or "", case.get("file") or "")
         if name:
             seconds[name] = seconds.get(name, 0.0) + float(case.get("time") or 0.0)
     return seconds
@@ -138,11 +161,14 @@ def write_durations(path: Path, kind: str, seconds: dict[str, float]) -> None:
 
 
 def plan_shards(plan: dict, kind: str) -> list[int]:
-    """Never schedule a sparse selected matrix with an empty partition."""
+    """Never schedule a sparse selected matrix with an empty partition. A plan
+    with no file of this kind has no shard: its job does not run (``deep_jobs``)."""
     files = plan[kind]
+    if files == []:
+        return []
     count = MOST_SHARDS[kind]
     if files is not None:
-        count = min(count, max(1, len(files)))
+        count = min(count, len(files))
         while count > 1 and not all(assign(files, count, kind)):
             count -= 1
     return list(range(1, count + 1))
@@ -156,12 +182,21 @@ def describe(plan: dict) -> str:
 
 
 def event_plan(event: str, payload: dict) -> dict:
+    import ci_delivery
     import prepush
 
     if event != "pull_request":
         return prepush.full_plan(event)
     pr = payload.get("pull_request") or {}
-    if any(label["name"].casefold() == "full-ci" for label in pr.get("labels", [])):
+    # A label starts no run of its own (that would cancel the one in
+    # progress), and a rerun carries the labels of the day the event was
+    # sent. So the pull request is asked for the labels it has now.
+    try:
+        labels = ci_delivery.api(f"pulls/{int(pr['number'])}")["labels"] if "number" in pr else pr.get("labels", [])
+        full = any(label["name"].casefold() == "full-ci" for label in labels)
+    except ci_delivery.UNKNOWN:
+        return prepush.full_plan("the labels could not be read")
+    if full:
         return prepush.full_plan("full-ci label")
     base = pr.get("base", {}).get("sha")
     if not base:
@@ -173,16 +208,39 @@ def event_plan(event: str, payload: dict) -> dict:
     return prepush.pr_plan(changed)
 
 
+def deep_jobs(plan: dict) -> dict[str, bool]:
+    """Whether each deep job of ci.yml runs. Its condition and the required
+    summary over it both read this one answer."""
+    if plan.get("queue_run"):
+        return dict.fromkeys(("tests", "playwright-smoke", "unified-turn-lifecycle", *plan["jobs"]), False)
+    return {"tests": plan["unit"] != [], "playwright-smoke": plan["e2e"] != [],
+            "unified-turn-lifecycle": True, **plan["jobs"]}
+
+
+def queued_plan(run: dict, repository: str) -> dict:
+    """No deep job: the merge queue's run already tested this very commit."""
+    plan = event_plan("push", {})
+    link = f"https://github.com/{repository}/actions/runs/{run['id']}"
+    return {"reason": f"tested by the merge queue in {link} (attempt {run['attempt']}), not repeated here",
+            "unit": [], "e2e": [], "jobs": dict.fromkeys(plan["jobs"], False), "queue_run": run["id"]}
+
+
 def publish_plan() -> int:
     """One compact JSON output, passed as data via env, never as shell source."""
+    import ci_delivery
+
     event = os.environ["GITHUB_EVENT_NAME"]
     payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    plan = event_plan(event, payload)
-    plan["sha"] = os.environ["GITHUB_SHA"]
+    sha, repository = os.environ["GITHUB_SHA"], os.environ.get("GITHUB_REPOSITORY", "")
+    run, why = ci_delivery.queue_evidence(event, os.environ.get("GITHUB_RUN_ATTEMPT", ""), sha, repository)
+    plan = queued_plan(run, repository) if run else event_plan(event, payload)
+    if event == "push" and not run:
+        plan["reason"] = f"push, full plan: {why}"
+    plan["sha"] = sha
     for kind in KINDS:
         plan[kind + "_shards"] = plan_shards(plan, kind)
-        plan[kind + "_empty"] = plan[kind] == []
     summary = describe(plan)
+    plan["jobs"] = deep_jobs(plan)
     print(summary)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as stream:
         print(summary, file=stream)
@@ -232,9 +290,6 @@ def run_e2e(shard: tuple[int, int], files: list[str], durations: Path | None, *,
         return 2
     if planned:
         selected = selected_files("e2e", shard, files)
-        if selected == []:
-            print("[ci-shards] no affected Playwright smoke files")
-            return 0
         if selected is not None:
             files = [name for name in files if name in selected]
     which, count = shard
@@ -265,6 +320,15 @@ def e2e_files() -> list[str]:
     return sorted(f.relative_to(REPO).as_posix() for f in (REPO / "tests" / "e2e").glob("test_*.py"))
 
 
+def browser_files() -> list[str]:
+    """The files the browser shards run: what is in tests/e2e, less LIFECYCLE."""
+    present = e2e_files()
+    gone = sorted(LIFECYCLE.difference(present))
+    if gone:
+        raise ValueError(f"LIFECYCLE names files that do not exist: {gone}")
+    return [name for name in present if name not in LIFECYCLE]
+
+
 def update(run_id: int) -> int:
     """Merge the durations a CI run's shards uploaded into the table."""
     with tempfile.TemporaryDirectory(prefix="kazma-durations-") as folder:
@@ -290,7 +354,7 @@ def update(run_id: int) -> int:
 
 
 def show(count: int, kind: str) -> int:
-    files = unit_files() if kind == "unit" else e2e_files()
+    files = unit_files() if kind == "unit" else browser_files()
     table = load_table(kind)
     for n, names in enumerate(assign(files, count, kind, table), 1):
         seconds = sum(table.get(name, 0.0) for name in names)
@@ -306,11 +370,10 @@ def main(argv: list[str] | None = None) -> int:
     unit = sub.add_parser("unit", help="prepare the selected partition for fast_test")
     unit.add_argument("--shard", type=parse_shard, required=True)
     unit.add_argument("--out", type=Path, required=True)
-    run = sub.add_parser("e2e", help="run this shard of the browser files named")
+    run = sub.add_parser("e2e", help="run this shard of the browser files")
     run.add_argument("--shard", type=parse_shard, required=True)
     run.add_argument("--durations-json", type=Path, default=None)
     run.add_argument("--planned", action="store_true")
-    run.add_argument("files", nargs="+")
     up = sub.add_parser("update", help="refresh the durations table from a CI run")
     up.add_argument("run_id", type=int)
     listing = sub.add_parser("show", help="the balance the table gives")
@@ -322,7 +385,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "unit":
         return prepare_unit(args.shard, args.out)
     if args.command == "e2e":
-        return run_e2e(args.shard, args.files, args.durations_json, planned=args.planned)
+        return run_e2e(args.shard, browser_files(), args.durations_json, planned=args.planned)
     if args.command == "update":
         return update(args.run_id)
     return show(args.count, args.kind)

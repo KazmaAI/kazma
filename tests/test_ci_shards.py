@@ -12,13 +12,14 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tests._bash import find_bash
 
 REPO = Path(__file__).resolve().parents[1]
 CI = REPO / ".github" / "workflows" / "ci.yml"
@@ -110,12 +111,35 @@ def test_every_browser_file_runs_in_exactly_one_shard():
     named = browser_files_by_job(_jobs())
     expected = _git_listed("tests/e2e/test_*.py")
     assert len(expected) > 80, len(expected)
-    assert set(named) == {"playwright-smoke", "unified-turn-lifecycle"}, sorted(named)
-    assert partition_problems([named["playwright-smoke"], named["unified-turn-lifecycle"]], expected) == []
+    # Only the unified turn job names its files, once each. The shards' come from the folder.
+    assert set(named) == {"unified-turn-lifecycle"}, sorted(named)
+    assert sorted(named["unified-turn-lifecycle"]) == sorted(ci_shards.LIFECYCLE)
+    smoke = ci_shards.browser_files()
+    assert partition_problems([smoke, named["unified-turn-lifecycle"]], expected) == []
     count = _full_count("e2e")
-    shards = ci_shards.assign(named["playwright-smoke"], count, "e2e")
-    assert partition_problems(shards, set(named["playwright-smoke"])) == []
+    shards = ci_shards.assign(smoke, count, "e2e")
+    assert partition_problems(shards, set(smoke)) == []
     assert all(shards), "a shard with no file"
+
+
+def test_a_new_browser_file_runs_by_being_there_and_a_gone_one_is_an_error(tmp_path, monkeypatch):
+    """Six runs of the audit's hundred failed because a new file was not also
+    typed into ci.yml. There is no list to forget now."""
+    for name in (*ci_shards.LIFECYCLE, "tests/e2e/test_a.py", "tests/e2e/helper.py"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).touch()
+    monkeypatch.setattr(ci_shards, "REPO", tmp_path)
+    assert ci_shards.browser_files() == ["tests/e2e/test_a.py"]
+    (tmp_path / "tests/e2e/test_written_today.py").touch()
+    assert ci_shards.browser_files() == ["tests/e2e/test_a.py", "tests/e2e/test_written_today.py"]
+    ran: list[list[str]] = []
+    monkeypatch.setattr(ci_shards.subprocess, "call", lambda cmd, cwd: ran.append(cmd) or 0)
+    assert ci_shards.main(["e2e", "--shard", "1/1"]) == 0
+    assert [word for word in ran[0] if word.startswith("tests/")] == ci_shards.browser_files()
+    # A lifecycle file renamed or removed without its step is refused, not passed over.
+    (tmp_path / min(ci_shards.LIFECYCLE)).unlink()
+    with pytest.raises(ValueError, match="do not exist"):
+        ci_shards.main(["e2e", "--shard", "1/1"])
 
 
 def test_control_a_lost_a_repeated_and_an_unknown_file_are_found():
@@ -144,17 +168,18 @@ def test_a_new_file_lands_in_one_shard_and_moves_no_other(kind):
 def test_the_browser_runner_runs_its_shard_and_refuses_a_wrong_list(monkeypatch, capsys):
     ran: list[list[str]] = []
     monkeypatch.setattr(ci_shards.subprocess, "call", lambda cmd, cwd: ran.append(cmd) or 0)
-    files = sorted(_git_listed("tests/e2e/test_*.py"))
+    files = ci_shards.browser_files()
     for n in (1, 2, 3):
-        assert ci_shards.main(["e2e", "--shard", f"{n}/3", *files]) == 0
+        assert ci_shards.main(["e2e", "--shard", f"{n}/3"]) == 0
     dealt = [[word for word in cmd if word.startswith("tests/e2e/")] for cmd in ran]
     assert partition_problems(dealt, set(files)) == []
     ran.clear()
-    assert ci_shards.main(["e2e", "--shard", "1/3", *files, files[0]]) == 2
-    assert ci_shards.main(["e2e", "--shard", "1/3", *files, "tests/e2e/test_gone.py"]) == 2
+    assert ci_shards.run_e2e((1, 3), [*files, files[0]], None) == 2
+    assert ci_shards.run_e2e((1, 3), [*files, "tests/e2e/test_gone.py"], None) == 2
+    for wrong in (["--shard", "4/3"], ["--shard", "1/3", files[0]]):  # no such shard; no list by hand
+        with pytest.raises(SystemExit):
+            ci_shards.main(["e2e", *wrong])
     assert ran == []
-    with pytest.raises(SystemExit):
-        ci_shards.main(["e2e", "--shard", "4/3", *files])
 
 
 def test_a_failing_browser_shard_fails(tmp_path, monkeypatch):
@@ -173,12 +198,12 @@ def test_a_failing_browser_shard_fails(tmp_path, monkeypatch):
 
 # ── the shards' balance ──────────────────────────────────────────────────
 
-@pytest.mark.parametrize("kind,job", [("unit", "tests"), ("e2e", "playwright-smoke")])
-def test_no_shard_is_much_longer_than_the_others(kind, job):
+@pytest.mark.parametrize("kind", ["unit", "e2e"])
+def test_no_shard_is_much_longer_than_the_others(kind):
     """The slowest shard is the wait. Refresh the table when this fails:
     ``python scripts/ci_shards.py update <a green CI run's id>``."""
     table = ci_shards.load_table(kind)
-    files = ci_shards.unit_files() if kind == "unit" else browser_files_by_job(_jobs())[job]
+    files = ci_shards.unit_files() if kind == "unit" else ci_shards.browser_files()
     median = sorted(table.values())[len(table) // 2]
     count = _full_count(kind)
     loads = [sum(table.get(n, median) for n in shard) for shard in ci_shards.assign(files, count, kind)]
@@ -200,12 +225,18 @@ def aggregate_problems(jobs: dict) -> list[str]:
         if str(job.get("if") or "").strip("${} ") != "always()":
             problems.append(f"{name!r} is skipped when a shard fails: a skipped check can count as passed")
         steps = job.get("steps") or []
-        if len(steps) != 1 or steps[0].get("env", {}).get("RESULTS") != "${{ join(needs.*.result, ' ') }}":
+        env = (steps[0].get("env") or {}) if steps else {}
+        kind = "unit" if shards == "tests" else "e2e"
+        reads = {"WANTED": "${{ fromJSON(needs.plan.outputs.selection || '{}').jobs." + shards + " }}",
+                 "PLAN": "${{ needs.plan.result }}", "RESULT": "${{ needs." + shards + ".result }}",
+                 "RESULTS": "${{ join(needs.*.result, ' ') }}"}
+        if kind == "unit":
+            reads |= {"README": "${{ needs.readme-metrics.result }}", "SONAR": "${{ needs.sonar-merge.result }}"}
+        if len(steps) != 1 or {key: env.get(key) for key in reads} != reads:
             problems.append(f"{name!r} does not read every result")
         if any(step.get("continue-on-error") or step.get("if") for step in steps) or job.get("continue-on-error"):
             problems.append(f"{name!r} can pass without its gate")
         matrix = (jobs[shards].get("strategy") or {}).get("matrix") or {}
-        kind = "unit" if shards == "tests" else "e2e"
         expected = "${{ fromJSON(needs.plan.outputs.selection)." + kind + "_shards }}"
         if matrix != {"shard": expected}:
             problems.append(f"{shards!r} ignores its planned shards")
@@ -219,8 +250,9 @@ def aggregate_problems(jobs: dict) -> list[str]:
         own = "--shard ${{ matrix.shard }}/${{ strategy.job-total }}"
         required = (["ci_shards.py unit " + own, "selection=(" + own, '--files-from "$files"',
                      'fast_test.py "${selection[@]}"'] if kind == "unit"
-                    else ["ci_shards.py e2e --planned " + own, '"${files[@]}"'])
-        if len(command) != 1 or not all(word in command[0] for word in required):
+                    else ["ci_shards.py e2e --planned " + own])
+        if (len(command) != 1 or not all(word in command[0] for word in required)
+                or kind == "e2e" and "||" in command[0]):
             problems.append(f"{shards!r} does not run its own shard of all of them")
     return problems
 
@@ -228,20 +260,25 @@ def aggregate_problems(jobs: dict) -> list[str]:
 def test_the_aggregates_keep_the_required_names_and_need_every_shard():
     jobs = _jobs()
     assert aggregate_problems(jobs) == []
-    assert "readme-metrics" in jobs["tests-passed"]["needs"]
+    assert {"readme-metrics", "sonar-merge"} <= set(jobs["tests-passed"]["needs"])
     assert jobs["plan"]["outputs"]["selection"] == "${{ steps.select.outputs.selection }}"
     assert any(step.get("id") == "select" and step.get("run") == "python scripts/ci_shards.py plan"
                for step in jobs["plan"]["steps"])
 
 
 @pytest.mark.parametrize("old,new", [
-    ("    needs: [plan, tests, readme-metrics]\n", "    needs: [readme-metrics]\n"),
+    ("    needs: [plan, tests, readme-metrics, sonar-merge]\n", "    needs: [readme-metrics, sonar-merge]\n"),
     ("\n    if: always()\n", "\n"),
     ("\n    if: always()\n", "\n    if: success()\n"),
     ("\n    if: always()\n", "\n    if: github.event_name != 'merge_group'\n"),
     ("RESULTS: ${{ join(needs.*.result, ' ') }}", "RESULTS: success"),
+    ("RESULT: ${{ needs.tests.result }}", "RESULT: success"),
+    ("SONAR: ${{ needs.sonar-merge.result }}", "SONAR: success"),
+    ("WANTED: ${{ fromJSON(needs.plan.outputs.selection || '{}').jobs.playwright-smoke }}", "WANTED: false"),
     (".unit_shards }}", ".e2e_shards }}"),
     ("e2e --planned", "e2e"),
+    ('--durations-json "$RUNNER_TEMP/test-durations.json"\n        env:\n',
+     '--durations-json "$RUNNER_TEMP/test-durations.json" || true\n        env:\n'),
     ('--files-from "$files"', '--files-from wrong'),
     ("--shard ${{ matrix.shard }}/${{ strategy.job-total }}", "--shard ${{ matrix.shard }}/5"),
     ("    name: Tests, shard ${{ matrix.shard }}\n", "    name: Tests\n"),
@@ -252,27 +289,32 @@ def test_control_an_aggregate_that_would_pass_anyway_is_found(old, new):
     assert aggregate_problems(_jobs(text.replace(old, new))) != []
 
 
-def _bash() -> str | None:
-    for name in ("bash", r"C:\Program Files\Git\bin\bash.exe"):
-        found = shutil.which(name)
-        if found and "system32" not in found.lower() and "windowsapps" not in found.lower():
-            return found
-    return None
-
-
-@pytest.mark.parametrize("results,passes", [
-    ("success", True), ("success success", True), ("success failure", False), ("cancelled success", False),
-    ("skipped", False), ("", False),
+@pytest.mark.parametrize("plan,wanted,result,passes", [
+    ("success", "true", "success", True),
+    ("success", "false", "skipped", True),  # the one skip allowed: the plan's own
+    ("success", "true", "skipped", False), ("success", "true", "failure", False),
+    ("success", "true", "cancelled", False), ("success", "true", "", False),
+    ("success", "", "skipped", False),  # a plan that says nothing is not a "no"
+    ("success", "false", "cancelled", False), ("success", "false", "failure", False),
+    ("failure", "", "skipped", False), ("cancelled", "", "skipped", False), ("skipped", "", "skipped", False),
+    ("failure", "true", "success", False), ("", "", "", False),
 ])
-def test_the_aggregates_gate_itself(results, passes):
-    bash = _bash()
+def test_the_aggregates_gate_itself(plan, wanted, result, passes):
+    bash = find_bash()
     if bash is None:
         pytest.skip("no bash on this machine (CI has one)")
-    for key in ("tests-passed", "playwright-smoke-passed"):
-        script = _jobs()[key]["steps"][0]["run"]
-        out = subprocess.run([bash, "-e", "-c", script], env={"RESULTS": results, "PATH": "/usr/bin:/bin"},
-                             capture_output=True, timeout=60)
-        assert (out.returncode == 0) is passes, (key, results, out.stdout)
+
+    def outcome(key, **others):
+        env = {"PLAN": plan, "WANTED": wanted, "RESULT": result, "README": "success", "SONAR": "success", **others}
+        return subprocess.run([bash, "-e", "-c", _jobs()[key]["steps"][0]["run"]], capture_output=True, timeout=60,
+                              env={**env, "PATH": "/usr/bin:/bin"}).returncode == 0
+
+    assert outcome("tests-passed") is passes
+    assert outcome("playwright-smoke-passed") is passes
+    if passes:
+        for other in ("README", "SONAR"):
+            for ended in ("failure", "cancelled", "skipped", ""):
+                assert not outcome("tests-passed", **{other: ended}), (other, ended)
 
 
 # ── the packages each Tests shard downloads ──────────────────────────────
@@ -320,7 +362,7 @@ def test_package_downloads_do_not_depend_on_unrelated_runner_feeds():
 
 
 def test_a_slow_package_mirror_is_left_and_a_missing_package_still_fails(tmp_path):
-    bash = _bash()
+    bash = find_bash()
     if bash is None:
         pytest.skip("no bash on this machine (CI has one)")
     script = next(s["run"] for s in _jobs()["tests"]["steps"] if s.get("name") == "Install Arabic rendering system deps")
@@ -378,6 +420,27 @@ def test_durations_are_read_from_a_real_report(tmp_path):
     assert list(seconds) == ["test_slow.py"] and 0.5 < seconds["test_slow.py"] < 20
 
 
+def test_a_shared_case_is_measured_on_the_file_that_ran_it(tmp_path, monkeypatch):
+    """Run 51180076998 credited 477 s of its browser tests to 14 helper modules
+    (`_council_browser_cases.py`: 82 s). The table drops a name that is no test
+    file, so the shards were balanced as if those tests took nothing."""
+    suite = tmp_path / "tests" / "e2e"
+    suite.mkdir(parents=True)
+    (tmp_path / "pytest.ini").write_text("[pytest]\npythonpath = tests/e2e\n", encoding="utf-8")
+    (suite / "_cases.py").write_text(
+        "import time\nclass Cases:\n    def test_in_a_class(self):\n        time.sleep(0.2)\n"
+        "def test_imported():\n    time.sleep(0.2)\n", encoding="utf-8")
+    for name in ("test_one.py", "test_two.py"):
+        (suite / name).write_text(
+            "from _cases import Cases, test_imported\nclass TestOwn(Cases):\n    pass\n", encoding="utf-8")
+    monkeypatch.setattr(ci_shards, "REPO", tmp_path)
+    took = tmp_path / "took.json"
+    files = ["tests/e2e/test_one.py", "tests/e2e/test_two.py"]
+    assert ci_shards.run_e2e((1, 1), files, took) == 0
+    seconds = json.loads(took.read_text(encoding="utf-8"))["e2e"]
+    assert sorted(seconds) == files and all(value >= 0.4 for value in seconds.values())
+
+
 def test_only_a_run_number_is_passed_to_gh(monkeypatch):
     asked: list[int] = []
     monkeypatch.setattr(ci_shards, "update", lambda run_id: asked.append(run_id) or 0)
@@ -420,7 +483,7 @@ def queue_problems(ci: dict, coverage: dict, dependabot: dict) -> list[str]:
     if (events.get("push") != {"branches": ["main"]} or not events.get("schedule")
             or events.get("merge_group") != {"types": ["checks_requested"]}
             or events.get("pull_request") != {"branches": ["main"],
-                                              "types": ["opened", "synchronize", "reopened", "labeled", "unlabeled"]}):
+                                              "types": ["opened", "synchronize", "reopened"]}):
         problems.append("missing or filtered full/PR trigger")
     triggers = coverage.get(True) or coverage.get("on") or {}
     if "push" in triggers or "pull_request" in triggers:
@@ -471,9 +534,41 @@ def test_event_policy_and_local_preview_share_one_selector(monkeypatch):
     assert ci_shards.event_plan("pull_request", pr)["unit"] is None
 
 
+def test_the_label_is_read_from_the_pull_request_as_it_is_now(monkeypatch):
+    import ci_delivery
+    import prepush as shared
+
+    asked = []
+
+    def now(*names):
+        monkeypatch.setattr(ci_delivery, "api", lambda path: asked.append(path) or {
+            "labels": [{"name": name} for name in names]})
+
+    monkeypatch.setattr(shared, "changed_files", lambda base: ["docs/a.md"])
+    monkeypatch.setattr(shared, "pr_plan", lambda names: shared.full_plan("affected"))
+    pr = {"pull_request": {"number": 7, "base": {"sha": "base"}, "labels": []}}
+
+    def reason():
+        return ci_shards.event_plan("pull_request", pr)["reason"]
+
+    now("bug", "Full-CI")  # added after the event: a rerun sees it
+    assert reason() == "full-ci label" and asked == ["pulls/7"]
+    now("bug")
+    pr["pull_request"]["labels"] = [{"name": "full-ci"}]  # taken off since
+    assert reason() == "affected"
+    for wrong in (OSError("no gh"), ValueError("not json"), subprocess.CalledProcessError(1, "gh"),
+                  subprocess.TimeoutExpired("gh", 45)):
+        monkeypatch.setattr(ci_delivery, "api", lambda path, error=wrong: (_ for _ in ()).throw(error))
+        assert reason() == "the labels could not be read"
+    for unclear in ({}, None, {"labels": None}, {"labels": [{}]}):
+        monkeypatch.setattr(ci_delivery, "api", lambda path, answer=unclear: answer)
+        plan = ci_shards.event_plan("pull_request", pr)
+        assert plan["reason"] == "the labels could not be read" and plan["unit"] is None
+
+
 def test_published_plan_runs_exact_partitions_and_empty_browser(monkeypatch, tmp_path):
     chosen = sorted(prepush.MANDATORY)
-    smoke = browser_files_by_job(_jobs())["playwright-smoke"]
+    smoke = ci_shards.browser_files()
     plan = {"unit": chosen, "e2e": sorted(smoke[:8]), "sha": "commit"}
     monkeypatch.setenv("GITHUB_SHA", "commit")
 
@@ -492,12 +587,14 @@ def test_published_plan_runs_exact_partitions_and_empty_browser(monkeypatch, tmp
     ran = []
     monkeypatch.setattr(ci_shards.subprocess, "call", lambda cmd, cwd: ran.append(cmd) or 1)
     for n in plan["e2e_shards"]:
-        assert ci_shards.main(["e2e", "--planned", "--shard", f"{n}/{len(plan['e2e_shards'])}", *smoke]) == 1
+        assert ci_shards.main(["e2e", "--planned", "--shard", f"{n}/{len(plan['e2e_shards'])}"]) == 1
     assert partition_problems([[n for n in cmd if n in smoke] for cmd in ran], set(smoke[:8])) == []
     ran.clear()
     plan["e2e"] = []
     publish()
-    assert ci_shards.main(["e2e", "--planned", "--shard", "1/1", *smoke]) == 0
+    assert plan["e2e_shards"] == []  # no shard, and ci.yml does not start the job
+    with pytest.raises(ValueError, match="count"):
+        ci_shards.main(["e2e", "--planned", "--shard", "1/1"])
     assert not ran
     for wrong in ([smoke[0], smoke[0]], ["tests/e2e/test_gone.py"]):
         plan["e2e"] = wrong
@@ -539,7 +636,8 @@ def test_every_specialist_tracks_its_inputs_and_rejects_unrelated_changes():
                       ("pgvector", "tests/test_memory_benchmark_pg.py"),
                       ("second-lock-pgvector", "tests/test_pg_row_security.py")):
         assert prepush.specialists([name], [name], inputs)[job]
-    assert inputs["playwright-smoke"] == set(browser_files_by_job(jobs)["playwright-smoke"])
+    assert inputs["playwright-smoke"] == set(ci_shards.browser_files())
+    assert inputs["unified-turn-lifecycle"] >= ci_shards.LIFECYCLE
 
 
 def test_merge_group_runs_every_shard_and_specialist():
@@ -554,7 +652,10 @@ def test_control_triggers_cannot_filter_the_workflow_or_drop_nightly():
     triggers = ci[True]
     for broken in ({k: v for k, v in triggers.items() if k != "merge_group"},
                    {**triggers, "schedule": []}, {**triggers, "pull_request": {"paths": ["tests/**"]}},
-                   {**triggers, "push": {"branches": ["other"]}}):
+                   {**triggers, "push": {"branches": ["other"]}},
+                   # A label would cancel the run in progress and start another.
+                   {**triggers, "pull_request": {**triggers["pull_request"], "types": [
+                       *triggers["pull_request"]["types"], "labeled"]}}):
         assert queue_problems({**ci, True: broken}, _workflow("coverage.yml"), {"updates": []})
 
 
@@ -569,12 +670,12 @@ def test_actions_output_round_trip_and_commit_binding(monkeypatch, tmp_path):
     monkeypatch.setenv("GITHUB_SHA", "tested")
     monkeypatch.setenv("GITHUB_OUTPUT", str(output))
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    assert ci_shards.main(["plan"]) == 0
+    assert ci_shards.main(["plan"]) == 0  # no repository and no whole commit: nothing is asked
     line = output.read_text(encoding="utf-8")
     assert line.startswith("selection=")
     payload = line.removeprefix("selection=")
     value = json.loads(payload)
-    assert value["jobs"] == plan["jobs"] and value["sha"] == "tested"
+    assert value["jobs"] == ci_shards.deep_jobs(plan) and all(value["jobs"].values()) and value["sha"] == "tested"
     assert "12 shards" in summary.read_text(encoding="utf-8")
     monkeypatch.setenv("CI_SELECTION", payload)
     assert ci_shards.selected_files("unit", (1, 12), []) is None
