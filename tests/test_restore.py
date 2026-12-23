@@ -259,7 +259,12 @@ def test_only_the_bridge_can_replace_tables():
         cwd=root, check=True, capture_output=True, text=True,
     ).stdout.splitlines()
     sources = {name: (root / name).read_text(encoding="utf-8") for name in files}
-    assert _clean_restore_commands(sources) == [("kazma-core/kazma_core/migration/pg_bridge.py", True)]
+    bridge = ("kazma-core/kazma_core/migration/pg_bridge.py", True)
+    others = [found for found in _clean_restore_commands(sources) if found != bridge]
+    assert not others, (
+        f"{others} run pg_restore --clean themselves (True: in one transaction). Only pg_bridge.py replaces tables, "
+        "and it judges the result: call it")
+    assert _clean_restore_commands(sources) == [bridge]
     planted = {"unsafe.py": 'result = run(["pg_restore", "--clean", dump]); ok = result.returncode < 2'}
     assert _clean_restore_commands(planted) == [("unsafe.py", False)]
 

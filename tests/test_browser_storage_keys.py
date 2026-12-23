@@ -214,7 +214,10 @@ def problems(sources: dict[str, str], keys: dict[tuple[str, str], tuple[str, str
 
 
 def test_every_browser_storage_key_is_declared_and_no_place_crosses_sign_ins() -> None:
-    assert problems(_sources(), KEYS) == []
+    found = problems(_sources(), KEYS)
+    assert not found, (
+        "declare each key in KEYS in this file: a preference, or a place and what binds it to the account and the "
+        "space:\n  " + "\n  ".join(found))
 
 
 def test_the_scan_sees_the_keys_it_must() -> None:

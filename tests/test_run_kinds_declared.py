@@ -135,7 +135,9 @@ def test_not_runs_names_only_real_tables():
 def test_every_native_state_is_mapped(kind):
     adapter = adapter_for(kind)
     missing = unmapped(kind, adapter.STATE_MAP)
-    assert not missing, f"{kind}: native states with no RunState: {sorted(missing)}"
+    assert not missing, (
+        f"{kind}: native states with no RunState: {sorted(missing)}. Add each to STATE_MAP of "
+        f"{type(adapter).__name__} (kazma_core/runs/adapters/)")
     assert {RunState(v) for v in adapter.STATE_MAP.values()}  # every value is a RunState
 
 

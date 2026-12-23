@@ -339,11 +339,15 @@ def test_the_versions_and_the_lock_agree() -> None:
     observer = ROOT / "deploy" / "observer"
     package = json.loads((observer / "package.json").read_text(encoding="utf-8"))
     lock = json.loads((observer / "package-lock.json").read_text(encoding="utf-8"))
-    assert package["devDependencies"]["wrangler"] == watch_setup.WRANGLER_VERSION
-    assert lock["packages"]["node_modules/wrangler"]["version"] == watch_setup.WRANGLER_VERSION
+    versions = {
+        "watch_setup.WRANGLER_VERSION": watch_setup.WRANGLER_VERSION,
+        "deploy/observer/package.json": package["devDependencies"]["wrangler"],
+        "deploy/observer/package-lock.json": lock["packages"]["node_modules/wrangler"]["version"],
+    }
+    assert len(set(versions.values())) == 1, f"wrangler's version is one, changed in all three together: {versions}"
     missing = [name for name, entry in lock["packages"].items()
                if name and not entry.get("link") and not entry.get("integrity")]
-    assert missing == [], missing
+    assert not missing, f"package-lock.json has no integrity hash for {missing}: run npm install in deploy/observer"
 
 
 def test_the_wheel_carries_the_lock() -> None:

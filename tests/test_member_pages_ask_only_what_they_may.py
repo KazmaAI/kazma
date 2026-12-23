@@ -201,9 +201,12 @@ def test_the_handler_lists_are_what_the_handlers_say(monkeypatch) -> None:
     asking = {path for path, rows in scanned.items() if any(asks for _, asks in rows)}
     every = {path for path, rows in scanned.items() if rows and all(asks for _, asks in rows)}
     declared = set(HANDLER_ADMIN_ONLY) | set(HANDLER_SOMETIMES_ADMIN)
-    assert sorted(asking - declared) == [], "a handler asks for the admin: declare it"
-    assert sorted(declared - asking) == [], "declared, but no handler asks any more"
-    assert sorted(set(HANDLER_ADMIN_ONLY) - every) == [], "a method at the path is not the admin's"
+    assert sorted(asking - declared) == [], (
+        "these handlers ask for the admin: add each path to HANDLER_ADMIN_ONLY in this file, or to "
+        "HANDLER_SOMETIMES_ADMIN with when")
+    assert sorted(declared - asking) == [], "declared, but no handler asks any more: remove them from the two lists"
+    assert sorted(set(HANDLER_ADMIN_ONLY) - every) == [], (
+        "another method at these paths does not ask for the admin: move them to HANDLER_SOMETIMES_ADMIN with when")
 
 
 def _calls_on(text: str, match: re.Match) -> list[str]:

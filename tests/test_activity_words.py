@@ -45,7 +45,9 @@ def test_the_gate_sees_the_app_s_routes(logged_routes):
 
 def test_every_route_that_changes_something_has_words(logged_routes):
     unnamed = [action for action in logged_routes if slug_for(action) == OTHER]
-    assert unnamed == [], f"routes with no words in activity_words.RULES: {unnamed}"
+    assert unnamed == [], (
+        f"these routes change something and the Activity page has no words for them: {unnamed}. Give each a rule in "
+        "RULES (kazma-ui/kazma_ui/activity_words.py) and its words in English and Arabic in the catalog")
 
 
 def test_every_rule_has_words_in_both_languages():

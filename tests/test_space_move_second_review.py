@@ -139,7 +139,9 @@ def _unsaid(keys: dict[str, str]) -> list[str]:
 def test_every_connector_setting_says_whether_it_moves() -> None:
     keys = _named_keys()
     assert {"connectors.x.handle", REFERENCES, "connectors.github.token"} <= set(keys)
-    assert not _unsaid(keys), "a setting of a connection is neither moved nor staying"
+    assert not _unsaid(keys), (
+        "a setting of a connection moves with its space or stays: add it to _MOVED_SETTINGS in "
+        "kazma_core/spaces/space_move.py, or to _STAYING_SETTINGS there with why")
     assert all(space_move._STAYING_SETTINGS.values())
     # Control: one named nowhere is found.
     assert _unsaid({"connectors.x.drafting.voice_file": "planted.py"}) == [

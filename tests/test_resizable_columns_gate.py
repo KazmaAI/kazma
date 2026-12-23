@@ -300,7 +300,9 @@ def _translations() -> dict:
 def test_every_side_by_side_layout_has_a_resizer() -> None:
     templates = _template_sources()
     problems = layout_problems(templates, _css_texts(templates), DECLARED)
-    assert not problems, "\n".join(problems)
+    assert not problems, (
+        "a column beside another is sized by the reader: add it to COLUMNS in modules/resizable_columns.js and draw col_resizer, or say in DECLARED "
+        "in this file why it is not:\n  " + "\n  ".join(problems))
 
 
 def test_every_handle_is_whole() -> None:

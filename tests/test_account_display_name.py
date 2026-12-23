@@ -162,7 +162,11 @@ def test_the_rule_is_written_once() -> None:
     sources = {str(p.relative_to(REPO)): p.read_text(encoding="utf-8")
                for package in ("kazma-core", "kazma-ui", "kazma-gateway", "kazma-cli", "kazma-tui")
                for p in (REPO / package).rglob("*.py")}
-    assert copies_of_the_rule(sources) == [str(Path("kazma-core/kazma_core/spaces/identity.py"))]
+    home = str(Path("kazma-core/kazma_core/spaces/identity.py"))
+    copies = copies_of_the_rule(sources)
+    assert home in copies, f"{home} no longer holds the rule: point this test at where display_name moved"
+    assert copies == [home], (
+        f"{[c for c in copies if c != home]} work out a person's shown name again: call identity.display_name")
 
 
 def test_control_a_second_copy_is_found() -> None:

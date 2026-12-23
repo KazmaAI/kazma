@@ -351,7 +351,10 @@ def _composed(catalog: dict[str, dict[str, str]], python: dict[str, str]) -> set
 
 def test_every_unknown_outcome_answer_says_how_to_check() -> None:
     python = _product_python()
-    assert _silent(TRANSLATIONS, python, _web_sources(), DECLARED) == []
+    silent = _silent(TRANSLATIONS, python, _web_sources(), DECLARED)
+    assert not silent, (
+        "an answer that says an outcome is unknown says how to check it: add unknown_outcome.check_line or "
+        "unknown_outcome.step_check where it is written:\n  " + "\n  ".join(silent))
     assert _composed(TRANSLATIONS, python) >= KNOWN
 
 

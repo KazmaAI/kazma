@@ -91,7 +91,10 @@ def test_every_panel_has_one_button_in_its_own_area() -> None:
     groups = _groups(nav)
     assert set(groups) == {"account", "space", "ai", "tools", "interface", "operations"}, groups
     assert len(_panels(page)) >= 18, _panels(page)
-    assert _problems(page, nav, core) == []
+    problems = _problems(page, nav, core)
+    assert not problems, (
+        "a Settings tab is a panel in settings.html, one button in components/settings_nav.html and its area in "
+        "_tabArea (settings_core.js), changed together:\n  " + "\n  ".join(problems))
 
 
 def test_the_page_draws_the_list_from_the_component() -> None:

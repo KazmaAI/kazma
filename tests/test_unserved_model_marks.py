@@ -780,9 +780,11 @@ def _product_sources() -> dict[str, str]:
 
 def test_every_model_picker_reads_the_served_aware_list() -> None:
     browser, product = _browser_sources(), _product_sources()
-    assert browser_pickers_off_the_list(browser) == []
-    assert option_readers_without_served(product) == []
-    assert text_pickers_off_the_list(product) == []
+    off = [*browser_pickers_off_the_list(browser), *option_readers_without_served(product),
+           *text_pickers_off_the_list(product)]
+    assert not off, (
+        "a list of models a person picks from reads /api/models/options (or model_options) and marks the unserved "
+        "ones:\n  " + "\n  ".join(map(str, off)))
     # Every declaration still names something that is there.
     for path, name in _ROW_EDITORS:
         text = browser.get(path, "")

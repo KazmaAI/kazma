@@ -578,7 +578,9 @@ class TestUIAuditPhase2Fixes:
             for mm in tag_re.finditer(src2):
                 tag = mm.group(0)
                 if "x-show=" in tag and "<template" not in tag:
-                    assert "x-cloak" in tag, f"{p.name}: {tag[:100]}"
+                    assert "x-cloak" in tag, (
+                        f"templates/{p.relative_to(_UI / 'templates').as_posix()}:{src2.count(chr(10), 0, mm.start()) + 1} "
+                        f"flashes before Alpine starts: add x-cloak beside its x-show: {tag[:100]}")
 
 
 class TestUIAuditPhase3Fixes:
@@ -628,7 +630,9 @@ class TestUIAuditPhase3Fixes:
     def test_importmap_covers_all_modules(self):
         base = (_UI / "templates" / "base.html").read_text(encoding="utf-8")
         for mod in (Path(_UI / "static" / "js" / "modules")).glob("*.js"):
-            assert f'"/static/js/modules/{mod.name}"' in base, f"importmap missing {mod.name}"
+            assert f'"/static/js/modules/{mod.name}"' in base, (
+                f'add "/static/js/modules/{mod.name}" to the import map in kazma-ui/kazma_ui/templates/'
+                "base.html, which names every module")
 
     def test_header_title_from_context(self):
         header = (_UI / "templates" / "components" / "header.html").read_text(encoding="utf-8")

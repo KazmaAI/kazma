@@ -178,7 +178,9 @@ def test_every_call_of_the_cost_rule_passes_the_cached_price():
     files = sorted(root.rglob("*.py")) + sorted(ui.rglob("*.py"))
     assert len([p for p in files if "cost_from_usage(" in p.read_text(encoding="utf-8")]) >= 3
     bad = {p.name: lines for p in files if (lines := _calls_without_the_cached_price(p.read_text(encoding="utf-8")))}
-    assert bad == {}
+    assert not bad, (
+        f"these calls of cost_from_usage (file: lines) leave out the cached-input price, so a cached token is billed "
+        f"at the full one: {bad}. Pass it, as the other calls do")
 
 
 @pytest.mark.parametrize("planted", [

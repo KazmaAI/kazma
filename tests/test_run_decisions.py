@@ -254,16 +254,17 @@ def test_acting_from_a_chat_is_admin_only():
 
 def test_every_platform_gates_and_routes_a_run_button():
     """Each chat app's press handler puts ``run`` under its admin gate and
-    forwards it as a command."""
-    telegram = (REPO / "kazma-gateway/kazma_gateway/adapters/telegram.py").read_text(encoding="utf-8")
-    discord = (REPO / "kazma-gateway/kazma_gateway/adapters/discord.py").read_text(encoding="utf-8")
-    slack = (REPO / "kazma-gateway/kazma_gateway/adapters/slack.py").read_text(encoding="utf-8")
-    assert 'action.kind in ("hitl", "swarm", "run", "xreply")' in telegram
-    assert 'action.kind in ("hitl", "run")' in telegram  # the keyboard is removed at once
-    assert 'action.kind in ("hitl", "swarm", "run", "xreply")' in discord
-    assert '"hitl", "run", "xreply", "personality"' in discord
-    assert 'action.kind in ("hitl", "swarm", "run", "xreply")' in slack
-    assert '"hitl",\n                                        "run",' in slack
+    forwards it as a command. Which other kinds stand beside it is
+    ``tests/test_chat_commands_act_as_the_account.py``'s question."""
+    from tests._press_gates import adapter_kind_tests
+
+    for name in ("telegram", "discord", "slack"):
+        tests = adapter_kind_tests(name)
+        assert any(t.is_press_gate and "run" in t.kinds for t in tests), (
+            f"adapters/{name}.py: a run button is not under the press gate, action.kind in (...)")
+        # Telegram removes the keyboard at once; the others hand it on.
+        assert any(not t.is_press_gate and {"hitl", "run"} <= t.kinds for t in tests), (
+            f"adapters/{name}.py: a pressed run button is not handled where an approval's is")
 
 
 @pytest.mark.parametrize("platform", ["telegram", "discord", "slack"])

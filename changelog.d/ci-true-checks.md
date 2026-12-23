@@ -9,3 +9,4 @@
 - Settings → Packages lists the core packages this build declares in `pyproject.toml`. A new dependency no longer needs a second list.
 - The list of validated settings holds the stored names and why each is checked. It says what to add for a new rule, and it fails when a rule goes or a stored name changes.
 - Tests that read a page script's text find a function by its name alone, through `tests/_js_source.py`. A new parameter no longer fails tests that are not about it. The locator agrees with Node's parser on all 1,680 functions of the page scripts, and a new cut by signature is refused.
+- Twenty-five rule checks now say which file and line broke the rule, and what to change. A new kind of chat-app button fails one test instead of two, and only where an adapter leaves it out.
