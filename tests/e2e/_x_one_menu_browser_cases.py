@@ -10,7 +10,7 @@ from playwright.sync_api import sync_playwright
 from tests._x_workday import workday
 from tests.e2e._shell_navigation import single_menu
 from tests.e2e._unified_turn_harness import unified_turn_server
-from tests.e2e._waits import eventually, expect
+from tests.e2e._waits import at_rest, eventually, expect
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -76,7 +76,7 @@ def test_x_one_menu():
                     }""", timeout=2000)
                     if section == "publishing":
                         page.locator("#xs-level").wait_for()
-                    page.wait_for_function("() => new Promise(done => Alpine.nextTick(() => done(true)))")
+                    at_rest(page)
                     interactive = page.locator(".xr-sheet").evaluate("""el => [...el.querySelectorAll('input,textarea,select,button')]
                         .filter(n => !n.closest('details:not([open])') && !n.matches('.xr-back') &&
                             n.getClientRects().length && getComputedStyle(n).visibility !== 'hidden')

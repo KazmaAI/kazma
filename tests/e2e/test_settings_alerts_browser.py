@@ -213,9 +213,8 @@ def test_the_alerts_tab_in_a_browser(setup) -> None:
             # A save: the notices to the bell only, then back.
             pg.locator("#alerts-notices-choice").select_option("bell")
             pg.locator("#alerts-save").click()
-            pg.wait_for_function(
-                "fetch('/api/settings/alerts').then(r => r.json()).then(d => d.notices_to_chats === false)",
-                timeout=15000)
+            eventually(pg, lambda pg: pg.evaluate(
+                "fetch('/api/settings/alerts').then(r => r.json()).then(d => d.notices_to_chats === false)"), timeout=15000)
 
             # Dark: the cards are still the wall.
             pg.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
@@ -339,9 +338,8 @@ def test_a_separate_alerts_bot_from_the_alerts_tab(setup, monkeypatch) -> None:
                 pg.wait_for_function("(document.querySelector('#alerts-save') || {}).disabled === false",
                                      timeout=15000)
                 pg.locator("#alerts-save").click()
-                pg.wait_for_function(
-                    "fetch('/api/settings/alerts').then(r => r.json()).then(d => d.bot.choice === 'chat_bot')",
-                    timeout=15000)
+                eventually(pg, lambda pg: pg.evaluate(
+                    "fetch('/api/settings/alerts').then(r => r.json()).then(d => d.bot.choice === 'chat_bot')"), timeout=15000)
                 pg.locator("#alerts-guard-chat").wait_for(state="visible", timeout=15000)
             finally:
                 browser.close()

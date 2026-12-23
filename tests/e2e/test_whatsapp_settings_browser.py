@@ -130,10 +130,9 @@ def test_the_whatsapp_card_in_a_browser(kazma) -> None:
                                 lambda made: len(made) == 48 and all(c in "0123456789abcdef" for c in made))
             pg.locator("#wa-allowed").fill("+965 9999 1234")
             pg.locator("#adapter-routing-save").click()
-            pg.wait_for_function(
+            eventually(pg, lambda pg: pg.evaluate(
                 "fetch('/api/connectors').then(r => r.json()).then(l => l.some(c => c.name === 'whatsapp' "
-                "&& (c.extras || {}).phone_number_id === '" + PHONE_ID + "'))",
-                timeout=15000)
+                "&& (c.extras || {}).phone_number_id === '" + PHONE_ID + "'))"), timeout=15000)
             assert store.get("connectors.whatsapp.token") == "EAAG-browser-token"
             assert store.get("connectors.whatsapp.app_secret") == SECRET
             assert store.get("connectors.whatsapp.verify_token") == verify

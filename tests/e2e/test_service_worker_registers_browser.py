@@ -15,6 +15,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually  # noqa: E402
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
@@ -33,8 +34,8 @@ def test_the_worker_registers_once_and_quietly(lang):
             asked: list[str] = []
             pg.on("request", lambda r: asked.append(r.url) if r.url.endswith("/sw.js") else None)
             pg.goto(f"{h.base}/chat", wait_until="load")
-            pg.wait_for_function(
-                "navigator.serviceWorker.getRegistration().then(r => !!(r && r.active))", timeout=20000)
+            eventually(pg, lambda pg: pg.evaluate(
+                "navigator.serviceWorker.getRegistration().then(r => !!(r && r.active))"), timeout=20000)
             assert pg.evaluate("() => window.kazmaServiceWorker().then(r => !!r)") is True
             pg.evaluate("() => document.querySelector('.sidebar .nav-links a[href=\"/memory\"]').click()")
             pg.wait_for_function("() => location.pathname === '/memory'", timeout=20000)

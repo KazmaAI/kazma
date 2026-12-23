@@ -390,7 +390,7 @@ def test_an_invitation_by_email_joins_with_a_second_factor(lang, monkeypatch):
             gp.wait_for_function("() => location.pathname === '/second-factor'", timeout=20000)
             expect(gp.locator("h1")).to_have_text(_t("second_factor.title", other), use_inner_text=True)
             gp.goto(f"{h.base}/chat", wait_until="domcontentloaded")
-            assert gp.evaluate("() => location.pathname") == "/second-factor", "the chat opened without one"
+            gp.wait_for_function("() => location.pathname === '/second-factor'", timeout=20000)
             gp.fill("#factor-password", PASSWORD)
             gp.click("#factor-begin")
             gp.locator("#factorForm").wait_for(state="visible", timeout=20000)
@@ -438,9 +438,9 @@ def test_an_invitation_by_email_joins_with_a_second_factor(lang, monkeypatch):
             expect(pg.locator(".modal-checkbox")).to_contain_text(_t("sign_in.reset_chat_apps", lang),
                 use_inner_text=True)
             pg.locator(".modal-footer button", has_text=_t("sign_in.reset", lang)).first.click()
-            pg.wait_for_function(
+            eventually(pg, lambda pg: pg.evaluate(
                 "(id) => fetch('/api/people').then(r => r.json()).then(d => d.people.find(p => p.id === id))"
-                ".then(p => p.second_factor === false)", arg=person["id"], timeout=20000)
+                ".then(p => p.second_factor === false)", person["id"]), timeout=20000)
             # The reset is recorded just after the account changes: read the
             # record once it is there, not at the instant the page shows it.
             deadline = time.monotonic() + 20

@@ -32,7 +32,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 httpx = pytest.importorskip("httpx")
 
-from tests.e2e._waits import expect, stays_absent, stays_hidden  # noqa: E402
+from tests.e2e._waits import eventually, expect, stays_absent, stays_hidden  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -183,10 +183,9 @@ def test_provider_settings_in_a_browser(kazma) -> None:
             edit.locator("input.model-detail-price-cached").fill("0.027")
             edit.locator("input.model-detail-price-output").fill("1.1")
             pg.locator("#model-details-save").click()
-            pg.wait_for_function(
+            eventually(pg, lambda pg: pg.evaluate(
                 "fetch('/api/settings/model-details').then(r => r.json()).then(d => d.models.some("
-                "m => m.model === 'mystery-model' && m.price && m.price.source === 'owner'))",
-                timeout=15000)
+                "m => m.model === 'mystery-model' && m.price && m.price.source === 'owner'))"), timeout=15000)
             listed = httpx.get(f"{base}/api/settings/model-details", timeout=10).json()
             mine = next(m for m in listed["models"] if m["model"] == "mystery-model")
             assert mine["price"] == {"input": 0.27, "output": 1.1, "cached_input": 0.027, "source": "owner"}
@@ -223,10 +222,9 @@ def test_provider_settings_in_a_browser(kazma) -> None:
             for cls in ("input", "cached", "output"):
                 edit.locator(f"input.model-detail-price-{cls}").fill("")
             pg.locator("#model-details-save").click()
-            pg.wait_for_function(
+            eventually(pg, lambda pg: pg.evaluate(
                 "fetch('/api/settings/model-details').then(r => r.json()).then(d => d.models.some("
-                "m => m.model === 'mystery-model' && !m.price))",
-                timeout=15000)
+                "m => m.model === 'mystery-model' && !m.price))"), timeout=15000)
             assert httpx.get(f"{base}/api/settings/model-details", timeout=10).json()["overrides"] == {
                 "pricedserver:mystery-model": {"context_window": 64000}, "unseen-model": {"tools": True}}
             price.locator(".model-detail-price-note").wait_for(state="visible", timeout=10000)
@@ -249,9 +247,8 @@ def test_provider_settings_in_a_browser(kazma) -> None:
             names = {p_["name"] for p_ in httpx.get(f"{base}/api/providers", timeout=10).json()}
             assert "fakeserver" not in names, "the test saved the provider"
             pg.locator("#setup-next").click()
-            pg.wait_for_function(
-                "fetch('/api/providers').then(r => r.json()).then(l => l.some(p => p.name === 'fakeserver' && p.enabled))",
-                timeout=15000)
+            eventually(pg, lambda pg: pg.evaluate(
+                "fetch('/api/providers').then(r => r.json()).then(l => l.some(p => p.name === 'fakeserver' && p.enabled))"), timeout=15000)
             pg.locator("#setup-default").wait_for(state="visible", timeout=15000)
             pg.locator("#setup-next").click()
             pg.locator("#provider-setup").wait_for(state="hidden", timeout=15000)
@@ -291,10 +288,9 @@ def test_provider_settings_in_a_browser(kazma) -> None:
             ar_edit.locator("input.model-detail-price-input").fill("0.5")
             out.fill("1.2")
             ar.locator("#model-details-save").click()
-            ar.wait_for_function(
+            eventually(ar, lambda pg: pg.evaluate(
                 "fetch('/api/settings/model-details').then(r => r.json()).then(d => d.models.some("
-                "m => m.model === 'mystery-model' && m.price && m.price.output === 1.2))",
-                timeout=15000)
+                "m => m.model === 'mystery-model' && m.price && m.price.output === 1.2))"), timeout=15000)
         finally:
             browser.close()
     assert errors == [], errors
@@ -349,9 +345,8 @@ def test_stage_two_to_four_in_a_browser(kazma) -> None:
             details.locator(".model-detail-row", has_text=MODEL).first.wait_for(state="visible", timeout=30000)
             expect(details).to_contain_text("Free (on your network)", use_inner_text=True)
             pg.locator("#default-model-select").select_option(f"fakeserver:{MODEL}")
-            pg.wait_for_function(
-                f"fetch('/api/provider/active').then(r => r.json()).then(d => d.model === '{MODEL}')",
-                timeout=15000)
+            eventually(pg, lambda pg: pg.evaluate(
+                f"fetch('/api/provider/active').then(r => r.json()).then(d => d.model === '{MODEL}')"), timeout=15000)
 
             # The chat's picker: this chat's model, never the install's.
             open_pages(pg)
@@ -388,9 +383,10 @@ def _check_model_sort_controls(page) -> None:
         }).length""")
 
     expect(buttons).to_have_count(4)
+    expect(columns).to_have_count(4)
     for width in (1280, 390):
         page.set_viewport_size({"width": width, "height": 900})
-        expect(buttons, str(width)).to_have_count(visible_sorts())
+        eventually(page, lambda _page: visible_sorts(), lambda shown: shown == 4, f"a sort is out of reach at {width}")
         # Start with calls so the existing two name clicks do not cycle
         # back to the default order on the third consecutive click.
         for index in reversed(range(columns.count())):
@@ -453,9 +449,8 @@ def test_speech_folded_providers_and_the_models_tab_in_a_browser(kazma) -> None:
             rows.filter(has_text="Z.AI (GLM)").first.click()
             pg.locator(".pc-actions .btn-danger").click()
             pg.locator(".modal-footer button.btn-danger").click()
-            pg.wait_for_function(
-                "fetch('/api/providers').then(r => r.json()).then(l => !l.some(p => p.name === 'zai'))",
-                timeout=15000)
+            eventually(pg, lambda pg: pg.evaluate(
+                "fetch('/api/providers').then(r => r.json()).then(l => !l.some(p => p.name === 'zai'))"), timeout=15000)
             pg.reload(wait_until="domcontentloaded")
             rows.filter(has_text="fakeserver").first.wait_for(state="visible", timeout=30000)
             pg.locator("#provider-show-off").click()

@@ -403,8 +403,8 @@ def test_one_row_per_provider_and_the_list_is_tidied(kazma, provider, lang) -> N
             _shot(page, f"tidy_{lang}")
             page.locator("#tidy-run").click()
             page.locator(".modal-overlay:has(#modal-title) .modal-footer .btn").last.click()
-            page.wait_for_function(
-                "fetch('/api/providers').then(r => r.json()).then(l => !l.some(p => p.name === 'leftover'))", timeout=15000)
+            eventually(page, lambda page: page.evaluate(
+                "fetch('/api/providers').then(r => r.json()).then(l => !l.some(p => p.name === 'leftover'))"), timeout=15000)
             rows = {r["name"]: r for r in httpx.get(f"{base}/api/providers", timeout=10).json()}
             names = set(rows)
             kept = names & {"Router A", "Router B"}
@@ -527,7 +527,7 @@ def test_a_key_goes_to_its_own_provider_alone(kazma, provider, lang) -> None:  #
             for key in ("Tab", "Shift+Tab"):
                 for _ in range(45):
                     page.keyboard.press(key)
-                    assert page.evaluate("document.querySelector('#provider-setup').contains(document.activeElement)"), key
+                    page.wait_for_function("document.querySelector('#provider-setup').contains(document.activeElement)")
         finally:
             browser.close()
     assert errors == [], errors
@@ -732,6 +732,7 @@ def test_an_alpine_dialog_asks_on_the_same_key_press(kazma, lang) -> None:  # no
             field = page.locator("#f-hub-editing-provider-display-name")
             field.wait_for(state="visible", timeout=10000)
             field.fill("My OpenAI")
+            expect(field).to_have_value("My OpenAI")
             asked_at_once = page.evaluate("""() => {
                 const field = document.querySelector('#f-hub-editing-provider-display-name');
                 field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));

@@ -15,6 +15,14 @@ CI runner (the Guide's question box in the merge queue, 2026-12-22).
   value that passed.
 * ``stays_hidden`` / ``stays_absent`` are for what must NOT come: a wait for
   "hidden" passes at its first look, before the page had time to be wrong.
+  ``keeps(where, read, check)`` is the same for a value that must not change.
+* ``at_rest(page)`` comes before a layout is measured: what the last action
+  drew is on screen and nothing moves any more.
+
+Playwright's own ``wait_for_function`` waits for a plain answer only. Given a
+promise (an ``async`` function, a ``fetch``) it takes the first one for a yes,
+also when it resolves to false: ``eventually(page, lambda p: p.evaluate(...))``
+asks again until it is true.
 
 ``tests/test_browser_reads_gate.py`` refuses an ``assert`` on an immediate
 read anywhere in this folder.
@@ -43,7 +51,13 @@ _POLL_MS = 50
 
 expect.set_options(timeout=SETTLE_MS)
 
-__all__ = ["QUIET_MS", "SETTLE_MS", "containing", "eventually", "expect", "stays_absent", "stays_hidden"]
+__all__ = ["QUIET_MS", "SETTLE_MS", "at_rest", "containing", "eventually", "expect", "keeps", "stays_absent",
+           "stays_hidden"]
+
+#: Two frames on, no transition or finite animation is running.
+_AT_REST = """() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(
+    document.getAnimations().every((a) => a.playState !== 'running'
+        || (a.effect && a.effect.getTiming().iterations === Infinity))))))"""
 
 
 def containing(text: str) -> re.Pattern[str]:
@@ -67,6 +81,26 @@ def eventually(where: Page | Locator, read: Callable[[Any], Any], check: Callabl
         if time.monotonic() >= deadline:
             raise AssertionError(f"{why or 'the page never came to the expected state'}; last read: {value!r}")
         page.wait_for_timeout(_POLL_MS)
+
+
+def keeps(where: Page | Locator, read: Callable[[Any], Any], check: Callable[[Any], Any],
+          why: str = "", *, for_ms: float = QUIET_MS) -> Any:
+    """``check`` holds for ``read(where)`` now and at every look within
+    ``for_ms``; the last value read."""
+    page = where.page if isinstance(where, Locator) else where
+    deadline = time.monotonic() + for_ms / 1000
+    while True:
+        value = read(where)
+        if not check(value):
+            raise AssertionError(f"{why or 'it must not change'}; read: {value!r}")
+        if time.monotonic() >= deadline:
+            return value
+        page.wait_for_timeout(_POLL_MS)
+
+
+def at_rest(page: Page) -> None:
+    """The last action is drawn and nothing on *page* is moving."""
+    eventually(page, lambda page: page.evaluate(_AT_REST), why="something on the page never stopped moving")
 
 
 def _never(locator: Locator, state: str, why: str, for_ms: float) -> None:

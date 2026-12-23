@@ -21,7 +21,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Harness,
     unified_turn_server,
 )
-from tests.e2e._waits import expect  # noqa: E402
+from tests.e2e._waits import eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -73,7 +73,7 @@ def _delete(pg, sid: str, *, tick: bool) -> list[tuple[str, str]]:
             box.check()
         with pg.expect_response(lambda r: r.request.method == "DELETE" and sid in r.url, timeout=15000):
             pg.click(".modal-footer .btn-danger")
-        pg.wait_for_function(f"async () => !(await ({_HAS_JS})({sid!r}))", timeout=15000)
+        eventually(pg, lambda pg: pg.evaluate(f"async () => !(await ({_HAS_JS})({sid!r}))"), timeout=15000)
     finally:
         pg.remove_listener("request", note)
     return sent

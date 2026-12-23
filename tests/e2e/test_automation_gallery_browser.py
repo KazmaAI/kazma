@@ -21,7 +21,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 httpx = pytest.importorskip("httpx")
 
-from tests.e2e._waits import expect  # noqa: E402
+from tests.e2e._waits import eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -109,10 +109,9 @@ def test_one_click_books_an_automation(kazma) -> None:
             pg.locator("#recipe-topic-news_digest").fill("electric cars")
             pg.locator("#recipe-time-news_digest").fill("06:45")
             book.click()
-            pg.wait_for_function(
+            eventually(pg, lambda pg: pg.evaluate(
                 "fetch('/api/scheduled/tasks').then(r => r.json()).then(d => (d.tasks || []).some("
-                "t => String(t.prompt || t.text || t.summary || '').includes('electric cars')))",
-                timeout=20000)
+                "t => String(t.prompt || t.text || t.summary || '').includes('electric cars')))"), timeout=20000)
 
             ar_ctx = browser.new_context(viewport={"width": 1280, "height": 900})
             ar_ctx.add_cookies([{"name": "kazma-lang", "value": "ar", "domain": host, "path": "/"}])

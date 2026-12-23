@@ -27,7 +27,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
-from tests.e2e._waits import expect  # noqa: E402
+from tests.e2e._waits import eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -99,18 +99,16 @@ def test_the_whole_x_api_card(server) -> None:
             pg.locator("#x-api-bearer").fill(BEARER)
             pg.locator("#xr-api-section button", has_text="Save").first.click()
             pg.wait_for_function("document.querySelector('#x-api-bearer').value === ''", timeout=15000)
-            pg.wait_for_function(
-                "fetch('/api/x/api-access').then(r => r.json()).then(d => d.available_auth.app === true)",
-                timeout=15000)
+            eventually(pg, lambda pg: pg.evaluate(
+                "fetch('/api/x/api-access').then(r => r.json()).then(d => d.available_auth.app === true)"), timeout=15000)
             assert BEARER not in pg.content()
             expect(pg.locator("#x-api-bearer")).to_have_attribute("placeholder", "********")
 
             # Sign in with X: to X's page in this tab, and back.
             pg.locator("#x-api-client-id").fill("client-id-12345")
             pg.locator("#xr-api-section button", has_text="Save client").click()
-            pg.wait_for_function(
-                "fetch('/api/x/api-access').then(r => r.json()).then(d => d.client_id === 'client-id-12345')",
-                timeout=15000)
+            eventually(pg, lambda pg: pg.evaluate(
+                "fetch('/api/x/api-access').then(r => r.json()).then(d => d.client_id === 'client-id-12345')"), timeout=15000)
             consent: dict = {}
 
             def x_page(route):
