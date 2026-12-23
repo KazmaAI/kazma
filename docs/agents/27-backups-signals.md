@@ -28,7 +28,7 @@
 **D2. Shutdown**
 
 - Start restic in its own process group. Treat shutdown failures as interrupted, logging INFO without paging and retrying next pass (`tests/test_restic_stop_is_not_a_failure.py`).
-- Run `scripts/deploy_live.py` from development after clearance. Inspect logs from `child.spawned` via `new_boot`. Base any revert on `origin/main` in its own worktree (`tests/test_deploy_live.py`).
+- Run `scripts/deploy_live.py` from development after clearance. Inspect logs from `child.spawned` via `new_boot`. Build any revert on `origin/main` with `git merge-tree`, never in a checkout or worktree (`tests/test_deploy_live.py`).
 
 **D2b. Interrupted backup children**
 

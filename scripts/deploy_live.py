@@ -158,7 +158,8 @@ def essential(out: str, limit: int = 6) -> str:
 def _git_programs_off() -> tuple[str, ...]:
     """The ``-c`` words under which git runs on the live checkout: none of
     its hooks and no fsmonitor, since a hook or a command its configuration
-    names would run as the owner at the deploy's pull. The hooks part is
+    names would run as the owner at the deploy's pull. The revert's push is under
+    them too: a pre-push gate made for people's branches never stops it. The hooks part is
     ``git_read.no_hook_settings()``, the one copy: the null device by its
     absolute name and every hook event off. ``os.devnull`` is ``nul`` on
     Windows, which git takes as a folder of the work tree.
@@ -181,7 +182,7 @@ def git(repo: Path, *args: str, check: bool = True) -> str:
     done = subprocess.run(["git", "-C", str(repo), *GIT_PROGRAMS_OFF, *args], capture_output=True,
                           text=True, check=False, encoding="utf-8", errors="replace")
     if check and done.returncode != 0:
-        raise RuntimeError(f"git {' '.join(args)}: {(done.stderr or done.stdout).strip()[-400:]}")
+        raise RuntimeError(f"git {' '.join(args)}: {(done.stderr or done.stdout).strip()[-1000:]}")
     return done.stdout.strip()
 
 
@@ -774,6 +775,9 @@ def page(live: Path, title: str, detail: str) -> None:
 
 def deploy(live: Path, *, dev: Path = DEV, revert: bool = True, skip_turn: bool = False,
            server: Server | None = None, resume_pulled: str = "") -> int:
+    if revert and (problem := revert_problem(dev)):
+        say(f"{problem}. Update git, or deploy with --no-revert. Nothing was done.")
+        return 2
     if git(live, "status", "--porcelain", "--untracked-files=no"):
         say("The live checkout has modified tracked files: a pull would refuse. Nothing was done.")
         return 2
@@ -907,6 +911,27 @@ def deploy(live: Path, *, dev: Path = DEV, revert: bool = True, skip_turn: bool 
     return 0
 
 
+#: The first git whose ``merge-tree`` takes a merge base (March 2023).
+REVERT_GIT = "2.40"
+REVERT_ATTEMPTS = 3
+#: Files are matched by their names. By their contents, git takes a file main
+#: gained since for a renamed one of the deploy's, and stops at a conflict
+#: that is not there, or puts one file's undoing into the other.
+_NO_GUESS = ("-c", "merge.renames=false")
+
+
+def revert_problem(repo: Path) -> str:
+    """Why this machine's git cannot make :func:`revert_on_origin`'s revert,
+    or "" when it can: the revert's own command, asked to undo nothing. Asked
+    before a deploy starts, since a failed deploy is no time to learn it."""
+    try:
+        git(repo, *_NO_GUESS, "merge-tree", "--write-tree", "--merge-base=HEAD", "HEAD", "HEAD")
+    except RuntimeError as exc:
+        return (f"{git(repo, '--version', check=False) or 'git'} cannot make the revert a failed deploy needs"
+                f" (git {REVERT_GIT} or later does): {' '.join(str(exc).split())[-200:]}")
+    return ""
+
+
 def _undoes(repo: Path, first: str, last: str) -> str:
     """The message of the commit that undoes ``first..last``: named after the
     one commit main gained, or after how many."""
@@ -937,16 +962,28 @@ def revert_on_origin(repo: Path, first: str, last: str) -> None:
     request as one.
 
     One three-way merge does both: from ``last`` to ``first``, onto what main
-    is now. What main gained since stays, and a conflict stops it with git's
-    own words. Needs git 2.40."""
+    is now. It makes one commit, whose only parent is main as it was. What
+    main gained since stays, and a conflict stops it with git's own words
+    before anything is pushed. The push is refused, whole, when main moved
+    after the fetch: the revert is then built again on the new main, at most
+    :data:`REVERT_ATTEMPTS` times. Needs :data:`REVERT_GIT`
+    (:func:`revert_problem`, asked before a deploy starts)."""
     git(repo, "fetch", "origin")
-    tip = git(repo, "rev-parse", "origin/main")
-    tree = git(repo, "merge-tree", "--write-tree", f"--merge-base={last}", tip, first).splitlines()[0]
-    if tree == git(repo, "rev-parse", f"{tip}^{{tree}}"):
-        say("   main no longer holds what was deployed: nothing to revert there")
-        return
-    commit = git(repo, "commit-tree", tree, "-p", tip, "-m", _undoes(repo, first, last))
-    git(repo, "push", "origin", f"{commit}:refs/heads/main")
+    for left in reversed(range(REVERT_ATTEMPTS)):
+        tip = git(repo, "rev-parse", "origin/main")
+        tree = git(repo, *_NO_GUESS, "merge-tree", "--write-tree", f"--merge-base={last}", tip, first).splitlines()[0]
+        if tree == git(repo, "rev-parse", f"{tip}^{{tree}}"):
+            say("   main no longer holds what was deployed: nothing to revert there")
+            return
+        commit = git(repo, "commit-tree", tree, "-p", tip, "-m", _undoes(repo, first, last))
+        try:
+            git(repo, "push", "origin", f"{commit}:refs/heads/main")
+            return
+        except RuntimeError:
+            git(repo, "fetch", "origin")
+            if not left or git(repo, "rev-parse", "origin/main") == tip:
+                raise  # refused for another reason: again would be refused again
+            say("   main moved meanwhile: building the revert on it again")
 
 
 def put_packages_back(live: Path) -> str:
