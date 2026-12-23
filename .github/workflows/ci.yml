@@ -66,8 +66,12 @@ jobs:
     # (ci_delivery.BESIDE) run beside the deep stage: waiting for them held
     # every deep job back 4 to 7 minutes, and none of 24 failed runs had failed
     # in an early job alone. Each still blocks a merge by itself or in `Tests`.
+    # A red check must still reach the gate, so success() is not the
+    # condition. A cancelled run starts no plan: its summaries fail without
+    # one, and they alone keep always(), because GitHub counts a required
+    # check that was skipped as passed.
     needs: [compile-check, lint, js-check, shipped-install]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

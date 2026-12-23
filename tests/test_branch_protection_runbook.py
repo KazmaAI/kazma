@@ -75,7 +75,7 @@ def skipped_in_merge_group(jobs: dict) -> set[str]:
     enabled = ci_shards.deep_jobs(prepush.full_plan("merge_group"))
     return {
         key for key, job in jobs.items()
-        if "if" in job and job["if"] != "always()"
+        if "if" in job and job["if"] not in ("always()", "${{ !cancelled() }}")
         and (job.get("needs") != ["plan"] or not enabled.get(plan_selector(str(job["if"]))))
     }
 

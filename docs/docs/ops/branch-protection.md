@@ -9,7 +9,7 @@ description: How main is protected, which checks it requires, and why no bot wri
 
 The merge queue is on for `main`. The `KazmaLatestRule` ruleset blocks
 force pushes and deletion, and requires every check in section 1; repository
-admins may bypass it. Only the owner changes the ruleset.
+admins may bypass it, and their merge has no queue run. Only the owner changes the ruleset.
 
 ## How to merge
 
@@ -21,6 +21,10 @@ the PR, inspect the failed checks, fix the cause and enqueue it again.
 
 Each `merge_group` request runs the full suite. A single PR's changed files
 cannot account for interactions with earlier entries in the queue.
+
+The queue builds at most two entries at once (**Build concurrency**,
+`max_entries_to_build: 2`). A full run is 55 jobs and the organization runs 60
+at once, so five entries side by side only wait for each other's runners.
 
 ## Before resubmitting
 
@@ -40,6 +44,11 @@ blocks the merge. `Every module imports on its own` and `Security Scan` are
 required by name. `Tests` reads `README metrics` and `SonarCloud has no new
 issues`. No early job has a job-level condition: all eight run on every event,
 and the Sonar job limits its PR analysis to a step.
+
+A push replaces the run in progress. A cancelled run starts no selection job
+and no deep job. Its three summaries still run for a few seconds each and
+fail: GitHub counts a required check that was skipped as passed, so they
+may never be skipped.
 
 Run `python scripts/ci_delivery.py review NUMBER` with an authenticated GitHub
 CLI. This reads the latest CI workflow for the PR head and reports job links,
@@ -85,7 +94,7 @@ checks for `.github/workflows/ci.yml`:
 | `Tests (second lock on pgvector)` | Spaces' second lock's arming and rules tests on a Postgres that has pgvector, without and with the lock armed; its pgvector case may not skip |
 | `Document worker container profile (real Docker)` | the worker and broker images build, the container policy attests from inside the image, the container-profile qualification suite passes with no skips, and the compose-shaped broker topology leaves no container behind |
 | `Unified turn lifecycle (GATE)` | the chat turn in real browsers: approvals, reloads, watchers, chunked delivery |
-| `Playwright smoke` | the plan and all selected browser shards. Full runs cover every browser file outside Unified turn lifecycle in eight shards |
+| `Playwright smoke` | the plan and all selected browser shards. Full runs cover every browser file outside Unified turn lifecycle in eight shards (`ci_shards.browser_files`). A plan without a browser file starts none |
 | `Windows selector-loop subset` | the Windows event-loop rules (§23) |
 | `Compile Check` | `py_compile` over every `.py` |
 | `Every module imports on its own` | each product module imported alone, in a fresh interpreter (`scripts/check_fresh_imports.py`) |
@@ -182,7 +191,7 @@ to pass** are enabled. Compare the required names with section 1.
 Use `gh api repos/KazmaAI/kazma/rulesets` to find the ruleset ID. To review
 the active settings in `ruleset.json`, set `ID` to that number and run
 `gh api repos/KazmaAI/kazma/rulesets/$ID > ruleset.json`. Check that
-`merge_queue` is present and that each required check uses the GitHub Actions
+`merge_queue` is present with `max_entries_to_build` 2 and that each required check uses the GitHub Actions
 app (integration ID 15368). Confirm that a queued PR starts CI on its merge
 group and reports every check before the queue merges it.
 

@@ -34,7 +34,7 @@ def bypasses(graph):
                 or not (key == group or key.startswith(group + "-"))):
             bad.add(key)
     plan = graph["plan"]
-    if set(plan.get("needs", [])) != set(delivery.FAST) or plan.get("if") != "always()":
+    if set(plan.get("needs", [])) != set(delivery.FAST) or plan.get("if") != "${{ !cancelled() }}":
         bad.add("plan")
     bad.update(key for key in AGGREGATES if graph[key].get("if") != "always()" or "plan" not in graph[key]["needs"])
     if any(graph[key].get("needs") or graph[key].get("continue-on-error")
@@ -187,6 +187,8 @@ def test_a_cancelled_run_never_reads_as_a_pass(event, during, published):
     results = trace(graph, event, published(event), gate=delivery.blockers, cancelled_during=during)
     assert results["compile-check"] == ("cancelled" if during == "compile-check" else "success")
     assert results["tests"] == ("cancelled" if during == "tests" else "skipped")
+    # Only the summaries still take a runner: they may never end as skipped.
+    assert results["plan"] == {"compile-check": "skipped", "plan": "cancelled", "tests": "success"}[during]
     assert {results[name] for name in SUMMARIES} == {"failure"}
     assert not mergeable(graph, results)
 
@@ -267,6 +269,17 @@ def test_only_the_plan_may_read_runs_and_nothing_more():
     assert {key for key, job in graph.items() if "actions" in (job.get("permissions") or {})} == {"plan"}
     select = next(step for step in graph["plan"]["steps"] if step.get("id") == "select")
     assert select["env"] == {"GH_TOKEN": "${{ github.token }}", "GH_REPO": "${{ github.repository }}"}
+
+
+@pytest.mark.parametrize("during", ["compile-check", "tests"])
+def test_control_a_summary_that_stops_for_a_cancel_would_read_as_passed(during, published):
+    graph = jobs()
+    for name in SUMMARIES:
+        graph[name]["if"] = "${{ !cancelled() }}"
+    assert bypasses(graph) == set(SUMMARIES)
+    results = trace(graph, "pull_request", published("pull_request", selected()), gate=delivery.blockers,
+                    cancelled_during=during)
+    assert {results[name] for name in SUMMARIES} == {"skipped"}
 
 
 def test_a_skipped_ancestor_cannot_reach_the_deep_jobs(published):
