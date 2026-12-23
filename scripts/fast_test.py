@@ -452,8 +452,13 @@ def pytest_command(args: list[str], *, background: bool | None = None) -> list[s
 
 
 def pytest_env() -> dict[str, str]:
-    """The environment of one pytest process: this one's, plus the thread cap."""
+    """The environment of one pytest process: this one's, plus the thread cap,
+    plus in a linked worktree its own packages. The shared environment has the
+    main checkout's installed, and a worktree's tests ran that code instead of
+    their own (``scripts/prepush.py`` and ``wt_pytest.py`` set the same)."""
     env = dict(os.environ)
+    if (REPO / ".git").is_file():
+        env.setdefault("PYTHONPATH", wt_pytest.checkout_path(REPO))
     if THREADS_PER_PROCESS:
         for var in _THREAD_VARS:
             env.setdefault(var, str(THREADS_PER_PROCESS))

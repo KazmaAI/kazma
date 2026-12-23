@@ -261,6 +261,24 @@ def test_each_pytest_process_gets_its_share_of_math_threads(monkeypatch) -> None
     assert "OMP_NUM_THREADS" not in seen[1]
 
 
+def test_a_worktrees_tests_import_the_worktrees_code(tmp_path, monkeypatch) -> None:
+    """2026-12-23: 17 of 493 files could not even be collected in a worktree;
+    the others were testing the main checkout's code."""
+    runner = _runner()
+    monkeypatch.setattr(runner, "REPO", tmp_path)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    (tmp_path / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+    paths = runner.pytest_env()["PYTHONPATH"].split(os.pathsep)
+    assert paths[0] == str(tmp_path) and str(tmp_path / "kazma-core") in paths
+    monkeypatch.setenv("PYTHONPATH", "the caller's")
+    assert runner.pytest_env()["PYTHONPATH"] == "the caller's"
+    # Control: a checkout of its own (CI's) is installed itself, and gets nothing.
+    monkeypatch.delenv("PYTHONPATH")
+    (tmp_path / ".git").unlink()
+    (tmp_path / ".git").mkdir()
+    assert "PYTHONPATH" not in runner.pytest_env()
+
+
 def test_the_runner_starts_every_pytest_through_the_command_builder(monkeypatch) -> None:
     """Every run -- chunks and the per-file retries -- goes through
     ``run_pytest``, which builds its command with ``pytest_command``."""
