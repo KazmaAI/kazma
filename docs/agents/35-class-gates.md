@@ -46,7 +46,7 @@
 
 **Debt and stalls**
 
-- Ratchet blind/silent handlers, `async_inline_db_calls` and `async_tools_never_await` downward including untracked files. Lower baselines alongside fixes (`tests/test_debt_ratchet.py`).
+- Ratchet blind/silent handlers, `async_inline_db_calls` and `async_tools_never_await` downward, untracked files included. Fix each entry the failure says the change added; lower limits with `python tests/_debt_scan.py --lower` (`tests/test_debt_ratchet.py`).
 - Dump all threads after 15-second stalls, loop first. Rank first caller above storage such as `postgres_pool.execute` and count weekly (`kazma_core.observability.loop_stall`).
 - Add blocking helpers to `_LOOP_STALL_HELPERS` and offload every async caller. Include workspace resolution, provider switching, credentials, chat writes via `store.transact` and MCP (`test_loop_stall_helpers_are_not_called_on_the_loop`).
 - Offload path lookup and authorization together through `path_policy.resolve_and_check` or `tool_scope.resolve_in_scope`, including file-tool wrappers. Thread indexing and grant writes (`tests/test_static_gates.py`).
