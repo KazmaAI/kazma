@@ -331,8 +331,9 @@ jobs:
         # (native lib), killing the run with no results. The chunked runner
         # executes file-chunks as independent serial pytest processes,
         # retries crashed chunks per-file, and still gates on every failure.
-        # No --chunk-timeout: the runner's own budget scales with the files
-        # (10 s each). A fixed 1500 s was below what ~400 files need on this
+        # No --chunk-timeout: the runner's own budget is three times what the
+        # files were measured to take (10 s for one not measured yet), and at
+        # least 900 s. A fixed 1500 s was below what ~400 files need on this
         # runner: every chunk of every run in November 2026 ran out of time
         # and was re-run whole as pieces, and the job took 60-75 minutes.
         # A hung test is pytest-timeout's (--timeout=120), not this budget's.

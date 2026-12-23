@@ -113,6 +113,19 @@ def parse_shard(text: str) -> tuple[int, int]:
     return which, count
 
 
+def _file_that_ran(classname: str, written_in: str) -> str:
+    """The test file a report's case belongs to. Its ``file`` is where the test
+    is WRITTEN: for a case a browser file imports from ``_guide_browser_cases.py``
+    that helper, which no shard runs. Its class name starts with the dotted
+    path of the file that RAN it."""
+    parts = classname.split(".")
+    for count in range(1, len(parts) + 1):
+        name = "/".join(parts[:count]) + ".py"
+        if (REPO / name).is_file():
+            return name
+    return written_in.replace("\\", "/")
+
+
 def durations_of(junit: Path) -> dict[str, float]:
     """Seconds per test file in a pytest ``xunit1`` report."""
     from xml.etree import ElementTree
@@ -120,7 +133,7 @@ def durations_of(junit: Path) -> dict[str, float]:
     seconds: dict[str, float] = {}
     # The report is the one this run's own pytest wrote.
     for case in ElementTree.parse(junit).getroot().iter("testcase"):  # nosec B314 - our own pytest's report
-        name = (case.get("file") or "").replace("\\", "/")
+        name = _file_that_ran(case.get("classname") or "", case.get("file") or "")
         if name:
             seconds[name] = seconds.get(name, 0.0) + float(case.get("time") or 0.0)
     return seconds

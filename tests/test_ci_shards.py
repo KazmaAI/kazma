@@ -420,6 +420,27 @@ def test_durations_are_read_from_a_real_report(tmp_path):
     assert list(seconds) == ["test_slow.py"] and 0.5 < seconds["test_slow.py"] < 20
 
 
+def test_a_shared_case_is_measured_on_the_file_that_ran_it(tmp_path, monkeypatch):
+    """Run 51180076998 credited 477 s of its browser tests to 14 helper modules
+    (`_council_browser_cases.py`: 82 s). The table drops a name that is no test
+    file, so the shards were balanced as if those tests took nothing."""
+    suite = tmp_path / "tests" / "e2e"
+    suite.mkdir(parents=True)
+    (tmp_path / "pytest.ini").write_text("[pytest]\npythonpath = tests/e2e\n", encoding="utf-8")
+    (suite / "_cases.py").write_text(
+        "import time\nclass Cases:\n    def test_in_a_class(self):\n        time.sleep(0.2)\n"
+        "def test_imported():\n    time.sleep(0.2)\n", encoding="utf-8")
+    for name in ("test_one.py", "test_two.py"):
+        (suite / name).write_text(
+            "from _cases import Cases, test_imported\nclass TestOwn(Cases):\n    pass\n", encoding="utf-8")
+    monkeypatch.setattr(ci_shards, "REPO", tmp_path)
+    took = tmp_path / "took.json"
+    files = ["tests/e2e/test_one.py", "tests/e2e/test_two.py"]
+    assert ci_shards.run_e2e((1, 1), files, took) == 0
+    seconds = json.loads(took.read_text(encoding="utf-8"))["e2e"]
+    assert sorted(seconds) == files and all(value >= 0.4 for value in seconds.values())
+
+
 def test_only_a_run_number_is_passed_to_gh(monkeypatch):
     asked: list[int] = []
     monkeypatch.setattr(ci_shards, "update", lambda run_id: asked.append(run_id) or 0)

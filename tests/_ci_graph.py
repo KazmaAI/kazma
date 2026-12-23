@@ -198,18 +198,19 @@ def trace(graph: dict, event: str, selection: str, *, ends: dict[str, str] | Non
             results[key] = "skipped"
         elif stop == depth[key] and not condition_holds(job, results, graph, needs, cancelled=True):
             results[key] = "cancelled"
-        elif key in ends:
-            results[key] = ends[key]
-        elif key == "plan" and gate is not None:
-            results[key] = "failure" if gate(event, needs) else "success"
-        elif job.get("if") == "always()":
-            step = job["steps"][0]
-            env = tuple((name, rendered(value, needs)) for name, value in step["env"].items())
-            results[key] = "success" if step_passes(step["run"], env) else "failure"
         else:
-            results[key] = "success"
+            blocked = key == "plan" and gate is not None and gate(event, needs)
+            results[key] = ends.get(key) or ("failure" if blocked or not _summary_passes(job, needs) else "success")
     del results["@event"]
     return results
+
+
+def _summary_passes(job: dict, needs: dict) -> bool:
+    """What a required summary's own step answers; any other job passes."""
+    if job.get("if") != "always()":
+        return True
+    step = job["steps"][0]
+    return step_passes(step["run"], tuple((name, rendered(value, needs)) for name, value in step["env"].items()))
 
 
 def _levels(graph: dict, key: str) -> list[str]:
