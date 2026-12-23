@@ -630,8 +630,14 @@ def test_a_git_that_cannot_revert_stops_the_deploy_before_it_starts(repos, recor
     monkeypatch.setattr(deploy_live, "git", old_git)
     assert deploy_live.deploy(live, dev=dev) == 2
     said = capsys.readouterr().out
-    assert "git version 2.39.5 cannot make the revert" in said and "git 2.40 or later" in said
+    assert "git version 2.39.5 cannot make the revert a failed deploy needs: git 2.40 or later does" in said
     assert "Nothing was done" in said and recorded["live"] == [] and _git(live, "rev-parse", "HEAD") == before
+    # A new enough git that fails for another reason says that reason.
+    said_by = "git version 2.56.1.windows.1"
+    monkeypatch.setattr(deploy_live, "git", lambda repo, *args, **kw: said_by if args == ("--version",)
+                        else old_git(repo, *args, **kw))
+    assert "2.56.1.windows.1 could not try the revert" in deploy_live.revert_problem(dev)
+    assert "unknown option" in deploy_live.revert_problem(dev)
     monkeypatch.setattr(deploy_live, "wait_for_build", lambda srv, commit, timeout=900.0: "a failed check")
     assert deploy_live.deploy(live, dev=dev, revert=False, server=object()) == 1
     assert _git(live, "rev-parse", "HEAD") != before

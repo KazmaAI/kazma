@@ -927,8 +927,11 @@ def revert_problem(repo: Path) -> str:
     try:
         git(repo, *_NO_GUESS, "merge-tree", "--write-tree", "--merge-base=HEAD", "HEAD", "HEAD")
     except RuntimeError as exc:
-        return (f"{git(repo, '--version', check=False) or 'git'} cannot make the revert a failed deploy needs"
-                f" (git {REVERT_GIT} or later does): {' '.join(str(exc).split())[-200:]}")
+        said = git(repo, "--version", check=False) or "git"
+        found = [int(n) for n in "".join(c if c.isdigit() else " " for c in said).split()[:2]]
+        if found < [int(n) for n in REVERT_GIT.split(".")]:
+            return f"{said} cannot make the revert a failed deploy needs: git {REVERT_GIT} or later does"
+        return f"{said} could not try the revert a failed deploy needs: {' '.join(str(exc).split())[-300:]}"
     return ""
 
 
