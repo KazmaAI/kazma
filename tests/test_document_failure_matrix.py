@@ -1409,6 +1409,23 @@ def _plant(control: str, monkeypatch: Any) -> Callable[[points.Key], bool]:
 
         monkeypatch.setattr(backup_pg, "_undo", lambda *_a, **_k: backup_pg._UndoOutcome())
         return lambda key: key[0] == "process" or (key[1].startswith("open") and "backup_pg.py" in key[2])
+    if control.startswith("pool_grows"):
+        # CI, 2026-12-23: while a recording ran, a space connection was given
+        # back after the next checkout, so the pool grew. No cell met that.
+        from kazma_core.db import row_security
+
+        real = row_security.end_space
+
+        def late(conn: Any) -> None:
+            if points._PLAN and not points._PLAN[-1].faults:
+                time.sleep(0.05)
+            real(conn)
+
+        monkeypatch.setattr(row_security, "end_space", late)
+        points._connections(cold=True)  # the next half gives back through it
+        if control == "pool_grows_unsettled":
+            monkeypatch.setattr(points, "_connections", lambda **_kwargs: False)
+        return points.set_up_by_the_pool
     raise ValueError(control)
 
 
@@ -1793,6 +1810,26 @@ def test_control_the_matrix_finds_a_failed_restore_left_in_place(tmp_path, priva
 def test_control_the_matrix_finds_a_publication_that_consumes_its_evidence(tmp_path, private_database):
     rows = _in_a_child("publication", tmp_path, private_database, control="evidence_consumed")
     assert _found(rows, "its staged evidence is gone"), points.table(rows)
+
+
+@pytest.mark.postgres
+def test_a_connection_the_pool_adds_is_no_step_of_an_operation(tmp_path, private_database, monkeypatch, record_property):
+    """The check of a new space connection is failed where a run must make
+    one, however late the pool takes a connection back while a run is
+    recorded."""
+    monkeypatch.setenv("KAZMA_TEST_SECOND_LOCK", "armed")
+    rows = _in_a_child("publication", tmp_path, private_database, control="pool_grows")
+    counts = _report(rows, record_property, expected=frozenset({"statement", "rollback"}))
+    assert counts["injected"] == counts["scheduled"] == 2, points.table(rows)
+
+
+@pytest.mark.postgres
+def test_control_a_recording_that_met_a_growing_pool_plans_faults_that_never_fire(tmp_path, private_database,
+                                                                                 monkeypatch):
+    monkeypatch.setenv("KAZMA_TEST_SECOND_LOCK", "armed")
+    rows = _in_a_child("publication", tmp_path, private_database, control="pool_grows_unsettled")
+    with pytest.raises(AssertionError, match="never fired"):
+        _report(rows, lambda *_a: None)
 
 
 # ── negative controls of each check (recheck 9, R9-Q1; Astra's test_gate.py) ─

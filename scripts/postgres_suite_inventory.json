@@ -1,5 +1,6 @@
 {
  "tests/test_document_failure_matrix.py": [
+  "tests/test_document_failure_matrix.py::test_a_connection_the_pool_adds_is_no_step_of_an_operation",
   "tests/test_document_failure_matrix.py::test_a_fault_then_a_restart_on_postgres[backup]",
   "tests/test_document_failure_matrix.py::test_a_fault_then_a_restart_on_postgres[export]",
   "tests/test_document_failure_matrix.py::test_a_fault_then_a_restart_on_postgres[gc]",
@@ -8,6 +9,7 @@
   "tests/test_document_failure_matrix.py::test_a_fault_then_a_restart_on_postgres[retention]",
   "tests/test_document_failure_matrix.py::test_a_fault_then_a_restart_on_postgres[settlement]",
   "tests/test_document_failure_matrix.py::test_a_fault_then_a_restart_on_postgres[upgrade]",
+  "tests/test_document_failure_matrix.py::test_control_a_recording_that_met_a_growing_pool_plans_faults_that_never_fire",
   "tests/test_document_failure_matrix.py::test_control_the_matrix_finds_a_failed_restore_left_in_place",
   "tests/test_document_failure_matrix.py::test_control_the_matrix_finds_a_publication_that_consumes_its_evidence",
   "tests/test_document_failure_matrix.py::test_control_the_restore_check_reads_every_document_table",

@@ -45,6 +45,16 @@ installed (every SQLite store a case opens), and psycopg's ``Cursor.execute``,
 ``Connection.commit``/``rollback``/``connect`` and the pool's checkout are
 wrapped. Outside a run nothing is failed or counted.
 
+**Every cell starts with the same database connections** (:func:`_connections`).
+With the second lock armed a new connection of the pool's space half is checked
+by Kazma's own code, in the pool's worker thread. A connection is given back by
+that thread too, so a checkout that came before it was back made the pool grow:
+a race, met by one clean run in five on four busy cores. A recording that lost
+it planned faults for a check no later run made (CI, 2026-12-23). So a run
+starts with that half full, and a full pool never grows. The check itself is
+failed in runs that start with no connection, where the first checkout has to
+make one (:func:`_first_connection_faults`).
+
 **No flush reaches the disk** (:func:`_no_flush`, ``PRAGMA synchronous=OFF``).
 An ``os.fsync`` is a step, counted and failed like any other, but the one that
 succeeds waits for no hardware. A flush matters when the machine loses power,
@@ -66,6 +76,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -135,6 +146,13 @@ def remade_by_the_pool(key: Key) -> bool:
     family, _what, site = key
     if family == "connect" and site.startswith("db/postgres_pool.py:"):
         return True
+    return set_up_by_the_pool(key)
+
+
+def set_up_by_the_pool(key: Key) -> bool:
+    """A step of the check each new space connection passes before it is
+    handed out (``row_security.check_space_role``), in the pool's thread."""
+    site = key[2]
     own = any(part.split(":")[0].startswith(("documents/", "migration/")) for part in site.split("<"))
     return site.startswith("db/row_security.py:") and not own
 
@@ -164,6 +182,8 @@ class Fault:
     key: Key
     occurrence: int
     failure: str
+    #: Its cell starts with no space connection (:func:`_connections`).
+    cold: bool = False
     #: Reached: the step came at its occurrence and the failure was given.
     fired: str = ""
     #: Delivered: the failure happened as planned (recheck 10, R10-Q1: a
@@ -176,7 +196,7 @@ class Fault:
     def label(self) -> str:
         where = f"{self.key[0]} {self.key[1]} @ {self.key[2]}"
         nth = f" #{self.occurrence}" if self.occurrence > 1 else ""
-        return f"{'' if self.phase == 'run' else 'retry: '}{where}{nth}"
+        return f"{'' if self.phase == 'run' else 'retry: '}{where}{nth}{', the first connection' if self.cold else ''}"
 
 
 @dataclass
@@ -1020,8 +1040,49 @@ def run_matrix(
         op.finish()
 
 
-#: The seed of what every cell starts from; a matrix has 3,000 cells at most.
-_PREPARED = 0xFFFF
+#: The seeds of what every cell starts from, and of the recording that starts
+#: with no space connection; a matrix has 3,000 cells at most.
+_PREPARED, _COLD = 0xFFFF, 0xFFFE
+
+
+def _connections(*, cold: bool = False) -> bool:
+    """Before a run: the pool's space half full and every connection of it
+    idle, or with *cold* none of it left, so the first checkout must sign in.
+    False, and nothing done, where there is no space half (the lock not armed,
+    SQLite). Outside a run, so nothing here is counted or failed."""
+    from kazma_core.db import row_security
+
+    if not row_security.armed():
+        return False
+    from kazma_core.db.postgres_pool import get_postgres_pool
+
+    shared = get_postgres_pool()
+    if cold:
+        with shared._space_lock:
+            half, shared._space_pool = shared._space_pool, None
+        if half is not None:
+            half.close()
+        return True
+    half = shared._space_half()
+    deadline = time.monotonic() + 60
+    while (idle := half.get_stats()["pool_available"]) < half.max_size:
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"the space half holds {idle} idle connections of {half.max_size}: a run would record "
+                               "the pool's own growth")
+        # Held together, so the pool has to make the ones it lacks. Given back
+        # by its worker: looked at again until all are there.
+        held: list[Any] = []
+        try:
+            while len(held) < half.max_size:
+                held.append(half.getconn(timeout=30))
+        finally:
+            for conn in held:
+                half.putconn(conn)
+        for _ in range(200):
+            if half.get_stats()["pool_available"] == half.max_size:
+                break
+            time.sleep(0.01)
+    return True
 
 
 @contextmanager
@@ -1059,6 +1120,7 @@ def _cell_run(op: Operation, base: Path, root: str, n: int, faults: list[Fault])
     plan = Plan(faults=faults, root=root)
     case = op.case(base / f"c{n}")
     try:
+        _connections(cold=any(fault.cold for fault in faults))
         error: BaseException | None = None
         outcome = None
         with running(plan, "run"):
@@ -1104,25 +1166,44 @@ def _planned(key: Key, count: int, in_tx: set[int]) -> list[tuple[int, str]]:
     return out
 
 
-def _matrix_rows(
-    op: Operation, base: Path, *, backend: str, limit: int, only: Callable[[Key], bool] | None,
-    first_only: Callable[[Key], bool] | None, part: tuple[int, int], shared: Shared,
-) -> list[Row]:
-    root = os.path.normcase(str(base.resolve())) + os.sep
-    rows: list[Row] = []
+def _record(op: Operation, base: Path, root: str, *, cold: bool = False) -> tuple[Plan, list[str]]:
+    """A run and a retry with no failure: every step they take, and what is
+    wrong after them."""
     dry = Plan(root=root)
-    with same_ids(0):
-        case = op.case(base / "dry")
+    with same_ids(_COLD if cold else 0):
+        case = op.case(base / ("dry-cold" if cold else "dry"))
         try:
+            _connections(cold=cold)
             with running(dry, "run"):
                 outcome = op.run(case)
             with checking():
                 problems = op.after_failure(case, outcome, None)
             with running(dry, "retry"):
                 problems += op.after_retry(case)
-            rows.append(Row(op.name, backend, "(no failure)", "", True, "", problems, kind="baseline"))
         finally:
             op.close(case)
+    return dry, problems
+
+
+def _first_connection_faults(op: Operation, base: Path, root: str) -> tuple[list[Fault], list[str]]:
+    """The faults of the check a new space connection passes, each given to
+    the first connection of a run that starts with none. How many more the run
+    makes is the pool's timing, so only the first is failed."""
+    dry, problems = _record(op, base, root, cold=True)
+    keys = sorted(key for key in dry.seen["run"] if set_up_by_the_pool(key))
+    return [Fault("run", key, 1, failure, cold=True)
+            for key in keys for failure in failures_for(key, in_transaction=1 in dry.in_tx_at["run"].get(key, ()))
+            ], problems
+
+
+def _matrix_rows(
+    op: Operation, base: Path, *, backend: str, limit: int, only: Callable[[Key], bool] | None,
+    first_only: Callable[[Key], bool] | None, part: tuple[int, int], shared: Shared,
+) -> list[Row]:
+    root = os.path.normcase(str(base.resolve())) + os.sep
+    rows: list[Row] = []
+    dry, problems = _record(op, base, root)
+    rows.append(Row(op.name, backend, "(no failure)", "", True, "", problems, kind="baseline"))
     known = set(dry.seen["run"]) | set(dry.seen["retry"])
 
     def wanted(key: Key) -> bool:
@@ -1133,6 +1214,10 @@ def _matrix_rows(
         for key, count in sorted(dry.seen["run"].items()) if wanted(key) and (first_only is None or first_only(key))
         for nth, failure in _planned(key, count, dry.in_tx_at["run"].get(key, set()))
     ]
+    if _connections():
+        set_up, problems = _first_connection_faults(op, base, root)
+        rows.append(Row(op.name, backend, "(no failure, no connection kept)", "", True, "", problems, kind="baseline"))
+        whole += [f for f in set_up if wanted(f.key) and (first_only is None or first_only(f.key))]
     # What discovery found, whatever part of it is failed here.
     rows[0].families = sorted({fault.key[0] for fault in whole})
     at, of = part
@@ -1165,7 +1250,7 @@ def _matrix_rows(
             n += 1
             if over_limit(n):
                 return rows
-            lead = Fault(cause.phase, cause.key, cause.occurrence, cause.failure)
+            lead = Fault(cause.phase, cause.key, cause.occurrence, cause.failure, cold=cause.cold)
             second = Fault(phase, key, nth, failure)
             plan, _outcome, error, problems = _cell(op, base, root, n, [lead, second])
             rows.append(Row(op.name, backend, f"{lead.label()} [{lead.failure}], then {second.label()}",
