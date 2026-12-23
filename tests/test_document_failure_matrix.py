@@ -1445,30 +1445,23 @@ def _expected(op_name: str, backend: str, group: str) -> frozenset[str]:
 # ── the tests ─────────────────────────────────────────────────────────────
 
 
-def _one_parser_registry(monkeypatch: Any) -> None:
+def _one_registry_of_each(monkeypatch: Any) -> None:
     """Every service a matrix builds -- the store's, and the one each check
     reads a restored store or an imported bundle through -- shares one
-    parser registry: building one probes every system binary (LibreOffice
-    among them) and took seconds a cell. Nothing a matrix fails is in it."""
+    registry of parsers, one of renderers and one of mutations: building one
+    looks for its programs on the whole PATH, starts LibreOffice for its
+    version, and took seconds a cell. Nothing a matrix fails is in them."""
     from kazma_core.documents import service
 
-    made: list[Any] = []
-    real = service.get_parser_registry
-
-    def one() -> Any:
-        if not made:
-            made.append(real())
-        return made[0]
-
-    monkeypatch.setattr(service, "get_parser_registry", one)
-    one()
+    for name in ("get_parser_registry", "get_renderer_registry", "get_mutation_registry"):
+        monkeypatch.setattr(service, name, lambda made=getattr(service, name)(): made)
 
 
 def _sqlite_env(monkeypatch: Any) -> None:
     monkeypatch.setenv("KAZMA_DOCUMENTS_METADATA_BACKEND", "sqlite")
     monkeypatch.setenv("KAZMA_DOCUMENTS_JOBS_BACKEND", "sqlite")
     monkeypatch.setattr("kazma_core.observability.ops_alerts.alert", _record_alert)
-    _one_parser_registry(monkeypatch)
+    _one_registry_of_each(monkeypatch)
 
 
 #: The shares too long for one test, and in how many parts each is run. Linux
@@ -1516,7 +1509,7 @@ def _child(op_name: str, dsn: str, base: str, admin_dsn: str, queue: Any, contro
         _arm_if_asked(dsn)
         patch = pytest.MonkeyPatch()
         patch.setattr("kazma_core.observability.ops_alerts.alert", _record_alert)
-        _one_parser_registry(patch)
+        _one_registry_of_each(patch)
         root = Path(base) / "shared-store"
         patch.setattr("kazma_core.documents.config.get_document_storage_root", lambda: root)
         try:
@@ -1656,7 +1649,7 @@ def _crash_child(op_name: str, backend: str, base: str, admin_dsn: str, dsn: str
             root_store = Path(base) / "shared-store"
             patch.setattr("kazma_core.documents.config.get_document_storage_root", lambda: root_store)
         patch.setattr("kazma_core.observability.ops_alerts.alert", _record_alert)
-        _one_parser_registry(patch)
+        _one_registry_of_each(patch)
         stores = Stores(backend, Path(base))
         cls = OPERATIONS[op_name]
         op = cls(stores, admin_dsn=admin_dsn) if issubclass(cls, Restore) else cls(stores)
