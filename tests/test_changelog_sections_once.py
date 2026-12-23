@@ -131,7 +131,7 @@ def test_failed_collection_leaves_pending_entries_and_history(history, monkeypat
     history(BODY, ENTRY)
     seen = []
     monkeypatch.setattr(refresh.metrics, "main", lambda args: seen.append(args) or 1)
-    assert refresh.main([]) == 1
+    assert refresh.main(["--keep-durations"]) == 1
     assert seen == [["--write", "--require-collected"]]
     assert (tmp_path / NAME).read_text(encoding="utf-8") == ENTRY
     assert (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8") == BODY
