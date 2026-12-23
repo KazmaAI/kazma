@@ -24,6 +24,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from tests._js_source import js_function_body
+
 REPO = Path(__file__).resolve().parents[1]
 DOC = REPO / "docs" / "docs" / "guide" / "api-and-extension-points.md"
 PACKAGE = REPO / "kazma-ui" / "kazma_ui" / "sse_chat" / "__init__.py"
@@ -172,8 +174,7 @@ def test_the_package_docstring_lists_the_same_frames() -> None:
 
 def test_the_browser_handles_every_frame() -> None:
     js = STREAMING_JS.read_text(encoding="utf-8")
-    start = js.index("function dispatch(type, data)")
-    handled = set(re.findall(r"case '([a-z_]+)':", js[start:start + 8000]))
+    handled = set(re.findall(r"case '([a-z_]+)':", js_function_body(js, "dispatch")))
     sent = set(sent_frames(_sources()))
     missing = sorted(sent - handled - _SOCKET_ONLY)
     assert not missing, f"streaming.js dispatch has no case for {missing}"

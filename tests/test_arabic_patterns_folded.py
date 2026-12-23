@@ -184,8 +184,12 @@ def test_no_pattern_waits_for_a_spelling_the_fold_took_away():
             else:
                 wrong.append((path, line, sorted(words)))
     assert asked > 40
-    assert wrong == []
-    assert used == set(DECLARED), "declared, and nothing there any more"
+    assert not wrong, (
+        "a pattern waits for a spelling folding took away, so it never matches folded text. Write the word as "
+        "fold_for_search leaves it (ه for ة, ي for ى and ئ, ا for أ), or, if it reads raw text, say so in DECLARED:"
+        "\n  " + "\n  ".join(f"{path}:{line} {words}" for path, line, words in wrong))
+    gone = [key for key in DECLARED if key not in used]
+    assert not gone, f"nothing in the product is what these rows of DECLARED describe any more: remove {gone}"
 
 
 @pytest.mark.parametrize(("pattern", "read", "lost"), [

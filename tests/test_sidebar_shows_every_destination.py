@@ -43,35 +43,26 @@ def test_nothing_is_hidden_behind_a_disclosure(markup):
     ), "a <details> disclosure is back in the nav"
 
 
-def test_every_destination_is_still_present(drawn):
-    hrefs = set(re.findall(r'<a href="(/[^"]*)" class="nav-link', drawn))
-    expected = {
-        "/chat", "/workspace", "/ide",
-        "/memory", "/knowledge", "/documents", "/research",
-        "/agents", "/swarm", "/council", "/scheduled",
-        "/dashboard", "/replay",
-        "/activity",  # Spaces S2-09: shown only where Spaces is enforced
+def test_the_page_draws_every_destination_under_its_group(drawn):
+    """What the page draws is the catalog: each item once, in its group, in
+    order. Which items the menu has is tests/_menu_order.py's question, asked
+    once in tests/test_nav_menu.py."""
+    from tests._sidebar_markup import catalog_menu, drawn_menu
 
-        "/skills", "/mcp", "/x",
-    }
-    assert hrefs == expected, f"missing {expected - hrefs}, unexpected {hrefs - expected}"
+    assert drawn_menu(drawn) == catalog_menu(), (
+        "components/sidebar.html does not draw the menu nav_menu.py holds")
     assert 'id="view-settings"' in drawn, "Settings is the menu's third tab"
 
 
-def test_every_link_sits_under_a_heading(drawn):
-    """A flat list of sixteen is not better than four plus a shrug."""
-    from tests._sidebar_markup import nav_chunk
+def test_a_link_lost_or_outside_every_heading_is_found(drawn):
+    """Negative control (§28)."""
+    from tests._sidebar_markup import catalog_menu, drawn_menu
 
-    nav = nav_chunk(drawn)
-    order = re.findall(r'nav-section-title|<a href="(/[^"]*)" class="nav-link', nav)
-    assert order, "no nav content found"
-    assert order[0] == "", "the nav does not open with a section heading"
-    seen_heading = False
-    for item in order:
-        if item == "":
-            seen_heading = True
-        else:
-            assert seen_heading, f"{item} appears before any heading"
+    group, (page, *others) = next((group, pages) for group, pages in catalog_menu().items() if pages)
+    lost = drawn.replace(f'<a href="{page}" class="nav-link', f'<a href="{page}" class="other')
+    assert drawn_menu(lost) == {**catalog_menu(), group: others}
+    loose = drawn.replace('<nav class="nav-links"', '<nav class="nav-links"><a href="/loose" class="nav-link "></a><i', 1)
+    assert drawn_menu(loose) == {"": ["/loose"], **catalog_menu()}
 
 
 def test_the_headings_are_translated_not_hardcoded(markup):

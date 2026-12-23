@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests._js_source import js_function_body, js_has_function
+
 _ROOT = Path(__file__).resolve().parents[1]
 _JS = _ROOT / "kazma-ui" / "kazma_ui" / "static" / "js" / "memory_console.js"
 _CSS = _ROOT / "kazma-ui" / "kazma_ui" / "static" / "css" / "kazma.css"
@@ -31,9 +33,9 @@ def test_inspect_css_is_a_phone_bottom_sheet() -> None:
 
 def test_inspect_js_closes_and_caps_phone_edges() -> None:
     js = _JS.read_text(encoding="utf-8")
-    assert "function _v2gInspectClose()" in js
+    assert js_has_function(js, "_v2gInspectClose")
     assert "function _v2gInspectSet(" in js
-    assert "function _v2gIsPhone()" in js
+    assert js_has_function(js, "_v2gIsPhone")
     assert "_v2gInspectClose();" in js
     assert 'edgeLimit = (phone && !_v2gInspectAllEdges) ? 4' in js
     assert "v2g-inspect-more-btn" in js
@@ -49,12 +51,12 @@ def idle_loops(map_js: str) -> list[str]:
     times and rests; the path's flowing dashes run only while a path is shown.
     """
     found = []
-    pulse = map_js.split("function startPulse() {", 1)[1].split("\n    }\n", 1)[0]
+    pulse = js_function_body(map_js, "startPulse")
     if "PULSE_BEATS" not in pulse or "clearInterval(pulseTimer)" not in pulse:
         found.append("the new-facts pulse never rests")
     if "motion()" not in pulse or "document.hidden" not in pulse:
         found.append("the pulse runs with reduced motion or a hidden page")
-    path = map_js.split("function pathTap(n) {", 1)[1].split("\n    }\n", 1)[0]
+    path = js_function_body(map_js, "pathTap")
     if "dashTimer = setInterval" in path and "if (motion())" not in path:
         found.append("the path's dashes flow with reduced motion")
     if map_js.count("requestAnimationFrame(") > 2:

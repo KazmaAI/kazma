@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._js_source import js_function_body
+
 REPO = Path(__file__).resolve().parents[1]
 CASES = [
     (0.0, 0, "$0.0000"),
@@ -59,9 +61,7 @@ def test_the_server_says_what_it_knows(cost, unpriced, shown):
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_the_page_says_the_same():
     src = (REPO / "kazma-ui" / "kazma_ui" / "static" / "js" / "dashboard.js").read_text(encoding="utf-8")
-    start = src.index("  function costText(cost, unpriced) {")
-    body = src[start:src.index("\n  }\n", start) + 4]
-    script = body + "\nconsole.log(JSON.stringify(" + json.dumps([[c, u] for c, u, _ in CASES]) + \
+    script = js_function_body(src, "costText") + "\nconsole.log(JSON.stringify(" + json.dumps([[c, u] for c, u, _ in CASES]) + \
         ".map(([c, u]) => costText(c, u))));\n"
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
     assert json.loads(out.stdout) == [shown for _c, _u, shown in CASES]

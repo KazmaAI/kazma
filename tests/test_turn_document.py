@@ -13,6 +13,8 @@ from kazma_ui.turn_document import (
     text_of,
 )
 
+from tests._js_source import js_function_body
+
 
 def test_split_prefix_is_one_text_part() -> None:
     r, t = split_stream_and_final("Hello", "Hello world")
@@ -266,7 +268,7 @@ def test_chat_js_restores_cot_from_parts() -> None:
     # activityOf is called on that document, as TD.activityOf.
     assert "fromMessage" in chat
     assert "activityOf(" in chat
-    begin = chat.split("function beginTurn(opts)", 1)[1].split("\n  function ", 1)[0]
+    begin = js_function_body(chat, "beginTurn")
     assert "oldProg.remove()" not in begin
 
 

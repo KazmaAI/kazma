@@ -22,6 +22,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._js_source import js_function_body, js_has_function
+
 ROOT = Path(__file__).resolve().parent.parent
 UI = ROOT / "kazma-ui" / "kazma_ui"
 
@@ -52,11 +54,7 @@ def test_the_thoughts_disclosure_is_a_real_disclosure(chat_js: str) -> None:
     It needs a role, a tab stop, ``aria-expanded`` that tracks the actual
     state, and ``aria-controls`` naming the region it opens.
     """
-    build = _block(
-        chat_js,
-        "function _buildRestoredWorkbench(activity, turnId)",
-        "\n  function ",
-    )
+    build = js_function_body(chat_js, "_buildRestoredWorkbench")
     assert 'role="button"' in build
     assert 'tabindex="0"' in build
     assert 'aria-expanded="false"' in build, "the default must be announced"
@@ -64,8 +62,7 @@ def test_the_thoughts_disclosure_is_a_real_disclosure(chat_js: str) -> None:
 
     # aria-expanded is written by the ONE place that applies the fold, so
     # it cannot drift from the class the CSS reads.
-    fold = _block(chat_js, "function _applyActivityFold(panel, turnId)",
-                  "\n  /** The ONE place")
+    fold = js_function_body(chat_js, "_applyActivityFold")
     assert "aria-expanded" in fold
     assert "String(open)" in fold, (
         "aria-expanded is being set from something other than the resolved "
@@ -75,11 +72,7 @@ def test_the_thoughts_disclosure_is_a_real_disclosure(chat_js: str) -> None:
 
 def test_the_disclosure_is_keyboard_operable(chat_js: str) -> None:
     """Enter and Space, and the same handler the mouse uses."""
-    build = _block(
-        chat_js,
-        "function _buildRestoredWorkbench(activity, turnId)",
-        "\n  function ",
-    )
+    build = js_function_body(chat_js, "_buildRestoredWorkbench")
     assert "addEventListener('keydown'" in build
     assert "e.key === 'Enter'" in build and "e.key === ' '" in build
     assert "e.preventDefault()" in build, (
@@ -102,16 +95,14 @@ def test_the_header_announces_phase_not_every_tick(chat_js: str) -> None:
     is repainted every second by the display ticker, so the same rule
     applies: the live region only changes when the PHASE does.
     """
-    build = _block(chat_js, "function _buildTurnHeader(turnId)",
-                   "\n  /**")
+    build = js_function_body(chat_js, "_buildTurnHeader")
     assert 'role="status"' in build
     assert 'aria-live="polite"' in build
     assert "sr-only" in build, "the live region is visible chrome"
     # The phase glyph carries no meaning a reader needs spelled out.
     assert 'class="turn-header-phase" aria-hidden="true"' in build
 
-    paint = _block(chat_js, "function _paintTurnHeader(el, doc)",
-                   "\n  // ══")
+    paint = js_function_body(chat_js, "_paintTurnHeader")
     assert "data-said" in paint, (
         "the live region has no dedupe, so a 1s repaint re-announces the "
         "phase every second"
@@ -121,8 +112,7 @@ def test_the_header_announces_phase_not_every_tick(chat_js: str) -> None:
 
 def test_the_approval_group_is_a_named_group(chat_js: str) -> None:
     """Four rows in a region need the region to say what it is."""
-    build = _block(chat_js, "function _buildApprovalGroup()",
-                   "\n  /**")
+    build = js_function_body(chat_js, "_buildApprovalGroup")
     assert "'role', 'group'" in build or 'role="group"' in build
     assert "turn-approvals-title" in build
     assert "turn-approvals-count" in build, (
@@ -144,8 +134,7 @@ def test_a_repaint_does_not_rebuild_a_row_under_the_reader(chat_js: str) -> None
     exception is the deliberate rebuild of a frozen hydration card, which
     is a stated fact about that node rather than a churn.
     """
-    group = _block(chat_js, "function _paintApprovalGroup(el, entry, ctx)",
-                   "\n  /**")
+    group = js_function_body(chat_js, "_paintApprovalGroup")
     assert "byKey[row.key]" in group, "rows are not keyed"
     assert "el.__kzRows" in group, "the row table does not live on the node"
     assert group.count("removeChild") == 1, (
@@ -160,17 +149,20 @@ def test_a_repaint_does_not_rebuild_a_row_under_the_reader(chat_js: str) -> None
 def test_approvals_do_not_yank_the_reader(chat_js: str) -> None:
     """Plan §11: "Approvals must not pull a reader away from inspected
     content" — only auto-follow when already following."""
-    assert "function _isNearBottom()" in chat_js
+    assert js_has_function(chat_js, "_isNearBottom")
     assert "_userPinnedToBottom" in chat_js
-    scroll = _block(chat_js, "function scrollToBottom()", "\n  function ")
+    scroll = js_function_body(chat_js, "scrollToBottom")
     assert "_userPinnedToBottom" in scroll, (
         "scrollToBottom no longer checks whether the reader was following"
     )
-    # A claimed card must not bounce the chat; only a live question may.
-    reveal = _block(chat_js, "function _revealHitlCard(card)", "\n  function ")
-    assert "_hitlCardIsClaimed" in reveal or "claimed" in reveal, (
+    # A settled card must not bounce the chat; only a live question may, one
+    # with a button left to press. (This read the word "claimed" in the next
+    # function's comment until the cut ended at this function's own brace.)
+    reveal = js_function_body(chat_js, "_revealHitlCard")
+    assert "if (!btns[i].disabled) { live = true; break; }" in reveal and "if (!live) return;" in reveal, (
         "reveal bounces the reader for a settled card"
     )
+    assert reveal.index("if (!live) return;") < reveal.index("scrollIntoView")
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -217,8 +209,7 @@ def test_the_answer_is_never_inside_a_collapsible_region(chat_js: str) -> None:
     view = (
         UI / "static" / "js" / "modules" / "turn_view.js"
     ).read_text(encoding="utf-8")
-    plan = _block(view, "function slotPlan(doc, has, TD, gateState)",
-                  "\n  function create(")
+    plan = js_function_body(view, "slotPlan")
     # Every region is pushed onto ONE flat list. There is no workbench
     # to put the answer inside.
     for region in ("kind: 'header'", "kind: 'approvals'", "kind: 'text'",

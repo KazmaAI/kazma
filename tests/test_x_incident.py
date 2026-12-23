@@ -603,7 +603,7 @@ def test_the_web_card_shows_the_readd_warning():
     script = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
-const fn = src.indexOf('function _hitlCardNoteHtml(note)');
+const fn = src.search(/function _hitlCardNoteHtml\(/);
 // The card's reasons and the line they are drawn in come first: the
 // function reads them (approval cards say why, 2026-12-18).
 const start = src.indexOf('var _HITL_REASONS = {');

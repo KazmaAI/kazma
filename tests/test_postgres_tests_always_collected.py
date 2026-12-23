@@ -37,7 +37,9 @@ def _test_modules() -> list[Path]:
 def test_no_test_module_skips_itself_without_psycopg():
     found = [p.relative_to(REPO).as_posix() for p in _test_modules()
              if _skips_at_collection(p.read_text(encoding="utf-8"))]
-    assert found == [], found
+    assert not found, (
+        f"{found} skip the whole file where psycopg is not installed, so none of their tests run there. Call "
+        "pytest.importorskip inside the test or the fixture that needs it")
 
 
 def test_control_a_module_level_importorskip_is_found():

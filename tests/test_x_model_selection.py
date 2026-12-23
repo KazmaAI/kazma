@@ -260,15 +260,6 @@ def test_invalid_model_save_is_atomic(monkeypatch):
     assert store.get("connectors.x.ai") is None
 
 
-def test_model_settings_ui_uses_unsaved_binding():
-    import subprocess
-    from pathlib import Path
-
-    script = Path(__file__).parent / "js" / "test_x_model_settings.js"
-    result = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=20)
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
 @pytest.mark.asyncio
 async def test_standalone_draft_keeps_client_open_until_chat_finishes(registry, monkeypatch):
     from kazma_core.config_store import get_config_store

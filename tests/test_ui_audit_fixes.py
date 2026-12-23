@@ -1,10 +1,10 @@
-"""Behavioral browser-module checks and named native controls in both languages."""
+"""Named native controls in both languages. The browser modules run in
+``tests/js/test_ui_audit_fixes.js``."""
 
 from __future__ import annotations
 
 import json
 import re
-import subprocess
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -22,17 +22,6 @@ class Controls(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         self.tags.append((tag, dict(attrs)))
-
-
-def test_ui_modules_protect_drafts_and_show_status_freshness():
-    run = subprocess.run(
-        ["node", str(ROOT / "tests/js/test_ui_audit_fixes.js")],
-        capture_output=True,
-        text=True,
-        encoding="utf8",
-        timeout=30,
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
 
 
 def test_rendered_command_catalog_is_safe_and_inside_soft_navigation_content():

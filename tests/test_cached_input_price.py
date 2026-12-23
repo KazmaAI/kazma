@@ -177,8 +177,11 @@ def test_every_call_of_the_cost_rule_passes_the_cached_price():
     ui = Path(inspect.getfile(__import__("kazma_ui"))).parent
     files = sorted(root.rglob("*.py")) + sorted(ui.rglob("*.py"))
     assert len([p for p in files if "cost_from_usage(" in p.read_text(encoding="utf-8")]) >= 3
-    bad = {p.name: lines for p in files if (lines := _calls_without_the_cached_price(p.read_text(encoding="utf-8")))}
-    assert bad == {}
+    bad = [f"{p.relative_to(root.parents[1]).as_posix()}:{line}"
+           for p in files for line in _calls_without_the_cached_price(p.read_text(encoding="utf-8"))]
+    assert not bad, (
+        f"{bad} price a model call without its cached-input price, so a cached token is billed at the full one. Call "
+        "cost_from_usage with cached_input_cost_per_1m=, and never multiply prices by hand")
 
 
 @pytest.mark.parametrize("planted", [

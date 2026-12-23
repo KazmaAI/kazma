@@ -247,7 +247,7 @@ def _clean_restore_commands(sources):
             flags = {arg.value for arg in node.elts if isinstance(arg, ast.Constant)}
             if "--clean" in flags:
                 atomic = {"--single-transaction", "--exit-on-error"} <= flags
-                owners.append((path, atomic))
+                owners.append((path, node.lineno, atomic))
     return sorted(owners)
 
 
@@ -259,9 +259,15 @@ def test_only_the_bridge_can_replace_tables():
         cwd=root, check=True, capture_output=True, text=True,
     ).stdout.splitlines()
     sources = {name: (root / name).read_text(encoding="utf-8") for name in files}
-    assert _clean_restore_commands(sources) == [("kazma-core/kazma_core/migration/pg_bridge.py", True)]
+    bridge = ("kazma-core/kazma_core/migration/pg_bridge.py", True)
+    found = _clean_restore_commands(sources)
+    others = [f"{name}:{line}" for name, line, _atomic in found if name != bridge[0]]
+    assert not others, (
+        f"{others} run pg_restore --clean themselves. Only pg_bridge.py replaces tables, "
+        "and it judges the result: call it")
+    assert [(name, atomic) for name, _line, atomic in found] == [bridge], found
     planted = {"unsafe.py": 'result = run(["pg_restore", "--clean", dump]); ok = result.returncode < 2'}
-    assert _clean_restore_commands(planted) == [("unsafe.py", False)]
+    assert _clean_restore_commands(planted) == [("unsafe.py", 1, False)]
 
 
 @pytest.mark.parametrize("clean", [True, False])

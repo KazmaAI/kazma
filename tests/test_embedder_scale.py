@@ -234,10 +234,9 @@ def bar_sites(sources: dict[str, str]) -> set[str]:
 
 
 def _product_bars() -> set[str]:
-    from tests.test_debt_ratchet import _is_test_path, _tracked
+    from tests._debt_scan import is_product, tracked
 
-    return bar_sites({f: t for f, t in _tracked(["*.py"]).items()
-                      if f.startswith("kazma-") and not _is_test_path(f)})
+    return bar_sites({f: t for f, t in tracked(["*.py"]).items() if is_product(f)})
 
 
 #: Read on the running model's scale, and the helper that reads it there.

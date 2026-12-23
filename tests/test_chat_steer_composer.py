@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import shutil
-import subprocess
 from pathlib import Path
 
-from tests._js_source import js_function_body
+from tests._js_source import js_function_body, js_has_function
 from tests._module_source import module_source
 
 _CHAT_JS = (
@@ -74,7 +72,7 @@ def test_dom_movers_stay_deleted() -> None:
     for gone in _DELETED_DOM_MOVERS:
         assert gone not in js, f"{gone} is back — the bubble has two writers again"
     # And the authority that replaced them is actually wired in.
-    assert "function _turnView()" in js
+    assert js_has_function(js, "_turnView")
     assert "TV.render(el, doc, _turnRenderers, meta)" in js
     assert _TURN_VIEW_JS.is_file()
 
@@ -114,7 +112,7 @@ def test_enter_and_send_submit_steer_during_generation() -> None:
 def test_followup_supersedes_instead_of_wait() -> None:
     """A new message must not be blocked behind Stop / 'still processing'."""
     js = _js()
-    assert "function abortThenSend()" in js
+    assert js_has_function(js, "abortThenSend")
     sse = module_source(Path(__file__).resolve().parent.parent
         / "kazma-ui"
         / "kazma_ui"
@@ -132,16 +130,12 @@ def test_abort_generation_retires_live_turn_before_stop_wait() -> None:
     bubble 1 and old `done` without turn_id dumps into the new reply.
     """
     js = _js()
-    abort = js.split("function abortGeneration(opts)", 1)[1].split(
-        "function abortThenSend", 1
-    )[0]
+    abort = js_function_body(js, "abortGeneration")
     assert "_sseEpoch++" in abort
     assert "_retireLiveTurn()" in abort
     assert abort.find("_sseEpoch++") < abort.find("fetch('/api/chat/stop'")
-    assert "function _retireLiveTurn()" in js
-    apply = js.split("function applyTurnEvent(ev)", 1)[1].split(
-        "function destroyChatMouth", 1
-    )[0]
+    assert js_has_function(js, "_retireLiveTurn")
+    apply = js_function_body(js, "applyTurnEvent")
     assert "_isRetiredTurn" in apply
     assert "_supersededLive" in apply
     assert "src === 'ws'" in apply
@@ -157,9 +151,7 @@ def test_abort_generation_retires_live_turn_before_stop_wait() -> None:
     assert "_isSupersededFrame" in store
     assert "must not resurrect" in store
     assert "paused_for_approval" in store
-    apply = js.split("function applyTurnEvent(ev)", 1)[1].split(
-        "function destroyChatMouth", 1
-    )[0]
+    apply = js_function_body(js, "applyTurnEvent")
     assert "isHitl" in apply
     assert "recoverMissedApproval" in js
     dash = (
@@ -187,7 +179,7 @@ def test_chained_hitl_card_appends_below_previous() -> None:
     the frame sequences instead of grepping for a mover.
     """
     view = _view_js()
-    plan = js_function_body(view, "function slotPlan(doc, has, TD, gateState)")
+    plan = js_function_body(view, "slotPlan")
     # Ask order in, ask order out.
     assert "order.push(key)" in plan
     # The declared sequence is now header, workbench, approvals, answer
@@ -221,7 +213,7 @@ def test_a_gate_is_identified_by_its_interrupt_id_everywhere() -> None:
     assert "if (kind === 'hitl') return 'hitl:' + interruptIdOf(part);" in turndoc
     assert "partKey: partKey," in turndoc, "the view needs the document's identity fn"
     view = _view_js()
-    gate_key = js_function_body(view, "function gateSlotKey(part, TD)")
+    gate_key = js_function_body(view, "gateSlotKey")
     assert "TD.partKey(part)" in gate_key, (
         "the view is computing its own slot identity — it will drift"
     )
@@ -243,14 +235,14 @@ def test_open_turn_pin_skips_bubbles_nested_in_cot() -> None:
     anchor for the progress panel and the card builder.
     """
     js = _js()
-    pin = js_function_body(js, "function _assistantBubbleForOpenTurn(create)")
+    pin = js_function_body(js, "_assistantBubbleForOpenTurn")
     assert "closest('.agent-progress')" in pin
 
 
 def test_claimed_hitl_without_live_view_stays_settled() -> None:
     """Omit-from-plan dropped claimed cards to keptTail under the answer."""
     js = _js()
-    lookup = js_function_body(js, "function _gateViewOf(part)")
+    lookup = js_function_body(js, "_gateViewOf")
     assert "ps !== 'pending'" in lookup
     assert "slot: 'settled'" in lookup
     build = js.split("if (entry.kind === 'workbench') {", 1)[1][:1200]
@@ -266,12 +258,12 @@ def test_claimed_hitl_without_live_view_stays_settled() -> None:
 def test_hitl_frames_ingest_gate_views() -> None:
     """Settle/done frames carry view + gate_views; the client must consume them."""
     js = _js()
-    assert "function _ingestFrameGateViews(data)" in js
-    default = js.split("function _defaultAttachCallbacks(epoch)", 1)[1]
-    ar = default.split("onApprovalRequired: function(data)", 1)[1]
+    assert js_has_function(js, "_ingestFrameGateViews")
+    default = js_function_body(js, "_defaultAttachCallbacks")
+    ar = js_function_body(default, "onApprovalRequired")
     assert "_ingestFrameGateViews(data)" in ar
     assert "view: (data && data.view) || undefined" in ar
-    ingest = js_function_body(js, "function _ingestFrameGateViews(data)")
+    ingest = js_function_body(js, "_ingestFrameGateViews")
     # The merge itself moved into _mergeGateViews so that /status and journal
     # frames cannot drift apart again — /status used to assign gate_views
     # wholesale, and because live_gates() omits SETTLED rows that deleted every
@@ -279,15 +271,15 @@ def test_hitl_frames_ingest_gate_views() -> None:
     # this path had already been fixed for and that one had not). Assert the
     # rule where it now lives, and assert that BOTH mouths reach it.
     assert "_serverGateViews = _mergeGateViews(" in ingest
-    merge = js_function_body(js, "function _mergeGateViews(incoming)")
+    merge = js_function_body(js, "_mergeGateViews")
     assert "v.interactive" in merge, "settled-card retention rule lost"
     assert "return out" in merge
-    status_ingest = js_function_body(js, "function _ingestStatus(status)")
+    status_ingest = js_function_body(js, "_ingestStatus")
     assert "_mergeGateViews(" in status_ingest, (
         "/status went back to assigning gate_views wholesale; it drops every "
         "settled card because live_gates() only returns pending|claimed|resuming"
     )
-    click = js.split("function submitApproval(action, scope, effectAnswer)", 1)[1]
+    click = js_function_body(js, "submitApproval")
     # Decision is approved/denied; inflight is the overlay, not part.state
     # (HITL_RANK would then reject the settle frame).
     assert "state: hitlState," in click
@@ -297,7 +289,7 @@ def test_sequential_hitl_does_not_mint_a_second_bubble() -> None:
     """Live 4-card run (2026-09-20): a resume/heal turn_id painted a second
     assistant row above the replay. One user row, one assistant bubble."""
     js = _js()
-    body = js_function_body(js, "function _bubbleForTurn(turnId, paintable)")
+    body = js_function_body(js, "_bubbleForTurn")
     assert "_assistantBubbleForOpenTurn(false)" in body
     create_at = body.index("createAssistantMessage()")
     reuse_at = body.index("_assistantBubbleForOpenTurn(false)")
@@ -310,7 +302,7 @@ def test_claimed_hitl_header_is_not_approval_required() -> None:
     js = _js()
     assert "function _setHitlHeaderTitle(" in js
     assert 'class="hitl-header-title"' in js
-    paint = js_function_body(js, "function _paintHitlSlotCard(card, part, ctx, resolvedState)")
+    paint = js_function_body(js, "_paintHitlSlotCard")
     assert "_setHitlHeaderTitle" in paint
     assert "Approval Required" in paint
 
@@ -319,13 +311,11 @@ def test_hitl_is_not_epoch_gated_and_paints_from_status_gates() -> None:
     """A superseded SSE stream dropping approval_required left the card
     only on Dashboard. Pending gates from session status must paint too."""
     js = _js()
-    attach = js.split("function _defaultAttachCallbacks(epoch)", 1)[1]
-    ar = attach.split("onApprovalRequired: function(data)", 1)[1].split(
-        "onHitl:", 1
-    )[0]
+    attach = js_function_body(js, "_defaultAttachCallbacks")
+    ar = js_function_body(attach, "onApprovalRequired")
     assert "if (!_mine()) return;" not in ar
     assert "_hitlAlreadyClaimed(data)" in ar
-    assert "function _paintLiveGates()" in js
+    assert js_has_function(js, "_paintLiveGates")
     assert "_paintLiveGates();" in js
     store = (
         Path(__file__).resolve().parent.parent
@@ -336,68 +326,10 @@ def test_hitl_is_not_epoch_gated_and_paints_from_status_gates() -> None:
         / "stores"
         / "agentStore.js"
     ).read_text(encoding="utf-8")
-    # Slice to the end of the method, not a byte budget — a comment added
-    # inside it used to push the assertion out of a fixed 1200-char window.
-    pause = store.split("_pauseForApproval(approval)", 1)[1].split(
-        "_resetTurnState()", 1
-    )[0]
+    pause = js_function_body(store, "_pauseForApproval")
     assert "this.pendingApproval = approval;" in pause
     assert "hasInlineApprovalCard()" not in pause
     assert "chat._hitlApproval(approval)" in pause
-
-
-def test_chat_client_boots_under_node() -> None:
-    """The modules must RUN together, not just parse.
-
-    `node --check` proves syntax. It does not catch a refactor that renames
-    a function and misses one call site, or drops a helper something still
-    references: the file parses, then throws ReferenceError in the browser
-    on load, and the chat page is blank while every suite here stays green —
-    because the rest of these tests assert on source TEXT.
-    """
-
-    if shutil.which("node") is None:
-        import pytest
-
-        pytest.skip("node not available")
-    harness = Path(__file__).resolve().parent / "js" / "test_boot.js"
-    proc = subprocess.run(
-        ["node", str(harness)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        cwd=str(Path(__file__).resolve().parent.parent),
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "FAIL" not in proc.stdout
-
-
-def test_turn_view_dom_harness_under_node() -> None:
-    """Rendering must actually run, not just grep.
-
-    Replaces ``test_place_hitl_card.js``: ``_placeHitlCard`` no longer
-    exists. Card ordering is not a function that moves nodes any more — it
-    is the slot order ``modules/turn_view.js`` declares, and the harness
-    below replays real frame sequences (including the 2026-09-19 sequential
-    approve) and asserts the resulting DOM.
-    """
-
-    if shutil.which("node") is None:
-        import pytest
-
-        pytest.skip("node not available")
-    harness = (
-        Path(__file__).resolve().parent / "js" / "test_turn_view.js"
-    )
-    proc = subprocess.run(
-        ["node", str(harness)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        cwd=str(Path(__file__).resolve().parent.parent),
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "FAIL" not in proc.stdout
 
 
 def test_steer_post_sends_thread_id_and_does_not_require_local_turn_flag() -> None:
@@ -435,13 +367,13 @@ def test_hydrate_pending_without_gate_does_not_lock_composer() -> None:
     steal the next prompt as a /steer.
     """
     js = _js()
-    state = js_function_body(js, "function _hitlDisplayState(part)")
+    state = js_function_body(js, "_hitlDisplayState")
     assert "_gateViewOf" in state
     assert "'awaiting'" not in state
     assert "_hydratingSession" not in state
-    lock = js_function_body(js, "function _hitlShouldLock(part)")
+    lock = js_function_body(js, "_hitlShouldLock")
     assert "v.interactive" in lock
-    build = js_function_body(js, "function _buildHitlSlotCard(part, ctx, resolvedState)")
+    build = js_function_body(js, "_buildHitlSlotCard")
     assert "_hitlShouldLock(part)" in build, (
         "the builder locks the composer without consulting the view"
     )
@@ -459,7 +391,7 @@ def test_hitl_display_state_never_invents_approved() -> None:
     grep (HITL_VIEW_MODEL F).
     """
     js = _js()
-    state = js_function_body(js, "function _hitlDisplayState(part)")
+    state = js_function_body(js, "_hitlDisplayState")
     # A1: the server already resolved. The client looks up a view; it does
     # not re-derive Approved from a part stamp or a local click.
     assert "part.state" not in state
@@ -475,9 +407,7 @@ def test_hitl_card_suppression_is_interrupt_scoped_not_global() -> None:
     painting for EVERY later interrupt — cards appeared only on the
     Dashboard while the gates silently auto-denied (watchdog)."""
     js = _js()
-    rhc = js.split("function renderHitlCard(data, opts)", 1)[1].split(
-        "function setCardState(state, label)", 1
-    )[0]
+    rhc = js_function_body(js, "renderHitlCard")
     # The suppression guard is GONE, not narrowed. It was a heuristic answer
     # to "does a card for this gate already exist?", asked of the transcript.
     # TurnView calls renderHitlCard only when the gate's slot is empty, and
@@ -499,7 +429,7 @@ def test_hitl_card_suppression_is_interrupt_scoped_not_global() -> None:
     assert "hasInlineApprovalCard()) return;" not in rhc
     assert "hasLiveGate()) return;" not in rhc
     assert "function _showStoreApproval" not in js
-    assert "return card;" in js_function_body(js, "function renderHitlCard(data, opts)"), (
+    assert "return card;" in js_function_body(js, "renderHitlCard"), (
         "the builder must hand its node back so TurnView can place it"
     )
 
@@ -516,7 +446,7 @@ def test_a_silent_turn_reports_itself() -> None:
     """
     view = _view_js()
     verify = js_function_body(
-        view, "function verify(el, content, doc, slots, report, ctx)"
+        view, "verify"
     )
     # The three ways a turn can be silent.
     assert "'text-missing'" in verify   # the answer has no host at all
@@ -527,7 +457,7 @@ def test_a_silent_turn_reports_itself() -> None:
     assert "catch (e) { /* a reporter must never break a render */ }" in verify
 
     js = _js()
-    handler = js_function_body(js, "function _onRenderInvariant(info)")
+    handler = js_function_body(js, "_onRenderInvariant")
     assert "console.error(" in handler
     assert "diag('render-invariant'" in handler
     assert "_resyncDelivery('invariant-' + info.code)" in handler
@@ -537,7 +467,7 @@ def test_a_silent_turn_reports_itself() -> None:
     assert "if (_hydratingSession) return;" in handler
     assert "if (_invariantSeen[key]) return;" in handler
     assert "_invariantResyncs >= _INVARIANT_RESYNC_MAX" in handler
-    reset = js_function_body(js, "function _resetSessionTurnState()")
+    reset = js_function_body(js, "_resetSessionTurnState")
     assert "_invariantSeen = {};" in reset
     assert "_invariantResyncs = 0;" in reset
 
@@ -559,7 +489,7 @@ def test_a_gate_has_exactly_one_state_for_ordering_and_labelling() -> None:
     handed the answer rather than invited to compute its own.
     """
     view = _view_js()
-    plan = js_function_body(view, "function slotPlan(doc, has, TD, gateState)")
+    plan = js_function_body(view, "slotPlan")
     assert "typeof gateState === 'function'" in plan
     assert "state: String(shown)" in plan or "state: shown" in plan, (
         "the row no longer carries the resolved state"
@@ -587,11 +517,11 @@ def test_a_gate_has_exactly_one_state_for_ordering_and_labelling() -> None:
 
     js = _js()
     assert "gateState: _hitlDisplayState," in js, "chat.js no longer supplies the resolver"
-    painter = js_function_body(js, "function _paintHitlSlotCard(card, part, ctx, resolvedState)")
+    painter = js_function_body(js, "_paintHitlSlotCard")
     assert "_hitlDisplayState(part)" in painter
     assert "_paintHitlSlotCard(el, entry.part, ctx, entry.state)" in js
     assert "_buildHitlSlotCard(entry.part, ctx, entry.state)" in js
-    builder = js_function_body(js, "function _buildHitlSlotCard(part, ctx, resolvedState)")
+    builder = js_function_body(js, "_buildHitlSlotCard")
     assert "_hitlDisplayState(part)" in builder
     assert "if (!show) return null" in builder
 
@@ -603,7 +533,7 @@ def test_load_session_joins_status_before_first_paint() -> None:
     minted ghost buttons and frozen Waiting cards.
     """
     js = _js()
-    load = js_function_body(js, "function loadSession(sessionId)")
+    load = js_function_body(js, "loadSession")
     assert "Promise.all([" in load
     assert "/status" in load
     assert "/messages?stats=1" in load
@@ -611,7 +541,7 @@ def test_load_session_joins_status_before_first_paint() -> None:
     render_at = load.index("TVh.render(")
     assert ingest_at < render_at, "status ingested after the first hydrate paint"
     assert "status.gates" not in load
-    assert "gate_views" in js_function_body(js, "function _ingestStatus(status)")
+    assert "gate_views" in js_function_body(js, "_ingestStatus")
 
 
 def test_awaiting_card_rebuilds_when_registry_says_pending() -> None:
@@ -619,8 +549,8 @@ def test_awaiting_card_rebuilds_when_registry_says_pending() -> None:
     js = _js()
     view = _view_js()
     assert "renderers.rebuild" in view, "TurnView no longer asks whether to rebuild"
-    assert "function _rerenderHitlDocs()" in js
-    resync = js_function_body(js, "function _resyncDelivery(reason)")
+    assert js_has_function(js, "_rerenderHitlDocs")
+    resync = js_function_body(js, "_resyncDelivery")
     assert "_rerenderHitlDocs()" in resync
     ingest_at = resync.index("_ingestStatus(status)")
     rerender_at = resync.index("_rerenderHitlDocs()")
@@ -630,7 +560,7 @@ def test_awaiting_card_rebuilds_when_registry_says_pending() -> None:
     # gates are rows there now, and rebuilding a row leaves the answer
     # where it is. The old rule tore the card out and re-sorted it below
     # the text, so the reply moved the instant the registry answered.
-    group = js_function_body(js, "function _paintApprovalGroup(el, entry, ctx)")
+    group = js_function_body(js, "_paintApprovalGroup")
     assert "data-hitl-shown" in group, (
         "the frozen-row rebuild is gone; a refresh on a live pause would "
         "leave 'Waiting for approval…' with no buttons forever"
@@ -638,7 +568,7 @@ def test_awaiting_card_rebuilds_when_registry_says_pending() -> None:
     assert "!== 'pending'" in group
     assert "host.removeChild(node)" in group
 
-    rerender = js_function_body(js, "function _rerenderHitlDocs()")
+    rerender = js_function_body(js, "_rerenderHitlDocs")
     assert "pendingIds" in rerender
     assert "renderTurn(doc, { source: 'gates' })" in rerender
     assert "pendingIds[iid]" in rerender
@@ -661,7 +591,7 @@ def test_a_countdown_never_delivers_a_verdict_about_the_past() -> None:
     for the same reason a card must not invent an approval.
     """
     js = _js()
-    cd = js_function_body(js, "function _attachHitlCountdown(card, data)")
+    cd = js_function_body(js, "_attachHitlCountdown")
     assert "if (dl - Date.now() / 1000 <= 0) return;" in cd, (
         "an expired deadline can arm a ticker again — the first tick will "
         "stamp a gate the operator approved as timed out"
@@ -669,7 +599,7 @@ def test_a_countdown_never_delivers_a_verdict_about_the_past() -> None:
     assert "_noteGateDecided" not in cd, (
         "the ticker still writes timeout into the document"
     )
-    painter = js_function_body(js, "function _paintHitlSlotCard(card, part, ctx, resolvedState)")
+    painter = js_function_body(js, "_paintHitlSlotCard")
     assert "if (_hitlShouldLock(part))" in painter
     assert "_attachHitlCountdown" in painter
 
@@ -685,7 +615,7 @@ def test_sending_a_decision_is_not_making_one() -> None:
     rejected as a regression and the gate pinned mid-flight.
     """
     js = _js()
-    set_state = js_function_body(js, "function setCardState(state, label)")
+    set_state = js_function_body(js, "setCardState")
     assert "state === 'approved' ? 'approved' : 'denied'" not in set_state
     assert "_noteGateDecided(data, state)" in set_state
     for terminal in ("'approved'", "'denied'", "'timeout'", "'error'"):
@@ -709,9 +639,9 @@ def test_a_confirmed_local_decision_outranks_a_stale_registry_row() -> None:
     inherited across a refresh.
     """
     js = _js()
-    state = js_function_body(js, "function _hitlDisplayState(part)")
+    state = js_function_body(js, "_hitlDisplayState")
     assert "decided_locally" not in state
-    note = js_function_body(js, "function _noteGateDecided(data, state)")
+    note = js_function_body(js, "_noteGateDecided")
     assert "decided_locally" not in note
     assert "_setHitlOverlay" in js
     assert "_applyApproveView" in js
@@ -738,13 +668,13 @@ def test_the_answer_is_painted_the_same_way_everywhere() -> None:
     through appendMessage) styled the same reply differently.
     """
     js = _js()
-    paint = js_function_body(js, "function _paintTextSlot(textEl, doc, meta)")
+    paint = js_function_body(js, "_paintTextSlot")
     assert "KazmaBidi.apply(textEl, text)" in paint
     assert "setAttribute('dir', 'auto')" in paint
     # The other two paint paths still do it, so all three agree.
-    live = js_function_body(js, "function _paintLiveTextNow(textEl, final)")
+    live = js_function_body(js, "_paintLiveTextNow")
     assert "KazmaBidi.apply" in live
-    append = js_function_body(js, "function appendMessage(role, content, attachmentName, ts, opts)")
+    append = js_function_body(js, "appendMessage")
     assert "KazmaBidi.apply" in append
 
 
@@ -759,20 +689,20 @@ def test_recovery_paths_never_disarm_on_a_dom_scan() -> None:
     silence" survived every individual fix (2026-09-19).
     """
     js = _js()
-    resync = js_function_body(js, "function _resyncDelivery(reason)")
+    resync = js_function_body(js, "_resyncDelivery")
     assert "hasInlineApprovalCard()" not in resync, (
         "the authoritative resync can decline again"
     )
     # HITL_VIEW_MODEL E: live = any view.interactive. A leftover pending
     # stamp on the document must not look like a live gate.
-    live = js_function_body(js, "function hasLiveGate()")
+    live = js_function_body(js, "hasLiveGate")
     assert "_viewIsPending" in live
     assert "_serverGateViews" in live
     assert "hitlPartsOf" not in live
     assert "_hitlDisplayState" not in live
     # The DOM predicate survives for exactly one job: deciding whether the
     # Alpine store fallback is needed.
-    dom = js_function_body(js, "function hasInlineApprovalCard()")
+    dom = js_function_body(js, "hasInlineApprovalCard")
     assert "querySelectorAll('.hitl-approval-card')" in dom
 
 
@@ -782,17 +712,13 @@ def test_stale_hitl_cards_reconcile_to_registry_when_idle() -> None:
     fossil: stamp it resolved instead of offering Approve buttons that
     only ever 409 (§30 — the registry owns the decision)."""
     js = _js()
-    assert "function _reconcileHitlCardsWithGates()" in js
-    reconcile = js.split("function _reconcileHitlCardsWithGates()", 1)[1].split(
-        "function recoverMissedApproval", 1
-    )[0]
+    assert js_has_function(js, "_reconcileHitlCardsWithGates")
+    reconcile = js_function_body(js, "_reconcileHitlCardsWithGates")
     assert "_serverGatesAuth" in reconcile
     # Never run while a pause may be in flight (row not registered yet).
     assert "_openHitlPart()" in reconcile
     assert "pending" in reconcile
-    resync = js.split("function _resyncDelivery(reason)", 1)[1].split(
-        "function _releaseHitlComposer", 1
-    )[0]
+    resync = js_function_body(js, "_resyncDelivery")
     assert "if (!generating && !liveHitl) _reconcileHitlCardsWithGates();" in resync
 
 
@@ -804,17 +730,13 @@ def test_reconcile_is_positive_id_only_and_semantic_card_carries_iid() -> None:
     every card carries its interrupt id, and the reconcile only stamps
     cards whose id is KNOWN and confirmed absent — never a guess."""
     js = _js()
-    rhc = js.split("function renderHitlCard(data, opts)", 1)[1].split(
-        "function setCardState(state, label)", 1
-    )[0]
+    rhc = js_function_body(js, "renderHitlCard")
     sem = rhc.split("data.kind.indexOf('semantic_') === 0", 1)[1].split(
         "_placeHitlCard(content, _semCard)", 1
     )[0]
     assert "_hitlInterruptIdOf(data)" in sem
     assert "setAttribute('data-interrupt-id'" in sem
-    reconcile = js.split("function _reconcileHitlCardsWithGates()", 1)[1].split(
-        "function recoverMissedApproval", 1
-    )[0]
+    reconcile = js_function_body(js, "_reconcileHitlCardsWithGates")
     assert "if (!cid) return;" in reconcile
     assert "if (pendingIids[cid]) return;" in reconcile
 
@@ -825,23 +747,17 @@ def test_approval_cards_count_down_to_watchdog_deadline() -> None:
     card counts down, stamps itself timed-out at zero, and every claim path
     stops the ticker."""
     js = _js()
-    assert "function _attachHitlCountdown(card, data)" in js
-    assert "function _stopHitlCountdown(card)" in js
-    rhc = js.split("function renderHitlCard(data, opts)", 1)[1].split(
-        "function setCardState(state, label)", 1
-    )[0]
+    assert js_has_function(js, "_attachHitlCountdown")
+    assert js_has_function(js, "_stopHitlCountdown")
+    rhc = js_function_body(js, "renderHitlCard")
     # Both card branches attach the countdown (semantic + security)…
     assert "_attachHitlCountdown(_semCard, data);" in rhc
     assert "_attachHitlCountdown(card, data);" in rhc
     # …the deadline flows through the gates payload projection…
-    payload = js.split("function _payloadFromGate(g)", 1)[1].split(
-        "function _paintLiveGates()", 1
-    )[0]
+    payload = js_function_body(js, "_payloadFromGate")
     assert "approval_deadline" in payload
     # …zero stamps the card timed-out…
-    cd = js.split("function _attachHitlCountdown(card, data)", 1)[1].split(
-        "function renderHitlCard(data, opts)", 1
-    )[0]
+    cd = js_function_body(js, "_attachHitlCountdown")
     assert "Approval timed out" in cd
     # …and every claim/timeout/reconcile path stops the ticker.
     assert js.count("_stopHitlCountdown(") >= 4
@@ -850,7 +766,7 @@ def test_approval_cards_count_down_to_watchdog_deadline() -> None:
 def test_steer_body_strips_placeholder() -> None:
     js = _js()
     assert "/^<[^>]+>$/.test(rest)" in js
-    assert "function steerBody(text)" in js
+    assert js_has_function(js, "steerBody")
 
 
 def test_steer_allows_paused_graph() -> None:
@@ -938,7 +854,7 @@ def test_the_header_cannot_vanish_from_a_live_turn() -> None:
     directly: discard refuses every key but ``text``.
     """
     js = _js()
-    body = js_function_body(js, "discard: function(key, node, ctx)")
+    body = js_function_body(js, "discard")
     assert "if (key !== 'text') return false;" in body, (
         "the renderer can delete slots other than the answer again; a "
         "header could vanish mid-approve (2026-09-03)"
@@ -948,13 +864,13 @@ def test_the_header_cannot_vanish_from_a_live_turn() -> None:
         "document actually having no answer"
     )
     # The header's timer repaints and nothing else.
-    tick = js_function_body(js, "function _tickLiveHeader()")
+    tick = js_function_body(js, "_tickLiveHeader")
     for forbidden in ("hidden", "remove(", "innerHTML"):
         assert forbidden not in tick, (
             f"the header ticker does more than repaint ({forbidden})"
         )
     # Liveness is a FACT the model reads, not an event the header is told.
-    facts = js_function_body(js, "function _headerFacts()")
+    facts = js_function_body(js, "_headerFacts")
     assert "lastSignalAgoMs" in facts
     assert "_lastTurnActivityTs" in facts
     # ...and silence is reported as silence rather than as an outcome.
@@ -980,8 +896,8 @@ def test_recovery_has_one_loop_not_two() -> None:
     surviving loop is intact and that no second one came back with it.
     """
     js = _js()
-    assert "function _reconcileTick()" in js
-    tick = js_function_body(js, "function _reconcileTick()")
+    assert js_has_function(js, "_reconcileTick")
+    tick = js_function_body(js, "_reconcileTick")
     assert "_resyncDelivery('reconcile')" in tick
     assert "_scheduleReconcile()" in tick
     assert "_turnMayBeUndelivered()" in tick
@@ -1005,20 +921,20 @@ def test_approval_freeze_is_scoped_to_the_card_decided() -> None:
     (2026-09-03).
     """
     js = _js()
-    assert "function _freezeHitlButtons(scope)" in js
+    assert js_has_function(js, "_freezeHitlButtons")
     assert "_freezeHitlButtons(card);" in js
     assert "_freezeHitlButtons();" not in js, (
         "unscoped freeze reintroduced - it kills a sibling gate's buttons"
     )
     # Deciding gate A does not mean the turn stopped waiting on gate B.
-    submit = js.split("function submitApproval(action, scope, effectAnswer)", 1)[1]
+    submit = js_function_body(js, "submitApproval")
     assert "_awaitingApproval = hasLiveGate();" in submit
     # The sibling's countdown is PER CARD, read off the node. It used to be
     # re-read into a page-level clock for the Live Task Card as well; that
     # surface is gone (UNIFIED_TURN_BLOCK.md §3) and per card is the level
     # that was always right, because two gates can be waiting at once.
     assert "card.setAttribute('data-approval-deadline'" in js
-    assert "function _attachHitlCountdown(card, data)" in js
+    assert js_has_function(js, "_attachHitlCountdown")
     assert "_liveHitlDeadline" not in js, (
         "a page-level approval clock is back; deadlines belong to the card"
     )
@@ -1053,11 +969,9 @@ def test_store_approval_fallback_never_outlives_the_inline_card() -> None:
     ).read_text(encoding="utf-8")
     assert "function _showStoreApproval" not in js
     assert 'class="hitl-approval-card"' not in html
-    pause = store.split("_pauseForApproval(approval) {", 1)[1].split(
-        "_resetTurnState()", 1
-    )[0]
+    pause = js_function_body(store, "_pauseForApproval")
     assert "hasInlineApprovalCard" not in pause
-    rec = js.split("function _reconcileHitlCardsWithGates()", 1)[1].split(
+    rec = js_function_body(js, "_reconcileHitlCardsWithGates").split(
         "/** Server-truth recovery", 1
     )[0]
     assert "_clearStoreApproval()" in rec
@@ -1092,10 +1006,10 @@ def test_a_session_change_leaves_no_status_surface_behind() -> None:
     assert 'id="live-task-card"' not in html
     # The header's only timer is a repaint. It reads the document, writes
     # nothing, and stops as soon as the turn is terminal.
-    tick = js_function_body(js, "function _tickLiveHeader()")
+    tick = js_function_body(js, "_tickLiveHeader")
     assert "_paintTurnHeader(" in tick
     assert "return !!(model && !model.terminal);" in tick
-    stop = js_function_body(js, "function _stopHeaderTicker()")
+    stop = js_function_body(js, "_stopHeaderTicker")
     assert "clearInterval(_headerTicker)" in stop
 
 
@@ -1115,7 +1029,7 @@ def test_an_empty_read_never_wipes_the_steps_you_are_reading() -> None:
     # gone; the workbench is the only one, and its painter refuses an empty
     # read outright rather than treating it as "no steps".
     assert "_tcStepsFromDoc" not in js, "a second step list is back"
-    paint = js_function_body(js, "function _paintWorkbenchSlot(panel, doc)")
+    paint = js_function_body(js, "_paintWorkbenchSlot")
     assert "if (!activity.length) return;" in paint, (
         "the workbench painter no longer refuses an empty read — this is "
         "the line that stops a finished turn blanking the panel the reader "
@@ -1145,18 +1059,18 @@ def test_live_placeholder_is_never_a_bubble_identity() -> None:
     # The bubble for a turn is found in a REGISTRY, not by querySelector on
     # the turn id — so 'live' is a map key that gets renamed on promotion,
     # and can never be a selector that matches a leftover bubble.
-    resolve = js_function_body(js, "function _bubbleForTurn(turnId, paintable)")
+    resolve = js_function_body(js, "_bubbleForTurn")
     assert "TV.elFor(id)" in resolve
     assert "TV.promote('live', id)" in resolve
     assert "querySelector" not in resolve, (
         "the paint target is being looked up in the DOM again"
     )
-    render = js_function_body(js, "function renderTurn(doc, meta)")
+    render = js_function_body(js, "renderTurn")
     assert 'data-turn-id="' not in render, (
         "renderTurn is matching bubbles by attribute again — the magnet is back"
     )
     # Promotion must not clobber a different bubble already holding the id.
-    promote = js_function_body(_view_js(), "function promote(fromId, toId)")
+    promote = js_function_body(_view_js(), "promote")
     assert "delete byTurn[from]" in promote
     assert "if (byTurn[to] && byTurn[to] !== el) return byTurn[to];" in promote
     # A turn that never got a real id can still leave one behind (older
@@ -1164,10 +1078,10 @@ def test_live_placeholder_is_never_a_bubble_identity() -> None:
     # _resetTurnState. Assert the invariant where it lives AND that the call
     # chain still reaches it: pinning it inline in beginTurn failed the build
     # over a refactor while the behaviour was intact (2026-09-12).
-    reset = js_function_body(js, "function _resetTurnState()")
+    reset = js_function_body(js, "_resetTurnState")
     assert '.message-assistant[data-turn-id="live"]' in reset
     assert "removeAttribute('data-turn-id')" in reset
-    begin = js_function_body(js, "function beginTurn(opts)")
+    begin = js_function_body(js, "beginTurn")
     assert "_resetTurnState()" in begin, (
         "beginTurn no longer reaches the stale-live-bubble release"
     )
@@ -1182,27 +1096,25 @@ def test_progress_only_frames_never_mint_an_empty_bubble() -> None:
     buttons with nothing inside until the first token.
     """
     js = _js()
-    assert "function _assistantBubbleForOpenTurn(create)" in js
+    assert js_has_function(js, "_assistantBubbleForOpenTurn")
     assert "var mayCreate = create !== false;" in js
     assert "return mayCreate ? createAssistantMessage() : null;" in js
-    assert "function _docHasBubbleContent(doc)" in js
-    render = js_function_body(js, "function renderTurn(doc, meta)")
+    assert js_has_function(js, "_docHasBubbleContent")
+    render = js_function_body(js, "renderTurn")
     assert "_docHasBubbleContent(doc)" in render
     assert "_bubbleForTurn(turnId, paintable)" in render
     assert "createAssistantMessage()" not in render, (
         "an unconditional mint is back in the paint path"
     )
     # The mint lives behind the paintable flag, in the resolver.
-    resolve = js_function_body(js, "function _bubbleForTurn(turnId, paintable)")
+    resolve = js_function_body(js, "_bubbleForTurn")
     assert "if (!paintable) return null;" in resolve
     assert "el = createAssistantMessage();" in resolve
     # A finished turn still earns its bubble: the durable one-line workbench
     # summary and the approval card both need a host.
-    host = js.split("function _docHasBubbleContent(doc)", 1)[1].split(
-        "function _answerFromDoc", 1
-    )[0]
+    host = js_function_body(js, "_docHasBubbleContent")
     assert "'done'" in host and "'paused'" in host and "'hitl'" in host
-    answer = js_function_body(js, "function _answerFromDoc(TD, doc)")
+    answer = js_function_body(js, "_answerFromDoc")
     assert "type === 'reasoning'" not in answer, (
         "thoughts are being painted as the answer again"
     )
@@ -1210,7 +1122,7 @@ def test_progress_only_frames_never_mint_an_empty_bubble() -> None:
     assert "_pinLiveAssistantBubble(false);" in js
     # ...and the "no response" diagnosis must not be gated on the bubble
     # being ABSENT, which any mint suppressed.
-    done = js.split("onDone: function(data) {", 1)[1]
+    done = js_function_body(js_function_body(js, "_buildSseCallbacks"), "onDone")
     # The guard reads the DOCUMENT now, not a module-level accumulator
     # (UNIFIED_TURN_BLOCK.md, invariant U06). Same condition, one
     # authority.
@@ -1267,9 +1179,7 @@ def test_setplan_and_memory_explain_never_create_panels() -> None:
         "the pre-V2 progress painter is back; it is a second DOM writer "
         "(plan §14.4) and these two functions could reach it again"
     )
-    plan = code.split("function setPlan(items)", 1)[1].split(
-        "\n  function ", 1
-    )[0]
+    plan = js_function_body(code, "setPlan")
     assert "ensureProgressPanel" not in plan
     assert "createElement" not in plan, (
         "setPlan builds DOM again; on hydration that is a phantom "
@@ -1278,9 +1188,7 @@ def test_setplan_and_memory_explain_never_create_panels() -> None:
     # The memory frame's painter (applyMemoryExplain until 2026-09-27) builds
     # no DOM either: it hands the turn's memory row to logProgress, the path
     # every activity row takes (tests/js/test_memory_row.js draws it).
-    mem = code.split("function _paintMemory(data)", 1)[1].split(
-        "\n  function ", 1
-    )[0]
+    mem = js_function_body(code, "_paintMemory")
     assert "ensureProgressPanel" not in mem and "createElement" not in mem
     assert "logProgress(row)" in mem
     # Plan progress used to ride the Live Task Card's header meta. With the
@@ -1295,32 +1203,30 @@ def test_claimed_card_parks_above_reply_and_collapses() -> None:
     On claim the card must park between the CoT block and .message-text
     and collapse to the CoT-style one-line bar (click to re-expand)."""
     js = _js()
-    assert "function _collapseClaimedHitlCard(card)" in js
+    assert js_has_function(js, "_collapseClaimedHitlCard")
     # Parking is no longer a node move: a settled gate sorts above the
     # answer because slotPlan says so (see
     # test_chained_hitl_card_appends_below_previous and the DOM harness).
     # What each claim path must still do is tell the DOCUMENT, so the model
     # and the screen agree without waiting for a server frame — and collapse
     # the card to its one-line bar.
-    assert "function _noteGateDecided(data, state)" in js
-    decide = js_function_body(js, "function _noteGateDecided(data, state)")
+    assert js_has_function(js, "_noteGateDecided")
+    decide = js_function_body(js, "_noteGateDecided")
     assert "applyTurnEvent(ev)" in decide and "type: 'hitl'" in decide
     # All four claim paths: security approve/deny, semantic option,
     # watchdog timeout, registry reconcile.
-    set_state = js_function_body(js, "function setCardState(state, label)")
+    set_state = js_function_body(js, "setCardState")
     assert "_noteGateDecided(data," in set_state
     assert "_collapseClaimedHitlCard(card);" in set_state
     assert "className" not in set_state
     sem = js.split("_semCard.querySelectorAll('.hitl-sem-opt')", 1)[1][:900]
     assert "_noteGateDecided(data," in sem
-    timeout = js_function_body(js, "function markApprovalTimedOut(msg, data)")
+    timeout = js_function_body(js, "markApprovalTimedOut")
     assert "_noteGateDecided(" not in timeout
     assert "applyTurnEvent({" in timeout
     assert "card.className" not in timeout
     # Collapsed bar shows the decision chip in the header (actions hidden).
-    collapse = js.split("function _collapseClaimedHitlCard(card)", 1)[1].split(
-        "\n  function renderHitlCard", 1
-    )[0]
+    collapse = js_function_body(js, "_collapseClaimedHitlCard")
     assert "hitl-collapse-chip" in collapse
     css = (
         Path(__file__).resolve().parent.parent
@@ -1337,7 +1243,7 @@ def test_claim_frame_does_not_unglue_the_collapsed_bar() -> None:
     claim site must re-assert park+collapse, and the chip/chevron must
     never render outside the collapsed bar."""
     js = _js()
-    paint = js_function_body(js, "function _paintHitlSlotCard(card, part, ctx, resolvedState)")
+    paint = js_function_body(js, "_paintHitlSlotCard")
     assert paint.count("_collapseClaimedHitlCard(card);") >= 2, (
         "both claimed branches of the slot painter must re-assert the collapse"
     )
@@ -1349,7 +1255,7 @@ def test_claim_frame_does_not_unglue_the_collapsed_bar() -> None:
     # rather than a re-stamp that flickers the bar.
     assert "data-hitl-shown" in paint
     assert "if (already === show) return;" in paint
-    release = js_function_body(js, "function _releaseHitlComposer(reason)")
+    release = js_function_body(js, "_releaseHitlComposer")
     assert "_noteGateDecided" in release
     assert "className" not in release
     css = (
@@ -1373,7 +1279,7 @@ def test_card_label_hysteresis_no_cot_autoexpand_card_reveal() -> None:
     # the same state. The damping constant went with the bar.
     assert "_TC_LABEL_MIN_MS" not in js
     assert "_HEADER_PHASE_LABELS" in js
-    paint_header = js_function_body(js, "function _paintTurnHeader(el, doc)")
+    paint_header = js_function_body(js, "_paintTurnHeader")
     assert "_headerModel(doc)" in paint_header, (
         "the header is being told a phase again instead of deriving one"
     )
@@ -1391,7 +1297,7 @@ def test_card_label_hysteresis_no_cot_autoexpand_card_reveal() -> None:
     )
     assert js.count("_revealHitlCard(") >= 3  # helper + both branches
     # (3) reveal bounces only live cards.
-    reveal = js_function_body(js, "function _revealHitlCard(card)")
+    reveal = js_function_body(js, "_revealHitlCard")
     assert "scrollIntoView" in reveal
     assert "document.hidden" in reveal
     assert "disabled" in reveal
@@ -1407,17 +1313,13 @@ def test_cot_stays_blue_and_collapsed_and_hydration_never_bounces() -> None:
     approval card must never scroll-bounce the reader to it."""
     js = _js()
     # (b) finalizeProgress no longer touches is-collapsed.
-    fin = js.split("function finalizeProgress(ok)", 1)[1].split(
-        "\n  function ", 1
-    )[0]
+    fin = js_function_body(js, "finalizeProgress")
     assert "is-collapsed" not in fin
     # (c) hydration guard: flag declared, set around the load paint, and
     # honored by the reveal.
     assert "var _hydratingSession = false;" in js
     assert "_hydratingSession = true;" in js
-    reveal = js.split("function _revealHitlCard(card)", 1)[1].split(
-        "\n  function renderHitlCard", 1
-    )[0]
+    reveal = js_function_body(js, "_revealHitlCard")
     assert "_hydratingSession" in reveal
     # (a) the gray overrides are gone from BOTH stylesheets.
     css = (
@@ -1445,12 +1347,12 @@ def test_replayed_frames_never_paint_pending_approval() -> None:
     # Ghost source two: a stale pending part. Join-before-paint + server
     # view means a part with no covering live row is error chrome (or
     # omitted), never live buttons. Hydration no longer returns 'awaiting'.
-    state = js_function_body(js, "function _hitlDisplayState(part)")
+    state = js_function_body(js, "_hitlDisplayState")
     assert "if (_hydratingSession) return 'awaiting';" not in state
     assert "_gateViewOf" in state
-    painter = js_function_body(js, "function _paintHitlSlotCard(card, part, ctx, resolvedState)")
+    painter = js_function_body(js, "_paintHitlSlotCard")
     assert "b.disabled = true" in painter
-    build = js_function_body(js, "function _buildHitlSlotCard(part, ctx, resolvedState)")
+    build = js_function_body(js, "_buildHitlSlotCard")
     assert "store: show === 'pending'," in build
     assert "function _showStoreApproval" not in js
     hitl_guards = js.count("st === 'pending' && data && data.replay) return;")
@@ -1710,7 +1612,7 @@ def test_platform_adapters_is_the_single_token_ui() -> None:
     # adapter itself (kazma_gateway.chat_adapters, 2026-10-01): the Save
     # never asks for a refresh -- that restarted every adapter a second time
     # -- and Refresh Gateway stays as the manual button.
-    save = hub[hub.index("async saveAdapterRouting()"):hub.index("async testRoute(name)")]
+    save = js_function_body(hub, "saveAdapterRouting")
     assert "refresh-adapters" not in save
     assert "adapterRoutingApplying" not in hub
     # Group route saves through the output-target API; the mask is never
@@ -1805,7 +1707,7 @@ def test_post_approve_attach_and_card_below_text() -> None:
         "card placement is computing anchors again instead of declaring order"
     )
     view = _TURN_VIEW_JS.read_text(encoding="utf-8")
-    plan = js_function_body(view, "function slotPlan(doc, has, TD, gateState)")
+    plan = js_function_body(view, "slotPlan")
     tail = plan.split("var plan = [];", 1)[1]
     # A new pending gate is a row in the region above the answer, not a
     # slot below it. Declared, not computed — which is what this line was

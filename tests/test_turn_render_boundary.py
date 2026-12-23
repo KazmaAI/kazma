@@ -30,6 +30,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._js_source import js_function_body
+
 ROOT = Path(__file__).resolve().parent.parent
 UI = ROOT / "kazma-ui" / "kazma_ui"
 STATIC = UI / "static"
@@ -147,7 +149,7 @@ def test_the_legacy_progress_painter_is_gone() -> None:
     assert "ensureProgressPanel()" not in live
     # ...and logProgress must not grow a new one: it feeds the projector
     # and returns.
-    body = js.split("function logProgress(step) {", 1)[1]
+    body = js_function_body(js, "logProgress")
     body = body.split("\n  function ", 1)[0]
     assert "applyTurnEvent(" in body, "logProgress no longer feeds the document"
     assert "createElement" not in body, (

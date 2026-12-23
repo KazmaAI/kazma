@@ -746,7 +746,9 @@ def test_every_product_regex_literal_is_linear_or_declared():
     literals, slow, hung = sweep()
     assert len(literals) > 500, len(literals)  # the scan found the product's patterns
     problems = _report(literals, slow, hung)
-    assert not problems, "\n".join(problems)
+    assert not problems, (
+        "a pattern over outside text must be linear. Rewrite it so no two repeats can match the same characters, or, "
+        "if its input is bounded, declare (path, pattern) in DECLARED with what bounds it:\n  " + "\n  ".join(problems))
 
 
 @pytest.mark.parametrize(("pattern", "named"), [("[a-z]+", False), ("[a-z]+@", True)])
@@ -831,7 +833,9 @@ def test_a_bounded_pattern_that_is_slow_at_one_size_is_still_named(monkeypatch):
 def test_every_declaration_names_a_pattern_that_exists():
     present = {(lit.path, lit.pattern) for lit in regex_literals(product_files())}
     stale = [key for key in DECLARED if key not in present]
-    assert not stale, stale
+    assert not stale, (
+        f"DECLARED names patterns the product no longer has, exactly as written: {stale}. A pattern that was edited "
+        "is measured again: remove its row, and declare the new text only if the sweep still names it")
     # A declaration says why the pattern is contained; an uncontained one is fixed.
     assert not [key for key, why in DECLARED.items() if "not contained" in why.lower()]
 

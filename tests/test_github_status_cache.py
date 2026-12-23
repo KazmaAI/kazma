@@ -21,6 +21,8 @@ import pytest
 
 import kazma_gateway.routers.github as gh
 
+from tests._js_source import js_function_body
+
 
 @pytest.fixture(autouse=True)
 def _empty_cache(monkeypatch):
@@ -147,6 +149,6 @@ def test_the_workspace_page_refreshes_on_a_new_connection_only() -> None:
 
     src = (Path(__file__).resolve().parents[1] / "kazma-ui" / "kazma_ui" / "templates"
            / "workspace.html").read_text(encoding="utf-8")
-    body = src[src.index("async loadOAuthStatus()"):src.index("async connectGitHub()")]
+    body = js_function_body(src, "loadOAuthStatus")
     assert "const wasAuthed = this.ghOAuthConnected || this.ghHasToken;" in body
     assert "&& !wasAuthed" in body

@@ -561,7 +561,10 @@ def _second_answers(sources: dict[str, str]) -> list[str]:
 def test_kazmas_own_database_has_one_answer() -> None:
     sources = _product()
     assert ANSWER in sources and "def kazma_database" in sources[ANSWER]
-    assert _second_answers(sources) == []
+    second = _second_answers(sources)
+    assert not second, (
+        "Kazma's own database has one answer, availability.kazma_database. Ask it, or, for a function that reads the "
+        "address for another question, declare it in READS_ITS_ADDRESS:\n  " + "\n  ".join(map(str, second)))
 
 
 def test_every_function_let_read_kazmas_address_still_does() -> None:

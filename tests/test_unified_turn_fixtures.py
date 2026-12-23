@@ -14,13 +14,9 @@ and then compares the two projections field by field.
 
 Phase 0 found three divergences this way and Phase 1 closed them: the
 ``legacy_turn_id`` algorithm, the ``ts`` key on activity rows, and the
-unknown-part-type fallback key. ``known_divergences`` remains as the only
-sanctioned escape hatch, and it is deliberately loud — a field listed there
-is excluded from the agreement check but immediately owned by
-:func:`test_recorded_divergence_still_diverges`, which is
-``xfail(strict=True)``. Align the two sides and that test XPASSes, the suite
-goes red, and the stale record has to be deleted. A divergence cannot be
-fixed quietly and it cannot be forgotten.
+unknown-part-type fallback key. Every field of every fixture is compared: a
+fixture could once list a field as a known divergence, and with none listed
+that left a test that always skipped.
 """
 
 from __future__ import annotations
@@ -130,49 +126,22 @@ def _js_projections() -> dict[str, Any]:
 def test_python_projection_matches_fixture(fixture: dict[str, Any]) -> None:
     """The Python normalizer produces what the shared fixture declares."""
     got = _dense(_project_fixture(fixture))
-    diverged = {d["field"] for d in fixture.get("known_divergences", [])}
     for field, want in fixture["expect"].items():
-        if field in diverged:
-            continue
         assert got[field] == _dense(want), (
             f"{fixture['name']}.{field}: Python projection does not match "
             f"the shared fixture"
         )
 
 
-def test_javascript_driver_self_check() -> None:
-    """The JavaScript side agrees with the same files, under bare node."""
-    node = shutil.which("node")
-    if not node:  # pragma: no cover - CI always has node
-        pytest.skip("node not available")
-    proc = subprocess.run(
-        [node, str(JS_DRIVER)],
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-
-
 @pytest.mark.parametrize("fixture", _fixtures(), ids=lambda f: f["name"])
 def test_python_and_javascript_agree(fixture: dict[str, Any]) -> None:
-    """The two implementations project the same row the same way.
-
-    This is the test the drift needed. A field listed in the fixture's
-    ``known_divergences`` is excluded here and owned by
-    :func:`test_recorded_divergence_still_diverges` instead — excluding it
-    silently would be the same mistake one layer down.
-    """
+    """The two implementations project the same row the same way."""
     js_all = _js_projections()
     name = fixture["name"]
     assert name in js_all, f"JavaScript driver did not project {name}"
     py = _dense(_project_fixture(fixture))
     js = _dense(js_all[name])
-    diverged = {d["field"] for d in fixture.get("known_divergences", [])}
     for field in sorted(set(py) | set(js)):
-        if field in diverged:
-            continue
         assert py.get(field) == js.get(field), (
             f"{name}.{field}: Python and JavaScript disagree\n"
             f"  python:     {py.get(field)!r}\n"
@@ -180,51 +149,16 @@ def test_python_and_javascript_agree(fixture: dict[str, Any]) -> None:
         )
 
 
-_DIVERGENCES = [
-    (fx["name"], d)
-    for fx in _fixtures()
-    for d in fx.get("known_divergences", [])
-]
-
-
-@pytest.mark.skipif(
-    bool(_DIVERGENCES), reason="recorded divergences remain; see the test below"
-)
-def test_no_recorded_divergences_remain() -> None:
-    """Phase 1 aligned both implementations; nothing is excluded any more.
-
-    Kept rather than deleted: it is the assertion that the escape hatch is
-    empty. A future fixture that adds a ``known_divergences`` entry skips
-    this and lights up the strict-xfail below, so an exclusion cannot be
-    added quietly.
-    """
-    assert _DIVERGENCES == []
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "A recorded cross-language divergence. When it is aligned this "
-        "xfail flips to XPASS and the record must be deleted from the "
-        "fixture. It is a removal obligation, never acceptance evidence."
-    ),
-)
-@pytest.mark.parametrize(
-    ("name", "divergence"),
-    _DIVERGENCES or [pytest.param("", {}, marks=pytest.mark.skip(reason="none"))],
-    ids=[n for n, _ in _DIVERGENCES] or ["none"],
-)
-def test_recorded_divergence_still_diverges(
-    name: str, divergence: dict[str, Any]
-) -> None:
-    """Assert the aligned behavior the recorded divergence currently denies."""
-    fixture = next(f for f in _fixtures() if f["name"] == name)
-    py = _project_fixture(fixture)
-    js = _js_projections()[name]
-    field = divergence["field"]
-    assert py.get(field) == js.get(field), (
-        f"{name}.{field} still diverges ({divergence['cause']})"
-    )
+def test_a_projection_that_differs_is_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Negative control (§28): one field changed on one side fails."""
+    fixture = _fixtures()[0]
+    name = fixture["name"]
+    planted = json.loads(json.dumps(_js_projections()))
+    field = next(iter(_dense(planted[name])))
+    planted[name][field] = "planted"
+    monkeypatch.setitem(globals(), "_js_projections", lambda: planted)
+    with pytest.raises(AssertionError, match=f"{field}: Python and JavaScript disagree"):
+        test_python_and_javascript_agree(fixture)
 
 
 def test_layout_fixture_is_the_agreed_scenario() -> None:

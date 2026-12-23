@@ -761,10 +761,13 @@ def test_a_refusal_is_in_the_message_s_language(y_and_g) -> None:
 def test_every_feature_is_named_as_the_people_page_names_it() -> None:
     from kazma_ui.i18n import t
 
-    assert set(features.NAMES) == set(features.FEATURES)
-    for fid, (english, arabic) in features.NAMES.items():
-        assert t(f"settings.feature.{fid}", "en") == english
-        assert t(f"settings.feature.{fid}", "ar") == arabic
+    odd = sorted(set(features.NAMES) ^ set(features.FEATURES))
+    assert not odd, f"{odd}: each feature of FEATURES has one row in NAMES (kazma_core/spaces/features.py), and no other"
+    for fid, names in features.NAMES.items():
+        shown = (t(f"settings.feature.{fid}", "en"), t(f"settings.feature.{fid}", "ar"))
+        assert shown == names, (
+            f"{fid} is {names} in features.NAMES (kazma_core/spaces/features.py) and {shown} in the catalog's "
+            f"settings.feature.{fid}: rename it in both, in English and Arabic")
 
 
 def _page(matrix: Matrix, lang: str, path: str) -> tuple[int, str, str]:

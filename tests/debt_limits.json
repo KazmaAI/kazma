@@ -1,0 +1,12 @@
+{
+  "blind_except": 3224,
+  "silent_except": 350,
+  "module_local_public_symbols": 481,
+  "patched_value_imports": 71,
+  "sleep_then_assert": 49,
+  "bare_module_attr_assignments": 0,
+  "shared_temp_names": 0,
+  "async_inline_db_calls": 8,
+  "async_tools_never_await": 1,
+  "functions_over_complexity_50": 32
+}

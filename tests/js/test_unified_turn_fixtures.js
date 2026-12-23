@@ -110,25 +110,13 @@ let checked = 0;
 for (const [name, entry] of Object.entries(loadAll())) {
   const expect = entry.fixture.expect || {};
   const got = dense(entry.projection);
-  const diverged = new Set(
-    (entry.fixture.known_divergences || []).map((d) => d.field)
-  );
   for (const field of Object.keys(expect)) {
-    if (diverged.has(field)) continue;
     assert.deepStrictEqual(
       got[field],
       dense(expect[field]),
       `${name}.${field}: JavaScript projection does not match the shared fixture`
     );
     checked++;
-  }
-  // A fixture that lists a divergence must still HAVE that field, or the
-  // record is stale and nobody would notice it had been fixed.
-  for (const d of entry.fixture.known_divergences || []) {
-    assert.ok(
-      Object.prototype.hasOwnProperty.call(entry.projection, d.field),
-      `${name}: known_divergences names '${d.field}', which the projection does not produce`
-    );
   }
 }
 

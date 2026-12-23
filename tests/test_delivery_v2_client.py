@@ -17,7 +17,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from tests._js_source import js_function_body
+from tests._js_source import js_function_body, js_has_function
 from tests._module_source import module_source
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -89,9 +89,7 @@ class TestV2ArchitecturePresent:
         assert "function _attachJournal(" in src
         assert "_reopenSseRef('resync-' + (reason || '?'))" in src
         assert "last_event_id: cursor" in src
-        attach = src.split("function _attachJournal(reason)", 1)[1].split(
-            "function _defaultAttachCallbacks", 1
-        )[0]
+        attach = js_function_body(src, "_attachJournal")
         assert "_lastSeqSeen" in attach
         assert "_reopenSseRef = _attachJournal" in src
 
@@ -151,7 +149,7 @@ class TestV2ArchitecturePresent:
         assert "function _isInstantCapacitySlash" in src
         assert "if (!_instantSlash)" in src
         assert "_resetTurnState()" in src
-        assert "function _resetTurnState()" in src
+        assert js_has_function(src, "_resetTurnState")
         # The instant-slash else-branch must actually CALL the reset — the
         # 2026-09-04 live-delivery incident was exactly this call missing
         # (stale _liveTurnId painted into the previous turn's bubble; the
@@ -165,7 +163,7 @@ class TestV2ArchitecturePresent:
         assert re.search(
             r"if \(!resume\) \{\s*currentMsgEl = null;\s*_resetTurnState\(\);", src
         ), "beginTurn must reset via _resetTurnState()"
-        assert "paintCapacityReply: function(reply, optTurnId)" in src
+        assert js_has_function(src, "paintCapacityReply")
         assert "prevUserContent" in src
         assert "'/api/pending-approvals'" in src
         assert "setTimeout(recoverMissedApproval, 1200)" in src
@@ -188,55 +186,30 @@ class TestV2ArchitecturePresent:
             "every fast-path done frame must carry the capacity ack flag"
         )
 
-    def test_capacity_ack_dedupe_and_reset_under_node(self):
-        """Behavioral lock of the dropped-Retry mechanism: identical
-        capacity events (reply + turn_id, NO seq — the shape
-        paintCapacityReply forwards) are content-key deduped on a stale
-        doc, and a fresh empty doc (what _resetTurnState mints per send)
-        accepts the identical event again."""
-        if shutil.which("node") is None:
-            import pytest
-
-            pytest.skip("node not available")
-        proc = subprocess.run(
-            ["node", str(_ROOT / "tests" / "js" / "test_turn_document.js")],
-            capture_output=True, text=True, timeout=60,
-            cwd=str(_ROOT),
-        )
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert "FAIL" not in proc.stdout
-        for marker in (
-            "capacity reply paints",
-            "identical re-send deduped on a STALE doc",
-            "fresh doc (post _resetTurnState) repaints identical reply",
-            "different reply paints even on stale doc",
-            "capacity REPLACES streamed text (never appends)",
-        ):
-            assert marker in proc.stdout, f"missing behavioral assertion: {marker}"
-
-    def test_capacity_ack_routing_under_node(self):
-        """Behavioral lock of the 2026-09-05 doubling regression: a
-        capacity ack's done frame must paint via paintCapacityReply
-        (replace, idempotent) and NEVER feed onToken (append) — and a
-        lost capacity frame must still paint from the done frame alone."""
-        if shutil.which("node") is None:
-            import pytest
-
-            pytest.skip("node not available")
-        proc = subprocess.run(
-            ["node", str(_ROOT / "tests" / "js" / "test_streaming_ack.js")],
-            capture_output=True, text=True, timeout=60,
-            cwd=str(_ROOT),
-        )
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert "FAIL" not in proc.stdout
-        for marker in (
-            "ack: onToken never fed",
-            "ack: done frame painted via paintCapacityReply",
-            "lost-capacity: reply painted from done frame alone",
-            "real turn: onToken fallback intact",
-        ):
-            assert marker in proc.stdout, f"missing behavioral assertion: {marker}"
+    def test_the_capacity_ack_behaviours_are_asserted_under_node(self):
+        """The dropped-Retry and doubled-reply regressions are held by two
+        JavaScript tests, which tests/test_js_suites.py runs: identical
+        capacity events are deduped on a stale document and paint again on a
+        fresh one, and an ack's done frame replaces the text and never
+        appends to it (2026-09-05). Here: neither lost those assertions."""
+        for name, markers in {
+            "test_turn_document.js": (
+                "capacity reply paints",
+                "identical re-send deduped on a STALE doc",
+                "fresh doc (post _resetTurnState) repaints identical reply",
+                "different reply paints even on stale doc",
+                "capacity REPLACES streamed text (never appends)",
+            ),
+            "test_streaming_ack.js": (
+                "ack: onToken never fed",
+                "ack: done frame painted via paintCapacityReply",
+                "lost-capacity: reply painted from done frame alone",
+                "real turn: onToken fallback intact",
+            ),
+        }.items():
+            source = (_ROOT / "tests" / "js" / name).read_text(encoding="utf-8")
+            for marker in markers:
+                assert marker in source, f"tests/js/{name} no longer asserts: {marker}"
 
     def test_streaming_done_capacity_branch_precedes_token_fallback(self):
         """Source-order lock: in streaming.js's done case, the capacity
@@ -263,8 +236,8 @@ class TestV2ArchitecturePresent:
         card fired. The terminal frame is SoT: trust the DOM, not the
         dedupe map. This applies to ALL done content, not only capacity."""
         src = _CHAT_JS.read_text(encoding="utf-8")
-        assert "function _forcePaintDoneContent(raw)" in src
-        assert "function _isWatchdogNotice(text)" in src
+        assert js_has_function(src, "_forcePaintDoneContent")
+        assert js_has_function(src, "_isWatchdogNotice")
         assert "The agent paused to ask for permission" in src
         assert "data.content && !interrupted" in src
         assert "_forcePaintDoneContent(data.content)" in src
@@ -337,7 +310,7 @@ class TestV2ArchitecturePresent:
         Error, and refresh showed a different transcript.
         """
         src = _CHAT_JS.read_text(encoding="utf-8")
-        approve = src.split("function submitApproval(action, scope, effectAnswer)", 1)[1].split(
+        approve = js_function_body(src, "submitApproval").split(
             "var onceBtn", 1
         )[0]
         assert "_sseEpoch++" not in approve
@@ -464,9 +437,7 @@ class TestV2ArchitecturePresent:
         assert "_setStatusStrip(" not in seg, (
             "beginTurn stamps a text override over its own phase again"
         )
-        strip = src.split("function _setStatusStrip(", 1)[1].split(
-            "function _directChildByClass", 1
-        )[0]
+        strip = js_function_body(src, "_setStatusStrip")
         assert "_setStoreThinking(" in strip
         # One phase authority, and it is the derived model.
         assert "_HEADER_PHASE_LABELS" in src
@@ -504,7 +475,7 @@ class TestUIAuditP0Fixes:
         never fires again) — registration must be synchronous in that case
         or $store.agent (status strip, WS bus, HITL card) stays dead."""
         src = self._STORE.read_text(encoding="utf-8")
-        assert "function registerAgentStore() {" in src
+        assert js_has_function(src, "registerAgentStore")
         assert "if (window.Alpine) {" in src
         assert "registerAgentStore();" in src
 
@@ -607,7 +578,9 @@ class TestUIAuditPhase2Fixes:
             for mm in tag_re.finditer(src2):
                 tag = mm.group(0)
                 if "x-show=" in tag and "<template" not in tag:
-                    assert "x-cloak" in tag, f"{p.name}: {tag[:100]}"
+                    assert "x-cloak" in tag, (
+                        f"templates/{p.relative_to(_UI / 'templates').as_posix()}:{src2.count(chr(10), 0, mm.start()) + 1} "
+                        f"flashes before Alpine starts: add x-cloak beside its x-show: {tag[:100]}")
 
 
 class TestUIAuditPhase3Fixes:
@@ -657,7 +630,9 @@ class TestUIAuditPhase3Fixes:
     def test_importmap_covers_all_modules(self):
         base = (_UI / "templates" / "base.html").read_text(encoding="utf-8")
         for mod in (Path(_UI / "static" / "js" / "modules")).glob("*.js"):
-            assert f'"/static/js/modules/{mod.name}"' in base, f"importmap missing {mod.name}"
+            assert f'"/static/js/modules/{mod.name}"' in base, (
+                f'add "/static/js/modules/{mod.name}" to the import map in kazma-ui/kazma_ui/templates/'
+                "base.html, which names every module")
 
     def test_header_title_from_context(self):
         header = (_UI / "templates" / "components" / "header.html").read_text(encoding="utf-8")
@@ -675,8 +650,8 @@ class TestUIAuditPhase3Fixes:
 
     def test_has_live_sse_contract_documented(self):
         src = _CHAT_JS.read_text(encoding="utf-8")
-        assert "function applyTurnEvent(ev)" in src
-        assert "function renderTurn(doc, meta)" in src
+        assert js_has_function(src, "applyTurnEvent")
+        assert js_has_function(src, "renderTurn")
         assert "hasLiveSSE" not in src
 
     def test_fragile_root_selector_gone(self):
@@ -745,7 +720,7 @@ class TestUIAuditPhase3Fixes:
         assert "applyFinalAssistantText" not in src
         # The answer is painted by the text SLOT's painter now (TurnView
         # owns the bubble's children; renderTurn just hands it the doc).
-        paint = js_function_body(src, "function _paintTextSlot(textEl, doc, meta)")
+        paint = js_function_body(src, "_paintTextSlot")
         assert "_paintHTML(textEl, _renderReplyHTML(text))" in paint
         assert "_turnPainted = true" in paint
 
@@ -810,7 +785,7 @@ class TestResyncFragmentationFixes:
 
     def test_resync_paint_not_terminal_while_stream_live(self):
         src = _CHAT_JS.read_text(encoding="utf-8")
-        render_fn = src.split("function renderTurn(doc, meta)", 1)[1]
+        render_fn = js_function_body(src, "renderTurn")
         assert "meta.source === 'resync'" in render_fn
         # Was `&& !activeStream`; same correction as above — a closed handle
         # must count as "no live stream", not as one.
@@ -844,7 +819,7 @@ class TestSingleBootPainter:
         """loadSession bumps _sseEpoch so any resync/journal-attach
         dispatched before the load is a guaranteed no-op (epoch guard)."""
         src = _CHAT_JS.read_text(encoding="utf-8")
-        fn = src.split("function loadSession(sessionId) {", 1)[1]
+        fn = js_function_body(src, "loadSession")
         head = fn.split("fetch('/api/chat/sessions/", 1)[0]
         assert "_sseEpoch++;" in head
         # …and still reconciles with server truth after render.
@@ -1011,10 +986,8 @@ class TestPlanFencePresentation:
     details, and bare trailing text after </details> gets an explicit <p>
     block boundary. Applied at every paint site; idempotent under the
     repeated innerHTML swaps streaming drives. Behavioral assertions live
-    in tests/js/test_plan_render.js (run under Node below).
+    in tests/js/test_plan_render.js.
     """
-
-    _PLAN_JS = _ROOT / "tests" / "js" / "test_plan_render.js"
 
     def test_transform_exists_near_stripper(self):
         src = _CHAT_JS.read_text(encoding="utf-8")
@@ -1039,7 +1012,7 @@ class TestPlanFencePresentation:
         src = _CHAT_JS.read_text(encoding="utf-8")
 
         # A single canonical text -> HTML pipeline, applied everywhere.
-        assert "function _renderReplyHTML(text)" in src
+        assert js_has_function(src, "_renderReplyHTML")
         assert (
             "transformRenderedForPlan(\n      KS.markdown(_scrubDsml(stripPlanFenceForDisplay(text)))\n    )"
             in src
@@ -1047,7 +1020,7 @@ class TestPlanFencePresentation:
         assert src.count("_renderReplyHTML(") >= 3
 
         # Paints go through the idempotent helper, never a bare assignment.
-        assert "function _paintHTML(textEl, html)" in src
+        assert js_has_function(src, "_paintHTML")
         # Compared against the source string we wrote, not the browser's
         # re-serialization of the DOM — innerHTML round-trips lossily, so an
         # innerHTML comparison never matches and repaints every time.
@@ -1062,7 +1035,7 @@ class TestPlanFencePresentation:
         # is inside an `else if` now — _paintHTML returns whether it actually
         # wrote, and the bidi pass runs only when it did — so assert the
         # canonical pipeline rather than one statement's punctuation.
-        paint = js_function_body(src, "function _paintTextSlot(textEl, doc, meta)")
+        paint = js_function_body(src, "_paintTextSlot")
         assert "_paintHTML(textEl, _renderReplyHTML(text))" in paint
         # textContent fallback still uses the raw stripped text.
         assert "textEl.textContent = display;" in paint
@@ -1079,32 +1052,6 @@ class TestPlanFencePresentation:
         src = _CHAT_JS.read_text(encoding="utf-8")
         assert '<details class="kazma-plan"><summary>Plan</summary>' in src
         assert '<div class="kazma-plan-body"><pre>' in src
-
-    def test_behavior_harness_under_node(self):
-        if shutil.which("node") is None:
-            import pytest
-
-            pytest.skip("node not available")
-        proc = subprocess.run(
-            ["node", str(self._PLAN_JS)],
-            capture_output=True, text=True, timeout=60,
-            cwd=str(_ROOT),
-        )
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert "FAIL" not in proc.stdout
-
-    def test_turn_document_harness_under_node(self):
-        if shutil.which("node") is None:
-            import pytest
-
-            pytest.skip("node not available")
-        proc = subprocess.run(
-            ["node", str(_ROOT / "tests" / "js" / "test_turn_document.js")],
-            capture_output=True, text=True, timeout=60,
-            cwd=str(_ROOT),
-        )
-        assert proc.returncode == 0, proc.stdout + proc.stderr
-        assert "FAIL" not in proc.stdout
 
 
 class TestWorkbenchCollapseTiming:
@@ -1125,19 +1072,19 @@ class TestWorkbenchCollapseTiming:
         expand-gray / collapse-blue cycle). Expansion is the user's
         chevron click only."""
         src = _CHAT_JS.read_text(encoding="utf-8")
-        fin = src.split("function finalizeProgress(", 1)[1].split("\n  function ", 1)[0]
+        fin = js_function_body(src, "finalizeProgress")
         assert "is-collapsed" not in fin, (
             "the terminal frame must neither collapse nor expand the panel"
         )
 
     def test_next_turn_collapses_finished_panels(self):
         src = _CHAT_JS.read_text(encoding="utf-8")
-        assert "function _collapseFinishedWorkbenches()" in src
-        begin = src.split("function beginTurn(opts)", 1)[1].split("\n  function ", 1)[0]
+        assert js_has_function(src, "_collapseFinishedWorkbenches")
+        begin = js_function_body(src, "beginTurn")
         assert "_collapseFinishedWorkbenches();" in begin, (
             "finished panels must be tidied at the start of the next turn"
         )
-        fn = src.split("function _collapseFinishedWorkbenches()", 1)[1].split("\n  function ", 1)[0]
+        fn = js_function_body(src, "_collapseFinishedWorkbenches")
         assert ".agent-progress.is-done" in fn
         assert "aria-expanded" in fn
 
@@ -1155,8 +1102,8 @@ class TestHitlResumeKeepsWorkbench:
 
     def test_begin_turn_takes_a_resume_flag(self):
         src = _CHAT_JS.read_text(encoding="utf-8")
-        assert "function beginTurn(opts)" in src
-        begin = src.split("function beginTurn(opts)", 1)[1].split("\n  function ", 1)[0]
+        assert js_has_function(src, "beginTurn")
+        begin = js_function_body(src, "beginTurn")
         assert "var resume = !!(opts && opts.resume);" in begin
         # A new user message must not strip another turn's CoT panel.
         # Detach currentMsgEl so logProgress opens a new bubble; the
@@ -1169,14 +1116,14 @@ class TestHitlResumeKeepsWorkbench:
         src = _CHAT_JS.read_text(encoding="utf-8")
         # security card + semantic-choice card both resume the open turn
         assert src.count("beginTurn({ resume: true })") >= 2
-        approve = src.split("function submitApproval(action, scope, effectAnswer)", 1)[1][:2000]
+        approve = js_function_body(src, "submitApproval")
         assert "beginTurn({ resume: true })" in approve
         assert "beginTurn();" not in approve
 
     def test_approve_is_json_command_not_a_second_sse(self):
         """Approve must not open a second graph SSE (2026-09-01 dual-tail)."""
         src = _CHAT_JS.read_text(encoding="utf-8")
-        approve = src.split("function submitApproval(action, scope, effectAnswer)", 1)[1]
+        approve = js_function_body(src, "submitApproval")
         approve = approve.split("var onceBtn", 1)[0]
         assert "fetch(approvalUrl" in approve
         assert "sseFn" not in approve
@@ -1240,13 +1187,13 @@ class TestGateAuthoritativeFailPosture:
 
     def test_client_tracks_and_resets_the_flag(self):
         src = _CHAT_JS.read_text(encoding="utf-8")
-        ingest = js_function_body(src, "function _ingestStatus(status)")
+        ingest = js_function_body(src, "_ingestStatus")
         assert "_serverGatesAuth = !!status.gates_authoritative;" in ingest
         assert "status.gate_views" in ingest
         assert "status.hitl" not in ingest
         # reset on session switch — a previous session's authority must not
         # leak into the next session's card painting
-        reset = src.split("function _resetSessionTurnState()", 1)[1][:800]
+        reset = js_function_body(src, "_resetSessionTurnState")
         assert "_serverGatesAuth = false;" in reset
         assert "_serverGateViews = []" in reset
 
@@ -1260,19 +1207,19 @@ class TestGateAuthoritativeFailPosture:
         answered and the id is gone from live views.
         """
         src = _CHAT_JS.read_text(encoding="utf-8")
-        body = js_function_body(src, "function _hitlDisplayState(part)")
+        body = js_function_body(src, "_hitlDisplayState")
         assert "return 'pending'" not in body
         assert "_gateViewOf" in body
         assert "if (!v) return null;" in body
-        lookup = js_function_body(src, "function _gateViewOf(part)")
+        lookup = js_function_body(src, "_gateViewOf")
         assert "part.view" in lookup
         assert "slot: 'settled'" in lookup
         # The interactive guard moved into the shared merge (_mergeGateViews)
         # when /status was made to merge instead of replace — see
         # test_hitl_frames_ingest_gate_views for why. Same rule, one home.
-        merge = js_function_body(src, "function _mergeGateViews(incoming)")
+        merge = js_function_body(src, "_mergeGateViews")
         assert "v.interactive" in merge
-        lock = js_function_body(src, "function _hitlShouldLock(part)")
+        lock = js_function_body(src, "_hitlShouldLock")
         assert "v.interactive" in lock
         assert "_serverGatesAuth" not in lock
         assert "statusInflight" not in src

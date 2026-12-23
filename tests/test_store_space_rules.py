@@ -328,7 +328,10 @@ def _retired(reg) -> set[str]:
 def test_every_entry_has_a_space_rule_and_no_rule_is_stray():
     from kazma_core import store_registry as reg
 
-    assert coverage_problems(_declared(reg), reg.SPACE_RULES) == []
+    problems = coverage_problems(_declared(reg), reg.SPACE_RULES)
+    assert not problems, (
+        "each store and data-folder entry of kazma_core/store_registry.py has one row in SPACE_RULES there, and "
+        "no row is for anything else:\n  " + "\n  ".join(problems))
 
 
 def test_every_rule_is_well_formed():

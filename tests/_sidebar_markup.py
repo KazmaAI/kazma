@@ -9,6 +9,7 @@ words, every item offered unless *shown* says otherwise. No app, no store.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,30 @@ def rendered_sidebar(
     )
     env.globals.update(extra or {})  # the app's own globals a test needs (kazma_version...)
     return env.get_template("components/sidebar.html").render(active_page=active_page)
+
+
+def drawn_menu(markup: str) -> dict[str, list[str]]:
+    """The page's own links, group id -> their addresses, as *markup* draws
+    them. A link outside every group is under ``""``."""
+    groups: dict[str, list[str]] = {}
+    group = ""
+    for opened, href in re.findall(
+            r'data-nav-group="([^"]+)"|<a href="(/[^"]*)" class="nav-link', nav_chunk(markup)):
+        if opened:
+            group = opened
+            groups[group] = []
+        else:
+            groups.setdefault(group, []).append(href)
+    return groups
+
+
+def catalog_menu() -> dict[str, list[str]]:
+    """What a page must draw of the catalog's default menu. Settings is the
+    menu's third tab, not a link in the list, so its group is empty."""
+    from kazma_ui.nav_menu import GROUPS, ITEMS
+
+    return {group.id: [item.href for item in ITEMS if item.group == group.id and item.id != "settings"]
+            for group in GROUPS}
 
 
 def nav_chunk(markup: str) -> str:

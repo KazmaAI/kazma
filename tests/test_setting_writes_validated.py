@@ -68,132 +68,114 @@ def test_values_a_setting_cannot_hold(key, value) -> None:
         validate_setting(key, value)
 
 
-def test_the_table_names_the_keys_the_owning_modules_define() -> None:
-    from kazma_core.agent.chat_reasoning import CHAT_REASONING_KEY
-    from kazma_core.agent.show_thinking import SHOW_THINKING_KEY
-    from kazma_core.agent.turn_budget import TURN_TIMEOUT_KEY
-    from kazma_core.agent.turn_token_budget import DAILY_COST_LIMIT_KEY, TURN_TOKEN_BUDGET_KEY
-    from kazma_core.backup.encrypted_cloud import ENABLED_KEY as ENCRYPTED_CLOUD_KEY
-    from kazma_core.backup.restic_repo import PASSWORD_OFFSITE_ACK_KEY
-    from kazma_core.backup.folder_copy import ENABLED_KEY as FOLDER_ENABLED_KEY
-    from kazma_core.backup.folder_copy import KEEP_KEY as FOLDER_KEEP_KEY
-    from kazma_core.backup.folder_copy import PATH_KEY as FOLDER_PATH_KEY
-    from kazma_core.backup.universal import OFFSITE_KEEP_KEY
-    from kazma_core.checkpoint_retention import RETENTION_KEY
-    from kazma_core.cron.settings import FIRE_WITHOUT_HITL_KEY, SETTING_BOUNDS
-    from kazma_core.documents.config import OCR_ENGINE_KEY
-    from kazma_core.lifecycle_notifier import EVENTS_KEY
-    from kazma_core.memory.config import RELEARN_EMPTIED_FACTS_KEY, TENANT_MODE_KEY
-    from kazma_core.stores.knowledge_index import KB_SMART_SEARCH_KEY
-    from kazma_core.stores.knowledge_ingest import KB_MAX_PAGES_KEY
-    from kazma_core.memory.embedder import API_KEY_ENV_KEY
-    from kazma_core.model_details import OVERRIDES_KEY as MODEL_DETAILS_KEY
-    from kazma_core.model_details import RETIRED_PRICES_KEY
-    from kazma_core.observability.ops_alerts import (
-        ALERTS_BOT_CHAT_KEY,
-        ALERTS_BOT_KEY,
-        ALERTS_BOT_TOKEN_KEY,
-        ALERTS_GROUP_KEY,
-        NOTICES_TO_CHATS_KEY,
-    )
-    from kazma_core.docker_cli import ENGINE_KEY
-    from kazma_core.observability.outside_watch import EMAIL_TO_KEY
-    from kazma_core.runs.runbooks import RUNBOOKS_KEY
-    from kazma_core.agent.task_runtime_config import (
-        APPROVAL_WAIT_HOURS_KEY,
-        BUDGET_KEYS,
-        TASK_RUNTIME_ENABLED_KEY,
-    )
-    from kazma_core.swarm.task_store import TASK_RETENTION_KEY
-    from kazma_core.safety.install_edits import INSTALL_EDITS_KEY
-    from kazma_core.security.low_integrity import TOOL_INTEGRITY_KEY
-    from kazma_core.workspace.projects_folder import SETTING_KEY as PROJECTS_FOLDER_KEY
-    from kazma_core.x_api.capabilities import CAPABILITIES_KEY
-    from kazma_core.x_api.editorial import EDITORIAL_KEY
+#: Every setting with a rule, by the name it is stored under, and what a bad
+#: value would do. Written by hand on purpose, and not from the product's
+#: constants: a rule that goes, or a constant that is renamed (the saved value
+#: would stay under the old name, unread), has to fail here.
+VALIDATED = {
+    "a2a.enabled": "a switch that is neither yes nor no",
+    "agent.chat_reasoning": "a level the model call cannot send",
+    "agent.daily_cost_limit_usd": "not an amount the daily limit can read",
+    "agent.language": "a language the agent does not have",
+    "agent.max_iterations": "outside 5 to 100: the turn silently used another number (FA-251)",
+    "agent.show_thinking": "a switch that is neither yes nor no",
+    "agent.task_budget.long.max_active_seconds": "a budget that stops every task",
+    "agent.task_budget.long.max_cost_usd": "a budget that stops every task",
+    "agent.task_budget.long.max_steps": "a budget that stops every task",
+    "agent.task_budget.long.max_tokens": "a budget that stops every task",
+    "agent.task_budget.standard.max_active_seconds": "a budget that stops every task",
+    "agent.task_budget.standard.max_cost_usd": "a budget that stops every task",
+    "agent.task_budget.standard.max_steps": "a budget that stops every task",
+    "agent.task_budget.standard.max_tokens": "a budget that stops every task",
+    "agent.task_budget.unrestricted.max_active_seconds": "a budget that stops every task",
+    "agent.task_budget.unrestricted.max_cost_usd": "a budget that stops every task",
+    "agent.task_budget.unrestricted.max_steps": "a budget that stops every task",
+    "agent.task_budget.unrestricted.max_tokens": "a budget that stops every task",
+    "agent.task_runtime.approval_wait_hours": "not a number of hours the wait can read",
+    "agent.task_runtime.enabled": "a switch that is neither yes nor no",
+    "agent.turn_timeout_seconds": "a value the turn limit cannot read",
+    "agent.turn_token_budget": "a budget below the floor stops every turn (resilience plan E1)",
+    "backups.encrypted_cloud.enabled": "it would stop the WAL archive's plain copy, or not",
+    "backups.folder.enabled": "a switch that is neither yes nor no",
+    "backups.folder.keep": "a count below zero deletes every copy",
+    "backups.folder.path": "a relative folder, or one inside the data folder it should outlive",
+    "backups.offsite.keep": "a count below zero deletes every copy",
+    "backups.restic.password_offsite_ack": "an answer that is neither yes nor no",
+    "checkpoints.retention_days": "not a whole number of days in range",
+    "connectors.x.capabilities": "a write allowed before it was checked",
+    "connectors.x.drafting.editorial": "a shape other than the model's",
+    "connectors.x.entitlements": "a plan name or an extra field",
+    "connectors.x.governance": "a shape other than the model's",
+    "connectors.x.jobs": "a shape other than the model's",
+    "connectors.x.reply.confirmed_limits": "a posting limit nobody confirmed",
+    "connectors.x.reply.filtered_stream": "the stream on: it stays off",
+    "connectors.x.reply.max_replies_per_thread": "a thread with no limit",
+    "connectors.x.reply.owner_override": "written only by its own switch, every generic write refused",
+    "connectors.x.reply.summoner_ids": "every write: identities come only from received mentions",
+    "containers.engine": "an engine this machine does not have sends every docker call nowhere",
+    "cron.catchup_minutes": "outside the scheduler's bounds (SCH-E06, E14, S05)",
+    "cron.max_jobs_per_tenant": "outside the scheduler's bounds",
+    "cron.max_jobs_per_thread": "outside the scheduler's bounds",
+    "cron.task_budget_seconds": "outside the scheduler's bounds",
+    "cron.timezone": "a zone that does not exist",
+    "documents.ocr.engine": "an engine the document policy cannot read stops every document job (Q02)",
+    "embedding.api_key_env": "it may not name one of Kazma's own variables (FA-126)",
+    "guard.telegram.chat_id": "a chat the guard cannot page",
+    "knowledge.max_pages": "a page count past the ceiling",
+    "knowledge.smart_search": "a switch that is neither yes nor no",
+    "memory.tenant_mode": "a mode memory does not have",
+    "memory.v2.relearn_emptied_facts": "a switch that is neither yes nor no",
+    "models.details": "a context window below the floor trims every turn to nothing",
+    "models.prices": "retired into models.details: every write is refused",
+    "notifications.lifecycle.events": "an event nothing sends",
+    "notifications.ops.channels": "a route no sender answers to",
+    "notifications.ops.notices_to_chats": "a switch that is neither yes nor no",
+    "notifications.ops.telegram_bot": "a choice no sender reads",
+    "notifications.ops.telegram_bot_chat": "a chat the alerts bot cannot send to",
+    "notifications.ops.telegram_bot_token": "a token that is no bot's",
+    "notifications.ops.telegram_group_chat": "a chat id Telegram cannot send to",
+    "notifications.watch.email_to": "an address the observer cannot mail",
+    "runs.runbooks": "an unknown kind or step switches nothing on and says nothing",
+    "safety.cron_fire_without_hitl": "a switch that is neither yes nor no",
+    "safety.install_edits_allowed": "a value that is neither yes nor no would open the install",
+    "security.tool_integrity": "it would leave tools at Kazma's own level",
+    "support.report_url": "an address that is not https",
+    "swarm.task_retention_days": "not a whole number of days in range",
+    "ui.nav_menu": "Settings hidden, a group the menu has not, an item placed twice",
+    "workspace.home": "a folder inside the install, one holding it, or the data folder",
+}
+
+
+def _rule_changes(rules: set[str]) -> list[str]:
+    changes = [f"{key} has a new rule: add it to VALIDATED in tests/test_setting_writes_validated.py, "
+               "with what a bad value would do" for key in sorted(rules - set(VALIDATED))]
+    changes += [f"{key} lost its rule in settings_validation._rules, so any value is written: put the rule back. "
+                "If the setting was renamed, move the saved value first; if it is gone, remove it from VALIDATED"
+                for key in sorted(set(VALIDATED) - rules)]
+    return changes
+
+
+def test_every_validated_setting_keeps_its_rule_and_its_name() -> None:
+    changes = _rule_changes(set(_rules()))
+    assert not changes, "\n  ".join(["", *changes])
+
+
+def test_control_a_rule_lost_added_or_renamed_is_reported() -> None:
+    renamed = set(VALIDATED) - {"cron.timezone"} | {"cron.zone"}
+    new, lost = _rule_changes(renamed)
+    assert new.startswith("cron.zone has a new rule") and lost.startswith("cron.timezone lost its rule")
+    assert _rule_changes(set(VALIDATED)) == []
+
+
+def test_a_key_the_table_spells_out_is_the_one_its_module_reads() -> None:
+    """The rules name most keys by the owning module's constant. These are
+    written out there, so the two could part."""
+    from kazma_core.observability.ops_alerts import ALERTS_GROUP_KEY
     from kazma_core.x_api.entitlement import ENTITLEMENTS_KEY
-    from kazma_core.x_api.governance import CONTROL_KEY
-    from kazma_core.x_api.jobs import JOBS_KEY
-    from kazma_core.x_api.limits import CONFIRMED as X_CONFIRMED_LIMITS_KEY, PINS, THREAD_LIMIT
-    from kazma_core.x_api.filtered_stream import FILTERED_STREAM_KEY
-    from kazma_core.x_api.owner_override import OVERRIDE_KEY as X_OWNER_OVERRIDE_KEY
+    from kazma_core.x_api.limits import CONFIRMED, PINS, THREAD_LIMIT
     from kazma_ui.nav_menu import NAV_MENU_KEY
 
-    # The scheduler's bounded settings joined 2026-10-14 (Scheduled audit
-    # SCH-E06/E14/S05), the turn time limit and the OCR engine (Q02: an
-    # engine the document policy cannot read would stop every document job)
-    # 2026-10-15, the run supervisor's runbooks 2026-10-25 (an unknown kind
-    # or step would switch nothing on and say nothing), the embedding key's
-    # variable 2026-11-02 (FA-126: it may not name one of Kazma's own), the
-    # chat's reasoning level 2026-11-03 (a level the model call cannot send),
-    # the offsite copies kept the same day (a count below zero would delete
-    # every copy), the turn's token budget and the daily spend limit
-    # 2026-11-05 (resilience plan E1: a budget below the floor would stop
-    # every turn), the owner's model prices 2026-11-08 (providers stage 1: a
-    # price that is not a number would price nothing, or every call wrongly;
-    # retired into model details 2026-12-05, and a write to it is refused)
-    # and model details (stage 3: a window below the floor would trim every
-    # turn to nothing), and Settings -> Alerts' keys 2026-11-09 (the unified
-    # alerts plan, Stage 3: a route no sender answers to, a chat id the guard
-    # cannot page, an address the observer cannot mail),
-    # each named by the module that reads it.
-    assert set(_rules()) == {"cron.timezone", X_CONFIRMED_LIMITS_KEY, PINS, THREAD_LIMIT,
-                             RETENTION_KEY, EVENTS_KEY, TASK_RETENTION_KEY, TENANT_MODE_KEY,
-                             *SETTING_BOUNDS, FIRE_WITHOUT_HITL_KEY, TURN_TIMEOUT_KEY, OCR_ENGINE_KEY, KB_MAX_PAGES_KEY,
-                             KB_SMART_SEARCH_KEY,
-                             RUNBOOKS_KEY, API_KEY_ENV_KEY, CHAT_REASONING_KEY, SHOW_THINKING_KEY, OFFSITE_KEEP_KEY,
-                             TURN_TOKEN_BUDGET_KEY, DAILY_COST_LIMIT_KEY, RETIRED_PRICES_KEY,
-                             TASK_RUNTIME_ENABLED_KEY, APPROVAL_WAIT_HOURS_KEY, *BUDGET_KEYS,
-                             MODEL_DETAILS_KEY, NOTICES_TO_CHATS_KEY, EMAIL_TO_KEY,
-                             # The alerts group, 2026-11-09: a chat id Telegram cannot send to.
-                             ALERTS_GROUP_KEY,
-                             # The separate alerts bot, 2026-11-11: a choice no sender
-                             # reads, a token that is no bot's, a chat it cannot send to.
-                             ALERTS_BOT_KEY, ALERTS_BOT_TOKEN_KEY, ALERTS_BOT_CHAT_KEY,
-                             # The container engine, 2026-11-12: an engine this machine
-                             # does not have would send every docker call nowhere.
-                             ENGINE_KEY,
-                             "notifications.ops.channels", "guard.telegram.chat_id",
-                             "agent.language", "agent.max_iterations",
-                             # The old turn damage sweep's re-learning switch,
-                             # 2026-12-11: anything but a yes or no.
-                             RELEARN_EMPTIED_FACTS_KEY,
-                             # Where problem reports go and A2A's switch, 2026-11-14: an
-                             # address that is not https, a switch that is not a yes or no.
-                             "support.report_url", "a2a.enabled",
-                             # The backup folder, 2026-11-20: a relative folder, one inside
-                             # the data folder it should outlive, a count below zero.
-                             FOLDER_ENABLED_KEY, FOLDER_PATH_KEY, FOLDER_KEEP_KEY,
-                             # The encrypted cloud copy, 2026-12-05: a switch that is not
-                             # a yes or no would stop the WAL archive's plain copy or not.
-                             ENCRYPTED_CLOUD_KEY,
-                             # and the answer that its passphrase is kept off this machine.
-                             PASSWORD_OFFSITE_ACK_KEY,
-                             # The owner's switch for Kazma's own install, 2026-12-01: a
-                             # value that is not a yes or no would open the install.
-                             INSTALL_EDITS_KEY,
-                             # The projects folder, 2026-12-01: a folder inside the
-                             # install, one holding it, or the data folder is refused.
-                             PROJECTS_FOLDER_KEY,
-                             # Tools at Windows' Low integrity, 2026-12-02: a value that is
-                             # not a yes or no would leave tools at Kazma's own level.
-                             TOOL_INTEGRITY_KEY,
-                             # Each account's side menu, 2026-12-04: Settings hidden, a
-                             # group the menu has not, an item placed twice.
-                             NAV_MENU_KEY,
-                             # The X entitlement probe, 2026-12-07: allowed, 403, 429,
-                             # error or not_run. A plan name or an extra field is refused.
-                             ENTITLEMENTS_KEY,
-                             # Media and note-tweet writes, 2026-12-07: pending until a
-                             # check, and the public ceiling stays 280 until verified.
-                             CAPABILITIES_KEY,
-                             # Filtered stream, 2026-12-07: the switch stays off.
-                             FILTERED_STREAM_KEY,
-                             # X Agent's publishing controls, approved sources and job
-                             # authority, 2026-12-17: a shape other than the model's is refused.
-                             CONTROL_KEY, EDITORIAL_KEY, JOBS_KEY,
-                             # The owner's override of the X qualification, 2026-12-18:
-                             # written only by its own switch, every generic write refused.
-                             X_OWNER_OVERRIDE_KEY}
+    assert {ALERTS_GROUP_KEY, ENTITLEMENTS_KEY, CONFIRMED, PINS, THREAD_LIMIT, NAV_MENU_KEY} <= set(_rules())
 
 
 # ── the TUI's client: an answered refusal is not "no server" ───────────────

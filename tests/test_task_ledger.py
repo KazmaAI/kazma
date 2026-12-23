@@ -24,6 +24,8 @@ from kazma_core.agent.task_ledger import (
     resolve_continuation,
 )
 
+from tests._js_source import js_has_function
+
 
 @pytest.fixture()
 def store(tmp_path: Path) -> TaskLedgerStore:
@@ -214,9 +216,9 @@ def test_dsml_scrub_wired_in_client() -> None:
         Path(__file__).resolve().parents[1]
         / "kazma-ui" / "kazma_ui" / "static" / "js" / "chat.js"
     ).read_text(encoding="utf-8")
-    assert "function _scrubDsml(text)" in js
-    assert "function renderTurn(doc, meta)" in js
-    assert "function _renderReplyHTML(text)" in js
+    assert js_has_function(js, "_scrubDsml")
+    assert js_has_function(js, "renderTurn")
+    assert js_has_function(js, "_renderReplyHTML")
     assert "_scrubDsml(stripPlanFenceForDisplay(text))" in js
     assert "_scrubDsml(stripPlanFenceForDisplay(content))" in js
     assert "liveParts.prose = _scrubDsml(liveParts.prose);" in js

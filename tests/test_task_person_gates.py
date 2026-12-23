@@ -24,11 +24,11 @@ here, the owner of a space is let through ``/unrestricted`` again.
 from __future__ import annotations
 
 import ast
-import dataclasses
 
 import pytest
 
 from tests._keyword_gate import ROOT, product_sources
+from tests._scope_reads import missing_scope_fields, scope_reads
 
 
 def _sources(word: str) -> list[tuple[str, str]]:
@@ -184,61 +184,64 @@ def test_control_a_reader_that_never_asks_is_found() -> None:
 
 # ── 3. the bound scope's fields are the ones Scope has ───────────────────
 
-_SCOPE_FIELDS = frozenset(f.name for f in dataclasses.fields(__import__(
-    "kazma_core.spaces.scope", fromlist=["Scope"]).Scope))
-_SCOPE_READERS = frozenset({"current_scope", "require_scope"})
-
-
-def _is_scope_call(node: ast.AST) -> bool:
-    if not isinstance(node, ast.Call):
-        return False
-    f = node.func
-    return (isinstance(f, ast.Name) and f.id in _SCOPE_READERS) or (
-        isinstance(f, ast.Attribute) and f.attr in _SCOPE_READERS)
-
-
-def missing_scope_fields(source: str) -> list[tuple[int, str]]:
-    """``(line, field)`` of every read of a field ``Scope`` lacks, from a
-    value of ``current_scope()`` / ``require_scope()``: directly, through a
-    name it was assigned to in the same function, or by ``getattr``."""
-    found = []
-    tree = ast.parse(source)
-    for fn in [tree, *(n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)))]:
-        names = {t.id for n in ast.walk(fn) if isinstance(n, ast.Assign) and _is_scope_call(n.value)
-                 for t in n.targets if isinstance(t, ast.Name)}
-
-        def scope_value(node: ast.AST) -> bool:
-            return _is_scope_call(node) or (isinstance(node, ast.Name) and node.id in names)  # noqa: B023
-
-        for node in ast.walk(fn):
-            if isinstance(node, ast.Attribute) and scope_value(node.value) and not node.attr.startswith("__"):
-                if node.attr not in _SCOPE_FIELDS:
-                    found.append((node.lineno, node.attr))
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
-                    and len(node.args) >= 2 and scope_value(node.args[0])
-                    and isinstance(node.args[1], ast.Constant) and node.args[1].value not in _SCOPE_FIELDS):
-                found.append((node.lineno, str(node.args[1].value)))
-    return sorted(set(found))
-
 
 def test_nothing_reads_a_field_scope_does_not_have() -> None:
-    open_ = {}
-    for rel, text in _sources("current_scope") + _sources("require_scope"):
-        if found := missing_scope_fields(text):
-            open_[rel] = found
-    assert open_ == {}, f"Scope has {sorted(_SCOPE_FIELDS)} only: {open_}"
+    open_ = [
+        f"{rel}:{line} reads .{field}"
+        for rel, text in dict(_sources("_scope") + _sources("Scope")).items()
+        for line, field in missing_scope_fields(text, rel)
+    ]
+    assert not open_, (
+        "a space scope (kazma_core.spaces.scope.Scope) has space_id and asker only, so this read raises or, with "
+        "getattr, is always empty. Read one of those two:\n  " + "\n  ".join(open_))
 
 
-def test_control_a_read_of_a_field_scope_lacks_is_found() -> None:
-    planted = (
-        "def asker():\n"
-        "    scope = current_scope()\n"
-        "    return str(getattr(scope, 'account_id', '') or '') if scope is not None else ''\n"
-        "def space():\n"
-        "    return require_scope().space\n")
-    assert missing_scope_fields(planted) == [(3, "account_id"), (5, "space")]
-    fixed = "def asker():\n    scope = current_scope()\n    return scope.asker if scope else ''\n"
-    assert missing_scope_fields(fixed) == []
+def test_the_reader_sees_the_scope_reads_the_product_has() -> None:
+    """Not blind: the two fields are read in dozens of files, through a name,
+    a ``with`` and an annotated parameter."""
+    seen = {(rel, field) for rel, text in _sources("_scope") for _line, field in scope_reads(text, rel)}
+    assert len({rel for rel, _field in seen}) > 40, len(seen)
+    assert {("kazma-gateway/kazma_gateway/gateway.py", "asker"), ("kazma-core/kazma_core/spaces/scope.py", "space_id"),
+            ("kazma-core/kazma_core/spaces/threads.py", "asker")} <= seen
+
+
+_IMPORTED = "from kazma_core.spaces.scope import Scope, bind_scope, current_scope, require_scope\n"
+
+
+@pytest.mark.parametrize(("planted", "expected"), [
+    # Through a name, by getattr; and directly.
+    ("def asker():\n    scope = current_scope()\n"
+     "    return str(getattr(scope, 'account_id', '') or '') if scope is not None else ''\n", [(4, "account_id")]),
+    ("def space():\n    return require_scope().space\n", [(3, "space")]),
+    ("def f(a):\n    if a:\n        s = current_scope()\n    else:\n        s = None\n    return s.tenant\n", [(7, "tenant")]),
+    ("def f():\n    if (s := current_scope()) and s.tenant:\n        return 1\n", [(3, "tenant")]),
+    ("def f():\n    s = current_scope()\n    t = s\n    def inner():\n        return t.tenant\n    return inner\n", [(6, "tenant")]),
+    ("def f(scope: Scope | None):\n    return scope.tenant\n", [(3, "tenant")]),
+    ("def f():\n    with bind_scope('a', 'b') as s:\n        return s.tenant\n", [(4, "tenant")]),
+    ("def f():\n    for x in range(3):\n        if x:\n            s.tenant\n        s = current_scope()\n", [(5, "tenant")]),
+    ("def f():\n    try:\n        s = current_scope()\n        go()\n    except OSError:\n        s.tenant\n", [(7, "tenant")]),
+    ("def f():\n    from kazma_core.spaces import scope as sp\n    return sp.current_scope().tenant\n", [(4, "tenant")]),
+    ("import kazma_core.spaces.scope\ndef f():\n    return kazma_core.spaces.scope.current_scope().tenant\n", [(4, "tenant")]),
+])
+def test_control_a_read_of_a_field_scope_lacks_is_found(planted: str, expected: list[tuple[int, str]]) -> None:
+    assert missing_scope_fields(_IMPORTED + planted) == expected
+
+
+@pytest.mark.parametrize("planted", [
+    "def asker():\n    scope = current_scope()\n    return scope.asker if scope else ''\n",
+    # graph_tool_worker.py: another function's dict has the name.
+    "def a():\n    bound = current_scope()\n    return bound.asker\ndef b(bound):\n    return bound.values()\n",
+    "def a():\n    bound = current_scope()\n    return bound.asker\ndef b():\n    bound = {}\n    return bound.items()\n",
+    # The same function gives the name another value.
+    "def a():\n    s = current_scope()\n    who = s.asker\n    s = {who: 1}\n    return s.items()\n",
+    "def a(rows):\n    s = current_scope()\n    return s.asker, [s.name for s in rows]\n",
+    "def a():\n    s = current_scope()\n    if s is None:\n        s = {}\n        return s.items()\n    return s.asker\n",
+    # Another module's function of the same name.
+    "from kazma_core.safety.commitment.scope import current_scope\ndef a():\n    return current_scope().thread_id\n",
+    "from kazma_core.spaces import scope\ndef a():\n    return scope.spaces_enforced()\n",
+])
+def test_control_a_name_that_holds_something_else_is_not_a_scope(planted: str) -> None:
+    assert missing_scope_fields(_IMPORTED + planted) == []
 
 
 # ── the owner of a space has /unrestricted again ─────────────────────────

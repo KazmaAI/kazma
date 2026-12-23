@@ -81,7 +81,9 @@ def test_the_engines_direct_pins_are_what_uv_lock_holds():
     lock = _uv_lock()
     off = sorted(f"{name}=={version} (uv.lock: {sorted(lock.get(_name(name), set()))})"
                  for name, version in pins if version not in lock.get(_name(name), set()))
-    assert not off, "requirements.in pins a version Kazma's own environment does not run: " + "; ".join(off)
+    assert not off, (
+        "deploy/document-worker/requirements.in pins a version Kazma's own environment does not run: " + "; ".join(off)
+        + ". Pin what uv.lock holds, then regenerate requirements.txt with the command in its header")
 
 
 def test_no_locked_package_is_below_a_floor():
@@ -89,7 +91,9 @@ def test_no_locked_package_is_below_a_floor():
         locked = _locked((WORKER / lock).read_text(encoding="utf-8"))
         assert locked, f"{lock}: the instrument found no packages"
         problems = _below(locked)
-        assert not problems, f"{lock} holds a version below a security floor: {problems}"
+        assert not problems, (
+            f"deploy/document-worker/{lock} holds a version below a security floor: {problems}. Raise it in the .in "
+            "file the lock is made from, and regenerate the lock with the command in its header")
 
 
 def test_the_engines_hold_no_egress_and_no_salvage_tier():

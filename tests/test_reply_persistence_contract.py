@@ -20,6 +20,8 @@ import inspect
 import re
 from pathlib import Path
 
+from tests._js_source import js_has_function
+
 _UI = Path(__file__).resolve().parents[1] / "kazma-ui" / "kazma_ui"
 _DELIVERY_MODULES = [
     _UI / "sse_chat.py",
@@ -260,4 +262,4 @@ def test_no_80_char_working_notes_floor() -> None:
     assert "workingProse.length > 80" not in chat
     assert "kazma-working" not in chat
     assert "logProgress({" in chat
-    assert "function renderTurn(doc, meta)" in chat
+    assert js_has_function(chat, "renderTurn")
