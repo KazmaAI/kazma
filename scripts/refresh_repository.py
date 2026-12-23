@@ -35,23 +35,49 @@ MONTHS = "January February March April May June July August September October No
 HEADING = re.compile(r"## \S.* \((\d{4}-\d{2}-\d{2})\)")
 
 
+#: What a pending entry looks like, as every refusal shows it.
+SHAPE = f"""A pending entry is:
+
+    ## What changed (YYYY-MM-DD)
+
+    **Area** · One sentence.
+
+    Details.
+
+Area is one of {", ".join(sorted(AREAS))}. One heading, no month divider."""
+
+
 def parse_entry(name: str, text: str) -> tuple[date, str]:
-    lines = text.strip("\n").splitlines()
+    """The entry's day and heading. A refusal names the line and what it must be."""
     if not re.fullmatch(r"changelog\.d/[a-z0-9]+(?:-[a-z0-9]+)*\.md", name):
         raise ValueError(f"Invalid fragment path {name!r}. {GUIDANCE}")
-    heading = HEADING.fullmatch(lines[0]) if lines else None
-    if not heading or len(lines) < 3 or any(
-        re.match(r"^ {0,3}#{1,2}(?:\s|$)", line) or month_key(line) for line in lines[1:]
-    ):
-        raise ValueError(f"{name}: expected one '## What changed (YYYY-MM-DD)' heading and details")
-    summary, *details = [line for line in lines[1:] if line.strip()] or [""]
-    area, _, sentence = summary.partition("** · ")
-    if not area.startswith("**") or area[2:] not in AREAS or not sentence.strip() or not details:
-        raise ValueError(f"{name}: expected '**Area** · One sentence.' then details (see CONTRIBUTING.md)")
+    numbered = [(n, line) for n, line in enumerate(text.splitlines(), 1) if line.strip()]
+
+    def refuse(at: int, line: str, expected: str) -> ValueError:
+        return ValueError(f"{name}:{at}: expected {expected}, found {line[:120]!r}\n{SHAPE}")
+
+    if not numbered:
+        raise refuse(1, "", "'## What changed (YYYY-MM-DD)'")
+    (at, first), *rest = numbered
+    heading = HEADING.fullmatch(first)
+    if not heading:
+        raise refuse(at, first, "'## What changed (YYYY-MM-DD)'")
     try:
-        return date.fromisoformat(heading[1]), lines[0]
+        day = date.fromisoformat(heading[1])
     except ValueError as exc:
-        raise ValueError(f"{name}: invalid date {heading[1]}") from exc
+        raise refuse(at, first, "a date that exists") from exc
+    for n, line in rest:
+        if re.match(r"^ {0,3}#{1,2}(?:\s|$)", line) or month_key(line):
+            raise refuse(n, line, "no second heading or month divider")
+    if not rest:
+        raise refuse(at + 1, "", "'**Area** · One sentence.'")
+    (at, summary), *details = rest
+    area, _, sentence = summary.partition("** · ")
+    if not area.startswith("**") or area[2:] not in AREAS or not sentence.strip():
+        raise refuse(at, summary, "'**Area** · One sentence.'")
+    if not details:
+        raise refuse(at + 1, "", "details after the sentence")
+    return day, first
 
 
 def month_key(line: str) -> tuple[int, int] | None:
@@ -135,14 +161,71 @@ def metrics_file(path: Path) -> Path:
 
 
 def fragments_at(ref: str) -> dict[str, str]:
-    result = {}
+    blobs = {}
     for item in git("ls-tree", "-rz", ref, "--", PENDING).split("\0"):
         if item:
             meta, name = item.split("\t", 1)
             if not meta.startswith("100644 "):
                 raise ValueError(f"{name!r} must be a regular Markdown file. {GUIDANCE}")
-            result[name] = git("show", f"{ref}:{name}")
+            blobs[name] = meta.split()[2]
+    return dict(zip(blobs, read_blobs(list(blobs.values())), strict=True))
+
+
+def read_blobs(shas: list[str]) -> list[str]:
+    """Each blob's text, from one git process: one for each of 170 entries took 20 s on Windows."""
+    if not shas:
+        return []
+    out = subprocess.run(["git", "cat-file", "--batch"], cwd=ROOT, check=True, capture_output=True,
+                         input="".join(f"{sha}\n" for sha in shas).encode()).stdout
+    texts, at = [], 0
+    for _ in shas:
+        end = out.index(b"\n", at)
+        size = int(out[at:end].split()[2])
+        texts.append(out[end + 1:end + 1 + size].decode("utf-8").replace("\r\n", "\n"))
+        at = end + 2 + size
+    return texts
+
+
+def fragments_here() -> dict[str, str]:
+    """The tracked entries as this checkout holds them: committed, staged or
+    edited since. In CI the same as :func:`fragments_at` of HEAD."""
+    result = {}
+    for item in git("ls-files", "-sz", "--", PENDING).split("\0"):
+        if item:
+            meta, name = item.split("\t", 1)
+            if not meta.startswith("100644 ") or not meta.endswith(" 0"):
+                raise ValueError(f"{name!r} must be a regular Markdown file with no conflict. {GUIDANCE}")
+            if (ROOT / name).is_file():
+                result[name] = (ROOT / name).read_text(encoding="utf-8")
     return result
+
+
+def check_staged(target: str = "origin/main") -> None:
+    """The commit about to be made: every entry reads, none is there twice, and
+    none that *target* already has is changed.
+
+    The tree is the index's. A merge being finished starts from what it
+    merges, so main's own entries are not taken for this branch's edits. A
+    commit that changes CHANGELOG.md is a refresh's or a release's, which
+    :func:`check_pr` judges whole."""
+    tree = git("write-tree").strip()
+    new, log = fragments_at(tree), git("show", f"{tree}:{LOG}")
+    compile_entries(log, new)
+    merging = subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=ROOT, capture_output=True, text=True)
+    found = subprocess.run(["git", "merge-base", target, "HEAD", *merging.stdout.split()], cwd=ROOT,
+                           capture_output=True, text=True)
+    if found.returncode:
+        return  # a clone without that branch: the pull request's check has it
+    base = found.stdout.strip()
+    if git("show", f"{base}:{LOG}") == log:
+        unchanged(fragments_at(base), new)
+
+
+def unchanged(old: dict[str, str], new: dict[str, str]) -> None:
+    gone = sorted(name for name, text in old.items() if new.get(name) != text)
+    if gone:
+        raise ValueError(f"{', '.join(gone)}: already on main, so only {COMMAND} may change or remove it. "
+                         f"Put it back and say more in a new entry. {GUIDANCE}")
 
 
 def is_release(base: str, head: str, before: str, after: str) -> bool:
@@ -172,8 +255,7 @@ def check_pr(target: str, head: str) -> None:
         raise ValueError(GUIDANCE)
     after = git("show", f"{head}:{LOG}")
     if before == after:
-        if not old.items() <= new.items():
-            raise ValueError(f"Pending entries can only be removed by {COMMAND}. {GUIDANCE}")
+        unchanged(old, new)
         compile_entries(after, new)
         return
     if old and not new and after == compile_entries(before, old):
@@ -297,6 +379,7 @@ def refresh(*, durations: bool = True) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check-staged", action="store_true", help="the pre-commit hook: the pending entries as staged")
     mode.add_argument("--check-pr", nargs=2, metavar=("BASE", "HEAD"))
     mode.add_argument("--verify", type=Path, metavar="FRESH_METRICS_MD")
     mode.add_argument("--durations", type=int, nargs="?", const=0, metavar="RUN_ID",
@@ -309,7 +392,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="with --verify: only a note until the last refresh is this many days old")
     args = parser.parse_args(argv)
     try:
-        if args.check_pr:
+        if args.check_staged:
+            check_staged()
+        elif args.check_pr:
             check_pr(*args.check_pr)
         elif args.verify:
             verify_with_grace(args.verify, args.grace_days)
