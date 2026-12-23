@@ -45,12 +45,24 @@ Run `python scripts/ci_delivery.py review NUMBER` with an authenticated GitHub
 CLI. This reads the latest CI workflow for the PR head and reports job links,
 time to first failure and total elapsed seconds. Check other required statuses
 on GitHub separately. An incomplete report or a retry needs investigation.
+
+The report separates three things a red or green name hides:
+
+- `failed_heads` counts a run that the next push cancelled when one of its jobs
+  was already red. Pushing early does not reset the count of failed repairs.
+- `infrastructure` names jobs that failed because the checkout could not reach
+  GitHub or the runner was lost. When every failed job is one of these the
+  report allows one rerun of the failed jobs. Report that rerun in the PR.
+- `ran_again` lists tests a unit shard had to run a second time. A green shard
+  listed here was not clean: report the test, even when CI passed.
+
 Reproduce each failure locally, or document the runner evidence and why
 local reproduction is unavailable. Batch verified fixes into one push.
 Supersede a running revision only when the remaining work cannot add useful
 evidence, and record why.
 
 After an initial failure and two failed repair commits, stop pushing.
+An infrastructure failure counts here too, so look at `infrastructure` first.
 Have an independent reviewer diagnose the cause and split work that can
 land independently. The report flags this decision for the submitter.
 It never pushes, retries or merges.

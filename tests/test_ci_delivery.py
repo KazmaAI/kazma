@@ -322,22 +322,116 @@ def test_repair_limit_counts_distinct_failed_heads_and_preserves_red_retries():
     assert delivery.decision([run("a", None)], ["Lint"]) == "diagnose while checks finish"
     assert delivery.decision([run("a", "success", 2)], []) == "review earlier attempt"
     assert delivery.decision([], []) == "missing evidence"
+    outage = "rerun the failed jobs once and report it"
+    assert delivery.decision([run("a")], ["Tests"], only_infrastructure=True) == outage
+    assert delivery.decision([run("a", attempt=2)], ["Tests"], only_infrastructure=True) == "review earlier attempt"
+    assert delivery.decision(history, ["Tests"], only_infrastructure=True) == "independent diagnosis required"
 
 
 def test_previous_attempts_supply_evidence_instead_of_guessing(monkeypatch):
     runs = [dict(id=7, head_sha="c", conclusion="success", run_attempt=2)]
     previous = dict(head_sha="c", conclusion="cancelled", run_attempt=1)
-    monkeypatch.setattr(delivery, "api", {"actions/runs/7/attempts/1": previous}.__getitem__)
-    assert delivery.failed_heads(delivery.with_attempts(runs)) == []
+    ended = [("Tests", "failure"), ("Select affected tests", "failure"), ("Tests, shard 1", "cancelled")]
+    monkeypatch.setattr(delivery, "api", lambda path: {
+        "actions/runs/7/attempts/1": previous,
+        "actions/runs/7/attempts/1/jobs?per_page=100&page=1": listing(*ended)}[path])
+    assert delivery.failed_heads(delivery.with_attempts(runs)) == []  # only summaries were red
     previous["conclusion"] = "failure"
     assert delivery.failed_heads(delivery.with_attempts(runs)) == ["c"]
+
+
+def listing(*ended, **more):
+    return {"total_count": len(ended), "jobs": [{"id": n, "name": name, "conclusion": conclusion, **more}
+                                                for n, (name, conclusion) in enumerate(ended, 1)]}
+
+
+def test_pushing_before_a_red_run_ends_does_not_reset_the_repair_count(monkeypatch):
+    """17 of 43 cancelled runs in the audit's sample already had a failed job."""
+    runs = [dict(id=n, head_sha=sha, conclusion="cancelled", run_attempt=1) for n, sha in ((3, "c"), (2, "b"), (1, "a"))]
+    red = listing(("Compile Check", "success"), ("Tests, shard 11", "failure"), ("Tests, shard 2", "cancelled"),
+                  ("Tests", "failure"))
+    monkeypatch.setattr(delivery, "api", lambda path: red)
+    evidence = delivery.with_attempts(runs)
+    assert [run["red"] for run in evidence] == [["Tests, shard 11"]] * 3
+    assert delivery.failed_heads(evidence) == ["c", "b", "a"]
+    assert delivery.decision(evidence, ["Tests, shard 11"]) == "independent diagnosis required"
+    # Control: cancelled before anything failed, a run says nothing about its commit.
+    monkeypatch.setattr(delivery, "api", lambda path: listing(("Lint (Ruff)", "success"), ("Tests", "failure")))
+    assert delivery.failed_heads(delivery.with_attempts(runs)) == []
+    monkeypatch.setattr(delivery, "api", lambda path: {**red, "total_count": 5})
+    with pytest.raises(ValueError, match="incomplete"):
+        delivery.with_attempts(runs)
+
+
+def test_the_jobs_that_only_report_for_others_are_named_as_ci_names_them():
+    graph = jobs()
+    assert set(delivery.DERIVED) == {graph[key]["name"] for key in ("plan", *SUMMARIES)}
+
+
+CHECKOUT = "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+#: GitHub's own lines on run 50370129902 (2026-12-18).
+NO_NETWORK = ["The process '/usr/bin/git' failed with exit code 128",
+              "unable to access 'https://github.com/KazmaAI/kazma/': Recv failure: Connection reset by peer"]
+
+
+@pytest.mark.parametrize("step,messages,why", [
+    (CHECKOUT, NO_NETWORK, "checkout"), (CHECKOUT, NO_NETWORK[:1], "checkout"), (CHECKOUT, NO_NETWORK[1:], "checkout"),
+    (CHECKOUT, [r"The process 'C:\Program Files\Git\bin\git.exe' failed with exit code 128"], "checkout"),
+    ("Run tests", ["The hosted runner lost communication with the server. Anything in your workflow"], "runner"),
+    ("Run tests", ["The runner has received a shutdown signal. This can happen when"], "runner"),
+    # The checkout recovered on its second try and a test failed: the change's.
+    ("Run tests (GATE — failures fail CI)", ["Process completed with exit code 1.", *NO_NETWORK], ""),
+    (CHECKOUT, ["Process completed with exit code 1."], ""), ("Run tests", [], ""),
+])
+def test_only_githubs_own_fault_is_called_infrastructure(step, messages, why):
+    job = {"steps": [{"name": "Set up job", "conclusion": "success"}, {"name": step, "conclusion": "failure"}]}
+    found = delivery.infrastructure(job, messages)
+    assert why in found and bool(found) == bool(why)
+
+
+def recoveries_zip(body):
+    from io import BytesIO
+    from zipfile import ZipFile
+    packed = BytesIO()
+    with ZipFile(packed, "w") as archive:
+        archive.writestr("test-recoveries.json", body)
+    return packed.getvalue()
+
+
+def test_a_pass_on_a_second_try_inside_a_job_is_reported(monkeypatch):
+    row = {"name": "tests/test_a.py::test_b", "file": "tests/test_a.py", "reason": "passed alone", "runs": 2}
+    rows = [{"id": 1, "name": "test-durations-unit-1", "expired": False},
+            {"id": 2, "name": "test-recoveries-unit-4", "expired": False},
+            {"id": 3, "name": "test-recoveries-unit-5", "expired": True},
+            {"id": 4, "name": "test-recoveries-unit-6", "expired": False}]
+    packed = {"actions/artifacts/2/zip": recoveries_zip(json.dumps({"exit_code": 0, "recoveries": [row]})),
+              "actions/artifacts/4/zip": b"not a zip"}
+    monkeypatch.setattr(delivery, "fetch", packed.__getitem__)
+    monkeypatch.setattr(delivery, "api", lambda path: {"total_count": len(rows), "artifacts": rows})
+    found = delivery.ran_again(9)
+    assert found[0] == {"shard": "unit-4", "name": row["name"], "file": row["file"], "reason": row["reason"]}
+    assert [item["shard"] for item in found[1:]] == ["unit-5", "unit-6"]  # said, never dropped
+    assert all("could not be read" in item["reason"] for item in found[1:])
+    rows[:] = rows[:1]
+    assert delivery.ran_again(9) == []
+    rows.clear()
+    assert delivery.ran_again(9) == []
+
+
+def test_ci_uploads_what_the_runner_writes_and_the_report_reads():
+    upload = next(step for step in jobs()["tests"]["steps"]
+                  if "test-recoveries" in str((step.get("with") or {}).get("name")))
+    assert upload["if"] == "always()" and upload["with"]["if-no-files-found"] == "ignore"
+    assert upload["with"]["name"] == "test-recoveries-unit-${{ matrix.shard }}"
+    assert upload["with"]["path"] == "${{ runner.temp }}/test-recoveries.json"
 
 
 def test_report_only_accepts_known_read_endpoints_as_a_single_operand(monkeypatch):
     calls = []
     monkeypatch.setattr(delivery.subprocess, "check_output",
                         lambda args, timeout: calls.append(args) or b"{}")
-    for invalid in ("--help", "pulls/1 --verbose", "pulls/1\n", "../other", "pulls/0",
+    for invalid in ("actions/artifacts/1/zip?x=1", "check-runs/0/annotations?per_page=100",
+                    "actions/runs/1/attempts/0/jobs?per_page=100&page=1", "--help", "pulls/1 --verbose", "pulls/1\n", "../other", "pulls/0",
                     "actions/runs/1/jobs?per_page=100&page=1&extra=x",
                     "actions/workflows/ci.yml/runs?branch={owner}&event=pull_request&per_page=100"):
         with pytest.raises(ValueError):
@@ -345,6 +439,8 @@ def test_report_only_accepts_known_read_endpoints_as_a_single_operand(monkeypatc
     assert not calls
     for path in ("pulls/317", "pulls/317/commits?per_page=100&page=1",
                  "actions/runs/123/jobs?per_page=100&page=2", "actions/runs/123/attempts/1",
+                 "actions/runs/123/attempts/2/jobs?per_page=100&page=1", "actions/runs/123/artifacts?per_page=100&page=1",
+                 "actions/artifacts/5/zip", "check-runs/6/annotations?per_page=100",
                  "actions/workflows/ci.yml/runs?branch=codex%2Fci-gates&event=pull_request&per_page=100",
                  f"actions/workflows/ci.yml/runs?head_sha={SHA}&event=merge_group&per_page=100"):
         assert delivery.api(path) == {}
@@ -388,14 +484,15 @@ def test_review_requires_current_complete_job_evidence(monkeypatch, capsys, chan
     pr = dict(head={"sha": "a"})
     jobs = [job, job] if change == "duplicate" else [job]
     responses = iter([pr, dict(jobs=jobs, total_count=len(jobs)),
-                      dict(head={"sha": "b"}) if change == "new head" else pr])
+                      dict(head={"sha": "b"}) if change == "new head" else pr, dict(artifacts=[], total_count=0)])
     repeated = {**run, "run_attempt": 2 if change == "rerun" else 1, "id": 21 if change == "new run" else 20}
     snapshots = iter([[run], [repeated]])
     monkeypatch.setattr(delivery, "history", lambda *_: next(snapshots))
     monkeypatch.setattr(delivery, "api", lambda path: next(responses))
     if change == "none":
         assert delivery.review(1) == 0
-        assert '"elapsed_seconds": 60' in capsys.readouterr().out
+        said = json.loads(capsys.readouterr().out)
+        assert said["elapsed_seconds"] == 60 and said["ran_again"] == [] and said["infrastructure"] == {}
     else:
         with pytest.raises(ValueError):
             delivery.review(1)

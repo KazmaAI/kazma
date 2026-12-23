@@ -394,6 +394,17 @@ jobs:
           path: ${{ runner.temp }}/test-durations.json
           if-no-files-found: ignore
           retention-days: 14
+      - name: Upload what had to run again
+        # scripts/fast_test.py writes it only when a process died or a test
+        # passed on a second run. `ci_delivery.py review` reports it: a green
+        # shard that needed a retry is not a clean one.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-recoveries-unit-${{ matrix.shard }}
+          path: ${{ runner.temp }}/test-recoveries.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   readme-metrics:
     # A step of the Tests job until it became shards; `Tests` needs it.
