@@ -126,6 +126,13 @@ def test_a_test_another_module_holds_is_chosen_where_it_is_collected():
     assert _source("from tests._shared_cases import *  # noqa: F403") == ["test_shared"]
 
 
+def test_a_helper_whose_name_only_starts_like_a_test_is_none():
+    """``tests_own`` was chosen where it is imported, and pytest collects no such test."""
+    reads = "    return list(REPO.rglob('*.py'))\n"
+    assert _source(f"def tests_own():\n{reads}def test_x():\n    assert tests_own()") == ["test_x"]
+    assert _source(f"class TestA:\n    def tests_own(self):\n    {reads}") == []
+
+
 @pytest.mark.parametrize("text", [
     "from kazma_core.agent.tool_registry import TOOL_TIERS\ndef test_x():\n    assert TOOL_TIERS",
     "from kazma_core.agent.tool_registry import TOOL_TIERS as T\ndef test_x():\n    assert T",

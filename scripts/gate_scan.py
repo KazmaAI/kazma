@@ -146,6 +146,8 @@ def _targets(node: ast.AST) -> set[str]:
 
 
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
+#: What pytest collects (``python_functions`` in pyproject.toml): not ``tests_own``, a helper.
+_TEST = "test_"
 
 
 def _is_autouse(node: ast.AST) -> bool:
@@ -289,7 +291,7 @@ class Module:
             return
         if isinstance(node, _DEFS):
             self._parts.setdefault(node.name, []).append(node)
-            if node.name.startswith("test"):
+            if node.name.startswith(_TEST):
                 self.tests[node.name] = {node.name}
                 if _is_slow(node.decorator_list):
                     self.slow.add(node.name)
@@ -322,7 +324,7 @@ class Module:
             for name in names:
                 part = f"{node.name}.{name}"
                 self._parts.setdefault(part, []).append(member)
-                if isinstance(member, _DEFS) and name.startswith("test"):
+                if isinstance(member, _DEFS) and name.startswith(_TEST):
                     self.tests[f"{node.name}::{name}"] = {part}
                     if _is_slow([*node.decorator_list, *member.decorator_list]):
                         self.slow.add(f"{node.name}::{name}")
