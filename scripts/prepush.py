@@ -689,15 +689,20 @@ def write_list(name: str, files: Iterable[str]) -> Path:
     return path
 
 
-def tests_timeout(files: list[str], processes: int) -> float:
-    """The tests part's budget: three times what CI's table says these files take
-    on *processes*, never under :data:`TESTS_TIMEOUT` (a wedged run, not a slow one)."""
+def expected_seconds(files: list[str], processes: int) -> float:
+    """What CI's table says *files* take on *processes*; one it lacks is the median."""
     import ci_shards
 
     seconds = ci_shards.load_table("unit")
     known = sorted(seconds.values())
     median = known[len(known) // 2] if known else 1.0
-    return max(TESTS_TIMEOUT, 3 * sum(seconds.get(n, median) for n in files) / max(1, processes))
+    return sum(seconds.get(n, median) for n in files) / max(1, processes)
+
+
+def tests_timeout(files: list[str], processes: int) -> float:
+    """The tests part's budget: three times what is expected, never under
+    :data:`TESTS_TIMEOUT` (for a wedged run, not a slow one)."""
+    return max(TESTS_TIMEOUT, 3 * expected_seconds(files, processes))
 
 
 def run_tests(part: Part, files: list[str], processes: int, near: Iterable[str] = (), quiet: Quiet | None = None) -> None:
@@ -1135,7 +1140,7 @@ MANDATORY = {
     )
 }
 _GLOBAL = {"scripts/" + name for name in (
-    "prepush.py", "ci_shards.py", "fast_test.py", "wt_pytest.py", "ci_test_durations.json",
+    "prepush.py", "ci_shards.py", "fast_test.py", "fast_test_results.py", "wt_pytest.py", "ci_test_durations.json",
 )}
 _SHARED_CONFIG = {"conftest.py", "__init__.py", "pyproject.toml", "uv.lock"}
 _UI = "kazma-ui/kazma_ui/"
@@ -1797,6 +1802,9 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     if quiet.held or quiet.note:
         print(quiet.line() if quiet.held else f"[prepush] {quiet.note}", flush=True)
     print("[prepush] at a time: " + ", ".join(f"{p} {n}" for p, n in count.items() if p in parts), flush=True)
+    if "tests" in parts:
+        print(f"[prepush] tests: {len(tests)} files, about {expected_seconds(tests, count['tests']) / 60:.0f} minutes "
+              f"by CI's timings at {count['tests']} at a time", flush=True)
     if "browser" in parts and not every_browser:
         print(f"[prepush] browser: {len(browser)} near the change (--all-browsers for every file)", flush=True)
     if "linux" in parts:

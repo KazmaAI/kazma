@@ -825,6 +825,7 @@ def test_the_budget_of_the_tests_part_grows_with_what_it_runs(monkeypatch):
 
     monkeypatch.setattr(ci_shards, "load_table", lambda kind: {"a": 9000.0, "b": 1.0, "c": 1.0})
     assert prepush.tests_timeout(["b"], 8) == prepush.TESTS_TIMEOUT
+    assert prepush.expected_seconds(["a", "b", "new"], 2) == 4501
     assert prepush.tests_timeout(["a"], 2) == 13500  # two processes, little free memory: no kill at an hour
 
 
@@ -1541,7 +1542,7 @@ def test_pr_full_fallbacks_and_browser_only_shell(monkeypatch):
 
     for name in ("a/conftest.py", "pyproject.toml", "uv.lock", "a/__init__.py",
                  ".github/workflows/ci.yml", ".github/actions/a/action.yml", "scripts/ci_shards.py",
-                 "scripts/fast_test.py", "scripts/prepush.py", "scripts/wt_pytest.py",
+                 "scripts/fast_test.py", "scripts/fast_test_results.py", "scripts/prepush.py", "scripts/wt_pytest.py",
                  "tests/e2e/_unified_turn_harness.py", "tests/e2e/_shell_navigation.py"):
         plan = prepush.pr_plan([name])
         assert plan["unit"] is None and plan["e2e"] is None and all(plan["jobs"].values()), name
