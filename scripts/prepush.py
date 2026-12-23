@@ -1,5 +1,13 @@
 #!/usr/bin/env python
-"""Tier 2 checks the candidate, changelog, test assignments, local tests and Ruff.
+"""Tier 2: one handoff, and a quick check for the edit loop.
+
+The handoff (no options) checks the candidate, the changelog and the test
+assignments, then runs every gate CI runs on every pull request, every test
+that names a changed file, the other tests near the change within a budget,
+Ruff, bandit and the README checks. Only it writes the report a push needs.
+It takes minutes and most of the machine, so one runs at a time.
+--quick runs the near tests, the short gates and Ruff, beside anything, and
+clears nothing.
 
 Use --only to select tests, linux, browser, ruff, bandit or readme.
 Linux runs the PR unit plan on Docker Desktop. --whole runs the entire Linux suite.
@@ -19,8 +27,9 @@ nothing changes. See :class:`Quiet`.
 
 Examples::
 
+    python scripts/prepush.py --quick
     python scripts/prepush.py
-    python scripts/prepush.py --only tests,browser --near
+    python scripts/prepush.py --quick --only tests,browser --near
     python scripts/prepush.py --only linux --list
     python scripts/prepush.py --whole
 """
@@ -85,6 +94,87 @@ def source_gates(tests: dict[str, str], scripts: dict[str, str]) -> list[str]:
     return sorted(gates)
 
 
+#: Walking a folder, and the ways a name comes to hold a folder of the checkout:
+#: an assignment (up to four more lines after an open bracket), a loop, a default.
+_WALK = re.compile(r"\.r?glob\(|\.iterdir\(|\bos\.walk\(")
+_ASSIGNED = re.compile(r"^[ \t]*(\w+)(?:[ \t]*:[^=\n]+)?[ \t]*=(?!=)([^\n]*(?:(?<=[(\[{])(?:\n[^\n]*){1,4})?)", re.M)
+_LOOPED = re.compile(r"\bfor[ \t]+(\w+)[ \t]+in[ \t]+([^\n]+)")
+_DEFAULT = re.compile(r"\b(\w+)(?:[ \t]*:[ \t]*\w+)?[ \t]*=[ \t]*(\w+)[ \t]*[,)]")
+_TOP_LEVEL = re.compile(r"^(?:(?:async[ \t]+)?def|class)[ \t]+(\w+)|^(\w+)(?=[^\n=]*=(?!=))", re.M)
+_IMPORT_FROM = re.compile(r"^[ \t]*from[ \t]+(?:tests\.|\.)?(\w+)[ \t]+import[ \t]+(\([^)]*\)|[^\n]+)", re.M)
+_IMPORT_MODULE = re.compile(r"^[ \t]*(?:from[ \t]+tests[ \t]+import|import)[ \t]+(?:tests\.)?([^\n]+)", re.M)
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"\w+", text))
+
+
+def checkout_names(text: str) -> set[str]:
+    """The names in *text* made from ``__file__``, however many steps away."""
+    if "__file__" not in text:
+        return set()
+    made = [(m[1], _words(m[2])) for pattern in (_ASSIGNED, _LOOPED, _DEFAULT) for m in pattern.finditer(text)]
+    names: set[str] = {"__file__"}
+    while True:
+        more = {name for name, source in made if source & names} - names
+        if not more:
+            return names
+        names |= more
+
+
+def walkers(text: str, known: Iterable[str] = ()) -> set[str]:
+    """The top-level names of a module that walk the checkout, themselves or
+    through one another or a *known* walker the module imports."""
+    known = set(known)
+    folders = checkout_names(text) if _WALK.search(text) else set()
+    if not folders and not known and not GATE_PATTERN.search(text):
+        return set()
+    starts = list(_TOP_LEVEL.finditer(text))
+    ends = [m.start() for m in starts[1:]] + [len(text)]
+    bodies: dict[str, str] = {}
+    for m, end in zip(starts, ends, strict=True):
+        name = m[1] or m[2]
+        bodies[name] = bodies.get(name, "") + text[m.start():end]
+    found = {name for name, body in bodies.items() if GATE_PATTERN.search(body) or any(
+        _WALK.search(line) and _words(line) & folders for line in body.splitlines())}
+    words = {name: _words(body) for name, body in bodies.items()}
+    while True:
+        more = {name for name, used in words.items() if used & (found | known)} - found
+        if not more:
+            return found
+        found |= more
+
+
+def walking_gates(tests: dict[str, str], helpers: dict[str, str]) -> list[str]:
+    """The tests that walk a folder of the checkout, whatever they call it, or
+    use a function of another test module that does.
+
+    :data:`GATE_PATTERN` knows three names for the checkout. Of the 94 unit
+    files that failed a pull request's CI (100 runs to 23 December 2026) it
+    found 47: ``TEMPLATES.rglob("*.html")`` and ``product_sources()`` were
+    not among them, and CI left such a gate out of an affected plan too."""
+    texts = {**helpers, **tests}
+    modules = {Path(name).stem: name for name in texts}
+    uses: dict[str, list[tuple[str, set[str]]]] = {}
+    for name, text in texts.items():
+        found = [(modules[m[1]], _words(m[2])) for m in _IMPORT_FROM.finditer(text) if m[1] in modules]
+        for m in _IMPORT_MODULE.finditer(text):
+            found += [(modules[stem], set(re.findall(rf"\b{stem}\.(\w+)", text))) for stem in _words(m[1]) & modules.keys()]
+        uses[name] = [(other, names) for other, names in found if other != name]
+    walk = {name: walkers(text) for name, text in texts.items()}
+    borrowed: dict[str, set[str]] = {name: set() for name in texts}
+    while True:
+        changed = False
+        for name, imports in uses.items():
+            now = {n for other, names in imports for n in names & (walk[other] | borrowed[other])}
+            if now - borrowed[name]:
+                borrowed[name] |= now
+                walk[name] = walkers(texts[name], borrowed[name])
+                changed = True
+        if not changed:
+            return sorted(name for name in tests if walk[name] or borrowed[name])
+
+
 #: A test holding one of these reads a register of AGENTS.md's "Declare what
 #: you add" table (tools, stores, routes, settings, alerts, sweeps, kinds of
 #: run, turn notes, shipped defaults, the Spaces cases). Such a test fails when
@@ -93,20 +183,30 @@ def source_gates(tests: dict[str, str], scripts: dict[str, str]) -> list[str]:
 #: scores too low to fit the near budget. Main's CI went red four times in
 #: the week of 2026-12-07 on the Spaces matrix, the feature grants, the shipped
 #: defaults and the Spaces part inventories after branches that passed prepush.
-REGISTER_PATTERN = re.compile(
-    r"\bTOOL_TIERS\b|\bTOOL_WRITES\b|\bspaces\.(?:features|tools)\b|\bspaces\s+import\s+(?:features|tools)\b"
-    r"|\bstore_registry\b|\bmemory_stores\b|\bKAZMA_PG_TABLES\b|\brow_security\b|\broute_scopes\b"
-    r"|\bsettings_restore\b|\bsettings_scope\b|\balert_catalog\b|\b_MAINTENANCE_SWEEPS\b"
-    r"|\bruns\.kinds\b|\bruns\s+import\s+kinds\b|\bturn_notes\b|\bconfig_defaults\b|\bshipped_defaults\b"
-    r"|\b_\w*space_cases\b|website-pages\.json")
+#: Each is a word such a text holds and the pattern that must then match: the
+#: word first is what keeps the scan of 2,500 files under a second.
+REGISTERS = tuple((word, re.compile(pattern)) for word, pattern in (
+    *((name, rf"\b{name}\b") for name in (
+        "TOOL_TIERS", "TOOL_WRITES", "store_registry", "memory_stores", "KAZMA_PG_TABLES", "row_security",
+        "route_scopes", "settings_restore", "settings_scope", "alert_catalog", "_MAINTENANCE_SWEEPS", "turn_notes",
+        "config_defaults", "shipped_defaults")),
+    ("spaces", r"\bspaces(?:\.|\s+import\s+)(?:features|tools)\b"),
+    ("runs", r"\bruns(?:\.|\s+import\s+)kinds\b"),
+    ("space_cases", r"\b_\w*space_cases\b"),
+    ("website-pages.json", r"website-pages\.json"),
+))
 
 
 def register_gates(tests: dict[str, str]) -> list[str]:
     """The tests that read a register a new tool, store, route or setting is declared in."""
-    return sorted(name for name, text in tests.items() if REGISTER_PATTERN.search(text))
+    return sorted(name for name, text in tests.items()
+                  if any(word in text and pattern.search(text) for word, pattern in REGISTERS))
 
 
-DEFAULT_PARTS = ("tests", "ruff")
+#: The handoff's parts, and ``--quick``'s. CI starts no deep job until bandit
+#: and the README checks pass; beside the tests they add nothing to the wait.
+DEFAULT_PARTS = ("tests", "ruff", "bandit", "readme")
+QUICK_PARTS = ("tests", "ruff")
 
 #: How many at a time, measured on this machine (32 logical cores, 31 GB):
 #: docs/agents/testing-2-full-suite.md has the numbers. ``sized`` takes them
@@ -147,13 +247,10 @@ TEST_GB, BROWSER_GB, LINUX_GB, LINUX_FILES_GB, LEFT_FREE_GB = 0.9, 0.8, 0.8, 2.0
 #: its budgets, not this, grow.
 NEAR_MINUTES = 1.5
 
-#: Every handoff runs the source and register gates that take no longer than
-#: this (measured CI seconds), and :data:`ALWAYS_GATES`. Tier 2 ran none of them
-#: unasked, and of 49 failed pull request runs (to 21 December 2026) 20 had a
-#: failure among these. A gate nobody has measured is left to CI: the longest
-#: test file of all was one of them.
+#: ``--quick`` runs the gates measured no longer than this (CI seconds). The
+#: handoff runs every gate, measured or not: with this limit in the handoff
+#: too, the gate that failed most often in CI (3.3 s) never ran before a push.
 QUICK_GATE_SECONDS = 3.0
-ALWAYS_GATES = frozenset({"tests/test_debt_ratchet.py"})
 
 IMAGE = "kazma-prepush"
 DESKTOP_CONTEXT = "desktop-linux"
@@ -339,7 +436,7 @@ def is_whole_run(cmdline: list[str]) -> str:
     if "prepush.py" in names:
         try:
             args = parser().parse_args(cmdline[names.index("prepush.py") + 1:])
-            if not args.list and heavy(args, selected_parts(args)):
+            if heavy(args, selected_parts(args)):
                 return "another heavy prepush"
         except SystemExit:
             pass
@@ -481,9 +578,8 @@ def cut_to_budget(files: list[str], seconds: dict[str, float], budget_s: float) 
 
 
 def quick_gates(gates: Iterable[str], seconds: dict[str, float]) -> list[str]:
-    """The gates every handoff runs: those measured short, and the named."""
-    return sorted(name for name in gates
-                  if name in ALWAYS_GATES or seconds.get(name, float("inf")) <= QUICK_GATE_SECONDS)
+    """The gates ``--quick`` runs: those measured short."""
+    return sorted(name for name in gates if seconds.get(name, float("inf")) <= QUICK_GATE_SECONDS)
 
 
 def read_texts(names: Iterable[str]) -> dict[str, str]:
@@ -593,20 +689,32 @@ def write_list(name: str, files: Iterable[str]) -> Path:
     return path
 
 
+def tests_timeout(files: list[str], processes: int) -> float:
+    """The tests part's budget: three times what CI's table says these files take
+    on *processes*, never under :data:`TESTS_TIMEOUT` (a wedged run, not a slow one)."""
+    import ci_shards
+
+    seconds = ci_shards.load_table("unit")
+    known = sorted(seconds.values())
+    median = known[len(known) // 2] if known else 1.0
+    return max(TESTS_TIMEOUT, 3 * sum(seconds.get(n, median) for n in files) / max(1, processes))
+
+
 def run_tests(part: Part, files: list[str], processes: int, near: Iterable[str] = (), quiet: Quiet | None = None) -> None:
     """The near tests here, in ``fast_test.py``. It is told the cores this
     run decided on (``--cores 0`` when nothing holds it): reading the
     schedule again, it would widen a ``--cores`` the operator gave, or this
     process's own hold, to the schedule's."""
     quiet = quiet or whole_machine()
-    listing = write_list("tests.txt", files)
+    listing = write_list(f"{part.name}.txt", files)
     code, output = run_logged([sys.executable, "-P", str(REPO / "scripts" / "fast_test.py"), "--files-from", str(listing),
                                "--chunks", str(processes), "--files-per-process", "40",
                                "--cores", str(quiet.host if quiet.held else 0),
-                               "--durations-json", str(LOG_DIR / "tests-durations.json")], part.log,
-                              timeout=TESTS_TIMEOUT * quiet.host_factor())
+                               "--durations-json", str(LOG_DIR / f"{part.name}-durations.json")], part.log,
+                              timeout=tests_timeout(files, processes) * quiet.host_factor())
     judge(part, code, output, near, lambda ids: run_logged(
-        [sys.executable, "-P", str(REPO / "scripts/wt_pytest.py"), *ids, *ALONE], part.log.with_name("tests-alone.log")))
+        [sys.executable, "-P", str(REPO / "scripts/wt_pytest.py"), *ids, *ALONE], part.log.with_name(f"{part.name}-alone.log")))
+
 
 def browser_units(name: str, seconds: float, python: str) -> list[list[str]]:
     """The pytest processes one browser file runs as."""
@@ -950,9 +1058,49 @@ def _plan_key(roots: list[str], changed: list[str], gates: bool) -> str:
     return hashlib.sha256(json.dumps(key).encode()).hexdigest()
 
 
-def _scan(roots: list[str], changed: list[str], gates: bool) -> dict[str, list[str]]:
-    names = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *roots).split("\0")
-    texts = read_texts(n for n in names if n and is_test_file(n, roots) and (REPO / n).is_file())
+_WEB = ("kazma-ui/kazma_ui/static/", "kazma-ui/kazma_ui/templates/")
+
+
+def is_prose(name: str) -> bool:
+    """Words about the code or its licence, which nothing loads. A ``SKILL.md``
+    or a prompt is not: the product reads it."""
+    return Path(name).stem.upper().startswith(("README", "LICENSE", "NOTICE", "CHANGELOG", "OFL"))
+
+
+def unmatched_files(no_unit: Iterable[str], no_browser: Iterable[str], roots: list[str]) -> list[str]:
+    """The changed product files no test names, so nothing near them was chosen.
+
+    A page's own HTML, CSS and scripts need a browser test that names them;
+    any other file the UI serves needs some test. Everything else in a package
+    (code, a catalog, a prompt, a manifest) needs a unit test."""
+    no_unit, no_browser = list(no_unit), list(no_browser)
+    product = [n for n in no_unit if n.startswith(tuple(pkg + "/" for pkg in PACKAGES))
+               and not n.startswith(_WEB) and not is_test_file(n, roots) and not is_prose(n)]
+    pages = [n for n in no_browser if n.startswith(_WEB) and not is_prose(n)
+             and (n.endswith((".css", ".html", ".js", ".mjs", ".cjs")) or n in no_unit)]
+    return product + pages
+
+
+def named_by(changed: Iterable[str], near: dict[str, str]) -> dict[str, list[str]]:
+    """The tests of *near* that hold a changed file's own name: they read that
+    file's text, so a change to it is what makes them fail. (``__init__.py``
+    and ``conftest.py`` name no one file.)"""
+    found = {}
+    for name in changed:
+        base = Path(name).name
+        if base in ("__init__.py", "conftest.py"):
+            continue
+        pattern = re.compile(rf"(?<![\w.-]){re.escape(base)}(?![\w-])")
+        tests = sorted(test for test, text in near.items() if pattern.search(text))
+        if tests:
+            found[name] = tests
+    return found
+
+
+def _scan(roots: list[str], changed: list[str], gates: bool) -> dict:
+    names = [n for n in git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *roots).split("\0")
+             if n.endswith(".py") and (REPO / n).is_file()]
+    texts = read_texts(n for n in names if is_test_file(n, roots))
     unit = {n: t for n, t in texts.items() if "e2e" not in Path(n).parts}
     e2e = {n: t for n, t in texts.items() if n.startswith("tests/e2e/")}
     no_unit: list[str] = []
@@ -966,13 +1114,11 @@ def _scan(roots: list[str], changed: list[str], gates: bool) -> dict[str, list[s
     if gates:
         scripts = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "scripts").split("\0")
         sources = read_texts(n for n in scripts if n.endswith(".py") and (REPO / n).is_file())
-        selected = sorted(set(source_gates(unit, sources)) | set(register_gates(unit)))
-    unmatched = [n for n in no_unit if n.startswith(tuple(pkg + "/" for pkg in PACKAGES))
-                 and n.endswith(".py") and not is_test_file(n, roots)]
-    unmatched.extend(n for n in no_browser if n.startswith(("kazma-ui/kazma_ui/static/", "kazma-ui/kazma_ui/templates/"))
-                     and n.endswith((".css", ".html", ".js", ".mjs", ".cjs")))
+        helpers = read_texts(n for n in names if n not in texts and "e2e" not in Path(n).parts)
+        selected = sorted({*source_gates(unit, sources), *register_gates(unit), *walking_gates(unit, helpers)})
     return {"near": near, "gates": selected, "browser": sorted(e2e), "browser near": browsers,
-            "unmatched": unmatched}
+            "unmatched": unmatched_files(no_unit, no_browser, roots),
+            "named": named_by(changed, {n: unit[n] for n in near})}
 
 
 # These contracts must run even when their source reads go through helpers
@@ -1073,6 +1219,12 @@ def specialists(changed: list[str], near: list[str], inputs: dict[str, set[str]]
             for job, paths in SPECIALISTS.items()}
 
 
+def always_run(gates: Iterable[str]) -> set[str]:
+    """The unit files every pull request's plan and every handoff hold."""
+    changelog = {p.relative_to(REPO).as_posix() for p in (REPO / "tests").glob("test_changelog*.py")}
+    return MANDATORY.union(changelog, gates)
+
+
 def pr_plan(changed: list[str], *, scan: dict[str, list[str]] | None = None) -> dict:
     """One PR policy for Linux, the local preview and Actions. Never trim to Tier 2 time."""
     import fast_test
@@ -1085,36 +1237,40 @@ def pr_plan(changed: list[str], *, scan: dict[str, list[str]] | None = None) -> 
     for name in changed:
         if (name in _GLOBAL or Path(name).name in _SHARED_CONFIG
                 or name.startswith((".github/workflows/", ".github/actions/"))):
-            return full_plan("shared configuration or CI runner")
+            return full_plan(f"shared configuration or CI runner: {name}")
         if name.endswith(".py"):
             if not (REPO / name).is_file():
-                return full_plan("deleted or renamed Python file")
+                return full_plan(f"deleted or renamed Python file: {name}")
             if name.startswith(tuple(d.rstrip("/") + "/" for d in roots)) and not is_test_file(name, roots):
-                return full_plan("shared test helper")
+                return full_plan(f"shared test helper: {name}")
     if scan is None:
         scan = _scan(roots, changed, gates=True)
-    if any(n.endswith(".py") for n in scan["unmatched"]):
-        return full_plan("no matching unit test for product code")
-    all_browsers = bool(scan["unmatched"]) or any(n.startswith(_SHELL) for n in changed)
+    unnamed = [n for n in scan["unmatched"] if n.endswith(".py") or not n.startswith(_WEB)]
+    if unnamed:
+        return full_plan(f"no unit test names this product file: {unnamed[0]}")
+    all_browsers = [*scan["unmatched"], *(n for n in changed if n.startswith(_SHELL))]
     inputs = workflow_tests()
     smoke = inputs["playwright-smoke"]
     lifecycle = {n for n in inputs["unified-turn-lifecycle"] if n.startswith("tests/e2e/")}
     if smoke & lifecycle or (smoke | lifecycle) != set(scan["browser"]):
         raise ValueError("browser inventory differs from ci.yml")
-    changelog = {p.relative_to(REPO).as_posix() for p in (REPO / "tests").glob("test_changelog*.py")}
-    units = sorted(MANDATORY.union(changelog, scan["near"], scan["gates"]))
+    units = sorted(always_run(scan["gates"]).union(scan["near"]))
     missing = [n for n in units if not (REPO / n).is_file()]
     if missing:
         raise ValueError(f"Missing selected tests: {missing}")
-    plan = {"reason": "affected units, all browsers" if all_browsers else "affected",
+    plan = {"reason": f"affected units, all browsers: {all_browsers[0]}" if all_browsers else "affected",
             "unit": units, "e2e": None if all_browsers else sorted(smoke.intersection(scan["browser near"])),
             "jobs": specialists(changed, scan["near"], inputs)}
     # Keep the single environment value below the Linux argument limit.
     return full_plan("selection too large to transmit") if len(json.dumps(plan)) > 90000 else plan
 
 
-def plan_files(base: str, near_minutes: float, *, gates: bool = False) -> dict[str, list[str]]:
-    """Cache the expensive dependency scan only. Always budget against the current timings."""
+def plan_files(base: str, near_minutes: float, *, gates: bool = False, quick: bool = False) -> dict:
+    """Cache the expensive dependency scan only. Always budget against the current timings.
+
+    ``here`` is what the tests part runs: with *quick* the short gates, else
+    every gate and every test that names a changed file; and in both the near
+    tests that fit *near_minutes*, which nothing else spends."""
     import ci_shards
     import fast_test
 
@@ -1132,7 +1288,7 @@ def plan_files(base: str, near_minutes: float, *, gates: bool = False) -> dict[s
     if not isinstance(plan, dict) or not all(
         isinstance(plan.get(k), list) and all(isinstance(n, str) for n in plan[k])
         for k in ("near", "gates", "browser", "browser near", "unmatched")
-    ):
+    ) or not isinstance(plan.get("named"), dict):
         plan = _scan(roots, changed, gates)
         entries[key] = plan
         # Concurrent clones may evict an entry, but never see a partial write.
@@ -1145,11 +1301,15 @@ def plan_files(base: str, near_minutes: float, *, gates: bool = False) -> dict[s
             print(f"[prepush] could not cache plan: {exc}", file=sys.stderr)
             temp.unlink(missing_ok=True)
     seconds = ci_shards.load_table("unit")
-    mandatory = required_local(changed) | set(quick_gates(plan["gates"], seconds)) if gates else set()
-    nearby = [n for n in plan["near"] if n not in mandatory]
-    near, left = cut_to_budget(nearby, seconds, near_minutes * 60)
-    near = [n for n in plan["near"] if n in mandatory] + near
-    return {**plan, "changed": changed, "near": near, "left": left}
+    held: set[str] = set()
+    if gates and quick:
+        held = required_local(changed).union(quick_gates(plan["gates"], seconds))
+    elif gates:
+        held = required_local(changed).union(always_run(plan["gates"]), *plan["named"].values(),
+                                             workflow_tests()["readme-metrics"])
+    near, left = cut_to_budget([n for n in plan["near"] if n not in held], seconds, near_minutes * 60)
+    near = [n for n in plan["near"] if n in held] + near
+    return {**plan, "changed": changed, "near": near, "left": left, "here": sorted(held.union(near))}
 
 
 def extra_test(name: str) -> bool:
@@ -1158,25 +1318,57 @@ def extra_test(name: str) -> bool:
     return path.suffix == ".py" and path.name.startswith("test_")
 
 
+#: Which changed path trips which tests, wherever they are: no test near the
+#: path says so. Printed with the path, so a submitter learns the rule.
+PATH_RULES: tuple[tuple[Callable[[str], bool], tuple[str, ...]], ...] = (
+    (lambda n: n.startswith("scripts/") or "/" not in n or Path(n).name == "conftest.py",
+     ("tests/test_install_edits_refused.py", "tests/test_script_stream_errors_gate.py")),
+    (lambda n: n.endswith(".py") and (not (REPO / n).is_file() or Path(n).name in _SHARED_CONFIG),
+     ("tests/test_imports.py",)),
+    (lambda n: Path(n).name in ("uv.lock", "pyproject.toml"),
+     ("tests/test_dependency_floors.py", "tests/test_document_worker_locks.py")),
+    (lambda n: n.startswith(("AGENTS.md", "docs/agents/")),
+     ("tests/test_agents_md_names.py", "tests/test_agents_md_split.py")),
+    (lambda n: n == "scripts/postgres_suite.py",
+     ("tests/test_postgres_suite.py", "tests/test_kazmas_own_database.py")),
+    (lambda n: n.startswith(_CORE + "x_api/"),
+     ("tests/test_product_knowledge.py", "tests/test_memory_prefix_rule.py")),
+)
+
+
+def path_rules(changed: list[str]) -> list[tuple[list[str], tuple[str, ...]]]:
+    """Each rule the change trips: the paths that tripped it, and its tests."""
+    tripped = [([n for n in changed if rule(n)], tests) for rule, tests in PATH_RULES]
+    return [(paths, tests) for paths, tests in tripped if paths]
+
+
 def required_local(changed: list[str]) -> set[str]:
     """These files have a local runner. Only the additional matches are budgeted."""
     import fast_test
 
     names = {n for n in changed if (is_test_file(n, fast_test.TEST_DIRS) or (n.startswith("examples/") and extra_test(n)))
              and "e2e" not in Path(n).parts and (REPO / n).is_file()}
-    if any(n.startswith("scripts/") or "/" not in n or Path(n).name == "conftest.py" for n in changed):
-        names.update(("tests/test_install_edits_refused.py", "tests/test_script_stream_errors_gate.py"))
-    if any(n.endswith(".py") and (not (REPO / n).is_file() or Path(n).name in _SHARED_CONFIG) for n in changed):
-        names.add("tests/test_imports.py")
-    if any(Path(n).name in ("uv.lock", "pyproject.toml") for n in changed):
-        names.update(("tests/test_dependency_floors.py", "tests/test_document_worker_locks.py"))
-    if any(n.startswith(("AGENTS.md", "docs/agents/")) for n in changed):
-        names.update(("tests/test_agents_md_names.py", "tests/test_agents_md_split.py"))
-    if "scripts/postgres_suite.py" in changed:
-        names.update(("tests/test_postgres_suite.py", "tests/test_kazmas_own_database.py"))
-    if any(n.startswith(_CORE + "x_api/") for n in changed):
-        names.update(("tests/test_product_knowledge.py", "tests/test_memory_prefix_rule.py"))
-    return names
+    return names.union(*(tests for _, tests in path_rules(changed)))
+
+
+def why(plan: dict, selection: dict | None, *, quick: bool = False, most: int | None = 8) -> list[str]:
+    """One line for each reason a path added checks, *most* of them (None: all)."""
+    lines = []
+    for paths, tests in path_rules(plan["changed"]):
+        more = f" (and {len(paths) - 1} more)" if len(paths) > 1 else ""
+        lines.append(f"{paths[0]}{more} changed -> {', '.join(tests)}")
+    for name, tests in ({} if quick else plan["named"]).items():
+        extra = [n for n in tests if n not in plan["gates"] and n not in MANDATORY]
+        if extra:
+            lines.append(f"{name} changed -> {len(extra)} tests that name it: "
+                         + (", ".join(extra[:3]) + "..." if most and len(extra) > 3 else ", ".join(extra)))
+    if most and len(lines) > most:
+        lines[most:] = [f"{len(lines) - most} more rules (--list says them all)"]
+    for kind, what in (("unit", "every test"), ("e2e", "every browser file")):
+        if selection and selection.get(kind, []) is None:
+            lines.append(f"CI runs {what} -> {selection['reason']}")
+            break
+    return lines
 
 
 def outstanding_checks() -> list[str]:
@@ -1207,18 +1399,19 @@ def start_check(part: Part, scope: list[str] | None) -> None:
 
 def finish_check(part: Part, *, passed: bool) -> None:
     if passed:
-        (LOG_DIR / f"{part.name}.pending.json").unlink()
+        (LOG_DIR / f"{part.name}.pending.json").unlink(missing_ok=True)
     else:
         (LOG_DIR / "report.json").unlink(missing_ok=True)
 
 
-def previous_failures() -> set[str]:
-    """Recheck unit failures from the preceding local run, including a failed Linux reproduction."""
+def previous_failures(*, scope: bool = True) -> set[str]:
+    """Recheck unit failures from the preceding local run, including a failed
+    Linux reproduction; with *scope*, everything a run that did not pass held."""
     import ci_shards
 
     failed = set()
     pending = LOG_DIR / "tests.pending.json"
-    if pending.is_file():
+    if scope and pending.is_file():
         failed.update(json.loads(pending.read_text(encoding="utf-8")))
     for log in (LOG_DIR / "tests.log", LOG_DIR / "linux.log"):
         if log.is_file():
@@ -1310,13 +1503,55 @@ def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
 
 
 def candidate(base: str) -> dict[str, str]:
-    """Bind a result to both commits, staging and the exact files tested."""
+    """Bind a result to the commit, staging, the exact files tested and where
+    the change starts.
+
+    ``start`` is the merge base. It decides what changed, and so what ran; the
+    *base* itself moves whenever any worktree of the clone fetches, and is kept
+    only to be told (:func:`same_candidate`)."""
     if untracked_files():
         raise ValueError("stage new files before handoff so git-based gates see them")
     with tempfile.TemporaryDirectory(prefix="kazma-candidate-") as folder:
         return {"base": git("rev-parse", "--verify", "--end-of-options", base + "^{commit}").strip(),
+                "start": git("merge-base", base, "HEAD").strip(),
                 "head": git("rev-parse", "HEAD").strip(), "index": git("write-tree").strip(),
                 "tree": snapshot_tree(Path(folder), include_new=False)}
+
+
+def uncommitted(source: dict[str, str]) -> bool:
+    """Whether *source* holds anything its own commit does not."""
+    return {source["tree"], source["index"]} != {git("rev-parse", source["head"] + "^{tree}").strip()}
+
+
+def same_candidate(one: dict[str, str], other: dict[str, str]) -> bool:
+    return all(one[k] == other[k] for k in ("start", "head", "index", "tree"))
+
+
+def base_notes(base: str, source: dict[str, str]) -> list[str]:
+    """How the tree CI tests, the merge with GitHub's newest *base*, differs
+    from this one. Said, never refused: the pull request's checks and the
+    merge queue decide on it."""
+    notes = []
+    behind = int(git("rev-list", "--count", f"{source['start']}..{source['base']}"))
+    if behind:
+        notes.append(f"{base} has {behind} commits this branch lacks; CI tests the merge of both")
+        merged = subprocess.run(["git", "merge-tree", "--write-tree", "--name-only", source["base"], source["head"]],
+                                cwd=REPO, capture_output=True)
+        if merged.returncode == 1:
+            notes.append(f"this commit conflicts with {base}; GitHub starts no CI until it is merged in")
+    remote, _, branch = base.partition("/")
+    if branch and remote in git("remote").split():
+        try:
+            asked = subprocess.run(["git", "ls-remote", remote, f"refs/heads/{branch}"], cwd=REPO, capture_output=True,
+                                   text=True, timeout=15, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+            now = asked.stdout.split()[:1]
+        except (OSError, subprocess.TimeoutExpired):
+            now = []
+        if not now:
+            notes.append(f"could not ask {remote} whether {base} here is its newest")
+        elif now != [source["base"]]:
+            notes.append(f"{base} here is not {remote}'s newest; git fetch {remote}")
+    return notes
 
 
 def check_changelog(source: dict[str, str]) -> None:
@@ -1338,22 +1573,78 @@ def write_report(report: dict, *, result: str = "blocked", blocked_by: str = "")
     print(f"[prepush] {result}. Full assignments and timings in {path}")
 
 
-def verify_report(base: str) -> int:
+def refusal(folder: Path, commit: str, start: str) -> str:
+    """Why the report in *folder* does not clear *commit*, or ``""``."""
     try:
-        report = json.loads((LOG_DIR / "report.json").read_text(encoding="utf-8"))
+        report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+        source = report["candidate"]
+        if source["head"] != commit:
+            return f"the last handoff tested {source['head'][:9]}, not {commit[:9]}"
+        if any((folder / f"{name}.pending.json").exists() for name in PARTS):
+            return "a part failed or was interrupted since the last handoff"
+        if (report["result"] != "ready for CI" or report["unaccounted"]
+                or not all(report["parts"][name]["ok"] is True for name in DEFAULT_PARTS)):
+            return f"the last handoff of {commit[:9]} did not pass"
+        if uncommitted(source):
+            return "the last handoff tested changes that are not in the commit"
+        if source["start"] != start:
+            return "the last handoff was measured from another base"
+    except FileNotFoundError:
+        return f"no handoff has passed for {commit[:9]}"
+    except (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError):
+        return "the last handoff left no report this version can read"
+    return ""
+
+
+def verify_report(base: str) -> int:
+    """This checkout: its report clears HEAD, and nothing here differs from HEAD."""
+    try:
         source = candidate(base)
-        if (outstanding_checks() or report["result"] != "ready for CI" or report["candidate"] != source or report["unaccounted"]
-                or not all(report["parts"][name]["ok"] is True for name in DEFAULT_PARTS)
-                or source["tree"] != git("rev-parse", "HEAD^{tree}").strip() or source["index"] != source["tree"]):
-            raise ValueError("failed, stale or uncommitted candidate")
-    except (ValueError, OSError, RuntimeError, TypeError, KeyError) as exc:
-        print(f"[prepush] refused: {exc}. Commit and run the full handoff again.")
+        problem = refusal(LOG_DIR, source["head"], source["start"])
+        if not problem and uncommitted(source):
+            problem = "uncommitted changes"
+    except (ValueError, OSError, RuntimeError) as exc:
+        problem = str(exc)
+    if problem:
+        print(f"[prepush] refused: {problem}. Commit, then run python scripts/prepush.py.")
         return 1
     print(f"[prepush] verified {source['head']} against {source['base']}")
     return 0
 
 
-def choose_parts(only: str | None, skip: str | None) -> list[str]:
+def report_folders() -> list[Path]:
+    """This checkout's reports, then its other worktrees': a commit tested in
+    one is as tested when another pushes it."""
+    trees = [Path(line.removeprefix("worktree ")) for line in git("worktree", "list", "--porcelain").splitlines()
+             if line.startswith("worktree ")]
+    return [LOG_DIR, *(folder for tree in trees if (folder := tree / ".pytest-tmp" / "prepush") != LOG_DIR)]
+
+
+def verify_push(base: str) -> int:
+    """The pre-push hook: refuse a branch whose commit no handoff has passed.
+
+    It reads what pre-commit says is pushed, never the working tree, which may
+    have moved on. pre-commit starts no hook for a deleted branch, nor for
+    commits the remote already has; a tag names commits, and is let through."""
+    if os.environ.get("PRE_COMMIT_REMOTE_BRANCH", "").startswith("refs/tags/"):
+        return 0
+    try:
+        pushed = os.environ.get("PRE_COMMIT_TO_REF") or os.environ.get("PRE_COMMIT_LOCAL_BRANCH") or "HEAD"
+        commit = git("rev-parse", "--verify", "--end-of-options", pushed + "^{commit}").strip()
+        start = git("merge-base", base, commit).strip()
+        if start == commit:
+            return 0  # nothing that is not on the base already
+        problems = [refusal(folder, commit, start) for folder in report_folders()]
+        problem = "" if "" in problems else problems[0]
+    except (OSError, RuntimeError) as exc:
+        problem = str(exc)
+    if problem:
+        print(f"[prepush] push refused: {problem}. Run python scripts/prepush.py on the commit you push.")
+        return 1
+    return 0
+
+
+def choose_parts(only: str | None, skip: str | None, *, quick: bool = False) -> list[str]:
     def parse(text: str) -> list[str]:
         names = [n.strip() for n in text.split(",") if n.strip()]
         unknown = sorted(set(names) - set(PARTS))
@@ -1361,7 +1652,7 @@ def choose_parts(only: str | None, skip: str | None) -> list[str]:
             raise SystemExit(f"[prepush] no such part: {', '.join(unknown)} (parts: {', '.join(PARTS)})")
         return names
 
-    chosen = parse(only) if only else list(DEFAULT_PARTS)
+    chosen = parse(only) if only else list(QUICK_PARTS if quick else DEFAULT_PARTS)
     left_out = parse(skip) if skip else []
     return [p for p in PARTS if p in chosen and p not in left_out]
 
@@ -1369,6 +1660,8 @@ def choose_parts(only: str | None, skip: str | None) -> list[str]:
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     ap.add_argument("--base", default="origin/main", help="what the change is measured against")
+    ap.add_argument("--quick", action="store_true",
+                    help="the edit loop: near tests, short gates and Ruff. Runs beside anything and clears nothing")
     ap.add_argument("--commit", action="store_true", help="compatibility alias for the Tier 2 defaults")
     ap.add_argument("--near", action="store_true", help="only the browser files near the change")
     ap.add_argument("--all-browsers", action="store_true",
@@ -1376,9 +1669,8 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--only", default=None, metavar="PARTS", help=f"only these parts: {','.join(PARTS)}")
     ap.add_argument("--skip", default=None, metavar="PARTS", help="every part but these")
     ap.add_argument("--whole", action="store_true", help="the whole suite in the Linux container")
-    ap.add_argument("--gates-here", action="store_true", help="the source-reading gates here as well as on Linux")
     ap.add_argument("--near-minutes", type=float, default=NEAR_MINUTES,
-                    help="affected test budget in CI minutes (default %(default)s)")
+                    help="budget in CI minutes for near tests that are no gate and name no changed file (default %(default)s)")
     ap.add_argument("--processes", type=int, default=None, help="pytest processes of the tests part")
     ap.add_argument("--browsers", type=int, default=None, help="browser files at a time")
     ap.add_argument("--cores", type=int, default=None,
@@ -1386,30 +1678,39 @@ def parser() -> argparse.ArgumentParser:
                          "checkout's .kazma/fast_test.json, else all); split between here and the Linux container")
     ap.add_argument("--list", action="store_true", help="say what would run, and run nothing")
     ap.add_argument("--verify-report", action="store_true", help="require a passing handoff for this clean commit and base")
+    ap.add_argument("--verify-push", action="store_true", help="the pre-push hook: the same for the commit being pushed")
     return ap
 
 
 def selected_parts(args: argparse.Namespace) -> list[str]:
-    parts = choose_parts(args.only, args.skip)
-    for required, active in (("linux", args.whole or args.gates_here),
-                             ("tests", args.gates_here), ("browser", args.all_browsers or args.near)):
+    parts = choose_parts(args.only, args.skip, quick=args.quick)
+    for required, active in (("linux", args.whole), ("browser", args.all_browsers or args.near)):
         if active and required not in parts:
             if args.only or required in (args.skip or "").split(","):
                 raise SystemExit(f"[prepush] conflicting options exclude {required}")
             parts.append(required)
     if not parts:
         raise SystemExit("[prepush] no parts selected")
+    if "tests" in parts and not args.quick and args.near_minutes < NEAR_MINUTES:
+        raise SystemExit(f"[prepush] a handoff's budget is at least {NEAR_MINUTES:g} minutes; --quick may use less")
     return parts
 
 
 def heavy(args: argparse.Namespace, parts: list[str]) -> bool:
-    return "linux" in parts or args.whole or args.all_browsers or args.near_minutes > 5
+    """A run of many minutes on most of the machine, which the live install and
+    other agents share: one at a time. The handoff's gates are half the suite."""
+    if args.list or args.verify_report or args.verify_push:
+        return False
+    return ("linux" in parts or args.whole or args.all_browsers or args.near_minutes > 5
+            or ("tests" in parts and not args.quick))
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     if args.verify_report:
         return verify_report(args.base)
+    if args.verify_push:
+        return verify_push(args.base)
     parts = selected_parts(args)
 
     python = find_python()
@@ -1419,14 +1720,14 @@ def main(argv: list[str] | None = None) -> int:
     with contextlib.suppress(AttributeError, ValueError):
         sys.stdout.reconfigure(errors="replace")
 
-    needs_lock = not args.list and heavy(args, parts)
+    needs_lock = heavy(args, parts)
     with only_one(required=needs_lock) as alone:
         if not args.list:
             running = other_runs(required=True) if needs_lock and alone else []
             if not alone:
                 running.append("another heavy prepush")
             if running:
-                print(f"[prepush] refused: {'; '.join(running)} is running. One at a time.")
+                print(f"[prepush] refused: {'; '.join(running)} is running. One at a time (--quick needs no turn).")
                 return 2
             wrong = imports_this_checkout(python)
             if wrong:
@@ -1437,7 +1738,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     started = time.monotonic()
-    handoff = not args.list and set(DEFAULT_PARTS).issubset(parts)
+    handoff = not args.list and not args.quick and set(DEFAULT_PARTS).issubset(parts)
     receipt = LOG_DIR / "report.json"
     if handoff:
         receipt.unlink(missing_ok=True)
@@ -1454,24 +1755,25 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     quiet = quiet_cores(args.cores, os.cpu_count() or 1, "linux" in parts)
     if not args.list:
         quiet = hold(quiet)
-    plan = plan_files(args.base, args.near_minutes, gates=args.list or args.whole or bool({"tests", "linux"} & set(parts)))
+    plan = plan_files(args.base, args.near_minutes, quick=args.quick,
+                      gates=args.list or args.whole or bool({"tests", "linux"} & set(parts)))
     every_browser = args.all_browsers
     browser = plan["browser"] if every_browser else plan["browser near"]
     import ci_shards
 
-    gates = plan["gates"] if args.gates_here else quick_gates(plan["gates"], ci_shards.load_table("unit"))
-    tests = sorted({*plan["near"], *gates})
+    # A quick run repeats what failed, not the whole scope of a handoff that did.
+    repeat = previous_failures(scope=not args.quick)
+    tests = sorted(repeat.union(plan["here"]))
     all_near = plan["near"] + plan["left"]
     selection = None
     if handoff or args.list or ("linux" in parts and not args.whole):
         selection = pr_plan(plan["changed"], scan={**plan, "near": all_near})
-    if handoff or args.list:
-        repeat = previous_failures()
-        tests = sorted(set(tests) | required_local(plan["changed"]) | repeat)
     if handoff:
         report = coverage_plan(plan, selection, tests)
         report.update(candidate=source, recheck=sorted(repeat), local_browser=browser if "browser" in parts else [])
         print(f"[prepush] {source['head']} against {source['base']}, tree {source['tree']}")
+        if uncommitted(source):
+            print("[prepush] uncommitted changes: this result cannot clear a push. Commit first to run once.")
         print(f"[prepush] {len(report['changed_tests'])} changed tests, {len(tests)} local unit files, "
               f"{len(report['ci_only'])} required unit files left to Tests. {ci_shards.describe(selection)}")
         LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -1484,11 +1786,14 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
             write_report(report, blocked_by="coverage" if report["unaccounted"] else "changelog")
             return 1
         print("[prepush] changelog passed")
+        report["notes"] = base_notes(args.base, source)
+        for note in report["notes"]:
+            print(f"[prepush] note: {note}")
     linux = None if args.whole or selection is None else selection["unit"]
     count = sized(parts, linux is None and "linux" in parts, available_gb(), quiet)
     count = {**count, "tests": args.processes or count["tests"], "browser": args.browsers or count["browser"]}
     print(f"[prepush] {len(plan['changed'])} files changed against {args.base}: {len(plan['near'])} test files near them, "
-          f"{len(plan['gates'])} source and register gates ({len(gates)} run here), {len(browser)} browser files; parts: {', '.join(parts)}", flush=True)
+          f"{len(plan['gates'])} source and register gates ({len(set(tests) & set(plan['gates']))} run here), {len(browser)} browser files; parts: {', '.join(parts)}", flush=True)
     if quiet.held or quiet.note:
         print(quiet.line() if quiet.held else f"[prepush] {quiet.note}", flush=True)
     print("[prepush] at a time: " + ", ".join(f"{p} {n}" for p, n in count.items() if p in parts), flush=True)
@@ -1497,9 +1802,12 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     if "linux" in parts:
         scope = "full suite" if linux is None else f"{len(linux)} PR unit files"
         print(f"[prepush] linux: {scope} on Docker Desktop")
+    if "tests" in parts:
+        for line in why(plan, selection, quick=args.quick, most=None if args.list else 8):
+            print(f"[prepush] {line}")
     deferred = sorted(set(plan["left"]) - set(tests))
     if deferred and "tests" in parts:
-        print(f"[prepush] tests: {len(deferred)} more files outside the handoff budget "
+        print(f"[prepush] tests: {len(deferred)} more near files left to CI "
               f"(--near-minutes {args.near_minutes:g}): {', '.join(deferred[:5])}...")
     for name in untracked_files():
         print(f"[prepush] git does not track {name}: the gates that read git do not see it (git add it)")
@@ -1534,10 +1842,16 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     scopes = {"tests": tests, "linux": linux, "browser": browser}
 
     def one(name: str) -> Part:
-        part = Part(name)
+        # A quick run may go on beside a handoff of the same checkout: it has
+        # its own logs, and neither leaves nor clears a mark of work to finish.
+        own = args.quick and name in QUICK_PARTS
+        part = Part(f"quick-{name}" if own else name)
         begun = time.monotonic()
         try:
-            start_check(part, scopes.get(name, []))
+            if own:
+                part.log.unlink(missing_ok=True)
+            else:
+                start_check(part, scopes.get(name, []))
             if empty.get(name):
                 part.ok, part.note = True, "nothing near the change"
             else:
@@ -1550,7 +1864,8 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
                     part.failures = "No isolated pass for " + ", ".join(missed)
         except Exception as exc:  # noqa: BLE001 - a part that breaks is a part that failed, said
             part.ok, part.failures = False, f"{type(exc).__name__}: {exc}"
-        finish_check(part, passed=part.ok)
+        if not own or not part.ok:
+            finish_check(part, passed=part.ok)
         part.seconds = time.monotonic() - begun
         print(f"[prepush] {name}: {'ok' if part.ok else 'FAILED'} in {part.seconds:.0f} s ({part.note or 'see below'})",
               flush=True)
@@ -1567,7 +1882,7 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
         report["parts"] = {p.name: {"ok": p.ok, "seconds": round(p.seconds, 2), "summary": p.note} for p in done}
         report["seconds"] = round(time.monotonic() - started, 2)
         try:
-            if candidate(args.base) != source:
+            if not same_candidate(candidate(args.base), source):
                 raise ValueError("candidate changed during verification")
         except (ValueError, RuntimeError, OSError) as exc:
             print(f"[prepush] handoff blocked: {exc}")

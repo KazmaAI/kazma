@@ -184,10 +184,10 @@ def test_the_change_is_the_commits_the_working_tree_and_what_git_does_not_track(
     monkeypatch.setattr(prepush, "REPO", repo)
     assert prepush.changed_files("HEAD~1") == ["committed.py", "edited.py", "new.py", "removed.py"]
     assert prepush.untracked_files() == ["new.py"]
-    assert prepush.pr_plan(prepush.changed_files("HEAD~1"))["reason"] == "deleted or renamed Python file"
+    assert prepush.pr_plan(prepush.changed_files("HEAD~1"))["reason"] == "deleted or renamed Python file: removed.py"
     (repo / "removed.py").write_text("x = 1\n")
     (repo / "kept.py").rename(repo / "renamed.py")
-    assert prepush.pr_plan(prepush.changed_files("HEAD"))["reason"] == "deleted or renamed Python file"
+    assert prepush.pr_plan(prepush.changed_files("HEAD"))["reason"] == "deleted or renamed Python file: kept.py"
 
 
 def test_the_changelog_gate_sees_uncommitted_edits_without_changing_the_index(tmp_path, monkeypatch):
@@ -324,9 +324,11 @@ def test_default_handoff_blocks_before_running_when_a_required_assignment_is_mis
     monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
     monkeypatch.setattr(prepush, "lower_priority", lambda: None)
     monkeypatch.setattr(fast_test, "read_schedule", lambda: None)
-    monkeypatch.setattr(prepush, "candidate", lambda base: dict(head="h", base="b", tree="t"))
+    monkeypatch.setattr(prepush, "candidate", lambda base: dict(head="h", base="b", start="b", index="t", tree="t"))
+    monkeypatch.setattr(prepush, "uncommitted", lambda source: False)
+    monkeypatch.setattr(prepush, "base_notes", lambda *args: pytest.fail("asked the network"))
     monkeypatch.setattr(prepush, "plan_files", lambda *args, **kw: {
-        "changed": [], "near": [], "left": [], "gates": [], "browser": [], "browser near": []})
+        "changed": [], "near": [], "left": [], "gates": [], "here": [], "named": {}, "browser": [], "browser near": []})
     monkeypatch.setattr(prepush, "pr_plan", lambda *args, **kw: {
         "unit": [], "e2e": [], "jobs": {}, "reason": "control"})
     monkeypatch.setattr(prepush, "check_changelog", lambda source: pytest.fail("uncovered test accepted"))
@@ -439,7 +441,12 @@ def test_linux_probes_only_desktop_even_when_the_live_engine_answers(monkeypatch
     (["python.exe", "scripts/fast_test.py"], True),
     (["C:/x/.venv/Scripts/python.exe", r"G:\repo\scripts\fast_test.py", "--chunks", "8"], True),
     (["python", "scripts/fast_test.py", "--shard", "1/6"], True),
-    (["python", "scripts/prepush.py"], False),
+    (["python", "scripts/prepush.py"], True),  # the handoff: half the suite, one at a time
+    (["python", "scripts/prepush.py", "--only", "tests"], True),
+    (["python", "scripts/prepush.py", "--quick"], False),
+    (["python", "scripts/prepush.py", "--only", "ruff,bandit,readme"], False),
+    (["python", "scripts/prepush.py", "--verify-report"], False),
+    (["python", "scripts/prepush.py", "--verify-push"], False),
     (["python", "scripts/fast_test.py", "--files-from", "near.txt"], False),
     (["python", "scripts/prepush.py", "--list"], False),
     (["python", "-m", "pytest", "tests/test_fast_test_runner.py"], False),
@@ -512,7 +519,8 @@ def test_linux_runs_the_exact_pr_units_even_beyond_the_handoff_budget(monkeypatc
     changed = ["docs/example.md"]
     near = ["tests/test_upgrade_drill.py", "tests/test_fresh_install_ready.py"]
     gates = ["tests/test_setup_downloads_verified.py"]
-    scan = {"near": near, "gates": gates, "browser": ci_shards.e2e_files(), "browser near": [], "unmatched": []}
+    scan = {"near": near, "gates": gates, "browser": ci_shards.e2e_files(), "browser near": [], "unmatched": [],
+            "named": {}}
     monkeypatch.setattr(prepush, "_scan", lambda *args, **kwargs: scan)
     monkeypatch.setattr(prepush, "changed_files", lambda base: changed)
     monkeypatch.setattr(prepush, "untracked_files", list)
@@ -544,8 +552,10 @@ def test_linux_runs_the_exact_pr_units_even_beyond_the_handoff_budget(monkeypatc
     assert set(near + gates) < set(expected)  # even all nearby files and gates miss mandatory tests
     check("--only", "linux")
     assert seen["linux"] == (expected, False)
-    check("--only", "tests,linux", "--gates-here")
-    assert seen["tests"] == sorted(near[:1] + gates)
+    check("--only", "tests,linux")
+    # Here, all of the pull request's plan but the near file the budget left, and
+    # the files CI's own early step names.
+    assert set(seen["tests"]) == (set(expected) - {near[1]}) | prepush.workflow_tests()["readme-metrics"]
     assert seen["linux"] == (expected, False)
     check("--only", "linux", "--whole")
     assert seen["linux"][1] is True
@@ -620,6 +630,9 @@ def test_source_gate_requires_a_repo_receiver(source):
 
 def test_plan_reuses_only_the_same_inputs_and_defers_heavy_scans(monkeypatch, tmp_path):
     repo = _repo(tmp_path)
+    ci = repo / ".github/workflows/ci.yml"
+    ci.parent.mkdir(parents=True)
+    ci.write_text("  readme-metrics:\n    run: pytest tests/test_early.py\n")
     monkeypatch.setattr(prepush, "REPO", repo)
     monkeypatch.setattr(prepush.wt_pytest, "temp_root", lambda: tmp_path)
     calls = []
@@ -641,36 +654,147 @@ def test_plan_reuses_only_the_same_inputs_and_defers_heavy_scans(monkeypatch, tm
     test.write_text("import new\n")
     prepush.plan_files("HEAD", 1)
     assert len(scans) == 4 and not calls
-    prepush.plan_files("HEAD", 1, gates=True)
+    assert "tests/test_early.py" in prepush.plan_files("HEAD", 1, gates=True)["here"]
     assert calls == ["source_gates", "register_gates"]
 
 
-def test_every_handoff_runs_the_quick_gates_and_the_debt_ratchet():
-    gates = ["tests/test_quick.py", "tests/test_slow.py", "tests/test_new.py", "tests/test_debt_ratchet.py"]
-    seconds = {"tests/test_quick.py": 3.0, "tests/test_slow.py": 3.1, "tests/test_debt_ratchet.py": 128.0}
-    assert prepush.quick_gates(gates, seconds) == [
-        "tests/test_debt_ratchet.py", "tests/test_quick.py"]
-    assert (prepush.REPO / "tests/test_debt_ratchet.py").is_file()
-
-
-def test_the_default_run_hands_the_quick_gates_to_the_tests_part(monkeypatch, tmp_path):
+def _planned(monkeypatch, tmp_path, changed, scan, seconds):
+    """plan_files over an invented scan and table; the real MANDATORY and ci.yml."""
     import ci_shards
 
+    monkeypatch.setattr(prepush, "_scan", lambda *args: {"near": [], "gates": [], "browser": [], "browser near": [],
+                                                         "unmatched": [], "named": {}, **scan})
+    monkeypatch.setattr(prepush, "changed_files", lambda base: changed)
+    monkeypatch.setattr(prepush.wt_pytest, "temp_root", lambda: tmp_path)
+    monkeypatch.setattr(ci_shards, "load_table", lambda kind: seconds)
+    return {quick: prepush.plan_files("HEAD", 1.5, gates=True, quick=quick) for quick in (False, True)}
+
+
+def test_the_handoff_runs_every_gate_measured_or_not_and_quick_only_the_short(monkeypatch, tmp_path):
+    """The gate that failed most pull requests measures 3.3 s, over the 3.0 the
+    handoff allowed, and one nobody had measured was left to CI whatever it took."""
+    short, slow, new, near, far = (f"tests/test_x{n}.py" for n in ("short", "slow", "new", "near", "far"))
+    seconds = {short: 3.0, slow: 3.3, near: 80.0, far: 80.0}
+    plans = _planned(monkeypatch, tmp_path, ["docs/a.md"], {"gates": [short, slow, new], "near": [near, far]}, seconds)
+    handoff, quick = plans[False], plans[True]
+    assert {short, slow, new, near} | prepush.MANDATORY <= set(handoff["here"])
+    assert handoff["left"] == [far]
+    # What CI's plan holds beside the near files is here, all of it.
+    assert prepush.always_run(handoff["gates"]) <= set(handoff["here"])
+    assert quick["here"] == [near, short] and quick["left"] == [far]
+
+
+def test_a_test_that_names_a_changed_file_is_not_left_to_the_budget(monkeypatch, tmp_path):
+    page = "kazma-ui/kazma_ui/static/js/chat.js"
+    slow = {f"tests/test_{n}.py": 80.0 for n in "abcd"}
+    names = list(slow)
+    plans = _planned(monkeypatch, tmp_path, [page], {"near": names, "named": {page: names[1:3]}}, slow)
+    assert set(names[:3]) <= set(plans[False]["here"]) and plans[False]["left"] == names[3:]
+    assert plans[True]["here"] == names[:1]  # control: the edit loop keeps its budget
+
+
+def test_named_by_is_the_files_own_name_not_an_import_of_it():
+    module, page = "kazma-core/kazma_core/memory/recall.py", "kazma-ui/kazma_ui/static/js/chat.js"
+    near = {"tests/test_text.py": 'SRC = ROOT / "memory" / "recall.py"', "tests/test_use.py": "from kazma_core.memory import recall",
+            "tests/test_page.py": 'JS / "chat.js"', "tests/test_other.py": '"unified_chat.js"',
+            "tests/test_pkg.py": '"kazma_core/__init__.py"'}
+    assert prepush.named_by([module, page, "kazma-core/kazma_core/__init__.py"], near) == {
+        module: ["tests/test_text.py"], page: ["tests/test_page.py"]}
+
+
+@pytest.mark.parametrize("text", [
+    'ROOT_DIR = Path(__file__).resolve().parents[1]\nT = ROOT_DIR / "templates"\ndef test_a():\n    list(T.rglob("*.html"))',
+    'UI = (\n    Path(__file__).parent\n    / "x"\n)\ndef test_a():\n    for p in sorted(UI.glob("*.js")): pass',
+    'HERE = Path(__file__)\ndef scan(root=HERE):\n    return list(root.rglob("*.py"))\ndef test_a():\n    scan()',
+    'R = Path(__file__).parent\ndef test_a():\n    for base in (R / "a", R / "b"):\n        list(base.rglob("*.py"))',
+    'from tests._sources import product\ndef test_a():\n    product()',
+    'from tests.test_owner import scan\ndef test_a():\n    scan()',
+    'from tests import _sources\ndef test_a():\n    _sources.product()',
+    'from tests._second import again\ndef test_a():\n    again()',
+])
+def test_a_test_that_walks_the_checkout_by_any_name_or_through_a_helper_is_a_gate(text):
+    assert prepush.walking_gates({"tests/test_a.py": text}, _HELPERS) == ["tests/test_a.py"]
+
+
+@pytest.mark.parametrize("text", [
+    'R = Path(__file__).parent\ndef test_a(tmp_path):\n    list(tmp_path.rglob("*.py"))',
+    'def test_a(tmp_path):\n    out = tmp_path / "x"\n    list(out.glob("*"))',
+    'R = Path(__file__).parent\ndef test_a():\n    (R / "one.py").read_text()',
+    'from tests._sources import quiet, ROOT\ndef test_a():\n    quiet()',  # a helper that walks, a function that does not
+    'from tests import _sources\ndef test_a():\n    _sources.quiet()',
+])
+def test_control_a_test_that_walks_its_own_folder_or_uses_a_quiet_helper_is_not(text):
+    assert prepush.walking_gates({"tests/test_a.py": text}, _HELPERS) == []
+
+
+_HELPERS = {
+    "tests/_sources.py": 'ROOT = Path(__file__).parents[1]\ndef _all():\n    return ROOT.rglob("*.py")\n'
+                         'def product():\n    return _all()\ndef quiet():\n    return 1\n',
+    "tests/_second.py": "from tests._sources import product\ndef again():\n    return product()\n",
+    "tests/test_owner.py": 'ROOT = Path(__file__).parents[1]\ndef scan():\n    return ROOT.glob("*.py")\n',
+}
+
+
+def test_the_gates_that_failed_pull_requests_are_found():
+    """Each failed a pull request's CI (100 runs to 2026-12-23) and was in no
+    plan's gates: they walk TEMPLATES or CSS_FILES, or call another module's scan."""
+    gates = set(prepush.plan_files("HEAD", 40, gates=True)["gates"])
+    assert {"tests/test_resizable_columns_gate.py", "tests/test_count_labels.py", "tests/test_memory_prefix_rule.py",
+            "tests/test_scripts_keep_their_translator.py", "tests/test_regex_sweep.py"} <= gates
+    # CI's README job runs these before any deep job starts; the handoff takes them from ci.yml.
+    assert "tests/test_activity_words.py" in prepush.workflow_tests()["readme-metrics"]
+
+
+def test_the_default_run_hands_the_plans_files_to_the_tests_part(monkeypatch, tmp_path):
     ran = []
 
     def tests(part, files, *_):
-        ran.append(files)
+        ran.append((part.name, files))
         part.ok = True
 
-    monkeypatch.setattr(ci_shards, "load_table", lambda kind: {"tests/test_b.py": 1.0})
-    assert _run_main(monkeypatch, tmp_path, tests=tests) == 0
-    # Control: a gate over the limit is left to CI.
-    monkeypatch.setattr(ci_shards, "load_table", lambda kind: {"tests/test_b.py": 60.0})
-    assert _run_main(monkeypatch, tmp_path, tests=tests) == 0
-    assert ran == [["tests/test_a.py", "tests/test_b.py"], ["tests/test_a.py"]]
+    assert _run_main(monkeypatch, tmp_path, tests=tests) == _run_main(monkeypatch, tmp_path, quick=True, tests=tests) == 0
+    assert ran == [("tests", ["tests/test_a.py", "tests/test_b.py"]), ("quick-tests", ["tests/test_a.py"])]
 
 
-def test_fast_defaults_never_touch_the_heavy_lock_or_process_table(monkeypatch):
+def test_a_quick_run_leaves_no_report_and_no_mark_but_its_failure_ends_a_passed_one(monkeypatch, tmp_path):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    receipt, mark = logs / "report.json", logs / "tests.pending.json"
+    result = [True]
+
+    def tests(part, *_):
+        part.ok = result[0]
+
+    def parts(name):
+        return lambda part, *_: setattr(part, "ok", True)
+
+    monkeypatch.setattr(prepush, "run_commands", parts("ruff"))
+    monkeypatch.setattr(prepush, "candidate", lambda base: pytest.fail("a quick run is no handoff"))
+    everything = {"tests": tests, "commands": parts("commands")}
+    assert _run_main(monkeypatch, tmp_path, quick=True, chosen=["tests", "ruff", "bandit", "readme"], **everything) == 0
+    assert not receipt.exists() and not mark.exists()
+    # Beside a handoff: its mark and its report stay.
+    receipt.write_text("{}")
+    mark.write_text(json.dumps(["tests/test_z.py"]))
+    assert _run_main(monkeypatch, tmp_path, quick=True, chosen=["tests", "ruff"], **everything) == 0
+    assert receipt.exists() and mark.exists()
+    result[0] = False
+    assert _run_main(monkeypatch, tmp_path, quick=True, chosen=["tests", "ruff"], **everything) == 1
+    assert not receipt.exists() and mark.exists()
+
+
+def test_a_quick_run_repeats_what_failed_not_the_whole_of_a_failed_handoff(monkeypatch, tmp_path):
+    import ci_shards
+
+    monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(ci_shards, "unit_files", lambda: ["tests/test_a.py", "tests/test_b.py"])
+    (tmp_path / "tests.pending.json").write_text(json.dumps(["tests/test_a.py", "tests/test_b.py"]))
+    (tmp_path / "tests.log").write_text("  FAILED tests/test_a.py::test_a\n")
+    assert prepush.previous_failures() == {"tests/test_a.py", "tests/test_b.py"}
+    assert prepush.previous_failures(scope=False) == {"tests/test_a.py"}
+
+
+def test_a_quick_run_never_touches_the_heavy_lock_or_process_table_and_a_handoff_does(monkeypatch):
     seen = []
     monkeypatch.setattr(prepush, "find_python", lambda: Path(sys.executable))
     monkeypatch.setattr(prepush, "prepare_environment", lambda python: None)
@@ -678,16 +802,245 @@ def test_fast_defaults_never_touch_the_heavy_lock_or_process_table(monkeypatch):
     monkeypatch.setattr(prepush, "run_parts", lambda args, parts: seen.append((parts, args.near_minutes)) or 0)
     monkeypatch.setattr(prepush, "lock_path", lambda: pytest.fail("fast run touched the lock"))
     monkeypatch.setattr(prepush, "other_runs", lambda **kw: pytest.fail("fast run inspected processes"))
-    assert prepush.main(["--commit"]) == prepush.main([]) == 0
-    assert prepush.main(["--near-minutes", "5"]) == 0
-    assert seen == [(["tests", "ruff"], 1.5)] * 2 + [(["tests", "ruff"], 5)]
+    assert prepush.main(["--quick"]) == prepush.main(["--quick", "--near-minutes", "0.5"]) == 0
+    assert prepush.main(["--only", "ruff"]) == prepush.main(["--list"]) == 0
+    assert seen == [(["tests", "ruff"], 1.5), (["tests", "ruff"], 0.5), (["ruff"], 1.5),
+                    (["tests", "ruff", "bandit", "readme"], 1.5)]
     locks = []
     monkeypatch.setattr(prepush, "only_one", lambda required: contextlib.nullcontext(locks.append(required) or True))
     monkeypatch.setattr(prepush, "other_runs", lambda required: ["occupied"] if required else [])
-    for args in (["--whole"], ["--only", "linux"], ["--all-browsers"], ["--near-minutes=5.01"]):
-        assert prepush.main(args) == 2
-        assert prepush.is_whole_run(["python", "prepush.py", *args])
-    assert locks == [True] * 4
+    heavy = ([], ["--commit"], ["--only", "tests"], ["--whole"], ["--only", "linux"], ["--all-browsers"],
+             ["--quick", "--near-minutes=5.01"])
+    for args in heavy:
+        assert prepush.main(args) == 2, args
+        assert prepush.is_whole_run(["python", "prepush.py", *args]), args
+    assert locks == [True] * len(heavy)
+    # A handoff with less than its budget would be another handoff under the same name.
+    with pytest.raises(SystemExit, match="--quick"):
+        prepush.main(["--near-minutes", "1"])
+
+
+def test_the_budget_of_the_tests_part_grows_with_what_it_runs(monkeypatch):
+    import ci_shards
+
+    monkeypatch.setattr(ci_shards, "load_table", lambda kind: {"a": 9000.0, "b": 1.0, "c": 1.0})
+    assert prepush.tests_timeout(["b"], 8) == prepush.TESTS_TIMEOUT
+    assert prepush.tests_timeout(["a"], 2) == 13500  # two processes, little free memory: no kill at an hour
+
+
+# ── a changed file nobody names, and why a check was added ───────────────
+
+@pytest.mark.parametrize("name", [
+    "kazma-ui/kazma_ui/i18n/new_words.json", "kazma-core/kazma_core/prompts/system.md", "kazma-core/kazma_core/prompts/a.txt",
+    "kazma-core/kazma_core/db/schema.sql", "kazma-skills/kazma_skills/native/planted/skill_manifest.yaml",
+    "kazma-core/kazma_core/agent_skills/bundled/planted/SKILL.md", "kazma-core/kazma_core/added.py",
+])
+def test_a_product_file_no_test_names_runs_everything_whatever_its_kind(name):
+    unmatched = prepush.unmatched_files([name], [name], ["tests"])
+    assert unmatched == [name]
+    plan = prepush.pr_plan([], scan=_empty_scan(unmatched))
+    assert plan["unit"] is plan["e2e"] is None and name in plan["reason"]
+
+
+@pytest.mark.parametrize("name,every_browser", [
+    ("kazma-ui/kazma_ui/static/css/added.css", True),
+    ("kazma-ui/kazma_ui/static/fonts/added.woff2", True),
+    ("kazma-tui/README.md", False),
+    ("kazma-ui/kazma_ui/static/vendor/x/LICENSE", False),
+    ("kazma-core/kazma_core/documents/assets/fonts/OFL.txt", False),
+    ("docs/docs/guide/added.md", False),
+    ("changelog.d/added.md", False),
+    ("examples/data.json", False),
+])
+def test_control_words_and_pages_do_not_run_every_unit_test(name, every_browser):
+    plan = prepush.pr_plan([], scan=_empty_scan(prepush.unmatched_files([name], [name], ["tests"])))
+    assert plan["unit"] and (plan["e2e"] is None) is every_browser
+
+
+def test_a_served_file_some_unit_test_names_needs_no_browser_but_a_page_does():
+    icon, page = "kazma-ui/kazma_ui/static/img/icon.png", "kazma-ui/kazma_ui/templates/page.html"
+    assert prepush.unmatched_files([], [icon, page], ["tests"]) == [page]
+
+
+def test_the_scan_finds_a_planted_catalog_that_nothing_names(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    monkeypatch.setattr(prepush, "REPO", repo)
+    test = repo / "tests/test_x.py"
+    test.parent.mkdir()
+    test.write_text('WORDS = "kazma_ui/i18n/named.json"\n')
+    named, alone = ("kazma-ui/kazma_ui/i18n/named.json", "kazma-ui/kazma_ui/i18n/alone.json")
+    scan = prepush._scan(["tests"], [named, alone, "kazma-ui/README.md"], False)
+    assert scan["near"] == ["tests/test_x.py"] and scan["named"] == {named: ["tests/test_x.py"]}
+    assert scan["unmatched"] == [alone]
+
+
+def _empty_scan(unmatched):
+    import ci_shards
+
+    return {"near": [], "gates": [], "browser": ci_shards.e2e_files(), "browser near": [], "unmatched": unmatched, "named": {}}
+
+
+def test_a_submitter_is_told_which_change_added_which_check():
+    changed = ["scripts/ci_shards.py", "scripts/wt_pytest.py", "docs/agents/x.md", "kazma-ui/kazma_ui/static/js/chat.js"]
+    plan = {"changed": changed, "gates": ["tests/test_gate.py"],
+            "named": {changed[3]: ["tests/test_gate.py", *(f"tests/test_{n}.py" for n in "abcd")],
+                      "docs/agents/x.md": ["tests/test_gate.py"]}}
+    selection = {"unit": None, "e2e": None, "reason": "shared test helper: tests/_x.py"}
+    lines = prepush.why(plan, selection)
+    assert lines == [
+        "scripts/ci_shards.py (and 1 more) changed -> tests/test_install_edits_refused.py, tests/test_script_stream_errors_gate.py",
+        "docs/agents/x.md changed -> tests/test_agents_md_names.py, tests/test_agents_md_split.py",
+        "kazma-ui/kazma_ui/static/js/chat.js changed -> 4 tests that name it: tests/test_a.py, tests/test_b.py, tests/test_c.py...",
+        "CI runs every test -> shared test helper: tests/_x.py"]
+    assert "tests/test_d.py" in prepush.why(plan, selection, most=None)[2]
+    assert prepush.why(plan, selection, most=1)[1] == "2 more rules (--list says them all)"
+    assert not any("name it" in line for line in prepush.why(plan, None, quick=True))
+    assert prepush.why({"changed": ["docs/a.md"], "gates": [], "named": {}}, {"unit": [], "e2e": []}) == []
+
+
+def test_every_path_rule_names_tests_that_exist():
+    for _rule, tests in prepush.PATH_RULES:
+        assert all((REPO / name).is_file() for name in tests), tests
+
+
+# ── the push ─────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def pushed(tmp_path, monkeypatch):
+    """A clone whose ``feature`` is one commit past its ``origin/main``, and a
+    way to leave the report a handoff would."""
+    origin = tmp_path / "origin.git"
+    repo = _repo(tmp_path)
+    monkeypatch.setattr(prepush, "REPO", repo)
+    monkeypatch.setattr(prepush, "LOG_DIR", repo / ".pytest-tmp" / "prepush")
+    for name in ("PRE_COMMIT_REMOTE_BRANCH", "PRE_COMMIT_LOCAL_BRANCH", "PRE_COMMIT_TO_REF"):
+        monkeypatch.delenv(name, raising=False)
+
+    def git(*args, cwd=repo):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *args], cwd=cwd, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q", "--bare", str(origin))
+    (repo / ".gitignore").write_text("secret.env\n.pytest-tmp/\n")
+    git("add", "-A")
+    git("commit", "-qm", "three")
+    git("remote", "add", "origin", str(origin))
+    git("push", "-q", "origin", "main")
+    git("checkout", "-qb", "feature")
+    (repo / "kept.py").write_text("x = 3\n")
+    git("commit", "-qam", "feature")
+
+    def report(folder=None, **change):
+        body = {"candidate": prepush.candidate("origin/main"), "result": "ready for CI", "unaccounted": [],
+                "parts": {name: {"ok": True} for name in prepush.DEFAULT_PARTS}, **change}
+        folder = folder or prepush.LOG_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "report.json").write_text(json.dumps(body))
+    return git, repo, report
+
+
+def test_a_push_needs_a_passing_report_of_that_very_commit(pushed, monkeypatch, capsys):
+    git, repo, report = pushed
+
+    def push(said=""):
+        code = prepush.verify_push("origin/main")
+        out = capsys.readouterr().out
+        assert (code == 1) == bool(said) and said in out and out.count("\n") == code, out
+        assert not said or "Run python scripts/prepush.py" in out
+
+    monkeypatch.setenv("PRE_COMMIT_REMOTE_BRANCH", "refs/heads/feature")
+    monkeypatch.setenv("PRE_COMMIT_TO_REF", git("rev-parse", "HEAD"))
+    push("no handoff has passed")
+    report(result="failed")
+    push("did not pass")
+    report(parts={"tests": {"ok": True}, "ruff": {"ok": True}})
+    push("no report this version can read")  # an older handoff, without bandit and the README checks
+    report()
+    push()
+    # Edits after the commit was tested are not pushed, and do not matter.
+    (repo / "kept.py").write_text("x = 4\n")
+    push()
+    mark = prepush.LOG_DIR / "browser.pending.json"
+    mark.write_text("[]")
+    push("failed or was interrupted")
+    mark.unlink()
+    git("commit", "-qam", "later")
+    push()  # the hook gives the commit pushed, wherever HEAD is
+    monkeypatch.setenv("PRE_COMMIT_TO_REF", git("rev-parse", "HEAD"))
+    push("the last handoff tested")
+    (repo / "kept.py").write_text("x = 5\n")
+    report()
+    push("changes that are not in the commit")
+
+
+def test_a_tag_and_a_commit_the_base_has_are_not_refused(pushed, monkeypatch):
+    git, _repo_, _report = pushed
+    monkeypatch.setenv("PRE_COMMIT_TO_REF", git("rev-parse", "HEAD"))
+    monkeypatch.setenv("PRE_COMMIT_REMOTE_BRANCH", "refs/tags/v1")
+    assert prepush.verify_push("origin/main") == 0
+    monkeypatch.setenv("PRE_COMMIT_REMOTE_BRANCH", "refs/heads/v1")
+    assert prepush.verify_push("origin/main") == 1  # control: the same commit as a branch
+    monkeypatch.setenv("PRE_COMMIT_TO_REF", git("rev-parse", "origin/main"))
+    assert prepush.verify_push("origin/main") == 0
+
+
+def test_main_moving_keeps_a_report_and_another_base_does_not(pushed, monkeypatch):
+    """Every worktree shares origin/main: bound to its commit, one agent's fetch
+    ended every other's result, though the change and its tests were the same."""
+    git, repo, report = pushed
+    monkeypatch.setenv("PRE_COMMIT_TO_REF", git("rev-parse", "HEAD"))
+    report()
+    before = prepush.candidate("origin/main")
+    moved = git("commit-tree", "origin/main^{tree}", "-p", "origin/main", "-m", "someone else's")
+    git("update-ref", "refs/remotes/origin/main", moved)
+    after = prepush.candidate("origin/main")
+    assert before["base"] != after["base"] and prepush.same_candidate(before, after)
+    assert prepush.verify_push("origin/main") == prepush.verify_report("origin/main") == 0
+    report(candidate=prepush.candidate("HEAD"))
+    assert prepush.verify_push("origin/main") == prepush.verify_report("origin/main") == 1
+    (repo / "kept.py").write_text("x = 9\n")
+    assert not prepush.same_candidate(before, prepush.candidate("origin/main"))
+
+
+def test_a_report_of_another_worktree_of_the_clone_counts(pushed, monkeypatch, tmp_path):
+    git, repo, report = pushed
+    other = tmp_path / "other"
+    git("worktree", "add", "-q", "--detach", str(other), "HEAD")
+    monkeypatch.setenv("PRE_COMMIT_TO_REF", git("rev-parse", "HEAD"))
+    assert prepush.verify_push("origin/main") == 1
+    report(folder=other / ".pytest-tmp" / "prepush")
+    assert prepush.verify_push("origin/main") == 0
+    assert prepush.verify_report("origin/main") == 1  # that is this checkout's own
+
+
+def test_the_handoff_says_what_ci_will_test_that_it_did_not(pushed, tmp_path):
+    git, repo, _report = pushed
+    source = prepush.candidate("origin/main")
+    assert prepush.base_notes("origin/main", source) == []
+    other = tmp_path / "other"
+    git("worktree", "add", "-q", "--detach", str(other), "origin/main")
+    (other / "kept.py").write_text("x = 8\n")
+    git("commit", "-qam", "theirs", cwd=other)
+    git("push", "-q", str(tmp_path / "origin.git"), "HEAD:main", cwd=other)  # by path: origin/main here stays
+    assert prepush.base_notes("origin/main", source) == ["origin/main here is not origin's newest; git fetch origin"]
+    git("fetch", "-q", "origin")
+    behind, conflict = prepush.base_notes("origin/main", prepush.candidate("origin/main"))
+    assert "1 commits this branch lacks" in behind and "conflicts" in conflict
+    git("remote", "set-url", "origin", str(tmp_path / "gone"))
+    assert any("could not ask" in note for note in prepush.base_notes("origin/main", source))
+
+
+def test_the_push_hook_is_installed_with_the_commit_hooks_and_runs_alone_at_push():
+    import yaml
+
+    config = yaml.safe_load((REPO / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    assert config["default_install_hook_types"] == ["pre-commit", "pre-push"]
+    assert config["default_stages"] == ["pre-commit"]  # else every commit hook runs again at each push
+    hooks = {hook["id"]: hook for repo in config["repos"] for hook in repo["hooks"]}
+    at_push = {name for name, hook in hooks.items() if "pre-push" in hook.get("stages", config["default_stages"])}
+    assert at_push == {"handoff-passed"}
+    hook = hooks["handoff-passed"]
+    assert hook["entry"] == "python scripts/prepush.py --verify-push" and hook["always_run"] and not hook["pass_filenames"]
 
 
 def test_each_worker_owns_the_temp_paths_and_imports_this_tree(tmp_path, monkeypatch):
@@ -717,7 +1070,8 @@ def test_each_worker_owns_the_temp_paths_and_imports_this_tree(tmp_path, monkeyp
 # ── a part that fails is said ────────────────────────────────────────────
 
 def test_parts_are_chosen_by_name():
-    assert prepush.choose_parts(None, None) == ["tests", "ruff"]
+    assert prepush.choose_parts(None, None) == ["tests", "ruff", "bandit", "readme"]
+    assert prepush.choose_parts(None, None, quick=True) == ["tests", "ruff"]
     assert prepush.choose_parts("linux,tests", None) == ["tests", "linux"]
     assert "browser" not in prepush.choose_parts(None, "browser")
     with pytest.raises(SystemExit):
@@ -735,7 +1089,8 @@ def test_the_failing_tests_and_their_tracebacks_are_what_is_said():
 
 def _run_main(monkeypatch, tmp_path, *, cores: int | None = None, schedule: dict | None = None,
               held: list[int] | None = None, changed: tuple[str, ...] = ("kazma-ui/kazma_ui/a.py",),
-              near: bool = False, all_browsers: bool = False, **parts) -> int:
+              near: bool = False, all_browsers: bool = False, quick: bool = False,
+              chosen: list[str] | None = None, **parts) -> int:
     """run_parts with the plan and the parts stubbed. The machine's setting
     is *schedule* (never the real ``.kazma``), and a hold is noted in *held*,
     never made: the test process keeps its cores. The change is *changed*:
@@ -746,8 +1101,9 @@ def _run_main(monkeypatch, tmp_path, *, cores: int | None = None, schedule: dict
     monkeypatch.setattr(fast_test, "limit_to_cores", lambda n: (held if held is not None else []).append(n) or True)
     monkeypatch.setattr(prepush, "LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(prepush, "lower_priority", lambda: None)
-    monkeypatch.setattr(prepush, "plan_files", lambda base, minutes, *, gates: {
-        "changed": list(changed), "near": ["tests/test_a.py"], "left": [], "gates": ["tests/test_b.py"],
+    monkeypatch.setattr(prepush, "plan_files", lambda base, minutes, *, gates, quick: {
+        "changed": list(changed), "near": ["tests/test_a.py"], "left": [], "gates": ["tests/test_b.py"], "named": {},
+        "here": ["tests/test_a.py", *([] if quick else ["tests/test_b.py"])],
         "browser": ["tests/e2e/test_c.py", "tests/e2e/test_d.py"], "browser near": ["tests/e2e/test_d.py"]})
     # These invented paths model a small run. The real planner treats a missing module as a deletion.
     monkeypatch.setattr(prepush, "pr_plan", lambda changed, *, scan: {"unit": ["tests/test_a.py", "tests/test_b.py"]})
@@ -757,8 +1113,8 @@ def _run_main(monkeypatch, tmp_path, *, cores: int | None = None, schedule: dict
     import argparse
 
     args = argparse.Namespace(base="x", near=near, all_browsers=all_browsers, commit=False, near_minutes=1.0,
-                              whole=False, gates_here=False, list=False, processes=None, browsers=None, cores=cores)
-    return prepush.run_parts(args, [p for p in prepush.PARTS if p in parts])
+                              whole=False, quick=quick, list=False, processes=None, browsers=None, cores=cores)
+    return prepush.run_parts(args, chosen or [p for p in prepush.PARTS if p in parts])
 
 
 def test_one_failed_part_fails_the_run_and_only_it_is_told(monkeypatch, tmp_path, capsys):
@@ -1205,9 +1561,9 @@ def test_local_preview_passes_every_match_to_the_ci_planner(monkeypatch, capsys)
     monkeypatch.setattr(prepush, "untracked_files", list)
     seen = []
 
-    def near(base, minutes, *, gates):
-        assert gates
-        return {"changed": ["docs/change.md"], "near": ["first"], "left": ["second"],
+    def near(base, minutes, *, gates, quick):
+        assert gates and not quick
+        return {"changed": ["docs/change.md"], "near": ["first"], "left": ["second"], "here": ["first", "guard"], "named": {},
                 "gates": ["guard"], "browser near": [], "browser": []}
 
     def preview(changed, *, scan):
