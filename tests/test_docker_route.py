@@ -199,13 +199,16 @@ def test_control_a_module_with_its_own_lookup_is_found():
 # ── a docker exec is recognised by its route, never by argv[0] (review H1) ──
 
 
-def test_a_dump_through_the_wsl_route_connects_inside_the_container():
+def test_a_dump_through_the_wsl_route_connects_inside_the_container(monkeypatch):
     from kazma_core.migration import pg_bridge
 
+    # That the container runs this server: tests/test_pg_tools_container.py.
+    monkeypatch.setattr(pg_bridge, "_prove_same_server", lambda *_a: None)
+    dsn = "postgresql://u:pw@127.0.0.1:55433/d"
     parts = pg_bridge._DsnParts(host="127.0.0.1", port="55433", user="u", password="pw", dbname="d")
-    inside = pg_bridge._docker_adjusted_parts([*PREFIX, "exec", "-i", "kazma-db", "pg_dump"], parts)
+    inside = pg_bridge._docker_adjusted_parts([*PREFIX, "exec", "-i", "kazma-db", "pg_dump"], parts, dsn)
     assert (inside.host, inside.port) == ("localhost", "5432")
-    host = pg_bridge._docker_adjusted_parts([r"C:\Program Files\PostgreSQL\18\bin\pg_dump.exe"], parts)
+    host = pg_bridge._docker_adjusted_parts([r"C:\Program Files\PostgreSQL\18\bin\pg_dump.exe"], parts, dsn)
     assert (host.host, host.port) == ("127.0.0.1", "55433"), "control: a host pg_dump keeps the DSN's address"
 
 

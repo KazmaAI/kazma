@@ -10,10 +10,16 @@ Design — discover the binary, don't assume an install:
       ``kazma setup postgres`` installed (its record's ``bin_dir``);
   (2) ``docker exec ${KAZMA_DB_CONTAINER:-kazma-db} <bin>`` — the robust
       default for the common Docker-based deployment, where the host has
-      no local pg client tools but the DB container always does;
+      no local pg client tools but the DB container always does.
+      ``KAZMA_DB_CONTAINER=-`` names none: Docker is never asked;
   (3) raise ``PgToolNotFound`` with a clear install hint if neither works.
 - The DSN (``KAZMA_DATABASE_URL``) is parsed for connection params so the
   dump/restore connect to the same DB the app uses — no separate config.
+- A tool in a container reaches only that container's server, whatever the
+  DSN says. So a container's tool is used only when its server is shown to be
+  the DSN's (:func:`_prove_same_server`): on a host with two installs, or
+  with the database elsewhere, ``kazma-db`` may be another install's, and a
+  restore drops what it replaces.
 
 Output format: custom (``-Fc``), the only format ``pg_restore`` reads.
 ~7× smaller than plain text and handles ``bytea`` blobs natively (the
@@ -68,6 +74,15 @@ class PgBridgeError(RuntimeError):
 
 # Discovery, connection parsing, file I/O and the PostgreSQL utility itself.
 PG_TOOL_ERRORS = (PgToolNotFound, PgBridgeError, OSError, ValueError, subprocess.SubprocessError)
+
+
+#: How long a restore waits for a store that is making its schema in the target.
+_SCHEMA_LOCK_WAIT_MS = 60_000
+
+
+#: ``KAZMA_DB_CONTAINER`` set to this names no container (no container can
+#: have the name): the tools of this machine only. A test run is given it.
+NO_CONTAINER = "-"
 
 
 @dataclass
@@ -150,6 +165,9 @@ def _resolve_tool(tool: str) -> Sequence[str]:
     # (2) Docker container (the common Kazma deployment shape: the DB runs
     # in a container that HAS the client tools, even when the host doesn't).
     container = os.environ.get("KAZMA_DB_CONTAINER", "").strip() or "kazma-db"
+    if container == NO_CONTAINER:
+        raise PgToolNotFound(f"'{tool}' not found on PATH, and KAZMA_DB_CONTAINER={NO_CONTAINER} lets Kazma use no "
+                             "container's. Install PostgreSQL client tools, or name the database's container there.")
     # Not shutil.which("docker"): a Docker Desktop update dropped the CLI from
     # PATH on 2026-09-25 and every pg dump after it failed while docker and the
     # container were fine. docker_command() (the one route: Kazma's engine
@@ -237,7 +255,7 @@ def dump_database(
         out_path.unlink()
     parts = _parse_dsn(dsn)
     dump_cmd = resolve_pg_dump()
-    conn_parts = _docker_adjusted_parts(dump_cmd, parts)
+    conn_parts = _docker_adjusted_parts(dump_cmd, parts, dsn)
     cmd = list(dump_cmd) + [
         "--no-owner",
         "--no-privileges",
@@ -290,18 +308,21 @@ def _create_kazma_functions(dsn: str) -> None:
     ``pg_dump -t`` carries a table's triggers but not the functions they call
     (``db/pg_backup.KAZMA_PG_FUNCTIONS``), so a restore into a fresh database
     could not recreate the trigger. ``CREATE OR REPLACE`` makes this a no-op on
-    a database that has them.
+    a database that has them. Under the schema lock: a store or a pass of
+    ``row_security`` that starts on the target makes the same ones.
     """
     from kazma_core.db.pg_backup import KAZMA_PG_FUNCTIONS
+    from kazma_core.db.pg_schema import take_schema_lock
 
     try:
         import psycopg
     except ImportError as exc:
         raise PgBridgeError("psycopg is required to restore Kazma's trigger functions") from exc
     try:
-        with psycopg.connect(dsn, autocommit=True, connect_timeout=10) as conn:
+        with psycopg.connect(dsn, connect_timeout=10) as conn, conn.cursor() as cur:
+            take_schema_lock(cur, wait_ms=_SCHEMA_LOCK_WAIT_MS)
             for ddl in KAZMA_PG_FUNCTIONS.values():
-                conn.execute(ddl)
+                cur.execute(ddl)
     except psycopg.Error as exc:
         raise PgBridgeError(f"could not create Kazma's trigger functions in the target ({type(exc).__name__})") from exc
 
@@ -332,7 +353,7 @@ def restore_database(
     parts = _parse_dsn(dsn)
     _create_kazma_functions(dsn)
     restore_cmd = resolve_pg_restore()
-    conn_parts = _docker_adjusted_parts(restore_cmd, parts)
+    conn_parts = _docker_adjusted_parts(restore_cmd, parts, dsn)
     # Keep the destructive option together with its atomicity guarantees.
     restore_flags = (["--clean", "--if-exists", "--single-transaction", "--exit-on-error"] if clean
                      else ["--single-transaction", "--exit-on-error"])
@@ -412,7 +433,38 @@ def _libpq_env(parts: _DsnParts) -> dict[str, str]:
     return env
 
 
-def _docker_adjusted_parts(tool_cmd: Sequence[str], parts: _DsnParts) -> _DsnParts:
+def _prove_same_server(tool_cmd: Sequence[str], inside: _DsnParts, dsn: str) -> None:
+    """Refuse a container whose server is not the one *dsn* names.
+
+    Until 2026-12-23 nothing asked. With no client tools on the machine, a
+    dump took the container's database and a restore cleaned and reloaded it,
+    whichever server ``KAZMA_DATABASE_URL`` named; the official image trusts
+    a sign-in from inside, so a different password did not stop it."""
+    from kazma_core.db.availability import same_server_now
+
+    try:
+        import psycopg
+    except ImportError as exc:
+        raise PgBridgeError("psycopg is required to use a container's PostgreSQL tools") from exc
+
+    container = str(tool_cmd[-2])
+
+    def ask(sql: str) -> str:
+        cmd = _with_docker_pgpassword([*tool_cmd[:-1], "psql", "-XAt", "-U", inside.user, "-h", inside.host,
+                                       "-p", inside.port, "-d", inside.dbname, "-c", sql], inside)
+        done = _run_bounded(cmd, what="psql", env=carry_env(cmd, _libpq_env(inside)), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+        return done.stdout.decode(errors="replace") if done.returncode == 0 else ""
+
+    try:
+        same = same_server_now(dsn, ask)
+    except psycopg.Error as exc:
+        raise PgBridgeError(f"the database did not answer ({type(exc).__name__})") from exc
+    if not same:
+        raise PgBridgeError(operator_message("settings.restore.other_container", container=container))
+
+
+def _docker_adjusted_parts(tool_cmd: Sequence[str], parts: _DsnParts, dsn: str) -> _DsnParts:
     """Return connection params adjusted for whether the tool runs in Docker.
 
     When pg_dump/pg_restore are invoked via ``docker exec``, the process runs
@@ -425,18 +477,23 @@ def _docker_adjusted_parts(tool_cmd: Sequence[str], parts: _DsnParts) -> _DsnPar
 
     Override the internal port with ``KAZMA_DB_INTERNAL_PORT`` if your
     container listens elsewhere.
+
+    The only place the container's own address is given out, so the one that
+    first proves the container runs *dsn*'s server.
     """
     from kazma_core.docker_cli import is_docker_exec
 
     if is_docker_exec(tool_cmd):
         internal_port = os.environ.get("KAZMA_DB_INTERNAL_PORT", "5432").strip() or "5432"
-        return _DsnParts(
+        inside = _DsnParts(
             host="localhost",
             port=internal_port,
             user=parts.user,
             password=parts.password,
             dbname=parts.dbname,
         )
+        _prove_same_server(tool_cmd, inside, dsn)
+        return inside
     return parts
 
 
