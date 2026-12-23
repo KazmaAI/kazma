@@ -298,8 +298,10 @@ def test_one_that_is_on_and_unusable_is_never_off(team, monkeypatch) -> None:
 
 
 def _clock(monkeypatch) -> dict[str, float]:
-    """The reads' clock, standing still but for what the test moves it by."""
-    start, moved = time.monotonic(), {"by": 0.0}
+    """The reads' clock, standing still but for what the test moves it by. From
+    a whole second: a sum of fractions fell a hair short of the product's
+    limit on one start in twenty, and the read that was due was not begun."""
+    start, moved = float(int(time.monotonic())), {"by": 0.0}
     stand_in = SimpleNamespace(monotonic=lambda: start + moved["by"], time=time.time)
     monkeypatch.setattr(access, "time", stand_in)
     return moved
