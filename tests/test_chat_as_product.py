@@ -141,8 +141,8 @@ def test_transcript_wider_measure_small_side_margins() -> None:
     assert "clamp(64px, 12vw, 180px)" not in css
 
 
-def test_sidebar_shows_every_destination_grouped() -> None:
-    """Chat and Workspace lead; the others are visible under headings.
+def test_the_sidebar_hides_nothing_behind_a_disclosure() -> None:
+    """No disclosure and no inline display style in the menu.
 
     This asserted the opposite until 2026-09-14: four links plus a
     `<details class="nav-more">` holding twelve. Two thirds of the product
@@ -154,20 +154,12 @@ def test_sidebar_shows_every_destination_grouped() -> None:
     `<details>` node beat the UA's closed-details hiding — a rule about how
     fragile display toggling in this nav is, which outlives the disclosure.
     """
-    from kazma_ui.nav_menu import GROUPS
-
-    from tests._sidebar_markup import nav_chunk, rendered_sidebar
-
     html = _SIDEBAR.read_text(encoding="utf-8")
     source = html.split("<nav")[1].split("</nav>")[0]
     assert "<details" not in source, "a disclosure is back in the nav"
     assert 'style="display:' not in source
-    # Every destination, each under a heading: drawn from the one catalog
-    # (kazma_ui/nav_menu.py) since 2026-12-04.
-    assert GROUPS[0].title_key == "nav.primary"
-    nav = nav_chunk(rendered_sidebar())
-    assert nav.count('class="nav-link ') == 17  # Activity (Spaces S2-09), Council; Settings is a tab
-    assert nav.count('class="nav-section-title"') >= 5
+    # That each destination is drawn, under its heading:
+    # tests/test_sidebar_shows_every_destination.py.
 
 
 def test_reduced_motion_and_tap_target() -> None:

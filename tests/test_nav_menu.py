@@ -22,6 +22,7 @@ item the check must report).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import re
 from pathlib import Path
@@ -31,7 +32,9 @@ import pytest
 from kazma_core.config_store import get_config_store
 from kazma_core.settings_validation import SettingRejected, validate_setting
 from kazma_ui import nav_menu
-from kazma_ui.nav_menu import GROUPS, ITEMS, NAV_MENU_KEY, LayoutRejected, NavItem, _normalize_layout
+from kazma_ui.nav_menu import GROUPS, ITEMS, NAV_MENU_KEY, LayoutRejected, NavGroup, NavItem, _normalize_layout
+
+from tests._menu_order import MENU
 
 REPO = Path(__file__).resolve().parents[1]
 SIDEBAR = REPO / "kazma-ui" / "kazma_ui" / "templates" / "components" / "sidebar.html"
@@ -176,6 +179,54 @@ def test_the_default_menu_is_the_catalog_in_order() -> None:
     assert all(group["name"] is None for group in drawn)
 
 
+def _menu_changes(groups: tuple[NavGroup, ...], items: tuple[NavItem, ...]) -> list[str]:
+    """How the catalog differs from the menu the owner asked for, in words."""
+    menu = {group.id: tuple(item.id for item in items if item.group == group.id) for group in groups}
+    wanted = {item: group for group, ids in MENU.items() for item in ids}
+    held = {item.id: item.group for item in items}
+    changes = [f"{item} is gone (it was in {group})" for item, group in wanted.items() if item not in held]
+    changes += [f"{item} is new, in {group}" for item, group in held.items() if item not in wanted]
+    changes += [f"{item} moved from {wanted[item]} to {group}" for item, group in held.items()
+                if wanted.get(item, group) != group]
+    pages = {item: page for ids in MENU.values() for item, page in ids.items()}
+    changes += [f"{item.id} opens {item.href}, not {pages[item.id]}" for item in items
+                if pages.get(item.id, item.href) != item.href]
+    if tuple(menu) != tuple(MENU):
+        changes.append(f"the groups are {list(menu)}, not {list(MENU)}")
+    if not changes:
+        changes += [f"the order in {group} is {list(menu[group])}, not {list(ids)}"
+                    for group, ids in MENU.items() if menu[group] != tuple(ids)]
+    return changes
+
+
+def test_the_catalog_is_the_menu_the_owner_asked_for() -> None:
+    changes = _menu_changes(GROUPS, ITEMS)
+    assert not changes, (
+        f"The side menu changed: {'; '.join(changes)}. If the owner decided it, make the same change to MENU in "
+        "tests/_menu_order.py (the one copy the tests hold). If not, put kazma_ui/nav_menu.py back.")
+
+
+def test_control_a_menu_changed_by_accident_is_reported() -> None:
+    """On a catalog that is MENU itself, so a real change fails one test."""
+    groups = tuple(NavGroup(group, "nav.primary") for group in MENU)
+    items = tuple(NavItem(item, page, "nav.chat", group, item)
+                  for group, pages in MENU.items() for item, page in pages.items())
+    assert _menu_changes(groups, items) == []
+    dropped = tuple(item for item in items if item.id != "replay")
+    assert _menu_changes(groups, dropped) == ["replay is gone (it was in activity)"]
+    added = (*items, NavItem("planted", "/planted", "nav.chat", "work", "planted"))
+    assert _menu_changes(groups, added) == ["planted is new, in work"]
+    moved = tuple(dataclasses.replace(item, group="work") if item.id == "ide" else item for item in items)
+    assert _menu_changes(groups, moved) == ["ide moved from agents to work"]
+    elsewhere = tuple(dataclasses.replace(item, href="/x2") if item.id == "x_studio" else item for item in items)
+    assert _menu_changes(groups, elsewhere) == ["x_studio opens /x2, not /x"]
+    first, second, *rest = MENU["work"]
+    swapped = (items[1], items[0], *items[2:])
+    assert _menu_changes(groups, swapped) == [
+        f"the order in work is {[second, first, *rest]}, not {[first, second, *rest]}"]
+    assert _menu_changes(groups[::-1], items)[0].startswith("the groups are ['settings',")
+
+
 def test_a_layout_moves_orders_names_and_hides() -> None:
     layout = {"groups": [{"id": "work", "name": "Daily", "items": ["ide", "chat"]},
                          {"id": "agents", "name": None, "items": ["mcp", "agents"]}],
@@ -184,8 +235,8 @@ def test_a_layout_moves_orders_names_and_hides() -> None:
     ids = _ids(drawn)
     # Placed items in the layout's order; an item it does not place stays
     # in its default group, after (Workspace and Council, Skills).
-    assert ids["work"] == ["ide", "chat", "workspace", "council"]
-    assert ids["agents"] == ["mcp", "agents", "skills"]
+    assert ids["work"] == ["ide", "chat", *(i for i in MENU["work"] if i != "chat")]
+    assert ids["agents"] == ["mcp", "agents", *(i for i in MENU["agents"] if i not in ("ide", "mcp", "agents"))]
     assert drawn[0]["name"] == "Daily"
     hidden = {entry["item"].id for group in drawn for entry in group["items"] if entry["hidden"]}
     assert hidden == {"replay"}
