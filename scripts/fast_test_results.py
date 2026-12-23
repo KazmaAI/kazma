@@ -1,0 +1,196 @@
+"""Each test's outcome, on disk the moment the test ends.
+
+pytest prints its tally and its failures when the whole run ends, so a process
+that dies takes every result with it: one test over its 120 s limit cost a CI
+shard the 500 s of 54 other files (2026-12-22). ``scripts/fast_test.py`` gives
+each pytest process it starts :class:`ResultStream`, a pytest plugin that
+writes one JSON line per event to a file of that process's own; what is in the
+file when the process dies is what the process finished. :func:`read_results`
+reads it back.
+
+The lines, one key each beside its details:
+
+* ``collecting``  a test file whose collection starts
+* ``broken``      a file (or class) that could not be collected, with the error
+* ``left_out``    a file skipped whole at collection
+* ``deselected``  tests per file that ``-m`` left out
+* ``collected``   tests per file, once collection has ended
+* ``start``       a test, its own time limit and when it started
+* ``test``        a finished test (after its teardown): outcomes, seconds, errors
+
+The plugin comes to pytest as an object and its file as an option, never
+through the environment: a pytest that a test starts inherits neither.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # CI's Plan job reads fast_test.py's file list, and has no pytest
+    import pytest
+
+OPTION = "--fast-test-results"
+
+#: What is kept of one failure's text: a dead process prints no FAILURES section.
+_ERROR_LIMIT = 4000
+
+# A test may replace these; what is written between tests must not follow it.
+_write, _now, _dumps = os.write, time.time, json.dumps
+
+
+def file_of(nodeid: str) -> str:
+    return nodeid.split("::", 1)[0]
+
+
+def _own_limit(item: pytest.Item) -> float | None:
+    """The seconds pytest-timeout gives *item*: its own mark, else the option."""
+    mark = item.get_closest_marker("timeout")
+    value = (mark.args[0] if mark.args else mark.kwargs.get("timeout")) if mark else None
+    if value is None:
+        value = item.config.getoption("timeout", None)
+    return float(value) if value else None
+
+
+class ResultStream:
+    """The pytest plugin: writes the lines, when it is given a file to write."""
+
+    def __init__(self) -> None:
+        self._fd: int | None = None
+        self._phases: dict[str, dict] = {}
+
+    def _line(self, **fields: object) -> None:
+        # One unbuffered write: it is in the file whatever ends the process next.
+        if self._fd is not None:
+            _write(self._fd, (_dumps(fields) + "\n").encode("ascii"))
+
+    def pytest_addoption(self, parser: pytest.Parser) -> None:
+        parser.addoption(OPTION, default=None, metavar="FILE", help="write each test's outcome to FILE as it ends")
+
+    def pytest_configure(self, config: pytest.Config) -> None:
+        path = config.getoption(OPTION)
+        if path:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
+            self._fd = os.open(path, flags, 0o600)
+
+    def pytest_collectstart(self, collector: pytest.Collector) -> None:
+        if collector.nodeid.endswith(".py"):
+            self._line(collecting=collector.nodeid)
+
+    def pytest_collectreport(self, report: pytest.CollectReport) -> None:
+        if report.failed:
+            self._line(broken=report.nodeid, error=report.longreprtext[-_ERROR_LIMIT:])
+        elif report.skipped:
+            self._line(left_out=report.nodeid)
+
+    def pytest_deselected(self, items: Iterable[pytest.Item]) -> None:
+        self._line(deselected=Counter(file_of(item.nodeid) for item in items))
+
+    def pytest_collection_finish(self, session: pytest.Session) -> None:
+        self._line(collected=Counter(file_of(item.nodeid) for item in session.items))
+
+    def pytest_runtest_protocol(self, item: pytest.Item) -> None:
+        # Called before pytest's own, which runs the test: plugins given to
+        # pytest.main are registered after the built-in ones, and the last
+        # registered is asked first.
+        self._line(start=item.nodeid, limit=_own_limit(item), at=_now())
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        test = self._phases.setdefault(report.nodeid, {"outcomes": [], "seconds": 0.0, "errors": []})
+        if report.failed:
+            test["errors"].append(report.longreprtext[-_ERROR_LIMIT:])
+        if getattr(report, "context", None) is not None:
+            return  # a subtest: its own test's report follows, and fails with it
+        test["seconds"] += report.duration
+        # Named as pytest's own tally names them.
+        if hasattr(report, "wasxfail"):
+            test["outcomes"].append("xfailed" if report.skipped else "xpassed")
+        elif report.failed:
+            test["outcomes"].append("failed" if report.when == "call" else "error")
+        elif report.skipped or report.when == "call":
+            test["outcomes"].append(report.outcome)
+        if report.when == "teardown":
+            self._line(test=report.nodeid, **self._phases.pop(report.nodeid))
+
+
+@dataclass
+class Results:
+    """What one pytest process had finished, whether it ended well or not."""
+
+    #: Tests per file; ``None`` until collection has ended.
+    collected: dict[str, int] | None = None
+    #: Finished tests per file, and their outcomes as pytest's tally counts them.
+    finished_tests: Counter = field(default_factory=Counter)
+    outcomes: dict[str, Counter] = field(default_factory=dict)
+    seconds: dict[str, float] = field(default_factory=dict)
+    #: What failed (a test, or a file that could not be collected) and why.
+    failed: dict[str, str] = field(default_factory=dict)
+    #: The test that had started and not ended, its limit and when it started.
+    running: str | None = None
+    limit: float | None = None
+    started_at: float = 0.0
+    #: The last file whose collection started, and the last with a finished test.
+    collecting: str | None = None
+    last_file: str | None = None
+
+    def count(self, name: str, outcome: str, number: int = 1) -> None:
+        self.outcomes.setdefault(name, Counter())[outcome] += number
+
+    def finished(self, name: str) -> bool:
+        """Whether every test of file *name* ran to its end."""
+        return self.collected is not None and self.finished_tests[name] >= self.collected.get(name, 0)
+
+    def busy_with(self) -> str | None:
+        """The file the process was in when it ended: the running test's, or
+        the one being collected. ``None`` between tests and after the last."""
+        if self.running:
+            return file_of(self.running)
+        return self.collecting if self.collected is None else None
+
+
+def read_results(path: Path) -> Results | None:
+    """What *path* holds; ``None`` when the process never wrote to it."""
+    try:
+        lines = path.read_text(encoding="ascii").splitlines()
+    except FileNotFoundError:
+        return None
+    if not lines:
+        return None
+    results = Results()
+    for number, line in enumerate(lines, 1):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            if number == len(lines):
+                break  # the machine stopped inside the last write
+            raise
+        if "collecting" in entry:
+            results.collecting = entry["collecting"]
+        elif "broken" in entry:
+            results.failed[entry["broken"]] = entry["error"]
+            results.count(file_of(entry["broken"]), "error")
+        elif "left_out" in entry:
+            results.count(file_of(entry["left_out"]), "skipped")
+        elif "deselected" in entry:
+            for name, number_left in entry["deselected"].items():
+                results.count(name, "deselected", number_left)
+        elif "collected" in entry:
+            results.collected = entry["collected"]
+        elif "start" in entry:
+            results.running, results.limit, results.started_at = entry["start"], entry["limit"], entry["at"]
+        else:
+            name = file_of(entry["test"])
+            results.running = None
+            results.last_file = name
+            results.finished_tests[name] += 1
+            results.seconds[name] = results.seconds.get(name, 0.0) + entry["seconds"]
+            for outcome in entry["outcomes"]:
+                results.count(name, outcome)
+            if entry["errors"]:
+                results.failed[entry["test"]] = "\n".join(entry["errors"])
+    return results
