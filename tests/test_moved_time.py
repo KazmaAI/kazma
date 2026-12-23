@@ -30,7 +30,7 @@ async def test_work_between_two_waits_costs_nothing() -> None:
     for _ in range(100):
         await asyncio.sleep(0)
     assert now() == pytest.approx(began, abs=1e-9)
-    assert time.monotonic() - real >= 0.19
+    assert time.monotonic() - real > 0.1  # it did stand still; Windows' clock moves by 16 ms
 
 
 @in_moved_time

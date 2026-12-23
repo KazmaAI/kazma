@@ -112,14 +112,15 @@ def _get_or_name_the_route(client, base: str, path: str) -> None:
 
     CI said only ``httpx.ReadTimeout`` twice (2026-12-13), and the route was
     the security report, which parsed every product file (14 s here, past the
-    client's 30 s on a loaded runner)."""
+    client's 30 s on a loaded runner, and again beside seven processes). What
+    the walk leaves behind is the question, so its limit is a hang's."""
     import time
 
     import httpx
 
     started = time.monotonic()
     try:
-        client.get(base + path, follow_redirects=False)
+        client.get(base + path, follow_redirects=False, timeout=100)
     except httpx.TimeoutException as exc:
         pytest.fail(f"GET {path} gave no answer in {time.monotonic() - started:.0f} s "
                     f"({type(exc).__name__}); that route is too slow for the walk")
