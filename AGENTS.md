@@ -132,7 +132,7 @@ come from `kazma_core.paths` (§37, §38).
 <!-- piece: test-commands -->
 - **Edit loop** — `python scripts/wt_pytest.py <test_file>`, or `python scripts/prepush.py --quick`, in any checkout.
 - **Tier 1 · every commit (≤10 s)** — run pre-commit hooks (`.pre-commit-config.yaml`).
-- **Tier 2 · handoff (20 min, one at a time)** — commit, run `python scripts/prepush.py`, apply `docs/agents/testing-2-full-suite.md`'s path checks.
+- **Tier 2 · handoff (says its minutes, one at a time)** — commit, run `python scripts/prepush.py`, apply `docs/agents/testing-2-full-suite.md`'s path checks.
 - **Tier 3 · deep check** — optional: PR CI runs this plan in parallel. Run `python scripts/prepush.py --only linux` outside the sandbox to reproduce a failed PR (`scripts/prepush.py`).
 - **Merge gate** — the pre-push hook refuses a commit with no passing handoff. Require green CI. Never push directly to `main` (`.github/workflows/ci.yml`).
 <!-- /piece -->

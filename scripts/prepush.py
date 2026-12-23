@@ -1154,7 +1154,7 @@ _INSTALL = ("setup", "scripts/service/", "scripts/windows_installer/", "kazma-cl
             "deploy/", "Dockerfile", "docker-compose", "kazma.yaml", _UI + "health", _UI + "app",
             *(_CORE + n for n in ("install", "system_deps", "host_programs", "container_", "engine_",
                                   "paths", "data_folder", "windows_", "config_defaults", "startup")))
-_DB = ("scripts/postgres_suite.py", _CORE + "db/", _CORE + "postgres", _CORE + "spaces/",
+_DB = ("scripts/postgres_suite", _CORE + "db/", _CORE + "postgres", _CORE + "spaces/",
        _CORE + "store_registry", _CORE + "memory/vector", _CORE + "memory/state_backend")
 # Broad shared dependencies supplement the actual pytest inputs in ci.yml.
 # A job also runs when any of its tests is near the change, before budgeting.
@@ -1171,7 +1171,7 @@ SPECIALISTS = {
     "second-lock-pgvector": _DB,
     "recovery-drills": (_CORE + "backup/", _CORE + "db/", _CORE + "postgres", _CORE + "memory/",
                         _CORE + "shutdown", _CORE + "config_store", _CORE + "documents/", _UI + "health",
-                        "scripts/service/", "scripts/deploy_live.py", "scripts/postgres_suite.py"),
+                        "scripts/service/", "scripts/deploy_live.py", "scripts/postgres_suite"),
     "temporal-recovery-drill": (_CORE + "swarm/", _CORE + "runtime/", _CORE + "sandbox/",
                                 _CORE + "runs/", _CORE + "tools/e2b", _CORE + "agent/effect"),
     "windows-selector-loop": (_CORE + "swarm/", _CORE + "safety/", _CORE + "mcp/", _CORE + "agent/graph_",
@@ -1334,7 +1334,7 @@ PATH_RULES: tuple[tuple[Callable[[str], bool], tuple[str, ...]], ...] = (
      ("tests/test_dependency_floors.py", "tests/test_document_worker_locks.py")),
     (lambda n: n.startswith(("AGENTS.md", "docs/agents/")),
      ("tests/test_agents_md_names.py", "tests/test_agents_md_split.py")),
-    (lambda n: n == "scripts/postgres_suite.py",
+    (lambda n: n.startswith("scripts/postgres_suite"),
      ("tests/test_postgres_suite.py", "tests/test_kazmas_own_database.py")),
     (lambda n: n.startswith(_CORE + "x_api/"),
      ("tests/test_product_knowledge.py", "tests/test_memory_prefix_rule.py")),

@@ -84,7 +84,7 @@ During edits, run `python scripts/wt_pytest.py <test_file>` in any checkout.
 1. **Every commit (under 10 seconds)** checks staged Python with Ruff,
    parses staged JavaScript, and checks pending changelog entries and
    changes to the agent guide.
-2. **Before a branch push (about 20 minutes)** commit, then run
+2. **Before a branch push (many minutes, and it says how many)** commit, then run
    `python scripts/prepush.py`. It runs every rule check GitHub always runs,
    the tests near the change, Ruff, Bandit and the README checks, one run at a
    time on a machine. The `pre-push` hook refuses a branch whose commit has not

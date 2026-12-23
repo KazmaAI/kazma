@@ -899,6 +899,16 @@ def test_a_submitter_is_told_which_change_added_which_check():
     assert prepush.why({"changed": ["docs/a.md"], "gates": [], "named": {}}, {"unit": [], "e2e": []}) == []
 
 
+@pytest.mark.parametrize("name", ["scripts/postgres_suite.py", "scripts/postgres_suite_part.py",
+                                  "scripts/postgres_suite_inventory.json"])
+def test_the_postgres_runners_companions_select_its_jobs_and_tests(name):
+    """The plugin and the inventory decide what those jobs run, as the runner does."""
+    jobs = prepush.specialists([name], [], prepush.workflow_tests())
+    assert all(jobs[job] for job in ("postgres", "pgvector", "second-lock-pgvector", "recovery-drills")), jobs
+    assert not prepush.specialists(["scripts/postgres.txt"], [], prepush.workflow_tests())["postgres"]
+    assert {"tests/test_postgres_suite.py", "tests/test_kazmas_own_database.py"} <= prepush.required_local([name])
+
+
 def test_every_path_rule_names_tests_that_exist():
     for _rule, tests in prepush.PATH_RULES:
         assert all((REPO / name).is_file() for name in tests), tests
