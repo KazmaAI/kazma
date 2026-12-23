@@ -1329,7 +1329,7 @@ def _not_empty(root: Path) -> bool:
 
 def _matrix(
     op_name: str, backend: str, base: Path, monkeypatch: Any, *, admin_dsn: str = "", control: str = "",
-    group: str = "", part: tuple[int, int] = (0, 1), taken: dict[tuple[str, points.Key], int] | None = None,
+    group: str = "", part: tuple[int, int] = (0, 1), shared: points.Shared | None = None,
 ) -> list[points.Row]:
     stores = Stores(backend, base)
     cls = OPERATIONS[op_name]
@@ -1345,7 +1345,7 @@ def _matrix(
     with points.installed(monkeypatch, admin_dsn=admin_dsn):
         return points.run_matrix(op, base, backend=backend, only=narrowed if control else None,
                                  first=GROUPS[group] if group else None, prepared=plant if control else None,
-                                 part=part, taken=taken)
+                                 part=part, shared=shared)
 
 
 def _plant(control: str, monkeypatch: Any) -> Callable[[points.Key], bool]:
@@ -1471,12 +1471,12 @@ def _sqlite_env(monkeypatch: Any) -> None:
 #: well: beside seven processes like it on a Windows PC a share took five times
 #: as long as alone (16 s, 75 s). So none is meant to take 15 s alone.
 SQLITE_PARTS: dict[tuple[str, str], int] = {
-    ("backup", "looks"): 6, ("backup", "changes"): 7, ("backup", "streams"): 5, ("backup", "data"): 5,
+    ("backup", "looks"): 10, ("backup", "changes"): 8, ("backup", "streams"): 6, ("backup", "data"): 5,
     ("retention", "looks"): 4, ("retention", "changes"): 4, ("retention", "streams"): 2, ("retention", "data"): 2,
     ("restore", "looks"): 3, ("restore", "changes"): 3, ("restore", "streams"): 2,
     ("restore_empty", "looks"): 3, ("restore_empty", "changes"): 3, ("export", "looks"): 2, ("export", "changes"): 2}
-#: Which part failed an undo step, by share (``points.run_matrix``).
-_TAKEN: dict[tuple[str, str], dict[tuple[str, points.Key], int]] = {}
+#: What the parts of a share tell each other (``points.Shared``).
+_SHARED: dict[tuple[str, str], points.Shared] = {}
 
 
 def _sqlite_cells() -> list[Any]:
@@ -1492,11 +1492,14 @@ def _sqlite_cells() -> list[Any]:
 
 @pytest.mark.parametrize(("op_name", "group", "part"), _sqlite_cells())
 def test_every_step_of_an_operation_failed_in_turn_on_sqlite(op_name, group, part, tmp_path, monkeypatch,
-                                                              record_property):
+                                                              record_property, request):
     _sqlite_env(monkeypatch)
+    here = [item.callspec.params["part"][0] for item in request.session.items
+            if getattr(item, "originalname", "") == request.node.originalname
+            and (item.callspec.params["op_name"], item.callspec.params["group"]) == (op_name, group)]
+    shared = _SHARED.setdefault((op_name, group), points.Shared(together=here == list(range(part[1]))))
     with tests_own():
-        rows = _matrix(op_name, "sqlite", tmp_path, monkeypatch, group=group, part=part,
-                       taken=_TAKEN.setdefault((op_name, group), {}))
+        rows = _matrix(op_name, "sqlite", tmp_path, monkeypatch, group=group, part=part, shared=shared)
     _report(rows, record_property, expected=_expected(op_name, "sqlite", group), part=part)
 
 
@@ -2052,8 +2055,8 @@ def test_a_clock_set_back_between_two_runs_is_no_finding(tmp_path, monkeypatch):
 def test_the_parts_of_a_matrix_are_the_whole_of_it(tmp_path, monkeypatch, toy):
     """Run in turn, the parts' cells are the whole matrix's, one for one, the
     undo steps the parts share included. A part run alone fails every undo
-    step it meets, and one run again fails them again. Control: one part
-    left out leaves cells out."""
+    step it meets, and one run again fails them again. Control: one part left
+    out leaves cells out."""
     def cells(folder: str, **kwargs: Any) -> list[tuple[str, str, str]]:
         rows = points.run_matrix(_Toy(bug=False), tmp_path / folder, backend="toy", **kwargs)
         assert all(row.fired and row.ok for row in rows), points.table(rows)
@@ -2061,14 +2064,26 @@ def test_the_parts_of_a_matrix_are_the_whole_of_it(tmp_path, monkeypatch, toy):
         return [(row.kind, row.step, row.failure) for row in rows[1:]]
 
     with points.installed(monkeypatch):
-        whole, taken = cells("whole"), {}
-        parts = [cells(f"part{at}", part=(at, 3), taken=taken) for at in range(3)]
-        again = cells("again", part=(0, 3), taken=taken)
+        whole, shared = cells("whole"), points.Shared(together=True)
+        parts = [cells(f"part{at}", part=(at, 3), shared=shared) for at in range(3)]
+        again = cells("again", part=(0, 3), shared=shared)
         alone = cells("alone", part=(2, 3))
     assert sorted(cell for part in parts for cell in part) == sorted(whole)
     assert sorted(parts[0] + parts[1]) != sorted(whole)
     assert again == parts[0] and any(kind == "after_error" for kind, _step, _failure in again)
     assert len(alone) > len(parts[2]) and set(parts[2]) <= set(alone)
+
+
+def test_the_undo_steps_the_first_part_meets_are_dealt_to_every_part():
+    """It meets most of them, and a third of a matrix took three times as long as the rest."""
+    fault = points.Fault("run", ("file", "open", "toy"), 1, "io_error")
+    met = {("run", ("file", "unlink", f"site {n}")): (fault, 1, set()) for n in range(10)}
+    shared = points.Shared(together=True)
+    late = {("retry", ("file", "open", "late")): (fault, 1, set())}
+    dealt = [[step for step, _how in shared.deal((at, 3), found)] for at, found in enumerate((met, {}, late))]
+    assert [len(steps) for steps in dealt] == [4, 3, 4]
+    assert sorted(step for steps in dealt for step in steps) == sorted([*met, *late])
+    assert [step for step, _how in points.Shared().deal((1, 3), met)] == sorted(met), "alone: all it meets"
 
 
 def test_a_flush_is_a_step_that_waits_for_no_disk(tmp_path, monkeypatch):

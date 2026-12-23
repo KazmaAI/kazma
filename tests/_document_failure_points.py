@@ -955,11 +955,45 @@ class Operation:
         return None
 
 
+@dataclass
+class Shared:
+    """What the parts of one matrix tell each other. The undo steps they meet
+    overlap, and most are met by the first of them.
+
+    *together*: every part runs in this session, in order. Then the steps are
+    dealt: each part fails its share of what is met and not yet failed, and
+    the last all that is left. A part run alone, or again, fails every undo
+    step it meets itself: more work, never less."""
+
+    together: bool = False
+    #: The undo steps (phase, step) some part has met.
+    met: set[tuple[str, Key]] = field(default_factory=set)
+    #: Those no part has failed yet: the fault that leads there, and how often it ran.
+    waiting: dict[tuple[str, Key], tuple[Fault, int, set[int]]] = field(default_factory=dict)
+    ran: set[int] = field(default_factory=set)
+
+    def deal(self, part: tuple[int, int], found: dict[tuple[str, Key], tuple[Fault, int, set[int]]],
+             ) -> list[tuple[tuple[str, Key], tuple[Fault, int, set[int]]]]:
+        """The undo steps *part* fails, after it met *found*."""
+        at, of = part
+        if not self.together or at in self.ran:
+            return sorted(found.items(), key=lambda item: self._order(item[0]))
+        self.ran.add(at)
+        self.waiting.update({step: how for step, how in found.items() if step not in self.met})
+        self.met |= set(found)
+        share = -(-len(self.waiting) // (of - at))
+        return [(step, self.waiting.pop(step)) for step in sorted(self.waiting, key=self._order)[:share]]
+
+    @staticmethod
+    def _order(step: tuple[str, Key]) -> tuple[bool, Key]:
+        return step[0] != "run", step[1]
+
+
 def run_matrix(
     op: Operation, base: Path, *, backend: str, limit: int = 3000,
     only: Callable[[Key], bool] | None = None, first: Callable[[Key], bool] | None = None,
     prepared: Callable[[], None] | None = None, part: tuple[int, int] = (0, 1),
-    taken: dict[tuple[str, Key], int] | None = None,
+    shared: Shared | None = None,
 ) -> list[Row]:
     """Every step of *op* failed in turn, by each failure of its family.
     *only*: the steps a control narrows the whole matrix to; *first*: the
@@ -969,11 +1003,9 @@ def run_matrix(
     plants its regression in the operation, not in the fixture).
 
     *part* ``(k, n)``: the k-th of n runs of its faults, for a matrix too long
-    for one test: every fault is in one part. The undo steps of the parts
-    overlap, so *taken*, shared by the parts, says which part failed a step:
-    another leaves it out. A part run alone, or again, finds nothing taken by
-    another and fails every undo step it meets: more work, never less. Run in
-    order, the parts' cells are the whole matrix's, one for one."""
+    for one test: every fault is in one part, and the undo steps are dealt by
+    *shared*. Run in order, the parts' cells are the whole matrix's, one for
+    one."""
     try:
         # In order too, under a seed no cell has: the backups a case starts
         # from are named by the second and an id, and which of two made in one
@@ -983,7 +1015,7 @@ def run_matrix(
         if prepared is not None:
             prepared()
         return _matrix_rows(op, base, backend=backend, limit=limit, only=only, first_only=first, part=part,
-                            taken={} if taken is None else taken)
+                            shared=shared or Shared())
     finally:
         op.finish()
 
@@ -1074,7 +1106,7 @@ def _planned(key: Key, count: int, in_tx: set[int]) -> list[tuple[int, str]]:
 
 def _matrix_rows(
     op: Operation, base: Path, *, backend: str, limit: int, only: Callable[[Key], bool] | None,
-    first_only: Callable[[Key], bool] | None, part: tuple[int, int], taken: dict[tuple[str, Key], int],
+    first_only: Callable[[Key], bool] | None, part: tuple[int, int], shared: Shared,
 ) -> list[Row]:
     root = os.path.normcase(str(base.resolve())) + os.sep
     rows: list[Row] = []
@@ -1096,9 +1128,6 @@ def _matrix_rows(
     def wanted(key: Key) -> bool:
         return only is None or only(key)
 
-    def mine(phase: str, key: Key) -> bool:
-        return taken.setdefault((phase, key), part[0]) == part[0]
-
     whole: list[Fault] = [
         Fault("run", key, nth, failure)
         for key, count in sorted(dry.seen["run"].items()) if wanted(key) and (first_only is None or first_only(key))
@@ -1106,15 +1135,11 @@ def _matrix_rows(
     ]
     # What discovery found, whatever part of it is failed here.
     rows[0].families = sorted({fault.key[0] for fault in whole})
-    # The first part gets half as many as each other: run in order, it is the
-    # one that meets most of the undo steps the parts share, and took three
-    # times as long as the rest.
     at, of = part
-    first = whole[len(whole) * max(0, 2 * at - 1) // (2 * of - 1):len(whole) * (2 * at + 1) // (2 * of - 1)]
+    first = whole[len(whole) * at // of:len(whole) * (at + 1) // of]
     n = 0
     #: A step first seen on an error path -> the fault that led there, and how often it ran.
-    undo: dict[Key, tuple[Fault, int, bool]] = {}
-    recovery: dict[Key, tuple[Fault, int, bool]] = {}
+    found: dict[tuple[str, Key], tuple[Fault, int, set[int]]] = {}
 
     def over_limit(planned: int) -> bool:
         if n <= limit:
@@ -1130,25 +1155,23 @@ def _matrix_rows(
         plan, _outcome, error, problems = _cell(op, base, root, n, [fault])
         rows.append(Row(op.name, backend, fault.label(), fault.failure, plan.fired, error, problems,
                         families=[fault.key[0]], reached=plan.reached, undelivered=_undelivered(plan)))
-        for phase, found in (("run", undo), ("retry", recovery)):
-            source = plan.after["run"] if phase == "run" else plan.seen["retry"]
+        for phase, source in (("run", plan.after["run"]), ("retry", plan.seen["retry"])):
             for key, count in source.items():
-                if (key not in known and key not in found and wanted(key) and not remade_by_the_pool(key)
-                        and mine(phase, key)):
-                    found[key] = (fault, count, plan.in_tx_at[phase].get(key, set()))
-    for phase, found, kind in (("run", undo, "after_error"), ("retry", recovery, "recovery")):
-        for key, (cause, count, in_tx) in sorted(found.items()):
-            for nth, failure in _planned(key, count, in_tx):
-                n += 1
-                if over_limit(n):
-                    return rows
-                lead = Fault(cause.phase, cause.key, cause.occurrence, cause.failure)
-                second = Fault(phase, key, nth, failure)
-                plan, _outcome, error, problems = _cell(op, base, root, n, [lead, second])
-                rows.append(Row(op.name, backend, f"{lead.label()} [{lead.failure}], then {second.label()}",
-                                failure, plan.fired, error, problems, kind=kind,
-                                families=[lead.key[0], key[0]], reached=plan.reached,
-                                undelivered=_undelivered(plan)))
+                if (key not in known and (phase, key) not in found and wanted(key)
+                        and not remade_by_the_pool(key)):
+                    found[phase, key] = (fault, count, plan.in_tx_at[phase].get(key, set()))
+    for (phase, key), (cause, count, in_tx) in shared.deal(part, found):
+        for nth, failure in _planned(key, count, in_tx):
+            n += 1
+            if over_limit(n):
+                return rows
+            lead = Fault(cause.phase, cause.key, cause.occurrence, cause.failure)
+            second = Fault(phase, key, nth, failure)
+            plan, _outcome, error, problems = _cell(op, base, root, n, [lead, second])
+            rows.append(Row(op.name, backend, f"{lead.label()} [{lead.failure}], then {second.label()}",
+                            failure, plan.fired, error, problems, kind="after_error" if phase == "run" else "recovery",
+                            families=[lead.key[0], key[0]], reached=plan.reached,
+                            undelivered=_undelivered(plan)))
     return rows
 
 
