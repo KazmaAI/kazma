@@ -1394,6 +1394,14 @@ def _make_role(cur: Any, version: int) -> list[str]:
         with cur.connection.transaction():
             cur.execute(grant)
         done.append(f"made Kazma's login a member of {SPACE_ROLE}")
+    except psycopg.errors.UniqueViolation:
+        # A membership is the whole server's too, and before PostgreSQL 16 two
+        # grants of one are not serialized (this module's lock is a
+        # database's): another database's install committed it since the look
+        # above. Read again: what it must be is the one answer's to say.
+        if _membership(cur, role[0]):
+            raise
+        logger.info("[row_security] another install on this server made Kazma's login a member of %s first", SPACE_ROLE)
     except psycopg.errors.InsufficientPrivilege:
         logger.warning("[row_security] Kazma's login may not grant itself %s: the role file does", SPACE_ROLE)
     return done
