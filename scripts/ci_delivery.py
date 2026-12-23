@@ -11,12 +11,18 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode
 
-FAST = ("compile-check", "fresh-imports", "lint", "shipped-install", "js-check",
-        "security", "readme-metrics", "sonar-merge")
+#: The checks the deep stage waits for. Each ends within a minute.
+FAST = ("compile-check", "lint", "js-check", "shipped-install")
+
+#: Early checks that run beside the deep stage, and the required check that
+#: blocks a merge when one is red or missing: its own name in the ruleset, or
+#: the summary that reads its result (tests/test_ci_delivery.py holds both).
+BESIDE = {"fresh-imports": "Every module imports on its own", "security": "Security Scan",
+          "readme-metrics": "Tests", "sonar-merge": "Tests"}
 
 
 def blockers(event: str, checks: dict) -> list[str]:
-    """Require successful ancestors so the selected jobs can actually start."""
+    """The sub-minute checks that are red or missing. Any one withholds the deep stage."""
     if event not in ("pull_request", "merge_group", "push", "schedule"):
         raise ValueError("unsupported CI event")
     return [key for key in FAST if checks.get(key, {}).get("result") != "success"]
@@ -30,6 +36,8 @@ def gate() -> int:
         status = checks.get(key, {}).get("result", "missing")
         lines.append(f"- {key} — {status}")
     lines.append("Deep checks blocked." if blocked else "Deep checks can start.")
+    lines += ["", "Running beside them, each able to block the merge:"]
+    lines += [f"- {key} — through `{check}`" for key, check in BESIDE.items()]
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as stream:
         print(*lines, sep="\n", file=stream)
     if blocked:

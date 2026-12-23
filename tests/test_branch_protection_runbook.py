@@ -134,10 +134,7 @@ def test_required_names_survive_selected_and_full_runs():
                 continue
             name = job["name"]
             condition = job.get("if", "")
-            if key == "sonar-merge":
-                assert "if" not in job, "a skipped ancestor suppresses the full push and schedule plans"
-                assert not job.get("needs") and "strategy" not in job
-            elif condition and condition != "always()":
+            if condition and condition != "always()":
                 group = plan_selector(condition)
                 assert group and job["needs"] == ["plan"]
                 assert key == group or key.startswith(group + "-")

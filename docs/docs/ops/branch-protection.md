@@ -28,13 +28,18 @@ One person or agent owns pushes for each PR. Run `python scripts/prepush.py`
 and verify the committed tree with `python scripts/prepush.py --verify-report`.
 Keep the list of checks left to GitHub with the handoff.
 
-The eight early jobs run independently. Start diagnosing the first failure
-as soon as it appears. The selection job records all eight results and
-withholds deep tests if a required result is missing or red. A blocked plan
-also fails the required summaries. Fix the original jobs first.
-Every early job must complete successfully, including on pushes and scheduled
-runs. The Sonar job limits its PR analysis to a step so that skipping that
-step leaves the full test plan runnable on main.
+Eight early jobs start at once. Start diagnosing the first failure as soon
+as it appears. The deep tests wait only for the four that end within a
+minute: `Compile Check`, `Lint (Ruff)`, `JS Syntax Check` and `Shipped wheel
+and locked dependencies`. If one of them is missing or red, the selection job
+withholds the deep tests, and the required summaries fail with it. Fix the
+original job first.
+
+The other four run beside the deep tests, and a red or missing result still
+blocks the merge. `Every module imports on its own` and `Security Scan` are
+required by name. `Tests` reads `README metrics` and `SonarCloud has no new
+issues`. No early job has a job-level condition: all eight run on every event,
+and the Sonar job limits its PR analysis to a step.
 
 Run `python scripts/ci_delivery.py review NUMBER` with an authenticated GitHub
 CLI. This reads the latest CI workflow for the PR head and reports job links,
@@ -62,7 +67,7 @@ checks for `.github/workflows/ci.yml`:
 
 | Check | What it holds |
 |---|---|
-| `Tests` | the plan, all selected test shards and README metrics. Full runs use twelve shards with four chunks each and a 60-file process limit |
+| `Tests` | the plan, all selected test shards, README metrics and the SonarCloud app's successful analysis of the PR head within 20 minutes. Full runs use twelve shards with four chunks each and a 60-file process limit |
 | `Tests (Postgres backend)` | every `@pytest.mark.postgres` test on a real Postgres, once plain and once with Spaces' second lock armed. The document failure matrix and the remaining tests get separate servers in each mode |
 | `Tests (pgvector)` | the Postgres-primary memory benchmark on a real pgvector, pgvector's own search beside the exact comparison; its floors report until they are locked from a named run, and a named test that skips fails it |
 | `Tests (second lock on pgvector)` | Spaces' second lock's arming and rules tests on a Postgres that has pgvector, without and with the lock armed; its pgvector case may not skip |
@@ -70,7 +75,6 @@ checks for `.github/workflows/ci.yml`:
 | `Unified turn lifecycle (GATE)` | the chat turn in real browsers: approvals, reloads, watchers, chunked delivery |
 | `Playwright smoke` | the plan and all selected browser shards. Full runs cover every browser file outside Unified turn lifecycle in eight shards |
 | `Windows selector-loop subset` | the Windows event-loop rules (§23) |
-| `SonarCloud has no new issues` | Require the SonarCloud app's successful analysis on the PR head within 20 minutes |
 | `Compile Check` | `py_compile` over every `.py` |
 | `Every module imports on its own` | each product module imported alone, in a fresh interpreter (`scripts/check_fresh_imports.py`) |
 | `JS Syntax Check` | `node --check` over the static JS |
@@ -96,9 +100,10 @@ Use the GitHub Actions source for each name.
 
 Matrix templates are expanded here: a literal `${{ matrix.os }}`
 is not a check name GitHub will report. The shards (`Tests, shard 1`,
-`Playwright, shard 1`, ...) and `README metrics` are not required themselves:
-their number may change, and the two aggregate checks above fail when any of
-them failed, was cancelled or was skipped (`tests/test_ci_shards.py`).
+`Playwright, shard 1`, ...), `README metrics` and `SonarCloud has no new
+issues` are not required themselves: the aggregate checks above read them and
+fail when any of them failed, was cancelled or was skipped
+(`tests/test_ci_shards.py`, `tests/test_ci_delivery.py`).
 `Tests (Postgres backend)` requires all four Postgres jobs when selected.
 Each lock mode runs `scripts/postgres_suite.py --lane stores` and
 `--lane documents` on different runners. A role change in a store test
@@ -110,11 +115,11 @@ the slowest job against the 25-minute target (`tests/test_postgres_suite.py`).
 
 ### Pull requests, the queue and main
 
-Require the CI job above only after it lands, passes on a real pull request
-and a failed analysis is confirmed to block it. SonarCloud Code Analysis
-itself reports on queued commits after merge. Requiring that check directly
-would stall the queue. The CI job acknowledges the earlier PR check on
-merge groups and runs only for PRs and merge groups.
+Do not require `SonarCloud Code Analysis`, the app's own check: it reports on
+a queued commit only after the merge, and would stall the queue. CI's job
+`SonarCloud has no new issues` waits for it on a pull request. On merge
+groups, pushes and the nightly run that job reports success without an
+analysis, and `Tests` reads its result on every event.
 
 Preview the PR plan with `python scripts/prepush.py --list`. CI includes every
 nearby test, even those beyond the local time budget, plus source and register

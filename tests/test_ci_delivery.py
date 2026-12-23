@@ -1,4 +1,4 @@
-"""The submission checks run first. Only a complete success starts the deep jobs."""
+"""The sub-minute checks run first. Only their complete success starts the deep jobs."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -7,6 +7,7 @@ import pytest
 import yaml
 
 from scripts import ci_delivery as delivery
+from tests.test_branch_protection_runbook import RUNBOOK, runbook_check_names
 
 CI = Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml"
 
@@ -16,12 +17,12 @@ def jobs():
 
 
 def bypasses(graph):
-    independent = set(delivery.FAST)
+    independent = {*delivery.FAST, *delivery.BESIDE}
     aggregates = {"tests-passed", "playwright-smoke-passed", "postgres-passed"}
     bad = {key for key, job in graph.items() if key not in independent | aggregates | {"plan"}
            and (job.get("needs") != ["plan"] or "always(" in job.get("if", ""))}
     plan = graph["plan"]
-    if set(plan.get("needs", [])) != independent or plan.get("if") != "always()":
+    if set(plan.get("needs", [])) != set(delivery.FAST) or plan.get("if") != "always()":
         bad.add("plan")
     if any(graph[key].get("needs") or graph[key].get("continue-on-error")
            or "if" in graph[key] for key in independent):
@@ -38,8 +39,34 @@ def test_every_deep_job_waits_for_the_gate_and_the_gate_runs_before_selection():
     assert not gate.get("if") and not gate.get("continue-on-error")
     assert steps.index(gate) < next(i for i, step in enumerate(steps) if step.get("id") == "select")
     graph["postgres"].pop("needs")
-    graph["plan"]["needs"].remove("sonar-merge")
+    graph["plan"]["needs"].remove("lint")
     assert bypasses(graph) == {"postgres", "plan"}
+
+
+def unblocking(graph, required):
+    """The jobs beside the deep stage whose red result would not block a merge."""
+    loose = set()
+    for key, check in delivery.BESIDE.items():
+        holder = next((k for k, job in graph.items() if job["name"] == check), None)
+        reads = holder == key or (holder in graph and key in graph[holder].get("needs", [])
+                                  and graph[holder].get("if") == "always()")
+        if check not in required or not reads:
+            loose.add(key)
+    return loose
+
+
+def test_a_slow_check_delays_no_deep_job_and_still_blocks_a_merge():
+    graph = jobs()
+    required = runbook_check_names(RUNBOOK.read_text(encoding="utf-8"))
+    assert not set(delivery.FAST) & set(delivery.BESIDE)
+    assert not set(graph["plan"]["needs"]) & set(delivery.BESIDE)
+    assert unblocking(graph, required) == set()
+    # Controls: a summary that stops reading Sonar, one that may be skipped, a check off the list.
+    assert unblocking(graph, required - {"Security Scan"}) == {"security"}
+    graph["tests-passed"]["needs"].remove("sonar-merge")
+    assert unblocking(graph, required) == {"sonar-merge"}
+    graph["tests-passed"]["if"] = "success()"
+    assert unblocking(graph, required) == {"sonar-merge", "readme-metrics"}
 
 
 def test_skipped_ancestor_cannot_silently_skip_the_full_push_or_schedule():
@@ -130,10 +157,12 @@ def test_gate_writes_a_diagnostic_without_treating_skips_as_success(tmp_path, mo
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     monkeypatch.setenv("CHECKS", json.dumps(checks))
     assert delivery.gate() == 0
-    checks["sonar-merge"]["result"] = "skipped"
+    checks["lint"]["result"] = "skipped"
     monkeypatch.setenv("CHECKS", json.dumps(checks))
     assert delivery.gate() == 1
-    assert "sonar-merge — skipped" in summary.read_text(encoding="utf-8")
+    text = summary.read_text(encoding="utf-8")
+    assert "- lint — skipped" in text and "Deep checks blocked." in text
+    assert "- sonar-merge — through `Tests`" in text  # what the gate does not wait for is named
 
 
 @pytest.mark.parametrize("change", ["none", "new head", "rerun", "new run", "pending", "duplicate"])

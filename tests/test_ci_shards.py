@@ -228,14 +228,14 @@ def aggregate_problems(jobs: dict) -> list[str]:
 def test_the_aggregates_keep_the_required_names_and_need_every_shard():
     jobs = _jobs()
     assert aggregate_problems(jobs) == []
-    assert "readme-metrics" in jobs["tests-passed"]["needs"]
+    assert {"readme-metrics", "sonar-merge"} <= set(jobs["tests-passed"]["needs"])
     assert jobs["plan"]["outputs"]["selection"] == "${{ steps.select.outputs.selection }}"
     assert any(step.get("id") == "select" and step.get("run") == "python scripts/ci_shards.py plan"
                for step in jobs["plan"]["steps"])
 
 
 @pytest.mark.parametrize("old,new", [
-    ("    needs: [plan, tests, readme-metrics]\n", "    needs: [readme-metrics]\n"),
+    ("    needs: [plan, tests, readme-metrics, sonar-merge]\n", "    needs: [readme-metrics, sonar-merge]\n"),
     ("\n    if: always()\n", "\n"),
     ("\n    if: always()\n", "\n    if: success()\n"),
     ("\n    if: always()\n", "\n    if: github.event_name != 'merge_group'\n"),

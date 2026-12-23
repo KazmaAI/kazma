@@ -21,6 +21,13 @@ def test_sonar_job():
     assert job["steps"][-1]["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
 
 
+def test_the_required_unit_summary_waits_for_sonar():
+    """The ruleset does not require Sonar by name: `Tests` blocks the merge for it."""
+    jobs = yaml.safe_load(CI.read_text("utf8"))["jobs"]
+    assert "sonar-merge" in jobs["tests-passed"]["needs"]
+    assert "sonar-merge" not in jobs["plan"]["needs"]  # up to 20 minutes of an outside service
+
+
 @pytest.mark.parametrize("event,states,code", [
     ("merge_group", [], 0), ("pull_request", ["success"], 0),
     ("pull_request", ["failure"], 1), ("pull_request", ["running", "success"], 0),

@@ -30,8 +30,9 @@ env:
 jobs:
   sonar-merge:
     name: SonarCloud has no new issues
-    # A skipped ancestor also skips deep jobs on main, even after a
-    # successful always() plan. Scope the PR analysis at the step level.
+    # Runs beside the deep stage, and `Tests` reads its result: a red or
+    # missing analysis still blocks a merge. It is active on every event, so
+    # its analysis is scoped at the step level, never by a job condition.
     runs-on: ubuntu-latest
     timeout-minutes: 22
     permissions:
@@ -57,9 +58,13 @@ jobs:
   # Shared with prepush --list. No project install or browser needed here.
   plan:
     name: Select affected tests
-    # Collect every result, including cancellation. A blocked plan fails all
-    # three required aggregates before any deep runner is allocated.
-    needs: [compile-check, fresh-imports, lint, shipped-install, js-check, security, readme-metrics, sonar-merge]
+    # Waits only for the four checks that end within a minute
+    # (ci_delivery.FAST). A blocked plan fails all three required aggregates
+    # before any deep runner is allocated. The slower early jobs
+    # (ci_delivery.BESIDE) run beside the deep stage: waiting for them held
+    # every deep job back 4 to 7 minutes, and none of 24 failed runs had failed
+    # in an early job alone. Each still blocks a merge by itself or in `Tests`.
+    needs: [compile-check, lint, js-check, shipped-install]
     if: always()
     runs-on: ubuntu-latest
     outputs:
@@ -72,7 +77,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - name: Require all submission checks
+      - name: Require the sub-minute checks
         env:
           CHECKS: ${{ toJSON(needs) }}
         run: python scripts/ci_delivery.py gate
@@ -404,10 +409,12 @@ jobs:
 
   tests-passed:
     # The check branch protection requires, by the name it always had. It
-    # runs whatever happened before it, and passes only when every shard and
-    # the README gate succeeded: failed, cancelled or skipped is not success.
+    # runs whatever happened before it, and passes only when every shard, the
+    # README gate and the Sonar analysis succeeded: failed, cancelled or
+    # skipped is not success. The ruleset requires neither of the last two by
+    # name, so this job is what makes them block a merge.
     name: Tests
-    needs: [plan, tests, readme-metrics]
+    needs: [plan, tests, readme-metrics, sonar-merge]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
