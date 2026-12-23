@@ -188,12 +188,18 @@ def _recall_work(mp, words: int) -> tuple[int, int]:
 
 
 def _warm_work(mp, words: int) -> tuple[int, int]:
-    """:func:`_recall_work` after a warm run of the same length, measured
-    twice: the same both times, or the measure is not certain."""
+    """:func:`_recall_work` after a warm run of the same length: the count two
+    runs agree on, or the measure is not certain. On a slow machine a setting
+    kept for some seconds is read again inside one of them (1,925 calls of
+    6.5 million more, 23 December 2026)."""
     _recall_work(mp, words)
-    first, second = _recall_work(mp, words), _recall_work(mp, words)
-    assert first == second, (words, first, second)
-    return first
+    seen: list[tuple[int, int]] = []
+    for _ in range(5):
+        work = _recall_work(mp, words)
+        if work in seen:
+            return work
+        seen.append(work)
+    raise AssertionError(f"no two of five runs at {words} words did the same work: {seen}")
 
 
 def test_recall_at_2000_words_stays_within_twice_20_words(mem):
