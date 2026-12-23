@@ -1,0 +1,189 @@
+"""scripts/gate_scan.py finds the test functions that read the checkout or a register.
+
+A handoff runs these and leaves the rest of their files to CI, so one it
+misses is a red pull request. Each way a test can come to such a read has a
+case, with a control beside it that does not.
+"""
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _load(name: str):
+    if str(REPO / "scripts") not in sys.path:
+        sys.path.append(str(REPO / "scripts"))
+    spec = importlib.util.spec_from_file_location(name + "_scanned", REPO / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
+
+
+gate_scan = _load("gate_scan")
+TOPS = ("kazma-core/", "kazma-ui/")
+HELPERS = {
+    "tests/_sources.py": 'from pathlib import Path\nROOT = Path(__file__).parents[1]\nNUMBER = 1\n'
+                         'def _all():\n    return ROOT.rglob("*.py")\ndef product():\n    return _all()\ndef quiet():\n    return 1\n',
+    "tests/_second.py": "from tests._sources import product\ndef again():\n    return product()\n",
+    "tests/_x_space_cases.py": "CASES = {}\ndef make():\n    return 1\n",
+    "tests/_shared_cases.py": 'from tests._sources import product\ndef test_shared():\n    product()\ndef test_plain():\n    pass\n',
+}
+SCRIPTS = {
+    "scripts/generate_x.py": 'import subprocess\nlist = lambda: subprocess.run(["git", "ls-files"])\n',
+    "scripts/refresh.py": 'from pathlib import Path\nROOT = Path(__file__).parents[1]\ndef pending():\n    return ROOT.glob("x/*")\ndef parse(t):\n    return t\n',
+    "scripts/quiet.py": "x = 1\n",
+}
+
+
+def scan(text: str, changed=(), **more: str):
+    tests = {"tests/test_a.py": text, **{f"tests/{name}.py": other for name, other in more.items()}}
+    return gate_scan.Scan(tests, HELPERS, SCRIPTS, TOPS, changed)
+
+
+def _source(text: str, **more: str) -> list[str]:
+    return scan("from pathlib import Path\n" + text, **more).source_tests().get("tests/test_a.py", [])
+
+
+PLAIN = "\ndef test_plain(tmp_path):\n    list(tmp_path.rglob('*'))\n"
+
+READS = {
+    "a constant by any name": 'HERE = Path(__file__).parents[1]\nT = HERE / "templates"\ndef test_x():\n    list(T.rglob("*.html"))',
+    "over several lines": 'UI = (\n    Path(__file__).parent\n    / "x"\n)\ndef test_x():\n    sorted(\n        (UI / "js")\n        .glob("*.js"))',
+    "a default argument": 'HERE = Path(__file__)\ndef find(root=HERE):\n    return list(root.rglob("*.py"))\ndef test_x():\n    find()',
+    "an argument of a helper": 'HERE = Path(__file__)\ndef find(top):\n    for p in top.rglob("*.py"): pass\ndef test_x():\n    find(HERE)',
+    "a loop": 'R = Path(__file__)\ndef test_x():\n    for base in (R / "a", R / "b"):\n        list(base.rglob("*.py"))',
+    "a returned folder": 'def top():\n    return Path(__file__).parent\ndef test_x():\n    root = top()\n    list(root.iterdir())',
+    "a path from the top": 'def test_x():\n    list(Path("kazma-ui/kazma_ui/static").rglob("*.js"))',
+    "a package's own file": 'import kazma_ui\ndef test_x():\n    list(Path(kazma_ui.__file__).parent.rglob("*.py"))',
+    "a function's file": 'import inspect\ndef test_x():\n    root = Path(inspect.getfile(Thing)).parent\n    sorted(root.rglob("*.py"))',
+    "os.walk": 'import os\nR = Path(__file__)\ndef test_x():\n    list(os.walk(R))',
+    "git": 'import subprocess\ndef test_x():\n    subprocess.run(["git", "grep", "-l", "x"])',
+    "a list made at import": 'R = Path(__file__)\nFILES = sorted(R.rglob("*.py"))\ndef test_x():\n    assert FILES',
+    "a list filled at import": 'R = Path(__file__)\nFILES = []\nfor p in R.rglob("*.py"):\n    FILES.append(p)\ndef test_x():\n    assert FILES',
+    "a parametrize list": 'import pytest\nR = Path(__file__)\ndef every():\n    return list(R.rglob("*.js"))\n@pytest.mark.parametrize("p", every())\ndef test_x(p):\n    pass',
+    "a fixture": 'import pytest\nR = Path(__file__)\n@pytest.fixture\ndef sources():\n    return list(R.rglob("*.py"))\ndef test_x(sources):\n    pass',
+    "a helper": "from tests._sources import product\ndef test_x():\n    product()",
+    "a helper's helper": "from tests._second import again\ndef test_x():\n    again()",
+    "a helper imported in the test": "def test_x():\n    from tests._sources import product\n    product()",
+    "a helper as a module": "from tests import _sources\ndef test_x():\n    _sources.product()",
+    "a helper's folder": 'from tests._sources import ROOT\ndef test_x():\n    list((ROOT / "a").glob("*"))',
+    "a script by its path": 'GEN = "scripts/generate_x.py"\ndef test_x():\n    run(GEN)',
+    "a function's source": "import inspect\nfrom kazma_ui import app\ndef test_x():\n    inspect.getsource(app.f)",
+    "the route table": "def test_x(app):\n    for route in app.routes: pass",
+    "a file by a computed name": 'R = Path(__file__)\ndef test_x():\n    for n in "ab":\n        (R / "x" / f"{n}.py").read_text()',
+    "a script's function": "from scripts import refresh\ndef test_x():\n    refresh.pending()",
+}
+
+
+@pytest.mark.parametrize("text", READS.values(), ids=READS)
+def test_a_test_that_reads_the_checkout_is_found_however_it_does(text):
+    assert _source(text + PLAIN) == ["test_x"]
+
+
+@pytest.mark.parametrize("text", [
+    'def test_x(tmp_path):\n    out = tmp_path / "x"\n    list(out.glob("*"))',
+    'R = Path(__file__).parent\ndef test_x():\n    (R / "one.py").read_text()',
+    'def test_x(tmp_path):\n    (tmp_path / f"{1}.py").read_text()',
+    "from tests._sources import quiet, NUMBER\ndef test_x():\n    quiet()",
+    "from tests import _sources\ndef test_x():\n    _sources.quiet()",
+    "from scripts import refresh\ndef test_x():\n    refresh.parse('')",
+    'GEN = "scripts/quiet.py"\ndef test_x():\n    run(GEN)',
+    "from kazma_ui.routes import x\ndef test_x(app):\n    app.routes.append(x)",
+    'CASES = [("git grep --no-index KEY", "--no-index")]\ndef test_x():\n    assert CASES',
+])
+def test_control_a_test_that_does_not_is_not(text):
+    assert _source(text + PLAIN) == []
+
+
+def test_a_test_written_in_a_string_is_no_test():
+    text = 'R = Path(__file__)\nBAD = """\ndef test_ghost():\n    list(R.rglob("*"))\n"""\ndef test_x():\n    list(R.glob("*"))\n'
+    assert _source(text) == ["test_x"]
+
+
+def test_a_class_is_chosen_by_the_method_unless_its_base_or_setup_reads():
+    head = "R = Path(__file__)\n"
+    methods = "    def test_x(self):\n        self.files()\n    def test_plain(self):\n        pass\n    def files(self):\n        return list(R.rglob('*'))\n"
+    assert _source(head + "class TestA:\n" + methods) == ["TestA::test_x"]
+    assert _source(head + "class TestA:\n    def setup_method(self):\n        list(R.rglob('*'))\n    def test_x(self):\n        pass\n") == ["TestA::test_x"]
+    assert _source(head + "class TestA(Base):\n" + methods) == ["TestA"]  # what a base brings cannot be told apart
+
+
+def test_what_every_test_of_a_file_runs_chooses_every_test():
+    text = "import pytest\nR = Path(__file__)\n@pytest.fixture(autouse=True)\ndef seen():\n    list(R.rglob('*'))\ndef test_x():\n    pass\n"
+    assert _source(text + PLAIN) == ["test_plain", "test_x"]
+
+
+def test_a_test_another_module_holds_is_chosen_where_it_is_collected():
+    assert _source("from tests._shared_cases import test_plain, test_shared  # noqa: F401") == ["test_shared"]
+    assert _source("from tests._shared_cases import *  # noqa: F403") == ["test_shared"]
+
+
+@pytest.mark.parametrize("text", [
+    "from kazma_core.agent.tool_registry import TOOL_TIERS\ndef test_x():\n    assert TOOL_TIERS",
+    "from kazma_core.agent.tool_registry import TOOL_TIERS as T\ndef test_x():\n    assert T",
+    "from kazma_core import store_registry\ndef test_x():\n    assert store_registry.STORES",
+    "from kazma_core.store_registry import STORES\ndef test_x():\n    assert STORES",
+    "from kazma_core.spaces import approvals, features\ndef test_x():\n    assert features.FEATURES",
+    "def test_x():\n    from kazma_core.spaces import tools\n    assert tools.RULES",
+    "from kazma_core.settings_validation import _rules\ndef test_x():\n    assert _rules()",
+    "from tests._x_space_cases import CASES\ndef test_x():\n    assert CASES",
+    "from kazma_ui.i18n import TRANSLATIONS\ndef found():\n    return [k for k in TRANSLATIONS]\ndef test_x():\n    assert not found()",
+    'PAGES = "docs/website-pages.json"\ndef test_x():\n    assert PAGES',
+])
+def test_a_test_that_reads_a_register_is_found_by_the_function(text):
+    assert scan(text + PLAIN).register_tests() == {"tests/test_a.py": ["test_x"]}
+
+
+@pytest.mark.parametrize("text", [
+    "MY_TOOL_TIERS_COPY = {}\ndef test_x():\n    assert MY_TOOL_TIERS_COPY",
+    "from kazma_core.spaces.featureset import x\ndef test_x():\n    x()",
+    "from tests._x_space_cases import make\ndef test_x():\n    make()",  # its maker of a chat, not its table
+    "space_cases_count = 3\ndef test_x():\n    assert space_cases_count",
+])
+def test_control_a_test_that_reads_no_register_is_not(text):
+    assert scan(text + PLAIN).register_tests() == {}
+
+
+def test_the_tests_that_read_a_changed_file_are_named_by_it():
+    page, module = "kazma-ui/kazma_ui/static/js/chat.js", "kazma-core/kazma_core/recall.py"
+    text = ('from pathlib import Path\nJS = Path(__file__).parent / "chat.js"\ndef test_page():\n    JS.read_text()\n'
+            'def test_other():\n    assert "unified_chat.js"\ndef test_use():\n    from kazma_core import recall\n')
+    assert scan(text, [page, module, "kazma-core/kazma_core/__init__.py"]).tests_naming() == {page: {"tests/test_a.py": ["test_page"]}}
+
+
+def test_a_file_this_python_cannot_read_is_run_whole():
+    assert scan("R = Path(__file__)\nlist(R.rglob('*'))\ndef test_x(:\n").unread == ["tests/test_a.py"]
+    # Control: a file with no sign of a rule check is not read, which is not the same.
+    assert scan("def test_x():\n    assert 1 + 1 == 2\n").unread == []
+
+
+def test_a_slow_test_is_left_out_as_the_runner_leaves_it_out():
+    text = ('import pytest\nR = Path(__file__)\n@pytest.mark.slow\ndef test_long():\n    list(R.rglob("*"))\n'
+            'class TestA:\n    @pytest.mark.slow\n    def test_long(self):\n        list(R.rglob("*"))\ndef test_x():\n    list(R.rglob("*"))\n')
+    assert _source(text) == ["test_x"]
+    assert _source("pytestmark = pytest.mark.slow\n" + text) == []
+
+
+def test_the_cache_answers_the_same_and_only_for_the_same_text(tmp_path, monkeypatch):
+    cache = tmp_path / "cache" / "scan.json"
+    text = "from pathlib import Path\n" + READS["a parametrize list"] + PLAIN
+
+    def ask(text):
+        read = gate_scan.Scan({"tests/test_a.py": text}, HELPERS, SCRIPTS, TOPS, ["x/a.js"], cache)
+        return read.source_tests(), read.register_tests(), read.tests_naming()
+
+    first = ask(text)
+    assert first[0] == {"tests/test_a.py": ["test_x"]} and cache.is_file()
+    monkeypatch.setattr(gate_scan, "parse", lambda *a: pytest.fail("read again"))
+    assert ask(text) == first
+    parsed = []
+    monkeypatch.setattr(gate_scan, "parse", lambda text, tops: parsed.append(1) or gate_scan.Module(text, tops))
+    assert ask(text.replace("test_x", "test_y"))[0] == {"tests/test_a.py": ["test_y"]} and len(parsed) == 1
+    cache.write_text("{broken")
+    assert ask(text) == first and len(parsed) > 1

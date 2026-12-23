@@ -1,7 +1,5 @@
-# Tier 1 targets under ten seconds. python -m pre_commit install sets up both
-# stages, once per clone; its worktrees share the hooks.
-default_install_hook_types: [pre-commit, pre-push]
-default_stages: [pre-commit]
+# Tier 1 targets under ten seconds. Install with python -m pre_commit install.
+# The push check is git's own hook: python scripts/prepush.py --install-hook.
 repos:
   - repo: local
     hooks:
@@ -28,13 +26,6 @@ repos:
         entry: python scripts/check_js_syntax.py --
         files: '\.(js|mjs|cjs)$'
         pass_filenames: true
-      - id: handoff-passed
-        name: The pushed commit has a passing handoff
-        language: system
-        entry: python scripts/prepush.py --verify-push
-        stages: [pre-push]
-        always_run: true
-        pass_filenames: false
   - repo: https://github.com/rhysd/actionlint
     rev: 914e7df21a07ef503a81201c76d2b11c789d3fca  # v1.7.12
     hooks:
