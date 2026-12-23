@@ -10,7 +10,6 @@ test_document_worker.py elapsed < 10.0
 test_document_worker_container_docker.py time.monotonic() - started < 30
 test_document_worker_container_docker.py time.monotonic() - started < 30
 test_drill_graceful_reload.py time.monotonic() - asked < 900
-test_fast_test_runner.py elapsed < 20 + runner._DRAIN_S
 test_fatal_error_exits_now.py took < 10
 test_git_settings_start_nothing_and_quote_no_file.py time.monotonic() - started < 8
 test_guard_integration.py time.monotonic() - started < 40

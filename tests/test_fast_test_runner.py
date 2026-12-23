@@ -355,7 +355,17 @@ def _grandchild_run(tmp_path: Path, monkeypatch, *, hang: bool) -> tuple[list[st
     pid_file = tmp_path / "grandchild.pid"
     monkeypatch.setenv("KZ_PID_FILE", str(pid_file))
     monkeypatch.setenv("KZ_HANG", "1" if hang else "0")
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")  # the probe needs none, and they are most of its start
     return [str(test), "-c", str(ini), "--rootdir", str(tmp_path), "--noconftest"], pid_file
+
+
+def _started(pid_file: Path) -> bool:
+    """Whether the probe's test came to start its child. The limit is only a
+    hang's: a busy machine once needed a minute to start one pytest."""
+    deadline = time.monotonic() + 100
+    while not (pid_file.exists() and pid_file.read_text()) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return pid_file.exists()
 
 
 def _alive(pid: int) -> bool:
@@ -409,13 +419,19 @@ def _reap(tmp_path: Path) -> None:
 def test_a_timeout_kills_the_whole_tree_and_bounds_the_wait(tmp_path, monkeypatch) -> None:
     runner = _runner()
     args, pid_file = _grandchild_run(tmp_path, monkeypatch, hang=True)
+    waits: list[float | None] = []
+    communicate = subprocess.Popen.communicate
+
+    def the_time_is_over_once_the_child_runs(proc, input=None, timeout=None):
+        waits.append(timeout)
+        return communicate(proc, input, 0.1 if len(waits) == 1 and _started(pid_file) else timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", the_time_is_over_once_the_child_runs)
     try:
-        started = time.monotonic()
-        code, log = runner.run_pytest(args, timeout=20)
-        elapsed = time.monotonic() - started
+        code, log = runner.run_pytest(args, timeout=5)
         assert code == 124, log[-2000:]
         assert pid_file.exists(), "the probe never ran: " + log[-2000:]
-        assert elapsed < 20 + runner._DRAIN_S, f"the timeout did not bound the wait: {elapsed:.0f}s"
+        assert waits == [5, runner._DRAIN_S], "a wait for the run's output has no bound, or another"
         assert _gone(int(pid_file.read_text())), "a test's child outlived its timed-out run"
     finally:
         _reap(tmp_path)
@@ -431,10 +447,7 @@ def test_killing_only_the_direct_child_leaves_the_tree_running(tmp_path, monkeyp
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
-        deadline = time.monotonic() + 30
-        while not pid_file.exists() and time.monotonic() < deadline:
-            time.sleep(0.2)
-        assert pid_file.exists(), "the probe never ran"
+        assert _started(pid_file), "the probe never ran"
         proc.kill()
         proc.wait(timeout=10)
         assert _stays_alive(int(pid_file.read_text()), 1.5), "expected the orphan the old kill leaves"
