@@ -14,7 +14,7 @@ Where that cannot tell, the test is selected: one test too many costs a
 second, and one too few a red pull request.
 
 What it does not see. Names are matched, never run: a path put together in a
-form not listed at ``reads_data`` and ``Scan._by_path`` (``python -m
+form not listed at ``DataFile`` and ``Scan._by_path`` (``python -m
 scripts.x``, ``import_module``, a folder kept under an unusual name), and a
 mark or a name given at run time, are missed. A miss is no unseen fault: the
 merge queue, a push to main and the nightly run every test, so it costs a red
@@ -131,35 +131,42 @@ def names_file(name: str) -> Callable[[str], bool]:
     return lambda text: base in text and pattern.search(text) is not None
 
 
-def reads_data(name: str) -> tuple[Callable[[str], bool], Callable[[Module], set[str]]]:
-    """Whether a script's text can read the file *name*, and which of its parts do.
+class DataFile:
+    """How a script's text says it reads the file *name*, which is no Python.
 
     A part that writes the file after its folder (``"set" / "x_1.json"``), or,
-    where the script writes the folder down (``ROOT / "tests" / "set"``), the
-    file's own name or a name computed or matched that is of its shape
-    (``f"x_{n}.json"``, ``"x_*.json"``)."""
-    *folder, base = name.split("/")
-    step = r"""(?:/|["']\s*/\s*f?["'])"""
-    above = re.escape(folder[-1]) + step if folder else r"""\b\w*(?:ROOT|REPO)\w*\s*/\s*["']"""
-    # To the end of a string: a sentence that names the file does not read it.
-    full = re.compile(rf"""(?<![\w.-]){above}{re.escape(base)}["']""")
-    named = re.compile(rf"""["'/]{re.escape(base)}["']""")
-    written = re.compile(rf"(?<![\w.-]){step.join(map(re.escape, folder[-2:]))}/?(?![\w/.-])") if len(folder) > 1 else None
+    where the script, or one it imports, writes the folder down (``ROOT /
+    "tests" / "set"``), the file's own name or a name computed or matched that
+    is of its shape (``f"x_{n}.json"``, ``"x_*.json"``). Or the file beside
+    another of that folder, or beside the script itself (``with_name("x.json")``)."""
 
-    # ``f"{name}.json"`` alone is of every file's shape and says nothing.
-    def shaped(text: str) -> bool:
-        return any(len(shape) > len(Path(base).suffix) + 3 and fnmatch.fnmatchcase(base, shape)
+    def __init__(self, name: str) -> None:
+        *folder, self.base = name.split("/")
+        self.folder, base = "/".join(folder), re.escape(self.base)
+        step = r"""(?:/|["']\s*/\s*f?["'])"""
+        above = re.escape(folder[-1]) + step if folder else r"""\b\w*(?:ROOT|REPO)\w*\s*/\s*["']"""
+        # To the end of a string: a sentence that names the file does not read it.
+        self._full = re.compile(rf"""(?<![\w.-]){above}{base}["']""")
+        self._named = re.compile(rf"""["'/]{base}["']""")
+        self._beside = re.compile(rf"""\bwith_name\(["']{base}["']\)""")
+        self._last = folder[-1] if len(folder) > 1 else ""
+        inside = rf"(?<![\w.-]){step.join(map(re.escape, folder[-2:]))}(?![\w.-])"
+        self._inside, self._written = re.compile(inside), re.compile(inside + r"/?(?!\w)")
+
+    def _shaped(self, text: str) -> bool:
+        # ``f"{name}.json"`` alone is of every file's shape and says nothing.
+        return any(len(shape) > len(Path(self.base).suffix) + 3 and fnmatch.fnmatchcase(self.base, shape)
                    for shape in (_FIELD.sub("*", literal) for literal in _LITERAL.findall(text)) if "*" in shape)
 
-    def can(text: str) -> bool:
-        return base in text and full.search(text) is not None or (
-            written is not None and folder[-1] in text and written.search(text) is not None)
+    def folder_in(self, text: str) -> bool:
+        """Whether *text* writes the file's folder down, and stops there."""
+        return bool(self._last) and self._last in text and self._written.search(text) is not None
 
-    def parts(module: Module) -> set[str]:
-        inside = written is not None and written.search(module.text) is not None
-        return {part for part, text in module.sources.items() if full.search(text) or inside and (named.search(text) or shaped(text))}
-
-    return can, parts
+    def readers(self, script: str, module: Module, folder_known: bool) -> set[str]:
+        beside = self._beside.search(module.text) is not None and (
+            Path(script).parent.as_posix() == self.folder or bool(self._last) and self._inside.search(module.text) is not None)
+        return {part for part, text in module.sources.items() if self._full.search(text) or beside and self._beside.search(text)
+                or folder_known and (self._named.search(text) or self._shaped(text))}
 
 
 def _walk(node: ast.AST) -> list[ast.AST]:
@@ -615,10 +622,10 @@ def _worth_reading(texts: dict[str, str], tops: tuple[str, ...], changed: Iterab
     those that import from them, however many steps away. The rest would only
     take memory (every tree at once: 1.6 GB)."""
     named = [names_file(path) for path in _named_files(changed)]
-    data = [reads_data(path)[0] for path in _named_files(changed) if not path.endswith(".py")]
+    data = [DataFile(path) for path in _named_files(changed) if not path.endswith(".py")]
     kept = {name for name, text in texts.items() if shows(text, SOURCE) or SCRIPT_REF.search(text) or reads_a_register(text)
             or ((_WALK_TEXT.search(text) or _COMPUTED.search(text)) and (any(word in text for word in _FILE_OF) or any(top in text for top in tops) or _IMPORTED.search(text)))
-            or any(match(text) for match in named) or (name.startswith("scripts/") and any(can(text) for can in data))}
+            or any(match(text) for match in named) or (name.startswith("scripts/") and any(file.base in text or file.folder_in(text) for file in data))}
     uses = {name: {word for m in _IMPORTED.finditer(text) for word in _IDENTIFIER.findall(m[0])} for name, text in texts.items()}
     scripts = {Path(name).stem for name in texts if name.startswith("scripts/")}
     for name, text in texts.items():
@@ -785,8 +792,11 @@ class Scan:
             seeds = {name: {part for part, text in module.sources.items() if named(text)}
                      for name, module in self.modules.items() if not name.startswith("scripts/") and named(module.text)}
             if data:
-                can, parts = reads_data(path)
-                seeds |= {name: parts(module) for name, module in self.modules.items() if name.startswith("scripts/") and can(module.text)}
+                file = DataFile(path)
+                scripts = {name: module for name, module in self.modules.items() if name.startswith("scripts/")}
+                known = {Path(name).stem for name, module in scripts.items() if file.folder_in(module.text)}
+                seeds |= {name: file.readers(name, module, not known.isdisjoint(
+                    {Path(name).stem, *module.modules.values(), *(stem for stem, _, _ in module.imported)})) for name, module in scripts.items()}
             if any(seeds.values()) and (tests := self._spread(seeds, by_path=data)):
                 found[path] = tests
         return found

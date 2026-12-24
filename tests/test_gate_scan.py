@@ -182,7 +182,11 @@ PAGE = {
                        'def quiet():\n    return 1\ndef one(n):\n    return (RUNS / f"answers_{n}.json").read_text()\n'
                        'def render():\n    return SCORES.read_text(), limit()\ndef main(argv):\n    print(render(), one("a"))\n'
                        'if __name__ == "__main__":\n    sys.exit(main(sys.argv))\n',
-    "scripts/reading.py": 'from pathlib import Path\ndef told():\n    """As tests/set/told.json says."""\nROOT = Path(__file__).parents[1]\ndef limit():\n    return (ROOT / "tests/set/limits.json").read_text()\n',
+    "scripts/reading.py": 'from pathlib import Path\ndef told():\n    """As tests/set/told.json says."""\nROOT = Path(__file__).parents[1]\ndef limit():\n    return (ROOT / "tests/set/limits.json").read_text()\n'
+                          'FOLDER = ROOT / "tests" / "kept"\nFIRST = ROOT / "tests" / "words" / "first.json"\n',
+    "scripts/part.py": 'from pathlib import Path\nimport reading\nKEPT = reading.FOLDER / "kept.json"\nSECOND = reading.FIRST.with_name("second.json")\n'
+                       'FIRST = Path("tests") / "words" / "first.json"\nTHIRD = FIRST.with_name("third.json")\nOWN = Path(__file__).with_name("own.json")\n'
+                       'def kept():\n    return KEPT\ndef third():\n    return THIRD\ndef own():\n    return OWN\n',
 }
 LOADED = ('import importlib.util\nfrom pathlib import Path\nROOT = Path(__file__).parents[1]\ndef load():\n'
           '    spec = importlib.util.spec_from_file_location("page", ROOT / "scripts" / "page.py")\n'
@@ -211,6 +215,14 @@ def _read_by_scripts(text: str, *changed: str) -> dict[str, list[str]]:
 def test_what_a_script_reads_names_the_tests_that_use_that_part_of_it(text):
     """A changed result file chose no check of the page made from it: only the script names the file."""
     assert _read_by_scripts(text, SCORES, LIMITS, RUN) == {SCORES: ["test_x"], LIMITS: ["test_x"], RUN: ["test_x"]}
+
+
+def test_a_file_in_a_borrowed_folder_or_beside_another_is_read():
+    """As longmemeval_facts_pilot, memory_bench and kazma_guard name theirs."""
+    text = "import part\ndef test_kept():\n    part.kept()\ndef test_third():\n    part.third()\ndef test_own():\n    part.own()\n"
+    assert _read_by_scripts(text, "tests/kept/kept.json", "tests/words/third.json", "scripts/own.json") == {
+        "tests/kept/kept.json": ["test_kept"], "tests/words/third.json": ["test_third"], "scripts/own.json": ["test_own"]}
+    assert _read_by_scripts(text, "tests/other/kept.json", "tests/other/third.json", "tests/other/own.json") == {}
 
 
 def test_control_a_script_that_does_not_read_the_file_names_no_test():
