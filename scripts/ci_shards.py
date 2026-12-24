@@ -15,8 +15,9 @@ committed table of measured durations (``scripts/ci_test_durations.json``):
 * a file that is not (a new one) goes to the shard its path's SHA-256 names.
 
 So a shard can be computed for any file on any machine, adding or removing a
-file moves no other file, and no file can be in two shards or in none. The
-gate is ``tests/test_ci_shards.py``.
+file moves no other file, and no file can be in two shards or in none. One
+exception: a pull request's shard that got no gate runs one more
+(:func:`with_a_gate`). The gate is ``tests/test_ci_shards.py``.
 
 The table is refreshed from a CI run, whose shards upload what they measured::
 
@@ -161,9 +162,10 @@ def contained(path: Path) -> Path:
     return full
 
 
-def write_durations(path: Path, kind: str, seconds: dict[str, float]) -> None:
+def write_durations(path: Path, kind: str, seconds: dict[str, float], **also: object) -> None:
+    """The seconds under *kind*, and beside them what else the run says."""
     path = contained(path)
-    text = json.dumps({kind: {k: round(v, 2) for k, v in sorted(seconds.items())}}, indent=1)
+    text = json.dumps({kind: {k: round(v, 2) for k, v in sorted(seconds.items())}, **also}, indent=1)
     path.write_text(text + "\n", encoding="utf-8", newline="\n")
 
 
@@ -275,6 +277,22 @@ def selected_files(kind: str, shard: tuple[int, int], inventory: list[str]) -> l
     return files
 
 
+def with_a_gate(files: list[str]) -> list[str]:
+    """*files* of a selected shard, and the quickest gate when they hold none.
+
+    ``fast_test.py`` calls a run that passed nothing an error. A pull request
+    that only changes a test of Postgres, Windows or a browser gave its file a
+    shard of its own, where all of it skips: of 2,566 files 29 pass nothing in
+    these jobs (2026-12-24). A gate passes everywhere, so a shard that passed
+    nothing is broken, and never the change's doing."""
+    import prepush
+
+    if not prepush.MANDATORY.isdisjoint(files):
+        return files
+    table = load_table("unit")
+    return [*files, min(prepush.MANDATORY, key=lambda name: (table.get(name, float("inf")), name))]
+
+
 def prepare_unit(shard: tuple[int, int], path: Path) -> int:
     files = selected_files("unit", shard, unit_files())
     if files is None:
@@ -283,6 +301,7 @@ def prepare_unit(shard: tuple[int, int], path: Path) -> int:
         mine = assign(files, shard[1], "unit")[shard[0] - 1]
         if not mine:
             raise ValueError("empty unit partition")
+        mine = with_a_gate(mine)
         contained(path).write_text("".join(n + "\n" for n in mine), encoding="utf-8")
         print("affected")
     return 0

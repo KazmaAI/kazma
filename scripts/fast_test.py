@@ -39,8 +39,9 @@ machine only, and to every worktree of the checkout and every
 
 Output: per-chunk summaries, aggregated totals, all FAILED test ids, a POISON
 list, and what was recovered -- also as ``test-recoveries.json`` beside the
-durations file, and on GitHub as annotations and in the job's summary. Exit
-code: 0 only if zero failures and zero poison files.
+durations file, and on GitHub as annotations and in the job's summary. A file
+of which no test passed or failed is named too (:func:`report_ran_nothing`).
+Exit code: 0 only if zero failures and zero poison files, and something passed.
 """
 from __future__ import annotations
 
@@ -892,16 +893,15 @@ def suite_exit_code(
 
     0 = green and the suite actually ran. 1 = test failures or poison.
     2 = ran effectively nothing (or below the sanity floor). A run of named
-    files (``--files-from``) has no floor but one: some test was collected.
+    files (``--files-from``) has no floor but one: some test passed. A skip or
+    a deselected test counted until 2026-12-24, and a run of nothing else was
+    green. No shard of CI is made of such files alone: each holds a file every
+    run needs (``ci_shards.with_a_gate``).
     """
     passed = int(totals.get("passed", 0) or 0)
     if poison or failed:
         return 1
-    if named_files:
-        return 0 if sum(totals.values()) else 2
-    if passed < MIN_EXPECTED_PASSED:
-        return 2
-    return 0
+    return 0 if passed >= (1 if named_files else MIN_EXPECTED_PASSED) else 2
 
 
 #: Lines of a hang/crash dump to keep in the CI log.
@@ -1680,13 +1680,33 @@ def _what_ran_again(item: dict) -> str:
     return f"{text}{kept}; {len(item['run_again'])} of {item['files']} files run again"
 
 
-def _annotation(item: dict) -> str:
-    """A GitHub warning; what a name could end or split is escaped."""
-    text = f"{item['reason']}: {recovery_line(item)}"
+def _escaped(text: str) -> str:
     for char, code in (("%", "%25"), ("\r", "%0D"), ("\n", "%0A")):
         text = text.replace(char, code)
-    file = str(item["file"] or "").replace("%", "%25").replace(":", "%3A").replace(",", "%2C")
+    return text
+
+
+def _annotation(item: dict) -> str:
+    """A GitHub warning; what a name could end or split is escaped."""
+    text = _escaped(f"{item['reason']}: {recovery_line(item)}")
+    file = _escaped(str(item["file"] or "")).replace(":", "%3A").replace(",", "%2C")
     return f"::warning {f'file={file},' if file else ''}title=Unreliable test run::{text}"
+
+
+def report_ran_nothing(ran_nothing: dict[str, dict[str, int]], files: int, *, named: bool) -> None:
+    """Name each file of which no test passed or failed: green or not, this
+    run did not check it. One warning on GitHub holds them all, and only for
+    named files: a whole run has the same ones every time (what needs a
+    database, Windows or a browser), and other jobs run those."""
+    if not ran_nothing:
+        return
+    lines = [f"{name} ({n['skipped']} skipped, {n['deselected']} deselected)" for name, n in ran_nothing.items()]
+    print(f"\n[fast-test] RAN NOTHING: {len(lines)} of {files} file(s), no test passed or failed:")
+    for line in lines:
+        _safe_print(f"  ran nothing: {line}")
+    if named and os.environ.get("GITHUB_ACTIONS") == "true":
+        _safe_print("::warning title=Test files that ran nothing::"
+                    + _escaped(f"{len(lines)} of {files} file(s) are not checked by this run: {', '.join(lines)}"))
 
 
 def report_recoveries(recoveries: list[dict], durations_json: Path | None, shard: tuple[int, int] | None,
@@ -1711,7 +1731,7 @@ def report_recoveries(recoveries: list[dict], durations_json: Path | None, shard
     if any(item.get("kept") for item in ordered):
         print("  (a process that ended early never reached its end-of-run check for threads left running)")
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        for item in ordered[:_MOST_ANNOTATIONS]:
+        for item in ordered[:_MOST_ANNOTATIONS - 1]:  # one is left for report_ran_nothing
             _safe_print(_annotation(item))
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         title = f"Tests, shard {shard[0]} of {shard[1]}" if shard else "Tests"
@@ -1752,7 +1772,8 @@ def main() -> int:
                     help="run only what FILE names, one a line: a test file's repository path, or a "
                          "test's pytest id (tests/test_a.py::test_b, tests/test_a.py::TestC::test_d)")
     ap.add_argument("--durations-json", type=Path, default=None, metavar="FILE",
-                    help=f"write the seconds each test file took to FILE (and {RECOVERIES_NAME} beside it)")
+                    help=f"write the seconds each test file took to FILE, and under ran_nothing the files of "
+                         f"which no test passed or failed (and {RECOVERIES_NAME} beside it)")
     ap.add_argument("--results-dir", type=Path, default=None, metavar="FOLDER",
                     help="write each process's results to FOLDER as its tests end, and leave them there")
     ap.add_argument("--list", action="store_true", help="print the test files of the run, and run nothing")
@@ -1779,6 +1800,9 @@ def main() -> int:
         print("[fast-test] no test files")
         return 2
     DURATIONS = {} if args.durations_json else None
+    if args.durations_json:  # an earlier run's says nothing of this one, should this one be ended
+        for stale in (args.durations_json, args.durations_json.parent / RECOVERIES_NAME):
+            ci_shards.contained(stale).unlink(missing_ok=True)
     RESULTS_DIR = ci_shards.contained(args.results_dir) if args.results_dir else None
     if RESULTS_DIR:
         RESULTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1856,8 +1880,9 @@ def main() -> int:
             print(f"\n[fast-test] --- {rel}: last {_HANG_DUMP_LINES} lines of its last run ---")
             for ln in tail:
                 _safe_print(f"  | {ln}")
+    ran_nothing = suite.ran_nothing()
     if args.durations_json:
-        ci_shards.write_durations(args.durations_json, "unit", DURATIONS or {})
+        ci_shards.write_durations(args.durations_json, "unit", DURATIONS or {}, ran_nothing=ran_nothing)
     code = suite_exit_code(totals, failed=all_failed, poison=poison, named_files=bool(args.files_from))
     report_recoveries(suite.recoveries, args.durations_json, args.shard, code)
     passed = int(totals.get("passed", 0) or 0)
@@ -1865,7 +1890,9 @@ def main() -> int:
         print(
             f"\n[fast-test] suite ran no tests "
             f"(passed={passed} < MIN_EXPECTED={1 if args.files_from else MIN_EXPECTED_PASSED})"
+            + (": no test passed, so nothing was checked" if not passed else "")
         )
+    report_ran_nothing(ran_nothing, len(files), named=bool(args.files_from))
     return code
 
 

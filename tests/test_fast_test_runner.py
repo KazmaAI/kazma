@@ -1940,6 +1940,72 @@ def test_when_nothing_chosen_exists_the_run_fails(tmp_path, monkeypatch, capsys)
     assert "  FAILED test_many.py::test_gone\n" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(("line", "skipped", "deselected"), [
+    ("test_skipped_whole.py", 1, 0), ("test_many.py::test_marked_slow", 0, 1), ("test_no_tests.py", 0, 0)])
+def test_a_named_run_that_passed_nothing_is_not_green(tmp_path, monkeypatch, capsys, line, skipped, deselected) -> None:
+    """One skipped or deselected test was "some test", and the run passed."""
+    import json
+
+    runner = _runner()
+    monkeypatch.setitem(_CHOSEN_FILES, "test_no_tests", "WORDS = ('nothing', 'here')\n")
+    code, out = _run_chosen(tmp_path, monkeypatch, runner, [line]), capsys.readouterr().out
+    file = line.partition("::")[0]
+    assert code == 2 and "suite ran no tests (passed=0 < MIN_EXPECTED=1): no test passed, so nothing was checked" in out, out
+    assert f"\n  ran nothing: {file} ({skipped} skipped, {deselected} deselected)\n" in out.partition("suite ran no tests")[2]
+    written = json.loads((tmp_path / "test-durations.json").read_text(encoding="utf-8"))
+    assert written["ran_nothing"] == {file: {"skipped": skipped, "deselected": deselected}}
+
+
+def test_a_file_that_ran_nothing_is_named_beside_files_that_passed(tmp_path, monkeypatch, capsys) -> None:
+    import json
+
+    runner = _runner()
+    lines = ["test_whole.py", "test_skipped_whole.py", "test_many.py::test_marked_slow"]
+    asked = _run_chosen(tmp_path, monkeypatch, runner, lines)
+    out = capsys.readouterr().out
+    assert asked == 0 and "[fast-test] RAN NOTHING: 2 of 3 file(s)" in out and "::warning" not in out, out
+    nothing = {"test_many.py": {"skipped": 0, "deselected": 1}, "test_skipped_whole.py": {"skipped": 1, "deselected": 0}}
+    written = json.loads((tmp_path / "test-durations.json").read_text(encoding="utf-8"))
+    assert written["ran_nothing"] == nothing and "test_whole.py" in written["unit"]
+    assert not (tmp_path / "test-recoveries.json").exists(), "nothing ran again"
+    # On GitHub one warning names them all: ten is the most it shows of a step.
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    runner.report_ran_nothing(nothing, 3, named=True)
+    assert ("::warning title=Test files that ran nothing::2 of 3 file(s) are not checked by this run: test_many.py "
+            "(0 skipped, 1 deselected), test_skipped_whole.py (1 skipped, 0 deselected)\n") in capsys.readouterr().out
+    # A whole run has the same files every time: named, and no warning.
+    runner.report_ran_nothing(nothing, 3, named=False)
+    assert "ran nothing: test_many.py" in (whole := capsys.readouterr().out) and "::warning" not in whole
+    runner.report_ran_nothing({}, 3, named=True)
+    assert capsys.readouterr().out == ""
+
+
+def test_what_ran_is_not_told_as_nothing() -> None:
+    """An expected failure ran; a file nobody could run is poison, not empty."""
+    runner, files = _runner(), _fake_files(5)
+    suite = runner.Suite(1, None, None)
+    kinds = [{"xfailed": 2}, {"failed": 1}, {"passed": 1, "skipped": 9}, {"skipped": 2, "deselected": 1}]
+    suite.settled = {f: runner.collections.Counter(kind) for f, kind in zip(files, kinds)}
+    suite._poisoned(files[4], "hang", None, "")
+    assert suite.ran_nothing() == {runner.name_of(files[3]): {"skipped": 2, "deselected": 1}}
+
+
+def test_a_run_that_is_ended_leaves_no_earlier_runs_answer(tmp_path, monkeypatch) -> None:
+    """The caller reads these files: an old one would speak for this run."""
+    runner = _runner()
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done"])
+    for name in ("test-durations.json", "test-recoveries.json"):
+        (tmp_path / name).write_text("{}", encoding="utf-8")
+
+    def ended(self, plan):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner.Suite, "carry_out", ended)
+    with pytest.raises(KeyboardInterrupt):
+        runner.main()
+    assert not (tmp_path / "test-durations.json").exists() and not (tmp_path / "test-recoveries.json").exists()
+
+
 def test_a_broken_file_and_a_slow_mark_are_told_as_what_they_are(tmp_path, monkeypatch, capsys) -> None:
     runner = _runner()
     lines = ["test_broken.py::test_x", "test_many.py::test_marked_slow", "test_many.py::test_a"]
