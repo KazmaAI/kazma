@@ -581,7 +581,7 @@ def test_the_plan_and_what_ran_nothing_give_one_answer_about_a_mark_the_text_doe
                                               some: slow + "def test_b(): pass\n"})
     assert report["changed_tests"] == {alias: "runs in no CI job: slow", mixed: "runs in no CI job: slow or always skipped",
                                        some: "Tests; runs in no CI job: slow: test_long"}
-    assert {name: by["jobs"] for name, by in report["run_by"].items()} == {alias: [], mixed: [], some: ["Tests"]}
+    assert {name: by["jobs"] for name, by in report["run_by"].items()} == {alias: [], mixed: [], some: ["tests"]}
     part = prepush.Part("tests")
     part.ran_nothing = {alias: "0 skipped, 1 deselected", mixed: "1 skipped, 1 deselected"}
     failed, said = prepush.unchecked(part, report, as_tests=False)
@@ -601,6 +601,9 @@ _DEAD = {
     "its class": _ALWAYS + "class TestA:\n    " + _PG + "    def test_a(self): assert False\n",
     "its module": "pytestmark = [pytest.mark.postgres, pytest.mark.skip]\n" + _FAILS,
     "a hook": _PG + "def test_hooked(): assert False\n",
+    "a class in it": "class TestOut:\n    " + _ALWAYS + "    class TestA:\n        " + _PG + "        def test_a(self): assert False\n",
+    "either way": "pytestmark = pytest.mark.skip if os.name == 'nt' else [pytest.mark.skip, pytest.mark.postgres]\n" + _PG + _FAILS,
+    "and, or": "pytestmark = (os.name and pytest.mark.skip) or []\n" + _PG + _FAILS,
     "unittest": "import unittest\nclass TestA(unittest.TestCase):\n    @unittest.skip('always')\n    def test_a(self): assert False\n",
 }
 #: Tests that skip here and that a job may run.
@@ -609,6 +612,8 @@ _ALIVE = {
     "a class that asks for the job's setting":
         "@(pytest.mark.skip if not os.getenv('KAZMA_TEST_ALLOW_REAL_DB') else lambda c: c)\nclass TestA:\n    " + _PG + "    def test_a(self): pass\n",
     "unless armed": "@(pytest.mark.skip if os.getenv('KAZMA_TEST_SECOND_LOCK') != 'armed' else lambda c: c)\n" + _PG + _FAILS,
+    "a module that asks": "pytestmark = [] if os.getenv('KAZMA_TEST_ALLOW_REAL_DB') else [pytest.mark.skip]\n" + _PG + _FAILS,
+    "a module that asks, with or": "pytestmark = (os.getenv('KAZMA_TEST_ALLOW_REAL_DB') and []) or (not os.getenv('KAZMA_TEST_ALLOW_REAL_DB') and pytest.mark.skip) or []\n" + _PG + _FAILS,
     "in its body": _PG + "def test_a(): pytest.skip('no server')\n",
     "a database test": _PG + _FAILS,
 }
@@ -634,7 +639,7 @@ def test_no_job_is_credited_with_a_test_it_skips_by_a_mark_whoever_put_it_there(
     report, names, part = _judged_file(monkeypatch, tmp_path, {**_DEAD, **_ALIVE})
     assert {key: report["changed_tests"][names[key]] for key in _DEAD} == dict.fromkeys(_DEAD, "runs in no CI job: always skipped")
     assert {key: report["changed_tests"][names[key]] for key in _ALIVE} == {
-        key: "postgres" if key.startswith(("a class", "unless")) else "Tests + postgres" for key in _ALIVE}
+        key: "postgres" if key.startswith(("a class", "a module", "unless")) else "Tests + postgres" for key in _ALIVE}
     assert not part.ok and part.failures.splitlines() == [
         f"{names[key]} ran nothing (1 skipped, 0 deselected), and no CI job runs it" for key in _DEAD]
     # Of a skip decided as the test runs nothing is claimed, and the line says so.
@@ -706,6 +711,68 @@ def test_the_files_of_a_named_set_are_the_jobs_wherever_they_are_asked_for(monke
     monkeypatch.setattr(prepush, "SPECIALISTS", {"second-lock-pgvector": ()})
     assert prepush.specialists([], [], inputs) == {"second-lock-pgvector": False}
     assert not prepush.specialists([], [name], inputs)["second-lock-pgvector"]
+
+
+def test_a_job_names_a_file_only_where_it_runs_it(monkeypatch, tmp_path):
+    """The Tests job says a path in a message, and was credited with every slow test of that file."""
+    import yaml
+
+    flow = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    named = prepush._named_in_ci()
+    anchors = [job for job in flow["jobs"] if job.startswith("runtime-compatibility-")]  # their steps are another's, by an alias
+    for job, about in flow["jobs"].items():
+        runs = set()
+        for step in about.get("steps") or []:
+            for line in str(step.get("run") or "").replace("\\\n", " ").splitlines():
+                if line.split()[:3] == ["python", "-m", "pytest"]:
+                    runs.update(word.strip("\"'") for word in line.split() if word.strip("\"'").startswith("tests/"))
+        assert job in anchors or {entry for entry in named[job]} == runs or job == "second-lock-pgvector", job
+    text = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert "tests/test_docx_rtl_visual.py would skip" in text and not named["tests"]
+    # What is no command, each in a job of its own.
+    file = "tests/test_x.py"
+    (tmp_path / ".github/workflows").mkdir(parents=True)
+    (tmp_path / ".github/workflows/ci.yml").write_text(f"""jobs:
+  message:
+    steps:
+      - run: |
+          echo "python -m pytest {file}"
+          echo "::error::{file} would skip"
+  comment:
+    steps:
+      # python -m pytest {file}
+      - run: python -m build  # {file}
+  filter:
+    paths:
+      - {file}
+    if: contains(github.event.paths, '{file}')
+  after:
+    steps:
+      - run: |
+          python -m pytest tests/test_y.py -q
+          cat {file}
+  runs:
+    steps:
+      - run: |
+          FAST=1 python -m pytest -q tests/test_y.py \\
+            {file}::test_a -v | tee log
+""", encoding="utf-8")
+    monkeypatch.setattr(prepush, "REPO", tmp_path)
+    assert prepush._named_in_ci() == {"message": set(), "comment": set(), "filter": set(), "after": {"tests/test_y.py"},
+                                      "runs": {"tests/test_y.py", f"{file}::test_a"}}
+
+
+def test_a_slow_test_of_a_file_the_tests_job_only_mentions_runs_in_no_job(monkeypatch):
+    name = "tests/test_docx_rtl_visual.py"
+    tests = {"test_shown": {"marks": [], "left_out": False}, "test_slow_rtl": {"marks": ["slow"], "left_out": True}}
+    jobs = [prepush.TESTS, *prepush.jobs_naming(name, {"jobs": {}}, prepush.workflow_tests())]
+    credit = prepush.who_runs(name, jobs, prepush.workflow_nodes(), tests, lambda job: [tests])
+    assert jobs == ["tests"] and credit.runs == {"test_shown": ["tests"], "test_slow_rtl": []}
+    # And the container, which stands for that job, is not answered by the same job under another name.
+    report = {"run_by": {name: {"file": name, "jobs": jobs}}, "in_no_job": {}, "unknown_tests": {}}
+    part = prepush.Part("linux")
+    part.ran_nothing = {name: "2 skipped, 0 deselected"}
+    assert list(prepush.unchecked(part, report, as_tests=True)[0]) == [name]
 
 
 def test_a_job_that_names_one_test_is_credited_with_that_test_alone(monkeypatch, tmp_path):
@@ -1815,6 +1882,43 @@ def test_the_last_line_the_hook_and_verify_report_measure_from_the_same_place(pu
     assert _prepush(monkeypatch) == 1 and _pushing((commit, "refs/heads/feature")) == 1
 
 
+def test_every_way_to_name_the_remote_gets_one_answer(pushed, tmp_path, monkeypatch, capsys):
+    """HEAD was on origin, and nothing had passed: by the remote's name it was let through, by its address refused."""
+    git, _repo, _report = pushed
+    commit = git("rev-parse", "HEAD")
+    fork = tmp_path / "fork.git"
+    git("init", "-q", "--bare", str(fork))
+    git("remote", "add", "fork", str(fork))
+    address = git("remote", "get-url", "origin")
+
+    def answers(remote):
+        capsys.readouterr()
+        hook = _pushing((commit, "refs/heads/new"), remote=remote)
+        refused = capsys.readouterr().out
+        assert prepush.verify_report("origin/main", remote) == hook, remote
+        return hook, refused
+
+    git("push", "-q", "origin", "HEAD:refs/heads/feature")
+    for remote in ("origin", address, address.replace("\\", "/"), address + "/", address.removesuffix(".git")):
+        assert answers(remote)[0] == 0, remote
+    # Another remote does not have it, by name or by address.
+    for remote in ("fork", str(fork)):
+        code, said = answers(remote)
+        assert code == 1 and "no handoff has passed" in said and "is no remote" not in said
+    git("push", "-q", "fork", "HEAD:refs/heads/feature")
+    git("fetch", "-q", "fork")
+    assert answers("fork")[0] == answers(str(fork))[0] == 0
+    # An address nobody here knows: what it has is not known, and that is said.
+    code, said = answers("https://example.test/other.git")
+    assert code == 1 and "https://example.test/other.git is no remote of this clone" in said
+    # The handoff's last line says for which remote it speaks.
+    capsys.readouterr()
+    assert _prepush(monkeypatch) == 0
+    assert capsys.readouterr().out.strip().endswith(f"a push of {commit[:9]} to origin is clear")
+    assert prepush.parser().parse_args(["--verify-report"]).verify_report == ""
+    assert prepush.parser().parse_args(["--verify-report", "fork"]).verify_report == "fork"
+
+
 def test_verify_report_and_the_hook_give_one_answer_about_every_commit(pushed, monkeypatch, capsys):
     """HEAD already on the base: the hook had nothing to ask, and --verify-report said no handoff had passed."""
     git, repo, report = pushed
@@ -2391,6 +2495,43 @@ def test_every_refusal_names_a_command_that_answers_it(two, monkeypatch, capsys,
         assert _prepush(monkeypatch, *_command_in(capsys.readouterr().out)) == 0 and _prepush(monkeypatch) == 0
 
 
+@pytest.mark.parametrize("how", ["edited", "staged", "not in git"])
+def test_a_run_on_other_files_says_it_does_not_answer_the_commits_failure(two, monkeypatch, capsys, how):
+    """The remedy, copied word for word beside an edit: nothing ran, "all ok", and the push was refused as before."""
+    two.stand(two.b)
+    _run("browser", [A], False)
+    commit = two.git("rev-parse", "HEAD")
+    assert not two.cleared(two.b)
+    file = "notes one.txt" if how == "not in git" else "kept.py"
+    (two.b / file).write_text("x = 'edited'\n")
+    if how == "staged":
+        two.git("add", "-A", cwd=two.b)
+    ran = []
+
+    def works(part, files, *_):
+        ran.append((files, capsys.readouterr().out))
+        part.ok = True
+
+    two.stand(two.b)
+    capsys.readouterr()
+    assert _prepush(monkeypatch, "--only", "browser", does=works) == 1
+    ((files, before),), last = ran, capsys.readouterr().out.strip().splitlines()[-1]
+    # Said before anything runs, with what differs; and what failed on the commit runs again on the edit.
+    assert f"browser failed on {commit[:9]}, and these files are not that commit's: {file}" in before and files == [A]
+    assert "NOT ANSWERED" in last and "all ok" not in last and file in last
+    assert _pushing((commit, "refs/heads/feature")) == 1
+    # Control: without it, the same command answers.
+    two.git("reset", "-q", "--hard", cwd=two.b)
+    (two.b / "notes one.txt").unlink(missing_ok=True)
+    capsys.readouterr()
+    assert _prepush(monkeypatch, "--only", "browser") == 0
+    assert "all ok" in capsys.readouterr().out and two.cleared(two.b)
+    # Nor is anything said where nothing failed.
+    two.stand(two.b)
+    (two.b / "kept.py").write_text("x = 'edited'\n")
+    assert _prepush(monkeypatch, "--only", "browser") == 0 and "all ok" in capsys.readouterr().out
+
+
 def test_a_failure_in_a_file_git_does_not_hold_is_not_the_commits(two, monkeypatch, capsys):
     """It was recorded on the commit's files, with a test in its scope that no run without the file could answer."""
     two.stand(two.b)
@@ -2418,10 +2559,9 @@ def test_a_failure_in_a_file_git_does_not_hold_is_not_the_commits(two, monkeypat
     assert not two.cleared(two.b) and "tests failed" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("flags", [("--quick",), ("--only", "tests"), ("--only", "browser")])
-def test_a_run_that_ran_nothing_found_no_failure_and_is_no_pass(two, monkeypatch, capsys, flags):
+def test_a_quick_run_that_ran_nothing_found_no_failure_and_is_no_pass(two, monkeypatch, capsys):
     """A quick run of a test that needs a database, and nothing else, left a mark that stopped the push."""
-    name = "quick-tests" if flags == ("--quick",) else flags[1]
+    flags, name = ("--quick",), "quick-tests"
     assert two.cleared(two.a)
     capsys.readouterr()
     assert _prepush(monkeypatch, *flags, idle=(name,), near=(A,)) != 0
@@ -2429,11 +2569,46 @@ def test_a_run_that_ran_nothing_found_no_failure_and_is_no_pass(two, monkeypatch
     assert f"NOTHING CHECKED: {name}" in last and "FAILED" not in last and "all ok" not in last
     assert two.cleared(two.a) and not list(prepush.LOG_DIR.glob("*.failed.json"))
     # What had failed there still has: nothing ran, so nothing passed.
-    _run(name, [A] if name == "browser" else ["tests/test_a.py"], False)
+    _run(name, ["tests/test_a.py"], False)
     assert _prepush(monkeypatch, *flags, idle=(name,), near=(A,)) != 0
     two.stand(two.a)
     two.report()
     assert not two.cleared(two.a)
+
+
+_NONE_RAN = "[fast-test] TOTALS in 1s: 3 skipped\n\n[fast-test] suite ran no tests (passed=0 < MIN_EXPECTED=1): no test passed, so nothing was checked\n"
+_TOO_FEW = "[fast-test] TOTALS in 1s: 40 passed\n\n[fast-test] suite ran no tests (passed=40 < MIN_EXPECTED=500)\n"
+
+
+@pytest.mark.parametrize(("name", "output", "nothing"), [
+    ("quick-tests", _NONE_RAN, True), ("tests", _NONE_RAN, False), ("linux", _NONE_RAN, False), ("linux", _TOO_FEW, False)])
+def test_only_a_quick_run_can_have_checked_nothing(name, output, nothing):
+    """The rows of Part's table that fast_test.py ends with 2: a full selection holds what runs anywhere, and
+    CI fails a whole suite below its minimum."""
+    part = prepush.Part(name)
+    prepush.judge(part, 2, output, list, lambda ids: [])
+    assert not part.ok and part.nothing is nothing
+
+
+@pytest.mark.parametrize("text", ["def test_a():\n    pytest.skip('no browser')\n", "@pytest.mark.skip\ndef test_a(): pass\n"])
+def test_a_browser_part_in_which_no_test_passed_failed(monkeypatch, tmp_path, text):
+    """CI's browser shard ends with "no browser test passed": called nothing, it left no mark, and the push went out to fail there."""
+    import fast_test
+
+    suite = _browser_suite(monkeypatch, tmp_path)
+    (suite / "test_x.py").write_text("import pytest\n" + text, encoding="utf-8")
+    monkeypatch.setattr(fast_test, "REPO", tmp_path)
+    part = prepush.Part("browser")
+    prepush.run_browser(part, ["tests/e2e/test_x.py"], 1)
+    assert not part.ok and not part.nothing and part.failures == "no browser test ran"
+
+
+@pytest.mark.parametrize(("flags", "name"), [(("--only", "browser"), "browser"), (("--only", "linux", "--whole"), "linux"),
+                                             (("--only", "tests"), "tests"), (("--only", "ruff"), "ruff"), (("--quick",), "quick-ruff")])
+def test_what_ci_fails_leaves_a_mark_here(two, monkeypatch, capsys, flags, name):
+    assert two.cleared(two.a)
+    assert _prepush(monkeypatch, *flags, fails=(name,), near=(A,)) == 1
+    assert f"FAILED: {name}" in capsys.readouterr().out and not two.cleared(two.a)
 
 
 def test_a_handoff_whose_tests_ran_nothing_is_not_ready(two, monkeypatch, capsys):
@@ -2984,7 +3159,12 @@ def _results(folder: Path, outcomes: dict[str, str], *, name: str = "alone") -> 
 _X, _Y = "tests/test_a.py::test_x[one two]", "tests/test_b.py::test_y"
 
 
-def _judged(runs):
+def _broke(tmp_path, *tests: str) -> Callable[[], list]:
+    """The record of a run in which *tests* failed."""
+    return lambda: _results(tmp_path / "first", dict.fromkeys(tests, "failed"))
+
+
+def _judged(runs, tmp_path):
     part = prepush.Part("linux")
     asked: list[list[str]] = []
 
@@ -2992,19 +3172,19 @@ def _judged(runs):
         asked.append(ids)
         return runs
 
-    prepush.judge(part, 1, _RED, alone)
+    prepush.judge(part, 1, _RED, _broke(tmp_path, _X, _Y), alone)
     assert asked == [["tests/test_a.py::test_x", "tests/test_b.py::test_y"]]
     return part
 
 
 def test_a_test_that_fails_alone_too_failed(tmp_path):
-    part = _judged(_results(tmp_path, {_X: "passed", _Y: "failed"}))
+    part = _judged(_results(tmp_path, {_X: "passed", _Y: "failed"}), tmp_path)
     assert not part.ok and "failing tests" in part.failures and part.note.endswith(f"passed alone: {_X}")
 
 
 def test_a_retry_cannot_clear_the_original_failure(tmp_path):
     runs = _results(tmp_path, {_X: "passed", _Y: "passed"})
-    part = _judged(runs)
+    part = _judged(runs, tmp_path)
     assert not part.ok and f"passed alone: {_X}, {_Y}" in part.note and "possible race" in part.failures
 
 
@@ -3013,7 +3193,7 @@ def test_only_a_test_seen_to_run_and_pass_alone_is_said_to_have(tmp_path):
     for how in ("skipped", "failed", "passed"):
         # Another case of the same function passes each time: it speaks for itself alone.
         runs = _results(tmp_path / how, {_X: how, "tests/test_a.py::test_x[other]": "passed"})
-        part = _judged(runs)
+        part = _judged(runs, tmp_path)
         assert not part.ok and (f"passed alone: {_X}" in part.note) is (how == "passed"), how
         assert "test_y" not in part.note, "a test that did not run passed nothing"
 
@@ -3022,25 +3202,28 @@ def test_a_call_that_passed_before_its_process_died_in_the_teardown_clears_nothi
     """What the teardown found nobody knows: a later run of it that ends well does not say either."""
     _record(tmp_path / "1.jsonl", {_X: "passed"}, dies_in_teardown=True)
     runs = _results(tmp_path, {_X: "passed", _Y: "passed"}, name="2")
-    part = _judged(runs)
+    part = _judged(runs, tmp_path)
     assert _X not in part.note and part.note.endswith(f"passed alone: {_Y}")
 
 
-def test_a_test_is_known_by_the_id_the_runner_prints(tmp_path, monkeypatch):
-    """A line of the report holds an id as one line; the record beside it has the id as it is."""
+def test_two_tests_whose_ids_print_alike_are_told_apart(tmp_path, monkeypatch):
+    """With pytest's escaping turned off an id may hold a real line break, and another a backslash and an n.
+    One was skipped and the other passed, and both were said to have passed alone."""
     import fast_test
 
-    raw, printed = "tests/test_a.py::test_x[one\x1btwo]", "tests/test_a.py::test_x[one\\x1btwo]"
-    monkeypatch.setattr(fast_test, "_one_line", lambda text: text.replace("\x1b", "\\x1b"), raising=False)
-    asked: list[list[str]] = []
-    part = prepush.Part("tests")
-    output = f"[fast-test] TOTALS in 9s: 1 failed\n\n[fast-test] 1 failing tests:\n  FAILED {printed}\n"
-    prepush.judge(part, 1, output, lambda ids: asked.append(ids) or _results(tmp_path, {raw: "passed"}))
-    assert asked == [["tests/test_a.py::test_x"]] and part.note.endswith(f"passed alone: {printed}")
-    # Control: it failed again, under the same two forms of its name.
-    part = prepush.Part("tests")
-    prepush.judge(part, 1, output, lambda ids: _results(tmp_path / "again", {raw: "failed"}))
-    assert "passed alone" not in part.note
+    real, written = "tests/test_a.py::test_x[a\nb]", "tests/test_a.py::test_x[a\\nb]"
+    monkeypatch.setattr(fast_test, "_one_line", lambda text: text.replace("\n", "\\n"), raising=False)
+    assert prepush.printed_id(real) == prepush.printed_id(written) == written
+    output = f"[fast-test] TOTALS in 9s: 1 failed\n\n[fast-test] 1 failing tests:\n  FAILED {written}\n"
+    for number, (broke, how, passed) in enumerate((
+            (real, {real: "skipped", written: "passed"}, False), (written, {real: "skipped", written: "passed"}, True),
+            (real, {real: "passed", written: "failed"}, True), (real, {real: "failed", written: "passed"}, False))):
+        folder = tmp_path / str(number)
+        runs = _results(folder, how)
+        assert prepush.passed_alone(runs, broke) is passed
+        part = prepush.Part("tests")
+        prepush.judge(part, 1, output, _broke(folder, broke), lambda ids: runs)
+        assert part.note.endswith(f"passed alone: {written}") is passed, broke
 
 
 def test_what_the_runner_ran_again_is_judged_by_the_runner_alone(tmp_path):
@@ -3053,30 +3236,30 @@ def test_what_the_runner_ran_again_is_judged_by_the_runner_alone(tmp_path):
         output = _RED + f"\n[fast-test] NOT CLEAN: 1 thing(s) went wrong and ran again:\n  {fast_test.recovery_line(item)}\n"
         asked: list[list[str]] = []
         part = prepush.Part("tests")
-        prepush.judge(part, 1, output, lambda ids: asked.append(ids) or _results(tmp_path / "all", {_X: "passed", _Y: "passed"}))
+        prepush.judge(part, 1, output, _broke(tmp_path, _X, _Y), lambda ids: asked.append(ids) or _results(tmp_path / "all", {_X: "passed", _Y: "passed"}))
         assert asked == [["tests/test_b.py::test_y"]], "it had its second run"
         assert part.note.endswith(f"passed alone: {_Y}") and _X not in part.failures.partition("\n")[0], verdict
 
 
 def test_control_a_rerun_that_says_nothing_changes_nothing(tmp_path):
-    for bad in ("--override-ini=x::test_x", "@args::test_y"):
+    for bad in ("--override-ini=x::test_x", "@args::test_y", "tests/a\nb.py::test_z"):
         part = prepush.Part("tests")
-        prepush.judge(part, 1, _RED + f"  FAILED {bad}\n", lambda ids: pytest.fail("unsafe retry"))
+        prepush.judge(part, 1, _RED + f"  FAILED {bad}\n", _broke(tmp_path / str(len(bad)), _X, bad), lambda ids: pytest.fail("unsafe retry"))
         assert not part.ok
     (tmp_path / "cut.jsonl").write_text('{"coll\n{"collected": {}}\n', encoding="ascii")
     for runs in ([], prepush.finished_runs(tmp_path.glob("*.jsonl"))):
-        part = _judged(runs)
+        part = _judged(runs, tmp_path)
         assert not part.ok and "passed alone" not in part.note
     # It failed in one process of the second run, whatever another says.
     folder = tmp_path / "two"
     _results(folder, {_X: "failed"}, name="1")
-    part = _judged(_results(folder, {_X: "passed"}, name="2"))
+    part = _judged(_results(folder, {_X: "passed"}, name="2"), tmp_path)
     assert not part.ok and "passed alone" not in part.note
     part = prepush.Part("linux")
-    prepush.judge(part, 1, _RED + "[fast-test] POISON files\n  POISON tests/test_c.py\n", lambda ids: [])
+    prepush.judge(part, 1, _RED + "[fast-test] POISON files\n  POISON tests/test_c.py\n", list, lambda ids: [])
     assert not part.ok  # a file that crashed has no test to run again
     part = prepush.Part("linux")
-    prepush.judge(part, 0, "[fast-test] TOTALS in 1s: 3 passed\n", None)
+    prepush.judge(part, 0, "[fast-test] TOTALS in 1s: 3 passed\n", list, None)
     assert part.ok and part.failures == ""
 
 
@@ -3090,7 +3273,7 @@ def test_what_the_runner_calls_no_test_run_is_no_failure(monkeypatch, tmp_path, 
     prepush.run_tests(part, ["tests/test_x.py"], 1)
     assert not part.ok and part.nothing is nothing, part.failures
     part = prepush.Part("quick-tests")
-    prepush.judge(part, 2, "usage: fast_test.py\nerror: unrecognized arguments\n", lambda ids: [])
+    prepush.judge(part, 2, "usage: fast_test.py\nerror: unrecognized arguments\n", list, lambda ids: [])
     assert not part.ok and not part.nothing
 
 
@@ -3137,7 +3320,8 @@ def test_the_second_run_in_the_container_is_read_from_what_its_runner_wrote(monk
     def run(cmd, **kw):
         told = b""
         if "cat " in cmd[-1]:
-            told = _record(tmp_path / outcome["how"] / "inside.jsonl", dict.fromkeys((_X, _Y), outcome["how"])).read_bytes()
+            how = outcome["how"] if "/alone/" in cmd[-1] else "failed"
+            told = _record(tmp_path / outcome["how"] / f"{how}.jsonl", dict.fromkeys((_X, _Y), how)).read_bytes()
         return subprocess.CompletedProcess(cmd, 0, told, b"")
 
     for how in ("skipped", "passed"):
@@ -3145,7 +3329,7 @@ def test_the_second_run_in_the_container_is_read_from_what_its_runner_wrote(monk
         part = _linux_part(monkeypatch, tmp_path, prepush.Quiet.unheld(32), logged, run)
         assert not part.ok and (f"passed alone: {_X}, {_Y}" in part.note) is (how == "passed"), part.note
     first, again = [cmd for cmd, _ in seen if "scripts/fast_test.py" in cmd][:2]
-    assert "--results-dir" not in first and _flag(again, "--results-dir") and _flag(again, "--chunks") == "1"
+    assert _flag(first, "--results-dir") != _flag(again, "--results-dir") and _flag(again, "--chunks") == "1"
 
 
 # ── a program Windows refuses (2026-11-26) ───────────────────────────────
@@ -3392,7 +3576,8 @@ def test_a_held_browser_run_gives_each_test_and_process_more_time(monkeypatch, t
         part = prepush.Part("browser")
         part.log = tmp_path / "browser.log"
         prepush.run_browser(part, ["tests/e2e/test_c.py"], 4, quiet)
-        assert part.ok and asked == [(["tests/e2e/test_c.py", f"--timeout={per_test}"], per_process)]
+        ((args, limit),) = asked
+        assert part.ok and args[:2] == ["tests/e2e/test_c.py", f"--timeout={per_test}"] and limit == per_process
         assert fast_test.THREADS_PER_PROCESS == threads
 
 
