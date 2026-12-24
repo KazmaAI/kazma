@@ -188,7 +188,11 @@ PAGE = {
                        'def quiet():\n    return 1\ndef one(n):\n    return (RUNS / f"answers_{n}.json").read_text()\n'
                        'def render():\n    return SCORES.read_text(), limit()\ndef main(argv):\n    print(render(), one("a"))\n'
                        'if __name__ == "__main__":\n    sys.exit(main(sys.argv))\n',
-    "scripts/reading.py": 'from pathlib import Path\ndef told():\n    """As tests/set/told.json says."""\nROOT = Path(__file__).parents[1]\ndef limit():\n    return (ROOT / "tests/set/limits.json").read_text()\n',
+    "scripts/reading.py": 'from pathlib import Path\ndef told():\n    """As tests/set/told.json says."""\nROOT = Path(__file__).parents[1]\ndef limit():\n    return (ROOT / "tests/set/limits.json").read_text()\n'
+                          'FOLDER = ROOT / "tests" / "kept"\nFIRST = ROOT / "tests" / "words" / "first.json"\n',
+    "scripts/part.py": 'from pathlib import Path\nimport reading\nKEPT = reading.FOLDER / "kept.json"\nSECOND = reading.FIRST.with_name("second.json")\n'
+                       'FIRST = Path("tests") / "words" / "first.json"\nTHIRD = FIRST.with_name("third.json")\nOWN = Path(__file__).parent / "own.json"\n'
+                       'def kept():\n    return KEPT\ndef third():\n    return THIRD\ndef own():\n    return OWN\n',
 }
 LOADED = ('import importlib.util\nfrom pathlib import Path\nROOT = Path(__file__).parents[1]\ndef load():\n'
           '    spec = importlib.util.spec_from_file_location("page", ROOT / "scripts" / "page.py")\n'
@@ -208,10 +212,24 @@ def _read_by_scripts(text: str, *changed: str) -> dict[str, list[str]]:
     LOADED + "import subprocess, sys\ndef test_x():\n    subprocess.run([sys.executable, str(ROOT / 'scripts' / 'page.py')])\ndef test_y():\n    subprocess.run(['git'])\n",
     LOADED + "def test_x():\n    assert load()\ndef test_y():\n    pass\n",  # what it uses of the script is not said
     "def test_x():\n    import page\n    page.main([])\ndef test_y():\n    import page\n    page.quiet()\n",
-], ids=["loaded", "a helper", "a fixture", "started", "no word", "imported"])
+    "import pytest\n@pytest.fixture\ndef bench():\n    import page\n    return page\ndef test_x(bench):\n    bench.main([])\ndef test_y(bench):\n    bench.quiet()\n",
+    LOADED.replace("def load()", "def load(name)").replace('"page", ROOT', "name, ROOT").replace('"page.py"', 'f"{name}.py"')
+    + "def test_x():\n    load('page').main([])\ndef test_y():\n    load('page').quiet()\ndef test_z():\n    load('other').main([])\n",
+    LOADED + "page = load()\ndef render():\n    import sys\n    return page.render(), page.one('a'), sys\ndef test_x():\n    render()\ndef test_y():\n    page.quiet()\n",
+    LOADED + "import subprocess\nSCRIPT = ROOT / 'scripts' / 'page.py'\ndef go(path):\n    subprocess.run([path])\ndef test_x():\n    go(SCRIPT)\n"
+    "def test_y():\n    assert load().quiet()\n    subprocess.run(['git', 'status'])\n",
+], ids=["loaded", "a helper", "a fixture", "started", "no word", "imported", "imported by a fixture", "a computed name", "a wrapper of its name", "another start beside it"])
 def test_what_a_script_reads_names_the_tests_that_use_that_part_of_it(text):
     """A changed result file chose no check of the page made from it: only the script names the file."""
     assert _read_by_scripts(text, SCORES, LIMITS, RUN) == {SCORES: ["test_x"], LIMITS: ["test_x"], RUN: ["test_x"]}
+
+
+def test_a_file_in_a_borrowed_folder_or_beside_another_is_read():
+    """As longmemeval_facts_pilot, memory_bench and sonar_decisions name theirs."""
+    text = "import part\ndef test_kept():\n    part.kept()\ndef test_third():\n    part.third()\ndef test_own():\n    part.own()\n"
+    assert _read_by_scripts(text, "tests/kept/kept.json", "tests/words/third.json", "scripts/own.json") == {
+        "tests/kept/kept.json": ["test_kept"], "tests/words/third.json": ["test_third"], "scripts/own.json": ["test_own"]}
+    assert _read_by_scripts(text, "tests/other/kept.json", "tests/other/third.json", "tests/other/own.json") == {}
 
 
 def test_control_a_script_that_does_not_read_the_file_names_no_test():
@@ -223,9 +241,18 @@ def test_control_a_script_that_does_not_read_the_file_names_no_test():
     assert _read_by_scripts("import sys\ndef load():\n    import page\n    sys.path.pop()\n    return page\ndef test_x():\n    sys.path.pop()\n", SCORES) == {}
 
 
-def test_every_file_the_benchmarks_page_reads_chooses_its_check(monkeypatch):
-    """The script is run and says what it reads, so a result file it starts to read is asked for here too."""
-    seen: set[Path] = set()
+#: Scripts a test loads by path that read committed data at no cost: what to call, and a test file that uses it.
+READING = {
+    "benchmarks_page": (lambda script: script.main(["--check"]), "tests/test_benchmarks_page.py"),
+    "longmemeval_facts_pilot": (lambda script: script.pilot_ids("dev"), "tests/test_longmemeval_report_looks.py"),
+    "memory_poisoning_bench": (lambda script: script.load_cases(), "tests/test_memory_poisoning_bench.py"),
+    "sonar_decisions": (lambda script: script.load_decisions(script.DEFAULT_DECISIONS), "tests/test_sonar_decisions.py"),
+    "swarm_routing_bench": (lambda script: script.load_dataset(), "tests/test_swarm_semantic_routing.py"),
+}
+
+
+def test_every_file_a_script_opens_chooses_a_test_of_it(monkeypatch):
+    """The scripts are run and say what they read, so a result file one starts to read is asked for here too."""
 
     def recording(real):
         def read(self, *args, **kwargs):
@@ -233,19 +260,24 @@ def test_every_file_the_benchmarks_page_reads_chooses_its_check(monkeypatch):
             return real(self, *args, **kwargs)
         return read
 
-    page = _load("benchmarks_page")
-    for name in ("read_text", "read_bytes", "open"):
-        monkeypatch.setattr(Path, name, recording(getattr(Path, name)))
-    assert page.main(["--check"]) == 0
-    monkeypatch.undo()
-    read = {path.relative_to(REPO).as_posix() for path in seen if path.is_relative_to(REPO) and path.suffix != ".py"}
+    read = {}
+    for script, (call, _) in READING.items():
+        module, seen = _load(script), set()
+        with monkeypatch.context() as patch:
+            for name in ("read_text", "read_bytes", "open"):
+                patch.setattr(Path, name, recording(getattr(Path, name)))
+            assert call(module) is not None
+        read[script] = {path.relative_to(REPO).as_posix() for path in seen if path.is_relative_to(REPO) and path.suffix != ".py"}
+        assert read[script], script
     assert {f"tests/fixtures/{name}" for name in ("documents/fidelity_thresholds.json", "memory_bench/product_measures.json",
-                                                  "guide_bench/published.json", "beam/answers_1M_d2.json")} <= read
-    check = "tests/test_benchmarks_page.py"
+                                                  "guide_bench/published.json", "beam/answers_1M_d2.json")} <= read["benchmarks_page"]
+    tests = {name: (REPO / name).read_text(encoding="utf-8") for _, name in READING.values()}
     scripts = {path.relative_to(REPO).as_posix(): path.read_text(encoding="utf-8") for path in (REPO / "scripts").glob("*.py")}
     unread = "tests/fixtures/chat_titles.json"
-    found = gate_scan.Scan({check: (REPO / check).read_text(encoding="utf-8")}, {}, scripts, ("kazma-core/",), sorted(read | {unread})).tests_naming()
-    assert {name for name in read if "test_the_page_says_what_the_results_say" not in found.get(name, {}).get(check, [])} == set()
+    found = gate_scan.Scan(tests, {}, scripts, ("kazma-core/",), sorted(set().union(*read.values(), {unread}))).tests_naming()
+    assert [(script, name) for script, names in read.items() for name in sorted(names) if not found.get(name, {}).get(READING[script][1])] == []
+    check = READING["benchmarks_page"][1]
+    assert all("test_the_page_says_what_the_results_say" in found[name][check] for name in read["benchmarks_page"])
     assert unread not in found
 
 

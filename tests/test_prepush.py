@@ -98,12 +98,12 @@ def test_a_deferred_gate_cannot_spend_the_budget_of_later_files():
 
 
 def test_a_handoff_accounts_for_changed_tests_even_when_the_scan_misses_one(tmp_path, monkeypatch):
-    monkeypatch.setattr(prepush, "REPO", tmp_path)
+    _pytest_in(monkeypatch, tmp_path)
     a, b, c = "tests/test_a.py", "tests/e2e/test_b.py", "tests/js/test_c.js"
     for name in (a, b, c):
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.touch()
+        path.write_text("def test_x(): pass\n")
     plan = {"changed": [a, b, c], "near": [], "left": [], "gates": [], "browser near": [], "named": {}}
     selection = {"unit": [], "e2e": [], "jobs": {}}
     monkeypatch.setattr(prepush, "MANDATORY", set())
@@ -303,7 +303,7 @@ def test_a_runner_and_a_shipped_module_are_not_tests_despite_the_suffix():
 
 
 def test_a_database_test_needs_its_specialist_even_when_the_unit_job_runs_it(monkeypatch, tmp_path):
-    monkeypatch.setattr(prepush, "REPO", tmp_path)
+    _pytest_in(monkeypatch, tmp_path)
     monkeypatch.setattr(prepush, "MANDATORY", set())
     monkeypatch.setattr(prepush, "workflow_tests", lambda: {"unified-turn-lifecycle": set()})
     db, suffix, alien, js = "tests/test_db.py", "tests/db_test.py", "tools/test_new.py", "tests/js/test_bad.mjs"
@@ -333,6 +333,7 @@ def test_a_slow_test_is_never_said_to_run_where_it_is_left_out(monkeypatch, tmp_
     for name, text in {whole: SLOW, some: SLOW + "def test_short(): pass\n", near: SLOW, early: SLOW, page: SLOW, quick: "def test_x(): 'slow'\n",
                        db: SLOW + "@pytest.mark.postgres\n@pytest.mark.slow\ndef test_rows(): pass\n"}.items():
         (tmp_path / name).write_text(text)
+    _pytest_in(monkeypatch, tmp_path)
     changed = [whole, some, early, db, quick, page]
     plan = {"changed": changed, "near": [near], "left": [], "gates": [], "browser near": [], "named": {}}
     units = [n for n in (*changed, near) if n != page]
@@ -349,12 +350,123 @@ def test_a_slow_test_is_never_said_to_run_where_it_is_left_out(monkeypatch, tmp_
         "runs in no CI job: slow: tests/test_some.py: test_long", "runs in no CI job: slow: tests/test_whole.py: every test"]
 
 
+def _pytest_in(monkeypatch, folder: Path) -> None:
+    """The runner's own pytest, over the tests planted in *folder*."""
+    import fast_test
+
+    monkeypatch.setattr(prepush, "REPO", folder)
+    monkeypatch.setattr(fast_test, "REPO", folder)
+
+
+def _coverage_of(changed: list[str], jobs: dict[str, bool] | None = None) -> dict:
+    plan = {"changed": changed, "near": [], "left": [], "gates": [], "browser near": [], "named": {}}
+    return prepush.coverage_plan(plan, {"unit": changed, "e2e": [], "jobs": jobs or {}}, [])
+
+
+def test_a_changed_test_is_credited_to_a_job_only_when_pytest_says_the_job_takes_it(monkeypatch, tmp_path):
+    """A slow mark given through an alias or a hook read as none: Tests was credited, and ran the neighbour alone."""
+    _pytest_in(monkeypatch, tmp_path)
+    monkeypatch.setattr(prepush, "MANDATORY", set())
+    monkeypatch.setattr(prepush, "workflow_tests", lambda: {"unified-turn-lifecycle": set(), "playwright-smoke": set()})
+    neighbour = "def test_short(): pass\n"
+    texts = {
+        "alias": "from pytest import mark as m\n@m.slow\ndef test_long(): assert False\n" + neighbour,
+        "hook": "def test_long(): assert False\n" + neighbour,
+        "direct": "import pytest\n@pytest.mark.slow\ndef test_long(): assert False\n" + neighbour,
+        "cases": "import pytest\n@pytest.mark.parametrize('n', [1, pytest.param(2, marks=pytest.mark.slow)])\ndef test_long(n): pass\n",
+        "all_cases": "import pytest\n@pytest.mark.slow\n@pytest.mark.parametrize('n', [1, 2])\ndef test_long(n): pass\n" + neighbour,
+        "two": "import pytest\nfrom pytest import mark as m\n@m.slow\ndef test_long(): pass\n"
+               "@pytest.mark.postgres\ndef test_rows(): pass\n@m.slow\n@pytest.mark.postgres\ndef test_both(): pass\n",
+        "pg_case": "import pytest\n@pytest.mark.parametrize('n', [pytest.param(1, marks=[pytest.mark.postgres, pytest.mark.slow])])\n"
+                   "def test_p(n): pass\n",
+        "split": "import pytest\n@pytest.mark.parametrize('n', [pytest.param(1, marks=pytest.mark.slow), pytest.param(2, marks=pytest.mark.postgres)])\n"
+                 "def test_p(n): pass\n",
+        "only": "import pytest\n@pytest.mark.parametrize('n', [pytest.param(1, marks=pytest.mark.slow), pytest.param(2, marks=pytest.mark.slow)])\n"
+                "def test_only(n): pass\n",
+        "plain": neighbour,
+    }
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/conftest.py").write_text(
+        "import pytest\ndef pytest_collection_modifyitems(items):\n    for item in items:\n"
+        "        if 'test_hook.py::test_long' in item.nodeid:\n            item.add_marker(pytest.mark.slow)\n")
+    names = {key: f"tests/test_{key}.py" for key in texts}
+    for key, text in texts.items():
+        (tmp_path / names[key]).write_text(text)
+    report = _coverage_of(list(names.values()), {"postgres": True})
+    assert not report["unknown_tests"] and not report["unaccounted"]
+    left = {"alias": "test_long", "hook": "test_long", "direct": "test_long", "cases": "test_long[2]", "all_cases": "test_long", "two": "test_long",
+            "split": "test_p[1]", "only": "test_only"}
+    assert report["in_no_job"] == {names[key]: {"why": "slow", "whole": key == "only", "tests": [test]} for key, test in left.items()}
+    assert report["changed_tests"] == {names[key]: "Tests" + " + postgres" * (key in ("two", "split")) + (
+        f"; runs in no CI job: slow: {left[key]}" if key in left else "") for key in texts} | {
+        names["pg_case"]: "postgres", names["only"]: "runs in no CI job: slow"}
+    # Beside a change, a file is read and not asked about, but for one whose text does not settle it.
+    cases = [names[key] for key in ("cases", "pg_case", "split", "only")]
+    assert [key for key in texts if prepush.text_cannot_say(names[key])] == ["cases", "pg_case", "split", "only"]
+    near = prepush.coverage_plan({"changed": [], "near": cases, "left": [], "gates": [], "browser near": [], "named": {}},
+                                 {"unit": cases, "e2e": [], "jobs": {"postgres": True}}, [])
+    assert near["in_no_job"] == {name: said for name, said in report["in_no_job"].items() if name in cases} and not near["changed_tests"]
+    assert not {names["only"], names["pg_case"]} & set(near["ci_only"])
+
+
+def test_a_changed_file_pytest_cannot_collect_is_unknown_and_its_neighbours_are_not(monkeypatch, tmp_path):
+    import fast_test
+
+    _pytest_in(monkeypatch, tmp_path)
+    monkeypatch.setattr(prepush, "MANDATORY", set())
+    monkeypatch.setattr(prepush, "workflow_tests", lambda: {"unified-turn-lifecycle": set(), "playwright-smoke": set()})
+    broken, absent, empty, good = (f"tests/test_{n}.py" for n in ("broken", "absent", "empty", "good"))
+    (tmp_path / "tests").mkdir()
+    for name, text in {broken: "import no_such_module_here\ndef test_x(): pass\n", empty: "",
+                       absent: "import pytest\npytest.skip('not on this system', allow_module_level=True)\n",
+                       good: "def test_x(): pass\n"}.items():
+        (tmp_path / name).write_text(text)
+    report = _coverage_of([broken, absent, empty, good])
+    assert report["changed_tests"] == {name: f"unknown: {why}" for name, why in report["unknown_tests"].items()} | {good: "Tests"}
+    assert "no_such_module_here" in report["unknown_tests"][broken]
+    assert report["unknown_tests"][absent] == report["unknown_tests"][empty] == "pytest finds no test in it here"
+    assert not report["in_no_job"] and not report["unaccounted"]  # said, and it stops no handoff: Tests is what fails for a broken file
+    assert f"not known to run in any CI job: {empty}: pytest finds no test in it here" in prepush.unrun_lines(report)
+    # A pytest that died or ran out of time knows of no file.
+    monkeypatch.setattr(fast_test, "run_pytest", lambda args, timeout: (124, f"{good}::test_x\n"))
+    assert set(_coverage_of([good])["unknown_tests"]) == {good}
+
+
+def test_a_long_list_of_changed_files_is_asked_in_parts_and_only_what_was_left_out_twice(monkeypatch):
+    asked = []
+
+    def one(names, marker):
+        asked.append((marker, len(names)))
+        some = "tests/test_0.py" in names
+        return {name: {"test_a"} if marker is None else {"test_a", "test_b"} for name in names}, {}, names if some else []
+
+    monkeypatch.setattr(prepush, "_ask_one", one)
+    names = [f"tests/test_{n}.py" for n in range(30)]
+    tests, unknown = prepush.collected_by_tests(names)
+    assert sorted(asked, key=str) == [("", 10), (None, 10), (None, 10), (None, 10)] and not unknown
+    assert tests["tests/test_0.py"] == ({"test_a", "test_b"}, {"test_b"}) and tests["tests/test_1.py"] == ({"test_a"}, set())
+    asked.clear()
+    assert prepush.collected_by_tests([]) == ({}, {}) and not asked  # no changed test, no pytest
+
+
+def test_the_cheap_reading_of_a_file_agrees_with_pytest_over_this_repository():
+    """An unchanged file's slow tests are read from its text. Asked for every file whose text shows the mark."""
+    import ci_shards
+
+    texts = prepush.read_texts(ci_shards.unit_files())
+    names = [name for name, text in texts.items() if ".slow" in text]
+    said, unknown, _ = prepush.ask_pytest(names, "slow")
+    assert not unknown and any(said.values()), "no slow test: nothing was compared"
+    for name in names:
+        tests, slow = prepush.gate_scan.marked(texts[name], "slow")
+        read = tests if "*" in slow else {test.removesuffix("[...]") for test in slow}
+        assert read == {test.partition("[")[0] for test in said[name]}, name
 SKIPPED = "import pytest\n@pytest.mark.skip(reason='x')\ndef test_a(): pass\n"
 
 
 def _plan_of(monkeypatch, tmp_path, files: dict[str, str], *, jobs=("postgres",), named=()) -> dict:
     """The coverage plan of a change to *files*; *named* are those a job of ci.yml names."""
-    monkeypatch.setattr(prepush, "REPO", tmp_path)
+    _pytest_in(monkeypatch, tmp_path)
     monkeypatch.setattr(prepush, "MANDATORY", set())
     monkeypatch.setattr(prepush, "workflow_tests", lambda: {
         "unified-turn-lifecycle": set(), "playwright-smoke": set(), "early": set(named)})
@@ -405,6 +517,22 @@ def test_a_skip_that_hangs_on_a_condition_is_not_read_as_one_everywhere(monkeypa
     assert set(report["changed_tests"].values()) == {"Tests"}
 
 
+def test_the_plan_and_what_ran_nothing_give_one_answer_about_a_mark_the_text_does_not_show(monkeypatch, tmp_path):
+    """pytest's own collection says which tests are slow; what runs none of the rest is judged by the same."""
+    alias, mixed, some = "tests/test_alias.py", "tests/test_mixed.py", "tests/test_part.py"
+    slow = "from pytest import mark as m\n@m.slow\ndef test_long(): pass\n"
+    skipped = "@m.skip(reason='x')\nclass TestOff:\n    def test_a(self): pass\n"
+    report = _plan_of(monkeypatch, tmp_path, {alias: slow, mixed: slow + skipped.replace("m.skip", "pytest.mark.skip").join(("import pytest\n", "")),
+                                              some: slow + "def test_b(): pass\n"})
+    assert report["changed_tests"] == {alias: "runs in no CI job: slow", mixed: "runs in no CI job: every test is skipped or slow",
+                                       some: "Tests; runs in no CI job: slow: test_long"}
+    assert {name: by["jobs"] for name, by in report["run_by"].items()} == {alias: [], mixed: [], some: ["Tests"]}
+    part = prepush.Part("tests")
+    part.ran_nothing = {alias: "0 skipped, 1 deselected", mixed: "1 skipped, 1 deselected"}
+    failed, said = prepush.unchecked(part, report, as_tests=False)
+    assert list(failed) == [mixed] and not said  # the slow file is already said to run in no job
+
+
 def test_what_ran_nothing_is_read_from_the_runner_or_is_unknown(tmp_path):
     """fast_test.py's own words and file, not a copy of them written here."""
     import ci_shards
@@ -439,6 +567,7 @@ def test_a_part_that_ran_nothing_of_a_changed_test_fails_and_names_it(monkeypatc
     monkeypatch.setattr(prepush, "REPO", tmp_path)
     changed = {"tests/test_dead.py": SKIPPED, "tests/test_other.py": "def test_a(): pass\n"}
     report = _plan_of(monkeypatch, tmp_path, changed)
+    monkeypatch.setattr(sys.modules["fast_test"], "REPO", REPO)  # the plan is made: the inventory is this checkout's
     monkeypatch.setattr(prepush, "coverage_plan", lambda *args: report)
     asked = []
     monkeypatch.setattr(prepush, "local_only_failures", lambda names, log: asked.append(names) or [n for n in names if n not in passes_here])
@@ -948,33 +1077,87 @@ def test_chosen_tests_are_expected_to_take_their_share_and_may_take_the_whole(mo
     assert prepush.tests_timeout(["t.py::test_a"], 2) == 12000
 
 
+class _Recorded:
+    """``subprocess.Popen``, which ``run``, ``call`` and ``check_output`` start through as well,
+    from any thread and any helper. Nothing starts: each start is noted, and the *failing* one ends with 1."""
+
+    def __init__(self, started: list[tuple[str, int]], failing: tuple[str, int] | None) -> None:
+        self.started, self.failing, self.lock = started, failing, threading.Lock()
+
+    def __call__(self, cmd, *_, stdout=None, **kw):
+        line = cmd if isinstance(cmd, str) else subprocess.list2cmdline(map(str, cmd))
+        line = re.sub(r"results-[^\\/ ]+", "results", line)  # a folder of a random name
+        with self.lock:
+            start = (line, 1 + sum(line == other for other, _ in self.started))
+            self.started.append(start)
+        failed = start == self.failing
+        said = "  FAILED tests/test_a.py::test_x\n1 failed in 1s\n" if failed else "4 passed in 1s\n"
+        if hasattr(stdout, "write"):
+            stdout.write(said.encode())
+        answer = said if kw.get("text") or kw.get("encoding") else said.encode()
+        process = SimpleNamespace(args=cmd, pid=0, returncode=int(failed), stdin=None, stdout=None, stderr=None, kill=lambda: None,
+                                  communicate=lambda *_, **__: (answer, answer[:0]), wait=lambda *_, **__: int(failed), poll=lambda: int(failed))
+        return _Entered(process)
+
+
+class _Entered:
+    """A process as :class:`_Recorded` gives it: hashable, and a context manager."""
+
+    def __init__(self, process: SimpleNamespace) -> None:
+        self.__dict__.update(vars(process))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return None
+
+
+def _unjudged_pytests(monkeypatch, tmp_path) -> list[str]:
+    """The pytests the handoff's tests part starts whose failure, and no other's, leaves the handoff green."""
+    real = subprocess.Popen
+
+    def handoff(failing=None):
+        started: list[tuple[str, int]] = []
+        before = set(threading.enumerate())
+        monkeypatch.setattr(subprocess, "Popen", _Recorded(started, failing))
+        try:
+            code = _run_main(monkeypatch, tmp_path, chosen=["tests"])
+            for thread in set(threading.enumerate()) - before:
+                thread.join(30)
+        finally:
+            monkeypatch.setattr(subprocess, "Popen", real)
+        return code, [start for start in started if re.search(r"pytest|fast_test", start[0])]
+
+    code, started = handoff()
+    assert code == 0 and any("fast_test.py" in line for line, _ in started)
+    return [start[0] for start in started if handoff(start)[0] == 0]
+
+
 def test_the_tests_part_starts_nothing_whose_failure_it_does_not_tell(monkeypatch, tmp_path):
     """A second pytest measured the pace beside the run, on the run's own
     files, and its exit code was dropped: a failure only it saw was lost."""
-    import ci_shards
+    assert _unjudged_pytests(monkeypatch, tmp_path) == []
 
-    files = [f"tests/test_{n}.py" for n in "abcd"]
-    monkeypatch.setattr(ci_shards, "load_table", lambda kind: dict.fromkeys(files, 5.0))
-    monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
 
-    def part_when(fails):
-        """The tests part, and the scripts it started; *fails* ends with 1."""
-        started = []
+def _helper(command, start):
+    start(command)
 
-        def run(cmd, log, **kw):
-            script = Path(cmd[2]).name
-            started.append(script)
-            return (1, "FAILED tests/test_a.py::test_x\n1 failed in 1s\n") if script == fails else (0, "4 passed in 1s\n")
 
-        monkeypatch.setattr(prepush, "run_logged", run)
-        part = prepush.Part("tests")
-        prepush.run_tests(part, files, 4)
-        return part.ok, started
+_PACE = [sys.executable, "-m", "pytest", "tests/test_a.py"]
 
-    ok, started = part_when(None)
-    assert ok and "fast_test.py" in started
-    lost = [script for script in started if part_when(script)[0]]
-    assert lost == [], f"the handoff passed though this failed: {lost}"
+
+@pytest.mark.parametrize("start", [
+    lambda: threading.Thread(target=subprocess.run, args=(_PACE,)).start(),
+    lambda: _helper(_PACE, subprocess.call),
+    lambda: _helper(_PACE, lambda command: subprocess.Popen(command)),
+    lambda: prepush.run_logged(_PACE, prepush.LOG_DIR / "pace.log"),
+], ids=["a thread's target", "a helper is given the command", "never waited for", "its answer dropped"])
+def test_control_a_pytest_nobody_judges_is_found_however_it_is_started(monkeypatch, tmp_path, start):
+    """Reading the source for a dropped result (below) finds none of these."""
+    monkeypatch.setattr(prepush, "say_pace", lambda *_: start())
+    unjudged = _unjudged_pytests(monkeypatch, tmp_path)
+    assert len(unjudged) == 1 and unjudged[0].endswith("-m pytest tests/test_a.py"), unjudged
 
 
 _STARTERS = {"run_logged", "run_pytest", "run", "call", "Popen"}
