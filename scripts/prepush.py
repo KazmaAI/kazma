@@ -1754,11 +1754,10 @@ def unchecked(part: Part, report: dict, *, as_tests: bool) -> tuple[dict[str, st
         if became is None:
             continue
         what = f"{name} ran nothing ({became})"
-        others = [job for job in by["jobs"] if job != "Tests"]
         if by["file"] in report["unknown_tests"] or report["in_no_job"].get(by["file"], {}).get("whole"):
             said.append(told[by["file"]])
-        elif others:
-            said.append(f"not checked: {what} here; CI runs it in {' + '.join(others)}")
+        elif any(job != "Tests" for job in by["jobs"]):
+            said.append(f"not checked: {what} here; CI runs it in {' + '.join(by['jobs'])}")
         elif not by["jobs"]:
             failed[name] = f"{what}, and no CI job runs it"
         elif as_tests:

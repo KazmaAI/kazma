@@ -517,7 +517,7 @@ def test_a_changed_test_that_ran_nothing_is_never_called_checked(monkeypatch, tm
     here = "ran nothing (1 skipped, 0 deselected) here; "
     assert sorted(said) == sorted([
         # Another job runs the database test and the early one.
-        f"not checked: {db} {here}CI runs it in postgres", f"not checked: {early} {here}CI runs it in early",
+        f"not checked: {db} {here}CI runs it in Tests + postgres", f"not checked: {early} {here}CI runs it in early",
         # A test that needs Linux: the Tests job runs it, and only that can show that it passes.
         *(f"not checked: {name} {here}only the pull request's Tests job can show that it passes" for name in (js, linux)),
         # What the plan says of these two already, in its own line and no other.
