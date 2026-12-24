@@ -65,6 +65,13 @@ LIFECYCLE = frozenset(f"tests/e2e/test_{name}.py" for name in (
 #: A full run starts about 50 jobs; GitHub's Team plan runs 60 at once.
 MOST_SHARDS = {"unit": 12, "e2e": 8}
 
+#: What each shard uploads for the table: ``test-durations-unit-3``.
+DURATIONS = "test-durations-"
+
+#: The share of the table's files a run may leave out and still be the whole
+#: suite's: one that measured less (a pull request's selection) is not.
+_MOST_LEFT_OUT = 0.10
+
 
 def load_table(kind: str, path: Path = TABLE) -> dict[str, float]:
     """The measured seconds of each file of *kind* (``unit`` or ``e2e``)."""
@@ -329,20 +336,53 @@ def browser_files() -> list[str]:
     return [name for name in present if name not in LIFECYCLE]
 
 
+def durations_missing(names: Iterable[str]) -> list[str]:
+    """What keeps *names*, a run's artifacts, from being every shard's
+    durations: one that is not there, or one of a shard that is not."""
+    held = {name for name in names if name.startswith(DURATIONS)}
+    whole = dict.fromkeys(KINDS)  # a plan of every file, as a full run has
+    return sorted(held ^ {f"{DURATIONS}{kind}-{n}" for kind in KINDS for n in plan_shards(whole, kind)})
+
+
+def _downloaded(folder: Path) -> dict[str, dict[str, float]]:
+    """The seconds of each kind's files that the shards uploaded, or a ValueError.
+    ``gh`` leaves an expired artifact out and calls the download a success."""
+    wrong = durations_missing(path.name for path in folder.iterdir())
+    if wrong:
+        raise ValueError(f"not one upload of each shard ({', '.join(wrong)})")
+    measured: dict[str, dict[str, float]] = {kind: {} for kind in KINDS}
+    for path in sorted(folder.iterdir()):
+        kind = path.name.removeprefix(DURATIONS).partition("-")[0]
+        try:
+            seconds = {str(k): float(v) for k, v in
+                       json.loads((path / "test-durations.json").read_text(encoding="utf-8"))[kind].items()}
+        except (OSError, ValueError, LookupError, TypeError, AttributeError) as exc:
+            raise ValueError(f"{path.name} cannot be read ({type(exc).__name__})") from exc
+        if not seconds:
+            raise ValueError(f"{path.name} measured no file")
+        measured[kind].update(seconds)
+    return measured
+
+
 def update(run_id: int) -> int:
-    """Merge the durations a CI run's shards uploaded into the table."""
+    """Merge the durations a CI run's shards uploaded into the table. A
+    ValueError, and the table as it was, when they are not the whole suite's."""
     with tempfile.TemporaryDirectory(prefix="kazma-durations-") as folder:
         done = subprocess.run(["gh", "run", "download", str(run_id), "--pattern", "test-durations-*", "--dir", folder],
                               cwd=str(REPO))
         if done.returncode:
             return done.returncode
         data = json.loads(TABLE.read_text(encoding="utf-8"))
-        measured: dict[str, dict[str, float]] = {kind: {} for kind in KINDS}
-        for path in sorted(Path(folder).rglob("*.json")):
-            for kind, seconds in json.loads(path.read_text(encoding="utf-8")).items():
-                if kind in measured:
-                    measured[kind].update({str(k): float(v) for k, v in seconds.items()})
-    current = {"unit": set(unit_files()), "e2e": set(e2e_files())}
+        current = {"unit": set(unit_files()), "e2e": set(e2e_files())}
+        try:
+            measured = _downloaded(Path(folder))
+            for kind in KINDS:
+                known = (set(data.get(kind) or {}) & current[kind]) - LIFECYCLE
+                left_out = known - set(measured[kind])
+                if len(left_out) > _MOST_LEFT_OUT * len(known):
+                    raise ValueError(f"it measured only {len(known) - len(left_out)} of the {len(known)} {kind} files in the table")
+        except ValueError as exc:
+            raise ValueError(f"CI run {run_id} holds no complete test durations: {exc}. {TABLE.name} is unchanged") from exc
     for kind in KINDS:
         merged = {**(data.get(kind) or {}), **{k: max(v, 0.1) for k, v in measured[kind].items()}}
         # A file that is gone leaves the table here, and only here.
@@ -387,7 +427,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "e2e":
         return run_e2e(args.shard, browser_files(), args.durations_json, planned=args.planned)
     if args.command == "update":
-        return update(args.run_id)
+        try:
+            return update(args.run_id)
+        except ValueError as exc:
+            print(f"[ci-shards] {exc}", file=sys.stderr)
+            return 1
     return show(args.count, args.kind)
 
 

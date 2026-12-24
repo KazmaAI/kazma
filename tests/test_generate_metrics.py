@@ -573,21 +573,56 @@ def test_refresh_and_daily_verification_use_one_snapshot(tmp_path, monkeypatch, 
     assert "disagrees" in capsys.readouterr().err
 
 
-def test_the_durations_come_from_the_newest_run_of_everything(tmp_path, monkeypatch, capsys):
+def _runs_on_github(refresh, monkeypatch, runs):
+    """``gh`` for ``{run id: (event, its artifacts)}``, newest first; an artifact
+    is its name, or its name and False when it has expired. No network."""
+    def answer(cmd, **kw):
+        if cmd[:3] == ["gh", "run", "list"]:
+            return json.dumps([{"databaseId": run, "event": event} for run, (event, _held) in runs.items()])
+        run, page = re.fullmatch(r"repos/{owner}/{repo}/actions/runs/(\d+)/artifacts\?per_page=100&page=(\d+)",
+                                 cmd[-1]).groups()
+        held = [name if isinstance(name, tuple) else (name, True) for name in runs[int(run)][1]]
+        rows = [{"id": n, "name": name, "expired": not kept} for n, (name, kept) in enumerate(held, 1)]
+        first = 100 * (int(page) - 1)
+        return json.dumps({"total_count": len(rows), "artifacts": rows[first:first + 100]}).encode()
+
+    monkeypatch.setattr(refresh.subprocess, "check_output", answer)
+
+
+def test_the_durations_come_from_the_newest_run_that_holds_them_all(tmp_path, monkeypatch, capsys):
     from scripts import refresh_repository as refresh
 
-    runs = [{"databaseId": 9, "event": "pull_request"}, {"databaseId": 7, "event": "merge_group"},
-            {"databaseId": 5, "event": "push"}]
-    monkeypatch.setattr(refresh.subprocess, "check_output", lambda cmd, **kw: json.dumps(runs))
-    asked = []
+    every = [f"test-durations-{kind}-{n}" for kind, most in refresh.ci_shards.MOST_SHARDS.items()
+             for n in range(1, most + 1)]
+    # A push the merge queue had already tested runs no shard: green, and it measured nothing.
+    runs = {9: ("push", ["test-recoveries-unit-1"]), 7: ("merge_group", every), 5: ("push", every)}
+    _runs_on_github(refresh, monkeypatch, runs)
+    asked, real_update = [], refresh.ci_shards.update
     monkeypatch.setattr(refresh.ci_shards, "update", lambda run_id: asked.append(run_id) or 0)
     assert refresh.main(["--durations"]) == 0 and refresh.main(["--durations", "12"]) == 0
-    assert asked == [7, 12]  # a pull request's run measured only what it selected
-    # Controls: no full run on record, and a download that failed.
+    assert asked == [7, 12]
+    # One artifact short, one expired, shards of another count, a pull request's (it measured only what it selected).
+    runs |= {7: ("merge_group", every[1:]), 5: ("schedule", [(every[0], False), *every[1:]]),
+             4: ("schedule", [*every, "test-durations-unit-99"]), 3: ("pull_request", every),
+             # A rerun's shard uploads its artifact twice, and a hundred others fill the first page.
+             2: ("push", [*(f"other-{n}" for n in range(100)), (every[0], False), *every])}
+    assert refresh.main(["--durations"]) == 0 and asked[-1] == 2
+    # An artifact that expires between the list and the download: said, and the table stays.
+    table = tmp_path / "table.json"
+    table.write_text('{"unit": {}, "e2e": {}, "measured": "CI run 1"}', encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(refresh.ci_shards, "update", real_update)
+        patch.setattr(refresh.ci_shards, "TABLE", table)
+        patch.setattr(refresh.ci_shards.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0))
+        assert refresh.main(["--durations"]) == 1
+    assert "CI run 2 holds no complete test durations" in capsys.readouterr().err
+    assert '"CI run 1"' in table.read_text(encoding="utf-8")
+    # Controls: a download that failed, and no such run on record.
     monkeypatch.setattr(refresh.ci_shards, "update", lambda run_id: 1)
-    assert refresh.main(["--durations"]) == 1 and "CI run 7" in capsys.readouterr().err
-    del runs[1:]
-    assert refresh.main(["--durations"]) == 1 and "No green full CI run" in capsys.readouterr().err
+    assert refresh.main(["--durations"]) == 1 and "CI run 2" in capsys.readouterr().err
+    del runs[2]
+    assert refresh.main(["--durations"]) == 1
+    assert "holds a complete set of test durations" in capsys.readouterr().err
 
 
 def test_dropping_a_removed_test_file_touches_nothing_else(tmp_path, monkeypatch):

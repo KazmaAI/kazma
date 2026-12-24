@@ -47,6 +47,7 @@ def gate() -> int:
     return int(bool(blocked))
 
 
+REPO = Path(__file__).resolve().parent.parent
 WORKFLOW = ".github/workflows/ci.yml"
 
 #: What a lookup that went wrong raises. Each means "not known", never "no".
@@ -166,7 +167,8 @@ def fetch(path: str) -> bytes:
     ):
         raise ValueError("unexpected GitHub report endpoint")
     return subprocess.check_output(
-        ["gh", "api", "--method", "GET", "--", "repos/{owner}/{repo}/" + path], timeout=45)
+        ["gh", "api", "--method", "GET", "--", "repos/{owner}/{repo}/" + path], timeout=45,
+        cwd=REPO)  # gh takes the owner and the name from this checkout, wherever the caller stands
 
 
 def api(path: str) -> dict | list:

@@ -345,16 +345,17 @@ def test_the_batch_claim_ran_a_task_twice(mem):
     assert runs["quick"] == 2
 
 
-def _maintenance_then_turn(mem) -> dict:
-    done: dict[str, float] = {}
+def _maintenance_then_turn(mem) -> list[str]:
+    """What ended, in the order it ended."""
+    done: list[str] = []
 
     async def backup(payload):
         await asyncio.sleep(2.0)
-        done.setdefault("backup", time.monotonic())
+        done.append("backup")
         return True
 
     async def turn(payload):
-        done["turn"] = time.monotonic()
+        done.append("turn")
         return True
 
     mem.mp.setitem(tq._HANDLERS, "probe_backup", backup)
@@ -363,23 +364,22 @@ def _maintenance_then_turn(mem) -> dict:
     assert tq.enqueue_task("probe_backup", {})
     assert tq.enqueue_task("post_turn_memory", {"user_text": "x"})
     _first(mem, "probe_backup")
-    started = time.monotonic()
     _run_worker(2.5, max_concurrency=2)
-    return {k: v - started for k, v in done.items()}
+    return done
 
 
 def test_a_memory_write_never_waits_behind_maintenance(mem):
     """Two long maintenance tasks hold both maintenance slots; a user's turn
-    is written within half a second."""
-    took = _maintenance_then_turn(mem)
-    assert took["turn"] < 0.5, took
+    is written while they run."""
+    done = _maintenance_then_turn(mem)
+    assert done[:1] == ["turn"], done
 
 
 def test_without_lanes_the_turn_waited_for_the_backups(mem):
     """Negative control: one lane for everything."""
     mem.mp.setattr(tq, "MEMORY_LANE", frozenset())
-    took = _maintenance_then_turn(mem)
-    assert took.get("turn", 99) > 1.5, took
+    done = _maintenance_then_turn(mem)
+    assert done[:1] == ["backup"], done
 
 
 # ── audit 2026-10-26 AUD-048: a reclaim's count survives the failed ack ────

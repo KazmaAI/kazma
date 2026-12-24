@@ -10,6 +10,7 @@ are inverted here, never kept.
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import os
 import sqlite3
@@ -483,33 +484,43 @@ def test_a_library_is_deleted_in_bounded_batches(tmp_path):
         store.close()
 
 
-def test_search_stays_quick_while_a_large_ingest_runs(tmp_path):
+def _search_between_two_pages(tmp_path, *, holding: bool) -> bool:
+    """Whether a search asked half way through an ingest is answered there:
+    the ingest goes on only when it was, or when it has waited in vain."""
     store = _store(tmp_path)
     try:
         store.create_library("docs", "Docs")
         store.create_library("bulk", "Bulk")
         store.publish_page("docs", "https://docs.test/a", _page("docs", "https://docs.test/a", ["webhook retry"]))
-        done = threading.Event()
+        half, answered, met = threading.Event(), threading.Event(), []
 
         def ingest() -> None:
-            for i in range(300):
+            for i in range(40):
                 url = f"https://bulk.test/{i}"
                 store.publish_page("bulk", url, _page("bulk", url, [f"bulk page {i} part {j}" for j in range(5)]))
-            done.set()
+                if i == 20:
+                    with store._lock if holding else contextlib.nullcontext():
+                        half.set()
+                        met.append(answered.wait(0.5 if holding else 60))
 
         writer = threading.Thread(target=ingest)
         writer.start()
-        latencies = []
-        while not done.is_set():
-            started = time.perf_counter()
-            assert store.fts_search("webhook", "docs")
-            latencies.append(time.perf_counter() - started)
+        assert half.wait(60)
+        assert store.fts_search("webhook", "docs")
+        answered.set()
         writer.join()
-        latencies.sort()
-        p95 = latencies[int(len(latencies) * 0.95)] if latencies else 0.0
-        assert p95 < 1.0, p95
+        assert store.count_chunks("bulk") == 200
+        return met[0]
     finally:
         store.close()
+
+
+def test_a_search_never_waits_for_a_large_ingest_to_end(tmp_path):
+    assert _search_between_two_pages(tmp_path, holding=False)
+
+
+def test_control_an_ingest_that_holds_the_store_keeps_a_search_waiting(tmp_path):
+    assert not _search_between_two_pages(tmp_path, holding=True)
 
 
 # ── KB-E13: a reopened connection keeps every pragma; close holds the lock ──

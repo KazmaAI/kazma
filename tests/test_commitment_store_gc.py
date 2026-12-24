@@ -53,14 +53,12 @@ def test_create_get_roundtrip(ops_db):
 
 def test_expires_at_set_by_status(ops_db):
     """§3.9 TTL: draft → +3600s; needs_confirm → +86400s; ready → +900s."""
-    before = time.time()
     cid_draft = create_commitment(_cmt(status="draft"))
     cid_confirm = create_commitment(_cmt(status="needs_confirm"))
     cid_ready = create_commitment(_cmt(status="ready"))
     d, n, r = get_commitment(cid_draft), get_commitment(cid_confirm), get_commitment(cid_ready)
-    assert d.expires_at and abs(d.expires_at - before - 3600) < 5
-    assert n.expires_at and abs(n.expires_at - before - 86400) < 5
-    assert r.expires_at and abs(r.expires_at - before - 900) < 5
+    # From the row's own moment, not the test's: a slow runner adds nothing to it.
+    assert [c.expires_at - c.created_at for c in (d, n, r)] == pytest.approx([3600, 86400, 900], abs=0.01)
 
 
 def test_update_status_to_terminal_clears_expiry(ops_db):
