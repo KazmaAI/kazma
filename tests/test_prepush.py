@@ -913,33 +913,87 @@ def test_chosen_tests_are_expected_to_take_their_share_and_may_take_the_whole(mo
     assert prepush.tests_timeout(["t.py::test_a"], 2) == 12000
 
 
+class _Recorded:
+    """``subprocess.Popen``, which ``run``, ``call`` and ``check_output`` start through as well,
+    from any thread and any helper. Nothing starts: each start is noted, and the *failing* one ends with 1."""
+
+    def __init__(self, started: list[tuple[str, int]], failing: tuple[str, int] | None) -> None:
+        self.started, self.failing, self.lock = started, failing, threading.Lock()
+
+    def __call__(self, cmd, *_, stdout=None, **kw):
+        line = cmd if isinstance(cmd, str) else subprocess.list2cmdline(map(str, cmd))
+        line = re.sub(r"results-[^\\/ ]+", "results", line)  # a folder of a random name
+        with self.lock:
+            start = (line, 1 + sum(line == other for other, _ in self.started))
+            self.started.append(start)
+        failed = start == self.failing
+        said = "  FAILED tests/test_a.py::test_x\n1 failed in 1s\n" if failed else "4 passed in 1s\n"
+        if hasattr(stdout, "write"):
+            stdout.write(said.encode())
+        answer = said if kw.get("text") or kw.get("encoding") else said.encode()
+        process = SimpleNamespace(args=cmd, pid=0, returncode=int(failed), stdin=None, stdout=None, stderr=None, kill=lambda: None,
+                                  communicate=lambda *_, **__: (answer, answer[:0]), wait=lambda *_, **__: int(failed), poll=lambda: int(failed))
+        return _Entered(process)
+
+
+class _Entered:
+    """A process as :class:`_Recorded` gives it: hashable, and a context manager."""
+
+    def __init__(self, process: SimpleNamespace) -> None:
+        self.__dict__.update(vars(process))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return None
+
+
+def _unjudged_pytests(monkeypatch, tmp_path) -> list[str]:
+    """The pytests the handoff's tests part starts whose failure, and no other's, leaves the handoff green."""
+    real = subprocess.Popen
+
+    def handoff(failing=None):
+        started: list[tuple[str, int]] = []
+        before = set(threading.enumerate())
+        monkeypatch.setattr(subprocess, "Popen", _Recorded(started, failing))
+        try:
+            code = _run_main(monkeypatch, tmp_path, chosen=["tests"])
+            for thread in set(threading.enumerate()) - before:
+                thread.join(30)
+        finally:
+            monkeypatch.setattr(subprocess, "Popen", real)
+        return code, [start for start in started if re.search(r"pytest|fast_test", start[0])]
+
+    code, started = handoff()
+    assert code == 0 and any("fast_test.py" in line for line, _ in started)
+    return [start[0] for start in started if handoff(start)[0] == 0]
+
+
 def test_the_tests_part_starts_nothing_whose_failure_it_does_not_tell(monkeypatch, tmp_path):
     """A second pytest measured the pace beside the run, on the run's own
     files, and its exit code was dropped: a failure only it saw was lost."""
-    import ci_shards
+    assert _unjudged_pytests(monkeypatch, tmp_path) == []
 
-    files = [f"tests/test_{n}.py" for n in "abcd"]
-    monkeypatch.setattr(ci_shards, "load_table", lambda kind: dict.fromkeys(files, 5.0))
-    monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
 
-    def part_when(fails):
-        """The tests part, and the scripts it started; *fails* ends with 1."""
-        started = []
+def _helper(command, start):
+    start(command)
 
-        def run(cmd, log, **kw):
-            script = Path(cmd[2]).name
-            started.append(script)
-            return (1, "FAILED tests/test_a.py::test_x\n1 failed in 1s\n") if script == fails else (0, "4 passed in 1s\n")
 
-        monkeypatch.setattr(prepush, "run_logged", run)
-        part = prepush.Part("tests")
-        prepush.run_tests(part, files, 4)
-        return part.ok, started
+_PACE = [sys.executable, "-m", "pytest", "tests/test_a.py"]
 
-    ok, started = part_when(None)
-    assert ok and "fast_test.py" in started
-    lost = [script for script in started if part_when(script)[0]]
-    assert lost == [], f"the handoff passed though this failed: {lost}"
+
+@pytest.mark.parametrize("start", [
+    lambda: threading.Thread(target=subprocess.run, args=(_PACE,)).start(),
+    lambda: _helper(_PACE, subprocess.call),
+    lambda: _helper(_PACE, lambda command: subprocess.Popen(command)),
+    lambda: prepush.run_logged(_PACE, prepush.LOG_DIR / "pace.log"),
+], ids=["a thread's target", "a helper is given the command", "never waited for", "its answer dropped"])
+def test_control_a_pytest_nobody_judges_is_found_however_it_is_started(monkeypatch, tmp_path, start):
+    """Reading the source for a dropped result (below) finds none of these."""
+    monkeypatch.setattr(prepush, "say_pace", lambda *_: start())
+    unjudged = _unjudged_pytests(monkeypatch, tmp_path)
+    assert len(unjudged) == 1 and unjudged[0].endswith("-m pytest tests/test_a.py"), unjudged
 
 
 _STARTERS = {"run_logged", "run_pytest", "run", "call", "Popen"}
