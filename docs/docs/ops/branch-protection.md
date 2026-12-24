@@ -194,7 +194,10 @@ issue in line with GitHub's runs (`python scripts/ci_delivery.py report`):
   *Re-run all jobs* on the push run tests everything.
 - When main has moved on, the new commit counts once a run of it has finished.
   Until then the issue says so and still names the older commit's failures.
-- If GitHub's answer cannot be read, nothing changes. The run's summary says why.
+- Main's newest commit is read again just before the issue is written. If it
+  changed, the answer is worked out again for the new one, three times at most.
+- If GitHub's answer cannot be read, or main keeps moving, nothing changes. The
+  run's summary says why.
 
 Write notes in a comment, or in the issue below the marked line, where they are
 kept. Nothing written in the issue changes the answer.

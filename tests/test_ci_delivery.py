@@ -841,6 +841,7 @@ class Main:
     def __init__(self, path, published):
         self.path, self.published, self.issue = path, published, None
         self.head, self.runs, self.asked, self.broken = SHA, {}, [], None
+        self.pushes = iter(())  # main's next commits, one after each time it is read
 
     def github(self, cmd, input=None, timeout=0, cwd=None):
         path = cmd[-1].removeprefix("repos/{owner}/{repo}/")
@@ -853,7 +854,8 @@ class Main:
                           **(self.issue or {}), **json.loads(input)}
             return "{}"
         if path == "git/ref/heads/main":
-            return json.dumps({"object": {"sha": self.head}})
+            said, self.head = self.head, next(self.pushes, self.head)
+            return json.dumps({"object": {"sha": said}})
         if path.startswith("issues?"):
             return json.dumps([self.issue] if self.issue else [])
         page = int(path.rpartition("=")[2])
@@ -977,6 +979,50 @@ def test_a_failure_of_an_older_commit_gives_way_when_the_new_one_has_a_finished_
     assert on_main.told(old) == "closed"
 
 
+def reads_and_writes(on_main):
+    """How often main's commit was read, and what was written, since the last look."""
+    asked, on_main.asked = on_main.asked, []
+    return asked.count(("GET", "git/ref/heads/main")), [method for method, _ in asked if method != "GET"]
+
+
+@pytest.mark.parametrize("ran_there,state,said", [
+    (None, "open", "not fully tested yet"), (("postgres",), "open", "did not pass there"), ((), "closed", "passed there")])
+def test_main_that_moves_while_the_answer_is_worked_out_gets_the_answer_of_its_new_commit(on_main, ran_there, state, said):
+    new = "b" * 40
+    on_main.told(on_main.ran("schedule", 10, "postgres"))
+    green = on_main.ran("push", 40, number=2)
+    if ran_there is not None:
+        on_main.ran("push", 50, *ran_there, number=3, sha=new)
+    reads_and_writes(on_main)
+    on_main.pushes = iter([new])
+    assert on_main.told(green) == state and on_main.code == 0
+    assert reads_and_writes(on_main) == (4, ["PATCH"])  # one write, and it is not about the commit before
+    assert on_main.issue["body"].startswith(f"`{new}` is the head of main") and said in on_main.issue["body"]
+    assert SHA not in on_main.issue["body"]
+
+
+def test_a_failure_main_has_left_behind_opens_no_issue(on_main):
+    red = on_main.ran("schedule", 10, "postgres")
+    on_main.pushes = iter(["b" * 40])
+    assert on_main.told(red) is None and on_main.code == 0
+    assert reads_and_writes(on_main) == (2 + 1, [])
+    on_main.head = SHA  # control: main stayed
+    assert on_main.told(red) == "open" and reads_and_writes(on_main) == (2, ["POST"])
+
+
+def test_nothing_is_written_while_main_keeps_moving(on_main):
+    on_main.told(on_main.ran("schedule", 10, "postgres"))
+    before, green = dict(on_main.issue), on_main.ran("push", 40, number=2)
+    reads_and_writes(on_main)
+    on_main.pushes = (f"{n:040x}" for n in range(1, 1000))
+    assert on_main.told(green) == "open" and on_main.issue == before and on_main.code == 2
+    assert reads_and_writes(on_main) == (6, [])  # it gives up
+    assert "main moved" in on_main.path.with_name("told.md").read_text(encoding="utf-8")
+    on_main.pushes, on_main.head = iter(()), SHA  # control: main stands still
+    assert on_main.told(green) == "closed" and on_main.code == 0 and reads_and_writes(on_main) == (2, ["PATCH"])
+    assert on_main.told(green) == "closed" and reads_and_writes(on_main) == (1, [])  # nothing to write, nothing to check
+
+
 def test_a_job_with_no_result_keeps_an_open_issue_open_and_opens_no_closed_one(on_main):
     push = on_main.ran("push", 30, number=2, left_out=True)
     assert on_main.told(push) is None
@@ -1045,4 +1091,6 @@ def test_what_one_report_asks_of_github(on_main):
         push = on_main.ran("push", 20 + attempt, "postgres", number=2, attempt=attempt)
     assert len(on_main.runs[2]["jobs"]) > 100
     assert on_main.told(push) == "open" and f"{POSTGRES}/23" in on_main.issue["body"]
-    assert [method for method, _ in on_main.asked] == ["GET"] * 7 + ["POST"]
+    # The last question before the write is whether main is still at this commit.
+    assert [method for method, _ in on_main.asked] == ["GET"] * 8 + ["POST"]
+    assert on_main.asked[-2] == ("GET", "git/ref/heads/main")

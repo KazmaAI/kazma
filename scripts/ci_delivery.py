@@ -489,11 +489,8 @@ def runs_of(sha: str, repository: str) -> list[dict]:
     return runs
 
 
-def report() -> int:
-    """Bring the issue in line with GitHub's runs of main's head. The run that
-    red-main.yml was started by only says that it is time to look."""
-    finished = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))["workflow_run"]
-    repository = os.environ["GITHUB_REPOSITORY"]
+def known_issue() -> dict | None:
+    """The issue as it is now, or None when there has never been one."""
     issues: list[dict] = []
     for page in range(1, 1001):
         issues += (batch := api(f"issues?state=all&creator=github-actions%5Bbot%5D&per_page=100&page={page}"))
@@ -501,19 +498,36 @@ def report() -> int:
             break
     else:
         raise ValueError("incomplete issues")
-    issue = next((item for item in issues if "pull_request" not in item and item["title"] == ISSUE
-                  and item["user"]["login"] == BOT), None)
-    head = api("git/ref/heads/main")["object"]["sha"]
-    runs, before = runs_of(head, repository), None
-    if finished["head_sha"] == head:
-        if finished["id"] not in [run["id"] for run in runs]:
-            raise ValueError("the run that has just finished is not in the list")
-    elif issue and issue["state"] == "open" and all(run["status"] != "completed" for run in runs):
-        before = (finished["head_sha"], runs_of(finished["head_sha"], repository))
-    change = main_issue(head, runs, issue, before)
-    if change is None:
-        print(f"{ISSUE}: no change, {head} is {standing(runs)[0]}")
-        return 0
+    return next((item for item in issues if "pull_request" not in item and item["title"] == ISSUE
+                 and item["user"]["login"] == BOT), None)
+
+
+def main_head() -> str:
+    return api("git/ref/heads/main")["object"]["sha"]
+
+
+def report() -> int:
+    """Bring the issue in line with GitHub's runs of main's head. The run that
+    red-main.yml was started by only says that it is time to look. Main can
+    move meanwhile: an answer about a commit it has left is never written."""
+    finished = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))["workflow_run"]
+    repository = os.environ["GITHUB_REPOSITORY"]
+    for _ in range(3):
+        issue, head = known_issue(), main_head()
+        runs, before = runs_of(head, repository), None
+        if finished["head_sha"] == head:
+            if finished["id"] not in [run["id"] for run in runs]:
+                raise ValueError("the run that has just finished is not in the list")
+        elif issue and issue["state"] == "open" and all(run["status"] != "completed" for run in runs):
+            before = (finished["head_sha"], runs_of(finished["head_sha"], repository))
+        change = main_issue(head, runs, issue, before)
+        if change is None:
+            print(f"{ISSUE}: no change, {head} is {standing(runs)[0]}")
+            return 0
+        if main_head() == head:
+            break
+    else:
+        raise ValueError("main moved each time the answer was worked out")
     state, body = change
     fields = {"state": state, "body": body} if issue else {"title": ISSUE, "body": body}
     method, path = ("PATCH", f"issues/{int(issue['number'])}") if issue else ("POST", "issues")
