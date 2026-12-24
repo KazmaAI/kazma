@@ -1686,6 +1686,64 @@ def test_a_teardown_ended_from_outside_is_unresolved_too(code, ran, after) -> No
     assert not suite.failed and "passed only alone" in {item["reason"] for item in suite.recoveries}
 
 
+def _ends_in_turn(*ends: tuple[int, str, list[str], bool]):
+    """The suite after one file of three tests ended its process as *ends*
+    say, one a run: the exit code, the test it was in, those that had passed
+    before it, and whether the teardown was under way. Then it passes."""
+    runner, files = _runner(), _fake_files(1)
+    name, left = runner.name_of(files[0]), list(ends)
+
+    def chunk(idx, part, timeout):
+        code, test, passed, in_teardown = left.pop(0) if left else (0, "", ["test_a", "test_b", "test_c"], False)
+        r = _stand_in(runner, idx, part, code=code, done=[], running=f"{name}::{test}" if test else None, ran=121 if code == 1 else 5)
+        results = r["results"]
+        results.collected, results.in_teardown = {name: 3}, in_teardown
+        results.finished_tests[name] = len(passed)
+        for each in [*passed, *([test] if in_teardown else [])]:
+            results.calls[f"{name}::{each}"] = "passed"
+            if each != test:
+                results.came_out(f"{name}::{each}", "passed")
+        r["counts"] = {} if code else {"passed": 3}
+        return r
+
+    runner.run_chunk = chunk
+    suite = runner.Suite(1, None, None)
+    suite.carry_out([[files]])
+    assert not left
+    return runner, suite, name
+
+
+_FIRST = (-11, "test_a", [], False)
+
+
+@pytest.mark.parametrize(("ends", "after", "process"), [
+    ([_FIRST, (1, "test_b", ["test_a"], True)], "exceeded the per-test limit of 120 s", "alone"),
+    ([_FIRST, (124, "test_b", ["test_a"], True)], "timed out", "alone"),
+    ([_FIRST, _FIRST, (-11, "test_b", ["test_a"], True)], "died", "alone, again"),
+    # The file ran once more, and ended in a test before this one.
+    ([_FIRST, (-11, "test_b", ["test_a"], True), _FIRST], "died", "alone"),
+], ids=["over its limit", "out of time", "died the second time", "not reached again"])
+def test_a_teardown_that_ended_the_last_run_of_its_test_was_not_run_again(ends, after, process) -> None:
+    """It was said to have "failed again" in the very run in which it ended first."""
+    runner, suite, name = _ends_in_turn(*ends)
+    row, = [item for item in suite.recoveries if "retry" in item]
+    assert (row["name"], row["reason"], row["retry"], row["runs"]) == (f"{name}::test_b", "unresolved", None, 1)
+    assert runner.recovery_line(row) == (
+        f"{name}::test_b lost its process in its teardown, and what the teardown found is unknown "
+        f"(it did not run again; before: {after}, in {name} {process})")
+    assert f"{name}::test_b" in suite.failed and not [item for item in suite.recoveries if item is not row
+                                                      and item["name"] == row["name"] and "after" in item]
+
+
+@pytest.mark.parametrize("code", [1, 124, -11])
+def test_control_a_teardown_that_ended_two_runs_did_fail_again(code) -> None:
+    end = (code, "test_b", ["test_a"], True)
+    runner, suite, name = _ends_in_turn(*[end] * (3 if code == -11 else 2))
+    row, = [item for item in suite.recoveries if "retry" in item]
+    assert (row["retry"], row["runs"]) == ("failed again alone", 3 if code == -11 else 2)
+    assert f"(run again alone, it failed again; run {row['runs']}; before: " in runner.recovery_line(row)
+
+
 @pytest.mark.parametrize("last", ["def test_x(): pass", "@pytest.mark.skip\ndef test_x(): pass", "def test_x(skips): pass"],
                          ids=["passed", "skipped by its mark", "skipped in setup"])
 def test_control_a_process_that_ends_after_the_teardown_was_told_owes_no_test(tmp_path, monkeypatch, capsys, last) -> None:

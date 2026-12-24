@@ -10,8 +10,9 @@
 - A process that ends in a test's teardown leaves the test "unresolved", also
   when its setup had skipped it or failed, and no later pass clears it. pytest
   tells what a teardown found only when all of it has ended, so a fixture that
-  failed just before was lost and the run was green. A teardown that had found nothing looks the same
-  and is red too. The test still runs again, and the report says how it came out.
+  failed just before was lost and the run was green. A teardown that had found
+  nothing looks the same and is red too. The test still runs again, and the
+  report says how it came out, or that no later run came to it.
 - The totals keep each phase that failed in any attempt. A test whose call
   failed first and whose teardown failed on the retry counts as both. One whose
   call passed and whose teardown failed is 1 passed and 1 error, as pytest says,
