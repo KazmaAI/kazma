@@ -705,7 +705,7 @@ def test_no_answer_of_a_file_hides_a_worse_one(rows, name, reason, count):
 
 def test_the_runner_has_no_reason_that_the_report_takes_for_a_better_one():
     runner = fast_test_runner._runner()
-    assert delivery.GRAVITY == {runner.PASSED_ALONE: 0, runner.SAME_ALONE: 0, runner.DAMAGED: 0, runner.DIED: 1,
+    assert delivery.GRAVITY == {runner.PASSED_ALONE: 0, runner.DAMAGED: 0, runner.DIED: 1,
                                 runner.TIMED_OUT: 1, runner.OVER_LIMIT: 1, runner.FAILED_ALONE: 2}
     # `unresolved` ranks worst, with every reason that is not known here; and the runner has no other.
     reasons = re.search(r"# Why something is in the recoveries.*?\n((?:[A-Z_]+ = \"[^\"\n]+\"\n)+)",

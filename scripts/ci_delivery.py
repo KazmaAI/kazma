@@ -391,7 +391,7 @@ def brief(value):
 #: record is no worse than the first: what the record did not hold ran again, and
 #: what became of that has its own answer. ``unresolved`` and every reason
 #: not known here are worse than all of these: nothing shows that they are not.
-GRAVITY = {"passed only alone": 0, "same outcome alone": 0, "record damaged": 0, "died": 1, "timed out": 1, "exceeded the per-test limit": 1, "failed again alone": 2}
+GRAVITY = {"passed only alone": 0, "record damaged": 0, "died": 1, "timed out": 1, "exceeded the per-test limit": 1, "failed again alone": 2}
 
 
 def damage_named(damage: object) -> dict:
