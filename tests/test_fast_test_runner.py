@@ -1056,8 +1056,11 @@ def _piece_suite(tmp_path: Path, monkeypatch, runner, names: list[str]) -> Path:
         path = suite / f"{name}.py"
         path.write_text(_PIECE_TEST, encoding="utf-8")
         files.append(path)
-    log = tmp_path / "pieces"
+    (suite / "conftest.py").write_text(_COUNTS_CALLS, encoding="utf-8")
+    log, calls = tmp_path / "pieces", tmp_path / "calls"
     log.mkdir()
+    calls.mkdir()
+    monkeypatch.setenv("KZ_CALLS", str(calls))
     _few_plugins(monkeypatch)
     monkeypatch.setenv("KZ_PIECE_LOG", str(log))
     monkeypatch.setenv("KZ_CRASHED", str(tmp_path / "crashed.once"))
@@ -1204,17 +1207,32 @@ def test_what_a_test_printed_does_not_end_the_section() -> None:
 
 _DIES_ONCE = "@pytest.fixture\ndef dies():\n    yield\n    if _ran('teardown') == 1:\n        os._exit(137)\n"
 
-#: Only the run that hangs has the short limit, and it is counted before the
-#: limit's clock starts: a healthy test under 3 s is a busy machine's to fail.
-_HANGS_ONCE = ("FIRST = _ran('slow') == 1\n@pytest.mark.timeout(3 if FIRST else 120)\n"
+#: Which run hangs is decided by the file's first import, and only that run has
+#: the short limit: a healthy test under 3 s is a busy machine's to fail.
+_HANGS_ONCE = ("FIRST = _ran('slow_opened') == 1\n@pytest.mark.timeout(3 if FIRST else 120, func_only=True)\n"
                "def test_slow():\n    if FIRST:\n        time.sleep(600)\n")
+
+#: The suites' own conftest: each test whose call starts, written before the
+#: call and before its limit's clock (``func_only``). An import is no call, and
+#: neither is a test that is skipped or fails in its setup.
+_COUNTS_CALLS = """
+import os
+import pytest
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_call(item):
+    with open(os.path.join(os.environ["KZ_CALLS"], item.originalname), "a") as f:
+        f.write("x")
+    return (yield)
+"""
 
 #: One file of each kind. ``slow_once`` hangs until it has been started once.
 _STREAM_FILES = {
     "test_a_done": "def test_a(): _ran('a')\ndef test_b(): _ran('b')\n",
     "test_b_slow_once": ("def test_quick(): _ran('quick')\n"
                          + _HANGS_ONCE),
-    "test_b_always_slow": "@pytest.mark.timeout(3)\ndef test_slow():\n    time.sleep(600)\n_ran('slow')\n",
+    "test_b_always_slow": "@pytest.mark.timeout(3, func_only=True)\ndef test_slow():\n    time.sleep(600)\n",
     "test_c_not_reached": "def test_c(): _ran('c')\n",
     "test_a_fails": "def test_wrong():\n    _ran('wrong')\n    assert 'seen' == 'expected'\n",
     "test_broken_import": "import no_such_module_kz\ndef test_x(): pass\n",
@@ -1275,6 +1293,11 @@ def _times(tmp_path: Path) -> dict[str, int]:
     return {p.name: p.stat().st_size for p in (tmp_path / "pieces").iterdir()}
 
 
+def _calls(tmp_path: Path) -> dict[str, int]:
+    """How often each test's call started."""
+    return {p.name: p.stat().st_size for p in (tmp_path / "calls").iterdir()}
+
+
 def _recoveries(tmp_path: Path) -> list[dict]:
     import json
 
@@ -1294,7 +1317,7 @@ def test_a_test_over_its_limit_costs_no_other_file_and_is_reported(tmp_path, mon
     assert "TOTALS" in out and "5 passed; NOT CLEAN: 1 process(es) ended early, 1 passed only when run again" in out, out
     assert "chunk 00: exit=1, no full result" in out, "a lost process was reported as OK"
     # The finished file ran once; the one never reached ran once; the culprit's file twice.
-    assert _times(tmp_path) == {"a": 1, "b": 1, "quick": 2, "slow": 2, "c": 1}
+    assert _calls(tmp_path) == {"test_a": 1, "test_b": 1, "test_quick": 2, "test_slow": 2, "test_c": 1}
     test = "test_b_slow_once.py::test_slow"
     alone, death = _recoveries(tmp_path)
     assert (alone["name"], alone["reason"], alone["after"]) == (
@@ -1329,7 +1352,7 @@ def test_a_test_over_its_limit_gets_one_retry_and_then_fails_by_name(tmp_path, m
     out = capsys.readouterr().out
     assert "  FAILED test_b_always_slow.py::test_slow\n" in out and "POISON" not in out, out
     assert "1 failed, 2 passed" in out
-    assert _times(tmp_path) == {"a": 1, "b": 1, "slow": 2}, "one retry, not two"
+    assert _calls(tmp_path) == {"test_a": 1, "test_b": 1, "test_slow": 2}, "one retry, not two"
     assert [item["reason"] for item in _recoveries(tmp_path)] == ["failed again alone", "exceeded the per-test limit"]
 
 
@@ -2078,7 +2101,7 @@ def test_chosen_tests_are_recovered_as_chosen(tmp_path, monkeypatch, capsys) -> 
     out = capsys.readouterr().out
     assert "POISON test_crash_part.py (exit=139, twice alone; last test line: test_crash_part.py::test_dies)" in out
     assert "test_slow_part.py::test_slow passed only when run again alone" in out
-    assert _times(tmp_path) == {"w1": 1, "first": 2, "slow": 2, "dies": 3}
+    assert _calls(tmp_path) == {"test_w1": 1, "test_first": 2, "test_slow": 2, "test_dies": 3}
 
 
 def test_chosen_tests_without_a_record_of_what_ran_are_no_pass(monkeypatch) -> None:
