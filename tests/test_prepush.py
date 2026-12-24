@@ -1622,15 +1622,12 @@ def test_the_handoffs_last_line_is_what_the_push_hook_would_answer(pushed, monke
     assert _pushing(push) == 1
     # Whatever it is that the hook asks, the handoff asks the same: nothing here knows its reasons.
     git("checkout", "-q", "kept.py")
-    monkeypatch.setattr(prepush, "push_problem", lambda base, commit, remote: f"browser failed on {commit[:9]}; run --only browser")
-    code, said, last = handoff()
-    assert code == 1 and last.endswith(f"browser failed on {push[0][:9]}; run --only browser"), last
-    assert _pushing(push) == 1
+    with monkeypatch.context() as hook:
+        hook.setattr(prepush, "push_problem", lambda base, commit, remote: f"browser failed on {commit[:9]}; run --only browser")
+        code, said, last = handoff()
+        assert code == 1 and last.endswith(f"browser failed on {push[0][:9]}; run --only browser"), last
+        assert _pushing(push) == 1
     # What passed stays passed: once the hook has no more to say, nothing runs again.
-    monkeypatch.undo()
-    monkeypatch.setattr(prepush, "REPO", repo)
-    monkeypatch.setattr(prepush, "LOG_DIR", repo / ".pytest-tmp" / "prepush")
-    monkeypatch.setattr(prepush, "failed_folder", _FAILED_FOLDER)
     assert _pushing(push) == 0
 
 
