@@ -102,6 +102,8 @@ _IMPORTED = re.compile(r"^[ \t]*(?:from[ \t]+\S+[ \t]+import[ \t]+(?:\([^)]*\)|[
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 #: A Python file as a text has it that loads or starts it by its path: the end of a string.
 _PYTHON_FILE = re.compile(r"""(?<![\w.-])(\w+)\.py["']""")
+#: An import inside a function, whose module a fixture may hand on by another name.
+_IMPORTS_ONE = re.compile(r"\bimport[ \t]+(\w+)")
 #: A Python file by a computed name: ``_load("page")`` with ``f"{name}.py"``.
 _COMPUTED_PYTHON = re.compile(r"""\b[fF]["'][^"'\n]*\}\.py["']""")
 #: Calls that start a script: what they use of it, no name in the text says.
@@ -137,14 +139,14 @@ class DataFile:
     A part that writes the file after its folder (``"set" / "x_1.json"``), or,
     where the script, or one it imports, writes the folder down (``ROOT /
     "tests" / "set"``), the file's own name or a name computed or matched that
-    is of its shape (``f"x_{n}.json"``, ``"x_*.json"``). Or the file beside
-    another of that folder, or beside the script itself (``with_name("x.json")``)."""
+    is of its shape (``f"x_{n}.json"``, ``"x_*.json"``). The same in a script of
+    the file's own folder. Or the file beside another (``with_name("x.json")``)."""
 
     def __init__(self, name: str) -> None:
         *folder, self.base = name.split("/")
         self.folder, base = "/".join(folder), re.escape(self.base)
         step = r"""(?:/|["']\s*/\s*f?["'])"""
-        above = re.escape(folder[-1]) + step if folder else r"""\b\w*(?:ROOT|REPO)\w*\s*/\s*["']"""
+        above = re.escape(folder[-1]) + step if folder else r"""(?:ROOT|REPO)[A-Z_]{0,20}\s*/\s*["']"""
         # To the end of a string: a sentence that names the file does not read it.
         self._full = re.compile(rf"""(?<![\w.-]){above}{base}["']""")
         self._named = re.compile(rf"""["'/]{base}["']""")
@@ -163,10 +165,12 @@ class DataFile:
         return bool(self._last) and self._last in text and self._written.search(text) is not None
 
     def readers(self, script: str, module: Module, folder_known: bool) -> set[str]:
-        beside = self._beside.search(module.text) is not None and (
-            Path(script).parent.as_posix() == self.folder or bool(self._last) and self._inside.search(module.text) is not None)
-        return {part for part, text in module.sources.items() if self._full.search(text) or beside and self._beside.search(text)
-                or folder_known and (self._named.search(text) or self._shaped(text))}
+        """The parts of *script* that read the file; *folder_known*: it, or a script it imports, writes the folder down."""
+        folder_known = folder_known or Path(script).parent.as_posix() == self.folder
+        beside = bool(self._last) and self._beside.search(module.text) is not None and self._inside.search(module.text) is not None
+        return {part for part, text in module.sources.items() if self.base in text and (
+                    self._full.search(text) or beside and self._beside.search(text) or folder_known and self._named.search(text))
+                or folder_known and self._shaped(text)}
 
 
 def _walk(node: ast.AST) -> list[ast.AST]:
@@ -677,7 +681,7 @@ class Scan:
     @functools.cached_property
     def _by_path(self) -> dict[str, dict[str, dict[str, set[str] | None]]]:
         """For each module, each script one of its parts loads or starts by its path
-        (``spec_from_file_location``, ``subprocess``: no import says it), and of the
+        (``spec_from_file_location``, ``subprocess``) or imports, and of the
         parts that come to use it, a test's own or a helper's, the names below them:
         None for one that starts it, whose text does not say what it uses."""
         scripts = {Path(name).stem: name for name in self.modules if name.startswith("scripts/")}
@@ -686,10 +690,12 @@ class Scan:
         for name, module in self.modules.items():
             computed = {part for part, text in module.sources.items() if _COMPUTED_PYTHON.search(text)} if _COMPUTED_PYTHON.search(module.text) else set()
             loading = {part for part in module.uses if computed and computed & module.below(part)}
-            named = set(_PYTHON_FILE.findall(module.text)).union(*(module.uses[part] for part in loading))
+            brought = {part: set(_IMPORTS_ONE.findall(text)) for part, text in module.sources.items()}
+            named = set(_PYTHON_FILE.findall(module.text)).union(*(module.uses[part] for part in loading), *brought.values())
             for stem in scripts.keys() & named - {Path(name).stem}:
                 paths = {part for part, text in module.sources.items() if stem in _PYTHON_FILE.findall(text)}
-                users = module.close(paths | {part for part in loading if stem in module.uses[part]}, set())
+                loads = {part for part in loading if stem in module.uses[part]} | {part for part, stems in brought.items() if stem in stems}
+                users = module.close(paths | loads, set())
                 if name in tests:
                     users &= set().union(module.every, *module.tests.values(), *module.of_class.values())
                 # The parts that have its path in hand, and do not load it.
