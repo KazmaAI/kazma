@@ -167,7 +167,14 @@ def test_a_new_file_lands_in_one_shard_and_moves_no_other(kind):
 
 def test_the_browser_runner_runs_its_shard_and_refuses_a_wrong_list(monkeypatch, capsys):
     ran: list[list[str]] = []
-    monkeypatch.setattr(ci_shards.subprocess, "call", lambda cmd, cwd: ran.append(cmd) or 0)
+
+    def passes(cmd, cwd):
+        ran.append(cmd)
+        report = next(word.partition("=")[2] for word in cmd if word.startswith("--junitxml="))
+        Path(report).write_text('<testsuites><testsuite><testcase classname="x" name="t"/></testsuite></testsuites>')
+        return 0
+
+    monkeypatch.setattr(ci_shards.subprocess, "call", passes)
     files = ci_shards.browser_files()
     for n in (1, 2, 3):
         assert ci_shards.main(["e2e", "--shard", f"{n}/3"]) == 0
@@ -194,6 +201,27 @@ def test_a_failing_browser_shard_fails(tmp_path, monkeypatch):
     assert ci_shards.run_e2e((1, 1), ["tests/e2e/test_passes.py", "tests/e2e/test_fails.py"], took) == 1
     assert set(json.loads(took.read_text())["e2e"]) == {"tests/e2e/test_passes.py", "tests/e2e/test_fails.py"}
     assert ci_shards.run_e2e((1, 1), ["tests/e2e/test_passes.py"], None) == 0
+
+
+def test_a_browser_shard_that_passed_nothing_fails(tmp_path, monkeypatch, capsys):
+    """Every test skipped (no browser in the job) ended with 0, and the shard was green."""
+    suite = tmp_path / "tests" / "e2e"
+    suite.mkdir(parents=True)
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    for name, text in {
+        "gone": "import pytest\npytest.importorskip('no_such_browser')\ndef test_x():\n    pass\n",
+        "skips": "import pytest\ndef test_x():\n    pytest.skip('no browser')\n",
+        "expected": "import pytest\n@pytest.mark.xfail\ndef test_x():\n    assert False\n",
+        "passes": "def test_x():\n    pass\n",
+    }.items():
+        (suite / f"test_{name}.py").write_text(text, encoding="utf-8")
+    monkeypatch.setattr(ci_shards, "REPO", tmp_path)
+    skipping = [f"tests/e2e/test_{name}.py" for name in ("gone", "skips", "expected")]
+    for files in (skipping[1:2], skipping[1:], skipping):
+        assert ci_shards.run_e2e((1, 1), files, None) != 0, files
+    assert "no browser test passed" in capsys.readouterr().out
+    # Control: one that passes is enough, whatever the others needed.
+    assert ci_shards.run_e2e((1, 1), [*skipping, "tests/e2e/test_passes.py"], None) == 0
 
 
 # ── the shards' balance ──────────────────────────────────────────────────
