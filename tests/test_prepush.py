@@ -1017,6 +1017,15 @@ def test_every_path_rule_names_tests_that_exist():
 
 # ── the push ─────────────────────────────────────────────────────────────
 
+_FAILED_FOLDER = prepush.failed_folder
+
+
+@pytest.fixture(autouse=True)
+def failed_parts_apart(tmp_path, monkeypatch):
+    """No test here leaves a failed part in the clone it runs in."""
+    monkeypatch.setattr(prepush, "failed_folder", lambda: tmp_path / "failed parts")
+
+
 @pytest.fixture
 def pushed(tmp_path, monkeypatch):
     """A clone whose ``feature`` is one commit past its ``origin/main``, and a
@@ -1025,6 +1034,7 @@ def pushed(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     monkeypatch.setattr(prepush, "REPO", repo)
     monkeypatch.setattr(prepush, "LOG_DIR", repo / ".pytest-tmp" / "prepush")
+    monkeypatch.setattr(prepush, "failed_folder", _FAILED_FOLDER)
 
     def git(*args, cwd=repo):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *args], cwd=cwd, check=True,
@@ -1110,11 +1120,91 @@ def test_every_branch_of_one_push_is_checked_and_a_tag_or_a_deletion_is_not(push
 
 
 def test_a_branch_older_than_the_check_is_told_and_let_through(pushed, capsys):
+    """Older by its history: main's own commit before the check, and a branch cut there that went on."""
     git, repo, _report = pushed
-    (repo / "scripts/prepush.py").write_text("x = 1\n")
-    git("commit", "-qam", "as it was")
-    assert _pushing((git("rev-parse", "HEAD"), "refs/heads/old")) == 0
-    assert "older than the push check" in capsys.readouterr().out
+    git("checkout", "-qb", "old", "origin/main~1")
+    for text in ("x = 1\n", "x = 2\n"):
+        (repo / "scripts").mkdir(exist_ok=True)
+        (repo / "scripts/prepush.py").write_text(text)
+        git("add", "scripts")
+        git("commit", "-qm", "as it was")
+        assert _pushing((git("rev-parse", "HEAD"), "refs/heads/old")) == 0
+        assert "older than the push check" in capsys.readouterr().out
+    # Once it takes main in, it has the check, whichever side's file it keeps.
+    git("merge", "-q", "-s", "ours", "--no-edit", "origin/main")
+    assert (repo / "scripts/prepush.py").read_text() == "x = 2\n"
+    assert _pushing((git("rev-parse", "HEAD"), "refs/heads/old")) == 1
+    assert "no handoff has passed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("how", ["renamed flag", "removed file", "moved file"])
+def test_a_commit_that_drops_the_check_does_not_exempt_itself(pushed, capsys, how):
+    git, repo, report = pushed
+    script = repo / "scripts/prepush.py"
+    if how == "renamed flag":
+        script.write_text(script.read_text(encoding="utf-8").replace("--verify-push", "--judge"), encoding="utf-8")
+    elif how == "removed file":
+        script.unlink()
+    else:
+        git("mv", "scripts/prepush.py", "scripts/handoff.py")
+    git("commit", "-qam", how)
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    assert _pushing(push) == 1
+    assert "no handoff has passed" in capsys.readouterr().out
+    report()
+    assert _pushing(push) == 0
+
+
+def test_what_git_cannot_say_about_a_commits_age_refuses_and_tells_the_way_on(pushed, tmp_path, monkeypatch, capsys):
+    git, repo, _report = pushed
+    git("checkout", "-qb", "old", "origin/main~1")
+    (repo / "kept.py").write_text("x = 5\n")
+    git("commit", "-qam", "old work")
+    push = (git("rev-parse", "HEAD"), "refs/heads/old")
+    assert _pushing(push) == 0  # control: git can say
+    capsys.readouterr()
+    real = prepush.subprocess.run
+
+    def broken(cmd, *args, **kw):
+        if cmd[:2] in (["git", "log"], ["git", "grep"]):
+            return subprocess.CompletedProcess(cmd, 128, b"", b"fatal: unable to read tree")
+        return real(cmd, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(prepush.subprocess, "run", broken)
+        assert _pushing(push) == 1
+    said = capsys.readouterr().out
+    assert "could not tell whether" in said and "unable to read tree" in said and "git fetch" in said
+    # A shallow clone holds no history to prove it by.
+    shallow = tmp_path / "shallow"
+    git("push", "-q", "--no-verify", "origin", "old")
+    git("clone", "-q", "--depth", "2", "--no-single-branch", (tmp_path / "origin.git").as_uri(), str(shallow))
+    git("checkout", "-q", "old", cwd=shallow)
+    git("commit", "-q", "--allow-empty", "-m", "more", cwd=shallow)
+    monkeypatch.setattr(prepush, "REPO", shallow)
+    assert prepush.push_problem("origin/old~1", git("rev-parse", "HEAD", cwd=shallow), "origin").endswith(
+        "run git fetch --unshallow, then push again")
+
+
+def test_a_base_git_does_not_know_refuses_and_says_what_to_run(pushed, capsys):
+    git, _repo, report = pushed
+    report()
+    git("update-ref", "-d", "refs/remotes/origin/main")
+    assert _pushing((git("rev-parse", "HEAD"), "refs/heads/feature")) == 1
+    assert "git fetch" in capsys.readouterr().out
+
+
+def test_a_line_of_gits_list_is_read_whatever_was_typed_and_never_skipped(pushed, capsys):
+    """git hands the hook the source as it was typed: ``HEAD@{1 day ago}`` has spaces, and went unchecked."""
+    git, _repo, report = pushed
+    commit = git("rev-parse", "HEAD")
+    line = f"HEAD@{{1 day ago}} {commit} refs/heads/feature {'0' * 40}\n"
+    assert prepush.verify_push("origin/main", "origin", [line]) == 1
+    assert "push of feature refused" in capsys.readouterr().out
+    assert prepush.verify_push("origin/main", "origin", ["something new\n"]) == 1
+    assert "something new" in capsys.readouterr().out
+    report()
+    assert prepush.verify_push("origin/main", "origin", [line, "\n"]) == 0
 
 
 def test_main_moving_keeps_a_report_and_another_base_does_not(pushed):
@@ -1146,6 +1236,189 @@ def test_a_report_of_another_worktree_of_the_clone_counts(pushed, tmp_path):
     assert prepush.verify_report("origin/main") == 1  # that is this checkout's own
 
 
+@pytest.fixture
+def in_two_worktrees(pushed, tmp_path, monkeypatch):
+    """The clone's checkout and another at the same commit, and a way to run a part in either."""
+    git, repo, report = pushed
+    other = tmp_path / "other"
+    git("worktree", "add", "-q", "--detach", str(other), "HEAD")
+
+    def stand(tree):
+        monkeypatch.setattr(prepush, "REPO", tree)
+        monkeypatch.setattr(prepush, "LOG_DIR", tree / ".pytest-tmp" / "prepush")
+        prepush.LOG_DIR.mkdir(parents=True, exist_ok=True)
+
+    def run(tree, name, passed, scope=("tests/e2e/test_a.py",)):
+        stand(tree)
+        part = prepush.Part(name)
+        if not name.startswith("quick-"):
+            prepush.start_check(part, scope if scope is None else list(scope))
+        if passed is not None:  # None: killed on the way
+            prepush.finish_check(part, passed=passed)
+        stand(repo)
+
+    return other, run, stand
+
+
+@pytest.mark.parametrize(("name", "ended"), [("browser", False), ("linux", False), ("tests", False), ("browser", None)],
+                         ids=["browser failed", "linux failed", "tests failed", "browser killed"])
+def test_a_failed_part_in_one_worktree_is_not_passed_by_anothers_report(pushed, in_two_worktrees, capsys, name, ended):
+    git, repo, report = pushed
+    other, run, _stand = in_two_worktrees
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    report()
+    assert _pushing(push) == 0
+    run(other, name, ended)
+    capsys.readouterr()
+    assert _pushing(push) == prepush.verify_report("origin/main") == 1
+    said = capsys.readouterr().out
+    assert said.count(f"{name} failed or was interrupted") == 2 and other.as_posix() in said, said
+    # Another commit, here or there, is no business of that failure.
+    (repo / "kept.py").write_text("x = 11\n")
+    git("commit", "-qam", "unrelated")
+    report()
+    assert _pushing((git("rev-parse", "HEAD"), "refs/heads/unrelated")) == prepush.verify_report("origin/main") == 0
+    git("checkout", "-q", push[0])
+    report()
+    assert _pushing(push) == 1
+    # Another part, or less of this one, does not answer it. The same does.
+    run(other, "ruff", True, [])
+    run(repo, name, True, [])
+    assert _pushing(push) == 1
+    run(other, name, True)
+    assert _pushing(push) == prepush.verify_report("origin/main") == 0
+
+
+def test_a_failure_stays_with_its_commit_when_its_worktree_goes_on_or_goes_away(pushed, in_two_worktrees):
+    git, repo, report = pushed
+    other, run, stand = in_two_worktrees
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    report()
+    run(other, "browser", False)
+    # It commits a repair and passes there: that says nothing about the commit before.
+    (other / "kept.py").write_text("x = 12\n")
+    git("commit", "-qam", "repair", cwd=other)
+    run(other, "browser", True)
+    stand(other)
+    report()
+    stand(repo)
+    assert _pushing((git("rev-parse", "HEAD", cwd=other), "refs/heads/repaired")) == 0
+    assert _pushing(push) == 1
+    git("worktree", "remove", "--force", str(other))
+    assert _pushing(push) == 1
+    # Any worktree at that commit can answer it.
+    run(repo, "browser", True)
+    assert _pushing(push) == 0
+
+
+def test_a_failure_is_of_the_files_tested_not_of_the_commit_they_were_edited_from(pushed, in_two_worktrees):
+    git, repo, report = pushed
+    other, run, _stand = in_two_worktrees
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    report()
+    (other / "kept.py").write_text("x = broken\n")
+    run(other, "browser", False)
+    run(other, "quick-tests", False)
+    assert _pushing(push) == 0  # an edit on top of it failed, there
+    # Committed as they failed, those files are what failed; the same files under another message too.
+    git("commit", "-qam", "broken", cwd=other)
+    for words in ("broken", "in other words"):
+        git("commit", "-q", "--amend", "-m", words, cwd=other)
+        git("checkout", "-q", git("rev-parse", "HEAD", cwd=other))
+        report()
+        assert _pushing((git("rev-parse", "HEAD"), "refs/heads/broken")) == 1
+    # A pass on edited files clears nothing of the commit's.
+    git("checkout", "-q", push[0])
+    run(repo, "browser", False)
+    report()
+    (repo / "kept.py").write_text("x = 13\n")
+    run(repo, "browser", True)
+    assert _pushing(push) == 1
+
+
+def test_a_quick_failure_at_a_commit_ends_every_worktrees_pass_until_that_part_passes(pushed, in_two_worktrees):
+    git, _repo_, report = pushed
+    other, run, _stand = in_two_worktrees
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    report()
+    run(other, "quick-tests", False)
+    assert _pushing(push) == 1
+    run(other, "tests", True)
+    assert _pushing(push) == 0
+
+
+def test_a_run_that_fails_after_another_passed_is_a_failure_again(pushed, in_two_worktrees):
+    git, repo, report = pushed
+    other, run, stand = in_two_worktrees
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    report()
+    run(other, "browser", None)  # still running there
+    run(repo, "browser", True)
+    assert _pushing(push) == 0
+    stand(other)
+    prepush.finish_check(prepush.Part("browser"), passed=False)
+    stand(repo)
+    assert _pushing(push) == 1
+
+
+def test_a_handoff_repeats_what_failed_on_its_commit_in_another_worktree(pushed, in_two_worktrees, monkeypatch):
+    import ci_shards
+
+    git, repo, _report = pushed
+    other, run, _stand = in_two_worktrees
+    monkeypatch.setattr(ci_shards, "unit_files", lambda: ["tests/test_a.py", "tests/test_b.py"])
+    run(other, "tests", False, ["tests/test_a.py"])
+    assert prepush.previous_failures() == {"tests/test_a.py"}
+    assert prepush.previous_failures(scope=False) == set()
+    (repo / "kept.py").write_text("x = 14\n")
+    assert prepush.previous_failures() == set()
+
+
+@pytest.mark.parametrize("text", ["[]", "null", "{", '{"scope": []}'])
+def test_a_mark_that_names_no_commit_is_of_the_commit_its_checkout_stands_on(pushed, in_two_worktrees, text):
+    """What an older handoff left, or half a file: enough to refuse that commit, and no other."""
+    git, repo, report = pushed
+    other, _run, _stand = in_two_worktrees
+    mark = other / ".pytest-tmp" / "prepush" / "linux.pending.json"
+    mark.parent.mkdir(parents=True)
+    mark.write_text(text)
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    report()
+    assert _pushing(push) == prepush.verify_report("origin/main") == 1
+    git("commit", "-q", "--allow-empty", "-m", "elsewhere", cwd=other)
+    assert _pushing(push) == prepush.verify_report("origin/main") == 0
+
+
+def test_a_record_nobody_can_read_still_refuses_and_a_worktree_that_vanished_blocks_nothing(pushed, in_two_worktrees):
+    import shutil
+
+    git, repo, report = pushed
+    other, run, _stand = in_two_worktrees
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    run(other, "browser", False)
+    report()
+    (record,) = prepush.failed_folder().iterdir()
+    record.write_text("{")
+    assert _pushing(push) == 1
+    run(repo, "browser", True)
+    assert _pushing(push) == 0 and not list(prepush.failed_folder().iterdir())
+    shutil.rmtree(other)
+    assert str(other.as_posix()) in git("worktree", "list", "--porcelain")
+    assert _pushing(push) == 0
+
+
+def test_failed_parts_are_not_kept_for_ever(pushed, in_two_worktrees):
+    git, repo, _report = pushed
+    other, run, _stand = in_two_worktrees
+    run(other, "browser", False)
+    (old,) = prepush.failed_folder().iterdir()
+    os.utime(old, (0, 0))
+    (repo / "kept.py").write_text("x = 15\n")
+    run(repo, "browser", False)
+    (left,) = prepush.failed_folder().iterdir()
+    assert left != old
+
+
 def test_git_runs_the_installed_hook_for_every_ref_from_any_worktree(pushed, tmp_path, monkeypatch):
     """The hook file itself, through git push to a local folder."""
     git, repo, report = pushed
@@ -1175,6 +1448,97 @@ def test_git_runs_the_installed_hook_for_every_ref_from_any_worktree(pushed, tmp
     prepush.hook_path().write_text("#!/bin/sh\nexit 0\n")
     prepush.hook_path().chmod(0o755)
     assert prepush.install_hook() == 1 and "exit 0" in prepush.hook_path().read_text()
+
+
+def _hook(git, tmp_path, monkeypatch, python: str, *, on_path=()):
+    """Install a hook that names *python*, with no Python on PATH but *on_path*'s, and give a push."""
+    import shutil
+
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    prepush.hook_path().parent.mkdir(exist_ok=True)
+    prepush.hook_path().write_text(prepush.hook_text(python), encoding="utf-8", newline="\n")
+    prepush.hook_path().chmod(0o755)
+    program, tools = shutil.which("git"), tmp_path / "tools"
+    assert program
+    for name in ("git", "sed", "grep"):
+        # On Linux they are beside a python this test must not find.
+        if found := shutil.which(name):
+            _program(tools / name, f'exec "{Path(found).as_posix()}" "$@"')
+    without = [folder for folder in os.environ["PATH"].split(os.pathsep) if folder and not any(
+        (Path(folder) / name).exists() for name in ("python", "python3", "python.exe", "python3.exe"))]
+    path = os.pathsep.join(map(str, [*on_path, *without, tools]))
+
+    def push(*refs, cwd):
+        done = subprocess.run([program, "push", "origin", *refs], cwd=cwd, capture_output=True, text=True,
+                              env={**os.environ, "PATH": path})
+        return done.returncode, done.stdout + done.stderr
+
+    return push
+
+
+def _program(path: Path, body: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8", newline="\n")
+    path.chmod(0o755)
+    return path
+
+
+def _python(path: Path, said: Path) -> Path:
+    """A python at *path* that notes it was used."""
+    return _program(path, f'printf x >> "{said.as_posix()}"\nexec "{Path(sys.executable).as_posix()}" "$@"')
+
+
+@pytest.mark.parametrize("where", [".venv/Scripts/python.exe", ".venv/bin/python"])
+def test_the_hook_takes_the_checkouts_own_python_when_the_installed_one_is_gone(pushed, tmp_path, monkeypatch, where):
+    git, repo, report = pushed
+    used, wrong = tmp_path / "used", tmp_path / "wrong"
+    (repo / ".git/info/exclude").write_text(".venv/\n")
+    _python(repo / where, used)
+    _python(tmp_path / "path/python3", wrong)
+    push = _hook(git, tmp_path, monkeypatch, (tmp_path / "gone/python.exe").as_posix(), on_path=[tmp_path / "path"])
+    code, said = push("feature", cwd=repo)
+    assert code and "no handoff has passed" in said, said
+    report()
+    # A worktree has no environment of its own: the clone's serves it.
+    other = tmp_path / "other tree"
+    git("worktree", "add", "-q", "--detach", str(other), "HEAD")
+    code, said = push("HEAD:refs/heads/feature", cwd=other)
+    assert code == 0, said
+    assert used.exists() and not wrong.exists()
+
+
+def test_the_hook_passes_over_a_python_that_does_not_run(pushed, tmp_path, monkeypatch):
+    """The Microsoft Store's stand-in is first on PATH under Git Bash, and an environment outlives its python."""
+    git, repo, report = pushed
+    report()
+    used = tmp_path / "used"
+    stub = _program(tmp_path / "store/python3", "echo Python was not found >&2\nexit 49")
+    _program(tmp_path / "store/python", "exit 49")
+    _program(repo / ".venv/bin/python", "exit 103")
+    (repo / ".git/info/exclude").write_text(".venv/\n")
+    _python(tmp_path / "real one/python3", used)
+    push = _hook(git, tmp_path, monkeypatch, stub.as_posix(), on_path=[stub.parent, tmp_path / "real one"])
+    code, said = push("feature", cwd=repo)
+    assert code == 0 and used.exists(), said
+
+
+def test_the_hook_refuses_and_names_the_repair_when_no_python_runs(pushed, tmp_path, monkeypatch):
+    git, repo, report = pushed
+    report()
+    stub = _program(tmp_path / "store/python3", "exit 49")
+    push = _hook(git, tmp_path, monkeypatch, "/gone/python", on_path=[stub.parent])
+    code, said = push("feature", cwd=repo)
+    assert code and "no Python here runs" in said and "--install-hook" in said, said
+
+
+def test_the_hook_refuses_when_no_checkout_has_the_check(pushed, tmp_path, monkeypatch):
+    git, repo, _report = pushed
+    push = _hook(git, tmp_path, monkeypatch, Path(sys.executable).as_posix())
+    script = repo / "scripts/prepush.py"
+    script.write_text(script.read_text(encoding="utf-8").replace("--verify-push", "--judge"), encoding="utf-8")
+    git("commit", "-qam", "without it")
+    code, said = push("feature", cwd=repo)
+    assert code and "no checkout of this clone has the push check" in said and "git worktree add" in said, said
 
 
 def test_the_handoff_says_what_ci_will_test_that_it_did_not(pushed, tmp_path):

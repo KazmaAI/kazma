@@ -1347,13 +1347,89 @@ def outstanding_checks() -> list[str]:
     return [name for name in PARTS if (LOG_DIR / f"{name}.pending.json").exists()]
 
 
+def read_mark(path: Path) -> dict:
+    """What a part that has not passed left: the commit and tree it tested, and
+    its scope. An older handoff left the scope alone, and named neither."""
+    mark = json.loads(path.read_text(encoding="utf-8"))
+    return {"commit": "", "tree": "", **(mark if isinstance(mark, dict) else {"scope": mark})}
+
+
+def tested() -> dict[str, str]:
+    """What a part run now tests: the commit checked out and the tree of its
+    files, edits included. Empty where git cannot say."""
+    try:
+        commit = git("rev-parse", "--verify", "HEAD").strip()
+        if not git("--no-optional-locks", "status", "--porcelain", "--untracked-files=no").strip():
+            return {"commit": commit, "tree": git("rev-parse", "HEAD^{tree}").strip()}
+        with tempfile.TemporaryDirectory(prefix="kazma-tested-") as folder:
+            return {"commit": commit, "tree": snapshot_tree(Path(folder), include_new=False)}
+    except (OSError, RuntimeError):
+        return {"commit": "", "tree": ""}
+
+
+#: How long a part that failed is remembered: far past the life of an unpushed commit.
+FAILED_DAYS = 90
+
+
+def failed_folder() -> Path:
+    """The clone's own list of parts that have not passed, one file for each
+    tree, part and worktree. A worktree's marks go when it does, or when it
+    runs the part again at another commit; a push asks about this commit."""
+    return git_common_dir() / "kazma-prepush" / "failed"
+
+
+def failed_checks(tree: str, part: str = "") -> list[Path]:
+    """The records of *tree*, all or *part*'s. The name says both, so one that
+    cannot be read counts as well."""
+    try:
+        found = sorted(failed_folder().iterdir()) if tree else []
+    except FileNotFoundError:
+        return []
+    return [p for p in found if p.suffix == ".json" and p.name.startswith(f"{tree}.{part}." if part else f"{tree}.")]
+
+
+def record_failed(name: str, mark: dict) -> None:
+    """Remember that part *name* has not passed on the mark's tree."""
+    if not mark["tree"]:
+        return
+    folder = failed_folder()
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.iterdir():
+        with contextlib.suppress(OSError):  # another worktree may be at the same one
+            if old.stat().st_mtime < time.time() - FAILED_DAYS * 86400:
+                old.unlink()
+    own = hashlib.sha256(f"{LOG_DIR}\0{name}".encode()).hexdigest()[:12]
+    path = folder / f"{mark['tree']}.{name.removeprefix('quick-')}.{own}.json"
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps({**mark, "where": REPO.as_posix()}), encoding="utf-8")
+    temp.replace(path)
+
+
+def forget_failed(name: str, mark: dict) -> None:
+    """Part *name* passed on the mark's tree: that answers every record of it
+    there, whichever worktree left it, that held no more than this run did."""
+    for path in failed_checks(mark["tree"], name):
+        try:
+            owed = read_mark(path)["scope"]
+        except FileNotFoundError:
+            continue
+        except (ValueError, KeyError):
+            owed = []
+        scope = mark["scope"]
+        if scope is None or (owed is not None and all(entry in scope or file_of(entry) in scope for entry in owed)):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                print(f"[prepush] {name} passed, but its earlier failure is still on record ({exc}); run it again")
+
+
 def start_check(part: Part, scope: list[str] | None) -> None:
     """An interrupted part stays pending. None means the entire Linux suite."""
     import ci_shards
 
     marker = LOG_DIR / f"{part.name}.pending.json"
     if marker.exists() and scope is not None:
-        previous = json.loads(marker.read_text(encoding="utf-8"))
+        previous = read_mark(marker)["scope"]
         if previous is None:
             raise ValueError("rerun the outstanding Linux check with --whole")
         missing = {entry for entry in previous if entry not in scope and file_of(entry) not in scope and still_there(entry)}
@@ -1362,18 +1438,35 @@ def start_check(part: Part, scope: list[str] | None) -> None:
             inventory = set(ci_shards.e2e_files() if part.name == "browser" else ci_shards.unit_files())
             if inventory.intersection(map(file_of, missing)):
                 raise ValueError(f"rerun the outstanding {part.name} check with its full scope")
+    mark = {**tested(), "scope": scope}
+    record_failed(part.name, mark)
     temp = marker.with_suffix(".tmp")
-    temp.write_text(json.dumps(scope), encoding="utf-8")
+    temp.write_text(json.dumps(mark), encoding="utf-8")
     temp.replace(marker)
     part.log.unlink(missing_ok=True)
     part.log.with_name(f"{part.name}-alone.log").unlink(missing_ok=True)
 
 
 def finish_check(part: Part, *, passed: bool) -> None:
+    """A pass ends the mark, and the clone's records of the part when the files
+    are still those it started on. A failure ends the report and is recorded
+    again: another worktree's pass may have answered it meanwhile. A quick run
+    has no mark, and only its failure counts."""
+    marker = LOG_DIR / f"{part.name}.pending.json"
+    now = tested()
+    mark = {**now, "scope": []}
+    if marker.exists():
+        with contextlib.suppress(ValueError):  # half a file: start_check refused it
+            mark = read_mark(marker)
+    same = mark["tree"] == now["tree"]
     if passed:
-        (LOG_DIR / f"{part.name}.pending.json").unlink(missing_ok=True)
+        if same:
+            forget_failed(part.name, mark)
+        marker.unlink(missing_ok=True)
     else:
         (LOG_DIR / "report.json").unlink(missing_ok=True)
+        if same:
+            record_failed(part.name, mark)
 
 
 def previous_failures(*, scope: bool = True) -> set[str]:
@@ -1384,7 +1477,10 @@ def previous_failures(*, scope: bool = True) -> set[str]:
     failed = set()
     pending = LOG_DIR / "tests.pending.json"
     if scope and pending.is_file():
-        failed.update(json.loads(pending.read_text(encoding="utf-8")))
+        failed.update(read_mark(pending)["scope"])
+    for record in failed_checks(tested()["tree"], "tests") if scope else []:
+        with contextlib.suppress(FileNotFoundError, ValueError, KeyError):  # answered meanwhile, or half a file
+            failed.update(read_mark(record)["scope"])
     for log in (LOG_DIR / "tests.log", LOG_DIR / "linux.log"):
         if log.is_file():
             with log.open(encoding="utf-8", errors="replace") as stream:
@@ -1577,8 +1673,6 @@ def refusal(folder: Path, commit: str, start: str) -> str:
         source = report["candidate"]
         if source["head"] != commit:
             return f"the last handoff tested {source['head'][:9]}, not {commit[:9]}"
-        if any((folder / f"{name}.pending.json").exists() for name in PARTS):
-            return "a part failed or was interrupted since the last handoff"
         if (report["result"] != "ready for CI" or report["unaccounted"]
                 or not all(report["parts"][name]["ok"] is True for name in DEFAULT_PARTS)):
             return f"the last handoff of {commit[:9]} did not pass"
@@ -1593,11 +1687,38 @@ def refusal(folder: Path, commit: str, start: str) -> str:
     return ""
 
 
+def unanswered(commit: str) -> str:
+    """The part that failed on *commit*'s files, in any worktree of the clone,
+    and has not passed on them since, or ``""``. A report clears what it ran;
+    the browser or Linux part another worktree ran is not in it."""
+    for path in failed_checks(git("rev-parse", "--verify", commit + "^{tree}").strip()):
+        try:
+            where = read_mark(path).get("where")
+        except FileNotFoundError:
+            continue  # it passed meanwhile
+        except ValueError:
+            where = ""
+        name = path.name.split(".")[1]
+        return (f"{name} failed or was interrupted on {commit[:9]} in {where or 'a worktree'}, or still runs there; "
+                f"it must pass on this commit, there or with the same scope here (--only {name})")
+    for folder, head in report_folders().items():
+        for name in PARTS if head == commit else ():
+            try:
+                named = read_mark(folder / f"{name}.pending.json").get("tree")
+            except FileNotFoundError:
+                continue
+            except (ValueError, OSError):
+                named = ""
+            if not named:  # it does not say of which commit, and its checkout stands on this one
+                return f"{name} failed or was interrupted in {folder}; run it again there (--only {name})"
+    return ""
+
+
 def verify_report(base: str) -> int:
     """This checkout: its report clears HEAD, and nothing here differs from HEAD."""
     try:
         source = candidate(base)
-        problem = refusal(LOG_DIR, source["head"], source["start"])
+        problem = unanswered(source["head"]) or refusal(LOG_DIR, source["head"], source["start"])
         if not problem and uncommitted(source):
             problem = "uncommitted changes"
     except (ValueError, OSError, RuntimeError) as exc:
@@ -1609,25 +1730,51 @@ def verify_report(base: str) -> int:
     return 0
 
 
-def report_folders() -> list[Path]:
-    """This checkout's reports, then its other worktrees': a commit tested in
-    one is as tested when another pushes it."""
-    trees = [Path(line.removeprefix("worktree ")) for line in git("worktree", "list", "--porcelain").splitlines()
-             if line.startswith("worktree ")]
-    return [LOG_DIR, *(folder for tree in trees if (folder := tree / ".pytest-tmp" / "prepush") != LOG_DIR)]
+def report_folders() -> dict[Path, str]:
+    """This checkout's reports, then its other worktrees', and the commit each
+    stands on: a commit tested in one is as tested when another pushes it."""
+    folders = {LOG_DIR: ""}
+    folder = LOG_DIR
+    for line in git("worktree", "list", "--porcelain").splitlines():
+        word, _, value = line.partition(" ")
+        if word == "worktree":
+            folder = Path(value) / ".pytest-tmp" / "prepush"
+            folders.setdefault(folder, "")
+        elif word == "HEAD":
+            folders[folder] = value
+    return folders
 
 
 def has_push_check(commit: str) -> bool:
-    """Whether *commit*'s own prepush.py can leave a report the check reads."""
-    return subprocess.run(["git", "grep", "-q", "-F", "-e", "--verify-push", commit, "--", "scripts/prepush.py"],
-                          cwd=REPO, capture_output=True).returncode == 0
+    """Whether the push check is in *commit*'s history: some commit of it put
+    the check's flag in this file.
+
+    The introduction is found by what it did, not named: a tag or a branch may
+    be missing from a clone, and a squash or a rebase gives it another id. A
+    later commit that drops or renames the flag still has it in its history.
+    What git cannot say is raised, never read as older."""
+    try:
+        if git("log", "-n1", "--format=%H", "--full-history", "-m", "-S--verify-push", "--end-of-options", commit,
+               "--", "scripts/prepush.py").strip():
+            return True
+        shallow = git("rev-parse", "--is-shallow-repository").strip() != "false"
+    except RuntimeError as exc:
+        raise RuntimeError(f"could not tell whether {commit[:9]} is older than the push check ({exc}); "
+                           "run git fetch, then push again") from exc
+    if shallow:
+        raise RuntimeError(f"could not tell whether {commit[:9]} is older than the push check, for this clone's history "
+                           "is cut short; run git fetch --unshallow, then push again")
+    return False
 
 
 def push_problem(base: str, pushed: str, remote: str) -> str:
     """Why *pushed* may not go to a branch of *remote*, or ``""``."""
     try:
         commit = git("rev-parse", "--verify", "--end-of-options", pushed + "^{commit}").strip()
-        start = git("merge-base", "--end-of-options", base, commit).strip()
+        try:
+            start = git("merge-base", "--end-of-options", base, commit).strip()
+        except RuntimeError as exc:
+            return f"no commit shared with {base} was found to measure from ({exc}); run git fetch, then push again"
         if start == commit:
             return ""  # the base has it already
         if remote and not git("rev-list", "-n1", commit, "--not", f"--remotes={remote}").strip():
@@ -1635,6 +1782,9 @@ def push_problem(base: str, pushed: str, remote: str) -> str:
         if not has_push_check(commit):
             print(f"[prepush] {commit[:9]} is older than the push check, and goes unchecked")
             return ""
+        failed = unanswered(commit)
+        if failed:
+            return failed
         problems = [refusal(folder, commit, start) for folder in report_folders()]
         return "" if "" in problems else problems[0]
     except (OSError, RuntimeError) as exc:
@@ -1645,12 +1795,19 @@ def verify_push(base: str, remote: str, refs: Iterable[str]) -> int:
     """git's pre-push hook: refuse every branch whose commit no handoff has passed.
 
     *refs* are the lines git gives the hook, one for each ref of the push:
-    local ref, its commit, remote ref, the remote's commit. The working tree is
-    never read: it may have moved on. A deletion and a tag are let through."""
+    local ref, its commit, remote ref, the remote's commit. The first is what
+    was typed, spaces and all (``HEAD@{1 day ago}``). The working tree is never
+    read: it may have moved on. A deletion and a tag are let through."""
     refused = 0
     for line in refs:
-        parts = line.split()
-        if len(parts) != 4 or set(parts[1]) == {"0"} or parts[2].startswith("refs/tags/"):
+        parts = line.rsplit(maxsplit=3)
+        if not parts:
+            continue
+        if len(parts) != 4:
+            refused += 1
+            print(f"[prepush] push refused: git's line {line.strip()!r} is not one this check can read")
+            continue
+        if set(parts[1]) == {"0"} or parts[2].startswith("refs/tags/"):
             continue
         problem = push_problem(base, parts[1], remote)
         if problem:
@@ -1669,7 +1826,11 @@ def hook_text(python: str) -> str:
     aside meanwhile, and takes its hooks from the branch checked out, so an old
     branch would run its commit hooks at every push.
 
-    Any checkout of the clone that has the check can judge a commit."""
+    Any checkout of the clone that has the check can judge a commit. Without
+    one, or without a Python that runs, nothing is known and nothing is pushed.
+    A Python is tried before it is taken: on Windows the first ``python3`` of
+    PATH may be the Microsoft Store's stand-in, and an environment stays behind
+    when its Python is removed. It is tried without git's list on its input."""
     return f"""#!/bin/sh
 {_HOOK_MARK} Every worktree of the clone shares it.
 script=scripts/prepush.py
@@ -1680,9 +1841,30 @@ if ! judges .; then
     if judges "$each"; then printf '%s' "$each"; break; fi
   done)
 fi
-[ -n "$tree" ] || exit 0
-python={shlex.quote(python)}
-[ -x "$python" ] || python=$(command -v python3 || command -v python)
+if [ -z "$tree" ]; then
+  echo "[prepush] push refused: no checkout of this clone has the push check." >&2
+  echo "Add one (git worktree add --detach ../kazma-check origin/main), then push again." >&2
+  exit 1
+fi
+runs() {{ "$1" -c 'import sys; sys.exit(sys.version_info < (3, 11))' </dev/null >/dev/null 2>&1; }}
+take() {{ if runs "$1"; then printf '%s' "$1"; exit 0; fi; }}
+main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+python=$(
+  take {shlex.quote(python)}
+  for each in . "$tree" "$main"; do
+    take "$each/.venv/Scripts/python.exe"
+    take "$each/.venv/bin/python"
+  done
+  set -f; IFS=:
+  for name in python3 python; do
+    for folder in $PATH; do take "$folder/$name"; done
+  done
+)
+if [ -z "$python" ]; then
+  echo "[prepush] push refused: no Python here runs (3.11 or newer; tried the installed one, .venv and PATH)." >&2
+  echo "Run scripts/prepush.py --install-hook with a Python that works, then push again." >&2
+  exit 1
+fi
 exec "$python" "$tree/$script" --verify-push "$1"
 """
 
