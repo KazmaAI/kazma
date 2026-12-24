@@ -15,6 +15,7 @@ The lines, one key each beside its details:
 * ``left_out``    a file skipped whole at collection
 * ``deselected``  tests per file that ``-m`` left out
 * ``missing``     a test that was chosen by name and that no file holds
+* ``gathered``    every file is collected; what follows is in none of them
 * ``collected``   tests per file, once collection has ended
 * ``start``       a test, its own time limit and when it started
 * ``failed``      a test one phase of which failed (or a subtest of it), the
@@ -119,6 +120,7 @@ class ResultStream:
     def pytest_collection_modifyitems(self, items: list[pytest.Item]) -> None:
         # Asked before pytest's own ``-m`` (see pytest_runtest_protocol), so a
         # chosen test that is marked slow is left out by that, not missing.
+        self._line(gathered=len(items))
         if not self._chosen:
             return
         wanted = {name: set(ids) for name, ids in self._chosen.items()}
@@ -232,6 +234,8 @@ def read_results(path: Path) -> Results | None:
             raise
         if "collecting" in entry:
             results.collecting = entry["collecting"]
+        elif "gathered" in entry:
+            results.collecting = None
         elif "broken" in entry:
             results.has_failed(entry["broken"], "error", entry["error"])
         elif "left_out" in entry:
