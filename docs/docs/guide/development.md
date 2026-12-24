@@ -134,8 +134,7 @@ python scripts/prepush.py --only linux
 # processes of at most 60 files, --files-per-process, so none grows too big)
 # "NOT CLEAN" (green or red) names each process that died, its test and what
 # ran again; test-recoveries.json (beside --durations-json) says the same. A
-# test's one retry clears no process that ended by itself, or by the test's
-# own limit, in the test's teardown.
+# test's one retry clears no process that ended in the test's teardown.
 python scripts/fast_test.py
 # Only some of it: FILE names one test file or one pytest id a line, mixed
 # (tests/test_a.py, tests/test_b.py::test_c, tests/test_b.py::TestD::test_e).

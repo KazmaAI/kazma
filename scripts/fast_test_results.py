@@ -10,6 +10,8 @@ reads it back.
 
 The lines, one key each beside its details:
 
+* ``process``     the id of the process that writes the file: what the runner
+                  holds while it looks whether a teardown is under way
 * ``collecting``  a test file whose collection starts
 * ``broken``      a file (or class) that could not be collected, with the error
 * ``left_out``    a file skipped whole at collection
@@ -139,6 +141,7 @@ class ResultStream:
             flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
             self._fd = os.open(path, flags, 0o600)
             self._size = _fstat(self._fd).st_size
+            self._line(process=os.getpid())
         chosen = config.getoption(SELECT_OPTION)
         if chosen:
             self._chosen = json.loads(Path(chosen).read_text(encoding="utf-8"))
@@ -217,6 +220,8 @@ class Results:
 
     #: Tests per file; ``None`` until collection has ended.
     collected: dict[str, int] | None = None
+    #: The process that wrote the record.
+    process: int | None = None
     #: Finished tests per file, and their outcomes as pytest's tally counts them.
     finished_tests: Counter = field(default_factory=Counter)
     outcomes: dict[str, Counter] = field(default_factory=dict)
@@ -232,10 +237,6 @@ class Results:
     #: it run, and did it pass": an outcome's name does not say. A test marked
     #: ``xfail(run=False)`` is xfailed, and nothing of it ran.
     calls: dict[str, str] = field(default_factory=dict)
-    #: What each test had come to when its teardown began, by the phase that
-    #: decided it ("setup skipped", "call passed"). One that is ``failed`` and
-    #: not in :attr:`failed` was expected to.
-    came_to: dict[str, str] = field(default_factory=dict)
     #: Those of them that were chosen by name and exist nowhere.
     missing: list[str] = field(default_factory=list)
     #: The test that had started and not ended, its limit and when it started.
@@ -310,6 +311,8 @@ def read_results(path: Path) -> Results | None:
                 break
             results.damage = _damage(path.name, lines, number)
             break
+    if results == Results(process=results.process):
+        return None  # it was started, and came to nothing
     return results
 
 
@@ -330,7 +333,9 @@ def _damage(name: str, lines: list[bytes], number: int) -> dict:
 
 def _take(results: Results, entry: dict) -> None:
     """One line of the plugin's into *results*; raises for what is not one."""
-    if "collecting" in entry:
+    if "process" in entry:
+        results.process = entry["process"]
+    elif "collecting" in entry:
         results.collecting = entry["collecting"]
     elif "gathered" in entry:
         results.collecting = None
@@ -352,11 +357,9 @@ def _take(results: Results, entry: dict) -> None:
     elif "failed" in entry:
         results.has_failed(entry["failed"], entry["outcome"], entry["error"], entry.get("when", "call"))
     elif "setup" in entry:
-        results.came_to[entry["setup"]] = f"setup {entry['outcome']}"
         results.in_teardown = entry["setup"] == results.running
     elif "call" in entry:
         results.calls[entry["call"]] = entry["outcome"]
-        results.came_to[entry["call"]] = f"call {entry['outcome']}"
         results.in_teardown = entry["call"] == results.running
     else:
         name, outcomes = file_of(entry["test"]), list(entry["outcomes"])
