@@ -10,7 +10,6 @@ are inverted here, never kept.
 from __future__ import annotations
 
 import ast
-import contextlib
 import hashlib
 import os
 import sqlite3
@@ -18,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -500,18 +500,59 @@ def searched(tmp_path):
     store.close()
 
 
-def _answered_between_pages(store: KnowledgeStore, pages: int, *, holding: bool = False) -> list[bool]:
-    """For each page of an ingest, whether a search asked right after it was
-    answered before the next: the ingest goes on when it was, or in vain."""
-    asked, answered, met = threading.Semaphore(0), threading.Semaphore(0), []
+class _Lock:
+    """The store's own lock: *waits* is told when somebody finds it held, and
+    *letting_go* before it is released."""
+
+    def __init__(self, lock, waits: Callable[[], None], letting_go: Callable[[], None]) -> None:
+        self._lock, self._waits, self._letting_go = lock, waits, letting_go
+
+    def __enter__(self) -> None:
+        if not self._lock.acquire(blocking=False):
+            self._waits()
+            self._lock.acquire()
+
+    def __exit__(self, *_exc: object) -> None:
+        self._letting_go()
+        self._lock.release()
+
+
+def _asked_while_a_page_is_written(store: KnowledgeStore, pages: int, monkeypatch, *,
+                                   holding: bool = False) -> tuple[list[bool], int]:
+    """An ingest whose every page is stopped inside its transaction, its rows
+    written and not committed, until a search waits for the store. Whether each
+    of those searches was answered before the next page began, and how many of
+    them had to wait. With *holding* the ingest keeps the store from one page
+    to the next."""
+    asked, waiting, answered = (threading.Semaphore(0) for _ in range(3))
+    waited, written, met = [], [], []
+
+    def waits() -> None:
+        waited.append(1)
+        waiting.release()
+
+    def in_the_write(point: str) -> None:
+        if point == "count_updated":
+            assert store._get_conn().in_transaction
+            written.append(1)
+            asked.release()
+            waiting.acquire(timeout=60)
+
+    def before_the_next() -> None:
+        met.append(answered.acquire(timeout=0.5 if holding else 60))
+
+    def letting_go() -> None:
+        if holding and len(written) > len(met):
+            before_the_next()
 
     def ingest() -> None:
         for i in range(pages):
             _bulk(store, i)
-            with store._lock if holding else contextlib.nullcontext():
-                asked.release()
-                met.append(answered.acquire(timeout=0.5 if holding else 60))
+            if not holding:
+                before_the_next()
 
+    monkeypatch.setattr(store, "_lock", _Lock(store._lock, waits, letting_go))
+    monkeypatch.setattr(knowledge, "_FAULT", in_the_write)
     writer = threading.Thread(target=ingest)
     writer.start()
     for _ in range(pages):
@@ -519,21 +560,22 @@ def _answered_between_pages(store: KnowledgeStore, pages: int, *, holding: bool 
         assert store.fts_search("webhook", "docs")
         answered.release()
     writer.join()
-    return met
+    return met, len(waited)
 
 
 def test_a_search_waits_for_one_page_of_a_large_ingest_at_most(searched, monkeypatch):
     """The old bound (95 of 100 searches under 1 s beside 300 pages) guarded
-    this: nothing is held from one page to the next, so a search never waits
-    for more than the page being written, and it never sleeps."""
+    this. The store has one connection and one lock, so a search asked while a
+    page is inside its transaction waits for that page. It waits for no second
+    one, whatever the ingest still has to write, and it never sleeps."""
     slept: list[float] = []
     monkeypatch.setattr(time, "sleep", slept.append)
-    assert _answered_between_pages(searched, 300) == [True] * 300
+    assert _asked_while_a_page_is_written(searched, 300, monkeypatch) == ([True] * 300, 300)
     assert slept == []
 
 
-def test_control_an_ingest_that_holds_the_store_keeps_a_search_waiting(searched):
-    assert _answered_between_pages(searched, 1, holding=True) == [False]
+def test_control_an_ingest_that_holds_the_store_keeps_a_search_waiting(searched, monkeypatch):
+    assert _asked_while_a_page_is_written(searched, 1, monkeypatch, holding=True) == ([False], 1)
 
 
 def test_a_search_does_no_more_work_as_a_large_ingest_goes_on(searched):
