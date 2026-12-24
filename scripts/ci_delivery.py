@@ -3,6 +3,8 @@ and keep the one issue that says whether CI on main is failing."""
 from __future__ import annotations
 
 import argparse
+import ast
+import base64
 import json
 import os
 import re
@@ -100,6 +102,54 @@ DERIVED = {
     "Tests": ("Select affected tests", "Tests, shard ", "README metrics", "SonarCloud has no new issues"),
     "Playwright smoke": ("Select affected tests", "Playwright, shard "),
     "Tests (Postgres backend)": ("Select affected tests", "Postgres, "),
+}
+
+#: Every job of ci.yml by its name in the file, and the jobs a matrix makes of
+#: it when the plan runs everything, as each run on main and in the queue does.
+#: GitHub's answer does not say what is missing in it: this does. The names are
+#: written out, so that a commit's own list can be read from the file without
+#: running it (:func:`jobs_at`), and tests/test_ci_delivery.py holds them to
+#: that commit's ci.yml and ``ci_shards.MOST_SHARDS``.
+JOBS = {
+    "SonarCloud has no new issues": [],
+    "Select affected tests": [],
+    "Compile Check": [],
+    "Every module imports on its own": [],
+    "Lint (Ruff)": [],
+    "Shipped wheel and locked dependencies": [],
+    "Tests, shard ${{ matrix.shard }}": ["Tests, shard 1", "Tests, shard 2", "Tests, shard 3", "Tests, shard 4",
+        "Tests, shard 5", "Tests, shard 6", "Tests, shard 7", "Tests, shard 8", "Tests, shard 9", "Tests, shard 10",
+        "Tests, shard 11", "Tests, shard 12"],
+    "README metrics": [],
+    "Tests": [],
+    "Document worker container profile (real Docker)": [],
+    "Postgres, ${{ matrix.lock }}, ${{ matrix.lane }}": ["Postgres, unarmed, stores", "Postgres, unarmed, documents",
+        "Postgres, armed, stores", "Postgres, armed, documents"],
+    "Tests (Postgres backend)": [],
+    "Tests (second lock on pgvector)": [],
+    "Tests (pgvector)": [],
+    "Recovery drills (real restic, a real Postgres stopped)": [],
+    "Unified turn lifecycle (GATE)": [],
+    "Playwright, shard ${{ matrix.shard }}": ["Playwright, shard 1", "Playwright, shard 2", "Playwright, shard 3",
+        "Playwright, shard 4", "Playwright, shard 5", "Playwright, shard 6", "Playwright, shard 7",
+        "Playwright, shard 8"],
+    "Playwright smoke": [],
+    "Fresh install (ubuntu-latest)": [],
+    "Fresh install (windows-latest)": [],
+    "Upgrade from the last release (ubuntu-latest)": [],
+    "Upgrade from the last release (windows-latest)": [],
+    "Windows selector-loop subset": [],
+    "Temporal recovery drill": [],
+    "Runtime hardening (ubuntu-latest, Python 3.11)": [],
+    "Runtime hardening (ubuntu-latest, Python 3.12)": [],
+    "Runtime hardening (ubuntu-latest, Python 3.13)": [],
+    "Runtime hardening (ubuntu-latest, Python 3.14)": [],
+    "Runtime hardening (windows-latest, Python 3.11)": [],
+    "Runtime hardening (windows-latest, Python 3.12)": [],
+    "Runtime hardening (windows-latest, Python 3.13)": [],
+    "Runtime hardening (windows-latest, Python 3.14)": [],
+    "JS Syntax Check": [],
+    "Security Scan": [],
 }
 
 #: The step of each of them that fails because a job it reads did.
@@ -264,7 +314,7 @@ def fetch(path: str) -> bytes:
         r"|actions/workflows/ci\.yml/runs\?(?:branch=[A-Za-z0-9_.%~-]+&event=pull_request"
         r"|head_sha=[0-9a-f]{40}&event=merge_group)&per_page=100"
         r"|actions/workflows/ci\.yml/runs\?head_sha=[0-9a-f]{40}&per_page=100&page=[1-9][0-9]*"
-        r"|git/ref/heads/main|issues\?state=all&creator=github-actions%5Bbot%5D&per_page=100&page=[1-9][0-9]*)\Z",
+        r"|git/ref/heads/main|contents/scripts/ci_delivery\.py\?ref=[0-9a-f]{40}|issues\?state=all&creator=github-actions%5Bbot%5D&per_page=100&page=[1-9][0-9]*)\Z",
         path,
     ):
         raise ValueError("unexpected GitHub report endpoint")
@@ -377,8 +427,9 @@ def by_file(rows: list[dict]) -> list[dict]:
         # The end of a process is told by the answer to it, when there is one.
         told = [row for row in attempts if "after" in row or row.get("reason") not in GRAVITY or row.get("test") not in answered]
         worst = max(reversed(told), key=gravity)
+        ends = [row for row in attempts if "after" not in row and row.get("process") == worst.get("process")]
         led_here = worst if "ended_by" in worst else next(
-            (row for row in attempts if "after" not in row and all(row.get(key) == worst.get(key) for key in ("test", "process"))), {})
+            (row for row in ends if row.get("test") == worst.get("test")), ends[0] if ends else {})
         damaged = [{"process": row.get("process"), **row["damage"]} for row in attempts if "damage" in row]
         # ``retry`` is None for a test that stayed open and did not run again.
         again = {row["test"] for row in answers if row.get("test") and row.get("retry", "") is not None}
@@ -404,8 +455,10 @@ def ran_again(run_id: int) -> list[dict]:
                 member = archive.getinfo("test-recoveries.json")
                 if member.file_size > 4_000_000:
                     raise ValueError("too large")
-                rows = json.loads(archive.read(member))["recoveries"]
-            found += [{"shard": where, **row} for row in by_file(rows)]
+                record = json.loads(archive.read(member))
+            # Whether the shard passed all the same: no row says that by itself.
+            shard = {"shard": where, **({"shard_exit_code": brief(record["exit_code"])} if "exit_code" in record else {})}
+            found += [{**shard, **row} for row in by_file(record["recoveries"])]
         except (*UNKNOWN, zipfile.BadZipFile) as exc:
             found.append({"shard": where, "reason": f"the record could not be read ({type(exc).__name__})"})
     return found
@@ -485,14 +538,28 @@ def says(job: dict, together: list[dict], messages: Callable[[dict], list[str]])
     return "" if passed_on(job, stopped) else job["conclusion"]
 
 
-def counted_jobs(run: dict) -> list[dict]:
+#: Said of a job that a finished run should list and does not: not known.
+UNSHOWN = "not in GitHub's list"
+
+
+def not_listed(run: dict, expected: dict[str, list[str]]) -> list[str]:
+    """The jobs that the current attempt of a finished *run* should list and
+    does not. GitHub lists a job that was left out under its name in the file,
+    a matrix as one, and otherwise every job of the matrix. An attempt lists
+    them all again, also when only the failed ones ran."""
+    shown = {job["name"] for job in run["jobs"] if job["run_attempt"] == run["run_attempt"]}
+    return [name for job, names in expected.items() if job not in shown
+            for name in names or [job] if name not in shown]
+
+
+def counted_jobs(run: dict, expected: dict[str, list[str]]) -> list[dict]:
     """The jobs of *run* of all its attempts, as they count.
 
     A run that GitHub could not start ends as ``startup_failure`` and leaves
     its jobs queued for good (this repository's run 32985894008): those failed.
     When it has no such job the run itself is the one that failed, under its
-    own name, and a later run answers that when it succeeded and left no job
-    out. Any other end of a run says nothing here: its jobs tell it, and one
+    own name, and a later run answers that when it succeeded, lists every job
+    and left none out. Any other end of a run says nothing here: its jobs tell it, and one
     may have failed only over a job that somebody cancelled."""
     jobs = run["jobs"]
     whole = {"name": run["name"], "html_url": run["html_url"], "run_attempt": run["run_attempt"],
@@ -502,71 +569,88 @@ def counted_jobs(run: dict) -> list[dict]:
         shown = any(job["conclusion"] is None and job["run_attempt"] == run["run_attempt"] for job in jobs)
         return [{**job, **failed} if job["conclusion"] is None else job for job in jobs] + (
             [] if shown else [{**whole, **failed}])
-    if (run["status"], run["conclusion"]) == ("completed", "success") and all(
+    if (run["status"], run["conclusion"]) == ("completed", "success") and not not_listed(run, expected) and all(
             job["conclusion"] != "skipped" for job in jobs if job["run_attempt"] == run["run_attempt"]):
         return [*jobs, {**whole, "conclusion": "success"}]
     return jobs
 
 
-def standing(runs: list[dict], messages: Callable[[dict], list[str]]) -> tuple[str, list[dict], list[str]]:
-    """What the runs of one commit say of it: ``red``, ``green`` or
-    ``untested``, with the jobs that failed (how is in ``says``) and the names
-    of those with no result yet. Each run is as :func:`runs_of` gives it.
+def standing(runs: list[dict], messages: Callable[[dict], list[str]],
+             expected: dict[str, list[str]]) -> tuple[str, list[dict], list[str]]:
+    """What the runs of one commit say of it: ``red``, ``green``, ``untested``
+    or ``unknown``, with the jobs that failed (how is in ``says``) and the names
+    of those with no result. Each run is as :func:`runs_of` gives it, and
+    *expected* are the commit's jobs (``JOBS``).
+
+    Green needs a finished run, and a pass of every one of those jobs and of any
+    other that a run lists. No red is no evidence: the list itself may be short.
 
     A job is as its newest execution that says something ended
     (:func:`says`), by when the job started. Late and
     repeated notifications, runs side by side, a rerun of some jobs and a push
     that left jobs out (``ci_shards.deep_jobs``) all come to that one rule.
-    A commit needs every job that any of its runs lists, each with a result of
-    its own, and one finished run at least: that one lists every job of ci.yml,
-    also those the plan left out.
 
-    A matrix that was left out is listed once, by its name in the file
-    (``Postgres, ${{ matrix.lock }}``). Only a finished run that names its
-    shards answers for that, because GitHub has listed all of them by then. A
-    run under way may show some, so neither one shard nor the highest number
-    seen tells how many there are, and GitHub's answer does not hold the plan.
-    Where two runs cut a matrix differently, every shard either names counts.
+    A job that a finished run does not list (:func:`not_listed`) is unknown from
+    then on: that run may have failed in it. So it hides an earlier pass, never
+    an earlier failure, and a later result answers it.
+
+    Of a run's attempts only the current one gives a pass. An older one was run
+    again for a reason: what failed in it stands until that is answered, and
+    what passed in it counts only where the current attempt lists it again.
 
     A summary is no evidence of its own. One that only ever passed on what
     another job did stands for the jobs it reads, and those are judged here
     themselves: it is never named as untested. One that failed by itself is red."""
-    executions: dict[str, list[tuple[dict, list[dict]]]] = {}
-    finished: set[str] = set()
+    executions: dict[str, list[tuple[dict, list[dict], bool]]] = {}
     for run in runs:
         attempts: dict[int, list[dict]] = {}
-        for job in counted_jobs(run):
+        for job in counted_jobs(run, expected):
             attempts.setdefault(job["run_attempt"], []).append(job)
-            if run["status"] == "completed":
-                finished.add(job["name"])
-        for together in attempts.values():
+        for attempt, together in attempts.items():
             for job in together:
-                executions.setdefault(job["name"], []).append((job, together))
+                executions.setdefault(job["name"], []).append((job, together, attempt == run["run_attempt"]))
+        if run["status"] == "completed" and run["conclusion"] != "startup_failure":  # that one is red as it is
+            for name in not_listed(run, expected):
+                executions.setdefault(name, []).append((
+                    {"name": name, "conclusion": UNSHOWN, "started_at": run["run_started_at"], "html_url": run["html_url"]},
+                    [], True))
     newest: dict[str, dict] = {}
     for name, found in executions.items():
         # Newest first, and none is asked about once one has said something.
         # Of two that started in the same second the one that failed counts.
         found.sort(key=lambda one: (one[0]["started_at"] or "", one[0]["conclusion"] != "success"), reverse=True)
-        for job, together in found:
-            if said := says(job, together, messages):
+        for job, together, current in found:
+            said = says(job, together, messages)
+            if not said or said == "success" and not current:
+                continue
+            if name not in newest or said not in ("success", UNSHOWN):
                 newest[name] = {**job, "says": said}
+            if said != UNSHOWN:
                 break
-    red = [newest[name] for name in sorted(newest) if newest[name]["says"] != "success"]
-    shards = [name for name in finished if "${{" not in name]
-    waiting = sorted(name for name in executions.keys() - newest.keys() - DERIVED.keys() if not (
-        "${{" in name and any(shard.startswith(name.partition("${{")[0]) for shard in shards)))
-    return "red" if red else "green" if finished and not waiting else "untested", red, waiting
+    red = [newest[name] for name in sorted(newest) if newest[name]["says"] not in ("success", UNSHOWN)]
+    unknown = sorted(name for name in newest if newest[name]["says"] == UNSHOWN)
+    waiting = set(unknown)
+    lanes = {name for names in expected.values() for name in names}
+    for job, names in {**{name: [] for name in executions.keys() - lanes}, **expected}.items():
+        lacking = [name for name in names or [job] if name not in newest]
+        if job not in DERIVED:
+            waiting.update([job] if len(lacking) == len(names) and names else lacking)
+    tested = expected and not waiting and any(run["status"] == "completed" for run in runs)
+    return "red" if red else "unknown" if unknown else "green" if tested else "untested", red, sorted(waiting)
 
 
 def main_issue(head: str, runs: list[dict], issue: dict | None, before: tuple[str, list[dict]] | None,
-               messages: Callable[[dict], list[str]]) -> tuple[str, str] | None:
+               messages: Callable[[dict], list[str]], expected: dict[str, list[str]]) -> tuple[str, str] | None:
     """The state and the text the issue should have, or None to leave it.
 
     The issue is about *head*, main's newest commit. It opens when a job is
     red there and closes when every job has passed there. While that is not
     known an open one stays open and says so, with what is red on the commit
-    *before*, and a closed one stays closed."""
-    state, red, waiting = standing(runs, messages)
+    *before*, and a closed one stays closed. Where GitHub's lists do not show
+    what they should and nothing is red, that is an error and nothing is written."""
+    state, red, waiting = standing(runs, messages, expected)
+    if state == "unknown":
+        raise ValueError("a finished run does not list all of its jobs, and nothing newer tells of: " + ", ".join(waiting))
     is_open = bool(issue) and issue["state"] == "open"
     if state != "red" and not is_open:
         return None
@@ -584,7 +668,7 @@ def main_issue(head: str, runs: list[dict], issue: dict | None, before: tuple[st
     if waiting:
         text += "\n\nNot tested yet on this commit: " + ", ".join(
             name.partition("${{")[0].rstrip(", ") for name in waiting) + "."
-    if state == "untested" and before and (failed := standing(before[1], messages)[1]):
+    if state == "untested" and before and (failed := standing(before[1], messages, expected)[1]):
         text += f"\n\nOn `{before[0]}`, before it, the newest run of these jobs did not pass:\n\n{rows(failed)}"
 
     body = ((issue or {}).get("body") or "").replace("\r\n", "\n")
@@ -615,7 +699,8 @@ def runs_of(sha: str, repository: str) -> list[dict]:
 def shows_the_end_of(finished: dict, runs: list[dict]) -> bool:
     """Whether *runs* hold the end of the run that has just finished. GitHub's
     lists can be behind the event that told us, and no other event comes for
-    that run. A higher attempt is a rerun that has begun since."""
+    that run. A higher attempt is a rerun that has begun since. A list with no
+    job of the attempt shows nothing."""
     run = next((run for run in runs if run["id"] == finished["id"]), None)
     if not run or run["run_attempt"] < finished["run_attempt"]:
         return False
@@ -623,7 +708,7 @@ def shows_the_end_of(finished: dict, runs: list[dict]) -> bool:
         return True
     return run["status"] == "completed" and run["conclusion"] is not None and (
         run["conclusion"] == "startup_failure"  # its jobs never end
-        or all(job["conclusion"] is not None for job in run["jobs"] if job["run_attempt"] == run["run_attempt"]))
+        or None not in (ends := [job["conclusion"] for job in run["jobs"] if job["run_attempt"] == run["run_attempt"]]) and bool(ends))
 
 
 def known_issue() -> dict | None:
@@ -643,6 +728,22 @@ def main_head() -> str:
     return api("git/ref/heads/main")["object"]["sha"]
 
 
+def jobs_at(head: str) -> dict[str, list[str]]:
+    """The jobs that ci.yml has on commit *head*, from this file as it is there.
+    red-main.yml runs the script of ``GITHUB_SHA``. When main has moved since,
+    the list of the new commit is read, never run."""
+    if os.environ.get("GITHUB_SHA") == head:
+        return JOBS
+    try:
+        source = ast.parse(base64.b64decode(api(f"contents/scripts/ci_delivery.py?ref={head}")["content"]))
+    except SyntaxError as exc:
+        raise ValueError("the script of that commit cannot be read") from exc
+    for node in source.body:
+        if isinstance(node, ast.Assign) and [getattr(target, "id", "") for target in node.targets] == ["JOBS"]:
+            return ast.literal_eval(node.value)
+    raise LookupError(f"the script of {head} does not say which jobs ci.yml has")
+
+
 def report() -> int:
     """Bring the issue in line with GitHub's runs of main's head. The run that
     red-main.yml was started by only says that it is time to look. Main can
@@ -655,12 +756,14 @@ def report() -> int:
         runs, before = runs_of(head, repository), None
         if finished["head_sha"] == head:
             if not shows_the_end_of(finished, runs):
-                raise ValueError("the run that has just finished is not in the list, or not finished there")
+                raise ValueError(f"run {finished['id']} has just finished, and GitHub's lists do not show its end: "
+                                 "the run is not there, not finished, or without the ends of its jobs")
         elif issue and issue["state"] == "open" and all(run["status"] != "completed" for run in runs):
             before = (finished["head_sha"], runs_of(finished["head_sha"], repository))
-        change = main_issue(head, runs, issue, before, messages)
+        expected = jobs_at(head)
+        change = main_issue(head, runs, issue, before, messages, expected)
         if change is None:
-            print(f"{ISSUE}: no change, {head} is {standing(runs, messages)[0]}")
+            print(f"{ISSUE}: no change, {head} is {standing(runs, messages, expected)[0]}")
             return 0
         if main_head() == head:
             break

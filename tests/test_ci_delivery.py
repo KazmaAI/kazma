@@ -1,10 +1,11 @@
 """The sub-minute checks run first. Only their complete success starts the deep jobs."""
 from __future__ import annotations
 
+import base64
 import json
 import re
 import sys
-from itertools import permutations
+from itertools import permutations, product
 from pathlib import Path
 
 import pytest
@@ -780,10 +781,10 @@ RUNNER_ROWS = {
       "ended_by": "the runner, for the process's budget", "in_teardown": True}, False)])
 def test_what_ended_a_process_and_a_damaged_record_are_shown(monkeypatch, what, head, damaged):
     rows = RUNNER_ROWS[what]
-    packed = recoveries_zip(json.dumps({"recoveries": rows}), **{"kazma-results-x": '@everyone\n{"recoveries": []}'})
+    packed = recoveries_zip(json.dumps({"exit_code": 0, "recoveries": rows}), **{"kazma-results-x": '@everyone\n{"recoveries": []}'})
     row, = reported(monkeypatch, ("test-recoveries-unit-4", packed))
     attempts, records = row.pop("attempts"), row.pop("damaged_records", [])
-    assert row == {"shard": "unit-4", **head, "tests_run_again": 0 if head["file"] is None else 1}
+    assert row == {"shard": "unit-4", "shard_exit_code": 0, **head, "tests_run_again": 0 if head["file"] is None else 1}
     assert len(attempts) == len(rows) and len(records) == damaged
     if damaged:
         name = rows[-1]["damage"]["file"]
@@ -791,6 +792,25 @@ def test_what_ended_a_process_and_a_damaged_record_are_shown(monkeypatch, what, 
     # What stands in the record is somebody else's text: the file is named, never quoted.
     said = json.dumps([row, attempts, records])
     assert "everyone" not in said and "b'" not in said and "expected" not in said
+
+
+def test_a_damaged_record_in_a_shard_that_failed_is_not_told_as_in_a_green_one(monkeypatch):
+    """The damage by itself ranks as a pass, in a red shard too: what made it red is said beside it."""
+    def told(*rows):
+        packed = recoveries_zip(json.dumps({"exit_code": 1, "recoveries": list(rows)}))
+        row, = reported(monkeypatch, ("test-recoveries-unit-4", packed))
+        assert row["shard_exit_code"] == 1 and len(row["damaged_records"]) == 1
+        return row["name"], row["reason"], row.get("ended_by")
+
+    alone, = RUNNER_ROWS["damaged after its last test"]
+    assert told(alone) == ("chunk 00", "record damaged", "itself")
+    # pytest came to no verdict, so a failure may stand in the lines that nobody can read: nothing clears that.
+    unread = {"name": "(the damaged record of chunk 00)", "file": None, "test": None, "reason": "unresolved",
+              "process": "chunk 00", "after": "died", "runs": 1, "seconds": 0.5}
+    for test in (None, "test_c_not_reached.py::test_c"):  # also when a test was under way at the end
+        died = {**alone, "reason": "died", "test": test, "exit_code": 139}
+        for rows in permutations((unread, died)):
+            assert told(*rows) == ("(the damaged record of chunk 00)", "unresolved", "itself")
 
 
 def test_a_damaged_record_hides_no_worse_answer_and_is_hidden_by_none():
@@ -857,6 +877,7 @@ def test_report_only_accepts_known_read_endpoints_as_a_single_operand(monkeypatc
     for path in ("pulls/317", "pulls/317/commits?per_page=100&page=1",
                  "actions/runs/123/jobs?per_page=100&page=2", "actions/runs/123/jobs?filter=all&per_page=100&page=1",
                  f"actions/workflows/ci.yml/runs?head_sha={SHA}&per_page=100&page=1", "git/ref/heads/main",
+                 f"contents/scripts/ci_delivery.py?ref={SHA}",
                  "issues?state=all&creator=github-actions%5Bbot%5D&per_page=100&page=1", "actions/runs/123/attempts/1",
                  "actions/runs/123/attempts/2/jobs?per_page=100&page=1", "actions/runs/123/artifacts?per_page=100&page=1",
                  "actions/artifacts/5/zip", "check-runs/6/annotations?per_page=100",
@@ -931,14 +952,29 @@ def ended(name, conclusion, start, end=None, attempt=1, steps=None):
                 steps=[{"name": "Run tests", "conclusion": conclusion}] if steps is None else steps)
 
 
-def standing(runs):
-    """With what GitHub wrote on each job, which is in ``notes`` here."""
-    return delivery.standing(runs, lambda job: job.get("notes", CANCELLED))
+SHARDS, LANES = "Tests, shard ${{ matrix.shard }}", "Postgres, ${{ matrix.lock }}, ${{ matrix.lane }}"
 
 
-def ci_run(*rows, status="completed", conclusion="success", at=0):
-    return {"id": 1, "name": "CI", "status": status, "conclusion": conclusion if status == "completed" else None,
-            "run_attempt": max([row["run_attempt"] for row in rows], default=1), "html_url": f"https://x.test/run/{at}",
+def standing(runs, count=0, expected=None):
+    """With what GitHub wrote on each job, which is in ``notes`` here. The jobs of ci.yml are here those that
+    *runs* name, with *count* shards if they do not name all; a finished run lists each it does not name as left
+    out, as GitHub does, unless it is ``short``."""
+    if expected is None:
+        names = {row["name"] for run in runs for row in run["jobs"]}
+        cut = {job: sorted(name for name in names if name.startswith(job.partition("${{")[0]) and name != job)
+               for job in (SHARDS, LANES)}
+        cut[SHARDS] = cut[SHARDS] if not count else [f"Tests, shard {n}" for n in range(1, count + 1)]
+        expected = {name: [] for name in names if name not in cut[SHARDS] + cut[LANES]}
+        expected |= {job: found for job, found in cut.items() if found}
+        runs = [run if run["short"] or run["status"] != "completed" or run["conclusion"] == "startup_failure" else {
+            **run, "jobs": run["jobs"] + [ended(job, "skipped", 0, attempt=run["run_attempt"]) for job, found in expected.items()
+                                          if not {job, *found} & {row["name"] for row in run["jobs"]}]} for run in runs]
+    return delivery.standing(runs, lambda job: job.get("notes", CANCELLED), expected)
+
+
+def ci_run(*rows, status="completed", conclusion="success", at=0, attempt=1, short=False):
+    return {"id": 1, "name": "CI", "status": status, "short": short, "conclusion": conclusion if status == "completed" else None,
+            "run_attempt": max([attempt, *(row["run_attempt"] for row in rows)]), "html_url": f"https://x.test/run/{at}",
             "run_started_at": ended("CI", None, at)["started_at"], "jobs": list(rows)}
 
 
@@ -1084,7 +1120,7 @@ SCENARIOS = {
         ci_run(*deep_left_out(10)), ci_run(*others(20), *shards(20, "success", None, None), status="in_progress")],
         "untested", []),
     "a run under way whose other shards are not listed yet": ([
-        ci_run(*deep_left_out(10)), ci_run(*others(20), *shards(20, "success"), status="in_progress")], "untested", []),
+        ci_run(*deep_left_out(10)), ci_run(*others(20), *shards(20, "success"), status="in_progress")], "untested", [], 3),
     "that run, finished": ([
         ci_run(*deep_left_out(10)), ci_run(*others(20), *shards(20, *["success"] * 3))], "green", []),
     "that run, finished, one shard stopped before it had a runner": ([
@@ -1093,10 +1129,31 @@ SCENARIOS = {
     "a run under way after a whole one": ([
         ci_run(*others(10), *shards(10, *["success"] * 3)), ci_run(*deep_left_out(20)),
         ci_run(*others(30), *shards(30, "success", None, None), status="in_progress")], "green", []),
-    # Two runs that cut the matrix differently: every shard that either of them names has to have passed.
+    # No red is no green: a finished run that does not list what it should leaves that unknown.
+    "a success that lists no job": ([ci_run(*everything(10)), ci_run(at=30, short=True)], "unknown", []),
+    "a success that lists one shard of three": ([
+        ci_run(*others(20), *shards(20, "success"), at=20, short=True)], "unknown", [], 3),
+    "a success that does not list one job": ([ci_run(*everything(20)[1:], at=20, short=True), ci_run(
+        ended(SCAN, None, 30), status="in_progress")], "unknown", []),
+    "a success that does not list its summary": ([
+        ci_run(*everything(10)), ci_run(*everything(30)[:-1], at=30, short=True)], "unknown", []),
+    "a cancelled run that lists no job": ([
+        ci_run(*everything(10)), ci_run(at=30, conclusion="cancelled", short=True)], "unknown", []),
+    "a short list, then a whole green run": ([ci_run(at=10, short=True), ci_run(*everything(30))], "green", []),
+    "a short list, then a red run": ([ci_run(at=10, short=True), ci_run(*everything(30, pg="failure"))], "red", [PG]),
+    "a red run, then a short list": ([ci_run(*everything(10, pg="failure")), ci_run(at=30, short=True)], "red", [PG]),
+    # A pass counts in the current attempt only, a failure until something answers it.
+    "the list shows only the attempt before": ([ci_run(*everything(10), at=30, attempt=2, short=True)], "unknown", []),
+    "passed, and the next attempt was cancelled": ([ci_run(*everything(10), *[
+        {**row, "run_attempt": 2} for row in everything(30, pg="cancelled")], conclusion="cancelled", at=30)], "untested", []),
+    "failed, and the next attempt was cancelled": ([ci_run(*everything(10, pg="failure"), *[
+        {**row, "run_attempt": 2} for row in everything(30, pg="cancelled")], conclusion="cancelled", at=30)], "red", [PG]),
+    "passed, and the next attempt is under way": ([ci_run(*everything(10), *[
+        {**row, "run_attempt": 2, "conclusion": None} for row in everything(30)], status="in_progress")], "untested", []),
+    # Two runs that cut the matrix differently: the commit has the shards that it has.
     "fewer shards, then more under way": ([
         ci_run(*others(10), *shards(10, *["success"] * 2)),
-        ci_run(*others(20), *shards(20, "success", "success", "success", None), status="in_progress")], "untested", []),
+        ci_run(*others(20), *shards(20, "success", "success", "success", None), status="in_progress")], "unknown", []),
     "fewer shards, then more": ([
         ci_run(*others(10), *shards(10, *["success"] * 2)), ci_run(*others(20), *shards(20, *["success"] * 4))], "green", []),
     "more shards, one red, then fewer": ([
@@ -1110,30 +1167,59 @@ SCENARIOS = {
 
 @pytest.mark.parametrize("what", SCENARIOS)
 def test_a_job_is_as_its_newest_execution_ended(what):
-    runs, state, red = SCENARIOS[what]
+    runs, state, red, *count = SCENARIOS[what]
     for order in permutations(runs):  # nothing depends on which run is told or listed first
-        found, failed, waiting = standing(list(order))
+        found, failed, waiting = standing(list(order), *count)
         assert (found, [job["name"] for job in failed]) == (state, red), waiting
 
 
-def test_what_a_commit_needs_is_what_its_finished_runs_list(published):
-    """Names as ci.yml has them, for the plan that runs everything and the one that leaves the deep jobs out."""
+def test_the_jobs_the_report_expects_are_those_ci_yml_has():
+    """A full run's plan gives as many shards as there can be; the other matrices are in ci.yml."""
+    full, found = prepush.full_plan("contract"), {}
+    for job in jobs().values():
+        axes = {}
+        for axis, values in ((job.get("strategy") or {}).get("matrix") or {}).items():
+            kind = re.search(r"fromJSON\(needs\.plan\.outputs\.selection\)\.(\w+)_shards", str(values))
+            axes[axis] = ci_shards.plan_shards(full, kind[1]) if kind else values
+            assert isinstance(axes[axis], list), "a matrix made in a way that is not known here"
+        found[job["name"]] = []
+        for values in product(*axes.values()) if axes else ():
+            name = job["name"]
+            for axis, value in zip(axes, values, strict=True):
+                name = name.replace("${{ matrix.%s }}" % axis, str(value))
+            found[job["name"]].append(name)
+    assert delivery.JOBS == found and delivery.DERIVED.keys() < delivery.JOBS.keys()
+    names = [name for job, lanes in found.items() for name in lanes or [job]]
+    assert len(names) == len(set(names)) == 55 and not any("${{" in name for name in names)
+
+
+def test_green_needs_a_pass_of_every_job_ci_yml_has(published):
+    """The plan that runs everything, and a push that leaves the deep jobs out after it."""
     graph = jobs()
-    deep = {graph[key]["name"] for key in graph if plan_selector(str(graph[key].get("if")))}
-    left_out = [ended(graph[key]["name"], conclusion, 10) for key, conclusion in trace(
+    left_out = Main.as_listed({graph[key]["name"]: end for key, end in trace(
         graph, "push", json.dumps({**json.loads(published("push")), "jobs": dict.fromkeys(
-            ci_shards.deep_jobs(prepush.full_plan("contract")), False)}), gate=delivery.blockers).items()]
-    state, red, waiting = standing([ci_run(*left_out)])
-    assert state == "untested" and not red and set(waiting) >= deep and len(deep) > 20
-    # Each of them has to have passed: one that has no result yet keeps the answer open.
-    full = [ended(graph[key]["name"].replace("${{ matrix.shard }}", "1").replace("${{ matrix.lock }}, ${{ matrix.lane }}", "a, b"),
-                  "success", 20) for key in graph]
-    assert standing([ci_run(*left_out), ci_run(*full)])[0] == "green"
-    for row in full:
-        rest = [other for other in full if other is not row]
-        # The push ran the early jobs itself, and a summary stands for the jobs it reads.
-        known = row["name"] in {done["name"] for done in left_out if done["conclusion"] == "success"} | delivery.DERIVED.keys()
-        assert standing([ci_run(*left_out), ci_run(*rest)])[0] == ("green" if known else "untested"), row["name"]
+            ci_shards.deep_jobs(prepush.full_plan("contract")), False)}), gate=delivery.blockers).items()}, 40)
+    whole = Main.as_listed(dict.fromkeys(delivery.JOBS, "success"), 20)
+
+    def found(*runs):
+        state, red, waiting = standing(list(runs), expected=delivery.JOBS)
+        assert not red
+        return state, waiting
+
+    assert found(ci_run(*whole, at=20)) == found(ci_run(*whole, at=20), ci_run(*left_out, at=40)) == ("green", [])
+    deep = {graph[key]["name"] for key in graph if plan_selector(str(graph[key].get("if")))}
+    assert found(ci_run(*left_out, at=40)) == ("untested", sorted(deep)) and len(deep) > 20
+    for row in whole:
+        rest = [other for other in whole if other is not row]
+        assert found(ci_run(*rest, at=20)) == ("unknown", [row["name"]])
+        # A later push that ran the job itself answers it, and one that left it out does not.
+        early = row["name"] in {done["name"] for done in left_out if done["conclusion"] == "success"} - (delivery.DERIVED.keys() - {
+            "Select affected tests"})
+        assert found(ci_run(*rest, at=20), ci_run(*left_out, at=40))[0] == ("green" if early else "unknown"), row["name"]
+        # Listed and without a result, it is untested. A summary stands for the jobs it reads.
+        skipped = ci_run(*rest, {**row, "conclusion": "skipped"}, at=20)
+        assert found(skipped)[0] == ("green" if row["name"] in delivery.DERIVED else "untested")
+    assert found(ci_run(at=20)) == ("unknown", sorted(row["name"] for row in whole))
 
 
 # ── the same, through GitHub's lists and to the issue ────────────────────
@@ -1147,6 +1233,7 @@ class Main:
         self.head, self.runs, self.asked, self.broken = SHA, {}, [], None
         self.pushes = iter(())  # main's next commits, one after each time it is read
         self.notes = {}  # what GitHub wrote on a job, by its id
+        self.script = Path(delivery.__file__).read_text(encoding="utf-8")  # as it is on a commit main moved to
 
     def github(self, cmd, input=None, timeout=0, cwd=None):
         path = cmd[-1].removeprefix("repos/{owner}/{repo}/")
@@ -1161,6 +1248,8 @@ class Main:
         if path == "git/ref/heads/main":
             said, self.head = self.head, next(self.pushes, self.head)
             return json.dumps({"object": {"sha": said}})
+        if path.startswith("contents/"):
+            return json.dumps({"content": base64.encodebytes(self.script.encode()).decode()})
         if path.startswith("issues?"):
             return json.dumps([self.issue] if self.issue else [])
         if path.startswith("check-runs/"):
@@ -1183,9 +1272,7 @@ class Main:
             selection = json.dumps({**plan, "jobs": dict.fromkeys(plan["jobs"], False)})
         results = trace(graph, event, selection, gate=delivery.blockers, ends=dict.fromkeys(failed, "failure"))
         before = {row["name"]: row for row in self.runs[number]["jobs"]} if keeps else {}
-        rows = [ended(graph[key]["name"], conclusion, at, at + 9, attempt, steps=[
-                    {"name": GATE if graph[key]["name"] in delivery.DERIVED else "Run", "conclusion": conclusion}])
-                for key, conclusion in results.items()]
+        rows = self.as_listed({graph[key]["name"]: end for key, end in results.items()}, at, attempt)
         rows = [{**before[row["name"]], "run_attempt": attempt}
                 if before.get(row["name"], {}).get("conclusion") == "success" else row for row in rows]
         own = {"full_name": "KazmaAI/kazma"}
@@ -1198,12 +1285,21 @@ class Main:
                              repository=own, head_repository=own)
         return {"id": number, "head_sha": sha, "run_attempt": attempt}
 
+    @staticmethod
+    def as_listed(results, at, attempt=1):
+        """The rows GitHub lists: a matrix that ran as each of its jobs, of which the first ends as the whole does."""
+        return [ended(name, end if not n or end == "cancelled" else "success", at, at + 9, attempt, steps=[
+                    {"name": GATE if job in delivery.DERIVED else "Run", "conclusion": end if not n else "success"}])
+                for job, end in results.items()
+                for n, name in enumerate(delivery.JOBS[job] if end != "skipped" and delivery.JOBS[job] else [job])]
+
     def told(self, run):
         """red-main.yml is started because *run* ended. The issue's state after it."""
         self.path.write_text(json.dumps({"workflow_run": run}), encoding="utf-8")
         with pytest.MonkeyPatch.context() as patch:
             patch.setenv("GITHUB_EVENT_PATH", str(self.path))
             patch.setenv("GITHUB_REPOSITORY", "KazmaAI/kazma")
+            patch.setenv("GITHUB_SHA", self.head)  # red-main.yml checks out main as it is when the run ends
             patch.setenv("GITHUB_STEP_SUMMARY", str(self.path.with_name("told.md")))
             patch.setattr(delivery, "api", ASK)
             patch.setattr(delivery.subprocess, "check_output", self.github)
@@ -1220,7 +1316,7 @@ def on_main(tmp_path, published):
     return Main(tmp_path / "finished.json", published)
 
 
-POSTGRES = "Postgres, ${{ matrix.lock }}, ${{ matrix.lane }}"
+POSTGRES = delivery.JOBS[LANES][0]
 
 
 def test_queue_green_then_nightly_red_then_a_push_that_repeats_nothing(on_main):
@@ -1263,7 +1359,7 @@ def test_a_run_that_is_not_the_queues_own_run_of_this_commit_does_not_count(on_m
 def test_an_ordinary_push_and_a_rerun_of_the_failed_jobs_close_it(on_main):
     assert on_main.told(on_main.ran("push", 10)) is None  # nothing to close, and none is made
     red = on_main.ran("push", 20, "tests", "security", number=2)
-    assert on_main.told(red) == "open" and on_main.named() == [SCAN, "Tests, shard ${{ matrix.shard }}"]
+    assert on_main.told(red) == "open" and on_main.named() == [SCAN, "Tests, shard 1"]
     writes = [call for call in on_main.asked if call[0] != "GET"]
     assert on_main.told(red) == "open" and [call for call in on_main.asked if call[0] != "GET"] == writes  # told twice
     again = on_main.ran("push", 40, number=2, attempt=2, keeps=True)
@@ -1349,10 +1445,9 @@ def test_a_run_cancelled_by_hand_opens_no_issue(on_main, during):
     results = trace(graph, "schedule", on_main.published("schedule"), gate=delivery.blockers, cancelled_during=during)
     assert "cancelled" in results.values() and {results[name] for name in SUMMARIES} == {"failure"}
     on_main.ran("schedule", 50, number=3)
-    rows = on_main.runs[3]["jobs"]
-    for row, (key, end) in zip(rows, results.items(), strict=True):
-        assert row["name"] == graph[key]["name"]
-        row |= {"conclusion": end, "steps": [{**row["steps"][0], "conclusion": end}]}
+    rows = [{**row, "id": 3000 + n} for n, row in enumerate(
+        on_main.as_listed({graph[key]["name"]: end for key, end in results.items()}, 50))]
+    on_main.runs[3]["jobs"] = rows
     assert on_main.told(push) is None and on_main.code == 0
     # Control: a step had failed before the run was stopped.
     row = next(row for row in rows if row["conclusion"] == "cancelled")
@@ -1397,7 +1492,7 @@ def test_a_list_that_does_not_show_the_end_of_the_run_yet_is_read_again(on_main,
         push["run_attempt"] = 2
     for _ in range(2):  # red-main.yml asks a second time, and then gives up
         assert on_main.told(push) == "open" and on_main.code == 2 and on_main.issue == before
-    assert "not finished" in on_main.path.with_name("told.md").read_text(encoding="utf-8")
+    assert "do not show its end" in on_main.path.with_name("told.md").read_text(encoding="utf-8")
     on_main.runs[2], push["run_attempt"] = json.loads(whole), 1
     assert on_main.told(push) == "open" and on_main.code == 0 and on_main.named() == [SCAN]
 
@@ -1417,14 +1512,11 @@ def test_a_rerun_under_way_is_no_unfinished_list(on_main):
 def test_a_summary_is_never_what_keeps_a_commit_untested(on_main, other, state):
     """A shard failed, passed when run again, and somebody cancelled that run: `Tests` was red both times over others."""
     def unit(number, at, first, second):
-        run, cut = on_main.ran("schedule", at, number=number), "Tests, shard ${{ matrix.shard }}"
+        run = on_main.ran("schedule", at, number=number)
         rows = {row["name"]: row for row in on_main.runs[number]["jobs"]}
-        extra = {**rows[cut], "id": rows[cut]["id"] + 500, "name": "Tests, shard 2", "conclusion": second}
-        rows[cut] |= {"name": "Tests, shard 1", "conclusion": first}
-        for row in (rows[cut], extra):
-            row["steps"] = stepped("success", row["conclusion"])
+        for name, end in (("Tests, shard 1", first), ("Tests, shard 2", second)):
+            rows[name] |= {"conclusion": end, "steps": stepped("success", end)}
         rows["Tests"] |= {"conclusion": "failure", "steps": [{"name": GATE, "conclusion": "failure"}]}
-        on_main.runs[number]["jobs"].append(extra)
         on_main.runs[number]["listed"]["conclusion"] = "failure"
         return run
 
@@ -1432,6 +1524,52 @@ def test_a_summary_is_never_what_keeps_a_commit_untested(on_main, other, state):
     assert on_main.told(unit(4, 30, "success", "cancelled")) == state and on_main.code == 0
     if state == "open":
         assert "Not tested yet on this commit: Tests, shard 2." in on_main.issue["body"]
+
+
+@pytest.mark.parametrize("gone", ["every job", "three lanes", SCAN, "Tests", "the attempt"])
+def test_a_green_run_whose_list_is_short_closes_nothing(on_main, gone):
+    on_main.told(on_main.ran("schedule", 10, "postgres"))
+    before, push = dict(on_main.issue), on_main.ran("push", 40, number=2)
+    whole = on_main.runs[2]["jobs"]
+    lost = {"every job": {row["name"] for row in whole}, "three lanes": set(delivery.JOBS[LANES][1:]), "the attempt": set()}.get(gone, {gone})
+    on_main.runs[2]["jobs"] = [row for row in whole if row["name"] not in lost]
+    if gone == "the attempt":  # the second one has ended, and the list still has the first
+        push["run_attempt"] = on_main.runs[2]["listed"]["run_attempt"] = 2
+    reads_and_writes(on_main)
+    assert on_main.told(push) == "open" and on_main.issue == before and on_main.code == 2
+    assert reads_and_writes(on_main)[1] == []
+    said = on_main.path.with_name("told.md").read_text(encoding="utf-8")
+    assert ("does not list all of its jobs" in said and all(name in said for name in lost)) if gone in (
+        "three lanes", SCAN, "Tests") else "do not show its end" in said
+    on_main.runs[2]["jobs"] = [{**row, "run_attempt": push["run_attempt"]} for row in whole]
+    assert on_main.told(push) == "closed" and on_main.code == 0  # control: the same run, listed whole
+
+
+def test_a_short_list_of_another_run_closes_nothing_either(on_main):
+    """The run that has just ended is whole and left the deep jobs out; the queue's run, which tested them, is not."""
+    on_main.told(on_main.ran("schedule", 10, "postgres"))
+    on_main.ran("merge_group", 20, number=9)
+    whole = on_main.runs[9]["jobs"]
+    on_main.runs[9]["jobs"] = [row for row in whole if row["name"] != delivery.JOBS[LANES][3]]
+    push = on_main.ran("push", 40, number=2, left_out=True)
+    assert on_main.told(push) == "open" and on_main.code == 2
+    on_main.runs[9]["jobs"] = whole
+    assert on_main.told(push) == "closed" and on_main.code == 0
+
+
+@pytest.mark.parametrize("script,state,code", [
+    (None, "closed", 0), ("JOBS = {'A new job': []}\n", "open", 2), ("JOBS = make()\n", "open", 2),
+    ("print('no list here')\n", "open", 2), ("def (:\n", "open", 2)])
+def test_the_jobs_of_a_commit_main_moved_to_are_read_from_its_own_script(on_main, script, state, code):
+    """And never run: it is another commit's code."""
+    new = "b" * 40
+    on_main.told(on_main.ran("schedule", 10, "postgres"))
+    green = on_main.ran("push", 40, number=2)
+    on_main.ran("push", 50, number=3, sha=new)
+    on_main.script, on_main.pushes = script or on_main.script, iter([new])
+    reads_and_writes(on_main)
+    assert on_main.told(green) == state and on_main.code == code
+    assert ("GET", f"contents/scripts/ci_delivery.py?ref={new}") in on_main.asked
 
 
 def one_cancelled(on_main, at=50, number=3, steps=(None,)):
@@ -1502,13 +1640,11 @@ def test_one_passed_shard_of_a_run_under_way_does_not_close_the_issue(on_main):
     push = on_main.ran("push", 10, number=2, left_out=True)
     on_main.issue = {"number": 1, "title": delivery.ISSUE, "user": {"login": delivery.BOT}, "state": "open", "body": None}
     nightly = on_main.ran("schedule", 20, number=3)
-    rows = on_main.runs[3]["jobs"]
-    cut = [row for row in rows if "${{" in row["name"]]
-    assert len(cut) == 3  # the matrices of ci.yml, which GitHub lists shard by shard
-    late = [{**row, "id": row["id"] + 500, "name": row["name"].split("${{")[0] + "2", "conclusion": None} for row in cut]
-    for row in cut:
-        row["name"] = row["name"].split("${{")[0] + "1"
-    rows += late
+    late = [row for row in on_main.runs[3]["jobs"] if row["name"] in {
+        name for names in delivery.JOBS.values() for name in names[1:]}]
+    assert len(late) == 12 + 8 + 4 - 3
+    for row in late:
+        row["conclusion"] = None
     on_main.runs[3]["listed"]["status"] = "in_progress"
     assert on_main.told(push) == "open" and "Tests, shard 2" in on_main.issue["body"]
     for row in late:  # control: the same run, finished
