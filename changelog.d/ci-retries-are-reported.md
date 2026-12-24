@@ -4,4 +4,5 @@
 
 `scripts/fast_test.py` ends such a run with "NOT CLEAN" and the list. On GitHub it
 also adds warnings and a block in the job's summary, and writes
-`test-recoveries.json`. The run is still green when the one retry passes.
+`test-recoveries.json`. The run is still green when the one retry passes, unless
+the process had ended in the test's teardown.

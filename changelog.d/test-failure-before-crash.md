@@ -10,5 +10,5 @@
   the test once, as failed.
 - `test-recoveries.json` and the closing lines name the tests that had failed
   before the process ended.
-- A test that passes and only then loses its process is still a recovery, not
-  a failure.
+- A test that passes and only then loses its process, in its teardown, fails
+  the run as well: see "A retry that ran nothing no longer clears a crash".

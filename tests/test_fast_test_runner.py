@@ -1425,22 +1425,154 @@ def test_a_failure_whose_process_dies_in_its_teardown_stays_a_failure(tmp_path, 
     assert code == 1 and f"  FAILED {test}\n" in out and "seen once" in out, out
     assert _times(tmp_path)["wrong"] == 2, "it did run again, and passed"
     # Both are said, and the test is one test: failed, not failed and passed.
-    assert "1 failed, 2 passed; NOT CLEAN: 1 process(es) ended early, 1 passed only when run again alone" in out, out
+    assert "1 failed, 2 passed; NOT CLEAN: 1 process(es) ended early, 0 passed only when run again alone, 1 unresolved" in out, out
     alone, death = _recoveries(tmp_path)
-    assert (alone["name"], alone["reason"], alone["failed"]) == (test, "passed only alone", [test])
+    assert (alone["name"], alone["reason"], alone["retry"], alone["failed"]) == (test, "unresolved", "passed only alone", [test])
     assert (death["reason"], death["failed"]) == ("died", [test])
     assert f"{test} had failed before that, and stays failed" in out
 
 
-def test_control_a_death_in_teardown_without_a_failure_is_a_recovery(tmp_path, monkeypatch, capsys) -> None:
-    runner = _runner()
-    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_only_dies"])
+#: Files that end their process inside a teardown whose test's call had been
+#: reported, the first time only, and the test it is.
+_IN_TEARDOWN = {
+    # pytest runs the other finalizers too, and tells of the first when all have ended.
+    "a finalizer failed first": (_DIES_ONCE + "@pytest.fixture\ndef fails(dies):\n    yield\n    assert _ran('finalizer') > 1, 'inner'\n"
+                                 "def test_x(fails): pass\n", "test_x"),
+    # The same to whoever reads the record: that is why it is red as well.
+    "nothing failed": (_DIES_ONCE + "def test_x(dies): pass\n", "test_x"),
+    # What the module's tests share is taken down in the last one's teardown.
+    "a module's fixture": (_DIES_ONCE.replace("fixture", "fixture(scope='module', autouse=True)", 1)
+                           + "def test_first(): pass\ndef test_x(): pass\n", "test_x"),
+    "pytest told to stop": (_DIES_ONCE.replace("os._exit(137)", "pytest.exit('enough')") + "def test_x(dies): pass\n", "test_x"),
+    "an expected failure": (_DIES_ONCE + "@pytest.mark.xfail\ndef test_x(dies): assert _ran('x') > 1\n", "test_x"),
+}
+
+
+@pytest.mark.parametrize("name", _IN_TEARDOWN)
+def test_a_process_that_ends_in_a_teardown_leaves_the_test_unresolved(tmp_path, monkeypatch, capsys, name) -> None:
+    """The run was green: one finalizer failed, the next ended the process
+    before pytest had told of the first, and alone the test passed."""
+    body, test = _IN_TEARDOWN[name]
+    test, runner = f"test_ends.py::{test}", _runner()
+    monkeypatch.setitem(_STREAM_FILES, "test_ends", body)
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_ends"])
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     code, out = runner.main(), capsys.readouterr().out
-    assert code == 0 and "FAILED" not in out and "stays failed" not in out, out
-    assert "3 passed; NOT CLEAN: 1 process(es) ended early, 1 passed only when run again alone" in out, out
-    alone, death = _recoveries(tmp_path)
-    assert (alone["name"], alone["reason"]) == ("test_only_dies.py::test_right", "passed only alone")
-    assert "failed" not in alone and "failed" not in death
+    assert code == 1 and f"\n  FAILED {test}\n" in out and "POISON" not in out, out
+    assert "1 process(es) ended early, 0 passed only when run again alone, 1 unresolved\n" in out, out
+    row, death = _recoveries(tmp_path)
+    assert (row["name"], row["test"], row["file"], row["reason"]) == (test, test, "test_ends.py", "unresolved")
+    assert row["detail"].startswith("its process ended in its teardown, so what the teardown found is unknown")
+    # It did run again, and that is told; it settles nothing.
+    assert (row["retry"], row["runs"], row["after"], row["process"]) == ("passed only alone", 2, "died", "chunk 00")
+    assert "failed" not in row and death["reason"] == "died" and death["test"] == test
+    # The record, the console, the job's summary, the warning and the failures say one thing.
+    said = f"{test} lost its process in its teardown, and what the teardown found is unknown (run again alone, it passed"
+    assert runner.recovery_line(row).startswith(said) and said in summary.read_text(encoding="utf-8")
+    assert f"\n  {said}" in out and f"::unresolved: {said}" in out and f"\nE   {said}" in out, out
+
+
+@pytest.mark.parametrize(("body", "names", "totals"), [
+    # Two tests end two processes: the one in its teardown stays open, the other's call is seen to pass.
+    ("@pytest.fixture\ndef after():\n    yield\n    if RUN == 1:\n        os._exit(137)\n"
+     "def test_one(after): pass\ndef test_two():\n    if RUN == 2:\n        os._exit(139)\n",
+     {"test_one": ("unresolved", 2), "test_two": ("passed only alone", 3)}, "1 failed, 1 passed"),
+    # Both in their teardown: each for itself.
+    ("@pytest.fixture\ndef after(request):\n    yield\n    if (RUN, request.node.name) in ((1, 'test_one'), (2, 'test_two')):\n"
+     "        os._exit(137)\ndef test_one(after): pass\ndef test_two(after): pass\n",
+     {"test_one": ("unresolved", 2), "test_two": ("unresolved", 3)}, "2 failed"),
+    # One test, first in its call and then in its teardown: a pass clears the first end only.
+    ("@pytest.fixture\ndef after():\n    yield\n    if RUN == 2:\n        os._exit(137)\n"
+     "def test_one(after):\n    if RUN == 1:\n        os._exit(139)\ndef test_two(): pass\n",
+     {"test_one": ("unresolved", 3)}, "1 failed, 1 passed"),
+    ("@pytest.fixture\ndef after():\n    yield\n    if RUN == 1:\n        os._exit(137)\n"
+     "def test_one(after):\n    if RUN == 2:\n        os._exit(139)\ndef test_two(): pass\n",
+     {"test_one": ("unresolved", 3)}, "1 failed, 1 passed"),
+], ids=["teardown-and-call", "two-teardowns", "call-then-teardown", "teardown-then-call"])
+def test_each_test_is_judged_by_where_its_own_process_ended(tmp_path, monkeypatch, capsys, body, names, totals) -> None:
+    runner = _runner()
+    monkeypatch.setitem(_STREAM_FILES, "test_ends", "RUN = _ran('opened')\n" + body)
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_ends"])
+    code, out = runner.main(), capsys.readouterr().out
+    rows = [row for row in _recoveries(tmp_path) if "after" in row]
+    assert {row["name"].partition("::")[2]: (row["reason"], row["runs"]) for row in rows} == names and len(rows) == len(names), out
+    assert {row.get("retry") for row in rows if row["reason"] == "unresolved"} == {"passed only alone"}
+    assert code == 1 and f"s: {totals}; NOT CLEAN: 2 process(es)" in out, out
+    assert sorted(re.findall(r"^  FAILED test_ends.py::(\w+)$", out, re.M)) == [n for n, (how, _) in names.items() if how == "unresolved"]
+
+
+def test_a_test_whose_teardown_always_ends_the_process_has_one_verdict(tmp_path, monkeypatch, capsys) -> None:
+    runner = _runner()
+    monkeypatch.setitem(_STREAM_FILES, "test_ends", "@pytest.fixture\ndef dies():\n    yield\n    os._exit(137)\ndef test_x(dies): pass\n")
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_ends"])
+    code, out = runner.main(), capsys.readouterr().out
+    row, *deaths = _recoveries(tmp_path)
+    assert code == 1 and "POISON test_ends.py (exit=137, twice alone" in out, out
+    assert (row["reason"], row["retry"], row["runs"]) == ("unresolved", "failed again alone", 3)
+    assert [death["reason"] for death in deaths] == ["died"] * 3 and "run again alone, it failed again" in runner.recovery_line(row)
+
+
+@pytest.mark.parametrize(("code", "ran", "after"), [
+    (124, 5.0, "timed out"), (1, 121.0, "exceeded the per-test limit of 120 s"), (-11, 5.0, "died"), (143, 5.0, "died")])
+def test_a_teardown_ended_from_outside_is_unresolved_too(code, ran, after) -> None:
+    runner, files = _runner(), _fake_files(3)
+    test = f"{runner.name_of(files[1])}::test_x"
+
+    def ends(idx, part):
+        r = _stand_in(runner, idx, part, code=code, done=[runner.name_of(files[0])], running=test, ran=ran)
+        r["results"].calls[test], r["results"].in_teardown = "passed", True
+        return r
+
+    suite = _after(runner, files, ends)
+    row = next(item for item in suite.recoveries if "after" in item)
+    assert (row["name"], row["reason"], row["retry"], row["after"]) == (test, "unresolved", "passed only alone", after)
+    assert suite.failed == [test] and suite.totals() == {"passed": 2, "failed": 1} and not suite.poison
+    # Control: the same end in the test's call is behind us once the call is seen to pass.
+    suite = _after(runner, files, lambda idx, part: _stand_in(runner, idx, part, code=code, done=[], running=test, ran=ran))
+    assert not suite.failed and "passed only alone" in {item["reason"] for item in suite.recoveries}
+
+
+def test_control_a_process_that_ends_after_the_teardown_was_told_owes_no_test(tmp_path, monkeypatch, capsys) -> None:
+    """The first thing pytest does after a test's last report: between tests, and green when the files pass."""
+    runner = _runner()
+    monkeypatch.setitem(_STREAM_FILES, "test_ends", (
+        "class Ends:\n    def pytest_runtest_logfinish(self, nodeid):\n        os._exit(139)\n"
+        "@pytest.fixture\ndef after(request):\n    yield\n    if _ran('teardown') == 1:\n"
+        "        request.config.pluginmanager.register(Ends())\n"
+        "def test_x(after): pass\ndef test_y(): pass\n"))
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_ends"])
+    code, out = runner.main(), capsys.readouterr().out
+    assert code == 0 and "FAILED" not in out and "unresolved" not in out, out
+    death, = _recoveries(tmp_path)
+    assert (death["reason"], death["test"], death["last_file"]) == ("died", None, "test_ends.py")
+    assert "no test was under way" in runner.recovery_line(death)
+
+
+def test_a_test_with_no_call_keeps_the_rule_of_the_call(tmp_path, monkeypatch, capsys) -> None:
+    """What the module shares ends the process in the teardown of a test that
+    is always skipped. No call of it was told, and none ever passes."""
+    runner = _runner()
+    monkeypatch.setitem(_STREAM_FILES, "test_ends", _DIES_ONCE.replace("fixture", "fixture(scope='module', autouse=True)", 1)
+                        + "def test_x(): pass\n@pytest.mark.skip\ndef test_y(): pass\n")
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_ends"])
+    code, out = runner.main(), capsys.readouterr().out
+    row, _ = _recoveries(tmp_path)
+    assert code == 1 and (row["name"], row["reason"]) == ("test_ends.py::test_y", "unresolved") and "retry" not in row, out
+    assert "was not seen to pass when run again" in runner.recovery_line(row)
+
+
+def test_the_record_says_when_a_teardown_is_under_way(tmp_path) -> None:
+    results, path = _runner().fast_test_results, tmp_path / "results.jsonl"
+    started = '{"start": "a.py::t", "limit": 120.0, "at": 1.0}\n'
+    called = '{"call": "a.py::t", "outcome": "passed"}\n'
+    ended = '{"test": "a.py::t", "outcomes": ["passed"], "seconds": 1.5}\n'
+    for lines, busy in ((started, False), (started + called, True), (started + called + ended, False),
+                        (started + called + ended + started, False),  # the same id again: its call has not come
+                        (started + called + started.replace("::t", "::u"), False)):
+        path.write_text('{"collected": {"a.py": 2}}\n' + lines, encoding="ascii")
+        assert results.read_results(path).in_teardown is busy, lines
 
 
 @pytest.mark.parametrize(("name", "test", "error", "totals"), [
@@ -2181,23 +2313,6 @@ def test_a_file_that_died_alone_once_and_then_passed_is_not_the_cause() -> None:
     assert "died alone too" not in runner.recovery_line(first) and alone["process"] == f"{last} alone"
     assert (alone["cause"], alone["alone"]) == (None, {last: "passed"}), "the lone end too says how it came out next"
     assert not suite.failed and not suite.poison
-
-
-def test_a_death_in_a_teardown_says_what_nobody_can_know(tmp_path, monkeypatch, capsys) -> None:
-    """The one known limit: pytest tells of a finalizer that failed when the
-    whole teardown has ended, and this one never did."""
-    runner = _runner()
-    monkeypatch.setitem(_STREAM_FILES, "test_two_finalizers", _DIES_ONCE + (
-        "@pytest.fixture\ndef fails(dies):\n    yield\n    assert _ran('finalizer') > 1, 'inner'\n"
-        "def test_x(fails): pass\n"))
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    _stream_suite(tmp_path, monkeypatch, runner, ["test_two_finalizers"])
-    monkeypatch.setenv("GITHUB_ACTIONS", "true")
-    code, out = runner.main(), capsys.readouterr().out
-    assert code == 0 and "NOT CLEAN: 1 process(es) ended early" in out, out
-    said = "in the test's teardown; had another fixture failed there first, nobody would know"
-    assert re.search(rf"^  chunk 00 died .*{said}", out, re.M) and re.search(rf"^::warning .*{said}", out, re.M), out
-    assert said not in (runner.recovery_line(_recoveries(tmp_path)[0])), "the retry's line is about the retry"
 
 
 def test_a_second_crash_tells_how_every_file_came_out_alone() -> None:

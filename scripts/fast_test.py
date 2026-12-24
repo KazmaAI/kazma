@@ -1137,6 +1137,7 @@ PASSED_ALONE = "passed only alone"
 FAILED_ALONE = "failed again alone"
 UNRESOLVED = "unresolved"
 
+
 def _file_named(name: str | None, files: list[Path]) -> Path | None:
     """The one of *files* that *name* names: by its whole path, or by the end
     of it when only one file ends so (``tests/test_x.py`` is not
@@ -1212,7 +1213,7 @@ class Suite:
     one retry should not meet the load that slowed it.
 
     THE RULE by which an end is behind us (``_describe`` says which kind it
-    is; :meth:`_answered` holds the first, :meth:`_ended` the second):
+    is; :meth:`_answered` holds the first, :meth:`_ended` the others):
 
     1. A test was under way (``death["test"]``). That test must be seen, in a
        later process, to run its call and pass. Skipped, failed as expected,
@@ -1224,6 +1225,18 @@ class Suite:
        itself ends cleanly makes of it: a skip is a skip. The end stays in the
        recoveries, its cause unknown. It fails the run only through a rerun
        that dies again or fails.
+
+    3. The call of the test under way had been reported, so its teardown was
+       under way (``Results.in_teardown``). The test is UNRESOLVED and the run
+       is not green, whatever a later run of it shows (:meth:`_left_open`).
+       pytest tells what the finalizers of a teardown found when all of them
+       have ended: one may have failed before the next ended the process. A
+       teardown that had found nothing looks the same, so it is red as well.
+       The test still runs again, and how that came out is told (``retry``).
+       pytest takes down what a module's or the session's tests share in the
+       teardown of the last test that used it, so an end in there is that
+       test's. That is meant: some test must carry it. A test that has no call
+       (skipped before it, or failed in its setup) is judged by the first rule.
 
     A file is an end's cause (``death["cause"]``) when a test of it was under
     way, or when it dies by itself to the last.
@@ -1255,6 +1268,8 @@ class Suite:
         # with nothing to act on. A tail of it is printed with the POISON list.
         self.poison_diag: dict[str, str] = {}
         self.recoveries: list[dict] = []
+        #: The recovery of each test whose process ended in its teardown.
+        self._open: dict[str, dict] = {}
         self._pool: concurrent.futures.ThreadPoolExecutor | None = None
         self._running: dict[concurrent.futures.Future, Job] = {}
         self._quiet: collections.deque[Job] = collections.deque()
@@ -1292,6 +1307,7 @@ class Suite:
         for f in planned:
             if f not in self.settled:
                 self._poisoned(f, "no result", None, "")
+        self.failure_logs.extend(_as_failures({test: f"E   {recovery_line(row)}"}) for test, row in self._open.items())
 
     def _next(self, chain: collections.deque[Job] | None) -> None:
         """Start a chunk's next process; the one before it has ended."""
@@ -1323,6 +1339,8 @@ class Suite:
             self._settle(r, r["files"])
             return
         death = self._describe(r)
+        if r.get("results") and r["results"].in_teardown:
+            self._left_open(r, death)
         self._show(r, death)
         if job.alone:
             self._died_alone(job, r, death)
@@ -1347,8 +1365,7 @@ class Suite:
         # a test that does not exist always.
         unsaid = (results.failed if needs_recovery(r) else results.missing) if results else ()
         if unsaid:
-            self.failure_logs.append("\n".join(
-                ["=== FAILURES ===", *(f"_____ {test} _____\n{results.failed[test]}" for test in unsaid)]))
+            self.failure_logs.append(_as_failures({test: results.failed[test] for test in unsaid}))
         if not needs_recovery(r) or not unsaid:
             self.failure_logs.append(r["log"])
 
@@ -1364,6 +1381,30 @@ class Suite:
         if test in known:
             phases, others = known[test][0] | phases, known[test][1] & others
         known[test] = phases, others
+
+    def _left_open(self, r: dict, death: dict) -> None:
+        """The process of *r* ended in a test's teardown (:class:`Suite`, rule
+        3): the test is unresolved from here on. One entry holds it, however
+        often that happens and whatever else becomes of the test."""
+        test, file = death["test"], _file_named(death["file"], r["files"])
+        if test in self._open:
+            return
+        failed = self._seen_to_fail(file)
+        self._open[test] = {
+            "name": test, "file": death["file"], "test": test, "reason": UNRESOLVED,
+            "detail": "its process ended in its teardown, so what the teardown found is unknown: find what ended it there",
+            "retry": None, "process": death["process"], "after": _reason(death), "runs": 1, "seconds": death["seconds"],
+            **({"failed": failed} if failed else {})}
+        self.recoveries.insert(-1, self._open[test])  # the end itself stays the last
+        self.failed.append(test)
+        if file:
+            self._failed_as(file, test)
+
+    def _seen_to_fail(self, file: Path | None, *, but: Iterable[str] = ()) -> list[str]:
+        """The tests of *file* that failed in any process, *but* those: not the
+        ones that only count as failed because their teardown was cut off."""
+        assumed = {test for test, row in self._open.items() if test not in row.get("failed", ())}
+        return sorted(set(self._failures.get(file, ())).difference(assumed, but))
 
     def _with_failures(self, file: Path, counts: collections.Counter, results: fast_test_results.Results | None = None,
                        counted: Iterable[str] = ()) -> collections.Counter:
@@ -1425,8 +1466,8 @@ class Suite:
         reached = (results.last_file if results else last_file_reached(r["log"] or "")) or None
         found = _file_named(results.busy_with() if results else reached if over else None, r["files"])
         file = name_of(found) if found else None
-        if test and results.calls.get(test):
-            detail += ", in the test's teardown; had another fixture failed there first, nobody would know"
+        if results and results.in_teardown:
+            detail += ", in the test's teardown"
         death = {"name": test or file or _label(r), "reason": reason, "detail": detail,
                  "file": file, "test": test, "cause": file if test else None, "last_file": reached,
                  "process": _label(r), "exit_code": code,
@@ -1568,9 +1609,11 @@ class Suite:
         has to answer for (:class:`Suite`, rule 1); those still open. The
         *last* process closes them all: what it does not show stays unresolved."""
         file, results = job.files[0], r.get("results")
-        open_ends, closed = [], set()
+        open_ends: list[dict] = []
+        ends: dict[str, list[dict]] = {}  # it may have come in the same test twice: one answer
         for death in job.answers:
-            test = death["test"]
+            ends.setdefault(death["test"], []).append(death)
+        for test, (death, *more) in ends.items():
             if results and results.running == test:
                 continue  # it is what *r* died in: an end of its own
             if test in r["failed"]:
@@ -1580,19 +1623,19 @@ class Suite:
             elif last:
                 reason = UNRESOLVED
             else:
-                open_ends.append(death)
+                open_ends += [death, *more]
                 continue
-            if test in closed:
-                continue  # it came in the same test twice: one answer
-            closed.add(test)
-            before = sorted(set(self._failures.get(file, ())).difference(r["failed"]))
+            shown = {"runs": job.attempt + 1, "seconds": round(r.get("seconds", 0.0), 1)}
+            if test in self._open:
+                self._open[test].update(retry=reason, **shown)
+                continue
+            before = self._seen_to_fail(file, but=r["failed"])
             item = {"name": test, "file": name_of(file), "test": test, "reason": reason, "process": death["process"],
-                    "after": _reason(death), "runs": job.attempt + 1, "seconds": round(r.get("seconds", 0.0), 1),
-                    **({"failed": before} if before else {})}
+                    "after": _reason(death), **shown, **({"failed": before} if before else {})}
             self.recoveries.append(item)
             if reason == UNRESOLVED:
                 self.failed.append(test)
-                self.failure_logs.append(f"=== FAILURES ===\n_____ {test} _____\nE   {recovery_line(item)}")
+                self.failure_logs.append(_as_failures({test: f"E   {recovery_line(item)}"}))
                 self._failed_as(file, test)
         return open_ends
 
@@ -1632,8 +1675,12 @@ class Suite:
         # of the end that led here, if nothing had said so.
         for led_here in job.beside:
             led_here["alone"][name_of(file)], led_here["cause"] = "died", name_of(file)
-        self.recoveries.append({**death, "file": name_of(file), "name": death["test"] or name_of(file),
-                                "reason": FAILED_ALONE, "after": _reason(death), "runs": job.attempt + 1})
+        if death["test"] in self._open:  # it has its entry, and one is enough
+            self._open[death["test"]].update(retry=FAILED_ALONE, runs=job.attempt + 1, seconds=death["seconds"])
+            self.recoveries.append(death)
+        else:
+            self.recoveries.append({**death, "file": name_of(file), "name": death["test"] or name_of(file),
+                                    "reason": FAILED_ALONE, "after": _reason(death), "runs": job.attempt + 1})
         if death["reason"] == OVER_LIMIT:
             # Its one retry is spent, and which test it is is known: a failure
             # like any other, not a file nobody can run.
@@ -1705,24 +1752,44 @@ def _failed_before(item: dict) -> str:
     return f"; {', '.join(tests[:_MOST_NAMED])}{more} had failed before that, and {stays} failed" if tests else ""
 
 
+def _as_failures(errors: dict[str, str]) -> str:
+    """The error of each test, as pytest's summary would tell it (:func:`_failure_digest` reads it)."""
+    return "\n".join(["=== FAILURES ===", *(f"_____ {test} _____\n{error}" for test, error in errors.items())])
+
+
 def recovery_line(item: dict) -> str:
     """One recovery in words."""
     return _what_ran_again(item) + _failed_before(item)
 
 
-#: What is said of a retry, by its reason.
+#: Which of the words below are said of a test whose teardown was cut off.
+_LEFT_OPEN = "left open"
+
+#: What is said of a test that ran again, by its reason. scripts/prepush.py
+#: knows by these words, after a test's name, that the runner has judged it.
 _AFTER_A_RETRY = {
     PASSED_ALONE: "passed only when run again alone",
     FAILED_ALONE: "failed again when run alone",
     UNRESOLVED: "was not seen to pass when run again (skipped, an expected failure, or not run), which clears nothing",
+    _LEFT_OPEN: "lost its process in its teardown, and what the teardown found is unknown",
+}
+
+#: And of how the run alone of such a test came out.
+_CLEARS_NOTHING = {
+    PASSED_ALONE: "run again alone, it passed, which clears nothing",
+    FAILED_ALONE: "run again alone, it failed again",
+    UNRESOLVED: "run again, it was not seen to pass",
+    None: "it did not run again",
 }
 
 
 def _what_ran_again(item: dict) -> str:
     if item["reason"] in _AFTER_A_RETRY:
         when = "again" if "exit_code" in item else "before"
-        return (f"{item['name']} {_AFTER_A_RETRY[item['reason']]} "
-                f"(run {item['runs']}; {when}: {item['after']}, in {item['process']})")
+        said, retry = _AFTER_A_RETRY[item["reason"]], ""
+        if "retry" in item:
+            said, retry = _AFTER_A_RETRY[_LEFT_OPEN], f"{_CLEARS_NOTHING[item['retry']]}; "
+        return f"{item['name']} {said} ({retry}run {item['runs']}; {when}: {item['after']}, in {item['process']})"
     text = f"{item['process']} {_reason(item)} (exit={item['exit_code']}, {item['seconds']:.0f} s): {item['detail']}"
     if item["test"]:
         text += f"; running {item['test']} for {item['test_seconds']:.0f} s"

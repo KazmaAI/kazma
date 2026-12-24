@@ -31,9 +31,10 @@ The lines, one key each beside its details:
 One thing it cannot know. pytest tells of a teardown when the whole of it has
 ended, so when one fixture's finalizer fails and the next one ends the process,
 the failure is told to nobody: no hook is given a finalizer's exception before
-(pytest 9.2, ``FixtureDef.finish``). The test then passes alone and the run is
-green, with the death in the recoveries, whose line says that it came in a
-teardown and what that may hide.
+(pytest 9.2, ``FixtureDef.finish``). What it can know is that a teardown was
+under way (:attr:`Results.in_teardown`): from the test's ``call`` line to its
+``test`` line. The runner calls such a test unresolved, whatever a later run of
+it shows, because a teardown that had found nothing looks the same.
 
 It also holds a file to the tests chosen from it (:data:`SELECT_OPTION`).
 pytest is given the file, not the ids: one id it cannot find ends its run
@@ -210,6 +211,10 @@ class Results:
     running: str | None = None
     limit: float | None = None
     started_at: float = 0.0
+    #: Whether the call of that test had been reported: what was left of it is
+    #: its teardown. A test that was skipped before its call, or failed in its
+    #: setup, has no call, and this stays false through its teardown.
+    in_teardown: bool = False
     #: The last file whose collection started, and the last with a finished test.
     collecting: str | None = None
     last_file: str | None = None
@@ -278,13 +283,15 @@ def read_results(path: Path) -> Results | None:
             results.collected = entry["collected"]
         elif "start" in entry:
             results.running, results.limit, results.started_at = entry["start"], entry["limit"], entry["at"]
+            results.in_teardown = False
         elif "failed" in entry:
             results.has_failed(entry["failed"], entry["outcome"], entry["error"], entry.get("when", "call"))
         elif "call" in entry:
             results.calls[entry["call"]] = entry["outcome"]
+            results.in_teardown = entry["call"] == results.running
         else:
             name = file_of(entry["test"])
-            results.running = None
+            results.running, results.in_teardown = None, False
             results.last_file = name
             results.finished_tests[name] += 1
             results.seconds[name] = results.seconds.get(name, 0.0) + entry["seconds"]
