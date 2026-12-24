@@ -13,9 +13,9 @@
 - The handoff runs the mandatory files, changed tests, path rules' tests, Ruff, bandit and the README checks (`MANDATORY` in `scripts/prepush.py`).
 - Of other test files it runs only the functions that read the checkout, a register or a changed file. CI runs those files whole (`scripts/gate_scan.py`).
 - Add a new register to `REGISTERS`, with a planted test (`scripts/gate_scan.py`, `tests/test_gate_scan.py`).
-- Budget 1.5 CI minutes for the other near tests. Inspect `.pytest-tmp/prepush/report.json` and report every failure.
+- Budget 1.5 CI minutes for the other near tests. Inspect `.pytest-tmp/prepush/report.json`. Report every failure and each changed test it calls not checked (`unchecked` in `scripts/prepush.py`).
 - `--quick` is the edit loop: near tests, short files' rule checks and Ruff. It clears no push and promises no time under load (`scripts/prepush.py`).
-- Git's pre-push hook (0.5 s, 3 s under full load) refuses every branch of a push whose commit has no passing handoff in any worktree (`verify_push` in `scripts/prepush.py`).
+- Git's pre-push hook (0.5-3 s) refuses a commit without a passing handoff, or whose files failed a part no worktree has passed since (`verify_push`, `unanswered` in `scripts/prepush.py`).
 - Add one `changelog.d/<slug>.md` fragment per change and never stage generated metrics. Refresh weekly, or when the owner asks, through one refresh PR (`scripts/refresh_repository.py`).
 - One submitter per PR. Collect failures with `python scripts/ci_delivery.py review NUMBER`. After two failed repairs stop for independent diagnosis and split separable changes.
 - Respect .kazma/fast_test.json CPU schedule (--cores 0 selects all). Serialize handoffs, Linux, full suites, all browsers and budgets above five minutes. `--quick` runs beside them (`scripts/prepush.py`).
@@ -32,7 +32,7 @@
 - Linux uses only desktop-linux, never kazma-engine. Run `pr_plan` units, or --whole for the full suite (`scripts/prepush.py`).
 - Use --only browser for nearby files and --all-browsers for all. Reproduce one failed part via --only (`scripts/prepush.py`).
 - Run `python scripts/fast_test.py` locally without --chunks or xdist. Bound parallelism, isolate workers, kill timed-out trees and report unmeasured files (`tests/test_fast_test_runner.py`).
-- The runner retries once, reports it, and never clears a failure. A TOTALS line with `NOT CLEAN:` names what recovered: report it, green or not (`scripts/fast_test.py`).
+- The runner retries once. A retry that skipped or ran nothing clears no failure. Report what `NOT CLEAN:` on the TOTALS line names, green or not (`scripts/fast_test.py`).
 - Partition Tests into twelve shards with four chunks each and Playwright smoke into eight. Assign by committed durations or path hash. Browser files are found, never listed (`tests/test_ci_shards.py`).
-- Keep aggregate check names and fail on skipped, cancelled or failed shards. Upload timings (`tests/test_ci_shards.py`).
+- Keep aggregate check names and upload timings. Fail on a skipped, cancelled or failed shard, and on a named run that passed nothing (`tests/test_ci_shards.py`, `tests/test_fast_test_runner.py`).
 - The weekly refresh renews the durations table, as does `python scripts/refresh_repository.py --durations [RUN_ID]`. A gate fails above 10% unmeasured unit files (`tests/test_fast_test_runner.py`).
