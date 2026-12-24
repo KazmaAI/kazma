@@ -19,6 +19,8 @@
 - Two crashes in two tests of one file are each answered. One was judged for both.
 - A process that ended with no test under way owes no test. The files it had not
   finished run again, and a skip there is a skip.
+- A long line of `=` in a test's output is read once when the failures are
+  looked for, not once for each `=`.
 - A test name the console cannot encode no longer ends the run before its report.
   Nor does one that no UTF-8 file can hold end it before the job's summary, and
   a line break in a name starts no line of its own.

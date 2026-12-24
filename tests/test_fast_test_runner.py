@@ -825,6 +825,53 @@ def test_the_digest_names_the_test_a_leaked_thread_came_after() -> None:
     assert not re.search(r"=+\s*(FAILURES|ERRORS)\s*=+", log)
 
 
+#: What a test may print that a pattern could read again and again, *n* times something.
+_LONG_OUTPUT = {
+    "one line of =": lambda n: "=" * n,
+    "= and spaces": lambda n: "=" * n + " " * n,
+    "spaces after =": lambda n: "= " * n,
+    "lines of =": lambda n: "==\n" * n,
+    "a banner cut off": lambda n: "= FAILURES " + "=" * n + "x",
+    "after the failures": lambda n: "=== FAILURES ===\n" + "=" * n,
+    "after the failures, nearly their end": lambda n: "=== FAILURES ===\n" + "= slowest " * n,
+    "after the failures, a tally's digits": lambda n: "=== FAILURES ===\n= " + "1" * n,
+    "after the failures, a tally with no end": lambda n: "=== FAILURES ===\n" + "= 1 failed\n" * n,
+    "in a failure, lines of _": lambda n: "=== FAILURES ===\n" + "__ a " + "_" * n + " _",
+    "in a failure, words of _": lambda n: "=== FAILURES ===\n" + "__ a" + " __" * n + "x",
+    "in a failure, one line of -": lambda n: "=== FAILURES ===\n__ a __\n" + "-" * n,
+    "in a failure, its errors": lambda n: "=== FAILURES ===\n__ a __\n" + "E   x\n" * n,
+    "after the threads": lambda n: "=== threads left running ===\n" + "=" * n,
+}
+
+
+@pytest.mark.parametrize("text", _LONG_OUTPUT)
+def test_the_digest_reads_a_long_output_once(monkeypatch, text) -> None:
+    """By the engine's steps, never by a clock. The runner's own patterns are
+    counted because it stands among the test modules while it lasts."""
+    from tests._growth import stays_linear
+
+    runner = _runner()
+    monkeypatch.setitem(sys.modules, "tests_fast_test_mod", runner)
+    assert stays_linear(runner._failure_digest, _LONG_OUTPUT[text], 100)
+
+
+@pytest.mark.parametrize("old", [r"=+\s*FAILURES\s*=+", r"=+\s*ERRORS\s*=+", r"=+\s*threads left running\s*=+\n"])
+def test_control_the_banners_as_they_were_looked_for_read_a_line_of_equals_over_and_over(old) -> None:
+    from tests._growth import grows_faster_than_linear
+
+    assert grows_faster_than_linear(re.compile(old).search, _LONG_OUTPUT["one line of ="], 100)
+
+
+def test_a_banner_is_a_line_of_its_own() -> None:
+    runner = _runner()
+    said = "said x === FAILURES === y\n"
+    assert runner._failure_digest(said) == "" and "E   real" in runner._failure_digest(
+        said + "=== ERRORS ===\n_____ a _____\nE   real\n=== 1 error in 0.1s ===\n")
+    both = "=== ERRORS ===\n__ a __\nE   first\n=== FAILURES ===\n__ b __\nE   second\n=== threads left running ===\nERROR c\n=== 1 failed in 1s ==="
+    digest = runner._failure_digest(both)
+    assert [digest.count(word) for word in ("first", "second", "ERROR c", "1 failed")] == [1, 1, 1, 0]
+
+
 # ── Quiet hours (2026-11-17) ─────────────────────────────────────────────
 # The owner: "My pc is whining because of the test suite". A schedule kept
 # beside the checkout holds a run to fewer cores at the hours it names; every

@@ -978,6 +978,10 @@ def _shortened(text: str, limit: int) -> str:
     return f"{head.rsplit(chr(10), 1)[0]}\n  ... {len(text) - limit} characters left out ...\n{tail.split(chr(10), 1)[-1]}"
 
 
+#: The line that begins a part of pytest's output. Looked for at a line's start
+#: only: tried at each "=" of a long line, it read the rest of that line each time.
+_BANNER_RE = {title: re.compile(rf"^=+ {title} =+$", re.M) for title in ("FAILURES", "ERRORS", "threads left running")}
+
 #: pytest's own banners: a test may print lines of "=" itself.
 _NEXT_SECTION_RE = re.compile(
     r"^=+ (?:short test summary info|warnings summary|FAILURES|ERRORS|PASSES|slowest[^=]*|threads left running"
@@ -1028,7 +1032,7 @@ def _failure_digest(log: str, limit: int = _DIGEST_LIMIT) -> str:
     """
     sections: list[str] = []
     for name in ("FAILURES", "ERRORS"):
-        m = re.search(rf"=+\s*{name}\s*=+", log)
+        m = _BANNER_RE[name].search(log)
         if m is None:
             continue
         rest = log[m.start():]
@@ -1038,9 +1042,9 @@ def _failure_digest(log: str, limit: int = _DIGEST_LIMIT) -> str:
     # The root conftest's report of a non-daemon thread left running names the
     # test it first appeared after; the failing-test list keeps only its id
     # (2026-11-14: two leaked threads, and no way to tell from which test).
-    m = re.search(r"=+\s*threads left running\s*=+\n", log)
+    m = _BANNER_RE["threads left running"].search(log)
     if m is not None:
-        rest = log[m.end():]
+        rest = log[m.end() + 1:]
         m2 = re.search(r"^=+ ", rest, flags=re.M)
         sections.append("threads left running:\n" + (rest[: m2.start()] if m2 else rest)[:limit])
     joined = "\n".join(sections).strip()
