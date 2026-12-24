@@ -52,6 +52,10 @@ DECLARED: dict[str, str] = {
         "writes the archive into a file _private_zip made empty and restricted "
         "first (owner_only.py, loaded by path: the script is standard library only)"
     ),
+    "scripts/prepush.py::run_browser.one": (
+        "appends a browser run's output to that run's own log; the name=value it "
+        "builds is a pytest option (the file for the tests' results), no env line"
+    ),
     "scripts/restore_kazma.py::main": (
         "renames the old data folder aside; it never extracts the archive's .env"
     ),

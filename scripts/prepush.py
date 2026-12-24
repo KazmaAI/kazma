@@ -2186,14 +2186,13 @@ def _ask_one(names: list[str], settings: Settings) -> tuple[dict[str, Collected]
     if settings.env is not None:
         env = {**{key: value for key, value in env.items() if not key.startswith("KAZMA_")}, **dict(settings.env), "CI": "true"}
     with tempfile.TemporaryDirectory(prefix="kazma-collect-", ignore_cleanup_errors=True) as folder:
-        out = Path(folder) / "marks.json"
         args = fast_test.pytest_args([REPO / name for name in names], Path(folder), COLLECT_TIMEOUT)
-        ended, tree = fast_test._start([sys.executable, "-P", str(Path(__file__).with_name("collect_marks.py")), str(out), settings.system,
+        ended, tree = fast_test._start([sys.executable, "-P", str(Path(__file__).with_name("collect_marks.py")), settings.system,
                                         *args, "-m", settings.marker, f"--rootdir={REPO}", f"--basetemp={Path(folder) / 't'}"],
                                        {**env, **wt_pytest.temp_vars(Path(folder))})
-        why = "pytest ended without an answer while collecting"
+        why, answer = "pytest ended without an answer while collecting", ""
         try:
-            ended.communicate(timeout=COLLECT_TIMEOUT)
+            answer, _ = ended.communicate(timeout=COLLECT_TIMEOUT)
         except subprocess.TimeoutExpired:
             tree.kill()
             with contextlib.suppress(subprocess.TimeoutExpired):
@@ -2202,8 +2201,8 @@ def _ask_one(names: list[str], settings: Settings) -> tuple[dict[str, Collected]
         finally:
             tree.close()
         try:
-            said = json.loads(out.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            said = json.loads(answer)
+        except ValueError:
             return {}, dict.fromkeys(names, why)
     found: dict[str, Collected] = {name: {} for name in names}
     for test, marks in said["tests"].items():
@@ -2613,9 +2612,10 @@ def fetched_from(remote: str, address: str | None) -> str:
 
 
 def without_secret(address: str) -> str:
-    """An address as it may be printed: no name and no password in it."""
+    """An address as it may be printed: nothing before its last ``@``, where a
+    name, a password (with a slash in it, too) or a token stands, and no query."""
     scheme, sep, rest = address.partition("://")
-    return f"{scheme}://{rest.partition('/')[0].rpartition('@')[2]}{''.join(rest.partition('/')[1:])}" if sep else address
+    return f"{scheme}://{rest.partition('?')[0].rpartition('@')[2]}" if sep else address
 
 
 def hook_remote(base: str = HOOK_BASE) -> str:

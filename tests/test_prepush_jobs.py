@@ -184,6 +184,15 @@ def test_a_long_list_of_changed_files_is_asked_in_parts(monkeypatch):
     assert prepush.ask_pytest([]) == ({}, {}) and not asked  # no changed test, no pytest
 
 
+def test_what_a_test_module_prints_is_no_part_of_the_answer(monkeypatch, tmp_path):
+    """The child gives its answer on its standard output, and names no file for it."""
+    name, last = "tests/test_loud.py", '{"tests": {}, "broken": {}, "skipped": {}}'
+    report = _plan_of(monkeypatch, tmp_path, {name: (
+        f"import atexit, os, subprocess, sys\nprint({last!r}, flush=True)\nos.write(1, b'{last}')\nsys.__stdout__.write({last!r})\n"
+        f"subprocess.run([sys.executable, '-c', 'print(1)'])\natexit.register(print, {last!r})\ndef test_a(): pass\n")})
+    assert report["changed_tests"] == {name: "Tests"}
+
+
 def test_the_cheap_reading_of_a_file_agrees_with_pytest_over_this_repository():
     """An unchanged file's slow tests are read from its text. Asked for every file whose text shows the mark."""
     import ci_shards
@@ -660,7 +669,9 @@ def test_a_file_nobody_knows_a_job_for_is_never_promised_to_tests(monkeypatch, t
     part.ran_nothing = {absent: "1 skipped, 0 deselected"}
     for as_tests in (False, True):  # it stays unknown, and is refused by neither part
         failed, said = prepush.unchecked(part, report, as_tests=as_tests)
-        assert not failed and said == [f"{absent}: pytest finds no test in it; nothing here shows that any CI job runs it"]
+        assert not failed and said == [
+            f"{absent}: pytest skips all of it as it is imported: could not import 'no_such_module_here': No module named 'no_such_module_here'; "
+            "nothing here shows that any CI job runs it"]
 
 
 def test_what_ran_nothing_is_read_from_the_runner_or_is_unknown(tmp_path):

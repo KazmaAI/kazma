@@ -1,6 +1,6 @@
 """What pytest collects of some test files, and the marks each test then has.
 
-    python -P scripts/collect_marks.py OUT SYSTEM PYTEST_ARGS...
+    python -P scripts/collect_marks.py SYSTEM PYTEST_ARGS...
 
 ``scripts/prepush.py`` starts it with the environment a CI job gives its tests,
 to say which of the changed tests that job runs. Marks are read from pytest's
@@ -24,7 +24,8 @@ in the repository its names come from. One that asks for the system beside
 something else, or for a skip that hangs on something else, is ``unsure``.
 A ``skipif`` about the machine or a setting alone is left to the run.
 
-OUT gets JSON: ``tests`` maps each pytest id to its ``marks``, whether the marker
+Its standard output is JSON and nothing else: what pytest, a test module or a
+process of theirs prints goes to its error stream. ``tests`` maps each pytest id to its ``marks``, whether the marker
 expression ``left_out`` the test, and ``unsure``; ``broken`` maps a file that could not
 be collected to why, and ``skipped`` one that pytest skips whole as it is imported.
 """
@@ -561,12 +562,16 @@ class Marks:
 
 
 def main(argv: list[str]) -> int:
-    out, system, *args = argv
+    system, *args = argv
+    # A stream of its own for the answer, from before anything is imported: fd 1 is the error stream from here on.
+    answer = os.dup(1)
+    os.dup2(2, 1)
     marks = Marks(system)
     code = pytest.main(["--collect-only", "-q", "-p", "no:cacheprovider", *args], plugins=[marks])
     if code == pytest.ExitCode.INTERNAL_ERROR:
         return int(code)  # what it had found by then is no answer
-    Path(out).write_text(json.dumps({"tests": marks.tests, "broken": marks.broken, "skipped": marks.skipped}), encoding="utf-8")
+    with os.fdopen(answer, "w", encoding="ascii") as out:
+        json.dump({"tests": marks.tests, "broken": marks.broken, "skipped": marks.skipped}, out)
     return int(code)
 
 

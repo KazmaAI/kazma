@@ -25,6 +25,16 @@ from tests._prepush import (
 )
 
 
+def test_an_address_is_shown_without_what_signs_in_with_it():
+    for address, shown in {
+        "https://alice:demo-pw@git.example.org/team/x.git": "https://git.example.org/team/x.git",
+        "https://demo-token@git.example.org/x?token=demo": "https://git.example.org/x",
+        "https://bob:p@ss/demo@git.example.org/x": "https://git.example.org/x",
+        "ssh://git@github.com/team/x": "ssh://github.com/team/x", "git@github.com:team/x.git": "git@github.com:team/x.git",
+        "C:/repos/x.git": "C:/repos/x.git"}.items():
+        assert prepush.without_secret(address) == shown
+
+
 def test_a_push_needs_a_passing_report_of_that_very_commit(pushed, capsys):
     git, repo, report = pushed
     commit = git("rev-parse", "HEAD")
