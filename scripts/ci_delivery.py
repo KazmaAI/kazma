@@ -154,9 +154,9 @@ _STOPPED = re.compile(r'was canceled because "[^"\n]{1,200}" failed')
 def passed_on(job: dict, unsuccessful: list[str]) -> bool:
     """Whether *job* is a summary that ended as one does when a job it reads
     did not succeed: ``failure``, in that step and no other. Any other end
-    is its own."""
+    is its own, and so is one whose failed step GitHub does not show."""
     own = [step for step in job.get("steps") or [] if broke(step["conclusion"])]
-    return (job["conclusion"] == "failure"
+    return (job["conclusion"] == "failure" and bool(own)
             and any(name.startswith(DERIVED.get(job["name"], ())) for name in unsuccessful)
             and all(step["conclusion"] == "failure" and PASSES_ON.search(step["name"]) for step in own))
 

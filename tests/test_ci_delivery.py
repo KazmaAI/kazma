@@ -413,11 +413,20 @@ LOST = "The hosted runner lost communication with the server. Anything in your w
 STOPPED = 'The strategy configuration was canceled because "tests._4" failed'
 
 
+GATE = "Every shard passed, or the plan needs none (GATE)"
+#: The steps of a summary that is red because of a job it reads, as GitHub lists them.
+PASSING_ON = [{"name": "Set up job", "conclusion": "success"},
+              {"name": GATE, "conclusion": "failure"},
+              {"name": "Complete job", "conclusion": "success"}]
+
+
 def advice(monkeypatch, capsys, *ended, run="failure", steps=None):
-    """What ``review`` says of a run whose jobs ended so: (name, conclusion, GitHub's lines)."""
+    """What ``review`` says of a run whose jobs ended so: (name, conclusion, GitHub's lines).
+    *steps* has a job's steps, or how each ended. A summary not in it failed in its gate step."""
     start, end = "2026-01-01T00:00:00Z", "2026-01-01T00:01:00Z"
     rows = [dict(id=n, name=name, conclusion=conclusion, started_at=start, completed_at=end, html_url="url",
-                 steps=[{"name": "Run tests", "conclusion": end} for end in (steps or {}).get(name, ())])
+                 steps=[step if isinstance(step, dict) else {"name": "Run tests", "conclusion": step}
+                        for step in (steps or {}).get(name, PASSING_ON if name in delivery.DERIVED else ())])
             for n, (name, conclusion, *_) in enumerate(ended, 1)]
     said = {n: [{"message": line} for line in lines] for n, (_, _, *lines) in enumerate(ended, 1)}
     head = dict(id=20, head_sha="a", conclusion=run, created_at=start, updated_at=end, run_attempt=1)
@@ -507,11 +516,8 @@ def test_a_run_cancelled_after_a_step_had_failed_counts_as_a_failed_commit(monke
         assert delivery.failed_heads(delivery.with_attempts(runs)) == (["a"] if red else []), ends
 
 
-GATE = "Every shard passed, or the plan needs none (GATE)"
-
-
 @pytest.mark.parametrize("end,step,passed_on", [
-    ("failure", (GATE, "failure"), True), ("failure", None, True),
+    ("failure", (GATE, "failure"), True), ("failure", None, False), ("failure", (GATE, "success"), False),
     ("failure", ("Set up job", "failure"), False), ("failure", (GATE, "timed_out"), False),
     ("startup_failure", None, False), ("new word", None, False), ("timed_out", None, False),
     ("action_required", None, False), ("neutral", None, False),
@@ -523,6 +529,27 @@ def test_a_summary_that_ended_in_a_way_of_its_own_is_not_explained_by_what_it_re
     outside, unexplained = delivery.explain([lost, summary], lambda job: [LOST] if job is lost else [STOPPED])
     assert list(outside) == ["Tests, shard 4"]
     assert unexplained == ([] if passed_on else ["Tests"])
+
+
+@pytest.mark.parametrize("steps", [
+    [], PASSING_ON[:1], [{"name": "Set up job", "conclusion": "failure"}],
+    [PASSING_ON[0], {**PASSING_ON[1], "conclusion": None}],
+    [{"name": "Set up job", "conclusion": "failure"}, PASSING_ON[1]]],
+    ids=["no steps", "no failed step", "another step failed", "the gate step has no end", "another step failed too"])
+def test_a_summary_with_no_proof_that_it_passed_a_failure_on_is_not_excused(monkeypatch, capsys, steps):
+    said = advice(monkeypatch, capsys, RUNNER_LOST, ("Tests", "failure"), steps={"Tests": steps})
+    assert said["unexplained"] == ["Tests"] and said["action"] == "repair"
+    # GitHub may also leave the steps out, and the issue about main asks the same question.
+    row = ended("Tests", "failure", 21, steps=steps)
+    for summary in (row, *([] if steps else [{**row, "steps": None}])):
+        assert not delivery.passed_on(summary, [SHARD4])
+        assert [job["name"] for job in delivery.standing([ci_run(ended(SHARD4, "failure", 12, 21), summary)])[1]] == [
+            "Tests", SHARD4]
+    # Control: the same job with the failed gate step. And that step proves nothing when all it reads passed.
+    said = advice(monkeypatch, capsys, RUNNER_LOST, ("Tests", "failure"), steps={"Tests": PASSING_ON})
+    assert said["unexplained"] == [] and said["action"] == RERUN
+    said = advice(monkeypatch, capsys, ("Playwright, shard 1", "failure", LOST), ("Tests", "failure"))
+    assert said["unexplained"] == ["Tests"] and said["action"] == "repair"
 
 
 def test_each_summary_fails_for_others_in_one_step_and_that_step_is_known():

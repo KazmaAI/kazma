@@ -62,8 +62,9 @@ The report separates these things a red or green name hides:
 - `infrastructure` names jobs that failed because the checkout could not reach
   GitHub or the runner was lost. The report allows one rerun of the failed jobs
   only when `unexplained` is empty: every other job that did not succeed is a
-  summary of these, or a matrix job stopped because of one with no failed step
-  of its own. Report that rerun in the PR.
+  summary whose only failed step is the one that reads these, or a matrix job
+  stopped because of one with no failed step of its own. A summary without a
+  recorded failed step is unexplained. Report that rerun in the PR.
 - `ran_again` has one row for each file a unit shard had to run again, with every
   attempt as the runner recorded it. A green shard listed here was not clean:
   report the test, even when CI passed. `unresolved` means the test a process died
