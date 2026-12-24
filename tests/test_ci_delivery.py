@@ -619,6 +619,7 @@ class Main:
 
     def __init__(self, path, published):
         self.path, self.published, self.issue, self.runs = path, published, None, {}
+        self.queue = answers()  # what GitHub says of the queue's runs of this commit
 
     def github(self, cmd, input=None, timeout=0, cwd=None):
         path = cmd[-1].removeprefix("repos/{owner}/{repo}/")
@@ -632,6 +633,9 @@ class Main:
             return json.dumps({"object": {"sha": SHA}})
         if path.startswith("issues?"):
             return json.dumps([self.issue] if self.issue else [])
+        if path.startswith("actions/workflows/"):
+            assert path == f"actions/workflows/ci.yml/runs?head_sha={SHA}&event=merge_group&per_page=100"
+            return json.dumps(self.queue(path))
         rows = self.runs[path.split("/jobs")[0]]
         if rows is None:
             raise delivery.subprocess.CalledProcessError(1, "gh")
@@ -654,7 +658,7 @@ class Main:
                 for n, (key, conclusion) in enumerate(ended.items(), 1)]
         self.runs[f"actions/runs/{number}/attempts/{attempt}"] = rows
         green = all(row["conclusion"] in ("success", "skipped") for row in rows)
-        return dict(id=number, run_attempt=int(attempt), head_sha=SHA, html_url=f"https://x.test/{number}",
+        return dict(id=number, event=event, run_attempt=int(attempt), head_sha=SHA, html_url=f"https://x.test/{number}",
                     conclusion="success" if green else "failure", updated_at="2026-12-24T09:00:00Z")
 
     def told(self, run):
@@ -662,10 +666,17 @@ class Main:
         self.path.write_text(json.dumps({"workflow_run": run}), encoding="utf-8")
         with pytest.MonkeyPatch.context() as patch:
             patch.setenv("GITHUB_EVENT_PATH", str(self.path))
+            patch.setenv("GITHUB_REPOSITORY", "KazmaAI/kazma")
             patch.setattr(delivery, "api", ASK)
             patch.setattr(delivery.subprocess, "check_output", self.github)
             assert delivery.report() == 0
         return self.issue and self.issue["state"]
+
+
+    def queued(self, at, *failed, **changes):
+        """The merge queue ran everything on this commit, run 9, and GitHub lists it so."""
+        run = self.ran("merge_group", at, *failed, number=9)
+        self.queue = answers(queue_run(id=9, conclusion=run["conclusion"]) | changes)
 
 
 @pytest.fixture
@@ -675,6 +686,7 @@ def on_main(tmp_path, published):
 
 def test_a_push_that_repeats_no_deep_job_does_not_close_the_issue(on_main):
     """Queue green, nightly red, the push reusing the queue's result, a full rerun green."""
+    on_main.queued(0)
     assert on_main.told(on_main.ran("schedule", 10, "postgres")) == "open"
     said = on_main.issue["body"]
     reused = on_main.ran("push", 30, number=2, queue=True)
@@ -684,7 +696,49 @@ def test_a_push_that_repeats_no_deep_job_does_not_close_the_issue(on_main):
     assert "Postgres" in on_main.issue["body"] and "https://x.test/2" in on_main.issue["body"]
 
 
+def test_a_fix_that_came_through_the_queue_closes_it(on_main):
+    """The push repeats no deep job, and the queue ran them all on this very commit after the failure."""
+    assert on_main.told(on_main.ran("schedule", 10, "postgres")) == "open"
+    on_main.queued(21)
+    push = on_main.ran("push", 40, number=2, queue=True)
+    assert on_main.told(push) == "closed"
+    assert "actions/runs/9)" in on_main.issue["body"].splitlines()[1]  # the run that shows it is the one named
+    # A failure after the queue's tests is newer than they are, however often the push is told.
+    assert on_main.told(on_main.ran("schedule", 45, "postgres", number=3)) == "open"
+    assert on_main.told(push) == "open"
+
+
+@pytest.mark.parametrize("change", [
+    {"head_sha": "b" * 40}, {"repository": {"full_name": "someone/kazma"}}, {"event": "pull_request"},
+    {"head_repository": {"full_name": "someone/kazma"}}, {"path": ".github/workflows/other.yml"},
+    {"conclusion": "failure"}, {"status": "in_progress", "conclusion": None}])
+def test_only_the_queues_own_run_of_this_commit_counts(on_main, change):
+    on_main.told(on_main.ran("schedule", 10, "postgres"))
+    on_main.queued(30, **change)
+    push = on_main.ran("push", 45, number=2, queue=True)
+    assert on_main.told(push) == "open"
+    on_main.queued(30)
+    good = on_main.queue
+    for doubt in (answers(), answers(queue_run(id=9), queue_run(id=10)), _raises(OSError("no gh")), lambda path: {}):
+        on_main.queue = doubt
+        assert on_main.told(push) == "open"
+    on_main.queue = good  # control: the same run, as it should be
+    assert on_main.told(push) == "closed"
+
+
+def test_a_queue_run_whose_jobs_cannot_be_read_or_were_not_all_run_leaves_it_open(on_main):
+    on_main.told(on_main.ran("schedule", 10, "postgres"))
+    on_main.queued(30)
+    push = on_main.ran("push", 45, number=2, queue=True)
+    rows = on_main.runs["actions/runs/9/attempts/1"]
+    on_main.runs["actions/runs/9/attempts/1"] = [{**rows[0], "conclusion": "skipped"}, *rows[1:]]
+    assert on_main.told(push) == "open"
+    on_main.runs["actions/runs/9/attempts/1"] = None
+    assert on_main.told(push) == "open"
+
+
 def test_even_a_failure_outside_the_deep_jobs_waits_for_a_run_that_ran_them(on_main):
+    on_main.queued(0)
     on_main.told(on_main.ran("push", 10, "security", queue=True))
     assert on_main.told(on_main.ran("push", 30, number=2, queue=True)) == "open"
     assert on_main.told(on_main.ran("schedule", 45, number=3)) == "closed"

@@ -181,7 +181,11 @@ history. Report what failed there.
 Each push to main replaces the previous push run. A separate nightly run at
 01:17 UTC always runs the full suite. Fix a failing main immediately.
 The reporting workflow maintains a single issue with the failing commit,
-jobs and run link and closes it on recovery.
+jobs and run links (`python scripts/ci_delivery.py report`). A run closes it
+when all its jobs ran and passed, and each job the issue names started after
+that failure ended. A push that repeated no deep job is judged by the queue's
+run of its commit. If those tests ran before the failure, the issue stays open
+until the nightly run, or *Re-run all jobs* on the push run.
 
 ## 2. The ruleset
 

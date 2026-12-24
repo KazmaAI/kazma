@@ -358,7 +358,8 @@ def main_issue(run: dict, jobs: list[dict], issue: dict | None) -> tuple[str, st
 
     A run closes it only when all its jobs ran and passed: one with a job
     skipped (the merge queue had tested the commit, ``ci_shards.deep_jobs``)
-    is green and shows nothing new. And each job the issue names must have
+    is green and shows nothing new; the queue's run is then judged in its
+    place (:func:`tested_by_queue`). And each job the issue names must have
     started after that failure ended. The jobs' own times decide, since a
     notification can arrive late or twice, and a rerun of the failed jobs
     keeps the times of those it did not run again."""
@@ -395,6 +396,24 @@ def main_issue(run: dict, jobs: list[dict], issue: dict | None) -> tuple[str, st
     return "open", f"{where} failed. Please fix main immediately.\n\n{rows(still)}"
 
 
+def tested_by_queue(push: dict) -> tuple[dict, list[dict]] | None:
+    """The merge queue's run of the commit *push* brought to main, and its
+    jobs. Looked up again here: nothing the push run says of itself is taken.
+    None when in doubt."""
+    repository = os.environ.get("GITHUB_REPOSITORY", "")
+    # "1": whether the push may leave jobs out is not asked here, only what the queue ran.
+    found, why = queue_evidence(push["event"], "1", push["head_sha"], repository)
+    try:
+        if found:
+            link = f"https://github.com/{repository}/actions/runs/{found['id']}"
+            return ({**push, "html_url": link},
+                    pages(f"actions/runs/{found['id']}/attempts/{found['attempt']}/jobs", "jobs"))
+    except UNKNOWN as exc:
+        why = f"the queue run's jobs could not be read ({type(exc).__name__})"
+    print(f"No merge queue run to judge instead: {why}")
+    return None
+
+
 def report() -> int:
     """Bring the issue in line with the finished run of main that red-main.yml was started by."""
     run = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))["workflow_run"]
@@ -417,6 +436,9 @@ def report() -> int:
             raise
         jobs = []  # a failure is reported even when its jobs cannot be read
     change = main_issue(run, jobs, issue)
+    if run["conclusion"] == "success" and issue and issue["state"] == "open" and change is None:
+        queue = tested_by_queue(run)
+        change = main_issue(*queue, issue) if queue else None
     if change is None:
         print("The issue stays as it is: this run shows nothing newer about main")
         return 0
