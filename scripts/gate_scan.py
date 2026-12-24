@@ -102,7 +102,7 @@ _COMPUTED = re.compile(r"/\s*[fF][\"']")
 _IMPORTED = re.compile(r"^[ \t]*(?:from[ \t]+\S+[ \t]+import[ \t]+(?:\([^)]*\)|[^\n]+)|import[ \t]+[^\n]+)", re.M)
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 #: A Python file as a text has it that loads or starts it by its path: the end of a string.
-_PYTHON_FILE = re.compile(r"""(?<![\w.-])(\w+)\.py["']""")
+_PYTHON_FILE = re.compile(r"""(?<![\w.-])(\w{1,200})\.py["']""")
 #: An import inside a function, whose module a fixture may hand on by another name.
 _IMPORTS_ONE = re.compile(r"\bimport[ \t]+(\w+)")
 #: A Python file by a computed name: ``_load("page")`` with ``f"{name}.py"``.
