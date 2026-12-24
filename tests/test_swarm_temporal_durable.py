@@ -285,11 +285,20 @@ async def _deadline_record(tmp_path: Path, *, durable_on: bool, monkeypatch) -> 
     engine, store = _engine(tmp_path, "w")
     engine.get_worker("w").dispatch = _blocking_writer()
     task = SwarmTask(prompt="p", workers=["w"], timeout=1.0)
+    limits: list[tuple[float, asyncio.Timeout]] = []
+    timeout = asyncio.timeout
+
+    def noted(delay: float | None) -> asyncio.Timeout:
+        limits.append((delay, timeout(delay)))
+        return limits[-1][1]
+
     try:
-        t0 = time.monotonic()
-        result = await asyncio.wait_for(engine.dispatch(task), 30)
+        with monkeypatch.context() as patch:
+            patch.setattr(asyncio, "timeout", noted)
+            # Ends a run that hangs: the engine's watchdog and Temporal's limits all come after 30 s.
+            result = await asyncio.wait_for(engine.dispatch(task), 30)
         row = _row(store, task.id)
-        row["seconds"] = time.monotonic() - t0
+        row["ran out"] = [delay for delay, limit in limits if limit.expired()]
         row["told"] = result.status
         return row
     finally:
@@ -303,8 +312,8 @@ async def test_a_worker_past_its_deadline_ends_as_in_process(temporal, tmp_path,
         assert row["told"] == "timeout" and row["status"] == TaskStatus.TIMEOUT, row
         assert row["interrupted_by"] == "deadline" and row["execution_outcome"] == "unknown", row
         assert row["invoked_tools"] == ["file_write"], row
-        # wall-clock: the engine's own deadline is 1 s, ten times over; the worker would run for an hour
-        assert row["seconds"] < 10, row
+        # Every limit that ran out is the engine's own, of the second the task asks; the work then stopped at once.
+        assert set(row["ran out"]) == {1.0} and "did not stop" not in row["error"], row
     assert durable_row["error"] == in_process["error"]
     assert durable_row["task_metadata"]["durable"] == "temporal"
 
