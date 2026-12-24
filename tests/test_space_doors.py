@@ -306,6 +306,45 @@ def _called() -> set[str]:
     return others - _CHEAP - {"sys.setprofile"}
 
 
+class _Kept(dict):
+    """What the counter keeps, noting each time all of it is read. A copy
+    (``dict(kept)``, ``{**kept}``, ``sorted(kept)``) is one read."""
+
+    reads: list[str]
+
+    def __iter__(self) -> Iterator[Any]:
+        self.reads.append("iter")
+        return super().__iter__()
+
+    def keys(self) -> Any:
+        self.reads.append("keys")
+        return super().keys()
+
+    def values(self) -> Any:
+        self.reads.append("values")
+        return super().values()
+
+    def items(self) -> Any:
+        self.reads.append("items")
+        return super().items()
+
+    def copy(self) -> Any:
+        self.reads.append("copy")
+        return super().copy()
+
+
+def _whole_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """How often one checkout reads all of what is kept: a new caller's, and one counted before."""
+    reads: list[str] = []
+    for name in ("_entries", "_codes"):
+        kept = _Kept(getattr(space_doors, name))
+        kept.reads = reads
+        monkeypatch.setattr(space_doors, name, kept)
+    for _ in range(2):
+        space_doors.checkout("shared")
+    return reads
+
+
 def _cost(frames: int = 0) -> int:
     """The bytecodes one checkout runs, *frames* deeper in the stack than here."""
     if frames:
@@ -331,19 +370,62 @@ def _cost(frames: int = 0) -> int:
 
 def test_a_checkout_costs_a_fixed_number_of_steps(monkeypatch: pytest.MonkeyPatch) -> None:
     """The counter is on every live checkout: the steps it takes are bounded,
-    however deep the caller's stack is and however much it has counted. With
-    the test below this is what the old bound (50 microseconds) guarded. The
-    microseconds themselves are a benchmark's to say."""
+    however deep the caller's stack is. With the tests below (however many
+    entries are kept, and nothing called that can take long) this is what the
+    old bound, 50 microseconds, guarded. The microseconds themselves are a
+    benchmark's to say."""
     with bind_scope("family", "layla"):
         bound = _cost(200)
     unbound = _unbound(lambda: _cost(200))  # no door: it walks for the callers
     assert max(bound, unbound) < 100 * space_doors._MAX_WALK, (bound, unbound)
-    for n in range(1000):
-        space_doors._entries[("shared", "space", "scope", "", (f"a::{n}",))] = space_doors._Entry(1, 0.0, 0.0)
     assert _unbound(lambda: _cost(400)) == unbound
     # Control: a walk with no end costs what the stack holds.
     monkeypatch.setattr(space_doors, "_MAX_WALK", 10_000)
     assert _unbound(lambda: _cost(400)) > 2 * unbound
+
+
+def _keep(count: int) -> None:
+    space_doors.reset()
+    for n in range(count):
+        space_doors._entries[("shared", "space", "scope", "", (f"a::{n}",))] = space_doors._Entry(1, 0.0, 0.0)
+
+
+def _at_two_sizes() -> tuple[int, int]:
+    costs = []
+    for count in (10, 1000):
+        _keep(count)
+        costs.append(_unbound(_cost))
+    return costs[0], costs[1]
+
+
+def test_a_checkout_costs_the_same_however_many_entries_are_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    few, many = _at_two_sizes()
+    assert few == many
+    assert _unbound(lambda: _whole_reads(monkeypatch)) == []
+
+
+def test_control_a_loop_over_the_entries_is_seen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One that calls nothing: the bytecodes count it."""
+    real = space_doors._callers
+
+    def walks(depth: int) -> tuple[str, ...]:
+        for _entry in space_doors._entries:
+            pass
+        return real(depth)
+
+    monkeypatch.setattr(space_doors, "_callers", walks)
+    few, many = _at_two_sizes()
+    assert many - few >= 990
+
+
+@pytest.mark.parametrize("copy", [dict, list, set, tuple, lambda kept: {**kept}, lambda kept: [*kept],
+                                  lambda kept: kept.copy(), lambda kept: max(kept.values(), key=id)])
+def test_control_a_copy_of_the_entries_is_seen(monkeypatch: pytest.MonkeyPatch, copy: Any) -> None:
+    """One bytecode and no call the profiler sees, at any size: the kept dict itself says it."""
+    real = space_doors._callers
+    monkeypatch.setattr(space_doors, "_callers", lambda depth: (copy(space_doors._entries), real(depth))[1])
+    _keep(10)
+    assert _unbound(lambda: _whole_reads(monkeypatch))
 
 
 def test_a_checkout_calls_nothing_that_can_take_long() -> None:
