@@ -464,11 +464,33 @@ def says(job: dict, together: list[dict], messages: Callable[[dict], list[str]])
     return "" if passed_on(job, stopped) else job["conclusion"]
 
 
+def counted_jobs(run: dict) -> list[dict]:
+    """The jobs of *run* of all its attempts, as they count.
+
+    A run that GitHub could not start ends as ``startup_failure`` and leaves
+    its jobs queued for good (this repository's run 32985894008): those failed.
+    When it has no such job the run itself is the one that failed, under its
+    own name, and a later run answers that when it succeeded and left no job
+    out. Any other end of a run says nothing here: its jobs tell it, and one
+    may have failed only over a job that somebody cancelled."""
+    jobs = run["jobs"]
+    whole = {"name": run["name"], "html_url": run["html_url"], "run_attempt": run["run_attempt"],
+             "started_at": run["run_started_at"], "steps": []}
+    if (run["status"], run["conclusion"]) == ("completed", "startup_failure"):
+        failed = {"conclusion": "failed: the run never started", "html_url": run["html_url"]}
+        shown = any(job["conclusion"] is None and job["run_attempt"] == run["run_attempt"] for job in jobs)
+        return [{**job, **failed} if job["conclusion"] is None else job for job in jobs] + (
+            [] if shown else [{**whole, **failed}])
+    if (run["status"], run["conclusion"]) == ("completed", "success") and all(
+            job["conclusion"] != "skipped" for job in jobs if job["run_attempt"] == run["run_attempt"]):
+        return [*jobs, {**whole, "conclusion": "success"}]
+    return jobs
+
+
 def standing(runs: list[dict], messages: Callable[[dict], list[str]]) -> tuple[str, list[dict], list[str]]:
     """What the runs of one commit say of it: ``red``, ``green`` or
     ``untested``, with the jobs that failed (how is in ``says``) and the names
-    of those with no result yet. Each run has its ``status`` and the ``jobs``
-    of all attempts.
+    of those with no result yet. Each run is as :func:`runs_of` gives it.
 
     A job is as its newest execution that says something ended
     (:func:`says`), by when the job started. Late and
@@ -483,12 +505,16 @@ def standing(runs: list[dict], messages: Callable[[dict], list[str]]) -> tuple[s
     shards answers for that, because GitHub has listed all of them by then. A
     run under way may show some, so neither one shard nor the highest number
     seen tells how many there are, and GitHub's answer does not hold the plan.
-    Where two runs cut a matrix differently, every shard either names counts."""
+    Where two runs cut a matrix differently, every shard either names counts.
+
+    A summary is no evidence of its own. One that only ever passed on what
+    another job did stands for the jobs it reads, and those are judged here
+    themselves: it is never named as untested. One that failed by itself is red."""
     executions: dict[str, list[tuple[dict, list[dict]]]] = {}
     finished: set[str] = set()
     for run in runs:
         attempts: dict[int, list[dict]] = {}
-        for job in run["jobs"]:
+        for job in counted_jobs(run):
             attempts.setdefault(job["run_attempt"], []).append(job)
             if run["status"] == "completed":
                 finished.add(job["name"])
@@ -506,7 +532,7 @@ def standing(runs: list[dict], messages: Callable[[dict], list[str]]) -> tuple[s
                 break
     red = [newest[name] for name in sorted(newest) if newest[name]["says"] != "success"]
     shards = [name for name in finished if "${{" not in name]
-    waiting = sorted(name for name in executions.keys() - newest.keys() if not (
+    waiting = sorted(name for name in executions.keys() - newest.keys() - DERIVED.keys() if not (
         "${{" in name and any(shard.startswith(name.partition("${{")[0]) for shard in shards)))
     return "red" if red else "green" if finished and not waiting else "untested", red, waiting
 
@@ -532,7 +558,6 @@ def main_issue(head: str, runs: list[dict], issue: dict | None, before: tuple[st
         text = f"`{head}` is the head of main, and the newest run of every job passed there."
     elif state == "red":
         text = f"`{head}` is the head of main, and the newest run of these jobs did not pass there. Please fix main immediately.\n\n{rows(red)}"
-        waiting = [name for name in waiting if name not in DERIVED]  # red through the jobs named above
     else:
         text = f"`{head}` is the head of main, and it is not fully tested yet."
     if waiting:
@@ -560,9 +585,24 @@ def runs_of(sha: str, repository: str) -> list[dict]:
             continue
         if (run["head_sha"], run["path"], run["repository"]["full_name"], run["head_repository"]["full_name"]) == (
                 sha, WORKFLOW, repository, repository):
-            runs.append({"id": run["id"], "status": run["status"],
+            kept = ("id", "name", "status", "conclusion", "run_attempt", "run_started_at", "html_url")
+            runs.append({**{key: run[key] for key in kept},
                          "jobs": pages(f"actions/runs/{int(run['id'])}/jobs?filter=all", "jobs")})
     return runs
+
+
+def shows_the_end_of(finished: dict, runs: list[dict]) -> bool:
+    """Whether *runs* hold the end of the run that has just finished. GitHub's
+    lists can be behind the event that told us, and no other event comes for
+    that run. A higher attempt is a rerun that has begun since."""
+    run = next((run for run in runs if run["id"] == finished["id"]), None)
+    if not run or run["run_attempt"] < finished["run_attempt"]:
+        return False
+    if run["run_attempt"] > finished["run_attempt"]:
+        return True
+    return run["status"] == "completed" and run["conclusion"] is not None and (
+        run["conclusion"] == "startup_failure"  # its jobs never end
+        or all(job["conclusion"] is not None for job in run["jobs"] if job["run_attempt"] == run["run_attempt"]))
 
 
 def known_issue() -> dict | None:
@@ -593,8 +633,8 @@ def report() -> int:
         issue, head = known_issue(), main_head()
         runs, before = runs_of(head, repository), None
         if finished["head_sha"] == head:
-            if finished["id"] not in [run["id"] for run in runs]:
-                raise ValueError("the run that has just finished is not in the list")
+            if not shows_the_end_of(finished, runs):
+                raise ValueError("the run that has just finished is not in the list, or not finished there")
         elif issue and issue["state"] == "open" and all(run["status"] != "completed" for run in runs):
             before = (finished["head_sha"], runs_of(finished["head_sha"], repository))
         change = main_issue(head, runs, issue, before, messages)

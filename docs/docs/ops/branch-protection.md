@@ -196,18 +196,23 @@ issue in line with GitHub's runs (`python scripts/ci_delivery.py report`):
 - GitHub also calls a job `cancelled` that ran past its `timeout-minutes`. The
   annotation on the job tells the two apart. Such a job failed, and the issue
   says "ran past its time limit".
+- A run that GitHub could not start (`startup_failure`) failed, although its jobs
+  stay queued. The issue names them, or the run when it lists none, with "the run
+  never started". A newer run of the same jobs answers it.
 - The issue is open while a job did not pass in its newest run, and names those
   jobs. It closes when every job of the plan has passed on that commit. That
   means every shard of a matrix, as a finished run lists them. A run still
-  under way gives only the jobs that have ended.
+  under way gives only the jobs that have ended. A summary such as `Tests` that
+  was red only over other jobs stands for the jobs it reads.
 - A job with no result yet keeps an open issue open and opens no closed one.
   *Re-run all jobs* on the push run tests everything.
 - When main has moved on, the new commit counts once a run of it has finished.
   Until then the issue says so and still names the older commit's failures.
 - Main's newest commit is read again just before the issue is written. If it
   changed, the answer is worked out again for the new one, three times at most.
-- If GitHub's answer cannot be read, or main keeps moving, nothing changes. The
-  run's summary says why.
+- If GitHub's answer cannot be read, does not show the end of the finished run
+  yet, or main keeps moving, nothing changes. The report tries once more after a
+  minute, and the run's summary says why.
 
 Write notes in a comment, or in the issue below the marked line, where they are
 kept. Nothing written in the issue changes the answer.
