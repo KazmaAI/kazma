@@ -1761,6 +1761,16 @@ def test_a_browser_file_that_fails_alone_fails_and_one_that_does_not_is_named(mo
     part.log = tmp_path / "browser.log"
     prepush.run_browser(part, ["tests/e2e/test_fails.py"], 2)
     assert not part.ok and "planted" in part.failures and "passed alone" not in part.note
+    # Run again it skips, beside a test that passes: nobody saw it pass.
+    (suite / "seen").unlink()
+    (suite / "test_once.py").write_text((suite / "test_once.py").read_text(encoding="utf-8").replace(
+        "    assert not first\n", "    assert not first\ndef test_other():\n    pass\n").replace(
+        "    first = not m.exists()\n", "    first = not m.exists()\n    if not first:\n        __import__('pytest').skip('gone')\n"),
+        encoding="utf-8")
+    part = prepush.Part("browser")
+    part.log = tmp_path / "browser.log"
+    prepush.run_browser(part, ["tests/e2e/test_once.py"], 2)
+    assert not part.ok and "passed alone" not in part.note, part.note
 
 
 def test_a_long_browser_file_runs_as_several_processes_every_test_once(monkeypatch, tmp_path):
@@ -1791,45 +1801,120 @@ def test_a_long_browser_file_runs_as_several_processes_every_test_once(monkeypat
 _RED = "x\n[fast-test] TOTALS in 9s: 2 failed, 3 passed\n\n[fast-test] 2 failing tests:\n  FAILED tests/test_a.py::test_x[one two]\n  FAILED tests/test_b.py::test_y\n"
 
 
-def _judged(near, alone_code, alone_output):
+def _results(folder: Path, outcomes: dict[str, list[str]], *, name: str = "alone") -> list:
+    """What a process of fast_test.py left of a run of the tests in *outcomes*."""
+    lines = [{"collected": {}}]
+    for test, how in outcomes.items():
+        lines += [{"start": test, "limit": 120.0, "at": 1.0},
+                  *({"failed": test, "outcome": "failed", "error": "E   assert"} for word in how if word == "failed"),
+                  {"test": test, "outcomes": [word for word in how if word != "failed"], "seconds": 0.1}]
+    folder.mkdir(exist_ok=True)
+    (folder / f"{name}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="ascii")
+    return prepush.finished_runs(folder.glob("*.jsonl"))
+
+
+_X, _Y = "tests/test_a.py::test_x[one two]", "tests/test_b.py::test_y"
+
+
+def _judged(near, runs):
     part = prepush.Part("linux")
     asked: list[list[str]] = []
 
     def alone(ids):
         asked.append(ids)
-        return alone_code, alone_output
+        return runs
 
     prepush.judge(part, 1, _RED, near, alone)
     assert asked == [["tests/test_a.py::test_x", "tests/test_b.py::test_y"]]
     return part
 
 
-def test_a_test_that_fails_alone_too_failed():
-    part = _judged([], 1, "FAILED tests/test_b.py::test_y - assert\n1 failed, 1 passed in 1s\n")
-    assert not part.ok and "failing tests" in part.failures and "passed alone: tests/test_a.py::test_x" in part.note
+def test_a_test_that_fails_alone_too_failed(tmp_path):
+    part = _judged([], _results(tmp_path, {_X: ["passed"], _Y: ["failed"]}))
+    assert not part.ok and "failing tests" in part.failures and part.note.endswith(f"passed alone: {_X}")
 
 
-def test_a_retry_cannot_clear_the_original_failure_even_far_from_the_change():
-    far = _judged(["tests/test_other.py"], 0, "2 passed in 1s\n")
-    assert not far.ok and "passed alone: tests/test_a.py::test_x, tests/test_b.py::test_y" in far.note
-    near = _judged(["tests/test_a.py"], 0, "2 passed in 1s\n")
+def test_a_retry_cannot_clear_the_original_failure_even_far_from_the_change(tmp_path):
+    runs = _results(tmp_path, {_X: ["passed"], _Y: ["passed"]})
+    far = _judged(["tests/test_other.py"], runs)
+    assert not far.ok and f"passed alone: {_X}, {_Y}" in far.note
+    near = _judged(["tests/test_a.py"], runs)
     assert not near.ok and "possible race" in near.failures
 
 
-def test_control_a_rerun_that_says_nothing_changes_nothing():
+def test_only_a_test_seen_to_run_and_pass_alone_is_said_to_have(tmp_path):
+    """The second run ended with 0 when it skipped the test, and that was read as a pass."""
+    for number, (how, passed) in enumerate({
+            ("skipped",): False, ("passed", "failed"): False, (): False, ("xfailed",): True, ("passed",): True}.items()):
+        # Another case of the same function passes each time: it speaks for itself alone.
+        runs = _results(tmp_path / str(number), {_X: list(how), "tests/test_a.py::test_x[other]": ["passed"]})
+        part = _judged([], runs)
+        assert not part.ok and (f"passed alone: {_X}" in part.note) is passed, how
+        assert "test_y" not in part.note, "a test that did not run passed nothing"
+
+
+def test_control_a_rerun_that_says_nothing_changes_nothing(tmp_path):
     for bad in ("--override-ini=x::test_x", "@args::test_y"):
         part = prepush.Part("tests")
         prepush.judge(part, 1, _RED + f"  FAILED {bad}\n", [], lambda ids: pytest.fail("unsafe retry"))
         assert not part.ok
-    for code, output in ((2, ""), (124, ""), (1, "no summary"), (4, "ERROR: not found")):
-        part = _judged([], code, output)
+    (tmp_path / "cut.jsonl").write_text('{"coll\n{"collected": {}}\n', encoding="ascii")
+    for runs in ([], prepush.finished_runs(tmp_path.glob("*.jsonl"))):
+        part = _judged([], runs)
         assert not part.ok and "passed alone" not in part.note
+    # It failed in one process of the second run, whatever another says.
+    folder = tmp_path / "two"
+    _results(folder, {_X: ["failed"]}, name="1")
+    part = _judged([], _results(folder, {_X: ["passed"]}, name="2"))
+    assert not part.ok and "passed alone" not in part.note
     part = prepush.Part("linux")
-    prepush.judge(part, 1, _RED + "[fast-test] POISON files\n  POISON tests/test_c.py\n", [], lambda ids: (0, ""))
+    prepush.judge(part, 1, _RED + "[fast-test] POISON files\n  POISON tests/test_c.py\n", [], lambda ids: [])
     assert not part.ok  # a file that crashed has no test to run again
     part = prepush.Part("linux")
     prepush.judge(part, 0, "[fast-test] TOTALS in 1s: 3 passed\n", [], None)
     assert part.ok and part.failures == ""
+
+
+@pytest.mark.parametrize(("second", "passed"), [("pytest.skip('gone')", False), ("pass", True)])
+def test_the_second_run_here_is_the_runners_own_and_a_skip_in_it_passes_nothing(monkeypatch, tmp_path, second, passed):
+    """Real processes: fast_test.py runs a file that fails, and what failed runs again alone."""
+    name = "tests/test_once.py"
+    for file in ("pyproject.toml", *(f"scripts/{n}" for n in (
+            "fast_test.py", "fast_test_results.py", "ci_shards.py", "wt_pytest.py", "ci_test_durations.json"))):
+        (tmp_path / file).parent.mkdir(exist_ok=True)
+        (tmp_path / file).write_bytes((REPO / file).read_bytes())
+    (tmp_path / "tests").mkdir()
+    (tmp_path / name).write_text(
+        "import pathlib\nimport pytest\ndef test_o():\n    m = pathlib.Path(__file__).with_name('seen')\n"
+        f"    if m.exists():\n        {second}\n    else:\n        m.touch()\n        assert 'planted' == ''\n", encoding="utf-8")
+    monkeypatch.setattr(prepush, "REPO", tmp_path)
+    monkeypatch.setattr(prepush, "LOG_DIR", tmp_path / "logs")
+    prepush.LOG_DIR.mkdir()
+    part = prepush.Part("tests")
+    prepush.run_tests(part, [name], 1)
+    assert not part.ok and "planted" in part.failures
+    assert (f"passed alone: {name}::test_o" in part.note) is passed, part.note
+
+
+def test_the_second_run_in_the_container_is_read_from_what_its_runner_wrote(monkeypatch, tmp_path):
+    seen: list[tuple[list[str], float]] = []
+    outcome = {"how": "skipped"}
+
+    def logged(cmd, log, **kw):
+        seen.append((list(cmd), 0.0))
+        return (1, _RED) if "scripts/fast_test.py" in cmd else (0, "")
+
+    def run(cmd, **kw):
+        lines = [{"test": test, "outcomes": [outcome["how"]], "seconds": 0.1} for test in (_X, _Y)]
+        told = "".join(json.dumps(line) + "\n" for line in lines) if "cat " in cmd[-1] else ""
+        return subprocess.CompletedProcess(cmd, 0, told.encode(), b"")
+
+    for how in ("skipped", "passed"):
+        outcome["how"] = how
+        part = _linux_part(monkeypatch, tmp_path, prepush.Quiet.unheld(32), logged, run)
+        assert not part.ok and (f"passed alone: {_X}, {_Y}" in part.note) is (how == "passed"), part.note
+    first, again = [cmd for cmd, _ in seen if "scripts/fast_test.py" in cmd][:2]
+    assert "--results-dir" not in first and _flag(again, "--results-dir") and _flag(again, "--chunks") == "1"
 
 
 # ── a program Windows refuses (2026-11-26) ───────────────────────────────
@@ -2005,21 +2090,26 @@ def _logged(seen: list[tuple[list[str], float]]):
     return run
 
 
-def _linux_run(monkeypatch, tmp_path, quiet) -> tuple[list[str], list[str], float]:
-    """run_linux's ``docker run``, its suite command and the suite's budget;
-    Docker, the snapshot and every process stubbed."""
-    seen: list[tuple[list[str], float]] = []
+def _linux_part(monkeypatch, tmp_path, quiet, logged, run=None) -> prepush.Part:
+    """run_linux; Docker and the snapshot stubbed, and every process: *logged* and *run* answer."""
     monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
     monkeypatch.setattr(prepush, "docker_context", lambda: "desktop-linux")
     monkeypatch.setattr(prepush, "ensure_image", lambda context, log: "kazma-prepush:test")
     monkeypatch.setattr(prepush, "docker_route", lambda context: (lambda args: ["docker", *args]))
     monkeypatch.setattr(prepush, "snapshot_bundle", lambda folder: (folder / "repo.bundle", "refs/prepush/1"))
     monkeypatch.setattr(prepush, "send_file", lambda *args: "")
-    monkeypatch.setattr(prepush, "run_logged", _logged(seen))
-    monkeypatch.setattr(prepush.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, b"", b""))
+    monkeypatch.setattr(prepush, "run_logged", logged)
+    monkeypatch.setattr(prepush.subprocess, "run", run or (lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, b"", b"")))
     part = prepush.Part("linux")
     part.log = tmp_path / "linux.log"
     prepush.run_linux(part, ["tests/test_a.py"], 4, quiet=quiet)
+    return part
+
+
+def _linux_run(monkeypatch, tmp_path, quiet) -> tuple[list[str], list[str], float]:
+    """run_linux's ``docker run``, its suite command and the suite's budget."""
+    seen: list[tuple[list[str], float]] = []
+    part = _linux_part(monkeypatch, tmp_path, quiet, _logged(seen))
     assert part.ok, part.failures
     run = next(cmd for cmd, _ in seen if cmd[1] == "run")
     suite, budget = next((cmd, t) for cmd, t in seen if "scripts/fast_test.py" in cmd)
