@@ -16,6 +16,10 @@
 - A process the runner itself ends, because the whole process is out of its time,
   judges no test it met, in its teardown either: the test runs again and has to
   pass whole. `test-recoveries.json` says what ended each process (`ended_by`).
+- A process whose record of results is damaged no longer ends the whole run with
+  a traceback. What the record held before the damage stands, the rest runs
+  again, and nothing after it counts as passed. The report shows the line that is
+  not the runner's, and the file is kept as `damaged-*.jsonl` beside the report.
 - The totals keep each phase that failed in any attempt. A test whose call
   failed first and whose teardown failed on the retry counts as both. One whose
   call passed and whose teardown failed is 1 passed and 1 error, as pytest says,

@@ -38,6 +38,13 @@ under way (:attr:`Results.in_teardown`): from the test's ``call`` line, or the
 ``setup`` line of one that has no call, to its ``test`` line. The runner calls such a test unresolved, whatever a later run of
 it shows, because a teardown that had found nothing looks the same.
 
+The file is the runner's evidence, and it was found damaged once: a line in the
+middle that was no line of this plugin's, with nothing left to say whose
+(2026-12-24). So the plugin knows how long its file is. When the file has another
+length, somebody else wrote to it or cut it, and a ``foreign`` line says between
+which two of its own lines that was, and both lengths. The reader takes nothing
+from the first line on that is not the plugin's (:attr:`Results.damage`).
+
 It also holds a file to the tests chosen from it (:data:`SELECT_OPTION`).
 pytest is given the file, not the ids: one id it cannot find ends its run
 before the first test, every other file's with it, and thousands of ids do
@@ -48,6 +55,7 @@ through the environment: a pytest that a test starts inherits neither.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import time
@@ -67,7 +75,7 @@ SELECT_OPTION = "--fast-test-select"
 _ERROR_LIMIT = 4000
 
 # A test may replace these; what is written between tests must not follow it.
-_write, _now, _dumps = os.write, time.time, json.dumps
+_write, _now, _dumps, _fstat = os.write, time.time, json.dumps, os.fstat
 
 
 def file_of(nodeid: str) -> str:
@@ -95,6 +103,9 @@ class ResultStream:
 
     def __init__(self) -> None:
         self._fd: int | None = None
+        #: How long the file is by what was written here, and the last line, in short.
+        self._size: int | None = None
+        self._last = ""
         self._phases: dict[str, dict] = {}
         #: The ids chosen, per file that does not run whole.
         self._chosen: dict[str, list[str]] = {}
@@ -103,8 +114,19 @@ class ResultStream:
 
     def _line(self, **fields: object) -> None:
         # One unbuffered write: it is in the file whatever ends the process next.
-        if self._fd is not None:
-            _write(self._fd, (_dumps(fields) + "\n").encode("ascii"))
+        if self._fd is None:
+            return
+        size, said = _fstat(self._fd).st_size, " ".join(map(str, next(iter(fields.items()))))[:300]
+        if self._size not in (None, size):
+            found = {"foreign": {"after": self._last, "before": said, "length": size, "expected": self._size}}
+            size += self._put(b"\n" + (_dumps(found) + "\n").encode("ascii"))
+        self._size, self._last = size + self._put((_dumps(fields) + "\n").encode("ascii")), said
+
+    def _put(self, data: bytes) -> int:
+        left = data
+        while left:
+            left = left[_write(self._fd, left):]
+        return len(data)
 
     def pytest_addoption(self, parser: pytest.Parser) -> None:
         parser.addoption(OPTION, default=None, metavar="FILE", help="write each test's outcome to FILE as it ends")
@@ -116,6 +138,7 @@ class ResultStream:
         if path:
             flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0)
             self._fd = os.open(path, flags, 0o600)
+            self._size = _fstat(self._fd).st_size
         chosen = config.getoption(SELECT_OPTION)
         if chosen:
             self._chosen = json.loads(Path(chosen).read_text(encoding="utf-8"))
@@ -222,6 +245,10 @@ class Results:
     #: The last file whose collection started, and the last with a finished test.
     collecting: str | None = None
     last_file: str | None = None
+    #: The first line that is not the plugin's, as evidence: the file's name, the
+    #: line's number, that line and its two neighbours, and what the plugin
+    #: noticed of it (``seen``). Everything here is from before that line.
+    damage: dict | None = None
 
     def count(self, name: str, outcome: str, number: int = 1) -> None:
         self.outcomes.setdefault(name, Counter())[outcome] += number
@@ -252,55 +279,84 @@ class Results:
         return self.collecting if self.collected is None else None
 
 
+#: How much of a line that is not the plugin's is kept as evidence.
+_EVIDENCE_BYTES = 200
+
+
 def read_results(path: Path) -> Results | None:
-    """What *path* holds; ``None`` when the process never wrote to it."""
+    """What *path* holds; ``None`` when the process never wrote to it. A last
+    line that was cut off is no damage: the process ended inside its write.
+    Any other line that is not the plugin's is, and the record ends before it."""
     try:
-        lines = path.read_text(encoding="ascii").splitlines()
+        raw = path.read_bytes()
     except FileNotFoundError:
         return None
-    if not lines:
+    if not raw:
         return None
+    lines = raw.split(b"\n")
     results = Results()
     for number, line in enumerate(lines, 1):
+        last = number == len(lines)
+        if last and not line:
+            break
         try:
-            entry = json.loads(line)
-        except ValueError:
-            if number == len(lines):
-                break  # the machine stopped inside the last write
-            raise
-        if "collecting" in entry:
-            results.collecting = entry["collecting"]
-        elif "gathered" in entry:
-            results.collecting = None
-        elif "broken" in entry:
-            results.has_failed(entry["broken"], "error", entry["error"], "collect")
-        elif "left_out" in entry:
-            results.count(file_of(entry["left_out"]), "skipped")
-        elif "deselected" in entry:
-            for name, number_left in entry["deselected"].items():
-                results.count(name, "deselected", number_left)
-        elif "missing" in entry:
-            results.missing.append(entry["missing"])
-            results.has_failed(entry["missing"], "error", "E   pytest collects no such test: renamed, or removed?",
-                               "collect")
-        elif "collected" in entry:
-            results.collected = entry["collected"]
-        elif "start" in entry:
-            results.running, results.limit, results.started_at = entry["start"], entry["limit"], entry["at"]
-            results.in_teardown = False
-        elif "failed" in entry:
-            results.has_failed(entry["failed"], entry["outcome"], entry["error"], entry.get("when", "call"))
-        elif "setup" in entry:
-            results.in_teardown = entry["setup"] == results.running
-        elif "call" in entry:
-            results.calls[entry["call"]] = entry["outcome"]
-            results.in_teardown = entry["call"] == results.running
-        else:
-            name = file_of(entry["test"])
-            results.running, results.in_teardown = None, False
-            results.last_file = name
-            results.finished_tests[name] += 1
-            results.seconds[name] = results.seconds.get(name, 0.0) + entry["seconds"]
-            for outcome in entry["outcomes"]:
-                results.came_out(entry["test"], outcome)
+            _take(results, json.loads(line.decode("ascii")))
+        except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
+            if last and line[:2] in (b"{", b'{"'):
+                break
+            results.damage = _damage(path.name, lines, number)
+            break
     return results
+
+
+def _damage(name: str, lines: list[bytes], number: int) -> dict:
+    """The evidence of line *number* (from 1), which the plugin did not write."""
+    def shown(at: int) -> str | None:
+        return repr(lines[at - 1][:_EVIDENCE_BYTES]) if 0 < at <= len(lines) else None
+
+    seen = None
+    for line in lines[number - 1:]:
+        if line.startswith(b'{"foreign"'):
+            with contextlib.suppress(ValueError, LookupError, TypeError):
+                seen = json.loads(line)["foreign"]
+                break
+    return {"file": name, "line": number, "before": shown(number - 1), "bad": shown(number), "after": shown(number + 1),
+            "seen": seen}
+
+
+def _take(results: Results, entry: dict) -> None:
+    """One line of the plugin's into *results*; raises for what is not one."""
+    if "collecting" in entry:
+        results.collecting = entry["collecting"]
+    elif "gathered" in entry:
+        results.collecting = None
+    elif "broken" in entry:
+        results.has_failed(entry["broken"], "error", entry["error"], "collect")
+    elif "left_out" in entry:
+        results.count(file_of(entry["left_out"]), "skipped")
+    elif "deselected" in entry:
+        for name, number_left in entry["deselected"].items():
+            results.count(name, "deselected", number_left)
+    elif "missing" in entry:
+        results.missing.append(entry["missing"])
+        results.has_failed(entry["missing"], "error", "E   pytest collects no such test: renamed, or removed?", "collect")
+    elif "collected" in entry:
+        results.collected = dict(entry["collected"])
+    elif "start" in entry:
+        results.running, results.limit, results.started_at = entry["start"], entry["limit"], entry["at"]
+        results.in_teardown = False
+    elif "failed" in entry:
+        results.has_failed(entry["failed"], entry["outcome"], entry["error"], entry.get("when", "call"))
+    elif "setup" in entry:
+        results.in_teardown = entry["setup"] == results.running
+    elif "call" in entry:
+        results.calls[entry["call"]] = entry["outcome"]
+        results.in_teardown = entry["call"] == results.running
+    else:
+        name, outcomes = file_of(entry["test"]), list(entry["outcomes"])
+        results.seconds[name] = results.seconds.get(name, 0.0) + entry["seconds"]
+        results.running, results.in_teardown = None, False
+        results.last_file = name
+        results.finished_tests[name] += 1
+        for outcome in outcomes:
+            results.came_out(entry["test"], outcome)

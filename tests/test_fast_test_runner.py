@@ -2183,9 +2183,142 @@ def test_a_line_cut_off_by_the_end_is_left_out(tmp_path) -> None:
     read = results.read_results(path)
     assert read.running == "a.py::t" and not read.finished("a.py") and read.finished("not_collected.py")
     path.write_text('{"broken\n' + whole, encoding="ascii")
-    with pytest.raises(ValueError):  # damage anywhere else is not read past
-        results.read_results(path)
+    damaged = results.read_results(path)  # damage anywhere else is not read past
+    assert damaged.damage["line"] == 1 and damaged.collected is None and damaged.running is None
     assert results.read_results(tmp_path / "none") is None
+
+
+#: What was found in the middle of a record, or could be: nothing says yet what it was (2026-12-24).
+_JUNK = {"an empty line": b"\n", "NUL bytes": b"\0" * 300 + b"\n", "NUL bytes and no line's end": b"\0" * 7,
+         "text": "a log line \u0643 of somebody's\r\n".encode(), "JSON that is no line": b"[1]\n", "a line that is not known": b'{"x": 1}\n',
+         "a line cut short": b'{"start": "test_ends.py::te', "deep JSON": b"[" * 100_000 + b"\n"}
+
+
+@pytest.mark.parametrize("junk", _JUNK)
+def test_a_record_is_read_up_to_its_damage(tmp_path, junk) -> None:
+    import json
+
+    results, path = _runner().fast_test_results, tmp_path / "results.jsonl"
+    before = b'{"collected": {"a.py": 2}}\n{"start": "a.py::t", "limit": 120.0, "at": 1.0}\n{"call": "a.py::t", "outcome": "passed"}\n'
+    after = b'{"test": "a.py::t", "outcomes": ["passed"], "seconds": 1.5}\n'
+    path.write_bytes(before + _JUNK[junk] + after)
+    read = results.read_results(path)
+    assert read.damage["line"] == 4 and read.damage["file"] == "results.jsonl" and read.damage["seen"] is None
+    assert read.damage["before"].startswith("b'{\"call\"") and max(len(read.damage[k] or "") for k in ("before", "bad", "after")) <= 803
+    assert read.running == "a.py::t" and read.calls == {"a.py::t": "passed"} and not read.outcomes and not read.finished("a.py")
+    json.dumps(read.damage)
+    # At the very end: somebody else's text is damage too, our own line cut off is not.
+    path.write_bytes(before + after + _JUNK[junk])
+    read = results.read_results(path)
+    assert bool(read.damage) is (junk != "a line cut short") and read.outcomes == {"a.py": {"passed": 1}}
+    # Control: as it was read, each ended the run with a traceback.
+    if junk not in ("JSON that is no line", "a line that is not known"):
+        with pytest.raises((ValueError, RecursionError)):
+            json.loads((before + _JUNK[junk] + after).split(b"\n")[3].decode("ascii"))
+
+
+#: A file whose first run damages its own process's record, as somebody else would: through the file's path.
+_DAMAGES = ("FIRST = _ran('opened') == 1\ndef spoil(request):\n    if FIRST:\n"
+            "        with open(request.config.getoption('--fast-test-results'), 'ab') as f:\n            f.write({junk!r})\n")
+
+
+def _damaged_run(tmp_path, monkeypatch, capsys, body: str, junk: bytes = b"\n", beside: tuple = ("test_a_done", "test_c_not_reached")):
+    runner = _runner()
+    monkeypatch.setitem(_STREAM_FILES, "test_b_spoils", _DAMAGES.replace("{junk!r}", repr(junk)) + body)
+    _stream_suite(tmp_path, monkeypatch, runner, sorted([*beside, "test_b_spoils"]))
+    (tmp_path / "damaged-kazma-results-old.jsonl").write_text("an earlier run's", encoding="utf-8")
+    code, out = runner.main(), capsys.readouterr().out
+    return runner, code, out, _recoveries(tmp_path)
+
+
+@pytest.mark.parametrize("junk", _JUNK)
+def test_a_green_process_with_a_damaged_record_is_not_taken_at_its_word(tmp_path, monkeypatch, capsys, junk) -> None:
+    """The run ended with a traceback and no totals. What the record held
+    before the damage stands; the rest of the files run again."""
+    body = "def test_before(): pass\ndef test_x(request): spoil(request)\ndef test_after(): _ran('after')\n"
+    runner, code, out, (alone, death) = _damaged_run(tmp_path, monkeypatch, capsys, body, _JUNK[junk])
+    assert code == 0 and re.search(r"s: 6 passed; NOT CLEAN: 0 process\(es\) ended early, 1 left a damaged record, "
+                                   r"1 passed only when run again alone\n", out), out
+    assert _calls(tmp_path) == {"test_a": 1, "test_b": 1, "test_before": 2, "test_x": 2, "test_after": 2, "test_c": 2}
+    assert (alone["name"], alone["reason"], alone["after"]) == ("test_b_spoils.py::test_x", "passed only alone", "record damaged")
+    assert (death["reason"], death["test"], death["exit_code"], death["kept"]) == ("record damaged", "test_b_spoils.py::test_x", 0, 1)
+    damage = death["damage"]
+    kept, = tmp_path.glob("damaged-*.jsonl")
+    assert damage["kept"] == str(kept) and kept.name == f"damaged-{damage['file']}" and _JUNK[junk] in kept.read_bytes()
+    # The plugin says between which of its lines the file changed: while that test ran.
+    assert damage["seen"]["after"] == "start test_b_spoils.py::test_x" and damage["seen"]["before"] == "call test_b_spoils.py::test_x"
+    assert damage["seen"]["length"] - damage["seen"]["expected"] == len(_JUNK[junk])
+    assert f"line {damage['line']} was not written by the runner's plugin; the file is kept as {kept}" in out
+    assert f"this line: {damage['bad']}\n" in out and "between its lines 'start test_b_spoils.py::test_x' and" in out
+
+
+def test_what_failed_after_the_damage_stays_failed(tmp_path, monkeypatch, capsys) -> None:
+    body = "def test_x(request): spoil(request)\ndef test_after(): assert not FIRST, 'seen once'\n"
+    _, code, out, rows = _damaged_run(tmp_path, monkeypatch, capsys, body)
+    assert code == 1 and "  FAILED test_b_spoils.py::test_after\n" in out and "seen once" in out, out
+    assert "s: 1 failed, 4 passed; NOT CLEAN" in out and rows[0]["failed"] == ["test_b_spoils.py::test_after"], out
+
+
+@pytest.mark.parametrize(("body", "verdict", "totals"), [
+    # The test under way at the damage has to be seen to pass; between two tests none is owed.
+    ("def test_x(request):\n    spoil(request)\n    if not FIRST:\n        pytest.skip('no')\n", "unresolved", "1 failed, 3 passed"),
+    ("@pytest.fixture\ndef after(request):\n    yield\n    spoil(request)\ndef test_x(after): pass\n", "passed only alone", "4 passed"),
+    # The process then died, in another test, and in the very teardown: what that found nobody knows.
+    ("def test_x(request): spoil(request)\ndef test_z():\n    if FIRST:\n        os._exit(139)\n", "passed only alone", "5 passed"),
+    ("@pytest.fixture\ndef after(request):\n    yield\n    spoil(request)\n    if FIRST:\n        os._exit(139)\ndef test_x(after): pass\n",
+     "unresolved", "1 failed, 3 passed"),
+], ids=["skipped again", "in a teardown that ended", "died later", "died in that teardown"])
+def test_the_rules_decide_what_a_damaged_record_leaves_open(tmp_path, monkeypatch, capsys, body, verdict, totals) -> None:
+    _, code, out, rows = _damaged_run(tmp_path, monkeypatch, capsys, body)
+    if "os._exit" in body and "after" in body:  # nothing was written after the damage: the last line is the damage itself
+        assert rows[-1]["reason"] == "record damaged" and rows[-1]["exit_code"] == 139
+    assert (rows[0]["name"], rows[0]["reason"]) == ("test_b_spoils.py::test_x", verdict), out
+    assert f"s: {totals}; NOT CLEAN" in out and code == (1 if verdict == "unresolved" else 0), out
+    death = next(row for row in rows if "damage" in row)
+    assert ("the process died: crashed" in death["detail"]) is ("os._exit" in body)
+
+
+def test_a_record_damaged_after_its_last_test_loses_nothing(tmp_path, monkeypatch, capsys) -> None:
+    body = ("class Ends:\n    def __init__(self, request): self.request = request\n"
+            "    def pytest_sessionfinish(self): spoil(self.request)\n"
+            "def test_x(request): request.config.pluginmanager.register(Ends(request))\n")
+    _, code, out, (death,) = _damaged_run(tmp_path, monkeypatch, capsys, body, b"text\n")
+    assert code == 0 and "s: 4 passed; NOT CLEAN: 0 process(es) ended early, 1 left a damaged record" in out, out
+    assert set(_calls(tmp_path).values()) == {1} and death["run_again"] == [] and death["test"] is None
+
+
+def test_a_record_that_is_damaged_each_time_is_no_pass(tmp_path, monkeypatch, capsys) -> None:
+    body = "FIRST = True\ndef test_x(request): spoil(request)\n"
+    _, code, out, _ = _damaged_run(tmp_path, monkeypatch, capsys, body)
+    assert code == 1 and "POISON test_b_spoils.py (exit=0, twice alone, its record damaged" in out, out
+    assert "s: 3 passed; NOT CLEAN: 0 process(es) ended early, 3 left a damaged record" in out, out
+
+
+def test_a_damaged_record_costs_the_other_processes_nothing(tmp_path, monkeypatch, capsys) -> None:
+    runner = _runner()
+    monkeypatch.setitem(_STREAM_FILES, "test_b_spoils", _DAMAGES.replace("{junk!r}", repr(b"\0\0\n")) + "def test_x(request): spoil(request)\n")
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_b_spoils", "test_c_not_reached"])
+    monkeypatch.setattr(runner.sys, "argv", ["fast_test.py", "--chunks", "3", "--durations-json", str(tmp_path / "test-durations.json")])
+    code, out = runner.main(), capsys.readouterr().out
+    assert code == 0 and "s: 4 passed; NOT CLEAN" in out, out
+    assert _calls(tmp_path) == {"test_a": 1, "test_b": 1, "test_x": 2, "test_c": 1}
+
+
+def test_a_record_that_was_cut_is_noticed_as_well(tmp_path) -> None:
+    results, path = _runner().fast_test_results, tmp_path / "r.jsonl"
+    stream = results.ResultStream()
+    stream._fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0))
+    try:
+        stream._line(collected={"a.py": 1})
+        stream._line(start="a.py::t", limit=1.0, at=1.0)
+        os.truncate(path, 5)
+        stream._line(call="a.py::t", outcome="passed")
+        stream._line(test="a.py::t", outcomes=["passed"], seconds=1.0)
+    finally:
+        os.close(stream._fd)
+    read = results.read_results(path)
+    assert read.damage["line"] == 1 and read.damage["seen"]["length"] == 5 and not read.calls and not read.outcomes
+    assert read.damage["seen"]["after"] == "start a.py::t"
 
 
 def test_the_runner_is_read_where_there_is_no_pytest(monkeypatch) -> None:
