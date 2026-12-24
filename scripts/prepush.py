@@ -1618,16 +1618,35 @@ def report_folders() -> list[Path]:
 
 
 def has_push_check(commit: str) -> bool:
-    """Whether *commit*'s own prepush.py can leave a report the check reads."""
-    return subprocess.run(["git", "grep", "-q", "-F", "-e", "--verify-push", commit, "--", "scripts/prepush.py"],
-                          cwd=REPO, capture_output=True).returncode == 0
+    """Whether the push check is in *commit*'s history: some commit of it put
+    the check's flag in this file.
+
+    The introduction is found by what it did, not named: a tag or a branch may
+    be missing from a clone, and a squash or a rebase gives it another id. A
+    later commit that drops or renames the flag still has it in its history.
+    What git cannot say is raised, never read as older."""
+    try:
+        if git("log", "-n1", "--format=%H", "--full-history", "-m", "-S--verify-push", "--end-of-options", commit,
+               "--", "scripts/prepush.py").strip():
+            return True
+        shallow = git("rev-parse", "--is-shallow-repository").strip() != "false"
+    except RuntimeError as exc:
+        raise RuntimeError(f"could not tell whether {commit[:9]} is older than the push check ({exc}); "
+                           "run git fetch, then push again") from exc
+    if shallow:
+        raise RuntimeError(f"could not tell whether {commit[:9]} is older than the push check, for this clone's history "
+                           "is cut short; run git fetch --unshallow, then push again")
+    return False
 
 
 def push_problem(base: str, pushed: str, remote: str) -> str:
     """Why *pushed* may not go to a branch of *remote*, or ``""``."""
     try:
         commit = git("rev-parse", "--verify", "--end-of-options", pushed + "^{commit}").strip()
-        start = git("merge-base", "--end-of-options", base, commit).strip()
+        try:
+            start = git("merge-base", "--end-of-options", base, commit).strip()
+        except RuntimeError as exc:
+            return f"no commit shared with {base} was found to measure from ({exc}); run git fetch, then push again"
         if start == commit:
             return ""  # the base has it already
         if remote and not git("rev-list", "-n1", commit, "--not", f"--remotes={remote}").strip():
@@ -1645,12 +1664,19 @@ def verify_push(base: str, remote: str, refs: Iterable[str]) -> int:
     """git's pre-push hook: refuse every branch whose commit no handoff has passed.
 
     *refs* are the lines git gives the hook, one for each ref of the push:
-    local ref, its commit, remote ref, the remote's commit. The working tree is
-    never read: it may have moved on. A deletion and a tag are let through."""
+    local ref, its commit, remote ref, the remote's commit. The first is what
+    was typed, spaces and all (``HEAD@{1 day ago}``). The working tree is never
+    read: it may have moved on. A deletion and a tag are let through."""
     refused = 0
     for line in refs:
-        parts = line.split()
-        if len(parts) != 4 or set(parts[1]) == {"0"} or parts[2].startswith("refs/tags/"):
+        parts = line.rsplit(maxsplit=3)
+        if not parts:
+            continue
+        if len(parts) != 4:
+            refused += 1
+            print(f"[prepush] push refused: git's line {line.strip()!r} is not one this check can read")
+            continue
+        if set(parts[1]) == {"0"} or parts[2].startswith("refs/tags/"):
             continue
         problem = push_problem(base, parts[1], remote)
         if problem:

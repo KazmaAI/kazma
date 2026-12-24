@@ -1110,11 +1110,91 @@ def test_every_branch_of_one_push_is_checked_and_a_tag_or_a_deletion_is_not(push
 
 
 def test_a_branch_older_than_the_check_is_told_and_let_through(pushed, capsys):
+    """Older by its history: main's own commit before the check, and a branch cut there that went on."""
     git, repo, _report = pushed
-    (repo / "scripts/prepush.py").write_text("x = 1\n")
-    git("commit", "-qam", "as it was")
-    assert _pushing((git("rev-parse", "HEAD"), "refs/heads/old")) == 0
-    assert "older than the push check" in capsys.readouterr().out
+    git("checkout", "-qb", "old", "origin/main~1")
+    for text in ("x = 1\n", "x = 2\n"):
+        (repo / "scripts").mkdir(exist_ok=True)
+        (repo / "scripts/prepush.py").write_text(text)
+        git("add", "scripts")
+        git("commit", "-qm", "as it was")
+        assert _pushing((git("rev-parse", "HEAD"), "refs/heads/old")) == 0
+        assert "older than the push check" in capsys.readouterr().out
+    # Once it takes main in, it has the check, whichever side's file it keeps.
+    git("merge", "-q", "-s", "ours", "--no-edit", "origin/main")
+    assert (repo / "scripts/prepush.py").read_text() == "x = 2\n"
+    assert _pushing((git("rev-parse", "HEAD"), "refs/heads/old")) == 1
+    assert "no handoff has passed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("how", ["renamed flag", "removed file", "moved file"])
+def test_a_commit_that_drops_the_check_does_not_exempt_itself(pushed, capsys, how):
+    git, repo, report = pushed
+    script = repo / "scripts/prepush.py"
+    if how == "renamed flag":
+        script.write_text(script.read_text(encoding="utf-8").replace("--verify-push", "--judge"), encoding="utf-8")
+    elif how == "removed file":
+        script.unlink()
+    else:
+        git("mv", "scripts/prepush.py", "scripts/handoff.py")
+    git("commit", "-qam", how)
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    assert _pushing(push) == 1
+    assert "no handoff has passed" in capsys.readouterr().out
+    report()
+    assert _pushing(push) == 0
+
+
+def test_what_git_cannot_say_about_a_commits_age_refuses_and_tells_the_way_on(pushed, tmp_path, monkeypatch, capsys):
+    git, repo, _report = pushed
+    git("checkout", "-qb", "old", "origin/main~1")
+    (repo / "kept.py").write_text("x = 5\n")
+    git("commit", "-qam", "old work")
+    push = (git("rev-parse", "HEAD"), "refs/heads/old")
+    assert _pushing(push) == 0  # control: git can say
+    capsys.readouterr()
+    real = prepush.subprocess.run
+
+    def broken(cmd, *args, **kw):
+        if cmd[:2] in (["git", "log"], ["git", "grep"]):
+            return subprocess.CompletedProcess(cmd, 128, b"", b"fatal: unable to read tree")
+        return real(cmd, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(prepush.subprocess, "run", broken)
+        assert _pushing(push) == 1
+    said = capsys.readouterr().out
+    assert "could not tell whether" in said and "unable to read tree" in said and "git fetch" in said
+    # A shallow clone holds no history to prove it by.
+    shallow = tmp_path / "shallow"
+    git("push", "-q", "--no-verify", "origin", "old")
+    git("clone", "-q", "--depth", "2", "--no-single-branch", (tmp_path / "origin.git").as_uri(), str(shallow))
+    git("checkout", "-q", "old", cwd=shallow)
+    git("commit", "-q", "--allow-empty", "-m", "more", cwd=shallow)
+    monkeypatch.setattr(prepush, "REPO", shallow)
+    assert prepush.push_problem("origin/old~1", git("rev-parse", "HEAD", cwd=shallow), "origin").endswith(
+        "run git fetch --unshallow, then push again")
+
+
+def test_a_base_git_does_not_know_refuses_and_says_what_to_run(pushed, capsys):
+    git, _repo, report = pushed
+    report()
+    git("update-ref", "-d", "refs/remotes/origin/main")
+    assert _pushing((git("rev-parse", "HEAD"), "refs/heads/feature")) == 1
+    assert "git fetch" in capsys.readouterr().out
+
+
+def test_a_line_of_gits_list_is_read_whatever_was_typed_and_never_skipped(pushed, capsys):
+    """git hands the hook the source as it was typed: ``HEAD@{1 day ago}`` has spaces, and went unchecked."""
+    git, _repo, report = pushed
+    commit = git("rev-parse", "HEAD")
+    line = f"HEAD@{{1 day ago}} {commit} refs/heads/feature {'0' * 40}\n"
+    assert prepush.verify_push("origin/main", "origin", [line]) == 1
+    assert "push of feature refused" in capsys.readouterr().out
+    assert prepush.verify_push("origin/main", "origin", ["something new\n"]) == 1
+    assert "something new" in capsys.readouterr().out
+    report()
+    assert prepush.verify_push("origin/main", "origin", [line, "\n"]) == 0
 
 
 def test_main_moving_keeps_a_report_and_another_base_does_not(pushed):
