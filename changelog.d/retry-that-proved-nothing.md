@@ -15,7 +15,8 @@
   report says how it came out, or that no later run came to it.
 - A process the runner itself ends, because the whole process is out of its time,
   judges no test it met, in its teardown either: the test runs again and has to
-  pass whole. `test-recoveries.json` says what ended each process (`ended_by`).
+  pass whole, or, if it had skipped or failed as expected, to do the same and end
+  its teardown. `test-recoveries.json` says what ended each process (`ended_by`).
 - A process whose record of results is damaged no longer ends the whole run with
   a traceback. What the record held before the damage stands, the rest runs
   again, and nothing after it counts as passed. The report shows the line that is

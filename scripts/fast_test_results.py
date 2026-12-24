@@ -195,11 +195,11 @@ class ResultStream:
                        error=report.longreprtext[-_ERROR_LIMIT:])
         if getattr(report, "context", None) is not None:
             return  # a subtest: its own test's report follows, and fails with it
+        # An expected failure is reported as skipped: its phase ran, and failed.
+        expected = report.skipped and hasattr(report, "wasxfail")
         if report.when == "setup" and not report.passed:
-            self._line(setup=report.nodeid, outcome=report.outcome)
+            self._line(setup=report.nodeid, outcome="failed" if expected else report.outcome)
         if report.when == "call":
-            # An expected failure is reported as skipped: its call ran, and failed.
-            expected = report.skipped and hasattr(report, "wasxfail")
             self._line(call=report.nodeid, outcome="failed" if expected else report.outcome)
         test = self._phases.setdefault(report.nodeid, {"outcomes": [], "seconds": 0.0})
         test["seconds"] += report.duration
@@ -232,6 +232,10 @@ class Results:
     #: it run, and did it pass": an outcome's name does not say. A test marked
     #: ``xfail(run=False)`` is xfailed, and nothing of it ran.
     calls: dict[str, str] = field(default_factory=dict)
+    #: What each test had come to when its teardown began, by the phase that
+    #: decided it ("setup skipped", "call passed"). One that is ``failed`` and
+    #: not in :attr:`failed` was expected to.
+    came_to: dict[str, str] = field(default_factory=dict)
     #: Those of them that were chosen by name and exist nowhere.
     missing: list[str] = field(default_factory=list)
     #: The test that had started and not ended, its limit and when it started.
@@ -348,9 +352,11 @@ def _take(results: Results, entry: dict) -> None:
     elif "failed" in entry:
         results.has_failed(entry["failed"], entry["outcome"], entry["error"], entry.get("when", "call"))
     elif "setup" in entry:
+        results.came_to[entry["setup"]] = f"setup {entry['outcome']}"
         results.in_teardown = entry["setup"] == results.running
     elif "call" in entry:
         results.calls[entry["call"]] = entry["outcome"]
+        results.came_to[entry["call"]] = f"call {entry['outcome']}"
         results.in_teardown = entry["call"] == results.running
     else:
         name, outcomes = file_of(entry["test"]), list(entry["outcomes"])

@@ -1219,6 +1219,7 @@ OVER_LIMIT = "exceeded the per-test limit"
 DAMAGED = "record damaged"
 PASSED_ALONE = "passed only alone"
 FAILED_ALONE = "failed again alone"
+SAME_ALONE = "same outcome alone"
 UNRESOLVED = "unresolved"
 
 # What ended a process (test-recoveries.json, "ended_by"). Its budget is the
@@ -1248,6 +1249,15 @@ def _call_passed(r: dict, file: Path, test: str | None = None) -> bool:
     if results:
         return results.calls.get(test) == "passed" if test else bool(results.calls_that("passed", file=name_of(file)))
     return not test and r["files"][0] == file and any(r["counts"].get(kind) for kind in ("passed", "xpassed"))
+
+
+def _ended_the_same(r: dict, test: str, deaths: list[dict]) -> bool:
+    """Whether *test* ran to its end in *r* and came to what it had come to
+    before the runner cut its teardown, each time it did. An end of another
+    kind has no such outcome, and only a pass settles that."""
+    results = r.get("results")
+    return bool(results) and test in results.counted_as and all(
+        "came_to" in death and death["came_to"] == results.came_to.get(test) for death in deaths)
 
 
 def _came_out_alone(r: dict) -> str:
@@ -1323,7 +1333,11 @@ class Suite:
        takes down what had been set up, call or no call. What ended the
        process decides (``death["ended_by"]``). When it was the runner, for the
        process's own budget, any test could have been under way: it was
-       interrupted, and the first rule holds, for its teardown as well. When
+       interrupted, and the first rule holds, for its teardown as well. But
+       what the test had come to was told before (``death["came_to"]``), so
+       a pass is not asked of one that had skipped or failed as expected: it
+       is settled when it comes to the same again and its teardown ends with
+       no failure (:func:`_ended_the_same`). When
        the process ended by itself (a crash, ``os._exit``, ``pytest.exit``, a
        signal from elsewhere) or by the test's own time limit, the test is
        UNRESOLVED and the run is not green, whatever a later run of it shows
@@ -1608,6 +1622,8 @@ class Suite:
                  "alone": {}}
         if in_teardown:
             death["in_teardown"] = True
+            if death["ended_by"] == BY_RUNNER and test in results.came_to:
+                death["came_to"] = results.came_to[test]
         if over:
             death["limit_seconds"] = limit
         if damage:
@@ -1769,6 +1785,8 @@ class Suite:
                 reason = FAILED_ALONE
             elif _call_passed(r, file, test):
                 reason = PASSED_ALONE
+            elif _ended_the_same(r, test, [death, *more]):
+                reason = SAME_ALONE
             elif last:
                 reason = UNRESOLVED
             else:
@@ -1885,12 +1903,14 @@ def recovered_in_short(recoveries: list[dict]) -> str:
     if not recoveries:
         return ""
     alone = sum(1 for item in recoveries if item["reason"] == PASSED_ALONE)
+    same = sum(1 for item in recoveries if item["reason"] == SAME_ALONE)
     unresolved = sum(1 for item in recoveries if item["reason"] == UNRESOLVED)
     deaths = [item for item in recoveries if "exit_code" in item]
     damaged = sum(1 for item in deaths if "damage" in item)
     unknown = sum(1 for item in deaths if not item["cause"] and "damage" not in item)
     return (f"; NOT CLEAN: {len(deaths) - damaged} process(es) ended early, "
             + (f"{damaged} left a damaged record, " if damaged else "") + f"{alone} passed only when run again alone"
+            + (f", {same} came to the same outcome alone" if same else "")
             + (f", {unknown} of unknown cause" if unknown else "") + (f", {unresolved} unresolved" if unresolved else ""))
 
 
@@ -1927,6 +1947,7 @@ _LEFT_OPEN = "left open"
 #: knows by these words, after a test's name, that the runner has judged it.
 _AFTER_A_RETRY = {
     PASSED_ALONE: "passed only when run again alone",
+    SAME_ALONE: "came to the same outcome when run again alone",
     FAILED_ALONE: "failed again when run alone",
     UNRESOLVED: "was not seen to pass when run again (skipped, an expected failure, or not run), which clears nothing",
     _LEFT_OPEN: "lost its process in its teardown, and what the teardown found is unknown",

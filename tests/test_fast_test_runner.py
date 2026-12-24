@@ -1735,6 +1735,58 @@ def test_a_test_the_runner_interrupted_in_its_teardown_is_asked_again(tmp_path, 
         assert "retry" not in row and said in runner.recovery_line(row) and said in out
 
 
+#: The first run hangs in the teardown, and the runner ends it there. RUN is which run of the file it is.
+_CUT = ("RUN = _ran('opened')\n@pytest.fixture{scope}\ndef after():\n    yield\n    if RUN == 1:\n        _ran('teardown')\n"
+        "        time.sleep(600)\n    {then}\n@pytest.fixture\ndef skips(after):\n    pytest.skip('no')\n")
+_SHARED = "(scope='module', autouse=True)"
+
+
+@pytest.mark.parametrize(("test", "scope", "then", "reason", "totals"), [
+    ("def test_x(skips): pass", "", "pass", "same outcome alone", "2 passed, 1 skipped"),
+    ("@pytest.mark.skip\ndef test_x(): pass", _SHARED, "pass", "same outcome alone", "3 passed, 1 skipped"),
+    ("def test_x(after): pytest.skip('no')", "", "pass", "same outcome alone", "2 passed, 1 skipped"),
+    ("@pytest.mark.xfail\ndef test_x(after): assert False", "", "pass", "same outcome alone", "2 passed, 1 xfailed"),
+    # What the second run owes is the teardown: here it fails.
+    ("def test_x(skips): pass", "", "assert False, 'in teardown'", "failed again alone", "1 error, 2 passed, 1 skipped"),
+    # And the same outcome: these come to another one.
+    ("def test_x(after):\n    if RUN > 1:\n        pytest.skip('no')", "", "pass", "unresolved", "1 failed, 2 passed"),
+    ("def test_x(after, request):\n    if RUN > 1:\n        pytest.xfail('known')", "", "pass", "unresolved", "1 failed, 2 passed"),
+    ("@pytest.mark.xfail\ndef test_x(after, request):\n    if RUN > 1:\n        pytest.skip('no')\n    assert False", "", "pass",
+     "unresolved", "1 failed, 2 passed"),
+], ids=["skipped in setup", "skipped by its mark", "skipped in its call", "expected failure", "its teardown fails", "passed, then skipped",
+        "passed, then expected to fail", "expected to fail, then skipped"])
+def test_a_teardown_the_runner_cut_is_what_the_next_run_owes(tmp_path, monkeypatch, capsys, test, scope, then, reason, totals) -> None:
+    """A test that always skips could never pass, so a slow machine made a
+    correct change red. Its outcome was told before the runner ended the process."""
+    runner = _runner()
+    first = "def test_first(): pass\n" if scope else ""
+    monkeypatch.setitem(_STREAM_FILES, "test_ends", _CUT.format(scope=scope, then=then) + first + test + "\n")
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_ends"])
+    _runner_ends_the_first_at(monkeypatch, runner, tmp_path / "pieces" / "teardown")
+    code, out = runner.main(), capsys.readouterr().out
+    row, death = _recoveries(tmp_path)
+    assert (row["name"], row["reason"]) == ("test_ends.py::test_x", reason), out
+    assert code == (0 if reason == "same outcome alone" else 1) and f"s: {totals}; NOT CLEAN: 1 process(es) ended early" in out, out
+    assert "the runner ended the process in the test's teardown" in runner.recovery_line(row) and death["ended_by"] == runner.BY_RUNNER
+    assert (f"{row['name']} came to the same outcome when run again alone (" in out) is (code == 0) is ("1 came to the same outcome alone" in out)
+
+
+@pytest.mark.parametrize("dies_in", ["the teardown", "the setup"])
+def test_control_a_skipping_test_whose_process_ended_otherwise_stays_unresolved(tmp_path, monkeypatch, capsys, dies_in) -> None:
+    """By itself in the teardown, or by the runner before the outcome was told: then a skip shows nothing."""
+    runner = _runner()
+    if dies_in == "the teardown":
+        body = _DIES_ONCE + "@pytest.fixture\ndef skips(dies): pytest.skip('no')\ndef test_x(skips): pass\n"
+    else:
+        body = "@pytest.fixture\ndef skips():\n    if _ran('setup') == 1:\n        time.sleep(600)\n    pytest.skip('no')\ndef test_x(skips): pass\n"
+    monkeypatch.setitem(_STREAM_FILES, "test_ends", body)
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_ends"])
+    if dies_in == "the setup":
+        _runner_ends_the_first_at(monkeypatch, runner, tmp_path / "pieces" / "setup")
+    code, out = runner.main(), capsys.readouterr().out
+    assert code == 1 and _recoveries(tmp_path)[0]["reason"] == "unresolved", out
+
+
 def test_a_process_that_ends_itself_with_the_runners_code_is_not_the_runners(tmp_path, monkeypatch, capsys) -> None:
     """124 is what the runner gives a run it stopped, and any test may exit with it."""
     runner = _runner()
