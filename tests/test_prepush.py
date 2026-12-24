@@ -2674,6 +2674,33 @@ def test_no_moment_of_a_run_leaves_less_than_a_refusal(two, monkeypatch, name, e
         assert step > 1  # some step of it was stopped
 
 
+@pytest.mark.parametrize("error", [_Kill, PermissionError], ids=["killed", "cannot write"])
+def test_a_pass_on_files_that_changed_under_it_waits_for_nothing_more(two, monkeypatch, error):
+    """Its mark stays, and says of itself that this run is over: "still runs" would have sent its reader to wait."""
+    step, stopped = 0, True
+    while stopped:
+        two.stand(two.b)
+        part = _run("browser", [A], None)
+        (two.b / "kept.py").write_text(f"x = {step + 20}\n")
+        stopped = _ended_at(monkeypatch, step, error, lambda: prepush.finish_check(part, passed=True))
+        two.git("checkout", "-q", "kept.py", cwd=two.b)
+        (path,) = prepush.LOG_DIR.glob("*.failed.json")
+        assert not two.cleared(two.b), step
+        said = prepush.push_answer(two.git("rev-parse", "HEAD"))
+        assert ("still runs" in said) is stopped, said
+        step += 1
+        two.stand(two.b)
+        path.unlink()
+    assert step > 1
+    # What it says to run answers it.
+    part = _run("browser", [A], None)
+    (two.b / "kept.py").write_text("x = 99\n")
+    prepush.finish_check(part, passed=True)
+    two.git("checkout", "-q", "kept.py", cwd=two.b)
+    _run("browser", [A], True)
+    assert two.cleared(two.b)
+
+
 @pytest.mark.parametrize("flags", [(), ("--quick",), ("--only", "browser"), ("--only", "linux", "--whole"), ("--quick", "--only", "browser", "--near")])
 def test_every_kind_of_run_has_its_mark_on_disk_before_any_work(two, monkeypatch, flags):
     """And where the mark cannot be written, no work starts."""

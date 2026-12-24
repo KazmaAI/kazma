@@ -1767,9 +1767,11 @@ def start_check(part: Part, scope: list[str] | None) -> None:
     FAILED       a second mark, under a name no list taken   refused: it failed
                  before the failure has; then the first goes
     ended        nothing: it passed, or no test ran          as the others say
+    CHANGED      its mark rewritten in place: it passed,     refused: that shows
+                 on files that changed under it              nothing of either tree
     ===========  ==========================================  =====================
 
-    STARTED -> FAILED -> (another run's pass) -> ended, or STARTED -> ended.
+    STARTED -> FAILED or CHANGED -> (another run's pass) -> ended, or STARTED -> ended.
     Every kind of run takes these steps: a part of a handoff, one of ``--only``,
     one of ``--quick``. Killed anywhere, or refused a write, it leaves what the
     last finished step left: from the first work on, that is a refusal until the
@@ -1810,6 +1812,7 @@ def finish_check(part: Part, *, passed: bool | None) -> None:
             now = tested()
             if now["tree"] != mark["tree"]:
                 print(f"[prepush] {part.name} passed, but the files changed meanwhile: that clears no commit")
+                write_whole(failure_file(mark), {**mark, "state": "changed"})  # over it: this run waits for nothing more
                 return
             if not now.get("clean") and (loose := untracked_files()):
                 print(f"[prepush] {part.name} passed beside files git does not hold ({', '.join(loose[:5])}): that clears no commit. "
@@ -1908,6 +1911,10 @@ HERE = Settings()
 _RUNNERS = {"ubuntu": "linux", "windows": "win32", "macos": "darwin"}
 
 
+#: What starts a step that runs unit files it does not name.
+_SUITES = (["python", "scripts/fast_test.py"], ["python", "scripts/postgres_suite.py"])
+
+
 def job_settings(job: str, name: str) -> list[Settings] | None:
     """The settings of each step of ci.yml's *job* that runs the test file
     *name*; None when they cannot be told (no such step, or a value GitHub
@@ -1923,7 +1930,7 @@ def job_settings(job: str, name: str) -> list[Settings] | None:
     for step in found.get("steps") or []:
         run = str(step.get("run") or "")
         named = {file_of(entry) for entry in _named_in(run.splitlines())}
-        if name not in named and (named or not re.search(r"^\s*python scripts/(?:fast_test|postgres_suite)\.py\b", run, re.M)):
+        if name not in named and (named or not any(line.split()[:2] in _SUITES for line in run.splitlines())):
             continue
         env = {key: str(value) for level in (flow, found, step) for key, value in (level.get("env") or {}).items() if key.startswith("KAZMA_")}
         if not system or any("${{" in value for value in env.values()):
