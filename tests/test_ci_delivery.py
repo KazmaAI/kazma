@@ -461,6 +461,19 @@ def test_a_cancelled_job_is_explained_only_by_the_red_sibling_that_stopped_it(mo
     assert said["action"] == "repair" and "Tests, shard 4" in said["unexplained"]
 
 
+@pytest.mark.parametrize("own,excused", [("cancelled", True), (None, True), ("failure", False),
+                                         ("timed_out", False), ("new word", False)])
+def test_a_cancelled_job_that_had_failed_by_itself_is_not_excused(own, excused):
+    """GitHub ends a job as `cancelled` although a step of its own had failed before
+    the sibling stopped it (encode/httpx, run 50753619488, Python 3.14)."""
+    lost = {"name": "Tests, shard 4", "conclusion": "failure", "steps": []}
+    stopped = {"name": "Tests, shard 2", "conclusion": "cancelled", "steps": [
+        {"name": "Set up job", "conclusion": "success"}, {"name": "Run tests", "conclusion": own},
+        {"name": "Upload", "conclusion": "skipped"}]}
+    outside, unexplained = delivery.explain([lost, stopped], lambda job: [LOST] if job is lost else [STOPPED])
+    assert list(outside) == ["Tests, shard 4"] and unexplained == ([] if excused else ["Tests, shard 2"])
+
+
 def test_a_summary_is_explained_only_by_a_job_it_reads(monkeypatch, capsys):
     plan = "Select affected tests"
     for own in (("Playwright smoke", "failure"), ("Tests (Postgres backend)", "failure"), (plan, "failure")):

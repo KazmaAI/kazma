@@ -135,7 +135,8 @@ def infrastructure(job: dict, messages: list[str]) -> str:
 
 
 #: GitHub's line on a matrix job it stopped because a sibling failed. A job
-#: past its own time limit ends ``cancelled`` too, with another line.
+#: past its own time limit ends ``cancelled`` too, with another line, and one
+#: whose own step had already failed ends ``cancelled`` with this one.
 _STOPPED = re.compile(r'was canceled because "[^"\n]{1,200}" failed')
 
 
@@ -156,7 +157,8 @@ def explain(jobs: list[dict], messages: Callable[[dict], list[str]]) -> tuple[di
         if job["conclusion"] in RED and (why := infrastructure(job, said)):
             outside[name] = why
         elif not (job["conclusion"] == "cancelled" and name.partition(",")[0] in matrices
-                  and any(_STOPPED.search(message) for message in said)):
+                  and any(_STOPPED.search(message) for message in said)
+                  and not any(broke(step["conclusion"]) for step in job.get("steps") or [])):
             unexplained.append(name)
     return outside, unexplained
 
