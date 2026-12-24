@@ -13,6 +13,8 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kazma_core.atomic_files import atomic_write_text, read_shared_text
+
 if TYPE_CHECKING:
     from textual.app import App
 
@@ -173,7 +175,7 @@ class ThemeManager:
     def load(self) -> None:
         try:
             if self.CONFIG_FILE.exists():
-                data = json.loads(self.CONFIG_FILE.read_text(encoding="utf-8"))
+                data = json.loads(read_shared_text(self.CONFIG_FILE))
                 if isinstance(data, dict):
                     self._preferences.update(
                         {k: v for k, v in data.items() if k in self.DEFAULT_PREFERENCES}
@@ -198,10 +200,13 @@ class ThemeManager:
             app.notify(word("tour.save"), severity="warning")
 
     def _write_preferences(self) -> bool:
+        """Save the preferences whole: a reader finds the old file or the new
+        one. Written in place, the file was empty between its truncation and
+        its text, and a reader in that moment took it for unreadable."""
         try:
             with self._writer:
                 self.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-                self.CONFIG_FILE.write_text(json.dumps(self._preferences.copy(), indent=2), encoding="utf-8")
+                atomic_write_text(self.CONFIG_FILE, json.dumps(self._preferences.copy(), indent=2))
             return True
         except Exception as exc:
             logger.warning("Could not save terminal preferences (%s)", type(exc).__name__)

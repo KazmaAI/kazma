@@ -86,6 +86,15 @@ async def test_an_english_screen_stays_english(tmp_path, monkeypatch):
     assert "Dashboard" in rail
 
 
+async def _saved(app) -> None:
+    """Wait until the preferences are on disk. The save runs on a thread of
+    its own (``ThemeManager.save``); on a loaded CI runner the file was read
+    before it was over (2026-12-25). A worker that is over is no longer listed."""
+    saving = [worker for worker in app.workers if worker.group == "preferences"]
+    if saving:
+        await app.workers.wait_for_complete(saving)
+
+
 @pytest.mark.asyncio
 async def test_ctrl_l_switches_the_language_and_keeps_it(tmp_path, monkeypatch):
     """Nothing called ``set_language`` before 2026-10-01: the TUI's Arabic was
@@ -114,6 +123,7 @@ async def test_ctrl_l_switches_the_language_and_keeps_it(tmp_path, monkeypatch):
         await pilot.pause()
         assert str(tab.label) == TAB_LABELS["ar"]["dashboard"]
         assert main.has_class("rtl-mode")
+        await _saved(app)
         assert json.loads(path.read_text(encoding="utf-8"))["language"] == "ar"
         from kazma_tui.i18n import word
         assert [s.message for s in pushed if isinstance(s, Toast)] == [word("ui.changed", lang="ar")]
@@ -141,6 +151,7 @@ async def test_ctrl_l_switches_the_language_and_keeps_it(tmp_path, monkeypatch):
         assert str(tab.label) == "Dashboard"
         assert not main.has_class("rtl-mode")
         assert main.query_one("#chat-input").placeholder == word("turn.input", lang="en")
+        await _saved(app)
         assert json.loads(path.read_text(encoding="utf-8"))["language"] == "en"
 
 
