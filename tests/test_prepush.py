@@ -7,6 +7,7 @@ the refusals. Each has the case it must not get wrong beside the case it must.
 from __future__ import annotations
 
 import contextlib
+import io
 import importlib.util
 import io
 import json
@@ -15,6 +16,7 @@ import platform
 import re
 import subprocess
 import sys
+import tarfile
 import threading
 from collections.abc import Callable
 from pathlib import Path
@@ -751,6 +753,10 @@ def test_a_job_names_a_file_only_where_it_runs_it(monkeypatch, tmp_path):
       - run: |
           python -m pytest tests/test_y.py -q
           cat {file}
+  bare:
+    steps:
+      - run: pytest tests/test_y.py
+      - run: python3 -X dev -m pytest tests/test_z.py
   runs:
     steps:
       - run: |
@@ -759,6 +765,7 @@ def test_a_job_names_a_file_only_where_it_runs_it(monkeypatch, tmp_path):
 """, encoding="utf-8")
     monkeypatch.setattr(prepush, "REPO", tmp_path)
     assert prepush._named_in_ci() == {"message": set(), "comment": set(), "filter": set(), "after": {"tests/test_y.py"},
+                                      "bare": {"tests/test_y.py", "tests/test_z.py"},
                                       "runs": {"tests/test_y.py", f"{file}::test_a"}}
 
 
@@ -3157,8 +3164,9 @@ def test_a_long_browser_file_runs_as_several_processes_every_test_once(monkeypat
 _RED = "x\n[fast-test] TOTALS in 9s: 2 failed, 3 passed\n\n[fast-test] 2 failing tests:\n  FAILED tests/test_a.py::test_x[one two]\n  FAILED tests/test_b.py::test_y\n"
 
 
-def _record(path: Path, outcomes: dict[str, str], *, dies_in_teardown: bool = False) -> Path:
-    """What a process of fast_test.py leaves of the tests in *outcomes*, written by its own plugin."""
+def _record(path: Path, outcomes: dict[str, str], *, dies_in_teardown: bool = False, of: str = "call") -> Path:
+    """What a process of fast_test.py leaves of the tests in *outcomes*, written by its own plugin.
+    An outcome *of* the setup, when it is no pass, has no call after it."""
     import fast_test_results
 
     stream = fast_test_results.ResultStream()
@@ -3168,8 +3176,9 @@ def _record(path: Path, outcomes: dict[str, str], *, dies_in_teardown: bool = Fa
         for test, how in outcomes.items():
             stream.pytest_runtest_protocol(SimpleNamespace(nodeid=test, config=SimpleNamespace(getoption=lambda *_: None),
                                                            get_closest_marker=lambda name: None))
-            for when in ("setup", "call") if dies_in_teardown else ("setup", "call", "teardown"):
-                outcome = how if when == "call" else "passed"
+            phases = ("setup", "teardown") if of == "setup" else ("setup", "call", "teardown")
+            for when in phases[:-1] if dies_in_teardown else phases:
+                outcome = how if when == of else "passed"
                 stream.pytest_runtest_logreport(SimpleNamespace(
                     nodeid=test, when=when, outcome=outcome, duration=0.1, longreprtext="E   assert",
                     **{word: word == outcome for word in ("passed", "failed", "skipped")}))
@@ -3223,6 +3232,18 @@ def test_only_a_test_seen_to_run_and_pass_alone_is_said_to_have(tmp_path):
         part = _judged(runs, tmp_path)
         assert not part.ok and (f"passed alone: {_X}" in part.note) is (how == "passed"), how
         assert "test_y" not in part.note, "a test that did not run passed nothing"
+
+
+@pytest.mark.parametrize("how", ["skipped", "failed"])
+def test_a_process_that_died_in_the_teardown_after_a_setup_that_did_not_pass_clears_nothing(tmp_path, how):
+    """No call of it is on record, and a pass beside it says nothing of what that teardown found."""
+    died = _record(tmp_path / "2.jsonl", {_X: how}, dies_in_teardown=True, of="setup")
+    runs = prepush.finished_runs([died])
+    assert not prepush.passed_alone(runs, _X) and runs[0].running == _X
+    runs += prepush.finished_runs([_record(tmp_path / "1.jsonl", {_X: "passed", _Y: "passed"})])
+    assert not prepush.passed_alone(runs, _X) and prepush.passed_alone(runs, _Y)
+    # Control: that pass by itself is one.
+    assert prepush.passed_alone(runs[1:], _X)
 
 
 def test_a_call_that_passed_before_its_process_died_in_the_teardown_clears_nothing(tmp_path):
@@ -3336,6 +3357,38 @@ def test_the_second_run_here_is_the_runners_own_and_only_a_call_that_passed_coun
     assert (f"passed alone: {name}::test_o" in part.note) is passed, part.note
 
 
+def _brought(files: list[Path], command: str) -> bytes:
+    """What the container answers when it is asked for the runner's records."""
+    assert " tar -cf - " in command
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w") as archive:
+        for path in files:
+            archive.add(path, path.name)
+    return packed.getvalue()
+
+
+@pytest.mark.parametrize("torn", [False, True], ids=["whole lines", "a line half written"])
+def test_what_each_process_in_the_container_wrote_is_read_by_itself(monkeypatch, tmp_path, torn):
+    """Joined, the next process's first line said of a test whose teardown had ended its process that it was over,
+    and a line half written at the end of one file stood in the middle and nothing was read at all."""
+    first = _record(tmp_path / "in/1.jsonl", {_X: "passed"}, dies_in_teardown=True)
+    if torn:
+        with open(first, "ab") as out:
+            out.write(b'{"test": "tests/test_a')
+    alone = [first, _record(tmp_path / "in/2.jsonl", {_Y: "passed"})]
+    broke = [_record(tmp_path / "first/1.jsonl", dict.fromkeys((_X, _Y), "failed"))]
+
+    def logged(cmd, log, **kw):
+        return (1, _RED) if "scripts/fast_test.py" in cmd else (0, "")
+
+    def run(cmd, **kw):
+        told = _brought(alone if "/alone" in cmd[-1] else broke, cmd[-1]) if ".jsonl" in cmd[-1] else b""
+        return subprocess.CompletedProcess(cmd, 0, told, b"")
+
+    part = _linux_part(monkeypatch, tmp_path, prepush.Quiet.unheld(32), logged, run)
+    assert not part.ok and part.note.endswith(f"passed alone: {_Y}"), part.note
+
+
 def test_the_second_run_in_the_container_is_read_from_what_its_runner_wrote(monkeypatch, tmp_path):
     seen: list[tuple[list[str], float]] = []
     outcome = {"how": "skipped"}
@@ -3346,9 +3399,9 @@ def test_the_second_run_in_the_container_is_read_from_what_its_runner_wrote(monk
 
     def run(cmd, **kw):
         told = b""
-        if "cat " in cmd[-1]:
-            how = outcome["how"] if "/alone/" in cmd[-1] else "failed"
-            told = _record(tmp_path / outcome["how"] / f"{how}.jsonl", dict.fromkeys((_X, _Y), how)).read_bytes()
+        if ".jsonl" in cmd[-1]:
+            how = outcome["how"] if "/alone" in cmd[-1] else "failed"
+            told = _brought([_record(tmp_path / outcome["how"] / f"{how}.jsonl", dict.fromkeys((_X, _Y), how))], cmd[-1])
         return subprocess.CompletedProcess(cmd, 0, told, b"")
 
     for how in ("skipped", "passed"):

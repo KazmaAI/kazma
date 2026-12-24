@@ -42,6 +42,7 @@ import concurrent.futures
 import contextlib
 import functools
 import hashlib
+import io
 import json
 import os
 import re
@@ -49,6 +50,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -590,6 +592,20 @@ def finished_runs(files: Iterable[Path]) -> list[Results]:
     return [results for results in runs if results]
 
 
+def packed_runs(archive: bytes) -> list[Results]:
+    """:func:`finished_runs` of the files in a tar *archive*. Each stays a file of
+    its own: only its last line may be half written, and what a process was
+    doing when it ended is not over because another one started."""
+    with tempfile.TemporaryDirectory(prefix="kazma-results-", ignore_cleanup_errors=True) as folder:
+        files = []
+        with contextlib.suppress(tarfile.TarError), tarfile.open(fileobj=io.BytesIO(archive)) as packed:
+            for member in packed:
+                if member.isfile():  # under a name of ours: the container's are data
+                    files.append(Path(folder) / f"{len(files)}.jsonl")
+                    files[-1].write_bytes(packed.extractfile(member).read())
+        return finished_runs(files)
+
+
 def printed_id(test: str) -> str:
     """A test's id as ``fast_test.py`` prints it, on one line: for a person to
     read. Two ids may print alike, so tests are told apart by the ids in the
@@ -1085,10 +1101,8 @@ def run_linux(part: Part, files: list[str], processes: int, whole: bool = False,
                                   part.log, timeout=LINUX_RUN_TIMEOUT * factor)
 
         def recorded(folder: str) -> list[Results]:
-            wrote = subprocess.run(docker([*inside, "sh", "-c", f"cat .pytest-tmp/{folder}/*.jsonl"]), capture_output=True)
-            told = part.log.with_name(f"linux-{folder}.jsonl")
-            told.write_bytes(wrote.stdout)
-            return finished_runs([told]) if not wrote.returncode else []
+            wrote = subprocess.run(docker([*inside, "sh", "-c", f"cd .pytest-tmp/{folder} && tar -cf - *.jsonl"]), capture_output=True)
+            return packed_runs(wrote.stdout) if not wrote.returncode else []
 
         def alone(ids: list[str]) -> list[Results]:
             if send_file(docker, name, write_list("linux-alone.txt", ids), "/work/kazma/.pytest-tmp/alone.txt"):
@@ -1322,7 +1336,7 @@ def _named_in(lines: Iterable[str]) -> set[str]:
         item = words[:1] == ["-"]
         while words and (words[0] in ("-", "run:") or "=" in words[0] and words[0].partition("=")[0].isidentifier()):
             words = words[1:]
-        starts = words[:3] == ["python", "-m", "pytest"]
+        starts = words[:1] == ["pytest"] or words[:1] in (["python"], ["python3"]) and ["-m", "pytest"] in map(list, zip(words, words[1:]))
         if words[:3] == ["python", "scripts/postgres_suite.py", "--set"]:
             names.update(postgres_suite.SETS[words[3]])
         # What follows belongs to it while each line begins with a path or an option.
