@@ -32,7 +32,7 @@
 - Linux uses only desktop-linux, never kazma-engine. Run `pr_plan` units, or --whole for the full suite (`scripts/prepush.py`).
 - Use --only browser for nearby files and --all-browsers for all. Reproduce one failed part via --only (`scripts/prepush.py`).
 - Run `python scripts/fast_test.py` locally without --chunks or xdist. Bound parallelism, isolate workers, kill timed-out trees and report unmeasured files (`tests/test_fast_test_runner.py`).
-- The runner retries once and always reports it. A TOTALS line with `NOT CLEAN:` names what recovered: report it, green or not (`scripts/fast_test.py`).
+- The runner retries once, reports it, and never clears a failure. A TOTALS line with `NOT CLEAN:` names what recovered: report it, green or not (`scripts/fast_test.py`).
 - Partition Tests into twelve shards with four chunks each and Playwright smoke into eight. Assign by committed durations or path hash. Browser files are found, never listed (`tests/test_ci_shards.py`).
 - Keep aggregate check names and fail on skipped, cancelled or failed shards. Upload timings (`tests/test_ci_shards.py`).
 - The weekly refresh renews the durations table, as does `python scripts/refresh_repository.py --durations [RUN_ID]`. A gate fails above 10% unmeasured unit files (`tests/test_fast_test_runner.py`).

@@ -1144,6 +1144,8 @@ def test_what_a_test_printed_does_not_end_the_section() -> None:
 # after the last chunk had ended, and the shard took 2,167 s for 500. Nothing
 # in its result said so.
 
+_DIES_ONCE = "@pytest.fixture\ndef dies():\n    yield\n    if _ran('teardown') == 1:\n        os._exit(137)\n"
+
 #: One file of each kind. ``slow_once`` hangs until it has been started once.
 _STREAM_FILES = {
     "test_a_done": "def test_a(): _ran('a')\ndef test_b(): _ran('b')\n",
@@ -1158,6 +1160,20 @@ _STREAM_FILES = {
     "test_exit_137": "def test_leaves():\n    os._exit(137)\n",
     "test_crash_at_exit": ("import atexit\n"
                            "def test_fine():\n    _ran('fine')\n    atexit.register(os._exit, 139)\n"),
+    # What ends its process in its teardown, the first time only: alone, each passes.
+    "test_fails_then_dies": _DIES_ONCE + "def test_wrong(dies):\n    assert _ran('wrong') > 1, 'seen once'\n",
+    "test_only_dies": _DIES_ONCE + "def test_right(dies): _ran('right')\n",
+    "test_setup_fails_then_dies": _DIES_ONCE + ("@pytest.fixture\ndef bad(dies):\n    assert _ran('bad') > 1, 'seen in setup'\n"
+                                                "def test_never(bad): pass\n"),
+    "test_subtest_fails_then_dies": ("def test_parts(subtests):\n    first = _ran('parts') == 1\n"
+                                     "    with subtests.test('one'):\n        assert not first, 'seen in part'\n"
+                                     "    if first:\n        os._exit(137)\n"),
+    "test_fails_then_leaves": ("@pytest.fixture\ndef leaves():\n    yield\n    if _ran('left') == 1:\n        pytest.exit('enough')\n"
+                               "def test_wrong(leaves):\n    assert _ran('wrong') > 1, 'seen once'\n"),
+    "test_fails_then_always_dies": ("@pytest.fixture\ndef dies():\n    yield\n    os._exit(137)\n"
+                                    "def test_wrong(dies):\n    assert _ran('wrong') > 1, 'seen once'\n"),
+    "test_a_fails_once": ("def test_right(): _ran('right')\ndef test_wrong():\n    assert _ran('wrong') > 1, 'seen once'\n"
+                          "def test_z_dies():\n    if _ran('z') == 1:\n        os._exit(137)\n"),
 }
 _STREAM_HEAD = '''
 import os
@@ -1263,6 +1279,93 @@ def test_a_failure_seen_before_the_process_died_stays_a_failure(tmp_path, monkey
     assert runner.failures_of(1, {}, dead, None) == []
 
 
+def test_a_failure_whose_process_dies_in_its_teardown_stays_a_failure(tmp_path, monkeypatch, capsys) -> None:
+    """A test's outcomes were written after its teardown: one that failed and
+    whose teardown then ended the process was known as "running", ran again
+    alone, passed, and the run was green."""
+    runner = _runner()
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_fails_then_dies"])
+    code, out = runner.main(), capsys.readouterr().out
+    test = "test_fails_then_dies.py::test_wrong"
+    assert code == 1 and f"  FAILED {test}\n" in out and "seen once" in out, out
+    assert _times(tmp_path)["wrong"] == 2, "it did run again, and passed"
+    # Both are said, and the test is one test: failed, not failed and passed.
+    assert "1 failed, 2 passed; NOT CLEAN: 1 process(es) ended early, 1 passed only when run again alone" in out, out
+    alone, death = _recoveries(tmp_path)
+    assert (alone["name"], alone["reason"], alone["failed"]) == (test, "passed only alone", [test])
+    assert (death["reason"], death["failed"]) == ("died", [test])
+    assert f"{test} had failed before that, and stays failed" in out
+
+
+def test_control_a_death_in_teardown_without_a_failure_is_a_recovery(tmp_path, monkeypatch, capsys) -> None:
+    runner = _runner()
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_only_dies"])
+    code, out = runner.main(), capsys.readouterr().out
+    assert code == 0 and "FAILED" not in out and "stays failed" not in out, out
+    assert "3 passed; NOT CLEAN: 1 process(es) ended early, 1 passed only when run again alone" in out, out
+    alone, death = _recoveries(tmp_path)
+    assert (alone["name"], alone["reason"]) == ("test_only_dies.py::test_right", "passed only alone")
+    assert "failed" not in alone and "failed" not in death
+
+
+@pytest.mark.parametrize(("name", "test", "error", "totals"), [
+    ("test_setup_fails_then_dies", "test_never", "seen in setup", "1 error; NOT CLEAN"),
+    ("test_subtest_fails_then_dies", "test_parts", "seen in part", "1 failed; NOT CLEAN"),
+    ("test_fails_then_leaves", "test_wrong", "seen once", "1 failed; NOT CLEAN"),
+    # Its second end is no pass: the first failure is counted once.
+    ("test_fails_then_always_dies", "test_wrong", "seen once", "1 failed; NOT CLEAN"),
+    # The failed test ended well; a later one of its file did not.
+    ("test_a_fails_once", "test_wrong", "seen once", "1 failed, 2 passed; NOT CLEAN"),
+])
+def test_no_end_of_a_process_loses_a_failure_or_counts_it_twice(tmp_path, monkeypatch, capsys, name, test, error, totals) -> None:
+    runner = _runner()
+    _stream_suite(tmp_path, monkeypatch, runner, [name])
+    code, out = runner.main(), capsys.readouterr().out
+    assert code == 1 and f"  FAILED {name}.py::{test}\n" in out and error in out, out
+    assert re.search(rf"TOTALS in \d+s: {re.escape(totals)}", out), out
+
+
+def test_a_failure_whose_teardown_hangs_is_counted_once(tmp_path, monkeypatch, capsys) -> None:
+    """pytest-timeout stops its clock at a failure, so only the process's
+    budget ends such a teardown. Alone the test passes, and its teardown, with
+    the clock running, is over the limit: still one failed test."""
+    import json
+
+    runner = _runner()
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done"])
+    test, runs = "test_a_done.py::test_a", []
+
+    def run(args, timeout):
+        runs.append(args)
+        first = len(runs) == 1
+        lines = [{"collected": {"test_a_done.py": 1}}, {"start": test, "limit": 3.0, "at": runner.time.time() - 9}]
+        lines += [{"failed": test, "outcome": "failed", "error": "E   seen once"}] if first else []
+        written = next(a for a in args if a.startswith(runner.fast_test_results.OPTION)).partition("=")[2]
+        Path(written).write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="ascii")
+        return (124, "RUNNER: chunk timed out") if first else (1, "")
+
+    monkeypatch.setattr(runner, "run_pytest", run)
+    code, out = runner.main(), capsys.readouterr().out
+    assert code == 1 and len(runs) == 2 and f"  FAILED {test}\n" in out and "seen once" in out, out
+    assert re.search(r"TOTALS in \d+s: 1 failed; NOT CLEAN", out), out
+    assert [item["reason"] for item in _recoveries(tmp_path)] == ["failed again alone", "timed out"]
+
+
+def test_a_failed_phase_is_read_whatever_follows_it(tmp_path) -> None:
+    results = _runner().fast_test_results
+    path = tmp_path / "results.jsonl"
+    start = '{"collected": {"a.py": 1}}\n{"start": "a.py::t", "limit": 120.0, "at": 1.0}\n'
+    failed = '{"failed": "a.py::t", "outcome": "failed", "error": "E   in call"}\n'
+    path.write_text(start + failed, encoding="ascii")
+    read = results.read_results(path)
+    assert read.failed == {"a.py::t": "E   in call"} and read.outcomes == {"a.py": {"failed": 1}}
+    assert read.running == "a.py::t" and not read.finished("a.py")
+    path.write_text(start + failed + '{"test": "a.py::t", "outcomes": [], "seconds": 1.5}\n', encoding="ascii")
+    read = results.read_results(path)
+    assert read.failed == {"a.py::t": "E   in call"} and read.outcomes == {"a.py": {"failed": 1}}, "not twice"
+    assert read.running is None and read.finished("a.py") and read.seconds == {"a.py": 1.5}
+
+
 def test_a_file_that_did_not_run_is_never_green(tmp_path, monkeypatch, capsys) -> None:
     """Each of these but the exit 0 was a green run until 2026-12-23: a file
     that could not be imported (its summary line has no ``::``), a test that
@@ -1337,15 +1440,20 @@ def test_strict(): pass
 def test_words(word): assert word != "one two"
 @pytest.mark.slow
 def test_left_out(): pass
+def test_parts(subtests):
+    for part in "abc":
+        with subtests.test(part):
+            assert part != "b", "in part"
 ''', encoding="utf-8")
     monkeypatch.setattr(runner, "REPO", tmp_path)
     r = runner.run_chunk(0, [probe], 120)
     results = r["results"]
     assert results.outcomes == {"test_kinds.py": r["counts"]}, r["log"][-3000:]
-    assert r["counts"] == {"passed": 4, "failed": 3, "error": 2, "skipped": 2, "xfailed": 1, "xpassed": 1,
+    # Two of the failed are test_parts: its subtest and, for it, the test.
+    assert r["counts"] == {"passed": 4, "failed": 5, "error": 2, "skipped": 2, "xfailed": 1, "xpassed": 1,
                            "deselected": 1}
     assert r["failed"] == [f"test_kinds.py::test_{n}" for n in
-                           ("fails", "setup", "strict", "teardown", "words[one two]")]
+                           ("fails", "parts", "setup", "strict", "teardown", "words[one two]")]
     assert "in teardown" in results.failed["test_kinds.py::test_teardown"]
     assert results.finished("test_kinds.py") and results.running is None and results.busy_with() is None
 
