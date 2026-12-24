@@ -7,18 +7,19 @@ the refusals. Each has the case it must not get wrong beside the case it must.
 from __future__ import annotations
 
 import contextlib
-import io
 import importlib.util
 import io
+import itertools
 import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1093,6 +1094,8 @@ def test_linux_runs_the_exact_pr_units_even_beyond_the_handoff_budget(monkeypatc
     monkeypatch.setattr(prepush, "_scan", lambda *args, **kwargs: scan)
     monkeypatch.setattr(prepush, "changed_files", lambda base: changed)
     monkeypatch.setattr(prepush, "untracked_files", list)
+    # Of this checkout as it is now nothing here is asked: with an edit in it each part takes a snapshot of it.
+    monkeypatch.setattr(prepush, "tested", lambda: {"commit": "c" * 40, "tree": "d" * 40, "clean": True})
     monkeypatch.setattr(prepush, "lower_priority", lambda: None)
     monkeypatch.setattr(prepush, "LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(prepush.wt_pytest, "temp_root", lambda: tmp_path)
@@ -1674,19 +1677,15 @@ def test_every_path_rule_names_tests_that_exist():
 
 # ── the push ─────────────────────────────────────────────────────────────
 
-@pytest.fixture
-def pushed(tmp_path, monkeypatch):
-    """A clone whose ``feature`` is one commit past its ``origin/main``, and a
-    way to leave the report a handoff would."""
-    origin = tmp_path / "origin.git"
-    repo = _repo(tmp_path)
-    monkeypatch.setattr(prepush, "REPO", repo)
-    monkeypatch.setattr(prepush, "LOG_DIR", repo / ".pytest-tmp" / "prepush")
-
-    def git(*args, cwd=repo):
-        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *args], cwd=cwd, check=True,
-                              capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
-
+@pytest.fixture(scope="module")
+def clones(tmp_path_factory) -> Path:
+    """``one``: a clone whose ``feature`` is one commit past its ``origin/main``; ``two``: the same with a worktree
+    beside it. Made once: some 130 tests need one, and a start of git took a busy PC a quarter of a second."""
+    made = tmp_path_factory.mktemp("clones")
+    root = made / "one"
+    root.mkdir()
+    repo, origin = _repo(root), root / "origin.git"
+    git = _git_in(repo)
     git("init", "-q", "--bare", str(origin))
     (repo / ".gitignore").write_text("secret.env\n.pytest-tmp/\n__pycache__/\n")
     (repo / "scripts").mkdir()
@@ -1699,6 +1698,37 @@ def pushed(tmp_path, monkeypatch):
     git("checkout", "-qb", "feature")
     (repo / "kept.py").write_text("x = 3\n")
     git("commit", "-qam", "feature")
+    _clone(root, made / "two")
+    _git_in(made / "two/repo")("worktree", "add", "-q", "--detach", str(made / "two/other"), "HEAD")
+    return made
+
+
+def _git_in(folder: Path) -> Callable[..., str]:
+    def git(*args, cwd=folder):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *args], cwd=cwd, check=True,
+                              capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
+    return git
+
+
+def _clone(made: Path, here: Path) -> None:
+    """A copy of *made* with its own paths: git keeps those of a remote and of a worktree whole."""
+    shutil.copytree(made, here, dirs_exist_ok=True)
+    for file in ("repo/.git/config", "repo/.git/worktrees/other/gitdir", "other/.git"):
+        if (here / file).is_file():
+            text = (here / file).read_text(encoding="utf-8")
+            for old, new in ((str(made), str(here)), (made.as_posix(), here.as_posix())):
+                text = text.replace(old.replace("\\", "\\\\"), new.replace("\\", "\\\\")).replace(old, new)
+            (here / file).unlink()  # git hides a worktree's .git on Windows, which refuses to write over a hidden file
+            (here / file).write_text(text, encoding="utf-8", newline="\n")
+
+
+@pytest.fixture
+def pushed(request, clones, tmp_path, monkeypatch):
+    """The clone, and a way to leave the report a handoff would."""
+    repo = tmp_path / "repo"
+    _clone(clones / ("two" if "two" in request.fixturenames else "one"), tmp_path)
+    monkeypatch.setattr(prepush, "REPO", repo)
+    monkeypatch.setattr(prepush, "LOG_DIR", repo / ".pytest-tmp" / "prepush")
 
     def report(folder=None, **change):
         body = {"candidate": prepush.candidate("origin/main"), "result": "ready for CI", "unaccounted": [],
@@ -1706,7 +1736,7 @@ def pushed(tmp_path, monkeypatch):
         folder = folder or prepush.LOG_DIR
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "report.json").write_text(json.dumps(body))
-    return git, repo, report
+    return _git_in(repo), repo, report
 
 
 def _pushing(*refs, remote="origin"):
@@ -2007,7 +2037,6 @@ def two(pushed, tmp_path, monkeypatch):
     monkeypatch.setattr(ci_shards, "unit_files", lambda: [U, V])
     git, repo, report = pushed
     other = tmp_path / "other"
-    git("worktree", "add", "-q", "--detach", str(other), "HEAD")
 
     def stand(tree):
         monkeypatch.setattr(prepush, "REPO", tree)
@@ -2593,7 +2622,7 @@ def test_only_a_quick_run_can_have_checked_nothing(name, output, nothing):
     """The rows of Part's table that fast_test.py ends with 2: a full selection holds what runs anywhere, and
     CI fails a whole suite below its minimum."""
     part = prepush.Part(name)
-    prepush.judge(part, 2, output, list, lambda ids: [])
+    prepush.judge(part, 2, output, _nothing_on_record, lambda ids: [])
     assert not part.ok and part.nothing is nothing
 
 
@@ -2656,25 +2685,34 @@ def _ended_at(monkeypatch, step: int, error: type[BaseException], end: Callable[
     return count[0] > step
 
 
-@pytest.mark.parametrize("error", [_Kill, PermissionError], ids=["killed", "cannot write"])
 @pytest.mark.parametrize("name", ["tests", "quick-tests", "browser", "linux", "quick-ruff"])
-def test_no_moment_of_a_run_leaves_less_than_a_refusal(two, monkeypatch, name, error):
+def test_no_moment_of_a_run_leaves_less_than_a_refusal(two, monkeypatch, name):
     """A quick run had no mark until it failed: killed at the rename of that one, or refused the write,
     it left nothing, and the push went through on a report that had passed."""
     scope = _SCOPES.get(name.removeprefix("quick-"), ([], []))[0]
-    assert two.cleared(two.b)
-    for passed in (False, True, None):
+    two.stand(two.b)
+    marks, given = prepush.LOG_DIR, {}
+
+    def refused(*left: Path) -> bool:
+        """The hook's answer, asked once for each state of the folder: it knows nothing else of the run."""
+        states = tuple(sorted(str(json.loads(path.read_text(encoding="utf-8"))["state"]) for path in left))
+        if states not in given:
+            given[states] = not two.cleared(two.b)
+            two.stand(two.b)
+        return given[states]
+
+    now = prepush.tested()
+    monkeypatch.setattr(prepush, "tested", lambda: now)  # nothing here changes a file
+    assert not refused()
+    for error, passed in itertools.product((_Kill, PermissionError), (False, True, None)):
         step, stopped = 0, True
         while stopped:
-            two.stand(two.b)
             part = _run(name, scope, None)
-            assert not two.cleared(two.b), "before any work"
-            two.stand(two.b)
+            assert refused(*marks.glob("*.failed.json")), "before any work"
             stopped = _ended_at(monkeypatch, step, error, lambda: prepush.finish_check(part, passed=passed))
-            left = list(prepush.LOG_DIR.glob("*.failed.json"))
-            assert (left or not stopped) and two.cleared(two.b) == (not left), (passed, step)
+            left = list(marks.glob("*.failed.json"))
+            assert (left or not stopped) and refused(*left) == bool(left), (error, passed, step)
             assert left or passed is not False
-            two.stand(two.b)
             for path in left:
                 path.unlink()
             step += 1
@@ -3195,9 +3233,13 @@ def _results(folder: Path, outcomes: dict[str, str], *, name: str = "alone") -> 
 _X, _Y = "tests/test_a.py::test_x[one two]", "tests/test_b.py::test_y"
 
 
-def _broke(tmp_path, *tests: str) -> Callable[[], list]:
-    """The record of a run in which *tests* failed."""
-    return lambda: _results(tmp_path / "first", dict.fromkeys(tests, "failed"))
+def _broke(tmp_path, *tests: str, judged: Iterable[str] | None = ()) -> Callable[[], prepush.Record]:
+    """The record of a run in which *tests* failed; the runner has its verdict on *judged*."""
+    return lambda: prepush.Record(_results(tmp_path / "first", dict.fromkeys(tests, "failed")), None if judged is None else set(judged))
+
+
+def _nothing_on_record():
+    return prepush.Record([], set())
 
 
 def _judged(runs, tmp_path):
@@ -3250,6 +3292,9 @@ def test_a_line_that_is_none_of_the_runners_stops_no_pace_and_passes_nothing(tmp
     # What failed may be in what cannot be read: that run shows nothing, of any test.
     runs = prepush.finished_runs([whole, broken])
     assert not prepush.passed_alone(runs, _Y) and not prepush.passed_alone(runs, _X)
+    part = prepush.Part("tests")
+    prepush.judge(part, 1, _RED, _broke(tmp_path, _X, _Y), lambda ids: runs)
+    assert not part.ok and "passed alone" not in part.note
     # And the thread goes on to its end.
     looks = []
     monkeypatch.setattr(prepush, "pace_of", lambda entries, so_far, seconds: looks.append(so_far) or float(len(looks) == 2))
@@ -3308,18 +3353,33 @@ def test_two_tests_whose_ids_print_alike_are_told_apart(tmp_path, monkeypatch):
 
 
 def test_what_the_runner_ran_again_is_judged_by_the_runner_alone(tmp_path):
-    """Above the runner's "was not seen to pass when run again" stood "passed when run alone (possible race)"."""
+    """Above the runner's "was not seen to pass when run again" stood "passed when run alone (possible race)".
+    It is known by the field of the runner's list, whatever the reason beside it: one nobody here has heard of
+    is no pass either."""
     import fast_test
 
-    for verdict in fast_test._AFTER_A_RETRY:
-        item = {"name": _X, "file": "tests/test_a.py", "test": _X, "reason": verdict, "process": "chunk 00",
-                "after": fast_test.DIED, "runs": 2, "seconds": 0.1}
-        output = _RED + f"\n[fast-test] NOT CLEAN: 1 thing(s) went wrong and ran again:\n  {fast_test.recovery_line(item)}\n"
+    told = tmp_path / "told"
+    told.mkdir()
+    _record(tmp_path / "results/1.jsonl", {_X: "failed", _Y: "failed"})
+
+    def judged(text: str):
+        (told / fast_test.RECOVERIES_NAME).write_text(text, encoding="utf-8")
         asked: list[list[str]] = []
         part = prepush.Part("tests")
-        prepush.judge(part, 1, output, _broke(tmp_path, _X, _Y), lambda ids: asked.append(ids) or _results(tmp_path / "all", {_X: "passed", _Y: "passed"}))
+        prepush.judge(part, 1, _RED, lambda: prepush.recorded(tmp_path / "results", told),
+                      lambda ids: asked.append(ids) or _results(tmp_path / "all", {_X: "passed", _Y: "passed"}))
+        return part, asked
+
+    for reason in (*fast_test._AFTER_A_RETRY, fast_test.DIED, "a reason of tomorrow"):
+        row = {"name": _X, "file": "tests/test_a.py", "test": _X, "reason": reason, "process": "chunk 00"}
+        part, asked = judged(json.dumps({"recoveries": [row, {"name": "chunk 01", "test": None, "reason": fast_test.DIED}]}))
         assert asked == [["tests/test_b.py::test_y"]], "it had its second run"
-        assert part.note.endswith(f"passed alone: {_Y}") and _X not in part.failures.partition("\n")[0], verdict
+        assert part.note.endswith(f"passed alone: {_Y}") and _X not in part.failures.partition("\n")[0], reason
+    # Controls: a list nobody can read leaves it open which those are, and with none at all nothing ran again.
+    for text in ("{", "[]", '{"recoveries": [3]}'):
+        assert judged(text)[1] == [], text
+    (told / fast_test.RECOVERIES_NAME).unlink()
+    assert prepush.recorded(tmp_path / "results", told).judged == set()
 
 
 def test_control_a_rerun_that_says_nothing_changes_nothing(tmp_path):
@@ -3337,10 +3397,10 @@ def test_control_a_rerun_that_says_nothing_changes_nothing(tmp_path):
     part = _judged(_results(folder, {_X: "passed"}, name="2"), tmp_path)
     assert not part.ok and "passed alone" not in part.note
     part = prepush.Part("linux")
-    prepush.judge(part, 1, _RED + "[fast-test] POISON files\n  POISON tests/test_c.py\n", list, lambda ids: [])
+    prepush.judge(part, 1, _RED + "[fast-test] POISON files\n  POISON tests/test_c.py\n", _nothing_on_record, lambda ids: [])
     assert not part.ok  # a file that crashed has no test to run again
     part = prepush.Part("linux")
-    prepush.judge(part, 0, "[fast-test] TOTALS in 1s: 3 passed\n", list, None)
+    prepush.judge(part, 0, "[fast-test] TOTALS in 1s: 3 passed\n", _nothing_on_record, None)
     assert part.ok and part.failures == ""
 
 
@@ -3354,7 +3414,7 @@ def test_what_the_runner_calls_no_test_run_is_no_failure(monkeypatch, tmp_path, 
     prepush.run_tests(part, ["tests/test_x.py"], 1)
     assert not part.ok and part.nothing is nothing, part.failures
     part = prepush.Part("quick-tests")
-    prepush.judge(part, 2, "usage: fast_test.py\nerror: unrecognized arguments\n", list, lambda ids: [])
+    prepush.judge(part, 2, "usage: fast_test.py\nerror: unrecognized arguments\n", _nothing_on_record, lambda ids: [])
     assert not part.ok and not part.nothing
 
 
@@ -3391,12 +3451,12 @@ def test_the_second_run_here_is_the_runners_own_and_only_a_call_that_passed_coun
 
 
 def _brought(files: list[Path], command: str) -> bytes:
-    """What the container answers when it is asked for the runner's records."""
-    assert " tar -cf - " in command
+    """What the container answers when it is asked for the runner's record."""
+    folder = re.search(r" tar -cf - (results told|alone)$", command)[1].split()[0]
     packed = io.BytesIO()
     with tarfile.open(fileobj=packed, mode="w") as archive:
         for path in files:
-            archive.add(path, path.name)
+            archive.add(path, f"{folder}/{path.name}")
     return packed.getvalue()
 
 
@@ -3415,7 +3475,7 @@ def test_what_each_process_in_the_container_wrote_is_read_by_itself(monkeypatch,
         return (1, _RED) if "scripts/fast_test.py" in cmd else (0, "")
 
     def run(cmd, **kw):
-        told = _brought(alone if "/alone" in cmd[-1] else broke, cmd[-1]) if ".jsonl" in cmd[-1] else b""
+        told = _brought(alone if "alone" in cmd[-1] else broke, cmd[-1]) if " tar " in cmd[-1] else b""
         return subprocess.CompletedProcess(cmd, 0, told, b"")
 
     part = _linux_part(monkeypatch, tmp_path, prepush.Quiet.unheld(32), logged, run)
@@ -3432,8 +3492,8 @@ def test_the_second_run_in_the_container_is_read_from_what_its_runner_wrote(monk
 
     def run(cmd, **kw):
         told = b""
-        if ".jsonl" in cmd[-1]:
-            how = outcome["how"] if "/alone" in cmd[-1] else "failed"
+        if " tar " in cmd[-1]:
+            how = outcome["how"] if "alone" in cmd[-1] else "failed"
             told = _brought([_record(tmp_path / outcome["how"] / f"{how}.jsonl", dict.fromkeys((_X, _Y), how))], cmd[-1])
         return subprocess.CompletedProcess(cmd, 0, told, b"")
 

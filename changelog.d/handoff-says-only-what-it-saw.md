@@ -24,3 +24,6 @@
   of the commit, names what differs, and ends with NOT ANSWERED and 1.
 - A refused push names one thing to run. It used to add "Run
   python scripts/prepush.py" after a reason that already said something else.
+- A line in a test process's results that is not the runner's no longer ends the
+  estimate of the time left with a traceback. The file and the line are named
+  once, and a test in a damaged record is never said to have passed.

@@ -605,7 +605,7 @@ def read_stream(path: Path) -> Results | None:
     except (ValueError, TypeError, LookupError, AttributeError):
         line = foreign_line(path)
     else:
-        line = foreign_line(path)
+        line = (getattr(results, "damage", None) or {}).get("line") or foreign_line(path)
         if not line:
             return results
     raise ValueError(f"{path.name}: {f'line {line}' if line else 'a line'} of it is none of the runner's")
@@ -621,18 +621,41 @@ def finished_runs(files: Iterable[Path]) -> list[Results]:
         return []
 
 
-def packed_runs(archive: bytes) -> list[Results]:
-    """:func:`finished_runs` of the files in a tar *archive*. Each stays a file of
-    its own: only its last line may be half written, and what a process was
-    doing when it ended is not over because another one started."""
-    with tempfile.TemporaryDirectory(prefix="kazma-results-", ignore_cleanup_errors=True) as folder:
-        files = []
-        with contextlib.suppress(tarfile.TarError), tarfile.open(fileobj=io.BytesIO(archive)) as packed:
-            for member in packed:
-                if member.isfile():  # under a name of ours: the container's are data
-                    files.append(Path(folder) / f"{len(files)}.jsonl")
-                    files[-1].write_bytes(packed.extractfile(member).read())
-        return finished_runs(files)
+class Record(NamedTuple):
+    """What a run of ``fast_test.py`` left beside its output: what its processes
+    saw (:func:`finished_runs`), and the tests it has a verdict on itself, for
+    it ran them again or lost a process in them. None when that is not known."""
+    runs: list[Results]
+    judged: set[str] | None
+
+
+def recorded(results: Path, told: Path) -> Record:
+    """The record in the folders of ``--results-dir`` and ``--durations-json``.
+    Of the runner's list of what ran again only the fields are read, and of
+    those none that gives a reason: whatever the reason, the runner has said
+    it, and one that is new here is not taken for a pass."""
+    import fast_test
+
+    try:
+        rows = json.loads((told / fast_test.RECOVERIES_NAME).read_text(encoding="utf-8"))["recoveries"]
+        judged = {row["test"] for row in rows if row.get("test")}
+    except FileNotFoundError:
+        judged = set()  # nothing ran again
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        judged = None
+    return Record(finished_runs(results.glob("*.jsonl")), judged)
+
+
+def unpack(archive: bytes, folder: Path) -> None:
+    """The files of a tar *archive* the container made, two names deep, into *folder*. Each
+    process's stays a file of its own: only its last line may be half written, and what
+    it was doing when it ended is not over because another one started."""
+    with tarfile.open(fileobj=io.BytesIO(archive)) as packed:
+        for member in packed:
+            where = re.fullmatch(r"(results|told|alone)/([\w.-]{1,200})", member.name)  # the container's names are data
+            if member.isfile() and where and where[2].strip("."):
+                (folder / where[1]).mkdir(exist_ok=True)
+                (folder / where[1] / where[2]).write_bytes(packed.extractfile(member).read())
 
 
 def printed_id(test: str) -> str:
@@ -684,9 +707,9 @@ def failed_tests(output: str) -> list[str]:
     return sorted(set(re.findall(r"^  FAILED (\S+::[^\n]+)", output, re.M)))
 
 
-def judge(part: Part, code: int, output: str, record: Callable[[], list[Results]], alone: Callable[[list[str]], list[Results]]) -> None:
-    """Whether a run of ``fast_test.py`` passed; *record* is what its processes
-    wrote of each test, *alone* runs some once more.
+def judge(part: Part, code: int, output: str, record: Callable[[], Record], alone: Callable[[list[str]], list[Results]]) -> None:
+    """Whether a run of ``fast_test.py`` passed; *record* is what it left beside
+    its output, *alone* runs some tests once more.
 
     An isolated retry is diagnostic. It cannot clear the original failure."""
     part.ok = code == 0
@@ -699,10 +722,10 @@ def judge(part: Part, code: int, output: str, record: Callable[[], list[Results]
     if not failed_tests(output) or "POISON" in output:
         return
     # What the runner ran again itself has its verdict, in its own words: no second one here.
-    import fast_test
-
-    failed = sorted({test for results in record() for test in results.failed if "::" in test
-                     and not any(f"\n  {printed_id(test)} {verdict} " in output for verdict in fast_test._AFTER_A_RETRY.values())})
+    runs, judged = record()
+    if judged is None:
+        return
+    failed = sorted({test for results in runs for test in results.failed if "::" in test} - judged)
     again = sorted({test.split("[", 1)[0] for test in failed})
     # An id is data. Never let one become an option, an argument file or two lines of the list.
     if not failed or len(again) > 40 or any(test.startswith(("-", "@")) or test.splitlines() != [test] for test in again):
@@ -830,8 +853,12 @@ def run_tests(part: Part, files: list[str], processes: int, quiet: Quiet | None 
     process's own hold, to the schedule's."""
     quiet = quiet or whole_machine()
     cores = str(quiet.host if quiet.held else 0)
-    durations = LOG_DIR / f"{part.name}-durations.json"
-    durations.unlink(missing_ok=True)  # an earlier run's says nothing of this one
+    # Its own folder: beside the durations the runner lists what ran again, and a quick run goes on beside a handoff.
+    told = LOG_DIR / f"{part.name}-told"
+    told.mkdir(parents=True, exist_ok=True)
+    for stale in told.glob("*.json"):  # an earlier run's says nothing of this one
+        stale.unlink()
+    durations = told / "durations.json"
     named = write_list(f"{part.name}.txt", files)
     ended = threading.Event()
     with tempfile.TemporaryDirectory(prefix=f"{part.name}-results-", dir=LOG_DIR, ignore_cleanup_errors=True) as results:
@@ -846,7 +873,7 @@ def run_tests(part: Part, files: list[str], processes: int, quiet: Quiet | None 
         finally:
             ended.set()
             pace.join()
-        record = finished_runs(Path(results).glob("*.jsonl")) if code else []
+        record = recorded(Path(results), told) if code else Record([], set())
     part.ran_nothing = what_ran_nothing(output, durations)
 
     def alone(ids: list[str]) -> list[Results]:
@@ -1120,7 +1147,7 @@ def run_linux(part: Part, files: list[str], processes: int, whole: bool = False,
             return
         prepare = ("set -e; cd /work; git config --global init.defaultBranch main; git init -q kazma; cd kazma; "
                    f"git fetch -q /work/repo.bundle {ref}; "
-                   "git reset -q --hard FETCH_HEAD; rm /work/repo.bundle; mkdir -p .pytest-tmp; "
+                   "git reset -q --hard FETCH_HEAD; rm /work/repo.bundle; mkdir -p .pytest-tmp/told; "
                    "pip install -q --no-deps --no-build-isolation --root-user-action=ignore -e .; "
                    "! python -c 'import psycopg' 2>/dev/null")
         code, output = run_logged(docker(["exec", name, "sh", "-c", prepare]), part.log,
@@ -1136,12 +1163,18 @@ def run_linux(part: Part, files: list[str], processes: int, whole: bool = False,
         cores = ["--cores", str(quiet.container)] if quiet.held else []
         code, output = run_logged(docker([*inside, "python", "scripts/fast_test.py",
                                    *([] if whole else ["--files-from", ".pytest-tmp/files.txt"]), "--chunks", str(processes),
-                                   "--files-per-process", "40", "--results-dir", ".pytest-tmp/results", *cores]),
+                                   "--files-per-process", "40", "--results-dir", ".pytest-tmp/results",
+                                   "--durations-json", ".pytest-tmp/told/durations.json", *cores]),
                                   part.log, timeout=LINUX_RUN_TIMEOUT * factor)
 
-        def recorded(folder: str) -> list[Results]:
-            wrote = subprocess.run(docker([*inside, "sh", "-c", f"cd .pytest-tmp/{folder} && tar -cf - *.jsonl"]), capture_output=True)
-            return packed_runs(wrote.stdout) if not wrote.returncode else []
+        def brought(*folders: str) -> Record:
+            wrote = subprocess.run(docker([*inside, "sh", "-c", f"cd .pytest-tmp && tar -cf - {' '.join(folders)}"]), capture_output=True)
+            with tempfile.TemporaryDirectory(prefix="kazma-results-", ignore_cleanup_errors=True) as folder:
+                try:
+                    unpack(wrote.stdout, Path(folder))
+                except (OSError, tarfile.TarError):
+                    return Record([], None)
+                return Record([], None) if wrote.returncode else recorded(Path(folder) / folders[0], Path(folder) / "told")
 
         def alone(ids: list[str]) -> list[Results]:
             if send_file(docker, name, write_list("linux-alone.txt", ids), "/work/kazma/.pytest-tmp/alone.txt"):
@@ -1149,11 +1182,11 @@ def run_linux(part: Part, files: list[str], processes: int, whole: bool = False,
             ended, _ = run_logged(docker([*inside, "python", "scripts/fast_test.py", "--files-from", ".pytest-tmp/alone.txt",
                                           "--chunks", "1", "--results-dir", ".pytest-tmp/alone", *cores]),
                                   part.log.with_name("linux-alone.log"))
-            return recorded("alone") if ended in (0, 1) else []
+            return brought("alone").runs if ended in (0, 1) else []
 
         part.failures = ""
         part.ran_nothing = what_ran_nothing(output)
-        judge(part, code, output, lambda: recorded("results"), alone)
+        judge(part, code, output, lambda: brought("results", "told"), alone)
     finally:
         subprocess.run(docker(["rm", "-f", name]), capture_output=True)
 
