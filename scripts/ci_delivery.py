@@ -427,8 +427,9 @@ def by_file(rows: list[dict]) -> list[dict]:
         # The end of a process is told by the answer to it, when there is one.
         told = [row for row in attempts if "after" in row or row.get("reason") not in GRAVITY or row.get("test") not in answered]
         worst = max(reversed(told), key=gravity)
+        ends = [row for row in attempts if "after" not in row and row.get("process") == worst.get("process")]
         led_here = worst if "ended_by" in worst else next(
-            (row for row in attempts if "after" not in row and all(row.get(key) == worst.get(key) for key in ("test", "process"))), {})
+            (row for row in ends if row.get("test") == worst.get("test")), ends[0] if ends else {})
         damaged = [{"process": row.get("process"), **row["damage"]} for row in attempts if "damage" in row]
         # ``retry`` is None for a test that stayed open and did not run again.
         again = {row["test"] for row in answers if row.get("test") and row.get("retry", "") is not None}
@@ -454,8 +455,10 @@ def ran_again(run_id: int) -> list[dict]:
                 member = archive.getinfo("test-recoveries.json")
                 if member.file_size > 4_000_000:
                     raise ValueError("too large")
-                rows = json.loads(archive.read(member))["recoveries"]
-            found += [{"shard": where, **row} for row in by_file(rows)]
+                record = json.loads(archive.read(member))
+            # Whether the shard passed all the same: no row says that by itself.
+            shard = {"shard": where, **({"shard_exit_code": brief(record["exit_code"])} if "exit_code" in record else {})}
+            found += [{**shard, **row} for row in by_file(record["recoveries"])]
         except (*UNKNOWN, zipfile.BadZipFile) as exc:
             found.append({"shard": where, "reason": f"the record could not be read ({type(exc).__name__})"})
     return found

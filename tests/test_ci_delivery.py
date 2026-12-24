@@ -781,10 +781,10 @@ RUNNER_ROWS = {
       "ended_by": "the runner, for the process's budget", "in_teardown": True}, False)])
 def test_what_ended_a_process_and_a_damaged_record_are_shown(monkeypatch, what, head, damaged):
     rows = RUNNER_ROWS[what]
-    packed = recoveries_zip(json.dumps({"recoveries": rows}), **{"kazma-results-x": '@everyone\n{"recoveries": []}'})
+    packed = recoveries_zip(json.dumps({"exit_code": 0, "recoveries": rows}), **{"kazma-results-x": '@everyone\n{"recoveries": []}'})
     row, = reported(monkeypatch, ("test-recoveries-unit-4", packed))
     attempts, records = row.pop("attempts"), row.pop("damaged_records", [])
-    assert row == {"shard": "unit-4", **head, "tests_run_again": 0 if head["file"] is None else 1}
+    assert row == {"shard": "unit-4", "shard_exit_code": 0, **head, "tests_run_again": 0 if head["file"] is None else 1}
     assert len(attempts) == len(rows) and len(records) == damaged
     if damaged:
         name = rows[-1]["damage"]["file"]
@@ -792,6 +792,25 @@ def test_what_ended_a_process_and_a_damaged_record_are_shown(monkeypatch, what, 
     # What stands in the record is somebody else's text: the file is named, never quoted.
     said = json.dumps([row, attempts, records])
     assert "everyone" not in said and "b'" not in said and "expected" not in said
+
+
+def test_a_damaged_record_in_a_shard_that_failed_is_not_told_as_in_a_green_one(monkeypatch):
+    """The damage by itself ranks as a pass, in a red shard too: what made it red is said beside it."""
+    def told(*rows):
+        packed = recoveries_zip(json.dumps({"exit_code": 1, "recoveries": list(rows)}))
+        row, = reported(monkeypatch, ("test-recoveries-unit-4", packed))
+        assert row["shard_exit_code"] == 1 and len(row["damaged_records"]) == 1
+        return row["name"], row["reason"], row.get("ended_by")
+
+    alone, = RUNNER_ROWS["damaged after its last test"]
+    assert told(alone) == ("chunk 00", "record damaged", "itself")
+    # pytest came to no verdict, so a failure may stand in the lines that nobody can read: nothing clears that.
+    unread = {"name": "(the damaged record of chunk 00)", "file": None, "test": None, "reason": "unresolved",
+              "process": "chunk 00", "after": "died", "runs": 1, "seconds": 0.5}
+    for test in (None, "test_c_not_reached.py::test_c"):  # also when a test was under way at the end
+        died = {**alone, "reason": "died", "test": test, "exit_code": 139}
+        for rows in permutations((unread, died)):
+            assert told(*rows) == ("(the damaged record of chunk 00)", "unresolved", "itself")
 
 
 def test_a_damaged_record_hides_no_worse_answer_and_is_hidden_by_none():

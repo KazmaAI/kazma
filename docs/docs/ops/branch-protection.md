@@ -71,6 +71,7 @@ The report separates these things a red or green name hides:
   the test that came out worst and how, says how many tests of the file ran again
   (`tests_run_again`), what ended the process (`ended_by`: the runner, the per-test
   limit or itself) and has every attempt as the runner recorded it.
+  `shard_exit_code` is 0 when the shard passed.
   `damaged_records` names each record of results that something else wrote into.
   The text in it is not repeated: look at the copy in the shard's
   `test-recoveries-unit-N` artifact. A green shard listed here was not clean:
@@ -204,16 +205,15 @@ issue in line with GitHub's runs (`python scripts/ci_delivery.py report`):
   stay queued. The issue names them, or the run when it lists none, with "the run
   never started". A newer run of the same jobs answers it.
 - `JOBS` in `scripts/ci_delivery.py` says which jobs a full run of the commit has,
-  every shard by name. The issue closes only when each of them passed. When a
+  every shard by name. The issue closes only when each of them has passed on that
+  commit. A run still under way gives only the jobs that have ended. When a
   finished run does not list them all and nothing newer tells of the missing ones,
   nothing is written and the run's summary names them.
 - What passed in a run counts in its current attempt only. What failed in an
   earlier attempt stands until a newer result answers it.
 - The issue is open while a job did not pass in its newest run, and names those
-  jobs. It closes when every job of the plan has passed on that commit. That
-  means every shard of a matrix, as a finished run lists them. A run still
-  under way gives only the jobs that have ended. A summary such as `Tests` that
-  was red only over other jobs stands for the jobs it reads.
+  jobs. A summary such as `Tests` that was red only over other jobs stands for
+  the jobs it reads.
 - A job with no result yet keeps an open issue open and opens no closed one.
   *Re-run all jobs* on the push run tests everything.
 - When main has moved on, the new commit counts once a run of it has finished.
