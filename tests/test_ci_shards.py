@@ -674,6 +674,43 @@ def test_published_plan_runs_exact_partitions_and_empty_browser(monkeypatch, tmp
         ci_shards.selected_files("e2e", (1, 1), smoke)
 
 
+def _own_shard(name: str) -> dict:
+    """A plan of the gates and *name*, with the shards the table gives."""
+    plan = {"unit": sorted({*prepush.MANDATORY, name}), "e2e": [], "sha": "commit"}
+    plan.update({f"{kind}_shards": ci_shards.plan_shards(plan, kind) for kind in ci_shards.KINDS})
+    return plan
+
+
+def test_no_selected_shard_is_made_of_tests_that_all_skip(monkeypatch, tmp_path):
+    """A shard that passes nothing fails. This file skips in the Tests jobs
+    (it needs a Postgres), and twelve shards once gave it one of its own."""
+    monkeypatch.setenv("GITHUB_SHA", "commit")
+    # Each gate has a shard, and the third has none.
+    gates = sorted(prepush.MANDATORY)
+    lone = "tests/test_pg_app_role.py"
+    monkeypatch.setattr(ci_shards, "assign", lambda files, count, kind: [
+        [f for f in files if f in gates and gates.index(f) % 2 == n] if n < 2 else
+        [f for f in files if f == lone] for n in range(count)] if count == 3 else [[]] * count)
+    plan = _own_shard(lone)
+    assert plan["unit_shards"] == [1, 2, 3]
+    monkeypatch.setenv("CI_SELECTION", json.dumps(plan))
+    out, ran = tmp_path / "selected.txt", []
+    for n in plan["unit_shards"]:
+        assert ci_shards.prepare_unit((n, 3), out) == 0
+        ran.append(out.read_text(encoding="utf-8").splitlines())
+    assert all(prepush.MANDATORY.intersection(files) for files in ran)
+    assert ran[2][0] == lone and len(ran[2]) == 2, "one gate, and the quickest"
+    # Control: a shard that holds a gate is given no other.
+    assert sorted(ran[0] + ran[1]) == gates
+
+
+def test_the_gate_a_shard_is_given_runs_everywhere():
+    """It is there to pass: a test that may skip or is slow would not do."""
+    given = ci_shards.with_a_gate(["tests/test_pg_app_role.py"])[1]
+    source = (REPO / given).read_text(encoding="utf-8")
+    assert given in ci_shards.load_table("unit") and not re.search(r"skip|slow|xfail", source), given
+
+
 def test_every_specialist_tracks_its_inputs_and_rejects_unrelated_changes():
     inputs = prepush.workflow_tests()
     jobs = _jobs()

@@ -59,6 +59,29 @@ class _FakeTree:
         pass
 
 
+def _no_budget_decides(monkeypatch) -> None:
+    """From here on a machine so slow that whatever time a child process is
+    given is over before it has done anything. A test that only needs a real
+    child passes on it: it waits for the child to end, and gives it no time.
+    A child that never ends is ended by the test's own limit (pytest-timeout),
+    like anything else that hangs."""
+    communicate = subprocess.Popen.communicate
+
+    def too_slow(proc, input=None, timeout=None):
+        if timeout is not None:
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        return communicate(proc, input)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", too_slow)
+
+
+def _few_plugins(monkeypatch) -> None:
+    """A child pytest loads the one plugin the runner needs: every installed
+    one is three quarters of its start (0.5 s instead of 1.8, 2026-12-24)."""
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setenv("PYTEST_PLUGINS", "pytest_timeout")
+
+
 #: The exact shape CI produced on 2026-09-20, trimmed.
 _KILLED_CHUNK_LOG = """============================= test session starts ==============================
 collected 2252 items / 2 skipped
@@ -196,14 +219,13 @@ def _priority_of(cmd: list[str], cwd: Path) -> tuple[str, int, int]:
 
     python = getattr(sys, "_base_executable", None) or sys.executable
     done = subprocess.run([python, "-c", _NORMAL_PARENT, *cmd, "-s"], cwd=str(cwd),
-                          capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=120, check=False)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     found = re.search(r"PRIORITY (\S+) (\d+) (\d+)", done.stdout)
     assert done.returncode == 0 and found, done.stdout + done.stderr
     return found.group(1), int(found.group(2)), int(found.group(3))
 
 
-def test_a_chunk_runs_below_a_normal_program(tmp_path) -> None:
+def test_a_chunk_runs_below_a_normal_program(tmp_path, monkeypatch) -> None:
     """2026-09-29: two minutes into a 4-chunk run on the machine that also
     runs the live install, the server's event loop froze for 18.5 s. Every
     pytest process the runner starts now lowers itself before pytest imports
@@ -211,6 +233,8 @@ def test_a_chunk_runs_below_a_normal_program(tmp_path) -> None:
     probe = tmp_path / "test_priority_probe.py"
     probe.write_text(_PRIORITY_PROBE, encoding="utf-8")
     runner = _runner()
+    _few_plugins(monkeypatch)
+    _no_budget_decides(monkeypatch)
 
     lowered = _priority_of(runner.pytest_command([str(probe)], background=True), tmp_path)
     # Negative control: the old command, from the same normal parent.
@@ -462,8 +486,9 @@ def test_killing_only_the_direct_child_leaves_the_tree_running(tmp_path, monkeyp
 def test_a_finished_run_reaps_what_its_tests_left_running(tmp_path, monkeypatch) -> None:
     runner = _runner()
     args, pid_file = _grandchild_run(tmp_path, monkeypatch, hang=False)
+    _no_budget_decides(monkeypatch)
     try:
-        code, log = runner.run_pytest(args, timeout=120)
+        code, log = runner.run_pytest(args, timeout=None)
         assert code == 0, log[-2000:]
         assert _gone(int(pid_file.read_text())), "a finished run left its test's child running"
     finally:
@@ -584,7 +609,8 @@ def test_a_crashed_chunk_still_goes_to_isolation(monkeypatch, capsys) -> None:
 @pytest.mark.parametrize('exit_code', [0, 1])
 @pytest.mark.parametrize('original_boundary', [False, True], ids=['fixed', 'original-control'])
 def test_file_recovery_without_a_terminal_tally_cannot_disappear(monkeypatch, capsys, exit_code, original_boundary) -> None:
-    """pytest-timeout exits 1 without a summary; that is not a passed file."""
+    """pytest-timeout exits 1 without a summary; that is not a passed file.
+    Its three neighbours pass: read as the old boundary did, it is lost."""
     runner = _runner()
     _drive_main(runner, monkeypatch, lambda n: 0)
     if original_boundary:  # a benign exit code was enough
@@ -592,7 +618,7 @@ def test_file_recovery_without_a_terminal_tally_cannot_disappear(monkeypatch, ca
 
     def chunk(idx, files, timeout):
         code, log = (-11, '') if idx == 0 and len(files) == 4 else (0, f'{len(files)} passed in 0.1s')
-        if len(files) == 1:
+        if files == [REPO / 'tests' / 'test_fake_0.py']:
             code, log = exit_code, 'tests/test_fake.py ..........\n+++ Timeout +++\n'
         return dict(idx=idx, code=code, counts=runner._parse_summary(log), failed=[], log=log, files=files)
 
@@ -604,14 +630,25 @@ def test_file_recovery_without_a_terminal_tally_cannot_disappear(monkeypatch, ca
     assert ('POISON' in out) is (not original_boundary and exit_code == 0)
 
 
-def test_file_recovery_accepts_no_tests_collected_as_an_explicit_skip(monkeypatch, capsys) -> None:
+@pytest.mark.parametrize('measurable', [2, 1], ids=['one-in-each-process', 'one-process-shows-nothing'])
+def test_file_recovery_accepts_no_tests_collected_as_an_explicit_skip(monkeypatch, capsys, measurable) -> None:
+    """Exit 5 alone is an explicit skip, not a crash. Of a process that died
+    some file must still pass when they run again: four skips clear nothing."""
     runner = _runner()
-    # One measurable file plus optional importorskip files keeps the normal
-    # sanity floor meaningful, while exit 5 alone is an explicit skip.
-    ends = iter([-11, -11, 0] + [5] * 7)
-    _drive_main(runner, monkeypatch, lambda n: next(ends))
-    assert runner.main() == 0
-    assert 'POISON' not in capsys.readouterr().out and next(ends, None) is None
+    _drive_main(runner, monkeypatch, lambda n: 0)
+    ran = []
+
+    def chunk(idx, files, timeout):
+        number = int(files[0].stem.rpartition('_')[2])
+        code = -11 if len(files) > 1 else 0 if number < measurable else 5
+        ran.append(code)
+        return dict(idx=idx, code=code, counts={'passed': 1} if code == 0 else {}, failed=[], log='', files=files)
+
+    monkeypatch.setattr(runner, 'run_chunk', chunk)
+    assert runner.main() == (0 if measurable == 2 else 1)
+    out = capsys.readouterr().out
+    assert 'POISON' not in out and sorted(ran) == [-11, -11] + [0] * measurable + [5] * (8 - measurable)
+    assert ('  FAILED (chunk 01: died, and nothing that ran again passed)' in out) is (measurable == 1)
 
 
 @pytest.mark.parametrize('exit_code', [124, -11], ids=['shutdown-timeout', 'post-summary-crash'])
@@ -686,10 +723,27 @@ def test_long_serial_suite_uses_owned_argument_file_and_runs_real_pytest(tmp_pat
         observed.append(path)
         return original(cmd, env)
     monkeypatch.setattr(runner, '_start', start)
+    _few_plugins(monkeypatch)
+    _no_budget_decides(monkeypatch)
     args = [str(probe), *['--deselect=unselected_fixture_' + str(i) + '_' * 30 for i in range(1400)]]
-    code, log = runner.run_pytest(args, 45)
+    code, log = runner.run_pytest(args, None)
     assert code == 0 and runner._parse_summary(log)['passed'] == 1, log
     assert len(observed) == 1 and not observed[0].exists()
+
+
+def test_control_a_slow_machine_ends_a_healthy_child_that_is_given_a_time(tmp_path, monkeypatch) -> None:
+    """The test above gave its child 45 s and failed on a busy PC (2026-12-24),
+    where 2 s were enough alone: the budget proved nothing it was there for."""
+    runner = _runner()
+    probe = tmp_path / "test_healthy.py"
+    probe.write_text("def test_healthy(): pass\n", encoding="utf-8")
+    monkeypatch.setattr(runner, "REPO", tmp_path)
+    _few_plugins(monkeypatch)
+    _no_budget_decides(monkeypatch)
+    for budget in (45, 45_000):
+        code, log = runner.run_pytest([str(probe)], budget)
+        assert code == 124 and "RUNNER: chunk timed out" in log, "a larger number is no answer"
+    assert runner.run_pytest([str(probe)], None)[0] == 0
 
 
 def test_a_run_removes_its_temporary_folders_and_keeps_pytests_default(tmp_path, monkeypatch) -> None:
@@ -709,7 +763,9 @@ def test_a_run_removes_its_temporary_folders_and_keeps_pytests_default(tmp_path,
              "    print('TMP=' + str(tmp_path))", ""]
     probe.write_text(chr(10).join(lines), encoding="utf8")
     monkeypatch.setattr(runner, "REPO", tmp_path)
-    code, log = runner.run_pytest([str(probe), "-s"], 60)
+    _few_plugins(monkeypatch)
+    _no_budget_decides(monkeypatch)
+    code, log = runner.run_pytest([str(probe), "-s"], None)
     assert code == 0, log
     used = Path(next(line.split("TMP=", 1)[1].strip() for line in log.splitlines() if "TMP=" in line))
     assert "kazma-pytest-run-" in str(used) and not used.exists()
@@ -888,15 +944,16 @@ print(subprocess.run([sys.executable, "-c", probe], capture_output=True, text=Tr
 """
 
 
-def test_the_cap_reaches_every_process_the_run_starts() -> None:
+def test_the_cap_reaches_every_process_the_run_starts(monkeypatch) -> None:
     psutil = pytest.importorskip("psutil")
+    _no_budget_decides(monkeypatch)
     own = len(psutil.Process().cpu_affinity())  # this run may itself be held
     if own < 4:
         pytest.skip("needs four cores to hold a run to two")
 
     def grandchild_cores(cap: int) -> int:
         out = subprocess.run([sys.executable, "-c", _REPORT_CHILD_CORES, str(REPO / "scripts" / "fast_test.py"),
-                              str(cap)], capture_output=True, text=True, timeout=120, check=True)
+                              str(cap)], capture_output=True, text=True, check=True)
         return int(out.stdout.strip().splitlines()[-1])
 
     assert grandchild_cores(2) == 2
@@ -1001,6 +1058,7 @@ def _piece_suite(tmp_path: Path, monkeypatch, runner, names: list[str]) -> Path:
         files.append(path)
     log = tmp_path / "pieces"
     log.mkdir()
+    _few_plugins(monkeypatch)
     monkeypatch.setenv("KZ_PIECE_LOG", str(log))
     monkeypatch.setenv("KZ_CRASHED", str(tmp_path / "crashed.once"))
     monkeypatch.setattr(runner, "REPO", suite)
@@ -1146,12 +1204,17 @@ def test_what_a_test_printed_does_not_end_the_section() -> None:
 
 _DIES_ONCE = "@pytest.fixture\ndef dies():\n    yield\n    if _ran('teardown') == 1:\n        os._exit(137)\n"
 
+#: Only the run that hangs has the short limit, and it is counted before the
+#: limit's clock starts: a healthy test under 3 s is a busy machine's to fail.
+_HANGS_ONCE = ("FIRST = _ran('slow') == 1\n@pytest.mark.timeout(3 if FIRST else 120)\n"
+               "def test_slow():\n    if FIRST:\n        time.sleep(600)\n")
+
 #: One file of each kind. ``slow_once`` hangs until it has been started once.
 _STREAM_FILES = {
     "test_a_done": "def test_a(): _ran('a')\ndef test_b(): _ran('b')\n",
     "test_b_slow_once": ("def test_quick(): _ran('quick')\n"
-                         "def test_slow():\n    if _ran('slow') == 1:\n        time.sleep(600)\n"),
-    "test_b_always_slow": "def test_slow():\n    _ran('slow')\n    time.sleep(600)\n",
+                         + _HANGS_ONCE),
+    "test_b_always_slow": "@pytest.mark.timeout(3)\ndef test_slow():\n    time.sleep(600)\n_ran('slow')\n",
     "test_c_not_reached": "def test_c(): _ran('c')\n",
     "test_a_fails": "def test_wrong():\n    _ran('wrong')\n    assert 'seen' == 'expected'\n",
     "test_broken_import": "import no_such_module_kz\ndef test_x(): pass\n",
@@ -1172,6 +1235,12 @@ _STREAM_FILES = {
                                "def test_wrong(leaves):\n    assert _ran('wrong') > 1, 'seen once'\n"),
     "test_fails_then_always_dies": ("@pytest.fixture\ndef dies():\n    yield\n    os._exit(137)\n"
                                     "def test_wrong(dies):\n    assert _ran('wrong') > 1, 'seen once'\n"),
+    # What ends its process twice and then does not run: no run of it passed.
+    "test_dies_then_file_skips": ("if _ran('import') > 2:\n    pytest.skip('not now', allow_module_level=True)\n"
+                                  "def test_right():\n    os._exit(139)\n"),
+    "test_dies_then_skips": ("def test_other(): _ran('other')\ndef test_right():\n    if _ran('right') > 1:\n"
+                             "        pytest.skip('not now')\n    os._exit(137)\n"),
+    "test_dies_twice": "def test_right():\n    if _ran('right') < 3:\n        os._exit(139)\n",
     "test_a_fails_once": ("def test_right(): _ran('right')\ndef test_wrong():\n    assert _ran('wrong') > 1, 'seen once'\n"
                           "def test_z_dies():\n    if _ran('z') == 1:\n        os._exit(137)\n"),
 }
@@ -1193,12 +1262,11 @@ def _ran(name):
 
 
 def _stream_suite(tmp_path: Path, monkeypatch, runner, names: list[str]) -> dict[str, int]:
-    """``main`` over real files with real pytest processes, 3 s a test; how
-    often each test ran is read with :func:`_times`."""
+    """``main`` over real files with real pytest processes; how often each
+    test ran is read with :func:`_times`."""
     _piece_suite(tmp_path, monkeypatch, runner, names)
     for name in names:
         (tmp_path / "suite" / f"{name}.py").write_text(_STREAM_HEAD + _STREAM_FILES[name], encoding="utf-8")
-    monkeypatch.setattr(runner, "PER_TEST_LIMIT", 3)
     monkeypatch.setattr(runner.sys, "argv", ["fast_test.py", "--chunks", "1",
                                              "--durations-json", str(tmp_path / "test-durations.json")])
 
@@ -1377,7 +1445,8 @@ def test_a_file_that_did_not_run_is_never_green(tmp_path, monkeypatch, capsys) -
     monkeypatch.setattr(runner.sys, "argv", ["fast_test.py", "--chunks", "5"])
     assert runner.main() == 1
     out = capsys.readouterr().out
-    assert "  FAILED test_broken_import.py\n" in out and "1 error, 2 passed; NOT CLEAN: 3 process" in out, out
+    # Three files, and each ended its process in the run, alone and alone again.
+    assert "  FAILED test_broken_import.py\n" in out and "1 error, 2 passed; NOT CLEAN: 9 process" in out, out
     assert sorted(re.findall(r"^  POISON (\w+)\.py", out, re.M)) == bad[1:]
 
 
@@ -1446,7 +1515,8 @@ def test_parts(subtests):
             assert part != "b", "in part"
 ''', encoding="utf-8")
     monkeypatch.setattr(runner, "REPO", tmp_path)
-    r = runner.run_chunk(0, [probe], 120)
+    _no_budget_decides(monkeypatch)
+    r = runner.run_chunk(0, [probe], None)
     results = r["results"]
     assert results.outcomes == {"test_kinds.py": r["counts"]}, r["log"][-3000:]
     # Two of the failed are test_parts: its subtest and, for it, the test.
@@ -1466,7 +1536,8 @@ def test_a_tests_own_limit_is_the_one_named(tmp_path, monkeypatch) -> None:
                      encoding="utf-8")
     monkeypatch.setattr(runner, "REPO", tmp_path)
     suite = runner.Suite(1, None, None)
-    r = runner.run_chunk(0, [probe], 120)
+    _no_budget_decides(monkeypatch)
+    r = runner.run_chunk(0, [probe], None)
     death = suite._describe(r)
     assert (death["reason"], death["limit_seconds"], death["test"]) == (
         "exceeded the per-test limit", 2, "test_own_limit.py::test_slow")
@@ -1483,6 +1554,7 @@ def test_the_results_can_be_read_while_the_run_goes_on(tmp_path, monkeypatch, ca
     assert runner.main() == 1
     read = [runner.fast_test_results.read_results(path) for path in kept.iterdir()]
     assert sorted(name for each in read for name in each.seconds) == ["test_a_done.py", "test_a_fails.py"]
+    assert {each.limit for each in read} == {runner.PER_TEST_LIMIT}, "a test with no mark of its own has the runner's"
     # Control: not asked for, none is left anywhere it was.
     monkeypatch.setattr(runner.sys, "argv", ["fast_test.py", "--chunks", "2"])
     assert runner.main() == 1 and len(list(kept.iterdir())) == 2
@@ -1501,12 +1573,12 @@ def test_a_line_cut_off_by_the_end_is_left_out(tmp_path) -> None:
     assert results.read_results(tmp_path / "none") is None
 
 
-def test_the_runner_is_read_where_there_is_no_pytest() -> None:
+def test_the_runner_is_read_where_there_is_no_pytest(monkeypatch) -> None:
     """CI's Plan job asks this script for the test files on a bare Python."""
+    _no_budget_decides(monkeypatch)
     code = ("import sys; sys.modules['pytest'] = None; sys.path.insert(0, sys.argv[1]); "
             "import fast_test; print(len(fast_test.discover_test_files()))")
-    done = subprocess.run([sys.executable, "-c", code, str(REPO / "scripts")], capture_output=True, text=True,
-                          timeout=120)
+    done = subprocess.run([sys.executable, "-c", code, str(REPO / "scripts")], capture_output=True, text=True)
     assert done.returncode == 0 and int(done.stdout) > 1500, done.stderr
 
 
@@ -1514,13 +1586,14 @@ def test_the_runner_is_read_where_there_is_no_pytest() -> None:
 
 def _stand_in(runner, idx, files, *, code=0, done=None, running=None, ran=0.0):
     """What ``run_chunk`` returns for a process that finished *done* of
-    *files* (all of them unless told) and was in the test *running*."""
+    *files* (all of them unless told), each with its one test ``test_x``, and
+    was in the test *running*."""
     names = [runner.name_of(f) for f in files]
     done = names if done is None else done
     results = runner.fast_test_results.Results(collected=dict.fromkeys(names, 1))
     for name in done:
         results.finished_tests[name] += 1
-        results.count(name, "passed")
+        results.came_out(f"{name}::test_x", "passed")
         results.last_file = name
     results.running, results.limit = running, 120.0
     return {"idx": idx, "code": code, "counts": {"passed": len(done)} if code == 0 else {}, "failed": [], "log": "",
@@ -1652,6 +1725,184 @@ def test_a_file_with_no_result_is_never_green() -> None:
     assert len(suite.poison) == 2 and "no result" in suite.poison[0]
 
 
+# ── What a retry shows, and who is accused (2026-12-24) ──────────────────
+
+@pytest.mark.parametrize(("name", "accused", "deaths", "totals"), [
+    ("test_dies_then_file_skips", "test_dies_then_file_skips.py::test_right", 2, "1 failed, 2 passed, 1 skipped"),
+    ("test_dies_then_skips", "test_dies_then_skips.py::test_right", 1, "1 failed, 3 passed"),
+])
+def test_a_retry_that_did_not_run_the_test_clears_nothing(tmp_path, monkeypatch, capsys, name, accused, deaths, totals) -> None:
+    """Two crashes and then a skip were "passed only alone", and green."""
+    runner = _runner()
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", name])
+    code, out = runner.main(), capsys.readouterr().out
+    assert code == 1 and f"  FAILED {accused}\n" in out, out
+    assert (f"{totals}; NOT CLEAN: {deaths} process(es) ended early, 0 passed only when run again alone, "
+            "1 unresolved\n") in out, out
+    assert "skipped or not collected, which clears nothing" in out.partition("failure tracebacks")[2], "and why"
+    records = _recoveries(tmp_path)
+    assert [item["reason"] for item in records] == ["unresolved"] + ["died"] * deaths
+    assert records[0]["name"] == accused and records[0]["runs"] == deaths + 1
+
+
+def test_control_a_retry_that_ran_the_test_clears_both_of_its_crashes(tmp_path, monkeypatch, capsys) -> None:
+    runner = _runner()
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_dies_twice"])
+    code, out = runner.main(), capsys.readouterr().out
+    assert code == 0 and "3 passed; NOT CLEAN: 2 process(es) ended early, 1 passed only when run again alone\n" in out, out
+    records = _recoveries(tmp_path)
+    assert [item["reason"] for item in records] == ["passed only alone", "died", "died"], "every attempt is kept"
+    assert records[0]["runs"] == 3 and records[2]["process"] == "test_dies_twice.py alone"
+
+
+def _after(runner, plan: list[Path], *ends) -> object:
+    """A finished suite of one process over *plan*. The first of *ends* is
+    what the process did, the next the second of several files, and so on;
+    after them every process passes. A callable gets ``(idx, files)``."""
+    left = list(ends)
+
+    def chunk(idx, part, timeout):
+        end = left.pop(0) if left and len(part) > 1 else None
+        return end(idx, part) if end else _stand_in(runner, idx, part)
+
+    runner.run_chunk = chunk
+    suite = runner.Suite(1, None, None)
+    suite.carry_out([[plan]])
+    return suite
+
+
+def _reasons(suite) -> list[tuple[str, str]]:
+    return [(item["reason"], item["name"]) for item in suite.recoveries]
+
+
+def test_a_test_seen_to_pass_answers_only_for_itself() -> None:
+    """Alone the file died in one test, then passed that one and skipped the
+    test the first process had died in."""
+    runner, files = _runner(), _fake_files(1)
+    first, second = "tests/test_fake_00.py::test_one", "tests/test_fake_00.py::test_two"
+    ends = iter([first, second, None])
+
+    def chunk(idx, part, timeout):
+        running = next(ends)
+        if running:
+            return _stand_in(runner, idx, part, code=-11, done=[], running=running)
+        r = _stand_in(runner, idx, part)
+        r["results"].came_out(second, "passed")
+        r["results"].came_out(first, "skipped")
+        return r
+
+    runner.run_chunk = chunk
+    suite = runner.Suite(1, None, None)
+    suite.carry_out([[files]])
+    assert suite.failed == [first] and _reasons(suite)[-1] == ("unresolved", first)
+    assert suite.totals() == {"passed": 2, "failed": 1}
+
+
+def test_when_nothing_says_which_file_it_was_each_is_run_alone_and_none_accused() -> None:
+    runner, files = _runner(), _fake_files(3)
+    names = [runner.name_of(f) for f in files]
+    skips = runner.name_of(files[1])
+
+    def chunk(idx, part, timeout):
+        if len(part) == 3:
+            return _stand_in(runner, idx, part, code=-11, done=[])
+        r = _stand_in(runner, idx, part)
+        if names[1] == runner.name_of(part[0]):
+            r["results"].outcomes[skips] = runner.collections.Counter(skipped=1)
+            r["counts"] = {"skipped": 1}
+        return r
+
+    runner.run_chunk = chunk
+    suite = runner.Suite(2, None, None)
+    suite.carry_out([[files]])
+    death, = suite.recoveries
+    assert (death["reason"], death["cause"], death["file"]) == ("died", None, None)
+    assert death["alone"] == {names[0]: "passed", names[1]: "ran nothing", names[2]: "passed"}
+    assert "what ended it is not known" in runner.recovery_line(death)
+    assert runner.recovered_in_short(suite.recoveries).endswith("0 passed only when run again alone, 1 of unknown cause")
+    assert not suite.failed, "a file that always skips is no failure beside files that passed"
+
+
+def test_an_end_after_which_nothing_ran_is_unresolved() -> None:
+    runner, files = _runner(), _fake_files(2)
+
+    def chunk(idx, part, timeout):
+        r = _stand_in(runner, idx, part, code=-11 if len(part) == 2 else 5, done=[])
+        r["results"].collected = {}
+        for f in part if len(part) == 1 else ():
+            r["results"].count(runner.name_of(f), "skipped")
+        return r
+
+    runner.run_chunk = chunk
+    suite = runner.Suite(2, None, None)
+    suite.carry_out([[files]])
+    assert [reason for reason, _ in _reasons(suite)] == ["died", "unresolved"]
+    assert suite.failed == ["(chunk 00: died, and nothing that ran again passed)"]
+    assert runner.suite_exit_code(suite.totals(), failed=suite.failed, poison=[], named_files=True) == 1
+
+
+def test_a_second_crash_tells_how_every_file_came_out_alone() -> None:
+    """Only the file the second process died in was told; the others ran
+    alone too, and nobody could see how."""
+    runner, files = _runner(), _fake_files(4)
+    names = [runner.name_of(f) for f in files]
+    suite = _after(runner, files,
+                   lambda idx, part: _stand_in(runner, idx, part, code=-11, done=[], running=f"{names[0]}::test_x"),
+                   lambda idx, part: _stand_in(runner, idx, part, code=-11, done=[], running=f"{names[2]}::test_x"))
+    first, second = [d for d in suite.recoveries if d["reason"] == "died"]
+    assert (first["cause"], second["cause"]) == (names[0], names[2])
+    assert first["alone"] == {} and second["alone"] == {names[1]: "passed", names[3]: "passed"}
+
+
+@pytest.mark.parametrize("count", [3, 2])
+def test_a_crash_after_every_file_finished_accuses_none(count) -> None:
+    """The last file to finish was called unreliable: of three files the
+    third, of the same two the second."""
+    runner, files = _runner(), _fake_files(count)
+    suite = _after(runner, files, lambda idx, part: _stand_in(runner, idx, part, code=-11))
+    death, = suite.recoveries
+    last = runner.name_of(files[-1])
+    assert (death["cause"], death["file"], death["last_file"], death["alone"]) == (None, None, last, {last: "passed"})
+    assert sorted(death["run_again"]) == [runner.name_of(f) for f in files], "all of them, the last one first"
+    assert death["name"] == "chunk 00" and "file=" not in runner._annotation(death)
+    assert not suite.failed and suite.totals() == {"passed": count}
+
+
+def test_control_a_file_that_dies_by_itself_is_the_cause() -> None:
+    runner, files = _runner(), _fake_files(2)
+    last = runner.name_of(files[1])
+    runner.run_chunk = lambda idx, part, timeout: _stand_in(runner, idx, part, code=-11 if files[1] in part else 0)
+    suite = runner.Suite(1, None, None)
+    suite.carry_out([[files]])
+    death = suite.recoveries[0]
+    assert (death["cause"], death["alone"]) == (last, {last: "died"}) and "then died alone too" in runner.recovery_line(death)
+    assert len(suite.poison) == 1 and [reason for reason, _ in _reasons(suite)] == ["died", "died", "failed again alone"]
+
+
+@pytest.mark.parametrize("last_first", [False, True])
+def test_a_file_is_known_by_its_whole_path(last_first) -> None:
+    runner = _runner()
+    short, long = REPO / "tests" / "test_x.py", REPO / "kazma-core" / "tests" / "test_x.py"
+    files = [short, long] if last_first else [long, short]
+    suite = runner.Suite(1, None, None)
+    for file in files:
+        name = runner.name_of(file)
+        r = _stand_in(runner, 0, files, code=-11, done=[], running=f"{name}::test_x")
+        assert suite._describe(r)["file"] == name
+    # A name that is only the end of one is that file; of two, nobody's.
+    assert runner._file_named("tests/test_x.py", [long]) == long
+    assert runner._file_named("test_x.py", files) is None and runner._file_named("st_x.py", [long]) is None
+
+
+def test_a_crash_between_collection_and_the_first_test_is_in_no_file(tmp_path) -> None:
+    results = _runner().fast_test_results
+    path = tmp_path / "results.jsonl"
+    path.write_text('{"collecting": "a.py"}\n', encoding="ascii")
+    assert results.read_results(path).busy_with() == "a.py"
+    path.write_text('{"collecting": "a.py"}\n{"gathered": 3}\n', encoding="ascii")
+    assert results.read_results(path).busy_with() is None
+
+
 def test_what_github_is_told_cannot_end_or_split_the_command() -> None:
     line = _runner()._annotation({"name": "a.py::t[50%\n::error::x]", "file": "a,b:c.py", "test": None, "runs": 2,
                                   "reason": "passed only alone", "after": "died", "process": "chunk 00"})
@@ -1683,7 +1934,7 @@ class TestChild(TestGroup):
     "test_skipped_whole": "pytest.importorskip('no_such_module_kz')\ndef test_s(): pass\n",
     "test_broken": "import no_such_module_kz\ndef test_x(): pass\n",
     "test_slow_part": ("def test_unchosen(): _ran('unchosen')\ndef test_first(): _ran('first')\n"
-                       "def test_slow():\n    if _ran('slow') == 1:\n        time.sleep(600)\n"),
+                       + _HANGS_ONCE),
     "test_crash_part": "def test_unchosen(): _ran('unchosen2')\ndef test_dies():\n    _ran('dies')\n    os._exit(139)\n",
 }
 
@@ -1698,7 +1949,6 @@ def _run_chosen(tmp_path: Path, monkeypatch, runner, lines: list[str], *options:
         (suite / f"{name}.py").write_text(_STREAM_HEAD + body, encoding="utf-8")
     listing = tmp_path / "chosen.txt"
     listing.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
-    monkeypatch.setattr(runner, "PER_TEST_LIMIT", 3)
     monkeypatch.setattr(runner.sys, "argv", ["fast_test.py", "--files-from", str(listing), "--chunks", "1",
                                              "--durations-json", str(tmp_path / "test-durations.json"), *options])
     return runner.main()
@@ -1732,7 +1982,8 @@ def test_a_chosen_test_that_does_not_exist_fails_by_name_and_costs_no_other(tmp_
     assert "3 error, 1 passed\n" in out and "pytest collects no such test" in out and "POISON" not in out
     assert _times(tmp_path)["a"] == 1
     # Control: given the ids themselves, pytest runs none of the others.
-    code, log = runner.run_pytest(["test_many.py::test_a", gone[0]], 60)
+    _no_budget_decides(monkeypatch)
+    code, log = runner.run_pytest(["test_many.py::test_a", gone[0]], None)
     assert code == 4 and "no tests ran" in log and _times(tmp_path)["a"] == 1
 
 
@@ -1740,6 +1991,72 @@ def test_when_nothing_chosen_exists_the_run_fails(tmp_path, monkeypatch, capsys)
     """pytest ends with 5, no tests collected, which is a pass for a file."""
     assert _run_chosen(tmp_path, monkeypatch, _runner(), ["test_many.py::test_gone"]) == 1
     assert "  FAILED test_many.py::test_gone\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("line", "skipped", "deselected"), [
+    ("test_skipped_whole.py", 1, 0), ("test_many.py::test_marked_slow", 0, 1), ("test_no_tests.py", 0, 0)])
+def test_a_named_run_that_passed_nothing_is_not_green(tmp_path, monkeypatch, capsys, line, skipped, deselected) -> None:
+    """One skipped or deselected test was "some test", and the run passed."""
+    import json
+
+    runner = _runner()
+    monkeypatch.setitem(_CHOSEN_FILES, "test_no_tests", "WORDS = ('nothing', 'here')\n")
+    code, out = _run_chosen(tmp_path, monkeypatch, runner, [line]), capsys.readouterr().out
+    file = line.partition("::")[0]
+    assert code == 2 and "suite ran no tests (passed=0 < MIN_EXPECTED=1): no test passed, so nothing was checked" in out, out
+    assert f"\n  ran nothing: {file} ({skipped} skipped, {deselected} deselected)\n" in out.partition("suite ran no tests")[2]
+    written = json.loads((tmp_path / "test-durations.json").read_text(encoding="utf-8"))
+    assert written["ran_nothing"] == {file: {"skipped": skipped, "deselected": deselected}}
+
+
+def test_a_file_that_ran_nothing_is_named_beside_files_that_passed(tmp_path, monkeypatch, capsys) -> None:
+    import json
+
+    runner = _runner()
+    lines = ["test_whole.py", "test_skipped_whole.py", "test_many.py::test_marked_slow"]
+    asked = _run_chosen(tmp_path, monkeypatch, runner, lines)
+    out = capsys.readouterr().out
+    assert asked == 0 and "[fast-test] RAN NOTHING: 2 of 3 file(s)" in out and "::warning" not in out, out
+    nothing = {"test_many.py": {"skipped": 0, "deselected": 1}, "test_skipped_whole.py": {"skipped": 1, "deselected": 0}}
+    written = json.loads((tmp_path / "test-durations.json").read_text(encoding="utf-8"))
+    assert written["ran_nothing"] == nothing and "test_whole.py" in written["unit"]
+    assert not (tmp_path / "test-recoveries.json").exists(), "nothing ran again"
+    # On GitHub one warning names them all: ten is the most it shows of a step.
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    runner.report_ran_nothing(nothing, 3, named=True)
+    assert ("::warning title=Test files that ran nothing::2 of 3 file(s) are not checked by this run: test_many.py "
+            "(0 skipped, 1 deselected), test_skipped_whole.py (1 skipped, 0 deselected)\n") in capsys.readouterr().out
+    # A whole run has the same files every time: named, and no warning.
+    runner.report_ran_nothing(nothing, 3, named=False)
+    assert "ran nothing: test_many.py" in (whole := capsys.readouterr().out) and "::warning" not in whole
+    runner.report_ran_nothing({}, 3, named=True)
+    assert capsys.readouterr().out == ""
+
+
+def test_what_ran_is_not_told_as_nothing() -> None:
+    """An expected failure ran; a file nobody could run is poison, not empty."""
+    runner, files = _runner(), _fake_files(5)
+    suite = runner.Suite(1, None, None)
+    kinds = [{"xfailed": 2}, {"failed": 1}, {"passed": 1, "skipped": 9}, {"skipped": 2, "deselected": 1}]
+    suite.settled = {f: runner.collections.Counter(kind) for f, kind in zip(files, kinds)}
+    suite._poisoned(files[4], "hang", None, "")
+    assert suite.ran_nothing() == {runner.name_of(files[3]): {"skipped": 2, "deselected": 1}}
+
+
+def test_a_run_that_is_ended_leaves_no_earlier_runs_answer(tmp_path, monkeypatch) -> None:
+    """The caller reads these files: an old one would speak for this run."""
+    runner = _runner()
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done"])
+    for name in ("test-durations.json", "test-recoveries.json"):
+        (tmp_path / name).write_text("{}", encoding="utf-8")
+
+    def ended(self, plan):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runner.Suite, "carry_out", ended)
+    with pytest.raises(KeyboardInterrupt):
+        runner.main()
+    assert not (tmp_path / "test-durations.json").exists() and not (tmp_path / "test-recoveries.json").exists()
 
 
 def test_a_broken_file_and_a_slow_mark_are_told_as_what_they_are(tmp_path, monkeypatch, capsys) -> None:
