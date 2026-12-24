@@ -499,6 +499,7 @@ def test_fine(row):
     ("assert end < start + 5", "end < start + 5"),
     ("assert start + LIMIT >= end", "start + LIMIT >= end"),
     ("assert end - 5 < start", "end - 5 < start"),
+    ("deadline = time.monotonic() + 5\n    assert time.monotonic() < deadline", "time.monotonic() < deadline"),
     ("deadline = start + 5\n    assert time.monotonic() < deadline", "time.monotonic() < deadline"),
     # Dates.
     ("a = datetime.now(UTC)\n    b = datetime.now(UTC)\n    assert (b - a).total_seconds() < 5",
@@ -515,6 +516,7 @@ def test_fine(row):
     ("if end - start < 5:\n        pass\n    else:\n        assert False", "end - start < 5"),
     ("if not end - start < 5:\n        pytest.fail('slow')", "end - start < 5"),
     ("assert not end - start > 5", "end - start > 5"),
+    ("took = end - start\n    assert not (took >= 5)", "took >= 5"),
     # The module's own clock reading, in capitals or not.
     ("assert time.time() - T0 < 5", "time.time() - T0 < 5"),
     ("assert end - T0 < 5", "end - T0 < 5"),
