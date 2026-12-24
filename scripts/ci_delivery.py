@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import zipfile
+from collections.abc import Callable
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -90,15 +91,29 @@ def queue_evidence(event: str, attempt: str, sha: str, repository: str) -> tuple
         return None, f"the queue runs could not be read ({type(exc).__name__})"
 
 
-#: Jobs that only report for others: the plan and the three summaries.
-DERIVED = ("Select affected tests", "Tests", "Playwright smoke", "Tests (Postgres backend)")
+#: Jobs that only report for others, the plan and the three summaries, and
+#: how the names of the jobs each one reads begin (its ``needs`` in ci.yml).
+DERIVED = {
+    "Select affected tests": ("Compile Check", "Lint (Ruff)", "JS Syntax Check", "Shipped wheel and locked dependencies"),
+    "Tests": ("Select affected tests", "Tests, shard ", "README metrics", "SonarCloud has no new issues"),
+    "Playwright smoke": ("Select affected tests", "Playwright, shard "),
+    "Tests (Postgres backend)": ("Select affected tests", "Postgres, "),
+}
 
 RED = ("failure", "timed_out")
+
+#: The ends that say nothing against the change by themselves.
+SILENT = (None, "success", "skipped", "neutral", "cancelled", "action_required")
+
+
+def broke(conclusion: str | None) -> bool:
+    """Whether a run or a job that ended so failed. An end not known here did."""
+    return conclusion not in SILENT
 
 
 def red_jobs(jobs: list[dict]) -> list[dict]:
     """The jobs that failed themselves, not because another job did."""
-    return [job for job in jobs if job["conclusion"] in RED and job["name"] not in DERIVED]
+    return [job for job in jobs if broke(job["conclusion"]) and job["name"] not in DERIVED]
 
 
 #: What GitHub's own error lines say when the fault is not in the change. A
@@ -118,6 +133,33 @@ def infrastructure(job: dict, messages: list[str]) -> str:
     return ""
 
 
+#: GitHub's line on a matrix job it stopped because a sibling failed. A job
+#: past its own time limit ends ``cancelled`` too, with another line.
+_STOPPED = re.compile(r'was canceled because "[^"\n]{1,200}" failed')
+
+
+def explain(jobs: list[dict], messages: Callable[[dict], list[str]]) -> tuple[dict[str, str], list[str]]:
+    """Of the jobs that did not succeed: those GitHub's own fault ended, with
+    why, and those nothing here explains. One rerun is right only when the
+    second list is empty. Left out are the jobs explained by another in the
+    list, which is judged for itself: a summary of it, a sibling it stopped."""
+    unsuccessful = [job for job in jobs if job["conclusion"] not in (None, "success", "skipped")]
+    names = [job["name"] for job in unsuccessful]
+    matrices = {job["name"].partition(",")[0] for job in unsuccessful if "," in job["name"] and broke(job["conclusion"])}
+    outside, unexplained = {}, []
+    for job in unsuccessful:
+        name = job["name"]
+        if any(other.startswith(DERIVED.get(name, ())) for other in names):
+            continue
+        said = messages(job)
+        if job["conclusion"] in RED and (why := infrastructure(job, said)):
+            outside[name] = why
+        elif not (job["conclusion"] == "cancelled" and name.partition(",")[0] in matrices
+                  and any(_STOPPED.search(message) for message in said)):
+            unexplained.append(name)
+    return outside, unexplained
+
+
 def failed_heads(runs: list[dict]) -> list[str]:
     """Count confirmed failures once per commit since the last clean success.
     A run cancelled by the next push failed if a job was already red
@@ -127,7 +169,7 @@ def failed_heads(runs: list[dict]) -> list[str]:
     for run in runs:
         grouped.setdefault(run["head_sha"], []).append(run)
     for sha, group in grouped.items():
-        if any(r["conclusion"] in RED or r.get("red") for r in group):
+        if any(broke(r["conclusion"]) or r.get("red") for r in group):
             failed.append(sha)
         elif group[0]["conclusion"] == "success" and all(r["run_attempt"] == 1 for r in group):
             break
@@ -149,7 +191,7 @@ def decision(runs: list[dict], failed_jobs: list[str], *, only_infrastructure: b
         return "review earlier attempt"
     if current["conclusion"] == "success" and not failed_jobs:
         return "CI passed"
-    if current["conclusion"] in RED or failed_jobs:
+    if broke(current["conclusion"]) or failed_jobs:
         return "rerun the failed jobs once and report it" if only_infrastructure else "repair"
     return "incomplete"
 
@@ -252,7 +294,7 @@ def timings(run: dict, jobs: list[dict]) -> dict:
     def seconds(stamp):
         return int((datetime.fromisoformat(stamp) - start).total_seconds())
 
-    failures = [seconds(j["completed_at"]) for j in jobs if j["conclusion"] in RED
+    failures = [seconds(j["completed_at"]) for j in jobs if broke(j["conclusion"])
                 and j["completed_at"]]
     return {"elapsed_seconds": seconds(run["updated_at"]) if run["conclusion"] else None,
             "first_failure_seconds": min(failures, default=None)}
@@ -276,18 +318,14 @@ def review(number: int) -> int:
     if runs[0]["conclusion"] and any(j["conclusion"] is None for j in jobs):
         raise ValueError("incomplete job results")
     failed = [job["name"] for job in jobs if job["conclusion"] not in (None, "success", "skipped")]
-    red = red_jobs(jobs)
-    outside = {}
-    for job in red:
-        messages = [str(note.get("message") or "")
-                    for note in api(f"check-runs/{int(job['id'])}/annotations?per_page=100")]
-        if why := infrastructure(job, messages):
-            outside[job["name"]] = why
-    action = decision(runs, failed, only_infrastructure=bool(red) and len(outside) == len(red))
+    outside, unexplained = explain(jobs, lambda job: [
+        str(note.get("message") or "") for note in api(f"check-runs/{int(job['id'])}/annotations?per_page=100")])
+    action = decision(runs, failed, only_infrastructure=bool(outside) and not unexplained)
     print(json.dumps({"pr": number, "head": head["sha"], "run": run_id, "action": action,
                       **timings(runs[0], jobs),
                       "failed_heads": failed_heads(runs), "failures": failed,
-                      "infrastructure": outside, "ran_again": ran_again(run_id),
+                      "infrastructure": outside, "unexplained": unexplained,
+                      "ran_again": ran_again(run_id),
                       "jobs": [{k: job[k] for k in ("name", "conclusion", "started_at", "completed_at", "html_url")}
                                for job in jobs]}, indent=2))
     return 0 if action == "CI passed" else 1

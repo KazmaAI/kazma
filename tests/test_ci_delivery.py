@@ -378,7 +378,9 @@ def test_pushing_before_a_red_run_ends_does_not_reset_the_repair_count(monkeypat
 
 def test_the_jobs_that_only_report_for_others_are_named_as_ci_names_them():
     graph = jobs()
-    assert set(delivery.DERIVED) == {graph[key]["name"] for key in ("plan", *SUMMARIES)}
+    assert {name: set(reads) for name, reads in delivery.DERIVED.items()} == {
+        graph[key]["name"]: {graph[need]["name"].split("${{")[0] for need in graph[key]["needs"]}
+        for key in ("plan", *SUMMARIES)}
 
 
 CHECKOUT = "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
@@ -400,6 +402,89 @@ def test_only_githubs_own_fault_is_called_infrastructure(step, messages, why):
     job = {"steps": [{"name": "Set up job", "conclusion": "success"}, {"name": step, "conclusion": "failure"}]}
     found = delivery.infrastructure(job, messages)
     assert why in found and bool(found) == bool(why)
+
+
+RERUN = "rerun the failed jobs once and report it"
+LOST = "The hosted runner lost communication with the server. Anything in your workflow"
+#: What GitHub writes on a matrix job it stopped because a sibling failed.
+STOPPED = 'The strategy configuration was canceled because "tests._4" failed'
+
+
+def advice(monkeypatch, capsys, *ended, run="failure"):
+    """What ``review`` says of a run whose jobs ended so: (name, conclusion, GitHub's lines)."""
+    start, end = "2026-01-01T00:00:00Z", "2026-01-01T00:01:00Z"
+    rows = [dict(id=n, name=name, conclusion=conclusion, started_at=start, completed_at=end, html_url="url", steps=[])
+            for n, (name, conclusion, *_) in enumerate(ended, 1)]
+    said = {n: [{"message": line} for line in lines] for n, (_, _, *lines) in enumerate(ended, 1)}
+    head = dict(id=20, head_sha="a", conclusion=run, created_at=start, updated_at=end, run_attempt=1)
+
+    def api(path):
+        if path.startswith("check-runs/"):
+            return said[int(path.split("/")[1])]
+        if "/artifacts" in path:
+            return dict(artifacts=[], total_count=0)
+        return dict(jobs=rows, total_count=len(rows)) if "/jobs" in path else dict(head={"sha": "a"})
+
+    monkeypatch.setattr(delivery, "history", lambda *_: [head])
+    monkeypatch.setattr(delivery, "api", api)
+    assert delivery.review(1) == 1
+    return json.loads(capsys.readouterr().out)
+
+
+RUNNER_LOST = ("Tests, shard 4", "failure", LOST)
+
+
+@pytest.mark.parametrize("other", ["cancelled", "startup_failure", "action_required", "stale", "neutral", "new word"])
+def test_a_lost_runner_excuses_no_other_job_that_did_not_succeed(monkeypatch, capsys, other):
+    said = advice(monkeypatch, capsys, RUNNER_LOST, ("Security Scan", other), ("Tests", "failure"))
+    assert said["action"] == "repair" and said["unexplained"] == ["Security Scan"]
+    assert list(said["infrastructure"]) == ["Tests, shard 4"]
+    # Control: the lost runner alone, with the summary that is red because of it.
+    said = advice(monkeypatch, capsys, RUNNER_LOST, ("Security Scan", "success"), ("Tests", "failure"))
+    assert said["action"] == RERUN and said["unexplained"] == []
+
+
+@pytest.mark.parametrize("lines,sibling,action", [
+    ([STOPPED, "The operation was canceled."], "Tests, shard 2", RERUN),
+    # Its own time limit ends a job as `cancelled` too, and that may be the change's.
+    (["The job running on runner X has exceeded the maximum execution time of 30 minutes."], "Tests, shard 2", "repair"),
+    (["Canceling since a higher priority waiting request exists"], "Tests, shard 2", "repair"),
+    ([], "Tests, shard 2", "repair"),
+    ([STOPPED], "Postgres, armed, stores", "repair"),  # no job of its own matrix failed
+])
+def test_a_cancelled_job_is_explained_only_by_the_red_sibling_that_stopped_it(monkeypatch, capsys, lines, sibling, action):
+    said = advice(monkeypatch, capsys, RUNNER_LOST, (sibling, "cancelled", *lines), ("Tests", "failure"))
+    assert said["action"] == action and said["unexplained"] == ([] if action == RERUN else [sibling])
+    # The sibling that stopped it is judged for itself: a real failure is still repaired.
+    said = advice(monkeypatch, capsys, ("Tests, shard 4", "failure"), (sibling, "cancelled", *lines))
+    assert said["action"] == "repair" and "Tests, shard 4" in said["unexplained"]
+
+
+def test_a_summary_is_explained_only_by_a_job_it_reads(monkeypatch, capsys):
+    plan = "Select affected tests"
+    for own in (("Playwright smoke", "failure"), ("Tests (Postgres backend)", "failure"), (plan, "failure")):
+        said = advice(monkeypatch, capsys, RUNNER_LOST, ("Tests", "failure"), own)
+        assert said["action"] == "repair" and said["unexplained"] == [own[0]]
+    # Every summary is red because the plan is, and the plan because a check it waits for lost its runner.
+    said = advice(monkeypatch, capsys, ("Lint (Ruff)", "failure", LOST), (plan, "failure"), ("Tests", "failure"),
+                  ("Playwright smoke", "failure"), ("Tests (Postgres backend)", "failure"))
+    assert said["action"] == RERUN and said["unexplained"] == []
+    # The runner of the summary itself was lost, and everything it reads had passed.
+    assert advice(monkeypatch, capsys, ("Tests", "failure", LOST))["action"] == RERUN
+
+
+def test_a_run_that_ended_in_a_way_not_known_here_is_a_failed_commit():
+    def run(sha, conclusion):
+        return {"head_sha": sha, "conclusion": conclusion, "run_attempt": 1}
+
+    broken = [run("c", "startup_failure"), run("b", "new word"), run("a", "failure")]
+    assert delivery.failed_heads(broken) == ["c", "b", "a"]
+    assert delivery.decision(broken, []) == "independent diagnosis required"
+    assert delivery.decision(broken[:1], []) == "repair"
+    # These say nothing about the commit, and are never a pass either.
+    for silent in ("cancelled", "action_required"):
+        assert delivery.failed_heads([run("c", silent), run("b", "failure")]) == ["b"]
+        assert delivery.decision([run("c", silent)], []) == "incomplete"
 
 
 def recoveries_zip(body):
