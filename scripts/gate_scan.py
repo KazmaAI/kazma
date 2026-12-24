@@ -58,7 +58,7 @@ SOURCE = _signs(
     ("_test_sources", "_test_sources"),
     ('"grep"', r'"git",\s*"grep"'),
     ('glob("test_', r'(?<!\w)glob\("test_'),
-    (".rglob(", r'\b(?:REPO|ROOT|PACKAGE_ROOT)\b(?:\s*/\s*(?:\w+|"[^"\n]+"|\'[^\'\n]+\'))*\s*\)?\.rglob\('),
+    (".rglob(", r'\b(?:REPO|ROOT|PACKAGE_ROOT)\b(?:\s*/\s*(?:\w+|"[^"\n]+"|\'[^\'\n]+\')){0,12}\s*\)?\.rglob\('),
     ("getsource", r"\bgetsource(?:lines|file)?\("),
     (".routes", r"\w\.routes\b(?!\s*[.(=\w])"),
 )

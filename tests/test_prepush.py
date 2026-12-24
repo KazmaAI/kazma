@@ -513,21 +513,26 @@ def test_a_changed_test_that_ran_nothing_is_never_called_checked(monkeypatch, tm
     part.ran_nothing = {**dict.fromkeys((linux, db, early, dead), skipped), slow: "0 skipped, 1 deselected",
                         empty: "0 skipped, 0 deselected", "tests/test_js_suites.py": skipped, "tests/test_unchanged.py": skipped}
     failed, said = prepush.unchecked(part, report, as_tests=False)
-    # Another job runs the database test and the early one; the slow one is said to run in none.
-    assert list(failed) == [dead, empty], failed
-    assert failed[dead] == f"{dead} ran nothing (1 skipped, 0 deselected), and no CI job runs it"
-    # A test that needs Linux: the Tests job runs it, and only that can show that it passes.
-    assert sorted(line.split()[0] for line in said) == [js, linux] and all("Tests job" in line for line in said)
+    assert failed == {dead: f"{dead} ran nothing (1 skipped, 0 deselected), and no CI job runs it"}
+    here = "ran nothing (1 skipped, 0 deselected) here; "
+    assert sorted(said) == sorted([
+        # Another job runs the database test and the early one.
+        f"not checked: {db} {here}CI runs it in postgres", f"not checked: {early} {here}CI runs it in early",
+        # A test that needs Linux: the Tests job runs it, and only that can show that it passes.
+        *(f"not checked: {name} {here}only the pull request's Tests job can show that it passes" for name in (js, linux)),
+        # What the plan says of these two already, in its own line and no other.
+        f"runs in no CI job: slow: {slow}: every test", f"not known to run in any CI job: {empty}: pytest finds no test in it here"])
+    assert {line for line in said if empty in line or slow in line} <= set(prepush.unrun_lines(report))
     # The container is the Tests job: what ran nothing there runs nothing in it either.
     failed, said = prepush.unchecked(part, report, as_tests=True)
-    assert set(failed) == {dead, empty, js, linux} and not said
+    assert set(failed) == {dead, js, linux} and len(said) == 4 and any(empty in line for line in said)
     # Control: each ran.
     part.ran_nothing = {"tests/test_unchanged.py": skipped}
     assert prepush.unchecked(part, report, as_tests=True) == ({}, [])
     # Nobody knows: said as that, and never as nothing to say.
     part.ran_nothing = None
     failed, (said,) = prepush.unchecked(part, report, as_tests=False)
-    assert not failed and "not known" in said and linux in said
+    assert not failed and said.startswith("not checked: ") and "not known" in said and linux in said
 
 
 def test_a_skip_that_hangs_on_a_condition_is_not_read_as_one_everywhere(monkeypatch, tmp_path):
@@ -550,7 +555,7 @@ def test_the_plan_and_what_ran_nothing_give_one_answer_about_a_mark_the_text_doe
     part = prepush.Part("tests")
     part.ran_nothing = {alias: "0 skipped, 1 deselected", mixed: "1 skipped, 1 deselected"}
     failed, said = prepush.unchecked(part, report, as_tests=False)
-    assert list(failed) == [mixed] and not said  # the slow file is already said to run in no job
+    assert list(failed) == [mixed] and said == [f"runs in no CI job: slow: {alias}: every test"]
 
 
 def test_a_file_nobody_knows_a_job_for_is_never_promised_to_tests(monkeypatch, tmp_path):
@@ -561,9 +566,9 @@ def test_a_file_nobody_knows_a_job_for_is_never_promised_to_tests(monkeypatch, t
     assert absent in report["unknown_tests"] and report["run_by"][absent]["jobs"] == []
     part = prepush.Part("tests")
     part.ran_nothing = {absent: "1 skipped, 0 deselected"}
-    failed, (said,) = prepush.unchecked(part, report, as_tests=False)
-    assert not failed and said == f"{absent} ran nothing (1 skipped, 0 deselected) here, and no CI job is known to run it"
-    assert list(prepush.unchecked(part, report, as_tests=True)[0]) == [absent]
+    for as_tests in (False, True):  # it stays unknown, and is refused by neither part
+        failed, said = prepush.unchecked(part, report, as_tests=as_tests)
+        assert not failed and said == [f"not known to run in any CI job: {absent}: pytest finds no test in it here"]
 
 
 def test_what_ran_nothing_is_read_from_the_runner_or_is_unknown(tmp_path):

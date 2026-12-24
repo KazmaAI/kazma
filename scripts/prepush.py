@@ -1737,30 +1737,34 @@ def slow_tests(name: str, selection: dict, inputs: dict[str, set[str]],
 
 def unchecked(part: Part, report: dict, *, as_tests: bool) -> tuple[dict[str, str], list[str]]:
     """Of the changed tests, those *part* ran nothing of: each that no other
-    run answers for, with why, and what is only to be said.
+    run answers for, with why, and the lines that say the rest.
 
-    Not refused: a test another CI job runs, one already said to run in none,
-    and one that may only need another system, which the Tests job has. With
-    *as_tests* the run was the Tests job's own copy, and stands for it."""
+    The plan says which job runs a test, the run what ran here. Where the plan
+    has said that no job does, or that none is known to, its line stands and
+    blocks nothing. A test that ran nothing here may need another system, which
+    the job that runs it has. With *as_tests* the run was the Tests job's own
+    copy, and stands for it."""
     failed: dict[str, str] = {}
     said = []
-    run_by = report["run_by"]
+    run_by, told = report["run_by"], unrun(report)
     if part.ran_nothing is None:
-        return {}, [f"not known whether any test of {', '.join(run_by)} ran: the runner left no word of it"] if run_by else []
+        return {}, [f"not checked: not known whether any test of {', '.join(run_by)} ran: the runner left no word of it"] if run_by else []
     for name, by in run_by.items():
         became = part.ran_nothing.get(by["file"])
-        if (became is None or report["in_no_job"].get(by["file"], {}).get("whole")
-                or any(job != "Tests" for job in by["jobs"])):
+        if became is None:
             continue
         what = f"{name} ran nothing ({became})"
-        if not (re.search("[1-9]", became) or by["holds"]) or (by["known"] and not by["jobs"]):
+        others = [job for job in by["jobs"] if job != "Tests"]
+        if by["file"] in report["unknown_tests"] or report["in_no_job"].get(by["file"], {}).get("whole"):
+            said.append(told[by["file"]])
+        elif others:
+            said.append(f"not checked: {what} here; CI runs it in {' + '.join(others)}")
+        elif not by["jobs"]:
             failed[name] = f"{what}, and no CI job runs it"
         elif as_tests:
             failed[name] = f"{what} in the container, which is as the Tests job is, and no other CI job runs it"
-        elif by["known"]:
-            said.append(f"{what} here; only the pull request's Tests job can show that it passes")
         else:
-            said.append(f"{what} here, and no CI job is known to run it")
+            said.append(f"not checked: {what} here; only the pull request's Tests job can show that it passes")
     return failed, said
 
 
@@ -1771,17 +1775,22 @@ def refuse_unchecked(part: Part, report: dict, *, as_tests: bool) -> None:
     if as_tests and failed:
         files = {name: report["run_by"][name]["file"] for name in failed}
         still = local_only_failures(sorted(set(files.values())), f"{part.name}-here")
-        part.unchecked += [f"{why}; it passed here" for name, why in failed.items() if files[name] not in still]
+        part.unchecked += [f"not checked: {why}; it passed here" for name, why in failed.items() if files[name] not in still]
         failed = {name: why for name, why in failed.items() if files[name] in still}
     if failed:
         part.ok, part.failures = False, "\n".join(f"{why}, nor did it pass here" if as_tests else why for why in failed.values())
 
 
+def unrun(report: dict) -> dict[str, str]:
+    """For each file with tests no CI job runs, or none is known to, the line that says so."""
+    return {**{name: f"runs in no CI job: {left['why']}: {name}: {'every test' if left['whole'] else ', '.join(left['tests'])}"
+               for name, left in sorted(report["in_no_job"].items())},
+            **{name: f"not known to run in any CI job: {name}: {why}" for name, why in sorted(report["unknown_tests"].items())}}
+
+
 def unrun_lines(report: dict) -> list[str]:
-    """What the handoff says of the tests no CI job runs, or none is known to: green is no word about them."""
-    return [*(f"runs in no CI job: {left['why']}: {name}: {'every test' if left['whole'] else ', '.join(left['tests'])}"
-              for name, left in sorted(report["in_no_job"].items())),
-            *(f"not known to run in any CI job: {name}: {why}" for name, why in sorted(report["unknown_tests"].items()))]
+    """What the handoff says of those: green is no word about them."""
+    return list(unrun(report).values())
 
 
 def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
@@ -1863,11 +1872,10 @@ def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
         tests, slow = asked.get(file) or (written, set())
         jobs = jobs_beside_tests(file, selection, inputs)
         # A mark this system does not decide, so of the text: the test runs nowhere.
-        if file not in idle and tests and all(test in slow or runs_nowhere(test, skipped) for test in tests):
+        if file not in idle and file not in unknown and tests and all(test in slow or runs_nowhere(test, skipped) for test in tests):
             idle.add(file)
             changed_tests[name] = " + ".join(jobs) or f"runs in no CI job: every test is skipped{' or slow' if slow else ''}"
-        run_by[name] = {"file": file, "holds": bool(tests or written), "known": file not in unknown,
-                        "jobs": [*(() if file in idle or file in unknown else ("Tests",)), *jobs]}
+        run_by[name] = {"file": file, "jobs": [*(() if file in idle or file in unknown else ("Tests",)), *jobs]}
     return {"changed_tests": changed_tests, "local_units": local, "ci_only": sorted(required - whole_files(local) - idle),
             "in_no_job": in_no_job, "unknown_tests": unknown, "run_by": run_by,
             "ci_browser": sorted(browsers), "ci_lifecycle": sorted(lifecycle),
@@ -2488,7 +2496,7 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
             write_report(report, result="ready for CI", say=not refused)
     for part in failed:
         print(f"\n[prepush] ===== {part.name} FAILED (all of it: {part.log}) =====\n{part.failures[:12000]}")
-    for line in [*(unrun_lines(report) if handoff else ()), *(f"not checked: {line}" for p in done for line in p.unchecked)]:
+    for line in dict.fromkeys([*(unrun_lines(report) if handoff else ()), *(line for p in done for line in p.unchecked)]):
         print(f"\n[prepush] {line}", end="")
     ended = "FAILED: " + ", ".join(p.name for p in failed) if failed else "NOT READY" if refused else "all ok"
     print(f"\n[prepush] {ended} in {(time.monotonic() - started) / 60:.1f} minutes"

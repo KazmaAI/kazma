@@ -7,6 +7,7 @@ case, with a control beside it that does not.
 from __future__ import annotations
 
 import importlib.util
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -392,3 +393,41 @@ def test_the_cache_answers_the_same_and_only_for_the_same_text(tmp_path, monkeyp
     assert ask(text.replace("test_x", "test_y"))[0] == {"tests/test_a.py": ["test_y"]} and len(parsed) == 1
     cache.write_text("{broken")
     assert ask(text) == first and len(parsed) > 1
+
+
+#: What a pattern built from a file's name could read over and over: the words, quotes, slashes and spaces it is made of.
+_HOSTILE = ("ROOT", "ROOT_", "REPO ", "ROOT / ", " ", '"', '"/', '" / ', '" / "', "set", "set/", "fixtures/set/", '"fixtures" / "set" / ',
+            "x_1.json", "/x_1.json", "a", "_", "{", 'f"{', "\n")
+
+
+def _patterns_built(monkeypatch) -> list[re.Pattern[str]]:
+    """Every pattern of gate_scan.py that is no literal of it (the regex sweep reads those):
+    of the signs, and of a file at the top of the checkout, in a folder and in one two deep."""
+    from tests.test_regex_sweep import regex_literals
+
+    made: list[re.Pattern[str]] = []
+    compiled = re.compile
+    with monkeypatch.context() as watched:
+        watched.setattr(re, "compile", lambda pattern, flags=0: made.append(compiled(pattern, flags)) or made[-1])
+        scan = _load("gate_scan")
+        for name in ("x_1.json", "set/x_1.json", "tests/fixtures/set/x_1.json"):
+            scan.DataFile(name)
+            scan.names_file(name)
+    literals = {literal.pattern for literal in regex_literals([REPO / "scripts/gate_scan.py"])}
+    return [pattern for pattern in dict.fromkeys(made) if pattern.pattern not in literals]
+
+
+def _grows(pattern: re.Pattern[str]) -> list[str]:
+    """The inputs that cost *pattern* more than their length does, by the engine's steps: never by a clock."""
+    from tests._regex_work import steps
+
+    return [start + unit for unit in _HOSTILE for start in ("", "ROOT", '"set"')
+            if steps(pattern, start + unit * 256) > 6 * steps(pattern, start + unit * 64)]
+
+
+def test_every_pattern_the_scan_builds_reads_a_long_text_once(monkeypatch):
+    built = _patterns_built(monkeypatch)
+    assert len(built) > 30 and any("ROOT|REPO)[A-Z_]" in pattern.pattern for pattern in built)
+    assert {pattern.pattern: grown for pattern in built if (grown := _grows(pattern))} == {}
+    # Control: as a file at the top of the checkout was looked for, every ROOT of a word read the rest of it again.
+    assert "ROOT" in _grows(re.compile(r"""(?<![\w.-])\b\w*(?:ROOT|REPO)\w*\s*/\s*["']x_1\.json["']"""))
