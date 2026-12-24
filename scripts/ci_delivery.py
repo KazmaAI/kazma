@@ -1,4 +1,5 @@
-"""Gate expensive CI jobs and summarize a PR's submissions without changing it."""
+"""Gate expensive CI jobs, summarize a PR's submissions without changing it,
+and keep the one issue that says whether CI on main is failing."""
 from __future__ import annotations
 
 import argparse
@@ -197,14 +198,15 @@ def decision(runs: list[dict], failed_jobs: list[str], *, only_infrastructure: b
 
 
 def fetch(path: str) -> bytes:
-    # Reads only, by the report and the plan. The workflow gate asks nothing.
+    # Reads only, by both reports and the plan. The workflow gate asks nothing.
     if not re.match(
         r"^(?:pulls/[1-9][0-9]*(?:/commits\?per_page=100&page=[1-3])?"
         r"|actions/runs/[1-9][0-9]*/(?:(?:attempts/[1-9][0-9]*/)?jobs\?per_page=100&page=[1-9][0-9]*"
         r"|attempts/[1-9][0-9]*|artifacts\?per_page=100&page=[1-9][0-9]*)"
         r"|actions/artifacts/[1-9][0-9]*/zip|check-runs/[1-9][0-9]*/annotations\?per_page=100"
         r"|actions/workflows/ci\.yml/runs\?(?:branch=[A-Za-z0-9_.%~-]+&event=pull_request"
-        r"|head_sha=[0-9a-f]{40}&event=merge_group)&per_page=100)\Z",
+        r"|head_sha=[0-9a-f]{40}&event=merge_group)&per_page=100"
+        r"|git/ref/heads/main|issues\?state=all&creator=github-actions%5Bbot%5D&per_page=100&page=[1-9][0-9]*)\Z",
         path,
     ):
         raise ValueError("unexpected GitHub report endpoint")
@@ -331,14 +333,111 @@ def review(number: int) -> int:
     return 0 if action == "CI passed" else 1
 
 
+#: The one issue that says whether CI on main is failing, and who writes it.
+ISSUE, BOT = "CI is failing on main", "github-actions[bot]"
+
+#: Its line for a job that failed there: when that ended, the run, the job.
+_ROW = re.compile(r"^- (\S+Z) \[run\]\((\S+)\) (.+)$", re.MULTILINE)
+
+#: The first line of a closed one: the start of the oldest job of the run that closed it.
+_PASSED = re.compile(r"<!-- CI passed, every job since (\S+) -->")
+
+
+def passed_since(jobs: list[dict], name: str, when: str) -> bool:
+    """Whether the job called *name* started after *when* and passed. No job
+    of that name (shards are renumbered): whether every job did."""
+    same = [job for job in jobs if job["name"] == name] or jobs
+    return bool(same) and all(job["conclusion"] == "success" and job["started_at"] > when for job in same)
+
+
+def main_issue(run: dict, jobs: list[dict], issue: dict | None) -> tuple[str, str] | None:
+    """The state and the text the issue should have after *run*, or None to
+    leave it as it is.
+
+    A run closes it only when all its jobs ran and passed: one with a job
+    skipped (the merge queue had tested the commit, ``ci_shards.deep_jobs``)
+    is green and shows nothing new. And each job the issue names must have
+    started after that failure ended. The jobs' own times decide, since a
+    notification can arrive late or twice, and a rerun of the failed jobs
+    keeps the times of those it did not run again."""
+    is_open = bool(issue) and issue["state"] == "open"
+    text = (issue or {}).get("body") or ""
+    known = {name: (when, link) for when, link, name in _ROW.findall(text)}
+    if is_open and not known:  # written by hand, or before the rows had times
+        known = {"an earlier report": (issue["updated_at"], issue["html_url"])}
+    where = f"[CI run]({run['html_url']}) for `{run['head_sha']}`"
+
+    def rows(failures: dict[str, tuple[str, str]]) -> str:
+        return "\n".join(f"- {when} [run]({link}) {name}" for name, (when, link) in failures.items())
+
+    if run["conclusion"] == "success":
+        if (not is_open or not jobs or any(job["conclusion"] != "success" for job in jobs)
+                or not all(passed_since(jobs, name, when) for name, (when, _) in known.items())):
+            return None
+        oldest = min(job["started_at"] for job in jobs)
+        return "closed", f"<!-- CI passed, every job since {oldest} -->\n{where} passed. Failed before it:\n\n{rows(known)}"
+
+    failed = {job["name"]: (job["completed_at"] or run["updated_at"], run["html_url"]) for job in jobs
+              if job["conclusion"] not in ("success", "skipped", "neutral")}
+    failed = failed or {"No failed job reported. Check the run log.": (run["updated_at"], run["html_url"])}
+    if is_open:  # what failed earlier stays until that job has passed
+        still = {name: row for name, row in known.items() if not passed_since(jobs, name, row[0])}
+    else:  # a late report of what has passed since does not open it again
+        still, since = {}, _PASSED.match(text)
+        failed = {name: row for name, row in failed.items()
+                  if row[0] > known.get(name, ("",))[0] and not (since and since[1] > row[0])}
+        if not failed:
+            return None
+    for name, row in failed.items():
+        still[name] = max(row, still.get(name, row))
+    return "open", f"{where} failed. Please fix main immediately.\n\n{rows(still)}"
+
+
+def report() -> int:
+    """Bring the issue in line with the finished run of main that red-main.yml was started by."""
+    run = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))["workflow_run"]
+    if api("git/ref/heads/main")["object"]["sha"] != run["head_sha"]:
+        print("Superseded main commit")
+        return 0
+    issues: list[dict] = []
+    for page in range(1, 1001):
+        issues += (batch := api(f"issues?state=all&creator=github-actions%5Bbot%5D&per_page=100&page={page}"))
+        if len(batch) < 100:
+            break
+    else:
+        raise ValueError("incomplete issues")
+    issue = next((item for item in issues if "pull_request" not in item and item["title"] == ISSUE
+                  and item["user"]["login"] == BOT), None)
+    try:
+        jobs = pages(f"actions/runs/{int(run['id'])}/attempts/{int(run['run_attempt'])}/jobs", "jobs")
+    except UNKNOWN:
+        if run["conclusion"] == "success":
+            raise
+        jobs = []  # a failure is reported even when its jobs cannot be read
+    change = main_issue(run, jobs, issue)
+    if change is None:
+        print("The issue stays as it is: this run shows nothing newer about main")
+        return 0
+    state, body = change
+    fields = {"state": state, "body": body} if issue else {"title": ISSUE, "body": body}
+    method, path = ("PATCH", f"issues/{int(issue['number'])}") if issue else ("POST", "issues")
+    subprocess.check_output(["gh", "api", "--method", method, "--input", "-", "--", "repos/{owner}/{repo}/" + path],
+                            input=json.dumps(fields).encode(), timeout=45, cwd=REPO)
+    print(f"{ISSUE}: {state}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("gate")
+    commands.add_parser("report")
     commands.add_parser("review").add_argument("number", type=int)
     args = parser.parse_args()
     try:
-        return gate() if args.command == "gate" else review(args.number)
+        if args.command == "review":
+            return review(args.number)
+        return gate() if args.command == "gate" else report()
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         print(f"Cannot establish CI status ({type(exc).__name__}). Check the run and retry.", file=sys.stderr)
         return 2

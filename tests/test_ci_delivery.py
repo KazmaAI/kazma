@@ -108,6 +108,7 @@ def test_every_answer_of_the_plan_starts_a_job():
 EVENTS = ("pull_request", "merge_group", "push", "schedule")
 SUMMARIES = ("tests-passed", "playwright-smoke-passed", "postgres-passed")
 SHA = "a" * 40
+ASK = delivery.api
 
 
 @pytest.fixture
@@ -595,3 +596,148 @@ def test_review_requires_current_complete_job_evidence(monkeypatch, capsys, chan
     else:
         with pytest.raises(ValueError):
             delivery.review(1)
+
+
+# ── the issue that says whether main is failing (red-main.yml) ───────────
+
+
+class Main:
+    """The commit at the head of main, its runs and its issue."""
+
+    def __init__(self, path, published):
+        self.path, self.published, self.issue, self.runs = path, published, None, {}
+
+    def github(self, cmd, input=None, timeout=0, cwd=None):
+        path = cmd[-1].removeprefix("repos/{owner}/{repo}/")
+        if cmd[3] != "GET":
+            assert (cmd[3], path) == (("PATCH", "issues/1") if self.issue else ("POST", "issues"))
+            self.issue = {"number": 1, "title": delivery.ISSUE, "user": {"login": delivery.BOT}, "state": "open",
+                          "updated_at": "2026-12-24T09:59:00Z", "html_url": "issue", **(self.issue or {}),
+                          **json.loads(input)}
+            return "{}"
+        if path == "git/ref/heads/main":
+            return json.dumps({"object": {"sha": SHA}})
+        if path.startswith("issues?"):
+            return json.dumps([self.issue] if self.issue else [])
+        rows = self.runs[path.split("/jobs")[0]]
+        if rows is None:
+            raise delivery.subprocess.CalledProcessError(1, "gh")
+        return json.dumps({"total_count": len(rows), "jobs": rows})
+
+    def ran(self, event, at, *failed, number=1, attempt="1", queue=False, keeps=()):
+        """The jobs of one run of ci.yml as its own graph and plan give them:
+        started at minute *at*, ended ten minutes later. *keeps* is an earlier
+        attempt whose jobs that passed were not run again."""
+        with pytest.MonkeyPatch.context() as patch:
+            if queue:
+                patch.setattr(delivery, "queue_evidence", lambda *_: ({"id": 9, "attempt": 1}, ""))
+            selection = self.published(event, attempt=attempt)
+        graph = jobs()
+        ended = trace(graph, event, selection, gate=delivery.blockers, ends=dict.fromkeys(failed, "failure"))
+        kept = {row["name"]: row for row in keeps if row["conclusion"] == "success"}
+        rows = [kept.get(graph[key]["name"]) or dict(
+                    id=n, name=graph[key]["name"], conclusion=conclusion,
+                    started_at=f"2026-12-24T01:{at:02}:00Z", completed_at=f"2026-12-24T01:{at + 10:02}:00Z")
+                for n, (key, conclusion) in enumerate(ended.items(), 1)]
+        self.runs[f"actions/runs/{number}/attempts/{attempt}"] = rows
+        green = all(row["conclusion"] in ("success", "skipped") for row in rows)
+        return dict(id=number, run_attempt=int(attempt), head_sha=SHA, html_url=f"https://x.test/{number}",
+                    conclusion="success" if green else "failure", updated_at="2026-12-24T09:00:00Z")
+
+    def told(self, run):
+        """The notification of *run* arrives. The issue's state after it."""
+        self.path.write_text(json.dumps({"workflow_run": run}), encoding="utf-8")
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("GITHUB_EVENT_PATH", str(self.path))
+            patch.setattr(delivery, "api", ASK)
+            patch.setattr(delivery.subprocess, "check_output", self.github)
+            assert delivery.report() == 0
+        return self.issue and self.issue["state"]
+
+
+@pytest.fixture
+def on_main(tmp_path, published):
+    return Main(tmp_path / "finished.json", published)
+
+
+def test_a_push_that_repeats_no_deep_job_does_not_close_the_issue(on_main):
+    """Queue green, nightly red, the push reusing the queue's result, a full rerun green."""
+    assert on_main.told(on_main.ran("schedule", 10, "postgres")) == "open"
+    said = on_main.issue["body"]
+    reused = on_main.ran("push", 30, number=2, queue=True)
+    assert reused["conclusion"] == "success"  # what closed it: a green, newer notification
+    assert on_main.told(reused) == "open" and on_main.issue["body"] == said
+    assert on_main.told(on_main.ran("push", 40, number=2, attempt="2")) == "closed"
+    assert "Postgres" in on_main.issue["body"] and "https://x.test/2" in on_main.issue["body"]
+
+
+def test_even_a_failure_outside_the_deep_jobs_waits_for_a_run_that_ran_them(on_main):
+    on_main.told(on_main.ran("push", 10, "security", queue=True))
+    assert on_main.told(on_main.ran("push", 30, number=2, queue=True)) == "open"
+    assert on_main.told(on_main.ran("schedule", 45, number=3)) == "closed"
+
+
+def test_an_ordinary_full_push_run_that_passes_closes_it_whatever_its_jobs_are_called(on_main):
+    assert on_main.told(on_main.ran("push", 10)) is None  # nothing to close, and none is made
+    red = on_main.ran("push", 10, "tests", number=2)
+    assert on_main.told(red) == "open"
+    green = on_main.ran("push", 30, number=3)
+    for row in on_main.runs["actions/runs/3/attempts/1"]:
+        row["name"] = row["name"].replace("Tests, shard", "Tests, part")  # the shards were renumbered
+    assert on_main.told(green) == "closed"
+    # The failure's own notification, delivered again; one of another job, never
+    # told, that also ended before the green run began; and then a new failure.
+    assert on_main.told(red) == "closed"
+    assert on_main.told(on_main.ran("schedule", 10, "postgres", number=5)) == "closed"
+    assert on_main.told(on_main.ran("schedule", 45, "tests", number=4)) == "open"
+
+
+@pytest.mark.parametrize("started,state", [(5, "open"), (20, "open"), (21, "closed")])
+def test_when_its_tests_ran_decides_and_not_when_the_notification_came(on_main, started, state):
+    # The nightly's jobs ended at minute 20. A run whose tests began before that shows nothing newer.
+    on_main.told(on_main.ran("schedule", 10, "postgres"))
+    assert on_main.told({**on_main.ran("push", started, number=2), "updated_at": "2026-12-24T23:00:00Z"}) == state
+
+
+def test_a_rerun_of_only_the_failed_jobs_closes_it_and_no_other_failure(on_main):
+    red = on_main.ran("schedule", 10, "postgres")
+    first = on_main.runs["actions/runs/1/attempts/1"]
+    assert on_main.told(red) == "open"
+    again = on_main.ran("schedule", 40, attempt="2", keeps=first)
+    assert {row["started_at"][14:16] for row in on_main.runs["actions/runs/1/attempts/2"]} == {"10", "40"}
+    assert on_main.told(again) == "closed"
+    assert on_main.told(red) == "closed"  # told twice
+    # Another run failed in a job that the rerun took over from before that failure.
+    on_main.issue = None
+    on_main.told(red)
+    on_main.told(on_main.ran("push", 15, "pgvector", number=2))
+    assert on_main.told(again) == "open"
+
+
+def test_a_later_failure_of_an_early_job_keeps_the_deep_failure_in_the_issue(on_main):
+    on_main.told(on_main.ran("schedule", 10, "postgres"))
+    assert on_main.told(on_main.ran("push", 30, "security", number=2, queue=True)) == "open"
+    names = [name for _, _, name in delivery._ROW.findall(on_main.issue["body"])]
+    assert "Security Scan" in names and any(name.startswith("Postgres") for name in names)
+    # A full run that passed Postgres and failed elsewhere: only what has not passed since is listed.
+    on_main.told(on_main.ran("push", 45, "tests", number=3))
+    names = [name for _, _, name in delivery._ROW.findall(on_main.issue["body"])]
+    assert "Tests" in names and "Security Scan" not in names and not any(n.startswith("Postgres") for n in names)
+
+
+def test_an_issue_without_times_waits_for_a_run_that_started_after_it_was_written(on_main):
+    on_main.told(on_main.ran("schedule", 10, "postgres"))
+    on_main.issue |= {"body": "- Postgres, armed", "updated_at": "2026-12-24T01:35:00Z"}
+    assert on_main.told(on_main.ran("push", 30, number=2)) == "open"
+    assert on_main.told(on_main.ran("push", 40, number=3)) == "closed"
+
+
+def test_jobs_that_cannot_be_read_never_close_it_and_never_hide_a_failure(on_main):
+    red, green = on_main.ran("schedule", 10, "postgres"), on_main.ran("push", 40, number=2)
+    on_main.runs = dict.fromkeys(on_main.runs)
+    assert on_main.told(red) == "open" and "No failed job reported" in on_main.issue["body"]
+    with pytest.raises(delivery.subprocess.CalledProcessError):
+        on_main.told(green)
+    for rows in ([], [{"id": 1, "name": "Tests", "conclusion": "neutral", "started_at": "2026-12-25T00:00:00Z"}]):
+        on_main.runs["actions/runs/2/attempts/1"] = rows
+        assert on_main.told(green) == "open"
