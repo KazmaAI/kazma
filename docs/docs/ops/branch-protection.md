@@ -69,7 +69,11 @@ The report separates these things a red or green name hides:
   recorded failed step is unexplained. Report that rerun in the PR.
 - `ran_again` has one row for each file a unit shard had to run again. It names
   the test that came out worst and how, says how many tests of the file ran again
-  (`tests_run_again`) and has every attempt as the runner recorded it. A green shard listed here was not clean:
+  (`tests_run_again`), what ended the process (`ended_by`: the runner, the per-test
+  limit or itself) and has every attempt as the runner recorded it.
+  `damaged_records` names each record of results that something else wrote into.
+  The text in it is not repeated: look at the copy in the shard's
+  `test-recoveries-unit-N` artifact. A green shard listed here was not clean:
   report the test, even when CI passed. `unresolved` means the test a process died
   in was not seen to run and pass afterwards, and that shard fails.
 

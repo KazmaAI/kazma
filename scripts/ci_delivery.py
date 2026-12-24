@@ -337,20 +337,36 @@ def brief(value):
 
 
 #: How bad what the runner says of a test is: it passed again, a process ended
-#: and nothing more is told, it failed again. ``unresolved`` and every reason
+#: and nothing more is told, it failed again. A process that left a damaged
+#: record is no worse than the first: what the record did not hold ran again, and
+#: what became of that has its own answer. ``unresolved`` and every reason
 #: not known here are worse than all of these: nothing shows that they are not.
-GRAVITY = {"passed only alone": 0, "died": 1, "timed out": 1, "exceeded the per-test limit": 1, "failed again alone": 2}
+GRAVITY = {"passed only alone": 0, "record damaged": 0, "died": 1, "timed out": 1, "exceeded the per-test limit": 1, "failed again alone": 2}
+
+
+def damage_named(damage: object) -> dict:
+    """Which record of a process was damaged, and where: its name, the line, and
+    the name of the copy in the shard's artifact. Nothing of what stands in it:
+    somebody else wrote into that file, so its text is not the runner's."""
+    known = damage if isinstance(damage, dict) else {}
+    kept = re.split(r"[\\/]", str(known.get("kept")))[-1]
+    return {"file": known.get("file"), "line": known.get("line"),
+            "kept": kept if re.fullmatch(r"damaged-[\w.-]{1,200}", kept) else None}
 
 
 def by_file(rows: list[dict]) -> list[dict]:
     """One row for each file that ran again, or for each process that ended
     when no file is known to have ended it: the test that came out worst and
-    how, how many of its tests ran again, and every
-    attempt in the runner's own words, no field left out. The runner writes
+    how, what had ended the process it was in, how many of its tests ran
+    again, each damaged record, and every
+    attempt in the runner's own words, no field left out but the text found in
+    a damaged record. The runner writes
     how a retry came out (it has ``after``) ahead of the ends that led to it."""
     def gravity(row: dict) -> int:
-        return GRAVITY.get(row.get("reason"), 3)
+        # An end that is still told here had no answer to the test it came in.
+        return max(GRAVITY.get(row.get("reason"), 3), int("after" not in row and bool(row.get("test"))))
 
+    rows = [{**row, "damage": damage_named(row["damage"])} if "damage" in row else row for row in rows]
     groups: dict[str, list[dict]] = {}
     for row in sorted(rows, key=lambda row: "after" in row):
         groups.setdefault(str(row.get("file") or row.get("cause") or row.get("process") or row["name"]), []).append(row)
@@ -359,12 +375,17 @@ def by_file(rows: list[dict]) -> list[dict]:
         answers = [row for row in attempts if "after" in row]
         answered = {row.get("test") for row in answers}
         # The end of a process is told by the answer to it, when there is one.
-        told = [row for row in attempts if "after" in row or gravity(row) != 1 or row.get("test") not in answered]
+        told = [row for row in attempts if "after" in row or row.get("reason") not in GRAVITY or row.get("test") not in answered]
         worst = max(reversed(told), key=gravity)
+        led_here = worst if "ended_by" in worst else next(
+            (row for row in attempts if "after" not in row and all(row.get(key) == worst.get(key) for key in ("test", "process"))), {})
+        damaged = [{"process": row.get("process"), **row["damage"]} for row in attempts if "damage" in row]
         # ``retry`` is None for a test that stayed open and did not run again.
         again = {row["test"] for row in answers if row.get("test") and row.get("retry", "") is not None}
         found.append({**{key: brief(worst.get(key)) for key in ("name", "file", "reason")},
-                      "tests_run_again": len(again), "attempts": [brief(row) for row in attempts]})
+                      **{key: brief(led_here[key]) for key in ("ended_by", "in_teardown") if key in led_here},
+                      "tests_run_again": len(again), **({"damaged_records": brief(damaged)} if damaged else {}),
+                      "attempts": [brief(row) for row in attempts]})
     return found
 
 
