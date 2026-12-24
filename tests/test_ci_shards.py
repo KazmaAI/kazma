@@ -56,9 +56,14 @@ def _git_listed(*patterns: str) -> set[str]:
     return {name for name in out.split("\0") if name and (REPO / name).is_file()}
 
 
-def partition_problems(shards: list[list[str]], expected: set[str]) -> list[str]:
-    """Why *shards* is not a partition of *expected*."""
+def partition_problems(shards: list[list[str]], expected: set[str], everywhere: str | None = None) -> list[str]:
+    """Why *shards* is not a partition of *expected*; *everywhere* is the one
+    file that each of them holds once, on purpose."""
     dealt = [name for shard in shards for name in shard]
+    if everywhere:
+        lacking = [f"not once in shard {n}: {everywhere}" for n, shard in enumerate(shards, 1) if shard.count(everywhere) != 1]
+        dealt = [*(name for name in dealt if name != everywhere), everywhere]
+        return lacking + partition_problems([dealt], expected)
     problems = [f"in no shard: {name}" for name in sorted(expected - set(dealt))]
     problems += [f"in two shards: {name}" for name in sorted({n for n in dealt if dealt.count(n) > 1})]
     problems += [f"not a test file: {name}" for name in sorted(set(dealt) - expected)]
@@ -415,8 +420,10 @@ def a_download(tmp_path, monkeypatch):
 
 def test_update_merges_a_runs_measurements(a_download):
     table, held = a_download
-    # One file of the table ran no test there: it keeps the seconds it had.
-    held["test-durations-unit-1"] = json.dumps({"unit": {"tests/test_12.py": 0.01}})
+    # One file of the table was never run to its end there: it keeps the seconds
+    # it had. One that only skipped costs a shard nothing, and is written as 0.0.
+    held["test-durations-unit-1"] = json.dumps({"unit": {"tests/test_12.py": 0.0}, "ran_nothing": {
+        "tests/test_12.py": {"skipped": 1, "deselected": 0}}})
     assert ci_shards.update(123) == 0
     data = json.loads(table.read_text(encoding="utf-8"))
     assert data == {"unit": {**{f"tests/test_{n}.py": 2.5 for n in range(24)}, "tests/test_0.py": 9.0, "tests/test_12.py": 0.1},
@@ -647,7 +654,13 @@ def test_published_plan_runs_exact_partitions_and_empty_browser(monkeypatch, tmp
     for n in plan["unit_shards"]:
         assert ci_shards.main(["unit", "--shard", f"{n}/{len(plan['unit_shards'])}", "--out", str(out)]) == 0
         partitions.append(out.read_text().splitlines())
-    assert partition_problems(partitions, set(chosen)) == []
+    always = ci_shards.ALWAYS_RUNS
+    assert partition_problems(partitions, set(chosen), always) == []
+    # Controls: without it in one shard, twice in one, and any other file twice.
+    other = next(n for n in partitions[0] if n != always)
+    assert partition_problems([partitions[0], *([n for n in part if n != always] for part in partitions[1:])], set(chosen), always)
+    assert partition_problems([[*partitions[0], always], *partitions[1:]], set(chosen), always)
+    assert partition_problems([partitions[0], [*partitions[1], other], *partitions[2:]], set(chosen), always)
     ran = []
     monkeypatch.setattr(ci_shards.subprocess, "call", lambda cmd, cwd: ran.append(cmd) or 1)
     for n in plan["e2e_shards"]:
@@ -699,16 +712,66 @@ def test_no_selected_shard_is_made_of_tests_that_all_skip(monkeypatch, tmp_path)
         assert ci_shards.prepare_unit((n, 3), out) == 0
         ran.append(out.read_text(encoding="utf-8").splitlines())
     assert all(prepush.MANDATORY.intersection(files) for files in ran)
-    assert ran[2][0] == lone and len(ran[2]) == 2, "one gate, and the quickest"
-    # Control: a shard that holds a gate is given no other.
-    assert sorted(ran[0] + ran[1]) == gates
+    assert ran[2] == [lone, ci_shards.ALWAYS_RUNS]
+    assert partition_problems(ran, {*gates, lone}, ci_shards.ALWAYS_RUNS) == []
 
 
-def test_the_gate_a_shard_is_given_runs_everywhere():
-    """It is there to pass: a test that may skip or is slow would not do."""
-    given = ci_shards.with_a_gate(["tests/test_pg_app_role.py"])[1]
-    source = (REPO / given).read_text(encoding="utf-8")
-    assert given in ci_shards.load_table("unit") and not re.search(r"skip|slow|xfail", source), given
+def ways_out(source: str) -> list[str]:
+    """What could keep a test of *source* from running: an import from
+    outside the standard library (one that is missing, and pytest, whose
+    marks, skips and fixtures are the way to do it), unittest, a fixture, a
+    test that is not a plain function."""
+    import ast
+
+    tree = ast.parse(source)
+    found = []
+    for node in ast.walk(tree):
+        names = [a.name for a in node.names] if isinstance(node, ast.Import) else (
+            [("." * node.level) + (node.module or "")] if isinstance(node, ast.ImportFrom) else [])
+        found += [f"imports {n}" for n in names if n.split(".")[0] not in sys.stdlib_module_names - {"unittest"}]
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name.lower().startswith("test"):
+            plain = isinstance(node, ast.FunctionDef) and node in tree.body and not node.decorator_list and not (
+                node.args.args or node.args.kwonlyargs or node.args.posonlyargs)
+            found += [] if plain else [f"{node.name} is no plain function"]
+        if isinstance(node, ast.Name) and node.id in ("pytestmark", "__test__"):
+            found.append(node.id)
+    return found
+
+
+def test_the_gate_every_shard_is_given_runs_and_passes_here(monkeypatch):
+    """Here is also Linux CI: this file is mandatory. Neither the durations
+    table nor a word in the file's text has a say."""
+    import fast_test
+
+    gate = ci_shards.ALWAYS_RUNS
+    assert gate in prepush.MANDATORY
+    assert ways_out((REPO / gate).read_text(encoding="utf-8")) == []
+    options = [gate, "--noconftest", "-m", "not slow"]
+    code, log = fast_test.run_pytest(options, None)
+    counts = fast_test._parse_summary(log)
+    assert code == 0 and set(counts) == {"passed"} and counts["passed"] >= 1, log[-3000:]
+
+
+def test_control_each_way_out_is_found():
+    plain = "import re\nfrom pathlib import Path\ndef test_x():\n    skipped_in_merge_group = re.escape('skip')\n"
+    assert ways_out(plain) == [], "a word is no way out"
+    for planted in ("import pytest\n", "from pytest import importorskip\n", "import yaml\n", "import unittest\n",
+                    "from . import helper\n", "def test_y(tmp_path): pass\n", "class TestA:\n    pass\n",
+                    "import re\n@re.escape\ndef test_z(): pass\n", "pytestmark = []\n", "__test__ = False\n",
+                    "def test_late():\n    import pytest\n"):
+        assert ways_out(plain + planted), planted
+
+
+@pytest.mark.parametrize("quickest", ["tests/test_branch_protection_runbook.py", "tests/test_metrics_say_what_they_name.py"])
+def test_no_refresh_of_the_table_changes_the_gate(monkeypatch, quickest):
+    """The quickest gate of a refreshed table was given: one with "skip" in a
+    name, which turned a check of its text red, or one that may skip itself."""
+    table = ci_shards.load_table("unit")
+    monkeypatch.setattr(ci_shards, "load_table", lambda kind: {**table, quickest: 0.01})
+    assert ci_shards.with_a_gate(["tests/test_pg_app_role.py"]) == ["tests/test_pg_app_role.py", ci_shards.ALWAYS_RUNS]
+    # One gate of its own is not enough: this one is left out where its package is missing.
+    assert ci_shards.with_a_gate(["tests/test_metrics_say_what_they_name.py"])[1:] == [ci_shards.ALWAYS_RUNS]
+    assert ci_shards.with_a_gate([ci_shards.ALWAYS_RUNS]) == [ci_shards.ALWAYS_RUNS]
 
 
 def test_every_specialist_tracks_its_inputs_and_rejects_unrelated_changes():

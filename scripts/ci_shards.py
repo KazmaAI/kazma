@@ -16,8 +16,8 @@ committed table of measured durations (``scripts/ci_test_durations.json``):
 
 So a shard can be computed for any file on any machine, adding or removing a
 file moves no other file, and no file can be in two shards or in none. One
-exception: a pull request's shard that got no gate runs one more
-(:func:`with_a_gate`). The gate is ``tests/test_ci_shards.py``.
+exception: every shard of a pull request also runs :data:`ALWAYS_RUNS`. The
+gate is ``tests/test_ci_shards.py``.
 
 The table is refreshed from a CI run, whose shards upload what they measured::
 
@@ -277,20 +277,23 @@ def selected_files(kind: str, shard: tuple[int, int], inventory: list[str]) -> l
     return files
 
 
+#: The one file every shard of a pull request runs, whatever else it holds:
+#: plain functions on the standard library, so nothing can skip or miss it
+#: (2 s in CI). Named, not chosen: the quickest gate of the durations table was
+#: another after a refresh, and could be one that skips itself.
+#: ``test_the_gate_every_shard_is_given_runs_and_passes_here`` runs it.
+ALWAYS_RUNS = "tests/test_actions_pinned_by_sha.py"
+
+
 def with_a_gate(files: list[str]) -> list[str]:
-    """*files* of a selected shard, and the quickest gate when they hold none.
+    """*files* of a selected shard, and :data:`ALWAYS_RUNS`.
 
     ``fast_test.py`` calls a run that passed nothing an error. A pull request
     that only changes a test of Postgres, Windows or a browser gave its file a
     shard of its own, where all of it skips: of 2,566 files 29 pass nothing in
-    these jobs (2026-12-24). A gate passes everywhere, so a shard that passed
-    nothing is broken, and never the change's doing."""
-    import prepush
-
-    if not prepush.MANDATORY.isdisjoint(files):
-        return files
-    table = load_table("unit")
-    return [*files, min(prepush.MANDATORY, key=lambda name: (table.get(name, float("inf")), name))]
+    these jobs (2026-12-24). With this file a shard that passed nothing is
+    broken, and never the change's doing."""
+    return files if ALWAYS_RUNS in files else [*files, ALWAYS_RUNS]
 
 
 def prepare_unit(shard: tuple[int, int], path: Path) -> int:
