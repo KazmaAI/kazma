@@ -13,6 +13,15 @@ lines, so a decorator counts and a test written inside a string does not.
 Where that cannot tell, the test is selected: one test too many costs a
 second, and one too few a red pull request.
 
+What it does not see. Names are matched, never run: a path put together in a
+form not listed at ``DataFile`` and ``Scan._by_path`` (``python -m
+scripts.x``, ``import_module``, a folder kept under an unusual name), and a
+mark or a name given at run time, are missed. A miss is no unseen fault: the
+merge queue, a push to main and the nightly run every test, so it costs a red
+queue after a green pull request. Add a form here when a real test uses it, not
+for completeness. ``tests/test_gate_scan.py`` runs scripts and compares the
+files they open with what is found here.
+
 Standard library only: CI's plan job runs this before it installs anything.
 """
 from __future__ import annotations
@@ -49,7 +58,7 @@ SOURCE = _signs(
     ("_test_sources", "_test_sources"),
     ('"grep"', r'"git",\s*"grep"'),
     ('glob("test_', r'(?<!\w)glob\("test_'),
-    (".rglob(", r'\b(?:REPO|ROOT|PACKAGE_ROOT)\b(?:\s*/\s*(?:\w+|"[^"\n]+"|\'[^\'\n]+\'))*\s*\)?\.rglob\('),
+    (".rglob(", r'\b(?:REPO|ROOT|PACKAGE_ROOT)\b(?:\s*/\s*(?:\w+|"[^"\n]+"|\'[^\'\n]+\')){0,12}\s*\)?\.rglob\('),
     ("getsource", r"\bgetsource(?:lines|file)?\("),
     (".routes", r"\w\.routes\b(?!\s*[.(=\w])"),
 )
@@ -61,13 +70,14 @@ SCRIPT_REF = re.compile(r'scripts/([A-Za-z0-9_]+\.py)|"scripts"\s*/\s*"([A-Za-z0
 
 #: The registers of AGENTS.md's "Declare what you add" table (tools, stores,
 #: routes, settings, alerts, sweeps, kinds of run, turn notes, chat commands, shipped defaults,
-#: the interface's words,
-#: the Spaces cases).
+#: the interface's words, how a space's table moves, where a queued task's
+#: space comes from, the Spaces cases).
 REGISTERS = _signs(
     *((name, rf"\b{name}\b") for name in (
         "TOOL_TIERS", "TOOL_WRITES", "store_registry", "memory_stores", "KAZMA_PG_TABLES",
         "route_scopes", "settings_restore", "settings_scope", "settings_validation", "alert_catalog",
-        "_MAINTENANCE_SWEEPS", "turn_notes", "config_defaults", "shipped_defaults", "TRANSLATIONS")),
+        "_MAINTENANCE_SWEEPS", "turn_notes", "config_defaults", "shipped_defaults", "TRANSLATIONS",
+        "MOVE_RULES", "TENANT_TASKS", "ROW_NAMED_TASKS", "INSTALL_TASKS")),
     # Not by its name alone: most helpers only ask it whether the second lock is
     # armed, or for a connection, and chose every test that seeds a document.
     ("row_security", r"\brow_security\.(?!(?:py|_?armed|_?arm|begin_space|space_conninfo|_owner_conninfo)\b)\w"
@@ -93,6 +103,10 @@ _IMPORTED = re.compile(r"^[ \t]*(?:from[ \t]+\S+[ \t]+import[ \t]+(?:\([^)]*\)|[
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 #: A Python file as a text has it that loads or starts it by its path: the end of a string.
 _PYTHON_FILE = re.compile(r"""(?<![\w.-])(\w+)\.py["']""")
+#: An import inside a function, whose module a fixture may hand on by another name.
+_IMPORTS_ONE = re.compile(r"\bimport[ \t]+(\w+)")
+#: A Python file by a computed name: ``_load("page")`` with ``f"{name}.py"``.
+_COMPUTED_PYTHON = re.compile(r"""\b[fF]["'][^"'\n]*\}\.py["']""")
 #: Calls that start a script: what they use of it, no name in the text says.
 _STARTS = frozenset({"run", "Popen", "call", "check_call", "check_output", "run_path", "run_module", "create_subprocess_exec"})
 _LITERAL = re.compile(r"""["']([^"'\n]+)["']""")
@@ -120,35 +134,44 @@ def names_file(name: str) -> Callable[[str], bool]:
     return lambda text: base in text and pattern.search(text) is not None
 
 
-def reads_data(name: str) -> tuple[Callable[[str], bool], Callable[[Module], set[str]]]:
-    """Whether a script's text can read the file *name*, and which of its parts do.
+class DataFile:
+    """How a script's text says it reads the file *name*, which is no Python.
 
     A part that writes the file after its folder (``"set" / "x_1.json"``), or,
-    where the script writes the folder down (``ROOT / "tests" / "set"``), the
-    file's own name or a name computed or matched that is of its shape
-    (``f"x_{n}.json"``, ``"x_*.json"``)."""
-    *folder, base = name.split("/")
-    step = r"""(?:/|["']\s*/\s*f?["'])"""
-    above = re.escape(folder[-1]) + step if folder else r"""\b\w*(?:ROOT|REPO)\w*\s*/\s*["']"""
-    # To the end of a string: a sentence that names the file does not read it.
-    full = re.compile(rf"""(?<![\w.-]){above}{re.escape(base)}["']""")
-    named = re.compile(rf"""["'/]{re.escape(base)}["']""")
-    written = re.compile(rf"(?<![\w.-]){step.join(map(re.escape, folder[-2:]))}/?(?![\w/.-])") if len(folder) > 1 else None
+    where the script, or one it imports, writes the folder down (``ROOT /
+    "tests" / "set"``), the file's own name or a name computed or matched that
+    is of its shape (``f"x_{n}.json"``, ``"x_*.json"``). The same in a script of
+    the file's own folder. Or the file beside another (``with_name("x.json")``)."""
 
-    # ``f"{name}.json"`` alone is of every file's shape and says nothing.
-    def shaped(text: str) -> bool:
-        return any(len(shape) > len(Path(base).suffix) + 3 and fnmatch.fnmatchcase(base, shape)
+    def __init__(self, name: str) -> None:
+        *folder, self.base = name.split("/")
+        self.folder, base = "/".join(folder), re.escape(self.base)
+        step = r"""(?:/|["']\s*/\s*f?["'])"""
+        above = re.escape(folder[-1]) + step if folder else r"""(?:ROOT|REPO)[A-Z_]{0,20}\s*/\s*["']"""
+        # To the end of a string: a sentence that names the file does not read it.
+        self._full = re.compile(rf"""(?<![\w.-]){above}{base}["']""")
+        self._named = re.compile(rf"""["'/]{base}["']""")
+        self._beside = re.compile(rf"""\bwith_name\(["']{base}["']\)""")
+        self._last = folder[-1] if len(folder) > 1 else ""
+        inside = rf"(?<![\w.-]){step.join(map(re.escape, folder[-2:]))}(?![\w.-])"
+        self._inside, self._written = re.compile(inside), re.compile(inside + r"/?(?!\w)")
+
+    def _shaped(self, text: str) -> bool:
+        # ``f"{name}.json"`` alone is of every file's shape and says nothing.
+        return any(len(shape) > len(Path(self.base).suffix) + 3 and fnmatch.fnmatchcase(self.base, shape)
                    for shape in (_FIELD.sub("*", literal) for literal in _LITERAL.findall(text)) if "*" in shape)
 
-    def can(text: str) -> bool:
-        return base in text and full.search(text) is not None or (
-            written is not None and folder[-1] in text and written.search(text) is not None)
+    def folder_in(self, text: str) -> bool:
+        """Whether *text* writes the file's folder down, and stops there."""
+        return bool(self._last) and self._last in text and self._written.search(text) is not None
 
-    def parts(module: Module) -> set[str]:
-        inside = written is not None and written.search(module.text) is not None
-        return {part for part, text in module.sources.items() if full.search(text) or inside and (named.search(text) or shaped(text))}
-
-    return can, parts
+    def readers(self, script: str, module: Module, folder_known: bool) -> set[str]:
+        """The parts of *script* that read the file; *folder_known*: it, or a script it imports, writes the folder down."""
+        folder_known = folder_known or Path(script).parent.as_posix() == self.folder
+        beside = bool(self._last) and self._beside.search(module.text) is not None and self._inside.search(module.text) is not None
+        return {part for part, text in module.sources.items() if self.base in text and (
+                    self._full.search(text) or beside and self._beside.search(text) or folder_known and self._named.search(text))
+                or folder_known and self._shaped(text)}
 
 
 def _walk(node: ast.AST) -> list[ast.AST]:
@@ -201,7 +224,8 @@ def _is_test_class(node: ast.ClassDef) -> bool:
 
 def _carrying(tree: ast.Module, mark: str) -> tuple[set[str], set[str]]:
     """The ids of a module's tests, and of those pytest gives *mark*: ``*`` for
-    ``pytestmark``, ``test_x[...]`` where only cases of a parametrize list have it."""
+    ``pytestmark``, ``test_x[...]`` where cases of a parametrize list have it.
+    A hint: a mark given by a hook or under another name is not seen."""
     other: set[str] = set()
 
     def is_mark(n: ast.AST) -> bool:
@@ -212,7 +236,15 @@ def _carrying(tree: ast.Module, mark: str) -> tuple[set[str], set[str]]:
         return any(is_mark(n) for node in nodes for n in _walk(node))
 
     def given(body: list[ast.stmt]) -> bool:
-        return says(n for n in body if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and "pytestmark" in _targets(n))
+        for n in body:
+            if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and "pytestmark" in _targets(n):
+                under = _walk(n)
+                # ``MARK if ... else []``: some systems have it, and that is not every one.
+                maybe = {id(part) for each in under if isinstance(each, ast.IfExp)
+                         for branch in (each.body, each.orelse) for part in _walk(branch)}
+                if any(is_mark(part) and id(part) not in maybe for part in under):
+                    return True
+        return False
 
     # ``slow = pytest.mark.slow``, used as ``@slow``.
     other |= {name for n in tree.body if isinstance(n, ast.Assign) and is_mark(n.value) for name in _targets(n)}
@@ -434,18 +466,19 @@ class Module:
             names |= {part.rsplit(".", 1)[-1] for part in more}
 
     def below(self, part: str) -> set[str]:
-        """Every name *part* uses, itself or through the module's other parts."""
+        """*part*, and every part of the module it uses, itself or through another."""
         parts: dict[str, set[str]] = {}
         for other in self.uses:
             parts.setdefault(other.rsplit(".", 1)[-1], set()).add(other)
-        names, waiting, seen = set(), [part], {part}
+        waiting, seen = [part], {part}
         while waiting:
-            used = self.uses.get(waiting.pop(), set())
-            names |= used
-            more = set().union(*(parts[name] for name in used & parts.keys())) - seen
+            more = set().union(*(parts[name] for name in self.uses.get(waiting.pop(), set()) & parts.keys())) - seen
             seen |= more
             waiting += more
-        return names
+        return seen
+
+    def names_below(self, part: str) -> set[str]:
+        return set().union(*(self.uses.get(other, set()) for other in self.below(part)))
 
     def hit(self, found: set[str]) -> list[str]:
         """The ids of the tests made of a *found* part."""
@@ -602,10 +635,10 @@ def _worth_reading(texts: dict[str, str], tops: tuple[str, ...], changed: Iterab
     those that import from them, however many steps away. The rest would only
     take memory (every tree at once: 1.6 GB)."""
     named = [names_file(path) for path in _named_files(changed)]
-    data = [reads_data(path)[0] for path in _named_files(changed) if not path.endswith(".py")]
+    data = [DataFile(path) for path in _named_files(changed) if not path.endswith(".py")]
     kept = {name for name, text in texts.items() if shows(text, SOURCE) or SCRIPT_REF.search(text) or reads_a_register(text)
             or ((_WALK_TEXT.search(text) or _COMPUTED.search(text)) and (any(word in text for word in _FILE_OF) or any(top in text for top in tops) or _IMPORTED.search(text)))
-            or any(match(text) for match in named) or (name.startswith("scripts/") and any(can(text) for can in data))}
+            or any(match(text) for match in named) or (name.startswith("scripts/") and any(file.base in text or file.folder_in(text) for file in data))}
     uses = {name: {word for m in _IMPORTED.finditer(text) for word in _IDENTIFIER.findall(m[0])} for name, text in texts.items()}
     scripts = {Path(name).stem for name in texts if name.startswith("scripts/")}
     for name, text in texts.items():
@@ -655,20 +688,31 @@ class Scan:
                         module.tests.setdefault(test, set()).add(f"{stem}:{test.replace('::', '.')}")
 
     @functools.cached_property
-    def _by_path(self) -> dict[str, dict[str, dict[str, set[str]]]]:
+    def _by_path(self) -> dict[str, dict[str, dict[str, set[str] | None]]]:
         """For each module, each script one of its parts loads or starts by its path
-        (``spec_from_file_location``, ``subprocess``: no import says it), and of the
-        parts that come to use it the names below them: a test's own, or a helper's."""
+        (``spec_from_file_location``, ``subprocess``) or imports, and of the
+        parts that come to use it, a test's own or a helper's, the names below them:
+        None for one that starts it, whose text does not say what it uses."""
         scripts = {Path(name).stem: name for name in self.modules if name.startswith("scripts/")}
         tests = set(self.tests)
-        found: dict[str, dict[str, dict[str, set[str]]]] = {}
+        found: dict[str, dict[str, dict[str, set[str] | None]]] = {}
         for name, module in self.modules.items():
-            for stem in scripts.keys() & set(_PYTHON_FILE.findall(module.text)) - {Path(name).stem}:
-                holds = {part for part, text in module.sources.items() if stem in _PYTHON_FILE.findall(text)}
-                users = module.close(holds, set())
+            computed = {part for part, text in module.sources.items() if _COMPUTED_PYTHON.search(text)} if _COMPUTED_PYTHON.search(module.text) else set()
+            loading = {part for part in module.uses if computed and computed & module.below(part)}
+            brought = {part: set(_IMPORTS_ONE.findall(text)) for part, text in module.sources.items()}
+            named = set(_PYTHON_FILE.findall(module.text)).union(*(module.uses[part] for part in loading), *brought.values())
+            for stem in scripts.keys() & named - {Path(name).stem}:
+                paths = {part for part, text in module.sources.items() if stem in _PYTHON_FILE.findall(text)}
+                loads = {part for part in loading if stem in module.uses[part]} | {part for part, stems in brought.items() if stem in stems}
+                users = module.close(paths | loads, set())
                 if name in tests:
                     users &= set().union(module.every, *module.tests.values(), *module.of_class.values())
-                found.setdefault(name, {})[scripts[stem]] = {part: module.below(part) for part in users}
+                # The parts that have its path in hand, and do not load it.
+                at_hand = {part.rsplit(".", 1)[-1] for part in paths if "spec_from_file_location" not in module.uses[part]}
+                starting = {part for part, used in module.uses.items() if (part in paths or used & at_hand)
+                            and "spec_from_file_location" not in used and not _STARTS.isdisjoint(module.names_below(part))}
+                found.setdefault(name, {})[scripts[stem]] = {
+                    part: None if starting & module.below(part) else module.names_below(part) for part in users}
         return found
 
     def _through_paths(self, name: str, found: dict[str, set[str]]) -> set[str]:
@@ -677,10 +721,9 @@ class Scan:
         out = set()
         for script, users in self._by_path.get(name, {}).items():
             if found[script]:
-                own = self.modules[name].uses.keys()
-                hit, all_names = ({part.rsplit(".", 1)[-1] for part in parts} - own for parts in (found[script], self.modules[script].uses))
-                out |= {part for part, names in users.items()
-                        if names & hit or names.isdisjoint(all_names) or not names.isdisjoint(_STARTS)}
+                hit, every = ({part.rsplit(".", 1)[-1] for part in parts} for parts in (found[script], self.modules[script].uses))
+                every -= self.modules[name].uses.keys()  # a name of the module's own may not be the script's
+                out |= {part for part, names in users.items() if names is None or names & hit or names.isdisjoint(every)}
         return out
 
     def _spread(self, seeds: dict[str, set[str]], given: dict[str, set[str]] | None = None, *, by_path: bool = False) -> dict[str, list[str]]:
@@ -764,8 +807,11 @@ class Scan:
             seeds = {name: {part for part, text in module.sources.items() if named(text)}
                      for name, module in self.modules.items() if not name.startswith("scripts/") and named(module.text)}
             if data:
-                can, parts = reads_data(path)
-                seeds |= {name: parts(module) for name, module in self.modules.items() if name.startswith("scripts/") and can(module.text)}
+                file = DataFile(path)
+                scripts = {name: module for name, module in self.modules.items() if name.startswith("scripts/")}
+                known = {Path(name).stem for name, module in scripts.items() if file.folder_in(module.text)}
+                seeds |= {name: file.readers(name, module, not known.isdisjoint(
+                    {Path(name).stem, *module.modules.values(), *(stem for stem, _, _ in module.imported)})) for name, module in scripts.items()}
             if any(seeds.values()) and (tests := self._spread(seeds, by_path=data)):
                 found[path] = tests
         return found

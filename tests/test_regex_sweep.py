@@ -96,6 +96,9 @@ LATE_TAIL = "a.a"
 #: The packages whose regexes are swept (``kazma-*/kazma_*``, not their tests).
 PACKAGES = ("kazma-cli/kazma_cli", "kazma-core/kazma_core", "kazma-gateway/kazma_gateway",
             "kazma-skills/kazma_skills", "kazma-tui/kazma_tui", "kazma-ui/kazma_ui")
+#: Scripts that match text they did not write (every script and test, a run's output). What
+#: gate_scan.py builds from a file's name is no literal: tests/test_gate_scan.py counts that.
+SCRIPTS = ("scripts/gate_scan.py", "scripts/prepush.py")
 _RE_MODULES = {"re", "_re"}
 #: Where each function takes its flags (positional index).
 _FLAG_INDEX = {"compile": 1, "search": 2, "match": 2, "fullmatch": 2, "findall": 2,
@@ -669,7 +672,7 @@ PATTERN_DELAY_VAR = "KAZMA_TEST_SWEEP_PATTERN_DELAY"
 @functools.cache
 def product_literals() -> tuple[Literal, ...]:
     """The product's patterns, read once a run."""
-    return tuple(regex_literals(product_files()))
+    return tuple(regex_literals([*product_files(), *(REPO / name for name in SCRIPTS)]))
 
 
 def _child(start: int) -> None:

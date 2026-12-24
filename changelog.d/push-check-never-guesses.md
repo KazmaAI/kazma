@@ -1,8 +1,11 @@
 ## The push check refuses what it cannot tell (2026-12-24)
 
-**Developer** · A part that failed on a commit in one worktree is no longer passed by another worktree's report, and nothing the check cannot decide goes through.
+**Developer** · A worktree whose own part failed on a commit can no longer push it on another worktree's passing report, and nothing the check cannot decide goes through.
 
-- A failed or interrupted part is remembered for the exact files it ran on, for the whole clone. A push of them waits until that part passes on them, in any worktree. Other commits are not held up.
+- What the `pre-push` hook proves: a handoff passed for this very commit and base, in this worktree or another of the clone, and nothing this worktree ran on the same files is left failed or interrupted. A failed `--quick` run counts too, with all it ran.
+- What it does not prove: that no other worktree saw a failure. Another worktree's failed browser or Linux part stops the push from there, not from here. The checks on GitHub decide.
+- A failure ends when the same part passes here on the same files with nothing left out. A handoff that passes here ends those of the parts it always runs. A mark or a report that cannot be read refuses, with the command to run.
+- `--verify-report` gives the hook's answer, and also refuses uncommitted changes.
 - Only a commit whose history never held the push check goes unchecked. Removing or renaming the check does not exempt a commit.
-- The hook tries the checkout's own Python and then each one on `PATH`, and takes the first that runs. It refuses, and says what to do, when none runs or no checkout has the check.
+- The hook tries the checkout's own Python and then each one on `PATH`, and takes the first that runs. It runs nothing from the current folder or `PYTHONPATH`. It refuses, and says what to do, when no Python runs or no checkout has the check.
 - Run `python scripts/prepush.py --install-hook` again where the hook is already installed.

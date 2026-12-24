@@ -147,6 +147,16 @@ def durations_of(junit: Path) -> dict[str, float]:
     return seconds
 
 
+def passed_in(junit: Path) -> int:
+    """How many tests of a pytest report ran and passed. A case that passed holds no outcome."""
+    from xml.etree import ElementTree
+
+    if not junit.is_file():
+        return 0
+    return sum(all(case.find(outcome) is None for outcome in ("skipped", "failure", "error"))
+               for case in ElementTree.parse(junit).getroot().iter("testcase"))  # nosec B314 - our own pytest's report
+
+
 JUNIT_OPTIONS = ("-o", "junit_family=xunit1", "-o", "junit_duration_report=total")
 
 
@@ -311,7 +321,12 @@ def prepare_unit(shard: tuple[int, int], path: Path) -> int:
 
 
 def run_e2e(shard: tuple[int, int], files: list[str], durations: Path | None, *, planned: bool = False) -> int:
-    """Run this shard's browser files as one pytest process; its exit code."""
+    """Run this shard's browser files as one pytest process; its exit code.
+
+    A shard that passed nothing fails, and unlike a unit shard it needs no gate
+    beside its files (:func:`with_a_gate`): only here does a browser test run,
+    and what a whole file asks for (Playwright, uvicorn, httpx, Pillow) this job
+    installs. A whole run passed 645 tests and skipped none (2026-12-23)."""
     missing = [name for name in files if not (REPO / name).is_file()]
     repeated = sorted({name for name in files if files.count(name) > 1})
     if missing or repeated:
@@ -333,6 +348,9 @@ def run_e2e(shard: tuple[int, int], files: list[str], durations: Path | None, *,
                                 f"--junitxml={report}", *JUNIT_OPTIONS], cwd=str(REPO))
         if durations is not None and report.is_file():
             write_durations(durations, "e2e", durations_of(report))
+        if code == 0 and not passed_in(report):
+            print("[ci-shards] no browser test passed in this shard: all skipped, so nothing was checked")
+            return 2
     return code
 
 

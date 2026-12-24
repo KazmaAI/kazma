@@ -66,7 +66,8 @@ The report separates these things a red or green name hides:
   of its own. Report that rerun in the PR.
 - `ran_again` has one row for each file a unit shard had to run again, with every
   attempt as the runner recorded it. A green shard listed here was not clean:
-  report the test, even when CI passed.
+  report the test, even when CI passed. `unresolved` means the test a process died
+  in was not seen to run and pass afterwards, and that shard fails.
 
 Reproduce each failure locally, or document the runner evidence and why
 local reproduction is unavailable. Batch verified fixes into one push.
@@ -97,7 +98,7 @@ checks for `.github/workflows/ci.yml`:
 | `Tests (second lock on pgvector)` | Spaces' second lock's arming and rules tests on a Postgres that has pgvector, without and with the lock armed; its pgvector case may not skip |
 | `Document worker container profile (real Docker)` | the worker and broker images build, the container policy attests from inside the image, the container-profile qualification suite passes with no skips, and the compose-shaped broker topology leaves no container behind |
 | `Unified turn lifecycle (GATE)` | the chat turn in real browsers: approvals, reloads, watchers, chunked delivery |
-| `Playwright smoke` | the plan and all selected browser shards. Full runs cover every browser file outside Unified turn lifecycle in eight shards (`ci_shards.browser_files`). A plan without a browser file starts none |
+| `Playwright smoke` | the plan and all selected browser shards. Full runs cover every browser file outside Unified turn lifecycle in eight shards (`ci_shards.browser_files`). A plan without a browser file starts none, and a shard that passed no test fails |
 | `Windows selector-loop subset` | the Windows event-loop rules (§23) |
 | `Compile Check` | `py_compile` over every `.py` |
 | `Every module imports on its own` | each product module imported alone, in a fresh interpreter (`scripts/check_fresh_imports.py`) |
