@@ -62,6 +62,14 @@ which no cell does: a cell's process fails or dies, and what it wrote is read
 back from the same running system. A matrix makes thousands of them, and on a
 disk others are writing to they were most of its time (CI, 2026-12-22: one
 test passed its 120 s and took 54 other files down with it).
+
+**No closed connection holds a port** (:func:`_free_its_port`). Windows keeps
+the port of a connection its client closed for two minutes, and has 16,000 of
+them. The matrix left up to 5,700 waiting, and Windows then now and again found
+no free one: a sign-in failed with no fault planned (``Address already in
+use``, 10048), three tests in one run. That is a verdict on how fast the machine
+was, not on the operation (2026-12-24). ``pg_dump`` and ``pg_restore`` are
+their own programs and still leave one each.
 """
 
 from __future__ import annotations
@@ -71,7 +79,9 @@ import errno
 import io
 import json
 import os
+import socket
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -798,6 +808,19 @@ def _gone(call: Callable[[], Any], lost: type[BaseException], what: str) -> Any:
     return result
 
 
+def _free_its_port(conn: Any) -> Any:
+    """*conn*, whose close resets it (``SO_LINGER``, no wait), so its port is
+    free at once. Nothing is lost: every statement and commit has waited for its
+    answer by then, and the server ends the session as it does for any
+    client that is gone."""
+    sock = socket.socket(fileno=conn.fileno())
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if os.name == "nt" else "ii", 1, 0))
+    finally:
+        sock.detach()  # the connection's still, not this object's to close
+    return conn
+
+
 def _psycopg_hooks() -> list[tuple[Any, str, Any]]:
     psycopg = pytest.importorskip("psycopg")
     pq = psycopg.pq
@@ -854,7 +877,7 @@ def _psycopg_hooks() -> list[tuple[Any, str, Any]]:
     def connect(cls: Any, *args: Any, **kwargs: Any) -> Any:
         if _PLAN and _step("connect", "postgres connect", pathless=True):
             raise psycopg.OperationalError("injected: the server refused the connection")
-        return real_connect.__func__(cls, *args, **kwargs)
+        return _free_its_port(real_connect.__func__(cls, *args, **kwargs))
 
     def module_connect(*args: Any, **kwargs: Any) -> Any:
         return connect(psycopg.Connection, *args, **kwargs)
@@ -1149,7 +1172,10 @@ def _cell_run(op: Operation, base: Path, root: str, n: int, faults: list[Fault])
             problems += found
     finally:
         op.close(case)
-    return plan, outcome, "" if error is None else type(error).__name__, problems
+    said = "" if error is None else type(error).__name__
+    if said and not plan.reached:  # the operation stopped on something no cell planned
+        said += f": {error}"
+    return plan, outcome, said, problems
 
 
 def _planned(key: Key, count: int, in_tx: set[int]) -> list[tuple[int, str]]:
