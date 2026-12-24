@@ -910,9 +910,8 @@ def test_linux_runs_the_exact_pr_units_even_beyond_the_handoff_budget(monkeypatc
     monkeypatch.setattr(ci_shards, "load_table", lambda kind: dict.fromkeys(near, 90))
     seen = {}
 
-    def linux(part, files, processes, whole, nearby, quiet):
+    def linux(part, files, processes, whole, quiet):
         seen["linux"] = (files, whole)
-        assert nearby == near
         part.ok = True
 
     def host(part, files, *_):
@@ -2594,7 +2593,7 @@ def _results(folder: Path, outcomes: dict[str, str], *, name: str = "alone") -> 
 _X, _Y = "tests/test_a.py::test_x[one two]", "tests/test_b.py::test_y"
 
 
-def _judged(near, runs):
+def _judged(runs):
     part = prepush.Part("linux")
     asked: list[list[str]] = []
 
@@ -2602,22 +2601,20 @@ def _judged(near, runs):
         asked.append(ids)
         return runs
 
-    prepush.judge(part, 1, _RED, near, alone)
+    prepush.judge(part, 1, _RED, alone)
     assert asked == [["tests/test_a.py::test_x", "tests/test_b.py::test_y"]]
     return part
 
 
 def test_a_test_that_fails_alone_too_failed(tmp_path):
-    part = _judged([], _results(tmp_path, {_X: "passed", _Y: "failed"}))
+    part = _judged(_results(tmp_path, {_X: "passed", _Y: "failed"}))
     assert not part.ok and "failing tests" in part.failures and part.note.endswith(f"passed alone: {_X}")
 
 
-def test_a_retry_cannot_clear_the_original_failure_even_far_from_the_change(tmp_path):
+def test_a_retry_cannot_clear_the_original_failure(tmp_path):
     runs = _results(tmp_path, {_X: "passed", _Y: "passed"})
-    far = _judged(["tests/test_other.py"], runs)
-    assert not far.ok and f"passed alone: {_X}, {_Y}" in far.note
-    near = _judged(["tests/test_a.py"], runs)
-    assert not near.ok and "possible race" in near.failures
+    part = _judged(runs)
+    assert not part.ok and f"passed alone: {_X}, {_Y}" in part.note and "possible race" in part.failures
 
 
 def test_only_a_test_seen_to_run_and_pass_alone_is_said_to_have(tmp_path):
@@ -2625,7 +2622,7 @@ def test_only_a_test_seen_to_run_and_pass_alone_is_said_to_have(tmp_path):
     for how in ("skipped", "failed", "passed"):
         # Another case of the same function passes each time: it speaks for itself alone.
         runs = _results(tmp_path / how, {_X: how, "tests/test_a.py::test_x[other]": "passed"})
-        part = _judged([], runs)
+        part = _judged(runs)
         assert not part.ok and (f"passed alone: {_X}" in part.note) is (how == "passed"), how
         assert "test_y" not in part.note, "a test that did not run passed nothing"
 
@@ -2640,7 +2637,7 @@ def test_what_the_runner_ran_again_is_judged_by_the_runner_alone(tmp_path):
         output = _RED + f"\n[fast-test] NOT CLEAN: 1 thing(s) went wrong and ran again:\n  {fast_test.recovery_line(item)}\n"
         asked: list[list[str]] = []
         part = prepush.Part("tests")
-        prepush.judge(part, 1, output, [], lambda ids: asked.append(ids) or _results(tmp_path / "all", {_X: "passed", _Y: "passed"}))
+        prepush.judge(part, 1, output, lambda ids: asked.append(ids) or _results(tmp_path / "all", {_X: "passed", _Y: "passed"}))
         assert asked == [["tests/test_b.py::test_y"]], "it had its second run"
         assert part.note.endswith(f"passed alone: {_Y}") and _X not in part.failures.partition("\n")[0], verdict
 
@@ -2648,22 +2645,22 @@ def test_what_the_runner_ran_again_is_judged_by_the_runner_alone(tmp_path):
 def test_control_a_rerun_that_says_nothing_changes_nothing(tmp_path):
     for bad in ("--override-ini=x::test_x", "@args::test_y"):
         part = prepush.Part("tests")
-        prepush.judge(part, 1, _RED + f"  FAILED {bad}\n", [], lambda ids: pytest.fail("unsafe retry"))
+        prepush.judge(part, 1, _RED + f"  FAILED {bad}\n", lambda ids: pytest.fail("unsafe retry"))
         assert not part.ok
     (tmp_path / "cut.jsonl").write_text('{"coll\n{"collected": {}}\n', encoding="ascii")
     for runs in ([], prepush.finished_runs(tmp_path.glob("*.jsonl"))):
-        part = _judged([], runs)
+        part = _judged(runs)
         assert not part.ok and "passed alone" not in part.note
     # It failed in one process of the second run, whatever another says.
     folder = tmp_path / "two"
     _results(folder, {_X: "failed"}, name="1")
-    part = _judged([], _results(folder, {_X: "passed"}, name="2"))
+    part = _judged(_results(folder, {_X: "passed"}, name="2"))
     assert not part.ok and "passed alone" not in part.note
     part = prepush.Part("linux")
-    prepush.judge(part, 1, _RED + "[fast-test] POISON files\n  POISON tests/test_c.py\n", [], lambda ids: [])
+    prepush.judge(part, 1, _RED + "[fast-test] POISON files\n  POISON tests/test_c.py\n", lambda ids: [])
     assert not part.ok  # a file that crashed has no test to run again
     part = prepush.Part("linux")
-    prepush.judge(part, 0, "[fast-test] TOTALS in 1s: 3 passed\n", [], None)
+    prepush.judge(part, 0, "[fast-test] TOTALS in 1s: 3 passed\n", None)
     assert part.ok and part.failures == ""
 
 
@@ -2940,7 +2937,7 @@ def test_the_tests_part_tells_fast_test_the_cores_this_run_chose(monkeypatch, tm
         monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
         monkeypatch.setattr(prepush, "run_logged", _logged(seen))
         part = prepush.Part("tests")
-        prepush.run_tests(part, ["tests/test_a.py"], 4, (), quiet)
+        prepush.run_tests(part, ["tests/test_a.py"], 4, quiet)
         (cmd, timeout), = seen
         assert part.ok and _flag(cmd, "--cores") == cores and timeout == budget
 

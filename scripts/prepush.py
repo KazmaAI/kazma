@@ -585,7 +585,7 @@ def failed_tests(output: str) -> list[str]:
     return sorted(set(re.findall(r"^  FAILED (\S+::[^\n]+)", output, re.M)))
 
 
-def judge(part: Part, code: int, output: str, near: Iterable[str], alone: Callable[[list[str]], list[Results]]) -> None:
+def judge(part: Part, code: int, output: str, alone: Callable[[list[str]], list[Results]]) -> None:
     """Whether a run of ``fast_test.py`` passed.
 
     An isolated retry is diagnostic. It cannot clear the original failure."""
@@ -710,7 +710,7 @@ def say_pace(part: Part, entries: list[str], processes: int, folder: Path, ended
     return 0.0
 
 
-def run_tests(part: Part, files: list[str], processes: int, near: Iterable[str] = (), quiet: Quiet | None = None) -> None:
+def run_tests(part: Part, files: list[str], processes: int, quiet: Quiet | None = None) -> None:
     """The near tests here, in ``fast_test.py``. It is told the cores this
     run decided on (``--cores 0`` when nothing holds it): reading the
     schedule again, it would widen a ``--cores`` the operator gave, or this
@@ -742,7 +742,7 @@ def run_tests(part: Part, files: list[str], processes: int, near: Iterable[str] 
                                    "--cores", cores, "--results-dir", folder], part.log.with_name(f"{part.name}-alone.log"))
             return finished_runs(Path(folder).glob("*.jsonl")) if ended in (0, 1) else []
 
-    judge(part, code, output, near, alone)
+    judge(part, code, output, alone)
 
 
 def browser_units(name: str, seconds: float, python: str) -> list[list[str]]:
@@ -964,7 +964,7 @@ def send_file(docker: list[str], name: str, source: Path, target: str) -> str:
     return sent.stderr.decode(errors="replace") or "the copy failed" if sent.returncode else ""
 
 
-def run_linux(part: Part, files: list[str], processes: int, whole: bool = False, near: Iterable[str] = (),
+def run_linux(part: Part, files: list[str], processes: int, whole: bool = False,
               quiet: Quiet | None = None) -> None:
     """The PR unit plan or full suite in a Linux container. On a held run the
     container gets the cores the run leaves it (``--cpus``), its
@@ -1035,7 +1035,7 @@ def run_linux(part: Part, files: list[str], processes: int, whole: bool = False,
 
         part.failures = ""
         part.ran_nothing = what_ran_nothing(output)
-        judge(part, code, output, near, alone)
+        judge(part, code, output, alone)
     finally:
         subprocess.run(docker(["rm", "-f", name]), capture_output=True)
 
@@ -2501,8 +2501,8 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     py = sys.executable
     slower = quiet.host_factor()
     work = {
-        "tests": lambda p: run_tests(p, tests, count["tests"], plan["near"], quiet),
-        "linux": lambda p: run_linux(p, linux or [], count["linux"], linux is None, all_near, quiet),
+        "tests": lambda p: run_tests(p, tests, count["tests"], quiet),
+        "linux": lambda p: run_linux(p, linux or [], count["linux"], linux is None, quiet),
         "browser": lambda p: run_browser(p, browser, count["browser"], quiet),
         "ruff": lambda p: run_commands(p, [locked_tool("lint", c) for c in ci_commands("lint", "ruff")], slower),
         "bandit": lambda p: run_commands(p, [locked_tool("scan", c) for c in ci_commands("security", "bandit")], slower),
