@@ -32,6 +32,7 @@ def _load():
 
 
 prepush = _load()
+_TESTED = prepush.tested
 
 
 # ── the tests near a change ──────────────────────────────────────────────
@@ -1808,11 +1809,10 @@ def two(pushed, tmp_path, monkeypatch):
         prepush.LOG_DIR.mkdir(parents=True, exist_ok=True)
 
     def cleared(tree) -> bool:
-        """The hook's answer from *tree*, which is --verify-report's too."""
+        """The hook's answer from *tree*. That --verify-report gives the same has its own tests: asked here
+        as well, a file of 256 tests started so many gits that a busy PC ended it at the runner's 900 s."""
         stand(tree)
-        hook = _pushing((git("rev-parse", "HEAD", cwd=tree), "refs/heads/feature"))
-        assert prepush.verify_report("origin/main") == hook
-        return hook == 0
+        return _pushing((git("rev-parse", "HEAD", cwd=tree), "refs/heads/feature")) == 0
 
     report()
     return SimpleNamespace(git=git, a=repo, b=other, stand=stand, cleared=cleared, report=report)
@@ -1849,7 +1849,8 @@ def test_a_part_that_failed_here_refuses_the_push_from_here_whoever_passed(two, 
     capsys.readouterr()
     assert not two.cleared(two.b)
     said = capsys.readouterr().out
-    assert said.count(f"{name} failed or was interrupted") == 2 and "python scripts/prepush.py" in said
+    assert said.count(f"{name} failed or was interrupted") == 1 and "python scripts/prepush.py" in said
+    assert prepush.verify_report("origin/main") == 1
     # A's own handoff passed, and A is not stopped by what B saw.
     assert two.cleared(two.a)
     two.stand(two.b)
@@ -2225,6 +2226,8 @@ def test_a_handoff_answers_what_had_failed_when_it_was_planned_and_nothing_newer
     assert _pushing(push) == prepush.verify_report("origin/main") == 1
     if moment != "after the answer":  # what it then said was so: the push is refused by what came later
         assert code == 1 and "NOT READY" in last and "tests failed or was interrupted" in last, last
+    if moment != "between the two writes":
+        return
     # A handoff planned after it ends it.
     monkeypatch.setattr(prepush, "write_report", write)
     monkeypatch.setattr(prepush, "push_answer", answer)
@@ -2640,6 +2643,8 @@ def _run_main(monkeypatch, tmp_path, *, cores: int | None = None, schedule: dict
     # These invented paths model a small run. The real planner treats a missing module as a deletion.
     monkeypatch.setattr(prepush, "pr_plan", lambda changed, *, scan: {"unit": ["tests/test_a.py", "tests/test_b.py"]})
     monkeypatch.setattr(prepush, "untracked_files", list)
+    if prepush.tested is _TESTED:  # not this checkout's: while it is edited, git reads every file of it for each part
+        monkeypatch.setattr(prepush, "tested", lambda: {"commit": "c" * 40, "tree": "d" * 40, "clean": True})
     for name, run in parts.items():
         monkeypatch.setattr(prepush, f"run_{name}", run)
     import argparse

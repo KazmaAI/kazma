@@ -244,6 +244,17 @@ def git(*args: str, env: dict[str, str] | None = None, data: bytes | None = None
     return done.stdout.decode("utf-8", "replace")
 
 
+_trees: dict[tuple[Path, str], str] = {}
+
+
+def tree_of(commit: str) -> str:
+    """The tree of a commit named by its whole id: asked of git once, for it never changes."""
+    key = (REPO, commit)
+    if key not in _trees:
+        _trees[key] = git("rev-parse", "--verify", "--end-of-options", commit + "^{tree}").strip()
+    return _trees[key]
+
+
 find_python = wt_pytest.find_python
 
 
@@ -1526,14 +1537,19 @@ def read_mark(path: Path) -> dict | None:
     return {"tree": tree if named else "", "scope": scope if listed else None}
 
 
-def tested() -> dict[str, str]:
+def tested() -> dict:
     """What a part run now tests: the commit checked out and the tree of its
     files, edits and files git does not hold yet included: with one of those a
-    run is not of the commit, whether it fails or passes. Empty where git cannot say."""
+    run is not of the commit, whether it fails or passes. ``clean`` without
+    either. Empty where git cannot say."""
     try:
-        commit = git("rev-parse", "--verify", "HEAD").strip()
-        if not git("--no-optional-locks", "status", "--porcelain").strip():
-            return {"commit": commit, "tree": git("rev-parse", "HEAD^{tree}").strip()}
+        # One question for both: every part asks as it starts and as it ends.
+        said = git("--no-optional-locks", "status", "--porcelain=v2", "--branch").splitlines()
+        commit = next((line.split()[2] for line in said if line.startswith("# branch.oid ")), "")
+        if not commit:
+            raise RuntimeError("git status named no commit")
+        if all(line.startswith("# ") for line in said):
+            return {"commit": commit, "tree": tree_of(commit), "clean": True}
         with tempfile.TemporaryDirectory(prefix="kazma-tested-") as folder:
             return {"commit": commit, "tree": snapshot_tree(Path(folder), include_new=True)}
     except (OSError, RuntimeError):
@@ -1585,10 +1601,11 @@ def failed_marks(folder: Path, part: str, tree: str) -> list[Path]:
             if name.endswith(".failed.json") and name.startswith((f"{part}.{tree}.", f"{part}.unknown."))]
 
 
-def earlier_marks(parts: Iterable[str]) -> dict[str, list[Path]]:
-    """The failures of each of *parts* on the files here now: taken before a run
-    is planned, so that what they held is in its plan, and what comes after is not."""
-    tree = tested()["tree"]
+def earlier_marks(parts: Iterable[str], tree: str | None = None) -> dict[str, list[Path]]:
+    """The failures of each of *parts* on the files here now (*tree*, when it was
+    asked already): taken before a run is planned, so that what they held is in
+    its plan, and what comes after is not."""
+    tree = tested()["tree"] if tree is None else tree
     return {name: failed_marks(LOG_DIR, name, tree) for name in parts}
 
 
@@ -1669,10 +1686,11 @@ def finish_check(part: Part, *, passed: bool | None) -> None:
             return
         if not mark:
             return
-        if tested()["tree"] != mark["tree"]:
+        now = tested()
+        if now["tree"] != mark["tree"]:
             print(f"[prepush] {part.name} passed, but the files changed meanwhile: that clears no commit")
             return
-        if loose := untracked_files():
+        if not now.get("clean") and (loose := untracked_files()):
             print(f"[prepush] {part.name} passed beside files git does not hold ({', '.join(loose[:5])}): that clears no commit. "
                   "Add them to git or remove them, then run it again")
         drop(failure_file(mark))
@@ -1694,12 +1712,15 @@ def end_earlier(parts: Iterable[Part]) -> None:
                 drop(path)
 
 
-def previous_failures(*, scope: bool = True) -> set[str]:
+def previous_failures(marks: Iterable[Path] | None = None, *, scope: bool = True) -> set[str]:
     """Recheck unit failures from the preceding local run, including a failed
-    Linux reproduction; with *scope*, everything a run that did not pass held."""
+    Linux reproduction; with *scope*, everything a run that did not pass held
+    (*marks*: those there when this one was planned)."""
     import ci_shards
 
-    failed = owed_files(failed_marks(LOG_DIR, "tests", tested()["tree"])) if scope else set()
+    if scope and marks is None:
+        marks = earlier_marks(["tests"])["tests"]
+    failed = owed_files(marks) if scope and marks else set()
     for log in (LOG_DIR / "tests.log", LOG_DIR / "linux.log"):
         if log.is_file():
             with log.open(encoding="utf-8", errors="replace") as stream:
@@ -2014,15 +2035,14 @@ def candidate(base: str) -> dict[str, str]:
     if untracked_files():
         raise ValueError("stage new files before handoff so git-based gates see them")
     with tempfile.TemporaryDirectory(prefix="kazma-candidate-") as folder:
-        return {"base": git("rev-parse", "--verify", "--end-of-options", base + "^{commit}").strip(),
-                "start": git("merge-base", "--end-of-options", base, "HEAD").strip(),
-                "head": git("rev-parse", "HEAD").strip(), "index": git("write-tree").strip(),
+        newest, head = git("rev-parse", "--end-of-options", base + "^{commit}", "HEAD^{commit}").split()[-2:]
+        return {"base": newest, "start": git("merge-base", newest, head).strip(), "head": head, "index": git("write-tree").strip(),
                 "tree": snapshot_tree(Path(folder), include_new=False)}
 
 
 def uncommitted(source: dict[str, str]) -> bool:
     """Whether *source* holds anything its own commit does not."""
-    return {source["tree"], source["index"]} != {git("rev-parse", source["head"] + "^{tree}").strip()}
+    return {source["tree"], source["index"]} != {tree_of(source["head"])}
 
 
 def same_candidate(one: dict[str, str], other: dict[str, str]) -> bool:
@@ -2085,7 +2105,7 @@ def check_changelog(source: dict[str, str]) -> None:
     import refresh_repository
 
     head = source["head"]
-    if source["tree"] != git("rev-parse", head + "^{tree}").strip():
+    if source["tree"] != tree_of(head):
         head = snapshot_commit(source["tree"], head)
     refresh_repository.check_pr(source["base"], head)
 
@@ -2145,7 +2165,7 @@ def refusal(folder: Path, commit: str, start: str) -> str:
 def unanswered(commit: str) -> str:
     """The part that failed on *commit*'s files in this checkout and has not
     passed on them here since, and what answers it, or ``""``."""
-    return open_failure(git("rev-parse", "--verify", commit + "^{tree}").strip(), commit[:9], PARTS)
+    return open_failure(tree_of(commit), commit[:9], PARTS)
 
 
 def not_cleared(commit: str, start: str) -> str:
@@ -2445,10 +2465,11 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     started = time.monotonic()
     handoff = not args.list and not args.quick and set(DEFAULT_PARTS).issubset(parts)
     receipt = LOG_DIR / "report.json"
+    tree = tested()["tree"]
     if handoff:
         if not drop(receipt):
             return 1  # the last handoff's result would outlive this one's
-        blocked = open_failure(tested()["tree"], "these files", set(PARTS) - set(parts))
+        blocked = open_failure(tree, "these files", set(PARTS) - set(parts))
         if blocked and push_answer("HEAD"):  # no push waits for it when the remote has the commit already
             print(f"[prepush] blocked: {blocked}")
             return 1
@@ -2467,10 +2488,10 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     import ci_shards
 
     # Before what failed is read into the plan: a failure that comes between is not ended for it.
-    earlier = {} if args.list else earlier_marks(parts)
+    earlier = earlier_marks({"tests", *parts}, tree)
     browser = plan["browser"] if every_browser else sorted({*plan["browser near"], *owed_files(earlier.get("browser", []))})
     # A quick run repeats what failed, not the whole scope of a handoff that did.
-    repeat = previous_failures(scope=not args.quick)
+    repeat = previous_failures(earlier["tests"], scope=not args.quick)
     here = repeat.union(plan["here"])
     tests = sorted(entry for entry in here if "::" not in entry or file_of(entry) not in here)
     parts_of = {file_of(entry) for entry in tests if "::" in entry}
