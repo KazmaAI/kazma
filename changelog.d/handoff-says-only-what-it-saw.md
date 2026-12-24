@@ -12,3 +12,5 @@
 - The last line is the push hook's own answer. When the hook would refuse the
   commit, the handoff says NOT READY with the hook's reason and ends with 1,
   also when every part passed. A handoff over uncommitted changes is one case.
+- A refused push names one thing to run. It used to add "Run
+  python scripts/prepush.py" after a reason that already said something else.

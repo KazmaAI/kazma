@@ -244,10 +244,6 @@ def git(*args: str, env: dict[str, str] | None = None, data: bytes | None = None
     return done.stdout.decode("utf-8", "replace")
 
 
-def git_common_dir() -> Path:
-    return Path(git("rev-parse", "--path-format=absolute", "--git-common-dir").strip())
-
-
 find_python = wt_pytest.find_python
 
 
@@ -583,8 +579,8 @@ def what_ran_nothing(output: str, written: Path | None = None) -> dict[str, str]
 
 
 def failed_tests(output: str) -> list[str]:
-    """The failing tests ``fast_test.py`` names, without their parameters."""
-    return sorted({t.split("[", 1)[0] for t in re.findall(r"^  FAILED (\S+::\S+)", output, re.M)})
+    """The failing tests ``fast_test.py`` names, by their whole ids."""
+    return sorted(set(re.findall(r"^  FAILED (\S+::[^\n]+)", output, re.M)))
 
 
 def judge(part: Part, code: int, output: str, near: Iterable[str], alone: Callable[[list[str]], list[Results]]) -> None:
@@ -597,19 +593,18 @@ def judge(part: Part, code: int, output: str, near: Iterable[str], alone: Callab
         return
     part.failures = suite_failures(output)
     failed = failed_tests(output)
-    named = sorted(set(re.findall(r"^  FAILED (\S+::[^\n]+)", output, re.M)))
     # Output is data. Never let a reported node id become an option or argument file.
-    if not failed or "POISON" in output or len(failed) > 40 or any(t.startswith(("-", "@")) for t in failed):
+    if not failed or "POISON" in output or len({t.split("[", 1)[0] for t in failed}) > 40 or any(t.startswith(("-", "@")) for t in failed):
         return
     # What the runner ran again itself has its verdict, in its own words: no second one here.
     import fast_test
 
-    named = [t for t in named if not any(f"\n  {t} {verdict} " in output for verdict in fast_test._AFTER_A_RETRY.values())]
-    if not named:
+    failed = [t for t in failed if not any(f"\n  {t} {verdict} " in output for verdict in fast_test._AFTER_A_RETRY.values())]
+    if not failed:
         return
-    runs = alone(sorted({t.split("[", 1)[0] for t in named}))
+    runs = alone(sorted({t.split("[", 1)[0] for t in failed}))
     # By the whole id: another case of the same function answers for itself.
-    raced = [t for t in named if passed_alone(runs, t)]
+    raced = [t for t in failed if passed_alone(runs, t)]
     if raced:
         part.note += f"; failed beside the others and passed alone: {', '.join(raced)}"
         part.failures = f"passed when run alone (possible race): {', '.join(raced)}\n{part.failures}"
@@ -1518,7 +1513,7 @@ def failure_file(mark: dict) -> Path:
     return LOG_DIR / f"{mark['part']}.{mark['tree'] or 'unknown'}.{mark['run']}.failed.json"
 
 
-def failures(folder: Path, part: str, tree: str) -> list[Path]:
+def failed_marks(folder: Path, part: str, tree: str) -> list[Path]:
     """The runs of *part* in *folder* that did not pass on *tree*, or on nobody
     knows what. The name says it, whatever the file holds."""
     try:
@@ -1579,7 +1574,7 @@ def finish_check(part: Part, *, passed: bool) -> None:
             print(f"[prepush] {part.name} passed, but the files changed meanwhile: that clears no commit")
         elif mark:
             drop(failure_file(mark))
-            for path in failures(LOG_DIR, mark["part"], mark["tree"]) if mark["tree"] else []:
+            for path in failed_marks(LOG_DIR, mark["part"], mark["tree"]) if mark["tree"] else []:
                 owed = read_mark(path)
                 if owed and not still_owed(mark["part"], owed["scope"], mark["scope"]):
                     drop(path)
@@ -1594,7 +1589,7 @@ def previous_failures(*, scope: bool = True) -> set[str]:
     import ci_shards
 
     failed = set()
-    for path in [LOG_DIR / "tests.pending.json", *failures(LOG_DIR, "tests", tested()["tree"])] if scope else []:
+    for path in [LOG_DIR / "tests.pending.json", *failed_marks(LOG_DIR, "tests", tested()["tree"])] if scope else []:
         mark = read_mark(path)
         failed.update(mark["scope"] or [] if mark else [])
     for log in (LOG_DIR / "tests.log", LOG_DIR / "linux.log"):
@@ -1758,12 +1753,14 @@ def unchecked(part: Part, report: dict, *, as_tests: bool) -> tuple[dict[str, st
                 or any(job != "Tests" for job in by["jobs"])):
             continue
         what = f"{name} ran nothing ({became})"
-        if not by["jobs"] or not (re.search("[1-9]", became) or by["holds"]):
+        if not (re.search("[1-9]", became) or by["holds"]) or (by["known"] and not by["jobs"]):
             failed[name] = f"{what}, and no CI job runs it"
         elif as_tests:
             failed[name] = f"{what} in the container, which is as the Tests job is, and no other CI job runs it"
-        else:
+        elif by["known"]:
             said.append(f"{what} here; only the pull request's Tests job can show that it passes")
+        else:
+            said.append(f"{what} here, and no CI job is known to run it")
     return failed, said
 
 
@@ -1869,7 +1866,8 @@ def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
         if file not in idle and tests and all(test in slow or runs_nowhere(test, skipped) for test in tests):
             idle.add(file)
             changed_tests[name] = " + ".join(jobs) or f"runs in no CI job: every test is skipped{' or slow' if slow else ''}"
-        run_by[name] = {"file": file, "holds": bool(tests or written), "jobs": [*(() if file in idle else ("Tests",)), *jobs]}
+        run_by[name] = {"file": file, "holds": bool(tests or written), "known": file not in unknown,
+                        "jobs": [*(() if file in idle or file in unknown else ("Tests",)), *jobs]}
     return {"changed_tests": changed_tests, "local_units": local, "ci_only": sorted(required - whole_files(local) - idle),
             "in_no_job": in_no_job, "unknown_tests": unknown, "run_by": run_by,
             "ci_browser": sorted(browsers), "ci_lifecycle": sorted(lifecycle),
@@ -1962,11 +1960,16 @@ def check_changelog(source: dict[str, str]) -> None:
     refresh_repository.check_pr(source["base"], head)
 
 
+def with_remedy(problem: str) -> str:
+    """*problem*, and what to run when it does not say: never a second advice beside its own."""
+    return problem if re.search(r"\brun\b", problem) else f"{problem}. Run python scripts/prepush.py on the commit you push"
+
+
 def push_answer(base: str, commit: str) -> str:
     """Why the push hook would refuse *commit* now, or ``""``: its own
     function's answer, so the handoff's last line and the hook agree whatever
     the hook asks. The one place that calls it from here."""
-    return push_problem(base, commit, "")
+    return with_remedy(problem) if (problem := push_problem(base, commit, "")) else ""
 
 
 def write_report(report: dict, *, result: str = "blocked", blocked_by: str = "", say: bool = True) -> None:
@@ -1978,7 +1981,7 @@ def write_report(report: dict, *, result: str = "blocked", blocked_by: str = "",
     try:
         write_whole(path, report)
         for name in DEFAULT_PARTS if result == "ready for CI" else ():
-            for failed in failures(LOG_DIR, name, report["candidate"]["tree"]):
+            for failed in failed_marks(LOG_DIR, name, report["candidate"]["tree"]):
                 drop(failed)
     except OSError as exc:
         print(f"[prepush] could not write the report ({exc}); no push is cleared by this run")
@@ -2013,7 +2016,7 @@ def unanswered(commit: str) -> str:
     tree = git("rev-parse", "--verify", commit + "^{tree}").strip()
     for name in PARTS:
         mark = read_mark(LOG_DIR / f"{name}.pending.json")
-        if (mark and mark["tree"] in ("", tree)) or failures(LOG_DIR, name, tree):
+        if (mark and mark["tree"] in ("", tree)) or failed_marks(LOG_DIR, name, tree):
             whole = {"browser": " --all-browsers", "linux": " --whole"}.get(name, "")
             same = f"run it again at the same scope (--only {name}), or " if whole else ""
             return f"{name} failed or was interrupted on {commit[:9]} in this worktree; {same}run python scripts/prepush.py{whole}"
@@ -2042,11 +2045,11 @@ def verify_report(base: str) -> int:
         source = candidate(base)
         problem = not_cleared(source["head"], source["start"])
         if not problem and uncommitted(source):
-            problem = "uncommitted changes"
+            problem = "uncommitted changes; commit them, then run python scripts/prepush.py"
     except (ValueError, OSError, RuntimeError) as exc:
         problem = str(exc)
     if problem:
-        print(f"[prepush] refused: {problem}. Commit, then run python scripts/prepush.py.")
+        print(f"[prepush] refused: {with_remedy(problem)}")
         return 1
     print(f"[prepush] verified {source['head']} against {source['base']}")
     return 0
@@ -2132,8 +2135,7 @@ def verify_push(base: str, remote: str, refs: Iterable[str]) -> int:
         problem = push_problem(base, parts[1], remote)
         if problem:
             refused += 1
-            print(f"[prepush] push of {parts[2].removeprefix('refs/heads/')} refused: {problem}. "
-                  "Run python scripts/prepush.py on the commit you push.")
+            print(f"[prepush] push of {parts[2].removeprefix('refs/heads/')} refused: {with_remedy(problem)}")
     return 1 if refused else 0
 
 
@@ -2429,7 +2431,7 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
 
     def one(name: str) -> Part:
         # A quick run may go on beside a handoff of the same checkout: it has
-        # its own logs, and neither leaves nor clears a mark of work to finish.
+        # its own logs and clears no mark. A failed one leaves one, which the push hook reads.
         own = args.quick and name in QUICK_PARTS
         part = Part(f"quick-{name}" if own else name)
         begun = time.monotonic()

@@ -247,6 +247,26 @@ def test_changed_tests_and_related_rules_are_independent_of_the_budget():
     assert not prepush.required_local(["docs/example.md"])
 
 
+def test_what_failed_is_read_from_the_runner_in_one_way():
+    """By its whole id, spaces and all; two readers gave two answers for a case like this."""
+    output = "  FAILED tests/test_a.py::test_x[one two]\n  FAILED tests/test_a.py::test_x[other]\nFAILED tests/test_b.py::test_y\n"
+    assert prepush.failed_tests(output) == ["tests/test_a.py::test_x[one two]", "tests/test_a.py::test_x[other]"]
+
+
+def _left_over(source: str, others: str = "") -> list[str]:
+    """The functions of a script that nothing calls or names, there or in *others*."""
+    import ast
+
+    names = [node.name for node in ast.parse(source).body if isinstance(node, (ast.FunctionDef, ast.ClassDef))]
+    return [name for name in names if len(re.findall(rf"\b{name}\b", source + others)) < 2]
+
+
+def test_nothing_of_the_handoff_is_left_over_from_what_it_no_longer_does():
+    scripts = "".join(path.read_text(encoding="utf-8") for path in (REPO / "scripts").glob("*.py") if path.name != "prepush.py")
+    assert _left_over((REPO / "scripts/prepush.py").read_text(encoding="utf-8"), scripts) == []
+    assert _left_over("def used(): pass\ndef left(): pass\nused()\n") == ["left"]
+
+
 def test_the_next_run_rechecks_only_real_previously_failed_files(monkeypatch, tmp_path):
     import ci_shards
 
@@ -531,6 +551,19 @@ def test_the_plan_and_what_ran_nothing_give_one_answer_about_a_mark_the_text_doe
     part.ran_nothing = {alias: "0 skipped, 1 deselected", mixed: "1 skipped, 1 deselected"}
     failed, said = prepush.unchecked(part, report, as_tests=False)
     assert list(failed) == [mixed] and not said  # the slow file is already said to run in no job
+
+
+def test_a_file_nobody_knows_a_job_for_is_never_promised_to_tests(monkeypatch, tmp_path):
+    """The plan said "not known to run in any CI job", and beside it that the Tests job can show it passes."""
+    absent = "tests/test_absent.py"
+    report = _plan_of(monkeypatch, tmp_path, {
+        absent: "import pytest\npytest.importorskip('no_such_module_here')\ndef test_x(): pass\n"})
+    assert absent in report["unknown_tests"] and report["run_by"][absent]["jobs"] == []
+    part = prepush.Part("tests")
+    part.ran_nothing = {absent: "1 skipped, 0 deselected"}
+    failed, (said,) = prepush.unchecked(part, report, as_tests=False)
+    assert not failed and said == f"{absent} ran nothing (1 skipped, 0 deselected) here, and no CI job is known to run it"
+    assert list(prepush.unchecked(part, report, as_tests=True)[0]) == [absent]
 
 
 def test_what_ran_nothing_is_read_from_the_runner_or_is_unknown(tmp_path):
@@ -1418,7 +1451,7 @@ def test_a_push_needs_a_passing_report_of_that_very_commit(pushed, capsys):
         code = _pushing((commit, "refs/heads/feature"))
         out = capsys.readouterr().out
         assert (code == 1) == bool(said) and said in out and out.count("\n") == code, out
-        assert not said or ("push of feature refused" in out and "Run python scripts/prepush.py" in out)
+        assert not said or ("push of feature refused" in out and "run python scripts/prepush.py" in out.lower())
 
     push("no handoff has passed")
     report(result="failed")
@@ -1535,6 +1568,27 @@ def test_a_base_git_does_not_know_refuses_and_says_what_to_run(pushed, capsys):
     git("update-ref", "-d", "refs/remotes/origin/main")
     assert _pushing((git("rev-parse", "HEAD"), "refs/heads/feature")) == 1
     assert "git fetch" in capsys.readouterr().out
+
+
+def test_a_refusal_says_one_thing_to_do(pushed, monkeypatch, capsys):
+    """After "run it again (--only browser)" stood "Run python scripts/prepush.py", which refuses to start then."""
+    git, _repo, _report = pushed
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    part = prepush.Part("browser")
+    prepush.LOG_DIR.mkdir(parents=True, exist_ok=True)
+    prepush.start_check(part, ["tests/e2e/test_a.py"])
+    prepush.finish_check(part, passed=False)
+    for refused in (lambda: _pushing(push), lambda: prepush.verify_report("origin/main")):
+        capsys.readouterr()
+        assert refused() == 1
+        said = capsys.readouterr().out
+        assert "--only browser" in said and said.lower().count("run python scripts/prepush.py") == 1, said
+        assert said.rstrip().endswith("--all-browsers"), said
+    monkeypatch.setattr(prepush, "has_push_check", lambda commit: (_ for _ in ()).throw(RuntimeError("cut short; run git fetch --unshallow")))
+    assert _pushing(push) == 1 and "prepush.py" not in capsys.readouterr().out
+    # Control: a reason that names nothing to run gets the one remedy.
+    assert prepush.with_remedy("no handoff has passed for abc") == (
+        "no handoff has passed for abc. Run python scripts/prepush.py on the commit you push")
 
 
 def test_a_line_of_gits_list_is_read_whatever_was_typed_and_never_skipped(pushed, capsys):
@@ -1732,7 +1786,7 @@ def test_a_failed_quick_run_keeps_what_it_ran_until_all_of_it_passes_here(monkey
 
     def left():
         return [prepush.read_mark(path)["scope"] for part in prepush.PARTS
-                for path in prepush.failures(prepush.LOG_DIR, part, tree["tree"])]
+                for path in prepush.failed_marks(prepush.LOG_DIR, part, tree["tree"])]
 
     assert left() == [["tests/test_a.py"]] and prepush.previous_failures() == {"tests/test_a.py"}
     for scope in ([], ["tests/test_b.py"], ["tests/test_a.py::test_one"]):
