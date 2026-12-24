@@ -751,6 +751,10 @@ def everything(at, minutes=10, **ends):
             (("scan", SCAN), ("shard", SHARD4), ("pg", PG))] + [ended("Tests", "success", at + minutes)]
 
 
+def stepped(*ends):
+    return [{"name": f"Step {n}", "conclusion": end} for n, end in enumerate(ends)]
+
+
 def shards(at, *ends):
     """Shard 1, 2, ... of a matrix, each as it ended. None has not."""
     return [ended(f"Tests, shard {n}", end, at) for n, end in enumerate(ends, 1)]
@@ -803,8 +807,21 @@ SCENARIOS = {
         ended(PG, None, 40), status="in_progress")], "green", []),
     # An end that is not a pass is not one, whatever it is called.
     **{f"newest end {end}": ([ci_run(*everything(10)), ci_run(ended(PG, end, 40))], "red", [PG])
-       for end in ("timed_out", "cancelled", "startup_failure", "neutral", "a new word")},
+       for end in ("timed_out", "startup_failure", "neutral", "a new word")},
+    # What was cancelled before a step of it failed says nothing: the execution before it stands.
     "cancelled before it had a runner": ([ci_run(*everything(10)), ci_run(ended(PG, "cancelled", 40, steps=[]))], "green", []),
+    "a pass, then cancelled by hand": ([ci_run(*everything(10)), ci_run(ended(PG, "cancelled", 40))], "green", []),
+    "a pass, then cancelled, and a step that ran after it failed": ([
+        ci_run(*everything(10)), ci_run(ended(PG, "cancelled", 40, steps=stepped("cancelled", "failure")))], "green", []),
+    "a pass, then cancelled after a step had failed": ([
+        ci_run(*everything(10)), ci_run(ended(PG, "cancelled", 40, steps=stepped("failure", "cancelled")))], "red", [PG]),
+    "only ever cancelled": ([
+        ci_run(*everything(10)[:2], ended(PG, "cancelled", 10)), ci_run(ended(PG, "cancelled", 40))], "untested", []),
+    "a pass, a failure, then cancelled": ([
+        ci_run(*everything(10)), ci_run(ended(PG, "failure", 25)), ci_run(ended(PG, "cancelled", 40))], "red", [PG]),
+    "cancelled because a sibling failed": ([
+        ci_run(*everything(10)), ci_run(ended(PG, "cancelled", 40), ended("Postgres, armed, documents", "failure", 40),
+                                        passes_on("Tests (Postgres backend)", 50))], "red", ["Postgres, armed, documents"]),
     "two in the same second": ([ci_run(*everything(10, pg="failure")), ci_run(*everything(10))], "red", [PG]),
     # A summary's own failure counts, and a summary that read nothing does not answer it.
     # One shard never stands for its matrix. A run under way gives only its finished jobs.
@@ -1062,6 +1079,37 @@ def test_a_job_with_no_result_keeps_an_open_issue_open_and_opens_no_closed_one(o
     on_main.issue = {"number": 1, "title": delivery.ISSUE, "user": {"login": delivery.BOT}, "state": "open", "body": None}
     assert on_main.told(push) == "open"
     assert "Not tested yet on this commit: " in on_main.issue["body"] and "Postgres, " in on_main.issue["body"]
+
+
+@pytest.mark.parametrize("during", ["compile-check", "plan", "tests"])
+def test_a_run_cancelled_by_hand_opens_no_issue(on_main, during):
+    """Whenever a person stops it: also before the plan, when the summaries fail over jobs that were never started."""
+    push = on_main.ran("push", 10, number=2)
+    graph = jobs()
+    results = trace(graph, "schedule", on_main.published("schedule"), gate=delivery.blockers, cancelled_during=during)
+    assert "cancelled" in results.values() and {results[name] for name in SUMMARIES} == {"failure"}
+    on_main.ran("schedule", 50, number=3)
+    rows = on_main.runs[3]["jobs"]
+    for row, (key, end) in zip(rows, results.items(), strict=True):
+        assert row["name"] == graph[key]["name"]
+        row |= {"conclusion": end, "steps": [{**row["steps"][0], "conclusion": end}]}
+    assert on_main.told(push) is None and on_main.code == 0
+    # Control: a step had failed before the run was stopped.
+    row = next(row for row in rows if row["conclusion"] == "cancelled")
+    row["steps"] = stepped("failure", "cancelled")
+    assert on_main.told(push) == "open" and on_main.named() == [row["name"]]
+
+
+def test_a_summary_over_a_job_the_plan_wanted_and_that_never_started_still_counts(on_main):
+    """A skip nobody ordered is a failure of its own, unless the run was cancelled above it."""
+    on_main.ran("push", 10, number=2)
+    red = on_main.ran("schedule", 50, number=3)
+    for row in on_main.runs[3]["jobs"]:
+        if row["name"].startswith("Postgres, "):
+            row["conclusion"] = "skipped"
+        if row["name"] == "Tests (Postgres backend)":
+            row |= {"conclusion": "failure", "steps": [{"name": GATE, "conclusion": "failure"}]}
+    assert on_main.told(red) == "open" and on_main.named() == ["Tests (Postgres backend)"]
 
 
 def test_one_passed_shard_of_a_run_under_way_does_not_close_the_issue(on_main):

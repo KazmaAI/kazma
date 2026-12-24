@@ -389,16 +389,20 @@ NOTES = "<!-- Everything below this line is kept. The text above it is written a
 
 def says_nothing(job: dict, together: list[dict]) -> bool:
     """Whether this execution, one of *together* in its attempt, leaves its
-    job's state as it was. It did not run (skipped, or cancelled while it
-    still waited for a runner) or has not ended; or it is a
+    job's state as it was. It was skipped or has not ended, or was cancelled
+    before a step of it had failed; or it is a
     summary that failed only because of a job it reads, or is green although
     jobs it reads were left out. Those jobs are judged by their own runs."""
-    if job["conclusion"] in (None, "skipped") or job["conclusion"] == "cancelled" and job.get("steps") == []:
+    if job["conclusion"] in (None, "skipped") or job["conclusion"] == "cancelled" and not failed_first(job):
         return True
     if job["conclusion"] == "success":
         return any(other["conclusion"] == "skipped" and other["name"].startswith(DERIVED.get(job["name"], ()))
                    for other in together)
-    return passed_on(job, [other["name"] for other in together if other["conclusion"] not in (None, "success", "skipped")])
+    stopped = [other["name"] for other in together if other["conclusion"] not in (None, "success", "skipped")]
+    # A run cancelled during the first checks skips the plan, and every summary fails over that.
+    stopped += [other["name"] for other in together if other["conclusion"] == "skipped" and other["name"] in DERIVED
+                and any(name.startswith(DERIVED[other["name"]]) for name in stopped)]
+    return passed_on(job, stopped)
 
 
 def standing(runs: list[dict]) -> tuple[str, list[dict], list[str]]:
@@ -406,7 +410,8 @@ def standing(runs: list[dict]) -> tuple[str, list[dict], list[str]]:
     ``untested``, with the jobs that failed and the names of those with no
     result yet. Each run has its ``status`` and the ``jobs`` of all attempts.
 
-    A job is as its newest execution ended, by when the job started. Late and
+    A job is as its newest execution that says something ended
+    (:func:`says_nothing`), by when the job started. Late and
     repeated notifications, runs side by side, a rerun of some jobs and a push
     that left jobs out (``ci_shards.deep_jobs``) all come to that one rule.
     A commit needs every job that any of its runs lists, each with a result of

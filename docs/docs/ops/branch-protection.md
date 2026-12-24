@@ -187,7 +187,10 @@ After each push or nightly run on main the reporting workflow brings a single
 issue in line with GitHub's runs (`python scripts/ci_delivery.py report`):
 
 - It reads every push, nightly and merge queue run of main's newest commit. A
-  job is as its newest run there ended, by when the job started.
+  job is as its newest run there ended, by when the job started. A job that was
+  skipped, or cancelled before a step of it had failed, says nothing: the result
+  before it stands. GitHub also calls a job `cancelled` that ran past its
+  `timeout-minutes`, so look at such a run yourself.
 - The issue is open while a job did not pass in its newest run, and names those
   jobs. It closes when every job of the plan has passed on that commit. That
   means every shard of a matrix, as a finished run lists them. A run still
