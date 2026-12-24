@@ -778,8 +778,8 @@ def sweep(packages: tuple[str, ...] = PACKAGES, root: Path = REPO, pattern_timeo
             if raw is None:
                 proc.wait(timeout=10)
                 if not finished:
-                    raise RuntimeError(f"the sweep's child ended early at {literals[current].where}: "
-                                       f"{proc.stderr.read()[-2000:]}")
+                    raise RuntimeError(f"the sweep's child ended early at {literals[current].where} "
+                                       f"with exit code {proc.returncode}: {proc.stderr.read()[-2000:]}")
                 start = len(literals)
                 break
             record = json.loads(raw)
