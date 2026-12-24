@@ -610,11 +610,14 @@ def test_a_run_that_ended_in_a_way_not_known_here_is_a_failed_commit():
         assert delivery.decision([run("c", silent)], []) == "incomplete"
 
 
-def recoveries_zip(body):
+def recoveries_zip(body, **beside):
+    """The archive of a shard: actions/upload-artifact v7 puts both kinds of file at its root."""
     from io import BytesIO
     from zipfile import ZipFile
     packed = BytesIO()
     with ZipFile(packed, "w") as archive:
+        for name, text in beside.items():
+            archive.writestr(f"damaged-{name}.jsonl", text)
         archive.writestr("test-recoveries.json", body)
     return packed.getvalue()
 
@@ -700,8 +703,105 @@ def test_no_answer_of_a_file_hides_a_worse_one(rows, name, reason, count):
 
 def test_the_runner_has_no_reason_that_the_report_takes_for_a_better_one():
     runner = fast_test_runner._runner()
-    assert delivery.GRAVITY == {runner.PASSED_ALONE: 0, runner.DIED: 1, runner.TIMED_OUT: 1, runner.OVER_LIMIT: 1,
+    damaged = getattr(runner, "DAMAGED", "record damaged")
+    assert delivery.GRAVITY == {runner.PASSED_ALONE: 0, damaged: 0, runner.DIED: 1, runner.TIMED_OUT: 1, runner.OVER_LIMIT: 1,
                                 runner.FAILED_ALONE: 2}  # and `unresolved` with all that is not known here
+
+
+#: Whole rows of test-recoveries.json as scripts/fast_test.py wrote them on 2026-12-24 from real pytest
+#: processes; only the folder in ``kept`` is changed. In the first one a test wrote a line into the record.
+RUNNER_ROWS = {
+    "damaged, and passed when run again": [
+        {"name": "test_b_spoils.py::test_x", "file": "test_b_spoils.py", "test": "test_b_spoils.py::test_x",
+         "reason": "passed only alone", "process": "chunk 00", "after": "record damaged", "runs": 2, "seconds": 0.4},
+        {"name": "test_b_spoils.py::test_x", "reason": "record damaged",
+         "detail": "its record kazma-results-118e5hqh.jsonl is damaged at line 16, and counts up to there",
+         "file": "test_b_spoils.py", "test": "test_b_spoils.py::test_x", "cause": "test_b_spoils.py",
+         "last_file": "test_b_spoils.py", "process": "chunk 00", "exit_code": 0, "ended_by": "itself",
+         "seconds": 0.5, "files": 3, "kept": 1, "run_again": ["test_b_spoils.py", "test_c_not_reached.py"],
+         "alone": {},
+         "damage": {"file": "kazma-results-118e5hqh.jsonl", "line": 16,
+          "before": "b'{\"start\": \"test_b_spoils.py::test_x\", \"limit\": 120.0, \"at\": 1798134354.6773129}'",
+          "bad": "b'@everyone <b>text</b>'", "after": "b''",
+          "seen": {"after": "start test_b_spoils.py::test_x", "before": "call test_b_spoils.py::test_x", "length": 1015, "expected": 993},
+          "kept": "/home/runner/work/_temp/damaged-kazma-results-118e5hqh.jsonl"}},
+    ],
+    "damaged after its last test": [
+        {"name": "chunk 00", "reason": "record damaged",
+         "detail": "its record kazma-results-ocvrdv5k.jsonl is damaged at line 18, and counts up to there",
+         "file": None, "test": None, "cause": None, "last_file": "test_c_not_reached.py", "process": "chunk 00",
+         "exit_code": 0, "ended_by": "itself", "seconds": 0.5, "files": 3, "kept": 3, "run_again": [], "alone": {},
+         "damage": {"file": "kazma-results-ocvrdv5k.jsonl", "line": 18,
+          "before": "b'{\"test\": \"test_c_not_reached.py::test_c\", \"outcomes\": [\"passed\"], \"seconds\": 0.0006867000047350302}'",
+          "bad": "b'text'", "after": "b''", "seen": None,
+          "kept": "/home/runner/work/_temp/damaged-kazma-results-ocvrdv5k.jsonl"}},
+    ],
+    "interrupted by the runner, and passed when run again": [
+        {"name": "test_ends.py::test_x", "file": "test_ends.py", "test": "test_ends.py::test_x",
+         "reason": "passed only alone", "process": "chunk 00", "after": "timed out", "runs": 2, "seconds": 0.4,
+         "detail": "the runner ended the process in the test's teardown, for the process's budget and not for the test"},
+        {"name": "test_ends.py::test_x", "reason": "timed out", "detail": "out of its 900 s, in the test's teardown",
+         "file": "test_ends.py", "test": "test_ends.py::test_x", "cause": "test_ends.py",
+         "last_file": "test_a_done.py", "process": "chunk 00", "exit_code": 124,
+         "ended_by": "the runner, for the process's budget", "seconds": 0.5, "files": 2, "kept": 1,
+         "run_again": ["test_ends.py"], "alone": {}, "in_teardown": True, "test_seconds": 0.0},
+    ],
+    "damaged, and not seen to pass again": [
+        {"name": "test_b_spoils.py::test_x", "file": "test_b_spoils.py", "test": "test_b_spoils.py::test_x",
+         "reason": "unresolved", "process": "chunk 00", "after": "record damaged", "runs": 2, "seconds": 0.5},
+        {"name": "test_b_spoils.py::test_x", "reason": "record damaged",
+         "detail": "its record kazma-results-ky5fjk44.jsonl is damaged at line 13, and counts up to there",
+         "file": "test_b_spoils.py", "test": "test_b_spoils.py::test_x", "cause": "test_b_spoils.py",
+         "last_file": "test_a_done.py", "process": "chunk 00", "exit_code": 0, "ended_by": "itself", "seconds": 0.5,
+         "files": 3, "kept": 1, "run_again": ["test_b_spoils.py", "test_c_not_reached.py"], "alone": {},
+         "damage": {"file": "kazma-results-ky5fjk44.jsonl", "line": 13,
+          "before": "b'{\"start\": \"test_b_spoils.py::test_x\", \"limit\": 120.0, \"at\": 1798134356.8978565}'",
+          "bad": "b'text'", "after": "b''",
+          "seen": {"after": "start test_b_spoils.py::test_x", "before": "call test_b_spoils.py::test_x", "length": 751, "expected": 746},
+          "kept": "/home/runner/work/_temp/damaged-kazma-results-ky5fjk44.jsonl"}},
+    ],
+}
+
+
+@pytest.mark.parametrize("what,head,damaged", [
+    # The end of the process is told by the test's pass, and the damage is still shown.
+    ("damaged, and passed when run again",
+     {"name": "test_b_spoils.py::test_x", "file": "test_b_spoils.py", "reason": "passed only alone", "ended_by": "itself"}, True),
+    ("damaged after its last test", {"name": "chunk 00", "file": None, "reason": "record damaged", "ended_by": "itself"}, True),
+    ("damaged, and not seen to pass again",
+     {"name": "test_b_spoils.py::test_x", "file": "test_b_spoils.py", "reason": "unresolved", "ended_by": "itself"}, True),
+    ("interrupted by the runner, and passed when run again",
+     {"name": "test_ends.py::test_x", "file": "test_ends.py", "reason": "passed only alone",
+      "ended_by": "the runner, for the process's budget", "in_teardown": True}, False)])
+def test_what_ended_a_process_and_a_damaged_record_are_shown(monkeypatch, what, head, damaged):
+    rows = RUNNER_ROWS[what]
+    packed = recoveries_zip(json.dumps({"recoveries": rows}), **{"kazma-results-x": '@everyone\n{"recoveries": []}'})
+    row, = reported(monkeypatch, ("test-recoveries-unit-4", packed))
+    attempts, records = row.pop("attempts"), row.pop("damaged_records", [])
+    assert row == {"shard": "unit-4", **head, "tests_run_again": 0 if head["file"] is None else 1}
+    assert len(attempts) == len(rows) and len(records) == damaged
+    if damaged:
+        name = rows[-1]["damage"]["file"]
+        assert records == [{"process": "chunk 00", "file": name, "line": rows[-1]["damage"]["line"], "kept": f"damaged-{name}"}]
+    # What stands in the record is somebody else's text: the file is named, never quoted.
+    said = json.dumps([row, attempts, records])
+    assert "everyone" not in said and "b'" not in said and "expected" not in said
+
+
+def test_a_damaged_record_hides_no_worse_answer_and_is_hidden_by_none():
+    damage = {"file": "r.jsonl", "line": 3, "bad": "b'text'", "kept": "nowhere ([Errno 28] No space left: '/tmp/damaged-r.jsonl')"}
+    whole, open_end = {**end(None, "record damaged"), "damage": damage}, {**end("test_1", "record damaged"), "damage": damage}
+    for rows, reason in (([whole, GOOD], "passed only alone"), ([whole, answer("test_1", "failed again alone")], "failed again alone"),
+                         ([whole, answer("test_1", "a reason of tomorrow"), GOOD], "a reason of tomorrow"),
+                         ([open_end, GOOD], "record damaged"),  # nothing answered for its test
+                         ([whole], "record damaged")):
+        for order in permutations(rows):
+            row, = delivery.by_file(list(order))
+            assert row["reason"] == reason
+            assert row["damaged_records"] == [{"process": None, "file": "r.jsonl", "line": 3, "kept": None}]
+    # A field that is not as we know it is not repeated either.
+    row, = delivery.by_file([{**whole, "damage": "b'text'"}])
+    assert row["damaged_records"] == [{"process": None, "file": None, "line": None, "kept": None}] and "text" not in json.dumps(row)
 
 
 def test_a_record_that_is_long_or_from_another_version_is_still_reported(monkeypatch):
@@ -729,7 +829,13 @@ def test_ci_uploads_what_the_runner_writes_and_the_report_reads():
                   if "test-recoveries" in str((step.get("with") or {}).get("name")))
     assert upload["if"] == "always()" and upload["with"]["if-no-files-found"] == "ignore"
     assert upload["with"]["name"] == "test-recoveries-unit-${{ matrix.shard }}"
-    assert upload["with"]["path"] == "${{ runner.temp }}/test-recoveries.json"
+    # The second is the copy of a process's record that somebody else wrote into. The wildcard makes the folder
+    # itself the root of the archive, so both come out there under their own names.
+    prefix = getattr(fast_test_runner._runner(), "DAMAGED_PREFIX", "damaged-")
+    assert upload["with"]["path"].splitlines() == [
+        "${{ runner.temp }}/test-recoveries.json", f"${{{{ runner.temp }}}}/{prefix}*.jsonl"]
+    # No other job runs the runner: none has recoveries to upload.
+    assert [key for key, job in jobs().items() if "fast_test.py" in str([step.get("run") for step in job["steps"]])] == ["tests"]
 
 
 def test_report_only_accepts_known_read_endpoints_as_a_single_operand(monkeypatch):

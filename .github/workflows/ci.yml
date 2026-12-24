@@ -402,12 +402,15 @@ jobs:
       - name: Upload what had to run again
         # scripts/fast_test.py writes it only when a process died or a test
         # passed on a second run. `ci_delivery.py review` reports it: a green
-        # shard that needed a retry is not a clean one.
+        # shard that needed a retry is not a clean one. Beside it lies a copy
+        # of each process's record of results that somebody else wrote into.
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-recoveries-unit-${{ matrix.shard }}
-          path: ${{ runner.temp }}/test-recoveries.json
+          path: |
+            ${{ runner.temp }}/test-recoveries.json
+            ${{ runner.temp }}/damaged-*.jsonl
           if-no-files-found: ignore
           retention-days: 14
 
