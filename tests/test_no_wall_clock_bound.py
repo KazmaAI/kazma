@@ -96,7 +96,8 @@ class _Reader:
         if isinstance(node, ast.BinOp):
             if isinstance(node.op, ast.Sub) and any(self._clock(n) for side in (node.left, node.right)
                                                     for n in ast.walk(side)):
-                return not self._fixed(node.right)
+                # A length taken off an elapsed time leaves one: ``clock() - start - 0.01``.
+                return not self._fixed(node.right) or self.elapsed(node.left, names)
             return self.elapsed(node.left, names) or self.elapsed(node.right, names)
         if isinstance(node, ast.Call):
             name = getattr(node.func, "id", getattr(node.func, "attr", ""))
@@ -222,8 +223,13 @@ def test_planted(born):
     assert 0.9 < time.monotonic() - start < 1.6
     assert abs(born - time.time()) < 5
     assert asyncio.get_running_loop().time() - start < 6
+    worst = 0.0
+    async def heartbeat():
+        nonlocal worst
+        worst = max(worst, time.perf_counter() - start - 0.01)
+    assert worst < 1.0
 ''')
-    assert [line for line, _text in found] == [17, 18, 20, 22, 24, 25, 28, 29, 30, 31]
+    assert [line for line, _text in found] == [17, 18, 20, 22, 24, 25, 28, 29, 30, 31, 36]
 
 
 def test_what_is_no_race_is_not_found():

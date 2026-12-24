@@ -6,9 +6,9 @@ waited on the disk -- a slow write, a full console pipe, the midnight
 rotation -- and every chat on that loop waited with it.
 
 Now the root logger has one handler that hands the record to a queue; the
-file and console handlers write on the log writer thread. A file handler
-that takes 2 s a record leaves a 50 ms loop heartbeat at most 200 ms late;
-the same handler on the logger directly is the negative control. And the real
+file and console handlers write on the log writer thread. The loop logs to a
+disk that answers only once the loop has gone on; the same disk on the logger
+directly is the negative control. And the real
 ``setup_logging``, in a fresh process, writes through the queue: the message,
 its traceback and the turn id reach the file.
 """
@@ -23,7 +23,7 @@ import queue
 import subprocess
 import sys
 import textwrap
-import time
+import threading
 from pathlib import Path
 
 from kazma_core import logging_config
@@ -31,39 +31,29 @@ from kazma_core import logging_config
 REPO = Path(__file__).resolve().parents[1]
 
 
-class _SlowFile(logging.Handler):
-    """A file handler on a disk that takes *delay* seconds a record."""
+class _HeldFile(logging.Handler):
+    """A file handler on a disk that takes no record until it is let go, or
+    *limit* seconds have passed."""
 
-    def __init__(self, delay: float) -> None:
+    def __init__(self, limit: float) -> None:
         super().__init__()
-        self.delay, self.lines = delay, []
+        self.limit, self.lines = limit, []
+        self.disk = threading.Event()
+        #: For each record, whether the disk was let go while it waited.
+        self.let_go: list[bool] = []
 
     def emit(self, record: logging.LogRecord) -> None:
-        time.sleep(self.delay)
+        self.let_go.append(self.disk.wait(self.limit))
         self.lines.append(self.format(record))
 
 
-async def _heartbeat_lateness(logger: logging.Logger, records: int) -> float:
-    """The worst lateness of a 50 ms heartbeat while the loop logs."""
-    worst = 0.0
-    stop = asyncio.Event()
-
-    async def heartbeat() -> None:
-        nonlocal worst
-        loop = asyncio.get_running_loop()
-        while not stop.is_set():
-            before = loop.time()
-            await asyncio.sleep(0.05)
-            worst = max(worst, loop.time() - before - 0.05)
-
-    beat = asyncio.create_task(heartbeat())
-    await asyncio.sleep(0.12)
+async def _log_then_let_go(logger: logging.Logger, held: _HeldFile, records: int) -> None:
+    """The loop logs, and only then lets the disk go: a loop that waits for a
+    line to be written never gets there."""
     for n in range(records):
         logger.warning("record %d from the loop", n)
-        await asyncio.sleep(0.06)
-    stop.set()
-    await beat
-    return worst
+        await asyncio.sleep(0)
+    held.disk.set()
 
 
 def _private_logger(name: str) -> logging.Logger:
@@ -76,30 +66,31 @@ def _private_logger(name: str) -> logging.Logger:
 
 
 def test_a_slow_log_file_does_not_hold_up_the_loop():
-    slow = _SlowFile(2.0)
+    held = _HeldFile(60)
     target: queue.Queue = queue.Queue(logging_config._QUEUE_MAX)
     front = logging_config._LogQueueHandler(target)
-    writer = logging_config._LogWriter(target, (slow,), front)
+    writer = logging_config._LogWriter(target, (held,), front)
     writer.start()
     logger = _private_logger("kazma_test.fa135.queued")
     logger.addHandler(front)
     try:
-        worst = asyncio.run(_heartbeat_lateness(logger, 3))
+        asyncio.run(_log_then_let_go(logger, held, 3))
     finally:
         logger.removeHandler(front)
         writer.enqueue_sentinel()
-        writer._thread.join(10)
-    assert worst < 0.2, f"the heartbeat ran {worst:.2f}s late"
-    assert [line for line in slow.lines if "record" in line] == [
+        writer._thread.join(120)
+    assert held.let_go == [True] * 3, "the loop waited for a line to be written"
+    assert [line for line in held.lines if "record" in line] == [
         f"record {n} from the loop" for n in range(3)]
 
 
 def test_the_same_file_on_the_logger_held_the_loop_up():
     """Negative control: the handler in the caller's thread, as before FA-135."""
+    held = _HeldFile(0.2)
     logger = _private_logger("kazma_test.fa135.direct")
-    logger.addHandler(_SlowFile(2.0))
-    worst = asyncio.run(_heartbeat_lateness(logger, 1))
-    assert worst >= 1.5
+    logger.addHandler(held)
+    asyncio.run(_log_then_let_go(logger, held, 1))
+    assert held.let_go == [False]
 
 
 def test_a_full_queue_drops_and_says_so():
