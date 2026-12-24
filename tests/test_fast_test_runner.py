@@ -19,12 +19,14 @@ again; the output is read only when a process wrote nothing.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 import re
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -359,7 +361,7 @@ import time
 
 def test_leaves_a_grandchild():
     child = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(600)  # kz-grandchild"],
+        [sys.executable, "-c", "import time; time.sleep(600)  # " + os.environ["KZ_MARKER"]],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -371,16 +373,23 @@ def test_leaves_a_grandchild():
 
 
 def _grandchild_run(tmp_path: Path, monkeypatch, *, hang: bool) -> tuple[list[str], Path]:
-    """pytest args for a run of the probe, isolated from the repo's config."""
-    test = tmp_path / "test_grandchild_probe.py"
+    """pytest args for a run of the probe, isolated from the repo's config,
+    and the file its child's pid comes to. The folder that file is in has a
+    name no other run has: it is in the command line of every process of this
+    one, the pytest that runs the folder's test and the child it starts."""
+    marker = f"kz-probe-{uuid.uuid4().hex}"
+    folder = tmp_path / marker
+    folder.mkdir()
+    test = folder / "test_grandchild_probe.py"
     test.write_text(_GRANDCHILD_TEST, encoding="utf-8")
-    ini = tmp_path / "pytest.ini"
+    ini = folder / "pytest.ini"
     ini.write_text("[pytest]\n", encoding="utf-8")
-    pid_file = tmp_path / "grandchild.pid"
+    pid_file = folder / "grandchild.pid"
+    monkeypatch.setenv("KZ_MARKER", marker)
     monkeypatch.setenv("KZ_PID_FILE", str(pid_file))
     monkeypatch.setenv("KZ_HANG", "1" if hang else "0")
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")  # the probe needs none, and they are most of its start
-    return [str(test), "-c", str(ini), "--rootdir", str(tmp_path), "--noconftest"], pid_file
+    return [str(test), "-c", str(ini), "--rootdir", str(folder), "--noconftest"], pid_file
 
 
 def _started(pid_file: Path) -> bool:
@@ -392,52 +401,88 @@ def _started(pid_file: Path) -> bool:
     return pid_file.exists()
 
 
-def _alive(pid: int) -> bool:
+def _alive(pid_file: Path) -> bool:
     """Whether the probe's grandchild (by its marker, not a reused PID) runs."""
     import psutil
 
     try:
-        proc = psutil.Process(pid)
+        proc = psutil.Process(int(pid_file.read_text()))
         return (
             proc.is_running()
             and proc.status() != psutil.STATUS_ZOMBIE
-            and "kz-grandchild" in " ".join(proc.cmdline())
+            and pid_file.parent.name in " ".join(proc.cmdline())
         )
     except (psutil.NoSuchProcess, psutil.AccessDenied):
         return False
 
 
-def _stays_alive(pid: int, seconds: float) -> bool:
+def _stays_alive(pid_file: Path, seconds: float) -> bool:
     """Alive at every check across the whole window (not just at one instant)."""
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        if not _alive(pid):
+        if not _alive(pid_file):
             return False
         time.sleep(0.1)
     return True
 
 
-def _gone(pid: int, within: float = 15.0) -> bool:
+def _gone(pid_file: Path, within: float = 15.0) -> bool:
     deadline = time.monotonic() + within
     while time.monotonic() < deadline:
-        if not _alive(pid):
+        if not _alive(pid_file):
             return True
         time.sleep(0.2)
     return False
 
 
-def _reap(tmp_path: Path) -> None:
-    """Kill anything a probe run left behind (the negative control does)."""
+def _marked(marker: str) -> list:
+    """The processes with *marker* in their command line. An orphan has no
+    parent left to find it by."""
     import psutil
 
-    marker = str(tmp_path)
-    for proc in psutil.process_iter(["cmdline"]):
-        cmd = " ".join(proc.info.get("cmdline") or [])
-        if "kz-grandchild" in cmd or marker in cmd:
-            try:
+    return [proc for proc in psutil.process_iter(["cmdline"]) if marker in " ".join(proc.info.get("cmdline") or [])]
+
+
+def _reap(pid_file: Path) -> None:
+    """Kill what this probe run left behind (the negative control does), and
+    nothing else: several checkouts run this file at once on one PC."""
+    import psutil
+
+    for proc in _marked(pid_file.parent.name):
+        with contextlib.suppress(psutil.Error):
+            proc.kill()
+
+
+def test_a_run_reaps_no_other_runs_processes(tmp_path, monkeypatch) -> None:
+    """The marker was one constant for every run: one checkout's cleanup
+    killed the child another's test was watching (2026-12-24)."""
+    runner = _runner()
+    runs, started = [], []
+    try:
+        for name in ("one", "other"):
+            (tmp_path / name).mkdir()
+            args, pid_file = _grandchild_run(tmp_path / name, monkeypatch, hang=True)
+            runs.append(pid_file)
+            started.append(subprocess.Popen(runner.pytest_command(args), cwd=str(REPO), env=runner.pytest_env(),
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        one, other = runs
+        assert _started(one) and _started(other), "the probes never ran"
+        _reap(one)
+        assert _gone(one) and _stays_alive(other, 1.0), "a run's cleanup reached another run"
+        assert started[1].poll() is None, "its pytest runs on too"
+        # Control: by what the two have in common, as before, the other goes as
+        # well. Only its own child is killed here: this PC has other runs.
+        common = os.path.commonprefix([one.parent.name, other.parent.name])
+        assert common.startswith("kz-probe-")
+        for proc in _marked(common):
+            if proc.pid == int(other.read_text()):
                 proc.kill()
-            except psutil.Error:
-                pass
+        assert _gone(other)
+    finally:
+        for pid_file in runs:
+            _reap(pid_file)
+        for proc in started:
+            proc.wait()
 
 
 def test_a_timeout_kills_the_whole_tree_and_bounds_the_wait(tmp_path, monkeypatch) -> None:
@@ -456,9 +501,9 @@ def test_a_timeout_kills_the_whole_tree_and_bounds_the_wait(tmp_path, monkeypatc
         assert code == 124, log[-2000:]
         assert pid_file.exists(), "the probe never ran: " + log[-2000:]
         assert waits == [5, runner._DRAIN_S], "a wait for the run's output has no bound, or another"
-        assert _gone(int(pid_file.read_text())), "a test's child outlived its timed-out run"
+        assert _gone(pid_file), "a test's child outlived its timed-out run"
     finally:
-        _reap(tmp_path)
+        _reap(pid_file)
 
 
 def test_killing_only_the_direct_child_leaves_the_tree_running(tmp_path, monkeypatch) -> None:
@@ -474,9 +519,9 @@ def test_killing_only_the_direct_child_leaves_the_tree_running(tmp_path, monkeyp
         assert _started(pid_file), "the probe never ran"
         proc.kill()
         proc.wait(timeout=10)
-        assert _stays_alive(int(pid_file.read_text()), 1.5), "expected the orphan the old kill leaves"
+        assert _stays_alive(pid_file, 1.5), "expected the orphan the old kill leaves"
     finally:
-        _reap(tmp_path)
+        _reap(pid_file)
 
 
 @pytest.mark.skipif(
@@ -490,9 +535,9 @@ def test_a_finished_run_reaps_what_its_tests_left_running(tmp_path, monkeypatch)
     try:
         code, log = runner.run_pytest(args, timeout=None)
         assert code == 0, log[-2000:]
-        assert _gone(int(pid_file.read_text())), "a finished run left its test's child running"
+        assert _gone(pid_file), "a finished run left its test's child running"
     finally:
-        _reap(tmp_path)
+        _reap(pid_file)
 
 
 # ── a chunk's budget follows its size; running out of time is not a crash ─
