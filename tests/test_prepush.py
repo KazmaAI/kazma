@@ -12,7 +12,9 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -776,29 +778,155 @@ def test_chosen_tests_are_expected_to_take_their_share_and_may_take_the_whole(mo
     assert prepush.tests_timeout(["t.py::test_a"], 2) == 12000
 
 
-def test_the_pace_is_measured_on_the_runs_own_files_and_said(monkeypatch, tmp_path, capsys):
+def test_the_tests_part_starts_nothing_whose_failure_it_does_not_tell(monkeypatch, tmp_path):
+    """A second pytest measured the pace beside the run, on the run's own
+    files, and its exit code was dropped: a failure only it saw was lost."""
     import ci_shards
 
-    table = {"tests/test_long.py": 90.0, "tests/test_tiny.py": 0.1, **{f"tests/test_{n}.py": 5.0 for n in "abcd"}}
-    monkeypatch.setattr(ci_shards, "load_table", lambda kind: table)
-    entries = [*table, "tests/test_part.py::test_x"]
-    assert prepush.pace_files(entries, table) == ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
+    files = [f"tests/test_{n}.py" for n in "abcd"]
+    monkeypatch.setattr(ci_shards, "load_table", lambda kind: dict.fromkeys(files, 5.0))
     monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
-    monkeypatch.setattr(prepush, "expected_seconds", lambda entries, processes: 600.0)
 
-    def run(cmd, log, **kw):
-        cases = "".join(f'<testcase file="{n}" time="20.0"/>' for n in cmd if n.startswith("tests/"))
-        Path(next(a for a in cmd if a.startswith("--junitxml=")).partition("=")[2]).write_text(f"<testsuite>{cases}</testsuite>")
-        return 0, ""
+    def part_when(fails):
+        """The tests part, and the scripts it started; *fails* ends with 1."""
+        started = []
 
-    monkeypatch.setattr(prepush, "run_logged", run)
-    assert prepush.say_pace(prepush.Part("tests"), entries, 4) == 4.0
-    assert "4.0 times CI's time now, so about 40 minutes" in capsys.readouterr().out
-    # Controls: nothing measured, nothing said.
-    monkeypatch.setattr(prepush, "run_logged", lambda *a, **kw: (1, ""))
-    assert prepush.say_pace(prepush.Part("tests"), entries, 4) == 0.0
-    assert prepush.say_pace(prepush.Part("tests"), ["tests/test_long.py"], 4) == 0.0
-    assert capsys.readouterr().out == ""
+        def run(cmd, log, **kw):
+            script = Path(cmd[2]).name
+            started.append(script)
+            return (1, "FAILED tests/test_a.py::test_x\n1 failed in 1s\n") if script == fails else (0, "4 passed in 1s\n")
+
+        monkeypatch.setattr(prepush, "run_logged", run)
+        part = prepush.Part("tests")
+        prepush.run_tests(part, files, 4)
+        return part.ok, started
+
+    ok, started = part_when(None)
+    assert ok and "fast_test.py" in started
+    lost = [script for script in started if part_when(script)[0]]
+    assert lost == [], f"the handoff passed though this failed: {lost}"
+
+
+_STARTERS = {"run_logged", "run_pytest", "run", "call", "Popen"}
+
+
+def _dropped_pytests(source: str) -> list[str]:
+    """Statements that start a pytest and keep nothing of how it ended."""
+    import ast
+
+    def exit_kept(node):
+        if isinstance(node, ast.Expr):
+            return False
+        target = node.targets[0]
+        first = target.elts[0] if isinstance(target, ast.Tuple) else target
+        return not (isinstance(first, ast.Name) and first.id == "_")
+
+    dropped = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, (ast.Expr, ast.Assign)) or not isinstance(node.value, ast.Call) or exit_kept(node):
+            continue
+        called, text = node.value.func, ast.unparse(node)
+        if getattr(called, "id", getattr(called, "attr", "")) in _STARTERS and ("pytest" in text or "fast_test.py" in text):
+            dropped.append(text)
+    return dropped
+
+
+def test_no_statement_of_the_handoff_drops_a_pytests_result():
+    assert _dropped_pytests((REPO / "scripts/prepush.py").read_text(encoding="utf-8")) == []
+    # Control: as the second pytest was started, and as the run itself is.
+    assert _dropped_pytests('def f():\n    run_logged([py, str(REPO / "scripts/wt_pytest.py"), *files], log)\n')
+    assert _dropped_pytests('subprocess.run([py, "-m", "pytest", name])\n')
+    assert _dropped_pytests('_, log = run_logged([py, "scripts/fast_test.py"], log)\n')
+    assert not _dropped_pytests('code, output = run_logged([py, "scripts/fast_test.py"], log)\nprint("pytest")\n')
+
+
+def _write_results(folder: Path, name: str, took: dict[str, float], *, of: int = 1) -> None:
+    """What a process of the run has written: one test ended in each file of
+    *took*, of the *of* tests the file holds."""
+    lines = [{"collected": dict.fromkeys([*took, "tests/test_z.py"], of)}]
+    for file, seconds in took.items():
+        lines += [{"start": f"{file}::t", "limit": 120.0, "at": 1.0},
+                  {"test": f"{file}::t", "outcomes": ["passed"], "seconds": seconds}]
+    lines.append({"start": "tests/test_z.py::t", "limit": 120.0, "at": 1.0})
+    (folder / name).write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="ascii")
+
+
+def test_the_pace_is_that_of_what_the_run_has_done(tmp_path):
+    table = {"tests/test_long.py": 100.0, **{f"tests/test_{n}.py": 5.0 for n in "abcd"}}
+    entries = [*table, "tests/test_part.py::test_x", "tests/test_new.py"]
+    _write_results(tmp_path, "1.jsonl", {"tests/test_a.py": 20.0, "tests/test_new.py": 900.0})
+    _write_results(tmp_path, "2.jsonl", {"tests/test_b.py": 10.0, "tests/test_part.py": 900.0})
+    (tmp_path / "3.jsonl").write_text('{"collecting": "tests/test_c.py"}\n{"coll', encoding="ascii")  # just started
+    so_far = prepush.progress(tmp_path)
+    assert so_far == {"tests/test_a.py": (1.0, 20.0), "tests/test_new.py": (1.0, 900.0),
+                      "tests/test_b.py": (1.0, 10.0), "tests/test_part.py": (1.0, 900.0)}
+    assert prepush.pace_of(entries, so_far, table) == 0.0, "two short files speak for nobody"
+    _write_results(tmp_path, "3.jsonl", {"tests/test_c.py": 30.0})
+    # Four times: neither a file CI never measured nor a part of one counts.
+    assert prepush.pace_of(entries, prepush.progress(tmp_path), table) == 4.0
+    # A file under way counts by its share: a tenth of 100 s took 90.
+    _write_results(tmp_path, "4.jsonl", {"tests/test_long.py": 90.0}, of=10)
+    assert prepush.progress(tmp_path)["tests/test_long.py"] == (0.1, 90.0)
+    assert prepush.pace_of(entries, prepush.progress(tmp_path), table) == 150.0 / 25.0
+    # Its process died and it ran again: that run speaks for it, not both.
+    _write_results(tmp_path, "5.jsonl", {"tests/test_long.py": 350.0})
+    assert prepush.pace_of(entries, prepush.progress(tmp_path), table) == 410.0 / 115.0
+    # Controls: a run of which that is a small part, and one long file.
+    assert prepush.pace_of([*entries, "big"], prepush.progress(tmp_path), {**table, "big": 9000.0}) == 0.0
+    assert prepush.pace_of(entries, {"tests/test_long.py": (1.0, 400.0)}, table) == 0.0
+
+
+def test_the_pace_is_said_once_while_the_run_goes_on_or_never(monkeypatch, tmp_path, capsys):
+    import ci_shards
+
+    files = [f"tests/test_{n}.py" for n in "abcd"]
+    monkeypatch.setattr(ci_shards, "load_table", lambda kind: dict.fromkeys(files, 5.0))
+    monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(prepush, "PACE_LOOK", 0.01)
+    monkeypatch.setattr(prepush, "expected_seconds", lambda entries, processes, **kw: 600.0)
+    say, said = prepush.say_pace, []
+    looked = threading.Event()
+
+    def say_pace(*args):
+        said.append(say(*args))
+        looked.set()
+
+    monkeypatch.setattr(prepush, "say_pace", say_pace)
+
+    def run_with(finished):
+        looked.clear()
+
+        def run(cmd, log, **kw):
+            _write_results(Path(_flag(cmd, "--results-dir")), "1.jsonl", dict.fromkeys(finished, 20.0))
+            if len(finished) > 2:
+                assert looked.wait(60), "the run ended before anyone looked"
+            return 0, "[fast-test] TOTALS in 1s: 3 passed\n"
+
+        monkeypatch.setattr(prepush, "run_logged", run)
+        part = prepush.Part("quick-tests")
+        prepush.run_tests(part, files, 4)
+        assert part.ok and not list(tmp_path.glob("*-results-*")), "the results folder is the run's own"
+        return capsys.readouterr().out
+
+    assert run_with(files[:3]) == ("[prepush] quick-tests: this machine takes 4.0 times CI's time now, so about 40 minutes in all\n")
+    # Control: too little was done when the run ended, and nothing is guessed.
+    assert run_with(files[:2]) == "" and said == [4.0, 0.0]
+
+
+def test_what_start_up_cost_is_in_the_minutes(monkeypatch, tmp_path, capsys):
+    """Ten minutes in, two processes have run two minutes of tests: the nine
+    they lost come on top of what is expected."""
+    import ci_shards
+
+    files = [f"tests/test_{n}.py" for n in "abcd"]
+    monkeypatch.setattr(ci_shards, "load_table", lambda kind: dict.fromkeys(files, 30.0))
+    monkeypatch.setattr(prepush, "PACE_LOOK", 0.0)
+    monkeypatch.setattr(prepush, "expected_seconds", lambda entries, processes, **kw: 600.0)
+    clock = iter([0.0, 600.0])
+    monkeypatch.setattr(prepush, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    _write_results(tmp_path, "1.jsonl", dict.fromkeys(files, 30.0))
+    assert prepush.say_pace(prepush.Part("tests"), files, 2, tmp_path, threading.Event()) == 1.0
+    assert capsys.readouterr().out.endswith("so about 19 minutes in all\n")
 
 
 # ── a changed file nobody names, and why a check was added ───────────────

@@ -58,6 +58,7 @@ import sys
 import time
 import tempfile
 import threading
+from collections.abc import Iterable
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -729,6 +730,11 @@ def last_file_reached(log: str) -> str | None:
 #: never measured, so nothing ever planned for it (test_document_failure_matrix).
 DURATIONS: dict[str, float] | None = None
 
+#: Where each process's results are written when ``--results-dir`` is given
+#: (``main`` sets it), to be read while the run goes on: scripts/prepush.py
+#: takes this machine's pace from them. Otherwise nobody outside sees them.
+RESULTS_DIR: Path | None = None
+
 #: Seconds one test may take (pytest-timeout's; a test's own mark wins). Its
 #: thread method ends the whole process, the only way to stop a hung test on
 #: every platform.
@@ -750,7 +756,7 @@ def pytest_args(files: list[Path], folder: Path, limit: int) -> list[str]:
 def run_chunk(idx: int, files: list[Path], timeout: float) -> dict:
     """One pytest process over *files*: how it ended, and what it finished."""
     with tempfile.TemporaryDirectory(prefix="kazma-results-", ignore_cleanup_errors=True) as folder:
-        written = Path(folder) / "results.jsonl"
+        written = (RESULTS_DIR or Path(folder)) / f"{Path(folder).name}.jsonl"
         code, log = run_pytest([*pytest_args(files, Path(folder), PER_TEST_LIMIT),
                                 f"{fast_test_results.OPTION}={written}"], timeout)
         ended = time.time()
@@ -1159,8 +1165,11 @@ class Suite:
     def __init__(self, workers: int, chunk_timeout: float | None, file_timeout: float | None) -> None:
         self.workers = max(1, workers)
         self.chunk_timeout, self.file_timeout = chunk_timeout, file_timeout
-        #: Each file's outcomes, from the last process that settled it.
+        #: Each file's outcomes, from the last process that settled it, and
+        #: with every failure an earlier one saw (:meth:`_with_failures`).
         self.settled: dict[Path, collections.Counter] = {}
+        #: Per file, what failed in any process, and what it counted as.
+        self._failures: dict[Path, dict[str, collections.Counter]] = {}
         self.failed: list[str] = []
         self.failure_logs: list[str] = []
         self.poison: list[str] = []
@@ -1256,6 +1265,11 @@ class Suite:
             return
         self.failed.extend(r["failed"])
         results = r.get("results")
+        files = {name_of(f): f for f in r["files"]}
+        for test in results.failed if results else r["failed"]:
+            file = files.get(fast_test_results.file_of(test))
+            if file:
+                self._failed_as(file, test, results.counted_as.get(test) if results else None)
         # What pytest did not print: all of it when the process died first, and
         # a test that does not exist always.
         unsaid = (results.failed if needs_recovery(r) else results.missing) if results else ()
@@ -1264,6 +1278,21 @@ class Suite:
                 ["=== FAILURES ===", *(f"_____ {test} _____\n{results.failed[test]}" for test in unsaid)]))
         if not needs_recovery(r) or not unsaid:
             self.failure_logs.append(r["log"])
+
+    def _failed_as(self, file: Path, test: str, counted_as: collections.Counter | None = None) -> None:
+        self._failures.setdefault(file, {}).setdefault(test, counted_as or collections.Counter(failed=1))
+
+    def _with_failures(self, file: Path, counts: collections.Counter, results: fast_test_results.Results | None = None,
+                       counted: Iterable[str] = ()) -> collections.Counter:
+        """*counts* of *file*, from *results*, with what failed in a process
+        before it: a test that passes on its retry is one failed test, not a
+        passed one. The failures *counted* are in *counts* already."""
+        counts = collections.Counter(counts)
+        for test, failed_as in self._failures.get(file, {}).items():
+            if test not in counted:
+                counts.subtract(results.counted_as.get(test, {}) if results else {})
+                counts.update(failed_as)
+        return counts
 
     def _settle(self, r: dict, files: list[Path]) -> None:
         """*files* are done, with what this process says of each. What only
@@ -1275,7 +1304,9 @@ class Suite:
             for each in counts.values():
                 unnamed.subtract(each)
             counts[files[0]].update(+unnamed)
-        self.settled.update(counts)
+        # A tally that was not taken holds no failure, though the log named it.
+        counted = r["failed"] if results or not needs_recovery(r) else ()
+        self.settled.update({f: self._with_failures(f, each, results, counted) for f, each in counts.items()})
 
     def _describe(self, r: dict) -> dict:
         """Why the process has to be recovered, as test-recoveries.json tells it."""
@@ -1308,6 +1339,8 @@ class Suite:
             death["limit_seconds"] = limit
         if test:
             death["test_seconds"] = round(ran, 1)
+        if r["failed"]:
+            death["failed"] = list(r["failed"])
         self.recoveries.append(death)
         return death
 
@@ -1417,10 +1450,11 @@ class Suite:
         death = job.suspect
         assert death is not None
         if not r["failed"]:
-            file = name_of(job.files[0])
+            file, before = name_of(job.files[0]), sorted(self._failures.get(job.files[0], ()))
             self.recoveries.append({"name": death["test"] or file, "reason": PASSED_ALONE, "file": file,
                                     "test": death["test"], "process": death["process"], "after": _reason(death),
-                                    "runs": job.attempt + 1, "seconds": round(r.get("seconds", 0.0), 1)})
+                                    "runs": job.attempt + 1, "seconds": round(r.get("seconds", 0.0), 1),
+                                    **({"failed": before} if before else {})})
         if job.confirm:
             print(f"[fast-test] {name_of(job.files[0])} does not crash alone — running the {len(job.confirm)} files "
                   f"{death['process']} had finished once more")
@@ -1444,8 +1478,8 @@ class Suite:
             # Its one retry is spent, and which test it is is known: a failure
             # like any other, not a file nobody can run.
             self.failed.append(death["test"] or name_of(file))
+            self._failed_as(file, death["test"] or name_of(file))  # once, had it failed before its limit too
             self._settle(r, [file])
-            self.settled[file]["failed"] += 1
             return
         log = r["log"]
         if death["reason"] == TIMED_OUT and not (results and results.running):
@@ -1465,7 +1499,8 @@ class Suite:
             (ln.strip() for ln in reversed(log.splitlines()) if "::" in ln), "unknown")
         self.poison.append(f"{file.relative_to(REPO)} ({what}; last test line: {last})")
         self.poison_diag[str(file.relative_to(REPO))] = log
-        self.settled[file] = collections.Counter()  # no part of it counts
+        # No part of it counts but what failed.
+        self.settled[file] = self._with_failures(file, collections.Counter())
 
 
 # ── What was recovered is always said ─────────────────────────────────────
@@ -1495,8 +1530,24 @@ def _reason(item: dict) -> str:
     return item["reason"] + (f" of {item['limit_seconds']:g} s" if "limit_seconds" in item else "")
 
 
+#: Failed tests one line names; the file has them all.
+_MOST_NAMED = 5
+
+
+def _failed_before(item: dict) -> str:
+    """What failed before the end, which no retry takes back."""
+    tests = item.get("failed", [])
+    more = f" and {len(tests) - _MOST_NAMED} more" if len(tests) > _MOST_NAMED else ""
+    stays = "stay" if len(tests) > 1 else "stays"
+    return f"; {', '.join(tests[:_MOST_NAMED])}{more} had failed before that, and {stays} failed" if tests else ""
+
+
 def recovery_line(item: dict) -> str:
     """One recovery in words."""
+    return _what_ran_again(item) + _failed_before(item)
+
+
+def _what_ran_again(item: dict) -> str:
     if item["reason"] in (PASSED_ALONE, FAILED_ALONE):
         verb = "passed only when run again alone" if item["reason"] == PASSED_ALONE else "failed again when run alone"
         return f"{item['name']} {verb} (run {item['runs']}; {'before' if item['reason'] == PASSED_ALONE else 'again'}: {item['after']}, in {item['process']})"
@@ -1581,13 +1632,15 @@ def main() -> int:
                          "test's pytest id (tests/test_a.py::test_b, tests/test_a.py::TestC::test_d)")
     ap.add_argument("--durations-json", type=Path, default=None, metavar="FILE",
                     help=f"write the seconds each test file took to FILE (and {RECOVERIES_NAME} beside it)")
+    ap.add_argument("--results-dir", type=Path, default=None, metavar="FOLDER",
+                    help="write each process's results to FOLDER as its tests end, and leave them there")
     ap.add_argument("--list", action="store_true", help="print the test files of the run, and run nothing")
     args = ap.parse_args()
     if args.shard and args.files_from:
         ap.error("--shard and --files-from are two answers to one question")
     if args.files_per_process < 0:
         ap.error("--files-per-process must be 0 (one process per chunk) or more")
-    global BACKGROUND, THREADS_PER_PROCESS, BUDGET_FACTOR, DURATIONS, CHOSEN
+    global BACKGROUND, THREADS_PER_PROCESS, BUDGET_FACTOR, DURATIONS, CHOSEN, RESULTS_DIR
     CHOSEN = {}
     if args.files_from:
         files, CHOSEN = named_in(args.files_from)
@@ -1605,6 +1658,9 @@ def main() -> int:
         print("[fast-test] no test files")
         return 2
     DURATIONS = {} if args.durations_json else None
+    RESULTS_DIR = ci_shards.contained(args.results_dir) if args.results_dir else None
+    if RESULTS_DIR:
+        RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     BACKGROUND = not args.foreground
     cpus = os.cpu_count() or 4
     if args.cores is not None:

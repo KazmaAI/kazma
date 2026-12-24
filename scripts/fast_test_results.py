@@ -17,7 +17,10 @@ The lines, one key each beside its details:
 * ``missing``     a test that was chosen by name and that no file holds
 * ``collected``   tests per file, once collection has ended
 * ``start``       a test, its own time limit and when it started
-* ``test``        a finished test (after its teardown): outcomes, seconds, errors
+* ``failed``      a test one phase of which failed (or a subtest of it), the
+                  moment it did: what as, and the error. Its teardown may end
+                  the process, and the failure stands whatever comes after
+* ``test``        a finished test (after its teardown): its other outcomes, seconds
 
 It also holds a file to the tests chosen from it (:data:`SELECT_OPTION`).
 pytest is given the file, not the ids: one id it cannot find ends its run
@@ -146,18 +149,17 @@ class ResultStream:
         self._line(start=item.nodeid, limit=_own_limit(item), at=_now())
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        test = self._phases.setdefault(report.nodeid, {"outcomes": [], "seconds": 0.0, "errors": []})
+        # Outcomes are named as pytest's own tally names them.
         if report.failed:
-            test["errors"].append(report.longreprtext[-_ERROR_LIMIT:])
+            self._line(failed=report.nodeid, outcome="failed" if report.when == "call" else "error",
+                       error=report.longreprtext[-_ERROR_LIMIT:])
         if getattr(report, "context", None) is not None:
             return  # a subtest: its own test's report follows, and fails with it
+        test = self._phases.setdefault(report.nodeid, {"outcomes": [], "seconds": 0.0})
         test["seconds"] += report.duration
-        # Named as pytest's own tally names them.
         if hasattr(report, "wasxfail"):
             test["outcomes"].append("xfailed" if report.skipped else "xpassed")
-        elif report.failed:
-            test["outcomes"].append("failed" if report.when == "call" else "error")
-        elif report.skipped or report.when == "call":
+        elif report.skipped or (report.passed and report.when == "call"):
             test["outcomes"].append(report.outcome)
         if report.when == "teardown":
             self._line(test=report.nodeid, **self._phases.pop(report.nodeid))
@@ -173,8 +175,11 @@ class Results:
     finished_tests: Counter = field(default_factory=Counter)
     outcomes: dict[str, Counter] = field(default_factory=dict)
     seconds: dict[str, float] = field(default_factory=dict)
-    #: What failed (a test, or a file that could not be collected) and why.
+    #: What failed (a test, or a file that could not be collected) and why:
+    #: from the moment it did, whether the test ended or not.
     failed: dict[str, str] = field(default_factory=dict)
+    #: What each of them, and each finished test, counts as.
+    counted_as: dict[str, Counter] = field(default_factory=dict)
     #: Those of them that were chosen by name and exist nowhere.
     missing: list[str] = field(default_factory=list)
     #: The test that had started and not ended, its limit and when it started.
@@ -187,6 +192,15 @@ class Results:
 
     def count(self, name: str, outcome: str, number: int = 1) -> None:
         self.outcomes.setdefault(name, Counter())[outcome] += number
+
+    def came_out(self, test: str, outcome: str) -> None:
+        """One outcome of *test* (or of a file that could not be collected)."""
+        self.count(file_of(test), outcome)
+        self.counted_as.setdefault(test, Counter())[outcome] += 1
+
+    def has_failed(self, test: str, outcome: str, error: str) -> None:
+        self.came_out(test, outcome)
+        self.failed[test] = "\n".join(filter(None, [self.failed.get(test), error]))
 
     def finished(self, name: str) -> bool:
         """Whether every test of file *name* ran to its end."""
@@ -219,8 +233,7 @@ def read_results(path: Path) -> Results | None:
         if "collecting" in entry:
             results.collecting = entry["collecting"]
         elif "broken" in entry:
-            results.failed[entry["broken"]] = entry["error"]
-            results.count(file_of(entry["broken"]), "error")
+            results.has_failed(entry["broken"], "error", entry["error"])
         elif "left_out" in entry:
             results.count(file_of(entry["left_out"]), "skipped")
         elif "deselected" in entry:
@@ -228,12 +241,13 @@ def read_results(path: Path) -> Results | None:
                 results.count(name, "deselected", number_left)
         elif "missing" in entry:
             results.missing.append(entry["missing"])
-            results.failed[entry["missing"]] = "E   pytest collects no such test: renamed, or removed?"
-            results.count(file_of(entry["missing"]), "error")
+            results.has_failed(entry["missing"], "error", "E   pytest collects no such test: renamed, or removed?")
         elif "collected" in entry:
             results.collected = entry["collected"]
         elif "start" in entry:
             results.running, results.limit, results.started_at = entry["start"], entry["limit"], entry["at"]
+        elif "failed" in entry:
+            results.has_failed(entry["failed"], entry["outcome"], entry["error"])
         else:
             name = file_of(entry["test"])
             results.running = None
@@ -241,7 +255,5 @@ def read_results(path: Path) -> Results | None:
             results.finished_tests[name] += 1
             results.seconds[name] = results.seconds.get(name, 0.0) + entry["seconds"]
             for outcome in entry["outcomes"]:
-                results.count(name, outcome)
-            if entry["errors"]:
-                results.failed[entry["test"]] = "\n".join(entry["errors"])
+                results.came_out(entry["test"], outcome)
     return results
