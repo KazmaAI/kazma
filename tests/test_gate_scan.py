@@ -433,3 +433,18 @@ def test_every_pattern_the_scan_builds_reads_a_long_text_once(monkeypatch):
     assert {pattern.pattern: grown for pattern in built if (grown := _grows(pattern))} == {}
     # Control: as a file at the top of the checkout was looked for, every ROOT of a word read the rest of it again.
     assert "ROOT" in _grows(re.compile(r"""(?<![\w.-])\b\w*(?:ROOT|REPO)\w*\s*/\s*["']x_1\.json["']"""))
+
+
+def test_a_script_named_by_its_path_is_found_as_before_its_name_had_a_longest():
+    """The pattern is linear either way: the bound is for the code scan, whose rule names a repeat with none after a lookbehind."""
+    unbounded = re.compile(r"""(?<![\w.-])(\w+)\.py["']""")
+    names = subprocess.run(["git", "ls-files", "*.py"], cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=True).stdout.splitlines()
+    found = 0
+    for name in names:
+        text = (REPO / name).read_text(encoding="utf-8", errors="replace")
+        said = gate_scan._PYTHON_FILE.findall(text)
+        assert said == unbounded.findall(text), name
+        found += len(said)
+    assert len(names) > 4000 and found > 5000
+    # Control: a name past the bound is where they part.
+    assert unbounded.findall("a" * 300 + '.py"') and not gate_scan._PYTHON_FILE.findall("-" + "a" * 300 + '.py"')

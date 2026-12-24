@@ -14,8 +14,16 @@
   commit, the handoff says NOT READY with the hook's reason and ends with 1,
   also when every part passed. A handoff over uncommitted changes is one case.
 - That answer is asked as git asks it: from origin/main, whatever `--base` the
-  handoff had, and for a commit the remote has under another name.
-- A run in which no test ran, such as `--quick` over a test that needs a
-  database, says NOTHING CHECKED. It is no pass, and it leaves no failure behind.
+  handoff had, and for the remote pushed to, which the last line names. A remote
+  given by its address counts as the one of that name. `--verify-report REMOTE`
+  asks for another.
+- A `--quick` run in which no test could run here, such as one over a test that
+  needs a database, says NOTHING CHECKED. It is no pass, and it leaves no failure
+  behind. A browser part in which no test passed has failed, as in CI.
+- A run on edited files says before it starts that it does not answer a failure
+  of the commit, names what differs, and ends with NOT ANSWERED and 1.
 - A refused push names one thing to run. It used to add "Run
   python scripts/prepush.py" after a reason that already said something else.
+- A line in a test process's results that is not the runner's no longer ends the
+  estimate of the time left with a traceback. The file and the line are named
+  once, and a test in a damaged record is never said to have passed.
