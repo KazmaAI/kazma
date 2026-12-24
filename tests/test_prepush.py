@@ -2067,7 +2067,8 @@ def _killed(name, scope):
     part = _run(name, scope, None)
     path = prepush.failure_file(part.mark)
     mark = json.loads(path.read_text(encoding="utf-8"))
-    mark["owner"][1] -= 1000
+    pid, started, *_ = mark["owner"]
+    mark["owner"] = [pid, started - 1000]
     path.write_text(json.dumps(mark), encoding="utf-8")
 
 
@@ -2786,6 +2787,19 @@ def test_a_pass_ends_no_mark_of_a_run_still_under_way(two, monkeypatch, capsys):
     assert not two.cleared(two.a)
     two.stand(two.a)
     assert _prepush(monkeypatch) == 0 and two.cleared(two.a)
+
+
+def test_whose_mark_it_is_is_told_by_the_process_and_its_start(monkeypatch):
+    """The number of an ended process is given again; where nobody can say, the run is not said to be over."""
+    mark = prepush.new_mark("ruff", [], {"commit": "c" * 40, "tree": "d" * 40})
+    assert prepush.under_way(mark) is True
+    with subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE) as other:
+        assert prepush.under_way({**mark, "owner": [other.pid, 1.0]}) is not True  # another has the number
+        other.communicate(b"\n")
+    assert prepush.under_way({**mark, "owner": [other.pid, 1.0]}) is False
+    assert prepush.under_way({**mark, "state": "failed"}) is False
+    monkeypatch.setattr(prepush, "_process_start", lambda: None)
+    assert prepush.under_way(mark) is None and prepush.new_mark("ruff", [], mark)["owner"] == [os.getpid(), None]
 
 
 def test_a_report_is_dropped_only_by_a_failure_on_its_own_files(two):

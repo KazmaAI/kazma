@@ -971,24 +971,37 @@ _DOCKER: list[str] = []
 _DOCKER_CLI = None
 
 
+def _kazma_module(name: str, root: Path):
+    """``kazma_core/<name>.py`` under *root*, loaded by path as the guard loads
+    it: this script never imports Kazma, and keeps no copy of what it needs of it."""
+    import importlib.util
+
+    path = root / "kazma-core" / "kazma_core" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"prepush_{name}", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def _docker_cli_module():
-    """``kazma_core/docker_cli.py``, loaded by path as the guard loads it:
-    this script never imports Kazma, and keeps no copy of its own of how a
-    docker CLI is found or what Windows' refusal looks like (the audit's
-    F6/F7, 2026-11-26)."""
+    """How a docker CLI is found, and what Windows' refusal looks like (the audit's F6/F7, 2026-11-26)."""
     global _DOCKER_CLI
     if _DOCKER_CLI is None:
-        import importlib.util
-
-        path = REPO / "kazma-core" / "kazma_core" / "docker_cli.py"
-        spec = importlib.util.spec_from_file_location("prepush_docker_cli", path)
-        if spec is None or spec.loader is None:
-            raise ImportError(f"cannot load {path}")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = module
-        spec.loader.exec_module(module)
-        _DOCKER_CLI = module
+        _DOCKER_CLI = _kazma_module("docker_cli", REPO)
     return _DOCKER_CLI
+
+
+@functools.cache
+def _process_start():
+    """How a process's start is read and compared, or None on a Python without
+    psutil, which the hook may run on, or beside no ``kazma_core``."""
+    try:
+        return _kazma_module("process_start", Path(__file__).resolve().parent.parent)
+    except (ImportError, OSError):
+        return None
 
 
 def docker_exe() -> str:
@@ -1408,9 +1421,11 @@ def _named_in(lines: Iterable[str]) -> set[str]:
         item = words[:1] == ["-"]
         while words and (words[0] in ("-", "run:") or "=" in words[0] and words[0].partition("=")[0].isidentifier()):
             words = words[1:]
-        starts = words[:1] == ["pytest"] or words[:1] in (["python"], ["python3"]) and ["-m", "pytest"] in map(list, zip(words, words[1:]))
-        if words[:3] == ["python", "scripts/postgres_suite.py", "--set"]:
-            names.update(postgres_suite.SETS[words[3]])
+        program, given = (words[0], words[1:]) if words else ("", [])
+        python = program in {"python", "python3"}
+        starts = program == "pytest" or python and ("-m", "pytest") in zip(given, given[1:])
+        if python and given[:2] == ["scripts/postgres_suite.py", "--set"]:
+            names.update(postgres_suite.SETS[given[2]])
         # What follows belongs to it while each line begins with a path or an option.
         command = starts or command and not item and bool(words) and words[0].strip("\"'").startswith(("tests/", "-"))
         if command:
@@ -1683,7 +1698,7 @@ def read_mark(path: Path) -> dict | None:
     listed = isinstance(scope, list) and all(isinstance(entry, str) for entry in scope)
     named = isinstance(tree, str) and re.fullmatch(r"[0-9a-f]{40,64}", tree)
     owner = mark.get("owner")
-    owned = isinstance(owner, list) and len(owner) == 2 and isinstance(owner[0], int) and isinstance(owner[1], (int, float, type(None)))
+    owned = isinstance(owner, list) and len(owner) in (2, 3) and type(owner[0]) is int
     return {"tree": tree if named else "", "scope": scope if listed else None,
             **({"state": mark.get("state"), "owner": owner} if owned else {})}
 
@@ -1741,30 +1756,25 @@ def new_mark(name: str, scope: list[str] | None, now: dict | None = None) -> dic
     """What a run of part *name* that starts now is about to test (*now*, when it was asked already), and whose it is."""
     now = now or tested()
     return {"commit": now["commit"], "tree": now["tree"], "part": name.removeprefix("quick-"), "scope": scope, "run": os.urandom(8).hex(),
-            "state": "started", "owner": [os.getpid(), _started_at(os.getpid())]}
-
-
-def _started_at(pid: int) -> float | None:
-    """When process *pid* started: a number is given again. 0 for one that is gone, None where nobody can say."""
-    try:
-        import psutil
-    except ImportError:  # the hook may run on a Python without it
-        return None
-    try:
-        return psutil.Process(pid).create_time()
-    except psutil.NoSuchProcess:
-        return 0.0
-    except psutil.Error:
-        return None
+            "state": "started", "owner": _process_start().own_identity() if _process_start() else [os.getpid(), None]}
 
 
 def under_way(mark: dict) -> bool | None:
     """Whether the run that left *mark* still goes on; None where nobody can say."""
     if mark.get("state") != "started" or not mark.get("owner"):
         return False
-    pid, since = mark["owner"]
-    now = _started_at(pid)
-    return None if now is None or since is None else abs(now - since) < 1
+    start = _process_start()
+    if start is None:
+        return None
+    import psutil
+
+    pid, *since = mark["owner"]
+    try:
+        return start.start_verdict(psutil.Process(pid), *since)
+    except psutil.NoSuchProcess:
+        return False
+    except (psutil.Error, ValueError, OverflowError):
+        return None
 
 
 def failure_file(mark: dict) -> Path:
@@ -1998,7 +2008,7 @@ _RUNNERS = {"ubuntu": "linux", "windows": "win32", "macos": "darwin"}
 
 
 #: What starts a step that runs unit files it does not name.
-_SUITES = (["python", "scripts/fast_test.py"], ["python", "scripts/postgres_suite.py"])
+_SUITES = ("python scripts/fast_test.py", "python scripts/postgres_suite.py")
 
 
 def job_settings(job: str, name: str) -> list[Settings] | None:
@@ -2016,7 +2026,7 @@ def job_settings(job: str, name: str) -> list[Settings] | None:
     for step in found.get("steps") or []:
         run = str(step.get("run") or "")
         named = {file_of(entry) for entry in _named_in(run.splitlines())}
-        if name not in named and (named or not any(line.split()[:2] in _SUITES for line in run.splitlines())):
+        if name not in named and (named or not any(" ".join(line.split()[:2]) in _SUITES for line in run.splitlines())):
             continue
         env = {key: str(value) for level in (flow, found, step) for key, value in (level.get("env") or {}).items() if key.startswith("KAZMA_")}
         if not system or any("${{" in value for value in env.values()):
