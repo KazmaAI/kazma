@@ -340,7 +340,8 @@ def durations_missing(names: Iterable[str]) -> list[str]:
     """What keeps *names*, a run's artifacts, from being every shard's
     durations: one that is not there, or one of a shard that is not."""
     held = {name for name in names if name.startswith(DURATIONS)}
-    return sorted(held ^ {f"{DURATIONS}{kind}-{n}" for kind in KINDS for n in range(1, MOST_SHARDS[kind] + 1)})
+    whole = dict.fromkeys(KINDS)  # a plan of every file, as a full run has
+    return sorted(held ^ {f"{DURATIONS}{kind}-{n}" for kind in KINDS for n in plan_shards(whole, kind)})
 
 
 def _downloaded(folder: Path) -> dict[str, dict[str, float]]:

@@ -440,9 +440,9 @@ def test_ci_uploads_what_the_runner_writes_and_the_report_reads():
 
 
 def test_report_only_accepts_known_read_endpoints_as_a_single_operand(monkeypatch):
-    calls = []
+    calls, cwds = [], set()
     monkeypatch.setattr(delivery.subprocess, "check_output",
-                        lambda args, timeout: calls.append(args) or b"{}")
+                        lambda args, timeout, cwd: calls.append(args) or cwds.add(cwd) or b"{}")
     for invalid in ("actions/artifacts/1/zip?x=1", "check-runs/0/annotations?per_page=100",
                     "actions/runs/1/attempts/0/jobs?per_page=100&page=1", "--help", "pulls/1 --verbose", "pulls/1\n", "../other", "pulls/0",
                     "actions/runs/1/jobs?per_page=100&page=1&extra=x",
@@ -458,6 +458,7 @@ def test_report_only_accepts_known_read_endpoints_as_a_single_operand(monkeypatc
                  f"actions/workflows/ci.yml/runs?head_sha={SHA}&event=merge_group&per_page=100"):
         assert delivery.api(path) == {}
         assert calls.pop() == ["gh", "api", "--method", "GET", "--", "repos/{owner}/{repo}/" + path]
+    assert cwds == {Path(__file__).resolve().parents[1]}  # this repository's answers, from whatever folder it is run
 
 
 def test_deleted_branch_uses_pr_commits_and_excludes_other_prs(monkeypatch):

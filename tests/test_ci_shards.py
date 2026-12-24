@@ -405,7 +405,8 @@ def a_download(tmp_path, monkeypatch):
         folder = Path(cmd[cmd.index("--dir") + 1])
         for name, text in held.items():
             (folder / name).mkdir()
-            (folder / name / "test-durations.json").write_text(text)
+            if text is not None:
+                (folder / name / "test-durations.json").write_text(text)
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(ci_shards.subprocess, "run", download)
@@ -422,6 +423,27 @@ def test_update_merges_a_runs_measurements(a_download):
                     "e2e": {f"tests/e2e/test_{n}.py": 2.5 for n in range(16)}, "measured": "CI run 123"}
 
 
+def _uploaded(jobs):
+    """The durations artifacts ci.yml's shards upload on a full plan."""
+    steps = [(kind, step["with"]["name"]) for kind, job in (("unit", "tests"), ("e2e", "playwright-smoke"))
+             for step in jobs[job]["steps"]
+             if str((step.get("with") or {}).get("path")).endswith("/test-durations.json")]
+    return [name.replace("${{ matrix.shard }}", str(n)) for kind, name in steps
+            for n in ci_shards.plan_shards(prepush.full_plan("schedule"), kind)]
+
+
+def test_a_complete_set_is_what_the_workflow_uploads(monkeypatch):
+    assert ci_shards.durations_missing(_uploaded(_jobs())) == []
+    # Controls: an artifact renamed in the workflow alone, and a kind that uploads none.
+    text = CI.read_text(encoding="utf-8")
+    for old, new in (("test-durations-e2e-", "test-durations-browser-"), ("/test-durations.json\n", "/other.json\n")):
+        assert old in text
+        assert ci_shards.durations_missing(_uploaded(_jobs(text.replace(old, new))))
+    # One count: what a full plan runs is what a refresh asks for.
+    monkeypatch.setitem(ci_shards.MOST_SHARDS, "unit", 14)
+    assert ci_shards.durations_missing(_uploaded(_jobs())) == []
+
+
 @pytest.mark.parametrize(("spoil", "says"), [
     (dict.clear, "test-durations-e2e-1"),  # the queue had tested the commit: no shard ran
     (lambda held: held.pop("test-durations-unit-7"), "test-durations-unit-7"),  # expired: gh leaves it out and succeeds
@@ -430,9 +452,14 @@ def test_update_merges_a_runs_measurements(a_download):
     (lambda held: held.update({"test-durations-unit-7": '{"e2e": {"tests/e2e/test_1.py": 1}}'}), "test-durations-unit-7"),
     (lambda held: held.update({"test-durations-e2e-2": '{"e2e": {"tests/e2'}), "test-durations-e2e-2"),
     (lambda held: held.update({"test-durations-e2e-2": '["e2e"]'}), "test-durations-e2e-2"),
+    (lambda held: held.update({"test-durations-e2e-2": "{}"}), "test-durations-e2e-2"),
+    (lambda held: held.update({"test-durations-e2e-2": None}), "test-durations-e2e-2"),  # its folder, and no file in it
+    (lambda held: [held.pop(name) for name in list(held) if "e2e" in name], "test-durations-e2e-1"),
     # A pull request's shards: all there, for the files it selected.
     (lambda held: held.update({f"test-durations-unit-{n}": '{"unit": {"tests/test_1.py": 1}}' for n in range(1, 13)}),
      "1 of the 23 unit"),
+    (lambda held: held.update({f"test-durations-e2e-{n}": '{"e2e": {"tests/e2e/test_1.py": 1}}' for n in range(1, 9)}),
+     "1 of the 16 e2e"),
 ])
 def test_a_partial_download_changes_nothing(a_download, capsys, spoil, says):
     table, held = a_download
