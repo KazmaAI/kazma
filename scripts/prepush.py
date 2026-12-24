@@ -475,6 +475,7 @@ class Part:
         self.seconds = 0.0
         self.note = ""
         self.failures = ""
+        self.mark: dict | None = None  # the attempt under way (new_attempt)
         self.log = LOG_DIR / f"{name}.log"
 
 
@@ -1367,60 +1368,160 @@ def tested() -> dict[str, str]:
         return {"commit": "", "tree": ""}
 
 
-#: How long a part that failed is remembered: far past the life of an unpushed commit.
-FAILED_DAYS = 90
+#: How long a failure that was answered is kept, and the pass that answered it.
+ANSWERED_DAYS = 90
 
 
 def failed_folder() -> Path:
-    """The clone's own list of parts that have not passed, one file for each
-    tree, part and worktree. A worktree's marks go when it does, or when it
-    runs the part again at another commit; a push asks about this commit."""
+    """The clone's own records of parts: ``<tree>.<part>.<attempt>.<state>.json``.
+
+    Every run of a part is an attempt with files of its own, which nobody else
+    writes or changes: ``started``, then ``failed`` or ``passed``. A pass names
+    the records it found when it started, and answers those of them that held no
+    more than it ran (:func:`debts`). It removes none, so one that failed
+    meanwhile stands. A worktree's marks go when it does, or when it runs the
+    part again at another commit; a push asks about this commit."""
     return git_common_dir() / "kazma-prepush" / "failed"
 
 
-def failed_checks(tree: str, part: str = "") -> list[Path]:
-    """The records of *tree*, all or *part*'s. The name says both, so one that
-    cannot be read counts as well."""
-    try:
-        found = sorted(failed_folder().iterdir()) if tree else []
-    except FileNotFoundError:
+def record_names(tree: str) -> list[str]:
+    """The names of *tree*'s records. A folder read while a run ends may show
+    neither its start nor its end, so it is read until two readings agree."""
+
+    def names() -> list[str]:
+        try:
+            return sorted(name for name in os.listdir(failed_folder()) if name.startswith(f"{tree}."))
+        except FileNotFoundError:
+            return []
+
+    if not tree:
         return []
-    return [p for p in found if p.suffix == ".json" and p.name.startswith(f"{tree}.{part}." if part else f"{tree}.")]
+    seen = names()
+    for _ in range(50):
+        again = names()
+        if again == seen:
+            return seen
+        seen = again
+    raise RuntimeError("the records of failed parts keep changing; try again")
 
 
-def record_failed(name: str, mark: dict) -> None:
-    """Remember that part *name* has not passed on the mark's tree."""
+def read_record(name: str) -> dict | None:
+    """A record, or None for one that says nothing: half a file, or no file of ours."""
+    try:
+        record = json.loads((failed_folder() / name).read_text(encoding="utf-8"))
+        scope, seen = record["scope"], record.get("seen", [])
+        known = isinstance(seen, list) and (
+            scope is None or isinstance(scope, list) and all(isinstance(entry, str) for entry in scope))
+        return {**record, "scope": scope, "seen": seen} if known else None
+    except FileNotFoundError:
+        raise
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def covers(scope: list[str] | None, owed: list[str] | None) -> bool:
+    """Whether a run of *scope* ran all of *owed*. None is the whole Linux suite."""
+    return scope is None or (owed is not None and all(entry in scope or file_of(entry) in scope for entry in owed))
+
+
+def attempts(tree: str) -> dict[tuple[str, str], dict[str, str]]:
+    """The records of *tree* by part and attempt, each state with its file. What
+    was being written when its process died is a failure nobody can read; so is
+    a name of another shape."""
+    runs: dict[tuple[str, str], dict[str, str]] = {}
+    for name in record_names(tree):
+        _, part, attempt, state, *_ = [*name.split("."), "", "", ""]
+        if state == "passed" and name.endswith(".tmp"):
+            continue  # its start is still there
+        runs.setdefault((part, attempt), {})[state if state in ("started", "passed") else "failed"] = name
+    return runs
+
+
+def debts(tree: str) -> list[dict]:
+    """The attempts on *tree* that did not pass and that no later pass answers:
+    ``part``, ``file`` and ``record`` (None when it cannot be read, and then
+    nothing answers it)."""
+    for _ in range(50):
+        try:
+            runs, passes, owed = attempts(tree), [], []
+            for (part, _attempt), files in runs.items():
+                record = read_record(files["passed"]) if "passed" in files else None
+                if record:
+                    passes.append((part, record))
+                    continue
+                file = files.get("failed") or files.get("started") or files["passed"]
+                record = read_record(file)
+                if record is None and file != files.get("started") and "started" in files:
+                    record = read_record(files["started"])
+                owed.append({"part": part, "file": file, "record": record})
+            return [debt for debt in owed if not debt["record"] or not any(
+                part == debt["part"] and debt["file"] in run["seen"] and covers(run["scope"], debt["record"]["scope"])
+                for part, run in passes)]
+        except FileNotFoundError:
+            continue  # a run ended between the listing and the reading: what it left instead counts
+    raise RuntimeError("the records of failed parts keep changing; try again")
+
+
+def new_attempt(name: str, scope: list[str] | None) -> dict:
+    """A run of part *name* that starts now: what it tests, who runs it, and the
+    failures it finds, which are those its pass can answer."""
+    now, part = tested(), name.removeprefix("quick-")
+    seen = [debt["file"] for debt in debts(now["tree"]) if debt["part"] == part]
+    return {**now, "scope": scope, "part": part, "attempt": os.urandom(16).hex(), "seen": seen,
+            "where": REPO.as_posix(), "at": datetime.now().isoformat(timespec="seconds")}
+
+
+def write_record(mark: dict, state: str) -> None:
+    """Under a name nobody else has, and only whole: a process that dies while
+    writing leaves a ``.tmp``, which :func:`attempts` counts."""
     if not mark["tree"]:
         return
-    folder = failed_folder()
-    folder.mkdir(parents=True, exist_ok=True)
-    for old in folder.iterdir():
-        with contextlib.suppress(OSError):  # another worktree may be at the same one
-            if old.stat().st_mtime < time.time() - FAILED_DAYS * 86400:
-                old.unlink()
-    own = hashlib.sha256(f"{LOG_DIR}\0{name}".encode()).hexdigest()[:12]
-    path = folder / f"{mark['tree']}.{name.removeprefix('quick-')}.{own}.json"
-    temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps({**mark, "where": REPO.as_posix()}), encoding="utf-8")
+    prune_records()
+    path = failed_folder() / f"{mark['tree']}.{mark['part']}.{mark['attempt']}.{state}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".tmp")
+    temp.write_text(json.dumps({**mark, "state": state, "at": datetime.now().isoformat(timespec="seconds")}), encoding="utf-8")
     temp.replace(path)
 
 
-def forget_failed(name: str, mark: dict) -> None:
-    """Part *name* passed on the mark's tree: that answers every record of it
-    there, whichever worktree left it, that held no more than this run did."""
-    for path in failed_checks(mark["tree"], name):
-        try:
-            owed = read_mark(path)["scope"]
-        except FileNotFoundError:
-            continue
-        except (ValueError, KeyError):
-            owed = []
-        scope = mark["scope"]
-        if scope is None or (owed is not None and all(entry in scope or file_of(entry) in scope for entry in owed)):
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as exc:
-                print(f"[prepush] {name} passed, but its earlier failure is still on record ({exc}); run it again")
+def end_attempt(mark: dict, state: str) -> None:
+    """Say how the attempt ended, then drop its own start, which says no more.
+    A pass that found nothing to answer leaves nothing."""
+    if not mark["tree"]:
+        return
+    try:
+        write_record(mark, state)
+    except OSError as exc:
+        print(f"[prepush] {mark['part']} {state}, but that could not be recorded ({exc}); run it again")
+        return
+    own = failed_folder() / f"{mark['tree']}.{mark['part']}.{mark['attempt']}"
+    with contextlib.suppress(OSError):  # another process has it open: its end is what counts
+        own.with_name(own.name + ".started.json").unlink(missing_ok=True)
+        if state == "passed" and not mark["seen"]:
+            own.with_name(own.name + ".passed.json").unlink(missing_ok=True)
+
+
+def prune_records() -> None:
+    """Remove old attempts that a later pass answered, then old passes whose
+    failures are all gone. One that nothing answered stays, however old."""
+    try:
+        with os.scandir(failed_folder()) as entries:
+            old = {e.name for e in entries if e.stat().st_mtime < time.time() - ANSWERED_DAYS * 86400}
+        for tree in {name.split(".")[0] for name in old}:
+            owed = {(d["part"], d["file"]) for d in debts(tree)}
+            runs = attempts(tree)
+            left = {name for files in runs.values() if "passed" not in files for name in files.values()}
+            for (part, _attempt), files in sorted(runs.items(), key=lambda run: "passed" in run[1]):
+                if not old.issuperset(files.values()) or any((part, name) in owed for name in files.values()):
+                    continue
+                if "passed" in files and left.intersection((read_record(files["passed"]) or {"seen": left})["seen"]):
+                    continue
+                for state in ("started", "failed", "passed"):  # a start without its end would be a debt
+                    if state in files:
+                        (failed_folder() / files[state]).unlink(missing_ok=True)
+                left.difference_update(files.values())
+    except (OSError, RuntimeError):
+        return  # no folder yet, or another run is at it: the next one prunes
 
 
 def start_check(part: Part, scope: list[str] | None) -> None:
@@ -1438,35 +1539,28 @@ def start_check(part: Part, scope: list[str] | None) -> None:
             inventory = set(ci_shards.e2e_files() if part.name == "browser" else ci_shards.unit_files())
             if inventory.intersection(map(file_of, missing)):
                 raise ValueError(f"rerun the outstanding {part.name} check with its full scope")
-    mark = {**tested(), "scope": scope}
-    record_failed(part.name, mark)
+    part.mark = new_attempt(part.name, scope)
+    write_record(part.mark, "started")
     temp = marker.with_suffix(".tmp")
-    temp.write_text(json.dumps(mark), encoding="utf-8")
+    temp.write_text(json.dumps(part.mark), encoding="utf-8")
     temp.replace(marker)
     part.log.unlink(missing_ok=True)
     part.log.with_name(f"{part.name}-alone.log").unlink(missing_ok=True)
 
 
 def finish_check(part: Part, *, passed: bool) -> None:
-    """A pass ends the mark, and the clone's records of the part when the files
-    are still those it started on. A failure ends the report and is recorded
-    again: another worktree's pass may have answered it meanwhile. A quick run
-    has no mark, and only its failure counts."""
-    marker = LOG_DIR / f"{part.name}.pending.json"
-    now = tested()
-    mark = {**now, "scope": []}
-    if marker.exists():
-        with contextlib.suppress(ValueError):  # half a file: start_check refused it
-            mark = read_mark(marker)
-    same = mark["tree"] == now["tree"]
+    """Record how the attempt ended. A pass also ends the mark, a failure the
+    report. A pass on files that changed meanwhile is of neither tree, and
+    leaves the start on record. A part that was refused before it started has
+    no attempt, and what it was to answer stands."""
+    if part.mark and passed and tested()["tree"] != part.mark["tree"]:
+        print(f"[prepush] {part.name} passed, but the files changed meanwhile: that clears no commit")
+    elif part.mark:
+        end_attempt(part.mark, "passed" if passed else "failed")
     if passed:
-        if same:
-            forget_failed(part.name, mark)
-        marker.unlink(missing_ok=True)
+        (LOG_DIR / f"{part.name}.pending.json").unlink(missing_ok=True)
     else:
         (LOG_DIR / "report.json").unlink(missing_ok=True)
-        if same:
-            record_failed(part.name, mark)
 
 
 def previous_failures(*, scope: bool = True) -> set[str]:
@@ -1478,9 +1572,9 @@ def previous_failures(*, scope: bool = True) -> set[str]:
     pending = LOG_DIR / "tests.pending.json"
     if scope and pending.is_file():
         failed.update(read_mark(pending)["scope"])
-    for record in failed_checks(tested()["tree"], "tests") if scope else []:
-        with contextlib.suppress(FileNotFoundError, ValueError, KeyError):  # answered meanwhile, or half a file
-            failed.update(read_mark(record)["scope"])
+    for debt in debts(tested()["tree"]) if scope else []:
+        if debt["part"] == "tests" and debt["record"]:
+            failed.update(debt["record"]["scope"] or [])
     for log in (LOG_DIR / "tests.log", LOG_DIR / "linux.log"):
         if log.is_file():
             with log.open(encoding="utf-8", errors="replace") as stream:
@@ -1691,16 +1785,13 @@ def unanswered(commit: str) -> str:
     """The part that failed on *commit*'s files, in any worktree of the clone,
     and has not passed on them since, or ``""``. A report clears what it ran;
     the browser or Linux part another worktree ran is not in it."""
-    for path in failed_checks(git("rev-parse", "--verify", commit + "^{tree}").strip()):
-        try:
-            where = read_mark(path).get("where")
-        except FileNotFoundError:
-            continue  # it passed meanwhile
-        except ValueError:
-            where = ""
-        name = path.name.split(".")[1]
-        return (f"{name} failed or was interrupted on {commit[:9]} in {where or 'a worktree'}, or still runs there; "
-                f"it must pass on this commit, there or with the same scope here (--only {name})")
+    for debt in debts(git("rev-parse", "--verify", commit + "^{tree}").strip()):
+        name, record = debt["part"], debt["record"]
+        if not record:
+            return (f"{name} failed or was interrupted on {commit[:9]}, and its record cannot be read; run it again there "
+                    f"(--only {name}), then remove {failed_folder() / debt['file']}")
+        return (f"{name} failed or was interrupted on {commit[:9]} in {record.get('where') or 'a worktree'}, or still runs "
+                f"there; it must pass on this commit, there or with the same scope here (--only {name})")
     for folder, head in report_folders().items():
         for name in PARTS if head == commit else ():
             try:
@@ -2102,6 +2193,7 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
         begun = time.monotonic()
         try:
             if own:
+                part.mark = new_attempt(name, scopes.get(name, []))
                 part.log.unlink(missing_ok=True)
             else:
                 start_check(part, scopes.get(name, []))
