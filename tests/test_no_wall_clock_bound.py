@@ -13,8 +13,10 @@ What such an assert means has a measure of its own:
   moves; to wait for it for real, wait under a hang's limit and then read
   what happened.
 
-This reads every test (the browser tests have ``test_observation_order.py``)
-for an assert that holds elapsed wall-clock time under a bound. A lower bound
+This reads every test folder ``pyproject.toml`` gives pytest (the browser tests
+have ``test_observation_order.py``) for an assert that holds elapsed wall-clock
+time under a bound, whether the clock is read in the difference or both its
+readings were saved before (``ended - started``). A lower bound
 (``took >= 0.3``) is no race: a slow runner only makes it truer. One whose
 bound is the product's own rule, with room for a busy runner, says so on its
 line or the one above: ``# wall-clock: <why>``. The ones that stood when this was written are
@@ -26,16 +28,28 @@ from __future__ import annotations
 
 import ast
 import re
+import sys
+import tomllib
 from collections import Counter
 from pathlib import Path
+from typing import NamedTuple
 
-ROOT = Path(__file__).parent
-KNOWN = ROOT / "fixtures" / "existing_wall_clock_bounds.txt"
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+KNOWN = REPO / "tests" / "fixtures" / "existing_wall_clock_bounds.txt"
 _CLOCKS = {"time", "monotonic", "perf_counter", "time_ns", "monotonic_ns", "perf_counter_ns", "default_timer"}
-#: Something called and subtracted from, or subtracted: any clock, whatever its name.
-_READS_A_CLOCK = re.compile(r"\(\)[ )]*-|-[ (]*[\w.]+\(\)")
 _HOLDS_A_CLOCK = re.compile(r"^\s*(?:import|from) .*\btime(?:it)?\b|loop\w*(?:\(\))?\.time\(\)", re.MULTILINE)
+#: Calls whose answer is of the kind they were given: a time, or a reading.
+_SAME_KIND = {"abs", "round", "min", "max", "float", "int", "sum", "sorted", "median", "run"}
 _REASON = re.compile(r"#\s*wall-clock:\s*\S.{14,}")
+
+
+class _Names(NamedTuple):
+    """What a function's names hold: elapsed times, and a clock's readings."""
+
+    elapsed: set[str]
+    readings: set[str]
 
 
 class _Reader:
@@ -47,6 +61,8 @@ class _Reader:
         self.clocks: set[str] = set()
         #: A helper that returns elapsed time -> where in its answer (None: all of it).
         self.helpers: dict[str, set[int | None]] = {}
+        #: The same for a helper that returns what a clock said.
+        self.stamps: dict[str, set[int | None]] = {}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 self.modules |= {a.asname or a.name for a in node.names if a.name in ("time", "timeit")}
@@ -54,7 +70,7 @@ class _Reader:
                 self.clocks |= {a.asname or a.name for a in node.names if a.name in _CLOCKS}
         functions = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
         while True:  # a helper may return another's
-            before = {name: set(at) for name, at in self.helpers.items()}
+            before = [{name: set(at) for name, at in found.items()} for found in (self.helpers, self.stamps)]
             for function in functions:
                 names = self.names(function)
                 for node in ast.walk(function):
@@ -62,9 +78,10 @@ class _Reader:
                         parts = node.value.elts if isinstance(node.value, ast.Tuple) else [node.value]
                         whole = not isinstance(node.value, ast.Tuple)
                         for at, part in enumerate(parts):
-                            if self.elapsed(part, names):
-                                self.helpers.setdefault(function.name, set()).add(None if whole else at)
-            if before == self.helpers:
+                            for holds, found in ((self.elapsed, self.helpers), (self.reading, self.stamps)):
+                                if holds(part, names):
+                                    found.setdefault(function.name, set()).add(None if whole else at)
+            if before == [self.helpers, self.stamps]:
                 return
 
     def _clock(self, node: ast.AST) -> bool:
@@ -85,66 +102,77 @@ class _Reader:
         return all(isinstance(n, ast.Name) and n.id.isupper() or isinstance(n, ast.Attribute) and n.attr.isupper()
                    for n in named if id(n) not in modules)
 
-    def elapsed(self, node: ast.AST, names: set[str]) -> bool:
+    def reading(self, node: ast.AST, names: _Names) -> bool:
+        """Whether *node* is what a clock said, now or when it was saved."""
+        if isinstance(node, (ast.Await, ast.Subscript)):
+            return self.reading(node.value, names)
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            return ast.unparse(node) in names.readings
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", getattr(node.func, "attr", ""))
+            return (self._clock(node) or None in self.stamps.get(name, ())
+                    or name in _SAME_KIND and any(self.reading(arg, names) for arg in node.args))
+        return False
+
+    def elapsed(self, node: ast.AST, names: _Names) -> bool:
         """Whether *node* is a length of time that was measured."""
-        if isinstance(node, ast.Await):
+        if isinstance(node, (ast.Await, ast.Subscript)):
             return self.elapsed(node.value, names)
-        if isinstance(node, ast.Name):
-            return node.id in names
-        if isinstance(node, ast.Subscript):
-            return self.elapsed(node.value, names)
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            return ast.unparse(node) in names.elapsed
         if isinstance(node, ast.BinOp):
-            if isinstance(node.op, ast.Sub) and any(self._clock(n) for side in (node.left, node.right)
-                                                    for n in ast.walk(side)):
-                # A length taken off an elapsed time leaves one: ``clock() - start - 0.01``.
-                return not self._fixed(node.right) or self.elapsed(node.left, names)
+            if isinstance(node.op, ast.Sub):
+                if any(self._clock(n) for side in (node.left, node.right) for n in ast.walk(side)):
+                    # A length taken off an elapsed time leaves one: ``clock() - start - 0.01``.
+                    return not self._fixed(node.right) or self.elapsed(node.left, names)
+                if self.reading(node.left, names) and self.reading(node.right, names):
+                    return True
             return self.elapsed(node.left, names) or self.elapsed(node.right, names)
         if isinstance(node, ast.Call):
             name = getattr(node.func, "id", getattr(node.func, "attr", ""))
-            if None in self.helpers.get(name, ()):
-                return True
-            if name in ("abs", "round", "min", "max", "float", "int", "sum", "sorted", "median", "run"):
-                return any(self.elapsed(arg, names) for arg in node.args)
+            return (None in self.helpers.get(name, ())
+                    or name in _SAME_KIND and any(self.elapsed(arg, names) for arg in node.args))
         return False
 
-    def names(self, function: ast.AST) -> set[str]:
-        """The names of *function* that hold elapsed time."""
-        found: set[str] = set()
+    def names(self, function: ast.AST) -> _Names:
+        """The names of *function* that hold elapsed time or a clock's reading."""
+        found = _Names(set(), set())
         while True:
-            before = len(found)
+            before = len(found.elapsed), len(found.readings)
             for node in ast.walk(function):
                 if isinstance(node, ast.Assign):
                     for target in node.targets:
                         self._bind(target, node.value, found)
-                elif isinstance(node, ast.NamedExpr):
+                elif isinstance(node, (ast.NamedExpr, ast.AnnAssign)) and node.value is not None:
                     self._bind(node.target, node.value, found)
                 elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
-                        and node.func.attr == "append" and node.args and self.elapsed(node.args[0], found) \
-                        and isinstance(node.func.value, ast.Name):
-                    found.add(node.func.value.id)
-            if len(found) == before:
+                        and node.func.attr == "append" and node.args:
+                    self._bind(node.func.value, node.args[0], found)
+            if before == (len(found.elapsed), len(found.readings)):
                 return found
 
-    def _bind(self, target: ast.AST, value: ast.AST, found: set[str]) -> None:
-        if isinstance(target, ast.Subscript):
-            target = target.value  # took["turn"] = ...
-        if isinstance(target, ast.Name) and self.elapsed(value, found):
-            found.add(target.id)
-        if not isinstance(target, ast.Tuple):
-            return
-        value = value.value if isinstance(value, ast.Await) else value
-        calls = [n for n in ast.walk(value) if isinstance(n, ast.Call)]
-        places = {at for call in calls for at in self.helpers.get(getattr(call.func, "id", ""), ())}
-        for at, part in enumerate(target.elts):
-            given = value.elts[at] if isinstance(value, ast.Tuple) and at < len(value.elts) else None
-            if isinstance(part, ast.Name) and (at in places or given is not None and self.elapsed(given, found)):
-                found.add(part.id)
+    def _bind(self, target: ast.AST, value: ast.AST, found: _Names) -> None:
+        for holds, helpers, kind in ((self.elapsed, self.helpers, found.elapsed),
+                                     (self.reading, self.stamps, found.readings)):
+            into = target.value if isinstance(target, ast.Subscript) else target  # took["turn"] = ...
+            if isinstance(into, (ast.Name, ast.Attribute)) and holds(value, found):
+                kind.add(ast.unparse(into))
+            if not isinstance(into, ast.Tuple):
+                continue
+            given = value.value if isinstance(value, ast.Await) else value
+            calls = [n for n in ast.walk(given) if isinstance(n, ast.Call)]
+            places = {at for call in calls for at in helpers.get(getattr(call.func, "id", ""), ())}
+            for at, part in enumerate(into.elts):
+                own = given.elts[at] if isinstance(given, ast.Tuple) and at < len(given.elts) else None
+                if isinstance(part, (ast.Name, ast.Attribute)) and (
+                        at in places or own is not None and holds(own, found)):
+                    kind.add(ast.unparse(part))
 
 
 def wall_clock_bounds(source: str) -> list[tuple[int, str]]:
     """``(line, comparison)`` of every assert in *source* that holds elapsed
     wall-clock time under a bound and does not say why on its line."""
-    if not (_HOLDS_A_CLOCK.search(source) and _READS_A_CLOCK.search(source)):
+    if not _HOLDS_A_CLOCK.search(source):
         return []
     tree = ast.parse(source)
     reader = _Reader(tree)
@@ -167,13 +195,23 @@ def wall_clock_bounds(source: str) -> list[tuple[int, str]]:
     return [found[at] for at in sorted(found)]
 
 
+def _files() -> list[Path]:
+    """Every Python file of the folders pytest collects from (``testpaths``)."""
+    settings = tomllib.loads((REPO / "pyproject.toml").read_text("utf8"))
+    found: set[Path] = set()
+    for entry in settings["tool"]["pytest"]["ini_options"]["testpaths"]:
+        files = set((REPO / entry).rglob("*.py"))
+        assert files, f"pyproject.toml's testpaths names {entry}, which holds no Python file"
+        found |= files
+    return sorted(path for path in found if not path.is_relative_to(REPO / "tests" / "e2e"))
+
+
 def _inventory() -> tuple[Counter[str], dict[str, int]]:
+    """Each bound by its file (in ``tests`` without the folder) and its text."""
     counted: Counter[str] = Counter()
     where: dict[str, int] = {}
-    for path in sorted(ROOT.rglob("*.py")):
-        rel = path.relative_to(ROOT).as_posix()
-        if rel.startswith("e2e/"):
-            continue
+    for path in _files():
+        rel = path.relative_to(REPO).as_posix().removeprefix("tests/")
         for line, text in wall_clock_bounds(path.read_text("utf8")):
             counted[f"{rel} {text}"] += 1
             where[f"{rel} {text}"] = line
@@ -230,6 +268,75 @@ def test_planted(born):
     assert worst < 1.0
 ''')
     assert [line for line, _text in found] == [17, 18, 20, 22, 24, 25, 28, 29, 30, 31, 36]
+
+
+def test_control_every_folder_pytest_collects_from_is_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], "REPO", tmp_path)
+    slow = "import time\ndef test_x(start):\n    assert time.monotonic() - start < 2\n"
+    for name in ("tests/test_a.py", "pkg/pkg_tests/deep/test_a.py", "new/tests/test_b.py", "tests/e2e/test_c.py",
+                 "pkg/shipped.py"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(slow, "utf8")
+    folders = '[tool.pytest.ini_options]\ntestpaths = ["pkg/pkg_tests", %s "tests"]\n'
+    (tmp_path / "pyproject.toml").write_text(folders % "", "utf8")
+    bound = "time.monotonic() - start < 2"
+    assert set(_inventory()[0]) == {f"test_a.py {bound}", f"pkg/pkg_tests/deep/test_a.py {bound}"}
+    # A folder added to pyproject.toml is read with nothing changed here.
+    (tmp_path / "pyproject.toml").write_text(folders % '"new/tests",', "utf8")
+    assert f"new/tests/test_b.py {bound}" in _inventory()[0]
+    # One that is not there is said, never read as clean.
+    (tmp_path / "pyproject.toml").write_text(folders % '"gone/tests",', "utf8")
+    with pytest.raises(AssertionError, match="gone/tests"):
+        _inventory()
+
+
+def test_control_two_saved_readings_are_an_elapsed_time():
+    found = wall_clock_bounds('''
+import time
+
+def _now():
+    return time.monotonic()
+
+def _run(call):
+    start = time.monotonic()
+    call()
+    return start, time.monotonic()
+
+def test_planted(probe):
+    start = time.monotonic()
+    end: float = time.monotonic()
+    assert end - start < 5
+    assert 5 > (end - start) * 1000
+    took = end - start
+    assert took < 5
+    began, ended = _run(len)
+    assert ended - began < 5
+    at = {}
+    at["asked"] = _now()
+    at["answered"] = _now()
+    assert at["answered"] - at["asked"] < 5
+    marks = [0.0]
+    marks.append(time.monotonic())
+    assert max(marks) - min(marks) < 5
+    probe.asked, probe.answered = time.monotonic(), time.monotonic()
+    assert probe.answered - start < 5
+    async def answer():
+        nonlocal end
+        end = time.monotonic()
+''')
+    assert [line for line, _text in found] == [15, 16, 18, 20, 24, 27, 29]
+    # No race: a lower bound, an order of moments, a moment less a number of the test's own.
+    assert wall_clock_bounds('''
+import time
+
+def test_fine(row):
+    start = time.monotonic()
+    end = time.monotonic()
+    assert end - start >= 0.3
+    assert start <= end
+    assert row["count"] - 1 < 5
+    assert end - start < 9  # wall-clock: the product gives up after 0.5 s
+''') == []
 
 
 def test_what_is_no_race_is_not_found():
