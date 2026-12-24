@@ -599,45 +599,55 @@ def tests_timeout(entries: list[str], processes: int) -> float:
     return max(TESTS_TIMEOUT, 3 * expected_seconds(entries, processes, parts=False))
 
 
-#: CI seconds of the files the pace is measured on: about a minute on a busy PC.
-PACE_SECONDS = 12.0
+#: What has to have finished before the pace is said, in CI's seconds: enough
+#: not to be start-up, and a part of the run, or its short files speak for it.
+PACE_SECONDS, PACE_SHARE, PACE_FILES = 12.0, 0.05, 3
+#: Seconds between two looks at what has finished.
+PACE_LOOK = 5.0
 
 
-def pace_files(entries: Iterable[str], seconds: dict[str, float]) -> list[str]:
-    """Whole files of the run whose CI seconds are known, short but not all start-up."""
-    chosen, total = [], 0.0
-    for name in sorted(whole_files(entries), key=lambda n: (abs(seconds.get(n, 0.0) - 3.0), n)):
-        if total >= PACE_SECONDS or not 1.0 <= seconds.get(name, 0.0) <= 6.0:
-            break
-        chosen.append(name)
-        total += seconds[name]
-    return chosen
+def finished_seconds(folder: Path) -> dict[str, float]:
+    """What each file the run has finished took, from the results its own
+    processes write as their tests end (``fast_test.py --results-dir``)."""
+    import fast_test_results
+
+    took: dict[str, float] = {}
+    for path in sorted(folder.glob("*.jsonl")):
+        results = fast_test_results.read_results(path)
+        if results and results.collected:
+            took.update({name: results.seconds.get(name, 0.0) for name in results.collected if results.finished(name)})
+    return took
 
 
-def say_pace(part: Part, entries: list[str], processes: int) -> float:
-    """How many times CI's time this machine takes now, measured beside the
-    run's own first minute on a few of its files, and the minutes that makes.
-    CI's table alone said 3 minutes for a run that took 17 among other work."""
+def pace_of(entries: Iterable[str], took: dict[str, float], seconds: dict[str, float]) -> float:
+    """How many times CI's time the finished files took here; 0 while they are
+    too few to say. Only whole files count: CI's table is per file."""
+    known = {name for name in whole_files(entries) if seconds.get(name)}
+    done = known.intersection(took)
+    measured = sum(seconds[name] for name in done)
+    if len(done) < PACE_FILES or measured < max(PACE_SECONDS, PACE_SHARE * sum(seconds[name] for name in known)):
+        return 0.0
+    return sum(took[name] for name in done) / measured
+
+
+def say_pace(part: Part, entries: list[str], processes: int, folder: Path, ended: threading.Event) -> float:
+    """How many times CI's time this machine takes now, and the minutes that
+    makes, said once: when enough of the run itself has finished, or never.
+    CI's table alone said 3 minutes for a run that took 17 among other work.
+    It starts nothing. Until 2026-12-24 a second pytest measured the pace,
+    beside the run and on the same files, and what failed there was lost."""
     import ci_shards
 
     seconds = ci_shards.load_table("unit")
-    files = pace_files(entries, seconds)
-    if not files:
-        return 0.0
-    log = part.log.with_name(f"{part.name}-pace.log")
-    report = log.with_suffix(".xml")
-    for path in (log, report):
-        path.unlink(missing_ok=True)
-    run_logged([sys.executable, "-P", str(REPO / "scripts/wt_pytest.py"), *files, "-q", "--timeout=300",
-                f"--junitxml={report}", *ci_shards.JUNIT_OPTIONS], log, timeout=900)
-    took = ci_shards.durations_of(report) if report.is_file() else {}
-    known = sum(seconds[name] for name in files if name in took)
-    if not known:
-        return 0.0
-    pace = sum(took[name] for name in files if name in took) / known
-    print(f"[prepush] {part.name}: this machine takes {pace:.1f} times CI's time now, so about "
-          f"{max(1, round(pace * expected_seconds(entries, processes) / 60))} minutes in all", flush=True)
-    return pace
+    started = time.monotonic()
+    while not ended.wait(PACE_LOOK):
+        pace = pace_of(entries, finished_seconds(folder), seconds)
+        if pace:
+            whole = max(pace * expected_seconds(entries, processes), time.monotonic() - started)
+            print(f"[prepush] {part.name}: this machine takes {pace:.1f} times CI's time now, so about "
+                  f"{max(1, round(whole / 60))} minutes in all", flush=True)
+            return pace
+    return 0.0
 
 
 def run_tests(part: Part, files: list[str], processes: int, near: Iterable[str] = (), quiet: Quiet | None = None) -> None:
@@ -647,14 +657,19 @@ def run_tests(part: Part, files: list[str], processes: int, near: Iterable[str] 
     process's own hold, to the schedule's."""
     quiet = quiet or whole_machine()
     named = write_list(f"{part.name}.txt", files)
-    pace = threading.Thread(target=say_pace, args=(part, files, processes), daemon=True)
-    pace.start()
-    code, output = run_logged([sys.executable, "-P", str(REPO / "scripts" / "fast_test.py"), "--files-from", str(named),
-                               "--chunks", str(processes), "--files-per-process", "40",
-                               "--cores", str(quiet.host if quiet.held else 0),
-                               "--durations-json", str(LOG_DIR / f"{part.name}-durations.json")], part.log,
-                              timeout=tests_timeout(files, processes) * quiet.host_factor())
-    pace.join()
+    ended = threading.Event()
+    with tempfile.TemporaryDirectory(prefix=f"{part.name}-results-", dir=LOG_DIR, ignore_cleanup_errors=True) as results:
+        pace = threading.Thread(target=say_pace, args=(part, files, processes, Path(results), ended), daemon=True)
+        pace.start()
+        try:
+            code, output = run_logged([sys.executable, "-P", str(REPO / "scripts" / "fast_test.py"),
+                                       "--files-from", str(named), "--chunks", str(processes), "--files-per-process", "40",
+                                       "--cores", str(quiet.host if quiet.held else 0), "--results-dir", results,
+                                       "--durations-json", str(LOG_DIR / f"{part.name}-durations.json")], part.log,
+                                      timeout=tests_timeout(files, processes) * quiet.host_factor())
+        finally:
+            ended.set()
+            pace.join()
     judge(part, code, output, near, lambda ids: run_logged(
         [sys.executable, "-P", str(REPO / "scripts/wt_pytest.py"), *ids, *ALONE], part.log.with_name(f"{part.name}-alone.log")))
 
@@ -1843,7 +1858,7 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     if "tests" in parts:
         print(f"[prepush] tests: {len(whole_files(tests))} whole files and {len(tests) - len(whole_files(tests))} rule checks of "
               f"{len(parts_of)} more, {expected_seconds(tests, count['tests']) / 60:.0f} minutes on CI's machines at {count['tests']} "
-              "at a time; this one's pace follows", flush=True)
+              "at a time; this one's pace is said once enough of them have run", flush=True)
     if "browser" in parts and not every_browser:
         print(f"[prepush] browser: {len(browser)} near the change (--all-browsers for every file)", flush=True)
     if "linux" in parts:

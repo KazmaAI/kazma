@@ -1474,6 +1474,20 @@ def test_a_tests_own_limit_is_the_one_named(tmp_path, monkeypatch) -> None:
     assert suite._describe({**r, "ran": 0.2})["reason"] == "died"
 
 
+def test_the_results_can_be_read_while_the_run_goes_on(tmp_path, monkeypatch, capsys) -> None:
+    """scripts/prepush.py takes this machine's pace from them."""
+    runner = _runner()
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_a_fails"])
+    kept = tmp_path / "kept"
+    monkeypatch.setattr(runner.sys, "argv", ["fast_test.py", "--chunks", "2", "--results-dir", str(kept)])
+    assert runner.main() == 1
+    read = [runner.fast_test_results.read_results(path) for path in kept.iterdir()]
+    assert sorted(name for each in read for name in each.seconds) == ["test_a_done.py", "test_a_fails.py"]
+    # Control: not asked for, none is left anywhere it was.
+    monkeypatch.setattr(runner.sys, "argv", ["fast_test.py", "--chunks", "2"])
+    assert runner.main() == 1 and len(list(kept.iterdir())) == 2
+
+
 def test_a_line_cut_off_by_the_end_is_left_out(tmp_path) -> None:
     results = _runner().fast_test_results
     path = tmp_path / "results.jsonl"

@@ -730,6 +730,11 @@ def last_file_reached(log: str) -> str | None:
 #: never measured, so nothing ever planned for it (test_document_failure_matrix).
 DURATIONS: dict[str, float] | None = None
 
+#: Where each process's results are written when ``--results-dir`` is given
+#: (``main`` sets it), to be read while the run goes on: scripts/prepush.py
+#: takes this machine's pace from them. Otherwise nobody outside sees them.
+RESULTS_DIR: Path | None = None
+
 #: Seconds one test may take (pytest-timeout's; a test's own mark wins). Its
 #: thread method ends the whole process, the only way to stop a hung test on
 #: every platform.
@@ -751,7 +756,7 @@ def pytest_args(files: list[Path], folder: Path, limit: int) -> list[str]:
 def run_chunk(idx: int, files: list[Path], timeout: float) -> dict:
     """One pytest process over *files*: how it ended, and what it finished."""
     with tempfile.TemporaryDirectory(prefix="kazma-results-", ignore_cleanup_errors=True) as folder:
-        written = Path(folder) / "results.jsonl"
+        written = (RESULTS_DIR or Path(folder)) / f"{Path(folder).name}.jsonl"
         code, log = run_pytest([*pytest_args(files, Path(folder), PER_TEST_LIMIT),
                                 f"{fast_test_results.OPTION}={written}"], timeout)
         ended = time.time()
@@ -1627,13 +1632,15 @@ def main() -> int:
                          "test's pytest id (tests/test_a.py::test_b, tests/test_a.py::TestC::test_d)")
     ap.add_argument("--durations-json", type=Path, default=None, metavar="FILE",
                     help=f"write the seconds each test file took to FILE (and {RECOVERIES_NAME} beside it)")
+    ap.add_argument("--results-dir", type=Path, default=None, metavar="FOLDER",
+                    help="write each process's results to FOLDER as its tests end, and leave them there")
     ap.add_argument("--list", action="store_true", help="print the test files of the run, and run nothing")
     args = ap.parse_args()
     if args.shard and args.files_from:
         ap.error("--shard and --files-from are two answers to one question")
     if args.files_per_process < 0:
         ap.error("--files-per-process must be 0 (one process per chunk) or more")
-    global BACKGROUND, THREADS_PER_PROCESS, BUDGET_FACTOR, DURATIONS, CHOSEN
+    global BACKGROUND, THREADS_PER_PROCESS, BUDGET_FACTOR, DURATIONS, CHOSEN, RESULTS_DIR
     CHOSEN = {}
     if args.files_from:
         files, CHOSEN = named_in(args.files_from)
@@ -1651,6 +1658,9 @@ def main() -> int:
         print("[fast-test] no test files")
         return 2
     DURATIONS = {} if args.durations_json else None
+    RESULTS_DIR = ci_shards.contained(args.results_dir) if args.results_dir else None
+    if RESULTS_DIR:
+        RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     BACKGROUND = not args.foreground
     cpus = os.cpu_count() or 4
     if args.cores is not None:
