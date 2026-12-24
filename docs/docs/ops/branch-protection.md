@@ -203,6 +203,12 @@ issue in line with GitHub's runs (`python scripts/ci_delivery.py report`):
 - A run that GitHub could not start (`startup_failure`) failed, although its jobs
   stay queued. The issue names them, or the run when it lists none, with "the run
   never started". A newer run of the same jobs answers it.
+- `JOBS` in `scripts/ci_delivery.py` says which jobs a full run of the commit has,
+  every shard by name. The issue closes only when each of them passed. When a
+  finished run does not list them all and nothing newer tells of the missing ones,
+  nothing is written and the run's summary names them.
+- What passed in a run counts in its current attempt only. What failed in an
+  earlier attempt stands until a newer result answers it.
 - The issue is open while a job did not pass in its newest run, and names those
   jobs. It closes when every job of the plan has passed on that commit. That
   means every shard of a matrix, as a finished run lists them. A run still

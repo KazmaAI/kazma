@@ -171,6 +171,8 @@ def test_red_main_reconciles_one_bot_issue_and_ignores_stale_runs(tmp_path, monk
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     monkeypatch.setenv("GITHUB_REPOSITORY", "test/repo")
     head, old = "a" * 40, "b" * 40
+    monkeypatch.setenv("GITHUB_SHA", head)
+    monkeypatch.setattr(ci_delivery, "JOBS", {"Tests": [], "Lint": []})
     runs = {sha: {"id": number, "event": "push", "head_branch": "main", "head_sha": sha, "status": "completed",
                   "name": "CI", "conclusion": "failure", "run_attempt": 1, "run_started_at": "2026-12-13T09:00:00Z",
                   "html_url": f"https://example.test/run/{number}",
