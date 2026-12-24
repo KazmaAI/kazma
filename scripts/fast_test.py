@@ -638,6 +638,23 @@ def _start(cmd: list[str], env: dict[str, str]) -> tuple[subprocess.Popen, _Tree
 
 
 
+class OutOfTime(int):
+    """The code of a run that this runner stopped waiting for: 124, as an
+    ``int``, and beside it what only the runner knows, noted as it happened. A
+    test may end its process with 124 too, and that is a plain number.
+
+    ``alive``: the pytest process was still running, so what ended it was the
+    runner. If not, it had ended by itself, and something it had started held
+    its output open past the time."""
+
+    alive: bool
+
+    def __new__(cls, *, alive: bool = True) -> OutOfTime:
+        code = super().__new__(cls, 124)
+        code.alive = alive
+        return code
+
+
 def remove_ended_run_folders() -> int:
     """Remove the run folders of runners that have ended; the count.
 
@@ -706,12 +723,13 @@ def run_pytest(args: list[str], timeout: float | None) -> tuple[int, str]:
                 out, err = proc.communicate(timeout=timeout)
                 return proc.returncode, (out or "") + (err or "")
             except subprocess.TimeoutExpired:
+                stopped = OutOfTime(alive=proc.poll() is None)
                 tree.kill()
                 try:
                     out, err = proc.communicate(timeout=_DRAIN_S)
                 except subprocess.TimeoutExpired:
                     out, err = "", ""
-                return 124, (out or "") + (err or "") + "\nRUNNER: chunk timed out"
+                return stopped, (out or "") + (err or "") + "\nRUNNER: chunk timed out"
         finally:
             tree.close()
 
@@ -1168,6 +1186,13 @@ PASSED_ALONE = "passed only alone"
 FAILED_ALONE = "failed again alone"
 UNRESOLVED = "unresolved"
 
+# What ended a process (test-recoveries.json, "ended_by"). Its budget is the
+# whole process's: whatever test it met was interrupted, not judged. The
+# per-test limit is that test's own.
+BY_RUNNER = "the runner, for the process's budget"
+BY_LIMIT = "the per-test limit"
+BY_ITSELF = "itself"
+
 
 def _file_named(name: str | None, files: list[Path]) -> Path | None:
     """The one of *files* that *name* names: by its whole path, or by the end
@@ -1260,7 +1285,12 @@ class Suite:
     3. The last phase before the teardown of the test under way had been
        reported: its call, or a setup that skipped or failed, which no call
        follows. So its teardown was under way (``Results.in_teardown``), and
-       takes down what had been set up, call or no call. The test is
+       takes down what had been set up, call or no call. What ended the
+       process decides (``death["ended_by"]``). When it was the runner, for the
+       process's own budget, any test could have been under way: it was
+       interrupted, and the first rule holds, for its teardown as well. When
+       the process ended by itself (a crash, ``os._exit``, ``pytest.exit``, a
+       signal from elsewhere) or by the test's own time limit, the test is
        UNRESOLVED and the run is not green, whatever a later run of it shows
        (:meth:`_left_open`).
        pytest tells what the finalizers of a teardown found when all of them
@@ -1376,7 +1406,7 @@ class Suite:
             self._settle(r, r["files"])
             return
         death = self._describe(r)
-        opened = bool(r.get("results")) and r["results"].in_teardown and self._left_open(r, death)
+        opened = bool(death.get("in_teardown")) and death["ended_by"] != BY_RUNNER and self._left_open(r, death)
         self._show(r, death)
         if job.alone:
             self._died_alone(job, r, death, opened=opened)
@@ -1500,7 +1530,7 @@ class Suite:
         over = code == 1 and not r["counts"] and (
             (test is not None and limit is not None and ran >= limit - 1) if results
             else "+ Timeout +" in (r["log"] or ""))
-        if code == 124:
+        if isinstance(code, OutOfTime):
             reason, detail = TIMED_OUT, f"out of its {r.get('budget', 0):.0f} s"
         elif over:
             reason, detail = OVER_LIMIT, f"a test ran longer than its {limit:g} s, which ended the whole process"
@@ -1515,13 +1545,17 @@ class Suite:
         reached = (results.last_file if results else last_file_reached(r["log"] or "")) or None
         found = _file_named(results.busy_with() if results else reached if over else None, r["files"])
         file = name_of(found) if found else None
-        if results and results.in_teardown:
+        in_teardown = bool(results) and results.in_teardown
+        if in_teardown:
             detail += ", in the test's teardown"
         death = {"name": test or file or _label(r), "reason": reason, "detail": detail,
                  "file": file, "test": test, "cause": file if test else None, "last_file": reached,
                  "process": _label(r), "exit_code": code,
+                 "ended_by": BY_RUNNER if getattr(code, "alive", False) else BY_LIMIT if over else BY_ITSELF,
                  "seconds": round(r.get("seconds", 0.0), 1), "files": len(r["files"]), "kept": 0, "run_again": [],
                  "alone": {}}
+        if in_teardown:
+            death["in_teardown"] = True
         if over:
             death["limit_seconds"] = limit
         if test:
@@ -1681,7 +1715,8 @@ class Suite:
                 continue
             before = self._seen_to_fail(file, but=r["failed"])
             item = {"name": test, "file": name_of(file), "test": test, "reason": reason, "process": death["process"],
-                    "after": _reason(death), **shown, **({"failed": before} if before else {})}
+                    "after": _reason(death), **shown, **({"failed": before} if before else {}),
+                    **({"detail": INTERRUPTED} if death.get("in_teardown") else {})}
             self.recoveries.append(item)
             if reason == UNRESOLVED:
                 self.failed.append(test)
@@ -1730,6 +1765,8 @@ class Suite:
             if not opened:  # by this very end: then nothing ran the test again
                 self._open[death["test"]].update(retry=FAILED_ALONE, runs=job.attempt + 1, seconds=death["seconds"])
             self.recoveries.append(death)
+        elif death["test"] and all(death["test"] != before["test"] for before in job.answers):
+            self.recoveries.append(death)  # its first end: it did not fail *again*
         else:
             self.recoveries.append({**death, "file": name_of(file), "name": death["test"] or name_of(file),
                                     "reason": FAILED_ALONE, "after": _reason(death), "runs": job.attempt + 1})
@@ -1835,6 +1872,10 @@ _CLEARS_NOTHING = {
 }
 
 
+#: The note on a test that was in its teardown when the runner ended the process.
+INTERRUPTED = "the runner ended the process in the test's teardown, for the process's budget and not for the test"
+
+
 def _what_ran_again(item: dict) -> str:
     if item["reason"] in _AFTER_A_RETRY:
         when = "again" if "exit_code" in item else "before"
@@ -1842,7 +1883,8 @@ def _what_ran_again(item: dict) -> str:
         if "retry" in item:
             said, retry = _AFTER_A_RETRY[_LEFT_OPEN], f"{_CLEARS_NOTHING[item['retry']]}; "
         run = f"run {item['runs']}; " if item.get("retry", "") is not None else ""
-        return f"{item['name']} {said} ({retry}{run}{when}: {item['after']}, in {item['process']})"
+        note = f"; {item['detail']}" if item.get("detail") == INTERRUPTED else ""
+        return f"{item['name']} {said} ({retry}{run}{when}: {item['after']}, in {item['process']}{note})"
     text = f"{item['process']} {_reason(item)} (exit={item['exit_code']}, {item['seconds']:.0f} s): {item['detail']}"
     if item["test"]:
         text += f"; running {item['test']} for {item['test_seconds']:.0f} s"

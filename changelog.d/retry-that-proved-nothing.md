@@ -13,6 +13,9 @@
   failed just before was lost and the run was green. A teardown that had found
   nothing looks the same and is red too. The test still runs again, and the
   report says how it came out, or that no later run came to it.
+- A process the runner itself ends, because the whole process is out of its time,
+  judges no test it met, in its teardown either: the test runs again and has to
+  pass whole. `test-recoveries.json` says what ended each process (`ended_by`).
 - The totals keep each phase that failed in any attempt. A test whose call
   failed first and whose teardown failed on the retry counts as both. One whose
   call passed and whose teardown failed is 1 passed and 1 error, as pytest says,

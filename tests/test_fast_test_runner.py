@@ -585,11 +585,11 @@ def test_a_long_file_recovered_alone_is_not_called_a_hang(monkeypatch, capsys, o
         if len(files) == 1:
             budgets.append(timeout)
             # a healthy file that needs 300 s
-            code, log = (0, '1 passed in 300.0s') if timeout >= 300 else (124, 'timed out')
+            code, log = (0, '1 passed in 300.0s') if timeout >= 300 else (runner.OutOfTime(), 'timed out')
         return dict(idx=idx, code=code, counts=runner._parse_summary(log), failed=[], log=log, files=files)
 
     monkeypatch.setattr(runner, 'run_chunk', chunk)
-    monkeypatch.setattr(runner, 'run_pytest', lambda args, timeout: budgets.append(timeout) or (124, ''))
+    monkeypatch.setattr(runner, 'run_pytest', lambda args, timeout: budgets.append(timeout) or (runner.OutOfTime(), ''))
     assert runner.main() == (1 if old_limit else 0)
     assert ('POISON' in capsys.readouterr().out) is old_limit
     assert budgets and set(budgets) == {180.0 if old_limit else runner._MIN_CHUNK_TIMEOUT}
@@ -629,7 +629,7 @@ def _drive_main(runner, monkeypatch, code_for) -> list[int]:
 
 def test_a_timed_out_chunk_is_split_into_parallel_pieces(monkeypatch, capsys) -> None:
     runner = _runner()
-    sizes = _drive_main(runner, monkeypatch, lambda n: 124 if n > 2 else 0)
+    sizes = _drive_main(runner, monkeypatch, lambda n: runner.OutOfTime() if n > 2 else 0)
 
     def serial(*a, **kw):
         raise AssertionError("a timed-out chunk fell back to one process per file")
@@ -692,9 +692,10 @@ def test_recovered_terminal_tallies_are_counted_once(monkeypatch, capsys, exit_c
 
     def chunk(idx, files, timeout):
         count = len(files)
+        ended = runner.OutOfTime() if exit_code == 124 else exit_code
         log = f'{count} passed, {count} skipped, {count} deselected in 0.1s'
         printed.append(count)
-        return dict(idx=idx, code=exit_code if count > 2 else 0,
+        return dict(idx=idx, code=ended if count > 2 else 0,
             counts=runner._parse_summary(log), failed=[], log=log, files=files)
     monkeypatch.setattr(runner, 'run_chunk', chunk)
     assert runner.main() == 0
@@ -708,7 +709,7 @@ def test_recovery_never_erases_an_observed_failure_from_a_timed_out_chunk(monkey
     def chunk(idx, files, timeout):
         failing = len(files) > 2 and idx == 0
         log = f'{len(files)} passed' + (', 1 failed' if failing else '') + ' in 0.1s'
-        return dict(idx=idx, code=124 if failing else 0, counts=runner._parse_summary(log),
+        return dict(idx=idx, code=runner.OutOfTime() if failing else 0, counts=runner._parse_summary(log),
             failed=['tests/test_fake_0.py::observed_failure'] if failing else [], log=log, files=files)
     monkeypatch.setattr(runner, 'run_chunk', chunk)
     assert runner.main() == 1
@@ -729,7 +730,7 @@ def test_nested_recovery_keeps_observed_failures_before_a_clean_retry(monkeypatc
         nested = idx == 0 and len(files) == wanted and not observed
         if nested:
             observed.append(True)
-        code = (124 if phase == 'split-piece' else -11) if initial or nested else 0
+        code = (runner.OutOfTime() if phase == 'split-piece' else -11) if initial or nested else 0
         log = failure if nested else (f'{len(files)} passed in 0.1s' if not initial else '')
         return dict(idx=idx, files=files, code=code, log=log, counts=runner._parse_summary(log),
                     failed=['tests/test_fake_0.py::nested_failure'] if nested else [])
@@ -1667,8 +1668,8 @@ def test_a_test_whose_teardown_always_ends_the_process_has_one_verdict(tmp_path,
 
 
 @pytest.mark.parametrize(("code", "ran", "after"), [
-    (124, 5.0, "timed out"), (1, 121.0, "exceeded the per-test limit of 120 s"), (-11, 5.0, "died"), (143, 5.0, "died")])
-def test_a_teardown_ended_from_outside_is_unresolved_too(code, ran, after) -> None:
+    (1, 121.0, "exceeded the per-test limit of 120 s"), (-11, 5.0, "died"), (143, 5.0, "died")])
+def test_a_teardown_ended_by_its_own_limit_or_by_a_signal_is_unresolved_too(code, ran, after) -> None:
     runner, files = _runner(), _fake_files(3)
     test = f"{runner.name_of(files[1])}::test_x"
 
@@ -1684,6 +1685,96 @@ def test_a_teardown_ended_from_outside_is_unresolved_too(code, ran, after) -> No
     # Control: the same end in the test's call is behind us once the call is seen to pass.
     suite = _after(runner, files, lambda idx, part: _stand_in(runner, idx, part, code=code, done=[], running=test, ran=ran))
     assert not suite.failed and "passed only alone" in {item["reason"] for item in suite.recoveries}
+
+
+def _runner_ends_the_first_at(monkeypatch, runner, reached: Path) -> list[int]:
+    """The first process runs out of its budget the moment *reached* exists,
+    however slow the machine; the runner then ends it as it always does."""
+    communicate, asked = subprocess.Popen.communicate, []
+
+    def wait(proc, input=None, timeout=None):
+        if timeout == runner._DRAIN_S:
+            return communicate(proc, input, timeout)
+        asked.append(proc.pid)
+        if len(asked) > 1:
+            return communicate(proc, input)
+        while not reached.exists():
+            assert proc.poll() is None, "it ended before it came there"
+            time.sleep(0.05)
+        raise subprocess.TimeoutExpired(proc.args, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", wait)
+    return asked
+
+
+@pytest.mark.parametrize(("again", "reason", "totals"), [
+    ("pass", "passed only alone", "3 passed"),
+    ("assert False, 'in teardown'", "failed again alone", "1 error, 3 passed"),
+    ("os._exit(139)", "unresolved", "1 failed, 2 passed"),
+])
+def test_a_test_the_runner_interrupted_in_its_teardown_is_asked_again(tmp_path, monkeypatch, capsys, again, reason, totals) -> None:
+    """A chunk ran out of its 1,768 s while a healthy test was in its
+    teardown, and that made the run red (2026-12-24). Any test could have
+    been there. It has to pass whole when it runs again."""
+    runner = _runner()
+    monkeypatch.setitem(_STREAM_FILES, "test_ends", (
+        "@pytest.fixture\ndef after():\n    yield\n    if _ran('teardown') == 1:\n        time.sleep(600)\n    if _ran('later') == 1:\n"
+        f"        {again}\ndef test_x(after): pass\n"))
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_ends"])
+    _runner_ends_the_first_at(monkeypatch, runner, tmp_path / "pieces" / "teardown")
+    code, out = runner.main(), capsys.readouterr().out
+    rows = _recoveries(tmp_path)
+    row, death = rows[0], next(each for each in rows if each["reason"] == "timed out")
+    assert (row["name"], row["reason"]) == ("test_ends.py::test_x", reason) and f"s: {totals}; NOT CLEAN" in out, out
+    assert (code == 0) is (reason == "passed only alone") and code in (0, 1)
+    assert (death["ended_by"], death["in_teardown"], death["exit_code"]) == (runner.BY_RUNNER, True, 124)
+    if reason == "unresolved":  # its second end was its own
+        assert "lost its process in its teardown" in out and row["process"] == "test_ends.py alone"
+    else:
+        said = f"in chunk 00; the runner ended the process in the test's teardown, for the process's budget and not for the test)"
+        assert "retry" not in row and said in runner.recovery_line(row) and said in out
+
+
+def test_a_process_that_ends_itself_with_the_runners_code_is_not_the_runners(tmp_path, monkeypatch, capsys) -> None:
+    """124 is what the runner gives a run it stopped, and any test may exit with it."""
+    runner = _runner()
+    monkeypatch.setitem(_STREAM_FILES, "test_ends", _DIES_ONCE.replace("137", "124") + "def test_x(dies): pass\n")
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_ends"])
+    code, out = runner.main(), capsys.readouterr().out
+    row, death = _recoveries(tmp_path)
+    assert code == 1 and (row["reason"], row["retry"]) == ("unresolved", "passed only alone"), out
+    assert (death["reason"], death["ended_by"], death["exit_code"]) == ("died", "itself", 124)
+
+
+@pytest.mark.parametrize(("code", "alive"), [(None, True), (3221225477, False)], ids=["still running", "ended by itself"])
+def test_the_runner_notes_whether_the_process_was_still_running_when_it_ended_it(monkeypatch, code, alive) -> None:
+    """A crash whose child holds the output open runs out of time as well."""
+    runner, waits, killed = _runner(), [], []
+
+    class Proc(_FakeProc):
+        args = ["pytest"]
+
+        def poll(self):
+            return code
+
+        def communicate(self, timeout=None):
+            waits.append(timeout)
+            if len(waits) == 1:
+                raise subprocess.TimeoutExpired(self.args, timeout)
+            return "", ""
+
+    class Tree(_FakeTree):
+        def kill(self) -> None:
+            killed.append(True)
+
+    monkeypatch.setattr(runner, "_start", lambda cmd, env: (Proc(), Tree()))
+    ended, _ = runner.run_pytest(["x"], 5.0)
+    assert ended == 124 and isinstance(ended, runner.OutOfTime) and ended.alive is alive and killed
+    r = _stand_in(runner, 0, _fake_files(1), done=[], running="tests/test_fake_00.py::test_x")
+    r["results"].in_teardown, r["code"] = True, ended
+    suite = runner.Suite(1, None, None)
+    death = suite._describe(r)
+    assert (death["reason"], death["ended_by"]) == ("timed out", runner.BY_RUNNER if alive else runner.BY_ITSELF)
 
 
 def _ends_in_turn(*ends: tuple[int, str, list[str], bool]):
@@ -1718,11 +1809,10 @@ _FIRST = (-11, "test_a", [], False)
 
 @pytest.mark.parametrize(("ends", "after", "process"), [
     ([_FIRST, (1, "test_b", ["test_a"], True)], "exceeded the per-test limit of 120 s", "alone"),
-    ([_FIRST, (124, "test_b", ["test_a"], True)], "timed out", "alone"),
     ([_FIRST, _FIRST, (-11, "test_b", ["test_a"], True)], "died", "alone, again"),
     # The file ran once more, and ended in a test before this one.
     ([_FIRST, (-11, "test_b", ["test_a"], True), _FIRST], "died", "alone"),
-], ids=["over its limit", "out of time", "died the second time", "not reached again"])
+], ids=["over its limit", "died the second time", "not reached again"])
 def test_a_teardown_that_ended_the_last_run_of_its_test_was_not_run_again(ends, after, process) -> None:
     """It was said to have "failed again" in the very run in which it ended first."""
     runner, suite, name = _ends_in_turn(*ends)
@@ -1735,7 +1825,16 @@ def test_a_teardown_that_ended_the_last_run_of_its_test_was_not_run_again(ends, 
                                                       and item["name"] == row["name"] and "after" in item]
 
 
-@pytest.mark.parametrize("code", [1, 124, -11])
+def test_a_teardown_the_runner_interrupted_in_the_last_run_did_not_fail_again() -> None:
+    """The file is one nobody can run in its time; the test is not said to have failed twice."""
+    runner, suite, name = _ends_in_turn(_FIRST, (124, "test_b", ["test_a"], True))
+    assert len(suite.poison) == 1 and "hang" in suite.poison[0]
+    assert not [item for item in suite.recoveries if item["name"] == f"{name}::test_b" and "after" in item]
+    death = suite.recoveries[-1]
+    assert (death["reason"], death["test"], death["ended_by"]) == ("timed out", f"{name}::test_b", runner.BY_RUNNER)
+
+
+@pytest.mark.parametrize("code", [1, -11])
 def test_control_a_teardown_that_ended_two_runs_did_fail_again(code) -> None:
     end = (code, "test_b", ["test_a"], True)
     runner, suite, name = _ends_in_turn(*[end] * (3 if code == -11 else 2))
@@ -1926,7 +2025,7 @@ def test_a_failure_whose_teardown_hangs_is_counted_once(tmp_path, monkeypatch, c
         lines += [{"failed": test, "outcome": "failed", "error": "E   seen once"}] if first else []
         written = next(a for a in args if a.startswith(runner.fast_test_results.OPTION)).partition("=")[2]
         Path(written).write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="ascii")
-        return (124, "RUNNER: chunk timed out") if first else (1, "")
+        return (runner.OutOfTime(), "RUNNER: chunk timed out") if first else (1, "")
 
     monkeypatch.setattr(runner, "run_pytest", run)
     code, out = runner.main(), capsys.readouterr().out
@@ -2103,7 +2202,8 @@ def test_the_runner_is_read_where_there_is_no_pytest(monkeypatch) -> None:
 def _stand_in(runner, idx, files, *, code=0, done=None, running=None, ran=0.0):
     """What ``run_chunk`` returns for a process that finished *done* of
     *files* (all of them unless told), each with its one test ``test_x``, and
-    was in the test *running*."""
+    was in the test *running*. 124 stands for the runner's own end of it."""
+    code = runner.OutOfTime() if code == 124 else code
     names = [runner.name_of(f) for f in files]
     done = names if done is None else done
     results = runner.fast_test_results.Results(collected=dict.fromkeys(names, 1))
@@ -2145,7 +2245,7 @@ def test_a_process_that_hangs_after_its_last_test_is_run_apart_until_the_file_is
     runner, files = _runner(), _fake_files(8)
     hangs = files[5]
     runner.run_chunk = lambda idx, part, timeout: _stand_in(runner, idx, part, code=124 if hangs in part else 0)
-    runner.run_pytest = lambda args, timeout: (124, "tests/test_fake_05.py::test_x PASSED\n")
+    runner.run_pytest = lambda args, timeout: (runner.OutOfTime(), "tests/test_fake_05.py::test_x PASSED\n")
     suite = runner.Suite(4, None, None)
     suite.carry_out([[files]])
     assert len(suite.poison) == 1 and "test_fake_05.py (hang; last test line: " in suite.poison[0]
