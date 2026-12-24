@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+from itertools import permutations
 from pathlib import Path
 
 import pytest
@@ -623,7 +624,9 @@ def test_report_only_accepts_known_read_endpoints_as_a_single_operand(monkeypatc
             delivery.api(invalid)
     assert not calls
     for path in ("pulls/317", "pulls/317/commits?per_page=100&page=1",
-                 "actions/runs/123/jobs?per_page=100&page=2",  "actions/runs/123/attempts/1",
+                 "actions/runs/123/jobs?per_page=100&page=2", "actions/runs/123/jobs?filter=all&per_page=100&page=1",
+                 f"actions/workflows/ci.yml/runs?head_sha={SHA}&per_page=100&page=1", "git/ref/heads/main",
+                 "issues?state=all&creator=github-actions%5Bbot%5D&per_page=100&page=1", "actions/runs/123/attempts/1",
                  "actions/runs/123/attempts/2/jobs?per_page=100&page=1", "actions/runs/123/artifacts?per_page=100&page=1",
                  "actions/artifacts/5/zip", "check-runs/6/annotations?per_page=100",
                  "actions/workflows/ci.yml/runs?branch=codex%2Fci-gates&event=pull_request&per_page=100",
@@ -686,70 +689,191 @@ def test_review_requires_current_complete_job_evidence(monkeypatch, capsys, chan
 
 # ── the issue that says whether main is failing (red-main.yml) ───────────
 
+# The answer is made of GitHub's runs alone. First from their lists, as GitHub
+# gives them: a job's name, how it ended, its first and last minute, its attempt.
+
+
+def ended(name, conclusion, start, end=None, attempt=1, steps=None):
+    return dict(name=name, conclusion=conclusion, run_attempt=attempt, html_url=f"https://x.test/{name}/{start}",
+                started_at=f"2026-12-24T{1 + start // 60:02}:{start % 60:02}:00Z",
+                completed_at=f"2026-12-24T{1 + (end or start) // 60:02}:{(end or start) % 60:02}:00Z",
+                steps=[{"name": "Run tests", "conclusion": conclusion}] if steps is None else steps)
+
+
+def ci_run(*rows, status="completed"):
+    return {"id": 1, "status": status, "jobs": list(rows)}
+
+
+PG, SHARD4, SCAN = "Postgres, armed, stores", "Tests, shard 4", "Security Scan"
+
+
+def passes_on(name, start, attempt=1):
+    """A summary that is red because of a job it reads."""
+    return ended(name, "failure", start, attempt=attempt, steps=[{"name": GATE, "conclusion": "failure"}])
+
+
+def deep_left_out(at, scan="success", attempt=1):
+    """A push whose commit the queue had tested, as GitHub lists it: a matrix left out is one job."""
+    return [ended(SCAN, scan, at, at + 2, attempt), ended("Tests, shard ${{ matrix.shard }}", "skipped", at, attempt=attempt),
+            ended("Postgres, ${{ matrix.lock }}, ${{ matrix.lane }}", "skipped", at, attempt=attempt),
+            ended("Tests", "success", at + 3, attempt=attempt)]
+
+
+def everything(at, minutes=10, **ends):
+    return [ended(name, ends.get(key, "success"), at, at + minutes) for key, name in
+            (("scan", SCAN), ("shard", SHARD4), ("pg", PG))] + [ended("Tests", "success", at + minutes)]
+
+
+SCENARIOS = {
+    # Codex R11: a shard failed at 21, passed in a run whose first job started at 10 and the shard at 35;
+    # then the failure that ended at 31 was told.
+    "a late intermediate failure": ([
+        ci_run(ended("Lint (Ruff)", "success", 10, 11), ended(SHARD4, "failure", 12, 21), passes_on("Tests", 21)),
+        ci_run(ended("Lint (Ruff)", "success", 10, 11), ended(SHARD4, "success", 35, 45), ended("Tests", "success", 45)),
+        ci_run(ended("Lint (Ruff)", "success", 22, 23), ended(SHARD4, "failure", 25, 31), passes_on("Tests", 31))],
+        "green", []),
+    # Gemini R11.1: a fix through the queue; the push that left the deep jobs out failed early; that job ran again.
+    "an early job red on the push after a queue fix": ([
+        ci_run(*everything(10, pg="failure")), ci_run(*everything(25)), ci_run(*deep_left_out(36, scan="failure"))],
+        "red", [SCAN]),
+    "that early job ran again and passed": ([
+        ci_run(*everything(10, pg="failure")), ci_run(*everything(25)),
+        ci_run(*deep_left_out(36, scan="failure"), ended(SCAN, "success", 45, 46, attempt=2),
+               *[{**row, "run_attempt": 2} for row in deep_left_out(36)[1:]])], "green", []),
+    # Gemini R11.2: run B started at 18 and failed at 48; run C started at 30 and had passed at 42.
+    "side by side, the earlier one ended last": ([
+        ci_run(ended(SCAN, "success", 18, 20), ended(PG, "failure", 18, 48), passes_on("Tests (Postgres backend)", 48)),
+        ci_run(ended(SCAN, "success", 30, 32), ended(PG, "success", 30, 42), ended("Tests (Postgres backend)", "success", 42))],
+        "green", []),
+    "side by side, the later one failed": ([
+        ci_run(ended(PG, "success", 18, 48)), ci_run(ended(PG, "failure", 30, 42))], "red", [PG]),
+    # The verdict's 7.1: queue green, nightly red, a push that left the deep jobs out, then everything again.
+    "a push that repeated nothing": ([
+        ci_run(*everything(0)), ci_run(*everything(20, pg="failure")), ci_run(*deep_left_out(50))], "red", [PG]),
+    "and then a full run": ([
+        ci_run(*everything(0)), ci_run(*everything(20, pg="failure")), ci_run(*deep_left_out(50), *[
+            {**row, "run_attempt": 2} for row in everything(60)])], "green", []),
+    "a rerun of only the failed job": ([
+        ci_run(*everything(10, pg="failure"), *[{**row, "run_attempt": 2} for row in everything(10) if row["name"] != PG],
+               ended(PG, "success", 40, 50, attempt=2))], "green", []),
+    # Nothing has shown the deep jobs yet.
+    "only a push that left the deep jobs out": ([ci_run(*deep_left_out(10))], "untested", []),
+    "no run": ([], "untested", []),
+    "a run under way": ([ci_run(ended(SCAN, "success", 10), ended(PG, None, 12), status="in_progress")], "untested", []),
+    "a run under way that already failed": ([ci_run(ended(SCAN, "failure", 10), ended(PG, None, 12), status="in_progress")],
+                                            "red", [SCAN]),
+    "a rerun under way leaves the result before it": ([ci_run(*everything(10)), ci_run(
+        ended(PG, None, 40), status="in_progress")], "green", []),
+    # An end that is not a pass is not one, whatever it is called.
+    **{f"newest end {end}": ([ci_run(*everything(10)), ci_run(ended(PG, end, 40))], "red", [PG])
+       for end in ("timed_out", "cancelled", "startup_failure", "neutral", "a new word")},
+    "cancelled before it had a runner": ([ci_run(*everything(10)), ci_run(ended(PG, "cancelled", 40, steps=[]))], "green", []),
+    "two in the same second": ([ci_run(*everything(10, pg="failure")), ci_run(*everything(10))], "red", [PG]),
+    # A summary's own failure counts, and a summary that read nothing does not answer it.
+    "a summary that failed by itself": ([
+        ci_run(*everything(10)[:-1], ended("Tests", "failure", 20, steps=[{"name": "Set up job", "conclusion": "failure"}])),
+        ci_run(*deep_left_out(50))], "red", ["Tests"]),
+}
+
+
+@pytest.mark.parametrize("what", SCENARIOS)
+def test_a_job_is_as_its_newest_execution_ended(what):
+    runs, state, red = SCENARIOS[what]
+    for order in permutations(runs):  # nothing depends on which run is told or listed first
+        found, failed, waiting = delivery.standing(list(order))
+        assert (found, [job["name"] for job in failed]) == (state, red), waiting
+
+
+def test_what_a_commit_needs_is_what_its_finished_runs_list(published):
+    """Names as ci.yml has them, for the plan that runs everything and the one that leaves the deep jobs out."""
+    graph = jobs()
+    deep = {graph[key]["name"] for key in graph if plan_selector(str(graph[key].get("if")))}
+    left_out = [ended(graph[key]["name"], conclusion, 10) for key, conclusion in trace(
+        graph, "push", json.dumps({**json.loads(published("push")), "jobs": dict.fromkeys(
+            ci_shards.deep_jobs(prepush.full_plan("contract")), False)}), gate=delivery.blockers).items()]
+    state, red, waiting = delivery.standing([ci_run(*left_out)])
+    assert state == "untested" and not red and set(waiting) >= deep and len(deep) > 20
+    # Each of them has to have passed: one that has no result yet keeps the answer open.
+    full = [ended(graph[key]["name"].replace("${{ matrix.shard }}", "1").replace("${{ matrix.lock }}, ${{ matrix.lane }}", "a, b"),
+                  "success", 20) for key in graph]
+    assert delivery.standing([ci_run(*left_out), ci_run(*full)])[0] == "green"
+    for row in full:
+        rest = [other for other in full if other is not row]
+        expected = "green" if row["name"] in {done["name"] for done in left_out if done["conclusion"] == "success"
+                                              and done["name"] not in delivery.DERIVED} else "untested"
+        if row["name"] != "Select affected tests":  # the push's own plan ran and read no job left out
+            assert delivery.standing([ci_run(*left_out), ci_run(*rest)])[0] == expected, row["name"]
+
+
+# ── the same, through GitHub's lists and to the issue ────────────────────
+
 
 class Main:
-    """The commit at the head of main, its runs and its issue."""
+    """main, its commits' runs as GitHub lists them, and the issue."""
 
     def __init__(self, path, published):
-        self.path, self.published, self.issue, self.runs = path, published, None, {}
-        self.queue = answers()  # what GitHub says of the queue's runs of this commit
+        self.path, self.published, self.issue = path, published, None
+        self.head, self.runs, self.asked, self.broken = SHA, {}, [], None
 
     def github(self, cmd, input=None, timeout=0, cwd=None):
         path = cmd[-1].removeprefix("repos/{owner}/{repo}/")
+        self.asked.append((cmd[3], path))
+        if self.broken and self.broken in path:
+            raise delivery.subprocess.CalledProcessError(1, "gh")
         if cmd[3] != "GET":
             assert (cmd[3], path) == (("PATCH", "issues/1") if self.issue else ("POST", "issues"))
             self.issue = {"number": 1, "title": delivery.ISSUE, "user": {"login": delivery.BOT}, "state": "open",
-                          "updated_at": "2026-12-24T09:59:00Z", "html_url": "issue", **(self.issue or {}),
-                          **json.loads(input)}
+                          **(self.issue or {}), **json.loads(input)}
             return "{}"
         if path == "git/ref/heads/main":
-            return json.dumps({"object": {"sha": SHA}})
+            return json.dumps({"object": {"sha": self.head}})
         if path.startswith("issues?"):
             return json.dumps([self.issue] if self.issue else [])
-        if path.startswith("actions/workflows/"):
-            assert path == f"actions/workflows/ci.yml/runs?head_sha={SHA}&event=merge_group&per_page=100"
-            return json.dumps(self.queue(path))
-        rows = self.runs[path.split("/jobs")[0]]
-        if rows is None:
-            raise delivery.subprocess.CalledProcessError(1, "gh")
-        return json.dumps({"total_count": len(rows), "jobs": rows})
+        page = int(path.rpartition("=")[2])
+        if path.startswith("actions/workflows/ci.yml/runs?head_sha="):
+            key, rows = "workflow_runs", [run["listed"] for run in self.runs.values() if run["listed"]["head_sha"] in path]
+        else:
+            key, rows = "jobs", self.runs[int(path.split("/")[2])]["jobs"]
+            assert "?filter=all&" in path  # every attempt, not the newest alone
+        return json.dumps({"total_count": len(rows), key: rows[(page - 1) * 100:page * 100]})
 
-    def ran(self, event, at, *failed, number=1, attempt="1", queue=False, keeps=()):
-        """The jobs of one run of ci.yml as its own graph and plan give them:
-        started at minute *at*, ended ten minutes later. *keeps* is an earlier
-        attempt whose jobs that passed were not run again."""
-        with pytest.MonkeyPatch.context() as patch:
-            if queue:
-                patch.setattr(delivery, "queue_evidence", lambda *_: ({"id": 9, "attempt": 1}, ""))
-            selection = self.published(event, attempt=attempt)
-        graph = jobs()
-        ended = trace(graph, event, selection, gate=delivery.blockers, ends=dict.fromkeys(failed, "failure"))
-        kept = {row["name"]: row for row in keeps if row["conclusion"] == "success"}
-        rows = [kept.get(graph[key]["name"]) or dict(
-                    id=n, name=graph[key]["name"], conclusion=conclusion,
-                    started_at=f"2026-12-24T01:{at:02}:00Z", completed_at=f"2026-12-24T01:{at + 10:02}:00Z")
-                for n, (key, conclusion) in enumerate(ended.items(), 1)]
-        self.runs[f"actions/runs/{number}/attempts/{attempt}"] = rows
-        green = all(row["conclusion"] in ("success", "skipped") for row in rows)
-        return dict(id=number, event=event, run_attempt=int(attempt), head_sha=SHA, html_url=f"https://x.test/{number}",
-                    conclusion="success" if green else "failure", updated_at="2026-12-24T09:00:00Z")
+    def ran(self, event, at, *failed, number=1, attempt=1, left_out=False, sha=SHA, keeps=False):
+        """A run of ci.yml as its own graph and plan give it, each job started
+        at minute *at*. *keeps*: the attempt ran only what had failed."""
+        graph, selection = jobs(), self.published(event, attempt=str(attempt))
+        if left_out:
+            plan = json.loads(selection)
+            selection = json.dumps({**plan, "jobs": dict.fromkeys(plan["jobs"], False)})
+        results = trace(graph, event, selection, gate=delivery.blockers, ends=dict.fromkeys(failed, "failure"))
+        before = {row["name"]: row for row in self.runs[number]["jobs"]} if keeps else {}
+        rows = [ended(graph[key]["name"], conclusion, at, at + 9, attempt, steps=[
+                    {"name": GATE if graph[key]["name"] in delivery.DERIVED else "Run", "conclusion": conclusion}])
+                for key, conclusion in results.items()]
+        rows = [{**before[row["name"]], "run_attempt": attempt}
+                if before.get(row["name"], {}).get("conclusion") == "success" else row for row in rows]
+        own = {"full_name": "KazmaAI/kazma"}
+        run = self.runs.setdefault(number, {"jobs": []})
+        run["jobs"] += [{**row, "id": number * 1000 + len(run["jobs"]) + n} for n, row in enumerate(rows)]
+        run["listed"] = dict(id=number, event=event, head_sha=sha, path=delivery.WORKFLOW, status="completed",
+                             head_branch="gh-readonly-queue/main/pr-1" if event == "merge_group" else "main",
+                             repository=own, head_repository=own)
+        return {"id": number, "head_sha": sha}
 
     def told(self, run):
-        """The notification of *run* arrives. The issue's state after it."""
+        """red-main.yml is started because *run* ended. The issue's state after it."""
         self.path.write_text(json.dumps({"workflow_run": run}), encoding="utf-8")
         with pytest.MonkeyPatch.context() as patch:
             patch.setenv("GITHUB_EVENT_PATH", str(self.path))
             patch.setenv("GITHUB_REPOSITORY", "KazmaAI/kazma")
+            patch.setenv("GITHUB_STEP_SUMMARY", str(self.path.with_name("told.md")))
             patch.setattr(delivery, "api", ASK)
             patch.setattr(delivery.subprocess, "check_output", self.github)
-            assert delivery.report() == 0
+            patch.setattr(sys, "argv", ["ci_delivery.py", "report"])
+            self.code = delivery.main()
         return self.issue and self.issue["state"]
 
-
-    def queued(self, at, *failed, **changes):
-        """The merge queue ran everything on this commit, run 9, and GitHub lists it so."""
-        run = self.ran("merge_group", at, *failed, number=9)
-        self.queue = answers(queue_run(id=9, conclusion=run["conclusion"]) | changes)
+    def named(self):
+        return [line[3:].split("](")[0] for line in self.issue["body"].splitlines() if line.startswith("- [")]
 
 
 @pytest.fixture
@@ -757,127 +881,140 @@ def on_main(tmp_path, published):
     return Main(tmp_path / "finished.json", published)
 
 
-def test_a_push_that_repeats_no_deep_job_does_not_close_the_issue(on_main):
-    """Queue green, nightly red, the push reusing the queue's result, a full rerun green."""
-    on_main.queued(0)
+POSTGRES = "Postgres, ${{ matrix.lock }}, ${{ matrix.lane }}"
+
+
+def test_queue_green_then_nightly_red_then_a_push_that_repeats_nothing(on_main):
+    on_main.ran("merge_group", 0, number=9)
     assert on_main.told(on_main.ran("schedule", 10, "postgres")) == "open"
-    said = on_main.issue["body"]
-    reused = on_main.ran("push", 30, number=2, queue=True)
-    assert reused["conclusion"] == "success"  # what closed it: a green, newer notification
-    assert on_main.told(reused) == "open" and on_main.issue["body"] == said
-    assert on_main.told(on_main.ran("push", 40, number=2, attempt="2")) == "closed"
-    assert "Postgres" in on_main.issue["body"] and "https://x.test/2" in on_main.issue["body"]
+    assert on_main.named() == [POSTGRES] and f"https://x.test/{POSTGRES}/10" in on_main.issue["body"]
+    push = on_main.ran("push", 30, number=2, left_out=True)
+    assert on_main.told(push) == "open" and on_main.named() == [POSTGRES]
+    assert on_main.told(on_main.ran("push", 40, number=2, attempt=2)) == "closed"
 
 
 def test_a_fix_that_came_through_the_queue_closes_it(on_main):
-    """The push repeats no deep job, and the queue ran them all on this very commit after the failure."""
-    assert on_main.told(on_main.ran("schedule", 10, "postgres")) == "open"
-    on_main.queued(21)
-    push = on_main.ran("push", 40, number=2, queue=True)
-    assert on_main.told(push) == "closed"
-    assert "actions/runs/9)" in on_main.issue["body"].splitlines()[1]  # the run that shows it is the one named
-    # A failure after the queue's tests is newer than they are, however often the push is told.
-    assert on_main.told(on_main.ran("schedule", 45, "postgres", number=3)) == "open"
-    assert on_main.told(push) == "open"
+    fixed = "b" * 40
+    on_main.told(on_main.ran("schedule", 10, "postgres"))
+    on_main.ran("merge_group", 21, number=9, sha=fixed)
+    on_main.head = fixed
+    assert on_main.told(on_main.ran("push", 40, number=2, left_out=True, sha=fixed)) == "closed"
+    assert on_main.told(on_main.ran("schedule", 50, "postgres", number=3, sha=fixed)) == "open"
 
 
 @pytest.mark.parametrize("change", [
-    {"head_sha": "b" * 40}, {"repository": {"full_name": "someone/kazma"}}, {"event": "pull_request"},
-    {"head_repository": {"full_name": "someone/kazma"}}, {"path": ".github/workflows/other.yml"},
-    {"conclusion": "failure"}, {"status": "in_progress", "conclusion": None}])
-def test_only_the_queues_own_run_of_this_commit_counts(on_main, change):
+    {"head_sha": "c" * 40}, {"event": "pull_request"}, {"path": ".github/workflows/other.yml"},
+    {"repository": {"full_name": "someone/kazma"}}, {"head_repository": {"full_name": "someone/kazma"}},
+    {"status": "in_progress"}, {"event": "push", "head_branch": "claude/fix"}, {"event": "workflow_dispatch"}])
+def test_a_run_that_is_not_the_queues_own_run_of_this_commit_does_not_count(on_main, change):
     on_main.told(on_main.ran("schedule", 10, "postgres"))
-    on_main.queued(30, **change)
-    push = on_main.ran("push", 45, number=2, queue=True)
-    assert on_main.told(push) == "open"
-    on_main.queued(30)
-    good = on_main.queue
-    for doubt in (answers(), answers(queue_run(id=9), queue_run(id=10)), _raises(OSError("no gh")), lambda path: {}):
-        on_main.queue = doubt
-        assert on_main.told(push) == "open"
-    on_main.queue = good  # control: the same run, as it should be
+    on_main.ran("merge_group", 30, number=9)
+    on_main.runs[9]["listed"] |= change
+    if change == {"status": "in_progress"}:
+        for row in on_main.runs[9]["jobs"]:
+            row["conclusion"] = None
+    push = on_main.ran("push", 45, number=2, left_out=True)
+    assert on_main.told(push) == "open" and on_main.named() == [POSTGRES]
+    del on_main.runs[9]
+    on_main.ran("merge_group", 30, number=9)  # control: the same run, as it should be
     assert on_main.told(push) == "closed"
 
 
-def test_a_queue_run_whose_jobs_cannot_be_read_or_were_not_all_run_leaves_it_open(on_main):
-    on_main.told(on_main.ran("schedule", 10, "postgres"))
-    on_main.queued(30)
-    push = on_main.ran("push", 45, number=2, queue=True)
-    rows = on_main.runs["actions/runs/9/attempts/1"]
-    on_main.runs["actions/runs/9/attempts/1"] = [{**rows[0], "conclusion": "skipped"}, *rows[1:]]
-    assert on_main.told(push) == "open"
-    on_main.runs["actions/runs/9/attempts/1"] = None
-    assert on_main.told(push) == "open"
-
-
-def test_even_a_failure_outside_the_deep_jobs_waits_for_a_run_that_ran_them(on_main):
-    on_main.queued(0)
-    on_main.told(on_main.ran("push", 10, "security", queue=True))
-    assert on_main.told(on_main.ran("push", 30, number=2, queue=True)) == "open"
-    assert on_main.told(on_main.ran("schedule", 45, number=3)) == "closed"
-
-
-def test_an_ordinary_full_push_run_that_passes_closes_it_whatever_its_jobs_are_called(on_main):
+def test_an_ordinary_push_and_a_rerun_of_the_failed_jobs_close_it(on_main):
     assert on_main.told(on_main.ran("push", 10)) is None  # nothing to close, and none is made
-    red = on_main.ran("push", 10, "tests", number=2)
-    assert on_main.told(red) == "open"
-    green = on_main.ran("push", 30, number=3)
-    for row in on_main.runs["actions/runs/3/attempts/1"]:
-        row["name"] = row["name"].replace("Tests, shard", "Tests, part")  # the shards were renumbered
-    assert on_main.told(green) == "closed"
-    # The failure's own notification, delivered again; one of another job, never
-    # told, that also ended before the green run began; and then a new failure.
-    assert on_main.told(red) == "closed"
-    assert on_main.told(on_main.ran("schedule", 10, "postgres", number=5)) == "closed"
-    assert on_main.told(on_main.ran("schedule", 45, "tests", number=4)) == "open"
-
-
-@pytest.mark.parametrize("started,state", [(5, "open"), (20, "open"), (21, "closed")])
-def test_when_its_tests_ran_decides_and_not_when_the_notification_came(on_main, started, state):
-    # The nightly's jobs ended at minute 20. A run whose tests began before that shows nothing newer.
-    on_main.told(on_main.ran("schedule", 10, "postgres"))
-    assert on_main.told({**on_main.ran("push", started, number=2), "updated_at": "2026-12-24T23:00:00Z"}) == state
-
-
-def test_a_rerun_of_only_the_failed_jobs_closes_it_and_no_other_failure(on_main):
-    red = on_main.ran("schedule", 10, "postgres")
-    first = on_main.runs["actions/runs/1/attempts/1"]
-    assert on_main.told(red) == "open"
-    again = on_main.ran("schedule", 40, attempt="2", keeps=first)
-    assert {row["started_at"][14:16] for row in on_main.runs["actions/runs/1/attempts/2"]} == {"10", "40"}
+    red = on_main.ran("push", 20, "tests", "security", number=2)
+    assert on_main.told(red) == "open" and on_main.named() == [SCAN, "Tests, shard ${{ matrix.shard }}"]
+    writes = [call for call in on_main.asked if call[0] != "GET"]
+    assert on_main.told(red) == "open" and [call for call in on_main.asked if call[0] != "GET"] == writes  # told twice
+    again = on_main.ran("push", 40, number=2, attempt=2, keeps=True)
     assert on_main.told(again) == "closed"
-    assert on_main.told(red) == "closed"  # told twice
-    # Another run failed in a job that the rerun took over from before that failure.
-    on_main.issue = None
+    assert on_main.told(red) == "closed"  # the first notification, late
+
+
+def test_a_failure_of_an_older_commit_gives_way_when_the_new_one_has_a_finished_run(on_main):
+    old = on_main.ran("schedule", 10, "postgres")
+    on_main.told(old)
+    on_main.head = new = "b" * 40
+    # Nothing has run there yet: the issue says so, and what the older commit left.
+    assert on_main.told(old) == "open"
+    assert "not fully tested yet" in on_main.issue["body"] and new in on_main.issue["body"] and on_main.named() == [POSTGRES]
+    push = on_main.ran("push", 30, number=2, sha=new)
+    on_main.runs[2]["listed"]["status"] = "in_progress"
+    assert on_main.told(old) == "open" and on_main.named() == [POSTGRES]
+    on_main.runs[2]["listed"]["status"] = "completed"
+    assert on_main.told(push) == "closed" and SHA not in on_main.issue["body"]
+    # A closed one is not opened by an older commit, nor by a new one that is not tested.
+    assert on_main.told(old) == "closed"
+    on_main.head = "c" * 40
+    assert on_main.told(old) == "closed"
+
+
+def test_a_job_with_no_result_keeps_an_open_issue_open_and_opens_no_closed_one(on_main):
+    push = on_main.ran("push", 30, number=2, left_out=True)
+    assert on_main.told(push) is None
+    on_main.issue = {"number": 1, "title": delivery.ISSUE, "user": {"login": delivery.BOT}, "state": "open", "body": None}
+    assert on_main.told(push) == "open"
+    assert "Not tested yet on this commit: " in on_main.issue["body"] and "Postgres, " in on_main.issue["body"]
+
+
+def test_nothing_a_person_writes_changes_the_answer_and_their_notes_stay(on_main):
+    red = on_main.ran("schedule", 10, "postgres", "security")
     on_main.told(red)
-    on_main.told(on_main.ran("push", 15, "pgvector", number=2))
-    assert on_main.told(again) == "open"
+    written = on_main.issue["body"]
+    note = "\nLooking at it.\r\n- [Tests](x): failure\n<!-- CI state --> ZZZZ"
+    for edit in (written.replace("- [Postgres", "- ZZZZ [Postgres"), written.replace("- [Security Scan]", "fixed"),
+                 "\n".join(written.splitlines()[:3] + [delivery.NOTES])):
+        on_main.issue["body"] = edit + note
+        assert on_main.told(red) == "open"
+        assert on_main.issue["body"].replace("\r\n", "\n") == written + note.replace("\r\n", "\n")
+    # Without the line, whose words they are is not known: all of them stay.
+    on_main.issue["body"] = "I took everything out."
+    on_main.told(red)
+    assert on_main.issue["body"] == written + "\nI took everything out."
+    on_main.issue["state"] = "closed"
+    assert on_main.told(red) == "open"  # closed by hand, and still red
+    assert on_main.told(on_main.ran("push", 40, number=2)) == "closed"
+    assert on_main.issue["body"].endswith("\nI took everything out.")
+    on_main.issue["state"] = "open"
+    assert on_main.told(red) == "closed"  # opened by hand, and still green
 
 
-def test_a_later_failure_of_an_early_job_keeps_the_deep_failure_in_the_issue(on_main):
+def test_the_text_of_the_version_before_is_not_taken_for_a_note(on_main):
+    on_main.issue = {"number": 1, "title": delivery.ISSUE, "user": {"login": delivery.BOT}, "state": "closed",
+                     "body": "<!-- CI completed 2026-12-22T23:18:02Z -->\n[CI run](x) for `bc25eafc7` passed.\n\n- Tests"}
+    assert on_main.told(on_main.ran("schedule", 10, "postgres")) == "open"
+    assert on_main.issue["body"].endswith(delivery.NOTES) and "bc25eafc7" not in on_main.issue["body"]
+
+
+@pytest.mark.parametrize("broken", ["git/ref", "issues?", "actions/workflows", "/jobs?", "issues/1"])
+def test_an_answer_that_cannot_be_read_changes_nothing_and_says_why(on_main, broken):
     on_main.told(on_main.ran("schedule", 10, "postgres"))
-    assert on_main.told(on_main.ran("push", 30, "security", number=2, queue=True)) == "open"
-    names = [name for _, _, name in delivery._ROW.findall(on_main.issue["body"])]
-    assert "Security Scan" in names and any(name.startswith("Postgres") for name in names)
-    # A full run that passed Postgres and failed elsewhere: only what has not passed since is listed.
-    on_main.told(on_main.ran("push", 45, "tests", number=3))
-    names = [name for _, _, name in delivery._ROW.findall(on_main.issue["body"])]
-    assert "Tests" in names and "Security Scan" not in names and not any(n.startswith("Postgres") for n in names)
+    before, green = dict(on_main.issue), on_main.ran("push", 40, number=2)
+    on_main.broken = broken
+    assert on_main.told(green) == "open" and on_main.issue == before and on_main.code == 2
+    said = on_main.path.with_name("told.md").read_text(encoding="utf-8")
+    assert "was not changed" in said and "CalledProcessError" in said
+    on_main.broken = None  # control
+    assert on_main.told(green) == "closed" and on_main.code == 0
 
 
-def test_an_issue_without_times_waits_for_a_run_that_started_after_it_was_written(on_main):
+def test_a_list_that_is_not_whole_changes_nothing(on_main):
     on_main.told(on_main.ran("schedule", 10, "postgres"))
-    on_main.issue |= {"body": "- Postgres, armed", "updated_at": "2026-12-24T01:35:00Z"}
-    assert on_main.told(on_main.ran("push", 30, number=2)) == "open"
-    assert on_main.told(on_main.ran("push", 40, number=3)) == "closed"
+    green = on_main.ran("push", 40, number=2)
+    twice = on_main.runs[2]["jobs"][0]
+    on_main.runs[2]["jobs"].append(twice)  # the same row on two pages
+    assert on_main.told(green) == "open" and on_main.code == 2
+    on_main.runs[2]["jobs"].pop()
+    assert on_main.told({**green, "id": 3}) == "open" and on_main.code == 2  # the run just finished is missing
+    assert on_main.told(green) == "closed"
 
 
-def test_jobs_that_cannot_be_read_never_close_it_and_never_hide_a_failure(on_main):
-    red, green = on_main.ran("schedule", 10, "postgres"), on_main.ran("push", 40, number=2)
-    on_main.runs = dict.fromkeys(on_main.runs)
-    assert on_main.told(red) == "open" and "No failed job reported" in on_main.issue["body"]
-    with pytest.raises(delivery.subprocess.CalledProcessError):
-        on_main.told(green)
-    for rows in ([], [{"id": 1, "name": "Tests", "conclusion": "neutral", "started_at": "2026-12-25T00:00:00Z"}]):
-        on_main.runs["actions/runs/2/attempts/1"] = rows
-        assert on_main.told(green) == "open"
+def test_what_one_report_asks_of_github(on_main):
+    """Three attempts of one run are more than a page of jobs: they are read whole."""
+    on_main.ran("merge_group", 0, number=9)
+    on_main.ran("schedule", 10, number=3)
+    for attempt in (1, 2, 3):
+        push = on_main.ran("push", 20 + attempt, "postgres", number=2, attempt=attempt)
+    assert len(on_main.runs[2]["jobs"]) > 100
+    assert on_main.told(push) == "open" and f"{POSTGRES}/23" in on_main.issue["body"]
+    assert [method for method, _ in on_main.asked] == ["GET"] * 7 + ["POST"]

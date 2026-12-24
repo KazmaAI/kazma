@@ -1,9 +1,11 @@
-## The "CI is failing on main" issue closes only after a full passing run (2026-12-24)
+## The "CI is failing on main" issue says what GitHub's runs say (2026-12-24)
 
-**Developer** · A green run that skipped the deep jobs no longer closes the issue about a failure on main.
+**Developer** · The issue about main is worked out anew from every CI run of main's newest commit.
 
-A push whose commit the merge queue had already tested runs only the early jobs. It is green, and it used to close an issue that the nightly run had opened for the same commit.
+It used to follow one notification at a time. A green push that skipped the deep jobs, because the merge queue had tested its commit, closed an issue that the nightly run had opened. A late notification could open it again.
 
-Now a run closes the issue when all its jobs ran and passed, and each job the issue names started after that failure ended. A rerun of the failed jobs counts. The issue lists when each job failed, and keeps a job until it has passed.
+Now each job is as its newest run on that commit ended. Pushes, nightly runs and the merge queue's own run all count. The issue is open while a job failed in its newest run, and names those jobs with links. It closes when every job has passed, so a fix that lands through the queue closes it at once.
 
-A fix that lands through the merge queue closes the issue at once: the queue's run tested everything on that commit, and it is judged by the same rule. If its tests ran before the failure, the issue stays open until the nightly run, or until *Re-run all jobs* on the push run.
+When main moves on, the older commit's failures stay in the issue until a run of the new commit has finished. If GitHub's answer cannot be read, nothing changes and the run's summary says why.
+
+Notes written below the marked line of the issue are kept. Nothing written in the issue changes the answer.
