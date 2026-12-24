@@ -392,13 +392,47 @@ def _grandchild_run(tmp_path: Path, monkeypatch, *, hang: bool) -> tuple[list[st
     return [str(test), "-c", str(ini), "--rootdir", str(folder), "--noconftest"], pid_file
 
 
+#: Seconds after which something that has to come is called a hang, below the
+#: test's own limit so that it cleans up. A busy machine once needed a minute
+#: to start one pytest: nothing here is judged by a shorter time.
+_HANGS_AFTER = 100
+
+
+def _holds_something(path: Path) -> bool:
+    """Whether a child has said it here. A file is there before its first byte
+    is: a child ended between the two has said nothing, and does it again."""
+    with contextlib.suppress(OSError):
+        return path.stat().st_size > 0
+    return False
+
+
+def waits_for_a_file_to_exist(source: str) -> list[int]:
+    """The loops that wait for a file to be there, which is before it says anything."""
+    import ast
+
+    return sorted(loop.lineno for loop in ast.walk(ast.parse(source)) if isinstance(loop, ast.While) and any(
+        isinstance(node, ast.Attribute) and node.attr in ("exists", "is_file") for node in ast.walk(loop.test)))
+
+
+def test_no_wait_here_takes_a_file_for_what_it_says(tmp_path) -> None:
+    """A child was ended between opening its file and writing to it. Its next
+    run found the file empty, took itself for the first, and hung (2026-12-24)."""
+    assert waits_for_a_file_to_exist(Path(__file__).read_text(encoding="utf-8")) == []
+    # Controls: the wait as it was, and the moment it took for the event.
+    assert waits_for_a_file_to_exist("def f(reached):\n    while not reached.exists():\n        pass\n") == [2]
+    said = tmp_path / "teardown"
+    with open(said, "a") as f:
+        assert said.exists() and not _holds_something(said)
+        f.write("x")
+    assert _holds_something(said) and not _holds_something(tmp_path / "none")
+
+
 def _started(pid_file: Path) -> bool:
-    """Whether the probe's test came to start its child. The limit is only a
-    hang's: a busy machine once needed a minute to start one pytest."""
-    deadline = time.monotonic() + 100
-    while not (pid_file.exists() and pid_file.read_text()) and time.monotonic() < deadline:
+    """Whether the probe's test came to start its child, and to say so."""
+    deadline = time.monotonic() + _HANGS_AFTER
+    while not _holds_something(pid_file) and time.monotonic() < deadline:
         time.sleep(0.1)
-    return pid_file.exists()
+    return _holds_something(pid_file)
 
 
 def _alive(pid_file: Path) -> bool:
@@ -426,8 +460,8 @@ def _stays_alive(pid_file: Path, seconds: float) -> bool:
     return True
 
 
-def _gone(pid_file: Path, within: float = 15.0) -> bool:
-    deadline = time.monotonic() + within
+def _gone(pid_file: Path) -> bool:
+    deadline = time.monotonic() + _HANGS_AFTER
     while time.monotonic() < deadline:
         if not _alive(pid_file):
             return True
@@ -499,7 +533,7 @@ def test_a_timeout_kills_the_whole_tree_and_bounds_the_wait(tmp_path, monkeypatc
     try:
         code, log = runner.run_pytest(args, timeout=5)
         assert code == 124, log[-2000:]
-        assert pid_file.exists(), "the probe never ran: " + log[-2000:]
+        assert _holds_something(pid_file), "the probe never ran: " + log[-2000:]
         assert waits == [5, runner._DRAIN_S], "a wait for the run's output has no bound, or another"
         assert _gone(pid_file), "a test's child outlived its timed-out run"
     finally:
@@ -518,7 +552,7 @@ def test_killing_only_the_direct_child_leaves_the_tree_running(tmp_path, monkeyp
     try:
         assert _started(pid_file), "the probe never ran"
         proc.kill()
-        proc.wait(timeout=10)
+        proc.wait(timeout=_HANGS_AFTER)
         assert _stays_alive(pid_file, 1.5), "expected the orphan the old kill leaves"
     finally:
         _reap(pid_file)
@@ -1687,14 +1721,6 @@ def test_a_teardown_that_was_cut_off_is_unresolved_whoever_ended_it(code, ran, a
     assert not suite.failed and "passed only alone" in {item["reason"] for item in suite.recoveries}
 
 
-def _holds_something(path: Path) -> bool:
-    """Whether a child has said it here. A file is there before its first byte
-    is: a child ended between the two has said nothing, and does it again."""
-    with contextlib.suppress(OSError):
-        return path.stat().st_size > 0
-    return False
-
-
 def _runner_ends_the_first_at(monkeypatch, runner, reached: Path, then=lambda: None) -> list[int]:
     """The first process runs out of its budget the moment it has written to
     *reached*, however slow the machine, and *then* happens. What the runner
@@ -1715,14 +1741,6 @@ def _runner_ends_the_first_at(monkeypatch, runner, reached: Path, then=lambda: N
 
     monkeypatch.setattr(subprocess.Popen, "communicate", wait)
     return asked
-
-
-def test_control_a_file_that_is_there_has_not_said_anything_yet(tmp_path) -> None:
-    said = tmp_path / "teardown"
-    with open(said, "a") as f:
-        assert said.exists() and not _holds_something(said), "a child that is ended here has written nothing"
-        f.write("x")
-    assert _holds_something(said) and not _holds_something(tmp_path / "none")
 
 
 #: The fixtures of a teardown that is under way when the budget runs out. RUN is
@@ -1800,6 +1818,21 @@ def test_the_process_ends_after_the_teardown_it_was_in(tmp_path, monkeypatch, ca
     assert "in_teardown" not in death and "s: 4 passed; NOT CLEAN" in out, out
 
 
+def test_a_session_that_is_ending_when_the_time_is_over_comes_to_its_end(tmp_path, monkeypatch, capsys) -> None:
+    """Every test has ended and pytest is about to say its summary: what the
+    session's end finds is heard, and no file runs again."""
+    runner = _runner()
+    monkeypatch.setitem(_STREAM_FILES, "test_ends", _UNDER_WAY + (
+        "class Ends:\n    def pytest_sessionfinish(self, session):\n        wait_for_go()\n        session.exitstatus = 1\n"
+        "def test_x(request): request.config.pluginmanager.register(Ends())\n"))
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_ends"])
+    pieces = tmp_path / "pieces"
+    _runner_ends_the_first_at(monkeypatch, runner, pieces / "teardown", (pieces / "go").touch)
+    code, out = runner.main(), capsys.readouterr().out
+    assert code == 1 and "(pytest exit 1, and no failure named)" in out and "NOT CLEAN" not in out, out
+    assert set(_calls(tmp_path).values()) == {1}
+
+
 def test_an_end_of_the_session_that_is_cut_off_is_asked_again(tmp_path, monkeypatch, capsys) -> None:
     """After the last teardown pytest_sessionfinish may find something too (the
     root conftest does). Every file runs again then, so whatever it was is found again."""
@@ -1809,6 +1842,7 @@ def test_an_end_of_the_session_that_is_cut_off_is_asked_again(tmp_path, monkeypa
         "            time.sleep(600)\n        session.exitstatus = 1\n"
         "def test_x(request): request.config.pluginmanager.register(Ends())\n"))
     _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_ends"])
+    monkeypatch.setattr(runner, "teardown_grace", lambda results: 0.3)
     _runner_ends_the_first_at(monkeypatch, runner, tmp_path / "pieces" / "finish")
     code, out = runner.main(), capsys.readouterr().out
     death = next(row for row in _recoveries(tmp_path) if "exit_code" in row)
@@ -1823,9 +1857,10 @@ while True:
 """
 
 
-def test_a_held_process_does_nothing_until_it_is_let_go(tmp_path) -> None:
+def test_a_held_process_does_nothing_until_it_is_let_go(tmp_path, monkeypatch) -> None:
     """Between the look at its record and its end it cannot come into a teardown."""
     runner, ticks = _runner(), tmp_path / "ticks"
+    monkeypatch.setattr(runner, "_HOLD_S", _HANGS_AFTER)
     proc = subprocess.Popen([sys.executable, "-c", _TICKS, str(ticks)])
     try:
         while not _holds_something(ticks):
@@ -2632,7 +2667,7 @@ def test_recoveries_run_beside_each_other_and_never_over_the_bound(workers) -> N
                 return _stand_in(runner, idx, part, code=1, done=[], running=f"{first}::test_x", ran=121)
             if len(part) > 1:
                 try:
-                    together.wait(timeout=20 if workers == 2 else 0.2)
+                    together.wait(timeout=_HANGS_AFTER if workers == 2 else 0.2)
                     met.append(True)
                 except threading.BrokenBarrierError:
                     met.append(False)

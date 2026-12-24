@@ -15,7 +15,8 @@
   report says how it came out, or that no later run came to it.
 - A process that is out of its time is not ended inside a teardown that can still
   end: the teardown gets as long as one test may take, what it finds is told, and
-  the process ends after it. One that takes longer leaves its test "unresolved"
+  the process ends after it. So does the end of a session whose tests have all
+  ended. One that takes longer leaves its test "unresolved"
   too. `test-recoveries.json` says what ended each process (`ended_by`).
 - A process whose record of results is damaged no longer ends the whole run with
   a traceback. Every line that can be read counts, and what the record lacks runs

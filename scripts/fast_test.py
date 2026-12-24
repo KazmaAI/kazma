@@ -702,11 +702,22 @@ def teardown_grace(results: fast_test_results.Results) -> float:
     return results.limit or PER_TEST_LIMIT
 
 
+def _coming_to_an_end(results: fast_test_results.Results | None) -> bool:
+    """Whether the process is in a teardown, or past its last test: at the end
+    of the session pytest may find something too, and it is soon over. Ended
+    there, every file of it would run again for nothing."""
+    if not results:
+        return False
+    left = results.collected is None or any(not results.finished(name) for name in results.collected)
+    return results.in_teardown or not left
+
+
 def _end_for_time(proc: subprocess.Popen, tree: _Tree, record: Path | None) -> tuple[int, str]:
     """The time of the run *proc* is over: end it, but not inside a teardown
     that can still end. What the finalizers of one found is told when all of
     them have ended (:class:`Suite`, rule 3), so a teardown under way gets
     :func:`teardown_grace` to come to its end, and the process ends after it.
+    So does the end of a session whose tests have all ended.
     The process is held while its record is read, so it cannot come into a
     teardown between the look and the end. Where it cannot be held, and at the
     end of the grace, it may end inside one: its record then says so, and the
@@ -718,11 +729,11 @@ def _end_for_time(proc: subprocess.Popen, tree: _Tree, record: Path | None) -> t
         if now != size:  # reading it all again costs more than a look
             size, results = now, fast_test_results.read_results(record) if now else None
         waited = time.monotonic() - began
-        over = bool(results) and results.in_teardown and waited >= teardown_grace(results)
-        if over or not (results and results.in_teardown):
+        over = _coming_to_an_end(results) and waited >= teardown_grace(results)
+        if over or not _coming_to_an_end(results):
             held = _hold(proc, results.process if results else None)
             seen = fast_test_results.read_results(record) if held else None
-            if over or not (seen and seen.in_teardown):
+            if over or not _coming_to_an_end(seen):
                 stopped = OutOfTime(waited=waited if over else 0.0)
                 break
             held.resume()
