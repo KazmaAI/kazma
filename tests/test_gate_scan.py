@@ -7,6 +7,7 @@ case, with a control beside it that does not.
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 
@@ -197,6 +198,61 @@ def test_a_slow_test_is_left_out_as_the_runner_leaves_it_out():
             'class TestA:\n    @pytest.mark.slow\n    def test_long(self):\n        list(R.rglob("*"))\ndef test_x():\n    list(R.rglob("*"))\n')
     assert _source(text) == ["test_x"]
     assert _source("pytestmark = pytest.mark.slow\n" + text) == []
+    # Control: a case of a parametrize list is slow, and the test runs with its other cases.
+    some = 'import pytest\n@pytest.mark.parametrize("n", [1, pytest.param(2, marks=pytest.mark.slow)])\ndef test_x(n):\n    list(Path(__file__).parent.rglob("*"))\n'
+    assert _source(some) == ["test_x"]
+
+
+MARKED = '''
+import unittest
+import pytest
+from pytest import mark
+late = pytest.mark.slow
+@pytest.mark.slow
+def test_mark(): pass
+@mark.slow
+def test_short(): pass
+@late
+def test_alias(): pass
+@pytest.mark.slow(reason="x")
+async def test_called(): pass
+@pytest.mark.parametrize("n", [1, pytest.param(2, marks=pytest.mark.slow)])
+def test_cases(n): pass
+@pytest.mark.parametrize("n", [1])
+def test_quick(n): "pytest.mark.slow"
+@pytest.mark.slow
+class TestAll:
+    def test_a(self): pass
+class TestOwn:
+    pytestmark = [pytest.mark.slow]
+    def test_b(self): pass
+class TestSome:
+    @pytest.mark.slow
+    def test_c(self): pass
+    def test_d(self): pass
+class Old(unittest.TestCase):
+    @pytest.mark.slow
+    def test_e(self): pass
+if True:
+    @pytest.mark.slow
+    def test_under_if(): pass
+'''
+
+
+def test_the_marks_read_here_are_the_ones_pytest_gives(tmp_path):
+    """The handoff says from these which changed tests no CI job runs."""
+    path = tmp_path / "test_marked.py"
+    path.write_text(MARKED, encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = slow: x\n", encoding="utf-8")
+    done = subprocess.run([sys.executable, "-P", "-m", "pytest", "--collect-only", "-q", "-m", "slow", "-p", "no:cacheprovider",
+                           "-c", str(tmp_path / "pytest.ini"), path.name], cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    slow = {line.partition("::")[2] for line in done.stdout.splitlines() if "::" in line}
+    assert "test_mark" in slow and "test_cases[2]" in slow, done.stdout + done.stderr
+    tests, found = gate_scan.marked(MARKED, "slow")
+    assert {test.replace("[...]", "[2]") for test in found} == slow
+    assert {"test_quick", "test_cases", "TestSome::test_d"} <= tests - found
+    assert gate_scan.marked("pytestmark = pytest.mark.slow\n" + MARKED, "slow")[1] >= {"*", "test_quick", "TestSome::test_d"}
+    assert gate_scan.marked("def test_x(:", "slow") == (set(), set())
 
 
 def test_the_cache_answers_the_same_and_only_for_the_same_text(tmp_path, monkeypatch):

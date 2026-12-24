@@ -155,9 +155,57 @@ def _is_autouse(node: ast.AST) -> bool:
                for k in ast.walk(d))
 
 
-def _is_slow(nodes: list[ast.AST]) -> bool:
-    return any(isinstance(n, ast.Attribute) and n.attr == "slow" and isinstance(n.value, ast.Attribute) and n.value.attr == "mark"
-               for node in nodes for n in _walk(node))
+def _is_test_class(node: ast.ClassDef) -> bool:
+    return node.name.startswith("Test") or any("TestCase" in _names(_walk(b)) for b in node.bases)
+
+
+def _carrying(tree: ast.Module, mark: str) -> tuple[set[str], set[str]]:
+    """The ids of a module's tests, and of those pytest gives *mark*: ``*`` for
+    ``pytestmark``, ``test_x[...]`` where only cases of a parametrize list have it."""
+    other: set[str] = set()
+
+    def is_mark(n: ast.AST) -> bool:
+        return (isinstance(n, ast.Name) and n.id in other) or (
+            isinstance(n, ast.Attribute) and n.attr == mark and "mark" in (getattr(n.value, "attr", ""), getattr(n.value, "id", "")))
+
+    def says(nodes: Iterable[ast.AST]) -> bool:
+        return any(is_mark(n) for node in nodes for n in _walk(node))
+
+    def given(body: list[ast.stmt]) -> bool:
+        return says(n for n in body if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and "pytestmark" in _targets(n))
+
+    # ``slow = pytest.mark.slow``, used as ``@slow``.
+    other |= {name for n in tree.body if isinstance(n, ast.Assign) and is_mark(n.value) for name in _targets(n)}
+    tests, found = set(), {"*"} if given(tree.body) else set()
+
+    def add(test: str, decorators: list[ast.AST], above: bool) -> None:
+        tests.add(test)
+        if above or any(is_mark(d.func if isinstance(d, ast.Call) else d) for d in decorators):
+            found.add(test)
+        elif says(decorators):
+            found.add(test + "[...]")
+
+    for node in _flat(tree.body):
+        if isinstance(node, _DEFS) and node.name.startswith(_TEST):
+            add(node.name, node.decorator_list, "*" in found)
+        elif isinstance(node, ast.ClassDef) and _is_test_class(node):
+            above = "*" in found or given(node.body) or says(node.decorator_list)
+            if any(not (isinstance(b, ast.Name) and b.id == "object") for b in node.bases):
+                add(node.name, [], above)  # with what its base brings, as Module has it
+            for member in node.body:
+                if isinstance(member, _DEFS) and member.name.startswith(_TEST):
+                    add(f"{node.name}::{member.name}", member.decorator_list, above)
+        elif isinstance(node, ast.ImportFrom) and "*" not in found:
+            tests |= {a.asname or a.name for a in node.names if (a.asname or a.name).startswith((_TEST, "Test", "*"))}
+    return tests, found
+
+
+def marked(text: str, mark: str) -> tuple[set[str], set[str]]:
+    """:func:`_carrying` of a file's text. Nothing of one this Python cannot read."""
+    try:
+        return _carrying(ast.parse(text), mark)
+    except (SyntaxError, ValueError, RecursionError):
+        return set(), set()
 
 
 def _flat(body: list[ast.stmt]) -> Iterator[ast.stmt]:
@@ -202,6 +250,7 @@ class Module:
 
     def __init__(self, text: str, tops: tuple[str, ...]) -> None:
         self.text = text
+        tree = ast.parse(text)
         #: A part is a function, a class's member (``TestA.member``), or a
         #: constant with every statement that fills it. The names each uses...
         self.uses: dict[str, set[str]] = {}
@@ -210,7 +259,7 @@ class Module:
         #: A test's pytest id in this file, to the parts it is made of.
         self.tests: dict[str, set[str]] = {}
         #: Tests marked ``slow``: no run of ``fast_test.py`` takes them, whole files included.
-        self.slow: set[str] = set()
+        self.slow: set[str] = _carrying(tree, "slow")[1]
         #: Parts every test runs: ``pytestmark``, an autouse fixture.
         self.every: set[str] = set()
         #: The same of one class.
@@ -222,7 +271,6 @@ class Module:
         #: Names an import of a register binds.
         self.registers: set[str] = set()
         self._parts: dict[str, list[ast.AST]] = {}
-        tree = ast.parse(text)
         for node in _flat(tree.body):
             self._add(node)
         for node in _imports(tree.body):
@@ -293,8 +341,6 @@ class Module:
             self._parts.setdefault(node.name, []).append(node)
             if node.name.startswith(_TEST):
                 self.tests[node.name] = {node.name}
-                if _is_slow(node.decorator_list):
-                    self.slow.add(node.name)
             if _is_autouse(node):
                 self.every.add(node.name)
         elif isinstance(node, ast.ClassDef):
@@ -306,12 +352,10 @@ class Module:
                 self._parts.setdefault(name, []).append(node)
             if "pytestmark" in names:
                 self.every.add("pytestmark")
-                if _is_slow([node]):
-                    self.slow.add("*")
 
     def _add_class(self, node: ast.ClassDef) -> None:
         bases = [b for b in node.bases if not (isinstance(b, ast.Name) and b.id == "object")]
-        test = node.name.startswith("Test") or any("TestCase" in _names(_walk(b)) for b in bases)
+        test = _is_test_class(node)
         if bases or not test:
             # What a base brings cannot be told apart here: the class is one part.
             self._parts.setdefault(node.name, []).append(node)
@@ -326,8 +370,6 @@ class Module:
                 self._parts.setdefault(part, []).append(member)
                 if isinstance(member, _DEFS) and name.startswith(_TEST):
                     self.tests[f"{node.name}::{name}"] = {part}
-                    if _is_slow([*node.decorator_list, *member.decorator_list]):
-                        self.slow.add(f"{node.name}::{name}")
                 if name.startswith(("setup", "teardown")) or name == "pytestmark" or _is_autouse(member):
                     self.of_class[node.name].add(part)
         for decorator in node.decorator_list:
