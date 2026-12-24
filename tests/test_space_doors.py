@@ -13,6 +13,10 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import socket
+import sqlite3
+import sys
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -23,8 +27,6 @@ from kazma_core.db import space_doors
 from kazma_core.spaces.row_work import Door, install_statements, statements_of
 from kazma_core.spaces.scope import bind_scope, install_work
 from kazma_core.tenant_context import tenant_scope
-
-from tests._regex_work import work_detail
 
 LOGGER = "kazma_core.db.space_doors"
 
@@ -274,29 +276,96 @@ def test_switched_off_it_counts_nothing(pool: Any, monkeypatch: pytest.MonkeyPat
     assert space_doors.entries() == [] and not space_doors.reporting()
 
 
+#: What one checkout may call once its caller is known: functions that cost the
+#: same whatever they are given, and the modules that say which door it is.
+_CHEAP = {"_contextvars.ContextVar.get", "_thread.lock.__enter__", "_thread.lock.__exit__", "builtins.dict.get",
+          "builtins.id", "builtins.len", "builtins.list.append", "sys._getframe", "time.time"}
+_DOOR_MODULES = {"kazma_core.db.space_doors", "kazma_core.spaces.row_work", "kazma_core.spaces.scope",
+                 "kazma_core.tenant_context"}
+
+
+def _called() -> set[str]:
+    """Every function one checkout calls that is not on the lists above: a
+    store, a file, a socket, a log line, a wait, a scan of what is kept."""
+    others: set[str] = set()
+
+    def watch(frame: Any, event: str, arg: Any) -> None:
+        if event == "c_call":
+            others.add(f"{arg.__module__ or type(getattr(arg, '__self__', None)).__module__}.{arg.__qualname__}")
+        elif event == "call" and frame.f_globals.get("__name__") not in _DOOR_MODULES:
+            others.add(f"{frame.f_globals.get('__name__')}.{frame.f_code.co_name}")
+
+    before = sys.getprofile()
+    for _ in range(2):  # the first from here names its callers and adds the entry
+        others.clear()
+        sys.setprofile(watch)
+        try:
+            space_doors.checkout("shared")
+        finally:
+            sys.setprofile(before)
+    return others - _CHEAP - {"sys.setprofile"}
+
+
 def _cost(frames: int = 0) -> int:
-    """The calls one checkout makes, *frames* deeper in the stack than here."""
+    """The bytecodes one checkout runs, *frames* deeper in the stack than here."""
     if frames:
         return _cost(frames - 1)
-    # The first from here names its callers and adds the entry; the rest count on it.
-    _new, cost, again = [work_detail(space_doors.checkout, "shared").total for _ in range(3)]
-    assert cost == again, "the count did not repeat: not a measure"
-    return cost
+    counts: list[int] = []
+
+    def trace(frame: Any, event: str, arg: Any) -> Any:
+        frame.f_trace_opcodes = True
+        counts[-1] += event == "opcode"
+        return trace
+
+    before = sys.gettrace()
+    for _ in range(4):  # the first ones name the callers, add the entry and turn the count on
+        counts.append(0)
+        sys.settrace(trace)
+        try:
+            space_doors.checkout("shared")
+        finally:
+            sys.settrace(before)
+    assert counts[-1] == counts[-2] > 0, f"the count did not repeat: not a measure ({counts})"
+    return counts[-1]
 
 
 def test_a_checkout_costs_a_fixed_number_of_steps(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The counter is on every live checkout: what it does is bounded,
-    however deep the caller's stack is and however much it has counted."""
+    """The counter is on every live checkout: the steps it takes are bounded,
+    however deep the caller's stack is and however much it has counted. With
+    the test below this is what the old bound (50 microseconds) guarded. The
+    microseconds themselves are a benchmark's to say."""
     with bind_scope("family", "layla"):
         bound = _cost(200)
     unbound = _unbound(lambda: _cost(200))  # no door: it walks for the callers
-    assert bound <= unbound < 2 * space_doors._MAX_WALK, (bound, unbound)
+    assert max(bound, unbound) < 100 * space_doors._MAX_WALK, (bound, unbound)
     for n in range(1000):
         space_doors._entries[("shared", "space", "scope", "", (f"a::{n}",))] = space_doors._Entry(1, 0.0, 0.0)
     assert _unbound(lambda: _cost(400)) == unbound
     # Control: a walk with no end costs what the stack holds.
     monkeypatch.setattr(space_doors, "_MAX_WALK", 10_000)
-    assert _unbound(lambda: _cost(400)) > unbound + 200
+    assert _unbound(lambda: _cost(400)) > 2 * unbound
+
+
+def test_a_checkout_calls_nothing_that_can_take_long() -> None:
+    with bind_scope("family", "layla"):
+        assert _called() == set()
+    assert _unbound(_called) == set()
+
+
+@pytest.mark.parametrize(("work", "says"), [
+    (lambda: open(__file__, encoding="utf-8").close(), "io.open"),
+    (lambda: sqlite3.connect(":memory:").close(), "_sqlite3.connect"),
+    (lambda: socket.socket().close(), "socket.__init__"),
+    (lambda: time.sleep(0), "time.sleep"),
+    (lambda: logging.getLogger(LOGGER).info("one"), "logging.info"),
+    (lambda: sum(range(100_000)), "builtins.sum"),
+    (lambda: sorted(space_doors._entries), "builtins.sorted"),
+])
+def test_control_one_long_call_inside_a_checkout_is_seen(monkeypatch: pytest.MonkeyPatch, work: Any,
+                                                         says: str) -> None:
+    real = space_doors._callers
+    monkeypatch.setattr(space_doors, "_callers", lambda depth: (work(), real(depth))[1])
+    assert any(name.endswith(says) for name in _called())  # Python 3.11 says io.open, 3.12 _io.open
 
 
 # ── the report on disk ───────────────────────────────────────────────────
