@@ -2108,6 +2108,70 @@ def test_an_arabic_test_name_does_not_cost_the_report_on_a_western_console(tmp_p
     assert (tmp_path / "test-durations.json").exists() and _recoveries(tmp_path)
 
 
+#: pytest escapes such an id unless the project turns that off.
+_WILD_ID = "a\udce9\n::error::b\x1b[2J\x00\u2028c"
+_WILD_SHOWN = r"a\udce9\n::error::b\x1b[2J\x00\u2028c"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "cp1252"])
+def test_no_name_of_a_test_ends_the_report_or_starts_a_line_of_it(tmp_path, monkeypatch, encoding) -> None:
+    """Half a surrogate pair in a name ended the run at the job's summary:
+    ``UnicodeEncodeError``, and no recoveries file."""
+    import io
+    import json
+
+    runner = _runner()
+    # One test dies in its call, one in its teardown, one fails: every kind of line has such a name.
+    monkeypatch.setitem(_STREAM_FILES, "test_wild", _DIES_ONCE + f"""
+RUN = _ran('opened')
+wild = pytest.mark.parametrize('n', [1], ids=[{_WILD_ID!a}])
+@wild
+def test_fails(n): assert RUN > 1, 'seen once'
+@wild
+def test_teardown(n, dies): pass
+@wild
+def test_call(n):
+    if RUN == 2:
+        os._exit(139)
+""")
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_wild"])
+    (tmp_path / "suite" / "pytest.ini").write_text(
+        "[pytest]\ntimeout_method = thread\naddopts = -p no:cacheprovider\n"
+        "disable_test_id_escaping_and_forfeit_all_rights_to_community_support = true\n", encoding="utf-8")
+    summary, raw = tmp_path / "summary.md", io.BytesIO()
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding=encoding, errors="strict", write_through=True))
+    assert runner.main() == 1
+    out = raw.getvalue().decode(encoding).replace("\r\n", "\n")
+    rows = _recoveries(tmp_path)
+    ids = {f"test_{n}": f"test_wild.py::test_{n}[{_WILD_ID}]" for n in ("fails", "teardown", "call")}
+    assert {(row["name"], row["reason"]) for row in rows if "after" in row} == {
+        (ids["test_teardown"], "unresolved"), (ids["test_call"], "passed only alone")}, "the record has the name itself"
+    for name in ("test_fails", "test_teardown"):
+        assert f"\n  FAILED test_wild.py::{name}[{_WILD_SHOWN}]\n" in out
+        assert f"\n_____ test_wild.py::{name}[{_WILD_SHOWN}] _____\n" in out, "among the tracebacks"
+    assert not re.search(r"^::error::", out, re.M) and len(re.findall(r"^::warning ", out, re.M)) == len(rows)
+    assert re.search(rf"^::warning .*{re.escape(_WILD_SHOWN.replace(chr(92) + 'n', '%0A'))}", out, re.M), "GitHub's own escape"
+    told = summary.read_text(encoding="utf-8").split("\n")
+    assert told[0] == "### Tests: failed" and [line[:2] for line in told if line] == ["##"] + ["- "] * len(rows)
+    assert sum(_WILD_SHOWN in line for line in told) == len(rows)
+    assert json.loads((tmp_path / "test-durations.json").read_text(encoding="utf-8"))["unit"].keys() == {"test_wild.py"}
+
+
+def test_a_name_is_shown_on_one_line_and_an_ordinary_text_as_it_is(capsys) -> None:
+    runner = _runner()
+    assert runner._one_line(_WILD_ID) == _WILD_SHOWN and runner._one_line("a\r\x85\ud800\udc00") == r"a\r\x85\ud800\udc00"
+    for text in ("tests/test_x.py::test_\u0641\u0634\u0644[a b]", "  | \tindented \U0001f600 100% \\n"):
+        assert runner._one_line(text) == text
+    runner._safe_print("\n[fast-test] FAILED a\n::error::b")
+    assert capsys.readouterr().out == "\n[fast-test] FAILED a\\n::error::b\n", "a blank line before is the runner's own"
+    # Control: as it is, the name can be written to no UTF-8 file, and it is three lines.
+    with pytest.raises(UnicodeEncodeError):
+        _WILD_ID.encode("utf-8")
+    assert len(_WILD_ID.splitlines()) > 1
+
+
 def test_a_named_run_of_expected_failures_ran(tmp_path, monkeypatch, capsys) -> None:
     """Exit 2 said nothing was checked, and the list of what ran nothing was
     empty: the code and the list now ask one question."""

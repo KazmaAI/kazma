@@ -921,8 +921,21 @@ def suite_exit_code(
 _HANG_DUMP_LINES = 400
 
 
+#: What a test's name may hold (pytest can be told not to escape it) that would
+#: end a line, start one, move the cursor, or cannot be written in UTF-8.
+_NOT_IN_A_LINE_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
+
+
+def _one_line(text: str) -> str:
+    """*text* as one line any UTF-8 file holds: each such character as its
+    escape. Whatever the runner prints or writes as text goes through here; its
+    JSON is ASCII, and has each name as it is."""
+    return _NOT_IN_A_LINE_RE.sub(lambda found: ascii(found.group())[1:-1], text)
+
+
 def _safe_print(text: str) -> None:
-    """Print a line without ever killing the runner on encoding: every line it
+    """Print one line (a blank one before it when *text* starts with a line
+    break) without ever killing the runner on encoding: every line it
     says goes through here (``test_every_line_goes_through_the_safe_printer``).
     What the stream cannot encode is written as its escape, so a test's name
     can still be read.
@@ -937,6 +950,8 @@ def _safe_print(text: str) -> None:
     is more chances to hit one. A diagnostic that can crash the thing it is
     diagnosing is worse than no diagnostic.
     """
+    before = "\n" if text.startswith("\n") else ""
+    text = before + _one_line(text[len(before):])
     try:
         print(text)
     except UnicodeEncodeError:
@@ -948,7 +963,7 @@ def _print_tracebacks(text: str) -> None:
     """The failures' own words, as UTF-8 bytes whatever the stream encodes in:
     the logs they are read in are UTF-8."""
     sys.stdout.flush()  # or it comes before what was printed above
-    sys.stdout.buffer.write(text.encode("utf-8", errors="replace") + b"\n")
+    sys.stdout.buffer.write(text.encode("utf-8", errors="backslashreplace") + b"\n")
     sys.stdout.buffer.flush()
 
 
@@ -1307,7 +1322,7 @@ class Suite:
         for f in planned:
             if f not in self.settled:
                 self._poisoned(f, "no result", None, "")
-        self.failure_logs.extend(_as_failures({test: f"E   {recovery_line(row)}"}) for test, row in self._open.items())
+        self.failure_logs.extend(_as_failures({test: f"E   {_one_line(recovery_line(row))}"}) for test, row in self._open.items())
 
     def _next(self, chain: collections.deque[Job] | None) -> None:
         """Start a chunk's next process; the one before it has ended."""
@@ -1635,7 +1650,7 @@ class Suite:
             self.recoveries.append(item)
             if reason == UNRESOLVED:
                 self.failed.append(test)
-                self.failure_logs.append(_as_failures({test: f"E   {recovery_line(item)}"}))
+                self.failure_logs.append(_as_failures({test: f"E   {_one_line(recovery_line(item))}"}))
                 self._failed_as(file, test)
         return open_ends
 
@@ -1754,7 +1769,7 @@ def _failed_before(item: dict) -> str:
 
 def _as_failures(errors: dict[str, str]) -> str:
     """The error of each test, as pytest's summary would tell it (:func:`_failure_digest` reads it)."""
-    return "\n".join(["=== FAILURES ===", *(f"_____ {test} _____\n{error}" for test, error in errors.items())])
+    return "\n".join(["=== FAILURES ===", *(f"_____ {_one_line(test)} _____\n{error}" for test, error in errors.items())])
 
 
 def recovery_line(item: dict) -> str:
@@ -1857,7 +1872,7 @@ def report_recoveries(recoveries: list[dict], durations_json: Path | None, shard
             _safe_print(_annotation(item))
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         title = f"Tests, shard {shard[0]} of {shard[1]}" if shard else "Tests"
-        body = "".join(f"- {line.replace('<', '&lt;')}\n" for line in lines)
+        body = "".join(f"- {_one_line(line).replace('<', '&lt;')}\n" for line in lines)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8", newline="\n") as out:
             out.write(f"### {title}: {'passed, not clean' if code == 0 else 'failed'}\n\n{body}\n")
     if path:
@@ -1916,7 +1931,8 @@ def main() -> int:
         files = [by_name[name] for name in ci_shards.assign(by_name, count, "unit")[which - 1]]
     if args.list:
         for f in files:
-            _safe_print("\n".join(CHOSEN.get(f) or [name_of(f)]))
+            for name in CHOSEN.get(f) or [name_of(f)]:
+                _safe_print(name)
         return 0
     if not files:
         _safe_print("[fast-test] no test files")

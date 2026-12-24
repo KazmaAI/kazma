@@ -20,6 +20,8 @@
 - A process that ended with no test under way owes no test. The files it had not
   finished run again, and a skip there is a skip.
 - A test name the console cannot encode no longer ends the run before its report.
+  Nor does one that no UTF-8 file can hold end it before the job's summary, and
+  a line break in a name starts no line of its own.
 - A file is named as the cause of a crash only when one of its tests was under
   way, or it keeps dying by itself. A process that crashed
   as it exited blamed the last file it had finished. Its cause is now said to
