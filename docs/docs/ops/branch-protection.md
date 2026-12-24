@@ -186,7 +186,7 @@ history. Report what failed there.
 
 Each push to main replaces the previous push run. A separate nightly run at
 01:17 UTC always runs the full suite. Fix a failing main immediately.
-After each push or nightly run on main the reporting workflow brings a single
+After each push or nightly run on main, a cancelled one too, the reporting workflow brings a single
 issue in line with GitHub's runs (`python scripts/ci_delivery.py report`):
 
 - It reads every push, nightly and merge queue run of main's newest commit. A

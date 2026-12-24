@@ -9,12 +9,14 @@ on:
 permissions: {}
 
 jobs:
+  # Started for a cancelled run too: GitHub ends a run as `cancelled` when one of
+  # its jobs ran past its time limit and none failed. Where somebody stopped the
+  # run, the report finds nothing to say.
   report:
     if: >-
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule') &&
-      github.event.workflow_run.conclusion != 'cancelled'
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')
     runs-on: ubuntu-latest
     concurrency:
       group: report-ci-main
