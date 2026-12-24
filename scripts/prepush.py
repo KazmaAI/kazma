@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -1201,7 +1202,7 @@ MANDATORY = {
 }
 _GLOBAL = {"scripts/" + name for name in (
     "prepush.py", "ci_shards.py", "fast_test.py", "fast_test_results.py", "wt_pytest.py", "gate_scan.py",
-    "ci_test_durations.json",
+    "ci_test_durations.json", "collect_marks.py",
 )}
 _SHARED_CONFIG = {"conftest.py", "__init__.py", "pyproject.toml", "uv.lock"}
 _UI = "kazma-ui/kazma_ui/"
@@ -1759,56 +1760,113 @@ def database_jobs(name: str) -> list[str]:
 COLLECT_FILES = 12
 COLLECT_TIMEOUT = 300
 
-#: The tests collected of each file, why a file is unknown, and the files asked with one that had a test left out.
-Collected = tuple[dict[str, set[str]], dict[str, str], list[str]]
+#: A test of a file as pytest collects it: its marks, and whether the marker expression of Tests leaves it out.
+Collected = dict[str, dict]
 
 
-def ask_pytest(names: list[str], marker: str | None = None) -> Collected:
-    """The tests pytest itself collects of each file under a marker expression:
-    that of Tests, from the runner's own arguments; or *marker*, ``""`` for none."""
+class Settings(NamedTuple):
+    """What a CI job gives its tests that a mark can hang on: its environment
+    and its system (``sys.platform``). Of the environment only what is Kazma's
+    own: the rest is a runner's, and no test may read it. None is this process's."""
+    env: tuple[tuple[str, str], ...] | None = None
+    system: str = sys.platform
+
+
+HERE = Settings()
+_RUNNERS = {"ubuntu": "linux", "windows": "win32", "macos": "darwin"}
+
+
+def job_settings(job: str, name: str) -> list[Settings] | None:
+    """The settings of each step of ci.yml's *job* that runs the test file
+    *name*; None when they cannot be told (no such step, or a value GitHub
+    fills in). A database's address is kept as an address nobody answers:
+    collecting must reach none."""
+    import postgres_suite
+    import yaml
+
+    path = REPO / ".github/workflows/ci.yml"
+    flow = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    found = (flow.get("jobs") or {}).get(job) or {}
+    system = next((platform for runner, platform in _RUNNERS.items() if str(found.get("runs-on")).startswith(runner)), "")
+    settings = []
+    for step in found.get("steps") or []:
+        run = str(step.get("run") or "")
+        chosen = re.search(r"\bpostgres_suite\.py --set (\w+)", run)
+        if chosen:
+            takes = name in postgres_suite.SETS[chosen[1]]
+        else:
+            takes = "scripts/fast_test.py" in run or "scripts/postgres_suite.py" in run or name in run
+        if not takes:
+            continue
+        env = {key: str(value) for level in (flow, found, step) for key, value in (level.get("env") or {}).items() if key.startswith("KAZMA_")}
+        if not system or any("${{" in value for value in env.values()):
+            return None
+        settings.append(Settings(tuple(sorted((key, re.sub(r"(://(?:[^/@]*@)?)[^/]+", r"\g<1>127.0.0.1:1", value))
+                                              for key, value in env.items())), system))
+    return list(dict.fromkeys(settings)) or None
+
+
+def ask_pytest(names: Iterable[str], settings: Settings = HERE) -> tuple[dict[str, Collected], dict[str, str]]:
+    """The tests pytest itself collects of each file under *settings*, with
+    their marks, by ``scripts/collect_marks.py``; and why nothing is known of a
+    file. A mark may come by an alias, a class, a case or a hook, which no
+    reading of the text finds.
+
+    Another system's answer is asked only of a file in which something is
+    skipped here: seeing a system that is not there can fail an import."""
+    names = sorted(names)
+    found, unknown = _ask_in_parts(names, settings._replace(system=sys.platform))
+    skipping = [name for name, tests in found.items() if any("skip" in test["marks"] for test in tests.values())]
+    if settings.system != sys.platform and skipping:
+        there, failed = _ask_in_parts(skipping, settings)
+        for name in skipping:
+            del found[name]
+        found, unknown = {**found, **there}, {**unknown, **failed}
+    return found, unknown
+
+
+def _ask_in_parts(names: list[str], settings: Settings) -> tuple[dict[str, Collected], dict[str, str]]:
     count = min(TEST_PROCESSES, -(-len(names) // COLLECT_FILES))
     with concurrent.futures.ThreadPoolExecutor(max_workers=count or 1) as pool:
-        answers = list(pool.map(lambda part: _ask_one(part, marker), [names[n::count] for n in range(count)]))
-    return ({name: tests for found, _, _ in answers for name, tests in found.items()},
-            {name: why for _, unknown, _ in answers for name, why in unknown.items()},
-            [name for _, _, asked in answers for name in asked])
+        answers = list(pool.map(lambda part: _ask_one(part, settings), [names[n::count] for n in range(count)]))
+    return ({name: tests for found, _ in answers for name, tests in found.items()},
+            {name: why for _, unknown in answers for name, why in unknown.items()})
 
 
-def _ask_one(names: list[str], marker: str | None) -> Collected:
+def _ask_one(names: list[str], settings: Settings) -> tuple[dict[str, Collected], dict[str, str]]:
     import fast_test
 
+    env = fast_test.pytest_env()
+    if settings.env is not None:
+        env = {**{key: value for key, value in env.items() if not key.startswith("KAZMA_")}, **dict(settings.env), "CI": "true"}
     with tempfile.TemporaryDirectory(prefix="kazma-collect-", ignore_cleanup_errors=True) as folder:
+        out = Path(folder) / "marks.json"
         args = fast_test.pytest_args([REPO / name for name in names], Path(folder), COLLECT_TIMEOUT)
-        if marker is not None:
-            at = args.index("-m")
-            args[at:at + 2] = ["-m", marker] if marker else []
-        code, output = fast_test.run_pytest([*args, "--collect-only", "--verbosity=0", "--disable-warnings", f"--rootdir={REPO}"],
-                                            COLLECT_TIMEOUT)
-    found: dict[str, set[str]] = {name: set() for name in names}
-    for line in output.splitlines():
-        name, _, test = line.partition("::")
-        if test and name in found:
-            found[name].add(test)
-    broken = {line.split()[1].partition("::")[0] for line in output.splitlines() if line.startswith("ERROR ") and len(line.split()) > 1}
-    unknown = {}
-    for name in sorted(broken & found.keys()):
-        # The first of pytest's error lines, under the heading that names the file.
-        said = re.search(r"^E +(\S.*)$", output.partition(f"ERROR collecting {name}")[2], re.M)
-        unknown[name] = "pytest could not collect it" + (f": {said[1].strip()[:160]}" if said else "")
-    if code not in (0, 5) and not unknown:
-        unknown = dict.fromkeys(names, f"pytest ended with {code} while collecting")
-    return found, unknown, names if re.search(r"\b\d+ deselected", output) else []
-
-
-def collected_by_tests(names: list[str]) -> tuple[dict[str, tuple[set[str], set[str]]], dict[str, str]]:
-    """For each changed test file, its tests and those of them the unit job
-    leaves out, as pytest says: a mark may come by an alias or a hook, which no
-    reading of the text finds. And why nothing is known of the others."""
-    kept, unknown, some_left_out = ask_pytest(names)
-    whole, more, _ = ask_pytest(some_left_out, "")
-    every, unknown = {**kept, **whole}, {**more, **unknown}
-    unknown |= {name: "pytest finds no test in it here" for name in names if name not in unknown and not every[name]}
-    return {name: (every[name], every[name] - kept[name]) for name in names if name not in unknown}, unknown
+        ended, tree = fast_test._start([sys.executable, "-P", str(Path(__file__).with_name("collect_marks.py")), str(out), settings.system,
+                                        *args, f"--rootdir={REPO}", f"--basetemp={Path(folder) / 't'}"],
+                                       {**env, **wt_pytest.temp_vars(Path(folder))})
+        why = "pytest ended without an answer while collecting"
+        try:
+            ended.communicate(timeout=COLLECT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            tree.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                ended.communicate(timeout=30)
+            why = f"pytest took over {COLLECT_TIMEOUT} s to collect it"
+        finally:
+            tree.close()
+        try:
+            said = json.loads(out.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}, dict.fromkeys(names, why)
+    found: dict[str, Collected] = {name: {} for name in names}
+    for test, marks in said["tests"].items():
+        name, _, inside = test.partition("::")
+        if name in found:
+            found[name][inside] = marks
+    unknown = {name: "pytest could not collect it" + (f": {why}" if why else "") for name, why in said["broken"].items() if name in found}
+    unknown |= {name: "pytest finds no test in it here" for name, tests in found.items() if not tests and name not in unknown}
+    return {name: tests for name, tests in found.items() if name not in unknown}, unknown
 
 
 def jobs_naming(name: str, selection: dict, inputs: dict[str, set[str]]) -> list[str]:
@@ -1819,12 +1877,6 @@ def jobs_naming(name: str, selection: dict, inputs: dict[str, set[str]]) -> list
 def jobs_marked(name: str, selection: dict) -> list[str]:
     """The database jobs of this plan that take tests of the file, by their marker."""
     return [job for job in (database_jobs(name) if (REPO / name).is_file() else ()) if selection["jobs"].get(job)]
-
-
-def runs_nowhere(test: str, skipped: set[str]) -> bool:
-    """Whether *test* (its id in the file) or its class is among those the file's text skips on every system."""
-    parts = test.partition("[")[0].split("::")
-    return "*" in skipped or any("::".join(parts[:n]) in skipped for n in range(1, len(parts) + 1))
 
 
 #: Why no CI job runs a test (``in_no_job``).
@@ -1838,38 +1890,70 @@ def text_cannot_say(name: str) -> bool:
     return bool(slow) and any("[" in test for mark in ("slow", *database_jobs(name)) for test in gate_scan.marked(source, mark)[1])
 
 
-def who_runs(name: str, selection: dict, inputs: dict[str, set[str]], nodes: dict[str, dict[str, set[str]]],
-             asked: tuple[set[str], set[str]] | None = None) -> tuple[dict[str, list[str]], set[str]]:
-    """The CI jobs that run each test of a unit file, and those of its tests that
-    skip on every system, which no job runs whatever other marks they have.
-    Nothing for a file without a slow test or one of those: Tests runs all of it,
-    and any other job what it takes.
+class Credit(NamedTuple):
+    """Who runs each test of a file: the CI jobs that do, by test; the tests that
+    every job which takes them skips by a mark; and those skipped by a mark here
+    of which it is not known how a job reads it, with those jobs."""
+    runs: dict[str, list[str]]
+    skipped: set[str]
+    doubt: dict[str, list[str]]
 
-    *asked* is pytest's own answer (:func:`collected_by_tests`): of every changed
-    file, and of one with a mark on some cases of a test, which its text does not
-    settle (:func:`text_cannot_say`). Of any other file the text is a cheap hint,
-    and a mark it does not show is missed. Tests leaves out the slow ones; a
-    database job takes the tests of its marker, slow or not; a job of ci.yml the
-    files it names, or of a file the tests it names."""
-    source = (REPO / name).read_text(encoding="utf-8", errors="replace") if (REPO / name).is_file() else ""
-    tests, slow = asked or (gate_scan.marked(source, "slow") if ".slow" in source else (set(), set()))
-    if "*" in slow:
-        slow = tests or slow
-    every = tests | slow
-    # Of the text, for this system does not decide it: a condition that holds here may not hold in the job.
-    skipped = gate_scan.marked(source, "skip")[1] if every and ".skip" in source else set()
-    dead = {test for test in every if runs_nowhere(test, skipped)}
-    if not slow and not dead:
-        return {}, dead
-    takes = {"Tests": every - slow}
-    for job in jobs_naming(name, selection, inputs):
+
+def who_runs(name: str, jobs: list[str], nodes: dict[str, dict[str, set[str]]], tests: Collected,
+             read_by: Callable[[str], list[Collected] | None]) -> Credit:
+    """What becomes of each of a file's *tests* in CI, one answer for the plan
+    and for what is said of a run that skipped them.
+
+    A job takes a test, or does not: Tests all but what its marker expression
+    leaves out, a database job those of its marker, slow or not, and a job of
+    ci.yml every test of a file it names, or the tests it names. A test it takes
+    it skips when the test carries a ``skip`` mark as pytest collects it with
+    the job's own settings (*read_by*), whoever put the mark there. Where those
+    settings cannot be told, a mark that skips it here leaves the answer open.
+    Nothing is claimed of a skip decided while the test runs, nor of ``skipif``."""
+    import postgres_suite
+
+    credit = Credit({test: [] for test in tests}, set(), {})
+    taken: set[str] = set()
+    for job in jobs:
         named = nodes.get(job, {}).get(name)
-        takes[job] = every if named is None else {
-            test for test in every if any(test == node or test.startswith((f"{node}[", f"{node}::")) for node in named)}
-    for job in jobs_marked(name, selection):
-        ran = ask_pytest([name], job)[0][name] if asked else gate_scan.marked(source, job)[1]
-        takes[job] = every if "*" in ran else every & ran
-    return {test: [job for job, taken in takes.items() if test in taken and test not in dead] for test in every}, dead
+        read = read_by(job)
+        for test, here in tests.items():
+            if job == "Tests":
+                takes = not here["left_out"]
+            elif job in postgres_suite.MARKERS:
+                takes = job in here["marks"]
+            else:
+                takes = named is None or any(test == node or test.startswith((f"{node}[", f"{node}::")) for node in named)
+            if not takes:
+                continue
+            taken.add(test)
+            if read is None or not all(test in there for there in read):
+                (credit.doubt.setdefault(test, []) if "skip" in here["marks"] else credit.runs[test]).append(job)
+            elif not all("skip" in there[test]["marks"] for there in read):
+                credit.runs[test].append(job)
+    for test, runs in credit.runs.items():
+        if runs:
+            credit.doubt.pop(test, None)
+        elif test in taken and test not in credit.doubt:
+            credit.skipped.add(test)
+    return credit
+
+
+def hinted(name: str) -> Collected:
+    """The tests of a file with a slow one as its text shows them, for a file
+    beside the change: a cheap hint, and a mark the text does not show is missed.
+    Nothing for one without."""
+    import postgres_suite
+
+    source = (REPO / name).read_text(encoding="utf-8", errors="replace") if (REPO / name).is_file() else ""
+    tests, slow = gate_scan.marked(source, "slow") if ".slow" in source else (set(), set())
+    if not slow:
+        return {}
+    of = {"slow": tests or slow if "*" in slow else slow}
+    of |= {marker: tests | slow if "*" in (ran := gate_scan.marked(source, marker)[1]) else ran
+           for marker in postgres_suite.MARKERS if marker in source}
+    return {test: {"marks": [mark for mark, those in of.items() if test in those], "left_out": test in of["slow"]} for test in tests | slow - {"*"}}
 
 
 def unchecked(part: Part, report: dict, *, as_tests: bool) -> tuple[dict[str, str], list[str]]:
@@ -1880,8 +1964,8 @@ def unchecked(part: Part, report: dict, *, as_tests: bool) -> tuple[dict[str, st
     has said that all of a file is slow, or that no job is known to run it, its
     line stands and blocks nothing; where it has said that of some of its tests,
     its line stands beside what is said of the rest. A test that ran nothing
-    here may need another system, which the job that runs it has. With *as_tests* the run was the Tests job's own
-    copy, and stands for it."""
+    here may need another system, which the job that runs it has. With
+    *as_tests* the run was the Tests job's own copy, and stands for it."""
     failed: dict[str, str] = {}
     said = []
     run_by, told = report["run_by"], unrun(report)
@@ -1902,11 +1986,11 @@ def unchecked(part: Part, report: dict, *, as_tests: bool) -> tuple[dict[str, st
         said += [told[by["file"]]] if unrun_here else []
         rest = "the rest of it" if unrun_here else "it"
         if any(job != "Tests" for job in by["jobs"]):
-            said.append(f"not checked: {what} here; CI runs {rest} in {' + '.join(by['jobs'])}")
+            said.append(f"not checked: {what} here; CI starts {rest} in {' + '.join(by['jobs'])}, and nothing here shows that it does not skip there as well")
         elif as_tests:
             failed[name] = f"{what} in the container, which is as the Tests job is, and no other CI job runs {rest}"
         else:
-            said.append(f"not checked: {what} here; only the pull request's Tests job can show that {rest} passes")
+            said.append(f"not checked: {what} here; only the pull request's Tests job can show that {rest} runs there and passes")
     return failed, said
 
 
@@ -1990,17 +2074,43 @@ def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
     # A changed test the unit job would leave out is not credited to it, and blocks nothing: it is said.
     in_no_job: dict[str, dict] = {}
     idle = set()  # files the unit job runs nothing of
-    asked, unknown = collected_by_tests([n for n in sorted(required - missing) if is_test_file(n, fast_test.TEST_DIRS)
-                                         and (n in plan["changed"] or text_cannot_say(n))])
+    asked, unknown = ask_pytest(n for n in sorted(required - missing) if is_test_file(n, fast_test.TEST_DIRS)
+                                and (n in plan["changed"] or text_cannot_say(n)))
     changed_tests.update({name: f"unknown: {why}" for name, why in unknown.items() if name in changed_tests})
     nodes = workflow_nodes()
+    takers = {name: list(dict.fromkeys(("Tests", *jobs_naming(name, selection, inputs), *jobs_marked(name, selection))))
+              for name in required - missing}
+    # As each job collects the changed files it takes. Tests runs with what is set here: it is asked where something skips.
+    settings = {(name, job): job_settings(job if job != "Tests" else "tests", name) for name in asked if name in plan["changed"]
+                for job in takers[name] if job != "Tests" or any("skip" in test["marks"] for test in asked[name].values())}
+    wanted: dict[Settings, set[str]] = {}
+    for (name, _), several in settings.items():
+        for each in several or ():
+            wanted.setdefault(each, set()).add(name)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(wanted) or 1) as pool:
+        answers = dict(zip(wanted, pool.map(lambda each: ask_pytest(wanted[each], each)[0], wanted)))
+
+    def read_by(name: str, job: str) -> list[Collected] | None:
+        if (name, job) not in settings:
+            return [{test: {"marks": []} for test in asked.get(name) or hinted(name)}]  # nothing in it skips, or it is not changed
+        several = settings[name, job]
+        read = [answers[each].get(name) for each in several or ()]
+        return None if not read or None in read else read
+
     credited: dict[str, list[str]] = {}  # the jobs that run something of each file
     for name in sorted(required - missing - unknown.keys()):
-        runs, dead = who_runs(name, selection, inputs, nodes, asked.get(name))
-        credited[name] = [job for job in dict.fromkeys(("Tests", *jobs_naming(name, selection, inputs), *jobs_marked(name, selection)))
-                          if not runs or any(job in jobs for jobs in runs.values())]
+        tests = asked.get(name) or hinted(name)
+        runs, dead, doubt = who_runs(name, takers[name], nodes, tests, functools.partial(read_by, name))
+        credited[name] = [job for job in takers[name] if not runs or any(job in jobs for jobs in runs.values())]
         if "Tests" not in credited[name]:
             idle.add(name)
+        if doubt:
+            jobs = sorted({job for several in doubt.values() for job in several})
+            unknown[name] = f"{', '.join(sorted(doubt))}: skipped here by a mark, and how {' and '.join(jobs)} would read it is not known"
+            if name in changed_tests and not credited[name]:
+                changed_tests[name] = f"unknown: {unknown[name]}"
+                continue
+        left = {test for test, jobs in runs.items() if not jobs and test not in doubt}
         left = {test for test, jobs in runs.items() if not jobs}
         if left:
             # A test all of whose cases are left out is named once.

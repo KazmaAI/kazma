@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -432,8 +433,6 @@ def test_a_changed_test_is_credited_to_a_job_only_when_pytest_says_the_job_takes
 
 
 def test_a_changed_file_pytest_cannot_collect_is_unknown_and_its_neighbours_are_not(monkeypatch, tmp_path):
-    import fast_test
-
     _pytest_in(monkeypatch, tmp_path)
     monkeypatch.setattr(prepush, "MANDATORY", set())
     monkeypatch.setattr(prepush, "workflow_tests", lambda: {"unified-turn-lifecycle": set(), "playwright-smoke": set()})
@@ -450,25 +449,26 @@ def test_a_changed_file_pytest_cannot_collect_is_unknown_and_its_neighbours_are_
     assert not report["in_no_job"] and not report["unaccounted"]  # said, and it stops no handoff: Tests is what fails for a broken file
     assert f"{empty}: pytest finds no test in it here; nothing here shows that any CI job runs it" in prepush.unrun_lines(report)
     # A pytest that died or ran out of time knows of no file.
-    monkeypatch.setattr(fast_test, "run_pytest", lambda args, timeout: (124, f"{good}::test_x\n"))
-    assert set(_coverage_of([good])["unknown_tests"]) == {good}
+    monkeypatch.setattr(prepush, "COLLECT_TIMEOUT", 0.01)
+    assert "took over" in _coverage_of([good])["unknown_tests"][good]
 
 
-def test_a_long_list_of_changed_files_is_asked_in_parts_and_only_what_was_left_out_twice(monkeypatch):
+def test_a_long_list_of_changed_files_is_asked_in_parts_and_another_system_only_of_what_skips_here(monkeypatch):
     asked = []
 
-    def one(names, marker):
-        asked.append((marker, len(names)))
-        some = "tests/test_0.py" in names
-        return {name: {"test_a"} if marker is None else {"test_a", "test_b"} for name in names}, {}, names if some else []
+    def one(names, settings):
+        asked.append((settings.system, len(names)))
+        return {name: {"test_a": {"marks": ["skip"] * (name in ("tests/test_0.py", "tests/test_1.py")), "left_out": False}}
+                for name in names if (name, settings.system) != ("tests/test_1.py", "beos")}, (
+            {"tests/test_1.py": "no such import there"} if settings.system == "beos" else {})
 
     monkeypatch.setattr(prepush, "_ask_one", one)
     names = [f"tests/test_{n}.py" for n in range(30)]
-    tests, unknown = prepush.collected_by_tests(names)
-    assert sorted(asked, key=str) == [("", 10), (None, 10), (None, 10), (None, 10)] and not unknown
-    assert tests["tests/test_0.py"] == ({"test_a", "test_b"}, {"test_b"}) and tests["tests/test_1.py"] == ({"test_a"}, set())
+    tests, unknown = prepush.ask_pytest(names, prepush.Settings((), "beos"))
+    assert sorted(asked) == [("beos", 2), *[(sys.platform, 10)] * 3]
+    assert unknown == {"tests/test_1.py": "no such import there"} and set(tests) == {*names} - {"tests/test_1.py"}
     asked.clear()
-    assert prepush.collected_by_tests([]) == ({}, {}) and not asked  # no changed test, no pytest
+    assert prepush.ask_pytest([]) == ({}, {}) and not asked  # no changed test, no pytest
 
 
 def test_the_cheap_reading_of_a_file_agrees_with_pytest_over_this_repository():
@@ -477,13 +477,38 @@ def test_the_cheap_reading_of_a_file_agrees_with_pytest_over_this_repository():
 
     texts = prepush.read_texts(ci_shards.unit_files())
     names = [name for name, text in texts.items() if ".slow" in text]
-    said, unknown, _ = prepush.ask_pytest(names, "slow")
+    said, unknown = prepush.ask_pytest(names)
+    said = {name: {test for test, marks in tests.items() if "slow" in marks["marks"]} for name, tests in said.items()}
     assert not unknown and any(said.values()), "no slow test: nothing was compared"
     for name in names:
         tests, slow = prepush.gate_scan.marked(texts[name], "slow")
         read = tests if "*" in slow else {test.removesuffix("[...]") for test in slow}
         assert read == {test.partition("[")[0] for test in said[name]}, name
 SKIPPED = "import pytest\n@pytest.mark.skip(reason='x')\ndef test_a(): pass\n"
+
+
+def _ci_yml(folder: Path, named: str) -> None:
+    """A workflow with the settings each job gives its tests, as ci.yml has them."""
+    server = "KAZMA_DB_BACKEND: postgres, KAZMA_DATABASE_URL: 'postgresql://kazma:kazma@localhost:5432/kazma_test', KAZMA_TEST_ALLOW_REAL_DB: '1'"
+    (folder / ".github/workflows").mkdir(parents=True, exist_ok=True)
+    (folder / ".github/workflows/ci.yml").write_text(f"""jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - run: python scripts/fast_test.py --chunks 4
+        env: {{KAZMA_DB_BACKEND: sqlite}}
+  early:
+    runs-on: ubuntu-latest
+    steps:
+      - run: python -m pytest {named}
+  postgres:
+    runs-on: ubuntu-latest
+    steps:
+      - run: python scripts/postgres_suite.py
+        env: {{{server}}}
+      - run: python scripts/postgres_suite.py
+        env: {{{server}, KAZMA_TEST_SECOND_LOCK: armed}}
+""")
 
 
 def _plan_of(monkeypatch, tmp_path, files: dict[str, str], *, jobs=("postgres",), named=()) -> dict:
@@ -497,6 +522,7 @@ def _plan_of(monkeypatch, tmp_path, files: dict[str, str], *, jobs=("postgres",)
         (tmp_path / name).write_text(text)
     plan = {"changed": list(files), "near": [], "left": [], "gates": [], "browser near": [], "named": {}}
     units = [*files, "tests/test_js_suites.py"]
+    _ci_yml(tmp_path, " ".join(named))
     return prepush.coverage_plan(plan, {"unit": units, "e2e": [], "jobs": dict.fromkeys(jobs, True)}, [])
 
 
@@ -516,12 +542,12 @@ def test_a_changed_test_that_ran_nothing_is_never_called_checked(monkeypatch, tm
                         empty: "0 skipped, 0 deselected", "tests/test_js_suites.py": skipped, "tests/test_unchanged.py": skipped}
     failed, said = prepush.unchecked(part, report, as_tests=False)
     assert failed == {dead: f"{dead} ran nothing (1 skipped, 0 deselected), and no CI job runs it"}
-    here = "ran nothing (1 skipped, 0 deselected) here; "
+    here, open_ = "ran nothing (1 skipped, 0 deselected) here; ", ", and nothing here shows that it does not skip there as well"
     assert sorted(said) == sorted([
         # Another job runs the database test and the early one.
-        f"not checked: {db} {here}CI runs it in Tests + postgres", f"not checked: {early} {here}CI runs it in Tests + early",
+        f"not checked: {db} {here}CI starts it in Tests + postgres{open_}", f"not checked: {early} {here}CI starts it in Tests + early{open_}",
         # A test that needs Linux: the Tests job runs it, and only that can show that it passes.
-        *(f"not checked: {name} {here}only the pull request's Tests job can show that it passes" for name in (js, linux)),
+        *(f"not checked: {name} {here}only the pull request's Tests job can show that it runs there and passes" for name in (js, linux)),
         # What the plan says of these two already, in its own line and no other.
         f"runs in no CI job: slow: {slow}: every test", f"{empty}: pytest finds no test in it here; nothing here shows that any CI job runs it"])
     assert {line for line in said if empty in line or slow in line} <= set(prepush.unrun_lines(report))
@@ -561,38 +587,105 @@ def test_the_plan_and_what_ran_nothing_give_one_answer_about_a_mark_the_text_doe
     assert list(failed) == [mixed] and said == [f"runs in no CI job: slow: {alias}: every test"]
 
 
-_ALWAYS = "import pytest\n@pytest.mark.skip(reason='always')\n"
-_NO_DATABASE = "import os, pytest\n@pytest.mark.skipif(not os.environ.get('NO_SUCH_DATABASE'), reason='needs one')\n@pytest.mark.postgres\ndef test_rows(): pass\n"
+_ALWAYS = "@pytest.mark.skip(reason='always')\n"
+_FAILS = "def test_a(): assert False\n"
+_PG = "@pytest.mark.postgres\n"
+#: A test that every job skips, by the way the mark came to it.
+_DEAD = {
+    "direct": _ALWAYS + _FAILS,
+    "for a database": _ALWAYS + _PG + _FAILS,
+    "a name of its own": "skip_db = pytest.mark.skip(reason='always')\n@skip_db\n" + _PG + _FAILS,
+    "an alias of mark": "from pytest import mark as m\n@m.skip(reason='always')\n" + _PG + _FAILS,
+    "its only case": "@pytest.mark.parametrize('n', [pytest.param(1, marks=pytest.mark.skip)])\n" + _PG + "def test_a(n): assert False\n",
+    "its class": _ALWAYS + "class TestA:\n    " + _PG + "    def test_a(self): assert False\n",
+    "its module": "pytestmark = [pytest.mark.postgres, pytest.mark.skip]\n" + _FAILS,
+    "a hook": _PG + "def test_hooked(): assert False\n",
+    "unittest": "import unittest\nclass TestA(unittest.TestCase):\n    @unittest.skip('always')\n    def test_a(self): assert False\n",
+}
+#: Tests that skip here and that a job may run.
+_ALIVE = {
+    "needs a server": "@pytest.mark.skipif(not os.environ.get('KAZMA_DATABASE_URL'), reason='x')\n" + _PG + _FAILS,
+    "a class that asks for the job's setting":
+        "@(pytest.mark.skip if not os.getenv('KAZMA_TEST_ALLOW_REAL_DB') else lambda c: c)\nclass TestA:\n    " + _PG + "    def test_a(self): pass\n",
+    "unless armed": "@(pytest.mark.skip if os.getenv('KAZMA_TEST_SECOND_LOCK') != 'armed' else lambda c: c)\n" + _PG + _FAILS,
+    "in its body": _PG + "def test_a(): pytest.skip('no server')\n",
+    "a database test": _PG + _FAILS,
+}
 
 
-def test_no_job_is_credited_with_a_test_that_always_skips_whatever_marks_it_has(monkeypatch, tmp_path):
-    """Marked for a database as well, it was let through with "CI runs it in postgres", which skips it too."""
-    dead, marked, alias, named = (f"tests/test_{n}.py" for n in ("dead", "marked", "alias", "named"))
-    absent, mixed = "tests/test_absent_db.py", "tests/test_mixed_db.py"
-    fails = "def test_a(): assert False\n"
-    report = _plan_of(monkeypatch, tmp_path, {
-        dead: _ALWAYS + fails, marked: _ALWAYS + "@pytest.mark.postgres\n" + fails, named: _ALWAYS + fails,
-        alias: "import pytest\nfrom pytest import mark as m\n@m.skip(reason='always')\n@pytest.mark.postgres\n" + fails,
-        absent: _NO_DATABASE, mixed: _NO_DATABASE + _ALWAYS + "@pytest.mark.postgres\n" + fails + _ALWAYS + "def test_b(): pass\n"}, named=[named])
-    nowhere = (dead, marked, named, alias)
-    assert {name: report["changed_tests"][name] for name in nowhere} == dict.fromkeys(nowhere, "runs in no CI job: always skipped")
-    assert report["changed_tests"][absent] == "Tests + postgres"
-    assert report["in_no_job"][mixed] == {"why": "always skipped", "whole": False, "tests": ["test_a", "test_b"]}
+def _judged_file(monkeypatch, tmp_path, texts: dict[str, str], **how) -> tuple[dict, dict[str, str], prepush.Part]:
+    """The plan of a change to a file for each of *texts*, and what a part says of it that ran nothing of any."""
+    names = {key: f"tests/test_{n}.py" for n, key in enumerate(texts)}
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/conftest.py").write_text(
+        "import pytest\ndef pytest_collection_modifyitems(items):\n    for item in items:\n"
+        "        if item.name == 'test_hooked':\n            item.add_marker(pytest.mark.skip)\n")
+    report = _plan_of(monkeypatch, tmp_path, {names[key]: "import os, pytest, sys\n" + text for key, text in texts.items()}, **how)
     part = prepush.Part("tests")
-    part.ok, part.ran_nothing = True, dict.fromkeys((*nowhere, absent, mixed), "1 skipped, 0 deselected")
+    part.ok, part.ran_nothing = True, dict.fromkeys(names.values(), "1 skipped, 0 deselected")
     prepush.refuse_unchecked(part, report, as_tests=False)
+    return report, names, part
+
+
+def test_no_job_is_credited_with_a_test_it_skips_by_a_mark_whoever_put_it_there(monkeypatch, tmp_path):
+    """pytest says which tests carry it, collected as each job collects them: a reading of the text missed
+    one way after another, and called a class that only asks for the job's own setting skipped for ever."""
+    report, names, part = _judged_file(monkeypatch, tmp_path, {**_DEAD, **_ALIVE})
+    assert {key: report["changed_tests"][names[key]] for key in _DEAD} == dict.fromkeys(_DEAD, "runs in no CI job: always skipped")
+    assert {key: report["changed_tests"][names[key]] for key in _ALIVE} == {
+        key: "postgres" if key.startswith(("a class", "unless")) else "Tests + postgres" for key in _ALIVE}
     assert not part.ok and part.failures.splitlines() == [
-        f"{name} ran nothing (1 skipped, 0 deselected), and no CI job runs it" for name in nowhere]
-    # A test that needs the database runs in its job, and of a file with both it is said which do not.
-    assert part.unchecked == [
-        f"not checked: {absent} ran nothing (1 skipped, 0 deselected) here; CI runs it in Tests + postgres",
-        f"runs in no CI job: always skipped: {mixed}: test_a, test_b",
-        f"not checked: {mixed} ran nothing (1 skipped, 0 deselected) here; CI runs the rest of it in Tests + postgres"]
-    # Control: with the ones no job runs gone, nothing is refused.
-    part = prepush.Part("tests")
-    part.ok, part.ran_nothing = True, dict.fromkeys((absent, mixed), "1 skipped, 0 deselected")
-    prepush.refuse_unchecked(part, report, as_tests=False)
-    assert part.ok
+        f"{names[key]} ran nothing (1 skipped, 0 deselected), and no CI job runs it" for key in _DEAD]
+    # Of a skip decided as the test runs nothing is claimed, and the line says so.
+    assert [line.partition(" ran nothing")[0] for line in part.unchecked] == [f"not checked: {names[key]}" for key in _ALIVE]
+    assert all("nothing here shows that it does not skip there as well" in line for line in part.unchecked)
+
+
+def test_of_a_file_with_both_the_tests_no_job_runs_are_named(monkeypatch, tmp_path):
+    report, names, part = _judged_file(monkeypatch, tmp_path, {
+        "mixed": _PG + "def test_rows(): pass\n" + _ALWAYS + _FAILS + _ALWAYS + _PG + "def test_b(): pass\n"})
+    assert report["in_no_job"][names["mixed"]] == {"why": "always skipped", "whole": False, "tests": ["test_a", "test_b"]}
+    assert part.ok and part.unchecked[0] == f"runs in no CI job: always skipped: {names['mixed']}: test_a, test_b"
+    assert "CI starts the rest of it in Tests + postgres" in part.unchecked[1]
+
+
+def test_a_mark_that_hangs_on_the_system_is_read_as_the_jobs_system_reads_it(monkeypatch, tmp_path):
+    """The Tests job runs on Linux. What skips here because this is another is no test that always skips."""
+    here, other = ("nt", "posix") if os.name == "nt" else ("posix", "nt")
+    monkeypatch.setitem(prepush._RUNNERS, "ubuntu", "linux" if os.name == "nt" else "win32")
+    ask = "@(pytest.mark.skip if {} else lambda c: c)\n" + _FAILS
+    report, names, part = _judged_file(monkeypatch, tmp_path, {
+        "os.name": ask.format(f"os.name == {here!r}"), "sys.platform": ask.format(f"sys.platform == {sys.platform!r}"),
+        "platform": "import platform\n" + ask.format(f"platform.system() == {platform.system()!r}"),
+        "both": ask.format(f"os.name in ({here!r}, {other!r})"),
+        "unreadable": "from pathlib import Path\nif os.name == " + repr(other) + ":\n    import no_such_module\n" + _ALWAYS + _FAILS})
+    assert [report["changed_tests"][names[key]] for key in ("os.name", "sys.platform", "platform")] == ["Tests"] * 3
+    assert part.failures == f"{names['both']} ran nothing (1 skipped, 0 deselected), and no CI job runs it"
+    # What cannot be collected as the job's system is unknown: said, with the job, and refused by nobody.
+    assert report["unknown_tests"] == {names["unreadable"]: "test_a: skipped here by a mark, and how Tests would read it is not known"}
+    assert f"{names['unreadable']}: test_a: skipped here by a mark, and how Tests would read it is not known; nothing here shows that any CI job runs it" in part.unchecked
+
+
+def test_a_job_whose_settings_cannot_be_told_leaves_the_answer_open(monkeypatch, tmp_path):
+    real = prepush.job_settings
+    monkeypatch.setattr(prepush, "job_settings", lambda job, name: None if job == "postgres" else real(job, name))
+    report, names, part = _judged_file(monkeypatch, tmp_path, {"marked": _DEAD["for a database"], "database": _ALIVE["a database test"]})
+    assert part.ok and "how postgres would read it is not known" in report["unknown_tests"][names["marked"]]
+    assert report["changed_tests"][names["database"]] == "Tests + postgres"  # nothing skips it here
+
+
+def test_the_settings_of_a_job_are_those_ci_yml_gives_the_step_that_runs_the_file():
+    names = {job: sorted(files)[0] for job, files in prepush.workflow_tests().items() if files and job not in (
+        "playwright-smoke", "unified-turn-lifecycle")}
+    told = {job: prepush.job_settings(job, name) for job, name in {**names, "tests": "tests/test_x.py", "postgres": "tests/test_x.py",
+                                                                    "pgvector": "tests/test_x.py"}.items()}
+    assert [job for job, settings in told.items() if not settings] == [], "a job whose settings nobody can tell"
+    armed = [dict(each.env).get("KAZMA_TEST_SECOND_LOCK") for each in told["postgres"]]
+    assert armed == [None, "armed"] == [dict(each.env).get("KAZMA_TEST_SECOND_LOCK") for each in told["second-lock-pgvector"]]
+    assert {each.system for job, settings in told.items() for each in settings} == {"linux", "win32"}
+    # Collected here, no address in them may be one that answers.
+    addresses = [value for settings in told.values() for each in settings for _, value in each.env if "://" in value]
+    assert addresses and all("127.0.0.1:1" in value for value in addresses)
 
 
 def test_the_files_of_a_named_set_are_the_jobs_wherever_they_are_asked_for(monkeypatch):
@@ -618,6 +711,7 @@ def test_a_job_that_names_one_test_is_credited_with_that_test_alone(monkeypatch,
     """The recovery drills run one test of tests/test_pg_outage_ridden_out.py, and had the whole file to their credit."""
     drill, whole = "tests/test_drill.py", "tests/test_whole.py"
     slow = SLOW + "@pytest.mark.slow\n@pytest.mark.parametrize('n', [1, 2])\ndef test_other(n): pass\n"
+    monkeypatch.setattr(sys.modules[__name__], "_ci_yml", lambda *_: None)  # its own is below
     (tmp_path / ".github/workflows").mkdir(parents=True)
     (tmp_path / ".github/workflows/ci.yml").write_text(
         f'jobs:\n  early:\n    run: |\n      python -m pytest "{drill}::test_long" -v\n      # {drill}\n      python -m pytest {whole}::test_long {whole}\n')
