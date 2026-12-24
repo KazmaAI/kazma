@@ -201,11 +201,24 @@ def likely_seconds(file: Path, unmeasured: float) -> float:
 #: pytest's final tally, e.g. "==== 2526 passed, 12 skipped in 84.21s ====".
 #: Anchored on the trailing "in <n>s" so it cannot match a count mentioned in
 #: ordinary test output.
-_SUMMARY_LINE_RE = re.compile(
-    r"^.*?\b\d+ (?:passed|failed|error|errors|skipped|xfailed|xpassed)\b"
-    r".*?\bin \d[\d.]*s.*$",
-    re.M,
-)
+#: Two patterns, one after the other on a line: as one, it read the rest of a
+#: line again from each count in it (a test may print "1 passed" many times).
+_TALLY_COUNT_RE = re.compile(r"\b\d+ (?:passed|failed|error|errors|skipped|xfailed|xpassed)\b")
+_TALLY_TIME_RE = re.compile(r"\bin \d[\d.]*s")
+
+#: Each count of the tally. From the first digit of a number only, and a number
+#: longer than any count is none: ``int`` refuses thousands of digits.
+_COUNT_RES = {kind: re.compile(rf"(?<!\d)(\d{{1,18}}) {kind}")
+              for kind in ("passed", "failed", "skipped", "error", "deselected", "xfailed", "xpassed")}
+
+
+def _summary_line(log: str) -> str | None:
+    """The last line of *log* that holds a count and, after it, a time."""
+    for line in reversed(log.split("\n")):
+        count = _TALLY_COUNT_RE.search(line)
+        if count and _TALLY_TIME_RE.search(line, count.end()):
+            return line
+    return None
 
 
 def _parse_summary(log: str) -> dict[str, int]:
@@ -227,11 +240,10 @@ def _parse_summary(log: str) -> dict[str, int]:
     Locate the tally instead of hoping it is near the end, and read the LAST
     one (a chunk runs one pytest, but retries append).
     """
-    matches = _SUMMARY_LINE_RE.findall(log)
-    window = matches[-1] if matches else log[-4000:]
+    window = _summary_line(log) or log[-4000:]
     counts: dict[str, int] = {}
-    for kind in ("passed", "failed", "skipped", "error", "deselected", "xfailed", "xpassed"):
-        mm = re.search(rf"(\d+) {kind}", window)
+    for kind, pattern in _COUNT_RES.items():
+        mm = pattern.search(window)
         if mm:
             counts[kind] = int(mm.group(1))
     return counts

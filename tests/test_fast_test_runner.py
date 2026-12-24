@@ -872,6 +872,102 @@ def test_a_banner_is_a_line_of_its_own() -> None:
     assert [digest.count(word) for word in ("first", "second", "ERROR c", "1 failed")] == [1, 1, 1, 0]
 
 
+# ── The tally, and every other pattern, read a text once ─────────────────
+
+#: How the tally was read: from every count of a line to its end, and from every digit of a number to its last.
+_OLD_TALLY = re.compile(r"^.*?\b\d+ (?:passed|failed|error|errors|skipped|xfailed|xpassed)\b.*?\bin \d[\d.]*s.*$", re.M)
+_KINDS = ("passed", "failed", "skipped", "error", "deselected", "xfailed", "xpassed")
+
+
+def _old_summary(log: str) -> dict[str, int]:
+    matches = _OLD_TALLY.findall(log)
+    window = matches[-1] if matches else log[-4000:]
+    found = {kind: re.search(rf"(\d+) {kind}", window) for kind in _KINDS}
+    return {kind: int(m.group(1)) for kind, m in found.items() if m}
+
+
+#: Lines pytest wrote, or these tests say it did, and what is nearly one.
+_TALLIES = (
+    "1 passed in 0.1s", "1 passed in 300.0s", "===== 7 passed in 1.20s =====", "2 passed, 1 failed in 0.1s", "1 failed in 1s",
+    "======================== 3 passed, 1 error in 1.00s ========================", "=== 1 failed in 1s ===",
+    "==== 2526 passed, 12 skipped in 84.21s ====", "1 passed, 1 error in 0.1s", "1 skipped in 0.01s", "2 errors in 0.31s",
+    "7 failed, 2 passed, 209 deselected in 16.04s", "13000 tests collected, 1 error in 4s", "5 deselected in 0.02s",
+    "477 passed, 3 skipped, 6 warnings in 628.10s (0:10:28)", "1 failed, 4 passed, 1 xfailed, 2 xpassed, 3 errors in 9.9s",
+    "no tests ran in 0.01s", "", "12 passed", "in 3s", "3 passed yesterday, in 2 steps", "x12 passed in 1s", "3 passedin 1s",
+    "3 passed in 1.2.3s", "3 passed in s", "waited 5 failed in 2s more", "1 passed 2 passed in 3s 4 passed in 5s", "٣ passed in 1s",
+)
+
+
+def test_the_tally_is_read_as_it_was() -> None:
+    import random
+
+    runner, chance = _runner(), random.Random(7)
+    logs = [*_TALLIES, "\n".join(_TALLIES), "\n".join(reversed(_TALLIES)), "3 passed in 1s\n" + "a warning\n" * 900,
+            "\n".join(["12 passed, 1 failed"] * 500)]
+    pieces = [*"0123 .,\n=", "in ", " in 1s", "1 ", "12 passed", " failed", "error", "errors", " skipped", "xfailed", " deselected", "\r", "s"]
+    logs += ["".join(chance.choices(pieces, k=chance.randrange(1, 40))) for _ in range(4000)]
+    assert {log: got for log in logs if (got := runner._parse_summary(log)) != _old_summary(log)} == {}
+    assert sum(bool(_old_summary(log)) for log in logs) > 500, "and they do hold tallies"
+    # The one difference: a number of thousands of digits is no count, and it ended the runner.
+    absurd = "9" * 5000 + " passed, 2 failed in 1s"
+    assert runner._parse_summary(absurd) == {"failed": 2}
+    with pytest.raises(ValueError):
+        _old_summary(absurd)
+
+
+def _runners_patterns(runner) -> list[tuple[re.Pattern[str], str]]:
+    """Every pattern of the runner's two files, and how it is used: each that
+    is written out where it is used, and each its modules hold."""
+    import ast
+
+    from tests.test_regex_sweep import regex_literals
+
+    files = [REPO / "scripts" / name for name in ("fast_test.py", "fast_test_results.py")]
+    literals = regex_literals(files)
+    held = [value for module in (runner, runner.fast_test_results) for each in vars(module).values()
+            for value in (each.values() if isinstance(each, dict) else [each]) if isinstance(value, re.Pattern)]
+    # One built in a function from what only the run knows would be in neither.
+    for path in files:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        known = {literal.line for literal in literals if literal.path.endswith("/" + path.name)}
+        for function in (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)):
+            unread = [node.lineno for node in ast.walk(function) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                      and isinstance(node.func.value, ast.Name) and node.func.value.id == "re" and node.lineno not in known]
+            assert not unread, f"{path.name} builds a pattern at {unread}: hold it in the module, where it is counted"
+    return [*((re.compile(literal.pattern, literal.flags), literal.op) for literal in literals), *((pattern, "scan") for pattern in held)]
+
+
+def _reads_over_and_over(pattern: re.Pattern[str], op: str) -> list[str]:
+    """The texts that cost *pattern* more than their length, by the engine's
+    steps: made of its own characters, and of the words pytest writes."""
+    from tests.test_regex_sweep import Recipe, counted_growth, hostile_inputs
+
+    words = ("1 passed ", "1 passed in ", "in 1", "in 1.", "FAILED ", "FAILED a::", "a.py", "= slowest ", "= 1 failed\n", "__ a ", " __",
+             "E   x\n", "- Captured ", "async ", "def test", "::", "11", "1 ")
+    return [str(recipe) for recipe in [*hostile_inputs(pattern.pattern, pattern.flags), *(Recipe("", word) for word in words)]
+            if counted_growth(pattern, op, recipe) is not None]
+
+
+def test_no_pattern_of_the_runner_reads_a_text_over_and_over() -> None:
+    patterns = _runners_patterns(_runner())
+    assert len({pattern.pattern for pattern, _ in patterns}) >= 20
+    assert {pattern.pattern: slow for pattern, op in patterns if (slow := _reads_over_and_over(pattern, op))} == {}
+    # Control: the two the tally was read with.
+    assert "'1 passed ' * n" in _reads_over_and_over(_OLD_TALLY, "scan")
+    assert "'11' * n" in _reads_over_and_over(re.compile(r"(\d+) passed"), "scan")
+
+
+@pytest.mark.parametrize("unit", ["1 passed ", "1 passed\n", "1", "1 passed in 1", "in 1s "])
+def test_the_tally_of_a_long_output_is_read_once(monkeypatch, unit) -> None:
+    from tests._growth import grows_faster_than_linear, stays_linear
+
+    runner = _runner()
+    monkeypatch.setitem(sys.modules, "tests_fast_test_mod", runner)
+    assert stays_linear(runner._parse_summary, lambda n: unit * n, 100)
+    if unit in ("1 passed ", "1"):
+        assert grows_faster_than_linear(_old_summary, lambda n: unit * n, 100), "control"
+
+
 # ── Quiet hours (2026-11-17) ─────────────────────────────────────────────
 # The owner: "My pc is whining because of the test suite". A schedule kept
 # beside the checkout holds a run to fewer cores at the hours it names; every
