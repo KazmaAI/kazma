@@ -18,6 +18,7 @@ Standard library only: CI's plan job runs this before it installs anything.
 from __future__ import annotations
 
 import ast
+import fnmatch
 import functools
 import hashlib
 import json
@@ -88,6 +89,12 @@ _COMPUTED = re.compile(r"/\s*[fF][\"']")
 #: The line of an import; whatever it brings, its words hold the module's name.
 _IMPORTED = re.compile(r"^[ \t]*(?:from[ \t]+\S+[ \t]+import[ \t]+(?:\([^)]*\)|[^\n]+)|import[ \t]+[^\n]+)", re.M)
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+#: A Python file as a text has it that loads or starts it by its path: the end of a string.
+_PYTHON_FILE = re.compile(r"""(?<![\w.-])(\w+)\.py["']""")
+#: Calls that start a script: what they use of it, no name in the text says.
+_STARTS = frozenset({"run", "Popen", "call", "check_call", "check_output", "run_path", "run_module", "create_subprocess_exec"})
+_LITERAL = re.compile(r"""["']([^"'\n]+)["']""")
+_FIELD = re.compile(r"\{[^{}]*\}")
 
 
 #: Parts that show a sign and read no rule, each with why. Only the part is
@@ -109,6 +116,36 @@ def names_file(name: str) -> Callable[[str], bool]:
     base = Path(name).name
     pattern = re.compile(rf"(?<![\w.-]){re.escape(base)}(?![\w-])")
     return lambda text: base in text and pattern.search(text) is not None
+
+
+def reads_data(name: str) -> tuple[Callable[[str], bool], Callable[[Module], set[str]]]:
+    """Whether a script's text can read the file *name*, and which of its parts do.
+
+    A part that writes the file after its folder (``"set" / "x_1.json"``), or,
+    where the script writes the folder down (``ROOT / "tests" / "set"``), the
+    file's own name or a name computed or matched that is of its shape
+    (``f"x_{n}.json"``, ``"x_*.json"``)."""
+    *folder, base = name.split("/")
+    step = r"""(?:/|["']\s*/\s*f?["'])"""
+    above = re.escape(folder[-1]) + step if folder else r"""\b\w*(?:ROOT|REPO)\w*\s*/\s*["']"""
+    # To the end of a string: a sentence that names the file does not read it.
+    full = re.compile(rf"""(?<![\w.-]){above}{re.escape(base)}["']""")
+    named = re.compile(rf"""["'/]{re.escape(base)}["']""")
+    written = re.compile(rf"(?<![\w.-]){step.join(map(re.escape, folder[-2:]))}/?(?![\w/.-])") if len(folder) > 1 else None
+
+    def shaped(text: str) -> bool:
+        return any(len(shape) > len(Path(base).suffix) + 3 and fnmatch.fnmatchcase(base, shape)
+                   for shape in (_FIELD.sub("*", literal) for literal in _LITERAL.findall(text)) if "*" in shape)
+
+    def can(text: str) -> bool:
+        return base in text and full.search(text) is not None or (
+            written is not None and folder[-1] in text and written.search(text) is not None)
+
+    def parts(module: Module) -> set[str]:
+        inside = written is not None and written.search(module.text) is not None
+        return {part for part, text in module.sources.items() if full.search(text) or inside and (named.search(text) or shaped(text))}
+
+    return can, parts
 
 
 def _walk(node: ast.AST) -> list[ast.AST]:
@@ -377,18 +414,32 @@ class Module:
             self._parts.setdefault(part, []).append(decorator)
             self.of_class[node.name].add(part)
 
-    def close(self, found: set[str], known: set[str]) -> set[str]:
-        """*found*, and every part that uses one of them or a *known* name."""
+    def close(self, found: set[str], known: set[str], but: Iterable[str] = ()) -> set[str]:
+        """*found*, and every part (none of *but*) that uses one of them or a *known* name."""
         found = set(found)
         if not found and not known:
             return found
         names = known | {part.rsplit(".", 1)[-1] for part in found}
         while True:
-            more = {part for part, used in self.uses.items() if part not in found and used & names}
+            more = {part for part, used in self.uses.items() if part not in found and part not in but and used & names}
             if not more:
                 return found
             found |= more
             names |= {part.rsplit(".", 1)[-1] for part in more}
+
+    def below(self, part: str) -> set[str]:
+        """Every name *part* uses, itself or through the module's other parts."""
+        parts: dict[str, set[str]] = {}
+        for other in self.uses:
+            parts.setdefault(other.rsplit(".", 1)[-1], set()).add(other)
+        names, waiting, seen = set(), [part], {part}
+        while waiting:
+            used = self.uses.get(waiting.pop(), set())
+            names |= used
+            more = set().union(*(parts[name] for name in used & parts.keys())) - seen
+            seen |= more
+            waiting += more
+        return names
 
     def hit(self, found: set[str]) -> list[str]:
         """The ids of the tests made of a *found* part."""
@@ -545,10 +596,14 @@ def _worth_reading(texts: dict[str, str], tops: tuple[str, ...], changed: Iterab
     those that import from them, however many steps away. The rest would only
     take memory (every tree at once: 1.6 GB)."""
     named = [names_file(path) for path in _named_files(changed)]
+    data = [reads_data(path)[0] for path in _named_files(changed) if not path.endswith(".py")]
     kept = {name for name, text in texts.items() if shows(text, SOURCE) or SCRIPT_REF.search(text) or reads_a_register(text)
             or ((_WALK_TEXT.search(text) or _COMPUTED.search(text)) and (any(word in text for word in _FILE_OF) or any(top in text for top in tops) or _IMPORTED.search(text)))
-            or any(match(text) for match in named)}
+            or any(match(text) for match in named) or (name.startswith("scripts/") and any(can(text) for can in data))}
     uses = {name: {word for m in _IMPORTED.finditer(text) for word in _IDENTIFIER.findall(m[0])} for name, text in texts.items()}
+    scripts = {Path(name).stem for name in texts if name.startswith("scripts/")}
+    for name, text in texts.items():
+        uses[name] |= scripts.intersection(_PYTHON_FILE.findall(text))
     stems = {Path(name).stem for name in kept}
     while True:
         more = {name for name, words in uses.items() if name not in kept and not words.isdisjoint(stems)}
@@ -593,11 +648,44 @@ class Scan:
                     if there == "*" or test.partition("::")[0] == there:
                         module.tests.setdefault(test, set()).add(f"{stem}:{test.replace('::', '.')}")
 
-    def _spread(self, seeds: dict[str, set[str]], given: dict[str, set[str]] | None = None) -> dict[str, list[str]]:
-        """The tests that use a part of *seeds*, in their own module or through an import."""
+    @functools.cached_property
+    def _by_path(self) -> dict[str, dict[str, dict[str, set[str]]]]:
+        """For each module, each script one of its parts loads or starts by its path
+        (``spec_from_file_location``, ``subprocess``: no import says it), and of the
+        parts that come to use it the names below them: a test's own, or a helper's."""
+        scripts = {Path(name).stem: name for name in self.modules if name.startswith("scripts/")}
+        tests = set(self.tests)
+        found: dict[str, dict[str, dict[str, set[str]]]] = {}
+        for name, module in self.modules.items():
+            for stem in scripts.keys() & set(_PYTHON_FILE.findall(module.text)) - {Path(name).stem}:
+                holds = {part for part, text in module.sources.items() if stem in _PYTHON_FILE.findall(text)}
+                users = module.close(holds, set())
+                if name in tests:
+                    users &= set().union(module.every, *module.tests.values(), *module.of_class.values())
+                found.setdefault(name, {})[scripts[stem]] = {part: module.below(part) for part in users}
+        return found
+
+    def _through_paths(self, name: str, found: dict[str, set[str]]) -> set[str]:
+        """The parts of a module that use a *found* part of a script by its path: by
+        name, or in a way that says no name of the script's."""
+        out = set()
+        for script, users in self._by_path.get(name, {}).items():
+            if found[script]:
+                own = self.modules[name].uses.keys()
+                hit, all_names = ({part.rsplit(".", 1)[-1] for part in parts} - own for parts in (found[script], self.modules[script].uses))
+                out |= {part for part, names in users.items()
+                        if names & hit or names.isdisjoint(all_names) or not names.isdisjoint(_STARTS)}
+        return out
+
+    def _spread(self, seeds: dict[str, set[str]], given: dict[str, set[str]] | None = None, *, by_path: bool = False) -> dict[str, list[str]]:
+        """The tests that use a part of *seeds*, in their own module, through an
+        import, or (*by_path*) in a script they load or start by its path."""
         given = given or {}
         seeds = {name: parts - NO_RULE.get(name, {}).keys() for name, parts in seeds.items()}
-        found = {name: module.close(seeds.get(name, set()), given.get(name, set())) for name, module in self.modules.items()}
+        # ``sys.exit(main())`` at a script's end makes ``sys`` a part of it that uses ``main``,
+        # and every test that uses ``sys`` one of ``main``. One file's readers are fewer than that.
+        but = {name: module.modules.keys() if by_path and name.startswith("scripts/") else () for name, module in self.modules.items()}
+        found = {name: module.close(seeds.get(name, set()), given.get(name, set()), but[name]) for name, module in self.modules.items()}
         while True:
             changed = False
             for name, module in self.modules.items():
@@ -614,10 +702,12 @@ class Scan:
                         # ``mod.scan`` is the attribute; a name of this module is not.
                         known |= {part for part in other if "." not in part and part not in module.uses and any(
                             here in used and part in used for used in module.uses.values())}
-                now = module.close(found[name], known)
+                now = module.close(found[name], known, but[name])
                 borrowed = {f"{stem}:{part}" for stem, _there, _here in module.imported
                             for part in found.get(self.stems.get(stem, ""), ())}
                 now |= borrowed & set().union(*module.tests.values()) if module.tests else set()
+                if by_path:
+                    now |= module.close(self._through_paths(name, found), set(), but[name])
                 if now - found[name]:
                     found[name] |= now
                     changed = True
@@ -660,13 +750,17 @@ class Scan:
     def tests_naming(self) -> dict[str, dict[str, list[str]]]:
         """For each changed file, the tests that hold its own name: they read its
         text, so a change to it is what makes them fail. (``__init__.py`` and
-        ``conftest.py`` name no one file.)"""
+        ``conftest.py`` name no one file.) A file that is no Python a script may
+        read for them: then the tests that use that part of the script."""
         found = {}
         for path in _named_files(self.changed):
-            named = names_file(path)
+            named, data = names_file(path), not path.endswith(".py")
             seeds = {name: {part for part, text in module.sources.items() if named(text)}
                      for name, module in self.modules.items() if not name.startswith("scripts/") and named(module.text)}
-            if seeds and (tests := self._spread(seeds)):
+            if data:
+                can, parts = reads_data(path)
+                seeds |= {name: parts(module) for name, module in self.modules.items() if name.startswith("scripts/") and can(module.text)}
+            if any(seeds.values()) and (tests := self._spread(seeds, by_path=data)):
                 found[path] = tests
         return found
 

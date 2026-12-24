@@ -171,6 +171,74 @@ def test_the_tests_that_read_a_changed_file_are_named_by_it():
     assert scan(text, [page, module, "kazma-core/kazma_core/__init__.py"]).tests_naming() == {page: {"tests/test_a.py": ["test_page"]}}
 
 
+#: A script that makes a page of committed results, and one it takes a helper from.
+PAGE = {
+    "scripts/page.py": 'import sys\nfrom pathlib import Path\nfrom reading import limit\nROOT = Path(__file__).parents[1]\n'
+                       'SCORES = ROOT / "tests" / "set" / "scores.json"\nRUNS = ROOT / "tests" / "runs"\n'
+                       'def quiet():\n    return 1\ndef one(n):\n    return (RUNS / f"answers_{n}.json").read_text()\n'
+                       'def render():\n    return SCORES.read_text(), limit()\ndef main(argv):\n    print(render(), one("a"))\n'
+                       'if __name__ == "__main__":\n    sys.exit(main(sys.argv))\n',
+    "scripts/reading.py": 'from pathlib import Path\ndef told():\n    """As tests/set/told.json says."""\nROOT = Path(__file__).parents[1]\ndef limit():\n    return (ROOT / "tests/set/limits.json").read_text()\n',
+}
+LOADED = ('import importlib.util\nfrom pathlib import Path\nROOT = Path(__file__).parents[1]\ndef load():\n'
+          '    spec = importlib.util.spec_from_file_location("page", ROOT / "scripts" / "page.py")\n'
+          '    module = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(module)\n    return module\n')
+SCORES, LIMITS, RUN = "tests/set/scores.json", "tests/set/limits.json", "tests/runs/answers_dev-2.json"
+
+
+def _read_by_scripts(text: str, *changed: str) -> dict[str, list[str]]:
+    found = gate_scan.Scan({"tests/test_a.py": text}, {}, PAGE, TOPS, changed).tests_naming()
+    return {name: tests["tests/test_a.py"] for name, tests in found.items()}
+
+
+@pytest.mark.parametrize("text", [
+    LOADED + "def test_x():\n    assert load().main([]) == 0\ndef test_y():\n    assert load().quiet()\n",
+    LOADED + "page = load()\ndef check():\n    return page.main([])\ndef test_x():\n    assert not check()\ndef test_y():\n    assert page.quiet()\n",
+    LOADED + "import pytest\n@pytest.fixture\ndef page():\n    return load()\ndef test_x(page):\n    page.main([])\ndef test_y(page):\n    page.quiet()\n",
+    LOADED + "import subprocess, sys\ndef test_x():\n    subprocess.run([sys.executable, str(ROOT / 'scripts' / 'page.py')])\ndef test_y():\n    subprocess.run(['git'])\n",
+    LOADED + "def test_x():\n    assert load()\ndef test_y():\n    pass\n",  # what it uses of the script is not said
+    "def test_x():\n    import page\n    page.main([])\ndef test_y():\n    import page\n    page.quiet()\n",
+], ids=["loaded", "a helper", "a fixture", "started", "no word", "imported"])
+def test_what_a_script_reads_names_the_tests_that_use_that_part_of_it(text):
+    """A changed result file chose no check of the page made from it: only the script names the file."""
+    assert _read_by_scripts(text, SCORES, LIMITS, RUN) == {SCORES: ["test_x"], LIMITS: ["test_x"], RUN: ["test_x"]}
+
+
+def test_control_a_script_that_does_not_read_the_file_names_no_test():
+    text = LOADED + "def test_x():\n    load().main([])\n"
+    assert _read_by_scripts(text, "tests/other/scores.json", "tests/runs/notes.json", "tests/set/other.json", "tests/set/scores.py") == {}
+    assert _read_by_scripts("def test_x():\n    import reading\n    reading.told()\n", "tests/set/told.json") == {}  # words about it
+    assert _read_by_scripts("def test_x():\n    assert 'what page.py makes'\n", SCORES) == {}
+    # ``sys.exit(main())`` under ``__main__`` made every user of ``sys`` one of ``main``.
+    assert _read_by_scripts("import sys\ndef load():\n    import page\n    sys.path.pop()\n    return page\ndef test_x():\n    sys.path.pop()\n", SCORES) == {}
+
+
+def test_every_file_the_benchmarks_page_reads_chooses_its_check(monkeypatch):
+    """The script is run and says what it reads, so a result file it starts to read is asked for here too."""
+    seen: set[Path] = set()
+
+    def recording(real):
+        def read(self, *args, **kwargs):
+            seen.add(self)
+            return real(self, *args, **kwargs)
+        return read
+
+    page = _load("benchmarks_page")
+    for name in ("read_text", "read_bytes", "open"):
+        monkeypatch.setattr(Path, name, recording(getattr(Path, name)))
+    assert page.main(["--check"]) == 0
+    monkeypatch.undo()
+    read = {path.relative_to(REPO).as_posix() for path in seen if path.is_relative_to(REPO) and path.suffix != ".py"}
+    assert {f"tests/fixtures/{name}" for name in ("documents/fidelity_thresholds.json", "memory_bench/product_measures.json",
+                                                  "guide_bench/published.json", "beam/answers_1M_d2.json")} <= read
+    check = "tests/test_benchmarks_page.py"
+    scripts = {path.relative_to(REPO).as_posix(): path.read_text(encoding="utf-8") for path in (REPO / "scripts").glob("*.py")}
+    unread = "tests/fixtures/chat_titles.json"
+    found = gate_scan.Scan({check: (REPO / check).read_text(encoding="utf-8")}, {}, scripts, ("kazma-core/",), sorted(read | {unread})).tests_naming()
+    assert {name for name in read if "test_the_page_says_what_the_results_say" not in found.get(name, {}).get(check, [])} == set()
+    assert unread not in found
+
+
 def test_a_file_this_python_cannot_read_is_run_whole():
     assert scan("R = Path(__file__)\nlist(R.rglob('*'))\ndef test_x(:\n").unread == ["tests/test_a.py"]
     # Control: a file with no sign of a rule check is not read, which is not the same.
