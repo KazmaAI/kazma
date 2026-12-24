@@ -478,9 +478,9 @@ class Part:
         self.seconds = 0.0
         self.note = ""
         self.failures = ""
-        #: The files of which no test passed or failed, with how many were
-        #: skipped and left out; None while nobody has said.
-        self.ran_nothing: dict[str, tuple[int, int]] | None = None
+        #: The files of which nothing ran, with what became of their tests
+        #: (:func:`what_ran_nothing`); None while nobody has said.
+        self.ran_nothing: dict[str, str] | None = None
         #: What a pass here does not say of the changed tests.
         self.unchecked: list[str] = []
         self.log = LOG_DIR / f"{name}.log"
@@ -558,27 +558,27 @@ def passed_alone(runs: list[Results], test: str | None, file: str = "") -> bool:
     return any(fast_test._came_out_well(r, test) for r in shown) and not any(test in r["failed"] for r in shown)
 
 
-def told_ran_nothing(path: Path) -> dict[str, tuple[int, int]] | None:
-    """The files ``fast_test.py`` says it ran nothing of, from its durations file; None when that does not say."""
-    try:
-        files = json.loads(path.read_text(encoding="utf-8"))["ran_nothing"]
-        return {str(name): (int(count["skipped"]), int(count["deselected"])) for name, count in files.items()}
-    except (OSError, ValueError, LookupError, TypeError, AttributeError):
-        return None
+_RAN_NOTHING = re.compile(r"^  ran nothing: ([^\n(]+) \(([^\n()]*)\)$", re.M)
 
 
-_RAN_NOTHING = re.compile(r"^  ran nothing: ([^\n(]+) \(([0-9]+) skipped, ([0-9]+) deselected\)$", re.M)
-
-
-def said_ran_nothing(output: str) -> dict[str, tuple[int, int]] | None:
-    """The same from its closing lines, all the container hands out. A run that
-    came to its totals without them ran something of every file."""
+def what_ran_nothing(output: str, written: Path | None = None) -> dict[str, str] | None:
+    """The files ``fast_test.py`` says nothing ran of, and in its words what
+    became of their tests; None when it does not say. From the durations file
+    it wrote, or, where that is out of reach (the container), its closing
+    lines. The one place that knows how the runner says it."""
+    if written is not None:
+        try:
+            files = json.loads(written.read_text(encoding="utf-8"))["ran_nothing"]
+            return {str(name): ", ".join(f"{count} {kind}" for kind, count in became.items()) for name, became in files.items()}
+        except (OSError, ValueError, LookupError, TypeError, AttributeError):
+            return None
     at = output.rfind("[fast-test] TOTALS in ")
     if at < 0:
         return None
-    files = {name: (int(skipped), int(left)) for name, skipped, left in _RAN_NOTHING.findall(output, at)}
+    found = dict(_RAN_NOTHING.findall(output, at))
+    # A run that came to its totals without this heading ran something of every file.
     said = re.compile(r"^\[fast-test\] RAN NOTHING: ([0-9]+) of ", re.M).search(output, at)
-    return files if len(files) == int(said[1] if said else 0) else None
+    return found if len(found) == int(said[1] if said else 0) else None
 
 
 def failed_tests(output: str) -> list[str]:
@@ -596,12 +596,19 @@ def judge(part: Part, code: int, output: str, near: Iterable[str], alone: Callab
         return
     part.failures = suite_failures(output)
     failed = failed_tests(output)
+    named = sorted(set(re.findall(r"^  FAILED (\S+::[^\n]+)", output, re.M)))
     # Output is data. Never let a reported node id become an option or argument file.
     if not failed or "POISON" in output or len(failed) > 40 or any(t.startswith(("-", "@")) for t in failed):
         return
-    runs = alone(failed)
+    # What the runner ran again itself has its verdict, in its own words: no second one here.
+    import fast_test
+
+    named = [t for t in named if not any(f"\n  {t} {verdict} " in output for verdict in fast_test._AFTER_A_RETRY.values())]
+    if not named:
+        return
+    runs = alone(sorted({t.split("[", 1)[0] for t in named}))
     # By the whole id: another case of the same function answers for itself.
-    raced = [t for t in sorted(set(re.findall(r"^  FAILED (\S+::[^\n]+)", output, re.M))) if passed_alone(runs, t)]
+    raced = [t for t in named if passed_alone(runs, t)]
     if raced:
         part.note += f"; failed beside the others and passed alone: {', '.join(raced)}"
         part.failures = f"passed when run alone (possible race): {', '.join(raced)}\n{part.failures}"
@@ -728,7 +735,7 @@ def run_tests(part: Part, files: list[str], processes: int, near: Iterable[str] 
         finally:
             ended.set()
             pace.join()
-    part.ran_nothing = told_ran_nothing(durations)
+    part.ran_nothing = what_ran_nothing(output, durations)
 
     def alone(ids: list[str]) -> list[Results]:
         with tempfile.TemporaryDirectory(prefix=f"{part.name}-alone-", dir=LOG_DIR, ignore_cleanup_errors=True) as folder:
@@ -1029,7 +1036,7 @@ def run_linux(part: Part, files: list[str], processes: int, whole: bool = False,
             return finished_runs([told]) if ended in (0, 1) and not wrote.returncode else []
 
         part.failures = ""
-        part.ran_nothing = said_ran_nothing(output)
+        part.ran_nothing = what_ran_nothing(output)
         judge(part, code, output, near, alone)
     finally:
         subprocess.run(docker(["rm", "-f", name]), capture_output=True)
@@ -1641,12 +1648,12 @@ def unchecked(part: Part, report: dict, *, as_tests: bool) -> tuple[dict[str, st
     if part.ran_nothing is None:
         return {}, [f"not known whether any test of {', '.join(run_by)} ran: the runner left no word of it"] if run_by else []
     for name, by in run_by.items():
-        counts = part.ran_nothing.get(by["file"])
-        if (counts is None or report["in_no_job"].get(by["file"], {}).get("whole")
+        became = part.ran_nothing.get(by["file"])
+        if (became is None or report["in_no_job"].get(by["file"], {}).get("whole")
                 or any(job != "Tests" for job in by["jobs"])):
             continue
-        what = f"{name} ran nothing ({counts[0]} skipped, {counts[1]} deselected)"
-        if not by["jobs"] or not (any(counts) or by["holds"]):
+        what = f"{name} ran nothing ({became})"
+        if not by["jobs"] or not (re.search("[1-9]", became) or by["holds"]):
             failed[name] = f"{what}, and no CI job runs it"
         elif as_tests:
             failed[name] = f"{what} in the container, which is as the Tests job is, and no other CI job runs it"
@@ -1844,19 +1851,21 @@ def check_changelog(source: dict[str, str]) -> None:
     refresh_repository.check_pr(source["base"], head)
 
 
-#: A handoff that passed; and one that did while a part that failed on the same
-#: files elsewhere is unanswered (:func:`unanswered`). Either clears the push
-#: once nothing is: what passed need not run again.
-READY, WAITING = "ready for CI", "passed here, but a failure elsewhere stands"
+def push_answer(base: str, commit: str) -> str:
+    """Why the push hook would refuse *commit* now, or ``""``: its own
+    function's answer, so the handoff's last line and the hook agree whatever
+    the hook asks. The one place that calls it from here."""
+    return push_problem(base, commit, "")
 
 
-def write_report(report: dict, *, result: str = "blocked", blocked_by: str = "") -> None:
+def write_report(report: dict, *, result: str = "blocked", blocked_by: str = "", say: bool = True) -> None:
     report.update(result=result, blocked_by=blocked_by)
     path = LOG_DIR / "report.json"
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(report, indent=2), encoding="utf-8")
     temp.replace(path)
-    print(f"[prepush] {result}. Full assignments and timings in {path}")
+    if say:
+        print(f"[prepush] {result}. Full assignments and timings in {path}")
 
 
 def refusal(folder: Path, commit: str, start: str) -> str:
@@ -1866,7 +1875,7 @@ def refusal(folder: Path, commit: str, start: str) -> str:
         source = report["candidate"]
         if source["head"] != commit:
             return f"the last handoff tested {source['head'][:9]}, not {commit[:9]}"
-        if (report["result"] not in (READY, WAITING) or report["unaccounted"]
+        if (report["result"] != "ready for CI" or report["unaccounted"]
                 or not all(report["parts"][name]["ok"] is True for name in DEFAULT_PARTS)):
             return f"the last handoff of {commit[:9]} did not pass"
         if uncommitted(source):
@@ -2308,7 +2317,7 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
                 part.ok, part.note = True, "nothing near the change"
             else:
                 work[name](part)
-                if (part.ok and not own and name in ("tests", "linux")
+                if (part.ok and not own and name in ("tests", "linux") and part.ran_nothing != {}
                         and any("test" in Path(n).name for n in plan["changed"])):
                     refuse_unchecked(part, assigned(), as_tests=name == "linux")
             if handoff and name == "tests" and part.ok:
@@ -2333,7 +2342,7 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
         stop_everything()
         raise
     failed = [p for p in done if not p.ok]
-    waiting = ""
+    refused = ""
     if handoff:
         report["parts"] = {p.name: {"ok": p.ok, "seconds": round(p.seconds, 2), "summary": p.note,
                                     "unchecked": p.unchecked} for p in done}
@@ -2341,21 +2350,22 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
         try:
             if not same_candidate(candidate(args.base), source):
                 raise ValueError("candidate changed during verification")
-            waiting = "" if failed else unanswered(source["head"])  # what the push will be asked
         except (ValueError, RuntimeError, OSError) as exc:
             print(f"[prepush] handoff blocked: {exc}")
             write_report(report, blocked_by="candidate")
             return 1
-        report["unanswered"] = waiting
-        write_report(report, result="failed" if failed else WAITING if waiting else READY)
+        write_report(report, result="failed" if failed else "ready for CI", say=bool(failed))
+        if not failed:  # the hook reads the report, so it is asked with that in place
+            report["push_refused"] = refused = push_answer(args.base, source["head"])
+            write_report(report, result="ready for CI", say=not refused)
     for part in failed:
         print(f"\n[prepush] ===== {part.name} FAILED (all of it: {part.log}) =====\n{part.failures[:12000]}")
     for line in [*(unrun_lines(report) if handoff else ()), *(f"not checked: {line}" for p in done for line in p.unchecked)]:
         print(f"\n[prepush] {line}", end="")
-    ended = "FAILED: " + ", ".join(p.name for p in failed) if failed else "NOT READY" if waiting else "all ok"
+    ended = "FAILED: " + ", ".join(p.name for p in failed) if failed else "NOT READY" if refused else "all ok"
     print(f"\n[prepush] {ended} in {(time.monotonic() - started) / 60:.1f} minutes"
-          + (f": {WAITING}: {waiting}" if waiting else ""))
-    return 1 if failed or waiting else 0
+          + (f": every part passed, but the push would be refused: {refused}" if refused else ""))
+    return 1 if failed or refused else 0
 
 
 if __name__ == "__main__":

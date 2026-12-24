@@ -9,6 +9,6 @@
   "not checked", with the file, and that only the Tests job can show it passes.
 - The Linux container is as the Tests job is. A changed test that runs nothing
   in it must pass here instead.
-- When the same files failed a part in another worktree, the last line says NOT
-  READY, which part failed, where, and what to run. Once that part has passed,
-  the handoff need not run again.
+- The last line is the push hook's own answer. When the hook would refuse the
+  commit, the handoff says NOT READY with the hook's reason and ends with 1,
+  also when every part passed. A handoff over uncommitted changes is one case.
