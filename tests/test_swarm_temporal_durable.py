@@ -303,7 +303,8 @@ async def test_a_worker_past_its_deadline_ends_as_in_process(temporal, tmp_path,
         assert row["told"] == "timeout" and row["status"] == TaskStatus.TIMEOUT, row
         assert row["interrupted_by"] == "deadline" and row["execution_outcome"] == "unknown", row
         assert row["invoked_tools"] == ["file_write"], row
-        assert row["seconds"] < 10, row  # the engine's 1 s deadline, not Temporal's limit
+        # wall-clock: the engine's own deadline is 1 s, ten times over; the worker would run for an hour
+        assert row["seconds"] < 10, row
     assert durable_row["error"] == in_process["error"]
     assert durable_row["task_metadata"]["durable"] == "temporal"
 

@@ -15,8 +15,8 @@ What such an assert means has a measure of its own:
 
 This reads every test folder ``pyproject.toml`` gives pytest (the browser tests
 have ``test_observation_order.py``) for an assert that holds elapsed wall-clock
-time under a bound, whether the clock is read in the difference or both its
-readings were saved before (``ended - started``). A lower bound
+time under a bound, whether the clock is read in the difference or a reading
+was saved before (``ended - started``). A lower bound
 (``took >= 0.3``) is no race: a slow runner only makes it truer. One whose
 bound is the product's own rule, with room for a busy runner, says so on its
 line or the one above: ``# wall-clock: <why>``. The ones that stood when this was written are
@@ -41,8 +41,30 @@ KNOWN = REPO / "tests" / "fixtures" / "existing_wall_clock_bounds.txt"
 _CLOCKS = {"time", "monotonic", "perf_counter", "time_ns", "monotonic_ns", "perf_counter_ns", "default_timer"}
 _HOLDS_A_CLOCK = re.compile(r"^\s*(?:import|from) .*\btime(?:it)?\b|loop\w*(?:\(\))?\.time\(\)", re.MULTILINE)
 #: Calls whose answer is of the kind they were given: a time, or a reading.
-_SAME_KIND = {"abs", "round", "min", "max", "float", "int", "sum", "sorted", "median", "run"}
+_SAME_KIND = {"abs", "round", "min", "max", "float", "int", "sum", "sorted", "median", "run", "list", "tuple",
+              "reversed", "enumerate", "zip", "pairwise"}
+#: The clocks a busy runner does not move.
+_PROCESSOR = re.compile(r"\b(?:thread|process)_time(?:_ns)?\(")
 _REASON = re.compile(r"#\s*wall-clock:\s*\S.{14,}")
+
+
+def _holding(node: ast.AST) -> list[ast.AST]:
+    """The parts of *node* whose kind it has: a list of times holds a time."""
+    if isinstance(node, (ast.Await, ast.Subscript, ast.Starred, ast.NamedExpr, ast.DictComp)):
+        return [node.value]
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return node.elts
+    if isinstance(node, (ast.Dict, ast.BoolOp)):
+        return node.values
+    if isinstance(node, ast.IfExp):
+        return [node.body, node.orelse]
+    if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+        return [node.elt]
+    if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Attribute) and node.func.attr in ("values", "items"):
+            return [node.func.value]
+        return node.args if getattr(node.func, "id", getattr(node.func, "attr", "")) in _SAME_KIND else []
+    return []
 
 
 class _Names(NamedTuple):
@@ -104,20 +126,16 @@ class _Reader:
 
     def reading(self, node: ast.AST, names: _Names) -> bool:
         """Whether *node* is what a clock said, now or when it was saved."""
-        if isinstance(node, (ast.Await, ast.Subscript)):
-            return self.reading(node.value, names)
         if isinstance(node, (ast.Name, ast.Attribute)):
             return ast.unparse(node) in names.readings
         if isinstance(node, ast.Call):
             name = getattr(node.func, "id", getattr(node.func, "attr", ""))
-            return (self._clock(node) or None in self.stamps.get(name, ())
-                    or name in _SAME_KIND and any(self.reading(arg, names) for arg in node.args))
-        return False
+            if self._clock(node) or None in self.stamps.get(name, ()):
+                return True
+        return any(self.reading(part, names) for part in _holding(node))
 
     def elapsed(self, node: ast.AST, names: _Names) -> bool:
         """Whether *node* is a length of time that was measured."""
-        if isinstance(node, (ast.Await, ast.Subscript)):
-            return self.elapsed(node.value, names)
         if isinstance(node, (ast.Name, ast.Attribute)):
             return ast.unparse(node) in names.elapsed
         if isinstance(node, ast.BinOp):
@@ -125,14 +143,17 @@ class _Reader:
                 if any(self._clock(n) for side in (node.left, node.right) for n in ast.walk(side)):
                     # A length taken off an elapsed time leaves one: ``clock() - start - 0.01``.
                     return not self._fixed(node.right) or self.elapsed(node.left, names)
-                if self.reading(node.left, names) and self.reading(node.right, names):
+                # One of the two may come from elsewhere: a parameter, or what a fake wrote on itself.
+                sides = [self.reading(side, names) for side in (node.left, node.right)]
+                if any(sides) and (all(sides) or not (self._fixed(node.left) or self._fixed(node.right)
+                                                      or _PROCESSOR.search(ast.unparse(node)))):
                     return True
             return self.elapsed(node.left, names) or self.elapsed(node.right, names)
         if isinstance(node, ast.Call):
             name = getattr(node.func, "id", getattr(node.func, "attr", ""))
-            return (None in self.helpers.get(name, ())
-                    or name in _SAME_KIND and any(self.elapsed(arg, names) for arg in node.args))
-        return False
+            if None in self.helpers.get(name, ()):
+                return True
+        return any(self.elapsed(part, names) for part in _holding(node))
 
     def names(self, function: ast.AST) -> _Names:
         """The names of *function* that hold elapsed time or a clock's reading."""
@@ -145,6 +166,8 @@ class _Reader:
                         self._bind(target, node.value, found)
                 elif isinstance(node, (ast.NamedExpr, ast.AnnAssign)) and node.value is not None:
                     self._bind(node.target, node.value, found)
+                elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+                    self._bind(node.target, node.iter, found)
                 elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
                         and node.func.attr == "append" and node.args:
                     self._bind(node.func.value, node.args[0], found)
@@ -160,10 +183,12 @@ class _Reader:
             if not isinstance(into, ast.Tuple):
                 continue
             given = value.value if isinstance(value, ast.Await) else value
+            zipped = isinstance(given, ast.Call) and getattr(given.func, "id", "") == "zip"
+            each = given.elts if isinstance(given, ast.Tuple) else given.args if zipped else None
             calls = [n for n in ast.walk(given) if isinstance(n, ast.Call)]
             places = {at for call in calls for at in helpers.get(getattr(call.func, "id", ""), ())}
             for at, part in enumerate(into.elts):
-                own = given.elts[at] if isinstance(given, ast.Tuple) and at < len(given.elts) else None
+                own = given if each is None else each[at] if at < len(each) else None
                 if isinstance(part, (ast.Name, ast.Attribute)) and (
                         at in places or own is not None and holds(own, found)):
                     kind.add(ast.unparse(part))
@@ -325,6 +350,35 @@ def test_planted(probe):
         end = time.monotonic()
 ''')
     assert [line for line, _text in found] == [15, 16, 18, 20, 24, 27, 29]
+    # Only one reading saved here (the other is a fixture's, or what a fake wrote
+    # on itself), and readings kept in, unpacked from and walked in a list.
+    found = wall_clock_bounds('''
+import time
+
+class Probe:
+    def call(self):
+        self.at = time.monotonic()
+
+def test_planted(probe, before, ok):
+    start = time.monotonic()
+    assert probe.at - start < 5
+    assert start - before < 5
+    at = {"a": time.monotonic(), "b": time.monotonic()}
+    assert at["b"] - at["a"] < 5
+    marks = [time.monotonic()]
+    first, last = marks
+    assert last - first < 5
+    assert all(b - a < 5 for a, b in zip(marks, marks[1:]))
+    gaps = [b - a for a, b in zip(marks, marks[1:])]
+    assert max(gaps) < 5
+    for when in marks:
+        assert when - before < 5
+    end = time.monotonic() if ok else 0.0
+    assert end - before < 5
+    lasted = {k: v - before for k, v in at.items()}
+    assert lasted["a"] < 5
+''')
+    assert [line for line, _text in found] == [10, 11, 13, 16, 17, 19, 21, 23, 25]
     # No race: a lower bound, an order of moments, a moment less a number of the test's own.
     assert wall_clock_bounds('''
 import time
@@ -335,6 +389,9 @@ def test_fine(row):
     assert end - start >= 0.3
     assert start <= end
     assert row["count"] - 1 < 5
+    assert end - 5 < row["until"]
+    for count, when in zip(row["counts"], [start, end]):
+        assert count - row["first"] < 5
     assert end - start < 9  # wall-clock: the product gives up after 0.5 s
 ''') == []
 

@@ -13,8 +13,6 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
-import statistics
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -25,6 +23,8 @@ from kazma_core.db import space_doors
 from kazma_core.spaces.row_work import Door, install_statements, statements_of
 from kazma_core.spaces.scope import bind_scope, install_work
 from kazma_core.tenant_context import tenant_scope
+
+from tests._regex_work import work_detail
 
 LOGGER = "kazma_core.db.space_doors"
 
@@ -274,20 +274,29 @@ def test_switched_off_it_counts_nothing(pool: Any, monkeypatch: pytest.MonkeyPat
     assert space_doors.entries() == [] and not space_doors.reporting()
 
 
-def test_a_checkout_costs_microseconds() -> None:
-    """Measured, not assumed: the counter is on every live checkout (about
-    1 ms each against a local server). Generous bound: a loaded machine."""
-    def batch(n: int = 2000) -> float:
-        began = time.perf_counter()
-        for _ in range(n):
-            space_doors.checkout("shared")
-        return (time.perf_counter() - began) / n * 1e6
+def _cost(frames: int = 0) -> int:
+    """The calls one checkout makes, *frames* deeper in the stack than here."""
+    if frames:
+        return _cost(frames - 1)
+    # The first from here names its callers and adds the entry; the rest count on it.
+    _new, cost, again = [work_detail(space_doors.checkout, "shared").total for _ in range(3)]
+    assert cost == again, "the count did not repeat: not a measure"
+    return cost
 
+
+def test_a_checkout_costs_a_fixed_number_of_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The counter is on every live checkout: what it does is bounded,
+    however deep the caller's stack is and however much it has counted."""
     with bind_scope("family", "layla"):
-        bound = min(batch() for _ in range(5))
-    unbound = min(batch() for _ in range(5))
-    assert bound < 50 and unbound < 50, (bound, unbound)
-    assert statistics.fmean([bound, unbound]) > 0
+        bound = _cost(200)
+    unbound = _unbound(lambda: _cost(200))  # no door: it walks for the callers
+    assert bound <= unbound < 2 * space_doors._MAX_WALK, (bound, unbound)
+    for n in range(1000):
+        space_doors._entries[("shared", "space", "scope", "", (f"a::{n}",))] = space_doors._Entry(1, 0.0, 0.0)
+    assert _unbound(lambda: _cost(400)) == unbound
+    # Control: a walk with no end costs what the stack holds.
+    monkeypatch.setattr(space_doors, "_MAX_WALK", 10_000)
+    assert _unbound(lambda: _cost(400)) > unbound + 200
 
 
 # ── the report on disk ───────────────────────────────────────────────────
