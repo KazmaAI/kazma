@@ -31,6 +31,8 @@
   way, or it keeps dying by itself. A process that crashed
   as it exited blamed the last file it had finished. Its cause is now said to
   be unknown.
+- A crash that came in a test keeps that test's file as its cause when another
+  file later dies by itself.
 - When every file of a crashed process runs alone, the report says how each
   came out.
 - `tests/test_x.py` can no longer be taken for `kazma-core/tests/test_x.py`.

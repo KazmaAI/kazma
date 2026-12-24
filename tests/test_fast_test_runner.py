@@ -2538,6 +2538,27 @@ def test_control_a_file_that_dies_by_itself_is_the_cause() -> None:
     assert len(suite.poison) == 1 and [reason for reason, _ in _reasons(suite)] == ["died", "died", "failed again alone"]
 
 
+def test_the_cause_of_a_death_stays_the_test_it_came_in() -> None:
+    """The files that had finished run once more, and die in a test of one of
+    them. Another then died by itself, and took the place of the cause."""
+    runner, files = _runner(), _fake_files(3)
+    a, b, c = (runner.name_of(f) for f in files)
+
+    def chunk(idx, part, timeout):
+        if len(part) == 3:
+            return _stand_in(runner, idx, part, code=-11, done=[b, c], running=f"{a}::test_x")
+        if len(part) == 2:
+            return _stand_in(runner, idx, part, code=-11, done=[], running=f"{b}::test_x")
+        return _stand_in(runner, idx, part, code=-11 if part == files[2:] else 0)
+
+    runner.run_chunk = chunk
+    suite = runner.Suite(1, None, None)
+    suite.carry_out([[files]])
+    first, second = [d for d in suite.recoveries if d.get("test") and "exit_code" in d]
+    assert (first["cause"], second["cause"]) == (a, b) and second["alone"] == {c: "died"}
+    assert len(suite.poison) == 1 and "test_fake_02.py" in suite.poison[0]
+
+
 @pytest.mark.parametrize("last_first", [False, True])
 def test_a_file_is_known_by_its_whole_path(last_first) -> None:
     runner = _runner()

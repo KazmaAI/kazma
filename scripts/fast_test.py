@@ -1258,7 +1258,7 @@ class Suite:
        (skipped before it, or failed in its setup) is judged by the first rule.
 
     A file is an end's cause (``death["cause"]``) when a test of it was under
-    way, or when it dies by itself to the last.
+    way, or, when none was, the first that dies by itself to the last.
     """
 
     def __init__(self, workers: int, chunk_timeout: float | None, file_timeout: float | None) -> None:
@@ -1704,7 +1704,8 @@ class Suite:
         # By itself, and to the last: told as this file's outcome, and the cause
         # of the end that led here, if nothing had said so.
         for led_here in job.beside:
-            led_here["alone"][name_of(file)], led_here["cause"] = "died", name_of(file)
+            led_here["alone"][name_of(file)] = "died"
+            led_here["cause"] = led_here["cause"] or name_of(file)  # its own test's file, if it came in one
         if death["test"] in self._open:  # it has its entry, and one is enough
             self._open[death["test"]].update(retry=FAILED_ALONE, runs=job.attempt + 1, seconds=death["seconds"])
             self.recoveries.append(death)
