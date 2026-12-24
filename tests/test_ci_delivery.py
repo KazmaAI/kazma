@@ -953,6 +953,21 @@ SCENARIOS = {
                                         passes_on("Tests (Postgres backend)", 50))], "red", ["Postgres, armed, documents"]),
     "two in the same second": ([ci_run(*everything(10, pg="failure")), ci_run(*everything(10))], "red", [PG]),
     # A summary's own failure counts, and a summary that read nothing does not answer it.
+    # A summary that only ever passed something on stands for the jobs it reads.
+    "a shard failed, passed when run again, and that run was cancelled": ([
+        ci_run(ended(SCAN, "success", 10), *shards(10, "failure", "success"), passes_on("Tests", 20)),
+        ci_run(*shards(30, "success", "cancelled"), passes_on("Tests", 40), conclusion="cancelled", at=30)], "green", []),
+    "the same, and the other shard never passed": ([
+        ci_run(ended(SCAN, "success", 10), *shards(10, "failure", "cancelled"), passes_on("Tests", 20)),
+        ci_run(*shards(30, "success", "cancelled"), passes_on("Tests", 40), conclusion="cancelled", at=30)], "untested", []),
+    "the same, and the other shard failed": ([
+        ci_run(ended(SCAN, "success", 10), *shards(10, "failure", "failure"), passes_on("Tests", 20)),
+        ci_run(*shards(30, "success", "cancelled"), passes_on("Tests", 40), conclusion="cancelled", at=30)],
+        "red", ["Tests, shard 2"]),
+    "the same, and the summary had also failed by itself": ([
+        ci_run(ended(SCAN, "success", 10), *shards(10, "failure", "success"),
+               ended("Tests", "failure", 20, steps=stepped("failure"))),
+        ci_run(*shards(30, "success", "cancelled"), passes_on("Tests", 40), conclusion="cancelled", at=30)], "red", ["Tests"]),
     # One shard never stands for its matrix. A run under way gives only its finished jobs.
     "one shard of a run under way": ([
         ci_run(*deep_left_out(10)), ci_run(*others(20), *shards(20, "success", None, None), status="in_progress")],
@@ -1005,10 +1020,9 @@ def test_what_a_commit_needs_is_what_its_finished_runs_list(published):
     assert standing([ci_run(*left_out), ci_run(*full)])[0] == "green"
     for row in full:
         rest = [other for other in full if other is not row]
-        expected = "green" if row["name"] in {done["name"] for done in left_out if done["conclusion"] == "success"
-                                              and done["name"] not in delivery.DERIVED} else "untested"
-        if row["name"] != "Select affected tests":  # the push's own plan ran and read no job left out
-            assert standing([ci_run(*left_out), ci_run(*rest)])[0] == expected, row["name"]
+        # The push ran the early jobs itself, and a summary stands for the jobs it reads.
+        known = row["name"] in {done["name"] for done in left_out if done["conclusion"] == "success"} | delivery.DERIVED.keys()
+        assert standing([ci_run(*left_out), ci_run(*rest)])[0] == ("green" if known else "untested"), row["name"]
 
 
 # ── the same, through GitHub's lists and to the issue ────────────────────
@@ -1286,6 +1300,27 @@ def test_a_rerun_under_way_is_no_unfinished_list(on_main):
         if row["run_attempt"] == 2:
             row["conclusion"] = None
     assert on_main.told(first) == "open" and on_main.code == 0 and on_main.named() == [SCAN]
+
+
+@pytest.mark.parametrize("other,state", [("success", "closed"), ("cancelled", "open")])
+def test_a_summary_is_never_what_keeps_a_commit_untested(on_main, other, state):
+    """A shard failed, passed when run again, and somebody cancelled that run: `Tests` was red both times over others."""
+    def unit(number, at, first, second):
+        run, cut = on_main.ran("schedule", at, number=number), "Tests, shard ${{ matrix.shard }}"
+        rows = {row["name"]: row for row in on_main.runs[number]["jobs"]}
+        extra = {**rows[cut], "id": rows[cut]["id"] + 500, "name": "Tests, shard 2", "conclusion": second}
+        rows[cut] |= {"name": "Tests, shard 1", "conclusion": first}
+        for row in (rows[cut], extra):
+            row["steps"] = stepped("success", row["conclusion"])
+        rows["Tests"] |= {"conclusion": "failure", "steps": [{"name": GATE, "conclusion": "failure"}]}
+        on_main.runs[number]["jobs"].append(extra)
+        on_main.runs[number]["listed"]["conclusion"] = "failure"
+        return run
+
+    assert on_main.told(unit(3, 10, "failure", other)) == "open" and on_main.named() == ["Tests, shard 1"]
+    assert on_main.told(unit(4, 30, "success", "cancelled")) == state and on_main.code == 0
+    if state == "open":
+        assert "Not tested yet on this commit: Tests, shard 2." in on_main.issue["body"]
 
 
 def one_cancelled(on_main, at=50, number=3, steps=(None,)):

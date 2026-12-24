@@ -505,7 +505,11 @@ def standing(runs: list[dict], messages: Callable[[dict], list[str]]) -> tuple[s
     shards answers for that, because GitHub has listed all of them by then. A
     run under way may show some, so neither one shard nor the highest number
     seen tells how many there are, and GitHub's answer does not hold the plan.
-    Where two runs cut a matrix differently, every shard either names counts."""
+    Where two runs cut a matrix differently, every shard either names counts.
+
+    A summary is no evidence of its own. One that only ever passed on what
+    another job did stands for the jobs it reads, and those are judged here
+    themselves: it is never named as untested. One that failed by itself is red."""
     executions: dict[str, list[tuple[dict, list[dict]]]] = {}
     finished: set[str] = set()
     for run in runs:
@@ -528,7 +532,7 @@ def standing(runs: list[dict], messages: Callable[[dict], list[str]]) -> tuple[s
                 break
     red = [newest[name] for name in sorted(newest) if newest[name]["says"] != "success"]
     shards = [name for name in finished if "${{" not in name]
-    waiting = sorted(name for name in executions.keys() - newest.keys() if not (
+    waiting = sorted(name for name in executions.keys() - newest.keys() - DERIVED.keys() if not (
         "${{" in name and any(shard.startswith(name.partition("${{")[0]) for shard in shards)))
     return "red" if red else "green" if finished and not waiting else "untested", red, waiting
 
@@ -554,7 +558,6 @@ def main_issue(head: str, runs: list[dict], issue: dict | None, before: tuple[st
         text = f"`{head}` is the head of main, and the newest run of every job passed there."
     elif state == "red":
         text = f"`{head}` is the head of main, and the newest run of these jobs did not pass there. Please fix main immediately.\n\n{rows(red)}"
-        waiting = [name for name in waiting if name not in DERIVED]  # red through the jobs named above
     else:
         text = f"`{head}` is the head of main, and it is not fully tested yet."
     if waiting:
