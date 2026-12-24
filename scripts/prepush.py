@@ -549,14 +549,25 @@ def finished_runs(files: Iterable[Path]) -> list[Results]:
     return [results for results in runs if results]
 
 
-def passed_alone(runs: list[Results], test: str | None, file: str = "") -> bool:
-    """Whether *runs* show that *test* ran and passed; with no test's name, that
-    a test of *file* did. ``fast_test.py``'s own answer for its retries: a
-    skipped test ends with 0 as well, and shows nothing."""
+def printed_id(test: str) -> str:
+    """A test's id as ``fast_test.py`` prints it, on one line. The one place that asks how it does."""
     import fast_test
 
+    return getattr(fast_test, "_one_line", str)(test)
+
+
+def passed_alone(runs: list[Results], test: str | None, file: str = "") -> bool:
+    """Whether *runs* show that *test*, as the runner printed it, ran and passed;
+    with no test's name, that a test of *file* did. ``fast_test.py``'s own answer
+    for its retries: a skipped test ends with 0 as well, and shows nothing. Nor
+    does a call that passed say what a teardown found in which its process ended."""
+    import fast_test
+
+    known = {raw for results in runs for raw in (*results.calls, *results.failed, results.running) if raw}
+    names = [raw for raw in sorted(known) if printed_id(raw) == test] if test else [None]
     shown = [{"results": results, "failed": results.failed, "files": [fast_test.REPO / file]} for results in runs]
-    return any(fast_test._call_passed(r, fast_test.REPO / file, test) for r in shown) and not any(test in r["failed"] for r in shown)
+    return (any(fast_test._call_passed(r, fast_test.REPO / file, name) for r in shown for name in names)
+            and not any(name and (name in results.failed or name == results.running) for results in runs for name in names))
 
 
 _RAN_NOTHING = re.compile(r"^  ran nothing: ([^\n(]+) \(([^\n()]*)\)$", re.M)

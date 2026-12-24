@@ -2205,9 +2205,9 @@ def test_a_handoff_answers_what_had_failed_when_it_was_planned_and_nothing_newer
         quick_fails("before the report")
         write(report, **kw)
 
-    def answered(commit):
+    def answered(*asked):
         quick_fails("between the two writes")
-        said = answer(commit)
+        said = answer(*asked)
         quick_fails("after the answer")
         return said
 
@@ -2738,7 +2738,7 @@ def test_a_long_browser_file_runs_as_several_processes_every_test_once(monkeypat
 _RED = "x\n[fast-test] TOTALS in 9s: 2 failed, 3 passed\n\n[fast-test] 2 failing tests:\n  FAILED tests/test_a.py::test_x[one two]\n  FAILED tests/test_b.py::test_y\n"
 
 
-def _record(path: Path, outcomes: dict[str, str]) -> Path:
+def _record(path: Path, outcomes: dict[str, str], *, dies_in_teardown: bool = False) -> Path:
     """What a process of fast_test.py leaves of the tests in *outcomes*, written by its own plugin."""
     import fast_test_results
 
@@ -2747,7 +2747,9 @@ def _record(path: Path, outcomes: dict[str, str]) -> Path:
     stream._fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0))
     try:
         for test, how in outcomes.items():
-            for when in ("setup", "call", "teardown"):
+            stream.pytest_runtest_protocol(SimpleNamespace(nodeid=test, config=SimpleNamespace(getoption=lambda *_: None),
+                                                           get_closest_marker=lambda name: None))
+            for when in ("setup", "call") if dies_in_teardown else ("setup", "call", "teardown"):
                 outcome = how if when == "call" else "passed"
                 stream.pytest_runtest_logreport(SimpleNamespace(
                     nodeid=test, when=when, outcome=outcome, duration=0.1, longreprtext="E   assert",
@@ -2797,6 +2799,31 @@ def test_only_a_test_seen_to_run_and_pass_alone_is_said_to_have(tmp_path):
         part = _judged(runs)
         assert not part.ok and (f"passed alone: {_X}" in part.note) is (how == "passed"), how
         assert "test_y" not in part.note, "a test that did not run passed nothing"
+
+
+def test_a_call_that_passed_before_its_process_died_in_the_teardown_clears_nothing(tmp_path):
+    """What the teardown found nobody knows: a later run of it that ends well does not say either."""
+    _record(tmp_path / "1.jsonl", {_X: "passed"}, dies_in_teardown=True)
+    runs = _results(tmp_path, {_X: "passed", _Y: "passed"}, name="2")
+    part = _judged(runs)
+    assert _X not in part.note and part.note.endswith(f"passed alone: {_Y}")
+
+
+def test_a_test_is_known_by_the_id_the_runner_prints(tmp_path, monkeypatch):
+    """A line of the report holds an id as one line; the record beside it has the id as it is."""
+    import fast_test
+
+    raw, printed = "tests/test_a.py::test_x[one\x1btwo]", "tests/test_a.py::test_x[one\\x1btwo]"
+    monkeypatch.setattr(fast_test, "_one_line", lambda text: text.replace("\x1b", "\\x1b"), raising=False)
+    asked: list[list[str]] = []
+    part = prepush.Part("tests")
+    output = f"[fast-test] TOTALS in 9s: 1 failed\n\n[fast-test] 1 failing tests:\n  FAILED {printed}\n"
+    prepush.judge(part, 1, output, lambda ids: asked.append(ids) or _results(tmp_path, {raw: "passed"}))
+    assert asked == [["tests/test_a.py::test_x"]] and part.note.endswith(f"passed alone: {printed}")
+    # Control: it failed again, under the same two forms of its name.
+    part = prepush.Part("tests")
+    prepush.judge(part, 1, output, lambda ids: _results(tmp_path / "again", {raw: "failed"}))
+    assert "passed alone" not in part.note
 
 
 def test_what_the_runner_ran_again_is_judged_by_the_runner_alone(tmp_path):
