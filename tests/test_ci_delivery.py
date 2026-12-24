@@ -1255,6 +1255,39 @@ def test_a_run_that_never_started_opens_the_issue(on_main, queue, names):
     assert on_main.told(on_main.ran("schedule", 90, number=4)) == "closed"
 
 
+@pytest.mark.parametrize("lag", ["status", "conclusion", "job", "attempt"])
+def test_a_list_that_does_not_show_the_end_of_the_run_yet_is_read_again(on_main, lag):
+    on_main.told(on_main.ran("schedule", 10, "postgres"))
+    on_main.ran("merge_group", 20, number=9)
+    before, push = dict(on_main.issue), on_main.ran("push", 40, "security", number=2)
+    whole = json.dumps(on_main.runs[2])
+    listed, rows = on_main.runs[2]["listed"], on_main.runs[2]["jobs"]
+    if lag == "status":
+        listed |= {"status": "in_progress", "conclusion": None}
+    elif lag == "conclusion":
+        listed["conclusion"] = None
+    elif lag == "job":
+        next(row for row in rows if row["name"] == SCAN)["conclusion"] = None
+    else:
+        push["run_attempt"] = 2
+    for _ in range(2):  # red-main.yml asks a second time, and then gives up
+        assert on_main.told(push) == "open" and on_main.code == 2 and on_main.issue == before
+    assert "not finished" in on_main.path.with_name("told.md").read_text(encoding="utf-8")
+    on_main.runs[2], push["run_attempt"] = json.loads(whole), 1
+    assert on_main.told(push) == "open" and on_main.code == 0 and on_main.named() == [SCAN]
+
+
+def test_a_rerun_under_way_is_no_unfinished_list(on_main):
+    """The first attempt ended and told us. That a second one has begun since is what the list may say."""
+    first = on_main.ran("push", 10, "security", number=2)
+    on_main.ran("push", 40, number=2, attempt=2)
+    on_main.runs[2]["listed"] |= {"status": "in_progress", "conclusion": None}
+    for row in on_main.runs[2]["jobs"]:
+        if row["run_attempt"] == 2:
+            row["conclusion"] = None
+    assert on_main.told(first) == "open" and on_main.code == 0 and on_main.named() == [SCAN]
+
+
 def one_cancelled(on_main, at=50, number=3, steps=(None,)):
     """A nightly run in which only one Postgres job was cancelled, and the summary over it is red."""
     run = on_main.ran("schedule", at, number=number)

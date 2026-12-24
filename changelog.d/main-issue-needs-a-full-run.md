@@ -6,6 +6,6 @@ It used to follow one notification at a time. A green push that skipped the deep
 
 Now each job is as its newest run on that commit ended. Pushes, nightly runs and the merge queue's own run all count. A run that somebody cancelled takes back no earlier result, and counts only for a job in which a step had already failed. A job that ran past its time limit did fail, although GitHub calls it cancelled too, and the issue says so. So did a run that GitHub could not start, whose jobs stay queued. The issue is open while a job failed in its newest run, and names those jobs with links. It closes when every job has passed, each shard of a split job included, so a fix that lands through the queue closes it at once.
 
-When main moves on, the older commit's failures stay in the issue until a run of the new commit has finished. When main moves while the answer is worked out, it is worked out again for the new commit. If GitHub's answer cannot be read, nothing changes and the run's summary says why.
+When main moves on, the older commit's failures stay in the issue until a run of the new commit has finished. When main moves while the answer is worked out, it is worked out again for the new commit. If GitHub's answer cannot be read, or does not show the end of the finished run yet, nothing changes and the run's summary says why.
 
 Notes written below the marked line of the issue are kept. Nothing written in the issue changes the answer.

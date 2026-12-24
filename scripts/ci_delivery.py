@@ -588,6 +588,20 @@ def runs_of(sha: str, repository: str) -> list[dict]:
     return runs
 
 
+def shows_the_end_of(finished: dict, runs: list[dict]) -> bool:
+    """Whether *runs* hold the end of the run that has just finished. GitHub's
+    lists can be behind the event that told us, and no other event comes for
+    that run. A higher attempt is a rerun that has begun since."""
+    run = next((run for run in runs if run["id"] == finished["id"]), None)
+    if not run or run["run_attempt"] < finished["run_attempt"]:
+        return False
+    if run["run_attempt"] > finished["run_attempt"]:
+        return True
+    return run["status"] == "completed" and run["conclusion"] is not None and (
+        run["conclusion"] == "startup_failure"  # its jobs never end
+        or all(job["conclusion"] is not None for job in run["jobs"] if job["run_attempt"] == run["run_attempt"]))
+
+
 def known_issue() -> dict | None:
     """The issue as it is now, or None when there has never been one."""
     issues: list[dict] = []
@@ -616,8 +630,8 @@ def report() -> int:
         issue, head = known_issue(), main_head()
         runs, before = runs_of(head, repository), None
         if finished["head_sha"] == head:
-            if finished["id"] not in [run["id"] for run in runs]:
-                raise ValueError("the run that has just finished is not in the list")
+            if not shows_the_end_of(finished, runs):
+                raise ValueError("the run that has just finished is not in the list, or not finished there")
         elif issue and issue["state"] == "open" and all(run["status"] != "completed" for run in runs):
             before = (finished["head_sha"], runs_of(finished["head_sha"], repository))
         change = main_issue(head, runs, issue, before, messages)

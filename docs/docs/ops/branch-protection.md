@@ -209,8 +209,9 @@ issue in line with GitHub's runs (`python scripts/ci_delivery.py report`):
   Until then the issue says so and still names the older commit's failures.
 - Main's newest commit is read again just before the issue is written. If it
   changed, the answer is worked out again for the new one, three times at most.
-- If GitHub's answer cannot be read, or main keeps moving, nothing changes. The
-  run's summary says why.
+- If GitHub's answer cannot be read, does not show the end of the finished run
+  yet, or main keeps moving, nothing changes. The report tries once more after a
+  minute, and the run's summary says why.
 
 Write notes in a comment, or in the issue below the marked line, where they are
 kept. Nothing written in the issue changes the answer.
