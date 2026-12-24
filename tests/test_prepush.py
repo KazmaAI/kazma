@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -839,32 +840,40 @@ def test_no_statement_of_the_handoff_drops_a_pytests_result():
     assert not _dropped_pytests('code, output = run_logged([py, "scripts/fast_test.py"], log)\nprint("pytest")\n')
 
 
-def _write_results(folder: Path, name: str, took: dict[str, float], *, running: str | None = None) -> None:
-    """What a process of the run has written: *took* finished, *running* not."""
-    lines = [{"collected": dict.fromkeys([*took, *([running] if running else [])], 1)}]
+def _write_results(folder: Path, name: str, took: dict[str, float], *, of: int = 1) -> None:
+    """What a process of the run has written: one test ended in each file of
+    *took*, of the *of* tests the file holds."""
+    lines = [{"collected": dict.fromkeys([*took, "tests/test_z.py"], of)}]
     for file, seconds in took.items():
         lines += [{"start": f"{file}::t", "limit": 120.0, "at": 1.0},
                   {"test": f"{file}::t", "outcomes": ["passed"], "seconds": seconds}]
-    if running:
-        lines.append({"start": f"{running}::t", "limit": 120.0, "at": 1.0})
+    lines.append({"start": "tests/test_z.py::t", "limit": 120.0, "at": 1.0})
     (folder / name).write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="ascii")
 
 
-def test_the_pace_is_that_of_the_files_the_run_has_finished(tmp_path):
+def test_the_pace_is_that_of_what_the_run_has_done(tmp_path):
     table = {"tests/test_long.py": 100.0, **{f"tests/test_{n}.py": 5.0 for n in "abcd"}}
     entries = [*table, "tests/test_part.py::test_x", "tests/test_new.py"]
-    _write_results(tmp_path, "1.jsonl", {"tests/test_a.py": 20.0, "tests/test_new.py": 900.0}, running="tests/test_long.py")
+    _write_results(tmp_path, "1.jsonl", {"tests/test_a.py": 20.0, "tests/test_new.py": 900.0})
     _write_results(tmp_path, "2.jsonl", {"tests/test_b.py": 10.0, "tests/test_part.py": 900.0})
     (tmp_path / "3.jsonl").write_text('{"collecting": "tests/test_c.py"}\n{"coll', encoding="ascii")  # just started
-    took = prepush.finished_seconds(tmp_path)
-    assert took == {"tests/test_a.py": 20.0, "tests/test_new.py": 900.0, "tests/test_b.py": 10.0, "tests/test_part.py": 900.0}
-    assert prepush.pace_of(entries, took, table) == 0.0, "two short files speak for nobody"
+    so_far = prepush.progress(tmp_path)
+    assert so_far == {"tests/test_a.py": (1.0, 20.0), "tests/test_new.py": (1.0, 900.0),
+                      "tests/test_b.py": (1.0, 10.0), "tests/test_part.py": (1.0, 900.0)}
+    assert prepush.pace_of(entries, so_far, table) == 0.0, "two short files speak for nobody"
     _write_results(tmp_path, "3.jsonl", {"tests/test_c.py": 30.0})
     # Four times: neither a file CI never measured nor a part of one counts.
-    assert prepush.pace_of(entries, prepush.finished_seconds(tmp_path), table) == 4.0
-    # Controls: a run in which that is a small part, and one long file.
-    assert prepush.pace_of([*entries, "big"], prepush.finished_seconds(tmp_path), {**table, "big": 1000.0}) == 0.0
-    assert prepush.pace_of(entries, {"tests/test_long.py": 400.0}, table) == 0.0
+    assert prepush.pace_of(entries, prepush.progress(tmp_path), table) == 4.0
+    # A file under way counts by its share: a tenth of 100 s took 90.
+    _write_results(tmp_path, "4.jsonl", {"tests/test_long.py": 90.0}, of=10)
+    assert prepush.progress(tmp_path)["tests/test_long.py"] == (0.1, 90.0)
+    assert prepush.pace_of(entries, prepush.progress(tmp_path), table) == 150.0 / 25.0
+    # Its process died and it ran again: that run speaks for it, not both.
+    _write_results(tmp_path, "5.jsonl", {"tests/test_long.py": 350.0})
+    assert prepush.pace_of(entries, prepush.progress(tmp_path), table) == 410.0 / 115.0
+    # Controls: a run of which that is a small part, and one long file.
+    assert prepush.pace_of([*entries, "big"], prepush.progress(tmp_path), {**table, "big": 9000.0}) == 0.0
+    assert prepush.pace_of(entries, {"tests/test_long.py": (1.0, 400.0)}, table) == 0.0
 
 
 def test_the_pace_is_said_once_while_the_run_goes_on_or_never(monkeypatch, tmp_path, capsys):
@@ -888,7 +897,7 @@ def test_the_pace_is_said_once_while_the_run_goes_on_or_never(monkeypatch, tmp_p
         looked.clear()
 
         def run(cmd, log, **kw):
-            _write_results(Path(_flag(cmd, "--results-dir")), "1.jsonl", dict.fromkeys(finished, 20.0), running="tests/test_z.py")
+            _write_results(Path(_flag(cmd, "--results-dir")), "1.jsonl", dict.fromkeys(finished, 20.0))
             if len(finished) > 2:
                 assert looked.wait(60), "the run ended before anyone looked"
             return 0, "[fast-test] TOTALS in 1s: 3 passed\n"
@@ -900,8 +909,24 @@ def test_the_pace_is_said_once_while_the_run_goes_on_or_never(monkeypatch, tmp_p
         return capsys.readouterr().out
 
     assert run_with(files[:3]) == ("[prepush] quick-tests: this machine takes 4.0 times CI's time now, so about 40 minutes in all\n")
-    # Control: too little had finished when the run ended, and nothing is guessed.
+    # Control: too little was done when the run ended, and nothing is guessed.
     assert run_with(files[:2]) == "" and said == [4.0, 0.0]
+
+
+def test_what_start_up_cost_is_in_the_minutes(monkeypatch, tmp_path, capsys):
+    """Ten minutes in, two processes have run two minutes of tests: the nine
+    they lost come on top of what is expected."""
+    import ci_shards
+
+    files = [f"tests/test_{n}.py" for n in "abcd"]
+    monkeypatch.setattr(ci_shards, "load_table", lambda kind: dict.fromkeys(files, 30.0))
+    monkeypatch.setattr(prepush, "PACE_LOOK", 0.0)
+    monkeypatch.setattr(prepush, "expected_seconds", lambda entries, processes, **kw: 600.0)
+    clock = iter([0.0, 600.0])
+    monkeypatch.setattr(prepush, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    _write_results(tmp_path, "1.jsonl", dict.fromkeys(files, 30.0))
+    assert prepush.say_pace(prepush.Part("tests"), files, 2, tmp_path, threading.Event()) == 1.0
+    assert capsys.readouterr().out.endswith("so about 19 minutes in all\n")
 
 
 # ── a changed file nobody names, and why a check was added ───────────────
