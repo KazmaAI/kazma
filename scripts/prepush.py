@@ -2603,7 +2603,8 @@ def fetched_from(remote: str, address: str | None) -> str:
         known.setdefault(name, set()).add(re.sub(r" \((?:fetch|push)\)(?: \[[^\]]*\])?$", "", rest))
     if address is None:  # nobody pushes yet: where a push to it would go
         address = next(iter(known.get(remote, ())), "") if remote in known else remote
-        if remote not in known and re.search(r"(?m)^url\..*insteadof$", git("config", "--list", "--name-only")):
+        if remote not in known and any(
+                name.startswith("url.") and name.endswith("insteadof") for name in git("config", "--list", "--name-only").splitlines()):
             return ""  # git may push to another place than the address says
     having = [name for name, addresses in known.items() if address and address in addresses]
     if len(having) != 1 or known[having[0]] != {address} or remote not in (having[0], address):
