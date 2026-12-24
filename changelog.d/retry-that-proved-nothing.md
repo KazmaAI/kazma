@@ -13,14 +13,16 @@
   failed just before was lost and the run was green. A teardown that had found
   nothing looks the same and is red too. The test still runs again, and the
   report says how it came out, or that no later run came to it.
-- A process the runner itself ends, because the whole process is out of its time,
-  judges no test it met, in its teardown either: the test runs again and has to
-  pass whole, or, if it had skipped or failed as expected, to do the same and end
-  its teardown. `test-recoveries.json` says what ended each process (`ended_by`).
+- A process that is out of its time is not ended inside a teardown that can still
+  end: the teardown gets as long as one test may take, what it finds is told, and
+  the process ends after it. So does the end of a session whose tests have all
+  ended. One that takes longer leaves its test "unresolved"
+  too. `test-recoveries.json` says what ended each process (`ended_by`).
 - A process whose record of results is damaged no longer ends the whole run with
-  a traceback. What the record held before the damage stands, the rest runs
-  again, and nothing after it counts as passed. The report shows the line that is
-  not the runner's, and the file is kept as `damaged-*.jsonl` beside the report.
+  a traceback. Every line that can be read counts, and what the record lacks runs
+  again. When the process also ended before pytest's own summary, a failure may be
+  lost, and the run fails. The report shows the line that is not the runner's, and
+  the file is kept as `damaged-*.jsonl` beside the report.
 - The totals keep each phase that failed in any attempt. A test whose call
   failed first and whose teardown failed on the retry counts as both. One whose
   call passed and whose teardown failed is 1 passed and 1 error, as pytest says,

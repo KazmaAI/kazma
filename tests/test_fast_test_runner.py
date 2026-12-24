@@ -392,13 +392,47 @@ def _grandchild_run(tmp_path: Path, monkeypatch, *, hang: bool) -> tuple[list[st
     return [str(test), "-c", str(ini), "--rootdir", str(folder), "--noconftest"], pid_file
 
 
+#: Seconds after which something that has to come is called a hang, below the
+#: test's own limit so that it cleans up. A busy machine once needed a minute
+#: to start one pytest: nothing here is judged by a shorter time.
+_HANGS_AFTER = 100
+
+
+def _holds_something(path: Path) -> bool:
+    """Whether a child has said it here. A file is there before its first byte
+    is: a child ended between the two has said nothing, and does it again."""
+    with contextlib.suppress(OSError):
+        return path.stat().st_size > 0
+    return False
+
+
+def waits_for_a_file_to_exist(source: str) -> list[int]:
+    """The loops that wait for a file to be there, which is before it says anything."""
+    import ast
+
+    return sorted(loop.lineno for loop in ast.walk(ast.parse(source)) if isinstance(loop, ast.While) and any(
+        isinstance(node, ast.Attribute) and node.attr in ("exists", "is_file") for node in ast.walk(loop.test)))
+
+
+def test_no_wait_here_takes_a_file_for_what_it_says(tmp_path) -> None:
+    """A child was ended between opening its file and writing to it. Its next
+    run found the file empty, took itself for the first, and hung (2026-12-24)."""
+    assert waits_for_a_file_to_exist(Path(__file__).read_text(encoding="utf-8")) == []
+    # Controls: the wait as it was, and the moment it took for the event.
+    assert waits_for_a_file_to_exist("def f(reached):\n    while not reached.exists():\n        pass\n") == [2]
+    said = tmp_path / "teardown"
+    with open(said, "a") as f:
+        assert said.exists() and not _holds_something(said)
+        f.write("x")
+    assert _holds_something(said) and not _holds_something(tmp_path / "none")
+
+
 def _started(pid_file: Path) -> bool:
-    """Whether the probe's test came to start its child. The limit is only a
-    hang's: a busy machine once needed a minute to start one pytest."""
-    deadline = time.monotonic() + 100
-    while not (pid_file.exists() and pid_file.read_text()) and time.monotonic() < deadline:
+    """Whether the probe's test came to start its child, and to say so."""
+    deadline = time.monotonic() + _HANGS_AFTER
+    while not _holds_something(pid_file) and time.monotonic() < deadline:
         time.sleep(0.1)
-    return pid_file.exists()
+    return _holds_something(pid_file)
 
 
 def _alive(pid_file: Path) -> bool:
@@ -426,8 +460,8 @@ def _stays_alive(pid_file: Path, seconds: float) -> bool:
     return True
 
 
-def _gone(pid_file: Path, within: float = 15.0) -> bool:
-    deadline = time.monotonic() + within
+def _gone(pid_file: Path) -> bool:
+    deadline = time.monotonic() + _HANGS_AFTER
     while time.monotonic() < deadline:
         if not _alive(pid_file):
             return True
@@ -499,7 +533,7 @@ def test_a_timeout_kills_the_whole_tree_and_bounds_the_wait(tmp_path, monkeypatc
     try:
         code, log = runner.run_pytest(args, timeout=5)
         assert code == 124, log[-2000:]
-        assert pid_file.exists(), "the probe never ran: " + log[-2000:]
+        assert _holds_something(pid_file), "the probe never ran: " + log[-2000:]
         assert waits == [5, runner._DRAIN_S], "a wait for the run's output has no bound, or another"
         assert _gone(pid_file), "a test's child outlived its timed-out run"
     finally:
@@ -518,7 +552,7 @@ def test_killing_only_the_direct_child_leaves_the_tree_running(tmp_path, monkeyp
     try:
         assert _started(pid_file), "the probe never ran"
         proc.kill()
-        proc.wait(timeout=10)
+        proc.wait(timeout=_HANGS_AFTER)
         assert _stays_alive(pid_file, 1.5), "expected the orphan the old kill leaves"
     finally:
         _reap(pid_file)
@@ -1668,8 +1702,8 @@ def test_a_test_whose_teardown_always_ends_the_process_has_one_verdict(tmp_path,
 
 
 @pytest.mark.parametrize(("code", "ran", "after"), [
-    (1, 121.0, "exceeded the per-test limit of 120 s"), (-11, 5.0, "died"), (143, 5.0, "died")])
-def test_a_teardown_ended_by_its_own_limit_or_by_a_signal_is_unresolved_too(code, ran, after) -> None:
+    (1, 121.0, "exceeded the per-test limit of 120 s"), (-11, 5.0, "died"), (143, 5.0, "died"), (124, 5.0, "timed out")])
+def test_a_teardown_that_was_cut_off_is_unresolved_whoever_ended_it(code, ran, after) -> None:
     runner, files = _runner(), _fake_files(3)
     test = f"{runner.name_of(files[1])}::test_x"
 
@@ -1687,88 +1721,179 @@ def test_a_teardown_ended_by_its_own_limit_or_by_a_signal_is_unresolved_too(code
     assert not suite.failed and "passed only alone" in {item["reason"] for item in suite.recoveries}
 
 
-def _runner_ends_the_first_at(monkeypatch, runner, reached: Path) -> list[int]:
-    """The first process runs out of its budget the moment *reached* exists,
-    however slow the machine; the runner then ends it as it always does."""
+def _runner_ends_the_first_at(monkeypatch, runner, reached: Path, then=lambda: None) -> list[int]:
+    """The first process runs out of its budget the moment it has written to
+    *reached*, however slow the machine, and *then* happens. What the runner
+    does from there on is its own; the others get all the time they take."""
     communicate, asked = subprocess.Popen.communicate, []
 
     def wait(proc, input=None, timeout=None):
-        if timeout == runner._DRAIN_S:
+        if proc.pid in asked:
             return communicate(proc, input, timeout)
         asked.append(proc.pid)
         if len(asked) > 1:
             return communicate(proc, input)
-        while not reached.exists():
+        while not _holds_something(reached):
             assert proc.poll() is None, "it ended before it came there"
             time.sleep(0.05)
+        then()
         raise subprocess.TimeoutExpired(proc.args, timeout)
 
     monkeypatch.setattr(subprocess.Popen, "communicate", wait)
     return asked
 
 
-@pytest.mark.parametrize(("again", "reason", "totals"), [
-    ("pass", "passed only alone", "3 passed"),
-    ("assert False, 'in teardown'", "failed again alone", "1 error, 3 passed"),
-    ("os._exit(139)", "unresolved", "1 failed, 2 passed"),
-])
-def test_a_test_the_runner_interrupted_in_its_teardown_is_asked_again(tmp_path, monkeypatch, capsys, again, reason, totals) -> None:
-    """A chunk ran out of its 1,768 s while a healthy test was in its
-    teardown, and that made the run red (2026-12-24). Any test could have
-    been there. It has to pass whole when it runs again."""
+#: The fixtures of a teardown that is under way when the budget runs out. RUN is
+#: which run of the file it is; the first waits until it is told to go on, or for ever.
+_UNDER_WAY = """RUN = _ran('opened')
+def wait_for_go():
+    if RUN == 1:
+        _ran('teardown')
+        while not os.path.exists(os.path.join(os.environ["KZ_PIECE_LOG"], "go")):
+            time.sleep(0.02)
+@pytest.fixture
+def after():
+    yield
+    wait_for_go()
+@pytest.fixture
+def skips(after): pytest.skip('no')
+@pytest.fixture(scope='session')
+def shared():
+    yield
+    wait_for_go()
+@pytest.fixture(scope='module')
+def fails_first(shared):
+    yield
+    assert RUN > 1, 'inner'
+"""
+
+
+def _budget_ends_in_a_teardown(tmp_path, monkeypatch, capsys, body: str, *, ends: bool):
+    runner = _runner()
+    monkeypatch.setitem(_STREAM_FILES, "test_ends", _UNDER_WAY + body)
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_ends"])
+    if not ends:  # for ever is longer than any limit: no reason to wait for it here
+        monkeypatch.setattr(runner, "teardown_grace", lambda results: 0.3)
+    pieces = tmp_path / "pieces"
+    _runner_ends_the_first_at(monkeypatch, runner, pieces / "teardown", (pieces / "go").touch if ends else lambda: None)
+    code, out = runner.main(), capsys.readouterr().out
+    return runner, code, out, _recoveries(tmp_path) if (tmp_path / "test-recoveries.json").exists() else []
+
+
+@pytest.mark.parametrize("body", [
+    "def test_x(fails_first): pass\n", "def test_x(after): pass\n", "def test_x(skips): pass\n",
+    "def test_first(shared): pass\n@pytest.mark.skip\ndef test_x(): pass\n",
+    "@pytest.mark.xfail\ndef test_x(after): assert False\n",
+], ids=["another finalizer had failed", "nothing had failed", "skipped in setup", "skipped by its mark", "expected failure"])
+def test_a_teardown_that_does_not_end_in_time_is_unresolved_whoever_ends_it(tmp_path, monkeypatch, capsys, body) -> None:
+    """A module's finalizer failed, the session's then slept until the budget
+    of the process ended it, both were clean when run again, and the run was
+    green (2026-12-24). pytest tells of the first when both have ended."""
+    runner, code, out, (row, death) = _budget_ends_in_a_teardown(tmp_path, monkeypatch, capsys, body, ends=False)
+    assert code == 1 and (row["name"], row["reason"], row["after"]) == ("test_ends.py::test_x", "unresolved", "timed out"), out
+    assert "test_ends.py::test_x lost its process in its teardown" in out and row["retry"] in ("passed only alone", "unresolved")
+    assert (death["reason"], death["ended_by"], death["in_teardown"]) == ("timed out", runner.BY_RUNNER, True)
+    assert "in the test's teardown, which did not end in the 0 s more it was given" in death["detail"]
+
+
+def test_a_teardown_under_way_when_the_time_is_over_comes_to_its_end(tmp_path, monkeypatch, capsys) -> None:
+    """A healthy test was 24 s into its teardown when a chunk ran out of its
+    1,768 s, and the run was red. It was the last test: nothing is missing."""
+    _, code, out, rows = _budget_ends_in_a_teardown(tmp_path, monkeypatch, capsys, "def test_x(after): pass\n", ends=True)
+    assert code == 0 and "s: 3 passed\n" in out and not rows and "NOT CLEAN" not in out, out
+    assert _calls(tmp_path)["test_x"] == 1
+
+
+def test_what_a_teardown_finds_after_the_time_is_over_is_heard(tmp_path, monkeypatch, capsys) -> None:
+    _, code, out, _ = _budget_ends_in_a_teardown(tmp_path, monkeypatch, capsys, "def test_x(fails_first): pass\n", ends=True)
+    assert code == 1 and "  FAILED test_ends.py::test_x\n" in out and "inner" in out and "s: 1 error, 3 passed" in out, out
+
+
+def test_the_process_ends_after_the_teardown_it_was_in(tmp_path, monkeypatch, capsys) -> None:
+    """Its budget is over: what comes after that teardown runs in another process."""
+    runner, code, out, (row, death) = _budget_ends_in_a_teardown(
+        tmp_path, monkeypatch, capsys, "def test_x(after): pass\ndef test_y():\n    if RUN == 1:\n        time.sleep(600)\n", ends=True)
+    assert code == 0 and (row["name"], row["reason"]) == ("test_ends.py::test_y", "passed only alone"), out
+    assert (death["reason"], death["test"], death["ended_by"]) == ("timed out", "test_ends.py::test_y", runner.BY_RUNNER)
+    assert "in_teardown" not in death and "s: 4 passed; NOT CLEAN" in out, out
+
+
+def test_a_session_that_is_ending_when_the_time_is_over_comes_to_its_end(tmp_path, monkeypatch, capsys) -> None:
+    """Every test has ended and pytest is about to say its summary: what the
+    session's end finds is heard, and no file runs again."""
+    runner = _runner()
+    monkeypatch.setitem(_STREAM_FILES, "test_ends", _UNDER_WAY + (
+        "class Ends:\n    def pytest_sessionfinish(self, session):\n        wait_for_go()\n        session.exitstatus = 1\n"
+        "def test_x(request): request.config.pluginmanager.register(Ends())\n"))
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_ends"])
+    pieces = tmp_path / "pieces"
+    _runner_ends_the_first_at(monkeypatch, runner, pieces / "teardown", (pieces / "go").touch)
+    code, out = runner.main(), capsys.readouterr().out
+    assert code == 1 and "(pytest exit 1, and no failure named)" in out and "NOT CLEAN" not in out, out
+    assert set(_calls(tmp_path).values()) == {1}
+
+
+def test_an_end_of_the_session_that_is_cut_off_is_asked_again(tmp_path, monkeypatch, capsys) -> None:
+    """After the last teardown pytest_sessionfinish may find something too (the
+    root conftest does). Every file runs again then, so whatever it was is found again."""
     runner = _runner()
     monkeypatch.setitem(_STREAM_FILES, "test_ends", (
-        "@pytest.fixture\ndef after():\n    yield\n    if _ran('teardown') == 1:\n        time.sleep(600)\n    if _ran('later') == 1:\n"
-        f"        {again}\ndef test_x(after): pass\n"))
+        "RUN = _ran('opened')\nclass Ends:\n    def pytest_sessionfinish(self, session):\n        if RUN == 1:\n            _ran('finish')\n"
+        "            time.sleep(600)\n        session.exitstatus = 1\n"
+        "def test_x(request): request.config.pluginmanager.register(Ends())\n"))
     _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_ends"])
-    _runner_ends_the_first_at(monkeypatch, runner, tmp_path / "pieces" / "teardown")
+    monkeypatch.setattr(runner, "teardown_grace", lambda results: 0.3)
+    _runner_ends_the_first_at(monkeypatch, runner, tmp_path / "pieces" / "finish")
     code, out = runner.main(), capsys.readouterr().out
-    rows = _recoveries(tmp_path)
-    row, death = rows[0], next(each for each in rows if each["reason"] == "timed out")
-    assert (row["name"], row["reason"]) == ("test_ends.py::test_x", reason) and f"s: {totals}; NOT CLEAN" in out, out
-    assert (code == 0) is (reason == "passed only alone") and code in (0, 1)
-    assert (death["ended_by"], death["in_teardown"], death["exit_code"]) == (runner.BY_RUNNER, True, 124)
-    if reason == "unresolved":  # its second end was its own
-        assert "lost its process in its teardown" in out and row["process"] == "test_ends.py alone"
-    else:
-        said = f"in chunk 00; the runner ended the process in the test's teardown, for the process's budget and not for the test)"
-        assert "retry" not in row and said in runner.recovery_line(row) and said in out
+    death = next(row for row in _recoveries(tmp_path) if "exit_code" in row)
+    assert code == 1 and "(pytest exit 1, and no failure named)" in out, out
+    assert (death["test"], sorted(death["run_again"])) == (None, ["test_a_done.py", "test_ends.py"])
 
 
-#: The first run hangs in the teardown, and the runner ends it there. RUN is which run of the file it is.
-_CUT = ("RUN = _ran('opened')\n@pytest.fixture{scope}\ndef after():\n    yield\n    if RUN == 1:\n        _ran('teardown')\n"
-        "        time.sleep(600)\n    {then}\n@pytest.fixture\ndef skips(after):\n    pytest.skip('no')\n")
-_SHARED = "(scope='module', autouse=True)"
+_TICKS = """import os, sys, time
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+while True:
+    os.write(fd, b"x")
+"""
 
 
-@pytest.mark.parametrize(("test", "scope", "then", "reason", "totals"), [
-    ("def test_x(skips): pass", "", "pass", "same outcome alone", "2 passed, 1 skipped"),
-    ("@pytest.mark.skip\ndef test_x(): pass", _SHARED, "pass", "same outcome alone", "3 passed, 1 skipped"),
-    ("def test_x(after): pytest.skip('no')", "", "pass", "same outcome alone", "2 passed, 1 skipped"),
-    ("@pytest.mark.xfail\ndef test_x(after): assert False", "", "pass", "same outcome alone", "2 passed, 1 xfailed"),
-    # What the second run owes is the teardown: here it fails.
-    ("def test_x(skips): pass", "", "assert False, 'in teardown'", "failed again alone", "1 error, 2 passed, 1 skipped"),
-    # And the same outcome: these come to another one.
-    ("def test_x(after):\n    if RUN > 1:\n        pytest.skip('no')", "", "pass", "unresolved", "1 failed, 2 passed"),
-    ("def test_x(after, request):\n    if RUN > 1:\n        pytest.xfail('known')", "", "pass", "unresolved", "1 failed, 2 passed"),
-    ("@pytest.mark.xfail\ndef test_x(after, request):\n    if RUN > 1:\n        pytest.skip('no')\n    assert False", "", "pass",
-     "unresolved", "1 failed, 2 passed"),
-], ids=["skipped in setup", "skipped by its mark", "skipped in its call", "expected failure", "its teardown fails", "passed, then skipped",
-        "passed, then expected to fail", "expected to fail, then skipped"])
-def test_a_teardown_the_runner_cut_is_what_the_next_run_owes(tmp_path, monkeypatch, capsys, test, scope, then, reason, totals) -> None:
-    """A test that always skips could never pass, so a slow machine made a
-    correct change red. Its outcome was told before the runner ended the process."""
-    runner = _runner()
-    first = "def test_first(): pass\n" if scope else ""
-    monkeypatch.setitem(_STREAM_FILES, "test_ends", _CUT.format(scope=scope, then=then) + first + test + "\n")
-    _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_ends"])
-    _runner_ends_the_first_at(monkeypatch, runner, tmp_path / "pieces" / "teardown")
-    code, out = runner.main(), capsys.readouterr().out
-    row, death = _recoveries(tmp_path)
-    assert (row["name"], row["reason"]) == ("test_ends.py::test_x", reason), out
-    assert code == (0 if reason == "same outcome alone" else 1) and f"s: {totals}; NOT CLEAN: 1 process(es) ended early" in out, out
-    assert "the runner ended the process in the test's teardown" in runner.recovery_line(row) and death["ended_by"] == runner.BY_RUNNER
-    assert (f"{row['name']} came to the same outcome when run again alone (" in out) is (code == 0) is ("1 came to the same outcome alone" in out)
+def test_a_held_process_does_nothing_until_it_is_let_go(tmp_path, monkeypatch) -> None:
+    """Between the look at its record and its end it cannot come into a teardown."""
+    runner, ticks = _runner(), tmp_path / "ticks"
+    monkeypatch.setattr(runner, "_HOLD_S", _HANGS_AFTER)
+    proc = subprocess.Popen([sys.executable, "-c", _TICKS, str(ticks)])
+    try:
+        while not _holds_something(ticks):
+            time.sleep(0.02)
+        held = runner._hold(proc, _writer_of(proc))
+        assert held is not None
+        size = ticks.stat().st_size
+        time.sleep(0.5)
+        assert ticks.stat().st_size == size, "it went on while it was held"
+        held.resume()
+        while ticks.stat().st_size == size:
+            time.sleep(0.02)
+        # A process that is none of this run's is never held, whatever a record says.
+        assert runner._hold(proc, os.getpid()) is None and runner._hold(proc, None) is None
+    finally:
+        _end_all(proc)
+
+
+def _writer_of(proc) -> int:
+    """The interpreter that runs the script: on Windows the venv's python.exe starts it as its child."""
+    import psutil
+
+    return ([child.pid for child in psutil.Process(proc.pid).children(recursive=True) if "python" in child.name().lower()] or [proc.pid])[-1]
+
+
+def _end_all(proc) -> None:
+    import psutil
+
+    with contextlib.suppress(psutil.Error):
+        for child in psutil.Process(proc.pid).children(recursive=True):
+            child.kill()
+    proc.kill()
+    proc.wait()
 
 
 @pytest.mark.parametrize("dies_in", ["the teardown", "the setup"])
@@ -1861,10 +1986,11 @@ _FIRST = (-11, "test_a", [], False)
 
 @pytest.mark.parametrize(("ends", "after", "process"), [
     ([_FIRST, (1, "test_b", ["test_a"], True)], "exceeded the per-test limit of 120 s", "alone"),
+    ([_FIRST, (124, "test_b", ["test_a"], True)], "timed out", "alone"),
     ([_FIRST, _FIRST, (-11, "test_b", ["test_a"], True)], "died", "alone, again"),
     # The file ran once more, and ended in a test before this one.
     ([_FIRST, (-11, "test_b", ["test_a"], True), _FIRST], "died", "alone"),
-], ids=["over its limit", "died the second time", "not reached again"])
+], ids=["over its limit", "out of time", "died the second time", "not reached again"])
 def test_a_teardown_that_ended_the_last_run_of_its_test_was_not_run_again(ends, after, process) -> None:
     """It was said to have "failed again" in the very run in which it ended first."""
     runner, suite, name = _ends_in_turn(*ends)
@@ -1877,16 +2003,7 @@ def test_a_teardown_that_ended_the_last_run_of_its_test_was_not_run_again(ends, 
                                                       and item["name"] == row["name"] and "after" in item]
 
 
-def test_a_teardown_the_runner_interrupted_in_the_last_run_did_not_fail_again() -> None:
-    """The file is one nobody can run in its time; the test is not said to have failed twice."""
-    runner, suite, name = _ends_in_turn(_FIRST, (124, "test_b", ["test_a"], True))
-    assert len(suite.poison) == 1 and "hang" in suite.poison[0]
-    assert not [item for item in suite.recoveries if item["name"] == f"{name}::test_b" and "after" in item]
-    death = suite.recoveries[-1]
-    assert (death["reason"], death["test"], death["ended_by"]) == ("timed out", f"{name}::test_b", runner.BY_RUNNER)
-
-
-@pytest.mark.parametrize("code", [1, -11])
+@pytest.mark.parametrize("code", [1, 124, -11])
 def test_control_a_teardown_that_ended_two_runs_did_fail_again(code) -> None:
     end = (code, "test_b", ["test_a"], True)
     runner, suite, name = _ends_in_turn(*[end] * (3 if code == -11 else 2))
@@ -2074,7 +2191,7 @@ def test_a_failure_whose_teardown_hangs_is_counted_once(tmp_path, monkeypatch, c
         runs.append(args)
         first = len(runs) == 1
         lines = [{"collected": {"test_a_done.py": 1}}, {"start": test, "limit": 3.0, "at": runner.time.time() - 9}]
-        lines += [{"failed": test, "outcome": "failed", "error": "E   seen once"}] if first else []
+        lines += [{"failed": test, "outcome": "failed", "when": "call", "error": "E   seen once"}] if first else []
         written = next(a for a in args if a.startswith(runner.fast_test_results.OPTION)).partition("=")[2]
         Path(written).write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="ascii")
         return (runner.OutOfTime(), "RUNNER: chunk timed out") if first else (1, "")
@@ -2090,7 +2207,7 @@ def test_a_failed_phase_is_read_whatever_follows_it(tmp_path) -> None:
     results = _runner().fast_test_results
     path = tmp_path / "results.jsonl"
     start = '{"collected": {"a.py": 1}}\n{"start": "a.py::t", "limit": 120.0, "at": 1.0}\n'
-    failed = '{"failed": "a.py::t", "outcome": "failed", "error": "E   in call"}\n'
+    failed = '{"failed": "a.py::t", "outcome": "failed", "when": "call", "error": "E   in call"}\n'
     path.write_text(start + failed, encoding="ascii")
     read = results.read_results(path)
     assert read.failed == {"a.py::t": "E   in call"} and read.outcomes == {"a.py": {"failed": 1}}
@@ -2235,8 +2352,8 @@ def test_a_line_cut_off_by_the_end_is_left_out(tmp_path) -> None:
     read = results.read_results(path)
     assert read.running == "a.py::t" and not read.finished("a.py") and read.finished("not_collected.py")
     path.write_text('{"broken\n' + whole, encoding="ascii")
-    damaged = results.read_results(path)  # damage anywhere else is not read past
-    assert damaged.damage["line"] == 1 and damaged.collected is None and damaged.running is None
+    damaged = results.read_results(path)  # anywhere else it is damage, and what follows still counts
+    assert damaged.damage["line"] == 1 and damaged.collected == {"a.py": 1} and damaged.running == "a.py::t"
     assert results.read_results(tmp_path / "none") is None
 
 
@@ -2247,26 +2364,82 @@ _JUNK = {"an empty line": b"\n", "NUL bytes": b"\0" * 300 + b"\n", "NUL bytes an
 
 
 @pytest.mark.parametrize("junk", _JUNK)
-def test_a_record_is_read_up_to_its_damage(tmp_path, junk) -> None:
+def test_every_line_of_the_plugins_counts_beside_a_damaged_one(tmp_path, junk) -> None:
     import json
 
     results, path = _runner().fast_test_results, tmp_path / "results.jsonl"
     before = b'{"collected": {"a.py": 2}}\n{"start": "a.py::t", "limit": 120.0, "at": 1.0}\n{"call": "a.py::t", "outcome": "passed"}\n'
-    after = b'{"test": "a.py::t", "outcomes": ["passed"], "seconds": 1.5}\n'
+    after = b'\n{"failed": "a.py::t", "outcome": "error", "when": "teardown", "error": "E   seen"}\n{"test": "a.py::t", "outcomes": ["passed"], "seconds": 1.5}\n'
     path.write_bytes(before + _JUNK[junk] + after)
     read = results.read_results(path)
     assert read.damage["line"] == 4 and read.damage["file"] == "results.jsonl" and read.damage["seen"] is None
     assert read.damage["before"].startswith("b'{\"call\"") and max(len(read.damage[k] or "") for k in ("before", "bad", "after")) <= 803
-    assert read.running == "a.py::t" and read.calls == {"a.py::t": "passed"} and not read.outcomes and not read.finished("a.py")
+    assert read.failed == {"a.py::t": "E   seen"} and read.outcomes == {"a.py": {"error": 1, "passed": 1}}
+    assert read.running is None and not read.in_teardown and read.finished_tests == {"a.py": 1}
     json.dumps(read.damage)
-    # At the very end: somebody else's text is damage too, our own line cut off is not.
-    path.write_bytes(before + after + _JUNK[junk])
-    read = results.read_results(path)
-    assert bool(read.damage) is (junk != "a line cut short") and read.outcomes == {"a.py": {"passed": 1}}
-    # Control: as it was read, each ended the run with a traceback.
+    # Control: as it was read, what came after the damage was lost, and each of these ended the run with a traceback at first.
     if junk not in ("JSON that is no line", "a line that is not known"):
         with pytest.raises((ValueError, RecursionError)):
             json.loads((before + _JUNK[junk] + after).split(b"\n")[3].decode("ascii"))
+
+
+@pytest.mark.parametrize(("rest", "damaged"), [
+    (b'{"test": "a.py::t", "outc', False), (b'{"call": "a.p', False), (b'{"start"', False), (b'{"o', False),
+    # As far as it goes this may be a failure that was being told.
+    (b'{"failed": "a.py::t", "outc', True), (b'{"broken": "a.py', True), (b'{"', True), (b"{", True), (b'{"missing', True),
+    # And this is nobody's line of ours.
+    (b"text", True), (b"\0\0", True), (b'{"tests": 1', True), (b'{"x": 1}', True), (b" ", True),
+    # A whole line that only lacks its end is one.
+    (b'{"over": 0}', False),
+])
+def test_only_a_last_line_of_the_plugins_that_tells_of_no_failure_is_cut_off(tmp_path, rest, damaged) -> None:
+    results, path = _runner().fast_test_results, tmp_path / "results.jsonl"
+    whole = b'{"collected": {"a.py": 1}}\n{"start": "a.py::t", "limit": 120.0, "at": 1.0}\n'
+    path.write_bytes(whole + rest)
+    read = results.read_results(path)
+    assert bool(read.damage) is damaged and read.running == "a.py::t"
+    path.write_bytes(whole + rest + b"\n")  # with its end, nothing cut it off
+    assert bool(results.read_results(path).damage) is (rest != b'{"over": 0}')
+
+
+@pytest.mark.parametrize("line", [
+    '{"foreign": "oops"}', '{"foreign": {"after": 1, "before": "x", "length": 1, "expected": 1}}', '{"foreign": {"after": "x"}}',
+    '{"collected": ["a.py"]}', '{"collected": {"a.py": "1"}}', '{"collected": {"a.py": true}}', '{"collected": {"a.py": -1}}',
+    '{"start": 5, "limit": 1.0, "at": 1.0}', '{"start": "a.py::t"}', '{"start": "a.py::t", "limit": "1", "at": 1.0}',
+    '{"start": "a.py::t", "limit": null, "at": NaN}', '{"call": "a.py::t", "outcome": "green"}', '{"call": "a.py::t", "outcome": ["passed"]}',
+    '{"test": "a.py::t", "outcomes": "passed", "seconds": 1.0}', '{"test": "a.py::t", "outcomes": ["passed"], "seconds": null}',
+    '{"test": "a.py::t", "outcomes": ["passed"], "seconds": 1.0, "more": 1}', '{"failed": "a.py::t"}', '{"broken": null, "error": "x"}',
+    '{"process": "7"}', '{"over": -1}', '{"over": 0.0}', "{}", "[]", "null", "7", '"start"', '["start"]', '{"outcome": "passed", "call": "a.py::t"}',
+])
+def test_a_line_is_the_plugins_with_all_its_fields_or_not_at_all(tmp_path, line) -> None:
+    """``{"foreign": "oops"}`` ended the run with a TypeError where the evidence is told."""
+    runner, path = _runner(), tmp_path / "results.jsonl"
+    path.write_text(f'{{"collected": {{"a.py": 1}}}}\n{line}\n{{"over": 0}}\n', encoding="ascii", newline="\n")
+    read = runner.fast_test_results.read_results(path)
+    assert read.damage["line"] == 2 and read.damage["lines"] == 1 and read.damage["seen"] is None
+    assert (read.collected, read.over, read.running, read.calls, read.failed) == ({"a.py": 1}, 0, None, {}, {})
+    assert all(isinstance(each, str) for each in runner.evidence_of(read.damage))
+
+
+def test_every_line_the_plugin_writes_is_one(tmp_path, monkeypatch) -> None:
+    """The control of the two above: a real run of every kind of outcome."""
+    import json
+
+    runner = _runner()
+    monkeypatch.setattr(runner, "REPO", tmp_path)
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    monkeypatch.setattr(runner, "RESULTS_DIR", kept)
+    _no_budget_decides(monkeypatch)
+    for name, (body, _) in _CAME_TO.items():
+        (tmp_path / f"test_{name}.py").write_text(_STREAM_HEAD + body + "\n", encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers =\n    slow: slow\n", encoding="utf-8")
+    r = runner.run_chunk(0, sorted(tmp_path.glob("test_*.py")), None)
+    record, = kept.iterdir()
+    lines = record.read_bytes().split(b"\n")[:-1]
+    assert r["results"].damage is None and r["results"].over == r["code"] == 1
+    assert all(runner.fast_test_results._entry(line) for line in lines)
+    assert {next(iter(json.loads(line))) for line in lines} == set(runner.fast_test_results._LINES) - {"missing", "foreign"}
 
 
 #: A file whose first run damages its own process's record, as somebody else would: through the file's path.
@@ -2284,66 +2457,103 @@ def _damaged_run(tmp_path, monkeypatch, capsys, body: str, junk: bytes = b"\n", 
 
 
 @pytest.mark.parametrize("junk", _JUNK)
-def test_a_green_process_with_a_damaged_record_is_not_taken_at_its_word(tmp_path, monkeypatch, capsys, junk) -> None:
-    """The run ended with a traceback and no totals. What the record held
-    before the damage stands; the rest of the files run again."""
+def test_a_damaged_record_of_a_process_that_pytest_answers_for_is_shown_and_costs_nothing(tmp_path, monkeypatch, capsys, junk) -> None:
+    """The run ended with a traceback and no totals. Here every test's own
+    lines are there, and pytest's summary and exit code say that nothing failed."""
     body = "def test_before(): pass\ndef test_x(request): spoil(request)\ndef test_after(): _ran('after')\n"
-    runner, code, out, (alone, death) = _damaged_run(tmp_path, monkeypatch, capsys, body, _JUNK[junk])
+    runner, code, out, (death,) = _damaged_run(tmp_path, monkeypatch, capsys, body, _JUNK[junk])
     assert code == 0 and re.search(r"s: 6 passed; NOT CLEAN: 0 process\(es\) ended early, 1 left a damaged record, "
-                                   r"1 passed only when run again alone\n", out), out
-    assert _calls(tmp_path) == {"test_a": 1, "test_b": 1, "test_before": 2, "test_x": 2, "test_after": 2, "test_c": 2}
-    assert (alone["name"], alone["reason"], alone["after"]) == ("test_b_spoils.py::test_x", "passed only alone", "record damaged")
-    assert (death["reason"], death["test"], death["exit_code"], death["kept"]) == ("record damaged", "test_b_spoils.py::test_x", 0, 1)
+                                   r"0 passed only when run again alone\n", out), out
+    assert set(_calls(tmp_path).values()) == {1}
+    assert (death["reason"], death["test"], death["exit_code"], death["kept"], death["run_again"]) == ("record damaged", None, 0, 3, [])
     damage = death["damage"]
     kept, = tmp_path.glob("damaged-*.jsonl")
     assert damage["kept"] == str(kept) and kept.name == f"damaged-{damage['file']}" and _JUNK[junk] in kept.read_bytes()
     # The plugin says between which of its lines the file changed: while that test ran.
     assert damage["seen"]["after"] == "start test_b_spoils.py::test_x" and damage["seen"]["before"] == "call test_b_spoils.py::test_x"
     assert damage["seen"]["length"] - damage["seen"]["expected"] == len(_JUNK[junk])
-    assert f"line {damage['line']} was not written by the runner's plugin; the file is kept as {kept}" in out
+    assert re.search(rf"line {damage['line']} \(\d such lines in all\) was not written by the runner's plugin; the file is kept as {re.escape(str(kept))}", out), out
     assert f"this line: {damage['bad']}\n" in out and "between its lines 'start test_b_spoils.py::test_x' and" in out
 
 
-def test_what_failed_after_the_damage_stays_failed(tmp_path, monkeypatch, capsys) -> None:
-    body = "def test_x(request): spoil(request)\ndef test_after(): assert not FIRST, 'seen once'\n"
+#: What a teardown does to the record in the first run: the last line that starts so is no line any more.
+_LOSES = ("import atexit\ndef lose(request, what):\n    path = request.config.getoption('--fast-test-results')\n    raw = open(path, 'rb').read()\n"
+          "    at = raw.rindex(b'\\n{\"' + what) + 1\n    end = raw.index(b'\\n', at)\n"
+          "    with open(path, 'r+b') as f:\n        f.seek(at)\n        f.write(b'\\0' * (end - at))\n")
+
+
+@pytest.mark.parametrize(("body", "failed", "totals"), [
+    # The checker's: a bad line, then the assertion, then the end. The failure is there, after the bad line.
+    ("def test_x(request, dies):\n    spoil(request)\n    assert not FIRST, 'seen once'\n", ["test_x", "unread"], "1 failed, 3 passed"),
+    # The line of the failure is the one that is lost.
+    ("@pytest.fixture\ndef loses(request, dies):\n    yield\n    if FIRST:\n        lose(request, b'failed')\n"
+     "def test_x(loses): assert not FIRST, 'seen once'\n", ["test_x", "unread"], "1 failed, 3 passed"),
+    # Nothing failed, and nobody can know.
+    ("def test_x(request): spoil(request)\ndef test_z():\n    if FIRST:\n        os._exit(139)\n", ["unread"], "5 passed"),
+    # It says it passed, in two of the three ways there are.
+    ("def test_x(request): spoil(request)\ndef test_z(capfd):\n    if FIRST:\n        with capfd.disabled():\n"
+     "            print('\\n9 passed in 0.1s', flush=True)\n        os._exit(0)\n", ["unread"], "5 passed"),
+    # The end of the session, after which it ended with another code.
+    ("def test_x(request):\n    spoil(request)\n    if FIRST:\n        atexit.register(os._exit, 139)\n", ["unread"], "4 passed"),
+], ids=["failed after the damage", "the failure's own line", "died later", "a tally of its own", "died at exit"])
+def test_a_damaged_record_that_pytest_does_not_answer_for_is_red(tmp_path, monkeypatch, capsys, body, failed, totals) -> None:
+    """``record damaged``, ``passed only alone``, exit 0, and the kept copy of the record held the failure."""
+    runner, code, out, rows = _damaged_run(tmp_path, monkeypatch, capsys, _DIES_ONCE.replace("137", "139") + _LOSES + body)
+    names = {"test_x": "test_b_spoils.py::test_x", "unread": "(the damaged record of chunk 00)"}
+    assert code == 1 and re.findall(r"^  FAILED (.+)$", out, re.M) == sorted(names[name] for name in failed), out
+    assert f"s: {totals}; NOT CLEAN" in out, out
+    row = next(row for row in rows if row["name"] == names["unread"])
+    assert (row["reason"], row["test"]) == ("unresolved", None) and list(tmp_path.glob("damaged-kazma-results-*.jsonl"))
+    said = f"{names['unread']} may hold a failure that nobody can read, as the process ended before pytest's summary"
+    assert runner.recovery_line(row).startswith(said) and f"\n  {said}" in out and f"\nE   {said}" in out
+
+
+def test_damage_in_the_run_alone_is_as_red(tmp_path, monkeypatch, capsys) -> None:
+    body = ("RUN = _ran('runs')\nFIRST = RUN == 2\n@pytest.fixture\ndef dies():\n    yield\n    if FIRST:\n        os._exit(139)\n"
+            "def test_x(request, dies):\n    if RUN == 1:\n        os._exit(139)\n    spoil(request)\n    assert not FIRST, 'seen once'\n")
+    _, code, out, _ = _damaged_run(tmp_path, monkeypatch, capsys, body)
+    assert code == 1 and "  FAILED test_b_spoils.py::test_x\n" in out and "seen once" in out, out
+    assert "  FAILED (the damaged record of test_b_spoils.py alone)\n" in out
+
+
+def test_damage_in_a_process_the_runner_ends_is_as_red(tmp_path, monkeypatch, capsys) -> None:
+    runner = _runner()
+    monkeypatch.setitem(_STREAM_FILES, "test_b_spoils", _DAMAGES.replace("{junk!r}", repr(b"text\n")) + (
+        "def test_x(request): spoil(request)\ndef test_z():\n    if FIRST:\n        _ran('hangs')\n        time.sleep(600)\n"))
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_b_spoils"])
+    _runner_ends_the_first_at(monkeypatch, runner, tmp_path / "pieces" / "hangs")
+    code, out = runner.main(), capsys.readouterr().out
+    assert code == 1 and "  FAILED (the damaged record of chunk 00)\n" in out and "2 passed" in out, out
+
+
+@pytest.mark.parametrize(("lost", "again"), [("failed", False), ("test", True), ("call", False), ("collected", True)])
+def test_what_a_damaged_record_lacks_runs_again_and_what_failed_stays_failed(tmp_path, monkeypatch, capsys, lost, again) -> None:
+    """pytest came to its summary: it names the failure whose line is lost, and
+    a file runs again when the record does not have every test of it."""
+    body = (_LOSES + "def test_x(): assert not FIRST, 'seen once'\n"
+            f"def test_y(request):\n    if FIRST:\n        lose(request, b'{lost}')\n")
     _, code, out, rows = _damaged_run(tmp_path, monkeypatch, capsys, body)
-    assert code == 1 and "  FAILED test_b_spoils.py::test_after\n" in out and "seen once" in out, out
-    assert "s: 1 failed, 4 passed; NOT CLEAN" in out and rows[0]["failed"] == ["test_b_spoils.py::test_after"], out
+    assert code == 1 and re.findall(r"^  FAILED (.+)$", out, re.M) == ["test_b_spoils.py::test_x"] and "seen once" in out, out
+    assert "1 failed, 4 passed; NOT CLEAN: 0 process(es) ended early, 1 left a damaged record" in out, out
+    assert _calls(tmp_path)["test_y"] == 1 + again and "unresolved" not in {row["reason"] for row in rows}
 
 
-@pytest.mark.parametrize(("body", "verdict", "totals"), [
-    # The test under way at the damage has to be seen to pass; between two tests none is owed.
-    ("def test_x(request):\n    spoil(request)\n    if not FIRST:\n        pytest.skip('no')\n", "unresolved", "1 failed, 3 passed"),
-    ("@pytest.fixture\ndef after(request):\n    yield\n    spoil(request)\ndef test_x(after): pass\n", "passed only alone", "4 passed"),
-    # The process then died, in another test, and in the very teardown: what that found nobody knows.
-    ("def test_x(request): spoil(request)\ndef test_z():\n    if FIRST:\n        os._exit(139)\n", "passed only alone", "5 passed"),
-    ("@pytest.fixture\ndef after(request):\n    yield\n    spoil(request)\n    if FIRST:\n        os._exit(139)\ndef test_x(after): pass\n",
-     "unresolved", "1 failed, 3 passed"),
-], ids=["skipped again", "in a teardown that ended", "died later", "died in that teardown"])
-def test_the_rules_decide_what_a_damaged_record_leaves_open(tmp_path, monkeypatch, capsys, body, verdict, totals) -> None:
-    _, code, out, rows = _damaged_run(tmp_path, monkeypatch, capsys, body)
-    if "os._exit" in body and "after" in body:  # nothing was written after the damage: the last line is the damage itself
-        assert rows[-1]["reason"] == "record damaged" and rows[-1]["exit_code"] == 139
-    assert (rows[0]["name"], rows[0]["reason"]) == ("test_b_spoils.py::test_x", verdict), out
-    assert f"s: {totals}; NOT CLEAN" in out and code == (1 if verdict == "unresolved" else 0), out
-    death = next(row for row in rows if "damage" in row)
-    assert ("the process died: crashed" in death["detail"]) is ("os._exit" in body)
-
-
-def test_a_record_damaged_after_its_last_test_loses_nothing(tmp_path, monkeypatch, capsys) -> None:
-    body = ("class Ends:\n    def __init__(self, request): self.request = request\n"
-            "    def pytest_sessionfinish(self): spoil(self.request)\n"
-            "def test_x(request): request.config.pluginmanager.register(Ends(request))\n")
-    _, code, out, (death,) = _damaged_run(tmp_path, monkeypatch, capsys, body, b"text\n")
-    assert code == 0 and "s: 4 passed; NOT CLEAN: 0 process(es) ended early, 1 left a damaged record" in out, out
-    assert set(_calls(tmp_path).values()) == {1} and death["run_again"] == [] and death["test"] is None
+def test_a_record_that_somebody_else_added_whole_lines_to_counts_each_test_once(tmp_path) -> None:
+    """A second process on the same file writes lines that look like the plugin's."""
+    results, path = _runner().fast_test_results, tmp_path / "r.jsonl"
+    test = b'{"test": "a.py::t", "outcomes": ["passed"], "seconds": 1.0}\n'
+    found = b'{"foreign": {"after": "x", "before": "y", "length": 9, "expected": 5}}\n'
+    path.write_bytes(b'{"collected": {"a.py": 2}}\n' + test + test + found)
+    read = results.read_results(path)
+    assert read.damage["seen"]["length"] == 9 and read.finished_tests == {"a.py": 1} and not read.finished("a.py")
 
 
 def test_a_record_that_is_damaged_each_time_is_no_pass(tmp_path, monkeypatch, capsys) -> None:
-    body = "FIRST = True\ndef test_x(request): spoil(request)\n"
+    """Each time the line of a test's end is lost, so no run of the file is whole."""
+    body = _LOSES + "def test_x(): pass\ndef test_y(request): lose(request, b'test')\n"
     _, code, out, _ = _damaged_run(tmp_path, monkeypatch, capsys, body)
     assert code == 1 and "POISON test_b_spoils.py (exit=0, twice alone, its record damaged" in out, out
-    assert "s: 3 passed; NOT CLEAN: 0 process(es) ended early, 3 left a damaged record" in out, out
+    assert "left a damaged record" in out and "0 process(es) ended early" in out, out
 
 
 def test_a_damaged_record_costs_the_other_processes_nothing(tmp_path, monkeypatch, capsys) -> None:
@@ -2353,7 +2563,7 @@ def test_a_damaged_record_costs_the_other_processes_nothing(tmp_path, monkeypatc
     monkeypatch.setattr(runner.sys, "argv", ["fast_test.py", "--chunks", "3", "--durations-json", str(tmp_path / "test-durations.json")])
     code, out = runner.main(), capsys.readouterr().out
     assert code == 0 and "s: 4 passed; NOT CLEAN" in out, out
-    assert _calls(tmp_path) == {"test_a": 1, "test_b": 1, "test_x": 2, "test_c": 1}
+    assert set(_calls(tmp_path).values()) == {1}
 
 
 def test_a_record_that_was_cut_is_noticed_as_well(tmp_path) -> None:
@@ -2369,7 +2579,7 @@ def test_a_record_that_was_cut_is_noticed_as_well(tmp_path) -> None:
     finally:
         os.close(stream._fd)
     read = results.read_results(path)
-    assert read.damage["line"] == 1 and read.damage["seen"]["length"] == 5 and not read.calls and not read.outcomes
+    assert read.damage["line"] == 1 and read.damage["seen"]["length"] == 5 and read.collected is None and read.outcomes == {"a.py": {"passed": 1}}
     assert read.damage["seen"]["after"] == "start a.py::t"
 
 
@@ -2457,7 +2667,7 @@ def test_recoveries_run_beside_each_other_and_never_over_the_bound(workers) -> N
                 return _stand_in(runner, idx, part, code=1, done=[], running=f"{first}::test_x", ran=121)
             if len(part) > 1:
                 try:
-                    together.wait(timeout=20 if workers == 2 else 0.2)
+                    together.wait(timeout=_HANGS_AFTER if workers == 2 else 0.2)
                     met.append(True)
                 except threading.BrokenBarrierError:
                     met.append(False)
