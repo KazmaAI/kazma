@@ -825,8 +825,15 @@ def standing(runs):
     return delivery.standing(runs, lambda job: job.get("notes", CANCELLED))
 
 
-def ci_run(*rows, status="completed"):
-    return {"id": 1, "status": status, "jobs": list(rows)}
+def ci_run(*rows, status="completed", conclusion="success", at=0):
+    return {"id": 1, "name": "CI", "status": status, "conclusion": conclusion if status == "completed" else None,
+            "run_attempt": max([row["run_attempt"] for row in rows], default=1), "html_url": f"https://x.test/run/{at}",
+            "run_started_at": ended("CI", None, at)["started_at"], "jobs": list(rows)}
+
+
+def never_started(at, *names):
+    """A run that ended as ``startup_failure``: its jobs stay queued for good (this repository's run 32985894008)."""
+    return ci_run(*[ended(name, None, at, steps=[]) for name in names], conclusion="startup_failure", at=at)
 
 
 PG, SHARD4, SCAN = "Postgres, armed, stores", "Tests, shard 4", "Security Scan"
@@ -913,6 +920,22 @@ SCENARIOS = {
         ci_run(*everything(10)), ci_run(ended(PG, "cancelled", 40, steps=stepped("cancelled", "failure")))], "green", []),
     "a pass, then cancelled after a step had failed": ([
         ci_run(*everything(10)), ci_run(ended(PG, "cancelled", 40, steps=stepped("failure", "cancelled")))], "red", [PG]),
+    "never started": ([never_started(10, "Lint (Ruff)", SCAN, "Tests")], "red", ["Lint (Ruff)", SCAN, "Tests"]),
+    "never started, beside a green queue run": ([ci_run(*everything(10)), never_started(30, SCAN, "Tests")], "red", [SCAN, "Tests"]),
+    "never started, then a green run": ([never_started(10, SCAN, "Tests"), ci_run(*everything(30), at=30)], "green", []),
+    "never started, then a push that left the summary's jobs out": ([
+        ci_run(*everything(5)), never_started(20, SCAN, "Tests"), ci_run(*deep_left_out(30), at=30)], "red", ["Tests"]),
+    "never started and lists no job": ([ci_run(*everything(10)), never_started(30)], "red", ["CI"]),
+    "never started and lists no job, then a green run": ([never_started(10), ci_run(*everything(30), at=30)], "green", []),
+    "never started and lists no job, then a push that left jobs out": ([
+        ci_run(*everything(5)), never_started(20), ci_run(*deep_left_out(30), at=30)], "red", ["CI"]),
+    "never started and lists no job, then a run that was cancelled": ([
+        ci_run(*everything(5)), never_started(20), ci_run(ended(SCAN, "cancelled", 30), conclusion="cancelled", at=30)],
+        "red", ["CI"]),
+    # Any other end of a run is told by its jobs: here somebody cancelled one of them.
+    "a run that failed only over a cancelled job": ([ci_run(*everything(10)), ci_run(
+        ended(PG, "cancelled", 40), passes_on("Tests (Postgres backend)", 50), conclusion="failure", at=40),
+        ci_run(ended("Tests (Postgres backend)", "success", 10))], "green", []),
     "a pass, then past its time limit": ([
         ci_run(*everything(10)), ci_run(ended(PG, "cancelled", 40) | {"notes": LIMIT})], "red", [PG]),
     "past its time limit, then a pass": ([
@@ -1043,10 +1066,12 @@ class Main:
         own = {"full_name": "KazmaAI/kazma"}
         run = self.runs.setdefault(number, {"jobs": []})
         run["jobs"] += [{**row, "id": number * 1000 + len(run["jobs"]) + n} for n, row in enumerate(rows)]
-        run["listed"] = dict(id=number, event=event, head_sha=sha, path=delivery.WORKFLOW, status="completed",
+        run["listed"] = dict(id=number, event=event, head_sha=sha, path=delivery.WORKFLOW, status="completed", name="CI",
+                             conclusion="failure" if "failure" in results.values() else "success", run_attempt=attempt,
+                             html_url=f"https://x.test/run/{number}", run_started_at=rows[0]["started_at"],
                              head_branch="gh-readonly-queue/main/pr-1" if event == "merge_group" else "main",
                              repository=own, head_repository=own)
-        return {"id": number, "head_sha": sha}
+        return {"id": number, "head_sha": sha, "run_attempt": attempt}
 
     def told(self, run):
         """red-main.yml is started because *run* ended. The issue's state after it."""
@@ -1208,6 +1233,26 @@ def test_a_run_cancelled_by_hand_opens_no_issue(on_main, during):
     row = next(row for row in rows if row["conclusion"] == "cancelled")
     row["steps"] = stepped("failure", "cancelled")
     assert on_main.told(push) == "open" and on_main.named() == [row["name"]]
+
+
+def did_not_start(on_main, at=50, number=3, names=("Compile Check", "Lint (Ruff)", SCAN, "Tests")):
+    """The push run ends as `startup_failure`: a few jobs, queued for good, or none."""
+    run = on_main.ran("push", at, number=number)
+    rows = [row for row in on_main.runs[number]["jobs"] if row["name"] in names]
+    on_main.runs[number]["jobs"] = [{**row, "conclusion": None, "completed_at": None, "steps": []} for row in rows]
+    on_main.runs[number]["listed"]["conclusion"] = "startup_failure"
+    return run
+
+
+@pytest.mark.parametrize("queue", [False, True])
+@pytest.mark.parametrize("names", [("Compile Check", "Lint (Ruff)", SCAN, "Tests"), ()])
+def test_a_run_that_never_started_opens_the_issue(on_main, queue, names):
+    if queue:
+        on_main.ran("merge_group", 10, number=9)
+    assert on_main.told(did_not_start(on_main, names=names)) == "open" and on_main.code == 0
+    assert on_main.named() == list(names or ["CI"])
+    assert on_main.issue["body"].count("(https://x.test/run/3): failed: the run never started") == len(names or ["CI"])
+    assert on_main.told(on_main.ran("schedule", 90, number=4)) == "closed"
 
 
 def one_cancelled(on_main, at=50, number=3, steps=(None,)):

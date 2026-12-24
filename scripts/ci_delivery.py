@@ -464,11 +464,33 @@ def says(job: dict, together: list[dict], messages: Callable[[dict], list[str]])
     return "" if passed_on(job, stopped) else job["conclusion"]
 
 
+def counted_jobs(run: dict) -> list[dict]:
+    """The jobs of *run* of all its attempts, as they count.
+
+    A run that GitHub could not start ends as ``startup_failure`` and leaves
+    its jobs queued for good (this repository's run 32985894008): those failed.
+    When it has no such job the run itself is the one that failed, under its
+    own name, and a later run answers that when it succeeded and left no job
+    out. Any other end of a run says nothing here: its jobs tell it, and one
+    may have failed only over a job that somebody cancelled."""
+    jobs = run["jobs"]
+    whole = {"name": run["name"], "html_url": run["html_url"], "run_attempt": run["run_attempt"],
+             "started_at": run["run_started_at"], "steps": []}
+    if (run["status"], run["conclusion"]) == ("completed", "startup_failure"):
+        failed = {"conclusion": "failed: the run never started", "html_url": run["html_url"]}
+        shown = any(job["conclusion"] is None and job["run_attempt"] == run["run_attempt"] for job in jobs)
+        return [{**job, **failed} if job["conclusion"] is None else job for job in jobs] + (
+            [] if shown else [{**whole, **failed}])
+    if (run["status"], run["conclusion"]) == ("completed", "success") and all(
+            job["conclusion"] != "skipped" for job in jobs if job["run_attempt"] == run["run_attempt"]):
+        return [*jobs, {**whole, "conclusion": "success"}]
+    return jobs
+
+
 def standing(runs: list[dict], messages: Callable[[dict], list[str]]) -> tuple[str, list[dict], list[str]]:
     """What the runs of one commit say of it: ``red``, ``green`` or
     ``untested``, with the jobs that failed (how is in ``says``) and the names
-    of those with no result yet. Each run has its ``status`` and the ``jobs``
-    of all attempts.
+    of those with no result yet. Each run is as :func:`runs_of` gives it.
 
     A job is as its newest execution that says something ended
     (:func:`says`), by when the job started. Late and
@@ -488,7 +510,7 @@ def standing(runs: list[dict], messages: Callable[[dict], list[str]]) -> tuple[s
     finished: set[str] = set()
     for run in runs:
         attempts: dict[int, list[dict]] = {}
-        for job in run["jobs"]:
+        for job in counted_jobs(run):
             attempts.setdefault(job["run_attempt"], []).append(job)
             if run["status"] == "completed":
                 finished.add(job["name"])
@@ -560,7 +582,8 @@ def runs_of(sha: str, repository: str) -> list[dict]:
             continue
         if (run["head_sha"], run["path"], run["repository"]["full_name"], run["head_repository"]["full_name"]) == (
                 sha, WORKFLOW, repository, repository):
-            runs.append({"id": run["id"], "status": run["status"],
+            kept = ("id", "name", "status", "conclusion", "run_attempt", "run_started_at", "html_url")
+            runs.append({**{key: run[key] for key in kept},
                          "jobs": pages(f"actions/runs/{int(run['id'])}/jobs?filter=all", "jobs")})
     return runs
 

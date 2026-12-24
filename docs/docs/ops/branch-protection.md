@@ -196,6 +196,9 @@ issue in line with GitHub's runs (`python scripts/ci_delivery.py report`):
 - GitHub also calls a job `cancelled` that ran past its `timeout-minutes`. The
   annotation on the job tells the two apart. Such a job failed, and the issue
   says "ran past its time limit".
+- A run that GitHub could not start (`startup_failure`) failed, although its jobs
+  stay queued. The issue names them, or the run when it lists none, with "the run
+  never started". A newer run of the same jobs answers it.
 - The issue is open while a job did not pass in its newest run, and names those
   jobs. It closes when every job of the plan has passed on that commit. That
   means every shard of a matrix, as a finished run lists them. A run still
