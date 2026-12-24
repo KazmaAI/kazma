@@ -21,7 +21,8 @@
   needs a database, says NOTHING CHECKED. It is no pass, and it leaves no failure
   behind. A browser part in which no test passed has failed, as in CI.
 - A run on edited files says before it starts that it does not answer a failure
-  of the commit, names what differs, and ends with NOT ANSWERED and 1.
+  of the commit, names what differs, runs again what had failed there, and ends
+  with NOT ANSWERED and 1.
 - A refused push names one thing to run. It used to add "Run
   python scripts/prepush.py" after a reason that already said something else.
 - A line in a test process's results that is not the runner's no longer ends the
