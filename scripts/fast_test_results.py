@@ -382,11 +382,12 @@ def read_results(path: Path) -> Results | None:
     except FileNotFoundError:
         return None
     *lines, rest = raw.split(b"\n")
-    results, damaged = Results(), []
+    results, damaged, taken = Results(), [], 0
     for number, line in enumerate([*lines, rest] if rest else lines, 1):
         entry = _entry(line)
         if entry:
             _take(results, entry)
+            taken += "process" not in entry
         elif number <= len(lines) or not _cut_off(line):
             damaged.append(number)
         if entry and "foreign" in entry:
@@ -395,7 +396,7 @@ def read_results(path: Path) -> Results | None:
         results.damage = _damage(path.name, [*lines, rest], damaged)
         # Somebody else's lines may be the plugin's too: each test counts once.
         results.finished_tests = Counter(map(file_of, results.ended))
-    elif results == Results(process=results.process):
+    elif not taken:  # nothing but which process it was: it came to nothing
         return None
     return results
 

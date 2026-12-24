@@ -1867,9 +1867,10 @@ def test_a_held_process_does_nothing_until_it_is_let_go(tmp_path, monkeypatch) -
             time.sleep(0.02)
         held = runner._hold(proc, _writer_of(proc))
         assert held is not None
-        size = ticks.stat().st_size
-        time.sleep(0.5)
-        assert ticks.stat().st_size == size, "it went on while it was held"
+        size, until = ticks.stat().st_size, time.monotonic() + 0.5
+        while time.monotonic() < until:  # looked at all the while: it writes every moment when it runs
+            assert ticks.stat().st_size == size, "it went on while it was held"
+            time.sleep(0.02)
         held.resume()
         while ticks.stat().st_size == size:
             time.sleep(0.02)
