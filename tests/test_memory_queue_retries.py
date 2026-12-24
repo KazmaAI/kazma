@@ -345,18 +345,24 @@ def test_the_batch_claim_ran_a_task_twice(mem):
     assert runs["quick"] == 2
 
 
-def _turn_beside_maintenance(mem, *, backup_s: float = 30.0, poll_s: float = 60.0) -> dict[str, int]:
+def _turn_beside_maintenance(mem, *, backup_s: float = 30.0, poll_s: float = 60.0,
+                             then_passes: float = 0.0) -> dict[str, int]:
     """Two backups hold both maintenance slots, then a user's turn is queued.
     What was so when the turn was written: the backups that ``ran`` still, that
     had ``ended``, and the ``timers`` that had to run out first (each sleep,
-    each poll interval and each timeout of the loop is one, in a thread too)."""
+    each poll interval and each timeout of the loop is one, in a thread too).
+
+    *then_passes*: once the turn is queued and what needs no timer has run, the
+    loop's clock is moved on by this many seconds. A timer of minutes then runs
+    out after the turn was queued, however long the process stood still before;
+    one of 0.3 s could run out first, and was not counted."""
     seen: dict[str, int] = {}
 
     async def main() -> None:
         started, ended, timers = [], [], []
         both, written = asyncio.Event(), asyncio.Event()
         loop = asyncio.get_running_loop()
-        call_at, queued_at = loop.call_at, 0
+        call_at, real_time, queued_at, moved = loop.call_at, loop.time, 0, 0.0
 
         def counted(when, callback, *args, context=None):
             def fire() -> None:
@@ -370,6 +376,7 @@ def _turn_beside_maintenance(mem, *, backup_s: float = 30.0, poll_s: float = 60.
 
         pause = time.sleep
         loop.call_at = counted
+        loop.time = lambda: real_time() + moved
         mem.mp.setattr(time, "sleep", slept)
 
         async def backup(payload):
@@ -398,6 +405,9 @@ def _turn_beside_maintenance(mem, *, backup_s: float = 30.0, poll_s: float = 60.
         await asyncio.wait_for(both.wait(), 60)
         queued_at = len(timers)
         assert await asyncio.to_thread(tq.enqueue_task, "post_turn_memory", {"user_text": "x"})
+        if then_passes:
+            await asyncio.to_thread(pause, 0.5)  # a turn that waits for nothing is written now
+            moved = then_passes
         await asyncio.wait_for(written.wait(), 60)
         await worker.stop()
 
@@ -416,7 +426,7 @@ def test_a_memory_write_never_waits_behind_maintenance(mem):
 def test_without_lanes_the_turn_waited_for_the_backups(mem):
     """Negative control: one lane for everything."""
     mem.mp.setattr(tq, "MEMORY_LANE", frozenset())
-    seen = _turn_beside_maintenance(mem, backup_s=0.3)
+    seen = _turn_beside_maintenance(mem, backup_s=300, poll_s=900, then_passes=301)
     assert seen["ended"] >= 1 and seen["timers"] >= 1, seen
 
 
@@ -432,7 +442,7 @@ def test_control_a_turn_that_waits_first_is_seen(mem):
         patch.setattr(tq._MemoryWorker, "_process", late)
         assert _turn_beside_maintenance(mem)["timers"] >= 1
     mem.mp.setattr(tq._MemoryWorker, "wake", lambda self: None)
-    assert _turn_beside_maintenance(mem, poll_s=0.2)["timers"] >= 1
+    assert _turn_beside_maintenance(mem, backup_s=900, poll_s=300, then_passes=301)["timers"] >= 1
 
 
 # ── audit 2026-10-26 AUD-048: a reclaim's count survives the failed ack ────
