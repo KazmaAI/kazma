@@ -122,6 +122,16 @@ def test_every_browser_file_runs_in_exactly_one_shard():
     assert all(shards), "a shard with no file"
 
 
+def _passing(ran: list[list[str]]):
+    """A pytest that notes its command in *ran* and leaves the report of one test that passed."""
+    def call(cmd, cwd):
+        ran.append(cmd)
+        report = next(word.partition("=")[2] for word in cmd if word.startswith("--junitxml="))
+        Path(report).write_text('<testsuites><testsuite><testcase classname="x" name="t"/></testsuite></testsuites>')
+        return 0
+    return call
+
+
 def test_a_new_browser_file_runs_by_being_there_and_a_gone_one_is_an_error(tmp_path, monkeypatch):
     """Six runs of the audit's hundred failed because a new file was not also
     typed into ci.yml. There is no list to forget now."""
@@ -133,7 +143,7 @@ def test_a_new_browser_file_runs_by_being_there_and_a_gone_one_is_an_error(tmp_p
     (tmp_path / "tests/e2e/test_written_today.py").touch()
     assert ci_shards.browser_files() == ["tests/e2e/test_a.py", "tests/e2e/test_written_today.py"]
     ran: list[list[str]] = []
-    monkeypatch.setattr(ci_shards.subprocess, "call", lambda cmd, cwd: ran.append(cmd) or 0)
+    monkeypatch.setattr(ci_shards.subprocess, "call", _passing(ran))
     assert ci_shards.main(["e2e", "--shard", "1/1"]) == 0
     assert [word for word in ran[0] if word.startswith("tests/")] == ci_shards.browser_files()
     # A lifecycle file renamed or removed without its step is refused, not passed over.
@@ -167,14 +177,7 @@ def test_a_new_file_lands_in_one_shard_and_moves_no_other(kind):
 
 def test_the_browser_runner_runs_its_shard_and_refuses_a_wrong_list(monkeypatch, capsys):
     ran: list[list[str]] = []
-
-    def passes(cmd, cwd):
-        ran.append(cmd)
-        report = next(word.partition("=")[2] for word in cmd if word.startswith("--junitxml="))
-        Path(report).write_text('<testsuites><testsuite><testcase classname="x" name="t"/></testsuite></testsuites>')
-        return 0
-
-    monkeypatch.setattr(ci_shards.subprocess, "call", passes)
+    monkeypatch.setattr(ci_shards.subprocess, "call", _passing(ran))
     files = ci_shards.browser_files()
     for n in (1, 2, 3):
         assert ci_shards.main(["e2e", "--shard", f"{n}/3"]) == 0
