@@ -905,7 +905,8 @@ def test_a_fix_that_came_through_the_queue_closes_it(on_main):
 @pytest.mark.parametrize("change", [
     {"head_sha": "c" * 40}, {"event": "pull_request"}, {"path": ".github/workflows/other.yml"},
     {"repository": {"full_name": "someone/kazma"}}, {"head_repository": {"full_name": "someone/kazma"}},
-    {"status": "in_progress"}, {"event": "push", "head_branch": "claude/fix"}, {"event": "workflow_dispatch"}])
+    {"status": "in_progress"}, {"event": "push", "head_branch": "claude/fix"},
+    {"event": "pull_request", "head_branch": "main"}, {"event": "workflow_dispatch", "head_branch": "main"}])
 def test_a_run_that_is_not_the_queues_own_run_of_this_commit_does_not_count(on_main, change):
     on_main.told(on_main.ran("schedule", 10, "postgres"))
     on_main.ran("merge_group", 30, number=9)
