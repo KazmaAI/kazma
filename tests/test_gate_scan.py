@@ -325,6 +325,11 @@ def test_the_marks_read_here_are_the_ones_pytest_gives(tmp_path):
     assert {"test_quick", "test_cases", "TestSome::test_d"} <= tests - found
     assert gate_scan.marked("pytestmark = pytest.mark.slow\n" + MARKED, "slow")[1] >= {"*", "test_quick", "TestSome::test_d"}
     assert gate_scan.marked("def test_x(:", "slow") == (set(), set())
+    # Every test of a unittest class slow is a file wholly slow; a class that inherits tests is not known to be.
+    late = "import pytest\nclass Old({}):\n    @pytest.mark.slow\n    def test_e(self): pass\n"
+    for base, whole in {"unittest.TestCase": True, "Cases": False}.items():
+        tests, found = gate_scan.marked(late.format(base).replace("Old", "TestOld"), "slow")
+        assert found == {"TestOld::test_e"} and (tests <= found) is whole
 
 
 def test_the_cache_answers_the_same_and_only_for_the_same_text(tmp_path, monkeypatch):

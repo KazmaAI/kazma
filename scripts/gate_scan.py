@@ -135,6 +135,7 @@ def reads_data(name: str) -> tuple[Callable[[str], bool], Callable[[Module], set
     named = re.compile(rf"""["'/]{re.escape(base)}["']""")
     written = re.compile(rf"(?<![\w.-]){step.join(map(re.escape, folder[-2:]))}/?(?![\w/.-])") if len(folder) > 1 else None
 
+    # ``f"{name}.json"`` alone is of every file's shape and says nothing.
     def shaped(text: str) -> bool:
         return any(len(shape) > len(Path(base).suffix) + 3 and fnmatch.fnmatchcase(base, shape)
                    for shape in (_FIELD.sub("*", literal) for literal in _LITERAL.findall(text)) if "*" in shape)
@@ -229,8 +230,11 @@ def _carrying(tree: ast.Module, mark: str) -> tuple[set[str], set[str]]:
             add(node.name, node.decorator_list, "*" in found)
         elif isinstance(node, ast.ClassDef) and _is_test_class(node):
             above = "*" in found or given(node.body) or says(node.decorator_list)
-            if any(not (isinstance(b, ast.Name) and b.id == "object") for b in node.bases):
-                add(node.name, [], above)  # with what its base brings, as Module has it
+            bases = {getattr(b, "attr", getattr(b, "id", "")) for b in node.bases} - {"object"}
+            if bases and above:
+                found.add(node.name)  # Module holds such a class as one test
+            if bases - {"TestCase"}:
+                tests.add(node.name)  # what its base brings
             for member in node.body:
                 if isinstance(member, _DEFS) and member.name.startswith(_TEST):
                     add(f"{node.name}::{member.name}", member.decorator_list, above)
