@@ -1455,10 +1455,6 @@ def still_there(entry: str) -> bool:
     return re.search(rf"\b(?:def|class|import)\b[^\n]*\b{last}\b|^[ \t]+{last}\b", (REPO / name).read_text(encoding="utf-8"), re.M) is not None
 
 
-def outstanding_checks() -> list[str]:
-    return [name for name in PARTS if (LOG_DIR / f"{name}.pending.json").exists()]
-
-
 def insist(action: Callable[[], object]) -> object:
     """Do it, waiting out whoever holds the file: on Windows a scanner opens a
     new file for a moment, and a replace or a removal is refused meanwhile."""
@@ -1494,8 +1490,8 @@ def drop(path: Path) -> bool:
 def read_mark(path: Path) -> dict | None:
     """The ``tree`` and ``scope`` a part that has not passed was run on, or None
     without a mark. A scope of None is all the part can run. A mark that cannot
-    be read, or is of another shape, may be of any tree and any scope: it says
-    so, and never that nothing failed. An older one is the scope alone."""
+    be read, or is of another shape, may be of any scope: it says so, and never
+    that nothing failed."""
     try:
         mark = json.loads(str(insist(lambda: path.read_text(encoding="utf-8"))))
     except FileNotFoundError:
@@ -1512,13 +1508,14 @@ def read_mark(path: Path) -> dict | None:
 
 def tested() -> dict[str, str]:
     """What a part run now tests: the commit checked out and the tree of its
-    files, edits included. Empty where git cannot say."""
+    files, edits and files git does not hold yet included: with one of those a
+    run is not of the commit, whether it fails or passes. Empty where git cannot say."""
     try:
         commit = git("rev-parse", "--verify", "HEAD").strip()
-        if not git("--no-optional-locks", "status", "--porcelain", "--untracked-files=no").strip():
+        if not git("--no-optional-locks", "status", "--porcelain").strip():
             return {"commit": commit, "tree": git("rev-parse", "HEAD^{tree}").strip()}
         with tempfile.TemporaryDirectory(prefix="kazma-tested-") as folder:
-            return {"commit": commit, "tree": snapshot_tree(Path(folder), include_new=False)}
+            return {"commit": commit, "tree": snapshot_tree(Path(folder), include_new=True)}
     except (OSError, RuntimeError):
         return {"commit": "", "tree": ""}
 
@@ -1538,8 +1535,12 @@ def tested() -> dict[str, str]:
 #   the same files is not decided by who ends last: the failure stands.
 # * What nobody can read has no known scope: only a handoff ends it, in the parts
 #   it always runs, and by the same list (``end_earlier``).
-# * ``PART.pending.json`` is the one shared file, the latest start of a part. Its
-#   run alone removes it. It holds up the next handoff; the push goes by the marks.
+# * A mark is about the tree in its name and no other: a repaired commit, or
+#   another branch in the same worktree, is not held up by it. There is no file
+#   that says which part is under way; an unfinished run is a mark like the rest.
+# * What a mark held runs again whenever the part does, on the same tree, whatever
+#   base chose it (``owed_files``). So the command a refusal names (``remedy``)
+#   answers it as it stands.
 # * A report says what one run found. It ends no mark, and the hook asks both.
 
 def new_mark(name: str, scope: list[str] | None) -> dict:
@@ -1586,23 +1587,41 @@ def still_owed(part: str, owed: list[str] | None, scope: list[str] | None) -> bo
         ci_shards.e2e_files() if part == "browser" else ci_shards.unit_files())
 
 
+def owed_files(marks: Iterable[Path]) -> set[str]:
+    """What the runs of *marks* held and is still there: a run on the same files repeats it."""
+    import ci_shards
+
+    held = {entry for path in marks for entry in (read_mark(path) or {}).get("scope") or []}
+    inventory = {*ci_shards.unit_files(), *ci_shards.e2e_files()} if held else set()
+    return {entry for entry in held if file_of(entry) in inventory and still_there(entry)}
+
+
+def remedy(name: str, marks: Iterable[Path]) -> str:
+    """The command that answers *marks* of part *name*, as it stands. It repeats
+    what they held; where nobody knows that, it runs all there is."""
+    if name not in ("browser", "linux"):
+        return "python scripts/prepush.py"
+    whole = any((read_mark(path) or {"scope": []})["scope"] is None for path in marks)
+    return f"python scripts/prepush.py --only {name}" + (" --all-browsers" if name == "browser" else " --whole") * whole
+
+
+def open_failure(tree: str, what: str, names: Iterable[str]) -> str:
+    """Which of the parts *names* failed on *tree* here and has not passed on it
+    since, and the command that answers it; or ``""``. Those a handoff does not
+    run come first: it does not start before they have passed."""
+    for name in sorted(names, key=lambda name: (name in DEFAULT_PARTS, PARTS.index(name))):
+        marks = failed_marks(LOG_DIR, name, tree)
+        if marks:
+            return f"{name} failed or was interrupted on {what} in this worktree; run {remedy(name, marks)}"
+    return ""
+
+
 def start_check(part: Part, scope: list[str] | None) -> None:
-    """An interrupted part stays pending. None means the entire Linux suite."""
+    """Until it has passed, a part counts as one that did not. None means the entire Linux suite."""
     if part.earlier is None:  # not planned with others: this is its plan
         part.earlier = earlier_marks([part.name])[part.name]
-    marker = LOG_DIR / f"{part.name}.pending.json"
-    previous = read_mark(marker)
-    if previous and still_owed(part.name, previous["scope"], scope):
-        if part.name != "tests" or previous["scope"] is not None:
-            whole = {"linux": "--whole", "browser": "its full scope, or --all-browsers"}
-            raise ValueError(f"rerun the outstanding {part.name} check with {whole.get(part.name, 'its full scope')}")
-        # Nobody knows what failed: that stays on record until a handoff passes.
-        kept = failure_file({**new_mark(part.name, None), "tree": previous["tree"]})
-        insist(lambda: marker.replace(kept))
-        part.earlier.append(kept)
     part.mark = new_mark(part.name, scope)
     write_whole(failure_file(part.mark), part.mark)
-    write_whole(marker, part.mark)
     part.log.unlink(missing_ok=True)
     part.log.with_name(f"{part.name}-alone.log").unlink(missing_ok=True)
 
@@ -1627,17 +1646,16 @@ def finish_check(part: Part, *, passed: bool) -> None:
             return
         if tested()["tree"] != mark["tree"]:
             print(f"[prepush] {part.name} passed, but the files changed meanwhile: that clears no commit")
-        else:
-            drop(failure_file(mark))
-            for path in part.earlier or [] if mark["tree"] else []:
-                owed = read_mark(path)
-                if owed and not still_owed(mark["part"], owed["scope"], mark["scope"]):
-                    drop(path)
-        marker = LOG_DIR / f"{part.name}.pending.json"
-        with contextlib.suppress(FileNotFoundError):
-            if json.loads(str(insist(lambda: marker.read_text(encoding="utf-8")))).get("run") == mark["run"]:
-                drop(marker)
-    except (OSError, ValueError, RuntimeError, AttributeError) as exc:
+            return
+        if loose := untracked_files():
+            print(f"[prepush] {part.name} passed beside files git does not hold ({', '.join(loose[:5])}): that clears no commit. "
+                  "Add them to git or remove them, then run it again")
+        drop(failure_file(mark))
+        for path in part.earlier or [] if mark["tree"] else []:
+            owed = read_mark(path)
+            if owed and not still_owed(mark["part"], owed["scope"], mark["scope"]):
+                drop(path)
+    except (OSError, ValueError, RuntimeError) as exc:
         print(f"[prepush] could not record that {part.name} {'passed' if passed else 'failed'} ({exc}); run it again")
 
 
@@ -1656,10 +1674,7 @@ def previous_failures(*, scope: bool = True) -> set[str]:
     Linux reproduction; with *scope*, everything a run that did not pass held."""
     import ci_shards
 
-    failed = set()
-    for path in [LOG_DIR / "tests.pending.json", *failed_marks(LOG_DIR, "tests", tested()["tree"])] if scope else []:
-        mark = read_mark(path)
-        failed.update(mark["scope"] or [] if mark else [])
+    failed = owed_files(failed_marks(LOG_DIR, "tests", tested()["tree"])) if scope else set()
     for log in (LOG_DIR / "tests.log", LOG_DIR / "linux.log"):
         if log.is_file():
             with log.open(encoding="utf-8", errors="replace") as stream:
@@ -2096,15 +2111,8 @@ def refusal(folder: Path, commit: str, start: str) -> str:
 
 def unanswered(commit: str) -> str:
     """The part that failed on *commit*'s files in this checkout and has not
-    passed on them here since, or ``""``."""
-    tree = git("rev-parse", "--verify", commit + "^{tree}").strip()
-    for name in PARTS:
-        mark = read_mark(LOG_DIR / f"{name}.pending.json")
-        if (mark and mark["tree"] in ("", tree)) or failed_marks(LOG_DIR, name, tree):
-            whole = {"browser": " --all-browsers", "linux": " --whole"}.get(name, "")
-            same = f"run it again at the same scope (--only {name}), or " if whole else ""
-            return f"{name} failed or was interrupted on {commit[:9]} in this worktree; {same}run python scripts/prepush.py{whole}"
-    return ""
+    passed on them here since, and what answers it, or ``""``."""
+    return open_failure(git("rev-parse", "--verify", commit + "^{tree}").strip(), commit[:9], PARTS)
 
 
 def not_cleared(commit: str, start: str) -> str:
@@ -2402,9 +2410,9 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     if handoff:
         if not drop(receipt):
             return 1  # the last handoff's result would outlive this one's
-        pending = set(outstanding_checks()) - set(parts)
-        if pending:
-            print("[prepush] blocked. Recheck failed or interrupted parts first: " + ", ".join(sorted(pending)))
+        blocked = open_failure(tested()["tree"], "these files", set(PARTS) - set(parts))
+        if blocked:
+            print(f"[prepush] blocked: {blocked}")
             return 1
         try:
             source = candidate(args.base)
@@ -2418,11 +2426,11 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     plan = plan_files(args.base, args.near_minutes, quick=args.quick,
                       gates=args.list or args.whole or bool({"tests", "linux"} & set(parts)))
     every_browser = args.all_browsers
-    browser = plan["browser"] if every_browser else plan["browser near"]
     import ci_shards
 
     # Before what failed is read into the plan: a failure that comes between is not ended for it.
     earlier = {} if args.list else earlier_marks(parts)
+    browser = plan["browser"] if every_browser else sorted({*plan["browser near"], *owed_files(earlier.get("browser", []))})
     # A quick run repeats what failed, not the whole scope of a handoff that did.
     repeat = previous_failures(scope=not args.quick)
     here = repeat.union(plan["here"])
@@ -2457,7 +2465,8 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
             report["notes"].append("no push check is installed; python scripts/prepush.py --install-hook, once per clone")
         for note in report["notes"]:
             print(f"[prepush] note: {note}")
-    linux = None if args.whole or selection is None else selection["unit"]
+    linux = None if args.whole or selection is None or selection["unit"] is None else sorted(
+        {*selection["unit"], *map(file_of, owed_files(earlier.get("linux", [])))})
     count = sized(parts, linux is None and "linux" in parts, available_gb(), quiet)
     count = {**count, "tests": args.processes or count["tests"], "browser": args.browsers or count["browser"]}
     print(f"[prepush] {len(plan['changed'])} files changed against {args.base}: {len(plan['near'])} test files near them, "
