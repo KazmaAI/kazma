@@ -15,13 +15,25 @@ The lines, one key each beside its details:
 * ``left_out``    a file skipped whole at collection
 * ``deselected``  tests per file that ``-m`` left out
 * ``missing``     a test that was chosen by name and that no file holds
-* ``gathered``    every file is collected; what follows is in none of them
+* ``gathered``    every file is collected: what ends the process from here to
+                  the first test is in none of them
 * ``collected``   tests per file, once collection has ended
 * ``start``       a test, its own time limit and when it started
 * ``failed``      a test one phase of which failed (or a subtest of it), the
-                  moment it did: what as, and the error. Its teardown may end
-                  the process, and the failure stands whatever comes after
+                  moment it did: what as, which phase, and the error. Its
+                  teardown may end the process, and the failure stands
+                  whatever comes after
+* ``call``        a test whose call ran, the moment it ended: ``passed`` or
+                  ``failed`` for what the call did, whatever its marks make of
+                  it, or ``skipped`` when it skipped itself
 * ``test``        a finished test (after its teardown): its other outcomes, seconds
+
+One thing it cannot know. pytest tells of a teardown when the whole of it has
+ended, so when one fixture's finalizer fails and the next one ends the process,
+the failure is told to nobody: no hook is given a finalizer's exception before
+(pytest 9.2, ``FixtureDef.finish``). The test then passes alone and the run is
+green, with the death in the recoveries, whose line says that it came in a
+teardown and what that may hide.
 
 It also holds a file to the tests chosen from it (:data:`SELECT_OPTION`).
 pytest is given the file, not the ids: one id it cannot find ends its run
@@ -153,10 +165,14 @@ class ResultStream:
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         # Outcomes are named as pytest's own tally names them.
         if report.failed:
-            self._line(failed=report.nodeid, outcome="failed" if report.when == "call" else "error",
+            self._line(failed=report.nodeid, outcome="failed" if report.when == "call" else "error", when=report.when,
                        error=report.longreprtext[-_ERROR_LIMIT:])
         if getattr(report, "context", None) is not None:
             return  # a subtest: its own test's report follows, and fails with it
+        if report.when == "call":
+            # An expected failure is reported as skipped: its call ran, and failed.
+            expected = report.skipped and hasattr(report, "wasxfail")
+            self._line(call=report.nodeid, outcome="failed" if expected else report.outcome)
         test = self._phases.setdefault(report.nodeid, {"outcomes": [], "seconds": 0.0})
         test["seconds"] += report.duration
         if hasattr(report, "wasxfail"):
@@ -182,6 +198,12 @@ class Results:
     failed: dict[str, str] = field(default_factory=dict)
     #: What each of them, and each finished test, counts as.
     counted_as: dict[str, Counter] = field(default_factory=dict)
+    #: Of each that failed, how often in which phase: ``(outcome, phase)``.
+    failed_in: dict[str, Counter] = field(default_factory=dict)
+    #: What the call of each test whose call ran did. The one answer to "did
+    #: it run, and did it pass": an outcome's name does not say. A test marked
+    #: ``xfail(run=False)`` is xfailed, and nothing of it ran.
+    calls: dict[str, str] = field(default_factory=dict)
     #: Those of them that were chosen by name and exist nowhere.
     missing: list[str] = field(default_factory=list)
     #: The test that had started and not ended, its limit and when it started.
@@ -200,9 +222,14 @@ class Results:
         self.count(file_of(test), outcome)
         self.counted_as.setdefault(test, Counter())[outcome] += 1
 
-    def has_failed(self, test: str, outcome: str, error: str) -> None:
+    def has_failed(self, test: str, outcome: str, error: str, when: str) -> None:
         self.came_out(test, outcome)
+        self.failed_in.setdefault(test, Counter())[outcome, when] += 1
         self.failed[test] = "\n".join(filter(None, [self.failed.get(test), error]))
+
+    def calls_that(self, *did: str, file: str) -> set[str]:
+        """The tests of *file* whose call ran and passed, or failed."""
+        return {test for test, what in self.calls.items() if what in did and file_of(test) == file}
 
     def finished(self, name: str) -> bool:
         """Whether every test of file *name* ran to its end."""
@@ -237,7 +264,7 @@ def read_results(path: Path) -> Results | None:
         elif "gathered" in entry:
             results.collecting = None
         elif "broken" in entry:
-            results.has_failed(entry["broken"], "error", entry["error"])
+            results.has_failed(entry["broken"], "error", entry["error"], "collect")
         elif "left_out" in entry:
             results.count(file_of(entry["left_out"]), "skipped")
         elif "deselected" in entry:
@@ -245,13 +272,16 @@ def read_results(path: Path) -> Results | None:
                 results.count(name, "deselected", number_left)
         elif "missing" in entry:
             results.missing.append(entry["missing"])
-            results.has_failed(entry["missing"], "error", "E   pytest collects no such test: renamed, or removed?")
+            results.has_failed(entry["missing"], "error", "E   pytest collects no such test: renamed, or removed?",
+                               "collect")
         elif "collected" in entry:
             results.collected = entry["collected"]
         elif "start" in entry:
             results.running, results.limit, results.started_at = entry["start"], entry["limit"], entry["at"]
         elif "failed" in entry:
-            results.has_failed(entry["failed"], entry["outcome"], entry["error"])
+            results.has_failed(entry["failed"], entry["outcome"], entry["error"], entry.get("when", "call"))
+        elif "call" in entry:
+            results.calls[entry["call"]] = entry["outcome"]
         else:
             name = file_of(entry["test"])
             results.running = None

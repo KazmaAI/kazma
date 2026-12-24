@@ -764,9 +764,10 @@ def run_chunk(idx: int, files: list[Path], timeout: float | None) -> dict:
         ended = time.time()
         results = fast_test_results.read_results(written)
     if DURATIONS is not None and results:
-        # Part of a file is no measure of it: the table is per file.
+        # Part of a file is no measure of it: the table is per file. Nor is one
+        # that could not be collected. A file that skipped cost what it cost: 0.
         done = {name_of(f): results.seconds.get(name_of(f), 0.0) for f in files
-                if f not in CHOSEN and results.finished(name_of(f))}
+                if f not in CHOSEN and results.finished(name_of(f)) and name_of(f) not in results.failed}
         with _PRINT_LOCK:
             DURATIONS.update(done)
     counts = _parse_summary(log)
@@ -863,7 +864,7 @@ def _report(r: dict) -> None:
     status = f"exit={r['code']}, no full result" if needs_recovery(r) else "OK"
     took = f", {r['seconds']:.0f} s" if "seconds" in r else ""
     with _PRINT_LOCK:
-        print(f"[fast-test] {_label(r)}: {status} "
+        _safe_print(f"[fast-test] {_label(r)}: {status} "
               f"{r['counts'].get('passed', 0)}p/{r['counts'].get('failed', 0)}f "
               f"({len(r['files'])} files{took})")
 
@@ -889,20 +890,23 @@ def suite_exit_code(
     failed: list[str],
     poison: list[str],
     named_files: bool = False,
+    ran: bool = False,
 ) -> int:
     """Exit code for the aggregated run.
 
     0 = green and the suite actually ran. 1 = test failures or poison.
     2 = ran effectively nothing (or below the sanity floor). A run of named
-    files (``--files-from``) has no floor but one: some test passed. A skip or
-    a deselected test counted until 2026-12-24, and a run of nothing else was
-    green. No shard of CI is made of such files alone: each holds a file every
-    run needs (``ci_shards.with_a_gate``).
+    files (``--files-from``) has no floor but one: a test of it *ran*, by the
+    same answer that lists the files that ran nothing (``Suite.ran_nothing``).
+    A skip or a deselected test counted until 2026-12-24, and a run of nothing
+    else was green. No shard of CI is made of such files alone
+    (``ci_shards.with_a_gate``).
     """
-    passed = int(totals.get("passed", 0) or 0)
     if poison or failed:
         return 1
-    return 0 if passed >= (1 if named_files else MIN_EXPECTED_PASSED) else 2
+    if named_files:
+        return 0 if ran else 2
+    return 0 if int(totals.get("passed", 0) or 0) >= MIN_EXPECTED_PASSED else 2
 
 
 #: Lines of a hang/crash dump to keep in the CI log.
@@ -918,7 +922,10 @@ _HANG_DUMP_LINES = 400
 
 
 def _safe_print(text: str) -> None:
-    """Print a captured line without ever killing the runner on encoding.
+    """Print a line without ever killing the runner on encoding: every line it
+    says goes through here (``test_every_line_goes_through_the_safe_printer``).
+    What the stream cannot encode is written as its escape, so a test's name
+    can still be read.
 
     The dump is pytest's own output, which routinely carries characters the
     Windows console codepage (cp1252) cannot encode — a replacement char from a
@@ -934,7 +941,15 @@ def _safe_print(text: str) -> None:
         print(text)
     except UnicodeEncodeError:
         enc = getattr(sys.stdout, "encoding", None) or "ascii"
-        print(text.encode(enc, "replace").decode(enc, "replace"))
+        print(text.encode(enc, "backslashreplace").decode(enc))
+
+
+def _print_tracebacks(text: str) -> None:
+    """The failures' own words, as UTF-8 bytes whatever the stream encodes in:
+    the logs they are read in are UTF-8."""
+    sys.stdout.flush()  # or it comes before what was printed above
+    sys.stdout.buffer.write(text.encode("utf-8", errors="replace") + b"\n")
+    sys.stdout.buffer.flush()
 
 
 def _shortened(text: str, limit: int) -> str:
@@ -1122,16 +1137,6 @@ PASSED_ALONE = "passed only alone"
 FAILED_ALONE = "failed again alone"
 UNRESOLVED = "unresolved"
 
-#: The outcomes of a test that ran and came out as it should; and of one that
-#: ran at all. A skipped or deselected test is evidence of nothing.
-_CAME_OUT_WELL = ("passed", "xfailed", "xpassed")
-_RAN = (*_CAME_OUT_WELL, "failed", "error")
-
-
-def _any_of(kinds: Iterable[str], counts: dict[str, int] | None) -> bool:
-    return any((counts or {}).get(kind, 0) > 0 for kind in kinds)
-
-
 def _file_named(name: str | None, files: list[Path]) -> Path | None:
     """The one of *files* that *name* names: by its whole path, or by the end
     of it when only one file ends so (``tests/test_x.py`` is not
@@ -1142,40 +1147,42 @@ def _file_named(name: str | None, files: list[Path]) -> Path | None:
     return ends[0] if len(ends) == 1 else None
 
 
+def _call_passed(r: dict, file: Path, test: str | None = None) -> bool:
+    """Whether *r* shows that the call of *test* ran and passed; without a
+    test's name, that of any test of *file*. A process that kept no record
+    has only its tally, which goes to its first file (``_settle``), and shows
+    it of no test by name."""
+    results = r.get("results")
+    if results:
+        return results.calls.get(test) == "passed" if test else bool(results.calls_that("passed", file=name_of(file)))
+    return not test and r["files"][0] == file and any(r["counts"].get(kind) for kind in ("passed", "xpassed"))
+
+
 def _came_out_alone(r: dict) -> str:
     """How the one file of *r* came out, in the words of ``death["alone"]``."""
     if r["failed"]:
         return "failed"
-    results = r.get("results")
-    counts = results.outcomes.get(name_of(r["files"][0])) if results else r["counts"]
-    return "passed" if _any_of(_CAME_OUT_WELL, counts) else "ran nothing"
-
-
-def _came_out_well(r: dict, test: str | None) -> bool:
-    """Whether *r*, one file alone, shows that *test* ran and passed; without
-    a test's name, that any test of the file did."""
-    if test is None:
-        return _came_out_alone(r) == "passed"
-    results = r.get("results")
-    return bool(results) and test not in r["failed"] and _any_of(_CAME_OUT_WELL, results.counted_as.get(test))
+    file, results = r["files"][0], r.get("results")
+    if _call_passed(r, file):
+        return "passed"
+    return "failed as expected" if results and results.calls_that("failed", file=name_of(file)) else "ran nothing"
 
 
 class Job:
     """One pytest process to run."""
 
     def __init__(self, idx: int, files: list[Path], label: str, *, crashes: int = 0, alone: bool = False,
-                 answers: list[dict] | None = None, beside: dict | None = None, confirm: list[Path] | None = None,
+                 answers: list[dict] | None = None, beside: list[dict] | None = None, confirm: list[Path] | None = None,
                  attempt: int = 1, chain: collections.deque[Job] | None = None) -> None:
         self.idx, self.files, self.label = idx, files, label
         #: How many crashes nobody has explained led to this process.
         self.crashes = crashes
         self.alone = alone
-        #: The ends this file has to answer for: it was in a test, or being
-        #: collected, or by itself. Each needs that test seen to pass.
+        #: The ends this file has to answer for: a test of it was under way.
         self.answers = answers or []
-        #: The end this file runs alone after without being its known cause:
-        #: how it comes out is told there, and accuses nobody.
-        self.beside = beside
+        #: The ends this file runs alone after with no test of it to answer
+        #: for: how it comes out is told there, and accuses nobody.
+        self.beside = beside or []
         #: Files that had finished in the process that crashed: run once more
         #: when this file turns out not to be what crashes.
         self.confirm = confirm or []
@@ -1204,12 +1211,22 @@ class Suite:
     A file that ran out of time runs alone when no chunk is left running: its
     one retry should not meet the load that slowed it.
 
-    Every end stays in the recoveries, and a retry clears one only by showing
-    the test it came in run and pass. A retry that was skipped, or collected
-    nothing, shows nothing: the end stays unresolved and the run is not green.
-    A file is an end's cause only when a test of it was under way, or it was
-    being collected, or it died by itself; otherwise the cause is unknown, and
-    said to be.
+    THE RULE by which an end is behind us (``_describe`` says which kind it
+    is; :meth:`_answered` holds the first, :meth:`_ended` the second):
+
+    1. A test was under way (``death["test"]``). That test must be seen, in a
+       later process, to run its call and pass. Skipped, failed as expected,
+       left out by ``-m`` or not there at all is none of that: the end stays
+       UNRESOLVED, and the run is not green. Each end is answered for itself.
+    2. No test was under way: the process ended between tests, at collection,
+       as it exited, or out of time between two files. No test is owed. What
+       had not finished runs again and is settled by whatever a process that
+       itself ends cleanly makes of it: a skip is a skip. The end stays in the
+       recoveries, its cause unknown. It fails the run only through a rerun
+       that dies again or fails.
+
+    A file is an end's cause (``death["cause"]``) when a test of it was under
+    way, or when it dies by itself to the last.
     """
 
     def __init__(self, workers: int, chunk_timeout: float | None, file_timeout: float | None) -> None:
@@ -1218,8 +1235,13 @@ class Suite:
         #: Each file's outcomes, from the last process that settled it, and
         #: with every failure an earlier one saw (:meth:`_with_failures`).
         self.settled: dict[Path, collections.Counter] = {}
-        #: Per file, what failed in any process, and what it counted as.
-        self._failures: dict[Path, dict[str, collections.Counter]] = {}
+        #: Per file and test that failed in any process: how often in which
+        #: phase, and what else it counted as each time.
+        self._failures: dict[Path, dict[str, tuple[collections.Counter, collections.Counter]]] = {}
+        #: The files a call of which passed, as the last process settled them;
+        #: and those a call of which failed in any process.
+        self._passed: set[Path] = set()
+        self._failed_calls: set[Path] = set()
         self.failed: list[str] = []
         self.failure_logs: list[str] = []
         self.poison: list[str] = []
@@ -1270,7 +1292,6 @@ class Suite:
         for f in planned:
             if f not in self.settled:
                 self._poisoned(f, "no result", None, "")
-        self._settle_unknown_causes(planned)
 
     def _next(self, chain: collections.deque[Job] | None) -> None:
         """Start a chunk's next process; the one before it has ended."""
@@ -1312,15 +1333,16 @@ class Suite:
 
     def _note_failures(self, r: dict) -> None:
         """A failure seen once is a failure, whatever a later run of it does."""
+        results = r.get("results")
+        self._failed_calls.update(f for f in r["files"] if results and results.calls_that("failed", file=name_of(f)))
         if not r["failed"]:
             return
         self.failed.extend(r["failed"])
-        results = r.get("results")
         files = {name_of(f): f for f in r["files"]}
         for test in results.failed if results else r["failed"]:
             file = files.get(fast_test_results.file_of(test))
             if file:
-                self._failed_as(file, test, results.counted_as.get(test) if results else None)
+                self._failed_as(file, test, results)
         # What pytest did not print: all of it when the process died first, and
         # a test that does not exist always.
         unsaid = (results.failed if needs_recovery(r) else results.missing) if results else ()
@@ -1330,19 +1352,34 @@ class Suite:
         if not needs_recovery(r) or not unsaid:
             self.failure_logs.append(r["log"])
 
-    def _failed_as(self, file: Path, test: str, counted_as: collections.Counter | None = None) -> None:
-        self._failures.setdefault(file, {}).setdefault(test, counted_as or collections.Counter(failed=1))
+    def _failed_as(self, file: Path, test: str, results: fast_test_results.Results | None = None) -> None:
+        """*test* failed as *results* say, or as one failed call: each phase
+        that failed in any process stays failed (``|`` keeps the most), and
+        what else it counted as stays only when every one of them said it."""
+        phases = results.failed_in[test] if results else collections.Counter({("failed", "call"): 1})
+        others = collections.Counter(results.counted_as[test] if results else {})
+        for (outcome, _), number in phases.items():
+            others[outcome] -= number
+        known = self._failures.setdefault(file, {})
+        if test in known:
+            phases, others = known[test][0] | phases, known[test][1] & others
+        known[test] = phases, others
 
     def _with_failures(self, file: Path, counts: collections.Counter, results: fast_test_results.Results | None = None,
                        counted: Iterable[str] = ()) -> collections.Counter:
-        """*counts* of *file*, from *results*, with what failed in a process
-        before it: a test that passes on its retry is one failed test, not a
-        passed one. The failures *counted* are in *counts* already."""
+        """*counts* of *file*, from *results*, with what failed in any process,
+        phase by phase, as one run that saw all of them would say it. A test
+        that passes on its retry is one failed test, not a passed one. The
+        failures *counted* are in *counts* already."""
         counts = collections.Counter(counts)
-        for test, failed_as in self._failures.get(file, {}).items():
-            if test not in counted:
-                counts.subtract(results.counted_as.get(test, {}) if results else {})
-                counts.update(failed_as)
+        for test, (phases, others) in self._failures.get(file, {}).items():
+            if test in counted:
+                continue
+            now = results.counted_as.get(test, collections.Counter()) if results else collections.Counter()
+            counts.subtract(now)
+            counts.update(others & now)
+            for (outcome, _), number in phases.items():
+                counts[outcome] += number
         return counts
 
     def _settle(self, r: dict, files: list[Path]) -> None:
@@ -1355,8 +1392,10 @@ class Suite:
             for each in counts.values():
                 unnamed.subtract(each)
             counts[files[0]].update(+unnamed)
-        # A tally that was not taken holds no failure, though the log named it.
-        counted = r["failed"] if results or not needs_recovery(r) else ()
+        for f in files:
+            (self._passed.add if _call_passed(r, f) else self._passed.discard)(f)
+        # Without a record the tally has the failures the log named, if it was taken.
+        counted = r["failed"] if not results and not needs_recovery(r) else ()
         self.settled.update({f: self._with_failures(f, each, results, counted) for f, each in counts.items()})
 
     def _describe(self, r: dict) -> dict:
@@ -1385,11 +1424,11 @@ class Suite:
         # as it exits, or between two files. A test over its limit was under way.
         reached = (results.last_file if results else last_file_reached(r["log"] or "")) or None
         found = _file_named(results.busy_with() if results else reached if over else None, r["files"])
-        if found is None and len(r["files"]) == 1:
-            found = r["files"][0]
         file = name_of(found) if found else None
+        if test and results.calls.get(test):
+            detail += ", in the test's teardown; had another fixture failed there first, nobody would know"
         death = {"name": test or file or _label(r), "reason": reason, "detail": detail,
-                 "file": file, "test": test, "cause": file, "last_file": reached,
+                 "file": file, "test": test, "cause": file if test else None, "last_file": reached,
                  "process": _label(r), "exit_code": code,
                  "seconds": round(r.get("seconds", 0.0), 1), "files": len(r["files"]), "kept": 0, "run_again": [],
                  "alone": {}}
@@ -1413,7 +1452,7 @@ class Suite:
         why = death["detail"] if death["reason"] == DIED else death["reason"]
         was_in = f", in {death['name']}" if death["file"] else ""
         with _PRINT_LOCK:
-            print(f"[fast-test] {_label(r)} {why} (exit={r['code']}){was_in}")
+            _safe_print(f"[fast-test] {_label(r)} {why} (exit={r['code']}){was_in}")
             # Show WHY. The chunk's own log was captured and then dropped on the
             # floor, so "crashed/timed out (exit=1)" arrived with no evidence
             # whatsoever (2026-09-16). `--timeout-method=thread` (pyproject
@@ -1421,7 +1460,7 @@ class Suite:
             # that dump is the whole diagnosis for a hang, and 25 lines kept
             # only the last thread of it.
             tail = [ln for ln in (r["log"] or "").splitlines() if ln.strip()][-_HANG_DUMP_LINES:]
-            print(f"[fast-test] --- {_label(r)}: last {_HANG_DUMP_LINES} lines ---" if tail
+            _safe_print(f"[fast-test] --- {_label(r)}: last {_HANG_DUMP_LINES} lines ---" if tail
                   else f"[fast-test] --- {_label(r)} produced NO output at all ---")
             for line in tail:
                 _safe_print(f"  | {line}")
@@ -1430,7 +1469,7 @@ class Suite:
 
     def _parts(self, r: dict, death: dict) -> tuple[list[Path], list[Path], Path | None]:
         """What the process finished (which stands), what it did not, and the
-        file it was in."""
+        file it was in, with a test or collecting it."""
         results = r.get("results")
         finished = [f for f in r["files"] if results and results.finished(name_of(f))]
         self._settle(r, finished)
@@ -1441,19 +1480,26 @@ class Suite:
 
     def _alone(self, job: Job, file: Path, death: dict, *, suspect: bool, quiet: bool = False,
                confirm: list[Path] | None = None) -> None:
+        owed = suspect and death["test"]
         again = Job(job.idx, [file], f"{name_of(file)} alone", alone=True, crashes=job.crashes + 1,
-                    answers=[death] if suspect else None, beside=None if suspect else death, confirm=confirm)
-        death["run_again"].append(name_of(file))
+                    answers=[death] if owed else [], beside=[] if owed else [death], confirm=confirm)
+        self._again(death, [file])
         if quiet:
             self._quiet.append(again)
         else:
             self._start(again)
 
+    def _again(self, death: dict, files: list[Path]) -> None:
+        """*files* run again because of *death*: what it finished of them is
+        not kept, but settled anew."""
+        death["run_again"] = list(dict.fromkeys([*death["run_again"], *map(name_of, files)]))
+        death["kept"] = death["files"] - len(death["run_again"])
+
     def _group(self, job: Job, files: list[Path], death: dict, pieces: int, *, crashes: int) -> None:
         """*files* again, as *pieces* processes side by side."""
         parts = chunk_by_duration(files, pieces) if files else []
         for n, part in enumerate(parts, 1):
-            death["run_again"].extend(map(name_of, part))
+            self._again(death, part)
             self._start(Job(job.idx, part, f"{job.label}, part {n}/{len(parts)}", crashes=crashes))
 
     def _idle_pieces(self, files: list[Path]) -> int:
@@ -1478,7 +1524,7 @@ class Suite:
             pieces = self._idle_pieces(rest)
         else:
             pieces = len(split_for_retry(rest, self.workers)) if rest else 0
-            print(f"[fast-test] {_label(r)} ran out of time — {death['kept']} files stand; "
+            _safe_print(f"[fast-test] {_label(r)} ran out of time — {death['kept']} files stand; "
                   f"re-running {len(rest)} as {pieces} parallel pieces" + (" and one alone" if suspect else ""))
         if suspect:
             self._alone(job, suspect, death, suspect=True, quiet=True)
@@ -1493,89 +1539,99 @@ class Suite:
         finished, left, suspect = self._parts(r, death)
         first = suspect or _file_named(death["last_file"], r["files"])
         if first is None or job.crashes or len(r["files"]) == 1:
-            print(f"[fast-test] {_label(r)}: running its {len(r['files'])} file(s) again, each alone")
+            _safe_print(f"[fast-test] {_label(r)}: running its {len(r['files'])} file(s) again, each alone")
             for f in r["files"]:
                 self._alone(job, f, death, suspect=f == suspect)
             return
         rest = [f for f in left if f != first]
-        print(f"[fast-test] {_label(r)} died " + (f"in {name_of(first)}" if suspect else
+        _safe_print(f"[fast-test] {_label(r)} died " + (f"in {name_of(first)}" if death["test"] else
               f"with no test under way, {name_of(first)} the last file reached") + " — it runs again alone, and "
               f"{len(rest)} unfinished file(s) beside it; {len(finished)} had finished")
-        self._alone(job, first, death, suspect=first == suspect, confirm=[f for f in finished if f != first])
+        self._alone(job, first, death, suspect=True, confirm=[f for f in finished if f != first])
         self._group(job, rest, death, self._idle_pieces(rest), crashes=job.crashes + 1)
 
     def _ended_alone(self, job: Job, r: dict) -> None:
         """A file ran to its end by itself: what that shows of the ends that
         led here."""
         file = job.files[0]
-        if job.beside:
-            job.beside["alone"][name_of(file)] = _came_out_alone(r)
-        if job.answers:
-            self._answered(job, r, file)
+        for death in job.beside:
+            death["alone"][name_of(file)] = _came_out_alone(r)
+        self._answered(job, r, last=True)
         if job.confirm:
-            process = (job.beside or job.answers[0])["process"]
-            print(f"[fast-test] {name_of(file)} does not crash alone — running the {len(job.confirm)} files "
-                  f"{process} had finished once more")
-            self._group(job, job.confirm, job.beside or job.answers[0], self._idle_pieces(job.confirm),
-                        crashes=job.crashes)
+            death = [*job.beside, *job.answers][0]
+            _safe_print(f"[fast-test] {name_of(file)} does not crash alone — running the {len(job.confirm)} files "
+                  f"{death['process']} had finished once more")
+            self._group(job, job.confirm, death, self._idle_pieces(job.confirm), crashes=job.crashes)
 
-    def _answered(self, job: Job, r: dict, file: Path) -> None:
-        """Whether *file* has answered for every end it had to: the test each
-        came in ran now and passed. All of them, not the last alone."""
-        failed = [d for d in job.answers if (d["test"] in r["failed"] if d["test"] else r["failed"])]
-        unseen = [d for d in job.answers if not _came_out_well(r, d["test"])]
-        death = (failed or unseen or job.answers)[0]
-        before = sorted(set(self._failures.get(file, ())).difference(r["failed"]))
-        item = {"name": death["test"] or name_of(file), "file": name_of(file), "test": death["test"],
-                "reason": FAILED_ALONE if failed else UNRESOLVED if unseen else PASSED_ALONE,
-                "process": death["process"], "after": _reason(death), "runs": job.attempt + 1,
-                "seconds": round(r.get("seconds", 0.0), 1), **({"failed": before} if before else {})}
-        self.recoveries.append(item)
-        if item["reason"] == UNRESOLVED:
-            self._not_green(item)
-            self._failed_as(file, item["name"])
-
-    def _not_green(self, item: dict) -> None:
-        """An end that no run explained or cleared fails the run, by name."""
-        self.failed.append(item["name"])
-        self.failure_logs.append(f"=== FAILURES ===\n_____ {item['name']} _____\nE   {recovery_line(item)}")
-
-    def _settle_unknown_causes(self, planned: list[Path]) -> None:
-        """An end nobody is known to have caused is behind us when what ran
-        again after it passed. When nothing of that ran at all, nothing says so."""
-        for death in [d for d in self.recoveries if d["reason"] in (DIED, TIMED_OUT, OVER_LIMIT) and not d["cause"]]:
-            again = [f for f in planned if name_of(f) in death["run_again"]]
-            if any(_any_of(_RAN, self.settled[f]) or str(f.relative_to(REPO)) in self.poison_diag for f in again):
+    def _answered(self, job: Job, r: dict, *, last: bool) -> list[dict]:
+        """What *r*, a process over this one file, shows of each end the file
+        has to answer for (:class:`Suite`, rule 1); those still open. The
+        *last* process closes them all: what it does not show stays unresolved."""
+        file, results = job.files[0], r.get("results")
+        open_ends, closed = [], set()
+        for death in job.answers:
+            test = death["test"]
+            if results and results.running == test:
+                continue  # it is what *r* died in: an end of its own
+            if test in r["failed"]:
+                reason = FAILED_ALONE
+            elif _call_passed(r, file, test):
+                reason = PASSED_ALONE
+            elif last:
+                reason = UNRESOLVED
+            else:
+                open_ends.append(death)
                 continue
-            item = {"name": f"({death['process']}: {death['reason']}, and nothing that ran again passed)",
-                    "file": None, "test": None, "reason": UNRESOLVED, "process": death["process"],
-                    "after": _reason(death), "runs": 2, "seconds": 0.0}
+            if test in closed:
+                continue  # it came in the same test twice: one answer
+            closed.add(test)
+            before = sorted(set(self._failures.get(file, ())).difference(r["failed"]))
+            item = {"name": test, "file": name_of(file), "test": test, "reason": reason, "process": death["process"],
+                    "after": _reason(death), "runs": job.attempt + 1, "seconds": round(r.get("seconds", 0.0), 1),
+                    **({"failed": before} if before else {})}
             self.recoveries.append(item)
-            self._not_green(item)
+            if reason == UNRESOLVED:
+                self.failed.append(test)
+                self.failure_logs.append(f"=== FAILURES ===\n_____ {test} _____\nE   {recovery_line(item)}")
+                self._failed_as(file, test)
+        return open_ends
+
+    def ran_something(self) -> bool:
+        """Whether a test of the run ran, as :meth:`ran_nothing` means it."""
+        return bool(self._passed or self._failed_calls)
 
     def ran_nothing(self) -> dict[str, dict[str, int]]:
-        """The files that are done and of which no test passed or failed, with
-        what became of their tests: this run says nothing about them."""
+        """The files of which no test ran, with what became of their tests:
+        this run says nothing about them. A test ran when its call came to a
+        result, passed or failed: an expected failure ran. One that was
+        skipped, also by itself, or whose setup failed did not. A file nobody
+        could run to its end is poison, and told as that."""
         return {name_of(f): {kind: max(0, counts[kind]) for kind in ("skipped", "deselected")}
                 for f, counts in sorted(self.settled.items())
-                if not _any_of(_RAN, counts) and str(f.relative_to(REPO)) not in self.poison_diag}
+                if f not in self._passed | self._failed_calls and str(f.relative_to(REPO)) not in self.poison_diag}
 
     def _died_alone(self, job: Job, r: dict, death: dict) -> None:
         file, results = job.files[0], r.get("results")
-        if job.beside:
-            job.beside["alone"][name_of(file)] = "died"
-            job.beside["cause"] = job.beside["cause"] or name_of(file)
-        if death["reason"] == DIED and job.attempt == 1:
+        again = death["reason"] == DIED and job.attempt == 1
+        self.recoveries.pop()  # the end just described: after the answers to those before it
+        open_ends = self._answered(job, r, last=not again)
+        if again:
             # One extra chance for the crash class: the native-lib
             # segfaults are INTERMITTENT — a file that crashed standalone
             # often passes an immediate rerun (observed with
             # tests/test_mcp_bridge.py). Only a second consecutive crash
             # is declared POISON (deep-audit 2026-08-19 CI triage).
-            death["run_again"].append(name_of(file))
+            self.recoveries.append(death)
+            self._again(death, [file])
+            before = [d for d in job.answers if d["test"] == death["test"]]
             self._start(Job(job.idx, job.files, f"{job.label}, again", alone=True, attempt=2, crashes=job.crashes,
-                            answers=[*job.answers, death], beside=job.beside, confirm=job.confirm))
+                            answers=[*open_ends, *before, *([death] if death["test"] else [])],
+                            beside=[*job.beside, *([] if death["test"] else [death])], confirm=job.confirm))
             return
-        self.recoveries.pop()  # the end just described: told as this file's outcome
+        # By itself, and to the last: told as this file's outcome, and the cause
+        # of the end that led here, if nothing had said so.
+        for led_here in job.beside:
+            led_here["alone"][name_of(file)], led_here["cause"] = "died", name_of(file)
         self.recoveries.append({**death, "file": name_of(file), "name": death["test"] or name_of(file),
                                 "reason": FAILED_ALONE, "after": _reason(death), "runs": job.attempt + 1})
         if death["reason"] == OVER_LIMIT:
@@ -1658,13 +1714,11 @@ def recovery_line(item: dict) -> str:
 _AFTER_A_RETRY = {
     PASSED_ALONE: "passed only when run again alone",
     FAILED_ALONE: "failed again when run alone",
-    UNRESOLVED: "was not seen to pass when run again: skipped or not collected, which clears nothing",
+    UNRESOLVED: "was not seen to pass when run again (skipped, an expected failure, or not run), which clears nothing",
 }
 
 
 def _what_ran_again(item: dict) -> str:
-    if item["reason"] == UNRESOLVED and not item["file"]:
-        return f"{item['process']} {item['after']}, no test was under way, and nothing that ran again after it passed"
     if item["reason"] in _AFTER_A_RETRY:
         when = "again" if "exit_code" in item else "before"
         return (f"{item['name']} {_AFTER_A_RETRY[item['reason']]} "
@@ -1672,10 +1726,10 @@ def _what_ran_again(item: dict) -> str:
     text = f"{item['process']} {_reason(item)} (exit={item['exit_code']}, {item['seconds']:.0f} s): {item['detail']}"
     if item["test"]:
         text += f"; running {item['test']} for {item['test_seconds']:.0f} s"
-    elif item["file"]:
-        text += f"; it was in {item['file']}"
     else:
-        text += "; no test was under way" + (f" ({item['last_file']} was the last file reached)" if item["last_file"] else "")
+        text += "; no test was under way"
+        text += (f" ({item['file']} was being collected)" if item["file"] else
+                 f" ({item['last_file']} was the last file reached)" if item["last_file"] else "")
         text += f", and {item['cause']} then died alone too" if item["cause"] else ", so what ended it is not known"
     kept = f"; the results of {item['kept']} finished files kept" if item["kept"] else ""
     return f"{text}{kept}; {len(item['run_again'])} of {item['files']} files run again"
@@ -1695,14 +1749,14 @@ def _annotation(item: dict) -> str:
 
 
 def report_ran_nothing(ran_nothing: dict[str, dict[str, int]], files: int, *, named: bool) -> None:
-    """Name each file of which no test passed or failed: green or not, this
-    run did not check it. One warning on GitHub holds them all, and only for
+    """Name each file of which no test's call passed or failed: green or not,
+    this run did not check it. One warning on GitHub holds them all, and only for
     named files: a whole run has the same ones every time (what needs a
     database, Windows or a browser), and other jobs run those."""
     if not ran_nothing:
         return
     lines = [f"{name} ({n['skipped']} skipped, {n['deselected']} deselected)" for name, n in ran_nothing.items()]
-    print(f"\n[fast-test] RAN NOTHING: {len(lines)} of {files} file(s), no test passed or failed:")
+    _safe_print(f"\n[fast-test] RAN NOTHING: {len(lines)} of {files} file(s), no test passed or failed:")
     for line in lines:
         _safe_print(f"  ran nothing: {line}")
     if named and os.environ.get("GITHUB_ACTIONS") == "true":
@@ -1722,7 +1776,7 @@ def report_recoveries(recoveries: list[dict], durations_json: Path | None, shard
     # What a person has to act on first: GitHub shows the first ten.
     ordered = sorted(recoveries, key=lambda item: item["reason"] not in _AFTER_A_RETRY)
     lines = [recovery_line(item) for item in ordered]
-    print(f"\n[fast-test] NOT CLEAN: {len(lines)} thing(s) went wrong and ran again:")
+    _safe_print(f"\n[fast-test] NOT CLEAN: {len(lines)} thing(s) went wrong and ran again:")
     for line in lines:
         _safe_print(f"  {line}")
     for item in ordered:
@@ -1730,7 +1784,7 @@ def report_recoveries(recoveries: list[dict], durations_json: Path | None, shard
             alone = item["alone"].get(name)
             _safe_print(f"  ran again: {name}  ({item['process']}{f'; alone: {alone}' if alone else ''})")
     if any(item.get("kept") for item in ordered):
-        print("  (a process that ended early never reached its end-of-run check for threads left running)")
+        _safe_print("  (a process that ended early never reached its end-of-run check for threads left running)")
     if os.environ.get("GITHUB_ACTIONS") == "true":
         for item in ordered[:_MOST_ANNOTATIONS - 1]:  # one is left for report_ran_nothing
             _safe_print(_annotation(item))
@@ -1795,10 +1849,10 @@ def main() -> int:
         files = [by_name[name] for name in ci_shards.assign(by_name, count, "unit")[which - 1]]
     if args.list:
         for f in files:
-            print("\n".join(CHOSEN.get(f) or [name_of(f)]))
+            _safe_print("\n".join(CHOSEN.get(f) or [name_of(f)]))
         return 0
     if not files:
-        print("[fast-test] no test files")
+        _safe_print("[fast-test] no test files")
         return 2
     DURATIONS = {} if args.durations_json else None
     if args.durations_json:  # an earlier run's says nothing of this one, should this one be ended
@@ -1816,19 +1870,19 @@ def main() -> int:
     if cores < cpus:
         if limit_to_cores(cores):
             BUDGET_FACTOR = budget_factor(cores, cpus)
-            print(f"[fast-test] using {cores} of {cpus} cores: {why}")
+            _safe_print(f"[fast-test] using {cores} of {cpus} cores: {why}")
         else:
-            print(f"[fast-test] could not hold the run to {cores} cores; using all {cpus}")
+            _safe_print(f"[fast-test] could not hold the run to {cores} cores; using all {cpus}")
             cores = cpus
     elif why:
-        print(f"[fast-test] {why}")
+        _safe_print(f"[fast-test] {why}")
     if args.chunks is None:
         args.chunks = default_chunk_count(cores)
     THREADS_PER_PROCESS = max(1, cores // max(1, args.chunks))
 
     removed = remove_ended_run_folders()
     if removed:
-        print(f"[fast-test] removed {removed} run folder(s) earlier runs left")
+        _safe_print(f"[fast-test] removed {removed} run folder(s) earlier runs left")
     balanced = args.shard or args.files_from
     chunks = chunk_by_duration(files, args.chunks) if balanced else chunk_files(files, args.chunks)
     plan = [split_into_pieces(c, args.files_per_process) for c in chunks]
@@ -1837,7 +1891,7 @@ def main() -> int:
     each = (f"at most {args.files_per_process} files each, one after another in its chunk"
             if processes > len(chunks) else "one per chunk")
     partly = f" ({len(CHOSEN)} of them only the {sum(map(len, CHOSEN.values()))} tests chosen)" if CHOSEN else ""
-    print(f"[fast-test] {len(files)} test files{partly} in {len(chunks)} chunks "
+    _safe_print(f"[fast-test] {len(files)} test files{partly} in {len(chunks)} chunks "
           f"({args.chunks} requested): {processes} pytest processes ({each}), "
           f"timeout {min(budgets):.0f}-{max(budgets):.0f} s/process")
     t0 = time.time()
@@ -1846,30 +1900,25 @@ def main() -> int:
     totals, all_failed, poison = suite.totals(), suite.failed, suite.poison
 
     wall = time.time() - t0
-    print(f"\n[fast-test] TOTALS in {wall:.0f}s: " +
+    _safe_print(f"\n[fast-test] TOTALS in {wall:.0f}s: " +
           ", ".join(f"{v} {k}" for k, v in sorted(totals.items())) + recovered_in_short(suite.recoveries))
     if all_failed:
-        print(f"\n[fast-test] {len(set(all_failed))} failing tests:")
+        _safe_print(f"\n[fast-test] {len(set(all_failed))} failing tests:")
         for t in sorted(set(all_failed)):
-            print(f"  FAILED {t}")
+            _safe_print(f"  FAILED {t}")
         # Per-log digest budget: a single verbose diff (e.g. a full manifest
         # comparison) previously ate the whole global cap and starved the
         # other chunks' tracebacks (deep-audit 2026-08-19 CI triage).
         digest = "\n\n".join(
             _failure_digest(log, limit=3000) for log in suite.failure_logs
         ).strip()
-        print("\n[fast-test] failure tracebacks (per-chunk FAILURES sections):")
+        _safe_print("\n[fast-test] failure tracebacks (per-chunk FAILURES sections):")
         payload = digest or "(no FAILURES/ERRORS section parsed — see chunk logs)"
-        # Windows consoles default to cp1252 — tracebacks can contain
-        # replacement chars from crashed-chunk output. Never let the
-        # REPORTER crash after the suite already ran.
-        sys.stdout.flush()  # or it comes before what was printed above
-        sys.stdout.buffer.write(payload[:24000].encode("utf-8", errors="replace"))
-        sys.stdout.buffer.write(b"\n")
+        _print_tracebacks(payload[:24000])
     if poison:
-        print(f"\n[fast-test] POISON files (crash/hang even standalone):")
+        _safe_print(f"\n[fast-test] POISON files (crash/hang even standalone):")
         for p in poison:
-            print(f"  POISON {p}")
+            _safe_print(f"  POISON {p}")
         # Tail of each poison file's diagnostic rerun. For a segfault this is
         # the faulthandler stack — the only thing that makes `exit=-11`
         # actionable from a CI log (2026-09-16). Bounded so a chatty hang
@@ -1878,20 +1927,21 @@ def main() -> int:
             tail = [ln for ln in diag.splitlines() if ln.strip()][-_HANG_DUMP_LINES:]
             if not tail:
                 continue
-            print(f"\n[fast-test] --- {rel}: last {_HANG_DUMP_LINES} lines of its last run ---")
+            _safe_print(f"\n[fast-test] --- {rel}: last {_HANG_DUMP_LINES} lines of its last run ---")
             for ln in tail:
                 _safe_print(f"  | {ln}")
     ran_nothing = suite.ran_nothing()
     if args.durations_json:
         ci_shards.write_durations(args.durations_json, "unit", DURATIONS or {}, ran_nothing=ran_nothing)
-    code = suite_exit_code(totals, failed=all_failed, poison=poison, named_files=bool(args.files_from))
+    code = suite_exit_code(totals, failed=all_failed, poison=poison, named_files=bool(args.files_from),
+                           ran=suite.ran_something())
     report_recoveries(suite.recoveries, args.durations_json, args.shard, code)
     passed = int(totals.get("passed", 0) or 0)
     if code == 2:
-        print(
+        _safe_print(
             f"\n[fast-test] suite ran no tests "
             f"(passed={passed} < MIN_EXPECTED={1 if args.files_from else MIN_EXPECTED_PASSED})"
-            + (": no test passed, so nothing was checked" if not passed else "")
+            + (": no test passed or failed, so nothing was checked" if not suite.ran_something() else "")
         )
     report_ran_nothing(ran_nothing, len(files), named=bool(args.files_from))
     return code

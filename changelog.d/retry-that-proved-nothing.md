@@ -2,15 +2,23 @@
 
 **Developer** · The test runner counts a test as recovered only when the retry really ran it and it passed.
 
-- A test file that ended its process and was then skipped, or collected
-  nothing, was reported as "passed only when run again alone", and the run was
-  green. It is now "unresolved", named, and the run fails.
+- A test that ended its process and was then skipped, or no longer collected,
+  was reported as "passed only when run again alone", and the run was
+  green. It is now "unresolved", named, and the run fails. The same holds for a
+  test that fails as expected on the retry (`xfail`): only a call of that test
+  that ran and passed clears its crash.
+- The totals keep each phase that failed in any attempt. A test whose call
+  failed first and whose teardown failed on the retry counts as both.
 - Every attempt stays in `test-recoveries.json`. A crash, its repeat alone and
   the run that settled it were one entry before.
+- Two crashes in two tests of one file are each answered. One was judged for both.
+- A process that ended with no test under way owes no test. The files it had not
+  finished run again, and a skip there is a skip.
+- A test name the console cannot encode no longer ends the run before its report.
 - A file is named as the cause of a crash only when one of its tests was under
-  way, it was being collected, or it died by itself. A process that crashed as
-  it exited blamed the last file it had finished. The cause is now said to be
-  unknown.
+  way, or it keeps dying by itself. A process that crashed
+  as it exited blamed the last file it had finished. Its cause is now said to
+  be unknown.
 - When every file of a crashed process runs alone, the report says how each
   came out.
 - `tests/test_x.py` can no longer be taken for `kazma-core/tests/test_x.py`.
