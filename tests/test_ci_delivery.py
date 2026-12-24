@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from itertools import permutations
 from pathlib import Path
@@ -703,9 +704,13 @@ def test_no_answer_of_a_file_hides_a_worse_one(rows, name, reason, count):
 
 def test_the_runner_has_no_reason_that_the_report_takes_for_a_better_one():
     runner = fast_test_runner._runner()
-    damaged = getattr(runner, "DAMAGED", "record damaged")
-    assert delivery.GRAVITY == {runner.PASSED_ALONE: 0, damaged: 0, runner.DIED: 1, runner.TIMED_OUT: 1, runner.OVER_LIMIT: 1,
-                                runner.FAILED_ALONE: 2}  # and `unresolved` with all that is not known here
+    assert delivery.GRAVITY == {runner.PASSED_ALONE: 0, runner.SAME_ALONE: 0, runner.DAMAGED: 0, runner.DIED: 1,
+                                runner.TIMED_OUT: 1, runner.OVER_LIMIT: 1, runner.FAILED_ALONE: 2}
+    # `unresolved` ranks worst, with every reason that is not known here; and the runner has no other.
+    reasons = re.search(r"# Why something is in the recoveries.*?\n((?:[A-Z_]+ = \"[^\"\n]+\"\n)+)",
+                        Path(runner.__file__).read_text(encoding="utf-8"))
+    named = set(re.findall(r'= "([^"\n]+)"', reasons.group(1)))
+    assert named == set(delivery.GRAVITY) | {runner.UNRESOLVED}, "a reason of the runner that the report does not rank"
 
 
 #: Whole rows of test-recoveries.json as scripts/fast_test.py wrote them on 2026-12-24 from real pytest
@@ -831,7 +836,7 @@ def test_ci_uploads_what_the_runner_writes_and_the_report_reads():
     assert upload["with"]["name"] == "test-recoveries-unit-${{ matrix.shard }}"
     # The second is the copy of a process's record that somebody else wrote into. The wildcard makes the folder
     # itself the root of the archive, so both come out there under their own names.
-    prefix = getattr(fast_test_runner._runner(), "DAMAGED_PREFIX", "damaged-")
+    prefix = fast_test_runner._runner().DAMAGED_PREFIX
     assert upload["with"]["path"].splitlines() == [
         "${{ runner.temp }}/test-recoveries.json", f"${{{{ runner.temp }}}}/{prefix}*.jsonl"]
     # No other job runs the runner: none has recoveries to upload.
