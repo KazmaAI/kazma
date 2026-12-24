@@ -148,6 +148,8 @@ def test_a_helper_whose_name_only_starts_like_a_test_is_none():
     "from tests._x_space_cases import CASES\ndef test_x():\n    assert CASES",
     "from kazma_ui.i18n import TRANSLATIONS\ndef found():\n    return [k for k in TRANSLATIONS]\ndef test_x():\n    assert not found()",
     'PAGES = "docs/website-pages.json"\ndef test_x():\n    assert PAGES',
+    "def test_x():\n    from kazma_core.agent.command_catalog import COMMANDS\n    assert COMMANDS",
+    "from kazma_core.agent import command_catalog\ndef test_x():\n    assert command_catalog.COMMANDS",
 ])
 def test_a_test_that_reads_a_register_is_found_by_the_function(text):
     assert scan(text + PLAIN).register_tests() == {"tests/test_a.py": ["test_x"]}
@@ -159,6 +161,8 @@ def test_a_test_that_reads_a_register_is_found_by_the_function(text):
     "from tests._x_space_cases import make\ndef test_x():\n    make()",  # its maker of a chat, not its table
     "from kazma_core.db import row_security\ndef test_x():\n    assert not row_security.armed()",
     "space_cases_count = 3\ndef test_x():\n    assert space_cases_count",
+    "from kazma_core.agent.command_catalog import normalize\ndef test_x():\n    normalize('/x')",  # not its table
+    "from kazma_gateway.slash_commands import BOT_MENU_COMMANDS as COMMANDS\ndef test_x():\n    assert COMMANDS",
 ])
 def test_control_a_test_that_reads_no_register_is_not(text):
     assert scan(text + PLAIN).register_tests() == {}

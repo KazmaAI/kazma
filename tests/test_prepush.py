@@ -135,6 +135,9 @@ def test_every_gate_that_lists_the_source_is_found_and_the_plan_holds_them():
         "arabic_patterns_folded": "test_no_pattern_waits_for_a_spelling_the_fold_took_away",
         "arabic_name_feminine": "test_the_name_is_feminine", "js_suites": "test_javascript_test_file_passes",
         "setting_writes_validated": "test_every_validated_setting_keeps_its_rule_and_its_name",
+        # A command added needs a line in SAMPLES; the budget for near tests could leave its check out.
+        "chat_commands_act_as_the_account": "test_every_command_has_a_sample",
+        "space_export_erase": "test_a_count_says_what_a_holds",
     }.items():
         assert test in plan["checks"][f"tests/test_{name}.py"], name
     # CI's README job runs these before any deep job starts; the handoff takes them from ci.yml.

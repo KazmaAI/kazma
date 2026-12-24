@@ -60,7 +60,7 @@ SOURCE = _signs(
 SCRIPT_REF = re.compile(r'scripts/([A-Za-z0-9_]+\.py)|"scripts"\s*/\s*"([A-Za-z0-9_]+\.py)"')
 
 #: The registers of AGENTS.md's "Declare what you add" table (tools, stores,
-#: routes, settings, alerts, sweeps, kinds of run, turn notes, shipped defaults,
+#: routes, settings, alerts, sweeps, kinds of run, turn notes, chat commands, shipped defaults,
 #: the interface's words,
 #: the Spaces cases).
 REGISTERS = _signs(
@@ -75,6 +75,8 @@ REGISTERS = _signs(
     ("spaces", r"\bspaces(?:\.|\s+import\s+[^\n]{0,200}?\b)(?:features|tools)\b"),
     ("runs", r"\bruns(?:\.|\s+import\s+[^\n]{0,200}?\b)kinds\b"),
     ("space_cases", r"\b_\w*space_cases\b"),
+    # The chat commands (``SAMPLES`` names each); its helpers only read a message.
+    ("command_catalog", r"\bcommand_catalog(?:\.|\s+import\s+[^\n]{0,200}?\b)COMMANDS\b|\bcommand_catalog as\b"),
     ("website-pages.json", r"website-pages\.json"),
 )
 
