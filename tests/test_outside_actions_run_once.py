@@ -26,9 +26,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import sqlite3
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -37,6 +39,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from kazma_core.agent import effect_journal as journal
 from kazma_core.agent import task_ledger as tl
+from kazma_core.config_store import apply_sqlite_pragmas
 
 
 def hold_the_step(monkeypatch) -> None:
@@ -1200,37 +1203,65 @@ async def test_a_job_store_that_cannot_be_read_asks(plan, monkeypatch):
     assert held["not_run"] and executor.execute.await_count == 1
 
 
-async def test_a_slow_job_store_never_holds_another_call_s_receipt(plan, monkeypatch):
-    """The run-4 review: the job was read inside the receipts' write
-    transaction; past the busy timeout an email that DID go out was
-    reported "receipt not committed"."""
+async def _an_email_answered_while_a_job_is_read(plan, monkeypatch) -> tuple[Any, dict[str, Any]]:
+    """An email whose send returns once another call reads its job, and that
+    read ends only when the email is answered: (the email's answer or what it
+    raised, the other call's answer)."""
     from kazma_core.swarm.task_store import TaskStore
 
-    monkeypatch.setattr(journal, "_CONNECT_TIMEOUT_S", 1)
     plan(_step("Research the EV market", "external"))
     task = {"prompt": "Research the EV market"}
     dispatched = Mock(execute=AsyncMock(return_value={"content": "Swarm task dispatched (id: abc). Use it."}))
     await _send(dispatched, _turn("one"), "d1", task, "dispatch_swarm")
     _restart(monkeypatch)
+    loop = asyncio.get_running_loop()
+    sent, reading, answered = asyncio.Event(), asyncio.Event(), threading.Event()
 
-    def slow(self, task_id):
-        time.sleep(2.5)  # a busy swarm store, or Postgres riding out an outage (§44)
+    def slow(self, task_id):  # a busy swarm store, or Postgres riding out an outage (§44)
+        loop.call_soon_threadsafe(reading.set)
+        assert answered.wait(60)
         return SimpleNamespace(status="running")
 
     monkeypatch.setattr(TaskStore, "get_task", slow)
-    sent = asyncio.Event()
 
     async def send(*args):
         sent.set()
-        await asyncio.sleep(1.0)
+        await reading.wait()
         return {"content": "sent id=1"}
 
     other = {"thread_id": "other", "created_at": "x", "turn_uid": "x", "iteration": 1}
     email = asyncio.ensure_future(_send(Mock(execute=send), other, "e1", _EMAIL))
+    email.add_done_callback(lambda _: answered.set())
     await sent.wait()
     swarm = asyncio.ensure_future(_send(dispatched, _turn("two"), "d2", task, "dispatch_swarm"))
-    assert await email == {"content": "sent id=1"}
-    assert (await swarm)["not_run"]
+    swarm.add_done_callback(lambda _: reading.set())  # it read no job: nothing to wait for
+    both = await asyncio.gather(email, swarm, return_exceptions=True)
+    return both[0], both[1]
+
+
+async def test_a_slow_job_store_never_holds_another_call_s_receipt(plan, monkeypatch):
+    """The run-4 review: the job was read inside the receipts' write
+    transaction; past the busy timeout an email that DID go out was
+    reported "receipt not committed"."""
+    email, swarm = await _an_email_answered_while_a_job_is_read(plan, monkeypatch)
+    assert email == {"content": "sent id=1"}
+    assert swarm["not_run"]
+
+
+async def test_control_a_job_read_under_the_receipts_lock_loses_the_email_s(plan, monkeypatch):
+    read = journal._job_states
+    monkeypatch.setattr(journal, "apply_sqlite_pragmas", functools.partial(apply_sqlite_pragmas, busy_timeout=200))
+
+    def under_the_lock(path, thread, tool, space):
+        if tool != "dispatch_swarm":
+            return read(path, thread, tool, space)
+        with contextlib.closing(journal._EffectJournal(path)._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return read(path, thread, tool, space)
+
+    monkeypatch.setattr(journal, "_job_states", under_the_lock)
+    email, _swarm = await _an_email_answered_while_a_job_is_read(plan, monkeypatch)
+    assert isinstance(email, journal.EffectUncertain) and email.kind == "receipt"
 
 
 # ── 9. the start pass never parks a turn, and never stalls another chat ──────
@@ -1303,36 +1334,73 @@ async def test_control_the_pass_parks_a_send_cut_by_the_restart(start_pass):
     assert now.task_state == "waiting" and now.waiting_on["kind"] == "effect_uncertain"
 
 
-async def test_the_pass_never_holds_another_chat_s_turn_start(start_pass, tmp_path):
-    """The run-4 review: the park ran under the lock every turn start takes;
-    while it waited on a busy plan store, a turn starting in an unrelated
-    chat froze the event loop (1.7 s measured)."""
+async def _a_turn_starts_beside_the_waiting_pass(start_pass, tmp_path, monkeypatch, *,
+                                                 there_within: float | None = 2.0) -> bool:
+    """Whether a turn of another chat starts, and the loop goes on, while the
+    pass waits on a busy plan store to park a cut turn. *there_within*: a pass
+    not seen at the store by then (one that parks by another method) is taken
+    as there, before the store's own five seconds end its wait."""
     from kazma_core.agent.task_liveness import driving
 
-    gate = asyncio.Event()
+    loop, save = asyncio.get_running_loop(), tl.TaskLedgerStore.save
+    gate, started, at_the_store, left = asyncio.Event(), asyncio.Event(), asyncio.Event(), threading.Event()
 
     async def cut(*args):
+        started.set()
         await gate.wait()
 
+    def parks(*args, **kwargs):
+        loop.call_soon_threadsafe(at_the_store.set)
+        try:
+            return save(*args, **kwargs)
+        finally:
+            left.set()
+
+    monkeypatch.setattr(tl.TaskLedgerStore, "save", parks)
     call = asyncio.ensure_future(_send(Mock(execute=cut), _turn("one"), "a", _EMAIL))
-    await asyncio.sleep(0.3)
+    await started.wait()  # admitted: its receipt says started, so the pass has a turn to park
     blocker = sqlite3.connect(tmp_path / "task_ledgers.db", timeout=5, isolation_level=None, check_same_thread=False)
     blocker.execute("BEGIN IMMEDIATE")  # another writer holds the plan store until the test lets go
     passing = asyncio.ensure_future(start_pass.run())
-    await asyncio.sleep(0.3)  # the pass waits on the plan store now
+    passing.add_done_callback(lambda _: at_the_store.set())  # it ended: there is no more to wait for
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(at_the_store.wait(), there_within)  # the pass waits on the plan store now
     with driving("another-chat"):  # task_driver.drive_turn does exactly this, on the loop
+        before_it_left = not left.is_set()
         for _ in range(30):
             await asyncio.sleep(0.02)  # and the loop goes on
         # Started, and thirty turns of the loop later the pass still waits on
         # the store: a start that waited for it would have come after it.
-        started_beside_it = not passing.done()
+        started_beside_it = before_it_left and not passing.done()
     blocker.execute("COMMIT")
     blocker.close()
-    await passing
-    call.cancel()
-    with contextlib.suppress(asyncio.CancelledError, journal.EffectUncertain):
-        await call
+    try:
+        await passing
+    finally:
+        call.cancel()
+        with contextlib.suppress(asyncio.CancelledError, journal.EffectUncertain):
+            await call
+    return started_beside_it
+
+
+async def test_the_pass_never_holds_another_chat_s_turn_start(start_pass, tmp_path, monkeypatch):
+    """The run-4 review: the park ran under the lock every turn start takes;
+    while it waited on a busy plan store, a turn starting in an unrelated
+    chat froze the event loop (1.7 s measured)."""
+    started_beside_it = await _a_turn_starts_beside_the_waiting_pass(start_pass, tmp_path, monkeypatch)
     assert started_beside_it
+
+
+async def test_control_a_park_under_the_turn_starts_lock_is_seen(start_pass, tmp_path, monkeypatch):
+    from kazma_core.agent import task_liveness
+
+    def under_the_lock(thread_id, act):
+        with task_liveness._lock, contextlib.suppress(sqlite3.OperationalError):  # the store stays busy
+            return act(lambda: True)
+
+    monkeypatch.setattr(task_liveness, "unless_driven", under_the_lock)
+    monkeypatch.setattr(tl, "apply_sqlite_pragmas", functools.partial(apply_sqlite_pragmas, busy_timeout=200))
+    assert not await _a_turn_starts_beside_the_waiting_pass(start_pass, tmp_path, monkeypatch, there_within=None)
 
 
 async def test_the_legacy_pass_leaves_a_turn_that_started_while_it_read(plan, monkeypatch):
