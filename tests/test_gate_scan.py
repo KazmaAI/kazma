@@ -363,6 +363,8 @@ def test_the_marks_read_here_are_the_ones_pytest_gives(tmp_path):
     assert {test.replace("[...]", "[2]") for test in found} == slow
     assert {"test_quick", "test_cases", "TestSome::test_d"} <= tests - found
     assert gate_scan.marked("pytestmark = pytest.mark.slow\n" + MARKED, "slow")[1] >= {"*", "test_quick", "TestSome::test_d"}
+    assert gate_scan.marked("from pytest import mark as m\n@m.slow\ndef test_x(): pass\n", "slow")[1] == {"test_x"}
+    assert gate_scan.marked("from x import mark as m\n@m.slow\ndef test_x(): pass\n", "slow")[1] == set()
     # A mark some systems get says nothing of every system; one beside a condition does.
     for given, certain in (("MARK if os.name == 'nt' else []", False), ("[] if os.name == 'nt' else [MARK]", False),
                            ("[MARK, pytest.mark.skipif(1 if A else 2, reason='x')]", True)):

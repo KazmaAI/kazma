@@ -1233,6 +1233,13 @@ def workflow_tests() -> dict[str, set[str]]:
     """
     import ci_shards
 
+    jobs = {job: {file_of(entry) for entry in entries} for job, entries in _named_in_ci().items()}
+    jobs["playwright-smoke"] = set(ci_shards.browser_files())
+    return jobs
+
+
+def _named_in_ci() -> dict[str, set[str]]:
+    """What the steps of each job of ci.yml name: test files, and single tests by their pytest ids."""
     jobs: dict[str, set[str]] = {}
     job = ""
     for line in (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8").splitlines():
@@ -1241,9 +1248,21 @@ def workflow_tests() -> dict[str, set[str]]:
             job = header[1]
             jobs[job] = set()
         elif job:
-            jobs[job].update(re.findall(r"\btests/(?:e2e/)?test_\w+\.py\b", line.partition("#")[0]))
-    jobs["playwright-smoke"] = set(ci_shards.browser_files())
+            jobs[job].update(re.findall(r"\btests/(?:e2e/)?test_\w+\.py\b(?:(?:::\w+)+(?:\[[^\]\"'\s]*\])?)?", line.partition("#")[0]))
     return jobs
+
+
+def workflow_nodes() -> dict[str, dict[str, set[str]]]:
+    """For each job of ci.yml, the files of which it runs only the tests it names, and those."""
+    if not (REPO / ".github/workflows/ci.yml").is_file():
+        return {}
+    nodes: dict[str, dict[str, set[str]]] = {}
+    for job, entries in _named_in_ci().items():
+        for entry in sorted(entries):
+            name, _, test = entry.partition("::")
+            if test and name not in entries:
+                nodes.setdefault(job, {}).setdefault(name, set()).add(test)
+    return nodes
 
 
 def specialists(changed: list[str], near: list[str], inputs: dict[str, set[str]]) -> dict[str, bool]:
@@ -1741,14 +1760,14 @@ def jobs_marked(name: str, selection: dict) -> list[str]:
     return [job for job in (database_jobs(name) if (REPO / name).is_file() else ()) if selection["jobs"].get(job)]
 
 
-def jobs_beside_tests(name: str, selection: dict, inputs: dict[str, set[str]]) -> list[str]:
-    return [*jobs_naming(name, selection, inputs), *jobs_marked(name, selection)]
-
-
 def runs_nowhere(test: str, skipped: set[str]) -> bool:
     """Whether *test* (its id in the file) or its class is among those the file's text skips on every system."""
     parts = test.partition("[")[0].split("::")
     return "*" in skipped or any("::".join(parts[:n]) in skipped for n in range(1, len(parts) + 1))
+
+
+#: Why no CI job runs a test (``in_no_job``).
+SLOW, SKIPPED = "slow", "always skipped"
 
 
 def text_cannot_say(name: str) -> bool:
@@ -1758,30 +1777,38 @@ def text_cannot_say(name: str) -> bool:
     return bool(slow) and any("[" in test for mark in ("slow", *database_jobs(name)) for test in gate_scan.marked(source, mark)[1])
 
 
-def slow_tests(name: str, selection: dict, inputs: dict[str, set[str]],
-               asked: tuple[set[str], set[str]] | None = None) -> tuple[list[str], bool, list[str]]:
-    """The tests of a unit file that no CI job runs, whether Tests runs none of the file, and the jobs that do run its slow ones.
+def who_runs(name: str, selection: dict, inputs: dict[str, set[str]], nodes: dict[str, dict[str, set[str]]],
+             asked: tuple[set[str], set[str]] | None = None) -> tuple[dict[str, list[str]], set[str]]:
+    """The CI jobs that run each test of a unit file, and those of its tests that
+    skip on every system, which no job runs whatever other marks they have.
+    Nothing for a file without a slow test or one of those: Tests runs all of it,
+    and any other job what it takes.
 
     *asked* is pytest's own answer (:func:`collected_by_tests`): of every changed
     file, and of one with a mark on some cases of a test, which its text does not
     settle (:func:`text_cannot_say`). Of any other file the text is a cheap hint,
-    and a mark it does not show is missed. A database job takes the tests of its
-    marker, and a job of ci.yml the files it names, slow or not."""
+    and a mark it does not show is missed. Tests leaves out the slow ones; a
+    database job takes the tests of its marker, slow or not; a job of ci.yml the
+    files it names, or of a file the tests it names."""
     source = (REPO / name).read_text(encoding="utf-8", errors="replace") if (REPO / name).is_file() else ""
     tests, slow = asked or (gate_scan.marked(source, "slow") if ".slow" in source else (set(), set()))
-    if not slow:
-        return [], False, []
-    every = slow = (tests or slow) if "*" in slow else slow
-    named = jobs_naming(name, selection, inputs)
-    if named:
-        return [], tests <= every, named
-    jobs = jobs_marked(name, selection)
-    for job in jobs:
+    if "*" in slow:
+        slow = tests or slow
+    every = tests | slow
+    # Of the text, for this system does not decide it: a condition that holds here may not hold in the job.
+    skipped = gate_scan.marked(source, "skip")[1] if every and ".skip" in source else set()
+    dead = {test for test in every if runs_nowhere(test, skipped)}
+    if not slow and not dead:
+        return {}, dead
+    takes = {"Tests": every - slow}
+    for job in jobs_naming(name, selection, inputs):
+        named = nodes.get(job, {}).get(name)
+        takes[job] = every if named is None else {
+            test for test in every if any(test == node or test.startswith((f"{node}[", f"{node}::")) for node in named)}
+    for job in jobs_marked(name, selection):
         ran = ask_pytest([name], job)[0][name] if asked else gate_scan.marked(source, job)[1]
-        slow = set() if "*" in ran else slow - ran
-    # A test all of whose cases are left out is named once.
-    part = {test.partition("[")[0] for test in tests - slow}
-    return sorted({test if (base := test.partition("[")[0]) in part else base for test in slow}), tests <= every, jobs
+        takes[job] = every if "*" in ran else every & ran
+    return {test: [job for job, taken in takes.items() if test in taken and test not in dead] for test in every}, dead
 
 
 def unchecked(part: Part, report: dict, *, as_tests: bool) -> tuple[dict[str, str], list[str]]:
@@ -1789,9 +1816,10 @@ def unchecked(part: Part, report: dict, *, as_tests: bool) -> tuple[dict[str, st
     run answers for, with why, and the lines that say the rest.
 
     The plan says which job runs a test, the run what ran here. Where the plan
-    has said that no job does, or that none is known to, its line stands and
-    blocks nothing. A test that ran nothing here may need another system, which
-    the job that runs it has. With *as_tests* the run was the Tests job's own
+    has said that all of a file is slow, or that no job is known to run it, its
+    line stands and blocks nothing; where it has said that of some of its tests,
+    its line stands beside what is said of the rest. A test that ran nothing
+    here may need another system, which the job that runs it has. With *as_tests* the run was the Tests job's own
     copy, and stands for it."""
     failed: dict[str, str] = {}
     said = []
@@ -1803,16 +1831,21 @@ def unchecked(part: Part, report: dict, *, as_tests: bool) -> tuple[dict[str, st
         if became is None:
             continue
         what = f"{name} ran nothing ({became})"
-        if by["file"] in report["unknown_tests"] or report["in_no_job"].get(by["file"], {}).get("whole"):
+        unrun_here = report["in_no_job"].get(by["file"])
+        if by["file"] in report["unknown_tests"] or unrun_here and unrun_here["whole"] and unrun_here["why"] == SLOW:
             said.append(told[by["file"]])
-        elif any(job != "Tests" for job in by["jobs"]):
-            said.append(f"not checked: {what} here; CI runs it in {' + '.join(by['jobs'])}")
-        elif not by["jobs"]:
+            continue
+        if not by["jobs"]:
             failed[name] = f"{what}, and no CI job runs it"
+            continue
+        said += [told[by["file"]]] if unrun_here else []
+        rest = "the rest of it" if unrun_here else "it"
+        if any(job != "Tests" for job in by["jobs"]):
+            said.append(f"not checked: {what} here; CI runs {rest} in {' + '.join(by['jobs'])}")
         elif as_tests:
-            failed[name] = f"{what} in the container, which is as the Tests job is, and no other CI job runs it"
+            failed[name] = f"{what} in the container, which is as the Tests job is, and no other CI job runs {rest}"
         else:
-            said.append(f"not checked: {what} here; only the pull request's Tests job can show that it passes")
+            said.append(f"not checked: {what} here; only the pull request's Tests job can show that {rest} passes")
     return failed, said
 
 
@@ -1899,31 +1932,32 @@ def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
     asked, unknown = collected_by_tests([n for n in sorted(required - missing) if is_test_file(n, fast_test.TEST_DIRS)
                                          and (n in plan["changed"] or text_cannot_say(n))])
     changed_tests.update({name: f"unknown: {why}" for name, why in unknown.items() if name in changed_tests})
+    nodes = workflow_nodes()
+    credited: dict[str, list[str]] = {}  # the jobs that run something of each file
     for name in sorted(required - missing - unknown.keys()):
-        left, all_slow, jobs = slow_tests(name, selection, inputs, asked.get(name))
-        ran_by = [*(() if all_slow else ("Tests",)), *jobs]
-        if all_slow:
+        runs, dead = who_runs(name, selection, inputs, nodes, asked.get(name))
+        credited[name] = [job for job in dict.fromkeys(("Tests", *jobs_naming(name, selection, inputs), *jobs_marked(name, selection)))
+                          if not runs or any(job in jobs for jobs in runs.values())]
+        if "Tests" not in credited[name]:
             idle.add(name)
+        left = {test for test, jobs in runs.items() if not jobs}
         if left:
-            in_no_job[name] = {"why": "slow", "whole": not ran_by, "tests": left}
-        if name in changed_tests and (left or all_slow):
-            said = "runs in no CI job: slow" + (f": {', '.join(left)}" if ran_by else "")
-            changed_tests[name] = "; ".join([*([" + ".join(ran_by)] if ran_by else []), *([said] if left else [])])
+            # A test all of whose cases are left out is named once.
+            part = {test.partition("[")[0] for test in runs.keys() - left}
+            in_no_job[name] = {"why": SLOW if not left & dead else SKIPPED if left <= dead else f"{SLOW} or {SKIPPED}",
+                               "whole": not credited[name],
+                               "tests": sorted({test if (base := test.partition("[")[0]) in part else base for test in left})}
+        if name in changed_tests and (left or name in idle):
+            said = [f"runs in no CI job: {in_no_job[name]['why']}" + (f": {', '.join(in_no_job[name]['tests'])}" if credited[name] else "")
+                    ] if left else []
+            changed_tests[name] = "; ".join([*([" + ".join(credited[name])] if credited[name] else []), *said])
     # Who runs each changed unit test: what a run that skipped all of it is judged by (unchecked).
     run_by: dict[str, dict] = {}
     for name in changed_tests:
         file = "tests/test_js_suites.py" if name.endswith(".js") else name
-        if file not in required:
-            continue
-        written, skipped = gate_scan.marked((REPO / file).read_text(encoding="utf-8", errors="replace"), "skip") if (
-            REPO / file).is_file() else (set(), set())
-        tests, slow = asked.get(file) or (written, set())
-        jobs = jobs_beside_tests(file, selection, inputs)
-        # A mark this system does not decide, so of the text: the test runs nowhere.
-        if file not in idle and file not in unknown and tests and all(test in slow or runs_nowhere(test, skipped) for test in tests):
-            idle.add(file)
-            changed_tests[name] = " + ".join(jobs) or f"runs in no CI job: every test is skipped{' or slow' if slow else ''}"
-        run_by[name] = {"file": file, "jobs": [*(() if file in idle or file in unknown else ("Tests",)), *jobs]}
+        if file in required:
+            run_by[name] = {"file": file, "jobs": credited[file] if file in credited else [
+                *jobs_naming(file, selection, inputs), *jobs_marked(file, selection)]}
     return {"changed_tests": changed_tests, "local_units": local, "ci_only": sorted(required - whole_files(local) - idle),
             "in_no_job": in_no_job, "unknown_tests": unknown, "run_by": run_by,
             "ci_browser": sorted(browsers), "ci_lifecycle": sorted(lifecycle),

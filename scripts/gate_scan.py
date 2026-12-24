@@ -225,12 +225,15 @@ def _is_test_class(node: ast.ClassDef) -> bool:
 def _carrying(tree: ast.Module, mark: str) -> tuple[set[str], set[str]]:
     """The ids of a module's tests, and of those pytest gives *mark*: ``*`` for
     ``pytestmark``, ``test_x[...]`` where cases of a parametrize list have it.
-    A hint: a mark given by a hook or under another name is not seen."""
+    A hint: a mark given by a hook is not seen."""
     other: set[str] = set()
+    # ``from pytest import mark as m``.
+    marks = {"mark"} | {a.asname for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == "pytest"
+                        for a in n.names if a.name == "mark" and a.asname}
 
     def is_mark(n: ast.AST) -> bool:
         return (isinstance(n, ast.Name) and n.id in other) or (
-            isinstance(n, ast.Attribute) and n.attr == mark and "mark" in (getattr(n.value, "attr", ""), getattr(n.value, "id", "")))
+            isinstance(n, ast.Attribute) and n.attr == mark and (getattr(n.value, "attr", "") == "mark" or getattr(n.value, "id", "") in marks))
 
     def says(nodes: Iterable[ast.AST]) -> bool:
         return any(is_mark(n) for node in nodes for n in _walk(node))
