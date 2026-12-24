@@ -1645,6 +1645,80 @@ def test_no_end_of_a_process_loses_a_failure_or_counts_it_twice(tmp_path, monkey
     assert re.search(rf"TOTALS in \d+s: {re.escape(totals)}", out), out
 
 
+@pytest.mark.parametrize("last", ["skipped", "over its limit"])
+def test_a_test_that_failed_in_its_setup_is_not_counted_as_a_failed_call_too(last) -> None:
+    """Its call never ran. The later run that settled nothing counted it as
+    failed as well: 1 error, 1 failed, for one test."""
+    runner, files = _runner(), _fake_files(1)
+    test = f"{runner.name_of(files[0])}::test_x"
+    runs: list[int] = []
+
+    def chunk(idx, part, timeout):
+        runs.append(1)
+        if len(runs) == 1:
+            r = _stand_in(runner, idx, part, code=-11, done=[], running=test)
+            r["results"].has_failed(test, "error", "E   in setup", "setup")
+            r["failed"] = [test]
+            return r
+        if last == "over its limit":
+            return _stand_in(runner, idx, part, code=1, done=[], running=test, ran=121)
+        r = _stand_in(runner, idx, part)
+        r["results"].outcomes.clear()
+        r["results"].calls.clear()
+        r["results"].counted_as.clear()
+        _skips(r["results"], test)
+        r["counts"] = {"skipped": 1}
+        return r
+
+    runner.run_chunk = chunk
+    suite = runner.Suite(1, None, None)
+    suite.carry_out([[files]])
+    verdict = "unresolved" if last == "skipped" else "failed again alone"
+    assert len(runs) == 2 and verdict in {item["reason"] for item in suite.recoveries}
+    assert suite.totals() == {"error": 1} and set(suite.failed) == {test}
+
+
+_PASSES_THEN_TEARDOWN_FAILS = "@pytest.fixture\ndef after():\n    yield\n    assert False, 'in teardown'\ndef test_two(after): pass\n"
+
+
+@pytest.mark.parametrize(("retry", "beside"), [
+    ("def test_two(): pytest.skip('no')\ndef test_z(): pass\n", "def test_z(): pass\n"),
+    ("def test_two(): pass\ndef test_z(): pass\n", "def test_z(): pass\n"),
+    ("@pytest.mark.xfail(run=False)\ndef test_two(): pass\ndef test_z(): pass\n", "def test_z(): pass\n"),
+    # Nobody can run the file: what counts of it is the test that had failed, and the one nobody saw to pass.
+    ("os._exit(139)\n", "def test_z(): assert False\n"),
+], ids=["skips", "passes", "never-called", "poison"])
+def test_a_call_that_passed_before_its_teardown_failed_is_counted_as_pytest_counts_it(tmp_path, monkeypatch, capsys, retry, beside) -> None:
+    """The process died in a later test. The retry said something else of the
+    test, and its passed call was dropped: 1 error, where pytest says 1 passed, 1 error."""
+    import textwrap
+
+    runner = _runner()
+    dies = _PASSES_THEN_TEARDOWN_FAILS + "def test_z(): os._exit(137)\n"
+    monkeypatch.setitem(_STREAM_FILES, "test_story", "if _ran('opened') == 1:\n" + textwrap.indent(dies, "    ")
+                        + "else:\n" + textwrap.indent(retry, "    "))
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_story"])
+    code, out = runner.main(), capsys.readouterr().out
+    # The same story told by one pytest that lives to its end.
+    whole = tmp_path / "suite" / "test_whole.py"
+    whole.write_text(_STREAM_HEAD + _PASSES_THEN_TEARDOWN_FAILS + beside, encoding="utf-8")
+    tally = runner.run_chunk(0, [whole], None)["counts"]
+    assert tally["error"] == 1 and tally["passed"] == (1 if "False" in beside else 2)
+    assert code == 1 and "s: " + ", ".join(f"{n} {kind}" for kind, n in sorted(tally.items())) + "; NOT CLEAN" in out, out
+
+
+def test_what_a_retry_finds_in_a_teardown_that_was_cut_off_takes_the_place_of_not_known(tmp_path, monkeypatch, capsys) -> None:
+    runner = _runner()
+    monkeypatch.setitem(_STREAM_FILES, "test_story", _TWO_RUNS + (
+        "@pytest.fixture\ndef after():\n    yield\n    if FIRST:\n        os._exit(137)\n    assert False, 'in teardown'\n"
+        "def test_two(after): pass\n"))
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_story"])
+    code, out = runner.main(), capsys.readouterr().out
+    assert code == 1 and "s: 1 error, 1 passed; NOT CLEAN" in out, out
+    row = _recoveries(tmp_path)[0]
+    assert (row["reason"], row["retry"]) == ("unresolved", "failed again alone")
+
+
 def test_a_failure_whose_teardown_hangs_is_counted_once(tmp_path, monkeypatch, capsys) -> None:
     """pytest-timeout stops its clock at a failure, so only the process's
     budget ends such a teardown. Alone the test passes, and its teardown, with

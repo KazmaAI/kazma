@@ -1268,7 +1268,8 @@ class Suite:
         #: with every failure an earlier one saw (:meth:`_with_failures`).
         self.settled: dict[Path, collections.Counter] = {}
         #: Per file and test that failed in any process: how often in which
-        #: phase, and what else it counted as each time.
+        #: phase, and what else it counted as. No phase: it counts as failed
+        #: though no process told of a failure (:meth:`_failed_as`).
         self._failures: dict[Path, dict[str, tuple[collections.Counter, collections.Counter]]] = {}
         #: The files a call of which passed, as the last process settled them;
         #: and those a call of which failed in any process.
@@ -1389,16 +1390,25 @@ class Suite:
             self.failure_logs.append(r["log"])
 
     def _failed_as(self, file: Path, test: str, results: fast_test_results.Results | None = None) -> None:
-        """*test* failed as *results* say, or as one failed call: each phase
-        that failed in any process stays failed (``|`` keeps the most), and
-        what else it counted as stays only when every one of them said it."""
-        phases = results.failed_in[test] if results else collections.Counter({("failed", "call"): 1})
-        others = collections.Counter(results.counted_as[test] if results else {})
+        """*test* failed as *results* say. Each phase that failed in any
+        process stays failed (``|`` keeps the most). Its passed call stays
+        beside a teardown that failed, as pytest counts the two, until a
+        process sees its setup or its call fail. Without *results* nobody told
+        of a failure (it is unresolved, or was over its limit): it counts as
+        one failed test, unless a process did tell, before or after."""
+        known = self._failures.setdefault(file, {})
+        before = known.setdefault(test, (collections.Counter(), collections.Counter()))
+        if not results:
+            return
+        phases = results.failed_in[test]
+        others = collections.Counter(results.counted_as[test])
         for (outcome, _), number in phases.items():
             others[outcome] -= number
-        known = self._failures.setdefault(file, {})
-        if test in known:
-            phases, others = known[test][0] | phases, known[test][1] & others
+        others = +others
+        if before[0]:
+            phases = before[0] | phases
+            others = (max(before[1], others, key=lambda seen: seen["passed"])
+                      if {when for _, when in phases} == {"teardown"} else before[1] & others)
         known[test] = phases, others
 
     def _left_open(self, r: dict, death: dict) -> None:
@@ -1428,17 +1438,18 @@ class Suite:
     def _with_failures(self, file: Path, counts: collections.Counter, results: fast_test_results.Results | None = None,
                        counted: Iterable[str] = ()) -> collections.Counter:
         """*counts* of *file*, from *results*, with what failed in any process,
-        phase by phase, as one run that saw all of them would say it. A test
-        that passes on its retry is one failed test, not a passed one. The
-        failures *counted* are in *counts* already."""
+        phase by phase, as one run that saw all of them would say it. What a
+        retry makes of such a test is not counted: one that passes there is one
+        failed test, not a passed one, and one that is skipped there loses
+        nothing. The failures *counted* are in *counts* already."""
         counts = collections.Counter(counts)
         for test, (phases, others) in self._failures.get(file, {}).items():
             if test in counted:
                 continue
-            now = results.counted_as.get(test, collections.Counter()) if results else collections.Counter()
-            counts.subtract(now)
-            counts.update(others & now)
-            for (outcome, _), number in phases.items():
+            if results:
+                counts.subtract(results.counted_as.get(test, {}))
+            counts.update(others)
+            for (outcome, _), number in (phases or {("failed", None): 1}).items():
                 counts[outcome] += number
         return counts
 

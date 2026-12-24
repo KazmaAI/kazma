@@ -13,7 +13,10 @@
   lost and the run was green. A teardown that had found nothing looks the same
   and is red too. The test still runs again, and the report says how it came out.
 - The totals keep each phase that failed in any attempt. A test whose call
-  failed first and whose teardown failed on the retry counts as both.
+  failed first and whose teardown failed on the retry counts as both. One whose
+  call passed and whose teardown failed is 1 passed and 1 error, as pytest says,
+  whatever the retry makes of it. One that failed in its setup is 1 error, with
+  no failed call beside it.
 - Every attempt stays in `test-recoveries.json`. A crash, its repeat alone and
   the run that settled it were one entry before.
 - Two crashes in two tests of one file are each answered. One was judged for both.
