@@ -1017,6 +1017,15 @@ def test_every_path_rule_names_tests_that_exist():
 
 # ── the push ─────────────────────────────────────────────────────────────
 
+_FAILED_FOLDER = prepush.failed_folder
+
+
+@pytest.fixture(autouse=True)
+def failed_parts_apart(tmp_path, monkeypatch):
+    """No test here leaves a failed part in the clone it runs in."""
+    monkeypatch.setattr(prepush, "failed_folder", lambda: tmp_path / "failed parts")
+
+
 @pytest.fixture
 def pushed(tmp_path, monkeypatch):
     """A clone whose ``feature`` is one commit past its ``origin/main``, and a
@@ -1025,6 +1034,7 @@ def pushed(tmp_path, monkeypatch):
     repo = _repo(tmp_path)
     monkeypatch.setattr(prepush, "REPO", repo)
     monkeypatch.setattr(prepush, "LOG_DIR", repo / ".pytest-tmp" / "prepush")
+    monkeypatch.setattr(prepush, "failed_folder", _FAILED_FOLDER)
 
     def git(*args, cwd=repo):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *args], cwd=cwd, check=True,
@@ -1224,6 +1234,189 @@ def test_a_report_of_another_worktree_of_the_clone_counts(pushed, tmp_path):
     report(folder=other / ".pytest-tmp" / "prepush")
     assert _pushing(push) == 0
     assert prepush.verify_report("origin/main") == 1  # that is this checkout's own
+
+
+@pytest.fixture
+def in_two_worktrees(pushed, tmp_path, monkeypatch):
+    """The clone's checkout and another at the same commit, and a way to run a part in either."""
+    git, repo, report = pushed
+    other = tmp_path / "other"
+    git("worktree", "add", "-q", "--detach", str(other), "HEAD")
+
+    def stand(tree):
+        monkeypatch.setattr(prepush, "REPO", tree)
+        monkeypatch.setattr(prepush, "LOG_DIR", tree / ".pytest-tmp" / "prepush")
+        prepush.LOG_DIR.mkdir(parents=True, exist_ok=True)
+
+    def run(tree, name, passed, scope=("tests/e2e/test_a.py",)):
+        stand(tree)
+        part = prepush.Part(name)
+        if not name.startswith("quick-"):
+            prepush.start_check(part, scope if scope is None else list(scope))
+        if passed is not None:  # None: killed on the way
+            prepush.finish_check(part, passed=passed)
+        stand(repo)
+
+    return other, run, stand
+
+
+@pytest.mark.parametrize(("name", "ended"), [("browser", False), ("linux", False), ("tests", False), ("browser", None)],
+                         ids=["browser failed", "linux failed", "tests failed", "browser killed"])
+def test_a_failed_part_in_one_worktree_is_not_passed_by_anothers_report(pushed, in_two_worktrees, capsys, name, ended):
+    git, repo, report = pushed
+    other, run, _stand = in_two_worktrees
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    report()
+    assert _pushing(push) == 0
+    run(other, name, ended)
+    capsys.readouterr()
+    assert _pushing(push) == prepush.verify_report("origin/main") == 1
+    said = capsys.readouterr().out
+    assert said.count(f"{name} failed or was interrupted") == 2 and other.as_posix() in said, said
+    # Another commit, here or there, is no business of that failure.
+    (repo / "kept.py").write_text("x = 11\n")
+    git("commit", "-qam", "unrelated")
+    report()
+    assert _pushing((git("rev-parse", "HEAD"), "refs/heads/unrelated")) == prepush.verify_report("origin/main") == 0
+    git("checkout", "-q", push[0])
+    report()
+    assert _pushing(push) == 1
+    # Another part, or less of this one, does not answer it. The same does.
+    run(other, "ruff", True, [])
+    run(repo, name, True, [])
+    assert _pushing(push) == 1
+    run(other, name, True)
+    assert _pushing(push) == prepush.verify_report("origin/main") == 0
+
+
+def test_a_failure_stays_with_its_commit_when_its_worktree_goes_on_or_goes_away(pushed, in_two_worktrees):
+    git, repo, report = pushed
+    other, run, stand = in_two_worktrees
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    report()
+    run(other, "browser", False)
+    # It commits a repair and passes there: that says nothing about the commit before.
+    (other / "kept.py").write_text("x = 12\n")
+    git("commit", "-qam", "repair", cwd=other)
+    run(other, "browser", True)
+    stand(other)
+    report()
+    stand(repo)
+    assert _pushing((git("rev-parse", "HEAD", cwd=other), "refs/heads/repaired")) == 0
+    assert _pushing(push) == 1
+    git("worktree", "remove", "--force", str(other))
+    assert _pushing(push) == 1
+    # Any worktree at that commit can answer it.
+    run(repo, "browser", True)
+    assert _pushing(push) == 0
+
+
+def test_a_failure_is_of_the_files_tested_not_of_the_commit_they_were_edited_from(pushed, in_two_worktrees):
+    git, repo, report = pushed
+    other, run, _stand = in_two_worktrees
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    report()
+    (other / "kept.py").write_text("x = broken\n")
+    run(other, "browser", False)
+    run(other, "quick-tests", False)
+    assert _pushing(push) == 0  # an edit on top of it failed, there
+    # Committed as they failed, those files are what failed; the same files under another message too.
+    git("commit", "-qam", "broken", cwd=other)
+    for words in ("broken", "in other words"):
+        git("commit", "-q", "--amend", "-m", words, cwd=other)
+        git("checkout", "-q", git("rev-parse", "HEAD", cwd=other))
+        report()
+        assert _pushing((git("rev-parse", "HEAD"), "refs/heads/broken")) == 1
+    # A pass on edited files clears nothing of the commit's.
+    git("checkout", "-q", push[0])
+    run(repo, "browser", False)
+    report()
+    (repo / "kept.py").write_text("x = 13\n")
+    run(repo, "browser", True)
+    assert _pushing(push) == 1
+
+
+def test_a_quick_failure_at_a_commit_ends_every_worktrees_pass_until_that_part_passes(pushed, in_two_worktrees):
+    git, _repo_, report = pushed
+    other, run, _stand = in_two_worktrees
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    report()
+    run(other, "quick-tests", False)
+    assert _pushing(push) == 1
+    run(other, "tests", True)
+    assert _pushing(push) == 0
+
+
+def test_a_run_that_fails_after_another_passed_is_a_failure_again(pushed, in_two_worktrees):
+    git, repo, report = pushed
+    other, run, stand = in_two_worktrees
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    report()
+    run(other, "browser", None)  # still running there
+    run(repo, "browser", True)
+    assert _pushing(push) == 0
+    stand(other)
+    prepush.finish_check(prepush.Part("browser"), passed=False)
+    stand(repo)
+    assert _pushing(push) == 1
+
+
+def test_a_handoff_repeats_what_failed_on_its_commit_in_another_worktree(pushed, in_two_worktrees, monkeypatch):
+    import ci_shards
+
+    git, repo, _report = pushed
+    other, run, _stand = in_two_worktrees
+    monkeypatch.setattr(ci_shards, "unit_files", lambda: ["tests/test_a.py", "tests/test_b.py"])
+    run(other, "tests", False, ["tests/test_a.py"])
+    assert prepush.previous_failures() == {"tests/test_a.py"}
+    assert prepush.previous_failures(scope=False) == set()
+    (repo / "kept.py").write_text("x = 14\n")
+    assert prepush.previous_failures() == set()
+
+
+@pytest.mark.parametrize("text", ["[]", "null", "{", '{"scope": []}'])
+def test_a_mark_that_names_no_commit_is_of_the_commit_its_checkout_stands_on(pushed, in_two_worktrees, text):
+    """What an older handoff left, or half a file: enough to refuse that commit, and no other."""
+    git, repo, report = pushed
+    other, _run, _stand = in_two_worktrees
+    mark = other / ".pytest-tmp" / "prepush" / "linux.pending.json"
+    mark.parent.mkdir(parents=True)
+    mark.write_text(text)
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    report()
+    assert _pushing(push) == prepush.verify_report("origin/main") == 1
+    git("commit", "-q", "--allow-empty", "-m", "elsewhere", cwd=other)
+    assert _pushing(push) == prepush.verify_report("origin/main") == 0
+
+
+def test_a_record_nobody_can_read_still_refuses_and_a_worktree_that_vanished_blocks_nothing(pushed, in_two_worktrees):
+    import shutil
+
+    git, repo, report = pushed
+    other, run, _stand = in_two_worktrees
+    push = (git("rev-parse", "HEAD"), "refs/heads/feature")
+    run(other, "browser", False)
+    report()
+    (record,) = prepush.failed_folder().iterdir()
+    record.write_text("{")
+    assert _pushing(push) == 1
+    run(repo, "browser", True)
+    assert _pushing(push) == 0 and not list(prepush.failed_folder().iterdir())
+    shutil.rmtree(other)
+    assert str(other.as_posix()) in git("worktree", "list", "--porcelain")
+    assert _pushing(push) == 0
+
+
+def test_failed_parts_are_not_kept_for_ever(pushed, in_two_worktrees):
+    git, repo, _report = pushed
+    other, run, _stand = in_two_worktrees
+    run(other, "browser", False)
+    (old,) = prepush.failed_folder().iterdir()
+    os.utime(old, (0, 0))
+    (repo / "kept.py").write_text("x = 15\n")
+    run(repo, "browser", False)
+    (left,) = prepush.failed_folder().iterdir()
+    assert left != old
 
 
 def test_git_runs_the_installed_hook_for_every_ref_from_any_worktree(pushed, tmp_path, monkeypatch):
