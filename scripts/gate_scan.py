@@ -213,7 +213,15 @@ def _carrying(tree: ast.Module, mark: str) -> tuple[set[str], set[str]]:
         return any(is_mark(n) for node in nodes for n in _walk(node))
 
     def given(body: list[ast.stmt]) -> bool:
-        return says(n for n in body if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and "pytestmark" in _targets(n))
+        for n in body:
+            if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and "pytestmark" in _targets(n):
+                under = _walk(n)
+                # ``MARK if ... else []``: some systems have it, and that is not every one.
+                maybe = {id(part) for each in under if isinstance(each, ast.IfExp)
+                         for branch in (each.body, each.orelse) for part in _walk(branch)}
+                if any(is_mark(part) and id(part) not in maybe for part in under):
+                    return True
+        return False
 
     # ``slow = pytest.mark.slow``, used as ``@slow``.
     other |= {name for n in tree.body if isinstance(n, ast.Assign) and is_mark(n.value) for name in _targets(n)}

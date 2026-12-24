@@ -330,6 +330,11 @@ def test_the_marks_read_here_are_the_ones_pytest_gives(tmp_path):
     assert {test.replace("[...]", "[2]") for test in found} == slow
     assert {"test_quick", "test_cases", "TestSome::test_d"} <= tests - found
     assert gate_scan.marked("pytestmark = pytest.mark.slow\n" + MARKED, "slow")[1] >= {"*", "test_quick", "TestSome::test_d"}
+    # A mark some systems get says nothing of every system; one beside a condition does.
+    for given, certain in (("MARK if os.name == 'nt' else []", False), ("[] if os.name == 'nt' else [MARK]", False),
+                           ("[MARK, pytest.mark.skipif(1 if A else 2, reason='x')]", True)):
+        text = f"pytestmark = {given.replace('MARK', 'pytest.mark.slow')}\ndef test_x(): pass\n"
+        assert gate_scan.marked(text, "slow")[1] == ({"*", "test_x"} if certain else set()), given
     assert gate_scan.marked("def test_x(:", "slow") == (set(), set())
     # Every test of a unittest class slow is a file wholly slow; a class that inherits tests is not known to be.
     late = "import pytest\nclass Old({}):\n    @pytest.mark.slow\n    def test_e(self): pass\n"
