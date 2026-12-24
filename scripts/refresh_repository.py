@@ -15,11 +15,13 @@ import tempfile
 from tempfile import TemporaryDirectory
 
 if __package__:
+    from . import ci_delivery
     from . import ci_shards
     from . import generate_metrics as metrics
     from . import light_version_bump as release
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import ci_delivery
     import ci_shards
     import generate_metrics as metrics
     import light_version_bump as release
@@ -315,24 +317,28 @@ def verify_with_grace(fresh: Path, grace_days: float) -> None:
               f"Run {COMMAND} on a branch from main within {grace_days:g} days.")
 
 
-#: The events whose CI run is the whole suite (``ci_shards.event_plan``).
-_FULL_RUNS = ("merge_group", "push", "schedule")
-
-
 def newest_full_run() -> int:
-    """The newest green CI run that ran every test file."""
+    """The newest green CI run that holds what every shard measured.
+
+    Its artifacts say so, not its event: a push the merge queue had already
+    tested is green and ran no shard. A pull request's run is passed over: it
+    may hold every shard's artifact and only the files it selected."""
     listed = subprocess.check_output(
         ["gh", "run", "list", "--workflow", "ci.yml", "--status", "success", "--limit", "50",
          "--json", "databaseId,event"], cwd=ROOT, encoding="utf-8")
     for run in json.loads(listed):
-        if run["event"] in _FULL_RUNS:
+        if run["event"] == "pull_request":
+            continue
+        held = ci_delivery.pages(f"actions/runs/{int(run['databaseId'])}/artifacts", "artifacts")
+        if not ci_shards.durations_missing(row["name"] for row in held if not row["expired"]):
             return int(run["databaseId"])
-    raise ValueError("No green full CI run among the last 50: nothing to take the test durations from")
+    raise ValueError("No green full CI run among the last 50 holds a complete set of test durations")
 
 
 def refresh_durations(run_id: int = 0) -> None:
     """The table CI's shards, processes and budgets are balanced by, from
-    *run_id* or the newest full run (its artifacts are kept 14 days)."""
+    *run_id* or the newest full run (its artifacts are kept 14 days). A run
+    without a complete set is refused and the table stays as it is."""
     run_id = run_id or newest_full_run()
     if ci_shards.update(run_id):
         raise ValueError(f"Could not download the test durations of CI run {run_id}")
@@ -404,7 +410,7 @@ def main(argv: list[str] | None = None) -> int:
             drop_gone_durations()
         else:
             refresh(durations=not args.keep_durations)
-    except (ValueError, KeyError, IndexError, TypeError, OSError, subprocess.CalledProcessError) as exc:
+    except (ValueError, KeyError, IndexError, TypeError, OSError, subprocess.SubprocessError) as exc:
         message = str(exc)
         if args.check_pr and GUIDANCE not in message:
             message += f"\n{GUIDANCE}"

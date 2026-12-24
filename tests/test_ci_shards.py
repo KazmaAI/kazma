@@ -386,25 +386,62 @@ def test_a_slow_package_mirror_is_left_and_a_missing_package_still_fails(tmp_pat
 
 # ── the table ────────────────────────────────────────────────────────────
 
-def test_update_merges_a_runs_measurements(tmp_path, monkeypatch):
+@pytest.fixture
+def a_download(tmp_path, monkeypatch):
+    """The table, and what ``gh run download`` brings: every shard's upload, for a test to spoil."""
+    unit = [f"tests/test_{n}.py" for n in range(24)]
+    e2e = [f"tests/e2e/test_{n}.py" for n in range(16)]
     table = tmp_path / "table.json"
-    table.write_text(json.dumps({"unit": {"tests/test_a.py": 1.0, "tests/test_gone.py": 9.0}, "e2e": {}}))
+    table.write_text(json.dumps({"unit": dict.fromkeys([*unit[:-1], "tests/test_gone.py"], 9.0),
+                                 "e2e": dict.fromkeys(e2e, 9.0), "measured": "CI run 1"}))
     monkeypatch.setattr(ci_shards, "TABLE", table)
-    monkeypatch.setattr(ci_shards, "unit_files", lambda: ["tests/test_a.py", "tests/test_b.py"])
-    monkeypatch.setattr(ci_shards, "e2e_files", lambda: ["tests/e2e/test_c.py"])
+    monkeypatch.setattr(ci_shards, "unit_files", lambda: unit)
+    monkeypatch.setattr(ci_shards, "e2e_files", lambda: e2e)
+    held = {f"test-durations-{kind}-{n + 1}": json.dumps({kind: dict.fromkeys(names, 2.5)})
+            for kind, files in (("unit", unit), ("e2e", e2e))
+            for n, names in enumerate(files[i::ci_shards.MOST_SHARDS[kind]] for i in range(ci_shards.MOST_SHARDS[kind]))}
 
     def download(cmd, cwd):
         folder = Path(cmd[cmd.index("--dir") + 1])
-        for n, body in enumerate(({"unit": {"tests/test_b.py": 2.5}}, {"e2e": {"tests/e2e/test_c.py": 30}})):
-            (folder / f"test-durations-{n}").mkdir()
-            (folder / f"test-durations-{n}" / "test-durations.json").write_text(json.dumps(body))
+        for name, text in held.items():
+            (folder / name).mkdir()
+            (folder / name / "test-durations.json").write_text(text)
         return subprocess.CompletedProcess(cmd, 0)
 
     monkeypatch.setattr(ci_shards.subprocess, "run", download)
+    return table, held
+
+
+def test_update_merges_a_runs_measurements(a_download):
+    table, held = a_download
+    # One file of the table ran no test there: it keeps the seconds it had.
+    held["test-durations-unit-1"] = json.dumps({"unit": {"tests/test_12.py": 0.01}})
     assert ci_shards.update(123) == 0
     data = json.loads(table.read_text(encoding="utf-8"))
-    assert data == {"unit": {"tests/test_a.py": 1.0, "tests/test_b.py": 2.5}, "e2e": {"tests/e2e/test_c.py": 30.0},
-                    "measured": "CI run 123"}
+    assert data == {"unit": {**{f"tests/test_{n}.py": 2.5 for n in range(24)}, "tests/test_0.py": 9.0, "tests/test_12.py": 0.1},
+                    "e2e": {f"tests/e2e/test_{n}.py": 2.5 for n in range(16)}, "measured": "CI run 123"}
+
+
+@pytest.mark.parametrize(("spoil", "says"), [
+    (dict.clear, "test-durations-e2e-1"),  # the queue had tested the commit: no shard ran
+    (lambda held: held.pop("test-durations-unit-7"), "test-durations-unit-7"),  # expired: gh leaves it out and succeeds
+    (lambda held: held.update({"test-durations-unit-13": '{"unit": {"tests/test_1.py": 1}}'}), "test-durations-unit-13"),
+    (lambda held: held.update({"test-durations-unit-7": '{"unit": {}}'}), "test-durations-unit-7"),
+    (lambda held: held.update({"test-durations-unit-7": '{"e2e": {"tests/e2e/test_1.py": 1}}'}), "test-durations-unit-7"),
+    (lambda held: held.update({"test-durations-e2e-2": '{"e2e": {"tests/e2'}), "test-durations-e2e-2"),
+    (lambda held: held.update({"test-durations-e2e-2": '["e2e"]'}), "test-durations-e2e-2"),
+    # A pull request's shards: all there, for the files it selected.
+    (lambda held: held.update({f"test-durations-unit-{n}": '{"unit": {"tests/test_1.py": 1}}' for n in range(1, 13)}),
+     "1 of the 23 unit"),
+])
+def test_a_partial_download_changes_nothing(a_download, capsys, spoil, says):
+    table, held = a_download
+    before = table.read_bytes()
+    spoil(held)
+    assert ci_shards.main(["update", "123"]) == 1
+    said = capsys.readouterr().err
+    assert says in said and "CI run 123" in said and "unchanged" in said
+    assert table.read_bytes() == before
 
 
 def test_durations_are_read_from_a_real_report(tmp_path):
