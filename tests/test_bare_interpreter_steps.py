@@ -233,6 +233,8 @@ def _started(*args: str, code: int = 0, says: str = "", **env: str) -> Callable[
 
 CASES: dict[str, Callable[[Bench, Command], list[str]]] = {
     "scripts/ci_delivery.py gate": _delivery_gate,
+    # Asks GitHub about main: started without its event, it stops before that.
+    "scripts/ci_delivery.py report": _started("report", code=2, says="Cannot establish CI status"),
     "scripts/ci_shards.py plan": _plans,
     "scripts/check_js_syntax.py": _js_check,
     "scripts/refresh_repository.py": _verify_metrics,
