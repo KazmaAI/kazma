@@ -971,13 +971,13 @@ _DOCKER: list[str] = []
 _DOCKER_CLI = None
 
 
-def _kazma_module(name: str, root: Path):
-    """``kazma_core/<name>.py`` under *root*, loaded by path as the guard loads
+def _kazma_module(file: str, root: Path):
+    """``kazma_core/<file>`` under *root*, loaded by path as the guard loads
     it: this script never imports Kazma, and keeps no copy of what it needs of it."""
     import importlib.util
 
-    path = root / "kazma-core" / "kazma_core" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(f"prepush_{name}", path)
+    path = root / "kazma-core" / "kazma_core" / file
+    spec = importlib.util.spec_from_file_location(f"prepush_{path.stem}", path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot load {path}")
     module = importlib.util.module_from_spec(spec)
@@ -990,7 +990,7 @@ def _docker_cli_module():
     """How a docker CLI is found, and what Windows' refusal looks like (the audit's F6/F7, 2026-11-26)."""
     global _DOCKER_CLI
     if _DOCKER_CLI is None:
-        _DOCKER_CLI = _kazma_module("docker_cli", REPO)
+        _DOCKER_CLI = _kazma_module("docker_cli.py", REPO)
     return _DOCKER_CLI
 
 
@@ -999,7 +999,7 @@ def _process_start():
     """How a process's start is read and compared, or None on a Python without
     psutil, which the hook may run on, or beside no ``kazma_core``."""
     try:
-        return _kazma_module("process_start", Path(__file__).resolve().parent.parent)
+        return _kazma_module("process_start.py", Path(__file__).resolve().parent.parent)
     except (ImportError, OSError):
         return None
 
