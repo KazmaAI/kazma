@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -46,13 +47,21 @@ def _client_lines(text: str) -> list[str]:
 
 
 def _reserve_sites(tree: Path) -> list[str]:
+    """Count tracked and new callers in this checkout, including unstaged edits."""
+    listing = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.py"],
+        cwd=tree, stdout=subprocess.PIPE, check=True, timeout=30,
+    ).stdout.decode("utf-8", errors="surrogateescape")
     found = []
-    for path in tree.rglob("*.py"):
-        if any(part in {"tests", ".venv", "node_modules"} for part in path.parts):
+    for name in listing.split("\0"):
+        if not name or {"tests", ".venv", "node_modules"}.intersection(Path(name).parts):
+            continue
+        path = tree / name
+        if not path.is_file():
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         if "reserve_read(" in text or "_reserve_read(" in text:
-            found.append(path.relative_to(tree).as_posix())
+            found.append(name)
     return sorted(found)
 
 
@@ -117,8 +126,20 @@ def test_only_the_x_client_reserves_a_read():
 
 
 def test_negative_control_a_second_reserve_is_found(tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, timeout=30)
     (tmp_path / "extra.py").write_text("def sneak():\n    reserve_read()\n", encoding="utf-8")
     assert _reserve_sites(tmp_path) == ["extra.py"]
+
+
+def test_reserve_sites_distinguishes_checkout_files_from_ignored_copies(tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, timeout=30)
+    (tmp_path / "client.py").write_text("reserve_read()\n", encoding="utf-8")
+    subprocess.run(["git", "add", "client.py"], cwd=tmp_path, check=True, timeout=30)
+    (tmp_path / ".gitignore").write_text("backup/\nclient.py\n", encoding="utf-8")
+    (tmp_path / "backup").mkdir()
+    (tmp_path / "backup/client.py").write_text("reserve_read()\n", encoding="utf-8")
+    (tmp_path / "new caller.py").write_text("reserve_read()\n", encoding="utf-8")
+    assert _reserve_sites(tmp_path) == ["client.py", "new caller.py"]
 
 
 def test_the_probe_does_not_import_httpx():
