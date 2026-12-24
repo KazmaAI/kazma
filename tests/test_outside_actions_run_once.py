@@ -1399,7 +1399,9 @@ async def test_control_a_park_under_the_turn_starts_lock_is_seen(start_pass, tmp
             return act(lambda: True)
 
     monkeypatch.setattr(task_liveness, "unless_driven", under_the_lock)
-    monkeypatch.setattr(tl, "apply_sqlite_pragmas", functools.partial(apply_sqlite_pragmas, busy_timeout=200))
+    # The store's wait outlasts the thirty turns of the loop the helper watches: a pass that
+    # gave up sooner would have ended either way, and the lock would decide nothing here.
+    monkeypatch.setattr(tl, "apply_sqlite_pragmas", functools.partial(apply_sqlite_pragmas, busy_timeout=3000))
     assert not await _a_turn_starts_beside_the_waiting_pass(start_pass, tmp_path, monkeypatch, there_within=None)
 
 
