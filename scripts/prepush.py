@@ -1183,6 +1183,13 @@ def always_run(gates: Iterable[str]) -> set[str]:
     return MANDATORY.union(changelog, gates)
 
 
+def reached_units(scan: dict) -> set[str]:
+    """The unit files a change reaches, trimmed to no budget: those near it, and
+    those with a test that reads a changed file's text, itself or through a helper.
+    One answer for the pull request's plan (the Linux list too) and the coverage plan."""
+    return set(scan["near"]).union(*scan["named"].values())
+
+
 def pr_plan(changed: list[str], *, scan: dict[str, list[str]] | None = None) -> dict:
     """One PR policy for Linux, the local preview and Actions. Never trim to Tier 2 time."""
     import fast_test
@@ -1212,13 +1219,14 @@ def pr_plan(changed: list[str], *, scan: dict[str, list[str]] | None = None) -> 
     lifecycle = {n for n in inputs["unified-turn-lifecycle"] if n.startswith("tests/e2e/")}
     if smoke & lifecycle or (smoke | lifecycle) != set(scan["browser"]):
         raise ValueError("browser inventory differs from ci.yml")
-    units = sorted(always_run(scan["gates"]).union(scan["near"]))
+    reached = reached_units(scan)
+    units = sorted(always_run(scan["gates"]) | reached)
     missing = [n for n in units if not (REPO / n).is_file()]
     if missing:
         raise ValueError(f"Missing selected tests: {missing}")
     plan = {"reason": f"affected units, all browsers: {all_browsers[0]}" if all_browsers else "affected",
             "unit": units, "e2e": None if all_browsers else sorted(smoke.intersection(scan["browser near"])),
-            "jobs": specialists(changed, scan["near"], inputs)}
+            "jobs": specialists(changed, sorted(reached), inputs)}
     # Keep the single environment value below the Linux argument limit.
     return full_plan("selection too large to transmit") if len(json.dumps(plan)) > 90000 else plan
 
@@ -1455,7 +1463,7 @@ def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
     browsers = set(selection["e2e"]) if selection["e2e"] is not None else inputs["playwright-smoke"]
     changed_tests = {}
     missing = set()
-    required = MANDATORY.union(plan["near"], plan["left"], plan["gates"])
+    required = MANDATORY.union(plan["gates"], reached_units({**plan, "near": plan["near"] + plan["left"]}))
     for name in plan["changed"]:
         path = Path(name)
         if not (REPO / name).is_file():
