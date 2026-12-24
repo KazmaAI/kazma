@@ -61,13 +61,14 @@ SCRIPT_REF = re.compile(r'scripts/([A-Za-z0-9_]+\.py)|"scripts"\s*/\s*"([A-Za-z0
 
 #: The registers of AGENTS.md's "Declare what you add" table (tools, stores,
 #: routes, settings, alerts, sweeps, kinds of run, turn notes, chat commands, shipped defaults,
-#: the interface's words,
-#: the Spaces cases).
+#: the interface's words, how a space's table moves, where a queued task's
+#: space comes from, the Spaces cases).
 REGISTERS = _signs(
     *((name, rf"\b{name}\b") for name in (
         "TOOL_TIERS", "TOOL_WRITES", "store_registry", "memory_stores", "KAZMA_PG_TABLES",
         "route_scopes", "settings_restore", "settings_scope", "settings_validation", "alert_catalog",
-        "_MAINTENANCE_SWEEPS", "turn_notes", "config_defaults", "shipped_defaults", "TRANSLATIONS")),
+        "_MAINTENANCE_SWEEPS", "turn_notes", "config_defaults", "shipped_defaults", "TRANSLATIONS",
+        "MOVE_RULES", "TENANT_TASKS", "ROW_NAMED_TASKS", "INSTALL_TASKS")),
     # Not by its name alone: most helpers only ask it whether the second lock is
     # armed, or for a connection, and chose every test that seeds a document.
     ("row_security", r"\brow_security\.(?!(?:py|_?armed|_?arm|begin_space|space_conninfo|_owner_conninfo)\b)\w"

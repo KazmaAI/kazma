@@ -150,6 +150,10 @@ def test_a_helper_whose_name_only_starts_like_a_test_is_none():
     'PAGES = "docs/website-pages.json"\ndef test_x():\n    assert PAGES',
     "def test_x():\n    from kazma_core.agent.command_catalog import COMMANDS\n    assert COMMANDS",
     "from kazma_core.agent import command_catalog\ndef test_x():\n    assert command_catalog.COMMANDS",
+    "from kazma_core.spaces import space_move\ndef test_x():\n    assert ('a.db', 'rows') in space_move.MOVE_RULES",
+    "def test_x():\n    from kazma_core.memory.task_queue import INSTALL_TASKS\n    assert INSTALL_TASKS",
+    "from kazma_core.memory import task_queue\ndef test_x():\n    assert task_queue.TENANT_TASKS",
+    "from kazma_core.memory.task_queue import ROW_NAMED_TASKS as T\ndef test_x():\n    assert T",
 ])
 def test_a_test_that_reads_a_register_is_found_by_the_function(text):
     assert scan(text + PLAIN).register_tests() == {"tests/test_a.py": ["test_x"]}
@@ -163,6 +167,8 @@ def test_a_test_that_reads_a_register_is_found_by_the_function(text):
     "space_cases_count = 3\ndef test_x():\n    assert space_cases_count",
     "from kazma_core.agent.command_catalog import normalize\ndef test_x():\n    normalize('/x')",  # not its table
     "from kazma_gateway.slash_commands import BOT_MENU_COMMANDS as COMMANDS\ndef test_x():\n    assert COMMANDS",
+    "from kazma_core.spaces import space_move\ndef test_x():\n    space_move.export_bundle('s', 'p')",  # it moves a space
+    "from kazma_core.memory import task_queue\ndef test_x():\n    task_queue.enqueue('embed')",  # it queues a task
 ])
 def test_control_a_test_that_reads_no_register_is_not(text):
     assert scan(text + PLAIN).register_tests() == {}

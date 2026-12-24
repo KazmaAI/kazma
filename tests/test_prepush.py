@@ -138,6 +138,9 @@ def test_every_gate_that_lists_the_source_is_found_and_the_plan_holds_them():
         # A command added needs a line in SAMPLES; the budget for near tests could leave its check out.
         "chat_commands_act_as_the_account": "test_every_command_has_a_sample",
         "space_export_erase": "test_a_count_says_what_a_holds",
+        # A table that keeps a space's rows needs a move rule, a queued task where its space comes from.
+        "space_move_review": "test_every_table_a_space_keeps_says_how_it_moves",
+        "memory_spaces": "test_every_queued_task_type_says_how_it_finds_its_space",
     }.items():
         assert test in plan["checks"][f"tests/test_{name}.py"], name
     # CI's README job runs these before any deep job starts; the handoff takes them from ci.yml.
