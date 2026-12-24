@@ -132,9 +132,9 @@ python scripts/prepush.py --only linux
 # Run tests — prefer the crash-tolerant chunked runner (the full suite;
 # one chunk per CPU, at most 8; each chunk runs as consecutive pytest
 # processes of at most 60 files, --files-per-process, so none grows too big)
-# A run that ends in "NOT CLEAN" passed only after a retry: it names every
-# process that died, the test it was in and what ran again. Each test gets
-# one retry; test-recoveries.json (beside --durations-json) says the same.
+# "NOT CLEAN" (green or red) names each process that died, its test and what
+# ran again; test-recoveries.json (beside --durations-json) says the same. A
+# test's one retry clears no process that ended in the test's teardown.
 python scripts/fast_test.py
 # Only some of it: FILE names one test file or one pytest id a line, mixed
 # (tests/test_a.py, tests/test_b.py::test_c, tests/test_b.py::TestD::test_e).
