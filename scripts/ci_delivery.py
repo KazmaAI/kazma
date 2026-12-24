@@ -115,9 +115,17 @@ def broke(conclusion: str | None) -> bool:
     return conclusion not in SILENT
 
 
+def failed_first(job: dict) -> bool:
+    """Whether a step of *job* had failed before anything stopped the job.
+    What fails after that may fail because of it."""
+    return broke(next((step["conclusion"] for step in job.get("steps") or []
+                       if step["conclusion"] not in (None, "success", "skipped")), None))
+
+
 def red_jobs(jobs: list[dict]) -> list[dict]:
     """The jobs that failed themselves, not because another job did."""
-    return [job for job in jobs if broke(job["conclusion"]) and job["name"] not in DERIVED]
+    return [job for job in jobs if job["name"] not in DERIVED
+            and (broke(job["conclusion"]) or job["conclusion"] == "cancelled" and failed_first(job))]
 
 
 #: What GitHub's own error lines say when the fault is not in the change. A
@@ -282,6 +290,29 @@ def with_attempts(runs: list[dict]) -> list[dict]:
             if run["conclusion"] == "cancelled" else run for run in evidence]
 
 
+def brief(value):
+    """A value of the runner's record, cut to what a report can hold."""
+    if isinstance(value, str):
+        return value[:300]
+    if isinstance(value, list):
+        return [brief(item) for item in value[:20]]
+    if isinstance(value, dict):
+        return {str(key)[:300]: brief(item) for key, item in list(value.items())[:50]}
+    return value
+
+
+def by_file(rows: list[dict]) -> list[dict]:
+    """One row for each file that ran again, or for each process that ended
+    when no file is known to have ended it: how it came out, and every
+    attempt in the runner's own words, no field left out. The runner writes
+    how a retry came out (it has ``after``) ahead of the ends that led to it."""
+    groups: dict[str, list[dict]] = {}
+    for row in sorted(rows, key=lambda row: "after" in row):
+        groups.setdefault(str(row.get("file") or row.get("cause") or row.get("process") or row["name"]), []).append(row)
+    return [{**{key: brief(attempts[-1].get(key)) for key in ("name", "file", "reason")},
+             "attempts": [brief(row) for row in attempts]} for attempts in groups.values()]
+
+
 def ran_again(run_id: int) -> list[dict]:
     """What the unit shards had to run a second time (scripts/fast_test.py's
     test-recoveries.json). A clean shard uploads none, so none is no error."""
@@ -298,8 +329,7 @@ def ran_again(run_id: int) -> list[dict]:
                 if member.file_size > 4_000_000:
                     raise ValueError("too large")
                 rows = json.loads(archive.read(member))["recoveries"]
-            found += [{"shard": where, **{key: str(row.get(key) or "")[:300] for key in ("name", "file", "reason")}}
-                      for row in rows]
+            found += [{"shard": where, **row} for row in by_file(rows)]
         except (*UNKNOWN, zipfile.BadZipFile) as exc:
             found.append({"shard": where, "reason": f"the record could not be read ({type(exc).__name__})"})
     return found

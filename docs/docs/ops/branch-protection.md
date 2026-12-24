@@ -64,8 +64,9 @@ The report separates these things a red or green name hides:
   only when `unexplained` is empty: every other job that did not succeed is a
   summary of these, or a matrix job stopped because of one with no failed step
   of its own. Report that rerun in the PR.
-- `ran_again` lists tests a unit shard had to run a second time. A green shard
-  listed here was not clean: report the test, even when CI passed.
+- `ran_again` has one row for each file a unit shard had to run again, with every
+  attempt as the runner recorded it. A green shard listed here was not clean:
+  report the test, even when CI passed.
 
 Reproduce each failure locally, or document the runner evidence and why
 local reproduction is unavailable. Batch verified fixes into one push.

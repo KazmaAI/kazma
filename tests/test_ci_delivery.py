@@ -10,6 +10,7 @@ import yaml
 
 from scripts import ci_delivery as delivery
 from scripts import ci_shards, prepush
+from tests import test_fast_test_runner as fast_test_runner
 from tests._ci_graph import trace
 from tests.test_branch_protection_runbook import RUNBOOK, plan_selector, runbook_check_names
 
@@ -411,10 +412,11 @@ LOST = "The hosted runner lost communication with the server. Anything in your w
 STOPPED = 'The strategy configuration was canceled because "tests._4" failed'
 
 
-def advice(monkeypatch, capsys, *ended, run="failure"):
+def advice(monkeypatch, capsys, *ended, run="failure", steps=None):
     """What ``review`` says of a run whose jobs ended so: (name, conclusion, GitHub's lines)."""
     start, end = "2026-01-01T00:00:00Z", "2026-01-01T00:01:00Z"
-    rows = [dict(id=n, name=name, conclusion=conclusion, started_at=start, completed_at=end, html_url="url", steps=[])
+    rows = [dict(id=n, name=name, conclusion=conclusion, started_at=start, completed_at=end, html_url="url",
+                 steps=[{"name": "Run tests", "conclusion": end} for end in (steps or {}).get(name, ())])
             for n, (name, conclusion, *_) in enumerate(ended, 1)]
     said = {n: [{"message": line} for line in lines] for n, (_, _, *lines) in enumerate(ended, 1)}
     head = dict(id=20, head_sha="a", conclusion=run, created_at=start, updated_at=end, run_attempt=1)
@@ -487,6 +489,23 @@ def test_a_summary_is_explained_only_by_a_job_it_reads(monkeypatch, capsys):
     assert advice(monkeypatch, capsys, ("Tests", "failure", LOST))["action"] == RERUN
 
 
+def test_review_sees_a_cancelled_jobs_own_failed_step(monkeypatch, capsys):
+    stopped = ("Tests, shard 2", "cancelled", STOPPED)
+    for ends, action in ((("success", "cancelled"), RERUN), (("failure", "cancelled"), "repair")):
+        said = advice(monkeypatch, capsys, RUNNER_LOST, stopped, ("Tests", "failure"), steps={"Tests, shard 2": ends})
+        assert said["action"] == action and said["unexplained"] == ([] if action == RERUN else ["Tests, shard 2"])
+
+
+def test_a_run_cancelled_after_a_step_had_failed_counts_as_a_failed_commit(monkeypatch):
+    runs = [dict(id=1, head_sha="a", conclusion="cancelled", run_attempt=1)]
+    for ends, red in ((("failure", "cancelled"), True), (("success", "failure", "skipped"), True),
+                      # What fails once the job is being stopped may fail because of that.
+                      (("cancelled", "failure"), False), (("success", "cancelled"), False), ((), False)):
+        rows = listing(("Tests, shard 1", "cancelled"), steps=[{"name": "s", "conclusion": end} for end in ends])
+        monkeypatch.setattr(delivery, "api", lambda path, rows=rows: rows)
+        assert delivery.failed_heads(delivery.with_attempts(runs)) == (["a"] if red else []), ends
+
+
 GATE = "Every shard passed, or the plan needs none (GATE)"
 
 
@@ -535,24 +554,53 @@ def recoveries_zip(body):
     return packed.getvalue()
 
 
-def test_a_pass_on_a_second_try_inside_a_job_is_reported(monkeypatch):
-    row = {"name": "tests/test_a.py::test_b", "file": "tests/test_a.py", "reason": "passed alone", "runs": 2}
-    rows = [{"id": 1, "name": "test-durations-unit-1", "expired": False},
-            {"id": 2, "name": "test-recoveries-unit-4", "expired": False},
-            {"id": 3, "name": "test-recoveries-unit-5", "expired": True},
-            {"id": 4, "name": "test-recoveries-unit-6", "expired": False}]
-    packed = {"actions/artifacts/2/zip": recoveries_zip(json.dumps({"exit_code": 0, "recoveries": [row]})),
-              "actions/artifacts/4/zip": b"not a zip"}
-    monkeypatch.setattr(delivery, "fetch", packed.__getitem__)
+def written_by_the_runner(tmp_path, monkeypatch, body):
+    """test-recoveries.json as scripts/fast_test.py writes it, from real pytest processes."""
+    runner = fast_test_runner._runner()
+    monkeypatch.setitem(fast_test_runner._STREAM_FILES, "test_kz_dies", body)
+    fast_test_runner._stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_kz_dies"])
+    runner.main()
+    return (tmp_path / runner.RECOVERIES_NAME).read_text(encoding="utf-8")
+
+
+def reported(monkeypatch, *artifacts):
+    rows = [{"id": n, "name": name, "expired": packed is None} for n, (name, packed) in enumerate(artifacts, 1)]
+    zips = {f"actions/artifacts/{n}/zip": packed for n, (_, packed) in enumerate(artifacts, 1)}
+    monkeypatch.setattr(delivery, "fetch", zips.__getitem__)
     monkeypatch.setattr(delivery, "api", lambda path: {"total_count": len(rows), "artifacts": rows})
-    found = delivery.ran_again(9)
-    assert found[0] == {"shard": "unit-4", "name": row["name"], "file": row["file"], "reason": row["reason"]}
-    assert [item["shard"] for item in found[1:]] == ["unit-5", "unit-6"]  # said, never dropped
-    assert all("could not be read" in item["reason"] for item in found[1:])
-    rows[:] = rows[:1]
-    assert delivery.ran_again(9) == []
-    rows.clear()
-    assert delivery.ran_again(9) == []
+    return delivery.ran_again(9)
+
+
+@pytest.mark.parametrize("deaths", [1, 2])
+def test_what_ran_again_inside_a_job_is_reported_as_the_runner_wrote_it(tmp_path, monkeypatch, deaths):
+    text = written_by_the_runner(tmp_path, monkeypatch, f"def test_b():\n    if _ran('kz') <= {deaths}:\n        os._exit(139)\n")
+    written = json.loads(text)["recoveries"]
+    assert written[0]["reason"] == "passed only alone" and {row["reason"] for row in written[1:]} == {"died"}
+    row, = reported(monkeypatch, ("test-recoveries-unit-4", recoveries_zip(text)))
+    assert (row["shard"], row["name"], row["file"], row["reason"]) == (
+        "unit-4", "test_kz_dies.py::test_b", "test_kz_dies.py", "passed only alone")
+    # One row, each end in it in order and how it came out last, with every field the runner has.
+    assert row["attempts"] == [*written[1:], written[0]]
+
+
+def test_a_record_that_is_long_or_from_another_version_is_still_reported(monkeypatch):
+    long = {"name": "x" * 900, "reason": "died", "process": "chunk 01", "cause": None, "run_again": ["f"] * 99,
+            "alone": {"test_a.py": "passed"}, "a field of tomorrow": 7}
+    nobody = {"name": "(chunk 01: died, and nothing that ran again passed)", "file": None, "reason": "unresolved",
+              "process": "chunk 01", "after": "died"}
+    row, = reported(monkeypatch, ("test-recoveries-unit-1", recoveries_zip(json.dumps({"recoveries": [nobody, long]}))))
+    assert row["reason"] == "unresolved" and [item["reason"] for item in row["attempts"]] == ["died", "unresolved"]
+    first = row["attempts"][0]
+    assert len(first["name"]) == 300 and len(first["run_again"]) == 20 and first["a field of tomorrow"] == 7
+    assert first["alone"] == {"test_a.py": "passed"}
+
+
+def test_a_record_that_cannot_be_read_is_said_and_never_dropped(monkeypatch):
+    found = reported(monkeypatch, ("test-durations-unit-1", b""), ("test-recoveries-unit-5", None),
+                     ("test-recoveries-unit-6", b"not a zip"), ("test-recoveries-unit-7", recoveries_zip('{"recoveries": [7]}')))
+    assert [item["shard"] for item in found] == ["unit-5", "unit-6", "unit-7"]
+    assert all("could not be read" in item["reason"] for item in found)
+    assert reported(monkeypatch, ("test-durations-unit-1", b"")) == [] == reported(monkeypatch)
 
 
 def test_ci_uploads_what_the_runner_writes_and_the_report_reads():
@@ -575,7 +623,7 @@ def test_report_only_accepts_known_read_endpoints_as_a_single_operand(monkeypatc
             delivery.api(invalid)
     assert not calls
     for path in ("pulls/317", "pulls/317/commits?per_page=100&page=1",
-                 "actions/runs/123/jobs?per_page=100&page=2", "actions/runs/123/attempts/1",
+                 "actions/runs/123/jobs?per_page=100&page=2",  "actions/runs/123/attempts/1",
                  "actions/runs/123/attempts/2/jobs?per_page=100&page=1", "actions/runs/123/artifacts?per_page=100&page=1",
                  "actions/artifacts/5/zip", "check-runs/6/annotations?per_page=100",
                  "actions/workflows/ci.yml/runs?branch=codex%2Fci-gates&event=pull_request&per_page=100",

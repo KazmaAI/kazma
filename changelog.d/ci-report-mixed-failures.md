@@ -4,4 +4,6 @@
 
 A rerun is advised only when each job that did not succeed is GitHub's own fault, a summary that failed only because of such a job, or a matrix job stopped because of one with no failed step of its own. A job cancelled for any other reason, one that never started and an ending the report does not know all mean "repair".
 
-The new `unexplained` list names the jobs that need a look. A run that could not start now counts as a failed commit.
+The new `unexplained` list names the jobs that need a look. A run that could not start now counts as a failed commit, and so does one that the next push cancelled after a job's step had already failed.
+
+`ran_again` now has one row for each file that ran again, with every attempt and all the runner recorded of it.
