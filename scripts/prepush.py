@@ -581,15 +581,44 @@ def suite_totals(output: str) -> str:
     return found[-1] if found else "no totals"
 
 
-def finished_runs(files: Iterable[Path]) -> list[Results]:
-    """What the processes that wrote *files* saw of each test. One that cannot be read showed nothing."""
+def foreign_line(path: Path) -> int:
+    """The first line of a stream that is no line of the runner's, 0 where none
+    can be named. The last may be half written, and is none."""
+    with contextlib.suppress(OSError):
+        for number, line in enumerate(path.read_text(encoding="ascii", errors="replace").splitlines()[:-1], 1):
+            try:
+                if "\ufffd" in line or not isinstance(json.loads(line), dict):
+                    return number
+            except ValueError:
+                return number
+    return 0
+
+
+def read_stream(path: Path) -> Results | None:
+    """What the runner's own reader says of a stream. ValueError, with the line,
+    when that holds what the runner never wrote, also where the reader goes on
+    past it: what failed, or how the process ended, may be in what is lost."""
     import fast_test_results
 
-    runs = []
-    for path in sorted(files):
-        with contextlib.suppress(ValueError):
-            runs.append(fast_test_results.read_results(path))
-    return [results for results in runs if results]
+    try:
+        results = fast_test_results.read_results(path)
+    except (ValueError, TypeError, LookupError, AttributeError):
+        line = foreign_line(path)
+    else:
+        line = foreign_line(path)
+        if not line:
+            return results
+    raise ValueError(f"{path.name}: {f'line {line}' if line else 'a line'} of it is none of the runner's")
+
+
+def finished_runs(files: Iterable[Path]) -> list[Results]:
+    """What the processes that wrote *files* saw of each test; nothing of any
+    when one of them cannot be read. The one place a part's result reads
+    streams, so no damaged one can show a pass."""
+    try:
+        return [results for path in sorted(files) if (results := read_stream(path))]
+    except (OSError, ValueError):
+        return []
 
 
 def packed_runs(archive: bytes) -> list[Results]:
@@ -731,19 +760,28 @@ PACE_SECONDS, PACE_SHARE, PACE_FILES = 12.0, 0.1, 3
 PACE_LOOK = 5.0
 
 
-def progress(folder: Path) -> dict[str, tuple[float, float]]:
+def progress(folder: Path, said: set[str] | None = None) -> dict[str, tuple[float, float]]:
     """How far each file of the run is: the share of its tests that ended and
     their seconds, from the results the run's own processes write as their
     tests end (``fast_test.py --results-dir``). A file run twice is as far as
-    its better run."""
-    import fast_test_results
-
+    its better run. A stream that cannot be read is left out, whatever it
+    holds, and named once (*said*): this is only for a person to read."""
+    said = set() if said is None else said
     found: dict[str, tuple[float, float]] = {}
     for path in sorted(folder.glob("*.jsonl")):
-        results = fast_test_results.read_results(path)
-        for name, ended in results.finished_tests.items() if results else ():
-            share = ended / max(ended, (results.collected or {}).get(name, 0))
-            found[name] = max(found.get(name, (0.0, 0.0)), (share, results.seconds[name]))
+        try:
+            results = read_stream(path)
+            here = {name: (ended / max(ended, (results.collected or {}).get(name, 0)), results.seconds[name])
+                    for name, ended in results.finished_tests.items()} if results else {}
+        except OSError:
+            continue  # held for a moment: the next look reads it
+        except (ValueError, TypeError, LookupError, AttributeError) as exc:
+            if path.name not in said:
+                said.add(path.name)
+                print(f"[prepush] the pace leaves out {exc if isinstance(exc, ValueError) else f'{path.name}: its counts are none'}", flush=True)
+            continue
+        for name, far in here.items():
+            found[name] = max(found.get(name, (0.0, 0.0)), far)
     return found
 
 
@@ -771,8 +809,9 @@ def say_pace(part: Part, entries: list[str], processes: int, folder: Path, ended
 
     seconds = ci_shards.load_table("unit")
     started = time.monotonic()
+    said: set[str] = set()
     while not ended.wait(PACE_LOOK):
-        so_far = progress(folder)
+        so_far = progress(folder, said)
         pace = pace_of(entries, so_far, seconds)
         if pace:
             passed = time.monotonic() - started

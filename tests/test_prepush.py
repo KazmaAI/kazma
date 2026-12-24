@@ -3234,6 +3234,39 @@ def test_only_a_test_seen_to_run_and_pass_alone_is_said_to_have(tmp_path):
         assert "test_y" not in part.note, "a test that did not run passed nothing"
 
 
+@pytest.mark.parametrize("foreign", [b"", b"\0\0\0\0", b"Fatal Python error: \xff", b"0"],
+                         ids=["empty", "NUL bytes", "foreign text", "a number"])
+def test_a_line_that_is_none_of_the_runners_stops_no_pace_and_passes_nothing(tmp_path, monkeypatch, capsys, foreign):
+    """The thread that says the pace ended in a traceback on one, in the middle of a stream (2026-12-24)."""
+    whole, broken = (_record(tmp_path / f"{n}.jsonl", {test: "passed"}) for n, test in ((1, _X), (2, _Y)))
+    assert prepush.passed_alone(prepush.finished_runs([whole, broken]), _Y)
+    lines = broken.read_bytes().splitlines()
+    broken.write_bytes(b"\n".join([lines[0], foreign, *lines[1:]]) + b"\n")
+    said: set[str] = set()
+    for _ in range(2):  # read again at the next look, and said once
+        assert set(prepush.progress(tmp_path, said)) == {"tests/test_a.py"}
+    (line,) = capsys.readouterr().out.splitlines()
+    assert line == "[prepush] the pace leaves out 2.jsonl: line 2 of it is none of the runner's"
+    # What failed may be in what cannot be read: that run shows nothing, of any test.
+    runs = prepush.finished_runs([whole, broken])
+    assert not prepush.passed_alone(runs, _Y) and not prepush.passed_alone(runs, _X)
+    # And the thread goes on to its end.
+    looks = []
+    monkeypatch.setattr(prepush, "pace_of", lambda entries, so_far, seconds: looks.append(so_far) or float(len(looks) == 2))
+    monkeypatch.setattr(prepush, "PACE_LOOK", 0.01)
+    assert prepush.say_pace(prepush.Part("tests"), ["tests/test_a.py"], 1, tmp_path, threading.Event()) == 1.0
+    assert capsys.readouterr().out.count("2.jsonl") == 1
+    # An object of somebody else's stops nothing either, whatever the reader makes of it.
+    for other in (b'{"seen": 1}', b'{"collected": 5}'):
+        broken.write_bytes(b"\n".join([lines[0], other, *lines[1:]]) + b"\n")
+        assert "tests/test_a.py" in prepush.progress(tmp_path)
+    capsys.readouterr()
+    # Control: a last line half written is a write that has not ended yet, and all before it counts.
+    broken.write_bytes(b"\n".join(lines) + b'\n{"start": "tes')
+    assert set(prepush.progress(tmp_path)) == {"tests/test_a.py", "tests/test_b.py"} and not capsys.readouterr().out
+    assert prepush.passed_alone(prepush.finished_runs([whole, broken]), _Y)
+
+
 @pytest.mark.parametrize("how", ["skipped", "failed"])
 def test_a_process_that_died_in_the_teardown_after_a_setup_that_did_not_pass_clears_nothing(tmp_path, how):
     """No call of it is on record, and a pass beside it says nothing of what that teardown found."""
