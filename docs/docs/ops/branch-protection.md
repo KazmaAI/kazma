@@ -62,10 +62,14 @@ The report separates these things a red or green name hides:
 - `infrastructure` names jobs that failed because the checkout could not reach
   GitHub or the runner was lost. The report allows one rerun of the failed jobs
   only when `unexplained` is empty: every other job that did not succeed is a
-  summary of these, or a matrix job stopped because of one with no failed step
-  of its own. Report that rerun in the PR.
-- `ran_again` has one row for each file a unit shard had to run again, with every
-  attempt as the runner recorded it. A green shard listed here was not clean:
+  summary whose only failed step is the one that reads these, or a matrix job
+  stopped because of one that had not failed by itself. `cancelled_for_cause`
+  names cancelled jobs that had: a step had failed, or the job ran past its time
+  limit. A summary without a
+  recorded failed step is unexplained. Report that rerun in the PR.
+- `ran_again` has one row for each file a unit shard had to run again. It names
+  the test that came out worst and how, says how many tests of the file ran again
+  (`tests_run_again`) and has every attempt as the runner recorded it. A green shard listed here was not clean:
   report the test, even when CI passed. `unresolved` means the test a process died
   in was not seen to run and pass afterwards, and that shard fails.
 
@@ -182,18 +186,28 @@ history. Report what failed there.
 
 Each push to main replaces the previous push run. A separate nightly run at
 01:17 UTC always runs the full suite. Fix a failing main immediately.
-After each push or nightly run on main the reporting workflow brings a single
+After each push or nightly run on main, a cancelled one too, the reporting workflow brings a single
 issue in line with GitHub's runs (`python scripts/ci_delivery.py report`):
 
 - It reads every push, nightly and merge queue run of main's newest commit. A
-  job is as its newest run there ended, by when the job started.
+  job is as its newest run there ended, by when the job started. A job that was
+  skipped, or cancelled before a step of it had failed, says nothing: the result
+  before it stands.
+- GitHub also calls a job `cancelled` that ran past its `timeout-minutes`. The
+  annotation on the job tells the two apart. Such a job failed, and the issue
+  says "ran past its time limit".
 - The issue is open while a job did not pass in its newest run, and names those
-  jobs. It closes when every job of the plan has passed on that commit.
+  jobs. It closes when every job of the plan has passed on that commit. That
+  means every shard of a matrix, as a finished run lists them. A run still
+  under way gives only the jobs that have ended.
 - A job with no result yet keeps an open issue open and opens no closed one.
   *Re-run all jobs* on the push run tests everything.
 - When main has moved on, the new commit counts once a run of it has finished.
   Until then the issue says so and still names the older commit's failures.
-- If GitHub's answer cannot be read, nothing changes. The run's summary says why.
+- Main's newest commit is read again just before the issue is written. If it
+  changed, the answer is worked out again for the new one, three times at most.
+- If GitHub's answer cannot be read, or main keeps moving, nothing changes. The
+  run's summary says why.
 
 Write notes in a comment, or in the issue below the marked line, where they are
 kept. Nothing written in the issue changes the answer.

@@ -11,6 +11,7 @@ import sys
 import zipfile
 from collections.abc import Callable
 from datetime import datetime
+from functools import cache
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlencode
@@ -122,10 +123,44 @@ def failed_first(job: dict) -> bool:
                        if step["conclusion"] not in (None, "success", "skipped")), None))
 
 
-def red_jobs(jobs: list[dict]) -> list[dict]:
-    """The jobs that failed themselves, not because another job did."""
-    return [job for job in jobs if job["name"] not in DERIVED
-            and (broke(job["conclusion"]) or job["conclusion"] == "cancelled" and failed_first(job))]
+#: What GitHub writes on a job past its ``timeout-minutes``, which it ends as
+#: ``cancelled`` too: "The job has exceeded the maximum execution time of
+#: 15m0s". Older reports quote it as "The job running on runner X has exceeded ...".
+_PAST_LIMIT = ("The job ", " has exceeded the maximum execution time of ")
+
+
+def reader() -> Callable[[dict], list[str]]:
+    """What GitHub itself wrote on a job, each job asked about once. A job's
+    id is that of its check run. An answer that may not be whole is an error."""
+    @cache
+    def read(job_id: int) -> list[str]:
+        notes = api(f"check-runs/{job_id}/annotations?per_page=100")
+        if len(notes) >= 100:
+            raise ValueError("incomplete annotations")
+        return [str(note.get("message") or "") for note in notes]
+
+    return lambda job: read(int(job["id"]))
+
+
+def cancelled_for_cause(job: dict, messages: Callable[[dict], list[str]]) -> str:
+    """Why a job that ended ``cancelled`` failed all the same, or nothing:
+    somebody, a newer push or a red sibling stopped it, or it had no runner.
+    Neither its steps nor its run's conclusion show a time limit; only what
+    GitHub wrote on the job does. This is the one place that decides it."""
+    if failed_first(job):
+        return "cancelled after a step had failed"
+    start, limit = _PAST_LIMIT
+    if any(line.startswith(start) and limit in line for line in messages(job)):
+        return "ran past its time limit"
+    return ""
+
+
+def red_jobs(jobs: list[dict], messages: Callable[[dict], list[str]]) -> list[dict]:
+    """The jobs that failed themselves, not because another job did. GitHub is
+    asked why the others were cancelled only when none is red without that."""
+    own = [job for job in jobs if job["name"] not in DERIVED]
+    return ([job for job in own if broke(job["conclusion"]) or job["conclusion"] == "cancelled" and failed_first(job)]
+            or [job for job in own if job["conclusion"] == "cancelled" and cancelled_for_cause(job, messages)])
 
 
 #: What GitHub's own error lines say when the fault is not in the change. A
@@ -145,18 +180,17 @@ def infrastructure(job: dict, messages: list[str]) -> str:
     return ""
 
 
-#: GitHub's line on a matrix job it stopped because a sibling failed. A job
-#: past its own time limit ends ``cancelled`` too, with another line, and one
-#: whose own step had already failed ends ``cancelled`` with this one.
+#: GitHub's line on a matrix job it stopped because a sibling failed. One
+#: whose own step had already failed has it too (:func:`cancelled_for_cause`).
 _STOPPED = re.compile(r'was canceled because "[^"\n]{1,200}" failed')
 
 
 def passed_on(job: dict, unsuccessful: list[str]) -> bool:
     """Whether *job* is a summary that ended as one does when a job it reads
     did not succeed: ``failure``, in that step and no other. Any other end
-    is its own."""
+    is its own, and so is one whose failed step GitHub does not show."""
     own = [step for step in job.get("steps") or [] if broke(step["conclusion"])]
-    return (job["conclusion"] == "failure"
+    return (job["conclusion"] == "failure" and bool(own)
             and any(name.startswith(DERIVED.get(job["name"], ())) for name in unsuccessful)
             and all(step["conclusion"] == "failure" and PASSES_ON.search(step["name"]) for step in own))
 
@@ -179,7 +213,7 @@ def explain(jobs: list[dict], messages: Callable[[dict], list[str]]) -> tuple[di
             outside[name] = why
         elif not (job["conclusion"] == "cancelled" and "," in name and name.partition(",")[0] in matrices
                   and any(_STOPPED.search(message) for message in said)
-                  and not any(broke(step["conclusion"]) for step in job.get("steps") or [])):
+                  and not cancelled_for_cause(job, messages)):
             unexplained.append(name)
     return outside, unexplained
 
@@ -275,7 +309,7 @@ def history(number: int, pr: dict) -> list[dict]:
                  or (not r["pull_requests"] and r["head_sha"] in commits))]
 
 
-def with_attempts(runs: list[dict]) -> list[dict]:
+def with_attempts(runs: list[dict], messages: Callable[[dict], list[str]]) -> list[dict]:
     """A workflow listing only contains the latest attempt of each run. A
     cancelled attempt also gets the names of the jobs that were already red."""
     evidence = []
@@ -287,7 +321,7 @@ def with_attempts(runs: list[dict]) -> list[dict]:
                 raise ValueError("inconsistent attempt history")
             evidence.append({**previous, "id": run["id"]})
     return [{**run, "red": [job["name"] for job in red_jobs(
-                pages(f"actions/runs/{int(run['id'])}/attempts/{int(run['run_attempt'])}/jobs", "jobs"))]}
+                pages(f"actions/runs/{int(run['id'])}/attempts/{int(run['run_attempt'])}/jobs", "jobs"), messages)]}
             if run["conclusion"] == "cancelled" else run for run in evidence]
 
 
@@ -302,16 +336,36 @@ def brief(value):
     return value
 
 
+#: How bad what the runner says of a test is: it passed again, a process ended
+#: and nothing more is told, it failed again. ``unresolved`` and every reason
+#: not known here are worse than all of these: nothing shows that they are not.
+GRAVITY = {"passed only alone": 0, "died": 1, "timed out": 1, "exceeded the per-test limit": 1, "failed again alone": 2}
+
+
 def by_file(rows: list[dict]) -> list[dict]:
     """One row for each file that ran again, or for each process that ended
-    when no file is known to have ended it: how it came out, and every
+    when no file is known to have ended it: the test that came out worst and
+    how, how many of its tests ran again, and every
     attempt in the runner's own words, no field left out. The runner writes
     how a retry came out (it has ``after``) ahead of the ends that led to it."""
+    def gravity(row: dict) -> int:
+        return GRAVITY.get(row.get("reason"), 3)
+
     groups: dict[str, list[dict]] = {}
     for row in sorted(rows, key=lambda row: "after" in row):
         groups.setdefault(str(row.get("file") or row.get("cause") or row.get("process") or row["name"]), []).append(row)
-    return [{**{key: brief(attempts[-1].get(key)) for key in ("name", "file", "reason")},
-             "attempts": [brief(row) for row in attempts]} for attempts in groups.values()]
+    found = []
+    for attempts in groups.values():
+        answers = [row for row in attempts if "after" in row]
+        answered = {row.get("test") for row in answers}
+        # The end of a process is told by the answer to it, when there is one.
+        told = [row for row in attempts if "after" in row or gravity(row) != 1 or row.get("test") not in answered]
+        worst = max(reversed(told), key=gravity)
+        # ``retry`` is None for a test that stayed open and did not run again.
+        again = {row["test"] for row in answers if row.get("test") and row.get("retry", "") is not None}
+        found.append({**{key: brief(worst.get(key)) for key in ("name", "file", "reason")},
+                      "tests_run_again": len(again), "attempts": [brief(row) for row in attempts]})
+    return found
 
 
 def ran_again(run_id: int) -> list[dict]:
@@ -358,7 +412,8 @@ def review(number: int) -> int:
     jobs = pages(f"actions/runs/{run_id}/jobs", "jobs")
     if not jobs or api(f"pulls/{number}")["head"]["sha"] != head["sha"]:
         raise ValueError("incomplete or stale results")
-    evidence = with_attempts(runs)
+    messages = reader()
+    evidence = with_attempts(runs, messages)
     latest = history(number, pr)
     if not latest or any(latest[0][key] != runs[0][key] for key in ("id", "run_attempt", "conclusion")):
         raise ValueError("CI changed during inspection")
@@ -366,13 +421,14 @@ def review(number: int) -> int:
     if runs[0]["conclusion"] and any(j["conclusion"] is None for j in jobs):
         raise ValueError("incomplete job results")
     failed = [job["name"] for job in jobs if job["conclusion"] not in (None, "success", "skipped")]
-    outside, unexplained = explain(jobs, lambda job: [
-        str(note.get("message") or "") for note in api(f"check-runs/{int(job['id'])}/annotations?per_page=100")])
+    outside, unexplained = explain(jobs, messages)
+    for_cause = {job["name"]: why for job in jobs
+                 if job["conclusion"] == "cancelled" and (why := cancelled_for_cause(job, messages))}
     action = decision(runs, failed, only_infrastructure=bool(outside) and not unexplained)
     print(json.dumps({"pr": number, "head": head["sha"], "run": run_id, "action": action,
                       **timings(runs[0], jobs),
                       "failed_heads": failed_heads(runs), "failures": failed,
-                      "infrastructure": outside, "unexplained": unexplained,
+                      "infrastructure": outside, "unexplained": unexplained, "cancelled_for_cause": for_cause,
                       "ran_again": ran_again(run_id),
                       "jobs": [{k: job[k] for k in ("name", "conclusion", "started_at", "completed_at", "html_url")}
                                for job in jobs]}, indent=2))
@@ -387,69 +443,89 @@ ISSUE, BOT = "CI is failing on main", "github-actions[bot]"
 NOTES = "<!-- Everything below this line is kept. The text above it is written anew after each CI run on main. -->"
 
 
-def says_nothing(job: dict, together: list[dict]) -> bool:
-    """Whether this execution, one of *together* in its attempt, leaves its
-    job's state as it was. It did not run (skipped, or cancelled while it
-    still waited for a runner) or has not ended; or it is a
+def says(job: dict, together: list[dict], messages: Callable[[dict], list[str]]) -> str:
+    """What this execution, one of *together* in its attempt, says of its job:
+    ``success``, how it failed, or nothing, which leaves the job as it was. It
+    says nothing when it was skipped, has not ended or was cancelled for no
+    fault of its own; or when it is a
     summary that failed only because of a job it reads, or is green although
     jobs it reads were left out. Those jobs are judged by their own runs."""
-    if job["conclusion"] in (None, "skipped") or job["conclusion"] == "cancelled" and job.get("steps") == []:
-        return True
+    if job["conclusion"] in (None, "skipped"):
+        return ""
+    if job["conclusion"] == "cancelled":
+        return cancelled_for_cause(job, messages)
     if job["conclusion"] == "success":
-        return any(other["conclusion"] == "skipped" and other["name"].startswith(DERIVED.get(job["name"], ()))
-                   for other in together)
-    return passed_on(job, [other["name"] for other in together if other["conclusion"] not in (None, "success", "skipped")])
+        return "" if any(other["conclusion"] == "skipped" and other["name"].startswith(DERIVED.get(job["name"], ()))
+                         for other in together) else "success"
+    stopped = [other["name"] for other in together if other["conclusion"] not in (None, "success", "skipped")]
+    # A run cancelled during the first checks skips the plan, and every summary fails over that.
+    stopped += [other["name"] for other in together if other["conclusion"] == "skipped" and other["name"] in DERIVED
+                and any(name.startswith(DERIVED[other["name"]]) for name in stopped)]
+    return "" if passed_on(job, stopped) else job["conclusion"]
 
 
-def standing(runs: list[dict]) -> tuple[str, list[dict], list[str]]:
+def standing(runs: list[dict], messages: Callable[[dict], list[str]]) -> tuple[str, list[dict], list[str]]:
     """What the runs of one commit say of it: ``red``, ``green`` or
-    ``untested``, with the jobs that failed and the names of those with no
-    result yet. Each run has its ``status`` and the ``jobs`` of all attempts.
+    ``untested``, with the jobs that failed (how is in ``says``) and the names
+    of those with no result yet. Each run has its ``status`` and the ``jobs``
+    of all attempts.
 
-    A job is as its newest execution ended, by when the job started. Late and
+    A job is as its newest execution that says something ended
+    (:func:`says`), by when the job started. Late and
     repeated notifications, runs side by side, a rerun of some jobs and a push
     that left jobs out (``ci_shards.deep_jobs``) all come to that one rule.
-    The jobs a commit needs are those its finished runs list: GitHub lists
-    every job of ci.yml, also one the plan left out, and a matrix that was
-    left out once, by its name in the file (``Postgres, ${{ matrix.lock }}``)."""
-    newest: dict[str, dict] = {}
-    listed: set[str] = set()
+    A commit needs every job that any of its runs lists, each with a result of
+    its own, and one finished run at least: that one lists every job of ci.yml,
+    also those the plan left out.
+
+    A matrix that was left out is listed once, by its name in the file
+    (``Postgres, ${{ matrix.lock }}``). Only a finished run that names its
+    shards answers for that, because GitHub has listed all of them by then. A
+    run under way may show some, so neither one shard nor the highest number
+    seen tells how many there are, and GitHub's answer does not hold the plan.
+    Where two runs cut a matrix differently, every shard either names counts."""
+    executions: dict[str, list[tuple[dict, list[dict]]]] = {}
+    finished: set[str] = set()
     for run in runs:
         attempts: dict[int, list[dict]] = {}
         for job in run["jobs"]:
             attempts.setdefault(job["run_attempt"], []).append(job)
             if run["status"] == "completed":
-                listed.add(job["name"])
+                finished.add(job["name"])
         for together in attempts.values():
             for job in together:
-                if says_nothing(job, together):
-                    continue
-                known = newest.get(job["name"])
-                # Of two that started in the same second the one that failed counts.
-                if not known or ((job["started_at"], job["conclusion"] != "success")
-                                 > (known["started_at"], known["conclusion"] != "success")):
-                    newest[job["name"]] = job
-    red = [newest[name] for name in sorted(newest) if newest[name]["conclusion"] != "success"]
-    waiting = sorted(name for name in listed if not (
-        any(ran.startswith(name.partition("${{")[0]) for ran in newest) if "${{" in name else name in newest))
-    return "red" if red else "green" if listed and not waiting else "untested", red, waiting
+                executions.setdefault(job["name"], []).append((job, together))
+    newest: dict[str, dict] = {}
+    for name, found in executions.items():
+        # Newest first, and none is asked about once one has said something.
+        # Of two that started in the same second the one that failed counts.
+        found.sort(key=lambda one: (one[0]["started_at"] or "", one[0]["conclusion"] != "success"), reverse=True)
+        for job, together in found:
+            if said := says(job, together, messages):
+                newest[name] = {**job, "says": said}
+                break
+    red = [newest[name] for name in sorted(newest) if newest[name]["says"] != "success"]
+    shards = [name for name in finished if "${{" not in name]
+    waiting = sorted(name for name in executions.keys() - newest.keys() if not (
+        "${{" in name and any(shard.startswith(name.partition("${{")[0]) for shard in shards)))
+    return "red" if red else "green" if finished and not waiting else "untested", red, waiting
 
 
-def main_issue(head: str, runs: list[dict], issue: dict | None,
-               before: tuple[str, list[dict]] | None = None) -> tuple[str, str] | None:
+def main_issue(head: str, runs: list[dict], issue: dict | None, before: tuple[str, list[dict]] | None,
+               messages: Callable[[dict], list[str]]) -> tuple[str, str] | None:
     """The state and the text the issue should have, or None to leave it.
 
     The issue is about *head*, main's newest commit. It opens when a job is
     red there and closes when every job has passed there. While that is not
     known an open one stays open and says so, with what is red on the commit
     *before*, and a closed one stays closed."""
-    state, red, waiting = standing(runs)
+    state, red, waiting = standing(runs, messages)
     is_open = bool(issue) and issue["state"] == "open"
     if state != "red" and not is_open:
         return None
 
     def rows(jobs: list[dict]) -> str:
-        return "\n".join(f"- [{job['name']}]({job['html_url']}): {job['conclusion']}, started {job['started_at']}"
+        return "\n".join(f"- [{job['name']}]({job['html_url']}): {job['says']}, started {job['started_at']}"
                          for job in jobs)
 
     if state == "green":
@@ -462,7 +538,7 @@ def main_issue(head: str, runs: list[dict], issue: dict | None,
     if waiting:
         text += "\n\nNot tested yet on this commit: " + ", ".join(
             name.partition("${{")[0].rstrip(", ") for name in waiting) + "."
-    if state == "untested" and before and (failed := standing(before[1])[1]):
+    if state == "untested" and before and (failed := standing(before[1], messages)[1]):
         text += f"\n\nOn `{before[0]}`, before it, the newest run of these jobs did not pass:\n\n{rows(failed)}"
 
     body = ((issue or {}).get("body") or "").replace("\r\n", "\n")
@@ -489,11 +565,8 @@ def runs_of(sha: str, repository: str) -> list[dict]:
     return runs
 
 
-def report() -> int:
-    """Bring the issue in line with GitHub's runs of main's head. The run that
-    red-main.yml was started by only says that it is time to look."""
-    finished = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))["workflow_run"]
-    repository = os.environ["GITHUB_REPOSITORY"]
+def known_issue() -> dict | None:
+    """The issue as it is now, or None when there has never been one."""
     issues: list[dict] = []
     for page in range(1, 1001):
         issues += (batch := api(f"issues?state=all&creator=github-actions%5Bbot%5D&per_page=100&page={page}"))
@@ -501,19 +574,37 @@ def report() -> int:
             break
     else:
         raise ValueError("incomplete issues")
-    issue = next((item for item in issues if "pull_request" not in item and item["title"] == ISSUE
-                  and item["user"]["login"] == BOT), None)
-    head = api("git/ref/heads/main")["object"]["sha"]
-    runs, before = runs_of(head, repository), None
-    if finished["head_sha"] == head:
-        if finished["id"] not in [run["id"] for run in runs]:
-            raise ValueError("the run that has just finished is not in the list")
-    elif issue and issue["state"] == "open" and all(run["status"] != "completed" for run in runs):
-        before = (finished["head_sha"], runs_of(finished["head_sha"], repository))
-    change = main_issue(head, runs, issue, before)
-    if change is None:
-        print(f"{ISSUE}: no change, {head} is {standing(runs)[0]}")
-        return 0
+    return next((item for item in issues if "pull_request" not in item and item["title"] == ISSUE
+                 and item["user"]["login"] == BOT), None)
+
+
+def main_head() -> str:
+    return api("git/ref/heads/main")["object"]["sha"]
+
+
+def report() -> int:
+    """Bring the issue in line with GitHub's runs of main's head. The run that
+    red-main.yml was started by only says that it is time to look. Main can
+    move meanwhile: an answer about a commit it has left is never written."""
+    finished = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))["workflow_run"]
+    repository = os.environ["GITHUB_REPOSITORY"]
+    messages = reader()
+    for _ in range(3):
+        issue, head = known_issue(), main_head()
+        runs, before = runs_of(head, repository), None
+        if finished["head_sha"] == head:
+            if finished["id"] not in [run["id"] for run in runs]:
+                raise ValueError("the run that has just finished is not in the list")
+        elif issue and issue["state"] == "open" and all(run["status"] != "completed" for run in runs):
+            before = (finished["head_sha"], runs_of(finished["head_sha"], repository))
+        change = main_issue(head, runs, issue, before, messages)
+        if change is None:
+            print(f"{ISSUE}: no change, {head} is {standing(runs, messages)[0]}")
+            return 0
+        if main_head() == head:
+            break
+    else:
+        raise ValueError("main moved each time the answer was worked out")
     state, body = change
     fields = {"state": state, "body": body} if issue else {"title": ISSUE, "body": body}
     method, path = ("PATCH", f"issues/{int(issue['number'])}") if issue else ("POST", "issues")
