@@ -7,11 +7,20 @@
   green. It is now "unresolved", named, and the run fails. The same holds for a
   test that fails as expected on the retry (`xfail`): only a call of that test
   that ran and passed clears its crash.
-- A process that ends in a test's teardown, after its call was told, leaves the
-  test "unresolved", and no later pass clears it. pytest tells what a teardown
-  found only when all of it has ended, so a fixture that failed just before was
-  lost and the run was green. A teardown that had found nothing looks the same
-  and is red too. The test still runs again, and the report says how it came out.
+- A process that ends in a test's teardown leaves the test "unresolved", also
+  when its setup had skipped it or failed, and no later pass clears it. pytest
+  tells what a teardown found only when all of it has ended, so a fixture that
+  failed just before was lost and the run was green. A teardown that had found
+  nothing looks the same and is red too. The test still runs again, and the
+  report says how it came out, or that no later run came to it.
+- A process the runner itself ends, because the whole process is out of its time,
+  judges no test it met, in its teardown either: the test runs again and has to
+  pass whole, or, if it had skipped or failed as expected, to do the same and end
+  its teardown. `test-recoveries.json` says what ended each process (`ended_by`).
+- A process whose record of results is damaged no longer ends the whole run with
+  a traceback. What the record held before the damage stands, the rest runs
+  again, and nothing after it counts as passed. The report shows the line that is
+  not the runner's, and the file is kept as `damaged-*.jsonl` beside the report.
 - The totals keep each phase that failed in any attempt. A test whose call
   failed first and whose teardown failed on the retry counts as both. One whose
   call passed and whose teardown failed is 1 passed and 1 error, as pytest says,
