@@ -63,7 +63,9 @@ The report separates these things a red or green name hides:
   GitHub or the runner was lost. The report allows one rerun of the failed jobs
   only when `unexplained` is empty: every other job that did not succeed is a
   summary whose only failed step is the one that reads these, or a matrix job
-  stopped because of one with no failed step of its own. A summary without a
+  stopped because of one that had not failed by itself. `cancelled_for_cause`
+  names cancelled jobs that had: a step had failed, or the job ran past its time
+  limit. A summary without a
   recorded failed step is unexplained. Report that rerun in the PR.
 - `ran_again` has one row for each file a unit shard had to run again. It names
   the test that came out worst and how, says how many tests of the file ran again
@@ -190,8 +192,10 @@ issue in line with GitHub's runs (`python scripts/ci_delivery.py report`):
 - It reads every push, nightly and merge queue run of main's newest commit. A
   job is as its newest run there ended, by when the job started. A job that was
   skipped, or cancelled before a step of it had failed, says nothing: the result
-  before it stands. GitHub also calls a job `cancelled` that ran past its
-  `timeout-minutes`, so look at such a run yourself.
+  before it stands.
+- GitHub also calls a job `cancelled` that ran past its `timeout-minutes`. The
+  annotation on the job tells the two apart. Such a job failed, and the issue
+  says "ran past its time limit".
 - The issue is open while a job did not pass in its newest run, and names those
   jobs. It closes when every job of the plan has passed on that commit. That
   means every shard of a matrix, as a finished run lists them. A run still

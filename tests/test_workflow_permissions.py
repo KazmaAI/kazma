@@ -148,7 +148,7 @@ def test_red_main_has_no_untrusted_checkout_or_pr_trigger():
     doc = yaml.safe_load((WORKFLOWS / "red-main.yml").read_text(encoding="utf-8"))
     assert doc[True] == {"workflow_run": {"workflows": ["CI"], "branches": ["main"], "types": ["completed"]}}
     job = doc["jobs"]["report"]
-    assert job["permissions"] == {"issues": "write", "actions": "read", "contents": "read"}
+    assert job["permissions"] == {"issues": "write", "actions": "read", "checks": "read", "contents": "read"}
     assert "event == 'push'" in job["if"] and "event == 'schedule'" in job["if"]
     assert "conclusion != 'cancelled'" in job["if"]
     assert "head_repository.full_name == github.repository" in job["if"]

@@ -21,6 +21,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       actions: read
+      checks: read # why a job was cancelled is in the annotations of its check run
       contents: read
       issues: write
     steps:
