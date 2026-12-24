@@ -10,6 +10,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -102,7 +103,7 @@ def test_a_handoff_accounts_for_changed_tests_even_when_the_scan_misses_one(tmp_
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
-    plan = {"changed": [a, b, c], "near": [], "left": [], "gates": [], "browser near": []}
+    plan = {"changed": [a, b, c], "near": [], "left": [], "gates": [], "browser near": [], "named": {}}
     selection = {"unit": [], "e2e": [], "jobs": {}}
     monkeypatch.setattr(prepush, "MANDATORY", set())
     monkeypatch.setattr(prepush, "workflow_tests", lambda: {"unified-turn-lifecycle": set()})
@@ -134,6 +135,9 @@ def test_every_gate_that_lists_the_source_is_found_and_the_plan_holds_them():
         "arabic_patterns_folded": "test_no_pattern_waits_for_a_spelling_the_fold_took_away",
         "arabic_name_feminine": "test_the_name_is_feminine", "js_suites": "test_javascript_test_file_passes",
         "setting_writes_validated": "test_every_validated_setting_keeps_its_rule_and_its_name",
+        # A command added needs a line in SAMPLES; the budget for near tests could leave its check out.
+        "chat_commands_act_as_the_account": "test_every_command_has_a_sample",
+        "space_export_erase": "test_a_count_says_what_a_holds",
     }.items():
         assert test in plan["checks"][f"tests/test_{name}.py"], name
     # CI's README job runs these before any deep job starts; the handoff takes them from ci.yml.
@@ -285,7 +289,7 @@ def test_a_skipped_local_only_file_cannot_borrow_another_files_pass(tmp_path, mo
 def test_a_runner_and_a_shipped_module_are_not_tests_despite_the_suffix():
     names = ["scripts/fast_test.py", "kazma-gateway/kazma_gateway/connector_test.py"]
     example = "examples/hands-demo/test_app.py"
-    plan = {"changed": [*names, example], "near": [], "left": [], "gates": [], "browser near": []}
+    plan = {"changed": [*names, example], "near": [], "left": [], "gates": [], "browser near": [], "named": {}}
     local = prepush.required_local(plan["changed"])
     assert example in local and not local.intersection(names)
     report = prepush.coverage_plan(plan, prepush.full_plan("runner"), sorted(local))
@@ -302,11 +306,57 @@ def test_a_database_test_needs_its_specialist_even_when_the_unit_job_runs_it(mon
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("pytestmark = pytest.mark.postgres\n")
-    plan = {"changed": [db, suffix, alien, js], "near": [], "left": [], "gates": [], "browser near": []}
+    plan = {"changed": [db, suffix, alien, js], "near": [], "left": [], "gates": [], "browser near": [], "named": {}}
     selection = {"unit": [db, suffix], "e2e": [], "jobs": {}}
     assert set(prepush.coverage_plan(plan, selection, [])["unaccounted"]) == {db, suffix, alien, js}
     selection["jobs"]["postgres"] = True
     assert set(prepush.coverage_plan(plan, selection, [])["unaccounted"]) == {suffix, alien, js}
+
+
+SLOW = "import pytest\n@pytest.mark.slow\ndef test_long(): pass\n"
+
+
+def test_a_slow_test_is_never_said_to_run_where_it_is_left_out(monkeypatch, tmp_path):
+    """tests/test_memory_scale_bench.py was credited to Tests, whose runner passes -m "not slow"."""
+    monkeypatch.setattr(prepush, "REPO", tmp_path)
+    monkeypatch.setattr(prepush, "MANDATORY", set())
+    monkeypatch.setattr(prepush, "workflow_tests", lambda: {
+        "unified-turn-lifecycle": set(), "playwright-smoke": set(), "early": {"tests/test_early.py"}})
+    whole, some, near, early, db, quick, page = (f"tests/{n}.py" for n in (
+        "test_whole", "test_some", "test_near", "test_early", "test_db", "test_quick", "e2e/test_page"))
+    (tmp_path / "tests/e2e").mkdir(parents=True)
+    for name, text in {whole: SLOW, some: SLOW + "def test_short(): pass\n", near: SLOW, early: SLOW, page: SLOW, quick: "def test_x(): 'slow'\n",
+                       db: SLOW + "@pytest.mark.postgres\n@pytest.mark.slow\ndef test_rows(): pass\n"}.items():
+        (tmp_path / name).write_text(text)
+    changed = [whole, some, early, db, quick, page]
+    plan = {"changed": changed, "near": [near], "left": [], "gates": [], "browser near": [], "named": {}}
+    units = [n for n in (*changed, near) if n != page]
+    report = prepush.coverage_plan(plan, {"unit": units, "e2e": [page], "jobs": {"postgres": True}}, [])
+    assert not report["unaccounted"]  # said, and no change is refused for it
+    assert report["changed_tests"] == {
+        whole: "runs in no CI job: slow", some: "Tests; runs in no CI job: slow: test_long", early: "early",
+        db: "postgres; runs in no CI job: slow: test_long", quick: "Tests", page: "Playwright smoke"}
+    assert report["in_no_job"] == {name: {"why": "slow", "whole": name in (whole, near), "tests": ["test_long"]}
+                                   for name in (whole, some, near, db)}
+    assert not {whole, near} & set(report["ci_only"]) and some in report["ci_only"]
+    assert prepush.unrun_lines(report) == [
+        "runs in no CI job: slow: tests/test_db.py: test_long", "runs in no CI job: slow: tests/test_near.py: every test",
+        "runs in no CI job: slow: tests/test_some.py: test_long", "runs in no CI job: slow: tests/test_whole.py: every test"]
+
+
+def test_no_job_that_names_its_files_leaves_a_marker_out():
+    """What the two answers above rest on: the runner of Tests leaves slow tests out, and ci.yml's own pytest steps leave out none."""
+    import fast_test
+
+    args = fast_test.pytest_args([], Path(), 1)
+    assert args[args.index("-m") + 1] == "not slow"
+    text = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert _marker_expressions(text) == []
+    assert _marker_expressions('python -m pytest \\\n  -q -m "not slow" tests/test_x.py') == ['"not slow"']
+
+
+def _marker_expressions(text: str) -> list[str]:
+    return re.findall(r"""-m[ =]+(["'][^"']+["']|not\b)""", text)
 
 
 def test_default_handoff_blocks_before_running_when_a_required_assignment_is_missing(monkeypatch, tmp_path):
@@ -656,7 +706,7 @@ def test_a_test_that_reads_a_changed_file_is_not_left_to_the_budget(monkeypatch,
 
 def test_a_file_run_in_part_is_still_owed_whole_to_ci(monkeypatch):
     monkeypatch.setattr(prepush, "MANDATORY", {"tests/test_prepush.py"})
-    plan = {"changed": [], "near": [], "left": [], "gates": ["tests/test_ci_shards.py"], "browser near": []}
+    plan = {"changed": [], "near": [], "left": [], "gates": ["tests/test_ci_shards.py"], "browser near": [], "named": {}}
     report = prepush.coverage_plan(plan, prepush.full_plan("x"), ["tests/test_prepush.py", "tests/test_ci_shards.py::test_a"])
     assert report["ci_only"] == ["tests/test_ci_shards.py"]
 
@@ -2067,7 +2117,7 @@ def test_pr_keeps_the_matches_outside_the_local_budget_and_mandatory_gates(monke
     near = ["tests/test_upgrade_drill.py", "tests/test_fresh_install_ready.py"]
     assert prepush.cut_to_budget(near, dict.fromkeys(near, 90), 90)[1] == near[1:]
     scan = {"near": near, "gates": ["tests/test_js_suites.py"], "browser": ci_shards.e2e_files(),
-            "browser near": [], "unmatched": []}
+            "browser near": [], "unmatched": [], "named": {}}
     monkeypatch.setattr(prepush, "_scan", lambda *args, **kwargs: scan)
     plan = prepush.pr_plan(["docs/example.md"])
     assert set(near + scan["gates"]) <= set(plan["unit"])
@@ -2082,6 +2132,42 @@ def test_pr_keeps_the_matches_outside_the_local_budget_and_mandatory_gates(monke
     assert "tests/test_unrelated.py" not in plan["unit"]
 
 
+def test_a_test_only_a_helper_ties_to_a_change_is_in_every_list(monkeypatch, tmp_path):
+    """The local list held it, and the pull request's plan, the Linux list and the coverage plan did not."""
+    import ci_shards
+
+    owner, rows, plain, page = ("tests/test_owner.py", "tests/test_rows.py", "tests/test_plain.py",
+                                "kazma-ui/kazma_ui/templates/probe.html")
+    repo = _repo(tmp_path)
+    (repo / "tests").mkdir()
+    for name, text in {
+        "tests/_probe.py": 'PROBE = "probe.html"\ndef page():\n    return open(PROBE).read()\n',
+        owner: "from tests._probe import page\ndef test_page():\n    page()\ndef test_other():\n    pass\n",
+        rows: "import pytest\nfrom tests._probe import page\n@pytest.mark.postgres\ndef test_rows():\n    page()\n",
+        plain: "def test_x():\n    pass\n",
+    }.items():
+        (repo / name).write_text(text)
+    for name in ci_shards.e2e_files():
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text("")
+    monkeypatch.setattr(prepush, "REPO", repo)
+    monkeypatch.setattr(prepush, "MANDATORY", set())
+    monkeypatch.setattr(prepush.wt_pytest, "temp_root", lambda: tmp_path)
+    monkeypatch.setattr(prepush, "changed_files", lambda base: [page])
+    inputs = {**dict.fromkeys(prepush.SPECIALISTS, set()), "readme-metrics": set(),
+              "playwright-smoke": set(ci_shards.browser_files()), "unified-turn-lifecycle": set(ci_shards.LIFECYCLE)}
+    monkeypatch.setattr(prepush, "workflow_tests", lambda: inputs)
+    plan = prepush.plan_files("HEAD", 1.5, gates=True)
+    assert not plan["near"] and not plan["gates"]  # nothing else ties them to the page
+    assert set(plan["here"]) == {f"{owner}::test_page", f"{rows}::test_rows"}
+    selection = prepush.pr_plan([page], scan=plan)  # what run_parts hands to the Linux part too
+    assert selection["unit"] == [owner, rows]
+    assert selection["jobs"]["postgres"] and not selection["jobs"]["pgvector"]
+    report = prepush.coverage_plan(plan, selection, plan["here"])
+    assert report["ci_only"] == [owner, rows] and not report["unaccounted"]
+    assert owner in prepush.coverage_plan(plan, {**selection, "unit": []}, plan["here"])["unaccounted"]
+
+
 def test_pr_full_fallbacks_and_browser_only_shell(monkeypatch):
     import ci_shards
 
@@ -2092,7 +2178,7 @@ def test_pr_full_fallbacks_and_browser_only_shell(monkeypatch):
         plan = prepush.pr_plan([name])
         assert plan["unit"] is None and plan["e2e"] is None and all(plan["jobs"].values()), name
     monkeypatch.setattr(prepush, "_scan", lambda *args, **kwargs: {
-        "near": [], "gates": [], "browser": ci_shards.e2e_files(), "browser near": [], "unmatched": []})
+        "near": [], "gates": [], "browser": ci_shards.e2e_files(), "browser near": [], "unmatched": [], "named": {}})
     for file in ("templates/base.html", "static/css/kazma.css", "static/js/modules/nav.js", "templates/chat.html"):
         plan = prepush.pr_plan(["kazma-ui/kazma_ui/" + file])
         assert plan["unit"] and plan["e2e"] is None and not all(plan["jobs"].values())
@@ -2127,7 +2213,7 @@ def test_local_preview_passes_every_match_to_the_ci_planner(monkeypatch, capsys)
 def test_pr_unmatched_paths_and_missing_gates(monkeypatch):
     import ci_shards
 
-    scan = {"near": [], "gates": [], "browser": ci_shards.e2e_files(), "browser near": [],
+    scan = {"near": [], "gates": [], "browser": ci_shards.e2e_files(), "browser near": [], "named": {},
             "unmatched": ["kazma-core/kazma_core/added.py"]}
     assert prepush.pr_plan([], scan=scan)["unit"] is None
     scan["unmatched"] = ["kazma-ui/kazma_ui/templates/added.html"]

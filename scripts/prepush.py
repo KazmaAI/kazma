@@ -1183,6 +1183,13 @@ def always_run(gates: Iterable[str]) -> set[str]:
     return MANDATORY.union(changelog, gates)
 
 
+def reached_units(scan: dict) -> set[str]:
+    """The unit files a change reaches, trimmed to no budget: those near it, and
+    those with a test that reads a changed file's text, itself or through a helper.
+    One answer for the pull request's plan (the Linux list too) and the coverage plan."""
+    return set(scan["near"]).union(*scan["named"].values())
+
+
 def pr_plan(changed: list[str], *, scan: dict[str, list[str]] | None = None) -> dict:
     """One PR policy for Linux, the local preview and Actions. Never trim to Tier 2 time."""
     import fast_test
@@ -1212,13 +1219,14 @@ def pr_plan(changed: list[str], *, scan: dict[str, list[str]] | None = None) -> 
     lifecycle = {n for n in inputs["unified-turn-lifecycle"] if n.startswith("tests/e2e/")}
     if smoke & lifecycle or (smoke | lifecycle) != set(scan["browser"]):
         raise ValueError("browser inventory differs from ci.yml")
-    units = sorted(always_run(scan["gates"]).union(scan["near"]))
+    reached = reached_units(scan)
+    units = sorted(always_run(scan["gates"]) | reached)
     missing = [n for n in units if not (REPO / n).is_file()]
     if missing:
         raise ValueError(f"Missing selected tests: {missing}")
     plan = {"reason": f"affected units, all browsers: {all_browsers[0]}" if all_browsers else "affected",
             "unit": units, "e2e": None if all_browsers else sorted(smoke.intersection(scan["browser near"])),
-            "jobs": specialists(changed, scan["near"], inputs)}
+            "jobs": specialists(changed, sorted(reached), inputs)}
     # Keep the single environment value below the Linux argument limit.
     return full_plan("selection too large to transmit") if len(json.dumps(plan)) > 90000 else plan
 
@@ -1514,6 +1522,32 @@ def database_jobs(name: str) -> list[str]:
     return [job for job in postgres_suite.MARKERS if job in source and postgres_suite.carries_marker(source, job)]
 
 
+def slow_tests(name: str, selection: dict, inputs: dict[str, set[str]]) -> tuple[list[str], bool, list[str]]:
+    """The tests of a unit file that no CI job runs, whether that is every one, and the jobs that do run its slow ones.
+
+    Tests leaves out what is marked ``slow`` (``fast_test.pytest_args``). A database
+    job takes the tests of its marker, and a job of ci.yml the files it names, slow or not."""
+    source = (REPO / name).read_text(encoding="utf-8", errors="replace") if (REPO / name).is_file() else ""
+    tests, slow = gate_scan.marked(source, "slow") if ".slow" in source else (set(), set())
+    if not slow:
+        return [], False, []
+    every = slow = (tests or slow) if "*" in slow else slow
+    named = [job for job, files in inputs.items() if name in files and selection["jobs"].get(job, True)]
+    if named:
+        return [], tests <= every, named
+    jobs = [job for job in database_jobs(name) if selection["jobs"].get(job)]
+    for job in jobs:
+        ran = gate_scan.marked(source, job)[1]
+        slow = set() if "*" in ran else {test for test in slow if test.partition("[")[0] not in ran}
+    return sorted(slow), tests <= every, jobs
+
+
+def unrun_lines(report: dict) -> list[str]:
+    """What the handoff says of the tests no CI job runs: green is no word about them."""
+    return [f"runs in no CI job: {left['why']}: {name}: {'every test' if left['whole'] else ', '.join(left['tests'])}"
+            for name, left in sorted(report["in_no_job"].items())]
+
+
 def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
     """Check the untrimmed obligations against the actual PR plan, including full runs."""
     import ci_shards
@@ -1525,7 +1559,7 @@ def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
     browsers = set(selection["e2e"]) if selection["e2e"] is not None else inputs["playwright-smoke"]
     changed_tests = {}
     missing = set()
-    required = MANDATORY.union(plan["near"], plan["left"], plan["gates"])
+    required = MANDATORY.union(plan["gates"], reached_units({**plan, "near": plan["near"] + plan["left"]}))
     for name in plan["changed"]:
         path = Path(name)
         if not (REPO / name).is_file():
@@ -1566,7 +1600,21 @@ def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
         missing.update(n for n in changed_tests if n.endswith(".js"))
     for name in missing:
         changed_tests.pop(name, None)
-    return {"changed_tests": changed_tests, "local_units": local, "ci_only": sorted(required - whole_files(local)),
+    # A changed test the unit job would leave out is not credited to it, and blocks nothing: it is said.
+    in_no_job: dict[str, dict] = {}
+    idle = set()  # files the unit job runs nothing of
+    for name in sorted(required - missing):
+        left, all_slow, jobs = slow_tests(name, selection, inputs)
+        ran_by = [*(() if all_slow else ("Tests",)), *jobs]
+        if all_slow:
+            idle.add(name)
+        if left:
+            in_no_job[name] = {"why": "slow", "whole": not ran_by, "tests": left}
+        if name in changed_tests and (left or all_slow):
+            said = "runs in no CI job: slow" + (f": {', '.join(left)}" if ran_by else "")
+            changed_tests[name] = "; ".join([*([" + ".join(ran_by)] if ran_by else []), *([said] if left else [])])
+    return {"changed_tests": changed_tests, "local_units": local, "ci_only": sorted(required - whole_files(local) - idle),
+            "in_no_job": in_no_job,
             "ci_browser": sorted(browsers), "ci_lifecycle": sorted(lifecycle),
             "unaccounted": sorted(missing), "ci": selection, "changed": plan["changed"]}
 
@@ -2023,6 +2071,8 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
             print("[prepush] uncommitted changes: this result cannot clear a push. Commit first to run once.")
         print(f"[prepush] {len(report['changed_tests'])} changed tests, "
               f"{len(report['ci_only'])} required unit files run whole only in Tests. {ci_shards.describe(selection)}")
+        for line in unrun_lines(report):
+            print(f"[prepush] {line}")
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         try:
             if report["unaccounted"]:
@@ -2144,6 +2194,8 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
         write_report(report, result="failed" if failed else "ready for CI")
     for part in failed:
         print(f"\n[prepush] ===== {part.name} FAILED (all of it: {part.log}) =====\n{part.failures[:12000]}")
+    for line in unrun_lines(report) if handoff else ():
+        print(f"\n[prepush] {line}", end="")
     print(f"\n[prepush] {'FAILED: ' + ', '.join(p.name for p in failed) if failed else 'all ok'} "
           f"in {(time.monotonic() - started) / 60:.1f} minutes")
     return 1 if failed else 0

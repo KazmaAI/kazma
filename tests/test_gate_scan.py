@@ -7,6 +7,7 @@ case, with a control beside it that does not.
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import sys
 from pathlib import Path
 
@@ -147,6 +148,8 @@ def test_a_helper_whose_name_only_starts_like_a_test_is_none():
     "from tests._x_space_cases import CASES\ndef test_x():\n    assert CASES",
     "from kazma_ui.i18n import TRANSLATIONS\ndef found():\n    return [k for k in TRANSLATIONS]\ndef test_x():\n    assert not found()",
     'PAGES = "docs/website-pages.json"\ndef test_x():\n    assert PAGES',
+    "def test_x():\n    from kazma_core.agent.command_catalog import COMMANDS\n    assert COMMANDS",
+    "from kazma_core.agent import command_catalog\ndef test_x():\n    assert command_catalog.COMMANDS",
 ])
 def test_a_test_that_reads_a_register_is_found_by_the_function(text):
     assert scan(text + PLAIN).register_tests() == {"tests/test_a.py": ["test_x"]}
@@ -158,6 +161,8 @@ def test_a_test_that_reads_a_register_is_found_by_the_function(text):
     "from tests._x_space_cases import make\ndef test_x():\n    make()",  # its maker of a chat, not its table
     "from kazma_core.db import row_security\ndef test_x():\n    assert not row_security.armed()",
     "space_cases_count = 3\ndef test_x():\n    assert space_cases_count",
+    "from kazma_core.agent.command_catalog import normalize\ndef test_x():\n    normalize('/x')",  # not its table
+    "from kazma_gateway.slash_commands import BOT_MENU_COMMANDS as COMMANDS\ndef test_x():\n    assert COMMANDS",
 ])
 def test_control_a_test_that_reads_no_register_is_not(text):
     assert scan(text + PLAIN).register_tests() == {}
@@ -168,6 +173,74 @@ def test_the_tests_that_read_a_changed_file_are_named_by_it():
     text = ('from pathlib import Path\nJS = Path(__file__).parent / "chat.js"\ndef test_page():\n    JS.read_text()\n'
             'def test_other():\n    assert "unified_chat.js"\ndef test_use():\n    from kazma_core import recall\n')
     assert scan(text, [page, module, "kazma-core/kazma_core/__init__.py"]).tests_naming() == {page: {"tests/test_a.py": ["test_page"]}}
+
+
+#: A script that makes a page of committed results, and one it takes a helper from.
+PAGE = {
+    "scripts/page.py": 'import sys\nfrom pathlib import Path\nfrom reading import limit\nROOT = Path(__file__).parents[1]\n'
+                       'SCORES = ROOT / "tests" / "set" / "scores.json"\nRUNS = ROOT / "tests" / "runs"\n'
+                       'def quiet():\n    return 1\ndef one(n):\n    return (RUNS / f"answers_{n}.json").read_text()\n'
+                       'def render():\n    return SCORES.read_text(), limit()\ndef main(argv):\n    print(render(), one("a"))\n'
+                       'if __name__ == "__main__":\n    sys.exit(main(sys.argv))\n',
+    "scripts/reading.py": 'from pathlib import Path\ndef told():\n    """As tests/set/told.json says."""\nROOT = Path(__file__).parents[1]\ndef limit():\n    return (ROOT / "tests/set/limits.json").read_text()\n',
+}
+LOADED = ('import importlib.util\nfrom pathlib import Path\nROOT = Path(__file__).parents[1]\ndef load():\n'
+          '    spec = importlib.util.spec_from_file_location("page", ROOT / "scripts" / "page.py")\n'
+          '    module = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(module)\n    return module\n')
+SCORES, LIMITS, RUN = "tests/set/scores.json", "tests/set/limits.json", "tests/runs/answers_dev-2.json"
+
+
+def _read_by_scripts(text: str, *changed: str) -> dict[str, list[str]]:
+    found = gate_scan.Scan({"tests/test_a.py": text}, {}, PAGE, TOPS, changed).tests_naming()
+    return {name: tests["tests/test_a.py"] for name, tests in found.items()}
+
+
+@pytest.mark.parametrize("text", [
+    LOADED + "def test_x():\n    assert load().main([]) == 0\ndef test_y():\n    assert load().quiet()\n",
+    LOADED + "page = load()\ndef check():\n    return page.main([])\ndef test_x():\n    assert not check()\ndef test_y():\n    assert page.quiet()\n",
+    LOADED + "import pytest\n@pytest.fixture\ndef page():\n    return load()\ndef test_x(page):\n    page.main([])\ndef test_y(page):\n    page.quiet()\n",
+    LOADED + "import subprocess, sys\ndef test_x():\n    subprocess.run([sys.executable, str(ROOT / 'scripts' / 'page.py')])\ndef test_y():\n    subprocess.run(['git'])\n",
+    LOADED + "def test_x():\n    assert load()\ndef test_y():\n    pass\n",  # what it uses of the script is not said
+    "def test_x():\n    import page\n    page.main([])\ndef test_y():\n    import page\n    page.quiet()\n",
+], ids=["loaded", "a helper", "a fixture", "started", "no word", "imported"])
+def test_what_a_script_reads_names_the_tests_that_use_that_part_of_it(text):
+    """A changed result file chose no check of the page made from it: only the script names the file."""
+    assert _read_by_scripts(text, SCORES, LIMITS, RUN) == {SCORES: ["test_x"], LIMITS: ["test_x"], RUN: ["test_x"]}
+
+
+def test_control_a_script_that_does_not_read_the_file_names_no_test():
+    text = LOADED + "def test_x():\n    load().main([])\n"
+    assert _read_by_scripts(text, "tests/other/scores.json", "tests/runs/notes.json", "tests/set/other.json", "tests/set/scores.py") == {}
+    assert _read_by_scripts("def test_x():\n    import reading\n    reading.told()\n", "tests/set/told.json") == {}  # words about it
+    assert _read_by_scripts("def test_x():\n    assert 'what page.py makes'\n", SCORES) == {}
+    # ``sys.exit(main())`` under ``__main__`` made every user of ``sys`` one of ``main``.
+    assert _read_by_scripts("import sys\ndef load():\n    import page\n    sys.path.pop()\n    return page\ndef test_x():\n    sys.path.pop()\n", SCORES) == {}
+
+
+def test_every_file_the_benchmarks_page_reads_chooses_its_check(monkeypatch):
+    """The script is run and says what it reads, so a result file it starts to read is asked for here too."""
+    seen: set[Path] = set()
+
+    def recording(real):
+        def read(self, *args, **kwargs):
+            seen.add(self)
+            return real(self, *args, **kwargs)
+        return read
+
+    page = _load("benchmarks_page")
+    for name in ("read_text", "read_bytes", "open"):
+        monkeypatch.setattr(Path, name, recording(getattr(Path, name)))
+    assert page.main(["--check"]) == 0
+    monkeypatch.undo()
+    read = {path.relative_to(REPO).as_posix() for path in seen if path.is_relative_to(REPO) and path.suffix != ".py"}
+    assert {f"tests/fixtures/{name}" for name in ("documents/fidelity_thresholds.json", "memory_bench/product_measures.json",
+                                                  "guide_bench/published.json", "beam/answers_1M_d2.json")} <= read
+    check = "tests/test_benchmarks_page.py"
+    scripts = {path.relative_to(REPO).as_posix(): path.read_text(encoding="utf-8") for path in (REPO / "scripts").glob("*.py")}
+    unread = "tests/fixtures/chat_titles.json"
+    found = gate_scan.Scan({check: (REPO / check).read_text(encoding="utf-8")}, {}, scripts, ("kazma-core/",), sorted(read | {unread})).tests_naming()
+    assert {name for name in read if "test_the_page_says_what_the_results_say" not in found.get(name, {}).get(check, [])} == set()
+    assert unread not in found
 
 
 def test_a_file_this_python_cannot_read_is_run_whole():
@@ -197,6 +270,66 @@ def test_a_slow_test_is_left_out_as_the_runner_leaves_it_out():
             'class TestA:\n    @pytest.mark.slow\n    def test_long(self):\n        list(R.rglob("*"))\ndef test_x():\n    list(R.rglob("*"))\n')
     assert _source(text) == ["test_x"]
     assert _source("pytestmark = pytest.mark.slow\n" + text) == []
+    # Control: a case of a parametrize list is slow, and the test runs with its other cases.
+    some = 'import pytest\n@pytest.mark.parametrize("n", [1, pytest.param(2, marks=pytest.mark.slow)])\ndef test_x(n):\n    list(Path(__file__).parent.rglob("*"))\n'
+    assert _source(some) == ["test_x"]
+
+
+MARKED = '''
+import unittest
+import pytest
+from pytest import mark
+late = pytest.mark.slow
+@pytest.mark.slow
+def test_mark(): pass
+@mark.slow
+def test_short(): pass
+@late
+def test_alias(): pass
+@pytest.mark.slow(reason="x")
+async def test_called(): pass
+@pytest.mark.parametrize("n", [1, pytest.param(2, marks=pytest.mark.slow)])
+def test_cases(n): pass
+@pytest.mark.parametrize("n", [1])
+def test_quick(n): "pytest.mark.slow"
+@pytest.mark.slow
+class TestAll:
+    def test_a(self): pass
+class TestOwn:
+    pytestmark = [pytest.mark.slow]
+    def test_b(self): pass
+class TestSome:
+    @pytest.mark.slow
+    def test_c(self): pass
+    def test_d(self): pass
+class Old(unittest.TestCase):
+    @pytest.mark.slow
+    def test_e(self): pass
+if True:
+    @pytest.mark.slow
+    def test_under_if(): pass
+'''
+
+
+def test_the_marks_read_here_are_the_ones_pytest_gives(tmp_path):
+    """The handoff says from these which changed tests no CI job runs."""
+    path = tmp_path / "test_marked.py"
+    path.write_text(MARKED, encoding="utf-8")
+    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = slow: x\n", encoding="utf-8")
+    done = subprocess.run([sys.executable, "-P", "-m", "pytest", "--collect-only", "-q", "-m", "slow", "-p", "no:cacheprovider",
+                           "-c", str(tmp_path / "pytest.ini"), path.name], cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    slow = {line.partition("::")[2] for line in done.stdout.splitlines() if "::" in line}
+    assert "test_mark" in slow and "test_cases[2]" in slow, done.stdout + done.stderr
+    tests, found = gate_scan.marked(MARKED, "slow")
+    assert {test.replace("[...]", "[2]") for test in found} == slow
+    assert {"test_quick", "test_cases", "TestSome::test_d"} <= tests - found
+    assert gate_scan.marked("pytestmark = pytest.mark.slow\n" + MARKED, "slow")[1] >= {"*", "test_quick", "TestSome::test_d"}
+    assert gate_scan.marked("def test_x(:", "slow") == (set(), set())
+    # Every test of a unittest class slow is a file wholly slow; a class that inherits tests is not known to be.
+    late = "import pytest\nclass Old({}):\n    @pytest.mark.slow\n    def test_e(self): pass\n"
+    for base, whole in {"unittest.TestCase": True, "Cases": False}.items():
+        tests, found = gate_scan.marked(late.format(base).replace("Old", "TestOld"), "slow")
+        assert found == {"TestOld::test_e"} and (tests <= found) is whole
 
 
 def test_the_cache_answers_the_same_and_only_for_the_same_text(tmp_path, monkeypatch):
