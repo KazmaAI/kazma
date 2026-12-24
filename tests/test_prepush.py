@@ -1708,10 +1708,10 @@ def _run(name, scope, passed):
 def _handoff():
     """What a handoff that passes leaves in the checkout stood in. Its tests part repeats what failed there."""
     owed = sorted(prepush.previous_failures())
-    for name in prepush.DEFAULT_PARTS:
-        _run(name, owed if name == "tests" else [], True)
+    parts = [_run(name, owed if name == "tests" else [], True) for name in prepush.DEFAULT_PARTS]
     prepush.write_report({"candidate": prepush.candidate("origin/main"), "unaccounted": [],
                           "parts": {name: {"ok": True} for name in prepush.DEFAULT_PARTS}}, result="ready for CI")
+    prepush.end_earlier(parts)
 
 
 @pytest.mark.parametrize(("name", "ended"), [("browser", False), ("linux", False), ("tests", False), ("browser", None)],
@@ -1971,10 +1971,12 @@ def test_the_end_of_a_part_and_of_a_handoff_never_raises(two, monkeypatch, capsy
     def refuse(*args, **kw):
         raise PermissionError(13, "in use")
 
+    unlink = Path.unlink
     monkeypatch.setattr(prepush.time, "sleep", lambda seconds: None)
     with monkeypatch.context() as held:
         held.setattr(prepush.os, "listdir", refuse)
         held.setattr(Path, "replace", refuse)
+        held.setattr(Path, "unlink", lambda self, **kw: refuse() if self.name.endswith(".failed.json") else unlink(self, **kw))
         for part, passed in zip(parts, (True, False), strict=True):
             prepush.finish_check(part, passed=passed)
         prepush.write_report({"candidate": prepush.candidate("origin/main")}, result="ready for CI")
@@ -2013,16 +2015,94 @@ def test_two_runs_at_once_in_one_checkout_and_the_later_result_stands(two):
     assert prepush.previous_failures() == {V} and not two.cleared(two.b)
     _run("tests", [U, V], True)
     assert two.cleared(two.b)
-    # Two of the same scope: whichever ends last is what holds.
-    for later in (True, False):
+    # Two of the same scope side by side: neither knew of the other's failure, so it stands whoever ends last.
+    for first_passed in (True, False):
         parts = _run("browser", [A, B], None), _run("browser", [A, B], None)
-        for part, passed in zip(parts, (not later, later), strict=True):
+        for part, passed in zip(parts, (first_passed, not first_passed), strict=True):
             end = threading.Thread(target=prepush.finish_check, args=(part,), kwargs={"passed": passed})
             end.start()
             end.join()
         two.stand(two.b)
         two.report()
-        assert two.cleared(two.b) == later
+        assert not two.cleared(two.b)
+        # A run that starts after it answers it.
+        two.stand(two.b)
+        _run("browser", [A, B], True)
+        assert two.cleared(two.b)
+
+
+def test_a_pass_ends_no_mark_of_a_run_that_started_after_it(two):
+    """The sweep of a pass, and the one file that says which part is under way: both ended a newer run's."""
+    two.stand(two.b)
+    older = _run("browser", [A, B], None)
+    newer = _run("browser", [A, B], None)
+    prepush.finish_check(older, passed=True)
+    assert prepush.outstanding_checks() == ["browser"] and not two.cleared(two.b)  # the newer one is under way, or was killed
+    prepush.finish_check(newer, passed=True)
+    assert not prepush.outstanding_checks() and two.cleared(two.b)
+    # A quick run that fails while a part runs, and the part passes then.
+    two.stand(two.b)
+    part = _run("tests", [U, V], None)
+    _run("quick-tests", [U], False)
+    prepush.finish_check(part, passed=True)
+    assert not two.cleared(two.b)
+    # Control: it failed before the part was planned.
+    two.stand(two.b)
+    _run("tests", [U, V], True)
+    assert two.cleared(two.b)
+
+
+@pytest.mark.parametrize("moment", ["before the plan", "while it runs", "before the report", "between the two writes", "after the answer"])
+def test_a_handoff_answers_what_had_failed_when_it_was_planned_and_nothing_newer(two, monkeypatch, capsys, moment):
+    """An older handoff published its report, and that deleted the failure a quick run had left meanwhile."""
+    two.stand(two.a)
+    push = (two.git("rev-parse", "HEAD"), "refs/heads/feature")
+    write, answer = prepush.write_report, prepush.push_answer
+    failed = []
+
+    def quick_fails(now):
+        if now == moment and not failed:
+            failed.append(_run("quick-tests", ["tests/test_u.py"], False))
+
+    def written(report, **kw):
+        quick_fails("before the report")
+        write(report, **kw)
+
+    def answered(base, commit):
+        quick_fails("between the two writes")
+        said = answer(base, commit)
+        quick_fails("after the answer")
+        return said
+
+    monkeypatch.setattr(prepush, "write_report", written)
+    monkeypatch.setattr(prepush, "push_answer", answered)
+    quick_fails("before the plan")
+    monkeypatch.setattr(prepush, "base_notes", lambda *args: quick_fails("while it runs") or [])
+    capsys.readouterr()
+    code = _passing_handoff(monkeypatch)
+    last = capsys.readouterr().out.strip().splitlines()[-1]
+    assert failed
+    if moment == "before the plan":  # control: planned with it, it ran that test again, and it passed
+        assert code == 0 and "all ok" in last and _pushing(push) == 0
+        return
+    assert _pushing(push) == prepush.verify_report("origin/main") == 1
+    if moment != "after the answer":  # what it then said was so: the push is refused by what came later
+        assert code == 1 and "NOT READY" in last and "tests failed or was interrupted" in last, last
+    # A handoff planned after it ends it.
+    monkeypatch.setattr(prepush, "write_report", write)
+    monkeypatch.setattr(prepush, "push_answer", answer)
+    assert _passing_handoff(monkeypatch) == 0 and _pushing(push) == 0
+
+
+def test_writing_a_report_ends_no_mark(two):
+    two.stand(two.a)
+    for name in prepush.DEFAULT_PARTS:
+        _run(name, [], False)
+    marks = sorted(prepush.LOG_DIR.glob("*.failed.json"))
+    assert len(marks) == len(prepush.DEFAULT_PARTS)
+    for result in ("ready for CI", "failed", "blocked"):
+        prepush.write_report({"candidate": prepush.candidate("origin/main")}, result=result)
+        assert sorted(prepush.LOG_DIR.glob("*.failed.json")) == marks
 
 
 def test_a_mark_written_by_many_runs_at_once_is_always_one_of_them_whole(tmp_path):

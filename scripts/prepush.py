@@ -480,6 +480,8 @@ class Part:
         #: What a pass here does not say of the changed tests.
         self.unchecked: list[str] = []
         self.mark: dict | None = None  # what this run tests (new_mark)
+        #: The failures here when this run was planned: all it may end (earlier_marks).
+        self.earlier: list[Path] | None = None
         self.log = LOG_DIR / f"{name}.log"
 
 
@@ -1502,6 +1504,25 @@ def tested() -> dict[str, str]:
         return {"commit": "", "tree": ""}
 
 
+# ── the marks of what did not pass ────────────────────────────────────────
+#
+# Any number of runs share this folder at once: one handoff, quick runs beside
+# it, a part run by itself. So no run may touch what another could be writing:
+#
+# * A mark (``failure_file``) is written once, by one run, under a name no other
+#   has, and never again. A part writes one as it starts, for the case that it is
+#   killed, and another if it fails (``finish_check``); a quick run only the second.
+#   So no list taken before a failure has its name.
+# * A run ends its own, and those that lay there when it was planned and that held
+#   no more than it ran (``earlier_marks``, by name). One that came later, from
+#   whomever, it has never seen and leaves. What two runs side by side say of
+#   the same files is not decided by who ends last: the failure stands.
+# * What nobody can read has no known scope: only a handoff ends it, in the parts
+#   it always runs, and by the same list (``end_earlier``).
+# * ``PART.pending.json`` is the one shared file, the latest start of a part. Its
+#   run alone removes it. It holds up the next handoff; the push goes by the marks.
+# * A report says what one run found. It ends no mark, and the hook asks both.
+
 def new_mark(name: str, scope: list[str] | None) -> dict:
     """What a run of part *name* that starts now is about to test."""
     return {**tested(), "part": name.removeprefix("quick-"), "scope": scope, "run": os.urandom(8).hex()}
@@ -1524,10 +1545,17 @@ def failed_marks(folder: Path, part: str, tree: str) -> list[Path]:
             if name.endswith(".failed.json") and name.startswith((f"{part}.{tree}.", f"{part}.unknown."))]
 
 
+def earlier_marks(parts: Iterable[str]) -> dict[str, list[Path]]:
+    """The failures of each of *parts* on the files here now: taken before a run
+    is planned, so that what they held is in its plan, and what comes after is not."""
+    tree = tested()["tree"]
+    return {name: failed_marks(LOG_DIR, name, tree) for name in parts}
+
+
 def still_owed(part: str, owed: list[str] | None, scope: list[str] | None) -> bool:
     """Whether a run of *scope* left out something of *owed*. A test that is
     gone is not demanded for ever. All of the unit tests is no scope a part
-    here has: only a handoff ends that (:func:`write_report`)."""
+    here has: only a handoff ends that (:func:`end_earlier`)."""
     import ci_shards
 
     if scope is None:
@@ -1541,6 +1569,8 @@ def still_owed(part: str, owed: list[str] | None, scope: list[str] | None) -> bo
 
 def start_check(part: Part, scope: list[str] | None) -> None:
     """An interrupted part stays pending. None means the entire Linux suite."""
+    if part.earlier is None:  # not planned with others: this is its plan
+        part.earlier = earlier_marks([part.name])[part.name]
     marker = LOG_DIR / f"{part.name}.pending.json"
     previous = read_mark(marker)
     if previous and still_owed(part.name, previous["scope"], scope):
@@ -1548,7 +1578,9 @@ def start_check(part: Part, scope: list[str] | None) -> None:
             whole = {"linux": "--whole", "browser": "its full scope, or --all-browsers"}
             raise ValueError(f"rerun the outstanding {part.name} check with {whole.get(part.name, 'its full scope')}")
         # Nobody knows what failed: that stays on record until a handoff passes.
-        insist(lambda: marker.replace(failure_file({**new_mark(part.name, None), "tree": previous["tree"]})))
+        kept = failure_file({**new_mark(part.name, None), "tree": previous["tree"]})
+        insist(lambda: marker.replace(kept))
+        part.earlier.append(kept)
     part.mark = new_mark(part.name, scope)
     write_whole(failure_file(part.mark), part.mark)
     write_whole(marker, part.mark)
@@ -1557,30 +1589,47 @@ def start_check(part: Part, scope: list[str] | None) -> None:
 
 
 def finish_check(part: Part, *, passed: bool) -> None:
-    """A pass ends every failure of the part on this tree, in this checkout,
-    that held no more than it ran. A failure ends the report, and is written
-    again: another run here may have ended it meanwhile, and the later result
-    stands. A pass on files that changed under it is of neither tree. A part
-    refused before it started changes nothing on record. Nothing raises here:
-    what cannot be written is said, and leaves the push refused."""
+    """A pass ends its own mark, and each earlier failure of the part on this
+    tree that held no more than it ran. A failure ends the report, and leaves a
+    mark no run planned before it knows. A pass on files that changed under it
+    is of neither tree. A part refused before it started changes nothing on
+    record. Nothing raises here: what cannot be written is said, and leaves the
+    push refused."""
     mark = part.mark
     try:
         if not passed:
             drop(LOG_DIR / "report.json")
             if mark:
-                write_whole(failure_file(mark), mark)
+                failed = {**mark, "run": os.urandom(8).hex()}
+                write_whole(failure_file(failed), failed)
+                drop(failure_file(mark))
             return
-        if mark and tested()["tree"] != mark["tree"]:
+        if not mark:
+            return
+        if tested()["tree"] != mark["tree"]:
             print(f"[prepush] {part.name} passed, but the files changed meanwhile: that clears no commit")
-        elif mark:
+        else:
             drop(failure_file(mark))
-            for path in failed_marks(LOG_DIR, mark["part"], mark["tree"]) if mark["tree"] else []:
+            for path in part.earlier or [] if mark["tree"] else []:
                 owed = read_mark(path)
                 if owed and not still_owed(mark["part"], owed["scope"], mark["scope"]):
                     drop(path)
-        drop(LOG_DIR / f"{part.name}.pending.json")
-    except (OSError, ValueError, RuntimeError) as exc:
+        marker = LOG_DIR / f"{part.name}.pending.json"
+        with contextlib.suppress(FileNotFoundError):
+            if json.loads(str(insist(lambda: marker.read_text(encoding="utf-8")))).get("run") == mark["run"]:
+                drop(marker)
+    except (OSError, ValueError, RuntimeError, AttributeError) as exc:
         print(f"[prepush] could not record that {part.name} {'passed' if passed else 'failed'} ({exc}); run it again")
+
+
+def end_earlier(parts: Iterable[Part]) -> None:
+    """A handoff passed: that ends what lay here when it was planned in the parts
+    every handoff runs, readable or not. The browser and the Linux part it may
+    not have run: only their own pass ends those."""
+    for part in parts:
+        if part.name in DEFAULT_PARTS:
+            for path in part.earlier or []:
+                drop(path)
 
 
 def previous_failures(*, scope: bool = True) -> set[str]:
@@ -1980,16 +2029,10 @@ def push_answer(base: str, commit: str) -> str:
 
 
 def write_report(report: dict, *, result: str = "blocked", blocked_by: str = "", say: bool = True) -> None:
-    """A handoff that passed also ends what this checkout holds against its
-    tree in the parts every handoff runs, readable or not. The browser and the
-    Linux part it may not have run: only their own pass ends those."""
     report.update(result=result, blocked_by=blocked_by)
     path = LOG_DIR / "report.json"
     try:
         write_whole(path, report)
-        for name in DEFAULT_PARTS if result == "ready for CI" else ():
-            for failed in failed_marks(LOG_DIR, name, report["candidate"]["tree"]):
-                drop(failed)
     except OSError as exc:
         print(f"[prepush] could not write the report ({exc}); no push is cleared by this run")
     if say:
@@ -2342,6 +2385,8 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     browser = plan["browser"] if every_browser else plan["browser near"]
     import ci_shards
 
+    # Before what failed is read into the plan: a failure that comes between is not ended for it.
+    earlier = {} if args.list else earlier_marks(parts)
     # A quick run repeats what failed, not the whole scope of a handoff that did.
     repeat = previous_failures(scope=not args.quick)
     here = repeat.union(plan["here"])
@@ -2441,6 +2486,7 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
         # its own logs and clears no mark. A failed one leaves one, which the push hook reads.
         own = args.quick and name in QUICK_PARTS
         part = Part(f"quick-{name}" if own else name)
+        part.earlier = earlier.get(name)
         begun = time.monotonic()
         try:
             if own:
@@ -2490,7 +2536,8 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
             write_report(report, blocked_by="candidate")
             return 1
         write_report(report, result="failed" if failed else "ready for CI", say=bool(failed))
-        if not failed:  # the hook reads the report, so it is asked with that in place
+        if not failed:  # the hook reads the report and the marks, so it is asked with both as this run leaves them
+            end_earlier(done)
             report["push_refused"] = refused = push_answer(args.base, source["head"])
             write_report(report, result="ready for CI", say=not refused)
     for part in failed:
