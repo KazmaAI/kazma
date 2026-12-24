@@ -409,17 +409,26 @@ def standing(runs: list[dict]) -> tuple[str, list[dict], list[str]]:
     A job is as its newest execution ended, by when the job started. Late and
     repeated notifications, runs side by side, a rerun of some jobs and a push
     that left jobs out (``ci_shards.deep_jobs``) all come to that one rule.
-    The jobs a commit needs are those its finished runs list: GitHub lists
-    every job of ci.yml, also one the plan left out, and a matrix that was
-    left out once, by its name in the file (``Postgres, ${{ matrix.lock }}``)."""
+    A commit needs every job that any of its runs lists, each with a result of
+    its own, and one finished run at least: that one lists every job of ci.yml,
+    also those the plan left out.
+
+    A matrix that was left out is listed once, by its name in the file
+    (``Postgres, ${{ matrix.lock }}``). Only a finished run that names its
+    shards answers for that, because GitHub has listed all of them by then. A
+    run under way may show some, so neither one shard nor the highest number
+    seen tells how many there are, and GitHub's answer does not hold the plan.
+    Where two runs cut a matrix differently, every shard either names counts."""
     newest: dict[str, dict] = {}
     listed: set[str] = set()
+    finished: set[str] = set()
     for run in runs:
         attempts: dict[int, list[dict]] = {}
         for job in run["jobs"]:
             attempts.setdefault(job["run_attempt"], []).append(job)
+            listed.add(job["name"])
             if run["status"] == "completed":
-                listed.add(job["name"])
+                finished.add(job["name"])
         for together in attempts.values():
             for job in together:
                 if says_nothing(job, together):
@@ -430,9 +439,10 @@ def standing(runs: list[dict]) -> tuple[str, list[dict], list[str]]:
                                  > (known["started_at"], known["conclusion"] != "success")):
                     newest[job["name"]] = job
     red = [newest[name] for name in sorted(newest) if newest[name]["conclusion"] != "success"]
-    waiting = sorted(name for name in listed if not (
-        any(ran.startswith(name.partition("${{")[0]) for ran in newest) if "${{" in name else name in newest))
-    return "red" if red else "green" if listed and not waiting else "untested", red, waiting
+    shards = [name for name in finished if "${{" not in name]
+    waiting = sorted(name for name in listed - newest.keys() if not (
+        "${{" in name and any(shard.startswith(name.partition("${{")[0]) for shard in shards)))
+    return "red" if red else "green" if finished and not waiting else "untested", red, waiting
 
 
 def main_issue(head: str, runs: list[dict], issue: dict | None,

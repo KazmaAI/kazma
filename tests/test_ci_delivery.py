@@ -751,6 +751,16 @@ def everything(at, minutes=10, **ends):
             (("scan", SCAN), ("shard", SHARD4), ("pg", PG))] + [ended("Tests", "success", at + minutes)]
 
 
+def shards(at, *ends):
+    """Shard 1, 2, ... of a matrix, each as it ended. None has not."""
+    return [ended(f"Tests, shard {n}", end, at) for n, end in enumerate(ends, 1)]
+
+
+def others(at):
+    """What a full run has beside its unit shards."""
+    return [row for row in everything(at) if row["name"] != SHARD4]
+
+
 SCENARIOS = {
     # Codex R11: a shard failed at 21, passed in a run whose first job started at 10 and the shard at 35;
     # then the failure that ended at 31 was told.
@@ -797,6 +807,29 @@ SCENARIOS = {
     "cancelled before it had a runner": ([ci_run(*everything(10)), ci_run(ended(PG, "cancelled", 40, steps=[]))], "green", []),
     "two in the same second": ([ci_run(*everything(10, pg="failure")), ci_run(*everything(10))], "red", [PG]),
     # A summary's own failure counts, and a summary that read nothing does not answer it.
+    # One shard never stands for its matrix. A run under way gives only its finished jobs.
+    "one shard of a run under way": ([
+        ci_run(*deep_left_out(10)), ci_run(*others(20), *shards(20, "success", None, None), status="in_progress")],
+        "untested", []),
+    "a run under way whose other shards are not listed yet": ([
+        ci_run(*deep_left_out(10)), ci_run(*others(20), *shards(20, "success"), status="in_progress")], "untested", []),
+    "that run, finished": ([
+        ci_run(*deep_left_out(10)), ci_run(*others(20), *shards(20, *["success"] * 3))], "green", []),
+    "that run, finished, one shard stopped before it had a runner": ([
+        ci_run(*deep_left_out(10)), ci_run(*others(20), *shards(20, *["success"] * 2),
+                                           ended("Tests, shard 3", "cancelled", 20, steps=[]))], "untested", []),
+    "a run under way after a whole one": ([
+        ci_run(*others(10), *shards(10, *["success"] * 3)), ci_run(*deep_left_out(20)),
+        ci_run(*others(30), *shards(30, "success", None, None), status="in_progress")], "green", []),
+    # Two runs that cut the matrix differently: every shard that either of them names has to have passed.
+    "fewer shards, then more under way": ([
+        ci_run(*others(10), *shards(10, *["success"] * 2)),
+        ci_run(*others(20), *shards(20, "success", "success", "success", None), status="in_progress")], "untested", []),
+    "fewer shards, then more": ([
+        ci_run(*others(10), *shards(10, *["success"] * 2)), ci_run(*others(20), *shards(20, *["success"] * 4))], "green", []),
+    "more shards, one red, then fewer": ([
+        ci_run(*others(10), *shards(10, "success", "success", "success", "failure")),
+        ci_run(*others(20), *shards(20, *["success"] * 2))], "red", [SHARD4]),
     "a summary that failed by itself": ([
         ci_run(*everything(10)[:-1], ended("Tests", "failure", 20, steps=[{"name": "Set up job", "conclusion": "failure"}])),
         ci_run(*deep_left_out(50))], "red", ["Tests"]),
@@ -1029,6 +1062,25 @@ def test_a_job_with_no_result_keeps_an_open_issue_open_and_opens_no_closed_one(o
     on_main.issue = {"number": 1, "title": delivery.ISSUE, "user": {"login": delivery.BOT}, "state": "open", "body": None}
     assert on_main.told(push) == "open"
     assert "Not tested yet on this commit: " in on_main.issue["body"] and "Postgres, " in on_main.issue["body"]
+
+
+def test_one_passed_shard_of_a_run_under_way_does_not_close_the_issue(on_main):
+    push = on_main.ran("push", 10, number=2, left_out=True)
+    on_main.issue = {"number": 1, "title": delivery.ISSUE, "user": {"login": delivery.BOT}, "state": "open", "body": None}
+    nightly = on_main.ran("schedule", 20, number=3)
+    rows = on_main.runs[3]["jobs"]
+    cut = [row for row in rows if "${{" in row["name"]]
+    assert len(cut) == 3  # the matrices of ci.yml, which GitHub lists shard by shard
+    late = [{**row, "id": row["id"] + 500, "name": row["name"].split("${{")[0] + "2", "conclusion": None} for row in cut]
+    for row in cut:
+        row["name"] = row["name"].split("${{")[0] + "1"
+    rows += late
+    on_main.runs[3]["listed"]["status"] = "in_progress"
+    assert on_main.told(push) == "open" and "Tests, shard 2" in on_main.issue["body"]
+    for row in late:  # control: the same run, finished
+        row["conclusion"] = "success"
+    on_main.runs[3]["listed"]["status"] = "completed"
+    assert on_main.told(nightly) == "closed"
 
 
 def test_nothing_a_person_writes_changes_the_answer_and_their_notes_stay(on_main):

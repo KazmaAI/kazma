@@ -189,7 +189,9 @@ issue in line with GitHub's runs (`python scripts/ci_delivery.py report`):
 - It reads every push, nightly and merge queue run of main's newest commit. A
   job is as its newest run there ended, by when the job started.
 - The issue is open while a job did not pass in its newest run, and names those
-  jobs. It closes when every job of the plan has passed on that commit.
+  jobs. It closes when every job of the plan has passed on that commit. That
+  means every shard of a matrix, as a finished run lists them. A run still
+  under way gives only the jobs that have ended.
 - A job with no result yet keeps an open issue open and opens no closed one.
   *Re-run all jobs* on the push run tests everything.
 - When main has moved on, the new commit counts once a run of it has finished.
