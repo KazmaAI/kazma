@@ -1426,13 +1426,72 @@ def database_jobs(name: str) -> list[str]:
     return [job for job in postgres_suite.MARKERS if job in source and postgres_suite.carries_marker(source, job)]
 
 
-def slow_tests(name: str, selection: dict, inputs: dict[str, set[str]]) -> tuple[list[str], bool, list[str]]:
-    """The tests of a unit file that no CI job runs, whether that is every one, and the jobs that do run its slow ones.
+#: Files one pytest is asked about, and the seconds it may take: over them, what runs those files
+#: is unknown. 182 files took one pytest over 300 s, and eight pytests of 23 files each 44 s.
+COLLECT_FILES = 12
+COLLECT_TIMEOUT = 300
 
-    Tests leaves out what is marked ``slow`` (``fast_test.pytest_args``). A database
-    job takes the tests of its marker, and a job of ci.yml the files it names, slow or not."""
+#: The tests collected of each file, why a file is unknown, and the files asked with one that had a test left out.
+Collected = tuple[dict[str, set[str]], dict[str, str], list[str]]
+
+
+def ask_pytest(names: list[str], marker: str | None = None) -> Collected:
+    """The tests pytest itself collects of each file under a marker expression:
+    that of Tests, from the runner's own arguments; or *marker*, ``""`` for none."""
+    count = min(TEST_PROCESSES, -(-len(names) // COLLECT_FILES))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=count or 1) as pool:
+        answers = list(pool.map(lambda part: _ask_one(part, marker), [names[n::count] for n in range(count)]))
+    return ({name: tests for found, _, _ in answers for name, tests in found.items()},
+            {name: why for _, unknown, _ in answers for name, why in unknown.items()},
+            [name for _, _, asked in answers for name in asked])
+
+
+def _ask_one(names: list[str], marker: str | None) -> Collected:
+    import fast_test
+
+    with tempfile.TemporaryDirectory(prefix="kazma-collect-", ignore_cleanup_errors=True) as folder:
+        args = fast_test.pytest_args([REPO / name for name in names], Path(folder), COLLECT_TIMEOUT)
+        if marker is not None:
+            at = args.index("-m")
+            args[at:at + 2] = ["-m", marker] if marker else []
+        code, output = fast_test.run_pytest([*args, "--collect-only", "--verbosity=0", "--disable-warnings", f"--rootdir={REPO}"],
+                                            COLLECT_TIMEOUT)
+    found: dict[str, set[str]] = {name: set() for name in names}
+    for line in output.splitlines():
+        name, _, test = line.partition("::")
+        if test and name in found:
+            found[name].add(test)
+    broken = {line.split()[1].partition("::")[0] for line in output.splitlines() if line.startswith("ERROR ") and len(line.split()) > 1}
+    unknown = {}
+    for name in sorted(broken & found.keys()):
+        # The first of pytest's error lines, under the heading that names the file.
+        said = re.search(r"^E +(\S.*)$", output.partition(f"ERROR collecting {name}")[2], re.M)
+        unknown[name] = "pytest could not collect it" + (f": {said[1].strip()[:160]}" if said else "")
+    if code not in (0, 5) and not unknown:
+        unknown = dict.fromkeys(names, f"pytest ended with {code} while collecting")
+    return found, unknown, names if re.search(r"\b\d+ deselected", output) else []
+
+
+def collected_by_tests(names: list[str]) -> tuple[dict[str, tuple[set[str], set[str]]], dict[str, str]]:
+    """For each changed test file, its tests and those of them the unit job
+    leaves out, as pytest says: a mark may come by an alias or a hook, which no
+    reading of the text finds. And why nothing is known of the others."""
+    kept, unknown, some_left_out = ask_pytest(names)
+    whole, more, _ = ask_pytest(some_left_out, "")
+    every, unknown = {**kept, **whole}, {**more, **unknown}
+    unknown |= {name: "pytest finds no test in it here" for name in names if name not in unknown and not every[name]}
+    return {name: (every[name], every[name] - kept[name]) for name in names if name not in unknown}, unknown
+
+
+def slow_tests(name: str, selection: dict, inputs: dict[str, set[str]],
+               asked: tuple[set[str], set[str]] | None = None) -> tuple[list[str], bool, list[str]]:
+    """The tests of a unit file that no CI job runs, whether Tests runs none of the file, and the jobs that do run its slow ones.
+
+    *asked* is pytest's own answer (:func:`collected_by_tests`), for a changed file.
+    Of another file its text says it, at no cost. A database job takes the tests
+    of its marker, and a job of ci.yml the files it names, slow or not."""
     source = (REPO / name).read_text(encoding="utf-8", errors="replace") if (REPO / name).is_file() else ""
-    tests, slow = gate_scan.marked(source, "slow") if ".slow" in source else (set(), set())
+    tests, slow = asked or (gate_scan.marked(source, "slow") if ".slow" in source else (set(), set()))
     if not slow:
         return [], False, []
     every = slow = (tests or slow) if "*" in slow else slow
@@ -1441,15 +1500,18 @@ def slow_tests(name: str, selection: dict, inputs: dict[str, set[str]]) -> tuple
         return [], tests <= every, named
     jobs = [job for job in database_jobs(name) if selection["jobs"].get(job)]
     for job in jobs:
-        ran = gate_scan.marked(source, job)[1]
-        slow = set() if "*" in ran else {test for test in slow if test.partition("[")[0] not in ran}
-    return sorted(slow), tests <= every, jobs
+        ran = ask_pytest([name], job)[0][name] if asked else gate_scan.marked(source, job)[1]
+        slow = set() if "*" in ran else {test for test in slow if test not in ran and test.partition("[")[0] not in ran}
+    # A test all of whose cases are left out is named once.
+    part = {test.partition("[")[0] for test in tests - slow}
+    return sorted({test if (base := test.partition("[")[0]) in part else base for test in slow}), tests <= every, jobs
 
 
 def unrun_lines(report: dict) -> list[str]:
-    """What the handoff says of the tests no CI job runs: green is no word about them."""
-    return [f"runs in no CI job: {left['why']}: {name}: {'every test' if left['whole'] else ', '.join(left['tests'])}"
-            for name, left in sorted(report["in_no_job"].items())]
+    """What the handoff says of the tests no CI job runs, or none is known to: green is no word about them."""
+    return [*(f"runs in no CI job: {left['why']}: {name}: {'every test' if left['whole'] else ', '.join(left['tests'])}"
+              for name, left in sorted(report["in_no_job"].items())),
+            *(f"not known to run in any CI job: {name}: {why}" for name, why in sorted(report["unknown_tests"].items()))]
 
 
 def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
@@ -1507,8 +1569,10 @@ def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
     # A changed test the unit job would leave out is not credited to it, and blocks nothing: it is said.
     in_no_job: dict[str, dict] = {}
     idle = set()  # files the unit job runs nothing of
-    for name in sorted(required - missing):
-        left, all_slow, jobs = slow_tests(name, selection, inputs)
+    asked, unknown = collected_by_tests([n for n in plan["changed"] if n in required - missing and is_test_file(n, fast_test.TEST_DIRS)])
+    changed_tests.update({name: f"unknown: {why}" for name, why in unknown.items()})
+    for name in sorted(required - missing - unknown.keys()):
+        left, all_slow, jobs = slow_tests(name, selection, inputs, asked.get(name))
         ran_by = [*(() if all_slow else ("Tests",)), *jobs]
         if all_slow:
             idle.add(name)
@@ -1518,7 +1582,7 @@ def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
             said = "runs in no CI job: slow" + (f": {', '.join(left)}" if ran_by else "")
             changed_tests[name] = "; ".join([*([" + ".join(ran_by)] if ran_by else []), *([said] if left else [])])
     return {"changed_tests": changed_tests, "local_units": local, "ci_only": sorted(required - whole_files(local) - idle),
-            "in_no_job": in_no_job,
+            "in_no_job": in_no_job, "unknown_tests": unknown,
             "ci_browser": sorted(browsers), "ci_lifecycle": sorted(lifecycle),
             "unaccounted": sorted(missing), "ci": selection, "changed": plan["changed"]}
 

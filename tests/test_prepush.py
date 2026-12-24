@@ -97,12 +97,12 @@ def test_a_deferred_gate_cannot_spend_the_budget_of_later_files():
 
 
 def test_a_handoff_accounts_for_changed_tests_even_when_the_scan_misses_one(tmp_path, monkeypatch):
-    monkeypatch.setattr(prepush, "REPO", tmp_path)
+    _pytest_in(monkeypatch, tmp_path)
     a, b, c = "tests/test_a.py", "tests/e2e/test_b.py", "tests/js/test_c.js"
     for name in (a, b, c):
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.touch()
+        path.write_text("def test_x(): pass\n")
     plan = {"changed": [a, b, c], "near": [], "left": [], "gates": [], "browser near": [], "named": {}}
     selection = {"unit": [], "e2e": [], "jobs": {}}
     monkeypatch.setattr(prepush, "MANDATORY", set())
@@ -298,7 +298,7 @@ def test_a_runner_and_a_shipped_module_are_not_tests_despite_the_suffix():
 
 
 def test_a_database_test_needs_its_specialist_even_when_the_unit_job_runs_it(monkeypatch, tmp_path):
-    monkeypatch.setattr(prepush, "REPO", tmp_path)
+    _pytest_in(monkeypatch, tmp_path)
     monkeypatch.setattr(prepush, "MANDATORY", set())
     monkeypatch.setattr(prepush, "workflow_tests", lambda: {"unified-turn-lifecycle": set()})
     db, suffix, alien, js = "tests/test_db.py", "tests/db_test.py", "tools/test_new.py", "tests/js/test_bad.mjs"
@@ -328,6 +328,7 @@ def test_a_slow_test_is_never_said_to_run_where_it_is_left_out(monkeypatch, tmp_
     for name, text in {whole: SLOW, some: SLOW + "def test_short(): pass\n", near: SLOW, early: SLOW, page: SLOW, quick: "def test_x(): 'slow'\n",
                        db: SLOW + "@pytest.mark.postgres\n@pytest.mark.slow\ndef test_rows(): pass\n"}.items():
         (tmp_path / name).write_text(text)
+    _pytest_in(monkeypatch, tmp_path)
     changed = [whole, some, early, db, quick, page]
     plan = {"changed": changed, "near": [near], "left": [], "gates": [], "browser near": [], "named": {}}
     units = [n for n in (*changed, near) if n != page]
@@ -342,6 +343,90 @@ def test_a_slow_test_is_never_said_to_run_where_it_is_left_out(monkeypatch, tmp_
     assert prepush.unrun_lines(report) == [
         "runs in no CI job: slow: tests/test_db.py: test_long", "runs in no CI job: slow: tests/test_near.py: every test",
         "runs in no CI job: slow: tests/test_some.py: test_long", "runs in no CI job: slow: tests/test_whole.py: every test"]
+
+
+def _pytest_in(monkeypatch, folder: Path) -> None:
+    """The runner's own pytest, over the tests planted in *folder*."""
+    import fast_test
+
+    monkeypatch.setattr(prepush, "REPO", folder)
+    monkeypatch.setattr(fast_test, "REPO", folder)
+
+
+def _coverage_of(changed: list[str], jobs: dict[str, bool] | None = None) -> dict:
+    plan = {"changed": changed, "near": [], "left": [], "gates": [], "browser near": [], "named": {}}
+    return prepush.coverage_plan(plan, {"unit": changed, "e2e": [], "jobs": jobs or {}}, [])
+
+
+def test_a_changed_test_is_credited_to_a_job_only_when_pytest_says_the_job_takes_it(monkeypatch, tmp_path):
+    """A slow mark given through an alias or a hook read as none: Tests was credited, and ran the neighbour alone."""
+    _pytest_in(monkeypatch, tmp_path)
+    monkeypatch.setattr(prepush, "MANDATORY", set())
+    monkeypatch.setattr(prepush, "workflow_tests", lambda: {"unified-turn-lifecycle": set(), "playwright-smoke": set()})
+    neighbour = "def test_short(): pass\n"
+    texts = {
+        "alias": "from pytest import mark as m\n@m.slow\ndef test_long(): assert False\n" + neighbour,
+        "hook": "def test_long(): assert False\n" + neighbour,
+        "direct": "import pytest\n@pytest.mark.slow\ndef test_long(): assert False\n" + neighbour,
+        "cases": "import pytest\n@pytest.mark.parametrize('n', [1, pytest.param(2, marks=pytest.mark.slow)])\ndef test_long(n): pass\n",
+        "all_cases": "import pytest\n@pytest.mark.slow\n@pytest.mark.parametrize('n', [1, 2])\ndef test_long(n): pass\n" + neighbour,
+        "two": "import pytest\nfrom pytest import mark as m\n@m.slow\ndef test_long(): pass\n"
+               "@pytest.mark.postgres\ndef test_rows(): pass\n@m.slow\n@pytest.mark.postgres\ndef test_both(): pass\n",
+        "plain": neighbour,
+    }
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/conftest.py").write_text(
+        "import pytest\ndef pytest_collection_modifyitems(items):\n    for item in items:\n"
+        "        if 'test_hook.py::test_long' in item.nodeid:\n            item.add_marker(pytest.mark.slow)\n")
+    names = {key: f"tests/test_{key}.py" for key in texts}
+    for key, text in texts.items():
+        (tmp_path / names[key]).write_text(text)
+    report = _coverage_of(list(names.values()), {"postgres": True})
+    assert not report["unknown_tests"] and not report["unaccounted"]
+    left = {"alias": "test_long", "hook": "test_long", "direct": "test_long", "cases": "test_long[2]", "all_cases": "test_long", "two": "test_long"}
+    assert report["in_no_job"] == {names[key]: {"why": "slow", "whole": False, "tests": [test]} for key, test in left.items()}
+    assert report["changed_tests"] == {names[key]: "Tests" + " + postgres" * (key == "two") + (
+        f"; runs in no CI job: slow: {left[key]}" if key in left else "") for key in texts}
+
+
+def test_a_changed_file_pytest_cannot_collect_is_unknown_and_its_neighbours_are_not(monkeypatch, tmp_path):
+    import fast_test
+
+    _pytest_in(monkeypatch, tmp_path)
+    monkeypatch.setattr(prepush, "MANDATORY", set())
+    monkeypatch.setattr(prepush, "workflow_tests", lambda: {"unified-turn-lifecycle": set(), "playwright-smoke": set()})
+    broken, absent, empty, good = (f"tests/test_{n}.py" for n in ("broken", "absent", "empty", "good"))
+    (tmp_path / "tests").mkdir()
+    for name, text in {broken: "import no_such_module_here\ndef test_x(): pass\n", empty: "",
+                       absent: "import pytest\npytest.skip('not on this system', allow_module_level=True)\n",
+                       good: "def test_x(): pass\n"}.items():
+        (tmp_path / name).write_text(text)
+    report = _coverage_of([broken, absent, empty, good])
+    assert report["changed_tests"] == {name: f"unknown: {why}" for name, why in report["unknown_tests"].items()} | {good: "Tests"}
+    assert "no_such_module_here" in report["unknown_tests"][broken]
+    assert report["unknown_tests"][absent] == report["unknown_tests"][empty] == "pytest finds no test in it here"
+    assert not report["in_no_job"] and not report["unaccounted"]  # said, and it stops no handoff: Tests is what fails for a broken file
+    assert f"not known to run in any CI job: {empty}: pytest finds no test in it here" in prepush.unrun_lines(report)
+    # A pytest that died or ran out of time knows of no file.
+    monkeypatch.setattr(fast_test, "run_pytest", lambda args, timeout: (124, f"{good}::test_x\n"))
+    assert set(_coverage_of([good])["unknown_tests"]) == {good}
+
+
+def test_a_long_list_of_changed_files_is_asked_in_parts_and_only_what_was_left_out_twice(monkeypatch):
+    asked = []
+
+    def one(names, marker):
+        asked.append((marker, len(names)))
+        some = "tests/test_0.py" in names
+        return {name: {"test_a"} if marker is None else {"test_a", "test_b"} for name in names}, {}, names if some else []
+
+    monkeypatch.setattr(prepush, "_ask_one", one)
+    names = [f"tests/test_{n}.py" for n in range(30)]
+    tests, unknown = prepush.collected_by_tests(names)
+    assert sorted(asked, key=str) == [("", 10), (None, 10), (None, 10), (None, 10)] and not unknown
+    assert tests["tests/test_0.py"] == ({"test_a", "test_b"}, {"test_b"}) and tests["tests/test_1.py"] == ({"test_a"}, set())
+    asked.clear()
+    assert prepush.collected_by_tests([]) == ({}, {}) and not asked  # no changed test, no pytest
 
 
 def test_no_job_that_names_its_files_leaves_a_marker_out():
