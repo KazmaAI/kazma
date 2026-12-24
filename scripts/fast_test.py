@@ -1257,17 +1257,21 @@ class Suite:
        recoveries, its cause unknown. It fails the run only through a rerun
        that dies again or fails.
 
-    3. The call of the test under way had been reported, so its teardown was
-       under way (``Results.in_teardown``). The test is UNRESOLVED and the run
-       is not green, whatever a later run of it shows (:meth:`_left_open`).
+    3. The last phase before the teardown of the test under way had been
+       reported: its call, or a setup that skipped or failed, which no call
+       follows. So its teardown was under way (``Results.in_teardown``), and
+       takes down what had been set up, call or no call. The test is
+       UNRESOLVED and the run is not green, whatever a later run of it shows
+       (:meth:`_left_open`).
        pytest tells what the finalizers of a teardown found when all of them
        have ended: one may have failed before the next ended the process. A
        teardown that had found nothing looks the same, so it is red as well.
        The test still runs again, and how that came out is told (``retry``).
        pytest takes down what a module's or the session's tests share in the
        teardown of the last test that used it, so an end in there is that
-       test's. That is meant: some test must carry it. A test that has no call
-       (skipped before it, or failed in its setup) is judged by the first rule.
+       test's, also when that one was skipped by its mark. That is meant: some
+       test must carry it. An end inside a setup or a call is judged by the
+       first rule, one after the teardown was reported by the second.
 
     A file is an end's cause (``death["cause"]``) when a test of it was under
     way, or, when none was, the first that dies by itself to the last.

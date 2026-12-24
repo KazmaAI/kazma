@@ -23,6 +23,8 @@ The lines, one key each beside its details:
                   moment it did: what as, which phase, and the error. Its
                   teardown may end the process, and the failure stands
                   whatever comes after
+* ``setup``       a test whose setup did not pass, the moment it ended: it was
+                  skipped, or failed. It has no call: its teardown is next
 * ``call``        a test whose call ran, the moment it ended: ``passed`` or
                   ``failed`` for what the call did, whatever its marks make of
                   it, or ``skipped`` when it skipped itself
@@ -32,8 +34,8 @@ One thing it cannot know. pytest tells of a teardown when the whole of it has
 ended, so when one fixture's finalizer fails and the next one ends the process,
 the failure is told to nobody: no hook is given a finalizer's exception before
 (pytest 9.2, ``FixtureDef.finish``). What it can know is that a teardown was
-under way (:attr:`Results.in_teardown`): from the test's ``call`` line to its
-``test`` line. The runner calls such a test unresolved, whatever a later run of
+under way (:attr:`Results.in_teardown`): from the test's ``call`` line, or the
+``setup`` line of one that has no call, to its ``test`` line. The runner calls such a test unresolved, whatever a later run of
 it shows, because a teardown that had found nothing looks the same.
 
 It also holds a file to the tests chosen from it (:data:`SELECT_OPTION`).
@@ -170,6 +172,8 @@ class ResultStream:
                        error=report.longreprtext[-_ERROR_LIMIT:])
         if getattr(report, "context", None) is not None:
             return  # a subtest: its own test's report follows, and fails with it
+        if report.when == "setup" and not report.passed:
+            self._line(setup=report.nodeid, outcome=report.outcome)
         if report.when == "call":
             # An expected failure is reported as skipped: its call ran, and failed.
             expected = report.skipped and hasattr(report, "wasxfail")
@@ -211,9 +215,9 @@ class Results:
     running: str | None = None
     limit: float | None = None
     started_at: float = 0.0
-    #: Whether the call of that test had been reported: what was left of it is
-    #: its teardown. A test that was skipped before its call, or failed in its
-    #: setup, has no call, and this stays false through its teardown.
+    #: Whether its last phase before the teardown had been reported: its call,
+    #: or a setup that did not pass (skipped or failed), after which no call
+    #: comes. What was left of it is its teardown.
     in_teardown: bool = False
     #: The last file whose collection started, and the last with a finished test.
     collecting: str | None = None
@@ -286,6 +290,8 @@ def read_results(path: Path) -> Results | None:
             results.in_teardown = False
         elif "failed" in entry:
             results.has_failed(entry["failed"], entry["outcome"], entry["error"], entry.get("when", "call"))
+        elif "setup" in entry:
+            results.in_teardown = entry["setup"] == results.running
         elif "call" in entry:
             results.calls[entry["call"]] = entry["outcome"]
             results.in_teardown = entry["call"] == results.running

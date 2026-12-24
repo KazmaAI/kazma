@@ -7,10 +7,10 @@
   green. It is now "unresolved", named, and the run fails. The same holds for a
   test that fails as expected on the retry (`xfail`): only a call of that test
   that ran and passed clears its crash.
-- A process that ends in a test's teardown, after its call was told, leaves the
-  test "unresolved", and no later pass clears it. pytest tells what a teardown
-  found only when all of it has ended, so a fixture that failed just before was
-  lost and the run was green. A teardown that had found nothing looks the same
+- A process that ends in a test's teardown leaves the test "unresolved", also
+  when its setup had skipped it or failed, and no later pass clears it. pytest
+  tells what a teardown found only when all of it has ended, so a fixture that
+  failed just before was lost and the run was green. A teardown that had found nothing looks the same
   and is red too. The test still runs again, and the report says how it came out.
 - The totals keep each phase that failed in any attempt. A test whose call
   failed first and whose teardown failed on the retry counts as both. One whose

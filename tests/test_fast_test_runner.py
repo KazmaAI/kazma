@@ -1587,6 +1587,15 @@ _IN_TEARDOWN = {
     "a module's fixture": (_DIES_ONCE.replace("fixture", "fixture(scope='module', autouse=True)", 1)
                            + "def test_first(): pass\ndef test_x(): pass\n", "test_x"),
     "pytest told to stop": (_DIES_ONCE.replace("os._exit(137)", "pytest.exit('enough')") + "def test_x(dies): pass\n", "test_x"),
+    # A test whose setup did not pass has no call, and what had been set up is taken down all the same.
+    "skipped in setup, a finalizer failed first": (
+        _DIES_ONCE + "@pytest.fixture\ndef fails(dies):\n    yield\n    assert _ran('finalizer') > 1, 'inner'\n"
+        "@pytest.fixture\ndef skips(fails):\n    if _ran('setup') == 1:\n        pytest.skip('no')\ndef test_x(skips): pass\n", "test_x"),
+    "skipped in setup, nothing failed": (
+        _DIES_ONCE + "@pytest.fixture\ndef skips(dies):\n    if _ran('setup') == 1:\n        pytest.skip('no')\n"
+        "def test_x(skips): pass\n", "test_x"),
+    "an expected failure in setup": (
+        _DIES_ONCE + "@pytest.fixture\ndef bad(dies):\n    assert _ran('setup') > 1\n@pytest.mark.xfail\ndef test_x(bad): pass\n", "test_x"),
     "an expected failure": (_DIES_ONCE + "@pytest.mark.xfail\ndef test_x(dies): assert _ran('x') > 1\n", "test_x"),
 }
 
@@ -1677,14 +1686,16 @@ def test_a_teardown_ended_from_outside_is_unresolved_too(code, ran, after) -> No
     assert not suite.failed and "passed only alone" in {item["reason"] for item in suite.recoveries}
 
 
-def test_control_a_process_that_ends_after_the_teardown_was_told_owes_no_test(tmp_path, monkeypatch, capsys) -> None:
+@pytest.mark.parametrize("last", ["def test_x(): pass", "@pytest.mark.skip\ndef test_x(): pass", "def test_x(skips): pass"],
+                         ids=["passed", "skipped by its mark", "skipped in setup"])
+def test_control_a_process_that_ends_after_the_teardown_was_told_owes_no_test(tmp_path, monkeypatch, capsys, last) -> None:
     """The first thing pytest does after a test's last report: between tests, and green when the files pass."""
     runner = _runner()
     monkeypatch.setitem(_STREAM_FILES, "test_ends", (
-        "class Ends:\n    def pytest_runtest_logfinish(self, nodeid):\n        os._exit(139)\n"
-        "@pytest.fixture\ndef after(request):\n    yield\n    if _ran('teardown') == 1:\n"
-        "        request.config.pluginmanager.register(Ends())\n"
-        "def test_x(after): pass\ndef test_y(): pass\n"))
+        "class Ends:\n    def pytest_runtest_logfinish(self, nodeid):\n        if nodeid.endswith('::test_x'):\n            os._exit(139)\n"
+        "@pytest.fixture\ndef skips(): pytest.skip('no')\n"
+        "def test_first(request):\n    if _ran('first') == 1:\n        request.config.pluginmanager.register(Ends())\n"
+        f"{last}\ndef test_y(): pass\n"))
     _stream_suite(tmp_path, monkeypatch, runner, ["test_a_done", "test_ends"])
     code, out = runner.main(), capsys.readouterr().out
     assert code == 0 and "FAILED" not in out and "unresolved" not in out, out
@@ -1693,25 +1704,50 @@ def test_control_a_process_that_ends_after_the_teardown_was_told_owes_no_test(tm
     assert "no test was under way" in runner.recovery_line(death)
 
 
-def test_a_test_with_no_call_keeps_the_rule_of_the_call(tmp_path, monkeypatch, capsys) -> None:
-    """What the module shares ends the process in the teardown of a test that
-    is always skipped. No call of it was told, and none ever passes."""
+def test_control_a_process_that_ends_in_a_setup_is_behind_us_when_the_test_passes(tmp_path, monkeypatch, capsys) -> None:
+    """No phase of it had been told: its teardown was not under way."""
+    runner = _runner()
+    monkeypatch.setitem(_STREAM_FILES, "test_ends", _DIES_ONCE + (
+        "@pytest.fixture\ndef ends(dies):\n    if _ran('setup') == 1:\n        os._exit(139)\ndef test_first(): pass\n"
+        "def test_x(ends):\n    _ran('teardown')\n"))
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_ends"])
+    code, out = runner.main(), capsys.readouterr().out
+    assert code == 0 and [(row["name"], row["reason"]) for row in _recoveries(tmp_path)] == [
+        ("test_ends.py::test_x", "passed only alone"), ("test_ends.py::test_x", "died")], out
+
+
+def test_a_setup_that_failed_is_counted_once_when_its_teardown_ends_the_process(tmp_path, monkeypatch, capsys) -> None:
+    runner = _runner()
+    _stream_suite(tmp_path, monkeypatch, runner, ["test_setup_fails_then_dies"])
+    code, out = runner.main(), capsys.readouterr().out
+    row, _ = _recoveries(tmp_path)
+    test = "test_setup_fails_then_dies.py::test_never"
+    assert code == 1 and "s: 1 error; NOT CLEAN: 1 process(es) ended early, 0 passed only when run again alone, 1 unresolved\n" in out, out
+    assert (row["name"], row["reason"], row["retry"], row["failed"]) == (test, "unresolved", "passed only alone", [test])
+    assert "[fast-test] 1 failing tests:" in out and "seen in setup" in out
+    assert f"\n  {test} lost its process in its teardown" in out and f"{test} had failed before that, and stays failed" in out
+
+
+def test_a_test_skipped_by_its_mark_has_a_teardown_too(tmp_path, monkeypatch, capsys) -> None:
+    """It is the module's last, so what the module shares is taken down in it."""
     runner = _runner()
     monkeypatch.setitem(_STREAM_FILES, "test_ends", _DIES_ONCE.replace("fixture", "fixture(scope='module', autouse=True)", 1)
                         + "def test_x(): pass\n@pytest.mark.skip\ndef test_y(): pass\n")
     _stream_suite(tmp_path, monkeypatch, runner, ["test_ends"])
     code, out = runner.main(), capsys.readouterr().out
     row, _ = _recoveries(tmp_path)
-    assert code == 1 and (row["name"], row["reason"]) == ("test_ends.py::test_y", "unresolved") and "retry" not in row, out
-    assert "was not seen to pass when run again" in runner.recovery_line(row)
+    assert code == 1 and (row["name"], row["reason"]) == ("test_ends.py::test_y", "unresolved") and row["retry"] == "unresolved", out
+    assert "lost its process in its teardown" in (line := runner.recovery_line(row)) and "run again, it was not seen to pass" in line
 
 
 def test_the_record_says_when_a_teardown_is_under_way(tmp_path) -> None:
     results, path = _runner().fast_test_results, tmp_path / "results.jsonl"
     started = '{"start": "a.py::t", "limit": 120.0, "at": 1.0}\n'
     called = '{"call": "a.py::t", "outcome": "passed"}\n'
+    skipped = '{"setup": "a.py::t", "outcome": "skipped"}\n'
     ended = '{"test": "a.py::t", "outcomes": ["passed"], "seconds": 1.5}\n'
     for lines, busy in ((started, False), (started + called, True), (started + called + ended, False),
+                        (started + skipped, True), (started + skipped + ended, False), (started + skipped + ended + started, False),
                         (started + called + ended + started, False),  # the same id again: its call has not come
                         (started + called + started.replace("::t", "::u"), False)):
         path.write_text('{"collected": {"a.py": 2}}\n' + lines, encoding="ascii")
