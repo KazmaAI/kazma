@@ -1483,13 +1483,22 @@ def collected_by_tests(names: list[str]) -> tuple[dict[str, tuple[set[str], set[
     return {name: (every[name], every[name] - kept[name]) for name in names if name not in unknown}, unknown
 
 
+def text_cannot_say(name: str) -> bool:
+    """Whether a unit file marks some cases of a test slow, or some of a slow one for a database."""
+    source = (REPO / name).read_text(encoding="utf-8", errors="replace") if (REPO / name).is_file() else ""
+    slow = gate_scan.marked(source, "slow")[1] if ".slow" in source else set()
+    return bool(slow) and any("[" in test for mark in ("slow", *database_jobs(name)) for test in gate_scan.marked(source, mark)[1])
+
+
 def slow_tests(name: str, selection: dict, inputs: dict[str, set[str]],
                asked: tuple[set[str], set[str]] | None = None) -> tuple[list[str], bool, list[str]]:
     """The tests of a unit file that no CI job runs, whether Tests runs none of the file, and the jobs that do run its slow ones.
 
-    *asked* is pytest's own answer (:func:`collected_by_tests`), for a changed file.
-    Of another file its text says it, at no cost. A database job takes the tests
-    of its marker, and a job of ci.yml the files it names, slow or not."""
+    *asked* is pytest's own answer (:func:`collected_by_tests`): of every changed
+    file, and of one with a mark on some cases of a test, which its text does not
+    settle (:func:`text_cannot_say`). Of any other file the text is a cheap hint,
+    and a mark it does not show is missed. A database job takes the tests of its
+    marker, and a job of ci.yml the files it names, slow or not."""
     source = (REPO / name).read_text(encoding="utf-8", errors="replace") if (REPO / name).is_file() else ""
     tests, slow = asked or (gate_scan.marked(source, "slow") if ".slow" in source else (set(), set()))
     if not slow:
@@ -1501,7 +1510,7 @@ def slow_tests(name: str, selection: dict, inputs: dict[str, set[str]],
     jobs = [job for job in database_jobs(name) if selection["jobs"].get(job)]
     for job in jobs:
         ran = ask_pytest([name], job)[0][name] if asked else gate_scan.marked(source, job)[1]
-        slow = set() if "*" in ran else {test for test in slow if test not in ran and test.partition("[")[0] not in ran}
+        slow = set() if "*" in ran else slow - ran
     # A test all of whose cases are left out is named once.
     part = {test.partition("[")[0] for test in tests - slow}
     return sorted({test if (base := test.partition("[")[0]) in part else base for test in slow}), tests <= every, jobs
@@ -1569,8 +1578,9 @@ def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
     # A changed test the unit job would leave out is not credited to it, and blocks nothing: it is said.
     in_no_job: dict[str, dict] = {}
     idle = set()  # files the unit job runs nothing of
-    asked, unknown = collected_by_tests([n for n in plan["changed"] if n in required - missing and is_test_file(n, fast_test.TEST_DIRS)])
-    changed_tests.update({name: f"unknown: {why}" for name, why in unknown.items()})
+    asked, unknown = collected_by_tests([n for n in sorted(required - missing) if is_test_file(n, fast_test.TEST_DIRS)
+                                         and (n in plan["changed"] or text_cannot_say(n))])
+    changed_tests.update({name: f"unknown: {why}" for name, why in unknown.items() if name in changed_tests})
     for name in sorted(required - missing - unknown.keys()):
         left, all_slow, jobs = slow_tests(name, selection, inputs, asked.get(name))
         ran_by = [*(() if all_slow else ("Tests",)), *jobs]

@@ -202,7 +202,12 @@ def _read_by_scripts(text: str, *changed: str) -> dict[str, list[str]]:
     LOADED + "import subprocess, sys\ndef test_x():\n    subprocess.run([sys.executable, str(ROOT / 'scripts' / 'page.py')])\ndef test_y():\n    subprocess.run(['git'])\n",
     LOADED + "def test_x():\n    assert load()\ndef test_y():\n    pass\n",  # what it uses of the script is not said
     "def test_x():\n    import page\n    page.main([])\ndef test_y():\n    import page\n    page.quiet()\n",
-], ids=["loaded", "a helper", "a fixture", "started", "no word", "imported"])
+    LOADED.replace("def load()", "def load(name)").replace('"page", ROOT', "name, ROOT").replace('"page.py"', 'f"{name}.py"')
+    + "def test_x():\n    load('page').main([])\ndef test_y():\n    load('page').quiet()\ndef test_z():\n    load('other').main([])\n",
+    LOADED + "page = load()\ndef render():\n    import sys\n    return page.render(), page.one('a'), sys\ndef test_x():\n    render()\ndef test_y():\n    page.quiet()\n",
+    LOADED + "import subprocess\nSCRIPT = ROOT / 'scripts' / 'page.py'\ndef go(path):\n    subprocess.run([path])\ndef test_x():\n    go(SCRIPT)\n"
+    "def test_y():\n    assert load().quiet()\n    subprocess.run(['git', 'status'])\n",
+], ids=["loaded", "a helper", "a fixture", "started", "no word", "imported", "a computed name", "a wrapper of its name", "another start beside it"])
 def test_what_a_script_reads_names_the_tests_that_use_that_part_of_it(text):
     """A changed result file chose no check of the page made from it: only the script names the file."""
     assert _read_by_scripts(text, SCORES, LIMITS, RUN) == {SCORES: ["test_x"], LIMITS: ["test_x"], RUN: ["test_x"]}

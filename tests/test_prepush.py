@@ -372,6 +372,12 @@ def test_a_changed_test_is_credited_to_a_job_only_when_pytest_says_the_job_takes
         "all_cases": "import pytest\n@pytest.mark.slow\n@pytest.mark.parametrize('n', [1, 2])\ndef test_long(n): pass\n" + neighbour,
         "two": "import pytest\nfrom pytest import mark as m\n@m.slow\ndef test_long(): pass\n"
                "@pytest.mark.postgres\ndef test_rows(): pass\n@m.slow\n@pytest.mark.postgres\ndef test_both(): pass\n",
+        "pg_case": "import pytest\n@pytest.mark.parametrize('n', [pytest.param(1, marks=[pytest.mark.postgres, pytest.mark.slow])])\n"
+                   "def test_p(n): pass\n",
+        "split": "import pytest\n@pytest.mark.parametrize('n', [pytest.param(1, marks=pytest.mark.slow), pytest.param(2, marks=pytest.mark.postgres)])\n"
+                 "def test_p(n): pass\n",
+        "only": "import pytest\n@pytest.mark.parametrize('n', [pytest.param(1, marks=pytest.mark.slow), pytest.param(2, marks=pytest.mark.slow)])\n"
+                "def test_only(n): pass\n",
         "plain": neighbour,
     }
     (tmp_path / "tests").mkdir()
@@ -383,10 +389,19 @@ def test_a_changed_test_is_credited_to_a_job_only_when_pytest_says_the_job_takes
         (tmp_path / names[key]).write_text(text)
     report = _coverage_of(list(names.values()), {"postgres": True})
     assert not report["unknown_tests"] and not report["unaccounted"]
-    left = {"alias": "test_long", "hook": "test_long", "direct": "test_long", "cases": "test_long[2]", "all_cases": "test_long", "two": "test_long"}
-    assert report["in_no_job"] == {names[key]: {"why": "slow", "whole": False, "tests": [test]} for key, test in left.items()}
-    assert report["changed_tests"] == {names[key]: "Tests" + " + postgres" * (key == "two") + (
-        f"; runs in no CI job: slow: {left[key]}" if key in left else "") for key in texts}
+    left = {"alias": "test_long", "hook": "test_long", "direct": "test_long", "cases": "test_long[2]", "all_cases": "test_long", "two": "test_long",
+            "split": "test_p[1]", "only": "test_only"}
+    assert report["in_no_job"] == {names[key]: {"why": "slow", "whole": key == "only", "tests": [test]} for key, test in left.items()}
+    assert report["changed_tests"] == {names[key]: "Tests" + " + postgres" * (key in ("two", "split")) + (
+        f"; runs in no CI job: slow: {left[key]}" if key in left else "") for key in texts} | {
+        names["pg_case"]: "postgres", names["only"]: "runs in no CI job: slow"}
+    # Beside a change, a file is read and not asked about, but for one whose text does not settle it.
+    cases = [names[key] for key in ("cases", "pg_case", "split", "only")]
+    assert [key for key in texts if prepush.text_cannot_say(names[key])] == ["cases", "pg_case", "split", "only"]
+    near = prepush.coverage_plan({"changed": [], "near": cases, "left": [], "gates": [], "browser near": [], "named": {}},
+                                 {"unit": cases, "e2e": [], "jobs": {"postgres": True}}, [])
+    assert near["in_no_job"] == {name: said for name, said in report["in_no_job"].items() if name in cases} and not near["changed_tests"]
+    assert not {names["only"], names["pg_case"]} & set(near["ci_only"])
 
 
 def test_a_changed_file_pytest_cannot_collect_is_unknown_and_its_neighbours_are_not(monkeypatch, tmp_path):
@@ -427,6 +442,20 @@ def test_a_long_list_of_changed_files_is_asked_in_parts_and_only_what_was_left_o
     assert tests["tests/test_0.py"] == ({"test_a", "test_b"}, {"test_b"}) and tests["tests/test_1.py"] == ({"test_a"}, set())
     asked.clear()
     assert prepush.collected_by_tests([]) == ({}, {}) and not asked  # no changed test, no pytest
+
+
+def test_the_cheap_reading_of_a_file_agrees_with_pytest_over_this_repository():
+    """An unchanged file's slow tests are read from its text. Asked for every file whose text shows the mark."""
+    import ci_shards
+
+    texts = prepush.read_texts(ci_shards.unit_files())
+    names = [name for name, text in texts.items() if ".slow" in text]
+    said, unknown, _ = prepush.ask_pytest(names, "slow")
+    assert not unknown and any(said.values()), "no slow test: nothing was compared"
+    for name in names:
+        tests, slow = prepush.gate_scan.marked(texts[name], "slow")
+        read = tests if "*" in slow else {test.removesuffix("[...]") for test in slow}
+        assert read == {test.partition("[")[0] for test in said[name]}, name
 
 
 def test_no_job_that_names_its_files_leaves_a_marker_out():

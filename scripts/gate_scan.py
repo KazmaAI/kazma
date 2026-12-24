@@ -13,6 +13,15 @@ lines, so a decorator counts and a test written inside a string does not.
 Where that cannot tell, the test is selected: one test too many costs a
 second, and one too few a red pull request.
 
+What it does not see. Names are matched, never run: a path put together in a
+form not listed at ``reads_data`` and ``Scan._by_path`` (``python -m
+scripts.x``, ``import_module``, a folder kept under an unusual name), and a
+mark or a name given at run time, are missed. A miss is no unseen fault: the
+merge queue, a push to main and the nightly run every test, so it costs a red
+queue after a green pull request. Add a form here when a real test uses it, not
+for completeness. ``tests/test_gate_scan.py`` runs scripts and compares the
+files they open with what is found here.
+
 Standard library only: CI's plan job runs this before it installs anything.
 """
 from __future__ import annotations
@@ -93,6 +102,8 @@ _IMPORTED = re.compile(r"^[ \t]*(?:from[ \t]+\S+[ \t]+import[ \t]+(?:\([^)]*\)|[
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 #: A Python file as a text has it that loads or starts it by its path: the end of a string.
 _PYTHON_FILE = re.compile(r"""(?<![\w.-])(\w+)\.py["']""")
+#: A Python file by a computed name: ``_load("page")`` with ``f"{name}.py"``.
+_COMPUTED_PYTHON = re.compile(r"""\b[fF]["'][^"'\n]*\}\.py["']""")
 #: Calls that start a script: what they use of it, no name in the text says.
 _STARTS = frozenset({"run", "Popen", "call", "check_call", "check_output", "run_path", "run_module", "create_subprocess_exec"})
 _LITERAL = re.compile(r"""["']([^"'\n]+)["']""")
@@ -201,7 +212,8 @@ def _is_test_class(node: ast.ClassDef) -> bool:
 
 def _carrying(tree: ast.Module, mark: str) -> tuple[set[str], set[str]]:
     """The ids of a module's tests, and of those pytest gives *mark*: ``*`` for
-    ``pytestmark``, ``test_x[...]`` where only cases of a parametrize list have it."""
+    ``pytestmark``, ``test_x[...]`` where cases of a parametrize list have it.
+    A hint: a mark given by a hook or under another name is not seen."""
     other: set[str] = set()
 
     def is_mark(n: ast.AST) -> bool:
@@ -434,18 +446,19 @@ class Module:
             names |= {part.rsplit(".", 1)[-1] for part in more}
 
     def below(self, part: str) -> set[str]:
-        """Every name *part* uses, itself or through the module's other parts."""
+        """*part*, and every part of the module it uses, itself or through another."""
         parts: dict[str, set[str]] = {}
         for other in self.uses:
             parts.setdefault(other.rsplit(".", 1)[-1], set()).add(other)
-        names, waiting, seen = set(), [part], {part}
+        waiting, seen = [part], {part}
         while waiting:
-            used = self.uses.get(waiting.pop(), set())
-            names |= used
-            more = set().union(*(parts[name] for name in used & parts.keys())) - seen
+            more = set().union(*(parts[name] for name in self.uses.get(waiting.pop(), set()) & parts.keys())) - seen
             seen |= more
             waiting += more
-        return names
+        return seen
+
+    def names_below(self, part: str) -> set[str]:
+        return set().union(*(self.uses.get(other, set()) for other in self.below(part)))
 
     def hit(self, found: set[str]) -> list[str]:
         """The ids of the tests made of a *found* part."""
@@ -655,20 +668,29 @@ class Scan:
                         module.tests.setdefault(test, set()).add(f"{stem}:{test.replace('::', '.')}")
 
     @functools.cached_property
-    def _by_path(self) -> dict[str, dict[str, dict[str, set[str]]]]:
+    def _by_path(self) -> dict[str, dict[str, dict[str, set[str] | None]]]:
         """For each module, each script one of its parts loads or starts by its path
         (``spec_from_file_location``, ``subprocess``: no import says it), and of the
-        parts that come to use it the names below them: a test's own, or a helper's."""
+        parts that come to use it, a test's own or a helper's, the names below them:
+        None for one that starts it, whose text does not say what it uses."""
         scripts = {Path(name).stem: name for name in self.modules if name.startswith("scripts/")}
         tests = set(self.tests)
-        found: dict[str, dict[str, dict[str, set[str]]]] = {}
+        found: dict[str, dict[str, dict[str, set[str] | None]]] = {}
         for name, module in self.modules.items():
-            for stem in scripts.keys() & set(_PYTHON_FILE.findall(module.text)) - {Path(name).stem}:
-                holds = {part for part, text in module.sources.items() if stem in _PYTHON_FILE.findall(text)}
-                users = module.close(holds, set())
+            computed = {part for part, text in module.sources.items() if _COMPUTED_PYTHON.search(text)} if _COMPUTED_PYTHON.search(module.text) else set()
+            loading = {part for part in module.uses if computed and computed & module.below(part)}
+            named = set(_PYTHON_FILE.findall(module.text)).union(*(module.uses[part] for part in loading))
+            for stem in scripts.keys() & named - {Path(name).stem}:
+                paths = {part for part, text in module.sources.items() if stem in _PYTHON_FILE.findall(text)}
+                users = module.close(paths | {part for part in loading if stem in module.uses[part]}, set())
                 if name in tests:
                     users &= set().union(module.every, *module.tests.values(), *module.of_class.values())
-                found.setdefault(name, {})[scripts[stem]] = {part: module.below(part) for part in users}
+                # The parts that have its path in hand, and do not load it.
+                at_hand = {part.rsplit(".", 1)[-1] for part in paths if "spec_from_file_location" not in module.uses[part]}
+                starting = {part for part, used in module.uses.items() if (part in paths or used & at_hand)
+                            and "spec_from_file_location" not in used and not _STARTS.isdisjoint(module.names_below(part))}
+                found.setdefault(name, {})[scripts[stem]] = {
+                    part: None if starting & module.below(part) else module.names_below(part) for part in users}
         return found
 
     def _through_paths(self, name: str, found: dict[str, set[str]]) -> set[str]:
@@ -677,10 +699,9 @@ class Scan:
         out = set()
         for script, users in self._by_path.get(name, {}).items():
             if found[script]:
-                own = self.modules[name].uses.keys()
-                hit, all_names = ({part.rsplit(".", 1)[-1] for part in parts} - own for parts in (found[script], self.modules[script].uses))
-                out |= {part for part, names in users.items()
-                        if names & hit or names.isdisjoint(all_names) or not names.isdisjoint(_STARTS)}
+                hit, every = ({part.rsplit(".", 1)[-1] for part in parts} for parts in (found[script], self.modules[script].uses))
+                every -= self.modules[name].uses.keys()  # a name of the module's own may not be the script's
+                out |= {part for part, names in users.items() if names is None or names & hit or names.isdisjoint(every)}
         return out
 
     def _spread(self, seeds: dict[str, set[str]], given: dict[str, set[str]] | None = None, *, by_path: bool = False) -> dict[str, list[str]]:
