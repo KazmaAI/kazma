@@ -451,9 +451,10 @@ def test_a_changed_file_pytest_cannot_collect_is_unknown_and_its_neighbours_are_
     report = _coverage_of([broken, absent, empty, good])
     assert report["changed_tests"] == {name: f"unknown: {why}" for name, why in report["unknown_tests"].items()} | {good: "Tests"}
     assert "no_such_module_here" in report["unknown_tests"][broken]
-    assert report["unknown_tests"][absent] == report["unknown_tests"][empty] == "pytest finds no test in it here"
+    assert report["unknown_tests"][absent] == "pytest skips all of it as it is imported: not on this system"
+    assert report["unknown_tests"][empty] == "pytest finds no test in it"
     assert not report["in_no_job"] and not report["unaccounted"]  # said, and it stops no handoff: Tests is what fails for a broken file
-    assert f"{empty}: pytest finds no test in it here; nothing here shows that any CI job runs it" in prepush.unrun_lines(report)
+    assert f"{empty}: pytest finds no test in it; nothing here shows that any CI job runs it" in prepush.unrun_lines(report)
     # A pytest that died or ran out of time knows of no file.
     monkeypatch.setattr(prepush, "COLLECT_TIMEOUT", 0.01)
     assert "took over" in _coverage_of([good])["unknown_tests"][good]
@@ -552,7 +553,7 @@ def test_a_changed_test_that_ran_nothing_is_never_called_checked(monkeypatch, tm
         # A test that needs Linux: the Tests job runs it, and only that can show that it passes.
         *(f"not checked: {name} {here}only the pull request's Tests job can show that it runs there and passes" for name in (js, linux)),
         # What the plan says of these two already, in its own line and no other.
-        f"runs in no CI job: slow: {slow}: every test", f"{empty}: pytest finds no test in it here; nothing here shows that any CI job runs it"])
+        f"runs in no CI job: slow: {slow}: every test", f"{empty}: pytest finds no test in it; nothing here shows that any CI job runs it"])
     assert {line for line in said if empty in line or slow in line} <= set(prepush.unrun_lines(report))
     # The container is the Tests job: what ran nothing there runs nothing in it either.
     failed, said = prepush.unchecked(part, report, as_tests=True)
@@ -691,6 +692,81 @@ def test_a_hook_that_skips_on_one_system_is_asked_as_the_jobs_system(monkeypatch
         (folder / "tests/conftest.py").write_text(hook.format(early=early, when=when))
         report = _plan_of(monkeypatch, folder, {"tests/test_a.py": _FAILS})
         assert report["changed_tests"]["tests/test_a.py"].startswith(said), (early, when, report["changed_tests"])
+
+
+#: Beside the tests: a helper they import, which sees the job's system as they do, and a conftest and a module of the
+#: product, which keep what they found on this one.
+_ASKED_ELSEWHERE = {
+    "tests/_helpers.py": "import os, sys, shutil\nON_LINUX = sys.platform == 'linux'\nNO_TOOL = shutil.which('no-such-tool') is None\n"
+                         "def on_linux():\n    return os.name == 'posix'\n",
+    "tests/conftest.py": "import os, sys\nsys.path.insert(0, os.getcwd())\nON_LINUX = sys.platform.startswith('linux')\nGUESSED = ON_LINUX and len(sys.argv) > 0\n",
+    "product.py": "import os\nHERE = os.name == 'nt'\n",
+}
+#: Skips that hang on the system, by what the Linux job does with the test, asked from a Windows PC.
+_ON_LINUX = {
+    "skips": {
+        "a condition": "@pytest.mark.skipif(sys.platform == 'linux', reason='x')\n",
+        "os.name": "@pytest.mark.skipif(os.name != 'nt', reason='x')\n",
+        "as text": "@pytest.mark.skipif(\"sys.platform == 'linux'\", reason='x')\n",
+        "by name": "@pytest.mark.skipif(condition=os.name in ('posix', 'java'), reason='x')\n",
+        "its own name": "WIN = sys.platform == 'win32'\nwindows = pytest.mark.skipif(not WIN, reason='x')\n@windows\n",
+        "the module": "pytestmark = pytest.mark.skip('x') if sys.platform.startswith('linux') else []\n",
+        "platform.system": "import platform\npytestmark = [pytest.mark.skip('x')] if platform.system() == 'Linux' else []\n",
+        "under an if": "if os.name == 'posix':\n    pytestmark = pytest.mark.skip('x')\n",
+        "a helper's": "from _helpers import ON_LINUX\n@pytest.mark.skipif(ON_LINUX, reason='x')\n",
+        "a conftest's": "from conftest import ON_LINUX\npytestmark = pytest.mark.skip('x') if ON_LINUX else []\n",
+        "a conftest's, skipif": "from conftest import ON_LINUX\n@pytest.mark.skipif(ON_LINUX, reason='x')\n",
+        "the product's": "import product\n@pytest.mark.skipif(not product.HERE, reason='x')\n",
+        "or a tool": "import shutil\n@pytest.mark.skipif(os.name != 'nt' or not shutil.which('cmd'), reason='x')\n",
+        "always": "@pytest.mark.skipif(True, reason='x')\n",
+        "unittest": "import unittest\n@unittest.skipUnless(sys.platform == 'win32', 'x')\n",
+    },
+    "runs": {
+        "a condition": "@pytest.mark.skipif(sys.platform == 'win32', reason='x')\n",
+        "os.name": "@pytest.mark.skipif(os.name == 'nt', reason='x')\n",
+        "as text": "@pytest.mark.skipif(\"sys.platform == 'win32'\", reason='x')\n",
+        "the module": "pytestmark = pytest.mark.skip('x') if not sys.platform.startswith('linux') else []\n",
+        "a helper's": "from _helpers import ON_LINUX\npytestmark = [] if ON_LINUX else [pytest.mark.skip]\n",
+        "a conftest's": "from conftest import ON_LINUX\npytestmark = [] if ON_LINUX else [pytest.mark.skip]\n",
+        "the product's": "import product\npytestmark = pytest.mark.skip('x') if product.HERE else []\n",
+        "a tool alone": "import shutil\n@pytest.mark.skipif(shutil.which('no-such-tool') is None, reason='x')\n",
+        "a setting alone": "@pytest.mark.skipif(not os.environ.get('KAZMA_NO_SUCH'), reason='x')\n",
+        "a tool of this one": "import shutil\n@pytest.mark.skipif(os.name == 'nt' and not shutil.which('no-such-tool'), reason='x')\n",
+    },
+    "nobody can say": {
+        "and a tool": "import shutil\n@pytest.mark.skipif(os.name != 'nt' and not shutil.which('no-such-tool'), reason='x')\n",
+        "a tool's mark": "import shutil\npytestmark = [] if shutil.which('no-such-tool') else [pytest.mark.skip]\n",
+        "a helper's tool": "from _helpers import NO_TOOL\npytestmark = [pytest.mark.skip] if NO_TOOL else []\n",
+        "a helper's function": "from _helpers import on_linux\n@pytest.mark.skipif(on_linux(), reason='x')\n",
+        "a conftest's guess": "from conftest import GUESSED\n@pytest.mark.skipif(GUESSED, reason='x')\n",
+        "one case": "@pytest.mark.parametrize('n', [pytest.param(1, marks=pytest.mark.skipif(os.name != 'nt', reason='x'))])\n",
+        "whole, as it is imported": "if sys.platform != 'win32':\n    pytest.skip('x', allow_module_level=True)\n",
+        "a module of Windows": "pytest.importorskip('winreg')\n",
+        "a module of Linux": "pytest.importorskip('fcntl')\n",
+    },
+}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="asked from Windows for a Linux job; the other way is the test above")
+def test_a_skip_that_hangs_on_the_jobs_system_is_worked_out_for_it_or_left_open(monkeypatch, tmp_path):
+    """A test the Linux job skips by its system was credited to that job from here: the condition of a skipif is
+    looked at as the test starts, and a name of the conftest's had this system's value."""
+    for name, text in _ASKED_ELSEWHERE.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text)
+    texts = {(what, how): text + ("def test_a(n): assert False\n" if "'n'" in text else _FAILS) for what, several in _ON_LINUX.items() for how, text in several.items()}
+    names = {key: f"tests/test_{n}.py" for n, key in enumerate(texts)}
+    report = _plan_of(monkeypatch, tmp_path, {names[key]: "import os, pytest, sys\n" + text for key, text in texts.items()})
+    said = {key: report["changed_tests"][names[key]] for key in texts}
+    wanted = {"skips": "runs in no CI job: always skipped", "runs": "Tests"}
+    wrong = {key: answer for key, answer in said.items()
+             if answer != wanted.get(key[0], answer) or key[0] not in wanted and not answer.startswith("unknown: ")}
+    assert not wrong, wrong
+    # Where it ran nothing here either, what no job runs is refused, and what nobody can say is only said.
+    part = prepush.Part("tests")
+    part.ok, part.ran_nothing = True, dict.fromkeys(names.values(), "1 skipped, 0 deselected")
+    prepush.refuse_unchecked(part, report, as_tests=False)
+    assert {line.partition(" ran nothing")[0] for line in part.failures.splitlines()} == {names[key] for key in texts if key[0] == "skips"}
 
 
 def test_a_job_whose_settings_cannot_be_told_leaves_the_answer_open(monkeypatch, tmp_path):
@@ -873,7 +949,7 @@ def test_a_file_nobody_knows_a_job_for_is_never_promised_to_tests(monkeypatch, t
     part.ran_nothing = {absent: "1 skipped, 0 deselected"}
     for as_tests in (False, True):  # it stays unknown, and is refused by neither part
         failed, said = prepush.unchecked(part, report, as_tests=as_tests)
-        assert not failed and said == [f"{absent}: pytest finds no test in it here; nothing here shows that any CI job runs it"]
+        assert not failed and said == [f"{absent}: pytest finds no test in it; nothing here shows that any CI job runs it"]
 
 
 def test_what_ran_nothing_is_read_from_the_runner_or_is_unknown(tmp_path):

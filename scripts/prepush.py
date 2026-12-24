@@ -2210,7 +2210,8 @@ def _ask_one(names: list[str], settings: Settings) -> tuple[dict[str, Collected]
         if name in found:
             found[name][inside] = marks
     unknown = {name: "pytest could not collect it" + (f": {why}" if why else "") for name, why in said["broken"].items() if name in found}
-    unknown |= {name: "pytest finds no test in it here" for name, tests in found.items() if not tests and name not in unknown}
+    unknown |= {name: "pytest skips all of it as it is imported" + (f": {why}" if why else "") for name, why in said["skipped"].items() if name in found}
+    unknown |= {name: "pytest finds no test in it" for name, tests in found.items() if not tests and name not in unknown}
     return {name: tests for name, tests in found.items() if name not in unknown}, unknown
 
 
@@ -2262,9 +2263,10 @@ def who_runs(name: str, nodes: dict[str, dict[str, set[str]]], read: dict[str, l
     collects of it in each step of that job, with the step's own settings and
     marker expression, or None where that cannot be told. A job runs a test
     when that collection selects it, it is one of those the job names (all,
-    where it names the file), and it carries no ``skip`` mark there, whoever put
-    it there. Nothing else decides: no mark as it is collected here does.
-    Nothing is claimed of a skip decided while the test runs, nor of ``skipif``."""
+    where it names the file), and no mark skips it there, whoever put it there.
+    Nothing else decides: no mark as it is collected here does. Nothing is
+    claimed of a skip decided while the test runs, nor of a ``skipif`` that is
+    about the machine or a setting."""
     tests = {test: None for steps in read.values() for step in steps for test in step or ()}
     credit = Credit({test: [] for test in tests}, set(), {})
     for job, steps in read.items():
@@ -2273,7 +2275,7 @@ def who_runs(name: str, nodes: dict[str, dict[str, set[str]]], read: dict[str, l
             if named is not None and not any(test == node or test.startswith((f"{node}[", f"{node}::")) for node in named):
                 continue
             taken = [step[test] for step in steps if step and test in step and not step[test]["left_out"]]
-            if any("skip" not in seen["marks"] for seen in taken):
+            if any("skip" not in seen["marks"] and not seen.get("unsure") for seen in taken):
                 credit.runs[test].append(job)
             elif None in steps or any(seen.get("unsure") for seen in taken):
                 credit.doubt.setdefault(test, []).append(job)
