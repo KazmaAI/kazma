@@ -356,13 +356,15 @@ def test_the_marks_read_here_are_the_ones_pytest_gives(tmp_path):
     path.write_text(MARKED, encoding="utf-8")
     (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = slow: x\n", encoding="utf-8")
     done = subprocess.run([sys.executable, "-P", "-m", "pytest", "--collect-only", "-q", "-m", "slow", "-p", "no:cacheprovider",
-                           "-c", str(tmp_path / "pytest.ini"), path.name], cwd=tmp_path, capture_output=True, text=True, timeout=120)
+                           "-c", str(tmp_path / "pytest.ini"), path.name], cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     slow = {line.partition("::")[2] for line in done.stdout.splitlines() if "::" in line}
     assert "test_mark" in slow and "test_cases[2]" in slow, done.stdout + done.stderr
     tests, found = gate_scan.marked(MARKED, "slow")
     assert {test.replace("[...]", "[2]") for test in found} == slow
     assert {"test_quick", "test_cases", "TestSome::test_d"} <= tests - found
     assert gate_scan.marked("pytestmark = pytest.mark.slow\n" + MARKED, "slow")[1] >= {"*", "test_quick", "TestSome::test_d"}
+    assert gate_scan.marked("from pytest import mark as m\n@m.slow\ndef test_x(): pass\n", "slow")[1] == {"test_x"}
+    assert gate_scan.marked("from x import mark as m\n@m.slow\ndef test_x(): pass\n", "slow")[1] == set()
     # A mark some systems get says nothing of every system; one beside a condition does.
     for given, certain in (("MARK if os.name == 'nt' else []", False), ("[] if os.name == 'nt' else [MARK]", False),
                            ("[MARK, pytest.mark.skipif(1 if A else 2, reason='x')]", True)):
