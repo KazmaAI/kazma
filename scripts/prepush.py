@@ -1669,7 +1669,11 @@ def hook_text(python: str) -> str:
     aside meanwhile, and takes its hooks from the branch checked out, so an old
     branch would run its commit hooks at every push.
 
-    Any checkout of the clone that has the check can judge a commit."""
+    Any checkout of the clone that has the check can judge a commit. Without
+    one, or without a Python that runs, nothing is known and nothing is pushed.
+    A Python is tried before it is taken: on Windows the first ``python3`` of
+    PATH may be the Microsoft Store's stand-in, and an environment stays behind
+    when its Python is removed. It is tried without git's list on its input."""
     return f"""#!/bin/sh
 {_HOOK_MARK} Every worktree of the clone shares it.
 script=scripts/prepush.py
@@ -1680,9 +1684,30 @@ if ! judges .; then
     if judges "$each"; then printf '%s' "$each"; break; fi
   done)
 fi
-[ -n "$tree" ] || exit 0
-python={shlex.quote(python)}
-[ -x "$python" ] || python=$(command -v python3 || command -v python)
+if [ -z "$tree" ]; then
+  echo "[prepush] push refused: no checkout of this clone has the push check." >&2
+  echo "Add one (git worktree add --detach ../kazma-check origin/main), then push again." >&2
+  exit 1
+fi
+runs() {{ "$1" -c 'import sys; sys.exit(sys.version_info < (3, 11))' </dev/null >/dev/null 2>&1; }}
+take() {{ if runs "$1"; then printf '%s' "$1"; exit 0; fi; }}
+main=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+python=$(
+  take {shlex.quote(python)}
+  for each in . "$tree" "$main"; do
+    take "$each/.venv/Scripts/python.exe"
+    take "$each/.venv/bin/python"
+  done
+  set -f; IFS=:
+  for name in python3 python; do
+    for folder in $PATH; do take "$folder/$name"; done
+  done
+)
+if [ -z "$python" ]; then
+  echo "[prepush] push refused: no Python here runs (3.11 or newer; tried the installed one, .venv and PATH)." >&2
+  echo "Run scripts/prepush.py --install-hook with a Python that works, then push again." >&2
+  exit 1
+fi
 exec "$python" "$tree/$script" --verify-push "$1"
 """
 

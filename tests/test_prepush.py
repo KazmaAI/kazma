@@ -1177,6 +1177,97 @@ def test_git_runs_the_installed_hook_for_every_ref_from_any_worktree(pushed, tmp
     assert prepush.install_hook() == 1 and "exit 0" in prepush.hook_path().read_text()
 
 
+def _hook(git, tmp_path, monkeypatch, python: str, *, on_path=()):
+    """Install a hook that names *python*, with no Python on PATH but *on_path*'s, and give a push."""
+    import shutil
+
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    prepush.hook_path().parent.mkdir(exist_ok=True)
+    prepush.hook_path().write_text(prepush.hook_text(python), encoding="utf-8", newline="\n")
+    prepush.hook_path().chmod(0o755)
+    program, tools = shutil.which("git"), tmp_path / "tools"
+    assert program
+    for name in ("git", "sed", "grep"):
+        # On Linux they are beside a python this test must not find.
+        if found := shutil.which(name):
+            _program(tools / name, f'exec "{Path(found).as_posix()}" "$@"')
+    without = [folder for folder in os.environ["PATH"].split(os.pathsep) if folder and not any(
+        (Path(folder) / name).exists() for name in ("python", "python3", "python.exe", "python3.exe"))]
+    path = os.pathsep.join(map(str, [*on_path, *without, tools]))
+
+    def push(*refs, cwd):
+        done = subprocess.run([program, "push", "origin", *refs], cwd=cwd, capture_output=True, text=True,
+                              env={**os.environ, "PATH": path})
+        return done.returncode, done.stdout + done.stderr
+
+    return push
+
+
+def _program(path: Path, body: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8", newline="\n")
+    path.chmod(0o755)
+    return path
+
+
+def _python(path: Path, said: Path) -> Path:
+    """A python at *path* that notes it was used."""
+    return _program(path, f'printf x >> "{said.as_posix()}"\nexec "{Path(sys.executable).as_posix()}" "$@"')
+
+
+@pytest.mark.parametrize("where", [".venv/Scripts/python.exe", ".venv/bin/python"])
+def test_the_hook_takes_the_checkouts_own_python_when_the_installed_one_is_gone(pushed, tmp_path, monkeypatch, where):
+    git, repo, report = pushed
+    used, wrong = tmp_path / "used", tmp_path / "wrong"
+    (repo / ".git/info/exclude").write_text(".venv/\n")
+    _python(repo / where, used)
+    _python(tmp_path / "path/python3", wrong)
+    push = _hook(git, tmp_path, monkeypatch, (tmp_path / "gone/python.exe").as_posix(), on_path=[tmp_path / "path"])
+    code, said = push("feature", cwd=repo)
+    assert code and "no handoff has passed" in said, said
+    report()
+    # A worktree has no environment of its own: the clone's serves it.
+    other = tmp_path / "other tree"
+    git("worktree", "add", "-q", "--detach", str(other), "HEAD")
+    code, said = push("HEAD:refs/heads/feature", cwd=other)
+    assert code == 0, said
+    assert used.exists() and not wrong.exists()
+
+
+def test_the_hook_passes_over_a_python_that_does_not_run(pushed, tmp_path, monkeypatch):
+    """The Microsoft Store's stand-in is first on PATH under Git Bash, and an environment outlives its python."""
+    git, repo, report = pushed
+    report()
+    used = tmp_path / "used"
+    stub = _program(tmp_path / "store/python3", "echo Python was not found >&2\nexit 49")
+    _program(tmp_path / "store/python", "exit 49")
+    _program(repo / ".venv/bin/python", "exit 103")
+    (repo / ".git/info/exclude").write_text(".venv/\n")
+    _python(tmp_path / "real one/python3", used)
+    push = _hook(git, tmp_path, monkeypatch, stub.as_posix(), on_path=[stub.parent, tmp_path / "real one"])
+    code, said = push("feature", cwd=repo)
+    assert code == 0 and used.exists(), said
+
+
+def test_the_hook_refuses_and_names_the_repair_when_no_python_runs(pushed, tmp_path, monkeypatch):
+    git, repo, report = pushed
+    report()
+    stub = _program(tmp_path / "store/python3", "exit 49")
+    push = _hook(git, tmp_path, monkeypatch, "/gone/python", on_path=[stub.parent])
+    code, said = push("feature", cwd=repo)
+    assert code and "no Python here runs" in said and "--install-hook" in said, said
+
+
+def test_the_hook_refuses_when_no_checkout_has_the_check(pushed, tmp_path, monkeypatch):
+    git, repo, _report = pushed
+    push = _hook(git, tmp_path, monkeypatch, Path(sys.executable).as_posix())
+    script = repo / "scripts/prepush.py"
+    script.write_text(script.read_text(encoding="utf-8").replace("--verify-push", "--judge"), encoding="utf-8")
+    git("commit", "-qam", "without it")
+    code, said = push("feature", cwd=repo)
+    assert code and "no checkout of this clone has the push check" in said and "git worktree add" in said, said
+
+
 def test_the_handoff_says_what_ci_will_test_that_it_did_not(pushed, tmp_path):
     git, repo, _report = pushed
     source = prepush.candidate("origin/main")
