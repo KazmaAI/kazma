@@ -1328,7 +1328,8 @@ def _scan(roots: list[str], changed: list[str], gates: bool) -> dict:
 MANDATORY = {
     f"tests/test_{name}.py" for name in (
         "static_gates", "debt_ratchet", "imports", "fresh_imports", "branch_protection_runbook",
-        "ci_shards", "bare_interpreter_steps", "prepush", "gate_scan", "fast_test_runner", "workflow_permissions",
+        "ci_shards", "bare_interpreter_steps", "gate_scan", "fast_test_runner", "workflow_permissions",
+        "prepush", "prepush_jobs", "prepush_marks", "prepush_push", "prepush_runs",
         "actions_pinned_by_sha", "installs_pinned_by_hash", "audit_2026_09_16_regressions", "js_suites", "changelog_sections_once",
         "metrics_receipt_current", "metrics_say_what_they_name", "generate_metrics", "repository_metrics",
         "site_metrics_sync", "agents_md_names", "agents_md_split", "script_stream_errors_gate",
