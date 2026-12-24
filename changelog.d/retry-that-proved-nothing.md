@@ -18,9 +18,10 @@
   the process ends after it. One that takes longer leaves its test "unresolved"
   too. `test-recoveries.json` says what ended each process (`ended_by`).
 - A process whose record of results is damaged no longer ends the whole run with
-  a traceback. What the record held before the damage stands, the rest runs
-  again, and nothing after it counts as passed. The report shows the line that is
-  not the runner's, and the file is kept as `damaged-*.jsonl` beside the report.
+  a traceback. Every line that can be read counts, and what the record lacks runs
+  again. When the process also ended before pytest's own summary, a failure may be
+  lost, and the run fails. The report shows the line that is not the runner's, and
+  the file is kept as `damaged-*.jsonl` beside the report.
 - The totals keep each phase that failed in any attempt. A test whose call
   failed first and whose teardown failed on the retry counts as both. One whose
   call passed and whose teardown failed is 1 passed and 1 error, as pytest says,
