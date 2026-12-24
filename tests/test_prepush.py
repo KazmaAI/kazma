@@ -222,6 +222,7 @@ def test_report_requires_a_successful_unchanged_commit_and_base(tmp_path, monkey
     prepush.git("add", "-A")
     prepush.git("-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "candidate")
     receipt = tmp_path / "report.json"
+    monkeypatch.setattr(prepush, "has_push_check", lambda commit: True)  # this small history holds no prepush.py
     assert prepush.verify_report("HEAD~1") == 1
     report = {"candidate": prepush.candidate("HEAD~1"), "result": "failed", "unaccounted": [],
               "parts": {name: {"ok": True} for name in prepush.DEFAULT_PARTS}}
@@ -230,7 +231,6 @@ def test_report_requires_a_successful_unchanged_commit_and_base(tmp_path, monkey
     report["result"] = "ready for CI"
     receipt.write_text(json.dumps(report))
     assert prepush.verify_report("HEAD~1") == 0
-    assert prepush.verify_report("HEAD") == 1
     path = repo / "edited.py"
     before = path.stat()
     path.write_text("x = 4\n")
@@ -1616,6 +1616,30 @@ def test_a_refusal_says_one_thing_to_do(pushed, monkeypatch, capsys):
     # Control: a reason that names nothing to run gets the one remedy.
     assert prepush.with_remedy("no handoff has passed for abc") == (
         "no handoff has passed for abc. Run python scripts/prepush.py on the commit you push")
+
+
+def test_verify_report_and_the_hook_give_one_answer_about_every_commit(pushed, monkeypatch, capsys):
+    """HEAD already on the base: the hook had nothing to ask, and --verify-report said no handoff had passed."""
+    git, repo, report = pushed
+
+    def both(base):
+        commit = git("rev-parse", "HEAD")
+        hook = prepush.verify_push(base, "", [f"refs/heads/x {commit} refs/heads/feature {'0' * 40}\n"])
+        assert prepush.verify_report(base) == hook, capsys.readouterr().out
+        return hook
+
+    assert both("HEAD") == 0 and both("origin/main") == 1  # on the base already; and a commit nobody tested
+    report()
+    assert both("origin/main") == 0
+    report(candidate=prepush.candidate("HEAD"))
+    assert both("origin/main") == 1  # measured from another base
+    with monkeypatch.context() as older:
+        older.setattr(prepush, "has_push_check", lambda commit: False)
+        assert both("origin/main") == 0
+    # The clean worktree is --verify-report's own question, whatever the hook says of the commit.
+    (repo / "kept.py").write_text("x = 17\n")
+    capsys.readouterr()
+    assert prepush.verify_report("HEAD") == 1 and "uncommitted changes" in capsys.readouterr().out
 
 
 def test_a_line_of_gits_list_is_read_whatever_was_typed_and_never_skipped(pushed, capsys):

@@ -2075,7 +2075,8 @@ def unanswered(commit: str) -> str:
 
 def not_cleared(commit: str, start: str) -> str:
     """Why *commit*, measured from *start*, may not be pushed from this checkout,
-    or ``""``: the answer of the hook (:func:`push_problem`) and of ``--verify-report``.
+    or ``""``. The hook, ``--verify-report`` and the handoff's last line all ask it
+    through :func:`push_problem`, which knows the commits that need no answer.
 
     It proves two things: a handoff passed for this very commit and base, in
     this checkout or another of the clone; and nothing this checkout ran on
@@ -2090,10 +2091,11 @@ def not_cleared(commit: str, start: str) -> str:
 
 
 def verify_report(base: str) -> int:
-    """HEAD is cleared as the hook would clear it, and nothing here differs from HEAD."""
+    """HEAD is cleared by the hook's own function, and nothing here differs from
+    HEAD: that is asked beside it, for the hook never reads the working tree."""
     try:
         source = candidate(base)
-        problem = not_cleared(source["head"], source["start"])
+        problem = push_problem(base, source["head"], "")
         if not problem and uncommitted(source):
             problem = "uncommitted changes; commit them, then run python scripts/prepush.py"
     except (ValueError, OSError, RuntimeError) as exc:
