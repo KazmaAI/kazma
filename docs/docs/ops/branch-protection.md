@@ -65,8 +65,9 @@ The report separates these things a red or green name hides:
   summary whose only failed step is the one that reads these, or a matrix job
   stopped because of one with no failed step of its own. A summary without a
   recorded failed step is unexplained. Report that rerun in the PR.
-- `ran_again` has one row for each file a unit shard had to run again, with every
-  attempt as the runner recorded it. A green shard listed here was not clean:
+- `ran_again` has one row for each file a unit shard had to run again. It names
+  the test that came out worst and how, says how many tests of the file ran again
+  (`tests_run_again`) and has every attempt as the runner recorded it. A green shard listed here was not clean:
   report the test, even when CI passed. `unresolved` means the test a process died
   in was not seen to run and pass afterwards, and that shard fails.
 

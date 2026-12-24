@@ -6,4 +6,4 @@ A rerun is advised only when each job that did not succeed is GitHub's own fault
 
 The new `unexplained` list names the jobs that need a look. A run that could not start now counts as a failed commit, and so does one that the next push cancelled after a job's step had already failed.
 
-`ran_again` now has one row for each file that ran again, with every attempt and all the runner recorded of it.
+`ran_again` now has one row for each file that ran again, with every attempt and all the runner recorded of it. The row names the test that came out worst, so one test that passed hides no other, and says how many tests of the file ran again.

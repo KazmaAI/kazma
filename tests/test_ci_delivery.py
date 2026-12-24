@@ -611,6 +611,62 @@ def test_what_ran_again_inside_a_job_is_reported_as_the_runner_wrote_it(tmp_path
     assert row["attempts"] == [*written[1:], written[0]]
 
 
+def test_the_row_of_a_file_is_headed_by_its_worst_test(tmp_path, monkeypatch):
+    """As the runner writes it: the first test is skipped when it runs again, the second dies and then passes."""
+    text = written_by_the_runner(tmp_path, monkeypatch, (
+        "def test_a():\n    if _ran('one') == 1:\n        os._exit(139)\n    pytest.skip('not now')\n"
+        "def test_b():\n    if _ran('two') == 1:\n        os._exit(139)\n"))
+    answers = [(row["name"], row["reason"]) for row in json.loads(text)["recoveries"] if "after" in row]
+    first, second = "test_kz_dies.py::test_a", "test_kz_dies.py::test_b"
+    assert sorted(answers) == [(first, "unresolved"), (second, "passed only alone")]
+    row, = reported(monkeypatch, ("test-recoveries-unit-4", recoveries_zip(text)))
+    assert (row["name"], row["file"], row["reason"]) == (first, "test_kz_dies.py", "unresolved")
+    assert row["tests_run_again"] == 2
+
+
+def answer(test, reason, **more):
+    return {"name": f"a.py::{test}", "file": "a.py", "test": f"a.py::{test}", "reason": reason, "after": "died", "runs": 2, **more}
+
+
+def end(test, reason="died"):
+    return {"name": f"a.py::{test}" if test else "a.py", "file": "a.py", "test": test and f"a.py::{test}", "reason": reason,
+            "exit_code": 139}
+
+
+GOOD = answer("test_2", "passed only alone")
+
+
+@pytest.mark.parametrize("rows,name,reason,count", [
+    ([answer("test_1", "unresolved"), GOOD], "test_1", "unresolved", 2),
+    ([answer("test_1", "failed again alone"), GOOD], "test_1", "failed again alone", 2),
+    ([answer("test_1", "unresolved"), answer("test_3", "failed again alone"), GOOD], "test_1", "unresolved", 3),
+    # A reason of tomorrow, whatever it begins with, is never taken for a pass.
+    ([answer("test_1", "its teardown was cut off"), answer("test_3", "failed again alone"), GOOD], "test_1",
+     "its teardown was cut off", 3),
+    ([answer("test_1", "passed only alone, and its teardown was cut off"), GOOD], "test_1",
+     "passed only alone, and its teardown was cut off", 2),
+    ([{**end("test_1"), "reason": "out of memory"}, GOOD], "test_1", "out of memory", 1),
+    ([{key: value for key, value in answer("test_1", "").items() if key != "reason"}, GOOD], "test_1", None, 2),
+    # What the later run showed clears no test that stays open, and one that did not run again is not counted.
+    ([answer("test_1", "unresolved", retry="passed only alone"), GOOD], "test_1", "unresolved", 2),
+    ([answer("test_1", "unresolved", retry=None), GOOD], "test_1", "unresolved", 1),
+    # An end is told by the answer to it. One without an answer is not hidden by another test's pass.
+    ([end("test_2"), GOOD], "test_2", "passed only alone", 1),
+    ([end("test_1"), end("test_2"), GOOD], "test_1", "died", 1),
+    ([end(None, "timed out")], None, "timed out", 0)])
+def test_no_answer_of_a_file_hides_a_worse_one(rows, name, reason, count):
+    for order in permutations(rows):
+        row, = delivery.by_file(list(order))
+        assert (row["name"], row["reason"]) == (f"a.py::{name}" if name else "a.py", reason)
+        assert row["tests_run_again"] == count and len(row["attempts"]) == len(rows)
+
+
+def test_the_runner_has_no_reason_that_the_report_takes_for_a_better_one():
+    runner = fast_test_runner._runner()
+    assert delivery.GRAVITY == {runner.PASSED_ALONE: 0, runner.DIED: 1, runner.TIMED_OUT: 1, runner.OVER_LIMIT: 1,
+                                runner.FAILED_ALONE: 2}  # and `unresolved` with all that is not known here
+
+
 def test_a_record_that_is_long_or_from_another_version_is_still_reported(monkeypatch):
     long = {"name": "x" * 900, "reason": "died", "process": "chunk 01", "cause": None, "run_again": ["f"] * 99,
             "alone": {"test_a.py": "passed"}, "a field of tomorrow": 7}

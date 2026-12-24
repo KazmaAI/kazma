@@ -302,16 +302,36 @@ def brief(value):
     return value
 
 
+#: How bad what the runner says of a test is: it passed again, a process ended
+#: and nothing more is told, it failed again. ``unresolved`` and every reason
+#: not known here are worse than all of these: nothing shows that they are not.
+GRAVITY = {"passed only alone": 0, "died": 1, "timed out": 1, "exceeded the per-test limit": 1, "failed again alone": 2}
+
+
 def by_file(rows: list[dict]) -> list[dict]:
     """One row for each file that ran again, or for each process that ended
-    when no file is known to have ended it: how it came out, and every
+    when no file is known to have ended it: the test that came out worst and
+    how, how many of its tests ran again, and every
     attempt in the runner's own words, no field left out. The runner writes
     how a retry came out (it has ``after``) ahead of the ends that led to it."""
+    def gravity(row: dict) -> int:
+        return GRAVITY.get(row.get("reason"), 3)
+
     groups: dict[str, list[dict]] = {}
     for row in sorted(rows, key=lambda row: "after" in row):
         groups.setdefault(str(row.get("file") or row.get("cause") or row.get("process") or row["name"]), []).append(row)
-    return [{**{key: brief(attempts[-1].get(key)) for key in ("name", "file", "reason")},
-             "attempts": [brief(row) for row in attempts]} for attempts in groups.values()]
+    found = []
+    for attempts in groups.values():
+        answers = [row for row in attempts if "after" in row]
+        answered = {row.get("test") for row in answers}
+        # The end of a process is told by the answer to it, when there is one.
+        told = [row for row in attempts if "after" in row or gravity(row) != 1 or row.get("test") not in answered]
+        worst = max(reversed(told), key=gravity)
+        # ``retry`` is None for a test that stayed open and did not run again.
+        again = {row["test"] for row in answers if row.get("test") and row.get("retry", "") is not None}
+        found.append({**{key: brief(worst.get(key)) for key in ("name", "file", "reason")},
+                      "tests_run_again": len(again), "attempts": [brief(row) for row in attempts]})
+    return found
 
 
 def ran_again(run_id: int) -> list[dict]:
