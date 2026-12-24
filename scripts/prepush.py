@@ -2712,6 +2712,10 @@ def report_folders() -> list[Path]:
     return [LOG_DIR, *(folder for tree in trees if (folder := tree / ".pytest-tmp" / "prepush") != LOG_DIR)]
 
 
+#: Commits known to have the check in their history, which no longer changes: the search reads all of it.
+_with_check: set[tuple[Path, str]] = set()
+
+
 def has_push_check(commit: str) -> bool:
     """Whether the push check is in *commit*'s history: some commit of it put
     the check's flag in this file.
@@ -2720,9 +2724,12 @@ def has_push_check(commit: str) -> bool:
     be missing from a clone, and a squash or a rebase gives it another id. A
     later commit that drops or renames the flag still has it in its history.
     What git cannot say is raised, never read as older."""
+    if (REPO, commit) in _with_check:
+        return True
     try:
         if git("log", "-n1", "--format=%H", "--full-history", "-m", "-S--verify-push", "--end-of-options", commit,
                "--", "scripts/prepush.py").strip():
+            _with_check.add((REPO, commit))
             return True
         shallow = git("rev-parse", "--is-shallow-repository").strip() != "false"
     except RuntimeError as exc:
