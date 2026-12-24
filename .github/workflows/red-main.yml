@@ -35,4 +35,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: python3 -I scripts/ci_delivery.py report
+        # GitHub's API fails now and then. The report keeps nothing between runs, so it can start over.
+        run: python3 -I scripts/ci_delivery.py report || { sleep 60; python3 -I scripts/ci_delivery.py report; }

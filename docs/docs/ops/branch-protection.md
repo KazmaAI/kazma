@@ -64,8 +64,9 @@ The report separates these things a red or green name hides:
   only when `unexplained` is empty: every other job that did not succeed is a
   summary of these, or a matrix job stopped because of one with no failed step
   of its own. Report that rerun in the PR.
-- `ran_again` lists tests a unit shard had to run a second time. A green shard
-  listed here was not clean: report the test, even when CI passed.
+- `ran_again` has one row for each file a unit shard had to run again, with every
+  attempt as the runner recorded it. A green shard listed here was not clean:
+  report the test, even when CI passed.
 
 Reproduce each failure locally, or document the runner evidence and why
 local reproduction is unavailable. Batch verified fixes into one push.
@@ -180,12 +181,21 @@ history. Report what failed there.
 
 Each push to main replaces the previous push run. A separate nightly run at
 01:17 UTC always runs the full suite. Fix a failing main immediately.
-The reporting workflow maintains a single issue with the failing commit,
-jobs and run links (`python scripts/ci_delivery.py report`). A run closes it
-when all its jobs ran and passed, and each job the issue names started after
-that failure ended. A push that repeated no deep job is judged by the queue's
-run of its commit. If those tests ran before the failure, the issue stays open
-until the nightly run, or *Re-run all jobs* on the push run.
+After each push or nightly run on main the reporting workflow brings a single
+issue in line with GitHub's runs (`python scripts/ci_delivery.py report`):
+
+- It reads every push, nightly and merge queue run of main's newest commit. A
+  job is as its newest run there ended, by when the job started.
+- The issue is open while a job did not pass in its newest run, and names those
+  jobs. It closes when every job of the plan has passed on that commit.
+- A job with no result yet keeps an open issue open and opens no closed one.
+  *Re-run all jobs* on the push run tests everything.
+- When main has moved on, the new commit counts once a run of it has finished.
+  Until then the issue says so and still names the older commit's failures.
+- If GitHub's answer cannot be read, nothing changes. The run's summary says why.
+
+Write notes in a comment, or in the issue below the marked line, where they are
+kept. Nothing written in the issue changes the answer.
 
 ## 2. The ruleset
 

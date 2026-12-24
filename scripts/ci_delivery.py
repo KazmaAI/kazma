@@ -101,6 +101,9 @@ DERIVED = {
     "Tests (Postgres backend)": ("Select affected tests", "Postgres, "),
 }
 
+#: The step of each of them that fails because a job it reads did.
+PASSES_ON = re.compile(r"\(GATE\)$|^Require the sub-minute checks$")
+
 RED = ("failure", "timed_out")
 
 #: The ends that say nothing against the change by themselves.
@@ -112,9 +115,17 @@ def broke(conclusion: str | None) -> bool:
     return conclusion not in SILENT
 
 
+def failed_first(job: dict) -> bool:
+    """Whether a step of *job* had failed before anything stopped the job.
+    What fails after that may fail because of it."""
+    return broke(next((step["conclusion"] for step in job.get("steps") or []
+                       if step["conclusion"] not in (None, "success", "skipped")), None))
+
+
 def red_jobs(jobs: list[dict]) -> list[dict]:
     """The jobs that failed themselves, not because another job did."""
-    return [job for job in jobs if broke(job["conclusion"]) and job["name"] not in DERIVED]
+    return [job for job in jobs if job["name"] not in DERIVED
+            and (broke(job["conclusion"]) or job["conclusion"] == "cancelled" and failed_first(job))]
 
 
 #: What GitHub's own error lines say when the fault is not in the change. A
@@ -140,6 +151,16 @@ def infrastructure(job: dict, messages: list[str]) -> str:
 _STOPPED = re.compile(r'was canceled because "[^"\n]{1,200}" failed')
 
 
+def passed_on(job: dict, unsuccessful: list[str]) -> bool:
+    """Whether *job* is a summary that ended as one does when a job it reads
+    did not succeed: ``failure``, in that step and no other. Any other end
+    is its own."""
+    own = [step for step in job.get("steps") or [] if broke(step["conclusion"])]
+    return (job["conclusion"] == "failure"
+            and any(name.startswith(DERIVED.get(job["name"], ())) for name in unsuccessful)
+            and all(step["conclusion"] == "failure" and PASSES_ON.search(step["name"]) for step in own))
+
+
 def explain(jobs: list[dict], messages: Callable[[dict], list[str]]) -> tuple[dict[str, str], list[str]]:
     """Of the jobs that did not succeed: those GitHub's own fault ended, with
     why, and those nothing here explains. One rerun is right only when the
@@ -151,12 +172,12 @@ def explain(jobs: list[dict], messages: Callable[[dict], list[str]]) -> tuple[di
     outside, unexplained = {}, []
     for job in unsuccessful:
         name = job["name"]
-        if any(other.startswith(DERIVED.get(name, ())) for other in names):
+        if passed_on(job, names):
             continue
         said = messages(job)
         if job["conclusion"] in RED and (why := infrastructure(job, said)):
             outside[name] = why
-        elif not (job["conclusion"] == "cancelled" and name.partition(",")[0] in matrices
+        elif not (job["conclusion"] == "cancelled" and "," in name and name.partition(",")[0] in matrices
                   and any(_STOPPED.search(message) for message in said)
                   and not any(broke(step["conclusion"]) for step in job.get("steps") or [])):
             unexplained.append(name)
@@ -203,11 +224,12 @@ def fetch(path: str) -> bytes:
     # Reads only, by both reports and the plan. The workflow gate asks nothing.
     if not re.match(
         r"^(?:pulls/[1-9][0-9]*(?:/commits\?per_page=100&page=[1-3])?"
-        r"|actions/runs/[1-9][0-9]*/(?:(?:attempts/[1-9][0-9]*/)?jobs\?per_page=100&page=[1-9][0-9]*"
+        r"|actions/runs/[1-9][0-9]*/(?:(?:attempts/[1-9][0-9]*/)?jobs\?(?:filter=all&)?per_page=100&page=[1-9][0-9]*"
         r"|attempts/[1-9][0-9]*|artifacts\?per_page=100&page=[1-9][0-9]*)"
         r"|actions/artifacts/[1-9][0-9]*/zip|check-runs/[1-9][0-9]*/annotations\?per_page=100"
         r"|actions/workflows/ci\.yml/runs\?(?:branch=[A-Za-z0-9_.%~-]+&event=pull_request"
         r"|head_sha=[0-9a-f]{40}&event=merge_group)&per_page=100"
+        r"|actions/workflows/ci\.yml/runs\?head_sha=[0-9a-f]{40}&per_page=100&page=[1-9][0-9]*"
         r"|git/ref/heads/main|issues\?state=all&creator=github-actions%5Bbot%5D&per_page=100&page=[1-9][0-9]*)\Z",
         path,
     ):
@@ -225,7 +247,7 @@ def pages(path: str, key: str) -> list[dict]:
     """Every row of a paged answer, or an error: part of it proves nothing."""
     rows: list[dict] = []
     for page in range(1, 21):
-        batch = api(f"{path}?per_page=100&page={page}")
+        batch = api(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}")
         rows.extend(batch[key])
         if len(rows) >= batch["total_count"] or not batch[key]:
             break
@@ -269,6 +291,29 @@ def with_attempts(runs: list[dict]) -> list[dict]:
             if run["conclusion"] == "cancelled" else run for run in evidence]
 
 
+def brief(value):
+    """A value of the runner's record, cut to what a report can hold."""
+    if isinstance(value, str):
+        return value[:300]
+    if isinstance(value, list):
+        return [brief(item) for item in value[:20]]
+    if isinstance(value, dict):
+        return {str(key)[:300]: brief(item) for key, item in list(value.items())[:50]}
+    return value
+
+
+def by_file(rows: list[dict]) -> list[dict]:
+    """One row for each file that ran again, or for each process that ended
+    when no file is known to have ended it: how it came out, and every
+    attempt in the runner's own words, no field left out. The runner writes
+    how a retry came out (it has ``after``) ahead of the ends that led to it."""
+    groups: dict[str, list[dict]] = {}
+    for row in sorted(rows, key=lambda row: "after" in row):
+        groups.setdefault(str(row.get("file") or row.get("cause") or row.get("process") or row["name"]), []).append(row)
+    return [{**{key: brief(attempts[-1].get(key)) for key in ("name", "file", "reason")},
+             "attempts": [brief(row) for row in attempts]} for attempts in groups.values()]
+
+
 def ran_again(run_id: int) -> list[dict]:
     """What the unit shards had to run a second time (scripts/fast_test.py's
     test-recoveries.json). A clean shard uploads none, so none is no error."""
@@ -285,8 +330,7 @@ def ran_again(run_id: int) -> list[dict]:
                 if member.file_size > 4_000_000:
                     raise ValueError("too large")
                 rows = json.loads(archive.read(member))["recoveries"]
-            found += [{"shard": where, **{key: str(row.get(key) or "")[:300] for key in ("name", "file", "reason")}}
-                      for row in rows]
+            found += [{"shard": where, **row} for row in by_file(rows)]
         except (*UNKNOWN, zipfile.BadZipFile) as exc:
             found.append({"shard": where, "reason": f"the record could not be read ({type(exc).__name__})"})
     return found
@@ -338,88 +382,118 @@ def review(number: int) -> int:
 #: The one issue that says whether CI on main is failing, and who writes it.
 ISSUE, BOT = "CI is failing on main", "github-actions[bot]"
 
-#: Its line for a job that failed there: when that ended, the run, the job.
-_ROW = re.compile(r"^- (\S+Z) \[run\]\((\S+)\) (.+)$", re.MULTILINE)
-
-#: The first line of a closed one: the start of the oldest job of the run that closed it.
-_PASSED = re.compile(r"<!-- CI passed, every job since (\S+) -->")
+#: People write below this line of the issue. That part is kept as it is, and
+#: nothing in the issue is ever read back: GitHub's runs give the answer.
+NOTES = "<!-- Everything below this line is kept. The text above it is written anew after each CI run on main. -->"
 
 
-def passed_since(jobs: list[dict], name: str, when: str) -> bool:
-    """Whether the job called *name* started after *when* and passed. No job
-    of that name (shards are renumbered): whether every job did."""
-    same = [job for job in jobs if job["name"] == name] or jobs
-    return bool(same) and all(job["conclusion"] == "success" and job["started_at"] > when for job in same)
+def says_nothing(job: dict, together: list[dict]) -> bool:
+    """Whether this execution, one of *together* in its attempt, leaves its
+    job's state as it was. It did not run (skipped, or cancelled while it
+    still waited for a runner) or has not ended; or it is a
+    summary that failed only because of a job it reads, or is green although
+    jobs it reads were left out. Those jobs are judged by their own runs."""
+    if job["conclusion"] in (None, "skipped") or job["conclusion"] == "cancelled" and job.get("steps") == []:
+        return True
+    if job["conclusion"] == "success":
+        return any(other["conclusion"] == "skipped" and other["name"].startswith(DERIVED.get(job["name"], ()))
+                   for other in together)
+    return passed_on(job, [other["name"] for other in together if other["conclusion"] not in (None, "success", "skipped")])
 
 
-def main_issue(run: dict, jobs: list[dict], issue: dict | None) -> tuple[str, str] | None:
-    """The state and the text the issue should have after *run*, or None to
-    leave it as it is.
+def standing(runs: list[dict]) -> tuple[str, list[dict], list[str]]:
+    """What the runs of one commit say of it: ``red``, ``green`` or
+    ``untested``, with the jobs that failed and the names of those with no
+    result yet. Each run has its ``status`` and the ``jobs`` of all attempts.
 
-    A run closes it only when all its jobs ran and passed: one with a job
-    skipped (the merge queue had tested the commit, ``ci_shards.deep_jobs``)
-    is green and shows nothing new; the queue's run is then judged in its
-    place (:func:`tested_by_queue`). And each job the issue names must have
-    started after that failure ended. The jobs' own times decide, since a
-    notification can arrive late or twice, and a rerun of the failed jobs
-    keeps the times of those it did not run again."""
+    A job is as its newest execution ended, by when the job started. Late and
+    repeated notifications, runs side by side, a rerun of some jobs and a push
+    that left jobs out (``ci_shards.deep_jobs``) all come to that one rule.
+    The jobs a commit needs are those its finished runs list: GitHub lists
+    every job of ci.yml, also one the plan left out, and a matrix that was
+    left out once, by its name in the file (``Postgres, ${{ matrix.lock }}``)."""
+    newest: dict[str, dict] = {}
+    listed: set[str] = set()
+    for run in runs:
+        attempts: dict[int, list[dict]] = {}
+        for job in run["jobs"]:
+            attempts.setdefault(job["run_attempt"], []).append(job)
+            if run["status"] == "completed":
+                listed.add(job["name"])
+        for together in attempts.values():
+            for job in together:
+                if says_nothing(job, together):
+                    continue
+                known = newest.get(job["name"])
+                # Of two that started in the same second the one that failed counts.
+                if not known or ((job["started_at"], job["conclusion"] != "success")
+                                 > (known["started_at"], known["conclusion"] != "success")):
+                    newest[job["name"]] = job
+    red = [newest[name] for name in sorted(newest) if newest[name]["conclusion"] != "success"]
+    waiting = sorted(name for name in listed if not (
+        any(ran.startswith(name.partition("${{")[0]) for ran in newest) if "${{" in name else name in newest))
+    return "red" if red else "green" if listed and not waiting else "untested", red, waiting
+
+
+def main_issue(head: str, runs: list[dict], issue: dict | None,
+               before: tuple[str, list[dict]] | None = None) -> tuple[str, str] | None:
+    """The state and the text the issue should have, or None to leave it.
+
+    The issue is about *head*, main's newest commit. It opens when a job is
+    red there and closes when every job has passed there. While that is not
+    known an open one stays open and says so, with what is red on the commit
+    *before*, and a closed one stays closed."""
+    state, red, waiting = standing(runs)
     is_open = bool(issue) and issue["state"] == "open"
-    text = (issue or {}).get("body") or ""
-    known = {name: (when, link) for when, link, name in _ROW.findall(text)}
-    if is_open and not known:  # written by hand, or before the rows had times
-        known = {"an earlier report": (issue["updated_at"], issue["html_url"])}
-    where = f"[CI run]({run['html_url']}) for `{run['head_sha']}`"
+    if state != "red" and not is_open:
+        return None
 
-    def rows(failures: dict[str, tuple[str, str]]) -> str:
-        return "\n".join(f"- {when} [run]({link}) {name}" for name, (when, link) in failures.items())
+    def rows(jobs: list[dict]) -> str:
+        return "\n".join(f"- [{job['name']}]({job['html_url']}): {job['conclusion']}, started {job['started_at']}"
+                         for job in jobs)
 
-    if run["conclusion"] == "success":
-        if (not is_open or not jobs or any(job["conclusion"] != "success" for job in jobs)
-                or not all(passed_since(jobs, name, when) for name, (when, _) in known.items())):
-            return None
-        oldest = min(job["started_at"] for job in jobs)
-        return "closed", f"<!-- CI passed, every job since {oldest} -->\n{where} passed. Failed before it:\n\n{rows(known)}"
+    if state == "green":
+        text = f"`{head}` is the head of main, and the newest run of every job passed there."
+    elif state == "red":
+        text = f"`{head}` is the head of main, and the newest run of these jobs did not pass there. Please fix main immediately.\n\n{rows(red)}"
+        waiting = [name for name in waiting if name not in DERIVED]  # red through the jobs named above
+    else:
+        text = f"`{head}` is the head of main, and it is not fully tested yet."
+    if waiting:
+        text += "\n\nNot tested yet on this commit: " + ", ".join(
+            name.partition("${{")[0].rstrip(", ") for name in waiting) + "."
+    if state == "untested" and before and (failed := standing(before[1])[1]):
+        text += f"\n\nOn `{before[0]}`, before it, the newest run of these jobs did not pass:\n\n{rows(failed)}"
 
-    failed = {job["name"]: (job["completed_at"] or run["updated_at"], run["html_url"]) for job in jobs
-              if job["conclusion"] not in ("success", "skipped", "neutral")}
-    failed = failed or {"No failed job reported. Check the run log.": (run["updated_at"], run["html_url"])}
-    if is_open:  # what failed earlier stays until that job has passed
-        still = {name: row for name, row in known.items() if not passed_since(jobs, name, row[0])}
-    else:  # a late report of what has passed since does not open it again
-        still, since = {}, _PASSED.match(text)
-        failed = {name: row for name, row in failed.items()
-                  if row[0] > known.get(name, ("",))[0] and not (since and since[1] > row[0])}
-        if not failed:
-            return None
-    for name, row in failed.items():
-        still[name] = max(row, still.get(name, row))
-    return "open", f"{where} failed. Please fix main immediately.\n\n{rows(still)}"
+    body = ((issue or {}).get("body") or "").replace("\r\n", "\n")
+    _, line, notes = body.partition(NOTES)
+    if not line and not body.startswith("<!-- CI completed "):  # that was this tool's own text, until 2026-12
+        notes = f"\n{body}" if body else ""  # the line is gone: what is there may be a person's
+    change = ("closed" if state == "green" else "open", f"{text}\n\n{NOTES}{notes}")
+    return None if issue and change == (issue["state"], body) else change
 
 
-def tested_by_queue(push: dict) -> tuple[dict, list[dict]] | None:
-    """The merge queue's run of the commit *push* brought to main, and its
-    jobs. Looked up again here: nothing the push run says of itself is taken.
-    None when in doubt."""
-    repository = os.environ.get("GITHUB_REPOSITORY", "")
-    # "1": whether the push may leave jobs out is not asked here, only what the queue ran.
-    found, why = queue_evidence(push["event"], "1", push["head_sha"], repository)
-    try:
-        if found:
-            link = f"https://github.com/{repository}/actions/runs/{found['id']}"
-            return ({**push, "html_url": link},
-                    pages(f"actions/runs/{found['id']}/attempts/{found['attempt']}/jobs", "jobs"))
-    except UNKNOWN as exc:
-        why = f"the queue run's jobs could not be read ({type(exc).__name__})"
-    print(f"No merge queue run to judge instead: {why}")
-    return None
+def runs_of(sha: str, repository: str) -> list[dict]:
+    """Every run of ci.yml on exactly this commit that tests main: pushes, the
+    nightly runs and the merge queue's own, told apart as
+    :func:`queue_evidence` does. A pull request's run is none of them."""
+    runs = []
+    for run in pages(f"actions/workflows/ci.yml/runs?head_sha={sha}", "workflow_runs"):
+        if run["event"] not in ("push", "schedule", "merge_group") or (
+                run["event"] != "merge_group" and run["head_branch"] != "main"):
+            continue
+        if (run["head_sha"], run["path"], run["repository"]["full_name"], run["head_repository"]["full_name"]) == (
+                sha, WORKFLOW, repository, repository):
+            runs.append({"id": run["id"], "status": run["status"],
+                         "jobs": pages(f"actions/runs/{int(run['id'])}/jobs?filter=all", "jobs")})
+    return runs
 
 
 def report() -> int:
-    """Bring the issue in line with the finished run of main that red-main.yml was started by."""
-    run = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))["workflow_run"]
-    if api("git/ref/heads/main")["object"]["sha"] != run["head_sha"]:
-        print("Superseded main commit")
-        return 0
+    """Bring the issue in line with GitHub's runs of main's head. The run that
+    red-main.yml was started by only says that it is time to look."""
+    finished = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))["workflow_run"]
+    repository = os.environ["GITHUB_REPOSITORY"]
     issues: list[dict] = []
     for page in range(1, 1001):
         issues += (batch := api(f"issues?state=all&creator=github-actions%5Bbot%5D&per_page=100&page={page}"))
@@ -429,18 +503,16 @@ def report() -> int:
         raise ValueError("incomplete issues")
     issue = next((item for item in issues if "pull_request" not in item and item["title"] == ISSUE
                   and item["user"]["login"] == BOT), None)
-    try:
-        jobs = pages(f"actions/runs/{int(run['id'])}/attempts/{int(run['run_attempt'])}/jobs", "jobs")
-    except UNKNOWN:
-        if run["conclusion"] == "success":
-            raise
-        jobs = []  # a failure is reported even when its jobs cannot be read
-    change = main_issue(run, jobs, issue)
-    if run["conclusion"] == "success" and issue and issue["state"] == "open" and change is None:
-        queue = tested_by_queue(run)
-        change = main_issue(*queue, issue) if queue else None
+    head = api("git/ref/heads/main")["object"]["sha"]
+    runs, before = runs_of(head, repository), None
+    if finished["head_sha"] == head:
+        if finished["id"] not in [run["id"] for run in runs]:
+            raise ValueError("the run that has just finished is not in the list")
+    elif issue and issue["state"] == "open" and all(run["status"] != "completed" for run in runs):
+        before = (finished["head_sha"], runs_of(finished["head_sha"], repository))
+    change = main_issue(head, runs, issue, before)
     if change is None:
-        print("The issue stays as it is: this run shows nothing newer about main")
+        print(f"{ISSUE}: no change, {head} is {standing(runs)[0]}")
         return 0
     state, body = change
     fields = {"state": state, "body": body} if issue else {"title": ISSUE, "body": body}
@@ -462,8 +534,12 @@ def main() -> int:
         if args.command == "review":
             return review(args.number)
         return gate() if args.command == "gate" else report()
-    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+    except UNKNOWN as exc:
         print(f"Cannot establish CI status ({type(exc).__name__}). Check the run and retry.", file=sys.stderr)
+        if args.command == "report" and (summary := os.environ.get("GITHUB_STEP_SUMMARY")):
+            with Path(summary).open("a", encoding="utf-8") as stream:
+                print(f"The issue about main was not changed: GitHub's answer could not be used.\n\n"
+                      f"    {type(exc).__name__}: {' '.join(str(exc).split())[:500]}\n", file=stream)
         return 2
 
 
