@@ -471,6 +471,8 @@ class Part:
     def __init__(self, name: str) -> None:
         self.name = name
         self.ok = False
+        #: No test ran, and so none failed: no pass, and no failure either.
+        self.nothing = False
         self.seconds = 0.0
         self.note = ""
         self.failures = ""
@@ -594,6 +596,8 @@ def judge(part: Part, code: int, output: str, alone: Callable[[list[str]], list[
     if part.ok:
         return
     part.failures = suite_failures(output)
+    # Its end with 2, and its word for it: a wrong option ends with 2 as well.
+    part.nothing = code == 2 and "[fast-test] suite ran no tests" in output
     failed = failed_tests(output)
     # Output is data. Never let a reported node id become an option or argument file.
     if not failed or "POISON" in output or len({t.split("[", 1)[0] for t in failed}) > 40 or any(t.startswith(("-", "@")) for t in failed):
@@ -812,6 +816,7 @@ def run_browser(part: Part, files: list[str], processes: int, quiet: Quiet | Non
     passed = sum(fast_test._parse_summary(logs.get(n, "")).get("passed", 0) for n in order)
     skipped = sum(fast_test._parse_summary(logs.get(n, "")).get("skipped", 0) for n in order)
     part.ok = not failed and passed > 0
+    part.nothing = not failed and not passed
     part.note = f"{len(files)} files, {passed} passed, {skipped} skipped"
     if alone:
         part.note += f"; failed beside the others and passed alone: {', '.join(alone)}"
@@ -1239,7 +1244,10 @@ def workflow_tests() -> dict[str, set[str]]:
 
 
 def _named_in_ci() -> dict[str, set[str]]:
-    """What the steps of each job of ci.yml name: test files, and single tests by their pytest ids."""
+    """What the steps of each job of ci.yml name: test files, single tests by
+    their pytest ids, and the files of a set of ``postgres_suite.py``."""
+    import postgres_suite
+
     jobs: dict[str, set[str]] = {}
     job = ""
     for line in (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8").splitlines():
@@ -1248,6 +1256,8 @@ def _named_in_ci() -> dict[str, set[str]]:
             job = header[1]
             jobs[job] = set()
         elif job:
+            jobs[job].update(name for chosen in re.findall(r"\bpostgres_suite\.py --set (\w+)", line.partition("#")[0])
+                             for name in postgres_suite.SETS[chosen])
             jobs[job].update(re.findall(r"\btests/(?:e2e/)?test_\w+\.py\b(?:(?:::\w+)+(?:\[[^\]\"'\s]*\])?)?", line.partition("#")[0]))
     return jobs
 
@@ -1269,7 +1279,6 @@ def specialists(changed: list[str], near: list[str], inputs: dict[str, set[str]]
     import postgres_suite
 
     inputs = {job: set(files) for job, files in inputs.items()}
-    inputs["second-lock-pgvector"] = set(postgres_suite.SETS["second_lock"])
     # Use the same marker reader as the database jobs. Check only the nearby
     # files, including every changed test, instead of parsing the entire tree.
     for name in near:
@@ -1626,8 +1635,9 @@ def start_check(part: Part, scope: list[str] | None) -> None:
     part.log.with_name(f"{part.name}-alone.log").unlink(missing_ok=True)
 
 
-def finish_check(part: Part, *, passed: bool) -> None:
-    """A pass ends its own mark, and each earlier failure of the part on this
+def finish_check(part: Part, *, passed: bool | None) -> None:
+    """How a part ended; None when nothing ran: that ends its own mark, and
+    says nothing of any other. A pass ends its own mark, and each earlier failure of the part on this
     tree that held no more than it ran. A failure ends the report, and leaves a
     mark no run planned before it knows. A pass on files that changed under it
     is of neither tree. A part refused before it started changes nothing on
@@ -1635,6 +1645,10 @@ def finish_check(part: Part, *, passed: bool) -> None:
     push refused."""
     mark = part.mark
     try:
+        if passed is None:
+            if mark:
+                drop(failure_file(mark))
+            return
         if not passed:
             drop(LOG_DIR / "report.json")
             if mark:
@@ -1881,7 +1895,7 @@ def unrun(report: dict) -> dict[str, str]:
     """For each file with tests no CI job runs, or none is known to, the line that says so."""
     return {**{name: f"runs in no CI job: {left['why']}: {name}: {'every test' if left['whole'] else ', '.join(left['tests'])}"
                for name, left in sorted(report["in_no_job"].items())},
-            **{name: f"not known to run in any CI job: {name}: {why}" for name, why in sorted(report["unknown_tests"].items())}}
+            **{name: f"{name}: {why}; nothing here shows that any CI job runs it" for name, why in sorted(report["unknown_tests"].items())}}
 
 
 def unrun_lines(report: dict) -> list[str]:
@@ -2070,11 +2084,19 @@ def with_remedy(problem: str) -> str:
     return problem if re.search(r"\brun\b", problem) else f"{problem}. Run python scripts/prepush.py on the commit you push"
 
 
-def push_answer(base: str, commit: str) -> str:
-    """Why the push hook would refuse *commit* now, or ``""``: its own
-    function's answer, so the handoff's last line and the hook agree whatever
-    the hook asks. The one place that calls it from here."""
-    return with_remedy(problem) if (problem := push_problem(base, commit, "")) else ""
+#: What the hook measures from: its command names no other base.
+HOOK_BASE = "origin/main"
+
+
+def push_answer(commit: str, base: str = HOOK_BASE) -> str:
+    """Why the push hook would refuse *commit* now, and what to run, or ``""``.
+    Its own function, asked as git has it asked: from the hook's base, for the
+    remote that has it. The handoff's last line and ``--verify-report`` ask here."""
+    try:
+        remote, _ = tracked_branch(base)
+    except RuntimeError:
+        remote = ""
+    return with_remedy(problem) if (problem := push_problem(base, commit, remote)) else ""
 
 
 def write_report(report: dict, *, result: str = "blocked", blocked_by: str = "", say: bool = True) -> None:
@@ -2137,7 +2159,7 @@ def verify_report(base: str) -> int:
     HEAD: that is asked beside it, for the hook never reads the working tree."""
     try:
         source = candidate(base)
-        problem = push_problem(base, source["head"], "")
+        problem = push_answer(source["head"], base)
         if not problem and uncommitted(source):
             problem = "uncommitted changes; commit them, then run python scripts/prepush.py"
     except (ValueError, OSError, RuntimeError) as exc:
@@ -2179,6 +2201,18 @@ def has_push_check(commit: str) -> bool:
     return False
 
 
+def needs_no_answer(commit: str, start: str, remote: str) -> bool:
+    """Whether a push of *commit* asks for no handoff, whatever failed on its files here."""
+    if start == commit:
+        return True  # the base has it already
+    if remote and not git("rev-list", "-n1", commit, "--not", f"--remotes={remote}").strip():
+        return True  # the remote does: only a name for it is new
+    if has_push_check(commit):
+        return False
+    print(f"[prepush] {commit[:9]} is older than the push check, and goes unchecked")
+    return True
+
+
 def push_problem(base: str, pushed: str, remote: str) -> str:
     """Why *pushed* may not go to a branch of *remote*, or ``""``."""
     try:
@@ -2187,14 +2221,7 @@ def push_problem(base: str, pushed: str, remote: str) -> str:
             start = git("merge-base", "--end-of-options", base, commit).strip()
         except RuntimeError as exc:
             return f"no commit shared with {base} was found to measure from ({exc}); run git fetch, then push again"
-        if start == commit:
-            return ""  # the base has it already
-        if remote and not git("rev-list", "-n1", commit, "--not", f"--remotes={remote}").strip():
-            return ""  # the remote does: only a name for it is new
-        if not has_push_check(commit):
-            print(f"[prepush] {commit[:9]} is older than the push check, and goes unchecked")
-            return ""
-        return not_cleared(commit, start)
+        return "" if needs_no_answer(commit, start, remote) else not_cleared(commit, start)
     except (OSError, RuntimeError) as exc:
         return str(exc)
 
@@ -2320,7 +2347,7 @@ def choose_parts(only: str | None, skip: str | None, *, quick: bool = False) -> 
 
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
-    ap.add_argument("--base", type=base_ref, default="origin/main", help="what the change is measured against")
+    ap.add_argument("--base", type=base_ref, default=HOOK_BASE, help="what the change is measured against")
     ap.add_argument("--quick", action="store_true",
                     help="the edit loop: near tests, short gates and Ruff. Runs beside anything and clears nothing")
     ap.add_argument("--commit", action="store_true", help="compatibility alias for the Tier 2 defaults")
@@ -2411,7 +2438,7 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
         if not drop(receipt):
             return 1  # the last handoff's result would outlive this one's
         blocked = open_failure(tested()["tree"], "these files", set(PARTS) - set(parts))
-        if blocked:
+        if blocked and push_answer("HEAD"):  # no push waits for it when the remote has the commit already
             print(f"[prepush] blocked: {blocked}")
             return 1
         try:
@@ -2553,11 +2580,11 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
                     part.ok = False
                     part.failures = "No isolated pass for " + ", ".join(missed)
         except Exception as exc:  # noqa: BLE001 - a part that breaks is a part that failed, said
-            part.ok, part.failures = False, f"{type(exc).__name__}: {exc}"
+            part.ok, part.nothing, part.failures = False, False, f"{type(exc).__name__}: {exc}"
         if not own or not part.ok:
-            finish_check(part, passed=part.ok)
+            finish_check(part, passed=None if part.nothing else part.ok)
         part.seconds = time.monotonic() - begun
-        print(f"[prepush] {name}: {'ok' if part.ok else 'FAILED'} in {part.seconds:.0f} s ({part.note or 'see below'})",
+        print(f"[prepush] {name}: {'ok' if part.ok else 'nothing ran' if part.nothing else 'FAILED'} in {part.seconds:.0f} s ({part.note or 'see below'})",
               flush=True)
         return part
 
@@ -2567,7 +2594,8 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     except KeyboardInterrupt:
         stop_everything()
         raise
-    failed = [p for p in done if not p.ok]
+    failed = [p for p in done if not p.ok and not p.nothing]
+    idle = [p for p in done if p.nothing]
     refused = ""
     if handoff:
         report["parts"] = {p.name: {"ok": p.ok, "seconds": round(p.seconds, 2), "summary": p.note,
@@ -2580,19 +2608,23 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
             print(f"[prepush] handoff blocked: {exc}")
             write_report(report, blocked_by="candidate")
             return 1
-        write_report(report, result="failed" if failed else "ready for CI", say=bool(failed))
-        if not failed:  # the hook reads the report and the marks, so it is asked with both as this run leaves them
+        # The tests part of a handoff always runs something: MANDATORY is in it (plan_files).
+        write_report(report, result="failed" if failed else "nothing checked" if idle else "ready for CI", say=bool(failed or idle))
+        if not failed and not idle:  # the hook reads the report and the marks, so it is asked with both as this run leaves them
             end_earlier(done)
-            report["push_refused"] = refused = push_answer(args.base, source["head"])
+            report["push_refused"] = refused = push_answer(source["head"])
             write_report(report, result="ready for CI", say=not refused)
     for part in failed:
         print(f"\n[prepush] ===== {part.name} FAILED (all of it: {part.log}) =====\n{part.failures[:12000]}")
     for line in dict.fromkeys([*(unrun_lines(report) if handoff else ()), *(line for p in done for line in p.unchecked)]):
         print(f"\n[prepush] {line}", end="")
-    ended = "FAILED: " + ", ".join(p.name for p in failed) if failed else "NOT READY" if refused else "all ok"
+    for part in idle:
+        print(f"\n[prepush] {part.name}: no test ran here, so nothing was checked and nothing failed. What did not run:\n{part.failures[:4000]}", end="")
+    ended = "; ".join([*(["FAILED: " + ", ".join(p.name for p in failed)] if failed else []),
+                       *(["NOTHING CHECKED: " + ", ".join(p.name for p in idle)] if idle else [])]) or ("NOT READY" if refused else "all ok")
     print(f"\n[prepush] {ended} in {(time.monotonic() - started) / 60:.1f} minutes"
           + (f": every part passed, but the push would be refused: {refused}" if refused else ""))
-    return 1 if failed or refused else 0
+    return 1 if failed or idle or refused else 0
 
 
 if __name__ == "__main__":

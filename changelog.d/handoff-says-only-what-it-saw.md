@@ -13,5 +13,9 @@
 - The last line is the push hook's own answer. When the hook would refuse the
   commit, the handoff says NOT READY with the hook's reason and ends with 1,
   also when every part passed. A handoff over uncommitted changes is one case.
+- That answer is asked as git asks it: from origin/main, whatever `--base` the
+  handoff had, and for a commit the remote has under another name.
+- A run in which no test ran, such as `--quick` over a test that needs a
+  database, says NOTHING CHECKED. It is no pass, and it leaves no failure behind.
 - A refused push names one thing to run. It used to add "Run
   python scripts/prepush.py" after a reason that already said something else.

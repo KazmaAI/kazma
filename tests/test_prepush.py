@@ -447,7 +447,7 @@ def test_a_changed_file_pytest_cannot_collect_is_unknown_and_its_neighbours_are_
     assert "no_such_module_here" in report["unknown_tests"][broken]
     assert report["unknown_tests"][absent] == report["unknown_tests"][empty] == "pytest finds no test in it here"
     assert not report["in_no_job"] and not report["unaccounted"]  # said, and it stops no handoff: Tests is what fails for a broken file
-    assert f"not known to run in any CI job: {empty}: pytest finds no test in it here" in prepush.unrun_lines(report)
+    assert f"{empty}: pytest finds no test in it here; nothing here shows that any CI job runs it" in prepush.unrun_lines(report)
     # A pytest that died or ran out of time knows of no file.
     monkeypatch.setattr(fast_test, "run_pytest", lambda args, timeout: (124, f"{good}::test_x\n"))
     assert set(_coverage_of([good])["unknown_tests"]) == {good}
@@ -522,7 +522,7 @@ def test_a_changed_test_that_ran_nothing_is_never_called_checked(monkeypatch, tm
         # A test that needs Linux: the Tests job runs it, and only that can show that it passes.
         *(f"not checked: {name} {here}only the pull request's Tests job can show that it passes" for name in (js, linux)),
         # What the plan says of these two already, in its own line and no other.
-        f"runs in no CI job: slow: {slow}: every test", f"not known to run in any CI job: {empty}: pytest finds no test in it here"])
+        f"runs in no CI job: slow: {slow}: every test", f"{empty}: pytest finds no test in it here; nothing here shows that any CI job runs it"])
     assert {line for line in said if empty in line or slow in line} <= set(prepush.unrun_lines(report))
     # The container is the Tests job: what ran nothing there runs nothing in it either.
     failed, said = prepush.unchecked(part, report, as_tests=True)
@@ -594,6 +594,25 @@ def test_no_job_is_credited_with_a_test_that_always_skips_whatever_marks_it_has(
     assert part.ok
 
 
+def test_the_files_of_a_named_set_are_the_jobs_wherever_they_are_asked_for(monkeypatch):
+    """postgres_suite.SETS was read by the choice of jobs alone: the plan left out the job that runs those files."""
+    import postgres_suite
+
+    text = (REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    inputs = prepush.workflow_tests()
+    assert set(re.findall(r"postgres_suite\.py --set (\w+)", text)) == set(postgres_suite.SETS)
+    assert inputs["second-lock-pgvector"] == set(postgres_suite.SETS["second_lock"])
+    name = "tests/test_pg_second_lock_arming.py"
+    assert "second-lock-pgvector" in prepush.jobs_naming(name, {"jobs": {}}, inputs)
+    # Neither has a list of its own: a file added to the set is in both.
+    monkeypatch.setitem(postgres_suite.SETS, "second_lock", ("tests/test_planted.py",))
+    inputs = prepush.workflow_tests()
+    assert inputs["second-lock-pgvector"] == {"tests/test_planted.py"}
+    monkeypatch.setattr(prepush, "SPECIALISTS", {"second-lock-pgvector": ()})
+    assert prepush.specialists([], [], inputs) == {"second-lock-pgvector": False}
+    assert not prepush.specialists([], [name], inputs)["second-lock-pgvector"]
+
+
 def test_a_job_that_names_one_test_is_credited_with_that_test_alone(monkeypatch, tmp_path):
     """The recovery drills run one test of tests/test_pg_outage_ridden_out.py, and had the whole file to their credit."""
     drill, whole = "tests/test_drill.py", "tests/test_whole.py"
@@ -620,7 +639,7 @@ def test_a_file_nobody_knows_a_job_for_is_never_promised_to_tests(monkeypatch, t
     part.ran_nothing = {absent: "1 skipped, 0 deselected"}
     for as_tests in (False, True):  # it stays unknown, and is refused by neither part
         failed, said = prepush.unchecked(part, report, as_tests=as_tests)
-        assert not failed and said == [f"not known to run in any CI job: {absent}: pytest finds no test in it here"]
+        assert not failed and said == [f"{absent}: pytest finds no test in it here; nothing here shows that any CI job runs it"]
 
 
 def test_what_ran_nothing_is_read_from_the_runner_or_is_unknown(tmp_path):
@@ -1673,6 +1692,33 @@ def test_a_refusal_says_one_thing_to_do(pushed, monkeypatch, capsys):
         "no handoff has passed for abc. Run python scripts/prepush.py on the commit you push")
 
 
+def test_the_last_line_the_hook_and_verify_report_measure_from_the_same_place(pushed, monkeypatch, capsys):
+    """The last line asked with the handoff's own --base, and without the remote the hook is given."""
+    git, _repo, _report = pushed
+    commit = git("rev-parse", "HEAD")
+
+    def answers(*flags):
+        code = _prepush(monkeypatch, *flags)
+        last = capsys.readouterr().out.strip().splitlines()[-1]
+        assert ("NOT READY" in last) == (code == 1), last
+        hook = _pushing((commit, "refs/heads/another-name"))
+        assert prepush.verify_report("origin/main") == hook
+        capsys.readouterr()
+        return code, hook, last
+
+    code, hook, last = answers("--base", "HEAD")  # the change is empty from there, and nothing of it ran
+    assert code == hook == 1 and "measured from another base" in last
+    assert answers()[:2] == (0, 0)
+    # A commit the remote has under another name: only the name is new, whatever failed on its files here.
+    git("push", "-q", "origin", "HEAD:refs/heads/alias")
+    _run("browser", [A], False)
+    assert answers()[:2] == (0, 0)
+    # Control: one it does not have.
+    git("commit", "-q", "--allow-empty", "-m", "same files")
+    commit = git("rev-parse", "HEAD")
+    assert _prepush(monkeypatch) == 1 and _pushing((commit, "refs/heads/feature")) == 1
+
+
 def test_verify_report_and_the_hook_give_one_answer_about_every_commit(pushed, monkeypatch, capsys):
     """HEAD already on the base: the hook had nothing to ask, and --verify-report said no handoff had passed."""
     git, repo, report = pushed
@@ -1920,8 +1966,9 @@ def _locked(monkeypatch, path):
 _UNREADABLE = ["", "{", "null", "123", '"browser"', "[5]", "{}", '{"scope": 5, "tree": "../../x"}', "[" * 200_000, "\x00"]
 
 
-def _prepush(monkeypatch, *flags: str, fails: tuple[str, ...] = (), near: tuple[str, ...] = ()) -> int:
-    """run_parts for *flags* on this checkout. Every part passes but those in *fails*; *near* are the browser files near the change."""
+def _prepush(monkeypatch, *flags: str, fails: tuple[str, ...] = (), near: tuple[str, ...] = (), idle: tuple[str, ...] = ()) -> int:
+    """run_parts for *flags* on this checkout. Every part passes but those in *fails*, and those in *idle*, where
+    nothing ran; *near* are the browser files near the change."""
     import fast_test
 
     monkeypatch.setattr(fast_test, "read_schedule", lambda: None)
@@ -1936,7 +1983,8 @@ def _prepush(monkeypatch, *flags: str, fails: tuple[str, ...] = (), near: tuple[
     monkeypatch.setattr(prepush, "locked_tool", lambda group, words: words)
 
     def ends(part, *_):
-        part.ok, part.note, part.ran_nothing = part.name not in fails, "1 passed", {}
+        part.ok, part.note, part.ran_nothing = part.name not in (*fails, *idle), "1 passed", {}
+        part.nothing = part.name in idle
 
     for name in ("run_tests", "run_commands", "run_linux", "run_browser"):
         monkeypatch.setattr(prepush, name, ends)
@@ -2157,9 +2205,9 @@ def test_a_handoff_answers_what_had_failed_when_it_was_planned_and_nothing_newer
         quick_fails("before the report")
         write(report, **kw)
 
-    def answered(base, commit):
+    def answered(commit):
         quick_fails("between the two writes")
-        said = answer(base, commit)
+        said = answer(commit)
         quick_fails("after the answer")
         return said
 
@@ -2263,6 +2311,33 @@ def test_a_failure_in_a_file_git_does_not_hold_is_not_the_commits(two, monkeypat
     two.report()
     capsys.readouterr()
     assert not two.cleared(two.b) and "tests failed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flags", [("--quick",), ("--only", "tests"), ("--only", "browser")])
+def test_a_run_that_ran_nothing_found_no_failure_and_is_no_pass(two, monkeypatch, capsys, flags):
+    """A quick run of a test that needs a database, and nothing else, left a mark that stopped the push."""
+    name = "quick-tests" if flags == ("--quick",) else flags[1]
+    assert two.cleared(two.a)
+    capsys.readouterr()
+    assert _prepush(monkeypatch, *flags, idle=(name,), near=(A,)) != 0
+    last = capsys.readouterr().out.strip().splitlines()[-1]
+    assert f"NOTHING CHECKED: {name}" in last and "FAILED" not in last and "all ok" not in last
+    assert two.cleared(two.a) and not list(prepush.LOG_DIR.glob("*.failed.json"))
+    # What had failed there still has: nothing ran, so nothing passed.
+    _run(name, [A] if name == "browser" else ["tests/test_a.py"], False)
+    assert _prepush(monkeypatch, *flags, idle=(name,), near=(A,)) != 0
+    two.stand(two.a)
+    two.report()
+    assert not two.cleared(two.a)
+
+
+def test_a_handoff_whose_tests_ran_nothing_is_not_ready(two, monkeypatch, capsys):
+    two.stand(two.a)
+    assert _prepush(monkeypatch, idle=("tests",)) == 1
+    assert "ready for CI" not in capsys.readouterr().out and not two.cleared(two.a)
+    # It cannot come to that: every handoff holds the mandatory files, which run anywhere.
+    monkeypatch.undo()
+    assert prepush.MANDATORY <= set(prepush.plan_files("HEAD", 1.5, gates=True)["here"])
 
 
 def test_writing_a_report_ends_no_mark(two):
@@ -2761,25 +2836,45 @@ def test_control_a_rerun_that_says_nothing_changes_nothing(tmp_path):
     assert part.ok and part.failures == ""
 
 
-@pytest.mark.parametrize(("second", "passed"), [
-    ("pytest.skip('gone')", False), ("pytest.xfail('known')", False), ("pass", True)])
-def test_the_second_run_here_is_the_runners_own_and_only_a_call_that_passed_counts(monkeypatch, tmp_path, second, passed):
-    """Real processes: fast_test.py runs a file that fails, and what failed runs again alone."""
-    name = "tests/test_once.py"
+@pytest.mark.parametrize(("tests", "nothing"), [
+    ("def test_a():\n    pytest.skip('no database')\n", True), ("@pytest.mark.slow\ndef test_a():\n    pass\n", True),
+    ("def test_a():\n    assert False\n", False), ("def test_a():\n    pytest.skip('x')\ndef test_b():\n    assert False\n", False)])
+def test_what_the_runner_calls_no_test_run_is_no_failure(monkeypatch, tmp_path, tests, nothing):
+    """Real processes; and an end with 2 that is not the runner's word for it is a failure."""
+    _own_runner(monkeypatch, tmp_path, {"tests/test_x.py": "import pytest\n" + tests})
+    part = prepush.Part("quick-tests")
+    prepush.run_tests(part, ["tests/test_x.py"], 1)
+    assert not part.ok and part.nothing is nothing, part.failures
+    part = prepush.Part("quick-tests")
+    prepush.judge(part, 2, "usage: fast_test.py\nerror: unrecognized arguments\n", lambda ids: [])
+    assert not part.ok and not part.nothing
+
+
+def _own_runner(monkeypatch, tmp_path, tests: dict[str, str]) -> None:
+    """A checkout of its own with the runner and *tests*, for real processes."""
     for file in ("pyproject.toml", *(f"scripts/{n}" for n in (
             "fast_test.py", "fast_test_results.py", "ci_shards.py", "wt_pytest.py", "ci_test_durations.json"))):
         (tmp_path / file).parent.mkdir(exist_ok=True)
         (tmp_path / file).write_bytes((REPO / file).read_bytes())
-    (tmp_path / "tests").mkdir()
-    (tmp_path / name).write_text(
-        "import pathlib\nimport pytest\ndef test_o():\n    m = pathlib.Path(__file__).with_name('seen')\n"
-        f"    if m.exists():\n        {second}\n    else:\n        m.touch()\n        assert 'planted' == ''\n", encoding="utf-8")
-    (tmp_path / "tests/test_none.py").write_text("import pytest\ndef test_n():\n    pytest.skip('x')\n", encoding="utf-8")
+    for name, text in tests.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
     for variable in ("GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY", "RUNNER_TEMP"):  # it is no shard of this run
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(prepush, "REPO", tmp_path)
     monkeypatch.setattr(prepush, "LOG_DIR", tmp_path / "logs")
     prepush.LOG_DIR.mkdir()
+
+
+@pytest.mark.parametrize(("second", "passed"), [
+    ("pytest.skip('gone')", False), ("pytest.xfail('known')", False), ("pass", True)])
+def test_the_second_run_here_is_the_runners_own_and_only_a_call_that_passed_counts(monkeypatch, tmp_path, second, passed):
+    """Real processes: fast_test.py runs a file that fails, and what failed runs again alone."""
+    name = "tests/test_once.py"
+    _own_runner(monkeypatch, tmp_path, {
+        name: "import pathlib\nimport pytest\ndef test_o():\n    m = pathlib.Path(__file__).with_name('seen')\n"
+              f"    if m.exists():\n        {second}\n    else:\n        m.touch()\n        assert 'planted' == ''\n",
+        "tests/test_none.py": "import pytest\ndef test_n():\n    pytest.skip('x')\n"})
     part = prepush.Part("tests")
     prepush.run_tests(part, [name, "tests/test_none.py"], 1)
     assert part.ran_nothing == {"tests/test_none.py": "1 skipped, 0 deselected"}
