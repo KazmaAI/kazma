@@ -150,6 +150,10 @@ def test_a_helper_whose_name_only_starts_like_a_test_is_none():
     'PAGES = "docs/website-pages.json"\ndef test_x():\n    assert PAGES',
     "def test_x():\n    from kazma_core.agent.command_catalog import COMMANDS\n    assert COMMANDS",
     "from kazma_core.agent import command_catalog\ndef test_x():\n    assert command_catalog.COMMANDS",
+    "from kazma_core.spaces import space_move\ndef test_x():\n    assert ('a.db', 'rows') in space_move.MOVE_RULES",
+    "def test_x():\n    from kazma_core.memory.task_queue import INSTALL_TASKS\n    assert INSTALL_TASKS",
+    "from kazma_core.memory import task_queue\ndef test_x():\n    assert task_queue.TENANT_TASKS",
+    "from kazma_core.memory.task_queue import ROW_NAMED_TASKS as T\ndef test_x():\n    assert T",
 ])
 def test_a_test_that_reads_a_register_is_found_by_the_function(text):
     assert scan(text + PLAIN).register_tests() == {"tests/test_a.py": ["test_x"]}
@@ -163,6 +167,8 @@ def test_a_test_that_reads_a_register_is_found_by_the_function(text):
     "space_cases_count = 3\ndef test_x():\n    assert space_cases_count",
     "from kazma_core.agent.command_catalog import normalize\ndef test_x():\n    normalize('/x')",  # not its table
     "from kazma_gateway.slash_commands import BOT_MENU_COMMANDS as COMMANDS\ndef test_x():\n    assert COMMANDS",
+    "from kazma_core.spaces import space_move\ndef test_x():\n    space_move.export_bundle('s', 'p')",  # it moves a space
+    "from kazma_core.memory import task_queue\ndef test_x():\n    task_queue.enqueue('embed')",  # it queues a task
 ])
 def test_control_a_test_that_reads_no_register_is_not(text):
     assert scan(text + PLAIN).register_tests() == {}
@@ -324,6 +330,11 @@ def test_the_marks_read_here_are_the_ones_pytest_gives(tmp_path):
     assert {test.replace("[...]", "[2]") for test in found} == slow
     assert {"test_quick", "test_cases", "TestSome::test_d"} <= tests - found
     assert gate_scan.marked("pytestmark = pytest.mark.slow\n" + MARKED, "slow")[1] >= {"*", "test_quick", "TestSome::test_d"}
+    # A mark some systems get says nothing of every system; one beside a condition does.
+    for given, certain in (("MARK if os.name == 'nt' else []", False), ("[] if os.name == 'nt' else [MARK]", False),
+                           ("[MARK, pytest.mark.skipif(1 if A else 2, reason='x')]", True)):
+        text = f"pytestmark = {given.replace('MARK', 'pytest.mark.slow')}\ndef test_x(): pass\n"
+        assert gate_scan.marked(text, "slow")[1] == ({"*", "test_x"} if certain else set()), given
     assert gate_scan.marked("def test_x(:", "slow") == (set(), set())
     # Every test of a unittest class slow is a file wholly slow; a class that inherits tests is not known to be.
     late = "import pytest\nclass Old({}):\n    @pytest.mark.slow\n    def test_e(self): pass\n"

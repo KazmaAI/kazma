@@ -53,7 +53,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 REPO = Path(__file__).resolve().parent.parent
 if str(REPO / "scripts") not in sys.path:
@@ -61,6 +61,9 @@ if str(REPO / "scripts") not in sys.path:
 
 import gate_scan  # noqa: E402
 import wt_pytest  # noqa: E402
+
+if TYPE_CHECKING:
+    from fast_test_results import Results
 
 PACKAGES = wt_pytest.PACKAGES
 PARTS = ("tests", "linux", "browser", "ruff", "bandit", "readme")
@@ -475,6 +478,11 @@ class Part:
         self.seconds = 0.0
         self.note = ""
         self.failures = ""
+        #: The files of which nothing ran, with what became of their tests
+        #: (:func:`what_ran_nothing`); None while nobody has said.
+        self.ran_nothing: dict[str, str] | None = None
+        #: What a pass here does not say of the changed tests.
+        self.unchecked: list[str] = []
         self.log = LOG_DIR / f"{name}.log"
 
 
@@ -515,10 +523,6 @@ def stop_everything() -> None:
                 proc.kill()
 
 
-#: How failing tests are run once more.
-ALONE = ("-q", "-rfE", "-p", "no:cacheprovider", "--timeout=300")
-
-
 def suite_failures(output: str) -> str:
     """What ``fast_test.py`` says about what failed: its own closing words."""
     for marker in (" failing tests:", "POISON files", "suite ran no tests", "no such test file", "no test files"):
@@ -533,12 +537,56 @@ def suite_totals(output: str) -> str:
     return found[-1] if found else "no totals"
 
 
+def finished_runs(files: Iterable[Path]) -> list[Results]:
+    """What the processes that wrote *files* saw of each test. One that cannot be read showed nothing."""
+    import fast_test_results
+
+    runs = []
+    for path in sorted(files):
+        with contextlib.suppress(ValueError):
+            runs.append(fast_test_results.read_results(path))
+    return [results for results in runs if results]
+
+
+def passed_alone(runs: list[Results], test: str | None, file: str = "") -> bool:
+    """Whether *runs* show that *test* ran and passed; with no test's name, that
+    a test of *file* did. ``fast_test.py``'s own answer for its retries: a
+    skipped test ends with 0 as well, and shows nothing."""
+    import fast_test
+
+    shown = [{"results": results, "failed": results.failed, "files": [fast_test.REPO / file]} for results in runs]
+    return any(fast_test._call_passed(r, fast_test.REPO / file, test) for r in shown) and not any(test in r["failed"] for r in shown)
+
+
+_RAN_NOTHING = re.compile(r"^  ran nothing: ([^\n(]+) \(([^\n()]*)\)$", re.M)
+
+
+def what_ran_nothing(output: str, written: Path | None = None) -> dict[str, str] | None:
+    """The files ``fast_test.py`` says nothing ran of, and in its words what
+    became of their tests; None when it does not say. From the durations file
+    it wrote, or, where that is out of reach (the container), its closing
+    lines. The one place that knows how the runner says it."""
+    if written is not None:
+        try:
+            files = json.loads(written.read_text(encoding="utf-8"))["ran_nothing"]
+            return {str(name): ", ".join(f"{count} {kind}" for kind, count in became.items()) for name, became in files.items()}
+        except (OSError, ValueError, LookupError, TypeError, AttributeError):
+            return None
+    at = output.rfind("[fast-test] TOTALS in ")
+    if at < 0:
+        return None
+    found = dict(_RAN_NOTHING.findall(output, at))
+    # A run that came to its totals without this heading ran something of every file.
+    said = re.compile(r"^\[fast-test\] RAN NOTHING: ([0-9]+) of ", re.M).search(output, at)
+    return found if len(found) == int(said[1] if said else 0) else None
+
+
 def failed_tests(output: str) -> list[str]:
     """The failing tests ``fast_test.py`` names, without their parameters."""
     return sorted({t.split("[", 1)[0] for t in re.findall(r"^  FAILED (\S+::\S+)", output, re.M)})
 
 
-def judge(part: Part, code: int, output: str, near: Iterable[str], alone: Callable[[list[str]], tuple[int, str]]) -> None:
+def judge(part: Part, code: int, output: str, near: Iterable[str], alone: Callable[[list[str]], list[Results]]) -> None:
     """Whether a run of ``fast_test.py`` passed.
 
     An isolated retry is diagnostic. It cannot clear the original failure."""
@@ -548,14 +596,19 @@ def judge(part: Part, code: int, output: str, near: Iterable[str], alone: Callab
         return
     part.failures = suite_failures(output)
     failed = failed_tests(output)
+    named = sorted(set(re.findall(r"^  FAILED (\S+::[^\n]+)", output, re.M)))
     # Output is data. Never let a reported node id become an option or argument file.
     if not failed or "POISON" in output or len(failed) > 40 or any(t.startswith(("-", "@")) for t in failed):
         return
-    again_code, again = alone(failed)
-    again_failed = {t.split("[", 1)[0] for t in re.findall(r"^(?:FAILED|ERROR) (\S+::\S+)", again, re.M)}
-    if again_code not in (0, 1) or (again_code == 1 and not again_failed):
+    # What the runner ran again itself has its verdict, in its own words: no second one here.
+    import fast_test
+
+    named = [t for t in named if not any(f"\n  {t} {verdict} " in output for verdict in fast_test._AFTER_A_RETRY.values())]
+    if not named:
         return
-    raced = [t for t in failed if t not in again_failed]
+    runs = alone(sorted({t.split("[", 1)[0] for t in named}))
+    # By the whole id: another case of the same function answers for itself.
+    raced = [t for t in named if passed_alone(runs, t)]
     if raced:
         part.note += f"; failed beside the others and passed alone: {', '.join(raced)}"
         part.failures = f"passed when run alone (possible race): {', '.join(raced)}\n{part.failures}"
@@ -665,6 +718,9 @@ def run_tests(part: Part, files: list[str], processes: int, near: Iterable[str] 
     schedule again, it would widen a ``--cores`` the operator gave, or this
     process's own hold, to the schedule's."""
     quiet = quiet or whole_machine()
+    cores = str(quiet.host if quiet.held else 0)
+    durations = LOG_DIR / f"{part.name}-durations.json"
+    durations.unlink(missing_ok=True)  # an earlier run's says nothing of this one
     named = write_list(f"{part.name}.txt", files)
     ended = threading.Event()
     with tempfile.TemporaryDirectory(prefix=f"{part.name}-results-", dir=LOG_DIR, ignore_cleanup_errors=True) as results:
@@ -673,14 +729,22 @@ def run_tests(part: Part, files: list[str], processes: int, near: Iterable[str] 
         try:
             code, output = run_logged([sys.executable, "-P", str(REPO / "scripts" / "fast_test.py"),
                                        "--files-from", str(named), "--chunks", str(processes), "--files-per-process", "40",
-                                       "--cores", str(quiet.host if quiet.held else 0), "--results-dir", results,
-                                       "--durations-json", str(LOG_DIR / f"{part.name}-durations.json")], part.log,
+                                       "--cores", cores, "--results-dir", results,
+                                       "--durations-json", str(durations)], part.log,
                                       timeout=tests_timeout(files, processes) * quiet.host_factor())
         finally:
             ended.set()
             pace.join()
-    judge(part, code, output, near, lambda ids: run_logged(
-        [sys.executable, "-P", str(REPO / "scripts/wt_pytest.py"), *ids, *ALONE], part.log.with_name(f"{part.name}-alone.log")))
+    part.ran_nothing = what_ran_nothing(output, durations)
+
+    def alone(ids: list[str]) -> list[Results]:
+        with tempfile.TemporaryDirectory(prefix=f"{part.name}-alone-", dir=LOG_DIR, ignore_cleanup_errors=True) as folder:
+            ended, _ = run_logged([sys.executable, "-P", str(REPO / "scripts" / "fast_test.py"),
+                                   "--files-from", str(write_list(f"{part.name}-alone.txt", ids)), "--chunks", "1",
+                                   "--cores", cores, "--results-dir", folder], part.log.with_name(f"{part.name}-alone.log"))
+            return finished_runs(Path(folder).glob("*.jsonl")) if ended in (0, 1) else []
+
+    judge(part, code, output, near, alone)
 
 
 def browser_units(name: str, seconds: float, python: str) -> list[list[str]]:
@@ -704,6 +768,7 @@ def run_browser(part: Part, files: list[str], processes: int, quiet: Quiet | Non
     failure. On a held run a test and a process get longer."""
     import ci_shards
     import fast_test
+    import fast_test_results
 
     quiet = quiet or whole_machine()
     factor = quiet.host_factor()
@@ -734,8 +799,17 @@ def run_browser(part: Part, files: list[str], processes: int, quiet: Quiet | Non
         codes = list(pool.map(one, units))
     failed = [unit for unit, code in zip(units, codes) if code != 0]
     first = {unit[0]: logs.get(unit[0], "") for unit in failed}
-    still = [unit[0] for unit in failed if one(unit) != 0]
-    alone = [unit[0] for unit in failed if unit[0] not in still]
+
+    def passes_now(unit: tuple[str, list[str], float]) -> bool:
+        """Whether every test that failed in *unit* is seen to pass when it runs by itself."""
+        name, ids, _ = unit
+        with tempfile.TemporaryDirectory(prefix="browser-alone-", dir=LOG_DIR, ignore_cleanup_errors=True) as folder:
+            code = one((name, [*ids, f"{fast_test_results.OPTION}={Path(folder) / 'alone.jsonl'}"], 0.0))
+            runs = finished_runs(Path(folder).glob("*.jsonl"))
+        before = fast_test.failures_of(1, {}, first[name], None) or [None]
+        return code == 0 and all(passed_alone(runs, test, file_of(ids[0])) for test in before)
+
+    alone = [unit[0] for unit in failed if passes_now(unit)]
     order = [unit[0] for unit in units]
     passed = sum(fast_test._parse_summary(logs.get(n, "")).get("passed", 0) for n in order)
     skipped = sum(fast_test._parse_summary(logs.get(n, "")).get("skipped", 0) for n in order)
@@ -943,14 +1017,27 @@ def run_linux(part: Part, files: list[str], processes: int, whole: bool = False,
         if problem:
             part.failures = problem
             return
-        code, output = run_logged(docker(["exec", "-w", "/work/kazma", name, "python", "scripts/fast_test.py",
+        inside = ["exec", "-w", "/work/kazma", name]
+        cores = ["--cores", str(quiet.container)] if quiet.held else []
+        code, output = run_logged(docker([*inside, "python", "scripts/fast_test.py",
                                    *([] if whole else ["--files-from", ".pytest-tmp/files.txt"]), "--chunks", str(processes),
-                                   "--files-per-process", "40", *(["--cores", str(quiet.container)] if quiet.held else [])]),
+                                   "--files-per-process", "40", *cores]),
                                   part.log, timeout=LINUX_RUN_TIMEOUT * factor)
+
+        def alone(ids: list[str]) -> list[Results]:
+            if send_file(docker, name, write_list("linux-alone.txt", ids), "/work/kazma/.pytest-tmp/alone.txt"):
+                return []
+            ended, _ = run_logged(docker([*inside, "python", "scripts/fast_test.py", "--files-from", ".pytest-tmp/alone.txt",
+                                          "--chunks", "1", "--results-dir", ".pytest-tmp/alone", *cores]),
+                                  part.log.with_name("linux-alone.log"))
+            wrote = subprocess.run(docker([*inside, "sh", "-c", "cat .pytest-tmp/alone/*.jsonl"]), capture_output=True)
+            told = part.log.with_name("linux-alone.jsonl")
+            told.write_bytes(wrote.stdout)
+            return finished_runs([told]) if ended in (0, 1) and not wrote.returncode else []
+
         part.failures = ""
-        judge(part, code, output, near, lambda ids: run_logged(
-            docker(["exec", "-w", "/work/kazma", name, "python", "-P", "scripts/wt_pytest.py", *ids, *ALONE]),
-            part.log.with_name("linux-alone.log")))
+        part.ran_nothing = what_ran_nothing(output)
+        judge(part, code, output, near, alone)
     finally:
         subprocess.run(docker(["rm", "-f", name]), capture_output=True)
 
@@ -1500,13 +1587,13 @@ def previous_failures(*, scope: bool = True) -> set[str]:
     return {entry for entry in failed if file_of(entry) in inventory and still_there(entry)}
 
 
-def local_only_failures(names: list[str]) -> list[str]:
-    """Outside the CI inventory, require an actual pass for each file in isolation."""
+def local_only_failures(names: list[str], kept: str = "local-only") -> list[str]:
+    """Outside the CI inventory, require an actual pass for each file in isolation; its log is *kept*'s."""
     import fast_test
 
     failed = []
     for index, name in enumerate(names):
-        log = LOG_DIR / f"local-only-{index}.log"
+        log = LOG_DIR / f"{kept}-{index}.log"
         log.unlink(missing_ok=True)
         code, output = run_logged([sys.executable, "-P", str(REPO / "scripts/wt_pytest.py"), name], log,
                                   timeout=TESTS_TIMEOUT)
@@ -1540,6 +1627,52 @@ def slow_tests(name: str, selection: dict, inputs: dict[str, set[str]]) -> tuple
         ran = gate_scan.marked(source, job)[1]
         slow = set() if "*" in ran else {test for test in slow if test.partition("[")[0] not in ran}
     return sorted(slow), tests <= every, jobs
+
+
+def jobs_beside_tests(name: str, selection: dict, inputs: dict[str, set[str]]) -> list[str]:
+    """The CI jobs that run a unit file besides Tests: those that name it, and its database's."""
+    return [*(job for job, files in inputs.items() if name in files and selection["jobs"].get(job, True)),
+            *(job for job in (database_jobs(name) if (REPO / name).is_file() else ()) if selection["jobs"].get(job))]
+
+
+def unchecked(part: Part, report: dict, *, as_tests: bool) -> tuple[dict[str, str], list[str]]:
+    """Of the changed tests, those *part* ran nothing of: each that no other
+    run answers for, with why, and what is only to be said.
+
+    Not refused: a test another CI job runs, one already said to run in none,
+    and one that may only need another system, which the Tests job has. With
+    *as_tests* the run was the Tests job's own copy, and stands for it."""
+    failed: dict[str, str] = {}
+    said = []
+    run_by = report["run_by"]
+    if part.ran_nothing is None:
+        return {}, [f"not known whether any test of {', '.join(run_by)} ran: the runner left no word of it"] if run_by else []
+    for name, by in run_by.items():
+        became = part.ran_nothing.get(by["file"])
+        if (became is None or report["in_no_job"].get(by["file"], {}).get("whole")
+                or any(job != "Tests" for job in by["jobs"])):
+            continue
+        what = f"{name} ran nothing ({became})"
+        if not by["jobs"] or not (re.search("[1-9]", became) or by["holds"]):
+            failed[name] = f"{what}, and no CI job runs it"
+        elif as_tests:
+            failed[name] = f"{what} in the container, which is as the Tests job is, and no other CI job runs it"
+        else:
+            said.append(f"{what} here; only the pull request's Tests job can show that it passes")
+    return failed, said
+
+
+def refuse_unchecked(part: Part, report: dict, *, as_tests: bool) -> None:
+    """Fail a passing *part* for each changed test nobody runs. One the
+    container cannot run may need this system: then it must pass here."""
+    failed, part.unchecked = unchecked(part, report, as_tests=as_tests)
+    if as_tests and failed:
+        files = {name: report["run_by"][name]["file"] for name in failed}
+        still = local_only_failures(sorted(set(files.values())), f"{part.name}-here")
+        part.unchecked += [f"{why}; it passed here" for name, why in failed.items() if files[name] not in still]
+        failed = {name: why for name, why in failed.items() if files[name] in still}
+    if failed:
+        part.ok, part.failures = False, "\n".join(f"{why}, nor did it pass here" if as_tests else why for why in failed.values())
 
 
 def unrun_lines(report: dict) -> list[str]:
@@ -1613,8 +1746,21 @@ def coverage_plan(plan: dict, selection: dict, local: list[str]) -> dict:
         if name in changed_tests and (left or all_slow):
             said = "runs in no CI job: slow" + (f": {', '.join(left)}" if ran_by else "")
             changed_tests[name] = "; ".join([*([" + ".join(ran_by)] if ran_by else []), *([said] if left else [])])
+    # Who runs each changed unit test: what a run that skipped all of it is judged by (unchecked).
+    run_by: dict[str, dict] = {}
+    for name in changed_tests:
+        file = "tests/test_js_suites.py" if name.endswith(".js") else name
+        if file not in required:
+            continue
+        source = (REPO / file).read_text(encoding="utf-8", errors="replace") if (REPO / file).is_file() else ""
+        tests, skipped = gate_scan.marked(source, "skip")
+        jobs = jobs_beside_tests(file, selection, inputs)
+        if tests and ("*" in skipped or tests <= skipped):
+            idle.add(file)
+            changed_tests[name] = " + ".join(jobs) or "runs in no CI job: every test is skipped"
+        run_by[name] = {"file": file, "holds": bool(tests), "jobs": [*(() if file in idle else ("Tests",)), *jobs]}
     return {"changed_tests": changed_tests, "local_units": local, "ci_only": sorted(required - whole_files(local) - idle),
-            "in_no_job": in_no_job,
+            "in_no_job": in_no_job, "run_by": run_by,
             "ci_browser": sorted(browsers), "ci_lifecycle": sorted(lifecycle),
             "unaccounted": sorted(missing), "ci": selection, "changed": plan["changed"]}
 
@@ -1705,13 +1851,21 @@ def check_changelog(source: dict[str, str]) -> None:
     refresh_repository.check_pr(source["base"], head)
 
 
-def write_report(report: dict, *, result: str = "blocked", blocked_by: str = "") -> None:
+def push_answer(base: str, commit: str) -> str:
+    """Why the push hook would refuse *commit* now, or ``""``: its own
+    function's answer, so the handoff's last line and the hook agree whatever
+    the hook asks. The one place that calls it from here."""
+    return push_problem(base, commit, "")
+
+
+def write_report(report: dict, *, result: str = "blocked", blocked_by: str = "", say: bool = True) -> None:
     report.update(result=result, blocked_by=blocked_by)
     path = LOG_DIR / "report.json"
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(report, indent=2), encoding="utf-8")
     temp.replace(path)
-    print(f"[prepush] {result}. Full assignments and timings in {path}")
+    if say:
+        print(f"[prepush] {result}. Full assignments and timings in {path}")
 
 
 def refusal(folder: Path, commit: str, start: str) -> str:
@@ -2144,6 +2298,10 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     empty = {"tests": not tests, "linux": linux == [], "browser": not browser}
     scopes = {"tests": tests, "linux": linux, "browser": browser}
 
+    def assigned() -> dict:
+        return report if handoff else coverage_plan(
+            plan, selection or pr_plan(plan["changed"], scan={**plan, "near": all_near}), tests)
+
     def one(name: str) -> Part:
         # A quick run may go on beside a handoff of the same checkout: it has
         # its own logs, and neither leaves nor clears a mark of work to finish.
@@ -2159,6 +2317,9 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
                 part.ok, part.note = True, "nothing near the change"
             else:
                 work[name](part)
+                if (part.ok and not own and name in ("tests", "linux") and part.ran_nothing != {}
+                        and any("test" in Path(n).name for n in plan["changed"])):
+                    refuse_unchecked(part, assigned(), as_tests=name == "linux")
             if handoff and name == "tests" and part.ok:
                 local_only = [n for n, job in report["changed_tests"].items() if job == "local only"]
                 missed = local_only_failures(local_only)
@@ -2181,8 +2342,10 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
         stop_everything()
         raise
     failed = [p for p in done if not p.ok]
+    refused = ""
     if handoff:
-        report["parts"] = {p.name: {"ok": p.ok, "seconds": round(p.seconds, 2), "summary": p.note} for p in done}
+        report["parts"] = {p.name: {"ok": p.ok, "seconds": round(p.seconds, 2), "summary": p.note,
+                                    "unchecked": p.unchecked} for p in done}
         report["seconds"] = round(time.monotonic() - started, 2)
         try:
             if not same_candidate(candidate(args.base), source):
@@ -2191,14 +2354,18 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
             print(f"[prepush] handoff blocked: {exc}")
             write_report(report, blocked_by="candidate")
             return 1
-        write_report(report, result="failed" if failed else "ready for CI")
+        write_report(report, result="failed" if failed else "ready for CI", say=bool(failed))
+        if not failed:  # the hook reads the report, so it is asked with that in place
+            report["push_refused"] = refused = push_answer(args.base, source["head"])
+            write_report(report, result="ready for CI", say=not refused)
     for part in failed:
         print(f"\n[prepush] ===== {part.name} FAILED (all of it: {part.log}) =====\n{part.failures[:12000]}")
-    for line in unrun_lines(report) if handoff else ():
+    for line in [*(unrun_lines(report) if handoff else ()), *(f"not checked: {line}" for p in done for line in p.unchecked)]:
         print(f"\n[prepush] {line}", end="")
-    print(f"\n[prepush] {'FAILED: ' + ', '.join(p.name for p in failed) if failed else 'all ok'} "
-          f"in {(time.monotonic() - started) / 60:.1f} minutes")
-    return 1 if failed else 0
+    ended = "FAILED: " + ", ".join(p.name for p in failed) if failed else "NOT READY" if refused else "all ok"
+    print(f"\n[prepush] {ended} in {(time.monotonic() - started) / 60:.1f} minutes"
+          + (f": every part passed, but the push would be refused: {refused}" if refused else ""))
+    return 1 if failed or refused else 0
 
 
 if __name__ == "__main__":
