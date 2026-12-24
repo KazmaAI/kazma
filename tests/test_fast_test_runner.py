@@ -59,6 +59,29 @@ class _FakeTree:
         pass
 
 
+def _no_budget_decides(monkeypatch) -> None:
+    """From here on a machine so slow that whatever time a child process is
+    given is over before it has done anything. A test that only needs a real
+    child passes on it: it waits for the child to end, and gives it no time.
+    A child that never ends is ended by the test's own limit (pytest-timeout),
+    like anything else that hangs."""
+    communicate = subprocess.Popen.communicate
+
+    def too_slow(proc, input=None, timeout=None):
+        if timeout is not None:
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        return communicate(proc, input)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", too_slow)
+
+
+def _few_plugins(monkeypatch) -> None:
+    """A child pytest loads the one plugin the runner needs: every installed
+    one is three quarters of its start (0.5 s instead of 1.8, 2026-12-24)."""
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setenv("PYTEST_PLUGINS", "pytest_timeout")
+
+
 #: The exact shape CI produced on 2026-09-20, trimmed.
 _KILLED_CHUNK_LOG = """============================= test session starts ==============================
 collected 2252 items / 2 skipped
@@ -196,14 +219,13 @@ def _priority_of(cmd: list[str], cwd: Path) -> tuple[str, int, int]:
 
     python = getattr(sys, "_base_executable", None) or sys.executable
     done = subprocess.run([python, "-c", _NORMAL_PARENT, *cmd, "-s"], cwd=str(cwd),
-                          capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=120, check=False)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     found = re.search(r"PRIORITY (\S+) (\d+) (\d+)", done.stdout)
     assert done.returncode == 0 and found, done.stdout + done.stderr
     return found.group(1), int(found.group(2)), int(found.group(3))
 
 
-def test_a_chunk_runs_below_a_normal_program(tmp_path) -> None:
+def test_a_chunk_runs_below_a_normal_program(tmp_path, monkeypatch) -> None:
     """2026-09-29: two minutes into a 4-chunk run on the machine that also
     runs the live install, the server's event loop froze for 18.5 s. Every
     pytest process the runner starts now lowers itself before pytest imports
@@ -211,6 +233,8 @@ def test_a_chunk_runs_below_a_normal_program(tmp_path) -> None:
     probe = tmp_path / "test_priority_probe.py"
     probe.write_text(_PRIORITY_PROBE, encoding="utf-8")
     runner = _runner()
+    _few_plugins(monkeypatch)
+    _no_budget_decides(monkeypatch)
 
     lowered = _priority_of(runner.pytest_command([str(probe)], background=True), tmp_path)
     # Negative control: the old command, from the same normal parent.
@@ -462,8 +486,9 @@ def test_killing_only_the_direct_child_leaves_the_tree_running(tmp_path, monkeyp
 def test_a_finished_run_reaps_what_its_tests_left_running(tmp_path, monkeypatch) -> None:
     runner = _runner()
     args, pid_file = _grandchild_run(tmp_path, monkeypatch, hang=False)
+    _no_budget_decides(monkeypatch)
     try:
-        code, log = runner.run_pytest(args, timeout=120)
+        code, log = runner.run_pytest(args, timeout=None)
         assert code == 0, log[-2000:]
         assert _gone(int(pid_file.read_text())), "a finished run left its test's child running"
     finally:
@@ -698,10 +723,27 @@ def test_long_serial_suite_uses_owned_argument_file_and_runs_real_pytest(tmp_pat
         observed.append(path)
         return original(cmd, env)
     monkeypatch.setattr(runner, '_start', start)
+    _few_plugins(monkeypatch)
+    _no_budget_decides(monkeypatch)
     args = [str(probe), *['--deselect=unselected_fixture_' + str(i) + '_' * 30 for i in range(1400)]]
-    code, log = runner.run_pytest(args, 45)
+    code, log = runner.run_pytest(args, None)
     assert code == 0 and runner._parse_summary(log)['passed'] == 1, log
     assert len(observed) == 1 and not observed[0].exists()
+
+
+def test_control_a_slow_machine_ends_a_healthy_child_that_is_given_a_time(tmp_path, monkeypatch) -> None:
+    """The test above gave its child 45 s and failed on a busy PC (2026-12-24),
+    where 2 s were enough alone: the budget proved nothing it was there for."""
+    runner = _runner()
+    probe = tmp_path / "test_healthy.py"
+    probe.write_text("def test_healthy(): pass\n", encoding="utf-8")
+    monkeypatch.setattr(runner, "REPO", tmp_path)
+    _few_plugins(monkeypatch)
+    _no_budget_decides(monkeypatch)
+    for budget in (45, 45_000):
+        code, log = runner.run_pytest([str(probe)], budget)
+        assert code == 124 and "RUNNER: chunk timed out" in log, "a larger number is no answer"
+    assert runner.run_pytest([str(probe)], None)[0] == 0
 
 
 def test_a_run_removes_its_temporary_folders_and_keeps_pytests_default(tmp_path, monkeypatch) -> None:
@@ -721,7 +763,9 @@ def test_a_run_removes_its_temporary_folders_and_keeps_pytests_default(tmp_path,
              "    print('TMP=' + str(tmp_path))", ""]
     probe.write_text(chr(10).join(lines), encoding="utf8")
     monkeypatch.setattr(runner, "REPO", tmp_path)
-    code, log = runner.run_pytest([str(probe), "-s"], 60)
+    _few_plugins(monkeypatch)
+    _no_budget_decides(monkeypatch)
+    code, log = runner.run_pytest([str(probe), "-s"], None)
     assert code == 0, log
     used = Path(next(line.split("TMP=", 1)[1].strip() for line in log.splitlines() if "TMP=" in line))
     assert "kazma-pytest-run-" in str(used) and not used.exists()
@@ -900,15 +944,16 @@ print(subprocess.run([sys.executable, "-c", probe], capture_output=True, text=Tr
 """
 
 
-def test_the_cap_reaches_every_process_the_run_starts() -> None:
+def test_the_cap_reaches_every_process_the_run_starts(monkeypatch) -> None:
     psutil = pytest.importorskip("psutil")
+    _no_budget_decides(monkeypatch)
     own = len(psutil.Process().cpu_affinity())  # this run may itself be held
     if own < 4:
         pytest.skip("needs four cores to hold a run to two")
 
     def grandchild_cores(cap: int) -> int:
         out = subprocess.run([sys.executable, "-c", _REPORT_CHILD_CORES, str(REPO / "scripts" / "fast_test.py"),
-                              str(cap)], capture_output=True, text=True, timeout=120, check=True)
+                              str(cap)], capture_output=True, text=True, check=True)
         return int(out.stdout.strip().splitlines()[-1])
 
     assert grandchild_cores(2) == 2
@@ -1013,6 +1058,7 @@ def _piece_suite(tmp_path: Path, monkeypatch, runner, names: list[str]) -> Path:
         files.append(path)
     log = tmp_path / "pieces"
     log.mkdir()
+    _few_plugins(monkeypatch)
     monkeypatch.setenv("KZ_PIECE_LOG", str(log))
     monkeypatch.setenv("KZ_CRASHED", str(tmp_path / "crashed.once"))
     monkeypatch.setattr(runner, "REPO", suite)
@@ -1158,12 +1204,17 @@ def test_what_a_test_printed_does_not_end_the_section() -> None:
 
 _DIES_ONCE = "@pytest.fixture\ndef dies():\n    yield\n    if _ran('teardown') == 1:\n        os._exit(137)\n"
 
+#: Only the run that hangs has the short limit, and it is counted before the
+#: limit's clock starts: a healthy test under 3 s is a busy machine's to fail.
+_HANGS_ONCE = ("FIRST = _ran('slow') == 1\n@pytest.mark.timeout(3 if FIRST else 120)\n"
+               "def test_slow():\n    if FIRST:\n        time.sleep(600)\n")
+
 #: One file of each kind. ``slow_once`` hangs until it has been started once.
 _STREAM_FILES = {
     "test_a_done": "def test_a(): _ran('a')\ndef test_b(): _ran('b')\n",
     "test_b_slow_once": ("def test_quick(): _ran('quick')\n"
-                         "def test_slow():\n    if _ran('slow') == 1:\n        time.sleep(600)\n"),
-    "test_b_always_slow": "def test_slow():\n    _ran('slow')\n    time.sleep(600)\n",
+                         + _HANGS_ONCE),
+    "test_b_always_slow": "@pytest.mark.timeout(3)\ndef test_slow():\n    time.sleep(600)\n_ran('slow')\n",
     "test_c_not_reached": "def test_c(): _ran('c')\n",
     "test_a_fails": "def test_wrong():\n    _ran('wrong')\n    assert 'seen' == 'expected'\n",
     "test_broken_import": "import no_such_module_kz\ndef test_x(): pass\n",
@@ -1211,12 +1262,11 @@ def _ran(name):
 
 
 def _stream_suite(tmp_path: Path, monkeypatch, runner, names: list[str]) -> dict[str, int]:
-    """``main`` over real files with real pytest processes, 3 s a test; how
-    often each test ran is read with :func:`_times`."""
+    """``main`` over real files with real pytest processes; how often each
+    test ran is read with :func:`_times`."""
     _piece_suite(tmp_path, monkeypatch, runner, names)
     for name in names:
         (tmp_path / "suite" / f"{name}.py").write_text(_STREAM_HEAD + _STREAM_FILES[name], encoding="utf-8")
-    monkeypatch.setattr(runner, "PER_TEST_LIMIT", 3)
     monkeypatch.setattr(runner.sys, "argv", ["fast_test.py", "--chunks", "1",
                                              "--durations-json", str(tmp_path / "test-durations.json")])
 
@@ -1465,7 +1515,8 @@ def test_parts(subtests):
             assert part != "b", "in part"
 ''', encoding="utf-8")
     monkeypatch.setattr(runner, "REPO", tmp_path)
-    r = runner.run_chunk(0, [probe], 120)
+    _no_budget_decides(monkeypatch)
+    r = runner.run_chunk(0, [probe], None)
     results = r["results"]
     assert results.outcomes == {"test_kinds.py": r["counts"]}, r["log"][-3000:]
     # Two of the failed are test_parts: its subtest and, for it, the test.
@@ -1485,7 +1536,8 @@ def test_a_tests_own_limit_is_the_one_named(tmp_path, monkeypatch) -> None:
                      encoding="utf-8")
     monkeypatch.setattr(runner, "REPO", tmp_path)
     suite = runner.Suite(1, None, None)
-    r = runner.run_chunk(0, [probe], 120)
+    _no_budget_decides(monkeypatch)
+    r = runner.run_chunk(0, [probe], None)
     death = suite._describe(r)
     assert (death["reason"], death["limit_seconds"], death["test"]) == (
         "exceeded the per-test limit", 2, "test_own_limit.py::test_slow")
@@ -1502,6 +1554,7 @@ def test_the_results_can_be_read_while_the_run_goes_on(tmp_path, monkeypatch, ca
     assert runner.main() == 1
     read = [runner.fast_test_results.read_results(path) for path in kept.iterdir()]
     assert sorted(name for each in read for name in each.seconds) == ["test_a_done.py", "test_a_fails.py"]
+    assert {each.limit for each in read} == {runner.PER_TEST_LIMIT}, "a test with no mark of its own has the runner's"
     # Control: not asked for, none is left anywhere it was.
     monkeypatch.setattr(runner.sys, "argv", ["fast_test.py", "--chunks", "2"])
     assert runner.main() == 1 and len(list(kept.iterdir())) == 2
@@ -1520,12 +1573,12 @@ def test_a_line_cut_off_by_the_end_is_left_out(tmp_path) -> None:
     assert results.read_results(tmp_path / "none") is None
 
 
-def test_the_runner_is_read_where_there_is_no_pytest() -> None:
+def test_the_runner_is_read_where_there_is_no_pytest(monkeypatch) -> None:
     """CI's Plan job asks this script for the test files on a bare Python."""
+    _no_budget_decides(monkeypatch)
     code = ("import sys; sys.modules['pytest'] = None; sys.path.insert(0, sys.argv[1]); "
             "import fast_test; print(len(fast_test.discover_test_files()))")
-    done = subprocess.run([sys.executable, "-c", code, str(REPO / "scripts")], capture_output=True, text=True,
-                          timeout=120)
+    done = subprocess.run([sys.executable, "-c", code, str(REPO / "scripts")], capture_output=True, text=True)
     assert done.returncode == 0 and int(done.stdout) > 1500, done.stderr
 
 
@@ -1881,7 +1934,7 @@ class TestChild(TestGroup):
     "test_skipped_whole": "pytest.importorskip('no_such_module_kz')\ndef test_s(): pass\n",
     "test_broken": "import no_such_module_kz\ndef test_x(): pass\n",
     "test_slow_part": ("def test_unchosen(): _ran('unchosen')\ndef test_first(): _ran('first')\n"
-                       "def test_slow():\n    if _ran('slow') == 1:\n        time.sleep(600)\n"),
+                       + _HANGS_ONCE),
     "test_crash_part": "def test_unchosen(): _ran('unchosen2')\ndef test_dies():\n    _ran('dies')\n    os._exit(139)\n",
 }
 
@@ -1896,7 +1949,6 @@ def _run_chosen(tmp_path: Path, monkeypatch, runner, lines: list[str], *options:
         (suite / f"{name}.py").write_text(_STREAM_HEAD + body, encoding="utf-8")
     listing = tmp_path / "chosen.txt"
     listing.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
-    monkeypatch.setattr(runner, "PER_TEST_LIMIT", 3)
     monkeypatch.setattr(runner.sys, "argv", ["fast_test.py", "--files-from", str(listing), "--chunks", "1",
                                              "--durations-json", str(tmp_path / "test-durations.json"), *options])
     return runner.main()
@@ -1930,7 +1982,8 @@ def test_a_chosen_test_that_does_not_exist_fails_by_name_and_costs_no_other(tmp_
     assert "3 error, 1 passed\n" in out and "pytest collects no such test" in out and "POISON" not in out
     assert _times(tmp_path)["a"] == 1
     # Control: given the ids themselves, pytest runs none of the others.
-    code, log = runner.run_pytest(["test_many.py::test_a", gone[0]], 60)
+    _no_budget_decides(monkeypatch)
+    code, log = runner.run_pytest(["test_many.py::test_a", gone[0]], None)
     assert code == 4 and "no tests ran" in log and _times(tmp_path)["a"] == 1
 
 

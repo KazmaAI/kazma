@@ -656,11 +656,12 @@ def remove_ended_run_folders() -> int:
     return removed
 
 
-def run_pytest(args: list[str], timeout: float) -> tuple[int, str]:
+def run_pytest(args: list[str], timeout: float | None) -> tuple[int, str]:
     """Run pytest serially; return (exit_code, output). Crash-tolerant.
 
     A timeout kills the run's whole tree and returns within ``_DRAIN_S`` of
-    it; a run that finished has anything it left running reaped.
+    it; ``None`` waits for the run's end. A run that finished has anything it
+    left running reaped.
     """
     with contextlib.ExitStack() as owned_arguments:
         # Every run's temporary folders live under a folder this run owns and
@@ -754,7 +755,7 @@ def pytest_args(files: list[Path], folder: Path, limit: int) -> list[str]:
     return args
 
 
-def run_chunk(idx: int, files: list[Path], timeout: float) -> dict:
+def run_chunk(idx: int, files: list[Path], timeout: float | None) -> dict:
     """One pytest process over *files*: how it ended, and what it finished."""
     with tempfile.TemporaryDirectory(prefix="kazma-results-", ignore_cleanup_errors=True) as folder:
         written = (RESULTS_DIR or Path(folder)) / f"{Path(folder).name}.jsonl"
