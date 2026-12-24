@@ -6,4 +6,6 @@
 
 `ended - started < 5` passed when the readings had been saved in names. A saved reading is now followed through a name, an attribute, a list, a dictionary, a loop or a helper of the file. One saved reading is enough: the other may be a fixture's, or what a stand-in wrote on itself.
 
-The wider check read 78 more files and found ten such comparisons, in six files under `tests/`. Nine now show a state, a count or an exact moment. The tenth bound is the product's own deadline and says so on its line. `tests/fixtures/existing_wall_clock_bounds.txt` got no new line.
+The same bound said another way is found too: `ended < started + 5`, a difference of two dates, an `if` that fails the test, and a start saved by the module in capitals. The limit that ends a waiting loop is not such a bound.
+
+The wider check read 78 more files and found ten such comparisons, in six files under `tests/`. All ten now show a state, a count or an exact moment. `tests/fixtures/existing_wall_clock_bounds.txt` got no new line.
