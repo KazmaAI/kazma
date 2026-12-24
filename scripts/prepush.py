@@ -261,7 +261,7 @@ def imports_this_checkout(python: Path) -> str:
     The main checkout's virtualenv has it installed editable: without the
     PYTHONPATH a worktree's tests ran the main checkout's code."""
     out = subprocess.run([str(python), "-P", "-c", "import kazma_core, kazma_ui; print(kazma_core.__file__); print(kazma_ui.__file__)"],
-                         cwd=REPO, capture_output=True, text=True)
+                         cwd=REPO, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if out.returncode:
         return f"{python} cannot import Kazma: {out.stderr.strip().splitlines()[-1:]}"
     lines = out.stdout.splitlines()
@@ -749,7 +749,7 @@ def browser_units(name: str, seconds: float, python: str) -> list[list[str]]:
         return [[name]]
     with wt_pytest.isolated_env() as env:
         done = subprocess.run([python, "-P", "-m", "pytest", name, "--collect-only", "-q", "-p", "no:cacheprovider",
-                               "-o", "addopts="], cwd=REPO, capture_output=True, text=True, timeout=300, env=env)
+                               "-o", "addopts="], cwd=REPO, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300, env=env)
     ids = [line.strip().replace("\\", "/") for line in done.stdout.splitlines() if "::" in line]
     if done.returncode or len(ids) < 2:
         return [[name]]  # whole: its own run says what is wrong with it
@@ -881,7 +881,7 @@ def docker_context() -> str:
     """Only a responding Docker Desktop Linux engine can run the suite."""
     with contextlib.suppress(OSError, subprocess.TimeoutExpired):
         done = subprocess.run(docker_route(DESKTOP_CONTEXT)(["info", "--format", "{{.OSType}}"]),
-                              capture_output=True, text=True, timeout=15)
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
         if done.returncode == 0 and done.stdout.strip() == "linux":
             return DESKTOP_CONTEXT
     return ""
@@ -1945,7 +1945,7 @@ def base_notes(base: str, source: dict[str, str]) -> list[str]:
     if branch:
         try:
             asked = subprocess.run(["git", "ls-remote", "--end-of-options", remote, f"refs/heads/{branch}"], cwd=REPO,
-                                   capture_output=True, text=True, timeout=15,
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
                                    env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
             now = asked.stdout.split()[:1]
         except (OSError, subprocess.TimeoutExpired):

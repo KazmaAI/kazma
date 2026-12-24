@@ -689,10 +689,10 @@ def test_the_container_gets_the_tree_as_it_is_with_its_history_and_nothing_ignor
     files = {p.name for p in clone.iterdir() if p.is_file()}
     assert files == {".gitignore", "kept.py", "edited.py", "committed.py", "new.py"}
     assert (clone / "edited.py").read_text().strip() == "x = 2"
-    log = subprocess.run(["git", "log", "--format=%s"], cwd=clone, capture_output=True, text=True, check=True).stdout
+    log = subprocess.run(["git", "log", "--format=%s"], cwd=clone, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout
     assert log.split() == ["prepush", "two", "one"]
     after = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, check=True).stdout
-    refs = subprocess.run(["git", "for-each-ref"], cwd=repo, capture_output=True, text=True, check=True).stdout
+    refs = subprocess.run(["git", "for-each-ref"], cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True).stdout
     assert after == before and "prepush" not in refs
 
 
@@ -797,7 +797,7 @@ def test_a_running_suite_is_found_and_this_runs_own_is_not(tmp_path):
             "import importlib.util,sys;"
             f"s=importlib.util.spec_from_file_location('p',{str(REPO / 'scripts' / 'prepush.py')!r});"
             "m=importlib.util.module_from_spec(s);s.loader.exec_module(m);print(m.other_runs(required=True))")],
-            capture_output=True, text=True, timeout=120, cwd=REPO)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, cwd=REPO)
         assert str(mine.pid) in probe.stdout, probe.stdout + probe.stderr
     finally:
         mine.kill()
@@ -813,7 +813,7 @@ def test_the_lock_is_held_once(tmp_path, monkeypatch):
             f"s=importlib.util.spec_from_file_location('p',{str(REPO / 'scripts' / 'prepush.py')!r});"
             "m=importlib.util.module_from_spec(s);s.loader.exec_module(m);"
             f"m.lock_path=lambda: pathlib.Path({str(tmp_path / 'test.lock')!r})\n"
-            "with m.only_one(required=True) as got: print(got)")], capture_output=True, text=True, timeout=120, cwd=REPO)
+            "with m.only_one(required=True) as got: print(got)")], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, cwd=REPO)
         assert out.stdout.strip() == "False", out.stderr
     with prepush.only_one(required=True) as again:
         assert again is True
@@ -1198,6 +1198,28 @@ def test_control_a_pytest_nobody_judges_is_found_however_it_is_started(monkeypat
     assert len(unjudged) == 1 and unjudged[0].endswith("-m pytest tests/test_a.py"), unjudged
 
 
+def _reads_text_by_the_systems_code_page(source: str) -> list[int]:
+    """The lines that start a child and read its output as text without naming the encoding."""
+    import ast
+
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        given = {word.arg: word.value for word in node.keywords} if isinstance(node, ast.Call) else {}
+        if any(getattr(given.get(word), "value", False) is True for word in ("text", "universal_newlines")) and "encoding" not in given:
+            found.append(node.lineno)
+    return found
+
+
+@pytest.mark.parametrize("name", ["scripts/prepush.py", "tests/test_prepush.py", "tests/test_gate_scan.py"])
+def test_what_a_child_says_is_never_read_by_the_systems_code_page(name):
+    """git answers in UTF-8. Read by Windows' code page, a branch with an Arabic name left no output at
+    all, only where the runner starts pytest: wt_pytest.py starts it in UTF-8 mode."""
+    assert _reads_text_by_the_systems_code_page((REPO / name).read_text(encoding="utf-8")) == []
+    # Control: as they were read, and as they are.
+    assert _reads_text_by_the_systems_code_page("import subprocess\nsubprocess.run(['git'], text=True)\n") == [2]
+    assert not _reads_text_by_the_systems_code_page("subprocess.run(['git'], text=True, encoding='utf-8')\nsubprocess.run(['git'])\n")
+
+
 _STARTERS = {"run_logged", "run_pytest", "run", "call", "Popen"}
 
 
@@ -1419,7 +1441,7 @@ def pushed(tmp_path, monkeypatch):
 
     def git(*args, cwd=repo):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *args], cwd=cwd, check=True,
-                              capture_output=True, text=True).stdout.strip()
+                              capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
 
     git("init", "-q", "--bare", str(origin))
     (repo / ".gitignore").write_text("secret.env\n.pytest-tmp/\n__pycache__/\n")
@@ -2047,7 +2069,7 @@ def test_git_runs_the_installed_hook_for_every_ref_from_any_worktree(pushed, tmp
     monkeypatch.delenv("GIT_DIR", raising=False)
 
     def push(*refs, cwd=repo):
-        done = subprocess.run(["git", "push", "origin", *refs], cwd=cwd, capture_output=True, text=True)
+        done = subprocess.run(["git", "push", "origin", *refs], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         return done.returncode, done.stdout + done.stderr
 
     assert prepush.install_hook() == 0 and prepush.install_hook() == 0  # and again, over its own
@@ -2091,7 +2113,7 @@ def _hook(git, tmp_path, monkeypatch, python: str, *, on_path=()):
     path = os.pathsep.join(map(str, [*on_path, *without, tools]))
 
     def push(*refs, cwd):
-        done = subprocess.run([program, "push", "origin", *refs], cwd=cwd, capture_output=True, text=True,
+        done = subprocess.run([program, "push", "origin", *refs], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                               env={**os.environ, "PATH": path})
         return done.returncode, done.stdout + done.stderr
 
