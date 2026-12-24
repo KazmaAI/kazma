@@ -496,6 +496,8 @@ class Part:
         self.mark: dict | None = None  # what this run tests (new_mark)
         #: The failures here when this run was planned: all it may end (earlier_marks).
         self.earlier: list[Path] | None = None
+        #: What was tested when it was planned (tested).
+        self.now: dict | None = None
         self.log = LOG_DIR / f"{name}.log"
 
 
@@ -1520,8 +1522,8 @@ def drop(path: Path) -> bool:
 
 
 def read_mark(path: Path) -> dict | None:
-    """The ``tree`` and ``scope`` a part that has not passed was run on, or None
-    without a mark. A scope of None is all the part can run. A mark that cannot
+    """The ``tree`` and ``scope`` a part that has not passed was run on, with its
+    ``state`` and ``owner`` where it names them, or None without a mark. A scope of None is all the part can run. A mark that cannot
     be read, or is of another shape, may be of any scope: it says so, and never
     that nothing failed."""
     try:
@@ -1535,7 +1537,14 @@ def read_mark(path: Path) -> dict | None:
     tree, scope = mark.get("tree"), mark.get("scope")
     listed = isinstance(scope, list) and all(isinstance(entry, str) for entry in scope)
     named = isinstance(tree, str) and re.fullmatch(r"[0-9a-f]{40,64}", tree)
-    return {"tree": tree if named else "", "scope": scope if listed else None}
+    owner = mark.get("owner")
+    owned = isinstance(owner, list) and len(owner) == 2 and isinstance(owner[0], int) and isinstance(owner[1], (int, float, type(None)))
+    return {"tree": tree if named else "", "scope": scope if listed else None,
+            **({"state": mark.get("state"), "owner": owner} if owned else {})}
+
+
+#: Parts end side by side, and several gits that write the same objects at once refuse one another on Windows.
+_asking = threading.Lock()
 
 
 def tested() -> dict:
@@ -1543,46 +1552,69 @@ def tested() -> dict:
     files, edits and files git does not hold yet included: with one of those a
     run is not of the commit, whether it fails or passes. ``clean`` without
     either. Empty where git cannot say."""
-    try:
-        # One question for both: every part asks as it starts and as it ends.
-        said = git("--no-optional-locks", "status", "--porcelain=v2", "--branch").splitlines()
-        commit = next((line.split()[2] for line in said if line.startswith("# branch.oid ")), "")
-        if not commit:
-            raise RuntimeError("git status named no commit")
-        if all(line.startswith("# ") for line in said):
-            return {"commit": commit, "tree": tree_of(commit), "clean": True}
-        with tempfile.TemporaryDirectory(prefix="kazma-tested-") as folder:
-            return {"commit": commit, "tree": snapshot_tree(Path(folder), include_new=True)}
-    except (OSError, RuntimeError):
-        return {"commit": "", "tree": ""}
+    with _asking:
+        try:
+            # One question for both: every part asks as it ends.
+            said = git("--no-optional-locks", "status", "--porcelain=v2", "--branch").splitlines()
+            commit = next((line.split()[2] for line in said if line.startswith("# branch.oid ")), "")
+            if not commit:
+                raise RuntimeError("git status named no commit")
+            if all(line.startswith("# ") for line in said):
+                return {"commit": commit, "tree": tree_of(commit), "clean": True}
+            with tempfile.TemporaryDirectory(prefix="kazma-tested-") as folder:
+                return {"commit": commit, "tree": snapshot_tree(Path(folder), include_new=True)}
+        except (OSError, RuntimeError):
+            return {"commit": "", "tree": ""}
 
 
 # ── the marks of what did not pass ────────────────────────────────────────
 #
 # Any number of runs share this folder at once: one handoff, quick runs beside
-# it, a part run by itself. So no run may touch what another could be writing:
+# it, a part run by itself. Each run of a part, of whatever kind, goes through
+# the states of :func:`start_check` and :func:`finish_check`, and no other code
+# writes or removes a mark but the two and :func:`end_earlier`.
 #
-# * A mark (``failure_file``) is written once, by one run, under a name no other
-#   has, and never again. A part writes one as it starts, for the case that it is
-#   killed, and another if it fails (``finish_check``); a quick run only the second.
-#   So no list taken before a failure has its name.
-# * A run ends its own, and those that lay there when it was planned and that held
-#   no more than it ran (``earlier_marks``, by name). One that came later, from
-#   whomever, it has never seen and leaves. What two runs side by side say of
-#   the same files is not decided by who ends last: the failure stands.
+# * A mark is about the tree in its name and no other: a repaired commit, or
+#   another branch in the same worktree, is not held up by it.
+# * A pass answers what lay there when it was planned (``earlier_marks``, by
+#   name) and held no more than it ran, once the process that left it is gone or
+#   has said that it failed. One that came later, from whomever, it has never
+#   seen. What two runs side by side say of the same files is not decided by who
+#   ends last: the failure stands.
 # * What nobody can read has no known scope: only a handoff ends it, in the parts
 #   it always runs, and by the same list (``end_earlier``).
-# * A mark is about the tree in its name and no other: a repaired commit, or
-#   another branch in the same worktree, is not held up by it. There is no file
-#   that says which part is under way; an unfinished run is a mark like the rest.
 # * What a mark held runs again whenever the part does, on the same tree, whatever
 #   base chose it (``owed_files``). So the command a refusal names (``remedy``)
 #   answers it as it stands.
 # * A report says what one run found. It ends no mark, and the hook asks both.
 
-def new_mark(name: str, scope: list[str] | None) -> dict:
-    """What a run of part *name* that starts now is about to test."""
-    return {**tested(), "part": name.removeprefix("quick-"), "scope": scope, "run": os.urandom(8).hex()}
+def new_mark(name: str, scope: list[str] | None, now: dict | None = None) -> dict:
+    """What a run of part *name* that starts now is about to test (*now*, when it was asked already), and whose it is."""
+    return {**(now or tested()), "part": name.removeprefix("quick-"), "scope": scope, "run": os.urandom(8).hex(),
+            "state": "started", "owner": [os.getpid(), _started_at(os.getpid())]}
+
+
+def _started_at(pid: int) -> float | None:
+    """When process *pid* started: a number is given again. 0 for one that is gone, None where nobody can say."""
+    try:
+        import psutil
+    except ImportError:  # the hook may run on a Python without it
+        return None
+    try:
+        return psutil.Process(pid).create_time()
+    except psutil.NoSuchProcess:
+        return 0.0
+    except psutil.Error:
+        return None
+
+
+def under_way(mark: dict) -> bool | None:
+    """Whether the run that left *mark* still goes on; None where nobody can say."""
+    if mark.get("state") != "started" or not mark.get("owner"):
+        return False
+    pid, since = mark["owner"]
+    now = _started_at(pid)
+    return None if now is None or since is None else abs(now - since) < 1
 
 
 def failure_file(mark: dict) -> Path:
@@ -1650,66 +1682,102 @@ def open_failure(tree: str, what: str, names: Iterable[str]) -> str:
     for name in sorted(names, key=lambda name: (name in DEFAULT_PARTS, PARTS.index(name))):
         marks = failed_marks(LOG_DIR, name, tree)
         if marks:
-            return f"{name} failed or was interrupted on {what} in this worktree; run {remedy(name, marks)}"
+            left = [mark for mark in map(read_mark, marks) if mark]
+            going = [under_way(mark) for mark in left]
+            if left and all(going):
+                return (f"{name} still runs on {what} in this worktree (process {left[0]['owner'][0]}): that decides it. "
+                        "When it has ended, push again")
+            return (f"{name} failed or was interrupted{', or still runs,' if None in going else ''} on {what} in this worktree; "
+                    f"run {remedy(name, marks)}")
     return ""
 
 
 def start_check(part: Part, scope: list[str] | None) -> None:
-    """Until it has passed, a part counts as one that did not. None means the entire Linux suite."""
+    """A run of a part begins: the first half of the life of its mark.
+
+    ===========  ==========================================  =====================
+    state        on disk                                     a push of these files
+    ===========  ==========================================  =====================
+    not begun    nothing of this run, and no work was done   as it was
+    STARTED      its mark, written before any work           refused: nobody knows
+    FAILED       a second mark, under a name no list taken   refused: it failed
+                 before the failure has; then the first goes
+    ended        nothing: it passed, or no test ran          as the others say
+    ===========  ==========================================  =====================
+
+    STARTED -> FAILED -> (another run's pass) -> ended, or STARTED -> ended.
+    Every kind of run takes these steps: a part of a handoff, one of ``--only``,
+    one of ``--quick``. Killed anywhere, or refused a write, it leaves what the
+    last finished step left: from the first work on, that is a refusal until the
+    run itself has written how it ended. Where the first mark cannot be written
+    this raises, and no work begins.
+
+    *scope* is what the run holds; None means the entire Linux suite."""
     if part.earlier is None:  # not planned with others: this is its plan
-        part.earlier = earlier_marks([part.name])[part.name]
-    part.mark = new_mark(part.name, scope)
-    write_whole(failure_file(part.mark), part.mark)
+        part.earlier = earlier_marks([part.name.removeprefix("quick-")])[part.name.removeprefix("quick-")]
+    mark = new_mark(part.name, scope, part.now)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    write_whole(failure_file(mark), mark)
+    part.mark = mark
     part.log.unlink(missing_ok=True)
     part.log.with_name(f"{part.name}-alone.log").unlink(missing_ok=True)
 
 
 def finish_check(part: Part, *, passed: bool | None) -> None:
-    """How a part ended; None when nothing ran: that ends its own mark, and
-    says nothing of any other. A pass ends its own mark, and each earlier failure of the part on this
-    tree that held no more than it ran. A failure ends the report, and leaves a
-    mark no run planned before it knows. A pass on files that changed under it
-    is of neither tree. A part refused before it started changes nothing on
-    record. Nothing raises here: what cannot be written is said, and leaves the
-    push refused."""
-    mark = part.mark
+    """How it ended, and the second half (:func:`start_check`); None when no
+    test ran, which says nothing of any earlier failure.
+
+    A pass also answers the earlier failures it covered; a quick run's answers
+    none, for it clears nothing. A pass on files that changed under it is of
+    neither tree: its own mark stays, but a quick run's, which nobody waits for.
+    A failure ends the report about the same files. Nothing raises here: what
+    cannot be written is said, and leaves the push refused."""
+    mark, quick = part.mark, part.name.startswith("quick-")
+    if not mark:
+        return  # it never began
     try:
-        if passed is None:
-            if mark:
-                drop(failure_file(mark))
+        if passed is False:
+            failed = {**mark, "run": os.urandom(8).hex(), "state": "failed"}
+            write_whole(failure_file(failed), failed)
+            drop(failure_file(mark))
+            _drop_report(mark["tree"])
             return
-        if not passed:
-            drop(LOG_DIR / "report.json")
-            if mark:
-                failed = {**mark, "run": os.urandom(8).hex()}
-                write_whole(failure_file(failed), failed)
-                drop(failure_file(mark))
-            return
-        if not mark:
-            return
-        now = tested()
-        if now["tree"] != mark["tree"]:
-            print(f"[prepush] {part.name} passed, but the files changed meanwhile: that clears no commit")
-            return
-        if not now.get("clean") and (loose := untracked_files()):
-            print(f"[prepush] {part.name} passed beside files git does not hold ({', '.join(loose[:5])}): that clears no commit. "
-                  "Add them to git or remove them, then run it again")
+        if passed and not quick:
+            now = tested()
+            if now["tree"] != mark["tree"]:
+                print(f"[prepush] {part.name} passed, but the files changed meanwhile: that clears no commit")
+                return
+            if not now.get("clean") and (loose := untracked_files()):
+                print(f"[prepush] {part.name} passed beside files git does not hold ({', '.join(loose[:5])}): that clears no commit. "
+                      "Add them to git or remove them, then run it again")
+            for path in part.earlier or [] if mark["tree"] else []:
+                owed = read_mark(path)
+                if owed and under_way(owed) is False and not still_owed(mark["part"], owed["scope"], mark["scope"]):
+                    drop(path)
         drop(failure_file(mark))
-        for path in part.earlier or [] if mark["tree"] else []:
-            owed = read_mark(path)
-            if owed and not still_owed(mark["part"], owed["scope"], mark["scope"]):
-                drop(path)
     except (OSError, ValueError, RuntimeError) as exc:
-        print(f"[prepush] could not record that {part.name} {'passed' if passed else 'failed'} ({exc}); run it again")
+        print(f"[prepush] could not record that {part.name} {'failed' if passed is False else 'ended'} ({exc}); run it again")
+
+
+def _drop_report(tree: str) -> None:
+    """The handoff's report, when it is about *tree*: one about other files is none of this failure's."""
+    path = LOG_DIR / "report.json"
+    try:
+        about = json.loads(path.read_text(encoding="utf-8"))["candidate"]["tree"]
+    except (OSError, ValueError, LookupError, TypeError):
+        return  # there is none, or none that clears anything
+    if about == tree:
+        drop(path)
 
 
 def end_earlier(parts: Iterable[Part]) -> None:
     """A handoff passed: that ends what lay here when it was planned in the parts
-    every handoff runs, readable or not. The browser and the Linux part it may
-    not have run: only their own pass ends those."""
+    every handoff runs, readable or not, but for a run still under way. The
+    browser and the Linux part it may not have run: only their own pass ends those."""
     for part in parts:
-        if part.name in DEFAULT_PARTS:
-            for path in part.earlier or []:
+        for path in (part.earlier or []) if part.name in DEFAULT_PARTS else ():
+            mark = read_mark(path)
+            if mark and under_way(mark) is False:
                 drop(path)
 
 
@@ -2222,7 +2290,7 @@ def check_changelog(source: dict[str, str]) -> None:
 
 def with_remedy(problem: str) -> str:
     """*problem*, and what to run when it does not say: never a second advice beside its own."""
-    return problem if re.search(r"\brun\b", problem) else f"{problem}. Run python scripts/prepush.py on the commit you push"
+    return problem if re.search(r"\brun\b|\bpush again\b", problem) else f"{problem}. Run python scripts/prepush.py on the commit you push"
 
 
 #: What the hook measures from: its command names no other base.
@@ -2575,7 +2643,8 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     started = time.monotonic()
     handoff = not args.list and not args.quick and set(DEFAULT_PARTS).issubset(parts)
     receipt = LOG_DIR / "report.json"
-    tree = tested()["tree"]
+    now = tested()
+    tree = now["tree"]
     if handoff:
         if not drop(receipt):
             return 1  # the last handoff's result would outlive this one's
@@ -2696,18 +2765,13 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
             plan, selection or pr_plan(plan["changed"], scan={**plan, "near": all_near}), tests)
 
     def one(name: str) -> Part:
-        # A quick run may go on beside a handoff of the same checkout: it has
-        # its own logs and clears no mark. A failed one leaves one, which the push hook reads.
+        # A quick run may go on beside a handoff of the same checkout: it has its own logs and answers no mark.
         own = args.quick and name in QUICK_PARTS
         part = Part(f"quick-{name}" if own else name)
-        part.earlier = earlier.get(name)
+        part.earlier, part.now = earlier.get(name), now
         begun = time.monotonic()
         try:
-            if own:
-                part.mark = new_mark(name, scopes.get(name, []))
-                part.log.unlink(missing_ok=True)
-            else:
-                start_check(part, scopes.get(name, []))
+            start_check(part, scopes.get(name, []))
             if empty.get(name):
                 part.ok, part.note = True, "nothing near the change"
             else:
@@ -2723,8 +2787,7 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
                     part.failures = "No isolated pass for " + ", ".join(missed)
         except Exception as exc:  # noqa: BLE001 - a part that breaks is a part that failed, said
             part.ok, part.nothing, part.failures = False, False, f"{type(exc).__name__}: {exc}"
-        if not own or not part.ok:
-            finish_check(part, passed=None if part.nothing else part.ok)
+        finish_check(part, passed=None if part.nothing else part.ok)
         part.seconds = time.monotonic() - begun
         print(f"[prepush] {name}: {'ok' if part.ok else 'nothing ran' if part.nothing else 'FAILED'} in {part.seconds:.0f} s ({part.note or 'see below'})",
               flush=True)

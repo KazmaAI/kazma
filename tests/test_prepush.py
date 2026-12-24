@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -292,14 +293,14 @@ def test_limited_checks_cannot_erase_a_browser_failure_or_clear_it_with_a_smalle
     def left():
         return prepush.open_failure("d" * 40, "it", prepush.PARTS)
 
-    _run("browser", ["tests/e2e/test_a.py"], None)
+    _killed("browser", ["tests/e2e/test_a.py"])
     _run("ruff", [], True)
     assert left().startswith("browser failed")
     _run("browser", ["tests/e2e/test_b.py"], True)
     assert left().startswith("browser failed")
     _run("browser", ["tests/e2e/test_a.py", "tests/e2e/test_b.py"], True)
     assert not left()
-    _run("browser", ["tests/e2e/test_removed.py"], None)
+    _killed("browser", ["tests/e2e/test_removed.py"])
     _run("browser", [], True)
     assert not left()
 
@@ -1175,13 +1176,13 @@ def test_a_failed_run_of_chosen_tests_is_owed_until_they_run_again_or_are_gone(t
     test.parent.mkdir()
     test.write_text("def test_x():\n    pass\nclass TestB:\n    def test_y(self): pass\n")
     owed = ["tests/test_a.py::TestB::test_y", "tests/test_a.py::test_x"]
-    _run("tests", owed, None)
+    _killed("tests", owed)
     assert prepush.previous_failures() == set(owed)
     _run("tests", owed[:1], True)  # less of it answers nothing
     assert prepush.previous_failures() == set(owed)
     _run("tests", ["tests/test_a.py"], True)  # the whole file holds both
     assert not prepush.previous_failures()
-    _run("tests", owed, None)
+    _killed("tests", owed)
     test.write_text("def test_x():\n    pass\n")
     assert prepush.previous_failures() == set(owed[1:])
     _run("tests", owed[1:], True)  # a test that was removed is not demanded for ever
@@ -1218,7 +1219,7 @@ def test_a_quick_run_leaves_no_report_and_no_mark_but_its_failure_ends_a_passed_
     assert _run_main(monkeypatch, tmp_path, quick=True, chosen=["tests", "ruff", "bandit", "readme"], **everything) == 0
     assert not receipt.exists() and not list(logs.glob("*.failed.json"))
     # Beside a handoff: its mark and its report stay.
-    receipt.write_text("{}")
+    receipt.write_text(json.dumps({"candidate": {"tree": "d" * 40}}))
     mark.write_text(json.dumps({"tree": "d" * 40, "scope": ["tests/test_z.py"]}))
     assert _run_main(monkeypatch, tmp_path, quick=True, chosen=["tests", "ruff"], **everything) == 0
     assert receipt.exists() and mark.exists()
@@ -1233,7 +1234,7 @@ def test_a_quick_run_repeats_what_failed_not_the_whole_of_a_failed_handoff(monke
     monkeypatch.setattr(prepush, "LOG_DIR", tmp_path)
     monkeypatch.setattr(ci_shards, "unit_files", lambda: ["tests/test_a.py", "tests/test_b.py"])
     monkeypatch.setattr(prepush, "tested", lambda: {"commit": "c" * 40, "tree": "d" * 40})
-    _run("tests", ["tests/test_a.py", "tests/test_b.py"], None)
+    _killed("tests", ["tests/test_a.py", "tests/test_b.py"])
     (tmp_path / "tests.log").write_text("  FAILED tests/test_a.py::test_a\n")
     assert prepush.previous_failures() == {"tests/test_a.py", "tests/test_b.py"}
     assert prepush.previous_failures(scope=False) == {"tests/test_a.py"}
@@ -1913,15 +1914,21 @@ def two(pushed, tmp_path, monkeypatch):
 
 
 def _run(name, scope, passed):
-    """A part in the checkout stood in. None: killed on the way."""
+    """A part in the checkout stood in. None: still under way."""
     part = prepush.Part(name)
-    if name.startswith("quick-"):
-        part.mark = prepush.new_mark(name, scope)
-    else:
-        prepush.start_check(part, scope)
+    prepush.start_check(part, scope)
     if passed is not None:
         prepush.finish_check(part, passed=passed)
     return part
+
+
+def _killed(name, scope):
+    """A part whose process ended on the way: another has its number now, or none."""
+    part = _run(name, scope, None)
+    path = prepush.failure_file(part.mark)
+    mark = json.loads(path.read_text(encoding="utf-8"))
+    mark["owner"][1] -= 1000
+    path.write_text(json.dumps(mark), encoding="utf-8")
 
 
 def _handoff():
@@ -1939,7 +1946,7 @@ def test_a_part_that_failed_here_refuses_the_push_from_here_whoever_passed(two, 
     """B's browser part failed on the commit A's handoff passed: B could push it."""
     whole, less = _SCOPES[name]
     assert two.cleared(two.a) and two.cleared(two.b)  # one passing report serves both
-    _run(name, whole, ended)
+    _run(name, whole, ended) if ended is not None else _killed(name, whole)
     capsys.readouterr()
     assert not two.cleared(two.b)
     said = capsys.readouterr().out
@@ -1952,7 +1959,7 @@ def test_a_part_that_failed_here_refuses_the_push_from_here_whoever_passed(two, 
     _run(name, less, True)
     assert not two.cleared(two.b)
     two.stand(two.b)
-    _run(f"quick-{name}", whole, None)
+    _killed(f"quick-{name}", whole)
     assert not two.cleared(two.b)
     _run(name, whole, True)
     assert two.cleared(two.b) and two.cleared(two.a)
@@ -2061,7 +2068,8 @@ def _locked(monkeypatch, path):
 _UNREADABLE = ["", "{", "null", "123", '"browser"', "[5]", "{}", '{"scope": 5, "tree": "../../x"}', "[" * 200_000, "\x00"]
 
 
-def _prepush(monkeypatch, *flags: str, fails: tuple[str, ...] = (), near: tuple[str, ...] = (), idle: tuple[str, ...] = ()) -> int:
+def _prepush(monkeypatch, *flags: str, fails: tuple[str, ...] = (), near: tuple[str, ...] = (), idle: tuple[str, ...] = (),
+             does: Callable[..., None] | None = None) -> int:
     """run_parts for *flags* on this checkout. Every part passes but those in *fails*, and those in *idle*, where
     nothing ran; *near* are the browser files near the change."""
     import fast_test
@@ -2082,7 +2090,7 @@ def _prepush(monkeypatch, *flags: str, fails: tuple[str, ...] = (), near: tuple[
         part.nothing = part.name in idle
 
     for name in ("run_tests", "run_commands", "run_linux", "run_browser"):
-        monkeypatch.setattr(prepush, name, ends)
+        monkeypatch.setattr(prepush, name, does or ends)
     args = prepush.parser().parse_args(list(flags))
     return prepush.run_parts(args, prepush.selected_parts(args))
 
@@ -2361,7 +2369,7 @@ def test_every_refusal_names_a_command_that_answers_it(two, monkeypatch, capsys,
         assert _prepush(monkeypatch, "--quick", fails=("quick-ruff", "quick-tests")) == 1
     elif how == "killed":
         for name in ("browser", "tests"):
-            _run(name, [A] if name == "browser" else [U], None)
+            _killed(name, [A] if name == "browser" else [U])
     else:
         (prepush.LOG_DIR / f"{how.split()[1]}.{tree}.0.failed.json").write_text("{")
     followed = []
@@ -2435,6 +2443,116 @@ def test_a_handoff_whose_tests_ran_nothing_is_not_ready(two, monkeypatch, capsys
     # It cannot come to that: every handoff holds the mandatory files, which run anywhere.
     monkeypatch.undo()
     assert prepush.MANDATORY <= set(prepush.plan_files("HEAD", 1.5, gates=True)["here"])
+
+
+class _Kill(BaseException):
+    """The process ends here: nothing after it runs."""
+
+
+def _ended_at(monkeypatch, step: int, error: type[BaseException], end: Callable[[], object]) -> bool:
+    """*end*, whose file operations go on until the one numbered *step*, which raises *error* before it is
+    done, as every one after it does. Whether it came that far."""
+    count = [0]
+
+    def before(real):
+        def operation(self, *args, **kw):
+            if self.name == "report.json" or self.suffix in (".json", ".tmp"):
+                count[0] += 1
+                if count[0] > step:
+                    raise error(13, "stopped", str(self))
+            return real(self, *args, **kw)
+        return operation
+
+    with monkeypatch.context() as watched:
+        for name in ("write_text", "replace", "unlink"):
+            watched.setattr(Path, name, before(getattr(Path, name)))
+        watched.setattr(prepush.time, "sleep", lambda seconds: None)
+        try:
+            end()
+        except _Kill:
+            pass
+    return count[0] > step
+
+
+@pytest.mark.parametrize("error", [_Kill, PermissionError], ids=["killed", "cannot write"])
+@pytest.mark.parametrize("name", ["tests", "quick-tests", "browser", "linux", "quick-ruff"])
+def test_no_moment_of_a_run_leaves_less_than_a_refusal(two, monkeypatch, name, error):
+    """A quick run had no mark until it failed: killed at the rename of that one, or refused the write,
+    it left nothing, and the push went through on a report that had passed."""
+    scope = _SCOPES.get(name.removeprefix("quick-"), ([], []))[0]
+    assert two.cleared(two.b)
+    for passed in (False, True, None):
+        step, stopped = 0, True
+        while stopped:
+            two.stand(two.b)
+            part = _run(name, scope, None)
+            assert not two.cleared(two.b), "before any work"
+            two.stand(two.b)
+            stopped = _ended_at(monkeypatch, step, error, lambda: prepush.finish_check(part, passed=passed))
+            left = list(prepush.LOG_DIR.glob("*.failed.json"))
+            assert (left or not stopped) and two.cleared(two.b) == (not left), (passed, step)
+            assert left or passed is not False
+            two.stand(two.b)
+            for path in left:
+                path.unlink()
+            step += 1
+        assert step > 1  # some step of it was stopped
+
+
+@pytest.mark.parametrize("flags", [(), ("--quick",), ("--only", "browser"), ("--only", "linux", "--whole"), ("--quick", "--only", "browser", "--near")])
+def test_every_kind_of_run_has_its_mark_on_disk_before_any_work(two, monkeypatch, flags):
+    """And where the mark cannot be written, no work starts."""
+    two.stand(two.b)
+    worked = []
+
+    def works(part, *_):
+        worked.append(part.name)
+        marks = prepush.failed_marks(prepush.LOG_DIR, part.name.removeprefix("quick-"), two.git("rev-parse", "HEAD^{tree}"))
+        assert marks, f"{part.name} works without a mark"
+        assert not two.cleared(two.b)
+        two.stand(two.b)
+        part.ok, part.ran_nothing = True, {}
+
+    assert _prepush(monkeypatch, *flags, near=(A,) if flags else (), does=works) == 0
+    assert worked and not list(prepush.LOG_DIR.glob("*.failed.json"))
+    del worked[:]
+    monkeypatch.setattr(prepush, "write_whole", lambda *args: (_ for _ in ()).throw(PermissionError(13, "in use")))
+    assert _prepush(monkeypatch, *flags, near=(A,) if flags else (), does=works) == 1 and not worked
+
+
+def test_a_pass_ends_no_mark_of_a_run_still_under_way(two, monkeypatch, capsys):
+    """That run may fail yet, and be killed before it can say so."""
+    two.stand(two.a)
+    quick = _run("quick-tests", ["tests/test_u.py"], None)
+    capsys.readouterr()
+    assert _prepush(monkeypatch) == 1
+    last = capsys.readouterr().out.strip().splitlines()[-1]
+    assert "NOT READY" in last and f"tests still runs on" in last and f"process {os.getpid()}" in last, last
+    assert not two.cleared(two.a)
+    # It passes: the handoff has nothing to run again.
+    two.stand(two.a)
+    prepush.finish_check(quick, passed=True)
+    assert two.cleared(two.a)
+    # Control: one whose process is gone is ended by what covers it.
+    two.stand(two.a)
+    _killed("quick-tests", ["tests/test_u.py"])
+    assert not two.cleared(two.a)
+    two.stand(two.a)
+    assert _prepush(monkeypatch) == 0 and two.cleared(two.a)
+
+
+def test_a_report_is_dropped_only_by_a_failure_on_its_own_files(two):
+    two.stand(two.a)
+    receipt = prepush.LOG_DIR / "report.json"
+    (two.a / "stray.py").write_text("x = 1\n")
+    _run("quick-tests", [U], False)
+    _run("quick-ruff", [], False)
+    (two.a / "stray.py").unlink()
+    assert receipt.is_file() and two.cleared(two.a)
+    # Control: on its own files.
+    two.stand(two.a)
+    _run("quick-ruff", [], False)
+    assert not receipt.exists() and not two.cleared(two.a)
 
 
 def test_writing_a_report_ends_no_mark(two):
