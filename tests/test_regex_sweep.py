@@ -63,6 +63,8 @@ import ast
 import contextlib
 import dataclasses
 import functools
+import io
+import itertools
 import json
 import os
 import queue
@@ -71,10 +73,13 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from re import _constants as sre_c
 from re import _parser as sre_parse
+from types import SimpleNamespace
+from typing import IO
 
 import psutil
 import pytest
@@ -667,6 +672,9 @@ def measure(literal: Literal) -> dict | None:
 STARTUP_DELAY_VAR = "KAZMA_TEST_SWEEP_STARTUP_DELAY"
 #: And to have it stand still inside each pattern, as a runner's pause does.
 PATTERN_DELAY_VAR = "KAZMA_TEST_SWEEP_PATTERN_DELAY"
+#: How long a child that is over is waited for to end its output (seconds). One
+#: that takes longer is left to its reader, which closes it at its end.
+READER_END_S = 10.0
 
 
 @functools.cache
@@ -714,6 +722,26 @@ def _spent(proc: subprocess.Popen) -> float:
     return total
 
 
+def _pump(stream: IO[str], lines: queue.Queue[str | None]) -> None:
+    """One child's lines into its own queue, then None. The queue is given,
+    never looked up: a stopped child's late end is not the next one's."""
+    with stream:
+        for raw in stream:
+            lines.put(raw)
+    lines.put(None)
+
+
+def _end(proc: subprocess.Popen, reader: threading.Thread) -> None:
+    """Leave nothing of a child behind: itself, its reader and its pipes. The
+    reader closes the output (closing it here would wait for its read)."""
+    if proc.poll() is None:
+        _stop(proc)
+    reader.join(READER_END_S)
+    for pipe in (proc.stdin, proc.stderr):
+        with contextlib.suppress(OSError):
+            pipe.close()
+
+
 def sweep(packages: tuple[str, ...] = PACKAGES, root: Path = REPO, pattern_timeout: float = PATTERN_TIMEOUT_S,
           overall_timeout: float = 240.0, *, startup_is_a_pattern: bool = False,
           ) -> tuple[list[Literal], dict[int, dict], list[int]]:
@@ -745,55 +773,53 @@ def sweep(packages: tuple[str, ...] = PACKAGES, root: Path = REPO, pattern_timeo
             proc.stdin.write(json.dumps([dataclasses.asdict(lit) for lit in literals]))
             proc.stdin.close()
         lines: queue.Queue[str | None] = queue.Queue()
-
-        def pump(stream=proc.stdout) -> None:
-            for raw in stream:
-                lines.put(raw)
-            lines.put(None)
-
-        threading.Thread(target=pump, daemon=True).start()
+        reader = threading.Thread(target=_pump, args=(proc.stdout, lines), daemon=True)
+        reader.start()
         current = start
         finished = False
         ready = startup_is_a_pattern
         begun = 0.0  # the child's processor time when the pattern began
-        while True:
-            left = max(0.0, deadline - time.monotonic())
-            wait = min(pattern_timeout, left) if ready else left
-            try:
-                raw = lines.get(timeout=wait)
-            except queue.Empty:
-                if (ready and not startup_is_a_pattern and time.monotonic() < deadline
-                        and _spent(proc) - begun < pattern_timeout):
-                    continue  # the runner's pause, not the pattern's work
-                _stop(proc)
-                proc.wait(timeout=10)
-                if not ready:
-                    raise TimeoutError("the sweep's child did not start in time") from None
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(f"the sweep ran out of time on {literals[current].where} "
-                                       f"{literals[current].pattern!r}") from None
-                hung.append(current)
-                start = current + 1
-                break
-            if raw is None:
-                proc.wait(timeout=10)
-                if not finished:
-                    raise RuntimeError(f"the sweep's child ended early at {literals[current].where} "
-                                       f"with exit code {proc.returncode}: {proc.stderr.read()[-2000:]}")
-                start = len(literals)
-                break
-            record = json.loads(raw)
-            if "ready" in record:
-                ready = True
-                begun = _spent(proc)
-            elif "begin" in record:
-                current = record["begin"]
-            elif "done" in record:
-                begun = max(begun, record["spent"])
-                if record["slow"]:
-                    slow[record["done"]] = record["slow"]
-            elif "end" in record:
-                finished = True
+        try:
+            while True:
+                left = max(0.0, deadline - time.monotonic())
+                wait = min(pattern_timeout, left) if ready else left
+                try:
+                    raw = lines.get(timeout=wait)
+                except queue.Empty:
+                    if (ready and not startup_is_a_pattern and time.monotonic() < deadline
+                            and _spent(proc) - begun < pattern_timeout):
+                        continue  # the runner's pause, not the pattern's work
+                    _stop(proc)
+                    proc.wait(timeout=10)
+                    if not ready:
+                        raise TimeoutError("the sweep's child did not start in time") from None
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"the sweep ran out of time on {literals[current].where} "
+                                           f"{literals[current].pattern!r}") from None
+                    hung.append(current)
+                    start = current + 1
+                    break
+                if raw is None:
+                    proc.wait(timeout=10)
+                    if not finished:
+                        raise RuntimeError(f"the sweep's child ended early at {literals[current].where} "
+                                           f"with exit code {proc.returncode}: {proc.stderr.read()[-2000:]}")
+                    start = len(literals)
+                    break
+                record = json.loads(raw)
+                if "ready" in record:
+                    ready = True
+                    begun = _spent(proc)
+                elif "begin" in record:
+                    current = record["begin"]
+                elif "done" in record:
+                    begun = max(begun, record["spent"])
+                    if record["slow"]:
+                        slow[record["done"]] = record["slow"]
+                elif "end" in record:
+                    finished = True
+        finally:
+            _end(proc, reader)
     return literals, slow, hung
 
 
@@ -1079,3 +1105,107 @@ def test_control_a_pattern_that_never_finishes_is_named(tmp_path: Path):
     assert [lit.pattern for lit in literals] == ["^(a|aa)+$", "b+"]  # the one after it still ran
     problems = _report(literals, slow, hung)
     assert len(problems) == 1 and "did not finish" in problems[0] and "planted.py:2" in problems[0]
+
+
+class _StandInChild:
+    """A child of :func:`sweep` with no process. The first one hangs in its
+    pattern, and its output ends when *ends* is set; the next one answers."""
+
+    returncode = None
+
+    def __init__(self, first: _StandInChild | None) -> None:
+        self.first, self.ends = first, threading.Event()
+        self.stdin, self.stdout, self.stderr = io.StringIO(), _StandInOutput(self), io.StringIO()
+        self.reader: threading.Thread | None = None
+        #: What it has spent: more at each look, or nothing at all.
+        self.spent = itertools.repeat(0) if first else itertools.count()
+
+    def lines(self) -> Iterator[str]:
+        self.reader = threading.current_thread()
+        yield '{"ready": 2}\n'
+        if self.first is None:
+            yield '{"begin": 0}\n'
+            assert self.ends.wait(60)
+            return
+        # It says nothing before the first one's reader has put its end.
+        self.first.ends.set()
+        self.first.reader.join(60)
+        yield from ('{"begin": 1}\n', '{"done": 1, "slow": null, "spent": 0}\n', '{"end": 2}\n')
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.returncode = 0
+        return 0
+
+
+class _StandInOutput(io.StringIO):
+    def __init__(self, child: _StandInChild) -> None:
+        super().__init__()
+        self.child = child
+
+    def __iter__(self) -> Iterator[str]:
+        return self.child.lines()
+
+
+def _sweep_stand_ins(tmp_path: Path, monkeypatch, *, late: bool) -> tuple[list[int], list[_StandInChild], bool]:
+    """The real :func:`sweep` over two patterns, the first one hung: the hung
+    ones, the children, and whether the first child was all over when the
+    second started. *late*: the first child's output ends only once the second
+    one runs, as on a slow machine; else as it is stopped."""
+    _plant_linear(tmp_path)
+    children: list[_StandInChild] = []
+    over_at_the_second: list[bool] = []
+
+    def start(*args, **kwargs) -> _StandInChild:
+        if children:
+            over_at_the_second.append(not children[0].reader.is_alive() and _all_closed(children[0]))
+        children.append(_StandInChild(children[0] if children else None))
+        return children[-1]
+
+    here = sys.modules[__name__]
+    monkeypatch.setattr(here, "subprocess", SimpleNamespace(Popen=start, PIPE=subprocess.PIPE))
+    monkeypatch.setattr(here, "_stop", lambda proc: None if late else proc.ends.set())
+    monkeypatch.setattr(here, "_spent", lambda proc: next(proc.spent))
+    if late:
+        monkeypatch.setattr(here, "READER_END_S", 0.0)  # its output will not end: do not wait for it
+    _literals, slow, hung = sweep(("kazma-planted/kazma_planted",), tmp_path, pattern_timeout=0.01)
+    assert len(children) == 2 and not slow
+    return hung, children, over_at_the_second[0]
+
+
+def _all_closed(child: _StandInChild) -> bool:
+    return child.stdin.closed and child.stdout.closed and child.stderr.closed
+
+
+def test_a_stopped_child_s_late_end_is_not_the_next_one_s(tmp_path: Path, monkeypatch):
+    """The first child's reader met its end once the second child ran, and put
+    it in the second one's queue: "the sweep's child ended early ... with exit
+    code 0", of a child that had just begun (23 December 2026)."""
+    hung, children, _over = _sweep_stand_ins(tmp_path, monkeypatch, late=True)
+    assert hung == [0]
+    assert all(_all_closed(child) for child in children)  # the late one by its own reader
+
+
+def test_a_stopped_child_is_all_over_before_the_next_one_starts(tmp_path: Path, monkeypatch):
+    """Its reader ended and its pipes closed: a sweep with many hung patterns
+    does not gather them."""
+    hung, children, over = _sweep_stand_ins(tmp_path, monkeypatch, late=False)
+    assert hung == [0] and over
+    assert all(_all_closed(child) for child in children)
+
+
+def test_control_readers_that_look_up_the_queue_mix_two_children(tmp_path: Path, monkeypatch):
+    """The reading before: every reader put its lines in the newest queue."""
+    queues: list[queue.Queue[str | None]] = []
+
+    def newest(stream: IO[str], lines: queue.Queue[str | None]) -> None:
+        queues.append(lines)
+        for raw in stream:
+            queues[-1].put(raw)
+        queues[-1].put(None)
+
+    monkeypatch.setattr(sys.modules[__name__], "_pump", newest)
+    with pytest.raises(RuntimeError, match="ended early at .* with exit code 0"):
+        _sweep_stand_ins(tmp_path, monkeypatch, late=True)
