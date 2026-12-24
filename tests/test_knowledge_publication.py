@@ -417,19 +417,19 @@ def _fill(store: KnowledgeStore, n: int) -> None:
     conn.execute("COMMIT")
 
 
-def _steps(conn: sqlite3.Connection, action) -> int:
+def _steps(conn: sqlite3.Connection, action, *, every: int = 100) -> int:
     counter = {"n": 0}
 
     def tick() -> int:
         counter["n"] += 1
         return 0
 
-    conn.set_progress_handler(tick, 100)
+    conn.set_progress_handler(tick, every)
     try:
         action()
     finally:
         conn.set_progress_handler(None, 0)
-    return counter["n"] * 100
+    return counter["n"] * every
 
 
 @pytest.mark.parametrize("big", [10_000, 100_000])
@@ -484,43 +484,92 @@ def test_a_library_is_deleted_in_bounded_batches(tmp_path):
         store.close()
 
 
-def _search_between_two_pages(tmp_path, *, holding: bool) -> bool:
-    """Whether a search asked half way through an ingest is answered there:
-    the ingest goes on only when it was, or when it has waited in vain."""
+def _bulk(store: KnowledgeStore, i: int) -> None:
+    url = f"https://bulk.test/{i}"
+    store.publish_page("bulk", url, _page("bulk", url, [f"bulk page {i} part {j}" for j in range(5)]))
+
+
+@pytest.fixture
+def searched(tmp_path):
+    """A small library to search and an empty one to fill."""
     store = _store(tmp_path)
-    try:
-        store.create_library("docs", "Docs")
-        store.create_library("bulk", "Bulk")
-        store.publish_page("docs", "https://docs.test/a", _page("docs", "https://docs.test/a", ["webhook retry"]))
-        half, answered, met = threading.Event(), threading.Event(), []
+    store.create_library("docs", "Docs")
+    store.create_library("bulk", "Bulk")
+    store.publish_page("docs", "https://docs.test/a", _page("docs", "https://docs.test/a", ["webhook retry"]))
+    yield store
+    store.close()
 
-        def ingest() -> None:
-            for i in range(40):
-                url = f"https://bulk.test/{i}"
-                store.publish_page("bulk", url, _page("bulk", url, [f"bulk page {i} part {j}" for j in range(5)]))
-                if i == 20:
-                    with store._lock if holding else contextlib.nullcontext():
-                        half.set()
-                        met.append(answered.wait(0.5 if holding else 60))
 
-        writer = threading.Thread(target=ingest)
-        writer.start()
-        assert half.wait(60)
+def _answered_between_pages(store: KnowledgeStore, pages: int, *, holding: bool = False) -> list[bool]:
+    """For each page of an ingest, whether a search asked right after it was
+    answered before the next: the ingest goes on when it was, or in vain."""
+    asked, answered, met = threading.Semaphore(0), threading.Semaphore(0), []
+
+    def ingest() -> None:
+        for i in range(pages):
+            _bulk(store, i)
+            with store._lock if holding else contextlib.nullcontext():
+                asked.release()
+                met.append(answered.acquire(timeout=0.5 if holding else 60))
+
+    writer = threading.Thread(target=ingest)
+    writer.start()
+    for _ in range(pages):
+        assert asked.acquire(timeout=60)
         assert store.fts_search("webhook", "docs")
-        answered.set()
-        writer.join()
-        assert store.count_chunks("bulk") == 200
-        return met[0]
-    finally:
-        store.close()
+        answered.release()
+    writer.join()
+    return met
 
 
-def test_a_search_never_waits_for_a_large_ingest_to_end(tmp_path):
-    assert _search_between_two_pages(tmp_path, holding=False)
+def test_a_search_waits_for_one_page_of_a_large_ingest_at_most(searched, monkeypatch):
+    """The old bound (95 of 100 searches under 1 s beside 300 pages) guarded
+    this: nothing is held from one page to the next, so a search never waits
+    for more than the page being written, and it never sleeps."""
+    slept: list[float] = []
+    monkeypatch.setattr(time, "sleep", slept.append)
+    assert _answered_between_pages(searched, 300) == [True] * 300
+    assert slept == []
 
 
-def test_control_an_ingest_that_holds_the_store_keeps_a_search_waiting(tmp_path):
-    assert not _search_between_two_pages(tmp_path, holding=True)
+def test_control_an_ingest_that_holds_the_store_keeps_a_search_waiting(searched):
+    assert _answered_between_pages(searched, 1, holding=True) == [False]
+
+
+def test_a_search_does_no_more_work_as_a_large_ingest_goes_on(searched):
+    """The rest of the old bound, counted in SQLite's own steps. They go up and
+    down with the pieces the keyword index is in, so the most of each half of
+    the ingest is compared: twice the pages would be twice the steps."""
+    conn = searched._get_conn()
+    search, scan = [], []
+    for i in range(300):
+        _bulk(searched, i)
+        search.append(_steps(conn, lambda: searched.fts_search("webhook", "docs"), every=1))
+        scan.append(_steps(conn, lambda: conn.execute(
+            "SELECT count(*) FROM knowledge_chunks WHERE content LIKE '%webhook%'").fetchall(), every=10))
+    assert min(search) > 0 and max(search[150:]) <= 1.25 * max(search[:150]), (max(search[:150]), max(search[150:]))
+    assert max(scan[150:]) > 1.9 * max(scan[:150])  # control: a search that reads every chunk
+
+
+def test_every_search_finds_its_page_while_a_large_ingest_runs(searched):
+    """Both threads run free, as they do in a crawl. How long a search takes
+    then, in seconds, is a benchmark's to say and no unit test's: the store's
+    lock promises no turn, and a busy runner would decide it."""
+    done = threading.Event()
+
+    def ingest() -> None:
+        try:
+            for i in range(300):
+                _bulk(searched, i)
+        finally:
+            done.set()
+
+    writer = threading.Thread(target=ingest)
+    writer.start()
+    while not done.is_set():
+        assert searched.fts_search("webhook", "docs")
+    writer.join()
+    assert searched.count_chunks("bulk") == 1_500
 
 
 # ── KB-E13: a reopened connection keeps every pragma; close holds the lock ──
