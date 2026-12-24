@@ -70,7 +70,9 @@ import json
 import multiprocessing
 import os
 import shutil
+import socket
 import sqlite3
+import struct
 import tempfile
 import threading
 import time
@@ -1832,6 +1834,34 @@ def test_control_a_recording_that_met_a_growing_pool_plans_faults_that_never_fir
         _report(rows, lambda *_a: None)
 
 
+def test_a_cell_whose_fault_never_came_says_what_stopped_it(tmp_path):
+    """2026-12-24: ``restore_empty-data`` answered "never fired" and the
+    error's type. What it said was kept nowhere, so its cause had to be found
+    again. Control: a fault that came is its own reason."""
+    step = ("file", "os.stat", "toy")
+
+    class Stopped(points.Operation):
+        def case(self, folder: Path) -> Any:
+            return folder
+
+        def run(self, case: Any) -> Any:
+            for fault in points._PLAN[-1].faults if came else ():
+                fault.fired, fault.delivered = "came", True
+            raise RuntimeError("no port was free")
+
+        def after_failure(self, case: Any, outcome: Any, error: BaseException | None) -> list[str]:
+            return []
+
+        def after_retry(self, case: Any) -> list[str]:
+            return []
+
+    said = []
+    for came in (False, True):
+        fault = points.Fault("run", step, 1, "permission")
+        said.append(points._cell(Stopped(), tmp_path, str(tmp_path), 1, [fault])[2])
+    assert said == ["RuntimeError: no port was free", "RuntimeError"]
+
+
 # ── negative controls of each check (recheck 9, R9-Q1; Astra's test_gate.py) ─
 
 
@@ -2157,6 +2187,54 @@ def handle_closed(folder: Path) -> int:
     fd = os.open(folder / "gone", os.O_CREAT | os.O_WRONLY)
     os.close(fd)
     return fd
+
+
+def _how_a_connection_ends(use: Callable[[str], None]) -> str:
+    """What a Postgres server sees when *use* (given its DSN) has closed its
+    connection: ``closed``, and the client's port then waits two minutes, or
+    ``reset``, and it is free. The server is a socket that signs anyone in."""
+    ended: list[str] = []
+
+    def serve(listener: socket.socket) -> None:
+        conn, _peer = listener.accept()
+        with conn:
+            conn.settimeout(30)
+            conn.recv(struct.unpack("!i", conn.recv(4))[0] - 4)
+            conn.sendall(b"R" + struct.pack("!ii", 8, 0) + b"Z" + struct.pack("!i", 5) + b"I")
+            try:
+                while conn.recv(1024):
+                    pass
+                ended.append("closed")
+            except ConnectionResetError:
+                ended.append("reset")
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(30)
+        server = threading.Thread(target=serve, args=(listener,))
+        server.start()
+        use(f"postgresql://u@127.0.0.1:{listener.getsockname()[1]}/d?sslmode=disable&gssencmode=disable")
+        server.join()
+    return ended[0]
+
+
+def test_a_closed_connection_holds_no_port(monkeypatch):
+    """Windows keeps the port of a connection closed the plain way for two
+    minutes, and has 16,000. With 5,000 of the matrix's waiting, a cell's
+    sign-in was now and then refused by the machine itself, and a faster
+    machine leaves more (2026-12-24). Every connection made under the
+    harness, by the product or by the matrix, gives its port back at once.
+    Control: one made outside it does not."""
+    psycopg = pytest.importorskip("psycopg")
+
+    def by_module(dsn: str) -> None:
+        psycopg.connect(dsn).close()
+
+    def by_class(dsn: str) -> None:  # as the pool does
+        psycopg.Connection.connect(dsn).close()
+
+    assert [_how_a_connection_ends(use) for use in (by_module, by_class)] == ["closed", "closed"]
+    with points.installed(monkeypatch, admin_dsn="postgresql://unused"):
+        assert [_how_a_connection_ends(use) for use in (by_module, by_class)] == ["reset", "reset"]
 
 
 def test_the_harness_fails_seven_occurrences_with_the_middle_ones():
