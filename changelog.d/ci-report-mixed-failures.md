@@ -2,6 +2,6 @@
 
 **Developer** · `python scripts/ci_delivery.py review NUMBER` no longer lets one lost runner excuse another job's failure.
 
-A rerun is advised only when each job that did not succeed is GitHub's own fault, a summary of such a job, or a matrix job stopped because of one with no failed step of its own. A job cancelled for any other reason, one that never started and an ending the report does not know all mean "repair".
+A rerun is advised only when each job that did not succeed is GitHub's own fault, a summary that failed only because of such a job, or a matrix job stopped because of one with no failed step of its own. A job cancelled for any other reason, one that never started and an ending the report does not know all mean "repair".
 
 The new `unexplained` list names the jobs that need a look. A run that could not start now counts as a failed commit.

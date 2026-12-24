@@ -487,6 +487,31 @@ def test_a_summary_is_explained_only_by_a_job_it_reads(monkeypatch, capsys):
     assert advice(monkeypatch, capsys, ("Tests", "failure", LOST))["action"] == RERUN
 
 
+GATE = "Every shard passed, or the plan needs none (GATE)"
+
+
+@pytest.mark.parametrize("end,step,passed_on", [
+    ("failure", (GATE, "failure"), True), ("failure", None, True),
+    ("failure", ("Set up job", "failure"), False), ("failure", (GATE, "timed_out"), False),
+    ("startup_failure", None, False), ("new word", None, False), ("timed_out", None, False),
+    ("action_required", None, False), ("neutral", None, False),
+    ("cancelled", None, False), ("cancelled", (GATE, "failure"), False)])
+def test_a_summary_that_ended_in_a_way_of_its_own_is_not_explained_by_what_it_reads(end, step, passed_on):
+    lost = {"name": "Tests, shard 4", "conclusion": "failure", "steps": []}
+    summary = {"name": "Tests", "conclusion": end, "steps": [{"name": "Set up job", "conclusion": "success"}]
+               + ([{"name": step[0], "conclusion": step[1]}] if step else [])}
+    outside, unexplained = delivery.explain([lost, summary], lambda job: [LOST] if job is lost else [STOPPED])
+    assert list(outside) == ["Tests, shard 4"]
+    assert unexplained == ([] if passed_on else ["Tests"])
+
+
+def test_each_summary_fails_for_others_in_one_step_and_that_step_is_known():
+    graph = jobs()
+    for key in ("plan", *SUMMARIES):
+        said = [step["name"] for step in graph[key]["steps"] if delivery.PASSES_ON.search(step.get("name") or "")]
+        assert len(said) == 1, key
+
+
 def test_a_run_that_ended_in_a_way_not_known_here_is_a_failed_commit():
     def run(sha, conclusion):
         return {"head_sha": sha, "conclusion": conclusion, "run_attempt": 1}

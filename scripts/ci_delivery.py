@@ -101,6 +101,9 @@ DERIVED = {
     "Tests (Postgres backend)": ("Select affected tests", "Postgres, "),
 }
 
+#: The step of each of them that fails because a job it reads did.
+PASSES_ON = re.compile(r"\(GATE\)$|^Require the sub-minute checks$")
+
 RED = ("failure", "timed_out")
 
 #: The ends that say nothing against the change by themselves.
@@ -140,6 +143,16 @@ def infrastructure(job: dict, messages: list[str]) -> str:
 _STOPPED = re.compile(r'was canceled because "[^"\n]{1,200}" failed')
 
 
+def passed_on(job: dict, unsuccessful: list[str]) -> bool:
+    """Whether *job* is a summary that ended as one does when a job it reads
+    did not succeed: ``failure``, in that step and no other. Any other end
+    is its own."""
+    own = [step for step in job.get("steps") or [] if broke(step["conclusion"])]
+    return (job["conclusion"] == "failure"
+            and any(name.startswith(DERIVED.get(job["name"], ())) for name in unsuccessful)
+            and all(step["conclusion"] == "failure" and PASSES_ON.search(step["name"]) for step in own))
+
+
 def explain(jobs: list[dict], messages: Callable[[dict], list[str]]) -> tuple[dict[str, str], list[str]]:
     """Of the jobs that did not succeed: those GitHub's own fault ended, with
     why, and those nothing here explains. One rerun is right only when the
@@ -151,12 +164,12 @@ def explain(jobs: list[dict], messages: Callable[[dict], list[str]]) -> tuple[di
     outside, unexplained = {}, []
     for job in unsuccessful:
         name = job["name"]
-        if any(other.startswith(DERIVED.get(name, ())) for other in names):
+        if passed_on(job, names):
             continue
         said = messages(job)
         if job["conclusion"] in RED and (why := infrastructure(job, said)):
             outside[name] = why
-        elif not (job["conclusion"] == "cancelled" and name.partition(",")[0] in matrices
+        elif not (job["conclusion"] == "cancelled" and "," in name and name.partition(",")[0] in matrices
                   and any(_STOPPED.search(message) for message in said)
                   and not any(broke(step["conclusion"]) for step in job.get("steps") or [])):
             unexplained.append(name)
