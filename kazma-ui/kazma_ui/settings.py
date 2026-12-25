@@ -1666,7 +1666,7 @@ class SettingsRouterBuilder:
         @router.get("/api/settings/voice")
         def api_get_voice_settings() -> dict[str, Any]:
             """Get voice subsystem settings."""
-            from kazma_core.voice.stt_keys import key_setting, saved_key
+            from kazma_core.voice.stt_keys import saved_key
 
             def _get_val(key: str, default: str) -> str:
                 v = config_store.get(key)
@@ -1706,7 +1706,7 @@ class SettingsRouterBuilder:
                 # Secrets go out MASKED, never in clear. The page shows
                 # whether one is set; the value stays in the vault.
                 # Each service has its own: the box shows the chosen one's.
-                "stt_api_key": _mask(key_setting(stt_provider)) if saved_key(stt_provider, config_store) else "",
+                "stt_api_key": "********" if saved_key(stt_provider, config_store) else "",
                 "livekit_url": _get_val("voice.livekit.url", ""),
                 "livekit_api_key": _mask("voice.livekit.api_key"),
                 "livekit_api_secret": _mask("voice.livekit.api_secret"),

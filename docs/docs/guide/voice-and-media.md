@@ -20,7 +20,7 @@ the Web UI. This page covers how to enable and use voice and media.
 | Surface | What it is |
 |---|---|
 | **Settings → Providers** | Who holds the API key (OpenAI, Groq, Cohere, …). Provider **Test** sends `/chat/completions` — it will refuse Whisper on purpose. |
-| **Settings → Voice** | How Kazma hears and speaks: STT provider *name*, Whisper model, language, TTS voice. Keys are read from the matching provider card. |
+| **Settings → Voice** | How Kazma hears and speaks: STT provider *name*, Whisper model, language, TTS voice. A speech key typed here is used first, else the one of the matching provider card. |
 
 Whisper is not a chat model. It is hidden from chat pickers and from Discover
 as a tickable chat model. Do not set it as the active chat model.
@@ -133,8 +133,8 @@ gateway:
 | **Auto voice-note replies** (`tts_reply`) | Telegram/Discord/Slack: speak the reply after a voice inbound. Off = text-only replies; STT still works |
 | **STT language** (`stt_language`) | `auto` lets the provider detect. `ar` selects Cohere's Arabic STT path when Cohere is the STT provider |
 | **Voice** (`tts_voice`) | `default` or `auto`: each reply is read by a voice of its own language, on every platform. A named voice reads everything |
-| **STT / TTS provider** | Name only. The key is the same card as Settings → Providers |
-| **STT API key** | A key for speech alone, kept for the STT provider chosen when you type it and not sent to another. The NVIDIA key is kept for the address typed beside it: after another address, type it again. With none here, the key of Settings → Providers is used |
+| **STT / TTS provider** | Name only. Its key is the row below, else the environment's, else the same card as Settings → Providers |
+| **STT API key** | A key for speech alone, kept for the STT provider chosen when you type it and not sent to another. The NVIDIA key is for the address typed beside it: after you change that, type the key again |
 
 The same keys are read live by all adapters (`voice_helpers.py`), so changing
 a setting in the UI affects Telegram, Discord, Slack, and Web at once.

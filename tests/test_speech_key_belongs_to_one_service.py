@@ -7,6 +7,7 @@ here is a stand-in: nothing leaves this computer.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 from typing import Any
@@ -15,8 +16,11 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from kazma_core.config_store import get_config_store
+from kazma_core.config_store import ConfigStore, ConfigStoreUnavailableError, get_config_store
+from kazma_core.safety.protected_config import is_protected_config_key
+from kazma_core.security.vault import reset_posture_cache
 from kazma_core.settings_restore import backup_text, restore
+from kazma_core.tenant_context import tenant_scope
 from kazma_core.voice import stt, stt_keys
 from kazma_ui.settings import create_settings_router
 
@@ -92,42 +96,84 @@ async def test_a_new_key_belongs_to_the_service_chosen_with_it(services, form) -
     assert _asked(services) == [(WRITERS["groq"][0], f"Bearer {LATER}"), *[(WRITERS["openai"][0], f"Bearer {TYPED}")] * 2]
 
 
-@pytest.mark.parametrize("before", ["Groq", ""], ids=["chosen", "never chosen, so OpenAI"])
-async def test_the_one_key_of_an_older_kazma_goes_to_its_service_at_the_next_start(services, form, vault, before) -> None:  # noqa: F811
-    was = before.lower() or "openai"
-    store = get_config_store()
-    services.choose(**({"stt_provider": before} if before else {}))
+def _whose(store: Any = None) -> list[str]:
+    return [service for service in WRITERS if stt_keys.saved_key(service, store)]
+
+
+def _older(store: Any, **voice: Any) -> None:
+    """What an older Kazma left: one key, saved in a person's request."""
+    with tenant_scope("default"):
+        for name, value in {"enabled": True, "stt_base_url": ADDRESS, "stt_api_key": TYPED, **voice}.items():
+            store.set(f"voice.{name}", value, "voice")
+
+
+@pytest.mark.parametrize("production", ["", "1"], ids=["one computer", "Docker"])
+@pytest.mark.parametrize("before", ["Groq", "nvidia", ""], ids=["chosen", "nvidia", "never chosen, so OpenAI"])
+async def test_the_one_key_of_an_older_kazma_stays_with_its_service(services, form, vault, monkeypatch, before, production) -> None:  # noqa: F811
+    monkeypatch.setenv("KAZMA_PRODUCTION", production)
+    reset_posture_cache()
+    was, store = before.lower() or "openai", get_config_store()
     services.answers.update({address: _heard(ARABIC) for address, _variable in WRITERS.values()})
-    store.set(stt_keys.OLD_KEY, TYPED, "voice")
+    _older(store, **({"stt_provider": before} if before else {}))
     store.reconcile_from_yaml()
-    store.set("voice.stt_provider", "cohere", "voice")  # any page, tool or restore that writes only this
+    with tenant_scope("default"):
+        await voice_helpers.transcribe_audio(AUDIO)
+        store.set("voice.stt_provider", "cohere", "voice")  # any page, tool or restore that writes only this
     store.reconcile_from_yaml()
-    await voice_helpers.transcribe_audio(AUDIO)
-    assert form() == "" and form(was) == SHOWN
-    await voice_helpers.transcribe_audio(AUDIO)
-    assert _asked(services) == [(WRITERS["cohere"][0], "Bearer demo-key-of-cohere"), (WRITERS[was][0], f"Bearer {TYPED}")]
-    assert store.snapshot("voice").stored(stt_keys.OLD_KEY) is None
+    with tenant_scope("default"):
+        await voice_helpers.transcribe_audio(AUDIO)
+        assert _whose() == [was]
+        assert form() == "" and form(was) == SHOWN
+        assert form(was, "", "http://other.example/v1") == ("" if was == "nvidia" else SHOWN), "its key is for the first address"
+        assert form(was, LATER) == SHOWN
+        await voice_helpers.transcribe_audio(AUDIO)
+    assert _asked(services) == [(WRITERS[was][0], f"Bearer {TYPED}"), (WRITERS["cohere"][0], "Bearer demo-key-of-cohere"),
+                                (WRITERS[was][0], f"Bearer {LATER}")]
 
 
-async def test_an_old_key_is_not_given_to_a_guess_or_over_a_newer_one(services, form, caplog) -> None:  # noqa: F811
+@pytest.mark.parametrize("production", ["", "1"], ids=["readable", "not readable here"])
+def test_the_page_writes_down_whose_the_old_key_is_before_another_is_chosen(form, vault, monkeypatch, production) -> None:  # noqa: F811
+    """The start could not, or an older backup was restored since."""
+    monkeypatch.setenv("KAZMA_PRODUCTION", production)
+    reset_posture_cache()
+    _older(get_config_store(), stt_provider="groq")
+    form("cohere")
+    with tenant_scope("default"):
+        assert _whose() == ["groq"]
+
+
+def test_an_old_key_beside_a_service_without_keys_is_given_to_nobody(form, caplog) -> None:
     store = get_config_store()
-    services.choose(stt_provider="faster-whisper")
-    store.set(stt_keys.OLD_KEY, TYPED, "voice")
+    _older(store, stt_provider="faster-whisper")
     store.reconcile_from_yaml()
-    assert [stt.saved_key(service) for service in WRITERS] == [None] * 4 and store.get(stt_keys.OLD_KEY) == TYPED
-    assert "type it again" in caplog.text.lower() and TYPED not in caplog.text
-    assert form("openai", LATER) == SHOWN and store.snapshot("voice").stored(stt_keys.OLD_KEY) is None
-    store.set(stt_keys.OLD_KEY, TYPED, "voice")
     store.reconcile_from_yaml()
-    assert stt.saved_key("openai") == LATER
+    assert [form(service) for service in WRITERS] == [""] * 4
+    assert caplog.text.lower().count("type it again") == 1 and TYPED not in caplog.text
 
 
-def test_a_key_in_kazma_yaml_belongs_to_the_service_named_there() -> None:
-    from kazma_core.config_store import shipped_settings
+def test_a_start_goes_on_when_whose_the_key_is_cannot_be_written(form, monkeypatch, caplog) -> None:
+    caplog.set_level(logging.INFO)
+    store = get_config_store()
+    store.reconcile_from_yaml()
+    _older(store, stt_provider="groq")
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "batch_set", lambda rows: (_ for _ in ()).throw(ConfigStoreUnavailableError()))
+        store.reconcile_from_yaml()
+    assert "next start tries again" in caplog.text and form() == SHOWN
+    store.reconcile_from_yaml()
+    assert "belongs to groq alone" in caplog.text and TYPED not in caplog.text
+    assert is_protected_config_key(stt_keys.OLD_KEY_FOR), "a tool could give the key to another company"
 
-    written = {"voice": {"stt_provider": "groq", "stt_api_key": TYPED, "tts_reply": True}}
-    assert sorted(shipped_settings(written)) == [("voice.stt.groq.api_key", TYPED, "voice"),
-                                                 ("voice.stt_provider", "groq", "voice"), ("voice.tts_reply", True, "voice")]
+
+def test_a_key_in_kazma_yaml_belongs_to_the_service_chosen_at_the_first_start(tmp_path) -> None:
+    written = tmp_path / "kazma.yaml"
+    written.write_text(f"voice:\n  stt_provider: openai\n  stt_api_key: {TYPED}\n", encoding="utf-8")
+    store = ConfigStore(str(tmp_path / "s.db"), str(written))
+    store.set("voice.stt_provider", "groq", "voice")
+    for chosen in ("groq", "cohere"):
+        store.reconcile_from_yaml()
+        assert _whose(store) == ["groq"], chosen
+        store.set("voice.stt_provider", "cohere", "voice")
 
 
 async def test_a_restored_backup_brings_each_key_back_to_its_service(services, form, vault) -> None:  # noqa: F811
@@ -146,12 +192,16 @@ async def test_the_nvidia_key_goes_to_the_address_it_was_typed_for(services, for
     """The one service whose address is typed: another address is another company's server."""
     other = "http://other.example/v1"
     services.answers.update({WRITERS["nvidia"][0]: _heard(ARABIC), other + "/audio/transcriptions": _heard(ARABIC)})
-    assert form("nvidia", TYPED) == SHOWN
+    assert form("nvidia", TYPED) == SHOWN and get_config_store().get(stt_keys.OLD_KEY_FOR) is None
     await voice_helpers.transcribe_audio(AUDIO)
     assert form("nvidia", SHOWN, other) == ""
     await voice_helpers.transcribe_audio(AUDIO)
     assert form("nvidia", "", ADDRESS + "/") == SHOWN
-    get_config_store().set("voice.stt_base_url", other, "voice")  # any page, tool or restore that writes only this
+    store = get_config_store()
+    kept = backup_text(store)
+    assert form("nvidia", LATER, other) == SHOWN
+    restore(kept, store)  # the first address again, with the key typed for the other one
+    assert store.get("voice.stt_base_url") == ADDRESS + "/" and form() == ""
     await voice_helpers.transcribe_audio(AUDIO)
     keys = [key for _address, key in _asked(services)]
     assert keys == [f"Bearer {TYPED}", "Bearer demo-key-of-nvidia", "Bearer demo-key-of-nvidia"]

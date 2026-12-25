@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 from kazma_core import model_prices
 from kazma_core.config_store import get_config_store
 from kazma_core.spaces import scope
-from kazma_core.voice import stt, stt_keys, tts
+from kazma_core.voice import stt, tts
 from kazma_ui import routes_voice, routes_voice_ws
 
 from kazma_gateway.adapters import voice_helpers
@@ -74,7 +74,6 @@ def services(api, monkeypatch) -> SimpleNamespace:  # noqa: F811 -- the fixture 
     def choose(**settings: Any) -> None:
         for key, value in {"enabled": True, "stt_base_url": "http://speech.example:9000/v1", **settings}.items():
             store.set(f"voice.{key}", value, "voice")
-        stt_keys.move_old_key(store)  # as each start does: the key goes to the service chosen here
 
     return SimpleNamespace(answers=answers, choose=choose, seen=api["seen"])
 

@@ -9,7 +9,7 @@ Env / ConfigStore keys (shared with Settings UI)::
 
     voice.enabled
     voice.tts_reply          # auto voice-note replies on platforms (after STT turns)
-    voice.stt_provider / voice.stt_language / voice.stt_api_key / voice.stt_model
+    voice.stt_provider / voice.stt_language / voice.stt_model  (keys: voice.stt_keys)
     voice.tts_provider / voice.tts_voice / voice.tts_output_format
 
 **A person's switch (Spaces S2-11).** Once Spaces is enforced a voice note

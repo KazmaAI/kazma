@@ -1222,8 +1222,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Speech-to-Text (STT)",
     },
     "voice.stt_base_help": {
-        "ar": "جذر OpenAI-compatible لـ Speech NIM (يجب أن يوفّر /v1/audio/transcriptions). لا تستخدم عنوان LLM. إذا غيّرت العنوان فاكتب المفتاح من جديد.",
-        "en": "OpenAI-compatible root of your Speech NIM (must expose /v1/audio/transcriptions). Do not use the LLM integrate.api.nvidia.com URL. After you change the address, type the key again.",
+        "ar": "جذر OpenAI-compatible لـ Speech NIM (يجب أن يوفّر /v1/audio/transcriptions). لا تستخدم عنوان LLM. إذا غيّرت العنوان فاكتب مفتاح NVIDIA من جديد.",
+        "en": "OpenAI-compatible root of your Speech NIM (must expose /v1/audio/transcriptions). Do not use the LLM integrate.api.nvidia.com URL. After you change the address, type the NVIDIA key again.",
     },
     "voice.stt_base_url": {
         "ar": "عنوان ASR الأساسي (Speech NIM)",
