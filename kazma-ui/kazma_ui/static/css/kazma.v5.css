@@ -146,8 +146,16 @@ html[data-theme="light"] { color-scheme: only light; }
   background: var(--bg-deep);
   border-radius: 6px;
 }
-/* Every space is drawn: a line moved out of an "if" is another program. */
-.hitl-diff > div { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Every space is drawn: a line moved out of an "if" is another program. A row that goes on is set in, so that
+   a line's own spaces cannot draw a second "+" line, and code reads from the left on an Arabic page too. */
+.hitl-diff > div {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  direction: ltr;
+  text-align: start;
+  padding-inline-start: 4ch;
+  text-indent: -4ch;
+}
 .hitl-diff-file {
   color: var(--text-primary);
   font-weight: 600;

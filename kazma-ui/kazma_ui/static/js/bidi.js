@@ -423,20 +423,24 @@
   // Every line both cards draw of a patch call: whole, however long, and nothing it holds left out,
   // for what a person approves is what they read (2026-12-25). A patch of one U+0085 hid the text the
   // tool replaced instead (2026-12-26). Beside a patch the tool reads no other text, so it is only named.
+  // A carriage return that ends a value stands before the card's own line end, where markHidden takes the
+  // two for one Windows line end: it is written twice there, and so marked once.
   function patchLines(args, patches) {
     var out = patches[0] === args ? [] : patchRest(args);
+    var ended = function (text) { return text.slice(-1) === '\r' ? text + '\r' : text; };
     patches.forEach(function (item, i) {
       var call = item && typeof item === 'object' ? item : { patch: item };
       var patch = strip(patchValue(call.patch));
       var texts = [patchValue(call.old_string), patchValue(call.new_string)];
-      out.push('\n' + (i + 1) + '. ' + (patchValue(call.path) || patchValue(args.path) || '?'));
+      out.push(ended('\n' + (i + 1) + '. ' + (patchValue(call.path) || patchValue(args.path) || '?')));
       out = out.concat(patchRest(call));
       texts.forEach(function (text, n) {
-        if (!patch) out = out.concat(text.split('\n').map(function (ln) { return (n ? '+ ' : '- ') + ln; }));
+        if (!patch) out = out.concat(ended(text).split('\n').map(function (ln) { return (n ? '+ ' : '- ') + ln; }));
         else if (text) out.push(PATCH_FIELDS[2 + n] + ': ' + JSON.stringify(text));
       });
       if (patch) out = out.concat(patch.split('\n'));
     });
+    out.push(out.pop().replace(/\r$/, ''));  // no line end of the card's follows the last line
     return out;
   }
   function drawsPatch(item) {

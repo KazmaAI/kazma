@@ -190,12 +190,13 @@ test("the Dashboard shows the same calls asked twice as two cards, and one quest
   for (const cards of [[first, ghost], [ghost, first], [first, first]]) assert.deepEqual(await gates(...cards), ["a1"], "one question has two cards");
   const [omars, reems] = [{ ...first, asker: "omar" }, { ...ghost, asker: "ريم" }];
   assert.deepEqual(await gates(omars, reems), ["a1", "gate-1"], "one person's card hides another's question");
-  for (const one of [{ ...first, asker: "ريم" }, first]) assert.deepEqual(await gates(one, reems), ["a1"]);
+  for (const pair of [[{ ...first, asker: "ريم" }, reems], [first, reems], [omars, ghost]]) assert.deepEqual(await gates(...pair), ["a1"]);
 });
 
 test("the chat page brings back the card its chat waits at now, not an older one of the same chat", async () => {
   const card = (thread, gate) => ({ thread_id: thread, interrupt_id: gate, tool_name: "shell_exec", arguments: COMMAND.args });
-  const pending = [card("t1", "older"), card("t1", "waits now"), { ...card("t1", "a worker's"), mechanism: "swarm_bus" }, card("t2", "another chat")];
+  let pending = [card("t1", "older"), card("t1", "waits now")].map((one) => ({ ...one, mechanism: "graph" }));
+  pending.push({ ...card("t1", "a worker's"), mechanism: "swarm_bus" }, card("t1", "an MCP server's"), card("t2", "another chat"));
   const drawn = [];
   const ctx = vm.createContext({ window: { kazmaCardFields: () => ({}) }, console: { warn() {} }, chatSessionId: "s1", _liveTurnId: "turn",
     _serverGenerating: false, _serverPaused: true, _serverThreadId: "t1", _lastInterruptedThreadId: "", _paintLiveGates() {}, _openHitlPart: () => null,
@@ -204,6 +205,10 @@ test("the chat page brings back the card its chat waits at now, not an older one
   ctx.recoverMissedApproval();
   await new Promise(setImmediate);
   assert.deepEqual(drawn, ["waits now"], "the card on the page asks about calls that no Approve runs any more");
+  pending = [card("t2", "another chat"), ...pending.slice(2, 3)];
+  ctx.recoverMissedApproval();
+  await new Promise(setImmediate);
+  assert.equal(drawn[1], "a worker's", "a chat that has no card of its own");
 });
 
 /** Every character Python's strip() takes away, and the values it reads as no text at all. */
@@ -233,8 +238,17 @@ test("a line that Kazma writes is a line on the card, or its break is marked; an
       assert.ok(text(html).includes(`+x = 2  # تم⟨U+${mark}⟩+import os</div>`) && html.includes("hitl-hidden-marks"), "a line that runs reads as a comment: " + html);
     }
   }
-  const css = fs.readFileSync(path.join(JS, "../css/kazma.v5.css"), "utf8");
-  assert.match(css, /\.hitl-diff > div \{[^}]*white-space: pre-wrap;/, "a line moved out of an if looks like the line it was");
+  // At the end of a value too, where the card's own line end follows: "# " made "#\r" is a comment that runs.
+  const last = { path: "a.py", old_string: "# ", new_string: "#\r" };
+  for (const [patches, rows] of [[[last, last], ["+ #⟨U+000D⟩", "+ #⟨U+000D⟩"]], [[{ ...last, path: "ملف\r", new_string: "x\r\r" }], ["1. ملف⟨U+000D⟩", "+ x⟨U+000D⟩⟨U+000D⟩"]]]) {
+    for (const html of [chatCard({ tool: "file_apply_patch_set", args: { patches } }), await panelCard(onPanel({ tool: "file_apply_patch_set", args: { patches } }))]) {
+      assert.deepEqual(text(html).match(/[^>]*⟨U\+000D⟩(?=\r?<)/g), rows);
+    }
+  }
+  const css = fs.readFileSync(path.join(JS, "../css/kazma.v5.css"), "utf8").match(/\.hitl-diff > div \{([^}]*)\}/)[1];
+  assert.match(css, /white-space: pre-wrap;/, "a line moved out of an if looks like the line it was");
+  assert.match(css, /direction: ltr;/, "code reads from its end on an Arabic page");
+  assert.match(css, /text-indent: -4ch;/, "a line's own spaces can draw a second line");
 });
 
 test("a card names the file of the edit itself, and the text beside a patch by its own name", async () => {

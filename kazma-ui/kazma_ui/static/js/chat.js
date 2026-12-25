@@ -6666,12 +6666,12 @@
         // cross-tenant abuse.
         var candidates = [_lastInterruptedThreadId, _serverThreadId || '', chatSessionId || ''];
         for (var c = 0; c < candidates.length && !hit; c++) {
-          // Oldest first: a chat waits at its last card. A worker's request waits elsewhere.
+          // Oldest first: a chat waits at its last card. A worker's request, or an MCP server's, waits elsewhere.
           for (var i = pending.length - 1; i >= 0; i--) {
             var p = pending[i] || {};
             if (!candidates[c] || String(p.thread_id || '') !== candidates[c]) continue;
             hit = hit || p;
-            if ((p.mechanism || 'graph') === 'graph') { hit = p; break; }
+            if (p.mechanism === 'graph') { hit = p; break; }
           }
         }
         // Single-operator fallback: adopt the only pending entry ONLY when
