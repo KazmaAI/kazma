@@ -19,6 +19,7 @@ saved: the caller saves only after the check answered.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -608,8 +609,9 @@ def failure_sentence(exc: BaseException, *, key: str, address: str) -> str:
     code, sentence = _check_error(exc)
     sentence, words = sentence.removesuffix("."), _provider_words(exc, code)
     if code == "unreachable" and address:
-        parts = urlsplit(address)
-        words = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}{parts.path}"
+        with contextlib.suppress(ValueError):  # one that is no address is not shown
+            parts = urlsplit(address)
+            words = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}{parts.path}"
     elif sentence.endswith("(HTTP 403)"):  # as often the country or the organisation as the key
         sentence = "The provider refused the request (HTTP 403)"
     for form in {key.strip(), quote(key.strip(), safe="")}:

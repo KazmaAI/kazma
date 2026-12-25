@@ -75,6 +75,7 @@
       error: '',
       errorLead: '',
       tested: false,
+      _picked: 0,
 
       async init() {
         this.loadFailed = false;
@@ -141,6 +142,10 @@
 
       choose(where) {
         this.where = where;
+        // Its list holds cloud providers only: never the local server used before.
+        if (where === 'cloud' && !(this.preset(this.provider) || {}).guided) {
+          this.provider = (this.cloudPresets()[0] || {}).id || '';
+        }
         this.resetModel();
         if (where === 'local') this.findLocal();
       },
@@ -149,7 +154,11 @@
         this.resetModel();
       },
 
+      // What was asked before this is waited for no more: its answer is dropped.
       resetModel() {
+        this._picked += 1;
+        this.busy = false;
+        this.status = '';
         this.models = [];
         this.modelsLoaded = false;
         this.model = '';
@@ -202,17 +211,19 @@
         var address = String(this.lanAddress || '').trim();
         if (!address) return;
         this.resetModel();
+        var picked = this._picked;
         this.busy = true;
         this.status = tr('setup.lan_looking', 'Looking for a model server there…');
         try {
           var found = await postJson('/api/setup/local/address', { address: address });
+          if (picked !== this._picked) return;
           if (!found.data.ok) {
             this.fail('setup.lan_failed', 'No server there:', this.codeText(found.data.error || found.status));
             return;
           }
           this.provider = String(found.data.provider || '');
         } catch (e) {
-          this.fail('', '', tr('setup.err.network', 'Kazma did not answer. Is it still running?'));
+          if (picked === this._picked) this.fail('', '', tr('setup.err.network', 'Kazma did not answer. Is it still running?'));
           return;
         }
         this.busy = false;
@@ -222,12 +233,14 @@
       async list(provider, key) {
         if (!provider) return;
         this.resetModel();
+        var picked = this._picked;
         this.busy = true;
         this.status = tr('setup.listing', 'Asking for the models…');
         try {
           // Listed with the key as typed: nothing is saved until the chosen
           // model answers (useModel).
           var found = await postJson('/api/setup/models', { provider: provider, api_key: key || '' });
+          if (picked !== this._picked) return;
           if (!found.ok || !found.data.ok) {
             this.fail('setup.list_failed', 'Could not list the models:',
               this.codeText(found.data.error || found.status, window.kazmaErrorText(found.data.detail, '')));
@@ -246,7 +259,7 @@
             return;
           }
         } catch (e) {
-          this.fail('', '', tr('setup.err.network', 'Kazma did not answer. Is it still running?'));
+          if (picked === this._picked) this.fail('', '', tr('setup.err.network', 'Kazma did not answer. Is it still running?'));
           return;
         }
         this.busy = false;
@@ -277,17 +290,20 @@
 
       async useModel() {
         var model = String(this.model || '').trim();
-        if (!model || !this.provider) return;
+        if (!model || !this.provider || this.busy) return;
         this.tested = false;
         this.error = '';
         this.errorLead = '';
         this.busy = true;
+        var picked = this._picked;
+        var provider = this.provider;
         var key = this.where === 'cloud' ? this.apiKey : '';
         try {
           // The check first, with the key as typed: a model that does not
           // answer leaves nothing saved and Kazma on the model it had.
           this.status = tr('setup.checking', 'Sending the model a short test message…');
           var check = await postJson('/api/setup/check', { provider: this.provider, api_key: key, model: model });
+          if (picked !== this._picked) return;  // another provider is picked: nothing is saved
           if (!check.data.ok) {
             this.fail('setup.check_failed', 'The model did not answer:',
               this.codeText(check.data.error || check.status, window.kazmaErrorText(check.data.detail, '')));
@@ -296,17 +312,19 @@
           this.status = tr('setup.saving', 'Saving…');
           var boot = await postJson('/api/setup/bootstrap', { provider: this.provider, api_key: key, model: model });
           if (boot.data.error || !boot.ok) {
+            if (picked !== this._picked) return;
             this.fail('setup.save_failed', 'Could not save:', this.codeText(boot.data.error || boot.status));
             return;
           }
         } catch (e) {
-          this.fail('', '', tr('setup.err.network', 'Kazma did not answer. Is it still running?'));
+          if (picked === this._picked) this.fail('', '', tr('setup.err.network', 'Kazma did not answer. Is it still running?'));
           return;
         }
-        this.activeProvider = this.provider;
+        this.activeProvider = provider;
         this.activeModel = model;
         this.ready = true;
-        this.tested = true;
+        if (picked !== this._picked) return;
+        this.tested = String(this.model || '').trim() === model;  // not another one picked since
         this.apiKey = '';
         this.busy = false;
         this.status = '';

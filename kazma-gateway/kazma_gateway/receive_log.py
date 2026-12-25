@@ -27,17 +27,20 @@ LOGGED_CHARS = 80
 
 def logged_text(text: Any) -> str:
     """What a log line may show of a message a person sent: its first
-    :data:`LOGGED_CHARS` characters, but never the words of a ``/help``
+    :data:`LOGGED_CHARS` characters (its length alone once Spaces is
+    enforced, ``words_for_log``), but never the words of a ``/help``
     request -- a Kazma Guide question is never logged (§73), so its line
     shows the command alone (``guide_command.is_help``). Every adapter's
     "Enqueued" line and the voice transcript's go through this
     (``tests/test_gateway_guide_help.py`` holds the gateway to it). Pure."""
+    from kazma_core.observability.log_words import words_for_log
+
     from kazma_gateway.guide_command import is_help
 
     words = str(text or "")
     if is_help(words):
         return "/help [its words are not logged]"
-    return words[:LOGGED_CHARS]
+    return words_for_log(words, LOGGED_CHARS)
 
 #: Reasons every adapter shares, in words the Test and the log show.
 COMMON_REASONS: dict[str, str] = {

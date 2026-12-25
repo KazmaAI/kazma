@@ -22,6 +22,9 @@
   var currentThread = '';
   var currentSnapshot = null;   // {id, turn, step}
   var stepsById = {};
+  var listAsked = 0;    // an answer older than the last question is dropped:
+  var detailAsked = 0;  // the page showed one step and Fork acted on another
+  var acting = {};      // the chats whose restore or fork waits for its answer
   var pollTimer = null;
   var unavailable = false;  // set when the replay API is missing (404/503)
 
@@ -49,8 +52,9 @@
   function stepLabel(s) {
     return tx('replay.step_label', 'Turn {turn}, step {step}', { turn: s.turn_index || 0, step: s.step || 1 });
   }
-  /* The words for a refusal the restore and fork routes answer with. */
-  function refusalText(data, status) {
+  /* The words for a refusal the restore and fork routes answer with; one
+   * without words of its own says which of them failed (*act*) and why. */
+  function refusalText(data, status, act) {
     var code = (data && data.error) || '';
     if (code === 'turn_running') return tx('replay.refused_turn_running', 'A turn is running in this chat. Restore it when the turn ends.');
     if (code === 'approval_pending') {
@@ -66,6 +70,9 @@
     if (code === 'not_your_chat') return tx('replay.refused_not_your_chat', 'Only the person who started this chat, or an owner of this space, can restore it, fork it or delete its steps.');
     if (code === 'effect_unknown') return tx('replay.refused_effect_unknown', 'Something this chat sent outside Kazma may or may not have happened, and nobody has settled it yet (or that could not be read just now), so nothing was forked. Check it where it was sent, then settle it on its card: \u201cIt went out\u201d or \u201cSkip\u201d settles it, and so does \u201cSend it again\u201d on its card when it is asked for again in the chat. Then fork.');
     if (code === 'identity_unavailable') return tx('replay.refused_identity', 'Whose chat this is could not be read right now, so nothing was changed. Try again in a moment.');
+    var why = { error: window.kazmaErrorText(data, 'HTTP ' + status) };
+    if (act === 'restore') return tx('replay.restore_failed', 'Restore failed: {error}', why);
+    if (act === 'fork') return tx('replay.fork_failed', 'Fork failed: {error}', why);
     return tx('replay.load_error', 'Could not load the steps (HTTP {status}).', { status: status });
   }
   function emptyState(html) {
@@ -192,6 +199,8 @@
       currentThread = threadId;
       currentSnapshot = null;
       stepsById = {};
+      var asked = listAsked += 1;
+      detailAsked += 1;
       $('replay-snapshot-detail').style.display = 'none';
       var listEl = $('replay-timeline-list');
 
@@ -209,6 +218,7 @@
             function () { return { status: r.status, ok: false, body: {} }; });
         })
         .then(function (res) {
+          if (asked !== listAsked) return;
           if (!res.ok) {
             // An error is an error: a 403 or a broken store read as "no
             // snapshots yet" (TT-10).
@@ -276,6 +286,7 @@
           }
         })
         .catch(function (err) {
+          if (asked !== listAsked) return;
           listEl.innerHTML = '<div class="replay-load-error notice tone-danger" role="alert">' + esc(tx('replay.load_failed', 'Failed to load: {error}', { error: err.message })) + '</div>';
         });
     },
@@ -283,14 +294,16 @@
     viewSnapshot: function (snapshotId) {
       if (!currentThread) return;
       var step = stepsById[snapshotId] || { id: snapshotId };
-      currentSnapshot = { id: snapshotId, turn: step.turn_index || 0, step: step.step || 1, truncated: !!step.truncated };
-      var detailEl = $('replay-snapshot-detail');
-      detailEl.style.display = 'block';
+      var asked = detailAsked += 1;
 
       fetch('/api/replay/snapshots/' + encodeURIComponent(currentThread) + '/' + encodeURIComponent(snapshotId), { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (data) {
+          if (asked !== detailAsked) return;
           if (!data || data.error) { toast(tx('replay.snapshot_failed', 'Could not load snapshot'), 'error'); return; }
+          // Restore and Fork act on the step that is on the screen.
+          currentSnapshot = { id: snapshotId, turn: step.turn_index || 0, step: step.step || 1, truncated: !!step.truncated };
+          $('replay-snapshot-detail').style.display = 'block';
           $('replay-detail-title').textContent = stepLabel(step);
           $('replay-detail-meta').innerHTML =
             '<span>' + esc(tx('replay.meta_model', 'Model')) + ': <strong translate="no">' + esc(data.model || '—') + '</strong></span> · ' +
@@ -312,43 +325,50 @@
               '</div>';
           }).join('');
         })
-        .catch(function () { toast(tx('replay.detail_failed', 'Failed to load snapshot detail'), 'error'); });
+        .catch(function () { if (asked === detailAsked) toast(tx('replay.detail_failed', 'Failed to load snapshot detail'), 'error'); });
     },
 
     restoreCurrent: async function () {
+      if (acting[currentThread]) return;
       if (!currentThread || !currentSnapshot) { toast(tx('replay.pick_snapshot', 'Select a step first'), 'error'); return; }
       var target = currentSnapshot;
+      var thread = currentThread;
       var ok = await window.kazmaConfirm({
         message: tx('replay.confirm_restore', 'Restore this chat to turn {turn}, step {step}? The later turns are taken back: from the chat, from what Kazma remembered of them, and from its saved steps. Files written, commands run and messages sent are not undone. Use Fork to keep the later turns.', { turn: target.turn, step: target.step }),
         confirmText: tx('replay.restore', 'Restore here'),
       });
-      if (!ok) return;
+      if (!ok || acting[thread]) return;
+      acting[thread] = true;
       fetch('/api/replay/restore', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ thread_id: currentThread, snapshot_id: target.id }),
+        body: JSON.stringify({ thread_id: thread, snapshot_id: target.id }),
       })
         .then(function (r) {
           return r.json().then(function (body) { return { status: r.status, ok: r.ok, body: body }; },
             function () { return { status: r.status, ok: false, body: {} }; });
         })
         .then(function (res) {
+          acting[thread] = false;
           if (!res.ok || !res.body || !res.body.ok) {
-            toast(refusalText(res.body, res.status), 'error');
+            toast(refusalText(res.body, res.status, 'restore'), 'error');
             return;
           }
           toast(window.kazmaCount('replay.restored', res.body.message_count || 0, { turn: target.turn, step: target.step }), 'success');
           if (res.body.transcript_kept) {
             toast(tx('replay.transcript_kept', 'The chat still shows the later messages: where this step sits among them is not known, so none was removed. Kazma continues from the step.'), 'warning');
           }
-          KazmaReplay.loadTimeline(currentThread);
+          if (thread === currentThread) KazmaReplay.loadTimeline(thread);
         })
-        .catch(function () { toast(tx('replay.restore_request_failed', 'Restore request failed'), 'error'); });
+        .catch(function () { acting[thread] = false; toast(tx('replay.restore_request_failed', 'Restore request failed'), 'error'); });
     },
 
     forkCurrent: function () {
+      if (acting[currentThread]) return;
       if (!currentThread || !currentSnapshot) { toast(tx('replay.pick_snapshot', 'Select a step first'), 'error'); return; }
+      var thread = currentThread, target = currentSnapshot;
+      acting[thread] = true;
       fetch('/api/replay/fork', {
         method: 'POST',
         credentials: 'same-origin',
@@ -360,12 +380,13 @@
             function () { return { status: r.status, ok: false, body: {} }; });
         })
         .then(async function (res) {
+          acting[thread] = false;
           if (!res.ok || !res.body || !res.body.ok) {
-            toast(refusalText(res.body, res.status), 'error');
+            toast(refusalText(res.body, res.status, 'fork'), 'error');
             // Its settle card (modules/settle_card.js; review 7, R7-2):
             // settled, the fork is asked again.
             if (res.status === 409 && res.body && res.body.error === 'effect_unknown' && window.KazmaSettleCard &&
-                await window.KazmaSettleCard.offer(currentThread, { toast: toast })) {
+                await window.KazmaSettleCard.offer(thread, { toast: toast }) && target === currentSnapshot) {
               KazmaReplay.forkCurrent();
             }
             return;
@@ -381,7 +402,7 @@
           });
           if (open) window.location.href = '/chat?s=' + encodeURIComponent(data.session_id || data.new_thread_id);
         })
-        .catch(function () { toast(tx('replay.fork_request_failed', 'Fork request failed'), 'error'); });
+        .catch(function () { acting[thread] = false; toast(tx('replay.fork_request_failed', 'Fork request failed'), 'error'); });
     },
 
     compare: function () {
