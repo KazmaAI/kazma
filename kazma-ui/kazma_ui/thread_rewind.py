@@ -324,11 +324,9 @@ def _take_back_answer(thread_id: str, earlier: list[Any], corrected: str) -> Non
     from kazma_core.sessions.directory import canonical_web_session
     from kazma_ui.session_manager import get_session_manager
 
-    def is_row_of(question: Any, row: Any) -> bool:
-        # A chat app's newest question is stored before its turn is named.
-        if uid_of(question) and uid_of(row):
-            return uid_of(question) == uid_of(row)
-        return _said(question) == _said(row)
+    def is_row_of(question: Any, row: Any) -> bool:  # a chat app stores a question before its turn is named
+        by = uid_of if uid_of(question) and uid_of(row) else _said
+        return by(question) == by(row)
 
     store = get_session_manager()
     if store.get_by_thread_id(thread_id) is None:
@@ -338,7 +336,8 @@ def _take_back_answer(thread_id: str, earlier: list[Any], corrected: str) -> Non
         asked = [i for i, m in enumerate(rows) if opens_turn(m) and not is_graph_nudge(_said(m))]
         at: int | None = None
         for question in (m for m in reversed(earlier) if _role(m) == "user"):
-            at = next((i for i in reversed(asked) if is_row_of(question, rows[i])), None)
+            mine = [i for i in asked if is_row_of(question, rows[i])]  # its named row first, else the newest
+            at = next((i for i in mine if uid_of(question) and uid_of(rows[i])), mine[-1] if mine else None)
             # A steer names no turn: the question is further up. Never past it, to an earlier turn.
             if at is not None or uid_of(question):
                 break

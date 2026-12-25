@@ -483,10 +483,8 @@ async def _take_back_on_the_page(thread_id: str, before: list, answer: int, corr
     """Take the undone or replaced answer out of the stored chat too; what to tell the person when it could not."""
     from kazma_ui.thread_rewind import take_back_answer
 
-    earlier = _convert_messages_to_dicts(before[:answer])
-    if await asyncio.to_thread(take_back_answer, thread_id, earlier, corrected):
-        return ""
-    return " The web page still shows the old answer."
+    done = await asyncio.to_thread(take_back_answer, thread_id, _convert_messages_to_dicts(before[:answer]), corrected)
+    return "" if done else " The web page still shows the old answer."
 
 
 def _turn_tool_names(messages: list) -> list[str]:
