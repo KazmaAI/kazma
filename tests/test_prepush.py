@@ -134,10 +134,10 @@ def test_the_change_is_the_commits_the_working_tree_and_what_git_does_not_track(
     monkeypatch.setattr(prepush, "REPO", repo)
     assert prepush.changed_files("HEAD~1") == ["committed.py", "edited.py", "new.py", "removed.py"]
     assert prepush.untracked_files() == ["new.py"]
-    assert prepush.pr_plan(prepush.changed_files("HEAD~1"))["reason"] == "deleted or renamed Python file: removed.py"
+    assert prepush.every_unit(prepush.changed_files("HEAD~1"), ["tests"]) == "deleted or renamed Python file: removed.py"
     (repo / "removed.py").write_text("x = 1\n")
     (repo / "kept.py").rename(repo / "renamed.py")
-    assert prepush.pr_plan(prepush.changed_files("HEAD"))["reason"] == "deleted or renamed Python file: kept.py"
+    assert prepush.every_unit(prepush.changed_files("HEAD"), ["tests"]) == "deleted or renamed Python file: kept.py"
 
 
 def test_the_changelog_gate_sees_uncommitted_edits_without_changing_the_index(tmp_path, monkeypatch):
@@ -936,11 +936,13 @@ def test_what_start_up_cost_is_in_the_minutes(monkeypatch, tmp_path, capsys):
     "kazma-core/kazma_core/db/schema.sql", "kazma-skills/kazma_skills/native/planted/skill_manifest.yaml",
     "kazma-core/kazma_core/agent_skills/bundled/planted/SKILL.md", "kazma-core/kazma_core/added.py",
 ])
-def test_a_product_file_no_test_names_runs_everything_whatever_its_kind(name):
+def test_a_product_file_no_test_names_runs_every_unit_test_whatever_its_kind(name):
     unmatched = prepush.unmatched_files([name], [name], ["tests"])
     assert unmatched == [name]
     plan = prepush.pr_plan([], scan=_empty_scan(unmatched))
-    assert plan["unit"] is plan["e2e"] is None and name in plan["reason"]
+    assert plan["unit"] is None and name in plan["reason"]
+    # No browser test and no specialist job names it either: those run where their paths match.
+    assert plan["e2e"] == [] and not any(plan["jobs"].values())
 
 
 @pytest.mark.parametrize("name,every_browser", [
@@ -992,10 +994,13 @@ def test_a_submitter_is_told_which_change_added_which_check():
     assert lines == [
         "scripts/ci_shards.py (and 1 more) changed -> tests/test_install_edits_refused.py, tests/test_script_stream_errors_gate.py",
         "docs/agents/x.md changed -> tests/test_agents_md_names.py, tests/test_agents_md_split.py",
+        "scripts/ci_shards.py (and 1 more) changed -> tests/test_ci_delivery.py, tests/test_fast_test_runner.py, "
+        "tests/test_gate_scan.py, tests/test_prepush.py, tests/test_prepush_jobs.py, tests/test_prepush_marks.py, "
+        "tests/test_prepush_push.py, tests/test_prepush_runs.py",
         "kazma-ui/kazma_ui/static/js/chat.js changed -> the tests that read it in 4 files: tests/test_a.py, tests/test_b.py, tests/test_c.py...",
         "CI runs every test -> shared test helper: tests/_x.py"]
-    assert "tests/test_d.py" in prepush.why(plan, selection, most=None)[2]
-    assert prepush.why(plan, selection, most=1)[1] == "2 more rules (--list says them all)"
+    assert "tests/test_d.py" in prepush.why(plan, selection, most=None)[3]
+    assert prepush.why(plan, selection, most=1)[1] == "3 more rules (--list says them all)"
     assert not any("read it" in line for line in prepush.why(plan, None, quick=True))
     assert prepush.why({"changed": ["docs/a.md"], "gates": [], "named": {}}, {"unit": [], "e2e": []}) == []
 
@@ -1848,18 +1853,58 @@ def test_a_test_only_a_helper_ties_to_a_change_is_in_every_list(monkeypatch, tmp
 def test_pr_full_fallbacks_and_browser_only_shell(monkeypatch):
     import ci_shards
 
-    for name in ("a/conftest.py", "pyproject.toml", "uv.lock", "a/__init__.py",
+    for name in ("a/conftest.py", "pyproject.toml", "uv.lock",
                  ".github/workflows/ci.yml", ".github/actions/a/action.yml", "scripts/ci_shards.py",
-                 "scripts/fast_test.py", "scripts/fast_test_results.py", "scripts/prepush.py", "scripts/wt_pytest.py",
-                 "tests/e2e/_unified_turn_harness.py", "tests/e2e/_shell_navigation.py"):
+                 "scripts/fast_test.py", "scripts/fast_test_results.py", "scripts/prepush.py", "scripts/wt_pytest.py"):
         plan = prepush.pr_plan([name])
         assert plan["unit"] is None and plan["e2e"] is None and all(plan["jobs"].values()), name
     monkeypatch.setattr(prepush, "_scan", lambda *args, **kwargs: {
         "near": [], "gates": [], "browser": ci_shards.e2e_files(), "browser near": [], "unmatched": [], "named": {}})
+    # A helper the browser tests share: every unit test and every browser file, no specialist job.
+    for name in ("tests/e2e/_unified_turn_harness.py", "tests/e2e/_shell_navigation.py"):
+        plan = prepush.pr_plan([name])
+        assert plan["unit"] is None and plan["e2e"] is None and not any(plan["jobs"].values()), name
     for file in ("templates/base.html", "static/css/kazma.css", "static/js/modules/nav.js", "templates/chat.html"):
         plan = prepush.pr_plan(["kazma-ui/kazma_ui/" + file])
         assert plan["unit"] and plan["e2e"] is None and not all(plan["jobs"].values())
     assert prepush.pr_plan(["docs/a.md"])["e2e"] == []
+
+
+@pytest.mark.parametrize("name,reason,job", [
+    ("kazma-core/kazma_core/db/__init__.py", "package file", "postgres"),
+    ("kazma-core/kazma_core/swarm/gone_module.py", "deleted or renamed Python file", "windows-selector-loop"),
+    ("tests/_shared_helper_nobody_wrote.py", "shared test helper", ""),
+    ("kazma-gateway/kazma_gateway/__init__.py", "package file", "windows-selector-loop"),
+])
+def test_a_change_no_test_text_can_follow_runs_every_unit_test_and_only_the_jobs_its_path_names(monkeypatch, name, reason, job):
+    """These ran all 55 jobs. Every unit test still runs; a browser or specialist job only where its paths match."""
+    import ci_shards
+
+    real = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda self: "nobody_wrote" in self.name or real(self))
+    monkeypatch.setattr(prepush, "_scan", lambda *args, **kwargs: {
+        "near": [], "gates": [], "browser": ci_shards.e2e_files(), "browser near": [], "unmatched": [], "named": {}})
+    plan = prepush.pr_plan([name])
+    assert plan["reason"] == f"{reason}: {name}" and plan["unit"] is None and plan["e2e"] == []
+    assert {j for j, run in plan["jobs"].items() if run} >= ({job} if job else set())
+    assert not all(plan["jobs"].values()) and (job or not any(plan["jobs"].values()))
+    assert len(ci_shards.plan_shards(plan, "unit")) == ci_shards.MOST_SHARDS["unit"]
+    assert ci_shards.deep_jobs(plan)["tests"] and not ci_shards.deep_jobs(plan)["playwright-smoke"]
+
+
+def test_the_runners_own_tests_run_when_scripts_change_and_not_otherwise(monkeypatch):
+    import ci_shards
+
+    runner = {f"tests/test_{n}.py" for n in ("ci_delivery", "fast_test_runner", "gate_scan", "prepush", "prepush_jobs",
+                                             "prepush_marks", "prepush_push", "prepush_runs")}
+    assert not runner & prepush.MANDATORY
+    monkeypatch.setattr(prepush, "_scan", lambda *args, **kwargs: {
+        "near": [], "gates": [], "browser": ci_shards.e2e_files(), "browser near": [], "unmatched": [], "named": {}})
+    assert runner <= set(prepush.pr_plan(["scripts/deploy_live.py"])["unit"])
+    assert runner <= prepush.required_local(["scripts/deploy_live.py"])
+    for name in ("kazma-core/kazma_core/paths.py", "docs/a.md", "tests/test_imports.py"):
+        assert not runner & set(prepush.pr_plan([name])["unit"]), name
+        assert not runner & prepush.required_local([name]), name
 
 
 def test_local_preview_passes_every_match_to_the_ci_planner(monkeypatch, capsys):
@@ -1896,8 +1941,12 @@ def test_pr_unmatched_paths_and_missing_gates(monkeypatch):
     scan["unmatched"] = ["kazma-ui/kazma_ui/templates/added.html"]
     assert prepush.pr_plan([], scan=scan)["e2e"] is None
     assert prepush.pr_plan([], scan=scan)["unit"]
-    assert prepush.pr_plan([f"file{i}" for i in range(51)], scan=scan)["unit"] is None
-    assert prepush.pr_plan([f"file{i}" for i in range(50)], scan=scan)["unit"]
+    most = prepush.MOST_CHANGED
+    assert prepush.pr_plan([f"file{i}" for i in range(most)], scan=scan)["unit"]
+    many = prepush.pr_plan([f"file{i}" for i in range(most + 1)], scan=scan)
+    assert many["unit"] is None and not all(many["jobs"].values()) and "over" in many["reason"]
+    words = [f"changelog.d/note{i}.md" for i in range(most)] + [f"docs/page{i}.md" for i in range(most)]
+    assert prepush.pr_plan(["file.txt", *words], scan=scan)["unit"]
     monkeypatch.setattr(prepush, "MANDATORY", {"tests/test_mandatory_missing.py"})
     with pytest.raises(ValueError, match="Missing selected"):
         prepush.pr_plan([], scan=scan)

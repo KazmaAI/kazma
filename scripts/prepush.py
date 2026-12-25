@@ -1328,8 +1328,7 @@ def _scan(roots: list[str], changed: list[str], gates: bool) -> dict:
 MANDATORY = {
     f"tests/test_{name}.py" for name in (
         "static_gates", "debt_ratchet", "imports", "fresh_imports", "branch_protection_runbook",
-        "ci_shards", "bare_interpreter_steps", "gate_scan", "fast_test_runner", "workflow_permissions",
-        "prepush", "prepush_jobs", "prepush_marks", "prepush_push", "prepush_runs",
+        "ci_shards", "bare_interpreter_steps", "workflow_permissions",
         "actions_pinned_by_sha", "installs_pinned_by_hash", "audit_2026_09_16_regressions", "js_suites", "changelog_sections_once",
         "metrics_receipt_current", "metrics_say_what_they_name", "generate_metrics", "repository_metrics",
         "site_metrics_sync", "agents_md_names", "agents_md_split", "script_stream_errors_gate",
@@ -1341,7 +1340,11 @@ _GLOBAL = {"scripts/" + name for name in (
     "prepush.py", "ci_shards.py", "fast_test.py", "fast_test_results.py", "wt_pytest.py", "gate_scan.py",
     "ci_test_durations.json", "collect_marks.py",
 )}
-_SHARED_CONFIG = {"conftest.py", "__init__.py", "pyproject.toml", "uv.lock"}
+_SHARED_CONFIG = {"conftest.py", "pyproject.toml", "uv.lock"}
+#: A pull request that changes more paths than this runs every unit test.
+#: Words are not counted: a note in changelog.d/ or a page of docs/.
+MOST_CHANGED = 150
+_WORDS = ("changelog.d/", "docs/")
 _UI = "kazma-ui/kazma_ui/"
 _SHELL = tuple(_UI + p for p in (
     "templates/base", "templates/chat.html", "templates/components/sidebar",
@@ -1554,44 +1557,63 @@ def reached_units(scan: dict) -> set[str]:
     return set(scan["near"]).union(*scan["named"].values())
 
 
+def every_unit(changed: list[str], roots: Iterable[str]) -> str:
+    """Why a change runs every unit test, or nothing: which tests it reaches cannot be read from their text."""
+    if sum(not name.startswith(_WORDS) for name in changed) > MOST_CHANGED:
+        return f"over {MOST_CHANGED} changed paths"
+    for name in changed:
+        if not name.endswith(".py"):
+            continue
+        if Path(name).name == "__init__.py":
+            return f"package file: {name}"
+        if not (REPO / name).is_file():
+            return f"deleted or renamed Python file: {name}"
+        if name.startswith(tuple(d.rstrip("/") + "/" for d in roots)) and not is_test_file(name, roots):
+            return f"shared test helper: {name}"
+    return ""
+
+
 def pr_plan(changed: list[str], *, scan: dict[str, list[str]] | None = None) -> dict:
-    """One PR policy for Linux, the local preview and Actions. Never trim to Tier 2 time."""
+    """One PR policy for Linux, the local preview and Actions. Never trim to Tier 2 time.
+
+    Every job only for what decides the run itself (:func:`full_plan`). A change
+    whose tests cannot be read from their text (:func:`every_unit`) runs every
+    unit test; its browser and specialist jobs run where their paths match."""
     import fast_test
 
     roots = fast_test.TEST_DIRS
     if any("\ufffd" in name or name.splitlines() != [name] for name in changed):
         return full_plan("ambiguous diff")
-    if len(changed) > 50:
-        return full_plan("over 50 changed paths")
     for name in changed:
         if (name in _GLOBAL or Path(name).name in _SHARED_CONFIG
                 or name.startswith((".github/workflows/", ".github/actions/"))):
             return full_plan(f"shared configuration or CI runner: {name}")
-        if name.endswith(".py"):
-            if not (REPO / name).is_file():
-                return full_plan(f"deleted or renamed Python file: {name}")
-            if name.startswith(tuple(d.rstrip("/") + "/" for d in roots)) and not is_test_file(name, roots):
-                return full_plan(f"shared test helper: {name}")
+    wide = every_unit(changed, roots)
     if scan is None:
         scan = _scan(roots, changed, gates=True)
     unnamed = [n for n in scan["unmatched"] if n.endswith(".py") or not n.startswith(_WEB)]
-    if unnamed:
-        return full_plan(f"no unit test names this product file: {unnamed[0]}")
-    all_browsers = [*scan["unmatched"], *(n for n in changed if n.startswith(_SHELL))]
+    if unnamed and not wide:
+        wide = f"no unit test names this product file: {unnamed[0]}"
+    # A page no browser test names, the shell every page has, and a helper the browser tests share.
+    all_browsers = [*(n for n in scan["unmatched"] if n not in unnamed), *(n for n in changed if n.startswith(_SHELL)),
+                    *(n for n in changed if n.startswith("tests/e2e/") and n.endswith(".py") and not is_test_file(n, roots))]
     inputs = workflow_tests()
     smoke = inputs["playwright-smoke"]
     lifecycle = {n for n in inputs["unified-turn-lifecycle"] if n.startswith("tests/e2e/")}
     if smoke & lifecycle or (smoke | lifecycle) != set(scan["browser"]):
         raise ValueError("browser inventory differs from ci.yml")
     reached = reached_units(scan)
-    units = sorted(always_run(scan["gates"]) | reached)
+    units = sorted(always_run(scan["gates"]).union(reached, *(tests for _, tests in path_rules(changed))))
     missing = [n for n in units if not (REPO / n).is_file()]
     if missing:
         raise ValueError(f"Missing selected tests: {missing}")
-    plan = {"reason": f"affected units, all browsers: {all_browsers[0]}" if all_browsers else "affected",
-            "unit": units, "e2e": None if all_browsers else sorted(smoke.intersection(scan["browser near"])),
+    plan = {"reason": wide or (f"affected units, all browsers: {all_browsers[0]}" if all_browsers else "affected"),
+            "unit": None if wide else units,
+            "e2e": None if all_browsers else sorted(smoke.intersection(scan["browser near"])),
             "jobs": specialists(changed, sorted(reached), inputs)}
     # Keep the single environment value below the Linux argument limit.
+    if len(json.dumps(plan)) > 90000:
+        plan = {**plan, "reason": "selection too large to transmit", "unit": None}
     return full_plan("selection too large to transmit") if len(json.dumps(plan)) > 90000 else plan
 
 
@@ -1668,6 +1690,11 @@ PATH_RULES: tuple[tuple[Callable[[str], bool], tuple[str, ...]], ...] = (
      ("tests/test_postgres_suite.py", "tests/test_kazmas_own_database.py")),
     (lambda n: n.startswith(_CORE + "x_api/"),
      ("tests/test_product_knowledge.py", "tests/test_memory_prefix_rule.py")),
+    # The runner's own tests: what they check is in scripts/, whichever file of it changed.
+    (lambda n: n.startswith("scripts/"),
+     tuple(f"tests/test_{name}.py" for name in (
+         "ci_delivery", "fast_test_runner", "gate_scan", "prepush", "prepush_jobs", "prepush_marks",
+         "prepush_push", "prepush_runs"))),
 )
 
 
