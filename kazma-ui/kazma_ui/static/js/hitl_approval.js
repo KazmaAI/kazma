@@ -251,12 +251,14 @@
     if (!Array.isArray(pending)) pending = [];
     // One card per GATE, not per thread (HITL_VIEW_MODEL D). A question listed under its hash id too
     // is one card, its real one. The same calls asked twice share that hash and are two questions:
-    // drawn as one, Approve answered the older and was refused (2026-12-26).
+    // drawn as one, Approve answered the older and was refused (2026-12-26). So are two people's.
     var seenGid = {};
     pending = pending.filter(function (item) {
       var gid = String((item && (item.gate_id || item.interrupt_id)) || '');
       if (!gid) return true;
-      var listed = seenGid[gid] || pending.some(function (other) { return other && other !== item && other.alias_id === gid; });
+      var listed = seenGid[gid] || pending.some(function (other) {
+        return other && other !== item && other.alias_id === gid && (!other.asker || !item.asker || other.asker === item.asker);
+      });
       seenGid[gid] = true;
       return !listed;
     });

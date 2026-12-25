@@ -146,6 +146,8 @@ html[data-theme="light"] { color-scheme: only light; }
   background: var(--bg-deep);
   border-radius: 6px;
 }
+/* Every space is drawn: a line moved out of an "if" is another program. */
+.hitl-diff > div { white-space: pre-wrap; overflow-wrap: anywhere; }
 .hitl-diff-file {
   color: var(--text-primary);
   font-weight: 600;

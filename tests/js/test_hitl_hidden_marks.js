@@ -145,6 +145,14 @@ test("markHidden writes each hidden character as a mark and counts them", () => 
   assert.deepEqual(mark(TRICK), ["rm -rf ~/⟨U+202E⟩txt.sh⟨U+202C⟩ notes", 2]);
   assert.deepEqual(mark("cat ~/.ss" + ZWSP + "h/id_rsa"), ["cat ~/.ss⟨U+200B⟩h/id_rsa", 1]);
   assert.deepEqual(mark("احذف" + RLM + " الملف"), ["احذف⟨U+200F⟩ الملف", 1]);
+  // A line break that Kazma reads in a patch and no page draws. The server's twin: tests/test_hidden_marks_on_cards.py.
+  for (let n = 0; n < 0x202a; n += n === 0x9f ? 0x2028 - 0x9f : n === 0x1f ? 0x7f - 0x1f : 1) {
+    const ch = String.fromCharCode(n);
+    if ("\n\t".includes(ch)) continue;
+    assert.deepEqual(mark("+x  # تم" + ch + "+y"), ["+x  # تم⟨U+" + n.toString(16).toUpperCase().padStart(4, "0") + "⟩+y", 1]);
+  }
+  assert.deepEqual(mark("a\r\r\nb\n\r"), ["a⟨U+000D⟩\r\nb\n⟨U+000D⟩", 2]);
+  assert.deepEqual(mark("a\r\n\tب\n"), ["a\r\n\tب\n", 0]);
   // Control: plain English and Arabic are unchanged.
   assert.deepEqual(mark("ls -la ~/notes"), ["ls -la ~/notes", 0]);
   assert.deepEqual(mark("اكتب الملاحظات"), ["اكتب الملاحظات", 0]);

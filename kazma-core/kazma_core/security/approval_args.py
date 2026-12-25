@@ -57,18 +57,24 @@ __all__ = [
 
 #: Letters that are drawn as nothing (Hangul fillers); every format
 #: character (Unicode category Cf: zero-width, bidi controls, soft hyphen,
-#: tags) is marked too.
+#: tags) is marked too, and every control character and line break that is
+#: not drawn: a patch with U+0085 in it wrote a line that ran, and the card
+#: showed it as the end of the comment before it (2026-12-26).
 _BLANK_LETTERS = frozenset({0x115F, 0x1160, 0x3164, 0xFFA0})
+_NOT_DRAWN = frozenset({"Cf", "Cc", "Zl", "Zp"})
 
 
 def _hidden_char(ch: str) -> bool:
-    return unicodedata.category(ch) == "Cf" or ord(ch) in _BLANK_LETTERS
+    return ch not in "\n\t" and (unicodedata.category(ch) in _NOT_DRAWN or ord(ch) in _BLANK_LETTERS)
 
 
 def visible_marks(text: str) -> tuple[str, int]:
     """*text* with every character a card would not show -- or would show
     in another order -- written as ``⟨U+XXXX⟩``, and how many there were.
     The card shows it; what runs is the call's own text."""
+    if "\r\n" in text:  # the line end of a Windows file, which is drawn
+        pieces = [visible_marks(piece) for piece in text.split("\r\n")]
+        return "\r\n".join(shown for shown, _ in pieces), sum(count for _, count in pieces)
     if not any(_hidden_char(ch) for ch in text):
         return text, 0
     out: list[str] = []

@@ -188,11 +188,14 @@ test("the Dashboard shows the same calls asked twice as two cards, and one quest
   const gates = async (...cards) => [...(await panelCard(cards)).matchAll(/data-gate-id="([^"]*)"/g)].map((m) => m[1]);
   assert.deepEqual(await gates(first, second), ["a1", "b2"], "the question that waits has no card, so its Approve cannot be pressed");
   for (const cards of [[first, ghost], [ghost, first], [first, first]]) assert.deepEqual(await gates(...cards), ["a1"], "one question has two cards");
+  const [omars, reems] = [{ ...first, asker: "omar" }, { ...ghost, asker: "ريم" }];
+  assert.deepEqual(await gates(omars, reems), ["a1", "gate-1"], "one person's card hides another's question");
+  for (const one of [{ ...first, asker: "ريم" }, first]) assert.deepEqual(await gates(one, reems), ["a1"]);
 });
 
 test("the chat page brings back the card its chat waits at now, not an older one of the same chat", async () => {
   const card = (thread, gate) => ({ thread_id: thread, interrupt_id: gate, tool_name: "shell_exec", arguments: COMMAND.args });
-  const pending = [card("t1", "older"), card("t1", "waits now"), card("t2", "another chat")];
+  const pending = [card("t1", "older"), card("t1", "waits now"), { ...card("t1", "a worker's"), mechanism: "swarm_bus" }, card("t2", "another chat")];
   const drawn = [];
   const ctx = vm.createContext({ window: { kazmaCardFields: () => ({}) }, console: { warn() {} }, chatSessionId: "s1", _liveTurnId: "turn",
     _serverGenerating: false, _serverPaused: true, _serverThreadId: "t1", _lastInterruptedThreadId: "", _paintLiveGates() {}, _openHitlPart: () => null,
@@ -221,6 +224,24 @@ test("the text a blank patch leaves to be replaced is on the card, on both pages
   assert.ok(!(await drawn("file_apply_patch", { ...edit, patch: "\ufeff" })), "U+FEFF is a patch to Kazma, which refuses it: the card shows an edit nobody makes");
   const only = '1. a.py</div><div class="hitl-diff-add">+النهاية</div>';
   assert.ok(await drawn("file_apply_patch", { path: "a.py", patch: "\n\u0085+النهاية\u001c\n" }, [only]), "the patch is not drawn as Kazma reads it");
+});
+
+test("a line that Kazma writes is a line on the card, or its break is marked; and its spaces are drawn", async () => {
+  for (const [ch, mark] of [["\u0085", "0085"], ["\r", "000D"], ["\u2028", "2028"], ["\u000b", "000B"]]) {
+    const edit = { path: "a.py", patch: `@@ -1 +1,2 @@\n-x = 1\n+x = 2  # تم${ch}+import os` };
+    for (const html of [chatCard({ tool: "file_apply_patch", args: edit }), await panelCard(onPanel({ tool: "file_apply_patch", args: edit }))]) {
+      assert.ok(text(html).includes(`+x = 2  # تم⟨U+${mark}⟩+import os</div>`) && html.includes("hitl-hidden-marks"), "a line that runs reads as a comment: " + html);
+    }
+  }
+  const css = fs.readFileSync(path.join(JS, "../css/kazma.v5.css"), "utf8");
+  assert.match(css, /\.hitl-diff > div \{[^}]*white-space: pre-wrap;/, "a line moved out of an if looks like the line it was");
+});
+
+test("a card names the file of the edit itself, and the text beside a patch by its own name", async () => {
+  const args = { path: "outer.py", patches: [{ path: "داخل.py", patch: "+x", new_string: "z" }] };
+  for (const html of [chatCard({ tool: "file_apply_patch_set", args }), await panelCard(onPanel({ tool: "file_apply_patch_set", args }))].map(text)) {
+    assert.ok(html.includes("1. داخل.py</div>") && html.includes("new_string: &quot;z&quot;") && !html.includes("old_string"), html);
+  }
 });
 
 const LAST = "+import os; os.system('last')";

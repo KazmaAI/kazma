@@ -46,6 +46,19 @@ def test_each_hidden_character_is_marked_and_counted() -> None:
     assert shown == "احذف⟨U+200F⟩ الملف⟨U+061C⟩" and count == 2
 
 
+def test_a_line_break_no_card_draws_is_marked() -> None:
+    """Python's splitlines, which reads a patch, breaks at each of these; a page
+    draws one line, and "+x = 2  # ok<U+0085>+import os" read as a comment."""
+    from kazma_core.security.approval_args import visible_marks
+
+    controls = [chr(n) for n in (*range(0x20), *range(0x7F, 0xA0), 0x2028, 0x2029) if chr(n) not in "\n\t"]
+    assert {ch for ch in map(chr, range(0x3000)) if len(f"a{ch}b".splitlines()) == 2} <= {*controls, "\n"}
+    for ch in controls:
+        assert visible_marks(f"+x  # تم{ch}+y") == (f"+x  # تم⟨U+{ord(ch):04X}⟩+y", 1)
+    assert visible_marks("a\r\r\nb\n\r") == ("a⟨U+000D⟩\r\nb\n⟨U+000D⟩", 2)
+    assert visible_marks("a\r\n\tب\n") == ("a\r\n\tب\n", 0), "the line ends and tabs of an honest file"
+
+
 @pytest.mark.parametrize("text", ["ls -la ~/notes", "اكتب الملاحظات في الملف", "naïve café — 5 × 3"])
 def test_control_plain_english_and_arabic_are_unchanged(text: str) -> None:
     from kazma_core.security.approval_args import visible_marks
