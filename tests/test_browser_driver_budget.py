@@ -18,6 +18,14 @@ from kazma_core.web_acquire import browser_driver as bd
 from kazma_core.web_acquire.result import AcquisitionError
 
 
+def _whole_tree(leader: psutil.Process, at_least: int) -> list[psutil.Process]:
+    """The driver and all it started. Chromium answers a moment before its helpers run (seen on CI's Windows)."""
+    deadline = time.monotonic() + 1
+    while len(tree := [leader, *leader.children(recursive=True)]) < at_least and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return tree
+
+
 @pytest.fixture
 def fake_driver(monkeypatch):
     """A real child in the same OS Job used by the actual Windows driver."""
@@ -122,8 +130,7 @@ async def test_real_chromium_hung_close_ends_descendants_before_releasing_capaci
     async def verify():
         owner = BrowserJob()
         await owner._start_impl()
-        processes = [psutil.Process(owner._driver.transport.proc.pid)]
-        processes += processes[0].children(recursive=True)
+        processes = _whole_tree(psutil.Process(owner._driver.transport.proc.pid), 3)
         assert len(processes) >= 3, 'Chromium descendants did not start'
         async def hang():
             await asyncio.Event().wait()
@@ -150,8 +157,7 @@ async def test_watchdog_ends_real_browser_even_while_its_event_loop_is_blocked(m
         owner = BrowserJob()
         try:
             await owner._start_impl()
-            leader = psutil.Process(owner._driver.transport.proc.pid)
-            processes.extend([leader, *leader.children(recursive=True)])
+            processes.extend(_whole_tree(psutil.Process(owner._driver.transport.proc.pid), 3))
             ready.set()
             assert release.wait(6), 'Main loop did not finish the watchdog observation'
         finally:
@@ -318,6 +324,9 @@ async def main():
  owner=BrowserJob()
  await owner._start_impl()
  leader=psutil.Process(owner._driver.transport.proc.pid)
+ for _ in range(50):
+  if len(leader.children(recursive=True))>1: break
+  await asyncio.sleep(0.02)
  pids=[os.getpid(),leader.pid,*[p.pid for p in leader.children(recursive=True)]]
  path=Path(sys.argv[1]); pending=path.with_suffix('.pending')
  pending.write_text(json.dumps(pids)); pending.replace(path)

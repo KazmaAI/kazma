@@ -603,7 +603,10 @@ def test_an_existing_token_is_restricted_again_at_every_start(monkeypatch, tmp_p
 
 @pytest.mark.skipif(os.name != "nt", reason="the access list is a Windows ACL; POSIX gets mode 600")
 def test_the_token_file_is_readable_by_its_owner_only(tmp_path):
-    path = tmp_path / "token"
+    folder = tmp_path / "shared"  # it lets every account of the PC read what is made in it
+    folder.mkdir()
+    subprocess.run(["icacls", str(folder), "/grant", "*S-1-5-32-545:(OI)(CI)(R)"], capture_output=True, check=True)
+    path = folder / "token"
     path.write_text("x", encoding="utf-8")
     assert guard._restrict_to_owner(path)
     acl = subprocess.run(["icacls", str(path)], capture_output=True, text=True, check=False).stdout
@@ -611,10 +614,10 @@ def test_the_token_file_is_readable_by_its_owner_only(tmp_path):
         assert group not in acl, acl
     assert acl.count(":(F)") == 1, acl
     # Negative control: a file left with what it inherits lists more.
-    plain = tmp_path / "plain"
+    plain = folder / "plain"
     plain.write_text("x", encoding="utf-8")
     inherited = subprocess.run(["icacls", str(plain)], capture_output=True, text=True, check=False).stdout
-    assert inherited.count("(I)") >= 2
+    assert "BUILTIN\\Users:(I)" in inherited, inherited
 
 
 def test_status_names_the_broker_and_an_older_running_guard(monkeypatch, tmp_path, capsys):
