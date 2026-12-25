@@ -20,7 +20,7 @@ name, *child = sys.argv[1:]
 if (lock := guard._take_guard_lock()) is None:
     print("waits", name, flush=True)
 while lock is None and (lock := guard._take_guard_lock()) is None:
-    time.sleep(0.01)
+    print(name, file=open("tries", "a")); time.sleep(0.01)
 if child:
     guard.spawn([sys.executable, "-c", *child], Path.cwd(), lambda *a, **k: None)
 print("holds", name, flush=True)
@@ -43,7 +43,7 @@ def test_when_the_holder_is_killed_one_of_those_that_wait_begins(tmp_path, monke
     for name in ("KAZMA_USER_HOME", "HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(tmp_path))
     monkeypatch.setenv("PYTHONPATH", str(Path(guard.__file__).parent))
-    said, kazma, running = tmp_path / "said", tmp_path / "kazma", {}
+    said, kazma, tries, running = tmp_path / "said", tmp_path / "kazma", tmp_path / "tries", {}
     out = said.open("a")
 
     def start(name: str, *child: str) -> None:
@@ -59,7 +59,7 @@ def test_when_the_holder_is_killed_one_of_those_that_wait_begins(tmp_path, monke
             assert guard._take_guard_lock() is None, "two hold the lock"
             running[held[-1].split()[1]].kill()
             _lines(said, 3 + begun)
-            time.sleep(0.3)  # as long as thirty tries of the others
+            _lines(tries, len(_lines(tries, 1)) + 30 * (4 - begun))  # those that still wait have tried again
             held = [line for line in _lines(said, 1) if line.startswith("holds")]
             assert len(held) == begun, f"two guards began at once: {held}"
         _lines(kazma, len(_lines(kazma, 1)) + 2)
