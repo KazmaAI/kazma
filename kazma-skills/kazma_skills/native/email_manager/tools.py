@@ -135,13 +135,13 @@ async def email_list(
         msg = str(exc)
         if "403" in msg or "insufficient" in msg.lower() or "scope" in msg.lower():
             return (
-                f"Error listing email: {exc}\n\n"
+                f"Error: could not list the mail: {exc}\n\n"
                 "**Fix:** Settings → Email → Disconnect Gmail, then in Google Cloud "
                 "add Gmail scopes (gmail.modify) on the OAuth consent screen, enable "
                 "Gmail API, reconnect with **Connect with Google**, and approve **Gmail** "
                 "access (not only email address)."
             )
-        return f"Error listing email: {exc}"
+        return f"Error: could not list the mail: {exc}"
 
 
 async def email_get(
@@ -200,7 +200,7 @@ async def email_get(
         raise RefusedBeforeEffect(f"Error: {exc.hint}") from exc
     except Exception as exc:
         logger.exception("email_get failed")
-        return f"Error getting email: {exc}"
+        return f"Error: could not read the mail: {exc}"
 
 
 async def email_send(
