@@ -25,6 +25,7 @@ from kazma_core.runtime.turn_model import current_turn_model
 
 __all__ = [
     "coerce_api_key",
+    "header_key",
     "key_is_usable",
     "resolve_live_client",
     "turn_registry_client",
@@ -68,6 +69,13 @@ def coerce_api_key(value: Any) -> str:
     if len(key) >= 2 and key[0] == key[-1] and key[0] in {'"', "'"}:
         key = key[1:-1].strip()
     return key
+
+
+def header_key(value: Any) -> str:
+    """:func:`coerce_api_key`, without what a request header cannot carry (a
+    line end, a direction mark pasted with the key). The HTTP library refuses
+    such a header with an error that holds all of it, key included."""
+    return "".join(ch for ch in coerce_api_key(value) if "!" <= ch <= "~")
 
 
 def key_is_usable(key: Any) -> bool:
