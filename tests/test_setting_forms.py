@@ -11,6 +11,7 @@ import base64
 import http.server
 import json
 import os
+import sqlite3
 import threading
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -241,3 +242,40 @@ def test_only_the_admin_changes_them(owner, nas) -> None:
     assert theirs.post(f"{OFFSITE}/test", json=nas.form).status_code == 403
     assert nas.seen == [] and owner.get(OFFSITE).json()["provider"] == ""
     assert {form: _kept(owner, form) for form in SAVED} == before
+
+
+def test_a_closed_vault_is_said_and_nothing_is_saved(owner, nas, monkeypatch) -> None:
+    monkeypatch.setattr("kazma_core.security.vault.get_vault", lambda *_a, **_k: None)
+    answer = owner.put(OFFSITE, json=nas.form)
+    assert answer.status_code == 400 and "vault is closed" in answer.text, answer.text
+    assert owner.get(OFFSITE).json()["provider"] == ""
+
+
+@pytest.mark.parametrize("form,last", [(NONSTOP, "agent.nonstop.ledger.enabled"), (LOGGING, "logging.retention_days"),
+                                       (TRAVEL, "time_travel.auto_maintain")])
+def test_a_form_the_disk_refuses_in_the_middle_is_not_half_saved(owner, form, last) -> None:
+    before = _kept(owner, form)
+    with _full(get_config_store()._get_conn(), "settings", f"NEW.key = '{last}'"):
+        assert owner.put(form, json=SAVED[form]).status_code >= 500
+    assert _kept(owner, form) == before, "the first half of the form was kept"
+
+
+def test_an_old_password_that_cannot_be_read_is_not_lost(owner, nas, monkeypatch) -> None:
+    """Read as "none", it was removed when the settings beside the new one were refused."""
+    assert owner.put(OFFSITE, json=nas.form).json() == {"status": "ok"}
+    before, new = _pairs(), {**nas.form, "webdav_url": "another", "webdav_password": "another"}
+
+    def _locked(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch, _full(get_config_store()._get_conn(), "settings"):
+        patch.setattr(type(get_vault()), "retrieve", _locked)
+        assert owner.put(OFFSITE, json=new).status_code >= 400
+    assert _pairs() == before
+
+
+def test_an_unknown_place_changes_no_password_that_worked(owner, nas) -> None:
+    assert owner.put(OFFSITE, json=nas.form).json() == {"status": "ok"}
+    before = _pairs()
+    assert owner.put(OFFSITE, json={**nas.form, "provider": "dropbox", "webdav_password": "another"}).status_code == 400
+    assert _pairs() == before
