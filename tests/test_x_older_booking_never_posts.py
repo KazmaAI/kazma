@@ -66,8 +66,18 @@ async def test_an_older_booking_waits_for_its_owner_who_is_told_so_once(older) -
 
 
 async def test_two_polls_at_the_same_moment_are_one(older) -> None:
+    elsewhere = older.scheduled.add(text=TEXT, fire_at=time.time() + 600, tenant_id="another-space")
     await asyncio.gather(*(scheduled_fire._fire_post(older.post) for _ in range(4)))
     assert older.state["calls"] == [] and len(older.operations()) == 1 and len(older.told) == 1
+    assert older.scheduled.get(elsewhere, tenant_id="another-space").status == "pending"
+
+
+async def test_stopped_before_the_list_knows_of_it_the_next_pass_makes_no_second_one(older, monkeypatch) -> None:
+    with monkeypatch.context() as patch:
+        patch.setattr(older.service, "_project_pending", lambda: {})
+        await scheduled_fire._fire_post(older.post)
+    await _every_way_again(older)
+    _waits_and_can_be_released(older)
 
 
 @pytest.mark.parametrize("x_answers, status", [
@@ -96,9 +106,11 @@ async def test_released_by_its_owner_it_goes_out_once_whatever_x_answers(older, 
 
 async def test_cancelled_between_the_poll_and_the_send_it_stays_cancelled(older) -> None:
     assert older.service.cancel_schedule(older.post.id)
+    older.scheduled.add(text="Another one", fire_at=time.time() + 600)  # taken over: that brings no cancelled one back
     await scheduled_fire._fire_post(older.post)
     await _every_way_again(older)
-    assert older.state["calls"] == [] and older.operations() == [] and older.told == []
+    assert older.state["calls"] == [] and [row["text"] for row in older.operations()] == ["Another one"]
+    assert older.told == []
     assert older.row().status == "cancelled"
 
 
