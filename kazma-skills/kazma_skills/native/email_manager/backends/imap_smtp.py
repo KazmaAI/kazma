@@ -138,7 +138,6 @@ class ImapSmtpBackend:
                 orig = await self.get_message(req.message_id)
                 if not subject.lower().startswith("re:"):
                     subject = f"Re: {orig.subject}"
-                msg["In-Reply-To"] = req.message_id
             except Exception:
                 pass
         if req.action == "forward" and req.message_id:

@@ -1,8 +1,7 @@
 """The IMAP mailbox as the tools read it: which mails there are, and one mail.
 
-A UID means a mail only within its folder, so a mail outside the Inbox is
-named ``folder/uid``. With the bare number, number 5 of Sent opened number 5
-of the Inbox, and a search the server refused was "no messages" (2026-12).
+A UID means a mail only within its folder, so a mail outside the Inbox is named ``folder/uid``. With the bare number,
+number 5 of Sent opened number 5 of the Inbox, and a search the server refused was "no messages" (2026-12).
 """
 
 from __future__ import annotations
@@ -43,8 +42,7 @@ def select(box: imaplib.IMAP4_SSL, folder: str, *, readonly: bool = True) -> Non
 
 
 def search(box: imaplib.IMAP4_SSL, *criteria: str, text: str = "") -> set[int]:
-    """The UIDs the server finds. *text* goes as a literal: any language, and
-    no quoting to break out of."""
+    """The UIDs the server finds. *text* goes as a literal: any language, and no quoting to break out of."""
     if text:
         box.literal = text.encode("utf-8")
         criteria = criteria if text.isascii() else ("CHARSET", "UTF-8", *criteria)
@@ -55,8 +53,7 @@ def search(box: imaplib.IMAP4_SSL, *criteria: str, text: str = "") -> set[int]:
 
 
 def open_mail(box: imaplib.IMAP4_SSL, mail_id: str, *, readonly: bool = True) -> tuple[str, str]:
-    """Select the folder of the mail *mail_id* names: ``(folder, uid)``. One
-    number, never a set: ``1:*`` is every mail in the folder."""
+    """Select the folder of the mail *mail_id* names. One number, never a set: ``1:*`` is every mail in the folder."""
     folder, _, uid = str(mail_id).strip().rpartition("/")
     folder = folder or "INBOX"
     if uid.isascii() and uid.isdigit():
@@ -67,8 +64,7 @@ def open_mail(box: imaplib.IMAP4_SSL, mail_id: str, *, readonly: bool = True) ->
 
 
 def _fetch(box: imaplib.IMAP4_SSL, uid: str, what: str) -> tuple[bytes | None, str]:
-    """The mail (None: gone since) and the server's words around it, which
-    hold its flags, before the mail or after it."""
+    """The mail (None: gone since) and the server's words around it: its flags are before the mail or after it."""
     typ, answer = box.uid("fetch", uid, what)
     if typ != "OK":
         raise MailboxRefused("The mail server would not show the mail")
