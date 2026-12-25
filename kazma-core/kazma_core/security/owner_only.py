@@ -21,7 +21,7 @@ import re
 import stat
 from pathlib import Path
 
-__all__ = ["current_user_sid", "restrict"]
+__all__ = ["current_user_sid", "restrict", "trustee_form"]
 
 # SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION
 _SE_FILE_OBJECT = 1
@@ -135,7 +135,7 @@ def _dacl_sddl(path: Path) -> str | None:
         kernel32.LocalFree(sd)
 
 
-def _trustee_form(sid: str) -> str:
+def trustee_form(sid: str) -> str:
     """How SDDL writes *sid* (an alias such as ``SY`` for SYSTEM, or the SID)."""
     try:
         ctypes, wintypes, advapi32, kernel32 = _win()
@@ -201,4 +201,4 @@ def restrict(path: Path) -> bool:
     if rc != 0:
         return False
     after = _dacl_sddl(path)
-    return after is not None and _only_owner_allowed(after, _trustee_form(sid))
+    return after is not None and _only_owner_allowed(after, trustee_form(sid))
