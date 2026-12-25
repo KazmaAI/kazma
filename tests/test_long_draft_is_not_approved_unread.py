@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 
 import pytest
 from kazma_ui.hitl_gate_bridge import gate_pending_from_payload, pending_items_from_registry
@@ -17,6 +18,8 @@ from kazma_ui.i18n import t
 from kazma_core.agent.artifacts import get_artifact_store
 from kazma_core.safety.commitment.proposals import PROPOSAL_TOOLS
 from kazma_core.swarm.approval_card import render_arguments
+from kazma_core.x_api import policy
+from kazma_core.x_api.config import XCredentials
 from tests.test_chat_approval_card_shows_the_call import APPS, apps, chat, read  # noqa: F401 -- the fixtures
 from tests.test_hitl_card_readability import _card_of
 from tests.test_no_card_no_approve import _typed
@@ -30,6 +33,7 @@ CARDS = {
     "ten drafts too long": ([[500] * 10], False),
     "two posts that fit": ([[350], [350]], True),
     "a post too long among others": ([[900], []], False),
+    "ten drafts too long among others": ([[500] * 10, []], False),
 }
 
 
@@ -40,17 +44,23 @@ def _draft(name: str, length: int) -> str:
 
 
 def _calls(sets: list[list[int]]) -> tuple[list[dict], list[str]]:
-    """A call for each set of saved drafts (one: a post; more: another tool, which may name the whole set;
-    none: a write), and the drafts."""
+    """A call for each set of saved drafts (one: a post; more: a write that names the whole set; none: a
+    write), and the drafts."""
     calls, drafts = [], []
     for n, lengths in enumerate(sets):
         words = [_draft(f"{n}-{i}", length) for i, length in enumerate(lengths)]
         drafts += words
         saved = get_artifact_store().save_proposal("default", "th-1", "tweets", words) if words else {}
+        named = {"proposal_id": saved["proposal_id"]} if words else {}
         calls.append({"name": "x_post", "arguments": {"proposal_id": saved["items"][0]["id"]}} if len(words) == 1 else
-                     {"name": "http_request", "arguments": {"url": "https://example.test", "proposal_id": saved["proposal_id"]}}
-                     if words else WRITE)
+                     {**WRITE, "arguments": WRITE["arguments"] | named})
     return calls, drafts
+
+
+@pytest.fixture(autouse=True)
+def _connected_to_x(monkeypatch):
+    connected = replace(policy.get_x_config(), enabled=True, credentials=XCredentials("k", "s", "t", "ts"))
+    monkeypatch.setattr(policy, "get_x_config", lambda: connected)
 
 
 def _squeezed(text: str) -> str:
