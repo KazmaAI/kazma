@@ -35,11 +35,14 @@
             sendText: '',
             botUrl: '',
             expiresAt: 0,
+            codeMade: 0,
             now: Date.now(),
             codeProblem: '',
             justLinked: '',
             _tick: null,
             _poll: null,
+            _asked: 0,
+            _shown: 0,
 
             async init() {
                 const self = this;
@@ -50,24 +53,27 @@
             },
 
             async load() {
-                const before = this.links.length;
+                const asked = this._asked += 1;
+                let body = null;
                 try {
                     const resp = await fetch('/api/account/chat-links', { credentials: 'same-origin' });
-                    const body = await resp.json().catch(function () { return null; });
-                    if (!resp.ok || !body || !body.ok) throw new Error('not ok');
-                    this.links = Array.isArray(body.links) ? body.links : [];
-                    this.platforms = Array.isArray(body.platforms) ? body.platforms : [];
-                    this.allowed = body.allowed !== false;
-                    if (!this.allowed) this.clearCode();
-                    this.failed = false;
-                    this.linksLoaded = true;
-                } catch (e) {
-                    this.failed = true;
-                    return;
-                }
-                if (this.code && this.links.length > before) {
-                    const linked = this.links.find(
-                        (l) => l.platform === this.codePlatform) || this.links[this.links.length - 1];
+                    if (resp.ok) body = await resp.json();
+                } catch (e) { /* no answer, or not JSON: not read */ }
+                // Older than what is shown: it would bring back an unlinked account.
+                if (asked < this._shown) return;
+                this._shown = asked;
+                this.failed = !(body && body.ok);
+                if (this.failed) return;
+                this.links = Array.isArray(body.links) ? body.links : [];
+                this.platforms = Array.isArray(body.platforms) ? body.platforms : [];
+                this.allowed = body.allowed !== false;
+                if (!this.allowed) this.clearCode();
+                this.linksLoaded = true;
+                // The account this code linked: of its chat app, since the code was made
+                // (the server's clock for both; a link's time is in whole seconds).
+                const linked = this.code && this.links.filter((l) => l.platform === this.codePlatform
+                    && Date.parse(l.linked_at) >= this.codeMade - 1000).pop();
+                if (linked) {
                     this.justLinked = say('chat_links.done', 'Linked: your {platform} account {id}.',
                         { platform: linked.label || this.codeLabel, id: linked.user_id });
                     this.clearCode();
@@ -106,6 +112,7 @@
                     this.botUrl = found.bot || '';
                     this.sendText = body.send || body.code;
                     this.expiresAt = Number(body.expires_at || 0) * 1000;
+                    this.codeMade = this.expiresAt - Number(body.ttl_s || 0) * 1000;
                     this.now = Date.now();
                     this.startClocks();
                 } catch (e) {
