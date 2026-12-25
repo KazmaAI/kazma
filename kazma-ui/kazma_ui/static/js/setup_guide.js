@@ -75,6 +75,7 @@
       error: '',
       errorLead: '',
       tested: false,
+      _picked: 0,
 
       async init() {
         this.loadFailed = false;
@@ -150,6 +151,7 @@
       },
 
       resetModel() {
+        this._picked += 1;
         this.models = [];
         this.modelsLoaded = false;
         this.model = '';
@@ -222,12 +224,18 @@
       async list(provider, key) {
         if (!provider) return;
         this.resetModel();
+        var picked = this._picked;
         this.busy = true;
         this.status = tr('setup.listing', 'Asking for the models…');
         try {
           // Listed with the key as typed: nothing is saved until the chosen
           // model answers (useModel).
           var found = await postJson('/api/setup/models', { provider: provider, api_key: key || '' });
+          if (picked !== this._picked) {  // another provider was picked meanwhile
+            this.busy = false;
+            this.status = '';
+            return;
+          }
           if (!found.ok || !found.data.ok) {
             this.fail('setup.list_failed', 'Could not list the models:',
               this.codeText(found.data.error || found.status, window.kazmaErrorText(found.data.detail, '')));
@@ -282,19 +290,22 @@
         this.error = '';
         this.errorLead = '';
         this.busy = true;
+        // As clicked: another provider picked while the check runs must not
+        // be given this one's key.
+        var provider = this.provider;
         var key = this.where === 'cloud' ? this.apiKey : '';
         try {
           // The check first, with the key as typed: a model that does not
           // answer leaves nothing saved and Kazma on the model it had.
           this.status = tr('setup.checking', 'Sending the model a short test message…');
-          var check = await postJson('/api/setup/check', { provider: this.provider, api_key: key, model: model });
+          var check = await postJson('/api/setup/check', { provider: provider, api_key: key, model: model });
           if (!check.data.ok) {
             this.fail('setup.check_failed', 'The model did not answer:',
               this.codeText(check.data.error || check.status, window.kazmaErrorText(check.data.detail, '')));
             return;
           }
           this.status = tr('setup.saving', 'Saving…');
-          var boot = await postJson('/api/setup/bootstrap', { provider: this.provider, api_key: key, model: model });
+          var boot = await postJson('/api/setup/bootstrap', { provider: provider, api_key: key, model: model });
           if (boot.data.error || !boot.ok) {
             this.fail('setup.save_failed', 'Could not save:', this.codeText(boot.data.error || boot.status));
             return;
@@ -303,7 +314,7 @@
           this.fail('', '', tr('setup.err.network', 'Kazma did not answer. Is it still running?'));
           return;
         }
-        this.activeProvider = this.provider;
+        this.activeProvider = provider;
         this.activeModel = model;
         this.ready = true;
         this.tested = true;
