@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from kazma_core.agent.tool_registry import LocalToolRegistry
 from kazma_core.ide.service import IdeService
+from kazma_core.spaces import identity, people, scope
 from kazma_core.swarm import SwarmConfig, SwarmEngine, TaskStore
 from kazma_core.swarm import engine as swarm
 from kazma_core.swarm.task import WorkerCapabilities
@@ -167,6 +168,34 @@ async def test_the_chat_and_the_terminal_keep_the_same_rules(editor, monkeypatch
     editor.worker.ends = "error"
     failed = await _said_by(door)
     assert "did not answer" in failed and KEY not in failed and "layla" not in failed, failed
+
+
+@pytest.mark.parametrize("door", DOORS)
+async def test_with_spaces_only_the_owner_has_the_swarm_paid_through_the_chat_and_the_terminal(editor, monkeypatch, door) -> None:
+    """Dana may use Development in a shared space with a project folder: the Swarm page refuses Dana, so do these."""
+    (project := editor.letter.parent.parent / "project").mkdir()
+    (project / editor.letter.name).write_text("x", encoding="utf-8")
+    from kazma_core.security.vault import reset_posture_cache
+    from kazma_core.stores.workspaces import get_workspace_store
+
+    monkeypatch.setattr("kazma_core.stores.get_workspace_store", get_workspace_store)
+    monkeypatch.setattr(scope, "_enforced", True)
+    try:
+        dana = people.create_person("dana-of-the-editor", "a-long-enough-password", by=scope.OWNER_ACCOUNT_ID)["id"]
+        people.set_features(dana, {"development": True, "swarm": True}, by=scope.OWNER_ACCOUNT_ID)
+        shared = people.create_shared_space("Dev", kind="host", project_folder=str(project), by=scope.OWNER_ACCOUNT_ID)["id"]
+        people.add_member(shared, dana, by=scope.OWNER_ACCOUNT_ID)
+        with scope.bind_scope(shared, dana):
+            refused = await _said_by(door)
+        assert "for the install's admin" in refused and editor.idle(), refused
+        with scope.bind_scope(shared, scope.OWNER_ACCOUNT_ID):
+            await _said_by(door)
+        assert editor.engine.list_tasks(), "the owner's work reaches the swarm"
+    finally:
+        from kazma_core.config_store import get_config_store
+
+        get_config_store().delete(identity.REGISTRY_KEY)
+        reset_posture_cache()  # an install of one again, for the test after this one
 
 
 async def test_a_yes_lets_the_worker_write_and_a_named_worker_is_the_one(editor) -> None:
