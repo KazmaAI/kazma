@@ -133,8 +133,11 @@ def stored_api_tokens(store: Any) -> list[dict[str, Any]]:
     return _token_rows(store.get("account.tokens", []))
 
 
-def _token_rows(tokens: Any) -> list[dict[str, Any]]:
-    """The rows of a stored ``account.tokens`` value."""
+def _token_rows(tokens: Any, store: Any = None) -> list[dict[str, Any]]:
+    """The rows of a stored ``account.tokens`` value; with *store*, as its
+    ``atomic_update`` gives it: a key named like a secret ("ci-secret") has vault pointers there."""
+    if resolve := getattr(store, "_resolve_vault_value", None):
+        tokens = resolve("account.tokens", tokens, migrate=False)
     # ConfigStore json.dumps on write; older code double-encoded with
     # json.dumps before set(), so peel nested JSON strings.
     for _ in range(3):
@@ -174,7 +177,7 @@ def create_api_token_in(store: Any, name: str, role: str = "operator") -> dict[s
     }
     # In one step: a list read before another key's revoke brought that key
     # back. A list, not JSON text: ConfigStore already json.dumps.
-    store.atomic_update("account.tokens", lambda held: [*_token_rows(held), token_entry], category="account")
+    store.atomic_update("account.tokens", lambda held: [*_token_rows(held, store), token_entry], category="account")
     return {"status": "ok", "token": token, "id": token_entry["id"], "role": role}
 
 
@@ -1020,7 +1023,7 @@ class SettingsManager:
 
         def _without(held: Any) -> list[dict[str, Any]]:
             nonlocal removed
-            tokens = _token_rows(held)
+            tokens = _token_rows(held, self._cs)
             kept = [t for t in tokens if str(t.get("id", "")) != tid]
             removed = len(kept) < len(tokens)
             return kept

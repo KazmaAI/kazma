@@ -55,10 +55,8 @@ def desk(tmp_path, monkeypatch):
     app = FastAPI()
     app.include_router(create_workspaces_router())
     client = TestClient(app)
-
     def delete(row: dict, files: bool = True):
         return client.post(DELETE, json={"workspace_id": row["id"], "delete_files": files})
-
     yield SimpleNamespace(tmp=tmp, projects=tmp / "allowed" / "projects", store=store, delete=delete,
                           add=lambda folder: store.create_workspace(folder.name, str(folder)))
     store.close()
@@ -75,9 +73,7 @@ def test_deleting_with_files_takes_that_folder_and_nothing_else(desk) -> None:
     (packed / "a.pack").chmod(stat.S_IREAD)
     _junction(alpha / "shared", elsewhere)
     kept, gone = desk.add(beside), desk.add(alpha)
-
     answer = desk.delete(gone)
-
     assert answer.status_code == 200, answer.text
     assert answer.json()["files_deleted"] is True
     assert not alpha.exists()
@@ -99,15 +95,11 @@ def test_deleting_the_active_workspace_moves_kazma_to_one_that_is_there(desk) ->
     alpha, beta = _project(desk.projects / "alpha"), _project(desk.projects / "beta")
     second, first = desk.add(beta), desk.add(alpha)
     assert desk.store.set_active_workspace(first["id"]) and resolve_active_root() == alpha
-
     answer = desk.delete(first).json()
-
     assert answer["active_workspace_id"] == second["id"] and not alpha.exists()
     assert resolve_active_root() == beta and _whole(beta)
     assert get_config_store().get("workspace.selected_path") == str(beta)
-
     answer = desk.delete(second).json()
-
     assert answer["active_workspace_id"] is None and not beta.exists()
     assert resolve_active_root() == default_sandbox_root()
     assert get_config_store().get("workspace.selected_path") == str(default_sandbox_root())
@@ -121,6 +113,15 @@ def _holds_the_projects_folder(desk, patch) -> dict:
 def _holds_another_workspace(desk, _patch) -> dict:
     desk.add(_project(desk.projects / "group" / "inner"))
     return desk.add(desk.projects / "group")
+
+
+def _holds_one_listed_by_its_old_name(desk, _patch) -> dict:
+    """The folder was moved, and a link left where it was."""
+    old, group = desk.projects / "old", desk.projects / "group"
+    desk.add(_project(old / "inner"))
+    old.rename(group)
+    _junction(old, group)
+    return desk.add(group)
 
 
 def _holds_kazma(desk, patch) -> dict:
@@ -148,6 +149,7 @@ def _became_a_link_outside(desk, _patch) -> dict:
     (lambda desk, _patch: desk.add(desk.projects), "clone base"),
     (_holds_the_projects_folder, "projects folder"),
     (_holds_another_workspace, "another workspace"),
+    (_holds_one_listed_by_its_old_name, "another workspace"),
     (_holds_kazma, "Kazma's own install"),
     (_holds_kazmas_data, "Kazma's data folder"),
     (_became_a_link_outside, "outside the projects folder"),
@@ -156,9 +158,7 @@ def test_a_folder_that_is_not_only_this_project_is_refused(desk, monkeypatch, ma
     row = make(desk, monkeypatch)
     (Path(row["root_path"]) / "kept.txt").write_text("kept", encoding="utf-8")
     before = set(desk.tmp.rglob("*"))
-
     answer = desk.delete(row)
-
     assert sorted(before - set(desk.tmp.rglob("*"))) == []
     assert answer.status_code == 403, answer.text
     assert said in answer.json()["detail"]
@@ -200,12 +200,10 @@ def test_a_file_that_is_held_is_said_and_the_workspace_can_be_deleted_again(desk
     alpha = _project(desk.projects / "alpha")
     row = desk.add(alpha)
     unlink = os.unlink
-
     def held(path, *args, **kwargs):
         if os.path.basename(path) == "work.txt":
             raise PermissionError(13, "in use", str(path))
         return unlink(path, *args, **kwargs)
-
     with monkeypatch.context() as patch:
         patch.setattr(os, "unlink", held)
         answer = desk.delete(row)
@@ -214,6 +212,5 @@ def test_a_file_that_is_held_is_said_and_the_workspace_can_be_deleted_again(desk
     assert said.startswith("Failed to delete the workspace's files (") and "ref: " in said
     assert str(alpha) not in said and "work.txt" not in said
     assert _whole(alpha) and desk.store.get_workspace(row["id"])
-
     assert desk.delete(row).status_code == 200
     assert not alpha.exists() and desk.store.get_workspace(row["id"]) is None

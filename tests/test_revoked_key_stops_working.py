@@ -51,12 +51,12 @@ def _listed(app) -> set[str]:
     return {row["id"] for row in call(app, "GET", TOKENS, headers=OWNER).json()}
 
 
-@pytest.mark.parametrize("role", ["operator", "admin"])
-def test_a_revoked_key_opens_nothing_and_the_other_key_goes_on(app, role) -> None:
-    leaked, kept = _key(app, "leaked", role), _key(app, "kept", role)
+@pytest.mark.parametrize("role, name", [("operator", "leaked"), ("admin", "ci-secret")])
+def test_a_revoked_key_opens_nothing_and_the_other_key_goes_on(app, role, name) -> None:
+    """A key named like a secret has its fields in the vault: the list holds only where they are."""
+    leaked, kept = _key(app, name, role), _key(app, "kept", role)
     ways = ("x-api-token", "x-kazma-secret", "authorization")
     assert [_opens(app, leaked, way) for way in ways] == [200, 200, 200]
-
     answer = _revoke(app, leaked["id"])
     assert answer.status == 200 and answer.json() == {"status": "ok", "removed": True, "id": leaked["id"]}
     assert [_opens(app, leaked, way) for way in ways] == [401, 401, 401]
@@ -94,16 +94,13 @@ def test_keys_revoked_at_the_same_moment_all_stay_revoked(app) -> None:
     brought back the keys the others had taken out. A key made in that moment did the same, or was lost."""
     old = [_key(app, f"old-{n}") for n in range(8)]
     manager, together = SettingsManager(get_config_store()), threading.Barrier(16)
-
     def at_once(work):
         together.wait(timeout=30)
         return work()
-
     jobs = [lambda key=key: manager.revoke_api_token(key["id"]) for key in old]
     jobs += [lambda n=n: manager.create_api_token(f"new-{n}") for n in range(8)]
     with ThreadPoolExecutor(16) as pool:
         done = list(pool.map(at_once, jobs))
-
     assert done[:8] == [True] * 8
     assert [_opens(app, key) for key in old] == [401] * 8
     assert [_opens(app, key) for key in done[8:]] == [200] * 8

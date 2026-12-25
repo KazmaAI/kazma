@@ -99,6 +99,8 @@ def _holds_more_than_itself(folder: Path, bases: list[Path]) -> str | None:
     asked again here, as ``switch`` does."""
     from kazma_core.stores import get_workspace_store
     from kazma_core.workspace.projects_folder import path_problem, problem_words
+    from kazma_core.workspace.real_paths import real_path
+    from kazma_core.workspace.remote_paths import remote_path_reason
 
     problem = path_problem(str(folder))
     if problem in ("inside_install", "holds_install", "holds_data"):
@@ -107,8 +109,9 @@ def _holds_more_than_itself(folder: Path, bases: list[Path]) -> str | None:
         if base != folder and base.is_relative_to(folder):
             return f"the projects folder (or an allowed clone folder) is inside it: {base}"
     for _space, text in get_workspace_store().roots_by_space():
-        other = Path(text)
-        if text and other != folder and other.is_relative_to(folder) and other.exists():
+        # Where it is now: a link may stand where the list says it was.
+        other = folder if not text or remote_path_reason(text) else real_path(text)
+        if other != folder and other.is_relative_to(folder) and other.exists():
             return "another workspace's folder is inside it; remove that workspace from the list first"
     return None
 
