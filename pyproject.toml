@@ -276,7 +276,7 @@ build = ["hatchling>=1.27.0", "editables>=0.5", "setuptools>=83.0.0"]
 # uvx and `uv run --with` pinned only the tool, and resolved its dependencies
 # fresh from PyPI in the job that holds the signing identity.
 sign = ["sigstore==4.6.0"]
-sbom = ["cyclonedx-bom==8.0.1"]
+sbom = ["cyclonedx-bom==9.0.2"]
 lint = ["ruff==0.17.7"]
 scan = ["bandit==1.9.4"]
 # Coverage-guided fuzzing of the parsers of outside text (fuzz/). Atheris has
