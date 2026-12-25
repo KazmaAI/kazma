@@ -139,9 +139,10 @@ def _trash(box: imaplib.IMAP4_SSL, but: str) -> str:
     """The folder the server uses as Trash (RFC 6154), else one named so, as
     the server writes it. *but* is the mail's own folder: already in Trash, it
     is not moved there again."""
-    folders = [re.match(r'\((.*?)\) (?:"[^"]*"|NIL) "?(.*?)"?$', row.decode("ascii", "replace"))
+    folders = [re.match(r'\(([^()]*)\) (?:"[^"]*"|NIL) (.*)$', row.decode("ascii", "replace"))
                for row in box.list()[1] or () if isinstance(row, bytes)]
-    named = {found[2]: found[1].lower().split() for found in folders if found and found[2] != quoted(but)[1:-1]}
+    named = {name: found[1].lower().split() for found in folders
+             if found and (name := found[2].removeprefix('"').removesuffix('"')) != quoted(but)[1:-1]}
     by_use = [name for name, uses in named.items() if "\\trash" in uses]
     by_name = [name for name in named if re.split(r"[./]", name.lower())[-1] in _TRASH]
     if not by_use + by_name:

@@ -1,0 +1,106 @@
+# The tests whose package or server no pull request's job has: Chroma, a real
+# Neo4j, web push, and Postgres moved from 16 to 18. They skipped in every run
+# until 2026-12-25. scripts/ci_reach.py finds them by their skip conditions
+# (`DAILY`), and one that does not run fails its step.
+name: Daily tests
+
+on:
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
+  # A change to the job itself shows here before it is merged.
+  pull_request:
+    paths: [".github/workflows/daily-tests.yml", "scripts/ci_reach.py"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  daily:
+    name: Tests that need more than a pull request has
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      neo4j:
+        image: mirror.gcr.io/library/neo4j:5.26.35@sha256:11840c0d05d796e092205eea604aec64d447e3f259fb7bde105d0adc14c8dd4f
+        env:
+          NEO4J_AUTH: neo4j/throwaway-daily-tests
+        ports: ["7687:7687"]
+        options: >-
+          --health-cmd "cypher-shell -u neo4j -p throwaway-daily-tests 'RETURN 1'"
+          --health-interval 10s --health-timeout 10s --health-retries 18
+    env:
+      KAZMA_DB_BACKEND: sqlite
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install deps
+        # By uv: Chroma asks for orjson, which Kazma leaves out ([tool.uv] in pyproject.toml), and pip does not know that.
+        run: |
+          set -euo pipefail
+          uv sync --frozen --no-install-project --no-build --no-binary-package http-ece --python 3.11 --extra test --extra postgres --extra neo4j --extra push --group ci-light --group daily --group build
+          uv pip install --no-deps --no-build-isolation -e .
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Meaning search on a real Chroma (GATE, no skips)
+        run: python scripts/ci_reach.py chromadb --chunks 2
+      - name: The memory graph on a real Neo4j (GATE, no skips)
+        if: ${{ !cancelled() }}
+        env:
+          KAZMA_TEST_NEO4J_URL: bolt://127.0.0.1:7687
+          KAZMA_TEST_NEO4J_PASSWORD: throwaway-daily-tests
+          KAZMA_TEST_NEO4J_THROWAWAY: "1"
+        run: python scripts/ci_reach.py neo4j --chunks 1
+      - name: Web push (GATE, no skips)
+        if: ${{ !cancelled() }}
+        run: python scripts/ci_reach.py pywebpush --chunks 1
+      # Not before Neo4j's step: it restarts Docker, and the service with it.
+      - uses: ./.github/actions/docker-hub-mirror
+        if: ${{ !cancelled() }}
+      - name: Postgres 16 moved to 18, and a restore to a moment (GATE, no skips)
+        if: ${{ !cancelled() }}
+        env:
+          KAZMA_TEST_PG_COMPOSE_UPGRADE: "1"
+        run: |
+          set -euo pipefail
+          KAZMA_TEST_PG_UPGRADE_BIN="$(find /usr/lib/postgresql -mindepth 2 -maxdepth 2 -name bin | sort -V | tail -n 1)"
+          export KAZMA_TEST_PG_UPGRADE_BIN
+          python scripts/ci_reach.py postgres-upgrade --chunks 1
+
+  report:
+    # A red nightly run is mailed to one person at most: an issue is seen.
+    needs: [daily]
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Keep the one issue that says the daily tests fail
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.daily.result }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: The daily tests are failing
+        run: |
+          set -euo pipefail
+          number="$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq '[.[] | select(.title == env.TITLE)][0].number // empty')"
+          body="The newest run ended \`$RESULT\`: $RUN. This issue closes itself when a run passes."
+          if [ "$RESULT" = success ]; then
+            if [ -n "$number" ]; then gh issue close "$number" --comment "They pass again: $RUN"; fi
+          elif [ -n "$number" ]; then
+            gh issue edit "$number" --body "$body"
+          else
+            gh issue create --title "$TITLE" --body "$body"
+          fi

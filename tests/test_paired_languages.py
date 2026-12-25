@@ -2388,6 +2388,9 @@ DECLARED: dict[str, str] = {
                                     "tests/test_memory_held_facts_shown.py",
     M + "agent/command_catalog.py": "each command's description in both languages (description / "
                                     "description_ar); tests/test_slash_help_and_menu.py",
+    M + "mcp/oauth.py": "the page an MCP sign-in comes back to says how it ended in both languages "
+                        "together (_PAGES); whether the token was stored decides, nothing is decided "
+                        "by Arabic text; tests/test_mcp_sign_in_ends.py",
     M + "safety/card_notes.py": "the approval cards' notes worded in both languages (NOTE_TEXT); "
                                 "the card's own language picks one, nothing is decided by "
                                 "Arabic text; tests/test_outside_text_fetch.py",

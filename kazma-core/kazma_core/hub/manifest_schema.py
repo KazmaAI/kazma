@@ -60,7 +60,7 @@ class SkillManifest:
 
     def __init__(self, manifest_path: Path | str):
         self.path = Path(manifest_path)
-        with open(self.path) as f:
+        with open(self.path, encoding="utf-8") as f:
             self.data: dict[str, Any] = yaml.safe_load(f)
 
     # ------------------------------------------------------------------

@@ -12,6 +12,7 @@ import httpx
 from kazma_skills.native.email_manager.credentials import VaultWriteFailed, vault_store
 from kazma_skills.native.email_manager.oauth_common import (
     authorize_redirect,
+    failure_said,
     public_base_url,
 )
 from kazma_core.http_tls import shared_ssl_context
@@ -270,6 +271,7 @@ async def _probe_drive_api(client: httpx.AsyncClient, access: str) -> tuple[bool
         return False, str(exc)
 
 
+@failure_said("Google")
 async def finish_gmail_oauth(code: str, attempt: dict[str, Any]) -> dict[str, Any]:
     """Finish the Gmail sign-in of *attempt* (the callback took it with the
     browser's binding cookie, ``oauth_attempts.take``); a vault that cannot

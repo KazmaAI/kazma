@@ -10,12 +10,19 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
+from urllib.parse import quote
+
 from kazma_core.http_tls import shared_ssl_context
 
 logger = logging.getLogger(__name__)
 
 _API = "https://www.googleapis.com/calendar/v3"
 _refresh_lock = asyncio.Lock()
+
+
+def _when(at: str) -> dict[str, Any]:
+    """A date is a whole day, a time an hour of one."""
+    return {"date": at} if len(at) == 10 else {"dateTime": at, "timeZone": "UTC"}
 
 
 class GoogleCalendarBackend:
@@ -124,8 +131,8 @@ class GoogleCalendarBackend:
             "summary": summary,
             "location": location,
             "description": description,
-            "start": {"dateTime": start, "timeZone": "UTC"},
-            "end": {"dateTime": end, "timeZone": "UTC"},
+            "start": _when(start),
+            "end": _when(end),
         }
         return self._norm(
             await self._request("POST", f"{_API}/calendars/primary/events", json=body)
@@ -138,13 +145,11 @@ class GoogleCalendarBackend:
         for k in ("summary", "location", "description"):
             if k in fields:
                 body[k] = fields[k]
-        if "start" in fields:
-            body["start"] = {"dateTime": fields["start"], "timeZone": "UTC"}
-        if "end" in fields:
-            body["end"] = {"dateTime": fields["end"], "timeZone": "UTC"}
+        # A change is merged into the event: the kind of time it had goes only by a null.
+        body |= {k: {"date": None, "dateTime": None} | _when(fields[k]) for k in ("start", "end") if k in fields}
         return self._norm(
             await self._request(
-                "PATCH", f"{_API}/calendars/primary/events/{event_id}", json=body
+                "PATCH", f"{_API}/calendars/primary/events/{quote(event_id, safe='')}", json=body
             )
         )
 
@@ -154,12 +159,12 @@ class GoogleCalendarBackend:
         await self._ensure_token()
         async with httpx.AsyncClient(timeout=30.0, verify=shared_ssl_context()) as c:
             r = await c.delete(
-                f"{_API}/calendars/primary/events/{event_id}",
+                f"{_API}/calendars/primary/events/{quote(event_id, safe='')}",
                 headers=self._headers(),
             )
             if r.status_code == 401 and await self._do_refresh():
                 r = await c.delete(
-                    f"{_API}/calendars/primary/events/{event_id}",
+                    f"{_API}/calendars/primary/events/{quote(event_id, safe='')}",
                     headers=self._headers(),
                 )
             return r.status_code in (204, 200)

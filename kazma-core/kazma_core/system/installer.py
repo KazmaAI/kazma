@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 from kazma_core.config_store import get_config_store
 from kazma_core.background import spawn_background
+from kazma_core.language_lock import operator_message
+from kazma_core.security.child_env import tool_child_env
 
 __all__ = ["ALLOWED_EXTRAS", "ALLOWED_PACKAGES", "asynchronous_install_extra", "asynchronous_install_package"]
 
@@ -17,6 +21,10 @@ logger = logging.getLogger(__name__)
 
 # Track active installer tasks to prevent concurrent duplicate installations
 _active_installations: set[str] = set()
+
+#: An install still running after this is stopped: a stuck one kept every later
+#: press waiting for it until Kazma restarted. The largest (torch) takes minutes.
+INSTALL_TIMEOUT_S = 3600.0
 
 # pyproject optional-dependencies extras (must stay allowlisted in the API).
 # Keep in lockstep with [project.optional-dependencies] in pyproject.toml.
@@ -68,6 +76,41 @@ def _record_status(*pairs: tuple[str, Any]) -> None:
     get_config_store().batch_set([(key, value, "system") for key, value in pairs])
 
 
+def run_package_command(cmd: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[bytes]:
+    """Run uv or pip to its end, without Kazma's secrets: a package's build
+    script is a stranger's program. One stopped at :data:`INSTALL_TIMEOUT_S`,
+    with every program it started, answers as a failure that says so.
+    Blocking: ``asyncio.to_thread``."""
+    from kazma_core.safety.git_read import _kill_tree
+
+    process = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, env=tool_child_env())
+    try:
+        out, err = process.communicate(timeout=INSTALL_TIMEOUT_S)
+        return subprocess.CompletedProcess(cmd, process.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        # Not subprocess.run(timeout=): it ends uv or pip alone, and on Windows then waits
+        # with no limit for the outputs, which a build they started still holds.
+        _kill_tree(process)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.communicate(timeout=5)
+        return subprocess.CompletedProcess(cmd, -1, b"", operator_message("packages.install_timed_out").encode())
+
+
+def _is_memory(extra: str | None, package_name: str | None) -> bool:
+    """Whether an install is one of the memory packages', so its end is memory's status too."""
+    return extra in ("rag", "all") or package_name in ("sentence-transformers", "chromadb")
+
+
+def memory_install_status() -> str:
+    """``system.memory.status``, but never INSTALLING when nothing installs: an
+    install that ended with its Kazma left that, and the page's button dead."""
+    from kazma_core.system.runtime_manager import _active_promotions
+
+    status = str(get_config_store().get("system.memory.status") or "")
+    return "DEGRADED" if status == "INSTALLING" and not (_active_installations or _active_promotions) else status
+
+
 async def asynchronous_install_package(package_name: str) -> None:
     """Install a package in the background using uv or pip, hot-reload, and update status.
 
@@ -99,7 +142,7 @@ async def asynchronous_install_package(package_name: str) -> None:
     try:
         await asyncio.to_thread(
             _record_status,
-            ("system.memory.status", "INSTALLING"),
+            *([("system.memory.status", "INSTALLING")] if _is_memory(None, package_name) else []),
             ("system.install.last_target", package_name),
             ("system.install.last_status", "INSTALLING"),
         )
@@ -129,7 +172,7 @@ async def asynchronous_install_extra(extra_name: str) -> None:
             ("system.install.last_target", f"extra:{extra}"),
             ("system.install.last_status", "INSTALLING"),
         ]
-        if extra in ("rag", "all"):
+        if _is_memory(extra, None):
             status.append(("system.memory.status", "INSTALLING"))
         await asyncio.to_thread(_record_status, *status)
     except Exception as e:
@@ -144,6 +187,7 @@ async def _run_install_task(
     extra: str | None,
     track_key: str,
 ) -> None:
+    for_memory = _is_memory(extra, package_name)
     try:
         target_label = f"extra:{extra}" if extra else package_name
         logger.info("[Installer] Starting background installation of: %s", target_label)
@@ -180,11 +224,7 @@ async def _run_install_task(
         # context), which raises NotImplementedError — every "Install ML
         # Dependencies" click failed with that (issue report). subprocess.run
         # in a thread works on any loop/platform.
-        import subprocess
-
-        result = await asyncio.to_thread(
-            subprocess.run, cmd, cwd=cwd, capture_output=True,
-        )
+        result = await asyncio.to_thread(run_package_command, cmd, cwd)
         stderr = result.stderr
 
         if result.returncode == 0:
@@ -195,9 +235,7 @@ async def _run_install_task(
                 await asyncio.to_thread(_record_installed_extra, extra, package_name)
             except Exception as rec_exc:
                 logger.debug("[Installer] Could not persist extras list: %s", rec_exc)
-            if extra in ("rag", "all") or package_name in (
-                "sentence-transformers", "chromadb", "sentence_transformers",
-            ):
+            if for_memory:
                 await asyncio.to_thread(_record_status, ("system.memory.status", "ACTIVE"))
                 await _hot_reload_memory()
         else:
@@ -211,9 +249,7 @@ async def _run_install_task(
                     ("system.install.last_status", "FAILED"),
                     ("system.install.last_error", err_msg[:1000]),
                 ]
-                if extra in ("rag", "all") or package_name in (
-                    "sentence-transformers", "chromadb",
-                ):
+                if for_memory:
                     failed.append(("system.memory.status", "DEGRADED"))
                 await asyncio.to_thread(_record_status, *failed)
             except Exception:
@@ -226,7 +262,7 @@ async def _run_install_task(
                 _record_status,
                 ("system.install.last_status", "FAILED"),
                 ("system.install.last_error", str(e)[:1000]),
-                ("system.memory.status", "DEGRADED"),
+                *([("system.memory.status", "DEGRADED")] if for_memory else []),
             )
         except Exception:
             logger.warning("[Installer] could not record the failed install", exc_info=True)
