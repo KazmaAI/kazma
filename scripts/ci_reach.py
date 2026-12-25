@@ -1,0 +1,191 @@
+#!/usr/bin/env python
+"""Run the tests that skip themselves in CI's unit shards, in a job that has what they need.
+
+A test that needs psycopg or restic skips where it is missing. The unit shards
+have neither, on purpose: they show that a plain install works. A skip is
+green, so on 2026-12-24 some 350 tests ran in no job, and nobody could see it.
+
+Each :class:`Group` is one such need and the job of ci.yml that meets it. The
+tests are found by reading their skip conditions, so a new test with the same
+condition runs in that job without being named anywhere. One of them that
+skips there too fails the job: it was sent there to run.
+
+    python scripts/ci_reach.py psycopg          # run the group (options go to fast_test.py)
+    python scripts/ci_reach.py psycopg --list   # say its tests
+
+Standard library only: CI's plan step reads it before anything is installed.
+"""
+from __future__ import annotations
+
+import ast
+import re
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Iterable, Iterator
+from pathlib import Path
+from typing import NamedTuple
+
+REPO = Path(__file__).resolve().parent.parent
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.append(str(Path(__file__).resolve().parent))
+
+
+class Group(NamedTuple):
+    #: The job of ci.yml that runs the group.
+    job: str
+    #: In the text of every file that has one of its tests: the others are not parsed.
+    word: str
+    #: Found in the skip condition of each of its tests.
+    needs: re.Pattern[str]
+    #: Tests with one of these marks have a job of their own.
+    not_marked: frozenset[str] = frozenset()
+
+
+#: A condition no group's job meets: the test runs on Windows alone, or only where a variable of
+#: Kazma's says so (a database, an image, a drill somebody asks for). The job that sets it runs it.
+ELSEWHERE = re.compile(r"(?:os\.name|sys\.platform|platform\.system\(\)) != '(?:nt|win32|Windows)'|\bKAZMA_[A-Z]")
+
+GROUPS: dict[str, Group] = {
+    "psycopg": Group("recovery-drills", "psycopg",
+                     re.compile(r"importorskip\('psycopg|\bpsycopg is None"),
+                     frozenset({"postgres", "pgvector"})),
+    "restic": Group("recovery-drills", "restic", re.compile(r"\brestic_available\(")),
+}
+
+_SKIPS = ("pytest.skip", "pytest.importorskip")
+_FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+
+class Case(NamedTuple):
+    """A test function, the marks it carries and every condition it skips on."""
+    id: str
+    marks: frozenset[str]
+    conditions: tuple[str, ...]
+
+
+def _skips_inside(function: ast.AST, text: Callable[[ast.AST], str]) -> list[str]:
+    """Each ``pytest.skip`` and ``importorskip`` in *function*, after the conditions it stands under."""
+    found: list[str] = []
+
+    def walk(node: ast.AST, under: tuple[str, ...]) -> None:
+        if isinstance(node, ast.Call) and ast.unparse(node.func) in _SKIPS:
+            found.append(" and ".join([*under, text(node)]))
+        for child in ast.iter_child_nodes(node):
+            walk(child, (*under, text(node.test)) if isinstance(node, ast.If) and child is not node.test else under)
+
+    walk(function, ())
+    return found
+
+
+def cases_in(source: str, name: str) -> Iterator[Case]:
+    """The tests of the file *name*: a mark or a condition may come from the
+    test, its class, the module, a fixture it asks for or a helper it calls."""
+    tree = ast.parse(source)
+    named = {s.targets[0].id: s.value for s in tree.body
+             if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name)}
+
+    def text(node: ast.AST, depth: int = 3) -> str:
+        """The node as code, a module's own names replaced by what they stand for."""
+        said = ast.unparse(node)
+        for part in ast.walk(node) if depth else ():
+            if isinstance(part, ast.Name) and part.id in named and not isinstance(named[part.id], (ast.Dict, ast.List, ast.Set)):
+                said += f" [{part.id}: {text(named[part.id], depth - 1)}]"
+        return said
+
+    def marks_of(node: ast.AST) -> list[tuple[str, str]]:
+        if isinstance(node, ast.Name) and node.id in named:
+            return marks_of(named[node.id])
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return [mark for part in node.elts for mark in marks_of(part)]
+        mark = re.search(r"\bmark\.(\w+)", ast.unparse(node))
+        return [(mark[1], text(node))] if mark else []
+
+    helpers = {s.name: (s, _skips_inside(s, text)) for s in tree.body
+               if isinstance(s, _FUNCTION) and not s.name.startswith("test_")}
+
+    def used(function: ast.AST) -> set[str]:
+        """The module's own functions that *function* asks for or calls, and theirs."""
+        seen: set[str] = set()
+        left = [function]
+        while left:
+            node = left.pop()
+            asks = {a.arg for a in node.args.args} | {c.func.id for c in ast.walk(node)
+                                                      if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+            fresh = asks.intersection(helpers) - seen
+            seen |= fresh
+            left += [helpers[h][0] for h in fresh]
+        return seen
+
+    def visit(node: ast.AST, prefix: str, above: list[tuple[str, str]]) -> Iterator[Case]:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.ClassDef, *_FUNCTION)):
+                marks = above + [m for d in child.decorator_list for m in marks_of(d)]
+            if isinstance(child, ast.ClassDef):
+                yield from visit(child, f"{prefix}{child.name}::", marks)
+            elif isinstance(child, _FUNCTION) and child.name.startswith("test_"):
+                inside = _skips_inside(child, text) + [c for h in sorted(used(child)) for c in helpers[h][1]]
+                yield Case(f"{name}::{prefix}{child.name}", frozenset(m for m, _ in marks),
+                           (*(said for m, said in marks if m in ("skip", "skipif")), *inside))
+
+    whole = marks_of(named["pytestmark"]) if "pytestmark" in named else []
+    # What the module itself skips on, as it is imported, is each of its tests' condition.
+    whole += [("skip", said) for s in tree.body if not isinstance(s, (ast.ClassDef, *_FUNCTION)) for said in _skips_inside(s, text)]
+    yield from visit(tree, "", whole)
+
+
+def of_group(group: str, source: str, name: str) -> list[str]:
+    """The ids of the tests of *group* in one file."""
+    what = GROUPS[group]
+    if what.word not in source or "skip" not in source:
+        return []
+    return [case.id for case in cases_in(source, name)
+            if not case.marks & what.not_marked and any(map(what.needs.search, case.conditions))
+            and not any(map(ELSEWHERE.search, case.conditions))]
+
+
+def tests_of(group: str) -> list[str]:
+    """Every test of *group*, but those in a file its job already runs whole by name."""
+    import fast_test
+    import prepush
+
+    named = prepush.named_whole(GROUPS[group].job)
+    files = {fast_test.name_of(f): f for f in fast_test.discover_test_files()}
+    return [test for name in sorted(files.keys() - named)
+            for test in of_group(group, files[name].read_text(encoding="utf-8", errors="replace"), name)]
+
+
+def not_run(tests: Iterable[str], results: Iterable) -> list[str]:
+    """Those of *tests* of which no case ran to a pass or a failure."""
+    import fast_test_results
+
+    ran = {name for seen in results if seen for test, did in seen.calls.items() if did in ("passed", "failed")
+           for name in fast_test_results.names_of(test)}
+    return [test for test in tests if test not in ran]
+
+
+def main(argv: list[str] | None = None) -> int:
+    import fast_test_results
+
+    group, *options = argv if argv is not None else sys.argv[1:]
+    tests = tests_of(group)
+    if options == ["--list"]:
+        print("\n".join(tests))
+        return 0
+    if not tests:
+        print(f"[ci-reach] no test needs {group}: refusing to report an empty pass")
+        return 1
+    with tempfile.TemporaryDirectory(prefix="kazma-reach-") as folder:
+        chosen, results = Path(folder) / "tests.txt", Path(folder) / "results"
+        chosen.write_text("\n".join(tests) + "\n", encoding="utf-8")
+        code = subprocess.call([sys.executable, "-P", str(REPO / "scripts" / "fast_test.py"), "--files-from", str(chosen),
+                                "--results-dir", str(results), *options], cwd=str(REPO))
+        silent = not_run(tests, [fast_test_results.read_results(f) for f in results.glob("*.jsonl")])
+    for test in silent:
+        print(f"::error::{test} did not run: this job has {group} so that it does")
+    print(f"[ci-reach] {group}: {len(tests) - len(silent)} of {len(tests)} tests ran")
+    return code or int(bool(silent))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1386,7 +1386,7 @@ SPECIALISTS = {
     "second-lock-pgvector": _DB,
     "recovery-drills": (_CORE + "backup/", _CORE + "db/", _CORE + "postgres", _CORE + "memory/",
                         _CORE + "shutdown", _CORE + "config_store", _CORE + "documents/", _UI + "health",
-                        "scripts/service/", "scripts/deploy_live.py", "scripts/postgres_suite"),
+                        "scripts/service/", "scripts/deploy_live.py", "scripts/postgres_suite", "scripts/ci_reach.py"),
     "temporal-recovery-drill": (_CORE + "swarm/", _CORE + "runtime/", _CORE + "sandbox/",
                                 _CORE + "runs/", _CORE + "tools/e2b", _CORE + "agent/effect"),
     "windows-selector-loop": (_CORE + "swarm/", _CORE + "safety/", _CORE + "mcp/", _CORE + "agent/graph_",
@@ -1507,7 +1507,13 @@ def _named_in_ci() -> dict[str, set[str]]:
     return {job: _named_in(lines) for job, lines in _ci_jobs().items()}
 
 
+def named_whole(job: str) -> set[str]:
+    """The files a job of ci.yml runs whole by name."""
+    return whole_files(_named_in(_ci_jobs().get(job, ())))
+
+
 def specialists(changed: list[str], near: list[str], inputs: dict[str, set[str]]) -> dict[str, bool]:
+    import ci_reach
     import postgres_suite
 
     inputs = {job: set(files) for job, files in inputs.items()}
@@ -1518,6 +1524,9 @@ def specialists(changed: list[str], near: list[str], inputs: dict[str, set[str]]
         for marker in postgres_suite.MARKERS:
             if marker in source and postgres_suite.carries_marker(source, marker):
                 inputs[marker].add(name)
+        for group, (job, *_) in ci_reach.GROUPS.items():
+            if ci_reach.of_group(group, source, name):
+                inputs[job].add(name)
     folders = [folder for folder in map(package_folder, changed) if folder]
     return {job: bool(inputs[job].intersection(near)) or any(n.startswith(paths) for n in changed)
             or any(folder.startswith(paths) or any(p.startswith(folder) for p in paths) for folder in folders)
