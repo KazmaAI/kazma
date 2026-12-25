@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -127,26 +128,40 @@ async def gate_names_interrupt(
 ) -> bool:
     """Whether the card *gate_id* is the interrupt the checkpoint is paused at.
 
-    True when it is that interrupt's LangGraph id or its deterministic alias,
-    or when the registry's row for it names either; True too for an id the
-    registry has never heard of (legacy clients, a registry that is off).
-    False only on a definite answer: the registry holds *gate_id* and it is
-    another gate. After a Time Travel restore, gate A's still-live card
-    decided whatever the graph would run next (TT-02).
+    True when the registry's row for it is that interrupt's and holds its very
+    calls (``hitl_gates.is_card_of``); True too for an id the registry has
+    never heard of (legacy clients, a registry that is off). False only on a
+    definite answer: the registry holds *gate_id* and it is another gate, or
+    shows other calls. After a Time Travel restore, gate A's still-live card
+    decided whatever the graph would run next (TT-02); a card for two file
+    writes approved two others (2026-12-25).
     """
-    if not gate_id:
-        return True
-    live = {i for i in (live_iid,) if i}
-    if isinstance(live_payload, dict):
-        live.add(_alias_for(thread_id, str(live_payload.get("tool") or ""),
-                            live_payload.get("args") or {}))
-    if gate_id in live:
-        return True
-    row = await _gate_row(gate_id)
+    row = await _gate_row(gate_id) if gate_id else None
     if row is None:
         return True
-    names = {str(getattr(row, "gate_id", "") or ""), str(getattr(row, "alias_id", "") or "")} - {""}
-    return bool(names & live)
+    from kazma_core.safety.hitl_gates import is_card_of
+
+    return is_card_of(row, live_iid, _alias_for(thread_id, live_payload or {}))
+
+
+async def show_the_waiting_card(
+    thread_id: str, refused_id: str, live_iid: str, live_payload: dict[str, Any],
+) -> None:
+    """After an answer to a card the chat does not wait on: that card is closed
+    (its question is gone), and the one that waits is on record with its own
+    calls for every page to show. One somebody just answered stays as it is,
+    so nothing is settled here."""
+    refused = await _gate_row(refused_id)
+    if refused is not None and refused.gate_id != live_iid:
+        from kazma_core.safety.hitl_gates import supersede_gate
+
+        try:
+            await asyncio.to_thread(supersede_gate, refused.gate_id, live_iid)
+        except (sqlite3.Error, OSError):
+            logger.warning("[GateBridge] a refused card was not closed gate=%s", refused.gate_id, exc_info=True)
+    await gate_pending_from_payload(
+        {**live_payload, "thread_id": thread_id, "interrupt_id": live_iid},
+        session_id=str(getattr(refused, "session_id", "") or ""), settle=False)
 
 
 def registry_on() -> bool:
@@ -158,10 +173,11 @@ def registry_on() -> bool:
         return False
 
 
-def _alias_for(thread_id: str, tool: str, args: Any) -> str:
-    from kazma_core.safety.hitl_gates import make_gate_id
+def _alias_for(thread_id: str, payload: dict[str, Any], tool: str = "") -> str:
+    """The hash id of the card *payload*: its thread, tool and whole calls."""
+    from kazma_core.safety.hitl_gates import card_calls, make_gate_id
 
-    return make_gate_id(thread_id, tool, args)
+    return make_gate_id(thread_id, tool or str(payload.get("tool") or ""), card_calls(payload))
 
 
 async def gate_pending_from_payload(
@@ -171,6 +187,7 @@ async def gate_pending_from_payload(
     turn_id: str = "",
     tenant_id: str = "",
     mechanism: str = "graph",
+    settle: bool = True,
 ) -> None:
     """Register a pending gate row from a saved HITL payload.
 
@@ -187,7 +204,7 @@ async def gate_pending_from_payload(
         tool = str(payload.get("tool") or "")
         gate_id = str(payload.get("interrupt_id") or "").strip()
         args = payload.get("args") or {}
-        alias = _alias_for(thread_id, tool, args)
+        alias = _alias_for(thread_id, payload)
         if not gate_id:
             gate_id = alias
         row = GateRow(
@@ -214,7 +231,7 @@ async def gate_pending_from_payload(
         # A new pause means prior claimed/resuming gates on this thread
         # finished their tool. Settle them so live_gates (and the view
         # stamped on this frame) is only the new ask — not inflight leftovers.
-        if thread_id:
+        if thread_id and settle:
             await settle_thread_gates(thread_id)
         # The transition counter is recorded by the registry itself
         # (GateEvents.publish), once per real transition (FA-257).
@@ -256,13 +273,16 @@ async def gate_claimed(
         if row is None:
             # Reconcile-on-approve: legacy verified a real pending interrupt.
             src = dict(payload or {})
+            alias = _alias_for(thread_id, src, tool)
             create = GateRow(
-                gate_id=gid or _alias_for(thread_id, tool, src.get("args") or {}),
+                gate_id=gid or alias,
+                alias_id=alias if gid and gid != alias else "",
                 thread_id=thread_id,
                 # The card's own asker (S2-05), never the person answering.
                 asker=str(src.get("asker") or ""),
                 tool=tool or str(src.get("tool") or ""),
                 kind=str(src.get("kind") or "security"),
+                args_json=json.dumps(src.get("args") or {}, default=str),
                 message=str(src.get("message") or ""),
                 payload_json=json.dumps(src, default=str),
             )
