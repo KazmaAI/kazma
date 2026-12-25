@@ -1,15 +1,10 @@
 """A mail Kazma sends by Gmail or Outlook reaches the people named, once, and
-Kazma says what happened.
-
-The owner approves a card and trusts it: a mail that went to someone else, went
-twice, or was called sent when nobody got it does its harm outside Kazma, where
-nothing can be undone. A cut in the connection is the hard case: the mail may
-have left, so it must not be sent again.
+Kazma says what happened: outside Kazma nothing can be undone. A cut in the
+connection is the hard case: the mail may have left, so it is not sent again.
 
 ``email_send`` runs whole, inside the tool registry and the effect journal where
-they matter; only Google's and Microsoft's HTTP answers are stand-ins. Every
-request that would leave is read.
-"""
+they matter; only Google's and Microsoft's HTTP answers are stand-ins, and every
+request that would leave is read."""
 
 from __future__ import annotations
 
@@ -22,20 +17,8 @@ import httpx
 import pytest
 
 from kazma_skills.native.email_manager import tools
-from tests._sent_mail import (
-    BODY,
-    MAIL,
-    ME,
-    NAMED,
-    SUBJECT,
-    WHOLE,
-    Left,
-    is_never_sent_again,
-    nothing_connected,
-    read_mail,
-    refused_and_correctable,
-    send_from_chat,
-)
+from tests._sent_mail import (BODY, MAIL, ME, NAMED, SUBJECT, WHOLE, Left, is_never_sent_again, nothing_connected,
+                              read_mail, refused_and_correctable, send_from_chat)
 from tests._tool_answer import answer
 
 
@@ -88,13 +71,31 @@ def _by_outlook(web: Web) -> list[Left]:
 
 
 SENDS = pytest.mark.parametrize(("provider", "send"), [("gmail", "messages/send"), ("microsoft", "sendMail")])
+LEAVES = pytest.mark.parametrize(("provider", "left"), [("gmail", _by_gmail), ("microsoft", _by_outlook)])
 
 
-@pytest.mark.parametrize(("provider", "left"), [("gmail", _by_gmail), ("microsoft", _by_outlook)])
+@LEAVES
 async def test_an_arabic_mail_leaves_whole_to_the_people_named(web, provider, left) -> None:
     said = await tools.email_send(**NAMED, provider=provider)
     assert left(web) == [WHOLE]
     assert "Sent successfully" in said and "omar@example.com" in said
+
+
+@pytest.mark.parametrize("to", ['"Ali, Mona" <mona@example.com>, omar@example.com', "mona@example.com; omar@example.com",
+                                ["mona@example.com <mona@example.com>, omar@example.com"]])
+@LEAVES
+async def test_everyone_named_gets_it_however_written(web, provider, left, to) -> None:
+    """A name parted at its comma, or a list parted by ``;``, reached some of them."""
+    await tools.email_send(**{**MAIL, "to": to}, provider=provider)
+    assert list(left(web)[0].people) == ["mona@example.com", "omar@example.com"]
+
+
+@pytest.mark.parametrize("person", ["Ali, Mona <mona@example.com>", "mona@example.com omar@example.com",
+                                    "mona@example.com\nBcc: omar@example.com"], ids=["parted", "two", "line break"])
+@pytest.mark.parametrize(("provider", "field"), [("gmail", "to"), ("microsoft", "to"), ("microsoft", "cc")])
+async def test_a_person_without_one_address_stops_the_mail(web, provider, field, person) -> None:
+    refused_and_correctable(await send_from_chat({**MAIL, field: person, "provider": provider}))
+    assert not web.asked
 
 
 @pytest.mark.parametrize(("provider", "where"), [("gmail", "gmail.googleapis.com/gmail/v1/users/me/drafts"),
@@ -140,8 +141,7 @@ async def test_a_forward_reaches_everyone_named_with_its_mail(web) -> None:
     assert left.body.startswith("للاطلاع") and left.body.endswith(BODY)
 
 
-@pytest.mark.parametrize("answer_to_read", [httpx.Response(404), httpx.Response(503), httpx.ReadTimeout("slow")],
-                         ids=["gone", "down", "slow"])
+@pytest.mark.parametrize("answer_to_read", [httpx.Response(404), httpx.Response(503), httpx.ReadTimeout("slow")])
 async def test_a_forward_without_its_mail_is_not_sent(web, answer_to_read) -> None:
     """The original could not be read, and an empty mail went out as "Sent"."""
     web.answers["GET /gmail"] = answer_to_read
@@ -162,8 +162,7 @@ async def test_a_mail_the_provider_refused_is_not_called_sent(web, provider, sen
     web.answers[send] = httpx.Response(status, json={"error": {"message": "no"}})
     refused_and_correctable(await send_from_chat({**MAIL, "provider": provider}))
     assert len(web.asked) == 1, "a refused mail was sent again by itself"
-    # Nothing left, so the corrected call may go.
-    web.answers.clear()
+    web.answers.clear()  # nothing left, so the corrected call may go
     assert "Sent successfully" in (await send_from_chat({**MAIL, "provider": provider}, "call-2"))["content"]
 
 

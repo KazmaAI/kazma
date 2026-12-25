@@ -294,8 +294,7 @@ class MicrosoftGraphBackend:
         body = req.body
 
         if req.action == "reply" and req.message_id:
-            # Untold, Graph answers the original's sender, whoever the
-            # approval card named (2026-12).
+            # Untold, Graph answers the original's sender, whoever the card named (2026-12).
             named = {k: v for k, v in (("toRecipients", to_recipients), ("ccRecipients", cc_recipients)) if v}
             await self._request(
                 "POST",

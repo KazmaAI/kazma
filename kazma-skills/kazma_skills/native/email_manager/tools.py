@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from typing import Any
 
 from kazma_skills.native.email_manager.analyze import analyze_email_text, failure_notice
@@ -76,6 +77,25 @@ def _parse_addr_list(value: Any) -> list[str]:
     if not s:
         return []
     return [a.strip() for a in s.split(",") if a.strip()]
+
+
+#: One of several people (a comma in a quoted name parts nobody), and ``Name <address>`` or an address.
+_ONE_OF_SEVERAL = re.compile(r'(?:"[^"]*"|[^,;"]|")+')
+_PERSON = re.compile(r'(?:([^<>]*)<)?\s*([^\s<>@,;:"()\[\]\\]+@[^\s<>@,;:"()\[\]\\]+)\s*>?')
+
+
+def _people(value: Any, field: str) -> list[str]:
+    """Whom *field* names, written the one way every mailbox reads alike. One without
+    an address is refused: the others got the mail, and it was called sent to all."""
+    people = []
+    for written in value if isinstance(value, list) else [value or ""]:
+        for person in filter(None, map(str.strip, _ONE_OF_SEVERAL.findall(str(written)))):
+            if not (read := _PERSON.fullmatch(person)):
+                raise RefusedBeforeEffect(f'Error: `{field}`: no single mail address in: {person}. Write each '
+                                          'person as "Name" <address>, with a comma between two.')
+            name = " ".join(re.sub(r'["\\]', " ", read[1] or "").split())
+            people.append(f'"{name}" <{read[2]}>' if name else read[2])
+    return people
 
 
 async def email_list(
@@ -221,7 +241,7 @@ async def email_send(
         action_n = (action or "send").lower().strip()
         if action_n not in ("send", "reply", "forward", "draft"):
             raise RefusedBeforeEffect("Error: action must be send|reply|forward|draft")
-        to_list = _parse_addr_list(to)
+        to_list = _people(to, "to")
         if action_n in ("send", "forward") and not to_list:
             raise RefusedBeforeEffect(f"Error: `to` is required for {action_n}.")
         if action_n == "forward" and not str(message_id or "").strip():
@@ -232,7 +252,7 @@ async def email_send(
             SendRequest(
                 action=action_n,  # type: ignore[arg-type]
                 to=to_list,
-                cc=_parse_addr_list(cc),
+                cc=_people(cc, "cc"),
                 subject=subject or "",
                 body=body or "",
                 body_format=body_format or "text",
@@ -256,8 +276,7 @@ async def email_send(
         if outcome_of(exc)[0] == "not_sent":
             logger.warning("[email] a mail was not sent: %s", type(exc).__name__)
             raise RefusedBeforeEffect(f"Error: the email was not sent: {validation_error(exc)}") from exc
-        # Marked an error of unknown end, which the effect journal never
-        # repeats: as "Error sending email" it was recorded as a success.
+        # "Error:" marks an unknown end, which the effect journal never repeats.
         return described_error("Error: the email may have been sent: no clear answer came back. Look in the "
                                "mailbox (Sent or Drafts) before sending it again", exc)
 
