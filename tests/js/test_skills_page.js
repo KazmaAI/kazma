@@ -5,10 +5,8 @@
  * tools still run; Uninstall does not name what it deletes; Enter twice installs
  * twice; a slow answer puts other skills under the words now in the search box.
  * The answers are the routes' own (skills_ui.py, rate_limit.py).
- * Run: node --test tests/js/test_skills_page.js
  */
 "use strict";
-
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { openPage, settle } = require("./_page_script.js");
@@ -112,9 +110,13 @@ for (const [search, box, list] of [["searchHub", "hubQuery", "hubResults"],
     assert.equal(page.app[list].map((s) => s.id).join(), "new", "an older answer replaced the newer one");
     ["tide", ""].forEach(type);
     await page.last().reply(200, [{ id: "late" }]);
-    assert.equal(page.app[list].length, 0, "a late answer filled the list of an emptied box");
-    type("tide");
-    await page.last().reply(500, { error: "internal_error", detail: "x" });
-    assert.equal(page.app[list].length, 0, "a refusal was drawn as skills");
+    assert.deepEqual([page.app[list].length, page.app.marketSearching], [0, false], "a late answer filled the list of an emptied box");
+    // A lost answer: the marketplace's list only. The hub's keeps the older results.
+    const lost = list === "marketResults" ? [[[200, [{ id: "found" }]], 1], [[0], 0]] : [];
+    for (const [answer, shown] of [[[200, [{ id: "found" }]], 1], [[500, { error: "internal_error", detail: "x" }], 0], ...lost]) {
+      type("tide");
+      await page.last().reply(...answer);
+      assert.equal(page.app[list].length, shown, "a refusal was drawn as skills, or left the older ones under new words");
+    }
   });
 }

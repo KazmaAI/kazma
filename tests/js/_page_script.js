@@ -1,18 +1,14 @@
 /**
- * Runs a page's REAL scripts under bare node, for tests of its buttons.
- *
- * openPage(files, options) loads the shell's own save helper, then *files* from
- * static/js, with the catalog's own words in *lang*. Every request waits in
- * `sent` until the test answers it: `.reply(status, body)` as the route would,
- * `.lose()` (or status 0) when the connection is gone. So a test can click twice
- * while the first request runs, or answer an older request last.
+ * Runs a page's REAL scripts under bare node, for tests of its buttons: the shell's
+ * own save helper, then *files* from static/js, with the catalog's words in *lang*.
+ * Every request waits in `sent` until the test answers it: `.reply(status, body)` as
+ * the route would, `.lose()` (or status 0) when the connection is gone. So a test can
+ * click twice while the first request runs, or answer an older request last.
  */
 "use strict";
-
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-
 const UI = path.join(__dirname, "..", "..", "kazma-ui", "kazma_ui");
 
 /** Every catalog entry, {key: {en, ar}}, read from i18n/catalog/*.py. */
@@ -58,8 +54,7 @@ function openPage(files, { lang = "en", globals = {} } = {}) {
     kazmaConfirm: async (options) => { page.asked.push(options); return page.confirms; },
     fetch: (url, init = {}) => new Promise((resolve, reject) => {
       page.sent.push({
-        url: String(url),
-        method: init.method || "GET",
+        url: String(url), method: init.method || "GET",
         body: typeof init.body === "string" ? JSON.parse(init.body) : init.body,
         reply(status, body) {
           if (!status) return this.lose();
@@ -71,14 +66,12 @@ function openPage(files, { lang = "en", globals = {} } = {}) {
     }),
     ...globals,
   };
-  window.window = window;
-  vm.createContext(window);
+  vm.createContext(Object.assign(window, { window }));
   for (const file of ["error_words.js", "auth-guard.js", ...files]) {
     vm.runInContext(fs.readFileSync(path.join(UI, "static", "js", file), "utf8"), window, { filename: file });
   }
   const last = () => page.sent.at(-1);
-  const lastSent = () => [last().url, last().method, last().body];
-  return Object.assign(page, { window, last, lastSent, say: (key, vars) => word(lang, key, vars) });
+  return Object.assign(page, { window, last, lastSent: () => [last().url, last().method, last().body],
+    say: (key, vars) => word(lang, key, vars) });
 }
-
 module.exports = { openPage, settle };
