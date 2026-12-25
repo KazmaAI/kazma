@@ -960,9 +960,9 @@ def build_memory_health() -> dict[str, Any]:
         overall = "ACTIVE"
 
     try:
-        from kazma_core.config_store import get_config_store
+        from kazma_core.system.installer import memory_install_status
 
-        if get_config_store().get("system.memory.status", "") == "INSTALLING":
+        if memory_install_status() == "INSTALLING":
             overall = "INSTALLING"
     except Exception:
         pass
