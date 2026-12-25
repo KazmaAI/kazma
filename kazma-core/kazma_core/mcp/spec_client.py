@@ -14,6 +14,7 @@ import os
 import secrets
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,8 @@ __all__ = [
     "handle_mcp_server_request",
     "jsonrpc_reply",
     "list_sampling_pending",
+    "moved_by_a_slash",
+    "request_address",
     "resolve_sampling_hitl",
     "workspace_roots",
 ]
@@ -35,6 +38,24 @@ __all__ = [
 # existing Approve button (POST /api/approve/{thread_id}) resolves it.
 _sampling_pending: dict[str, dict[str, Any]] = {}
 _sampling_lock = asyncio.Lock()
+
+
+def request_address(url: str, path: str) -> str:
+    """*path* under the address the owner wrote, before its query. A client's
+    ``base_url`` put it after the query, and ended every address in a slash:
+    ``/mcp`` was asked at ``/mcp/``, the key of ``?apiKey=x`` became ``x/``."""
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(path=parts.path.rstrip("/") + path))
+
+
+def moved_by_a_slash(url: str, answer: Any) -> str:
+    """The owner's address with the last slash a redirect asks for (or without
+    the one it refuses), or "". No other redirect is followed: it would take the
+    server's key to an address the owner did not write."""
+    here, there = urlsplit(url), urlsplit(answer.headers.get("location") or "")
+    if answer.status_code not in (301, 302, 307, 308) or here.path.rstrip("/") != there.path.rstrip("/"):
+        return ""
+    return "" if there.path == here.path else urlunsplit(here._replace(path=there.path))
 
 
 def client_initialize_params(protocol_version: str = "2024-11-05") -> dict[str, Any]:

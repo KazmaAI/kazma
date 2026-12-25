@@ -40,6 +40,7 @@ import httpx
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.mcp.child_env import mcp_child_env
 from kazma_core.mcp.secrets import MCPSecretUnavailable, redacted_argv, resolve, secret_values
+from kazma_core.mcp.spec_client import request_address
 
 __all__ = ["MCPClient", "MCPConnectionError", "MCPError", "MCPServerConfig"]
 
@@ -461,7 +462,8 @@ class MCPClient:
                     f"{self._config.timeout:g}s"
                 ) from exc
         elif self._config.transport == "sse" and self._http is not None:
-            await self._http.post("/notifications", content=raw, headers={"Content-Type": "application/json"})
+            await self._http.post(request_address(self._config.url, "/notifications"), content=raw,
+                                  headers={"Content-Type": "application/json"})
 
     async def _send_stdio(self, raw: str) -> Any:
         proc = self._process
@@ -571,13 +573,13 @@ class MCPClient:
             raise MCPConnectionError("SSE client not initialised")
 
         try:
-            resp = await self._http.post(
-                "/jsonrpc",
-                content=raw,
-                headers={"Content-Type": "application/json"},
-            )
+            async with asyncio.timeout(self._config.timeout):  # the whole answer, not each read of it
+                resp = await self._http.post(request_address(self._config.url, "/jsonrpc"), content=raw,
+                                             headers={"Content-Type": "application/json"})
             resp.raise_for_status()
             return _jsonrpc_response(resp.text)
+        except TimeoutError as exc:
+            raise MCPConnectionError(f"SSE request timed out after {self._config.timeout:g}s") from exc
         except httpx.HTTPError as exc:
             detail = ""
             if isinstance(exc, httpx.HTTPStatusError):
