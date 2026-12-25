@@ -17,6 +17,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.content import Content
+from textual.events import Key
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Input, RichLog, Static, TextArea
 
@@ -28,6 +29,10 @@ __all__ = ["EditorScreen", "PromptScreen"]
 logger = logging.getLogger(__name__)
 
 _BAD, _GOOD, _WARN, _TITLE = "#ef4444", "#22c55e", "#f59e0b", "bold"
+
+#: Textual ends a line at these too and gives a plain line end back, so a save
+#: would change them. The line ends of a file are \r\n, \n and \r.
+_TURNED_INTO_LINE_ENDS = frozenset("\v\f\x1c\x1d\x1e\x85\u2028\u2029")
 
 # A file's language is set only when this Textual build can highlight it
 # (``TextArea.available_languages``); plain text is no language at all. With
@@ -119,11 +124,12 @@ class EditorScreen(Screen[None]):
         Binding("ctrl+s", "save", "Save"),
         Binding("ctrl+r", "run_file", "Run File"),
         Binding("ctrl+t", "git_status", "Git Status"),
-        # priority: in the text ^D deleted a letter where the button says "Git diff".
+        # priority: in the text ^D deleted a letter where the button says "Git
+        # diff", and ^W a word where it says "Swarm".
         Binding("ctrl+d", "git_diff", "Git Diff", priority=True),
         Binding("ctrl+g", "show_diff", "Diff vs Saved"),
         Binding("ctrl+f", "grep", "Grep"),
-        Binding("ctrl+w", "send_swarm", "Swarm"),
+        Binding("ctrl+w", "send_swarm", "Swarm", priority=True),
         Binding("escape", "close", "Close", priority=True),
     ]
 
@@ -136,6 +142,7 @@ class EditorScreen(Screen[None]):
         #: changed: a save over anything else asks first.
         self._on_disk: str | None = None
         self._asked: str = ""  # the question about unsaved text on the screen now
+        self._locked = "editor.not_open"  # why the box takes no text (a word key)
         self._saving = asyncio.Lock()
 
     def compose(self) -> ComposeResult:
@@ -183,12 +190,15 @@ class EditorScreen(Screen[None]):
         text_area = self.query_one("#editor-text", TextArea)
         text_area.load_text(result.get("content", ""))
         self._original = text_area.text
-        text_area.read_only = False
+        text_area.read_only = not _TURNED_INTO_LINE_ENDS.isdisjoint(result.get("content", ""))
 
         lang = result.get("lang", "plaintext")
         if lang in text_area.available_languages:
             text_area.language = lang
         self._set_status(f"Loaded {count_noun(result.get('lines') or 0, 'line')} · lang={lang}")
+        if text_area.read_only:
+            self._locked = "editor.line_marks"
+            self._set_status(word(self._locked), _WARN)
 
     # ── Actions ──────────────────────────────────────────────────────────
 
@@ -204,7 +214,7 @@ class EditorScreen(Screen[None]):
 
         text_area = self.query_one("#editor-text", TextArea)
         if text_area.read_only:
-            self._set_status(word("editor.not_open"))
+            self._set_status(word(self._locked), _WARN)
             return
         text = text_area.text
         self._set_status("Saving…")
@@ -214,7 +224,10 @@ class EditorScreen(Screen[None]):
                 return
             result = await service.write_file(self.rel_path, text, over=self._on_disk)
             if not result.get("ok"):
-                self._failed(result.get("error", "save failed"), result.get("error", "save failed"))
+                error = result.get("error", "save failed")
+                if key := result.get("error_key"):  # the service does not know the terminal's language
+                    error = word(key, path=self.rel_path)
+                self._failed(error, error)
                 await self._changed_on_disk(service)  # it may have, while the owner was asked
                 return
             self._on_disk = (await service.read_file(self.rel_path)).get("mark")
@@ -374,7 +387,12 @@ class EditorScreen(Screen[None]):
         if self._asked:
             self._set_status("Ready")
 
-    on_text_area_changed = on_text_area_selection_changed = on_key = _take_the_question_back
+    on_text_area_changed = on_text_area_selection_changed = on_screen_suspend = _take_the_question_back
+
+    def on_key(self, event: Key) -> None:
+        self._take_the_question_back()
+        if event.is_printable and isinstance(self.focused, TextArea):
+            event.stop()  # only a locked box passes a letter on: `m` changed the tab behind the editor
 
     def action_run_cmd(self) -> None:
         async def _on_cmd(cmd: str) -> None:

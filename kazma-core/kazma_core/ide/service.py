@@ -442,7 +442,8 @@ class IdeService:
         # A file in an old Arabic encoding is read as a page of U+FFFD, and was
         # saved as that.
         if "\ufffd" in content and not (await self.read_file(rel_path)).get("whole", True):
-            return {"ok": False, "error": _said("ide.not_utf8", path=rel_path), "path": rel_path}
+            return {"ok": False, "error": _said("ide.not_utf8", path=rel_path), "error_key": "ide.not_utf8",
+                    "path": rel_path}
         from kazma_core.tools.file_write import still_wanted
 
         token = still_wanted.set((lambda: self._read_file_sync(rel_path).get("mark") == over) if over else None)
