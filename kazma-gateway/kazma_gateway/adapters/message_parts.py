@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import re
+
+_CLOSING = re.compile(r"\n*```\n*")
+
 
 def boundary(window: str) -> int:
     """Prefer a paragraph, line or word. A single overlong word must span messages."""
@@ -34,6 +38,10 @@ def markdown_parts(text: str, limit: int) -> list[str]:
         part = prefix + window[:cut]
         open_fence = part.count("```") % 2
         chunks.append(part + ("\n```" if open_fence else ""))
-        prefix = "```\n" if open_fence else ""
         start += cut
+        # The block ends right here: closed above, not begun again. An empty
+        # block takes the next opening fence for its end, on Discord.
+        if open_fence and (closing := _CLOSING.match(text, start)):
+            start, open_fence = closing.end(), 0
+        prefix = "```\n" if open_fence else ""
     return chunks

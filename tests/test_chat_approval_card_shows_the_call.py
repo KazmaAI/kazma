@@ -17,6 +17,7 @@ import pytest
 
 from kazma_core.safety import hitl_gates
 from kazma_core.swarm.bus import ApprovalRequest, SwarmReport
+from kazma_gateway.adapters.message_parts import markdown_parts
 from kazma_gateway.adapters.whatsapp import WhatsAppAdapter
 from kazma_gateway.agent_handler import hitl
 from kazma_gateway.agent_handler.graph import create_graph_handler
@@ -171,6 +172,22 @@ def test_no_approve_arrives_when_the_end_of_the_command_was_refused(chat, apps, 
     monkeypatch.setattr(apps, "_cannot_show", lambda _app, body: "forbidden" if "gone" in str(body) else "")
     bodies = asyncio.run(chat.say(app, "اكتب", {**CARDS["a command that grows"][0], "interrupt_id": "gate-1"}))
     assert [b for body in bodies for b in arrive.buttons(app, body)] == []
+
+
+@pytest.mark.parametrize("blank", ["\n", "\n\n\n"])
+def test_a_split_never_begins_with_an_empty_block(chat, blank):
+    """An empty block takes the next opening fence for its end on Discord: the command after a file that ends in empty
+    lines stood outside its block, and ``||`` hid a part of it right beside Approve."""
+    page = "```\n" + "a line\n" * 20 + blank + "```\n2\\. b: ```\n||x||\n```"
+    parts = [p for limit in range(60, 240) for p in markdown_parts(page, limit)]
+    for lines in range(1, 20):
+        tools = [{"name": "file_write", "args": {"path": f"p{i}.md", "content": "a line of the page\n" * n + blank}}
+                 for i, n in enumerate([lines, 10, 10, 10, 10, 10])]
+        last = {"name": "shell_exec", "args": {"command": "echo done; ||rm -rf /home/owner||"}}
+        bodies, _, _ = chat.card("discord", {"tool": "file_write", "args": {}, "tools": [*tools, last],
+                                             "card_lang": "en", "interrupt_id": "gate-1"})
+        parts += [b["content"] for b in bodies]
+    assert not [p for p in parts if re.match(r"```\n*```", p)]
 
 
 def test_the_answered_card_on_discord_still_reads_as_it_was_asked(chat, apps):
