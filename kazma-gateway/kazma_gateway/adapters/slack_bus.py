@@ -162,7 +162,7 @@ class SlackBusAdapter(BusAdapter):
 
         content = message.content or ""
         if is_operator_card(content):
-            text = drawn("slack", content, links=True)
+            text = drawn("slack", content[:2900], links=True)
         else:
             icon = {"info": "ℹ️", "warning": "⚠️", "error": "🔴"}.get(message.level, "•")
             text = f"{icon} *{message.worker_name}*: {content[:2500]}"

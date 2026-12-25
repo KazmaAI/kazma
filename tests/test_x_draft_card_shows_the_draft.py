@@ -52,7 +52,7 @@ def _reads_the_words(app: str, bodies: list[dict]) -> tuple[str, list[str]]:
     if app == "slack" and text:  # no blocks: Slack reads "<...>" even in a code block, the rest as Discord does
         assert "<" not in text, "Slack draws a link or a ping from the draft"
         app, bodies = "discord", [{"content": html.unescape(text)}]
-    assert app != "telegram" or bodies[0]["parse_mode"] == "HTML", "the draft's marks are sent as its words"
+    assert app != "telegram" or bodies[0].get("parse_mode") == "HTML", "the draft's marks are sent as its words"
     seen, drawn = read(app, bodies)
     ours = ("https://x.com/i/web/status/", "<b>")
     assert [d for d in drawn if not d.startswith(ours)] == [], f"{app} draws words of the draft as something else"
