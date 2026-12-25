@@ -1341,7 +1341,10 @@ def create_graph_handler(
             from kazma_core.agent.slash_turns import rewrite_work_slash
 
             _rewritten = rewrite_work_slash(msg.text or "")
-            if _rewritten:
+            # Only the admin's /skill install becomes a turn: anyone else's
+            # stays as typed, for the admin gate below to refuse.
+            if _rewritten and (not changes_global_config(msg.text)
+                               or await asyncio.to_thread(_sender_is_gateway_admin, msg)):
                 msg.text = _rewritten
         except Exception:
             logger.debug("[agent-handler] slash rewrite skipped", exc_info=True)
@@ -2010,7 +2013,9 @@ def create_graph_handler(
         # ── Slash-command intercept (/model, /help, /reset, etc.) ──
         # Resolve common commands without an LLM call. This keeps
         # responses instant and saves tokens.
-        if is_slash_command(msg.text):
+        # Handlers below also take "/report@name ...", which is_slash_command
+        # does not read as a command: it went past the admin gate.
+        if is_slash_command(msg.text) or changes_global_config(msg.text):
             # Admin gate (audit H-8): a command that changes what every user
             # and platform gets -- the model, memory, MCP servers, the
             # personality -- must not be reachable by anyone a chat app lets
