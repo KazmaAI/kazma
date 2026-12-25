@@ -8,8 +8,10 @@ submitted twice, or with its Arabic garbled. Only GitHub and the hub are stand-i
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+import os
 import tempfile
 import zipfile
 from pathlib import Path
@@ -62,7 +64,7 @@ def github(tmp_path, monkeypatch):
 
         async def reply(self, _transport, request: httpx.Request) -> httpx.Response:
             self.asked.append(str(request.url))
-            if isinstance(self.answer, Exception):
+            if isinstance(self.answer, BaseException):
                 raise self.answer
             if isinstance(self.answer, int):
                 return httpx.Response(self.answer, request=request)
@@ -149,6 +151,44 @@ async def test_an_update_that_fails_half_way_keeps_the_working_skill(github):
     assert "failed" in await install_agent_skill("team/skills")
     assert github.installed() == before, "the working skill was lost, or half of the new one stayed"
     assert [p.name for p in Path(github.home).iterdir()] == ["coffee"], "a half copy was left behind"
+
+
+async def test_a_skill_another_program_holds_is_kept(github, monkeypatch):
+    """Windows refuses to rename a folder with a file open in another program."""
+    github.answer = _zip(("skills/coffee/SKILL.md", OLD))
+    await install_agent_skill("team/skills")
+    github.answer = _zip(("skills/coffee/SKILL.md", GOOD))
+    real = os.rename
+
+    def rename(src, dst, **kw):
+        if Path(src).name == Path(dst).name == "coffee":  # the new one into its place
+            raise PermissionError(13, "open in another program", str(dst))
+        return real(src, dst, **kw)
+
+    monkeypatch.setattr(os, "rename", rename)
+    said = await install_agent_skill("team/skills")
+    assert "failed" in said and "open in another program" in said
+    assert github.installed() == {".agents/skills/coffee/SKILL.md": OLD}, "the working skill was not put back"
+    assert [p.name for p in github.home.iterdir()] == ["coffee"]
+
+
+async def test_only_the_asked_branch_and_skill_come_in(github):
+    github.answer = _zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/.git/config", "x"),
+                         ("skills/tea/SKILL.md", GOOD.replace("coffee", "tea")))
+    await install_agent_skill("npx skills add team/skills --skill coffee")
+    assert github.installed() == {".agents/skills/coffee/SKILL.md": GOOD}
+    github.asked.clear()
+    await install_agent_skill("https://github.com/team/skills/tree/v2/skills/coffee")
+    assert github.asked == ["https://codeload.github.com/team/skills/zip/refs/heads/v2"]
+    note = json.loads((github.home / "coffee" / ".kazma-install.json").read_text(encoding="utf-8"))
+    assert note["source"] == "team/skills@v2/skills/coffee" and note["checksum"], "nothing shows a later change"
+
+
+async def test_a_stopped_download_is_not_left_behind(github):
+    github.answer = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await install_agent_skill("team/skills")
+    assert list(github.outside.iterdir()) == [] and github.installed() == {}
 
 
 async def test_a_skill_installed_from_its_own_folder_is_not_lost(github, tmp_path):

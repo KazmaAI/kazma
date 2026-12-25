@@ -272,10 +272,12 @@ async def _download_github_zip(
     owner: str,
     repo: str,
     ref: str = "",
+    tmp: Path | None = None,
 ) -> tuple[Path, Path]:
-    """Download a GitHub repo zipball.
+    """Download a GitHub repo zipball into *tmp*, or a new temporary folder.
 
-    Returns ``(repo_root, cleanup_dir)`` — caller must delete *cleanup_dir*.
+    Returns ``(repo_root, cleanup_dir)`` — caller must delete *cleanup_dir*;
+    one that must do so after a failure or a stop too gives its own *tmp*.
     """
     import httpx
 
@@ -295,7 +297,7 @@ async def _download_github_zip(
             )
         candidates.append(f"https://api.github.com/repos/{owner}/{repo}/zipball")
 
-    tmp = Path(tempfile.mkdtemp(prefix="kazma-skill-"))
+    tmp = tmp or Path(tempfile.mkdtemp(prefix="kazma-skill-"))
     zip_path = tmp / "repo.zip"
     last_err: Exception | None = None
 
@@ -377,11 +379,7 @@ async def _download_github_zip(
                     )
             zf.extractall(extract_dir)
 
-    try:
-        await asyncio.to_thread(_validate_and_extract)
-    except BaseException:  # refused, spoiled or cancelled: the download goes too
-        await asyncio.to_thread(shutil.rmtree, tmp, ignore_errors=True)
-        raise
+    await asyncio.to_thread(_validate_and_extract)
 
     # GitHub zipballs have a single top-level folder owner-repo-sha/
     children = [p for p in extract_dir.iterdir() if p.is_dir()]
@@ -432,9 +430,9 @@ async def install_from_github(
             dest = user_agent_skills_dir()
     dest.mkdir(parents=True, exist_ok=True)
 
-    cleanup: Path | None = None
+    cleanup = Path(tempfile.mkdtemp(prefix="kazma-skill-"))
     try:
-        root, cleanup = await _download_github_zip(owner, repo, ref)
+        root, _ = await _download_github_zip(owner, repo, ref, cleanup)
         # A subpath that climbs out of the archive ("tree/main/../..") would
         # search, and install from, the machine's own folders.
         search_root = (root / subpath).resolve()
@@ -498,8 +496,7 @@ async def install_from_github(
             errors=[str(exc)],
         )
     finally:
-        if cleanup is not None:
-            await asyncio.to_thread(shutil.rmtree, cleanup, ignore_errors=True)
+        await asyncio.to_thread(shutil.rmtree, cleanup, ignore_errors=True)
 
 
 def install_from_source(
