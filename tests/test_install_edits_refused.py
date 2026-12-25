@@ -3610,8 +3610,6 @@ NOT_INSTALL_CODE: dict[tuple[str, str], str] = {
     ("kazma_core/security/low_integrity_folders.py", "_is_kazma_checkout"): "whether a folder is a "
                                                                             "Kazma checkout, never labelled",
     ("scripts/check_fresh_imports.py", "product_packages"): "the packages a fresh import check imports",
-    ("scripts/collect_marks.py", "_other"): "the repository file an import in a test module names, "
-                                            "to read a skip condition from; it guards no install",
     ("scripts/prepush.py", "package_folder"): "the folder of a changed package initializer, for a pull "
                                               "request's plan",
     ("scripts/prepush.py", "imports_this_checkout"): "whether the check's interpreter imports this "

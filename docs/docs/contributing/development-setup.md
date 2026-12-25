@@ -58,17 +58,16 @@ install them into your clone — do this once, per clone:
 
 ```bash
 pre-commit install
-python scripts/prepush.py --install-hook
 ```
 
 Every commit then checks what it changes, within ten seconds: Python with
 Ruff's blocking rules, JavaScript parses, workflow files with actionlint,
 pending changelog entries, and the agent guide.
 
-Every push of a branch checks that `python scripts/prepush.py` passed for the
-very commit you push. That run holds every rule check, so do it once your
-commit is ready. While you edit, use `python scripts/prepush.py --quick`.
-A branch from before December 2026 has no such run, and is pushed unchecked.
+Before you push a branch, run `python scripts/prepush.py`. It takes two
+minutes at most: Ruff, the changelog entry check and the tests near your
+change. It names what it left out, and the pull request's CI runs the rest.
+A clone that still has the old `pre-push` hook can delete `.git/hooks/pre-push`.
 
 Run them against the whole tree at any time:
 

@@ -1,7 +1,7 @@
 <!-- AGENTS.md, piece testing-2-full-suite. The index is in AGENTS.md; scripts/agents_md.py joins the pieces. -->
 ## Three-tier verification
 
-- Test each edit (`scripts/wt_pytest.py`). Reproduce failures or record runner evidence. Install the hooks once per clone: `python -m pre_commit install` and `python scripts/prepush.py --install-hook`.
+- Test each edit (`scripts/wt_pytest.py`). Reproduce failures or record runner evidence. Install the commit hooks once per clone: `python -m pre_commit install`.
 
 **Tier 1**
 
@@ -9,26 +9,24 @@
 
 **Tier 2**
 
-- Commit, then run `python scripts/prepush.py` against origin/main. It says its minutes, scaled by the pace it measures. Never edit files under test.
-- The handoff runs the mandatory files, changed tests, path rules' tests, Ruff, bandit and the README checks (`MANDATORY` in `scripts/prepush.py`).
-- Of other test files it runs only the functions that read the checkout, a register or a changed file. CI runs those files whole (`scripts/gate_scan.py`).
+- Before a push run `python scripts/prepush.py` against origin/main: two minutes at most. Never edit files under test (`CHECK_SECONDS` in `scripts/prepush.py`).
+- It runs Ruff, the changelog entry check, then changed tests, path rules' tests and near tests while they fit its budget (`plan_files` in `scripts/prepush.py`).
+- Of other test files it runs functions that read a changed file, then short files' rule checks. CI runs those files whole (`scripts/gate_scan.py`).
+- It names what the budget left; a file measured over 45 s is always CI's. Push a draft pull request and say what was not checked (`cut_to_budget` in `scripts/prepush.py`).
 - Add a new register to `REGISTERS`, with a planted test (`scripts/gate_scan.py`, `tests/test_gate_scan.py`).
-- Budget 1.5 CI minutes for the other near tests. Inspect `.pytest-tmp/prepush/report.json`. Report every failure and each changed test it calls not checked (`unchecked` in `scripts/prepush.py`).
-- `--quick` is the edit loop: near tests, short files' rule checks and Ruff. It clears no push and promises no time under load (`scripts/prepush.py`).
-- Git's pre-push hook (0.5-3 s) refuses a commit without a passing handoff in any worktree, or with a failed part unresolved in this one (`push_problem` in `scripts/prepush.py`).
 - Add one `changelog.d/<slug>.md` fragment per change and never stage generated metrics. Refresh weekly, or when the owner asks, through one refresh PR (`scripts/refresh_repository.py`).
 - One submitter per PR. Collect failures with `python scripts/ci_delivery.py review NUMBER`. After two failed repairs stop for independent diagnosis and split separable changes.
-- Respect .kazma/fast_test.json CPU schedule (--cores 0 selects all). Serialize handoffs, Linux, full suites, all browsers and budgets above five minutes. `--quick` runs beside them (`scripts/prepush.py`).
+- Respect .kazma/fast_test.json CPU schedule (--cores 0 selects all). Serialize Linux, full suites and all browsers. The check runs beside them (`heavy` in `scripts/prepush.py`).
 
 ### Path-filter escalation checks
 
-- The handoff runs every path's checks and prints which change added which; `--list` previews them (`PATH_RULES` in `scripts/prepush.py`).
+- The check adds each tripped path's tests and prints which change added which; `--list` previews them and CI's plan (`PATH_RULES` in `scripts/prepush.py`).
 - Name a new product file in a test. One no test names runs every unit test in CI, a page every browser file (`unmatched_files` in `scripts/prepush.py`).
-- For kazma-ui or tests/e2e also run `python scripts/prepush.py --quick --only browser --near` (`scripts/prepush.py`).
+- For kazma-ui or tests/e2e also run `python scripts/prepush.py --only browser --near` (`scripts/prepush.py`).
 
 **Tier 3**
 
-- Optional before pushing: PR CI runs the same plan in parallel. Run `python scripts/prepush.py --only linux` outside the sandbox to reproduce a failed PR; for UI changes add `pr_plan`'s browser selection (--list).
+- PR CI runs `pr_plan`'s jobs in parallel. Run `python scripts/prepush.py --only linux` outside the sandbox to reproduce a failed PR; for UI changes add `pr_plan`'s browser selection (--list).
 - Linux uses only desktop-linux, never kazma-engine. Run `pr_plan` units, or --whole for the full suite (`scripts/prepush.py`).
 - Use --only browser for nearby files and --all-browsers for all. Reproduce one failed part via --only (`scripts/prepush.py`).
 - Run `python scripts/fast_test.py` locally without --chunks or xdist. Bound parallelism, isolate workers, kill timed-out trees and report unmeasured files (`tests/test_fast_test_runner.py`).
