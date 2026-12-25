@@ -61,19 +61,23 @@ __all__ = [
 # ─── Provider selection ─────────────────────────────────────────────────
 
 
-def get_sync_provider() -> "CloudSyncProvider | None":
-    """Read config and return the active provider, or None if not configured."""
-    provider_name = _read_config("backups.offsite.provider", "")
-    if not provider_name:
-        return None
-    providers: dict[str, type] = {
+def sync_providers() -> dict[str, type]:
+    """The places Kazma can write an offsite copy to, by the name it saves."""
+    return {
         "google_drive": GoogleDriveSync,
         "onedrive": OneDriveSync,
         "webdav": WebDAVSync,
         "ftp": FTPSync,
         "s3": S3Sync,
     }
-    cls = providers.get(provider_name)
+
+
+def get_sync_provider() -> "CloudSyncProvider | None":
+    """Read config and return the active provider, or None if not configured."""
+    provider_name = _read_config("backups.offsite.provider", "")
+    if not provider_name:
+        return None
+    cls = sync_providers().get(provider_name)
     if cls is None:
         logger.warning("[cloud_sync] unknown provider %r", provider_name)
         return None
@@ -142,7 +146,7 @@ def _write_vault(key: str, value: str, category: str = "backups") -> None:
             with _as_the_owners_space(key):
                 vault.store(key, value, category=category)
     except Exception:
-        logger.debug("[cloud_sync] vault write failed for %s", key, exc_info=True)
+        logger.warning("[cloud_sync] vault write failed for %s", key, exc_info=True)
 
 
 class CloudSyncProvider(Protocol):
