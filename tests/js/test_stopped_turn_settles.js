@@ -1,8 +1,7 @@
 "use strict";
 // A person pressed Stop and the page said "Stopping…" until a reload (CI, 2026-12-25, three times). The server had
-// stopped the turn and said so. The page had not kept the name its frames gave the turn, and a frame that came between
-// the press and the answer made it throw the answer away. These run chat.js's own functions, the socket store and the
-// projector, and give them each order a stop can meet.
+// stopped the turn and said so; the page threw the answer away when a frame came just before it, for it had not kept the
+// turn's name. These run chat.js's own functions, the socket store and the projector in each order a stop can meet.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
