@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -62,6 +63,8 @@ if TYPE_CHECKING:
     from kazma_core.config_store import ConfigStore
 
 logger = logging.getLogger(__name__)
+#: One save of the offsite form at a time; only worker threads wait for it.
+_OFFSITE_SAVE = threading.Lock()
 
 __all__ = [
     "SettingsRouterBuilder",
@@ -783,7 +786,6 @@ class SettingsRouterBuilder:
                 reset_current_tenant_id,
                 set_current_tenant_id,
             )
-
             from kazma_core.security.vault import get_vault as _gv
 
             _v = _gv()
@@ -807,12 +809,10 @@ class SettingsRouterBuilder:
         def _apply_offsite_payload(req: dict[str, Any]) -> None:
             """Persist provider + credentials from the offsite settings form: all of it, or nothing.
 
-            Raises :class:`SettingRejected` for a ``keep`` or a provider Kazma
-            cannot use (left out when the copy is switched off: that always
-            works). The passwords go to the vault, then the settings in one
-            step; a refusal puts the old passwords back. A stop in between
-            leaves a new password beside the old address: the copy fails until
-            the form is saved again."""
+            Raises :class:`SettingRejected` for a ``keep`` or a provider Kazma cannot use (left out when the
+            copy is switched off: that always works). The passwords go to the vault, then the settings in one
+            step; a refusal puts the old passwords back. A stop in between leaves a new password beside the
+            old address: the copy fails until the form is saved again."""
             from kazma_core.backup.cloud_sync import get_sync_provider
             from kazma_core.backup.universal import OFFSITE_KEEP_KEY
             from kazma_core.config_store import get_config_store as _gcs
@@ -847,7 +847,7 @@ class SettingsRouterBuilder:
                 value = str(req.get(field) or "").strip()
                 if value and not is_masked_secret_placeholder(value):
                     items.append((key, value, "backups"))
-            with secrets_follow_the_row() as row:
+            with _OFFSITE_SAVE, secrets_follow_the_row() as row:
                 for key, field in (("backups.offsite.webdav.password", "webdav_password"),
                                    ("backups.offsite.ftp.password", "ftp_password"),
                                    ("backups.offsite.s3.secret_key", "s3_secret_key")):
