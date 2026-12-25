@@ -7069,12 +7069,9 @@
     if (tools.length > 1) {
       toolsHtml = '<ul class="hitl-tools-list" style="margin:6px 0;padding-left:18px;font-size:0.8rem;">' +
         tools.map(function(t) {
-          var listed = (t && typeof t.login_lines === 'string' && t.login_lines) ? t.login_lines : '';
-          var marked = listed ? null : cardMarks(truncateStr(JSON.stringify((t && t.args) || {}), 120));
-          var shown = listed
-            ? '<pre>' + escapeHtml(listed) + '</pre>'
-            : hiddenMarksNote(marked[1]) + '<span style="color:var(--text-muted);">' + jsonValues(escapeHtml(marked[0])) + '</span>';
-          return '<li><code>' + escapeHtml((t && t.name) || '') + '</code> ' + shown + '</li>';
+          // Whole, like one call's: a chat app's card sends the person here to read what it cut.
+          return '<li><code>' + escapeHtml((t && t.name) || '') + '</code> <div class="hitl-approval-args">' +
+            renderApprovalArgsHtml((t && t.name) || '', (t && t.args) || {}, t && t.login_lines) + '</div></li>';
         }).join('') + '</ul>';
     }
 
@@ -7097,7 +7094,7 @@
       }
       if (_propItems.length) {
         proposalHtml =
-          '<div class="hitl-proposal" style="margin:8px 0;padding:8px 10px;border-radius:8px;' +
+          '<div class="hitl-proposal" style="max-height:320px;overflow-y:auto;margin:8px 0;padding:8px 10px;border-radius:8px;' +
           'background:color-mix(in srgb, var(--accent) 7%, transparent);' +
           'border:1px solid color-mix(in srgb, var(--accent) 20%, transparent);">' +
           '<p style="margin:0 0 6px 0;font-size:0.8rem;"><strong>' + escapeHtml(ti('hitl_publish', 'Content to publish')) + '</strong>' +
@@ -7106,12 +7103,11 @@
           ' ' + escapeHtml(ti('hitl_verified', '(verified against what you approved):')) + '</p>' +
           '<ul class="hitl-proposal-items" style="margin:0;padding-left:18px;font-size:0.78rem;">' +
           _propItems.map(function(i) {
-            // A public post is shown whole (the server sends up to 600
-            // characters): the owner approves the text, not a preview of it.
+            // Shown whole: the owner approves the text, not a preview of it.
+            var draft = cardMarks(String(i.text || ''));
             return '<li style="margin:3px 0;"><code>' + escapeHtml(String(i.id || '')) +
               '</code> <span class="hitl-proposal-text" dir="auto" translate="no">' +
-              escapeHtml(_publicActionOf(data) ? String(i.text || '') : truncateStr(String(i.text || ''), 240)) +
-              '</span></li>';
+              escapeHtml(draft[0]) + '</span>' + hiddenMarksNote(draft[1]) + '</li>';
           }).join('') +
           '</ul></div>';
       }

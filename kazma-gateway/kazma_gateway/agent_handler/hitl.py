@@ -615,8 +615,8 @@ def _command_card_cut(tool: str, shown: str) -> bool:
 
 
 def _payload_command_cut(payload: dict[str, Any]) -> bool:
-    """True when this card cut a command or code its call runs, at the
-    budget the card uses (``_approval_prompt``): the card is drawn again
+    """True when this card cut a command or code its call runs, or a draft it
+    publishes, at the budget the card uses (``_approval_prompt``): the card is drawn again
     from the payload, as every press is judged on the live card. Blocking
     (the card's code-exec note reads settings): run it in a thread."""
     from kazma_core.security.approval_args import redact_arguments
@@ -631,7 +631,13 @@ def _payload_command_cut(payload: dict[str, Any]) -> bool:
     return any(
         _command_card_cut(name, _format_args_for_approval(name, redact_arguments(name, args),
                                                           budget=budget, lang=lang))
-        for name, args, budget in calls if name in EXEC_TOOLS or deny_only_when_cut(name))
+        for name, args, budget in calls if name in EXEC_TOOLS or deny_only_when_cut(name)
+    ) or _draft_cut(_proposal_lines(payload, tools, lang))
+
+
+def _draft_cut(proposal_lines: list[str]) -> bool:
+    """Whether the card cut a draft its call publishes, whichever tool that is: Deny only from chat."""
+    return any(_CLIP_MARK in line for line in proposal_lines)
 
 
 def _decision_lines(request_id: str, *, approve: bool, why: str = "", lang: str = "en") -> list[str]:
@@ -761,8 +767,8 @@ def _gate_request_id(thread_id: str, payload: dict[str, Any]) -> str:
     return f"{thread_id}~{gate_id}" if gate_id else thread_id
 
 
-def _public_card(tool: Any, tools: Any, lang: str, card: Any = None) -> tuple[str | None, dict[str, Any], int]:
-    """``(public action's header, keyboard labels, draft clip)`` for a card,
+def _public_card(tool: Any, tools: Any, lang: str, card: Any = None) -> tuple[str | None, dict[str, Any]]:
+    """``(public action's header, keyboard labels)`` for a card,
     its words in *lang* (the header) and the buttons' language.
 
     An always-ask tool (X writes) takes a one-time approval only, and its card
@@ -784,7 +790,7 @@ def _public_card(tool: Any, tools: Any, lang: str, card: Any = None) -> tuple[st
 
     scope = card_scope(tools if isinstance(tools, list) else [], str(tool or ""), card)
     labels: dict[str, Any] = {"task": bool(scope), **button_labels(lang, public_tool.strip())}
-    return header, labels, (600 if one_time else 240)
+    return header, labels
 
 
 def _always_asks_tool(tool: Any, tools: Any) -> bool:
@@ -879,11 +885,12 @@ def _build_approval_prompt(
     return {**out, "text": plain_card(out["text"]), "card": out["text"]}
 
 
-def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str, clip: int) -> list[str]:
+def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str) -> list[str]:
     """S1-3: proposal-backed posts -- the STORED drafts this approval
-    publishes, resolved server-side from the durable artifact store, each
-    cut at *clip* and its invisible characters shown as marks (2026-12). The
-    user approves the stored text, not the model's memory."""
+    publishes, resolved server-side from the durable artifact store, their
+    invisible characters shown as marks (2026-12). The user approves the
+    stored text, not the model's memory: it has the budget of a call's
+    arguments, and what does not fit is said and denied like theirs."""
     from kazma_core.security.approval_args import visible_marks
 
     lines: list[str] = []
@@ -893,15 +900,16 @@ def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str, clip: int) -
             sources.append(payload["proposal"])
         if isinstance(tools, list):
             sources.extend(t["proposal"] for t in tools if isinstance(t, dict) and isinstance(t.get("proposal"), dict))
+        budget = _MULTI_BUDGET if isinstance(tools, list) and len(tools) > 1 else _ARGS_BUDGET
         for proposal in sources:
             items = proposal.get("items") or []
             if not isinstance(items, list) or not items:
                 continue
             lines.extend(say_key("gateway.hitl.proposal", lang,
                                  id=str(proposal.get("proposal_id", ""))).splitlines())
-            lines.extend(f"  • {item.get('id', '')}: "
-                         f"{as_written(visible_marks(str(item.get('text') or '')[:clip])[0])}"
-                         for item in items[:8] if isinstance(item, dict))
+            drafts = "\n".join(f"  • {item.get('id', '')}: {visible_marks(str(item.get('text') or ''))[0]}"
+                               for item in items if isinstance(item, dict))
+            lines.append(as_written(_clip_to_budget("x_post", drafts, budget, lang=lang)))
         if lines:
             lines.append("")
     except Exception:
@@ -933,7 +941,7 @@ def _approval_prompt(
     else:
         args_str = _format_args_for_approval(tool, redact_arguments(tool, args), lang=lang)
     tools = payload.get("tools") or []
-    _public, _labels, _clip = _public_card(tool, tools, lang, card=payload)
+    _public, _labels = _public_card(tool, tools, lang, card=payload)
     # "Asks you every time" is an always-ask tool's line; a card one-time
     # for another reason (its reasons say which) has no task button only.
     _always_tool = _always_asks_tool(tool, tools)
@@ -944,15 +952,15 @@ def _approval_prompt(
         _note_lines.extend(note_lines([{"code": "no_task_approval"}], lang))
     _always_said = _says_it_always_asks(payload)
     _forget_refused = _forget_card_refusal(payload, lang)
-    proposal_lines = _proposal_lines(payload, tools, lang, _clip)
+    proposal_lines = _proposal_lines(payload, tools, lang)
     if isinstance(tools, list) and len(tools) > 1:
         lines = [
             *say_key("gateway.hitl.approval_required", lang).splitlines(),
             *say(lang, count("gateway.hitl.actions_in_turn", len(tools))).splitlines(),
             "",
         ]
-        chat_approve = not _forget_refused
-        why_multi = _forget_refused
+        chat_approve = not _forget_refused and not _draft_cut(proposal_lines)
+        why_multi = _forget_refused or ("" if chat_approve else say_key("gateway.hitl.command_cut", lang))
         for i, item in enumerate(tools, 1):
             if not isinstance(item, dict):
                 continue
@@ -1008,7 +1016,7 @@ def _approval_prompt(
     # A single follow card holds its whole list at today's cap, so this stays
     # True for it; only the batch card above clips one (_payload_follow_clipped).
     # A command or code the card cut is Deny only here too (2026-12).
-    _command_cut = _command_card_cut(str(tool or ""), args_str)
+    _command_cut = _command_card_cut(str(tool or ""), args_str) or _draft_cut(proposal_lines)
     chat_approve = (not _follow_card_clipped(str(tool or ""), args_str) and not _forget_refused
                     and not _command_cut)
     _why = _forget_refused or (say_key("gateway.hitl.command_cut", lang) if _command_cut else "")
