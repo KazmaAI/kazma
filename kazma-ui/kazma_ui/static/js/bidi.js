@@ -393,8 +393,8 @@
   }
 
   // Whether an approval card's details box draws every argument of the call:
-  // a patch's box draws chosen fields, and the chat's box stops at
-  // DETAILS_MAX characters.
+  // a patch's box draws chosen fields. A call past DETAILS_MAX characters
+  // keeps its line too.
   var DETAILS_MAX = 20000;
   var PATCH_FIELDS = ['path', 'patch', 'old_string', 'new_string'];
   function drawsPatch(item) {

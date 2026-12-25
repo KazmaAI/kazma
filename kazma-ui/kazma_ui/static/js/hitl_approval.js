@@ -296,6 +296,14 @@
     if (empty) empty.style.display = 'none';
     panel.classList.add('has-pending');
 
+    // Each poll draws the cards again: a person reading a long call stays where they were.
+    function eachBox(visit) {
+      list.querySelectorAll('.hitl-approval-args').forEach(function (box) {
+        visit(box, box.closest('.hitl-approval-card').getAttribute('data-gate-id'));
+      });
+    }
+    var readTo = {};
+    eachBox(function (box, gate) { readTo[gate] = box.scrollTop; });
     list.innerHTML = pending.map(function (item) {
       var threadId = escapeHtml(item.thread_id || '');
       var interruptId = escapeHtml(item.interrupt_id || item.gate_id || '');
@@ -305,9 +313,12 @@
       var message = item.message != null ? String(item.message) : '';
       if (message === 'undefined' || message === 'null') message = '';
       // Of several calls "arguments" holds the names alone: show each call.
-      var rawArgs = (item.tools || []).length > 1 ? { tools: item.tools } : item.arguments || item.args || {};
+      var several = (item.tools || []).length > 1;
+      var rawArgs = several ? { tools: item.tools } : item.arguments || item.args || {};
       var toolRaw = item.tool_name || item.tool || '';
       var argsHtml = _hitlPatchArgsHtml(toolRaw, rawArgs, item.login_lines);
+      // A draft's line breaks are drawn as such; a backslash it holds is doubled here, and stays.
+      if (several) argsHtml = argsHtml.replace(/\\./g, function (two) { return two === '\\n' ? '\n' : two; });
       // What is left to say beside the details (KazmaBidi.cardText), and
       // Kazma's warnings about the call: of several calls they were in the
       // chat's card alone.
@@ -349,6 +360,10 @@
       var forgetCard = Array.isArray(item.card_notes) && item.card_notes.some(function (n) {
         return n && (n.code === 'forget_mentions_forms' || n.code === 'forget_mentions_none');
       });
+      // Text of the call is missing from its record: nobody approves what they cannot read here.
+      var textMissing = Array.isArray(item.card_notes) && item.card_notes.some(function (n) {
+        return n && n.code === 'text_missing';
+      });
       // Always-HITL tools (X ToU fail-safes) re-prompt even under YOLO —
       // hide the button so YOLO never reads as "approve once".
       var yoloOk = item.yolo_allowed !== false && !forgetCard;
@@ -366,6 +381,13 @@
           publicButton = t(_ptKey + '_btn', t('dashboard.hitl_once', 'Once'));
         }
       }
+      var denyHtml =
+        '    <button class="btn btn-sm btn-danger hitl-deny-btn" data-thread-id="' + threadId + '">' +
+        '      ' + safeIcon('x') + ' ' + t('dashboard.hitl_deny', 'Deny') +
+        '    </button>' +
+        '    <span class="hitl-approval-status" style="display:none;"></span>' +
+        '  </div>' +
+        '</div>';
       return (
         '<div class="hitl-approval-card' + (publicTitle ? ' hitl-public-action' : '') +
           '" data-thread-id="' + threadId + '" data-interrupt-id="' + interruptId + '" data-gate-id="' + gateId + '">' +
@@ -381,10 +403,10 @@
         cardNotesHtml(item, !!publicTitle) +
         // What a one-time card takes (why it asked is its notes above):
         // keyed on the card's one-time mark, never on YOLO being off.
-        (item.always_ask !== true || forgetCard ? '' :
+        (textMissing ? '' : (item.always_ask !== true || forgetCard ? '' :
         '  <div class="hitl-approval-message" dir="auto" style="font-size:0.75rem;">' +
         escapeHtml(t('dashboard.hitl_always_note', 'This card takes a one-time approval only — YOLO cannot skip it.')) +
-        '</div>') +
+        '</div>')) +
         (forgetCard
           ? '  <div class="hitl-approval-message hitl-forget-in-chat" dir="auto">' +
             escapeHtml(t('dashboard.hitl_forget_in_chat',
@@ -394,7 +416,7 @@
         '  <div class="hitl-approval-actions">' +
         // A card that asks before an outside action might repeat an earlier
         // one (effect_journal.repeat_of): its own answers, once, never a grant.
-        (effectCard ? effectButtonsHtml(effectCard, threadId) +
+        (textMissing ? denyHtml : (effectCard ? effectButtonsHtml(effectCard, threadId) +
           '    <span class="hitl-approval-status" style="display:none;"></span>' +
           '  </div>' +
         '</div>' :
@@ -412,15 +434,10 @@
           ? '    <button class="btn btn-sm btn-warning hitl-approve-yolo-btn" data-thread-id="' + threadId + '" data-scope="yolo">' +
             '      ' + t('dashboard.hitl_yolo', 'YOLO') +
             '    </button>'
-          : '') +
-        '    <button class="btn btn-sm btn-danger hitl-deny-btn" data-thread-id="' + threadId + '">' +
-        '      ' + safeIcon('x') + ' ' + t('dashboard.hitl_deny', 'Deny') +
-        '    </button>' +
-        '    <span class="hitl-approval-status" style="display:none;"></span>' +
-        '  </div>' +
-        '</div>')
+          : '') + denyHtml))
       );
     }).join('');
+    eachBox(function (box, gate) { box.scrollTop = readTo[gate] || 0; });
 
     list.querySelectorAll('.hitl-approve-btn, .hitl-approve-tool-btn, .hitl-approve-yolo-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {

@@ -503,10 +503,10 @@ def gate_row_to_pending_item(row: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         payload = {}
     args = row.args() if hasattr(row, "args") else {}
-    if not isinstance(args, dict):
-        args = payload.get("args") if isinstance(payload.get("args"), dict) else {}
-        if not args and isinstance(payload.get("arguments"), dict):
-            args = payload["arguments"]
+    if not isinstance(args, dict) or not args:  # a long call is cut there, and whole in the card
+        args = next((a for a in (payload.get("args"), payload.get("arguments")) if isinstance(a, dict) and a), {})
+        if not args and getattr(row, "args_cut", False):
+            payload = {**payload, "card_notes": [{"code": "text_missing"}], "yolo_allowed": False}
     item = {
         "thread_id": str(getattr(row, "thread_id", "") or ""),
         "tool_name": str(getattr(row, "tool", "") or payload.get("tool") or ""),

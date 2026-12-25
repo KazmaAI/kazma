@@ -201,12 +201,23 @@ class GateRow:
         except Exception:
             return {}
 
+    @property
+    def args_cut(self) -> bool:
+        """True when ``args_json`` lost its end (``_ARGS_MAX``): ``args()`` reads nothing from it."""
+        try:
+            json.loads(self.args_json or "{}")
+        except ValueError:
+            return True
+        return False
+
     def payload(self) -> dict[str, Any]:
+        """The card as recorded. One that lost its end (``_PAYLOAD_MAX``) reads as a card that says so, which
+        every page only lets a person deny (``card_notes`` "text_missing")."""
         try:
             v = json.loads(self.payload_json or "{}")
             return v if isinstance(v, dict) else {}
         except Exception:
-            return {}
+            return {"card_notes": [{"code": "text_missing"}], "yolo_allowed": False}
 
 
 # ── kill-switch (live-read; mirrors get_hitl_config) ───────────────────────
