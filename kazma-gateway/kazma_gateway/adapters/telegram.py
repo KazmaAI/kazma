@@ -1729,12 +1729,10 @@ class TelegramAdapter(SenderGate, BaseAdapter):
         from kazma_gateway import outbound_flags
 
         try:
+            topic = {"message_thread_id": int(thread)} if thread.isdigit() else {}
             resp = await self._http.post(
                 "/sendMessage",
-                json=outbound_flags.telegram({
-                    "chat_id": chat_id, "text": text[:4000],
-                    **({"message_thread_id": int(thread)} if thread.isdigit() else {}),
-                }),
+                json=outbound_flags.telegram({"chat_id": chat_id, "text": text[:4000], **topic}),
             )
         except (httpx.HTTPError, OSError, ValueError):
             logger.warning("[telegram] plan send failed", exc_info=True)

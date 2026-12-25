@@ -284,8 +284,7 @@ class TelegramBusAdapter(BusAdapter):
             f"*Status:* {state}\n"
             f"*Reason:* {whole_card('', reason, '', 3400, _escape_md)}\n"
             "━━━━━━━━━━━━━━━━━━━━━\n"
-            + ("Click below to trigger the remote installation safely\\."
-               if has_button else "")
+            + ("Click below to trigger the remote installation safely\\." if has_button else "")
         )
 
         payload: dict[str, Any] = {

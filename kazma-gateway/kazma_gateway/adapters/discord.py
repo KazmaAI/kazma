@@ -899,7 +899,6 @@ class DiscordAdapter(SenderGate, BaseAdapter):
         try:
             resp = await self._plan_client().post(
                 f"/channels/{target}/messages",
-                # A step's title is the model's text: it pings nobody, as an answer's does not (send).
                 json=outbound_flags.discord({"content": sanitize_outbound(text)[:2000]}),
             )
         except (httpx.HTTPError, OSError, ValueError):
