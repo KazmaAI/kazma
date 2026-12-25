@@ -123,6 +123,8 @@ the files of a release's source archive, with no `.git`, and a marker,
    after a git pull, and starts it again.
 5. If that install is refused or fails, puts the previous files back, and
    their packages with them. The newest backup is kept; older ones are removed.
+6. If the update is cut off (a crash, a power cut), the next `kazma update` says
+   so and completes it. The backups of both are kept.
 
 ## What it does (git install)
 

@@ -48,6 +48,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "تعذّر تنزيل الإصدار ولم يتغيّر شيء. أعد تشغيل التحديث",
         "en": "The release could not be downloaded and nothing was changed. Run the update again",
     },
+    "packages.update.unfinished": {
+        "ar": "انقطع التحديث السابق قبل اكتماله، وتشغيل التحديث يُكمله",
+        "en": "The last update was cut off before it finished. Running the update completes it",
+    },
     "packages.update.back": {
         "ar": "عادت نسخة العمل إلى الإصدار {commit}",
         "en": "Checkout back at {commit}",

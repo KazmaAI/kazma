@@ -234,3 +234,59 @@ def test_failed_reinstall_returns_tracked_edits_without_an_older_stash(local_rep
     assert not update._reinstall_after_reset(cwd, old, oid)
     assert config.read_text() == "mine"
     assert _git(local_repo, "rev-parse", "HEAD").strip() == old
+
+
+#: What the ``checkout`` fixture replaces and the tests of a cut-off update need.
+_REAL = {name: getattr(update, name) for name in
+         ("_write_update_state", "_read_update_state", "_clear_update_state", "_reinstall_after_reset")}
+
+
+@pytest.fixture
+def saved_state(checkout, tmp_path, monkeypatch):
+    """The real saved state of an update, in a data folder of its own."""
+    for name, real in _REAL.items():
+        monkeypatch.setattr(update, name, real)
+    monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(update, "_reinstall_via_subprocess", lambda cwd: True)
+    monkeypatch.setattr(update, "_verify_cli_importable", lambda: True)
+    return tmp_path / "data" / "update-state.json"
+
+
+def test_the_next_update_says_the_last_was_cut_off_and_how_to_repair_it(checkout, saved_state, monkeypatch, capsys):
+    """The computer went off while the packages were replaced: new code, half the packages."""
+    _git(checkout, "checkout", "--", "kazma.yaml")
+    (checkout / "notes.txt").write_text("mine", encoding="utf-8")
+    old = _git(checkout, "rev-parse", "HEAD").strip()
+
+    def cut_off(cwd):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as during:
+        during.setattr(update, "_reinstall_via_subprocess", cut_off)
+        with pytest.raises(KeyboardInterrupt):
+            update.do_git_update()
+    edits = _git(checkout, "rev-parse", "refs/stash").strip()
+    capsys.readouterr()
+
+    assert update.do_git_update() is True
+    said = " ".join(capsys.readouterr().out.split())
+    assert f"a previous update was interrupted (phase='reinstalling', from_commit='{old}')" in said
+    assert "-m kazma_cli update --reinstall -y" in said and f"git stash apply --index {edits}" in said
+    assert (checkout / "notes.txt").read_text(encoding="utf-8") == "mine"
+    assert not saved_state.exists()
+
+    saved_state.write_text('{"phase": "reinst', encoding="utf-8")  # cut off while it was written
+    assert update.do_git_update() is True
+    assert "interrupted" not in capsys.readouterr().out and not saved_state.exists()
+
+
+def test_an_update_that_could_not_begin_is_not_called_interrupted(checkout, saved_state, capsys):
+    """Offline: nothing was changed, and the edits are back. There is nothing to repair or apply."""
+    origin = checkout.parent / "origin.bundle"
+    origin.rename(origin.with_suffix(".away"))
+    assert update.do_git_update() is False
+    assert "git fetch failed" in capsys.readouterr().out
+    assert "language: ar" in (checkout / "kazma.yaml").read_text(encoding="utf-8")
+    origin.with_suffix(".away").rename(origin)
+    update.do_git_update()
+    assert "interrupted" not in capsys.readouterr().out
