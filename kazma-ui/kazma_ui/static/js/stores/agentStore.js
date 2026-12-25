@@ -34,7 +34,7 @@ function kazmaCardFields() {
       if (notes.length) out.card_notes = notes;
     }
     if (!out.card_lang && card.card_lang) out.card_lang = String(card.card_lang);
-    // A repeat's own answers: with the usual buttons its card could only be refused (2026-12-26).
+    // A repeat's own answers: with the usual buttons, Approve once did the action again without a warning (2026-12-26).
     if (!out.effect_card && card.effect_card && typeof card.effect_card === 'object') out.effect_card = card.effect_card;
     if (!out.jail_note && typeof card.jail_note === 'string' && card.jail_note) out.jail_note = card.jail_note;
     // "" counts: the message says nothing beyond the call.
