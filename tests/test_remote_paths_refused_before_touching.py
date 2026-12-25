@@ -384,7 +384,7 @@ def test_a_drive_relative_path_is_refused_by_the_resolver_the_policy_and_the_ide
     # Newer pathlib may fully resolve the spelling. Exercise the bad resolver
     # answer directly, independently of this interpreter's path normalization.
     original = Path.resolve
-    monkeypatch.setattr(Path, "resolve", lambda p, *a, **kw: Path(spelled[3]) if p == workspace / spelled[0]
+    monkeypatch.setattr(Path, "resolve", lambda p, *a, **kw: Path(spelled[3]) if p == workspace / Path(spelled[0])
                         else original(p, *a, **kw))
     with pytest.raises(RefusedBeforeEffect, match="can hold"):
         resolve_tool_path(spelled[0], root=workspace)
