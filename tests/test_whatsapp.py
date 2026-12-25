@@ -165,6 +165,7 @@ def test_markdown_becomes_whatsapp_marks_and_code_is_kept() -> None:
     assert "*bold* and _it_ and ~gone~ site (https://k.ai)" in out
     assert "- item" in out
     assert "`a**b`" in out and "x = **y**" in out
+    assert md_to_whatsapp("see \x000\x00, `rm`") == "see 0, `rm`", "code stands where the text only named it"
 
 
 def test_a_long_answer_is_split_under_the_limit_and_a_code_block_kept_whole() -> None:

@@ -49,7 +49,7 @@ def md_to_whatsapp(text: str) -> str:
     if not text:
         return ""
     held: list[str] = []
-    out = _hold(text, _FENCE, held)
+    out = _hold(re.sub("[\x00\x01]", "", text), _FENCE, held)  # the two characters this function writes itself
     out = _hold(out, _INLINE, held)
     # Images and links: the words, then the address.
     # Neither holds a "[" (the innermost "[x](u)" is the link, as CommonMark):
