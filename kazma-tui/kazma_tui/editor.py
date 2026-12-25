@@ -30,10 +30,6 @@ logger = logging.getLogger(__name__)
 
 _BAD, _GOOD, _WARN, _TITLE = "#ef4444", "#22c55e", "#f59e0b", "bold"
 
-#: Textual ends a line at these too and gives a plain line end back, so a save
-#: would change them. The line ends of a file are \r\n, \n and \r.
-_TURNED_INTO_LINE_ENDS = frozenset("\v\f\x1c\x1d\x1e\x85\u2028\u2029")
-
 # A file's language is set only when this Textual build can highlight it
 # (``TextArea.available_languages``); plain text is no language at all. With
 # tree-sitter installed (the code index's extra), Textual raises for any name
@@ -124,12 +120,12 @@ class EditorScreen(Screen[None]):
         Binding("ctrl+s", "save", "Save"),
         Binding("ctrl+r", "run_file", "Run File"),
         Binding("ctrl+t", "git_status", "Git Status"),
-        # priority: in the text ^D deleted a letter where the button says "Git
-        # diff", and ^W a word where it says "Swarm".
+        # priority: in the text ^D deleted a letter where the button says "Git diff".
+        # Not ^W: in the text it deletes a word, and a swarm costs money.
         Binding("ctrl+d", "git_diff", "Git Diff", priority=True),
         Binding("ctrl+g", "show_diff", "Diff vs Saved"),
         Binding("ctrl+f", "grep", "Grep"),
-        Binding("ctrl+w", "send_swarm", "Swarm", priority=True),
+        Binding("ctrl+w", "send_swarm", "Swarm"),
         Binding("escape", "close", "Close", priority=True),
     ]
 
@@ -188,7 +184,8 @@ class EditorScreen(Screen[None]):
         text_area = self.query_one("#editor-text", TextArea)
         text_area.load_text(result.get("content", ""))
         self._original = text_area.text
-        text_area.read_only = not _TURNED_INTO_LINE_ENDS.isdisjoint(result.get("content", ""))
+        # Textual gives every line end back as one kind, and ends a line at \f or U+2028 too.
+        text_area.read_only = text_area.text != result.get("content", "")
 
         lang = result.get("lang", "plaintext")
         if lang in text_area.available_languages:

@@ -199,8 +199,14 @@ async def test_the_keys_on_the_buttons_do_what_the_buttons_say(folder, person, m
     assert person.text == "one two three\n", "^D is \"Git diff\""
     sent = AsyncMock(return_value={"ok": True, "task_id": "t1"})
     monkeypatch.setattr(ide_service.IdeService, "send_to_swarm", sent)
+    await person.press("end", "ctrl+w", "ctrl+w", "ctrl+w")
+    assert person.text == "\n" and not sent.await_count, "in the text ^W deletes a word; a swarm costs money"
+    await person.pilot.click("#btn-diff")
     await person.press("ctrl+w")
-    assert person.text == "one two three\n" and sent.await_count == 1, "^W is \"Swarm\""
+    assert person.text == "\n" and sent.await_count == 1, "outside the text ^W is \"Swarm\""
+    person.app.screen.query_one("#btn-swarm").press()
+    await person.settle()
+    assert sent.await_count == 2, "and so is its button"
     await person.press("ctrl+f")
     assert isinstance(person.app.screen, PromptScreen), "^F is \"Grep\""
 
@@ -215,13 +221,18 @@ async def test_what_was_found_is_shown_as_it_is_written(folder, person) -> None:
         assert line in person.output, person.output
 
 
-@pytest.mark.parametrize("held", ["a\u2028b\n".encode(), b"a = 1\n\x0c\nb = 2\n"], ids=["U+2028", "form feed"])
+@pytest.mark.parametrize("held", [
+    *(f"a = 1\n{mark}\nb = 2\n" for mark in "\v\f\x1c\x1d\x1e\x85\u2028\u2029"),
+    "a\rb\nc\n", "a\r\nb\nc\n", "50%\r60%\r100%\ndone\n",
+], ids=ascii)
 async def test_a_save_changes_nothing_that_was_not_typed(folder, person, held) -> None:
+    """It said Saved, and a character or a line end nobody touched was another one."""
     file = folder / "a.py"
-    file.write_bytes(held)
+    file.write_bytes(held.encode())
     await person.open(folder, file.name)
+    assert "mixed line ends" in person.said, "it is locked, and says why"
     await person.press("x", "ctrl+s")
-    assert file.read_bytes() in (b"x" + held, held), "said Saved, and a character nobody touched is another one"
+    assert file.read_bytes() == held.encode() and "mixed line ends" in person.said, person.said
 
 
 async def test_a_locked_file_is_shown_and_says_why_it_takes_no_text(folder, answer, tmp_path, monkeypatch) -> None:
@@ -231,17 +242,19 @@ async def test_a_locked_file_is_shown_and_says_why_it_takes_no_text(folder, answ
     (folder / "a.py").write_bytes(b"a = 1\n\x0c\nb = 2\n")
     async with KazmaTUI().run_test(size=(120, 40)) as pilot:
         person = _Person(pilot)
+        sent = AsyncMock(return_value={"ok": True, "task_id": "t1"})
+        monkeypatch.setattr(ide_service.IdeService, "send_to_swarm", sent)
         await person.open(folder, "a.py")
         assert "b = 2" in person.text and "form feed" in person.said
-        await person.press("m", "?")
-        assert person.editing and person.app.query_one("#main-tabs").active == "dashboard"
+        await person.press("m", "?", "ctrl+w")
+        assert person.editing and person.app.query_one("#main-tabs").active == "dashboard" and not sent.await_count
         await person.press("ctrl+s")
         assert "form feed" in person.said
         await person.press("escape")
         assert not person.editing
 
 
-async def test_a_file_another_program_holds_is_not_called_changed(folder, person, monkeypatch) -> None:
+async def test_a_file_another_program_holds_is_not_called_changed(folder, person, answer, monkeypatch) -> None:
     file = folder / "note.txt"
     file.write_bytes(b"old")
     await person.open(folder, file.name)
@@ -249,6 +262,7 @@ async def test_a_file_another_program_holds_is_not_called_changed(folder, person
         held.setattr(Path, "read_bytes", Mock(side_effect=PermissionError("in use")))
         await person.press("a", "ctrl+s")
         assert "in use" in person.said, person.said
+        assert not answer.await_count, "the owner was asked for a save that cannot be right"
     assert file.read_bytes() == b"old"
     await person.press("ctrl+s")
     assert file.read_bytes() == b"aold" and "Saved" in person.said, person.said
@@ -308,13 +322,14 @@ async def test_text_typed_while_a_save_waits_for_the_owner_is_not_called_saved(f
     assert file.read_bytes() == b"abcold" and "Saved" in person.said, person.said
 
 
-async def test_a_second_save_of_a_file_with_mixed_line_ends_asks_nothing(folder, person) -> None:
-    file = folder / "mixed.txt"
-    file.write_bytes(b"a\r\nb\nc\n")
+@pytest.mark.parametrize("end", ["\n", "\r\n", "\r"], ids=ascii)
+async def test_a_second_save_asks_nothing_and_keeps_every_line_end(folder, person, end) -> None:
+    file = folder / "same.txt"
+    file.write_bytes(f"a{end}b{end}c{end}".encode())
     await person.open(folder, file.name)
     await person.press("x", "ctrl+s")
     await person.press("y", "ctrl+s")
-    assert "Saved" in person.said and file.read_bytes() == b"xya\nb\nc\n", person.said
+    assert "Saved" in person.said and file.read_bytes() == f"xya{end}b{end}c{end}".encode(), person.said
 
 
 async def test_a_file_only_looked_at_closes_with_no_question(folder, person) -> None:
