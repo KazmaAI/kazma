@@ -73,7 +73,7 @@ def _but_for(names: str) -> tuple[re.Pattern[str], ...]:
 
 #: What the pull requests' jobs do not install or start, once a day (daily-tests.yml).
 DAILY: dict[str, Group] = {
-    "chromadb": Group("daily", re.compile("chromadb"), re.compile(r"importorskip\('chromadb'")),
+    "chromadb": Group("daily", re.compile("chromadb"), re.compile(r"importorskip\('chromadb'"), frozenset({"real_model"})),
     "neo4j": Group("daily", re.compile("neo4j|NEO4J"), re.compile(r"importorskip\('neo4j'|\bKAZMA_TEST_NEO4J_URL\b"),
                    unless=_but_for("TEST_NEO4J_URL|TEST_NEO4J_THROWAWAY")),
     "pywebpush": Group("daily", re.compile("pywebpush"), re.compile(r"importorskip\('pywebpush'")),
