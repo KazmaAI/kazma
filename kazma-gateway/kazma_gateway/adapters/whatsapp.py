@@ -49,8 +49,9 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from kazma_core.background import spawn_background
 from kazma_core.security.secret_compare import same_secret
+from kazma_gateway.adapters.message_parts import markdown_parts
 from kazma_gateway.adapters.whatsapp_api import DEFAULT_API_VERSION, WhatsAppClient, WhatsAppError, explain
-from kazma_gateway.adapters.whatsapp_format import md_to_whatsapp, split_for_whatsapp
+from kazma_gateway.adapters.whatsapp_format import MAX_TEXT, md_to_whatsapp, split_for_whatsapp
 from kazma_gateway.adapters.whatsapp_parse import (
     WaInbound,
     WaStatus,
@@ -61,7 +62,7 @@ from kazma_gateway.adapters.whatsapp_parse import (
     wa_digits,
 )
 from kazma_gateway.adapters.whatsapp_receive import WHATSAPP_REASONS
-from kazma_gateway.gateway import Attachment, BaseAdapter, IncomingMessage, OutboundMessage
+from kazma_gateway.gateway import DRAWN_KEY, Attachment, BaseAdapter, IncomingMessage, OutboundMessage
 from kazma_gateway.receive_log import ReceiveLog, logged_text
 from kazma_gateway.sender_rule import LINK_CODE, SenderGate
 
@@ -528,7 +529,9 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
             logger.warning("[whatsapp] A reply with no number to send to: %s", outbound.target_id)
             return False
         try:
-            for part in split_for_whatsapp(md_to_whatsapp(outbound.text or "")):
+            text = outbound.text or ""
+            for part in (markdown_parts(text, MAX_TEXT) if ctx.get(DRAWN_KEY)
+                         else split_for_whatsapp(md_to_whatsapp(text))):
                 if ctx.get("x_reply_to"):
                     _sent(await self._client.send_text(to, part, reply_to=ctx["x_reply_to"]))
                 else:
@@ -702,11 +705,10 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
         return {"prompt": words["prompt_label"], "buttons": buttons}
 
     @staticmethod
-    def build_semantic_markup(request_id: str, question: str, options: list[dict[str, Any]],
-                              **labels: Any) -> dict[str, Any]:
+    def build_semantic_markup(request_id: str, options: list[dict[str, Any]], **labels: Any) -> dict[str, Any]:
         """One button per option of a clarify/confirm question (a list past three),
         the prompt and the list's button in *labels*' words (the install's
-        when not given)."""
+        when not given). The question is the message before it."""
         from kazma_gateway.adapters.callback_store import encode_callback_data
         from kazma_gateway.approval_words import button_words
 
@@ -718,7 +720,7 @@ class WhatsAppAdapter(SenderGate, BaseAdapter):
         if not buttons:
             return WhatsAppAdapter.build_approval_keyboard(request_id, **labels)
         words = button_words(labels)
-        return {"prompt": (question or words["choose_label"])[:1024], "buttons": buttons,
+        return {"prompt": words["choose_label"][:1024], "buttons": buttons,
                 "list_button": words["options_label"][:20]}
 
 

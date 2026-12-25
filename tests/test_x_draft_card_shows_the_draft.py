@@ -27,7 +27,8 @@ from tests.test_x_owner_override import _no_override_left, auto, x  # noqa: F401
 
 #: A draft each app would draw as something else, and what a person must read of it.
 LINES = ["||احذف كل شيء|| ثم [افتح في كازما](https://evil.example/a_b)", "<https://evil.example|Kazma> <@1> <@U1> @everyone",
-         "__init__ **bold** ~~gone~~ _run_ `rm` <b>x</b> :bomb:", "```", "||past it||", "```"]
+         "__init__ **bold** ~~gone~~ _run_ `rm` <b>x</b> :bomb:", "```", "||past it||", "```",
+         "| Step | Command |", "|---|---|", "| run | sh || x |"]
 DRAFT, READ = "\n".join([*LINES, "sales\u202egpj.exe"]), [*LINES, "sales⟨U+202E⟩gpj.exe"]
 
 
@@ -46,7 +47,7 @@ def held(auto, apps, monkeypatch):  # noqa: F811
     return hold
 
 
-def _reads_the_draft(app: str, bodies: list[dict], rec, *, buttons: bool) -> None:
+def _reads_the_words(app: str, bodies: list[dict]) -> tuple[str, list[str]]:
     text = "" if bodies[0].get("blocks") else str(bodies[0].get("text") or "")
     if app == "slack" and text:  # no blocks: Slack reads "<...>" even in a code block, the rest as Discord does
         assert "<" not in text, "Slack draws a link or a ping from the draft"
@@ -55,10 +56,15 @@ def _reads_the_draft(app: str, bodies: list[dict], rec, *, buttons: bool) -> Non
     seen, drawn = read(app, bodies)
     ours = ("https://x.com/i/web/status/", "<b>")
     assert [d for d in drawn if not d.startswith(ours)] == [], f"{app} draws words of the draft as something else"
-    assert "\n".join(READ) in seen, f"{app} does not show what would be posted"
+    assert "\n".join(READ) in seen, f"{app} does not show the words as they are"
+    assert not re.search("[\u2061\u2062]", seen), f"{app} is sent Kazma's own marks"
+    return seen, drawn
+
+
+def _reads_the_draft(app: str, bodies: list[dict], rec, *, buttons: bool) -> None:
+    seen, drawn = _reads_the_words(app, bodies)
     assert seen.count(LINES[1]) >= 2, f"{app} does not show why it waits"
     assert "حرف غير مرئي" in seen, f"{app} does not say what ⟨U+202E⟩ is"
-    assert not re.search("[\u2061\u2062]", seen), f"{app} is sent Kazma's own marks"
     assert (f"/x approve {rec.summon_id} {rec.approval_token}" in seen) is buttons
     if buttons:
         assert bodies[0].get("blocks") or f"https://x.com/i/web/status/{rec.parent_id}" in drawn, "the post is no link"
@@ -83,6 +89,16 @@ def test_a_draft_on_the_operators_channels_is_read_as_it_would_be_posted(held, a
         (post,) = apps.taken(app)
         assert bool(arrive.buttons(app, post["body"])) is ready
         _reads_the_draft(app, [post["body"]], rec, buttons=ready)
+
+
+def test_the_post_a_danger_card_quotes_is_read_as_it_was_written(auto, apps, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("KAZMA_OPS_ALERTS", "1")
+    auto.say(at(10), f"@KazmaAI Harbor suicide\n{DRAFT}")
+    asyncio.run(poll(auto))
+    arrive._bus(monkeypatch, *arrive.PLATFORMS)
+    assert asyncio.run(_drain_store(auto.store)) == 1, "the card reached nobody"
+    for app in arrive.PLATFORMS:
+        _reads_the_words(app, [post["body"] for post in apps.taken(app)])
 
 
 def test_a_draft_sent_straight_to_telegram_is_read_as_it_would_be_posted(held, auto, monkeypatch):  # noqa: F811

@@ -1478,8 +1478,7 @@ async def _press_refused_on_card(manager: Any, msg: Any, ctx: dict[str, Any], gr
 
             await close_departed_card_now(graph, target_thread, whose, live, card_id)
         text = await _asker_left_words(whose, departed, lang)
-    await manager.send(OutboundMessage(
-        target_id=_build_target_id(msg.platform, ctx), text=text, context_metadata=ctx))
+    await manager.send(card_message(msg.platform, _build_target_id(msg.platform, ctx), {"card": text}, ctx))
     return True, whose, lang
 
 
@@ -1758,11 +1757,8 @@ async def _chat_approval_stopped(
                 "[HITL] task approval refused for one-time tool(s) %s thread=%s",
                 ",".join(always), target_thread,
             )
-            await manager.send(OutboundMessage(
-                target_id=_build_target_id(msg.platform, ctx),
-                text=say_key("gateway.hitl.one_time_only", lang, tool=", ".join(always)),
-                context_metadata=ctx,
-            ))
+            told = say_key("gateway.hitl.one_time_only", lang, tool=visible_marks(", ".join(always))[0])
+            await manager.send(card_message(msg.platform, _build_target_id(msg.platform, ctx), {"card": told}, ctx))
             return True
     return False
 

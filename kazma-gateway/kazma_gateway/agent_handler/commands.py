@@ -2233,6 +2233,7 @@ async def _send_model_reply(
     """
     from kazma_core.security.approval_args import card_parts, plain_card
     from kazma_gateway.adapters.markup import attach_markup, drawn, x_reply_markup
+    from kazma_gateway.gateway import DRAWN_KEY
 
     ctx = await store.get(thread_id)
     if not ctx:
@@ -2244,7 +2245,7 @@ async def _send_model_reply(
         out_ctx["parse_mode"] = "HTML"
         out_text = md_to_tg_html(text)
     if len(card_parts(text)) > 1:  # it holds a draft, shown as it is
-        out_text = drawn(msg.platform, text, links=True)
+        out_ctx[DRAWN_KEY], out_text = True, drawn(msg.platform, text, links=True)
     if review:
         attach_markup(out_ctx, msg.platform, x_reply_markup(msg.platform, review[0], review[1], plain_card(text),
                                                                 review[2] if len(review) == 3 else ""))

@@ -22,9 +22,10 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
-from kazma_gateway.gateway import OutboundMessage
+from kazma_gateway.gateway import DRAWN_KEY, OutboundMessage
 
 logger = logging.getLogger(__name__)
 
@@ -39,12 +40,19 @@ MARKUP_KEYS: dict[str, str] = {
 }
 
 
-#: What Telegram links, or WhatsApp draws and cannot escape: its word goes in inline code.
-_MARK = re.compile(r"__|\*|\]\(|://|\b_|\B~")
+#: What Telegram links, or WhatsApp draws and cannot escape: its word goes in code.
+_MARK = re.compile(r"__|[*`]|\]\(|://|\b_|\B~")
 
 
-def _coded(text: str, code: str) -> str:
-    return re.sub(r"[^\s`]+", lambda word: code.format(word[0]) if _MARK.search(word[0]) else word[0], text)
+def _coded(text: str, code: Callable[[str], str]) -> str:
+    return re.sub(r"\S+", lambda word: code(word[0]) if _MARK.search(word[0]) else word[0], text)
+
+
+def _whatsapp_code(word: str) -> str:
+    """*word* in inline code, or in a block when it holds a backtick or may be cut in two: inline code ends there."""
+    from kazma_core.security.approval_args import fence_safe
+
+    return f"```\u200b{fence_safe(word)}\u200b```" if "`" in word or len(word) > 200 else f"`{word}`"
 
 
 def drawn(platform: str, card: str, *, links: bool = False) -> str:
@@ -59,21 +67,22 @@ def drawn(platform: str, card: str, *, links: bool = False) -> str:
         return f"```\n{fence_safe(words)}\n```"
 
     outside, block = {
-        "telegram": (lambda words: _coded(tg_escape(words), "<code>{}</code>"),
+        "telegram": (lambda words: _coded(tg_escape(words), "<code>{}</code>".format),
                      lambda words: f"<pre>{tg_escape(words)}</pre>"),
         "discord": (discord_send.escape_markup, fenced),
         "slack": (slack_send.escape_markup, lambda words: fenced(slack_send.escape_markup(words))),
-        "whatsapp": (lambda words: _coded(words, "`{}`"), fenced),
+        "whatsapp": (lambda words: _coded(words, _whatsapp_code), fenced),
     }.get(platform, (str, str))
     if links:
         outside = {"telegram": tg_escape, "slack": slack_send.escape_markup}.get(platform, str)
-    return "".join(block(part) if i % 2 else outside(part) for i, part in enumerate(card_parts(card)))
+    return "".join(block(part) if i % 2 and part.strip() else outside(part)
+                   for i, part in enumerate(card_parts(card)))
 
 
 def card_message(platform: str, target_id: str, prompt: dict[str, Any], ctx: dict[str, Any]) -> OutboundMessage:
     """An approval card (``hitl._build_approval_prompt``), or a notice of one, that a person reads exactly
     as its ``text`` (:func:`drawn`). Slack shows a card in its buttons' blocks."""
-    out = {**ctx, "parse_mode": "HTML"} if platform == "telegram" else dict(ctx)
+    out = {**ctx, DRAWN_KEY: True, **({"parse_mode": "HTML"} if platform == "telegram" else {})}
     return OutboundMessage(target_id=target_id, text=drawn(platform, prompt["card"]),
                            context_metadata=attach_markup(out, platform, prompt.get("markup")))
 
@@ -139,7 +148,7 @@ def semantic_markup(platform: str | None, request_id: str, question: str, option
         if plat == "whatsapp":
             from kazma_gateway.adapters.whatsapp import WhatsAppAdapter
 
-            return WhatsAppAdapter.build_semantic_markup(request_id, question, options, **labels)
+            return WhatsAppAdapter.build_semantic_markup(request_id, options, **labels)
     except Exception as exc:  # noqa: BLE001 - the card's text still says how to answer
         logger.warning("Option buttons could not be built for %s: %s", plat, exc, exc_info=True)
     return None

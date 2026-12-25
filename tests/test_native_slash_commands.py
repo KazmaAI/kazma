@@ -123,6 +123,9 @@ async def test_discord_defer_deduplicate_and_complete_private_reply():
     outgoing.context_metadata["components"] = [{"type": 1, "components": []}]
     assert await adapter.send(outgoing)
     assert adapter._http.post.call_args.kwargs["json"]["components"] == outgoing.context_metadata["components"]
+    outgoing.text = "step ok; " * 300  # two messages: a card's buttons come with its end
+    assert await adapter.send(outgoing)
+    assert ["components" in call.kwargs["json"] for call in adapter._http.post.call_args_list[-2:]] == [False, True]
     outgoing.context_metadata = incoming.context_metadata | {"user_id": "OTHER"}
     assert not await adapter.send(outgoing)
     outgoing.context_metadata = incoming.context_metadata
