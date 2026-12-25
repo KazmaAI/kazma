@@ -609,7 +609,7 @@ class SecurityHardeningRunner:
         for _scope, skill_md in skill_files(project_root=self.project_root):
             try:
                 text = skill_md.read_text(encoding="utf-8")
-            except OSError as exc:
+            except (OSError, UnicodeDecodeError) as exc:
                 problems.append(f"{skill_md}: cannot be read ({exc})")
                 continue
             if parse_skill_md(text, path=skill_md, directory_name=skill_md.parent.name) is None:
