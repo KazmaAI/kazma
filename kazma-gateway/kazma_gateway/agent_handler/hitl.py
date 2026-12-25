@@ -989,18 +989,7 @@ def _approval_prompt(
         if _always_tool and not _public and not _always_said:
             lines.extend(["", _asks_every_time(lang)])
         lines.extend(["", *_decision_lines(request_id, approve=chat_approve, why=why_multi, lang=lang)])
-        text_multi = "\n".join(lines)
-        from kazma_gateway.adapters.markup import approval_markup
-
-        plat_multi = (platform or "telegram").lower()
-        labels_multi = dict(_labels)
-        if not chat_approve:
-            labels_multi["approve"] = False
-            labels_multi["task"] = False
-        markup_multi = _repeat_markup(plat_multi, request_id, text_multi, payload, labels_multi) or approval_markup(
-            plat_multi, request_id, details=plain_card(text_multi), **labels_multi,
-        )
-        return {"text": text_multi, "markup": markup_multi, "platform": plat_multi}
+        return _card_with_buttons(platform, request_id, "\n".join(lines), payload, _labels, approve=chat_approve)
     # Phase 3: semantic clarify/confirm → render question + per-option keyboard
     kind = payload.get("kind", "security")
     if kind in ("semantic_clarify", "semantic_confirm"):
@@ -1026,13 +1015,17 @@ def _approval_prompt(
         tool, args_str, proposal_lines, request_id, _public, always=_always_tool and not _always_said,
         notes=_note_lines, approve=chat_approve, why=_why, lang=lang,
     )
+    return _card_with_buttons(platform, request_id, text, payload, _labels, approve=chat_approve)
+
+
+def _card_with_buttons(platform: str, request_id: str, text: str, payload: dict[str, Any], labels: dict[str, Any],
+                       *, approve: bool) -> dict[str, Any]:
+    """The card and its buttons: Deny alone where chat must not *approve* (a call the card cut)."""
     from kazma_gateway.adapters.markup import approval_markup
 
     plat = (platform or "telegram").lower()
-    labels = dict(_labels)
-    if not chat_approve:
-        labels["approve"] = False
-        labels["task"] = False
+    if not approve:
+        labels = {**labels, "approve": False, "task": False}
     markup = _repeat_markup(plat, request_id, text, payload, labels) or approval_markup(
         plat, request_id, details=plain_card(text), **labels)
     return {"text": text, "markup": markup, "platform": plat}
