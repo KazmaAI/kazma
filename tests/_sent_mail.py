@@ -1,5 +1,4 @@
-"""What the tests of a sent mail share: the mail, how it is read back once it
-left, and ``email_send`` called the way a chat turn calls it."""
+"""What the tests of a sent mail share: the mail, reading it back, and ``email_send`` as a chat turn calls it."""
 
 from __future__ import annotations
 
@@ -23,24 +22,25 @@ MAIL = {"to": "mona@example.com", "subject": SUBJECT, "body": BODY}
 
 
 class Left(NamedTuple):
-    """One mail that left: who gets it (address to name), and what it says."""
-
+    """One mail that left: who gets it (address to name, a copy marked ``Cc``), and what it says."""
     people: dict[str, str]
     subject: str
     body: str
+    kind: str = "text"
 
 
 #: A mail to three people, one named in Arabic, and how it must leave.
 NAMED = {**MAIL, "to": "منى العلي <mona@example.com>, omar@example.com", "cc": "boss@example.com"}
-WHOLE = Left({"mona@example.com": "منى العلي", "omar@example.com": "", "boss@example.com": ""}, SUBJECT, BODY)
+WHOLE = Left({"mona@example.com": "منى العلي", "omar@example.com": "", "Cc boss@example.com": ""}, SUBJECT, BODY)
 
 
 def read_mail(raw: bytes) -> Left:
     mail = email.message_from_bytes(raw, policy=email.policy.default)
     assert getaddresses([str(mail["From"])])[0][1] == ME
-    people = getaddresses([str(mail["To"]), str(mail["Cc"] or "")])
-    return Left({address: name for name, address in people if address}, str(mail["Subject"]),
-                mail.get_content().strip().replace("\r\n", "\n"))
+    people = {mark + address: name for mark, field in (("", "To"), ("Cc ", "Cc"))
+              for name, address in getaddresses([str(mail[field] or "")]) if address}
+    return Left(people, str(mail["Subject"]), mail.get_content().strip().replace("\r\n", "\n"),
+                mail.get_content_subtype().replace("plain", "text"))
 
 
 def nothing_connected(monkeypatch: pytest.MonkeyPatch) -> None:
