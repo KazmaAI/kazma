@@ -196,7 +196,8 @@ def test_an_alert_an_app_did_not_take_is_said_and_reaches_the_rest(apps, monkeyp
 @pytest.mark.parametrize("platform", PLATFORMS)
 @pytest.mark.parametrize("button, address, more", [
     ("Approve", 95, "س" * 900), ("Reject", 160, "س" * 900),
-    ("Approve", 54, "@here " * 900), ("Reject", 300, "\\`" * 900), ("Approve", 370, "@here" * 900)])
+    ("Approve", 54, "@here " * 900), ("Reject", 300, "\\`" * 900),
+    ("Approve", 370, "@here" * 900), ("Reject", 95, "😀" * 5000)])
 def test_an_approval_card_shows_the_call_and_its_button_decides_it(apps, monkeypatch, platform, button, address, more):
     """The call cannot end the card's code block: past it ``||text||`` is hidden and a forged link is live."""
     card = _bus(monkeypatch, platform)[platform]

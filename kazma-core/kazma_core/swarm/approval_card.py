@@ -66,8 +66,9 @@ def _value(raw: Any) -> str:
 
 
 def _fits(text: str) -> bool:
-    """Within the limit as the card is sent: a sender breaks every ping, which adds a character to each."""
-    return len(text) + text.count("@") <= _LIMIT
+    """Within the limit as the card is sent: a sender breaks every ping, which adds a character to
+    each, and an app counts a picture character as two."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2 + text.count("@") <= _LIMIT
 
 
 def _lines(pairs: list[tuple[str, str]], budget: int) -> list[str]:
