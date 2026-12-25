@@ -168,9 +168,16 @@ once with *Re-run all jobs* (`gh run rerun RUN_ID`) on the finished run.
 *Re-run failed jobs* keeps the earlier plan unless the plan itself failed. If
 the labels cannot be read, every job runs.
 
-Shared test helpers, dependencies, CI configuration, Python package
-initializers, Python removals and broad or unclassifiable changes also select
-the full suite.
+Dependencies, a `conftest.py`, a test helper a `conftest.py` uses, CI
+configuration and the CI runner's own scripts also select every job. Shared
+test helpers, Python package initializers, Python removals and a product file
+no test names run every unit test, and the browser and specialist jobs whose
+paths match; a page no test names runs every browser file instead. A helper the
+browser tests share, and a package initializer or a removal in `kazma-ui`, also
+run every browser file. Over 150 changed paths (notes in `changelog.d/` and
+pages in `docs/` are not counted) run every unit test and browser file, and the
+specialist jobs whose paths match (`pr_plan` in `scripts/prepush.py`). The
+merge queue always runs every job.
 
 The queue pushes to main the commit it tested. On that push the early jobs
 run again, and the deep jobs do not: `Select affected tests` finds the one

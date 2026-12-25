@@ -23,7 +23,7 @@
 ### Path-filter escalation checks
 
 - The handoff runs every path's checks and prints which change added which; `--list` previews them (`PATH_RULES` in `scripts/prepush.py`).
-- Name a new product file in a test. One no test names runs the full suite in CI, a page every browser file (`unmatched_files` in `scripts/prepush.py`).
+- Name a new product file in a test. One no test names runs every unit test in CI, a page every browser file (`unmatched_files` in `scripts/prepush.py`).
 - For kazma-ui or tests/e2e also run `python scripts/prepush.py --quick --only browser --near` (`scripts/prepush.py`).
 
 **Tier 3**
