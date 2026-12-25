@@ -22,6 +22,7 @@ from kazma_skills.native.email_manager.models import (
     SendResult,
     SignInLost,
 )
+from kazma_skills.native.email_manager.written_mail import new_mail
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +75,7 @@ async def compose(req: SendRequest, sender: str,
                 subject = f"{mark}: {original.subject}"
             if req.action == "forward":
                 body = f"{req.body}\n\n---------- Forwarded message ----------\n{original.body}"
-    mail = WrittenMail()
+    mail = new_mail()
     try:
         if sender:
             mail["From"] = sender

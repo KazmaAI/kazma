@@ -215,8 +215,10 @@ def _account_name(sid: str) -> str | None:
 def sddl_readers(sddl: str, owner_sid: str) -> list[str]:
     """Who besides *owner_sid*, SYSTEM and the administrators an ACL lets in."""
     others: list[str] = []
+    # An ACL's text writes the PC's built-in administrator as ``LA``, not by its SID.
+    owner = {owner_sid, owner_only.trustee_form(owner_sid)}
     for kind, _flags, _rights, sid in _ACE.findall(sddl.split("S:", 1)[0]):
-        if kind != "A" or sid in _MAY_READ or sid == owner_sid:
+        if kind != "A" or sid in _MAY_READ or sid in owner:
             continue
         if sid in _EVERYONE:
             others.append(_EVERYONE[sid])
