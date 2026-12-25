@@ -444,10 +444,11 @@
     return out;
   }
   // The direction of a row of a patch, which reads from the left, as code does: a row of Arabic prose reads
-  // from the right, or "from A to B" says "from B to A". A row with any mark that code uses stays as code.
+  // from the right, or "from A to B" says "from B to A". A row with any mark that code uses, a path
+  // or an option ("rm -rf ~") stays as code.
   function rowDir(row) {
     var text = String(row).replace(/^[-+]/, '').replace(/^[\s#*>-]+/, '');
-    return ARABIC_RE.test(text.charAt(0)) && !/[(){}[\]<>=;"'`\\|&$⟨]/.test(text) && !markHidden(text)[1] ? ' dir="rtl"' : '';
+    return !/^---/.test(row) && ARABIC_RE.test(text.charAt(0)) && !/[(){}[\]<>=;"'`\\|&$⟨/~]|\s-[-\w]/.test(text) && !markHidden(text)[1] ? ' dir="rtl"' : '';
   }
   function drawsPatch(item) {
     return !!item && typeof item === 'object' && !(item.patch && (item.old_string || item.new_string)) &&

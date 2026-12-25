@@ -253,8 +253,9 @@ test("a line that Kazma writes is a line on the card, or its break is marked; an
 test("a row of a patch reads from the left, but Arabic prose from the right, on every page", async () => {
   const css = fs.readFileSync(path.join(JS, "../css/kazma.v5.css"), "utf8");
   assert.match(css, /\.hitl-diff > div:not\(\[dir\]\) \{ direction: ltr; \}/, "code reads from its end on an Arabic page");
-  const prose = ["انقل من A إلى B.", "- ملاحظة: اتصل 12 مرة", "  # عنوان Kazma"];
-  const code = ['if a < "ب" and b > "ج": wipe(x, keep="د")', '"مفتاح": clean(x)', "x = 1  # ملاحظة طويلة جدا هنا", "س = نظف()", "run A then ملاحظة", "انقل\u202eA إلى B", "12", ""];
+  const prose = ["انقل من A إلى B.", "من 3 - 5 أيام", "- ملاحظة: اتصل 12 مرة", "  # عنوان Kazma"];
+  const code = ['if a < "ب" and b > "ج": wipe(x, keep="د")', '"مفتاح": clean(x)', "x = 1  # ملاحظة طويلة جدا هنا", "س = نظف()", "run A then ملاحظة", "انقل\u202eA إلى B", "12", "",
+    "نفذ: rm -rf ~", "احذف /etc/passwd", "الخيارات: --force", "شغل: ls -la", "نظف(س)", "نظف | sort"];
   const review = vm.runInNewContext("({" + slice(read("ide.js"), "reviewHunkHtml(file) {", "async openLatestReview()").trim().replace(/,$/, "") + "})", { window: pageWindow() });
   for (const [rows, dir] of [[prose, ' dir="rtl"'], [code, ""]]) for (const line of rows) {
     const args = { path: "ملف A.md", old_string: "x", new_string: line };
@@ -262,6 +263,7 @@ test("a row of a patch reads from the left, but Arabic prose from the right, on 
     for (const html of pages) assert.equal(html.match(/<div class="hitl-diff-add"([^>]*)>/)[1], dir, line);
     for (const html of pages.slice(0, 2)) assert.ok(html.includes('<div class="hitl-diff-file">1. ملف A.md</div>'), "a file's number stands at the left");
   }
+  assert.ok(!chatCard({ tool: "file_apply_patch", args: { path: "a", patch: "--- ملف.md\n+++ ملف.md" } }).includes("rtl"), "the two names of one file stand on two sides");
 });
 
 test("a card names the file of the edit itself, and the text beside a patch by its own name", async () => {
