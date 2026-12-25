@@ -91,7 +91,7 @@ class CommandConsole(ModalScreen[None]):
 
         # 1. Quit/Exit
         if cmd in ("q", "quit", "exit"):
-            self.app.exit()
+            self.app.call_later(self.app.action_quit)  # as ^Q: it asks over unsaved text
             return
 
         # 2. Themes Live Switching

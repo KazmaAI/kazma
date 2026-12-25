@@ -7,6 +7,7 @@ ones in a folder of the test; only the owner's yes or no to a change is played b
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -116,6 +117,10 @@ async def test_text_that_was_not_saved_is_not_thrown_away(folder, person, answer
     assert person.editing and "Unsaved changes" in person.said and person.text.startswith("new")
     await person.press("!", "escape")
     assert person.editing, "the question before was about less text"
+    for between in (person.press("ctrl+s"), person.press("f5"), person.pilot.click(TextArea, offset=(2, 2))):
+        await between
+        await person.press("escape")
+        assert person.editing and "Unsaved changes" in person.said, "something came after the question"
     await person.press("escape")
     assert not person.editing
 
@@ -131,27 +136,32 @@ async def test_a_file_the_editor_cannot_show_whole_is_never_written_over(folder,
     assert file.read_bytes() == held and "Saved" not in person.said
 
 
-async def test_a_file_deleted_meanwhile_comes_back_only_when_asked_for_and_whole(folder, person) -> None:
-    """On Windows it came back with an empty line after every line."""
+@pytest.mark.parametrize("when", ["before the save", "while the owner is asked"])
+@pytest.mark.parametrize("held, other", [
+    (b"first\n", "كتبه غيري\n".encode()), (LETTER.encode(), None), (b"", b"\x00\x01picture"), (b"", b"x" * 3_000_000),
+], ids=["other text", "deleted", "empty, now a picture", "empty, now too large"])
+async def test_a_file_changed_meanwhile_is_replaced_only_when_asked_for(folder, person, answer, held, other, when) -> None:
+    """What cannot be read counted as empty; a deleted file came back with an empty line after every line."""
     file = folder / "رسالة.txt"
-    file.write_bytes(LETTER.encode())
+    file.write_bytes(held)
     await person.open(folder, file.name)
-    file.unlink()
-    await person.press("ctrl+s")
-    assert not file.exists() and "changed on disk" in person.said
-    await person.press("ctrl+s")
-    assert file.read_bytes() == LETTER.encode()
 
+    async def somebody(*_args, **_kwargs) -> bool:
+        file.unlink() if other is None else file.write_bytes(other)
+        return True
 
-async def test_a_file_changed_meanwhile_is_not_replaced_without_asking(folder, person) -> None:
-    file = folder / "plan.txt"
-    file.write_bytes(b"first\n")
-    await person.open(folder, file.name)
-    file.write_bytes("كتبه غيري\n".encode())
-    await person.press("m", "ctrl+s")
-    assert file.read_bytes() == "كتبه غيري\n".encode() and "changed on disk" in person.said, person.said
+    if when == "before the save":
+        await somebody()
+    else:
+        answer.side_effect = somebody
+    await person.press("m", "escape")
     await person.press("ctrl+s")
-    assert file.read_bytes() == b"mfirst\n" and "Saved" in person.said
+    assert (file.read_bytes() if file.exists() else None) == other and "changed on disk" in person.said, person.said
+    await person.press("escape")
+    assert person.editing, "the question before was not about this"
+    answer.side_effect = None
+    await person.press("ctrl+s")
+    assert file.read_bytes() == b"m" + held and "Saved" in person.said, person.said
 
 
 async def test_quitting_over_unsaved_text_asks_once(folder, answer, tmp_path, monkeypatch) -> None:
@@ -166,13 +176,28 @@ async def test_quitting_over_unsaved_text_asks_once(folder, answer, tmp_path, mo
         await person.open(folder, "note.txt")
         await person.press("ك", "ctrl+q")
         assert not left and "Press ^Q again" in person.said and person.text == "كold"
+        await person.press("escape")
+        assert person.editing and "Press Esc again" in person.said, "a yes to ^Q is no yes to Esc"
+        answer.return_value = False
+        await person.press("ctrl+q", "ctrl+s")
+        await person.press("ctrl+q")
+        await person.pilot.click("#btn-diff")
+        await person.press(":", "q", "enter")
+        assert not left and "Press ^Q again" in person.said, "the command bar asks too"
+        await person.press("right")
+        person.app.query_one("ChatPanel")._handle_command("/quit")
+        await person.settle()
+        assert not left and "Press ^Q again" in person.said, "and so does the chat"
         await person.press("ctrl+q")
         assert left
 
 
-async def test_the_preview_of_an_arabic_file_is_readable(folder) -> None:
+async def test_the_preview_of_an_arabic_file_is_readable(folder, monkeypatch) -> None:
     """It was read in this PC's old encoding, so every Arabic letter was two wrong ones."""
+    opened = Path.open  # that PC: on CI, and here (PYTHONUTF8=1), the encoding nobody names is UTF-8
     (folder / "رسالة.txt").write_bytes(LETTER.encode())
+    monkeypatch.setattr(Path, "open", lambda file, mode="r", *, encoding=None, **more: opened(
+        file, mode, encoding=encoding or (None if "b" in mode else "cp1256"), **more))
     assert FilesPanel._read_preview_text(folder / "رسالة.txt", 13) == (LETTER[:13], True)
 
 

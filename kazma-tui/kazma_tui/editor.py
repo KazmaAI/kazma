@@ -132,9 +132,10 @@ class EditorScreen(Screen[None]):
         self.rel_path = rel_path
         self.workspace_root = workspace_root
         self._original: str = ""
-        #: What the file held when it was opened, saved, or last said to have
+        #: read_file's ``mark`` when it was opened, saved, or last said to have
         #: changed: a save over anything else asks first.
-        self._on_disk: str = ""
+        self._on_disk: str | None = None
+        self._asked: str = ""  # the question about unsaved text on the screen now
         self._saving = asyncio.Lock()
 
     def compose(self) -> ComposeResult:
@@ -171,18 +172,16 @@ class EditorScreen(Screen[None]):
             result = await get_ide_service().read_file(self.rel_path)
         except Exception as exc:  # backend raised unexpectedly
             logger.exception("IDE read_file failed")
-            self._set_status(f"Error: {exc}", _BAD)
-            self._write_output(f"Failed to read file: {exc}", _BAD)
+            self._failed(f"Error: {exc}", f"Failed to read file: {exc}")
             return
 
         if not result.get("ok"):
-            self._set_status(result.get("error", "read failed"), _BAD)
-            self._write_output(result.get("error", "read failed"), _BAD)
+            self._failed(result.get("error", "read failed"), result.get("error", "read failed"))
             return
 
-        self._on_disk = result.get("content", "")
+        self._on_disk = result.get("mark")
         text_area = self.query_one("#editor-text", TextArea)
-        text_area.load_text(self._on_disk)
+        text_area.load_text(result.get("content", ""))
         self._original = text_area.text
         text_area.read_only = False
 
@@ -211,26 +210,34 @@ class EditorScreen(Screen[None]):
         self._set_status("Saving…")
         service = get_ide_service()
         try:
-            found = (await service.read_file(self.rel_path)).get("content", "")
-            if found != self._on_disk:  # gone or unreadable now counts too
-                self._on_disk = found
-                self._set_status(word("editor.changed"), _WARN)
+            if await self._changed_on_disk(service):
                 return
-            result = await service.write_file(self.rel_path, text)
-            if result.get("ok"):
-                self._on_disk = (await service.read_file(self.rel_path)).get("content", text)
+            result = await service.write_file(self.rel_path, text, over=self._on_disk)
+            if not result.get("ok"):
+                self._failed(result.get("error", "save failed"), result.get("error", "save failed"))
+                await self._changed_on_disk(service)  # it may have, while the owner was asked
+                return
+            self._on_disk = (await service.read_file(self.rel_path)).get("mark")
         except Exception as exc:
             logger.exception("IDE write_file failed")
-            self._set_status(f"Error: {exc}", _BAD)
-            self._write_output(f"Save failed: {exc}", _BAD)
+            self._failed(f"Error: {exc}", f"Save failed: {exc}")
             return
-        if result.get("ok"):
-            self._original = text  # not before: a refused save asks at Close
-            self._set_status(f"Saved · {result.get('output', '')}", _GOOD)
-            self._write_output(f"Saved {self.rel_path}", _GOOD)
+        self._original = text  # not before: a refused save asks at Close
+        self._set_status(f"Saved · {result.get('output', '')}", _GOOD)
+        self._write_output(f"Saved {self.rel_path}", _GOOD)
+
+    async def _changed_on_disk(self, service) -> bool:
+        """The file is no longer what this text was made from: it is said, and the next save replaces it."""
+        found = await service.read_file(self.rel_path)
+        mark = found.get("mark")
+        if mark is None:  # another program holds it: nobody knows if it changed
+            self._set_status(found.get("error", "read failed"), _BAD)
+        elif mark != self._on_disk:
+            self._on_disk = mark
+            self._set_status(word("editor.changed"), _WARN)
         else:
-            self._set_status(result.get("error", "save failed"), _BAD)
-            self._write_output(result.get("error", "save failed"), _BAD)
+            return False
+        return True
 
     def action_run_file(self) -> None:
         self.run_worker(self._run_file(), exclusive=False)
@@ -243,8 +250,7 @@ class EditorScreen(Screen[None]):
             result = await get_ide_service().run_file(self.rel_path)
         except Exception as exc:
             logger.exception("IDE run_file failed")
-            self._set_status(f"Error: {exc}", _BAD)
-            self._write_output(f"Run failed: {exc}", _BAD)
+            self._failed(f"Error: {exc}", f"Run failed: {exc}")
             return
         self._show_run_result(result)
 
@@ -271,8 +277,7 @@ class EditorScreen(Screen[None]):
             result = await get_ide_service().diff(self.rel_path, self._original, current)
         except Exception as exc:
             logger.exception("IDE diff failed")
-            self._set_status(f"Error: {exc}", _BAD)
-            self._write_output(f"Diff failed: {exc}", _BAD)
+            self._failed(f"Error: {exc}", f"Diff failed: {exc}")
             return
         # Adapt the diff() result shape ({diff, changed}) to the output
         # shape _show_run_result expects ({output}).
@@ -291,8 +296,7 @@ class EditorScreen(Screen[None]):
             result = await get_ide_service().git(subcommand)
         except Exception as exc:
             logger.exception("IDE git failed")
-            self._set_status(f"Error: {exc}", _BAD)
-            self._write_output(f"git {subcommand} failed: {exc}", _BAD)
+            self._failed(f"Error: {exc}", f"git {subcommand} failed: {exc}")
             return
         self._show_run_result(result, title=f"git {subcommand}")
 
@@ -315,12 +319,10 @@ class EditorScreen(Screen[None]):
             result = await get_ide_service().search(pattern, glob="*", limit=100)
         except Exception as exc:
             logger.exception("IDE search failed")
-            self._set_status(f"Error: {exc}", _BAD)
-            self._write_output(f"grep failed: {exc}", _BAD)
+            self._failed(f"Error: {exc}", f"grep failed: {exc}")
             return
         if not result.get("ok"):
-            self._set_status(result.get("error", "grep failed"), _BAD)
-            self._write_output(str(result.get("error")), _BAD)
+            self._failed(result.get("error", "grep failed"), str(result.get("error")))
             return
         matches = result.get("matches", [])
         self._set_status(f"{len(matches)} match(es)", _GOOD)
@@ -343,39 +345,36 @@ class EditorScreen(Screen[None]):
             result = await get_ide_service().send_to_swarm(instruction, pattern="auto")
         except Exception as exc:
             logger.exception("IDE send_to_swarm failed")
-            self._set_status(f"Error: {exc}", _BAD)
-            self._write_output(f"Swarm dispatch failed: {exc}", _BAD)
+            self._failed(f"Error: {exc}", f"Swarm dispatch failed: {exc}")
             return
         if result.get("ok"):
             task_id = result.get("task_id")
             self._set_status(f"Swarm task {task_id}", _GOOD)
             self._write_output(f"Dispatched swarm task {task_id}", _GOOD)
         else:
-            self._set_status(result.get("error", "swarm failed"), _BAD)
-            self._write_output(str(result.get("error")), _BAD)
+            self._failed(result.get("error", "swarm failed"), str(result.get("error")))
 
     def action_close(self) -> None:
         if not self.asks_before_leaving("editor.close"):
             self.dismiss()
 
     def asks_before_leaving(self, question: str) -> bool:
-        """Unsaved text, and the person was not told yet: says *question*
-        (a word key) and answers True; the second time it answers False."""
+        """Unsaved text, and *question* (a word key) is not on the screen: puts
+        it there and answers True; asked again right away it answers False."""
         text = self.query_one("#editor-text", TextArea).text
-        if text == self._original or getattr(self, "_confirm_close", False):
+        if text == self._original or self._asked == question:
             return False
-        self._confirm_close = True  # type: ignore[attr-defined]
         self._set_status(word(question), _WARN)
+        self._asked = question
         return True
 
-    def on_text_area_changed(self, event: TextArea.Changed) -> None:
-        # New edits invalidate the "press Esc again" ack — without this, the
-        # sequence (dirty → Esc warns → edit more → Esc) closes immediately
-        # because _confirm_close is still True, discarding the NEW edits
-        # without a second confirmation (audit finding).
-        if getattr(self, "_confirm_close", False):
-            self._confirm_close = False
+    def _take_the_question_back(self) -> None:
+        """Anything done after the question (typing, a refused save, another
+        key) needs a new one: the answer was about what was there before."""
+        if self._asked:
             self._set_status("Ready")
+
+    on_text_area_changed = on_text_area_selection_changed = on_key = _take_the_question_back
 
     def action_run_cmd(self) -> None:
         async def _on_cmd(cmd: str) -> None:
@@ -396,8 +395,7 @@ class EditorScreen(Screen[None]):
             result = await get_ide_service().run(command)
         except Exception as exc:
             logger.exception("IDE run failed")
-            self._set_status(f"Error: {exc}", _BAD)
-            self._write_output(f"Run failed: {exc}", _BAD)
+            self._failed(f"Error: {exc}", f"Run failed: {exc}")
             return
         self._show_run_result(result, title=command)
 
@@ -424,6 +422,7 @@ class EditorScreen(Screen[None]):
     # Both show *message* as it is written: a line of code, a command or an
     # error may hold square brackets, which were read as markup and vanished.
     def _set_status(self, message: str, style: str = "") -> None:
+        self._asked = ""  # whatever is said here replaces the question
         try:
             self.query_one("#editor-status", Static).update(Content.styled(message, style))
         except Exception:
@@ -435,6 +434,10 @@ class EditorScreen(Screen[None]):
         except Exception:
             logger.debug("output log missing")
 
+    def _failed(self, status: str, line: str) -> None:
+        self._set_status(status, _BAD)
+        self._write_output(line, _BAD)
+
     def _show_run_result(self, result: dict, title: str = "output") -> None:
         ok = result.get("ok")
         output = result.get("output", "")
@@ -444,6 +447,5 @@ class EditorScreen(Screen[None]):
             self._write_output(title, _TITLE)
             self._write_output(output or "(no output)")
         else:
-            self._set_status(f"{title}: {error}", _BAD)
-            self._write_output(f"{title} failed", _BAD)
+            self._failed(f"{title}: {error}", f"{title} failed")
             self._write_output(error or output or "(no output)")

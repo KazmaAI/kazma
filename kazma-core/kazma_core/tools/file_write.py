@@ -11,6 +11,8 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path
 
 from kazma_core.workspace.binding import (
@@ -22,7 +24,11 @@ from kazma_core.tools.text_newlines import existing_newline, in_newline_style
 from kazma_core.workspace.path_policy import check_path_access, denied_message, resolve_and_check
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect, effect_unknown
 
-__all__ = ["configure_workspace", "file_write"]
+__all__ = ["configure_workspace", "file_write", "still_wanted"]
+
+#: Asked in the instant before the file is written, so after any wait for an
+#: approval: False leaves it as it is (``IdeService.write_file``).
+still_wanted: ContextVar[Callable[[], bool] | None] = ContextVar("kazma_file_write_still_wanted", default=None)
 
 
 def _get_workspace() -> Path:
@@ -113,6 +119,8 @@ async def file_write(path: str, content: str) -> str:
             f"{path} was not written. Use {earlier}, or write the content that differs.")
 
     def _write_sync() -> None:
+        if (wanted := still_wanted.get()) and not wanted():
+            raise RefusedBeforeEffect(f"Error: {path} changed while this waited, so it was not written.")
         p.parent.mkdir(parents=True, exist_ok=True)
         # TOCTOU guard part 1 (audit L-33): ``p`` was already ``resolve()``d
         # above, so any symlink present NOW was swapped in after the access
