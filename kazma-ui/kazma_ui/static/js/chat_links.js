@@ -21,10 +21,6 @@
 
     const POLL_MS = 3000;
 
-    function accountOf(link) {
-        return link.platform + ':' + link.user_id;
-    }
-
     function chatLinksPanel() {
         return {
             links: [],
@@ -39,6 +35,7 @@
             sendText: '',
             botUrl: '',
             expiresAt: 0,
+            codeMade: 0,
             now: Date.now(),
             codeProblem: '',
             justLinked: '',
@@ -61,25 +58,22 @@
                 try {
                     const resp = await fetch('/api/account/chat-links', { credentials: 'same-origin' });
                     if (resp.ok) body = await resp.json();
-                } catch (e) {
-                    body = null;
-                }
+                } catch (e) { /* no answer, or not JSON: not read */ }
                 // Older than what is shown: it would bring back an unlinked account.
                 if (asked < this._shown) return;
                 this._shown = asked;
                 this.failed = !(body && body.ok);
                 if (this.failed) return;
-                const known = new Set(this.links.map(accountOf));
                 this.links = Array.isArray(body.links) ? body.links : [];
                 this.platforms = Array.isArray(body.platforms) ? body.platforms : [];
                 this.allowed = body.allowed !== false;
                 if (!this.allowed) this.clearCode();
                 this.linksLoaded = true;
-                // The account just linked is the one not listed before: a person
-                // may link several of one app.
-                const fresh = this.links.filter((l) => !known.has(accountOf(l)));
-                if (this.code && fresh.length) {
-                    const linked = fresh.find((l) => l.platform === this.codePlatform) || fresh[0];
+                // The account this code linked: of its chat app, since the code was made
+                // (the server's clock for both; a link's time is in whole seconds).
+                const linked = this.code && this.links.filter((l) => l.platform === this.codePlatform
+                    && Date.parse(l.linked_at) >= this.codeMade - 1000).pop();
+                if (linked) {
                     this.justLinked = say('chat_links.done', 'Linked: your {platform} account {id}.',
                         { platform: linked.label || this.codeLabel, id: linked.user_id });
                     this.clearCode();
@@ -118,6 +112,7 @@
                     this.botUrl = found.bot || '';
                     this.sendText = body.send || body.code;
                     this.expiresAt = Number(body.expires_at || 0) * 1000;
+                    this.codeMade = this.expiresAt - Number(body.ttl_s || 0) * 1000;
                     this.now = Date.now();
                     this.startClocks();
                 } catch (e) {

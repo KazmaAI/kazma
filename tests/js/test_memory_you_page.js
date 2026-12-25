@@ -1,15 +1,12 @@
 /**
  * What Kazma knows about you: Correct and "No longer true".
  *
- * What goes wrong for a person: the page says a fact is corrected or ended
- * and Kazma still holds the old one; the words they typed are lost when the
- * server refuses; or a failed reading looks like "Kazma knows nothing". The
- * answers are the routes' own: 200 with {"ok": false, "error": <code>}
- * (memory_api.py, kazma_core/memory/about_you.py).
- * Run: node --test tests/js/test_memory_you_page.js
+ * What goes wrong for a person: the page says a fact is corrected or ended and Kazma
+ * still holds the old one; what they typed is lost when the server refuses; or a failed
+ * reading looks like "Kazma knows nothing". The answers are the routes' own: 200 with
+ * {"ok": false, "error": <code>} (memory_api.py, kazma_core/memory/about_you.py).
  */
 "use strict";
-
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -27,8 +24,7 @@ const CODES = [...new Set([...SERVER.matchAll(/"error": "(\w+)"/g)].map((m) => m
 
 async function you(lang, facts = [HOME, WORK]) {
   const page = openPage(["memory_you.js"], { lang });
-  const app = page.window.memoryYou();
-  app.$nextTick = () => {};
+  const app = Object.assign(page.window.memoryYou(), { $nextTick() {} });
   app.init();
   assert.equal(page.sent[0].url, "/api/memory/v2/you");
   await page.sent[0].reply(200, { ok: true, facts });
@@ -66,24 +62,21 @@ for (const lang of ["en", "ar"]) {
   test(`${lang}: "No longer true" asks first and ends that fact only`, async () => {
     const page = await you(lang);
     const { app } = page;
+    const end = (n) => { app.end(app.facts[n]); return settle(); };
     page.confirms = false;
-    app.end(app.facts[0]);
-    await settle();
+    await end(0);
     assert.equal(page.asked[0].message, page.say("memory.you.end_message"));
     assert.equal(page.sent.length, 1, "a declined question must send nothing");
     page.confirms = true;
-    app.end(app.facts[0]);
-    await settle();
+    await end(0);
     assert.deepEqual([page.last().url, page.last().method],
       [`/api/memory/v2/you/${encodeURIComponent(HOME.id)}/end`, "POST"]);
-    app.end(app.facts[1]);
-    await settle();
+    await end(1);
     assert.equal(page.sent.length, 2, "a second fact was ended before the first was answered");
     await page.last().reply(200, { ok: false, error: "not_found" });
     assert.deepEqual([app.errorFor, app.error, app.said], [HOME.id, page.say("memory.you.err_not_found"), ""]);
     assert.equal(app.facts.length, 2);
-    app.end(app.facts[0]);
-    await settle();
+    await end(0);
     await page.last().reply(200, { ok: true, ended: HOME.id });
     await page.last().reply(200, { ok: true, facts: [WORK] });
     assert.deepEqual([app.said, app.facts.map((f) => f.id)], [page.say("memory.you.ended"), ["b2"]]);
