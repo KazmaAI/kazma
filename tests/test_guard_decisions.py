@@ -24,6 +24,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -81,7 +82,7 @@ class _Pc:
         self.order = itertools.count()
         self.engine, self.engine_heals, self.shutting_down, self.boots = True, False, False, True
         self.busy = self.no_lock = False  # tasklist answers too late; this disk cannot lock
-        self.holder: _Process | None = None  # who has the lock: the system frees it when that process ends
+        self.holder, self.file = None, lambda: io  # who has the lock, until it ends or lets its file go
 
     def wall(self) -> float:
         return 1_800_000_000.0 + self.now
@@ -146,13 +147,14 @@ class _Pc:
             out = {"version": "29.0", "inspect": "/kazma-searxng|running"}.get(cmd[2], "") if self.engine else ""
         return SimpleNamespace(returncode=code, stdout=out, stderr="")
 
-    def lock(self) -> str | None:
+    def lock(self) -> io.BytesIO | None:
         if self.no_lock:
             raise OSError(38, "no locks here")
-        if self.holder is not None and self.holder.returncode is None:
+        if self.holder and self.holder.returncode is None and not getattr(self.file(), "closed", self.file() is None):
             return None
-        self.holder = self.guards[self.me]
-        return "held"
+        file = io.BytesIO()
+        self.holder, self.file = self.guards[self.me], weakref.ref(file)
+        return file
 
     def urlopen(self, request, timeout=None) -> _Answer:
         url = request.full_url
@@ -395,8 +397,7 @@ def test_a_guard_that_lives_keeps_its_kazma(pc, first):
     """Whatever a clock, a pid or a silent heartbeat says. The owner hears only of one that hangs, and once."""
     left = _a_guard_at_work(pc, until=1000 + 6 * MIN)
     pc.busy, pc.no_lock, pc.holder = "vain" in first, "disk" in first, None if "before" in first else pc.holder
-    if "clock" in first:
-        pc.guards[500].born = pc.now + 3 * HOUR
+    pc.guards[500].born += 3 * HOUR * ("clock" in first)
     if first == "hangs" or "slept" in first:
         pc.plan.clear()
     if "slept" in first:
@@ -409,8 +410,7 @@ def test_a_guard_that_lives_keeps_its_kazma(pc, first):
 
 def test_a_guard_asked_to_stop_while_it_waits_ends_without_touching_kazma(pc):
     left = _a_guard_at_work(pc, until=1000 + 6 * MIN)
-    assert pc.guard(until=1000 + 30, pid=501) == 0 and not left.how and len(pc.kazma) == 1
-    assert pc.now < 1000 + 35, "it was asked to stop and went on waiting"
+    assert pc.guard(until=1000 + 30, pid=501) == 0 and not left.how and len(pc.kazma) == 1 and pc.now < 1000 + 35
 
 
 @pytest.mark.parametrize("why", ["no network yet", "no credentials yet", "a late answer"])
