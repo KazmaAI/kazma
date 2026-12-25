@@ -1078,13 +1078,25 @@ def forget_prune(repo: str, password: str,
                 repo, password, action="forget")
 
 
+#: How many snapshots one ``forget`` names: Windows refuses a command line
+#: over 32,767 characters, which is about 500 ids.
+_FORGET_AT_ONCE = 200
+
+
 def forget_ids(repo: str, password: str, ids: list[str]) -> ResticResult:
     """Forget the snapshots named by *ids* and prune what only they held: a
     retention Kazma decided itself (``encrypted_cloud.snapshots_to_forget``,
-    which a restic policy cannot say). An empty list does nothing."""
-    if not ids:
-        return ResticResult(ok=True, action="forget", repo=repo, skipped="nothing to forget")
-    return _run(["forget", "--prune", *ids], repo, password, action="forget")
+    which a restic policy cannot say). An empty list does nothing. A long
+    list goes in several runs, the last one prunes, and the first that fails
+    is the answer (what is left goes the next night)."""
+    res = ResticResult(ok=True, action="forget", repo=repo, skipped="nothing to forget")
+    for start in range(0, len(ids), _FORGET_AT_ONCE):
+        some = ids[start:start + _FORGET_AT_ONCE]
+        prune = ["--prune"] if start + _FORGET_AT_ONCE >= len(ids) else []
+        res = _run(["forget", *prune, *some], repo, password, action="forget")
+        if not res.ok:
+            break
+    return res
 
 
 def check(
@@ -1128,13 +1140,15 @@ def repo_state(repo: str, password: str) -> tuple[str, str]:
 
 def _snapshot_when(snap: dict[str, Any]) -> Any:
     """A snapshot's time as a moment (restic writes nanoseconds and an
-    offset), or None when it cannot be read."""
+    offset; without one it is this machine's time), or None when it cannot
+    be read."""
     import datetime
 
     try:
-        return datetime.datetime.fromisoformat(str(snap.get("time") or "").replace("Z", "+00:00"))
+        when = datetime.datetime.fromisoformat(str(snap.get("time") or "").replace("Z", "+00:00"))
     except ValueError:
         return None
+    return when if when.tzinfo else when.astimezone()
 
 
 def snapshots_listed(repo: str, password: str, *, tag: str = "") -> list[dict[str, Any]] | None:
