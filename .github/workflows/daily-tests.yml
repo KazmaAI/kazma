@@ -48,7 +48,7 @@ jobs:
         # By uv: Chroma asks for orjson, which Kazma leaves out ([tool.uv] in pyproject.toml), and pip does not know that.
         run: |
           set -euo pipefail
-          uv sync --frozen --no-install-project --python 3.11 --extra test --extra postgres --extra neo4j --extra push --group ci-light --group daily --group build
+          uv sync --frozen --no-install-project --no-build --no-binary-package http-ece --python 3.11 --extra test --extra postgres --extra neo4j --extra push --group ci-light --group daily --group build
           uv pip install --no-deps --no-build-isolation -e .
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Meaning search on a real Chroma (GATE, no skips)

@@ -1252,7 +1252,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv sync --frozen --no-install-project --managed-python --python 3.13 --extra test --extra web --group ci-light --group build
+          uv sync --frozen --no-install-project --no-build --managed-python --python 3.13 --extra test --extra web --group ci-light --group build
           uv pip install --no-deps --no-build-isolation -e .
           cygpath -w "$PWD/.venv/Scripts" >> "$GITHUB_PATH"
       - name: Install Playwright's Chromium
@@ -1263,10 +1263,13 @@ jobs:
           SHA256: bba9061c3dce081701ab353ec8cb73a78be73b71a538aad560f2d1067602b7fe
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/restic" && cd "$RUNNER_TEMP/restic"
+          mkdir -p "$RUNNER_TEMP/restic"
+          cd "$RUNNER_TEMP/restic"
           curl -fsSL --retry 3 -o restic.zip https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_windows_amd64.zip
           echo "$SHA256 *restic.zip" | sha256sum -c -
-          unzip -q restic.zip && mv restic_*_windows_amd64.exe restic.exe && ./restic.exe version
+          python -I -m zipfile -e restic.zip .
+          mv restic_*_windows_amd64.exe restic.exe
+          ./restic.exe version
           cygpath -w "$PWD" >> "$GITHUB_PATH"
       - name: The tests that need Windows (GATE, no skips)
         run: python scripts/ci_reach.py windows --chunks 4 --files-per-process 6
