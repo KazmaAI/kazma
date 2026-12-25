@@ -37,23 +37,15 @@ GOOD = "---\nname: coffee\ndescription: يحضّر القهوة\n---\nقهوة �
 OLD = GOOD.replace("بالهيل", "سادة")
 
 
-def _zip(*files: tuple[str, str], late=None) -> bytes:
-    """A repository's archive as GitHub sends it; *late* may spoil its directory."""
+def _zip(*files: tuple[str, str], **claimed: int) -> bytes:
+    """A repository's archive as GitHub sends it; its directory has *claimed* of the last file."""
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, text in files:
             archive.writestr(ROOT + name, text)
-        if late is not None:
-            late(archive.infolist())
+        for field, value in claimed.items():
+            setattr(archive.infolist()[-1], field, value)
     return out.getvalue()
-
-
-def _link(members) -> None:
-    members[-1].external_attr = 0o120777 << 16
-
-
-def _claims_600_mb(members) -> None:
-    members[-1].file_size, members[-1].compress_size = 600 << 20, 100 << 20
 
 
 @pytest.fixture
@@ -68,8 +60,9 @@ def github(tmp_path, monkeypatch):
     class GitHub:
         answer: object = 404
         outside, home = temp, tmp_path / "skills" / ".agents" / "skills"
+        asked: list[str] = []
 
-        async def reply(self, _transport, request: httpx.Request) -> httpx.Response:
+        async def reply(self, request: httpx.Request) -> httpx.Response:
             self.asked.append(str(request.url))
             if isinstance(self.answer, BaseException):
                 raise self.answer
@@ -77,28 +70,28 @@ def github(tmp_path, monkeypatch):
                 return httpx.Response(self.answer, request=request)
             return httpx.Response(200, content=self.answer, request=request)
 
+        async def install(self, *files: tuple[str, str]) -> str:
+            """What the person is told when they install a repository of *files*."""
+            self.answer = _zip(*files)
+            return await install_agent_skill("team/skills")
+
         def installed(self) -> dict[str, str]:
             """Every file under the skills home and what it says."""
             return {p.relative_to(home).as_posix(): p.read_text(encoding="utf-8")
                     for p in sorted(home.rglob("*")) if p.is_file() and p.name != ".kazma-install.json"}
 
-        def __init__(self) -> None:
-            self.asked: list[str] = []
-
     world = GitHub()
-    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request",
-                        lambda transport, request: world.reply(transport, request))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", world.reply)
     return world
 
 
 async def test_a_good_skill_is_installed_whole_and_a_bad_neighbour_is_said(github, monkeypatch):
     github.answer = _zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/scripts/brew.py", "print('قهوة')\n"),
                          ("skills/broken/SKILL.md", "no frontmatter"), ("README.md", "x"))
-    private, real = [], os.mkdir
-    monkeypatch.setattr(os, "mkdir", lambda path, mode=0o777, **kw: (
-        private.append(Path(path)) if mode == 0o700 else None, real(path, mode, **kw)))
+    modes, real = {}, os.mkdir
+    monkeypatch.setattr(os, "mkdir", lambda p, mode=0o777, **kw: modes.update({Path(p): mode}) or real(p, mode, **kw))
     said = await install_agent_skill("https://github.com/team/skills")
-    assert [p for p in private if p.is_relative_to(github.home)] == [], "on Windows the skill keeps such a folder's rights"
+    assert {mode for path, mode in modes.items() if path.is_relative_to(github.home)} == {0o777}, "rights on Windows"
     assert github.installed() == {".agents/skills/coffee/SKILL.md": GOOD,
                                   ".agents/skills/coffee/scripts/brew.py": "print('قهوة')\n"}
     assert "Installed 1 skill(s)" in said and "coffee" in said and "يحضّر القهوة" in said
@@ -110,9 +103,11 @@ async def test_a_good_skill_is_installed_whole_and_a_bad_neighbour_is_said(githu
 
 
 @pytest.mark.parametrize("answer, why", [
-    (_zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/keys", "../../../secrets"), late=_link), "symlink"),
+    (_zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/keys", "../../../secrets"),
+          external_attr=0o120777 << 16), "symlink"),
     (_zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/a.txt", "0" * (4 << 20))), "ratio"),
-    (_zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/a.txt", "a"), late=_claims_600_mb), "size cap"),
+    (_zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/a.txt", "a"), file_size=600 << 20,
+          compress_size=100 << 20), "size cap"),
     (_zip(("skills/coffee/SKILL.md", GOOD), *((f"f{n}", "") for n in range(5001))), "too many"),
     (_zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/a.txt", "whole")).replace(b"PK\x03\x04", b"PK\x03\x05"),
      "Bad"),
@@ -124,8 +119,7 @@ async def test_a_good_skill_is_installed_whole_and_a_bad_neighbour_is_said(githu
 ])
 async def test_an_archive_kazma_refuses_changes_nothing(github, answer, why):
     """The skill already there stays as it was, and no download is left on the disk."""
-    github.answer = _zip(("skills/coffee/SKILL.md", OLD))
-    await install_agent_skill("team/skills")
+    await github.install(("skills/coffee/SKILL.md", OLD))
     before = github.installed()
     github.answer = answer
     said = await install_agent_skill("team/skills")
@@ -135,8 +129,7 @@ async def test_an_archive_kazma_refuses_changes_nothing(github, answer, why):
 
 
 async def test_a_file_that_leaves_its_folder_lands_nowhere_else(github, tmp_path):
-    github.answer = _zip(("skills/coffee/SKILL.md", GOOD), ("../../../../out.txt", "x"), ("skills/coffee/../../up", "x"))
-    await install_agent_skill("team/skills")
+    await github.install(("skills/coffee/SKILL.md", GOOD), ("../../../../out.txt", "x"), ("skills/coffee/../../up", "x"))
     assert github.installed()[".agents/skills/coffee/SKILL.md"] == GOOD
     astray = [p for p in tmp_path.rglob("*") if p.name in ("out.txt", "up") and p.parent != github.home / "coffee"]
     assert astray == [], "the archive wrote outside the skill's folder"
@@ -153,49 +146,46 @@ async def test_a_source_that_climbs_out_of_the_repository_installs_nothing(githu
 
 
 async def test_an_update_that_fails_half_way_keeps_the_working_skill(github):
-    """The old folder was deleted first, and half of the new one stayed, unsigned,
-    while the answer said "failed". Here Kazma cannot write its own note: the
-    archive has a folder of that name."""
-    github.answer = _zip(("skills/coffee/SKILL.md", OLD), ("skills/coffee/tips.md", "old"))
-    await install_agent_skill("team/skills")
+    """The old folder was deleted first, and half of the new one stayed, unsigned.
+    Here Kazma cannot write its own note: the archive has a folder of that name."""
+    await github.install(("skills/coffee/SKILL.md", OLD), ("skills/coffee/tips.md", "old"))
     before = github.installed()
-    github.answer = _zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/.kazma-install.json/x", "x"))
-    assert "failed" in await install_agent_skill("team/skills")
+    assert "failed" in await github.install(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/.kazma-install.json/x", "x"))
     assert github.installed() == before, "the working skill was lost, or half of the new one stayed"
     assert [p.name for p in Path(github.home).iterdir()] == ["coffee"], "a half copy was left behind"
 
 
 @pytest.mark.parametrize("stuck, times", [
     ("aside", 2), ("in", 2), ("aside", 999), ("in", 999), ("in, back", 999)])
-async def test_a_skill_another_program_holds_is_updated_or_kept(github, monkeypatch, stuck, times):
+@pytest.mark.parametrize("name", ["coffee", "new"])  # "new" was never updated: the copy being built had that name
+async def test_a_skill_another_program_holds_is_updated_or_kept(github, monkeypatch, name, stuck, times):
     """Windows refuses to rename a folder with a file open in another program, such as
     a virus scanner. A moment is waited out; after that the old skill is in its
     place, or in the folder the answer names: cleaning up deleted the only copy."""
-    github.answer = _zip(("skills/coffee/SKILL.md", OLD))
-    await install_agent_skill("team/skills")
-    github.answer = _zip(("skills/coffee/SKILL.md", GOOD))
-    place, refused = github.home / "coffee", []
+    old, good = OLD.replace("coffee", name), GOOD.replace("coffee", name)
+    await github.install((f"skills/{name}/SKILL.md", old))
+    place, refused = github.home / name, []
 
     def rename(src, dst, real, **kw):
         move = "aside" if Path(src) == place else None
         if Path(dst) == place:
-            move = "back" if (Path(src) / "SKILL.md").read_text(encoding="utf-8") == OLD else "in"
+            move = "back" if (Path(src) / "SKILL.md").read_text(encoding="utf-8") == old else "in"
         if move and move in stuck and len(refused) < times:
             refused.append(asyncio._get_running_loop())
             raise PermissionError(13, "open in another program", str(dst))
         return real(src, dst, **kw)
 
-    for name in ("rename", "replace"):
-        monkeypatch.setattr(os, name, partial(rename, real=getattr(os, name)))
+    for call in ("rename", "replace"):
+        monkeypatch.setattr(os, call, partial(rename, real=getattr(os, call)))
     monkeypatch.setattr("kazma_core.atomic_files._SHARED_READ_WAIT_S", 0)
-    said = await install_agent_skill("team/skills")
+    said = await github.install((f"skills/{name}/SKILL.md", good))
     assert refused and set(refused) == {None}, "waiting for the other program stops every chat"
-    assert list(github.installed().values()) == [GOOD if times == 2 else OLD], "not updated, or the only copy is lost"
+    assert list(github.installed().values()) == [good if times == 2 else old], "not updated, or the only copy is lost"
     assert ("open in another program" in said) == (times > 2)
     (found,) = github.home.rglob("SKILL.md")
     assert found.parent == place or str(found.parent) in said, "the owner is not told where the skill is"
-    assert [p.name for p in github.home.iterdir()] == ([found.parent.parent.name] if "back" in stuck else ["coffee"])
-    assert ("coffee" in discover_skills()) == ("back" not in stuck)
+    assert [p.name for p in github.home.iterdir()] == ([found.parent.parent.name] if "back" in stuck else [name])
+    assert (name in discover_skills()) == ("back" not in stuck)
 
 
 async def test_only_the_asked_branch_and_skill_come_in(github):
@@ -249,8 +239,7 @@ async def test_a_stop_waits_for_the_thread_that_reads_the_download(github, monke
 
 async def test_a_skill_installed_from_its_own_folder_is_not_lost(github, tmp_path):
     """The folder was deleted before it was copied: the skill was gone."""
-    github.answer = _zip(("skills/coffee/SKILL.md", GOOD))
-    await install_agent_skill("team/skills")
+    await github.install(("skills/coffee/SKILL.md", GOOD))
     assert (await install_from_any(str(github.home / "coffee"))).success
     assert github.installed() == {".agents/skills/coffee/SKILL.md": GOOD}
     for name, text in {"tea": GOOD.replace("coffee", "tea"), "broken": "no frontmatter"}.items():
@@ -270,9 +259,20 @@ async def test_a_folder_that_holds_the_skills_folder_is_not_a_skill(github):
     assert list(github.home.iterdir()) == []
 
 
+async def test_what_an_install_left_behind_is_never_a_source(github):
+    """An older copy in such a folder replaced the skill, or brought a removed one back."""
+    skills = {"coffee": GOOD, ".claude/skills/milk": GOOD.replace("coffee", "milk"),
+              ".installing-1/coffee": OLD, ".removed-1": GOOD.replace("coffee", "tea")}
+    for folder, text in skills.items():
+        (github.home / folder).mkdir(parents=True)
+        (github.home / folder / "SKILL.md").write_text(text, encoding="utf-8")
+    for source in (github.home, github.home.parent):
+        assert {skill["name"] for skill in (await install_from_any(str(source))).installed} == {"coffee", "milk"}
+    assert github.installed()[".agents/skills/coffee/SKILL.md"] == GOOD, "an older copy replaced the skill"
+
+
 async def test_an_uninstalled_skill_is_not_called_installed(github):
-    github.answer = _zip(("skills/coffee/SKILL.md", GOOD))
-    await install_agent_skill("team/skills")
+    await github.install(("skills/coffee/SKILL.md", GOOD))
     said = await uninstall_agent_skill("coffee")
     assert github.installed() == {} and "Uninstalled coffee" in said and "Installed 1" not in said
     assert "No installed skill" in await uninstall_agent_skill("coffee")
