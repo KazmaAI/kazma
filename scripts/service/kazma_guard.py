@@ -259,6 +259,10 @@ HEARTBEAT_EVERY_S = 10.0
 # No heartbeat for this long = no guard. Longer than the longest stretch the
 # guard spends without beating (a stop: graceful wait + kill wait).
 GUARD_STALE_S = max(120.0, GRACEFUL_STOP_S + TERMINATE_GRACE_S + 3 * HEARTBEAT_EVERY_S)
+# How long a second guard looks before it ends with code 2. Longer than a guard
+# may be silent, and long enough that systemd (5 starts in 600 s, 5 s apart, in
+# the units installed until 2026-12) never counts five refusals and gives up.
+REFUSE_AFTER_S = GUARD_STALE_S + 30.0
 # --reload hands the stop to the running guard; this is how long it waits
 # for the guard to take the request before doing the stop itself.
 GUARD_ACK_S = 20.0
@@ -6325,23 +6329,37 @@ class Guard:
         return ok
 
     def _another_guard_runs(self) -> bool:
-        """Another guard supervises this install now: its heartbeat moves.
+        """Another guard supervises this install: its process lives and its heartbeat moves.
 
         Two guards stop each other's Kazma without end: a second one took the
-        first one's healthy child for an orphan. A guard that was ended hard
-        leaves a fresh heartbeat too, and its pid may be another program's by
-        now, so only a beat that moves counts.
+        first one's healthy child for an orphan. The first may write no beat
+        for 80 s (it waits for Kazma to stop), so it is looked for as long as a
+        living guard may be silent, and longer (REFUSE_AFTER_S). One that is
+        gone is replaced at once, also while this looks: its process ended, or
+        its pid is a program's that was born after its last beat.
         """
         state = _read_state()
-        pid, beat = state.get("guard_pid"), state.get("heartbeat")
-        if not isinstance(pid, int) or pid == os.getpid() or not _guard_alive():
-            return False
-        end = time.monotonic() + 3 * HEARTBEAT_EVERY_S
-        while time.monotonic() < end and _pid_alive(pid):
-            if _read_state().get("heartbeat") != beat:
-                return True
-            time.sleep(1.0)
-        return False
+        first, moves, end = state.get("heartbeat"), False, time.monotonic() + REFUSE_AFTER_S
+        while not self._stop:
+            state = _read_state() or state  # {}: the file is being replaced, which says nothing
+            pid, beat = state.get("guard_pid"), state.get("heartbeat")
+            if not isinstance(pid, int) or pid == os.getpid() or not isinstance(beat, float):
+                return False
+            # Written this way, a beat of NaN is no guard either.
+            if not time.time() - beat < GUARD_STALE_S or (_process_started_at(pid) or 0.0) > beat + 2.0:
+                return False
+            if not (_pid_alive(pid) or _pid_alive(pid)):  # asked twice: tasklist times out on a busy PC
+                return False
+            if beat != first and not moves:
+                moves = True
+                self.log("warn", "guard.another_guard_runs", pid=pid, ends_in_s=int(end - time.monotonic()))
+                print(f"Another guard (pid {pid}) already supervises this Kazma. This one starts nothing and "
+                      f"ends in {int(end - time.monotonic())} s; if that one ends first, it takes over.",
+                      file=sys.stderr)
+            if time.monotonic() >= end:
+                return moves
+            time.sleep(2.0)
+        return True
 
     def run(self) -> int:
         self._install_signals()
@@ -6359,9 +6377,7 @@ class Guard:
         # long for a log line. It is emitted after the child is up instead.
 
         if self._another_guard_runs():
-            self.log("error", "guard.another_guard_runs", pid=_read_state().get("guard_pid"))
-            print("Another guard already supervises this Kazma; this one starts nothing.", file=sys.stderr)
-            return 2
+            return 0 if self._stop else 2
 
         # Order matters: reap a known orphan from a previous guard FIRST,
         # then check whether anything else is serving. Reversed, a booting
@@ -6386,9 +6402,14 @@ class Guard:
                 "otherwise it would supervise a process it did not launch."
             )
             self.log("error", "guard.refused_to_start")
-            self._page("error", title, detail, kind="guard.refused_to_start", force=True)
+            # Every platform tries again, minutes or seconds later: told once an hour.
+            paged = _read_state().get("refused_paged")
+            if not isinstance(paged, float) or not 0 <= time.time() - paged < PAUSE_NAG_EVERY_S:
+                self._page("error", title, detail, kind="guard.refused_to_start", force=True)
+                _update_state(refused_paged=time.time())
             print(format_operator_card("Guard", "error", title, detail), file=sys.stderr)
             return 2
+        _update_state(refused_paged=None)
         # Only a guard that will supervise touches the broker: a refused one
         # rewrote the broker's record (and could reap it) on its way out.
         # The engine choice is pinned first: the broker starts on it.
@@ -6403,6 +6424,7 @@ class Guard:
         self.receipts.clear()
 
         first = True
+        ready_at: float | None = None  # this child's, also when an error interrupted its watch
         while not self._stop:
             # The supervisor must outlive its own bugs. Until 2026-09-26 any
             # exception in this loop ended the process: exit code 1, nothing
@@ -6415,6 +6437,7 @@ class Guard:
                     # supervising it. Spawning a second server next to it is
                     # the one outcome worse than the error.
                     self.log("warn", "guard.supervision_resumed", pid=self.proc.pid)
+                    ready_at = ready_at or time.monotonic()
                     reason = self._supervise()
                 else:
                     # Maintenance gate. Checked before every spawn so a pause
@@ -6478,6 +6501,7 @@ class Guard:
                     self.spawned_at = spawned_at
                     self._stopped_for_reload = False
                     self._stopped_for_maintenance = False
+                    ready_at = None
                     self.proc = spawn(self.cmd, self.cwd, self.log,
                                       {**self.broker.server_env(), **self.deps.server_env()})
                     # --reload reads this: a child spawned after its request
@@ -6514,11 +6538,6 @@ class Guard:
                         self._internal_errors = 0
                         ready_at = time.monotonic()
                         reason = self._supervise()
-                        if time.monotonic() - ready_at >= CRASH_LOOP_WINDOW_S:
-                            # It served: the next crash starts a new series. Counted for
-                            # the guard's whole life, the fifth crash in a month and
-                            # every one after it kept Kazma down five minutes.
-                            self.restarts = 0
                     elif self._stopped_for_reload:
                         reason = RELOAD_REASON
                     elif self._stopped_for_maintenance:
@@ -6527,6 +6546,11 @@ class Guard:
                         reason = "never became healthy"
                         stop_child(self.proc, self.log, grace_s=NEVER_READY_STOP_S)
 
+                if ready_at is not None and time.monotonic() - ready_at >= CRASH_LOOP_WINDOW_S:
+                    # It served: the next crash starts a new series. Counted for
+                    # the guard's whole life, the fifth crash in a month and
+                    # every one after it kept Kazma down five minutes.
+                    self.restarts = 0
                 if self._stop:
                     break
                 if self.once:

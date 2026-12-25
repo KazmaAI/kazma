@@ -118,17 +118,18 @@ def systemd_unit() -> str:
 Description=Kazma agent
 After=network-online.target postgresql.service
 Wants=network-online.target
+# Never the end of guarding: a guard that refuses to start (another Kazma or
+# guard runs) or cannot stay up is tried again after RestartSec, for good.
+# This limit is out of reach of that; systemd reads it in this section only.
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
 WorkingDirectory={REPO_ROOT}
 ExecStart={python_exe()} {GUARD}
 Restart=always
-RestartSec=5
-# Crash-loop guard at the systemd layer as well as inside the guard: if the
-# guard ITSELF cannot stay up, stop trying rather than spin.
-StartLimitIntervalSec=600
-StartLimitBurst=5
+RestartSec=30
 KillMode=mixed
 KillSignal=SIGTERM
 TimeoutStopSec=45
@@ -488,9 +489,14 @@ _TRIGGER_NAMES = {
     "MSFT_TaskLogonTrigger": "at logon",
 }
 
+# Exit code 2, wherever it is shown.
+_REFUSED = ("the guard started nothing: another guard, or a Kazma no guard started, was already "
+            "running (guard.log says which). It is tried again by itself")
+
 # Task Scheduler's last-run results, in the words an operator needs.
 _TASK_RESULTS = {
     0x0: "completed",
+    0x2: _REFUSED,
     0x41300: "ready to run",
     0x41301: "running",
     0x41303: "has not run yet",
@@ -836,10 +842,14 @@ def do_status(target: str) -> int:
     if target in ("linux", "wsl"):
         code, out = _run(["systemctl", "--user", "status", SERVICE_NAME, "--no-pager"])
         print(out)
+        if "status=2/" in out:
+            print(f"\nExit code 2: {_REFUSED}.")
         return code
     if target == "macos":
         code, out = _run(["launchctl", "list", LAUNCHD_LABEL])
         print(out or f"{LAUNCHD_LABEL} is not loaded")
+        if '"LastExitStatus" = 512;' in out:  # a wait status: exit code 2
+            print(f"\nExit code 2: {_REFUSED}.")
         return code
     print(f"--status is not supported for '{target}'.", file=sys.stderr)
     return 2
