@@ -34,7 +34,7 @@ _NEEDS_NOT = {
     "another package": "def test_a():\n    pytest.importorskip('numpy')\n    assert 'psycopg'\n",
     "has a job of its own": "@pytest.mark.postgres\ndef test_a():\n    pytest.importorskip('psycopg')\n",
     "the file has one": "pytestmark = pytest.mark.pgvector\ndef test_a():\n    pytest.importorskip('psycopg')\n",
-    "needs Windows too": "@pytest.mark.skipif(os.name != 'nt', reason='x')\ndef test_a():\n    pytest.importorskip('psycopg')\n",
+    "needs Windows too": "@pytest.mark.skipif(os.name != 'nt', reason='x and y')\ndef test_a():\n    pytest.importorskip('psycopg')\n",
     "needs a server too": "DSN = os.environ.get('KAZMA_DATABASE_URL')\ndef test_a():\n    pytest.importorskip('psycopg')\n"
                           "    if not DSN:\n        pytest.skip('x')\n",
     "another test's helper": "def _driver():\n    return pytest.importorskip('psycopg')\ndef test_a(): pass\n",
@@ -50,6 +50,34 @@ def test_a_test_that_needs_it_is_found_however_it_says_so(way):
 @pytest.mark.parametrize("way", _NEEDS_NOT)
 def test_control_a_test_that_does_not_is_left_where_it_is(way):
     assert ci_reach.of_group("psycopg", _IN + _NEEDS_NOT[way], "tests/test_x.py") == []
+
+
+_ON_WINDOWS = {
+    "a condition": "@pytest.mark.skipif(sys.platform != 'win32', reason='x and y')\ndef test_a(): pass\n",
+    "or something": "@pytest.mark.skipif(os.name != 'nt' or not TOOL, reason='x')\ndef test_a(): pass\n",
+    "in its body": "def test_a():\n    if platform.system() != 'Windows':\n        pytest.skip('x and y')\n",
+    "one case of it": "def test_a(how):\n    if how == 'case' and os.name != 'nt':\n        pytest.skip('x')\n",
+    "its own name": "WINDOWS = os.name == 'nt'\n@pytest.mark.skipif(not WINDOWS, reason='x')\ndef test_a(): pass\n",
+    "imported in place": "@pytest.mark.skipif(__import__('os').name != 'nt', reason='x')\ndef test_a(): pass\n",
+    "its library": "def test_a():\n    if not hasattr(ctypes, 'WinDLL'):\n        pytest.skip('x')\n",
+}
+_ON_LINUX_TOO = {
+    "skips on Windows": "@pytest.mark.skipif(os.name == 'nt', reason='x')\ndef test_a(): pass\n",
+    "its own name": "POSIX = os.name != 'nt'\n@pytest.mark.skipif(not POSIX, reason='x')\ndef test_a(): pass\n",
+    "wants a shell": "@pytest.mark.skipif(sys.platform != 'win32' and not os.access('/bin/sh', os.X_OK), reason='x')\ndef test_a(): pass\n",
+    "not as root": "@pytest.mark.skipif(os.name != 'nt' and os.geteuid() == 0, reason='x')\ndef test_a(): pass\n",
+    "asked for": "@pytest.mark.skipif(os.environ.get('KAZMA_TEST_X') != '1' or os.name != 'nt', reason='x')\ndef test_a(): pass\n",
+}
+
+
+@pytest.mark.parametrize("way", _ON_WINDOWS)
+def test_a_test_that_needs_windows_is_found_however_it_says_so(way):
+    assert ci_reach.of_group("windows", _IN + _ON_WINDOWS[way], "tests/test_x.py") == ["tests/test_x.py::test_a"]
+
+
+@pytest.mark.parametrize("way", _ON_LINUX_TOO)
+def test_control_a_test_that_linux_runs_is_not(way):
+    assert ci_reach.of_group("windows", _IN + _ON_LINUX_TOO[way], "tests/test_x.py") == []
 
 
 def _seen(**calls: str) -> SimpleNamespace:

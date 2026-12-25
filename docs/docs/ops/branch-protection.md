@@ -100,7 +100,7 @@ checks for `.github/workflows/ci.yml`:
 
 | Check | What it holds |
 |---|---|
-| `Tests` | the plan, all selected test shards, README metrics and the SonarCloud app's successful analysis of the PR head within 20 minutes. Full runs use twelve shards with four chunks each and a 60-file process limit |
+| `Tests` | the plan, all selected test shards, the tests that need Windows (on `windows-latest`), README metrics and the SonarCloud app's successful analysis of the PR head within 20 minutes. Full runs use twelve shards with four chunks each and a 60-file process limit |
 | `Tests (Postgres backend)` | every `@pytest.mark.postgres` test on a real Postgres, once plain and once with Spaces' second lock armed. The document failure matrix and the remaining tests get separate servers in each mode |
 | `Tests (pgvector)` | the Postgres-primary memory benchmark on a real pgvector, pgvector's own search beside the exact comparison; its floors report until they are locked from a named run, and a named test that skips fails it |
 | `Tests (second lock on pgvector)` | Spaces' second lock's arming and rules tests on a Postgres that has pgvector, without and with the lock armed; its pgvector case may not skip |
@@ -133,8 +133,8 @@ Use the GitHub Actions source for each name.
 
 Matrix templates are expanded here: a literal `${{ matrix.os }}`
 is not a check name GitHub will report. The shards (`Tests, shard 1`,
-`Playwright, shard 1`, ...), `README metrics` and `SonarCloud has no new
-issues` are not required themselves: the aggregate checks above read them and
+`Playwright, shard 1`, ...), `Windows-only tests`, `README metrics` and
+`SonarCloud has no new issues` are not required themselves: the aggregate checks above read them and
 fail when any of them failed, was cancelled or was skipped
 (`tests/test_ci_shards.py`, `tests/test_ci_delivery.py`).
 `Tests (Postgres backend)` requires all four Postgres jobs when selected.

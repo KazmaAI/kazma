@@ -99,7 +99,7 @@ def queue_evidence(event: str, attempt: str, sha: str, repository: str) -> tuple
 #: how the names of the jobs each one reads begin (its ``needs`` in ci.yml).
 DERIVED = {
     "Select affected tests": ("Compile Check", "Lint (Ruff)", "JS Syntax Check", "Shipped wheel and locked dependencies"),
-    "Tests": ("Select affected tests", "Tests, shard ", "README metrics", "SonarCloud has no new issues"),
+    "Tests": ("Select affected tests", "Tests, shard ", "Windows-only tests", "README metrics", "SonarCloud has no new issues"),
     "Playwright smoke": ("Select affected tests", "Playwright, shard "),
     "Tests (Postgres backend)": ("Select affected tests", "Postgres, "),
 }
@@ -139,6 +139,7 @@ JOBS = {
     "Upgrade from the last release (ubuntu-latest)": [],
     "Upgrade from the last release (windows-latest)": [],
     "Windows selector-loop subset": [],
+    "Windows-only tests": [],
     "Temporal recovery drill": [],
     "Runtime hardening (ubuntu-latest, Python 3.11)": [],
     "Runtime hardening (ubuntu-latest, Python 3.12)": [],
