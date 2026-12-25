@@ -366,8 +366,10 @@ async def synthesize_stream(
     voice: str = "default",
     api_key: str | None = None,
     output_format: str = "mp3",
+    reply: str = "",
 ) -> AsyncIterator[bytes]:
-    """Yield synthesized audio as the provider produces it.
+    """Yield synthesized audio as the provider produces it. *reply* is the
+    whole reply *text* is a sentence of: one voice, the reply's, reads it all.
 
     Only EdgeTTS has a native streaming transport — its chunks are yielded
     incrementally. Every other provider synthesizes the full clip and yields
@@ -378,7 +380,7 @@ async def synthesize_stream(
     Raises :class:`TTSError` on config failures (missing dependency/key).
     """
     _replaced.set(None)
-    provider, voice = await _speaker_for(provider, text, voice)
+    provider, voice = await _speaker_for(provider, reply or text, voice)
     replaced = _replaced.get()
     name = provider if get_tts_provider(provider) is not None else "edgetts"
     if name == "edgetts":

@@ -608,7 +608,7 @@ async def _speak_reply(
             clip = bytearray()
             try:
                 async for chunk in synthesize_stream(
-                    sentence, provider=tts_provider, voice=voice
+                    sentence, provider=tts_provider, voice=voice, reply=clean
                 ):
                     if cancel is not None and cancel.is_set():
                         status = "cancelled"
