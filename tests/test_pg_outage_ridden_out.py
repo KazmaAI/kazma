@@ -59,7 +59,7 @@ class _Pool:
         self.calls += 1
         self.entered.set()
         if self.gate is not None:
-            self.gate.wait(10)
+            self.gate.wait(60)
         if self.fail is not None:
             time.sleep(self.fail_after)
             raise self.fail
@@ -146,56 +146,43 @@ def old_pg_store(tmp_path, monkeypatch):
         pool.gate.set()
 
 
-def _read_beside_a_stalled_read(store, pool) -> float:
-    """How long a cached read takes while another read waits on the pool."""
+def _answered_beside(store, pool, stalled: threading.Thread, patience: float) -> bool:
+    """Whether a cached read is answered while *stalled* waits on the pool."""
     pool.rows["fast"] = '"cached"'
     assert store.get("fast") == "cached"  # now cached
     pool.gate = threading.Event()
     pool.entered.clear()
-    stalled = threading.Thread(target=store.get, args=("slow",), daemon=True)
     stalled.start()
-    assert pool.entered.wait(5)
-    result: list[float] = []
-
-    def cached_read() -> None:
-        start = time.monotonic()
-        store.get("fast")
-        result.append(time.monotonic() - start)
-
-    reader = threading.Thread(target=cached_read, daemon=True)
+    assert pool.entered.wait(60)
+    answered = threading.Event()
+    reader = threading.Thread(target=lambda: store.get("fast") == "cached" and answered.set(), daemon=True)
     reader.start()
-    reader.join(1.0)
+    beside = answered.wait(patience) and stalled.is_alive()
     pool.gate.set()
-    stalled.join(5)
-    reader.join(5)
-    return result[0] if result else float("inf")
+    stalled.join(60)
+    reader.join(60)
+    return beside
+
+
+def _read_beside_a_stalled_read(store, pool, patience: float = 60.0) -> bool:
+    return _answered_beside(store, pool, threading.Thread(target=store.get, args=("slow",), daemon=True), patience)
 
 
 def test_a_cached_read_does_not_wait_behind_a_read_on_the_pool(pg_store):
     store, pool = pg_store
-    assert _read_beside_a_stalled_read(store, pool) < 0.2
+    assert _read_beside_a_stalled_read(store, pool)
 
 
 def test_the_old_lock_scope_made_it_wait(old_pg_store):
     """Negative control: under the old scope the cached read waits it out."""
     store, pool = old_pg_store
-    assert _read_beside_a_stalled_read(store, pool) >= 0.9
+    assert not _read_beside_a_stalled_read(store, pool, patience=0.5)
 
 
 def test_a_read_does_not_wait_behind_a_write_on_the_pool(pg_store):
     store, pool = pg_store
-    pool.rows["fast"] = '"cached"'
-    assert store.get("fast") == "cached"
-    pool.gate = threading.Event()
-    pool.entered.clear()
     writer = threading.Thread(target=store.set, args=("other.key", 5), daemon=True)
-    writer.start()
-    assert pool.entered.wait(5)
-    start = time.monotonic()
-    assert store.get("fast") == "cached"
-    assert time.monotonic() - start < 0.2
-    pool.gate.set()
-    writer.join(5)
+    assert _answered_beside(store, pool, writer, 60.0)
 
 
 def test_a_read_that_overlapped_a_write_is_not_cached(pg_store):
@@ -232,19 +219,22 @@ def outage(pg_store, monkeypatch):
     return store, pool
 
 
-def test_an_outage_fails_fast_after_the_first_wait(outage):
+def test_an_outage_fails_fast_after_the_first_wait(outage, monkeypatch):
     store, pool = outage
     start = time.monotonic()
     with pytest.raises(ConfigStoreUnavailableError):
         store.get("missing.key")
     assert time.monotonic() - start >= 0.25  # the first one waited on the pool
+    # The rest never reach the pool, the one place that waits. The hold is
+    # set far off: a busy runner took longer than half a second over these.
+    monkeypatch.setattr(store, "_PG_OUTAGE_HOLD_S", 3600.0)
+    with pytest.raises(ConfigStoreUnavailableError):
+        store.get("missing.key")
     calls = pool.calls
-    start = time.monotonic()
     for _ in range(20):
         with pytest.raises(ConfigStoreUnavailableError):
             store.get("other.missing")
-    assert time.monotonic() - start < 0.2  # the rest are refused at once
-    assert pool.calls == calls  # and never reached the pool
+    assert pool.calls == calls
 
 
 def test_a_cached_value_is_answered_through_an_outage_whatever_its_age(outage, monkeypatch):
@@ -302,19 +292,20 @@ def test_the_database_back_is_said_once_and_reads_reach_it(outage, caplog):
     assert sum("answers again" in r.getMessage() for r in caplog.records) == 1
 
 
-def test_a_write_in_an_outage_fails_at_once_and_blanks_no_secret(outage):
+def test_a_write_in_an_outage_fails_at_once_and_blanks_no_secret(outage, monkeypatch):
     """``_stored_raw`` raises in an outage; it used to answer None ("no
     secret stored"), which would let an empty write through over a secret
     the guard could not read."""
     store, pool = outage
+    monkeypatch.setattr(store, "_PG_OUTAGE_HOLD_S", 3600.0)
     with pytest.raises(ConfigStoreUnavailableError):
         store.get("x")
-    start = time.monotonic()
+    calls = pool.calls
     with pytest.raises(ConfigStoreUnavailableError):
         store.set("providers.deepseek.api_key", "")
     with pytest.raises(ConfigStoreUnavailableError):
         store.set("agent.language", "en")
-    assert time.monotonic() - start < 0.2
+    assert pool.calls == calls, "a write waited on the pool"
 
 
 # ── The probe path ──────────────────────────────────────────────────────
@@ -504,6 +495,7 @@ def test_a_real_postgres_outage_is_ridden_out():
         for _ in range(10):
             with pytest.raises(ConfigStoreUnavailableError):
                 store.get("audit.outage.never.read2")
+        # wall-clock: a real outage by hand; one read that reached the pool would wait out its connect
         assert time.monotonic() - start < 1.0
     finally:
         cs_mod.ConfigStore._CACHE_TTL_SECONDS = 15.0

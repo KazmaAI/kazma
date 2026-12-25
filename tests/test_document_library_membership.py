@@ -24,6 +24,7 @@ from kazma_core.documents.models import BlockType, DocumentBlock, DocumentPage
 from kazma_core.documents.service import DocumentService
 
 from tests.test_document_knowledge_phase6 import _ir, _setup, _version
+from tests._js_source import js_function_body
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -154,12 +155,11 @@ def test_the_page_offers_the_way_out() -> None:
     block = html[html.index('class="doc-libraries"'):]
     block = block[: block.index("</template>")]
     assert "removeFromLibrary(lib)" in block and 'x-for="lib in (inLibraries || [])"' in block
-    method = js[js.index("async removeFromLibrary(lib)"):]
-    method = method[: method.index("\n    },")]
+    method = js_function_body(js, "removeFromLibrary")
     assert "/unindex" in method and "library_id: lib.id" in method
     assert "this.inLibraries = Array.isArray(doc.libraries)" in js
     # Opening another document clears the last one's list first, so a quick
     # click cannot remove the new document from the old one's library.
-    opener = js[js.index("async openDocument(documentId)"):]
+    opener = js_function_body(js, "openDocument")
     opener = opener[: opener.index("await this.refreshDetail();")]
     assert "this.inLibraries = null;" in opener

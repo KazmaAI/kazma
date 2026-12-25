@@ -409,3 +409,27 @@ def test_daily_and_pr_gates_are_wired_and_independent_of_publication():
         refresh_gates(sync.replace("--verify", "--missing"), ci)
     with pytest.raises(AssertionError):
         refresh_gates(sync, ci.replace("--check-pr", "--missing"))
+
+
+def grace_days_problems(sync: str, page: str) -> list[str]:
+    """Where the workflow's own comments or its guide state another number of
+    days than the command that decides."""
+    [days] = re.findall(r"--grace-days (\d+)", sync)
+    comments = " ".join(line.partition("#")[2] for line in sync.splitlines() if line.strip().startswith("#"))
+    stated = {"the workflow's comment": re.findall(r"refresh is (?:older than )?(\d+) days", comments),
+              "website-metrics.md": re.findall(r"refresh is (\d+) days\s+old", page)}
+    problems = [f"{where} says {n} days, the command {days}" for where, said in stated.items() for n in said if n != days]
+    return problems + ([] if stated["website-metrics.md"] else ["website-metrics.md does not say how long it is a note"])
+
+
+def test_the_days_a_refresh_may_wait_are_stated_as_they_are():
+    """The owner's rule is a weekly refresh; the comment kept the four days
+    before it (2026-12-15 to 12-23)."""
+    sync = WORKFLOW.read_text(encoding="utf-8")
+    page = (WORKFLOW.parents[2] / "docs" / "docs" / "ops" / "website-metrics.md").read_text(encoding="utf-8")
+    assert grace_days_problems(sync, page) == []
+    # Controls: the comment as it was, and a command changed alone.
+    old = sync.replace("refresh is older than --grace-days;", "refresh is 4 days old;")
+    assert grace_days_problems(old, page) == ["the workflow's comment says 4 days, the command 7"]
+    assert grace_days_problems(sync.replace("--grace-days 7", "--grace-days 9"), page) == [
+        "website-metrics.md says 7 days, the command 9"]

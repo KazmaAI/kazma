@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
 
 
 def _on_loop() -> bool:
@@ -119,12 +118,13 @@ def test_readiness_runs_its_database_checks_off_the_loop(monkeypatch):
 def test_a_hung_check_is_an_answer_not_a_frozen_loop():
     from kazma_ui import health
 
+    release = threading.Event()
+
     def _hangs() -> dict:
-        time.sleep(2.0)
+        release.wait(60)
         return {"status": "ok"}
 
-    async def _probe() -> tuple[dict, float]:
-        started = time.monotonic()
+    async def _probe() -> dict:
         beats = 0
 
         async def _heartbeat() -> None:
@@ -134,14 +134,17 @@ def test_a_hung_check_is_an_answer_not_a_frozen_loop():
                 await asyncio.sleep(0.05)
 
         hb = asyncio.create_task(_heartbeat())
-        result = await health._offloaded_check(_hangs, "config_store", 0.3)
-        hb.cancel()
+        try:
+            # An answer while the check still hangs is the cap's.
+            result = await health._offloaded_check(_hangs, "config_store", 0.3)
+        finally:
+            release.set()
+            hb.cancel()
         assert beats >= 3, "the loop froze while the check ran"
-        return result, time.monotonic() - started
+        return result
 
-    result, took = asyncio.run(_probe())
+    result = asyncio.run(_probe())
     assert result["status"] == "failed" and "timed out" in result["error"]
-    assert took < 1.5
 
 
 # ── the MCP reconnect sweeper (49.7 s, 28.5 s) ────────────────────────

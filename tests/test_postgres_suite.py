@@ -632,18 +632,34 @@ def test_a_split_file_is_marked_and_holds_no_named_test():
     assert all(of > 1 for of in suite.SPLIT.values())
 
 
+def test_processes_beside_each_other_share_no_pytest_cache(monkeypatch):
+    """The main process and the parts run on one checkout at once; a run the
+    caller narrowed is one process and keeps its cache (``--lf``)."""
+    suite = _suite()
+    names = ["tests/test_main.py", next(iter(suite.SPLIT))]
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    monkeypatch.setattr(suite, "marked_files", lambda marker: [suite.ROOT / n for n in names])
+    monkeypatch.setattr(suite, "run_split", lambda *_: (0, []))
+    monkeypatch.setattr(suite, "prepare_armed_workers", lambda: True)
+    ran: list[str] = []
+    monkeypatch.setattr(suite.subprocess, "call", lambda cmd, cwd: ran.append(" ".join(cmd)) or 0)
+    suite.main([])
+    suite.main(["--lf"])
+    assert ["-p no:cacheprovider" in cmd for cmd in ran] == [True, False], ran
+
+
 def test_control_a_split_that_loses_or_repeats_a_test_is_found():
     suite = _suite()
     whole = ["a", "b", "c"]
     good = [{"all": whole, "mine": ["a", "c"], "executed": ["a", "c"]},
             {"all": whole, "mine": ["b"], "executed": ["b"]}]
-    assert suite.split_problems("f", good) == []
+    assert suite.split_problems("f", good, whole) == []
     lost = [{"all": whole, "mine": ["a"], "executed": ["a"]}, good[1]]
     twice = [good[0], {"all": whole, "mine": ["b", "c"], "executed": ["b", "c"]}]
     differ = [good[0], {"all": ["a", "b"], "mine": ["b"]}]
     empty = [{"all": [], "mine": []}] * 2
     for records in (lost, twice, differ, empty, [good[0], None]):
-        assert suite.split_problems("f", records), records
+        assert suite.split_problems("f", records, whole), records
 
 
 def test_weighted_assignment_is_deterministic_complete_and_balances_slow_cases():
@@ -657,9 +673,35 @@ def test_weighted_assignment_is_deterministic_complete_and_balances_slow_cases()
 def test_missing_execution_is_not_covered_by_collection():
     suite = _suite()
     good = {"all": ["a", "b"], "mine": ["a", "b"], "executed": ["a", "b"]}
-    assert not suite.split_problems("f", [good])
+    assert not suite.split_problems("f", [good], ["a", "b"])
     for executed in ([], ["a"], ["a", "a"], ["a", "b", "b"]):
-        assert suite.split_problems("f", [{**good, "executed": executed}])
+        assert suite.split_problems("f", [{**good, "executed": executed}], ["a", "b"])
+
+
+def test_the_committed_inventory_is_what_the_split_files_hold():
+    """Found here, on the pull request that drops or adds a test, and not
+    only when the database lane has run."""
+    suite = _suite()
+    inventory = suite.load_inventory()
+    assert set(inventory) == set(suite.SPLIT)
+    problems = [p for name in suite.SPLIT for p in suite.inventory_problems(name, suite.collected(name), inventory[name])]
+    assert not problems, "\n".join(problems)
+
+
+def test_control_a_test_that_every_part_lost_is_found():
+    """The parts agree with each other, each test ran once, and one is gone."""
+    suite = _suite()
+    whole = ["f::a", "f::b"]
+    parts = [{"all": whole, "mine": [n], "executed": [n]} for n in whole]
+    assert suite.split_problems("f", parts, whole) == []
+    [lost] = suite.split_problems("f", parts, [*whole, "f::c[x]"])
+    assert "1 test(s) of its inventory were not collected" in lost and "f::c[x]" in lost
+    [new] = suite.split_problems("f", parts, whole[:1])
+    assert "not in its inventory: f::b" in new
+    for line in (lost, new):
+        assert "python scripts/postgres_suite.py --update-inventory" in line
+    for none in (None, []):
+        assert "no inventory" in suite.split_problems("f", parts, none)[0]
 
 
 def test_ci_lanes_are_disjoint_and_exhaustive_and_cannot_be_filtered(monkeypatch, tmp_path):
@@ -725,6 +767,49 @@ def test_armed_role_precedes_workers_and_a_refusal_starts_none(monkeypatch):
     assert suite.main(args) == 0 and events == ["role", "role", "workers"]
 
 
+def test_a_part_reads_the_role_from_the_server(monkeypatch):
+    """What a part refuses on is the server's state, whoever ran before it."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from kazma_core.db import row_security
+
+    suite = _suite()
+    env = {"KAZMA_TEST_SECOND_LOCK": "armed", "KAZMA_DATABASE_URL": "test-only", "KAZMA_TEST_ALLOW_REAL_DB": "1"}
+    monkeypatch.setattr(suite, "os", SimpleNamespace(environ=env))
+    asked, findings = [], []
+    conn = SimpleNamespace(cursor=lambda: nullcontext("cursor"))
+    monkeypatch.setattr(row_security, "_owner_connect", lambda url: asked.append(url) or nullcontext(conn))
+    monkeypatch.setattr(row_security, "_role_findings", lambda cur: findings)
+    assert suite.armed_role_problem() == "" and asked == ["test-only"]
+    findings.append(row_security.Finding("kazma_space", "the role does not exist"))
+    assert "not prepared" in suite.armed_role_problem() and "the role does not exist" in suite.armed_role_problem()
+    env["KAZMA_TEST_SECOND_LOCK"] = ""
+    assert suite.armed_role_problem() == ""  # an unarmed part needs no role
+    assert len(asked) == 3
+
+
+@pytest.mark.parametrize("lock", ["armed", ""])
+def test_an_armed_part_with_no_prepared_server_runs_nothing(lock, tmp_path, monkeypatch):
+    """A real part: armed, it ends before its test; unarmed, the same part runs it."""
+    suite = _suite()
+    for name in ("KAZMA_DATABASE_URL", "PYTEST_ADDOPTS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KAZMA_TEST_SECOND_LOCK", lock)
+    (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = postgres\n", encoding="utf-8")
+    file = tmp_path / "test_long.py"
+    file.write_text("import pathlib\nimport pytest\n@pytest.mark.postgres\ndef test_it():\n"
+                    "    (pathlib.Path(__file__).parent / 'ran').touch()\n", encoding="utf-8")
+    code, record = suite._run_part(str(file), 0, 1, "postgres", tmp_path)
+    log = (tmp_path / "test_long-1.log").read_text(encoding="utf-8")
+    assert (tmp_path / "ran").exists() is (lock == "")
+    if lock:
+        assert code == 4 and record is None and "this part did not start" in log, log
+        assert "a part collected nothing" in suite.split_problems("f", [record], ["x"])[0]
+    else:
+        assert code == 0 and record["executed"] == ["test_long.py::test_it"], log
+
+
 @pytest.mark.parametrize("skip", [False, True])
 def test_the_parts_run_every_marked_test_once_and_a_failure_fails(tmp_path, monkeypatch, skip):
     suite = _suite()
@@ -734,18 +819,24 @@ def test_the_parts_run_every_marked_test_once_and_a_failure_fails(tmp_path, monk
     (tmp_path / "pytest.ini").write_text("[pytest]\nmarkers = postgres\n", encoding="utf-8")
     file = tmp_path / "test_long.py"
     file.write_text(
-        "import pathlib\nimport pytest\n"
+        "import pathlib\nimport pytest\nimport uuid\n"
         "@pytest.mark.postgres\n@pytest.mark.parametrize('n', range(7))\n"
         "def test_n(n):\n"
-        "    with (pathlib.Path(__file__).parent / 'ran').open('a') as f:\n        f.write(f'{n}\\n')\n"
+        # A file of its own for each run: on Windows, appends to one file by
+        # three processes at once lose lines.
+        "    (pathlib.Path(__file__).parent / f'ran-{n}-{uuid.uuid4().hex}').touch()\n"
         + ("    if n == 5: pytest.skip('missing case')\n" if skip else "    assert n != 5\n") +
         "def test_unmarked():\n    raise AssertionError('not chosen by the marker')\n", encoding="utf-8")
+    ids = [f"test_long.py::test_n[{n}]" for n in range(7)]
+    monkeypatch.setattr(suite, "load_inventory", lambda: {str(file): ids})
     code, problems = suite.run_split({str(file): 3}, "postgres", tmp_path)
+    # Made by one part while another lists the folder, it ended that one.
+    assert not (tmp_path / ".pytest_cache").exists()
     if skip:
         assert code == 0 and len(problems) == 1 and "skipped" in problems[0]
     else:
         assert code == 1 and problems == []
-    assert sorted((tmp_path / "ran").read_text().split()) == [str(n) for n in range(7)]
+    assert sorted(path.name.split("-")[1] for path in tmp_path.glob("ran-*")) == [str(n) for n in range(7)]
 
 
 # ── the server's roles: changed only when no split process runs ───────────

@@ -19,6 +19,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect, stays_absent, stays_hidden  # noqa: E402
 from tests.e2e.test_people_page_browser import _modal_action, _soft_nav, _t  # noqa: E402
 
 DOC = {"document_id": "doc-mine-000001", "title": "Trip plan", "state": "ready", "mine": True}
@@ -71,12 +72,13 @@ def test_share_and_take_out_on_the_documents_page(lang):
             _soft_nav(pg, "/documents")
             share = pg.locator(f"[data-doc-share='{DOC['document_id']}']")
             share.wait_for(state="visible", timeout=30000)
-            assert pg.locator(f"[data-doc-share='{THEIRS['document_id']}']").count() == 0, "only one's own"
-            assert pg.locator(f"[data-doc-take-out='{DOC['document_id']}']").is_hidden()  # never shown
+            stays_absent(pg.locator(f"[data-doc-share='{THEIRS['document_id']}']"), "only one's own")
+            stays_hidden(pg.locator(f"[data-doc-take-out='{DOC['document_id']}']"))
             share.select_option(family)
             pg.locator("#modal-title").wait_for(state="visible", timeout=10000)
             dialog = pg.locator(".modal", has=pg.locator("#modal-title"))
-            assert _plain(_t("documents.share_confirm", lang)) in _plain(dialog.inner_text())
+            eventually(dialog, lambda at: at.inner_text(),
+                lambda said: _plain(_t("documents.share_confirm", lang)) in _plain(said))
             with pg.expect_response(lambda r: r.url.endswith("/move")):
                 _modal_action(pg, _t("documents.share", lang))
             assert moved and moved[-1] == {"space": "default", "to_space": family}, moved
@@ -85,13 +87,15 @@ def test_share_and_take_out_on_the_documents_page(lang):
             pg.goto(f"{h.base}/documents?space={family}", wait_until="domcontentloaded")
             take = pg.locator(f"[data-doc-take-out='{DOC['document_id']}']")
             take.wait_for(state="visible", timeout=30000)
-            assert pg.locator(f"[data-doc-take-out='{THEIRS['document_id']}']").is_hidden()  # never shown
+            stays_hidden(pg.locator(f"[data-doc-take-out='{THEIRS['document_id']}']"))
             lines = pg.locator("#documents-taken-out")
             lines.wait_for(state="visible", timeout=20000)
-            assert "Old notes" in lines.inner_text() and "Reem" in lines.inner_text()
+            expect(lines).to_contain_text("Old notes", use_inner_text=True)
+            expect(lines).to_contain_text("Reem", use_inner_text=True)
             take.click()
             pg.locator("#modal-title").wait_for(state="visible", timeout=10000)
-            assert _plain(_t("documents.take_out_confirm", lang)) in _plain(dialog.inner_text())
+            eventually(dialog, lambda at: at.inner_text(),
+                lambda said: _plain(_t("documents.take_out_confirm", lang)) in _plain(said))
             with pg.expect_response(lambda r: r.url.endswith("/move")):
                 _modal_action(pg, _t("documents.take_out", lang))
             assert moved[-1] == {"space": family, "to_space": "default"}, moved

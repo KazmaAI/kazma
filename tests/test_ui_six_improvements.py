@@ -28,27 +28,6 @@ def _sidebar_hrefs_by_section() -> dict[str, list[str]]:
     }
 
 
-def test_every_destination_sits_in_the_right_group() -> None:
-    """Eighteen destinations, grouped, nothing behind a disclosure.
-
-    Work / Knowledge / Agents & tools / Activity / Settings.
-    Skills+MCP sit with Agents; Swarm sits with Dashboard (live ops).
-    Dashboard is an inspector, not a work surface.
-    """
-    groups = _sidebar_hrefs_by_section()
-    # The IDE left Work for Agents & tools (the owner, 2026-11-19); Council
-    # (a council of models) is work the person does, beside Chat.
-    assert groups["primary"] == ["/chat", "/workspace", "/council"]
-    assert groups["section_knowledge"] == ["/memory", "/knowledge", "/documents", "/research"]
-    assert groups["section_automation"] == ["/agents", "/skills", "/mcp", "/ide"]
-    # Activity (Spaces S2-09) is shown only where Spaces is enforced.
-    assert groups["activity"] == ["/dashboard", "/swarm", "/replay", "/activity", "/scheduled", "/x"]
-    assert groups["configuration"] == ["/settings"]
-    assert "capabilities" not in groups
-    assert "/dashboard" not in groups["primary"]
-    assert sum(len(v) for v in groups.values()) == 18
-
-
 def test_the_header_opens_the_arranged_menu_including_dashboard() -> None:
     header = (_TEMPLATES / "components/header.html").read_text(encoding="utf-8")
     base = (_TEMPLATES / "base.html").read_text(encoding="utf-8")

@@ -53,16 +53,17 @@ def test_the_native_memory_backup_finishes_while_the_source_is_written(tmp_path)
     from kazma_core.memory.backup import backup_one
 
     src, stop, th = _busy_source(tmp_path)
+    # The writer writes until the test stops it, so a copy that ends is one
+    # that did not wait for it (a bound on its time failed twice on a loaded
+    # runner with the copy right, 2026-11-12).
+    ended = threading.Event()
+    copy = threading.Thread(target=lambda: backup_one(src, tmp_path / "copy.db") and ended.set(), daemon=True)
+    copy.start()
     try:
-        started = time.monotonic()
-        assert backup_one(src, tmp_path / "copy.db")
-        took = time.monotonic() - started
+        assert ended.wait(60) and th.is_alive(), "the copy waited for the writer"
     finally:
         stop.set()
-        th.join(5)
-    # Below the 2 s the batched control waits for its writer; 1.0 s failed on
-    # a loaded CI runner at 1.42 s (2026-11-12) with the copy right.
-    assert took < 1.9, took
+        th.join(60)
     assert sqlite3.connect(str(tmp_path / "copy.db")).execute("SELECT COUNT(*) FROM t").fetchone()[0] >= 2000
 
 

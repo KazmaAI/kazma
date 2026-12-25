@@ -17,7 +17,7 @@ _UI = _ROOT / "kazma-ui" / "kazma_ui"
 _MISC = _UI / "routes_direct" / "misc.py"
 _STREAMING = _UI / "sse_chat" / "_streaming.py"
 _INIT = _UI / "sse_chat" / "__init__.py"
-from tests._js_source import js_function_body
+from tests._js_source import js_function_body, js_has_function
 
 _CHAT_JS = _UI / "static" / "js" / "chat.js"
 _HITL_JS = _UI / "static" / "js" / "hitl_approval.js"
@@ -126,7 +126,7 @@ def test_approve_registers_resume_before_unpause() -> None:
 
 def test_approve_json_clears_hitl_wait_so_reattach_can_run() -> None:
     chat = _src(_CHAT_JS)
-    approve = chat.split("function submitApproval(action, scope, effectAnswer)", 1)[1].split(
+    approve = js_function_body(chat, "submitApproval").split(
         "var onceBtn", 1
     )[0]
     assert "_awaitingApproval = false" in approve
@@ -139,16 +139,14 @@ def test_approve_json_clears_hitl_wait_so_reattach_can_run() -> None:
     assert "if (!activeStream)" not in approve, (
         "the approve path must not decide for itself that a stream is alive"
     )
-    attach = chat.split("function _attachJournal(reason)", 1)[1].split(
-        "function _defaultAttachCallbacks", 1
-    )[0]
+    attach = js_function_body(chat, "_attachJournal")
     assert "last_event_id: cursor" in attach
     assert "_lastSeqSeen <= 0" not in attach
 
 
 def test_chat_and_dashboard_approve_are_json_fetch() -> None:
     chat = _src(_CHAT_JS)
-    approve = chat.split("function submitApproval(action, scope, effectAnswer)", 1)[1].split(
+    approve = js_function_body(chat, "submitApproval").split(
         "var onceBtn", 1
     )[0]
     assert "fetch(approvalUrl" in approve
@@ -183,9 +181,7 @@ def test_load_session_paints_hitl_from_parts() -> None:
     the same TurnView render as every other frame.
     """
     chat = _src(_CHAT_JS)
-    load = chat.split("function loadSession(sessionId)", 1)[1].split(
-        "function newSession", 1
-    )[0]
+    load = js_function_body(chat, "loadSession")
     assert "KazmaTurnDocument.fromMessage(msg)" in load
     assert "TVh.render(painted, hydratedDoc, _turnRenderers, { source: 'hydrate' });" in load
     assert "TVh.bind(hydratedId, painted);" in load
@@ -206,9 +202,7 @@ def test_hitl_projector_is_monotonic() -> None:
 
 def test_attach_journal_has_inflight_guard() -> None:
     chat = _src(_CHAT_JS)
-    attach = chat.split("function _attachJournal(reason)", 1)[1].split(
-        "function _defaultAttachCallbacks", 1
-    )[0]
+    attach = js_function_body(chat, "_attachJournal")
     assert "_attachInFlight" in attach
 
 
@@ -220,20 +214,14 @@ def test_new_session_resets_hitl_client_state() -> None:
     thread-scoped; this lock is the client half.
     """
     chat = _src(_CHAT_JS)
-    assert "function _resetSessionTurnState()" in chat
-    reset = chat.split("function _resetSessionTurnState()", 1)[1].split(
-        "function _clearTurnTimers", 1
-    )[0]
+    assert js_has_function(chat, "_resetSessionTurnState")
+    reset = js_function_body(chat, "_resetSessionTurnState")
     assert "_serverGenerating = false" in reset
     assert "_docs = {}" in reset
     assert "_lastInterruptedThreadId = ''" in reset or '_lastInterruptedThreadId = ""' in reset
-    new_fn = chat.split("function newSession()", 1)[1].split(
-        "async function deleteSession", 1
-    )[0]
+    new_fn = js_function_body(chat, "newSession")
     assert "_resetSessionTurnState()" in new_fn
-    load = chat.split("function loadSession(sessionId)", 1)[1].split(
-        "function bindCapacityBar", 1
-    )[0]
+    load = js_function_body(chat, "loadSession")
     assert "_resetSessionTurnState()" in load
 
 
@@ -247,7 +235,7 @@ def test_pending_hitl_is_not_stamped_inflight_on_first_paint() -> None:
     chat = _src(_CHAT_JS)
     # The decision now lives in one pure-ish function, so this invariant has
     # one place to hold: what state does a gate's card SHOW?
-    state = js_function_body(chat, "function _hitlDisplayState(part)")
+    state = js_function_body(chat, "_hitlDisplayState")
     assert "_awaitingApproval" not in state, (
         "the composer-lock flag is being read as evidence of a claim again — "
         'that is what stamped "Approved — running…" with no click'
@@ -255,9 +243,9 @@ def test_pending_hitl_is_not_stamped_inflight_on_first_paint() -> None:
     assert "_serverGenerating && !_serverPaused" not in state
     assert "statusInflight" not in state
     assert "_hitlAlreadyClaimed" not in state
-    lock = js_function_body(chat, "function _hitlShouldLock(part)")
+    lock = js_function_body(chat, "_hitlShouldLock")
     assert "_awaitingApproval" not in lock
-    build = js_function_body(chat, "function _buildHitlSlotCard(part, ctx, resolvedState)")
+    build = js_function_body(chat, "_buildHitlSlotCard")
     assert "lock: show === 'pending' && _hitlShouldLock(part)," in build
     status = _src(_INIT)
     sess = status.split("async def get_session_status", 1)[1].split(
@@ -271,7 +259,7 @@ def test_pending_hitl_is_not_stamped_inflight_on_first_paint() -> None:
 def test_hitl_claimed_match_is_interrupt_scoped() -> None:
     """Empty interrupt_id must not treat ANY claimed card as this gate."""
     chat = _src(_CHAT_JS)
-    claimed = js_function_body(chat, "function _hitlAlreadyClaimed(data)")
+    claimed = js_function_body(chat, "_hitlAlreadyClaimed")
     assert "if (!iid) return true" not in claimed
     assert "if (!iid) return false;" in claimed
     assert "querySelectorAll" not in claimed
@@ -295,7 +283,7 @@ def test_hitl_claimed_match_is_interrupt_scoped() -> None:
     )[0]
     assert "return null" in find
     assert "_findHitlCard(iid, null)" in js_function_body(
-        chat, "function hitlCardExistsFor(data)"
+        chat, "hitlCardExistsFor"
     )
     # It must NOT be used to decide whether to paint. That rescan was a
     # heuristic answer to "does a card for this gate exist?"; the slot key
@@ -304,7 +292,7 @@ def test_hitl_claimed_match_is_interrupt_scoped() -> None:
     assert "_findHitlCard(iid, content)" not in chat
     view = _src(_UI / "static" / "js" / "modules" / "turn_view.js")
     assert "'hitl:' + interruptIdOf(part, TD)" in view
-    approve = chat.split("function submitApproval(action, scope, effectAnswer)", 1)[1].split(
+    approve = js_function_body(chat, "submitApproval").split(
         "var onceBtn", 1
     )[0]
     assert "_clearStoreApproval()" in approve
@@ -312,9 +300,7 @@ def test_hitl_claimed_match_is_interrupt_scoped() -> None:
 
 def test_hitl_card_is_not_torn_down_after_approve() -> None:
     chat = _src(_CHAT_JS)
-    render = chat.split("function renderHitlCard(data, opts)", 1)[1].split(
-        "function submitApproval(action, scope, effectAnswer)", 1
-    )[0]
+    render = js_function_body(chat, "renderHitlCard")
     assert "messagesEl.querySelectorAll('.hitl-approval-card').forEach" not in render
     # The builder no longer removes ANY card on its way in — it does not
     # even look at the others. Removal is the renderer's decision, and
@@ -327,7 +313,7 @@ def test_hitl_card_is_not_torn_down_after_approve() -> None:
     # answer false for every slot and this asserted that literal; it is now
     # conditional on one key only, so the rule is asserted as the rule:
     # everything except the answer region is refused outright.
-    discard = js_function_body(chat, "discard: function(key, node, ctx)")
+    discard = js_function_body(chat, "discard")
     assert "if (key !== 'text') return false;" in discard, (
         "a render pass can take a decision off screen again"
     )
@@ -338,7 +324,7 @@ def test_hitl_card_is_not_torn_down_after_approve() -> None:
         "the answer region is dropped on something other than the document "
         "actually having no answer"
     )
-    approve = chat.split("function submitApproval(action, scope, effectAnswer)", 1)[1].split(
+    approve = js_function_body(chat, "submitApproval").split(
         "var onceBtn", 1
     )[0]
     assert "_awaitingApproval = true" in approve
@@ -377,7 +363,7 @@ def test_http_approve_once_does_not_grant() -> None:
 
 def test_approve_409_running_is_not_error() -> None:
     chat = _src(_CHAT_JS)
-    approve = chat.split("function submitApproval(action, scope, effectAnswer)", 1)[1].split(
+    approve = js_function_body(chat, "submitApproval").split(
         "var onceBtn", 1
     )[0]
     assert "res.status === 409" in approve

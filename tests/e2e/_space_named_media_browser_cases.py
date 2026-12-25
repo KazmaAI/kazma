@@ -40,6 +40,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import containing, eventually, expect, stays_absent  # noqa: E402
 
 TEAM = "team-media"
 FIRST = "The first answer is here."
@@ -135,19 +136,21 @@ def _check_the_files(tab, names: dict[str, str], urls: dict[str, str], lang: str
 
     tab.wait_for_function(PICTURE_LOADED, timeout=30000)
     img = tab.locator(".message-assistant .md-media img.md-img").last
-    assert f"space={TEAM}" in (img.get_attribute("src") or ""), img.get_attribute("src")
+    expect(img).to_have_attribute("src", containing(f"space={TEAM}"))
     # The picture opens over the chat. A separate link keeps the named address.
     opener = tab.locator(".message-assistant a.md-img-open").last
-    assert opener.get_attribute("target") == "_blank" and "noopener" in (opener.get_attribute("rel") or "")
-    assert opener.get_attribute("href") == img.get_attribute("src")
-    assert opener.get_attribute("aria-label") == t("common.view_picture", lang)
+    expect(opener).to_have_attribute("target", "_blank")
+    expect(opener).to_have_attribute("rel", containing("noopener"))
+    address = img.get_attribute("src")
+    expect(opener).to_have_attribute("href", address)
+    expect(opener).to_have_attribute("aria-label", t("common.view_picture", lang))
     # The card says each document's type and its size, once the server said it.
     for kind, kind_word in (("document", "PDF"), ("video", "MP4")):
         file_id = urls[kind].rsplit("/", 1)[1]
         detail = tab.locator(f'.message-assistant [data-chat-file="{file_id}"] [data-chat-file-detail]').last
         tab.wait_for_function("(el) => /\\d/.test(el.textContent)", arg=detail.element_handle(), timeout=20000)
-        assert detail.inner_text().startswith(kind_word), detail.inner_text()
-    assert tab.locator(".message-assistant video").count() == 0  # a video is a card (served as a download)
+        eventually(detail, lambda at: at.inner_text(), lambda said: said.startswith(kind_word))
+    stays_absent(tab.locator(".message-assistant video"))  # a video is a card (served as a download)
     tab.wait_for_function("() => !window.KazmaChat.isGenerating()")
     for how in ("escape", "close", "outside", "back"):
         opener.scroll_into_view_if_needed()
@@ -158,10 +161,11 @@ def _check_the_files(tab, names: dict[str, str], urls: dict[str, str], lang: str
             opener.click()
         dialog = tab.locator("dialog.md-picture-view")
         dialog.wait_for(timeout=5000)
-        assert dialog.locator("img").get_attribute("src") == img.get_attribute("src")
+        expect(dialog.locator("img")).to_have_attribute("src", address)
         full = dialog.get_by_role("link", name=t("chat.file_open_full", lang))
-        assert full.get_attribute("target") == "_blank" and full.get_attribute("href") == img.get_attribute("src")
-        assert f"space={TEAM}" in dialog.locator("[download]").get_attribute("href")
+        expect(full).to_have_attribute("target", "_blank")
+        expect(full).to_have_attribute("href", address)
+        expect(dialog.locator("[download]")).to_have_attribute("href", containing(f"space={TEAM}"))
         assert dialog.evaluate("d => d.scrollWidth <= d.clientWidth")
         if how == "escape":
             tab.keyboard.press("Escape")
@@ -172,17 +176,17 @@ def _check_the_files(tab, names: dict[str, str], urls: dict[str, str], lang: str
         else:
             tab.evaluate("history.back()")
         dialog.wait_for(state="detached", timeout=5000)
-        assert opener.evaluate("e => document.activeElement === e"), (how, tab.evaluate("document.activeElement.className"), tab.url)
-        after = opener.evaluate("e => e.getBoundingClientRect().y")
-        assert abs(before - after) < 2, (how, before, after)
+        expect(opener, how).to_be_focused()
+        eventually(opener, lambda at: at.evaluate("e => e.getBoundingClientRect().y"),
+                   lambda after: abs(before - after) < 2, f"{how}: the chat did not stay at {before}")
     # Every file's Download, named in the page's language, saves the file
     # under its stored name.
     for kind, name in names.items():
         label = t("chat.file_download_named", lang).replace("{name}", name)
         button = tab.get_by_role("link", name=label).last
-        assert button.get_attribute("title") == t("chat.file_download", lang)
-        href = button.get_attribute("href") or ""
-        assert "download=1" in href and f"space={TEAM}" in href, href
+        expect(button).to_have_attribute("title", t("chat.file_download", lang))
+        expect(button).to_have_attribute("href", containing("download=1"))
+        expect(button).to_have_attribute("href", containing(f"space={TEAM}"))
         with tab.expect_download(timeout=20000) as caught:
             button.click()
         download = caught.value
@@ -254,7 +258,7 @@ def test_a_shared_picture_loads_and_every_shared_file_downloads_for_a_person_in_
               document.body.appendChild(box);
             })""", urls["picture"])
             assert (400, h.base + urls["picture"]) in files_answered, files_answered
-            assert tab.evaluate("() => document.querySelector('.message-text img[alt=\"bare\"]').naturalWidth") == 0
+            expect(tab.locator('.message-text img[alt="bare"]')).to_have_js_property("naturalWidth", 0)
 
             # Control: a file of a chat this person may not read -- one no
             # chat of this space is, and one of the other space's -- is not

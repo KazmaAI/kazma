@@ -6,6 +6,7 @@ KAZMA_TEST_ALLOW_REAL_DB=1 set):
     python scripts/postgres_suite.py                     # the Postgres job
     python scripts/postgres_suite.py --marker pgvector   # the pgvector job
     python scripts/postgres_suite.py --list              # the files it would run
+    python scripts/postgres_suite.py --update-inventory  # the split files' tests, after a change of them
 
 Two jobs, one marker each:
 
@@ -36,6 +37,11 @@ throwaway Postgres first (docker run --rm -p 127.0.0.1:55432:5432 postgres:18;
 ``pgvector/pgvector:pg18`` for the pgvector marker) and see it pass. A
 SQLite-shaped assertion that cannot hold on Postgres is not a Postgres
 failure, and a job that is red on day one gets ignored.
+
+CI's plan step imports this file before anything is installed: at module
+level, and in what ``scripts/prepush.py`` calls, only the standard library
+(``tests/test_bare_interpreter_steps.py``). What needs pytest is the plugin
+``scripts/postgres_suite_part.py``.
 """
 
 from __future__ import annotations
@@ -54,8 +60,6 @@ import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
-
-import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = "postgres"
@@ -111,6 +115,11 @@ SET_MUST_RUN: dict[str, tuple[str, ...]] = {
 #: 53 of the armed run's 72 (2026-12-21); a file belongs here only when its
 #: tests hold no server-wide state.
 SPLIT: dict[str, int] = {"tests/test_document_failure_matrix.py": 3}
+#: Every test a split file must run, by node id, committed. The parts are
+#: compared with it: they agree with each other about a test that none of
+#: them collects any more (its marker gone, its parameters fewer).
+INVENTORY = ROOT / "scripts" / "postgres_suite_inventory.json"
+_UPDATE = "python scripts/postgres_suite.py --update-inventory"
 #: One test of a split file: a matrix cell reached the suite's 300 s on
 #: 2026-12-21 with nothing wrong, and here it shares the runner.
 SPLIT_TIMEOUT = 900
@@ -126,7 +135,12 @@ AFTER_SPLIT: tuple[str, ...] = (
     "tests/test_pg_second_lock_faults.py",
     "tests/test_pg_space_pool.py",
 )
-_PART_ENV = "KAZMA_PG_SUITE_PART"
+#: What tells a process which part it is (read by ``postgres_suite_part``).
+PART_ENV = "KAZMA_PG_SUITE_PART"
+#: For processes that run beside each other on one checkout. pytest makes its
+#: cache folder under a passing name and renames it: another process listing
+#: the folder at that moment ended with an internal error (2026-12-23).
+NO_SHARED_CACHE = ("-p", "no:cacheprovider")
 
 # Rounded seconds from the armed run of #314, job 157747507321.
 # The fifteen longest cells dominate the wall time. Distribute the rest
@@ -138,8 +152,6 @@ CELL_SECONDS = {
     "restore_empty-looks": 154, "restore_replace-data": 217, "restore-data": 191,
     "restore_replace-looks": 174, "restore_empty-streams": 166, "restore-looks": 149,
 }
-_executed: list[str] = []
-_seconds: dict[str, float] = {}
 
 
 def partition(names: list[str], count: int, weights: dict[str, int]) -> list[list[str]]:
@@ -152,51 +164,58 @@ def partition(names: list[str], count: int, weights: dict[str, int]) -> list[lis
     return parts
 
 
-def pytest_runtest_logreport(report: Any) -> None:
-    if report.when == "call" and not report.skipped and not hasattr(report, "wasxfail"):
-        _executed.append(report.nodeid)
-        _seconds[report.nodeid] = round(report.duration, 2)
+def load_inventory() -> dict[str, list[str]]:
+    return json.loads(INVENTORY.read_text(encoding="utf-8"))
 
 
-def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
-    told = os.environ.get(_PART_ENV)
-    if told and (path := Path(json.loads(told)["record"])).is_file():
-        record = json.loads(path.read_text(encoding="utf-8"))
-        record.update(executed=_executed, seconds=_seconds)
-        path.write_text(json.dumps(record), encoding="utf-8")
+def collected(name: str, marker: str = MARKER) -> list[str]:
+    """The tests of *name* that carry *marker*, as pytest collects them now
+    (no database needed)."""
+    # One more -q than wt_pytest's: one node id a line (pyproject's addopts say -v).
+    done = subprocess.run([sys.executable, "-P", str(ROOT / "scripts" / "wt_pytest.py"), "--collect-only", "-q", "-m",
+                           marker, name], cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=300)
+    found = [line for line in done.stdout.splitlines() if line.startswith(f"{name}::")]
+    if done.returncode or not found:
+        raise RuntimeError(f"{name} could not be collected (exit {done.returncode}):\n{done.stdout}{done.stderr}")
+    return sorted(found)
 
 
-@pytest.hookimpl(trylast=True)  # after ``-m`` has chosen
-def pytest_collection_modifyitems(config: Any, items: list) -> None:
-    """In a split file's process (``-p postgres_suite``): keep this part's
-    tests, dealt in turn, and record what was dealt for :func:`split_problems`."""
-    told = os.environ.get(_PART_ENV)
-    if not told:
-        return
-    part = json.loads(told)
-    names = [item.nodeid for item in items]
-    weights = {n: CELL_SECONDS.get(n.rpartition("[")[2].removesuffix("]"), 12) for n in names}
-    selected = set(partition(names, part["of"], weights)[part["index"]])
-    mine = [item for item in items if item.nodeid in selected]
-    Path(part["record"]).write_text(json.dumps({"all": names, "mine": [item.nodeid for item in mine]}), encoding="utf-8")
-    config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in selected])
-    items[:] = mine
+def update_inventory() -> int:
+    INVENTORY.write_text(json.dumps({name: collected(name) for name in sorted(SPLIT)}, indent=1) + "\n",
+                         encoding="utf-8", newline="\n")
+    print(f"[postgres-suite] {INVENTORY.relative_to(ROOT).as_posix()} written: read its diff before committing it")
+    return 0
 
 
-def split_problems(name: str, records: list[dict | None]) -> list[str]:
-    """Why the parts of a split file are not the whole file, each test once."""
+def inventory_problems(name: str, tests: list[str], expected: list[str] | None) -> list[str]:
+    """How the *tests* a split file collected differ from its committed inventory."""
+    if not expected:
+        return [f"{name}: no inventory of its tests is committed: run {_UPDATE}"]
+    gone, new = sorted(set(expected) - set(tests)), sorted(set(tests) - set(expected))
+    problems = [f"{name}: {len(gone)} test(s) of its inventory were not collected (unmarked? renamed? fewer "
+                f"parameters?): {', '.join(gone)}"] if gone else []
+    if new:
+        problems.append(f"{name}: {len(new)} test(s) are not in its inventory: {', '.join(new)}")
+    return [f"{line}. If that is meant, run {_UPDATE} and commit the file" for line in problems]
+
+
+def split_problems(name: str, records: list[dict | None], expected: list[str] | None) -> list[str]:
+    """Why the parts of a split file are not the whole file, each test once:
+    against each other, and against the tests *expected* of it."""
     if any(record is None for record in records):
         return [f"{name}: a part collected nothing, so its tests cannot be said to have run"]
     whole = records[0]["all"]
     if not whole or any(record["all"] != whole for record in records):
         return [f"{name}: the parts did not collect the same tests"]
+    problems = inventory_problems(name, whole, expected)
     if len(set(whole)) != len(whole) or any(
         not r["mine"] or sorted(r.get("executed", [])) != sorted(r["mine"]) for r in records
     ):
-        return [f"{name}: missing, skipped or duplicate execution in a part"]
+        return [*problems, f"{name}: missing, skipped or duplicate execution in a part"]
     if sorted(test for record in records for test in record["mine"]) != sorted(whole):
-        return [f"{name}: the parts do not hold every test exactly once"]
-    return []
+        return [*problems, f"{name}: the parts do not hold every test exactly once"]
+    return problems
 
 
 @contextlib.contextmanager
@@ -227,11 +246,11 @@ def _run_part(name: str, index: int, of: int, marker: str, tmp: Path) -> tuple[i
     record, log = tmp / f"{stem}.json", tmp / f"{stem}.log"
     with _own_database() as database, log.open("wb") as out:
         env = {**os.environ, **database,
-               _PART_ENV: json.dumps({"index": index, "of": of, "record": str(record)}),
+               PART_ENV: json.dumps({"index": index, "of": of, "record": str(record)}),
                "PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT / "scripts"), os.environ.get("PYTHONPATH")]))}
         code = subprocess.call(
             [sys.executable, "-P", "-m", "pytest", "-q", f"--timeout={SPLIT_TIMEOUT}", "-m", marker, "-rs",
-             "--durations=5", "-p", "postgres_suite", name],
+             "--durations=5", *NO_SHARED_CACHE, "-p", "postgres_suite_part", name],
             cwd=str(ROOT), env=env, stdout=out, stderr=subprocess.STDOUT)
     print(f"[postgres-suite] {name}, part {index + 1} of {of}: exit {code}\n"
           + log.read_text(encoding="utf-8", errors="replace"), flush=True)
@@ -246,8 +265,9 @@ def run_split(names: dict[str, int], marker: str, tmp: Path) -> tuple[int, list[
     for (name, index, _), (_, record) in zip(jobs, done, strict=True):
         if record:
             print(f"[postgres-suite] {name} part {index + 1} call seconds: {json.dumps(record.get('seconds', {}))}")
-    problems = [line for name in names
-                for line in split_problems(name, [r for (n, _, _), (_, r) in zip(jobs, done, strict=True) if n == name])]
+    inventory = load_inventory()
+    problems = [line for name in names for line in split_problems(
+        name, [r for (n, _, _), (_, r) in zip(jobs, done, strict=True) if n == name], inventory.get(name))]
     return next((code for code, _ in done if code), 0), problems
 
 
@@ -335,30 +355,61 @@ def named_problems(junit_xml: str, named: tuple[str, ...]) -> list[str]:
     return problems
 
 
+def armed() -> bool:
+    return os.environ.get("KAZMA_TEST_SECOND_LOCK", "").strip().lower() == "armed"
+
+
+def _armed_server() -> str:
+    """The throwaway server an armed run is for, or "" when none is named."""
+    return os.environ.get("KAZMA_DATABASE_URL", "") if os.environ.get("KAZMA_TEST_ALLOW_REAL_DB") == "1" else ""
+
+
 def prepare_armed_workers() -> bool:
-    """Create the cluster-wide role once before concurrent database setup."""
-    if os.environ.get("KAZMA_TEST_SECOND_LOCK", "").strip().lower() != "armed":
+    """Create the cluster-wide role once before concurrent database setup.
+    A worker checks it was done (:func:`armed_role_problem`)."""
+    if not armed():
         return True
-    url = os.environ.get("KAZMA_DATABASE_URL")
-    if not url or os.environ.get("KAZMA_TEST_ALLOW_REAL_DB") != "1":
+    if not (url := _armed_server()):
         return False
     from kazma_core.db import row_security
 
     return row_security.apply(url, tables=[], vector_table="", mark=False).complete
 
 
+def armed_role_problem() -> str:
+    """Why this process may not start its part of an armed run, or "".
+
+    Each part arms its own database, and arming makes the space role when it
+    is missing: a role is the whole server's, so parts that find none make
+    it beside each other. Read from the server, not from who ran first."""
+    if not armed():
+        return ""
+    if not (url := _armed_server()):
+        return "the armed run names no throwaway server (KAZMA_DATABASE_URL and KAZMA_TEST_ALLOW_REAL_DB=1)"
+    from kazma_core.db import row_security
+
+    with row_security._owner_connect(url) as conn, conn.cursor() as cur:
+        wrong = [f"{f.subject}: {f.problem}" for f in row_security._role_findings(cur) if f.blocking]
+    return ("the server's space role was not prepared before the parts started (prepare_armed_workers): "
+            + "; ".join(wrong)) if wrong else ""
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--lane", choices=("stores", "documents"), help="CI server assignment, default runs both")
     parser.add_argument("--list", action="store_true", help="print the marked files and exit")
+    parser.add_argument("--update-inventory", action="store_true",
+                        help="write the split files' tests to postgres_suite_inventory.json and exit")
     parser.add_argument("--marker", choices=MARKERS, default=MARKER,
                         help="which job: postgres (a plain Postgres) or pgvector")
     parser.add_argument("--set", choices=sorted(SETS), default="",
                         help="run these whole files instead of a marker's (SETS)")
     args, passthrough = parser.parse_known_args(argv)
-    if args.lane and (args.marker != MARKER or args.set or args.list or passthrough
+    if args.lane and (args.marker != MARKER or args.set or args.list or args.update_inventory or passthrough
                       or os.environ.get("PYTEST_ADDOPTS", "").strip()):
         parser.error("an isolated lane must run its complete Postgres selection")
+    if args.update_inventory:
+        return update_inventory()
     if args.set:
         return _run_set(args.set, passthrough)
     files = marked_files(marker=args.marker)
@@ -386,7 +437,8 @@ def main(argv: list[str] | None = None) -> int:
             return code or int(bool(problems))
         after = [n for n in AFTER_SPLIT if n in names] if split else []
         cmd = [sys.executable, "-P", "-m", "pytest", "-q", "--timeout=300", "-m", args.marker, "-rs",
-               f"--junitxml={report}", *passthrough, *sorted(names - set(split) - set(after))]
+               f"--junitxml={report}", *(NO_SHARED_CACHE if split else ()), *passthrough,
+               *sorted(names - set(split) - set(after))]
         print(f"[postgres-suite] {len(files)} files carry the {args.marker} marker", flush=True)
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as beside:
             parts = beside.submit(run_split, split, args.marker, Path(tmp)) if args.lane != "stores" else None

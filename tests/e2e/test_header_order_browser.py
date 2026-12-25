@@ -12,6 +12,7 @@ pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._shell_navigation import open_settings  # noqa: E402
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect, stays_absent  # noqa: E402
 from tests.e2e.test_two_tabs_two_spaces import _soft_nav, _two_spaces  # noqa: E402
 
 _COMMON = ("#space-switcher", ".user-menu-btn", ".header-search", ".header-new-chat", "#notifications-bell")
@@ -32,29 +33,27 @@ def _check_action(pg, selector):
     """Detect a misplaced, inaccessible or duplicated action, including a hidden copy."""
     control = pg.locator(selector)
     control.wait_for(state="visible")
-    assert _one(pg, selector), selector
+    eventually(pg, lambda pg: _one(pg, selector), why=f"{selector} is not one action in reach")
     control.evaluate("""el => {
         const copy = el.cloneNode(false);
         copy.hidden = true;
         copy.dataset.plant = 'duplicate';
         el.after(copy);
     }""")
-    assert not _one(pg, selector)
+    eventually(pg, lambda pg: not _one(pg, selector), why=f"the planted fault of {selector} is not seen")
     pg.locator('[data-plant="duplicate"]').evaluate("el => el.remove()")
     control.evaluate("el => el.disabled = true")
-    assert not _one(pg, selector)
+    eventually(pg, lambda pg: not _one(pg, selector), why=f"the planted fault of {selector} is not seen")
     control.evaluate("el => el.disabled = false")
 
 
 def _menu(pg, trigger, selector):
-    from playwright.sync_api import expect
-
     opener = pg.locator(trigger)
     opener.focus()
     pg.keyboard.press("Enter")
     menu = pg.locator(selector)
     menu.wait_for(state="visible")
-    assert menu.get_attribute("role") == "menu"
+    expect(menu).to_have_attribute("role", "menu")
     # A menu opened from the sidebar lines up with its control, edge to edge,
     # and stays inside the column (it was a fixed 304 px past the edge).
     fit = menu.evaluate("""(m, opener) => {
@@ -85,8 +84,6 @@ def _settle(pg):
 
 
 def _check_page(pg, phone, lang, chat):
-    from playwright.sync_api import expect
-
     controls = [".hamburger-btn" if phone else ".header-collapse"]
     if chat:
         controls.append("#chat-details-trigger")
@@ -100,8 +97,8 @@ def _check_page(pg, phone, lang, chat):
     }""", controls)
     for selector in controls:
         _check_action(pg, selector)
-    xs = [pg.locator(sel).bounding_box()["x"] for sel in controls]
-    assert xs == sorted(xs, reverse=lang == "ar")
+    eventually(pg, lambda pg: [pg.locator(sel).bounding_box()["x"] for sel in controls],
+               lambda xs: xs == sorted(xs, reverse=lang == "ar"), f"{controls} are not in order")
     pg.locator(controls[0]).focus()
     for sel in controls[1:]:
         pg.keyboard.press("Tab")
@@ -111,11 +108,11 @@ def _check_page(pg, phone, lang, chat):
         return (document.dir === 'rtl' ? box.left - edge.left : edge.right - box.right)
             <= (innerWidth <= 820 ? 8 : 32);
     }""")
-    assert pg.locator("#install-default-model, .sidebar-model-dropdown").count() == 0
+    stays_absent(pg.locator("#install-default-model, .sidebar-model-dropdown"))
     expect(pg.locator("#model-picker-btn")).to_have_count(int(chat))
     if chat:
         _check_action(pg, "#model-picker-btn")
-        assert pg.locator("#chat-input-area #model-picker-btn").count() == 1
+        expect(pg.locator("#chat-input-area #model-picker-btn")).to_have_count(1)
         pg.locator("#chat-details-trigger").click()
         pg.locator("#chat-details").wait_for()
         pg.keyboard.press("Escape")
@@ -134,7 +131,7 @@ def _check_page(pg, phone, lang, chat):
         _settle(pg)
     for sel in _COMMON[:2]:
         _check_action(pg, sel)
-        assert pg.locator(".sidebar " + sel).count() == 1
+        expect(pg.locator(".sidebar " + sel)).to_have_count(1)
     _menu(pg, "#space-switcher", "#space-menu")
     _menu(pg, ".user-menu-btn", "#account-menu")
     pg.locator(".user-menu-btn").click()
@@ -212,6 +209,7 @@ def test_first_paint_has_final_owners(lang, width):
             pg = context.new_page()
             for route in ("/chat", "/settings", "/memory"):
                 assert pg.goto(h.base + route).ok
+                pg.wait_for_load_state("load")  # no script runs here: the page as served
                 assert pg.evaluate(_FIRST_PAINT, route == "/chat"), route
                 pg.evaluate("""() => {
                     const old = document.createElement('aside');

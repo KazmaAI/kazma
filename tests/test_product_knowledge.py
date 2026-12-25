@@ -163,7 +163,8 @@ def test_arabic_product_name_in_shipped_text():
             "kazma-core/kazma_core/observability/alert_catalog.py", "docs/docs/guide/faq.md"} <= paths
     bad = {path: hits for path in sorted(paths)
            if (hits := _wrong_names(path, (root / path).read_text(encoding="utf-8")))}
-    assert not bad, bad
+    assert not bad, (
+        f"Kazma is كاظمه in Arabic text, never another spelling, and feminine. Correct these (file: lines): {bad}")
 
 
 def test_control_an_old_name_even_beside_a_place_name_is_caught():

@@ -27,6 +27,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Step,
     unified_turn_server,
 )
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -297,11 +298,9 @@ def test_two_step_narration_stays_in_the_panel(harness: Harness, lang: str) -> N
             assert first in again["panel"] and second in again["panel"], again
             assert final not in again["panel"], again
             assert again["collapsed"] is False, again
-            thought = page.locator(
-                ".message-assistant .turn-flow-think-title"
-            ).first.text_content() or ""
-            expect = "Thought for" if lang == "en" else "فكّر لمدة"
-            assert expect in thought, thought
+            thought = page.locator(".message-assistant .turn-flow-think-title" ).first
+            timed = "Thought for" if lang == "en" else "فكّر لمدة"
+            expect(thought).to_contain_text(timed)
         finally:
             browser.close()
 

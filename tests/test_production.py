@@ -22,19 +22,20 @@ from kazma_gateway.gateway import (
     RateLimiter,
 )
 
+from tests._moved_time import in_moved_time, now
+
 
 class TestRateLimiter:
     """Tests for the token-bucket RateLimiter."""
 
-    @pytest.mark.asyncio
+    @in_moved_time
     async def test_acquire_immediate(self) -> None:
         """Test 2: First N calls (up to max_per_second) return immediately."""
         rl = RateLimiter(max_per_second=10)
-        start = time.monotonic()
+        start = now()
         for _ in range(10):
             await rl.acquire()
-        elapsed = time.monotonic() - start
-        assert elapsed < 0.5  # Should be near-instant
+        assert now() == pytest.approx(start, abs=1e-9), "a call inside the rate slept"
 
     @pytest.mark.asyncio
     async def test_backpressure(self) -> None:

@@ -23,7 +23,9 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
+from tests.e2e._shell_navigation import new_chat  # noqa: E402
 from tests.e2e._unified_turn_harness import Script, Step, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect, stays_absent  # noqa: E402
 
 TEAM = "team-s205"
 MEMBER = "omar-s205"
@@ -92,14 +94,13 @@ def test_the_card_is_answered_only_by_the_person_it_asks(lang):
             # The loopback browser's first page mints the owner's sign-in.
             owner.goto(f"{h.base}/chat?space={TEAM}", wait_until="domcontentloaded")
             _open_chat_by_sidebar(owner, h.base)
-            owner.evaluate("() => window.KazmaChat.newSession()")
-            owner.wait_for_timeout(600)
+            new_chat(owner)
             owner.fill("#chat-input", f"write the note ({lang})")
             owner.evaluate("() => window.KazmaChat.sendMessage()")
             owner.wait_for_function(
                 "() => !!document.querySelector('.hitl-approval-card button:not([disabled]):not([hidden])')",
                 timeout=120000)
-            assert owner.locator(".hitl-approval-card[data-hitl-waiting]").count() == 0
+            stays_absent(owner.locator(".hitl-approval-card[data-hitl-waiting]"))
             # The open chat is kept per account and space (kazmaSpace.storageKey).
             session_id = owner.evaluate(
                 "() => localStorage.getItem(window.kazmaSpace.storageKey('kazma.chatSessionId'))")
@@ -116,10 +117,10 @@ def test_the_card_is_answered_only_by_the_person_it_asks(lang):
             omar.wait_for_function(
                 "() => !!document.querySelector('.hitl-approval-card[data-hitl-waiting]')", timeout=60000)
             card = omar.locator(".hitl-approval-card[data-hitl-waiting]").first
-            assert card.locator("button:visible").count() == 0
-            waiting = card.locator(".hitl-waiting-for").inner_text().strip()
+            stays_absent(card.locator("button:visible"))
+            waiting = card.locator(".hitl-waiting-for")
             prefix = _label("chat.hitl_waiting_for", lang, names="").strip()
-            assert prefix.split()[0] in waiting, (waiting, prefix)
+            expect(waiting).to_contain_text(prefix.split()[0], use_inner_text=True)
 
             # His answer, sent anyway, is refused; the card stays pending.
             # The owner's list holds the card; Omar's does not.
@@ -132,7 +133,7 @@ def test_the_card_is_answered_only_by_the_person_it_asks(lang):
                 "(space) => fetch('/api/pending-approvals', {headers: {'X-Kazma-Space': space}})"
                 ".then(r => r.json()).then(b => b.pending || [])", TEAM)
             assert omars == [], omars
-            gate = card.get_attribute("data-interrupt-id")
+            gate = eventually(card, lambda at: at.get_attribute("data-interrupt-id"))
             status = omar.evaluate(
                 "(a) => fetch('/api/approve/' + encodeURIComponent(a.thread), {method: 'POST',"
                 " headers: {'Content-Type': 'application/json', 'X-Kazma-Space': a.space},"
@@ -140,7 +141,7 @@ def test_the_card_is_answered_only_by_the_person_it_asks(lang):
                 ".then(r => r.json().then(b => [r.status, b.code || '']))",
                 {"thread": thread_id, "space": TEAM, "gate": gate})
             assert status == [403, "not_yours"], status
-            assert owner.locator(".hitl-approval-card button:not([disabled]):not([hidden])").count() > 0
+            expect(owner.locator(".hitl-approval-card button:not([disabled]):not([hidden])").first).to_be_attached()
 
             # The owner answers it and the turn finishes.
             owner.locator(".hitl-approval-card .hitl-approve").first.click()

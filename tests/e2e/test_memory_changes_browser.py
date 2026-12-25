@@ -27,6 +27,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Script,
     unified_turn_server,
 )
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -96,11 +97,15 @@ def _decide_on_the_page(harness: Harness, lang: str) -> dict:
                                  timeout=30000)
             update = pg.locator("#v2-changes-list .v2-change[data-kind='update']")
             pending = pg.locator("#v2-changes-list .v2-change[data-kind='pending']")
-            shown = {"update": update.inner_text(), "pending": pending.inner_text(),
-                     "values_marked": pg.evaluate(
-                         "() => [...document.querySelectorAll('#v2-changes-list bdi[translate=\"no\"]')]"
-                         ".map((b) => b.textContent)"),
-                     "confirm_label": pending.locator("[data-decision='confirm']").inner_text()}
+            en = lang == "en"
+            expect(update).to_contain_text(
+                "Changed from what you said" if en else "تغيّرت بناءً على كلامك", use_inner_text=True)
+            expect(pending).to_contain_text("Is this a change?" if en else "هل هذا تغيير؟", use_inner_text=True)
+            expect(pending.locator("[data-decision='confirm']")).to_have_text(
+                "Yes, change it" if en else "نعم، غيّرها", use_inner_text=True)
+            shown = {"values_marked": pg.evaluate(
+                "() => [...document.querySelectorAll('#v2-changes-list bdi[translate=\"no\"]')]"
+                ".map((b) => b.textContent)")}
             update.locator("[data-decision='undo']").click()
             pg.wait_for_function(
                 "() => !document.querySelector(\"#v2-changes-list .v2-change[data-kind='update']\")", timeout=15000)
@@ -112,8 +117,9 @@ def _decide_on_the_page(harness: Harness, lang: str) -> dict:
                 " && !!document.querySelector(\"#v2-changes-list .v2-change[data-kind='update']\")",
                 timeout=15000)
             after_confirm = _current("works_at")
-            return {**shown, "after_undo": after_undo, "after_confirm": after_confirm,
-                    "last": pg.locator("#v2-changes-list").inner_text(), "errors": errors}
+            for value in ("Initech", "Acme"):
+                expect(pg.locator("#v2-changes-list")).to_contain_text(value, use_inner_text=True)
+            return {**shown, "after_undo": after_undo, "after_confirm": after_confirm, "errors": errors}
         finally:
             context.close()
             browser.close()
@@ -159,13 +165,21 @@ def _answer_a_first_reading(harness: Harness, lang: str, decision: str) -> dict:
             pg.wait_for_function("() => document.querySelectorAll('#v2-changes-list .v2-change').length === 1",
                                  timeout=30000)
             card = pg.locator("#v2-changes-list .v2-change[data-kind='reading']")
-            shown = {"card": card.inner_text(),
-                     "yes": card.locator("[data-decision='confirm']").inner_text(),
-                     "no": card.locator("[data-decision='dismiss']").inner_text()}
+            # The fact's name is in the page's words.
+            said, yes, no = {
+                "en": (("Kazma's reading of your message", "Kazma read: Rotterdam", "Home"), "This is right", "Not me"),
+                "ar": (("قراءة كاظمه لرسالتك", "Rotterdam", "مكان السكن"), "هذا صحيح", "ليس عني"),
+            }[lang]
+            for words in said:
+                expect(card).to_contain_text(words, use_inner_text=True)
+            if lang == "ar":
+                expect(card).not_to_contain_text("lives in", use_inner_text=True)
+            expect(card.locator("[data-decision='confirm']")).to_have_text(yes, use_inner_text=True)
+            expect(card.locator("[data-decision='dismiss']")).to_have_text(no, use_inner_text=True)
             card.locator(f"[data-decision='{decision}']").click()
             pg.wait_for_function(
                 "() => !document.querySelector(\"#v2-changes-list .v2-change[data-kind='reading']\")", timeout=15000)
-            return {**shown, "after": _current("lives_in"), "errors": errors}
+            return {"after": _current("lives_in"), "errors": errors}
         finally:
             context.close()
             browser.close()
@@ -181,14 +195,6 @@ def test_the_user_answers_kazmas_reading(harness: Harness, lang: str, decision: 
     out = _answer_a_first_reading(harness, lang, decision)
     assert out["errors"] == []
     assert out["after"] == after
-    if lang == "en":
-        assert "Kazma's reading of your message" in out["card"] and "Kazma read: Rotterdam" in out["card"]
-        assert "Home" in out["card"]  # the fact's name in the page's words
-        assert (out["yes"], out["no"]) == ("This is right", "Not me")
-    else:
-        assert "قراءة كاظمه لرسالتك" in out["card"] and "Rotterdam" in out["card"]
-        assert "مكان السكن" in out["card"] and "lives in" not in out["card"]
-        assert (out["yes"], out["no"]) == ("هذا صحيح", "ليس عني")
 
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
@@ -202,15 +208,6 @@ def test_the_user_undoes_an_update_and_confirms_a_correction(harness: Harness, l
     assert {"Paris", "Rotterdam", "Acme", "Initech"} <= set(out["values_marked"])
     assert out["after_undo"] == [("Paris", "user_stated")]
     assert out["after_confirm"] == [("Initech", "user_explicit")]
-    assert "Initech" in out["last"] and "Acme" in out["last"]
-    if lang == "en":
-        assert "Changed from what you said" in out["update"]
-        assert "Is this a change?" in out["pending"]
-        assert out["confirm_label"] == "Yes, change it"
-    else:
-        assert "تغيّرت بناءً على كلامك" in out["update"]
-        assert "هل هذا تغيير؟" in out["pending"]
-        assert out["confirm_label"] == "نعم، غيّرها"
 
 
 # ── An ending (the memory framework audit's part C2, retractions) ─────────
@@ -258,17 +255,24 @@ def _end_and_undo_on_the_page(harness: Harness, lang: str) -> dict:
             pg.wait_for_function("location.pathname === '/memory'", timeout=15000)
             pending = pg.locator("#v2-changes-list .v2-change[data-kind='pending']")
             pending.wait_for(timeout=30000)
-            shown = {"pending": pending.inner_text(),
-                     "confirm_label": pending.locator("[data-decision='confirm']").inner_text()}
+            asked, yes, ended = {
+                "en": (("Paris", "Has this ended?", "no longer true"), "Yes, it ended",
+                       ("Paris", "Ended from what you said", "No longer:")),
+                "ar": (("Paris", "هل انتهت هذه؟"), "نعم، انتهت", ("Paris", "انتهت حسب كلامك", "لم تعد:")),
+            }[lang]
+            for words in asked:
+                expect(pending).to_contain_text(words, use_inner_text=True)
+            expect(pending.locator("[data-decision='confirm']")).to_have_text(yes, use_inner_text=True)
             pending.locator("[data-decision='confirm']").click()
             update = pg.locator("#v2-changes-list .v2-change[data-kind='update']")
             update.wait_for(timeout=15000)
-            shown["ended"] = update.inner_text()
+            for words in ended:
+                expect(update).to_contain_text(words, use_inner_text=True)
             after_end = _current("lives_in")
             update.locator("[data-decision='undo']").click()
             pg.wait_for_function(
                 "() => !document.querySelector(\"#v2-changes-list .v2-change[data-kind='update']\")", timeout=15000)
-            return {**shown, "after_end": after_end, "after_undo": _current("lives_in"), "errors": errors}
+            return {"after_end": after_end, "after_undo": _current("lives_in"), "errors": errors}
         finally:
             context.close()
             browser.close()
@@ -282,15 +286,6 @@ def test_the_user_confirms_an_ending_and_undoes_it(harness: Harness, lang: str) 
     assert out["errors"] == []
     assert out["after_end"] == []
     assert out["after_undo"] == [("Paris", "user_stated")]
-    assert "Paris" in out["pending"] and "Paris" in out["ended"]
-    if lang == "en":
-        assert "Has this ended?" in out["pending"] and "no longer true" in out["pending"]
-        assert out["confirm_label"] == "Yes, it ended"
-        assert "Ended from what you said" in out["ended"] and "No longer:" in out["ended"]
-    else:
-        assert "هل انتهت هذه؟" in out["pending"]
-        assert out["confirm_label"] == "نعم، انتهت"
-        assert "انتهت حسب كلامك" in out["ended"] and "لم تعد:" in out["ended"]
 
 
 # The memory tidy-up's review, the page's other card where the person decides

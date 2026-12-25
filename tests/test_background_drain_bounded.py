@@ -24,7 +24,6 @@ behaviour, not the list.
 from __future__ import annotations
 
 import asyncio
-import time
 
 import pytest
 
@@ -34,6 +33,8 @@ from kazma_core.background import (
     drain_background,
     spawn_background,
 )
+
+from tests._moved_time import in_moved_time, now
 
 
 @pytest.fixture(autouse=True)
@@ -47,6 +48,7 @@ def _clean_registry():
     _never_completes.intersection_update(before_nc)
 
 
+@in_moved_time
 async def test_a_never_ending_loop_does_not_burn_the_drain_timeout() -> None:
     """The whole defect, in one assertion.
 
@@ -60,9 +62,9 @@ async def test_a_never_ending_loop_does_not_burn_the_drain_timeout() -> None:
 
     spawn_background(_forever(), name="test-forever", never_completes=True)
 
-    started = time.monotonic()
+    started = now()
     await drain_background(timeout=5.0)
-    elapsed = time.monotonic() - started
+    elapsed = now() - started
 
     assert elapsed < 1.0, (
         f"drain took {elapsed:.2f}s — it is waiting on a loop that can never "

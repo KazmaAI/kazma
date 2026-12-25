@@ -199,8 +199,11 @@ def revoke_public_execute(url: str) -> str:
         import psycopg
     except ImportError:
         return "no Postgres driver"
+    from kazma_core.db.pg_schema import take_schema_lock
+
     try:
-        with psycopg.connect(url, connect_timeout=10, autocommit=True) as conn:
+        with psycopg.connect(url, connect_timeout=10) as conn:
+            take_schema_lock(conn, wait_ms=60_000)  # a start on the copy makes the same functions
             conn.execute(revoke_public_execute_sql())
     except psycopg.Error as exc:
         logger.warning("[pg_backup] PUBLIC may still run Kazma's functions after the copy: %s",

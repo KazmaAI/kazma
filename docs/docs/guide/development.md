@@ -115,13 +115,16 @@ From AGENTS.md:
 # JS syntax check
 node --check "kazma-ui/kazma_ui/static/js/chat.js"
 
+# While editing: the near tests, the short gates and Ruff. Clears no push.
+python scripts/prepush.py --quick
 # Stage new files and commit first. Preview the selected checks if useful.
 python scripts/prepush.py --list
-# Check the changelog, test assignments, local tests and Ruff.
+# Check the changelog, test assignments, every rule check, the near tests,
+# Ruff, Bandit and the README. One run at a time on a machine.
 # Read .pytest-tmp/prepush/report.json for the complete plan and results.
 # Rerun failed or interrupted parts at their original scope before handoff.
 python scripts/prepush.py
-# Before pushing, verify the result still matches this clean commit and base.
+# The pre-push hook asks this for the commit you push. Ask it yourself any time:
 python scripts/prepush.py --verify-report
 # Reproduce the PR unit plan on Docker Desktop when needed.
 python scripts/prepush.py --only linux
@@ -129,7 +132,13 @@ python scripts/prepush.py --only linux
 # Run tests — prefer the crash-tolerant chunked runner (the full suite;
 # one chunk per CPU, at most 8; each chunk runs as consecutive pytest
 # processes of at most 60 files, --files-per-process, so none grows too big)
+# "NOT CLEAN" (green or red) names each process that died, its test and what
+# ran again; test-recoveries.json (beside --durations-json) says the same. A
+# test's one retry clears no process that ended in the test's teardown.
 python scripts/fast_test.py
+# Only some of it: FILE names one test file or one pytest id a line, mixed
+# (tests/test_a.py, tests/test_b.py::test_c, tests/test_b.py::TestD::test_e).
+python scripts/fast_test.py --files-from FILE
 python -m pytest tests/test_system_install_allowlist.py -v   # one file
 
 # Lint

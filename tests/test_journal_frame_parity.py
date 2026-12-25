@@ -16,6 +16,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from tests._js_source import js_function_body
+
 ROOT = Path(__file__).resolve().parents[1]
 STREAM_JS = ROOT / "kazma-ui" / "kazma_ui" / "static" / "js" / "streaming.js"
 STORE_JS = ROOT / "kazma-ui" / "kazma_ui" / "static" / "js" / "stores" / "agentStore.js"
@@ -26,19 +28,13 @@ STREAM_ONLY: dict[str, str] = {}
 _CASE = re.compile(r"case '([a-z_]+)':")
 
 
-def _between(src: str, start: str, end: str) -> str:
-    i = src.index(start)
-    return src[i:src.index(end, i)]
-
-
 def stream_frame_types(src: str) -> set[str]:
-    body = _between(src, "function dispatch(type, data) {", "default:")
+    body = js_function_body(src, "dispatch")
     return set(_CASE.findall(body))
 
 
 def socket_frame_types(src: str) -> set[str]:
-    body = _between(src, "handleSocketMessage(frame) {",
-                    "console.debug('[AgentStore] Unhandled telemetry event type:'")
+    body = js_function_body(src, "handleSocketMessage")
     handled = set(_CASE.findall(body))
     # The resume handshake is handled before the switch.
     handled |= set(re.findall(r"if \(type === '([a-z_]+)'\) \{", body))

@@ -56,7 +56,7 @@ def test_the_key_rule_answers_as_the_old_pattern():
 
 def test_the_key_rule_is_linear_on_a_long_name():
     hostile = "A" + "_" * 200_000 + "X"
-    start = time.perf_counter()
+    start = time.thread_time()
     env_name_is_secret(hostile)
     is_sensitive_config_key(hostile)
-    assert time.perf_counter() - start < 1.0
+    assert time.thread_time() - start < 1.0

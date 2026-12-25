@@ -30,6 +30,8 @@ from kazma_core.llm_provider import LLMConfig, LLMError, LLMProvider
 from kazma_core.provider_adapters import build_client
 from kazma_core.providers import GOOGLE_API_KEY_HEADER
 
+from tests._js_source import js_function_body
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 PLANTED = "AQ." + "rEvue" + "Kq7w" * 6
@@ -503,7 +505,7 @@ def test_the_setup_page_words_every_check_code_in_arabic(code) -> None:
 
 def test_the_own_key_page_words_a_check_code_from_the_checks_catalog() -> None:
     js = (ROOT / "kazma-ui" / "kazma_ui" / "static" / "js" / "settings_ops.js").read_text(encoding="utf-8")
-    body = js[js.index("_ownKeyWords(code) {"):js.index("async saveOwnKey(")]
+    body = js_function_body(js, "_ownKeyWords")
     assert "_t('settings.provider_check.' + code, failed)" in body
 
 

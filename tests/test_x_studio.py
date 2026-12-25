@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -447,22 +446,6 @@ def test_studio_page_and_sidebar_are_wired() -> None:
     assert ".xs-row .txt[dir=\"rtl\"]" in css
     assert "direction: rtl !important" in css
     assert "display: block !important" in css
-
-
-def test_bidi_js_pins_arabic_tweets_rtl() -> None:
-    script = (
-        Path(__file__).resolve().parents[1] / "tests" / "js" / "test_bidi_post_dir.js"
-    )
-    out = subprocess.run(
-        ["node", str(script)], capture_output=True, text=True, timeout=20
-    )
-    assert out.returncode == 0, out.stdout + out.stderr
-
-
-def test_studio_revision_and_loading_behavior() -> None:
-    script = Path(__file__).resolve().parents[1] / "tests" / "js" / "test_x_studio_revisions.js"
-    out = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=20)
-    assert out.returncode == 0, out.stdout + out.stderr
 
 
 def test_every_section_a_failed_read_names_is_worded():

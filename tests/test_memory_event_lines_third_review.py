@@ -160,9 +160,9 @@ def test_parting_a_hostile_message_stays_fast(make):
     pasted_text.told_and_pasted.cache_clear()
     event_text.stands_elsewhere("a trip to Rome", make(16000))  # what is loaded once
     pasted_text.told_and_pasted.cache_clear()
-    started = time.perf_counter()
+    started = time.thread_time()
     event_text.stands_elsewhere("a trip to Rome", make(64000), day="2019-03-03", said_on=TOLD)
-    assert time.perf_counter() - started < 1.0
+    assert time.thread_time() - started < 1.0
 
 
 def test_control_own_words_as_the_gate_loses_the_openings(mem, monkeypatch):

@@ -32,6 +32,8 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 httpx = pytest.importorskip("httpx")
 
+from tests.e2e._waits import eventually, expect, stays_absent, stays_hidden  # noqa: E402
+
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
 MODEL = "fake-model"
@@ -167,23 +169,23 @@ def test_provider_settings_in_a_browser(kazma) -> None:
             pg.locator("#hub-subtab-models").click()
             details = pg.locator("#model-details")
             pg.locator("#model-details-search").wait_for(state="visible", timeout=30000)
-            assert pg.locator("#model-prices").count() == 0
+            stays_absent(pg.locator("#model-prices"))
             pg.locator("#model-details-search").fill("mystery-model")
             row = details.locator(".model-detail-row").filter(has_text="mystery-model").first
             row.wait_for(state="visible", timeout=15000)
             price = row.locator(".model-detail-price")
-            assert "Not known" in price.inner_text()
-            assert "only token limits apply" in price.locator(".model-detail-price-note").inner_text()
+            expect(price).to_contain_text("Not known", use_inner_text=True)
+            expect(price.locator(".model-detail-price-note")).to_contain_text("only token limits apply",
+                use_inner_text=True)
             row.locator("button", has_text="Edit").click()
             edit = details.locator(".mc-edit:visible").first
             edit.locator("input.model-detail-price-input").fill("0.27")
             edit.locator("input.model-detail-price-cached").fill("0.027")
             edit.locator("input.model-detail-price-output").fill("1.1")
             pg.locator("#model-details-save").click()
-            pg.wait_for_function(
+            eventually(pg, lambda pg: pg.evaluate(
                 "fetch('/api/settings/model-details').then(r => r.json()).then(d => d.models.some("
-                "m => m.model === 'mystery-model' && m.price && m.price.source === 'owner'))",
-                timeout=15000)
+                "m => m.model === 'mystery-model' && m.price && m.price.source === 'owner'))"), timeout=15000)
             listed = httpx.get(f"{base}/api/settings/model-details", timeout=10).json()
             mine = next(m for m in listed["models"] if m["model"] == "mystery-model")
             assert mine["price"] == {"input": 0.27, "output": 1.1, "cached_input": 0.027, "source": "owner"}
@@ -210,20 +212,19 @@ def test_provider_settings_in_a_browser(kazma) -> None:
             pg.locator("#hub-subtab-models").click()
             pg.locator("#model-details-search").fill("mystery-model")
             row.wait_for(state="visible", timeout=15000)
-            assert "your price" in price.inner_text()
+            expect(price).to_contain_text("your price", use_inner_text=True)
             store_details({"pricedserver:mystery-model": {"context_window": 64000},
                            "mystery-model": {"input_per_1m": 3, "output_per_1m": 4},
                            "unseen-model": {"tools": True}})
             row.locator("button", has_text="Edit").click()
             edit = details.locator(".mc-edit:visible").first
-            assert "every provider" in edit.inner_text()
+            expect(edit).to_contain_text("every provider", use_inner_text=True)
             for cls in ("input", "cached", "output"):
                 edit.locator(f"input.model-detail-price-{cls}").fill("")
             pg.locator("#model-details-save").click()
-            pg.wait_for_function(
+            eventually(pg, lambda pg: pg.evaluate(
                 "fetch('/api/settings/model-details').then(r => r.json()).then(d => d.models.some("
-                "m => m.model === 'mystery-model' && !m.price))",
-                timeout=15000)
+                "m => m.model === 'mystery-model' && !m.price))"), timeout=15000)
             assert httpx.get(f"{base}/api/settings/model-details", timeout=10).json()["overrides"] == {
                 "pricedserver:mystery-model": {"context_window": 64000}, "unseen-model": {"tools": True}}
             price.locator(".model-detail-price-note").wait_for(state="visible", timeout=10000)
@@ -238,7 +239,7 @@ def test_provider_settings_in_a_browser(kazma) -> None:
                 pg.locator("#setup-name").fill(name)
                 pg.locator("#setup-next").click()
                 _try_model(pg, MODEL)
-                assert pg.locator("#setup-next").is_disabled()
+                expect(pg.locator("#setup-next")).to_be_disabled()
                 pg.locator("#setup-test").click()
 
             custom("fakeserver", fake_url)
@@ -246,9 +247,8 @@ def test_provider_settings_in_a_browser(kazma) -> None:
             names = {p_["name"] for p_ in httpx.get(f"{base}/api/providers", timeout=10).json()}
             assert "fakeserver" not in names, "the test saved the provider"
             pg.locator("#setup-next").click()
-            pg.wait_for_function(
-                "fetch('/api/providers').then(r => r.json()).then(l => l.some(p => p.name === 'fakeserver' && p.enabled))",
-                timeout=15000)
+            eventually(pg, lambda pg: pg.evaluate(
+                "fetch('/api/providers').then(r => r.json()).then(l => l.some(p => p.name === 'fakeserver' && p.enabled))"), timeout=15000)
             pg.locator("#setup-default").wait_for(state="visible", timeout=15000)
             pg.locator("#setup-next").click()
             pg.locator("#provider-setup").wait_for(state="hidden", timeout=15000)
@@ -256,7 +256,7 @@ def test_provider_settings_in_a_browser(kazma) -> None:
             # A test that fails: Save stays shut, "Save anyway" is offered.
             custom("deadserver", f"http://127.0.0.1:{_free_port()}/v1")
             pg.locator("#setup-save-anyway").wait_for(state="visible", timeout=30000)
-            assert pg.locator("#setup-next").is_disabled()
+            expect(pg.locator("#setup-next")).to_be_disabled()
 
             # Arabic: the card reads right to left, and a price is edited in
             # the same row, its amounts left to right.
@@ -272,24 +272,25 @@ def test_provider_settings_in_a_browser(kazma) -> None:
             ar.goto(base + "/settings?tab=models", wait_until="domcontentloaded")
             ar.locator("#model-details h4").first.wait_for(state="visible", timeout=30000)
             assert ar.evaluate("document.documentElement.dir") == "rtl"
-            assert ar.locator("#model-details h4").first.inner_text() == "تفاصيل النماذج"
+            expect(ar.locator("#model-details h4").first).to_have_text("تفاصيل النماذج", use_inner_text=True)
             ar.locator("#model-details-search").fill("mystery-model")
             ar_row = ar.locator("#model-details .model-detail-row").filter(has_text="mystery-model").first
             ar_row.wait_for(state="visible", timeout=15000)
-            assert "غير معروف" in ar_row.locator(".model-detail-price").inner_text()
+            expect(ar_row.locator(".model-detail-price")).to_contain_text("غير معروف", use_inner_text=True)
             ar_row.locator("button", has_text="تعديل").click()
             assert len(details_reads) == 1, details_reads
             ar_edit = ar.locator("#model-details .mc-edit:visible").first
-            assert "الإخراج" in ar_edit.inner_text() and "السعر بالدولار" in ar_edit.inner_text()
+            expect(ar_edit).to_contain_text("الإخراج", use_inner_text=True)
+            expect(ar_edit).to_contain_text("السعر بالدولار", use_inner_text=True)
             out = ar_edit.locator("input.model-detail-price-output")
-            assert out.input_value() == "" and out.get_attribute("dir") == "ltr"
+            expect(out).to_have_value("")
+            expect(out).to_have_attribute("dir", "ltr")
             ar_edit.locator("input.model-detail-price-input").fill("0.5")
             out.fill("1.2")
             ar.locator("#model-details-save").click()
-            ar.wait_for_function(
+            eventually(ar, lambda pg: pg.evaluate(
                 "fetch('/api/settings/model-details').then(r => r.json()).then(d => d.models.some("
-                "m => m.model === 'mystery-model' && m.price && m.price.output === 1.2))",
-                timeout=15000)
+                "m => m.model === 'mystery-model' && m.price && m.price.output === 1.2))"), timeout=15000)
         finally:
             browser.close()
     assert errors == [], errors
@@ -333,20 +334,19 @@ def test_stage_two_to_four_in_a_browser(kazma) -> None:
             pg.locator(".pc-actions .btn-secondary", has_text="Edit").click()
             pg.locator("details.provider-advanced summary:visible").first.click()
             pg.locator("#provider-add-header").click()
-            assert pg.locator(".provider-header-row").count() == 1
+            expect(pg.locator(".provider-header-row")).to_have_count(1)
             pg.locator("#provider-add-key").click()
-            assert pg.locator(".provider-key-row").count() == 1
+            expect(pg.locator(".provider-key-row")).to_have_count(1)
             pg.locator(".modal-actions .btn-secondary").first.click()
 
             # Model details and the default model, on the Models sub-tab.
             pg.locator("#hub-subtab-models").click()
             details = pg.locator("#model-details")
             details.locator(".model-detail-row", has_text=MODEL).first.wait_for(state="visible", timeout=30000)
-            assert "Free (on your network)" in details.inner_text()
+            expect(details).to_contain_text("Free (on your network)", use_inner_text=True)
             pg.locator("#default-model-select").select_option(f"fakeserver:{MODEL}")
-            pg.wait_for_function(
-                f"fetch('/api/provider/active').then(r => r.json()).then(d => d.model === '{MODEL}')",
-                timeout=15000)
+            eventually(pg, lambda pg: pg.evaluate(
+                f"fetch('/api/provider/active').then(r => r.json()).then(d => d.model === '{MODEL}')"), timeout=15000)
 
             # The chat's picker: this chat's model, never the install's.
             open_pages(pg)
@@ -371,8 +371,6 @@ def test_stage_two_to_four_in_a_browser(kazma) -> None:
 
 def _check_model_sort_controls(page) -> None:
     """All sortable columns stay usable when rows turn into cards."""
-    from playwright.sync_api import expect
-
     columns = page.locator("#model-details .mc-thead [aria-sort]")
     buttons = columns.locator("button")
 
@@ -384,10 +382,11 @@ def _check_model_sort_controls(page) -> None:
                 && box.right <= table.right + 1;
         }).length""")
 
-    assert buttons.count() == 4
+    expect(buttons).to_have_count(4)
+    expect(columns).to_have_count(4)
     for width in (1280, 390):
         page.set_viewport_size({"width": width, "height": 900})
-        assert visible_sorts() == buttons.count(), width
+        eventually(page, lambda _page: visible_sorts(), lambda shown: shown == 4, f"a sort is out of reach at {width}")
         # Start with calls so the existing two name clicks do not cycle
         # back to the default order on the third consecutive click.
         for index in reversed(range(columns.count())):
@@ -432,9 +431,9 @@ def test_speech_folded_providers_and_the_models_tab_in_a_browser(kazma) -> None:
             # Off and no key: folded away until asked for.
             rows = pg.locator(".pc-row")
             rows.filter(has_text="fakeserver").first.wait_for(state="visible", timeout=30000)
-            assert not rows.filter(has_text="Cohere Transcriptions").first.is_visible()  # never shown
+            stays_hidden(rows.filter(has_text="Cohere Transcriptions").first)
             fold = pg.locator("#provider-show-off")
-            assert "providers that are off and have no key" in fold.inner_text()
+            expect(fold).to_contain_text("providers that are off and have no key", use_inner_text=True)
             fold.click()
 
             # The speech service sits under Speech services, by its address.
@@ -450,17 +449,16 @@ def test_speech_folded_providers_and_the_models_tab_in_a_browser(kazma) -> None:
             rows.filter(has_text="Z.AI (GLM)").first.click()
             pg.locator(".pc-actions .btn-danger").click()
             pg.locator(".modal-footer button.btn-danger").click()
-            pg.wait_for_function(
-                "fetch('/api/providers').then(r => r.json()).then(l => !l.some(p => p.name === 'zai'))",
-                timeout=15000)
+            eventually(pg, lambda pg: pg.evaluate(
+                "fetch('/api/providers').then(r => r.json()).then(l => !l.some(p => p.name === 'zai'))"), timeout=15000)
             pg.reload(wait_until="domcontentloaded")
             rows.filter(has_text="fakeserver").first.wait_for(state="visible", timeout=30000)
             pg.locator("#provider-show-off").click()
             rows.filter(has_text="OpenAI").first.wait_for(state="visible", timeout=10000)
-            assert rows.filter(has_text="Z.AI (GLM)").count() == 0
+            stays_absent(rows.filter(has_text="Z.AI (GLM)"))
 
             # The Models sub-tab: the default model, details found by search.
-            assert not pg.locator("#model-details").is_visible()  # never shown
+            stays_hidden(pg.locator("#model-details"))
             pg.locator("#hub-subtab-models").click()
             pg.locator("#default-model-select").wait_for(state="visible", timeout=15000)
             search = pg.locator("#model-details-search")
@@ -468,9 +466,9 @@ def test_speech_folded_providers_and_the_models_tab_in_a_browser(kazma) -> None:
             shown = pg.locator("#model-details .model-detail-row")
             pg.wait_for_function(
                 "document.querySelectorAll('#model-details .model-detail-row').length === 1", timeout=10000)
-            row = shown.first.inner_text()
-            assert "fake-two" in row and "fakeserver" in row
-            assert "of 2 models" in pg.locator("#model-details-count").inner_text()
+            expect(shown).to_contain_text("fake-two", use_inner_text=True)
+            expect(shown).to_contain_text("fakeserver", use_inner_text=True)
+            expect(pg.locator("#model-details-count")).to_contain_text("of 2 models", use_inner_text=True)
             # All models, sorted by name both ways from the column header.
             search.fill("")
             pg.locator("#model-details-all").click()
@@ -478,9 +476,9 @@ def test_speech_folded_providers_and_the_models_tab_in_a_browser(kazma) -> None:
                 "document.querySelectorAll('#model-details .model-detail-row').length === 2", timeout=10000)
             header = pg.locator("#model-details .mc-thead button").first
             header.click()
-            assert shown.first.locator(".mc-model").inner_text() == "fake-model"
+            expect(shown.first.locator(".mc-model")).to_have_text("fake-model", use_inner_text=True)
             header.click()
-            assert shown.first.locator(".mc-model").inner_text() == "fake-two"
+            expect(shown.first.locator(".mc-model")).to_have_text("fake-two", use_inner_text=True)
             _check_model_sort_controls(pg)
 
             # Arabic: the sub-tab's name.
@@ -490,7 +488,7 @@ def test_speech_folded_providers_and_the_models_tab_in_a_browser(kazma) -> None:
             ar.on("pageerror", lambda exc: errors.append(str(exc)))
             ar.goto(base + "/settings?tab=models", wait_until="domcontentloaded")
             ar.locator("#model-details-search").wait_for(state="visible", timeout=30000)
-            assert ar.locator("#hub-subtab-models").inner_text().strip() == "النماذج"
+            expect(ar.locator("#hub-subtab-models")).to_have_text("النماذج", use_inner_text=True)
             _check_model_sort_controls(ar)
         finally:
             browser.close()

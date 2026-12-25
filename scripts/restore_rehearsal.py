@@ -111,7 +111,7 @@ class Runner:
     def _cmd(self, tool: str, args: list[str], dbname: str) -> list[str]:
         pb = self._pb
         prefix = list(pb._resolve_tool(tool))
-        conn = pb._docker_adjusted_parts(prefix, self.parts)
+        conn = pb._docker_adjusted_parts(prefix, self.parts, self.dsn)
         cmd = prefix + [
             "-U", conn.user, "-h", conn.host, "-p", conn.port, "-d", dbname,
         ] + args
@@ -132,7 +132,7 @@ class Runner:
                    timeout: float) -> tuple[bool, str]:
         pb = self._pb
         prefix = list(pb._resolve_tool("pg_restore"))
-        conn = pb._docker_adjusted_parts(prefix, self.parts)
+        conn = pb._docker_adjusted_parts(prefix, self.parts, self.dsn)
         args = [
             "-U", conn.user, "-h", conn.host, "-p", conn.port, "-d", dbname,
             "--no-owner", "--no-privileges", "--exit-on-error",

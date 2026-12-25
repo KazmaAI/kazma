@@ -54,6 +54,7 @@ from tests.test_outside_text_fetch import (  # noqa: F401 - gate_on is a fixture
     _Script,
     gate_on,
 )
+from tests._js_source import js_function_body
 
 REPO = Path(__file__).resolve().parents[1]
 WORKER = REPO / "kazma-core" / "kazma_core" / "agent" / "graph_tool_worker.py"
@@ -452,10 +453,9 @@ def _bridge(lang: str) -> dict[str, str]:
 
 def _chat_notes(notes: list[dict], lang: str, *, public: bool = False) -> list[str]:
     chat = (JS / "chat.js").read_text(encoding="utf-8").replace("\r\n", "\n")
-    body = (_slice(chat, "  function ti(key, fallback) {", "  /** A clarify card's question")
-            + _slice(chat, "  function escapeHtml(", "  // Tools where a hidden suffix")
-            + _slice(chat, "  var _HITL_BUTTON_CLASS = {", "  /** What kind of form a forget by text found")
-            + _slice(chat, "  function _hitlHasNoteRefs(", "  function _hitlFillForgetExamples("))
+    body = ("\n".join(js_function_body(chat, name) for name in (
+        "ti", "tiFmt", "escapeHtml", "_hitlHasNoteRefs", "_hitlNotesHtml")) + "\n"
+            + _slice(chat, "  var _HITL_BUTTON_CLASS = {", "  /** What kind of form a forget by text found"))
     script = f"""
     const window = {{ CHAT_I18N: {json.dumps(_bridge(lang) if lang == "ar" else {})}, KAZMA_LANG: {json.dumps(lang)} }};
     function _publicActionOf(d) {{ return {json.dumps(public)} ? {{ title: 'x' }} : null; }}
@@ -542,8 +542,8 @@ def _panel_notes(item: dict, lang: str) -> str:
     from kazma_ui.i18n import TRANSLATIONS
 
     panel = (JS / "hitl_approval.js").read_text(encoding="utf-8").replace("\r\n", "\n")
-    body = (_slice(panel, "  function t(key, fallback) {", "  function safeIcon(")
-            + _slice(panel, "  function escapeHtml(text) {", "  // The chat of a decision went away"))
+    body = "\n".join(js_function_body(panel, name) for name in (
+        "t", "escapeHtml", "linesHtml", "noteValue", "fillNote", "cardNotesHtml"))
     words = {key: entry[lang] for key, entry in TRANSLATIONS.items() if key.startswith("chat.hitl_note_")}
     script = f"""
     const WORDS = {json.dumps(words)};

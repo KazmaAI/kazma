@@ -168,14 +168,15 @@ class TutorialScreen(ModalScreen[bool]):
     @staticmethod
     def _save_preferences() -> None:
         import json
+        from kazma_core.atomic_files import atomic_write_text, read_shared_text
         from kazma_core.paths import preferences_path
 
         path = preferences_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        prefs = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        prefs = json.loads(read_shared_text(path)) if path.exists() else {}
         prefs["tutorial_completed"] = True
         prefs.setdefault("theme", "kazma-dark")
-        path.write_text(json.dumps(prefs, indent=2, ensure_ascii=False), encoding="utf-8")
+        atomic_write_text(path, json.dumps(prefs, indent=2, ensure_ascii=False))
 
     def _do_dismiss(self, completed: bool) -> None:
         """Actually dismiss the screen (called via call_next)."""

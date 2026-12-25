@@ -1855,13 +1855,36 @@
   /** The plan card. *words* supplies the catalog strings (title, count, status, waiting).
    *  *blockDir* is KazmaBidi.blockDir. Each step title sits in its own direction.
    *  The status word is the visible label at the row's end; the mark shares its colour. */
+  /** The mark of a tool's row: 'run', 'ok', 'bad', or 'cut' (cut off by the turn's end). */
+  function toolMark(part) {
+    var state = String((part && part.state) || 'done');
+    if (state === 'running' || state === 'pending') return 'run';
+    if (state === 'failed' || state === 'error') return 'bad';
+    return state === 'cut' ? 'cut' : 'ok';
+  }
+
+  var TOOL_GLYPHS = { ok: '\u2713', bad: '\u2715', cut: '\u2298' };
+
+  /**
+   * A tool as a FINISHED turn shows it, like planAtTurnEnd: one still marked
+   * running was cut off, and nothing drives it any more. Stop retires the
+   * turn at once, so the row spun on under "Stopped" until a reload
+   * (2026-12-23). Only the drawing: the part keeps its state, and the stored
+   * row still tells whether the tool got to finish.
+   */
+  function toolAtTurnEnd(part) {
+    if (!part || part.type !== 'tool' || toolMark(part) !== 'run') return part;
+    var out = {};
+    for (var key in part) if (Object.prototype.hasOwnProperty.call(part, key)) out[key] = part[key];
+    out.state = 'cut';
+    return out;
+  }
+
   function _planToolsHtml(tools, words, blockDir) {
     var html = '<ul class="task-plan-tools">';
     for (var t = 0; t < tools.length; t++) {
       var tool = tools[t] || {};
-      var state = String(tool.state || 'done');
-      var mark = (state === 'running' || state === 'pending') ? 'run'
-        : ((state === 'failed' || state === 'error') ? 'bad' : 'ok');
+      var mark = toolMark(tool);
       var name = String(tool.name || 'tool');
       var label = typeof words.toolName === 'function' ? String(words.toolName(name) || name) : name;
       var summary = String(tool.summary || '').split('\n')[0].slice(0, 160);
@@ -1872,7 +1895,7 @@
       }
       html += '<li class="task-plan-tool" data-state="' + _esc(mark) + '">'
         + '<span class="task-plan-tool-mark" data-mark="' + _esc(mark) + '" aria-hidden="true">'
-        + (mark === 'run' ? '<span class="task-plan-spin"></span>' : (mark === 'bad' ? '\u2715' : '\u2713'))
+        + (mark === 'run' ? '<span class="task-plan-spin"></span>' : TOOL_GLYPHS[mark])
         + '</span><span class="task-plan-tool-name" translate="no">' + _esc(label) + '</span>'
         + (summary ? '<bdi class="task-plan-tool-summary" dir="' + sdir + '" translate="no">' + _esc(summary) + '</bdi>' : '')
         + '</li>';
@@ -1970,6 +1993,9 @@
     replaceToolPart: replaceToolPart,
     planCardHtml: planCardHtml,
     planAtTurnEnd: planAtTurnEnd,
+    toolAtTurnEnd: toolAtTurnEnd,
+    toolMark: toolMark,
+    TOOL_GLYPHS: TOOL_GLYPHS,
     runningPlanStep: runningPlanStep,
     planStepKey: planStepKey,
     planOf: planOf,

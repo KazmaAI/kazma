@@ -14,8 +14,10 @@ identified the concurrency between them as the fault.
 
 from __future__ import annotations
 
+import queue
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 from kazma_core.agent import tool_registry as tr
@@ -55,20 +57,22 @@ def test_recording_never_raises_into_the_tool_path():
     tr._record_procedural_outcome("probe_no_raise", {}, success=True)
 
 
-def test_queue_is_bounded_and_drops_rather_than_blocking():
-    """A full queue must drop records, not block a tool call or grow memory."""
+def test_queue_is_bounded_and_drops_rather_than_blocking(monkeypatch):
+    """A full queue must drop records, not block a tool call or grow memory.
+
+    With a worker that takes nothing out: under the stopping flag, as this
+    ran before, a record returns before it reaches the queue."""
     assert tr._PROCEDURAL_QUEUE.maxsize > 0, "an unbounded queue is a memory leak"
-
-    tr._PROCEDURAL_STOPPING.set()  # keep the worker from draining
-    try:
-        started = time.monotonic()
-        for i in range(tr._PROCEDURAL_QUEUE.maxsize + 50):
-            tr._record_procedural_outcome(f"probe_flood_{i}", {"i": i}, success=True)
-        elapsed = time.monotonic() - started
-    finally:
-        tr._PROCEDURAL_STOPPING.clear()
-
-    assert elapsed < 5.0, f"enqueue blocked a tool call for {elapsed:.1f}s"
+    small: queue.Queue = queue.Queue(maxsize=3)
+    with monkeypatch.context() as patch:
+        patch.setattr(tr, "_PROCEDURAL_QUEUE", small)
+        patch.setattr(tr, "_PROCEDURAL_WORKER", SimpleNamespace(is_alive=lambda: True))
+        flood = threading.Thread(target=lambda: [
+            tr._record_procedural_outcome(f"probe_flood_{i}", {"i": i}, success=True) for i in range(10)], daemon=True)
+        flood.start()
+        flood.join(60)
+    assert not flood.is_alive(), "a full queue blocked the tool call"
+    assert [small.get_nowait()[0] for _ in range(small.qsize())] == [f"probe_flood_{i}" for i in range(3)]
 
 
 def test_no_new_work_is_started_during_shutdown():

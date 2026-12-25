@@ -19,6 +19,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect, stays_hidden  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -56,7 +57,7 @@ def test_a_request_not_on_record_is_asked_once() -> None:
                 arg=TRANSLATIONS["swarm.approval.not_found"]["en"], timeout=15000)
             page.wait_for_timeout(11000)  # two poll periods
             assert len(asked) == 1, asked
-            assert page.is_hidden("#swarm-approval-actions")  # never shown
+            stays_hidden(page.locator("#swarm-approval-actions"))
         finally:
             browser.close()
 
@@ -93,13 +94,13 @@ def test_the_panel_shows_the_whole_call_and_takes_the_answer(language: str) -> N
                 page.wait_for_selector("#swarm-approval .swarm-approval-call", timeout=20000)
                 assert page.evaluate("() => window.__notReloaded === true"), "a soft navigation"
 
-                panel = page.inner_text("#swarm-approval")
-                assert "/home/op/.ssh/authorized_keys" in panel
-                assert "a" * 2500 in panel, "the whole call, not the card's cut"
-                assert render_arguments(CALL).digest in panel
-                assert TRANSLATIONS["swarm.approval.st_pending"][language] in panel
-                assert TRANSLATIONS["swarm.approval.title"][language] in panel
-                assert page.get_attribute("#swarm-approval .swarm-approval-call", "dir") == "ltr"
+                panel = page.locator("#swarm-approval").first
+                expect(panel).to_contain_text("/home/op/.ssh/authorized_keys", use_inner_text=True)
+                expect(panel, "the whole call, not the card's cut").to_contain_text("a" * 2500, use_inner_text=True)
+                expect(panel).to_contain_text(render_arguments(CALL).digest, use_inner_text=True)
+                expect(panel).to_contain_text(TRANSLATIONS["swarm.approval.st_pending"][language], use_inner_text=True)
+                expect(panel).to_contain_text(TRANSLATIONS["swarm.approval.title"][language], use_inner_text=True)
+                expect(page.locator("#swarm-approval .swarm-approval-call").first).to_have_attribute("dir", "ltr")
 
                 page.click('[data-action="approval-approve"]')
                 page.wait_for_function(
@@ -107,7 +108,8 @@ def test_the_panel_shows_the_whole_call_and_takes_the_answer(language: str) -> N
                     "?.approvalState === 'approved'",
                     timeout=15000,
                 )
-                assert TRANSLATIONS["swarm.approval.st_approved"][language] in page.inner_text("#swarm-approval")
+                expect(page.locator("#swarm-approval").first).to_contain_text(
+                    TRANSLATIONS["swarm.approval.st_approved"][language], use_inner_text=True)
                 # The buttons leave on the decision: waited for, never read at once.
                 page.wait_for_selector("#swarm-approval-actions", state="hidden", timeout=10000)
                 row = shared_approvals.get(rid) or {}

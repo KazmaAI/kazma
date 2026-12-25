@@ -29,12 +29,15 @@ The workflow only reads this repository (`contents: read`): `main` is
 protected ([Branch protection](branch-protection.md)) and gets no bot commits.
 A separate job checks the repository snapshot on main against the same daily
 measurement. Pending changelog entries, a stale collection fingerprint or
-inconsistent README figures fail that job. Website publication still proceeds
-after a successful collection.
+inconsistent README figures are only noted there until the last refresh is 7 days
+old. After that they fail the job. Website publication still proceeds after a
+successful collection.
 
 On a clean branch from main with the test dependencies installed, run
 `python scripts/refresh_repository.py`. Review the changelog, deleted fragments,
-README, metrics and receipt in one pull request. The command requires a
+README, metrics, receipt and test durations in one pull request. The durations
+come from the newest full green CI run through `gh`; `--keep-durations` leaves
+them as they are. The command requires a
 successful collection before consuming any entries. The snapshot names the
 commit it measured. The commit count is a lower bound, and the existing
 collection tolerance accounts for platform differences.

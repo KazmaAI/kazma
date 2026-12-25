@@ -276,15 +276,16 @@ def test_an_erase_stopped_after_its_rows_and_run_again_leaves_no_chat_setting(wo
     assert _where_word(world["words"][A]) == {}
 
 
-def test_an_erase_stopped_at_any_database_and_run_again_leaves_nothing(world, monkeypatch) -> None:
+@pytest.mark.parametrize("part", range(4))  # in one test, two erases a database passed its 120 s on a busy PC
+def test_an_erase_stopped_at_any_database_and_run_again_leaves_nothing(part, world, monkeypatch) -> None:
     """Stopped at each database in turn (the space re-planted each time),
     then run again: nothing of the space is left, whichever database the
     first run stopped at."""
     databases = len(space_data._erase_order(space_data._walk(A)[1]))
     assert databases >= 20
     real_file, real_pg = space_data._erase_file, space_data._pg_erase
-    for stop in range(databases):
-        if stop:
+    for stop in range(part, databases, 4):
+        if stop != part:
             identity.create_space(A, created_by=OWNER_ACCOUNT_ID, space_id=A)
             word = f"plant{A}again{stop}"
             _plant(A, word)

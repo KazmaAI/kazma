@@ -26,6 +26,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
+from tests.e2e._waits import at_rest  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -104,12 +105,12 @@ def test_the_avatar_sits_at_the_bubble_foot(harness: Harness, lang: str) -> None
         browser, page, errors = _open(p, harness, lang, sid)
         try:
             page.mouse.move(5, 5)
-            page.wait_for_timeout(250)
+            at_rest(page)
             rest = page.evaluate(_GEOMETRY)
             _SHOTS.mkdir(parents=True, exist_ok=True)
             page.locator(".message.message-user").first.screenshot(path=str(_SHOTS / f"rest-{lang}.png"))
             page.locator(".message-user .message-text").first.hover()
-            page.wait_for_timeout(250)
+            at_rest(page)
             hover = page.evaluate(_GEOMETRY)
             page.locator(".message.message-user").first.screenshot(path=str(_SHOTS / f"hover-{lang}.png"))
         finally:

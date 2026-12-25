@@ -59,7 +59,7 @@ def _concurrently(fn, n: int = 10) -> list[float]:
     for t in threads:
         t.start()
     for t in threads:
-        t.join(10)
+        t.join(120)
     return times
 
 
@@ -89,7 +89,7 @@ def test_a_slow_refresh_does_not_hold_up_another_reader(store, monkeypatch):
 
     def slow(**kwargs):
         entered.set()
-        release.wait(5)
+        release.wait(60)
         return real(**kwargs)
 
     monkeypatch.setattr(store, "_load_all_from_primary", slow)
@@ -97,12 +97,11 @@ def test_a_slow_refresh_does_not_hold_up_another_reader(store, monkeypatch):
     refresher = threading.Thread(target=store.list_all)
     refresher.start()
     assert entered.wait(5)  # the refresher holds the refresh
-    t0 = time.perf_counter()
     rows = store.list_all()
-    waited = time.perf_counter() - t0
+    held = refresher.is_alive()  # answered while the refresh was still held
     release.set()
-    refresher.join(5)
-    assert len(rows) == SESSIONS and waited < 1.0, waited
+    refresher.join(60)
+    assert len(rows) == SESSIONS and held
 
 
 def test_negative_control_the_first_list_waits_for_the_first_refresh(store, monkeypatch):
@@ -113,7 +112,7 @@ def test_negative_control_the_first_list_waits_for_the_first_refresh(store, monk
 
     def slow(**kwargs):
         entered.set()
-        release.wait(5)
+        release.wait(60)
         return real(**kwargs)
 
     monkeypatch.setattr(store, "_load_all_from_primary", slow)
@@ -129,13 +128,45 @@ def test_negative_control_the_first_list_waits_for_the_first_refresh(store, monk
     assert waited >= 0.3, waited
 
 
-def test_ten_readers_take_about_as_long_as_one(store):
+def _all_inside_at_once(store, monkeypatch, readers: int, patience: float) -> bool:
+    """Whether *readers* lists are being filtered at the same moment: each
+    waits, at its first session, for all the others to get there."""
+    together = threading.Barrier(readers)
+    real, seen, met = store._is_empty_web_shell, threading.local(), []
+
+    def first_waits(session):
+        if not getattr(seen, "yes", False):
+            seen.yes = True
+            try:
+                together.wait(patience)
+                met.append(1)
+            except threading.BrokenBarrierError:
+                pass
+        return real(session)
+
+    monkeypatch.setattr(store, "_is_empty_web_shell", first_waits)
+    _concurrently(store.list_all, readers)
+    return len(met) == readers
+
+
+def test_ten_readers_never_wait_for_one_another(store, monkeypatch):
+    """The lock is for the copy only: filtering under it made every list wait
+    for the others (FA-278)."""
     store.list_all()
-    t0 = time.perf_counter()
+    assert _all_inside_at_once(store, monkeypatch, 10, 60.0)
+
+
+def test_control_a_list_filtered_under_the_lock_is_seen(store, monkeypatch):
     store.list_all()
-    single = time.perf_counter() - t0
-    worst = max(_concurrently(store.list_all))
-    assert worst <= 2 * single + 0.05, (single, worst)
+    real, lock = store.list_all, threading.RLock()
+
+    def under_a_lock():
+        with lock:
+            return real()
+
+    monkeypatch.setattr(store, "list_all", under_a_lock)
+    assert not _all_inside_at_once(store, monkeypatch, 3, 0.3)
+
 
 
 def test_a_session_written_here_is_listed_at_once(store):

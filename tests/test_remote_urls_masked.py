@@ -126,6 +126,8 @@ READERS: dict[tuple[str, str], tuple[str, str] | None] = {
     # Returns it to the update's trust check, whose refusal prints it.
     ("kazma-cli/kazma_cli/update.py", "_origin_remote_url"):
         ("kazma-cli/kazma_cli/update.py", "do_git_update"),
+    # Compares it with the address git pushes to, and returns the remote's name.
+    ("scripts/prepush.py", "fetched_from"): None,
 }
 
 
@@ -183,7 +185,10 @@ def _strings(func: ast.AST) -> list[str]:
 
 def readers_in(source: str) -> set[str]:
     """The functions in *source* that read a remote's address."""
-    return {f.name for f in _functions(ast.parse(source)) if any(_reads_a_remote(s) for s in _strings(f))}
+    said = {f.name: _strings(f) for f in _functions(ast.parse(source))}
+    return {name for name, strings in said.items()
+            if any(_reads_a_remote(s) for s in strings)
+            or "remote" in strings and {"-v", "--verbose"} & set(strings)}  # git remote -v lists them
 
 
 def _calls(func: ast.AST) -> set[str]:
@@ -238,10 +243,14 @@ def test_control_a_new_reader_is_found():
         "    return run(['git', 'config', '--get', 'remote.origin.url'], cwd=cwd).stdout\n"
         "def other(remote):\n"
         "    return run(['git', 'config', f'remote.{remote}.url'])\n"
+        "def every(cwd):\n"
+        "    return run(['git', 'remote', '-v'], cwd=cwd)\n"
+        "def names(cwd):\n"
+        "    return run(['git', 'remote'], cwd=cwd)\n"
         "def mention():\n"
         "    '''reads git config remote.origin.url in a docstring only'''\n"
     )
-    assert readers_in(planted) == {"where_is_origin", "other"}
+    assert readers_in(planted) == {"where_is_origin", "other", "every"}
 
 
 def test_control_the_old_unmasked_echo_fails_the_gate():

@@ -972,6 +972,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "تعذّر تأمين ملف النسخة الاحتياطية الذي أنشأه pg_dump",
         "en": "Cannot secure pg_dump output",
     },
+    "settings.restore.other_container": {
+        "ar": "لم يثبت أن حاوية Docker المسماة {container} تشغّل قاعدة بيانات كاظمه، فلم تُستخدم أدواتها. "
+              "ثبّت أدوات PostgreSQL على هذا الجهاز، أو اكتب اسم حاوية قاعدة البيانات في KAZMA_DB_CONTAINER.",
+        "en": "The Docker container {container} is not shown to run Kazma's database, so its tools were not used. "
+              "Install the PostgreSQL client tools on this machine, or set KAZMA_DB_CONTAINER to the database's "
+              "own container.",
+    },
     "settings.restore.exit": {
         "ar": "فشل استرجاع قاعدة البيانات عبر pg_restore (رمز الخروج {code})",
         "en": "pg_restore failed (exit {code})",

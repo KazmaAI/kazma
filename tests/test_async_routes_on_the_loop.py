@@ -10,16 +10,15 @@ answer proves the loop is alive.
 
 The debt ratchet counted these (115 on 2026-10-01). After the sweep that
 day every one left names its reason here, and a new one fails until it is a
-``def`` or has a reason. Its detector is the ratchet's
-(``async_routes_never_awaiting``). A handler that DOES await but also
-blocks is ``tests/test_get_routes_off_the_loop.py``'s subject.
+``def`` or has a reason. A handler that DOES await but also blocks is ``tests/test_get_routes_off_the_loop.py``'s subject.
 """
 
 from __future__ import annotations
 
+import ast
 import re
 
-from tests.test_debt_ratchet import _is_test_path, _tracked, async_routes_never_awaiting
+from tests._debt_scan import is_product, tracked
 
 _LOOP_STATE = "reads or changes the swarm engine's in-memory state, which the loop owns"
 
@@ -51,6 +50,47 @@ ON_THE_LOOP: dict[str, str] = {
 }
 
 
+_ROUTE_METHODS = frozenset({"get", "post", "put", "delete", "patch", "api_route"})
+
+
+def _own_awaits(fn: ast.AST) -> bool:
+    """Whether *fn*'s own body awaits — nested defs and lambdas run elsewhere."""
+    stack = list(ast.iter_child_nodes(fn))
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        if isinstance(node, (ast.Await, ast.AsyncFor, ast.AsyncWith)):
+            return True
+        stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def _is_route(fn: ast.AsyncFunctionDef) -> bool:
+    return any(
+        isinstance(d, ast.Call)
+        and isinstance(d.func, ast.Attribute)
+        and d.func.attr in _ROUTE_METHODS
+        for d in fn.decorator_list
+    )
+
+
+def async_routes_never_awaiting(sources: dict[str, str]) -> list[str]:
+    found: list[str] = []
+    for rel, text in sources.items():
+        if "async def" not in text:
+            continue
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+        found += [
+            f"{rel}:{node.lineno} {node.name}" for node in ast.walk(tree)
+            if isinstance(node, ast.AsyncFunctionDef) and _is_route(node) and not _own_awaits(node)
+        ]
+    return found
+
+
 def _key(item: str) -> str:
     """``"path:12 name"`` (the detector's form) -> ``"path:name"``."""
     rel, rest = item.split(":", 1)
@@ -59,8 +99,8 @@ def _key(item: str) -> str:
 
 def _never_awaiting() -> set[str]:
     product = {
-        f: t for f, t in _tracked(["*.py"]).items()
-        if f.startswith("kazma-") and not _is_test_path(f)
+        f: t for f, t in tracked(["*.py"]).items()
+        if is_product(f)
     }
     return {_key(i) for i in async_routes_never_awaiting(product)}
 
@@ -102,3 +142,16 @@ def test_an_undeclared_one_is_found() -> None:
     assert {_key(i) for i in async_routes_never_awaiting(planted)} == {
         "kazma-ui/kazma_ui/planted.py:reads_a_store"
     }
+
+
+def test_only_an_await_of_its_own_counts() -> None:
+    """An await in a nested function runs elsewhere, and a ``def`` is threaded."""
+    planted = {
+        "r.py": (
+            "@router.get('/a')\nasync def a():\n    return store.read()\n"
+            "@router.post('/b')\nasync def b():\n    await x()\n"
+            "@router.get('/c')\ndef c():\n    return store.read()\n"
+            "@router.get('/d')\nasync def d():\n    async def inner():\n        await y()\n    return 1\n"
+        )
+    }
+    assert [e.split()[-1] for e in async_routes_never_awaiting(planted)] == ["a", "d"]

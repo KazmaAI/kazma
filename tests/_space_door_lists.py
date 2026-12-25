@@ -64,6 +64,9 @@ MADE: dict[str, str] = {
     "kazma-core/kazma_core/db/availability.py::server_identity":
         "own sign-in: asks the server its system identifier and the database's name, to tell Kazma's "
         "own database by any address (S4-01 step 5 review M1); no row of any table",
+    "kazma-core/kazma_core/db/availability.py::same_server_now":
+        "own sign-in: asks a dump's or a restore's server when it started, to tell that a container's tools "
+        "reach that server; no row of any table",
     "kazma-core/kazma_core/db/reference_schema.py::scratch_database":
         "own sign-in: the second lock's reference makes and drops a scratch database of its own (S4-01 step 6); "
         "no row of any table",

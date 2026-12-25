@@ -19,6 +19,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect  # noqa: E402
 
 PASSWORD = "a-long-enough-password"
 TG_USER = 555811
@@ -65,7 +66,7 @@ def it_was_me(pg, lang: str) -> None:
     load they are told so (the stage 3 review, L2) and answer "It was me"."""
     title = pg.locator("#modal-title")
     title.wait_for(state="visible", timeout=20000)
-    assert title.inner_text().strip() == _t("chat_links.notice_linked_title", lang)
+    expect(title).to_have_text(_t("chat_links.notice_linked_title", lang), use_inner_text=True)
     pg.locator(".modal-footer button", has_text=_t("chat_links.notice_linked_keep", lang)).first.click()
     title.wait_for(state="hidden", timeout=10000)
 
@@ -101,11 +102,11 @@ def test_a_person_unlinks_telegram_from_my_account(lang):
             row = pg.locator(f"[data-chat-link='telegram:{TG_USER}']")
             row.wait_for(state="visible", timeout=20000)
             unlink = pg.locator(f"[data-chat-unlink='telegram:{TG_USER}']")
-            assert unlink.inner_text().strip() == _t("chat_links.unlink", lang)
+            expect(unlink).to_have_text(_t("chat_links.unlink", lang), use_inner_text=True)
             unlink.click()
             title = pg.locator("#modal-title")
             title.wait_for(state="visible", timeout=10000)
-            assert title.inner_text().strip() == _t("chat_links.unlink_title", lang, platform="Telegram")
+            expect(title).to_have_text(_t("chat_links.unlink_title", lang, platform="Telegram"), use_inner_text=True)
             pg.locator(".modal-footer button", has_text=_t("chat_links.unlink", lang)).first.click()
             said_unlinked(pg, lang)
             row.wait_for(state="detached", timeout=20000)
@@ -145,9 +146,10 @@ def test_a_chat_linked_to_the_account_is_told_with_unlink(lang):
             pg.goto(f"{h.base}/chat", wait_until="domcontentloaded")
             title = pg.locator("#modal-title")
             title.wait_for(state="visible", timeout=20000)
-            assert title.inner_text().strip() == _t("chat_links.notice_linked_title", lang)
-            body = pg.locator(".modal-body").first.inner_text()
-            assert str(stranger) in body and "Telegram" in body, body
+            expect(title).to_have_text(_t("chat_links.notice_linked_title", lang), use_inner_text=True)
+            body = pg.locator(".modal-body").first
+            expect(body).to_contain_text(str(stranger), use_inner_text=True)
+            expect(body).to_contain_text("Telegram", use_inner_text=True)
             pg.locator(".modal-footer button", has_text=_t("chat_links.unlink", lang)).first.click()
             said_unlinked(pg, lang)
             assert chat_links.link_refusal("telegram", stranger) == chat_links.NOT_LINKED

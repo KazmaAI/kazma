@@ -9,7 +9,7 @@ description: How main is protected, which checks it requires, and why no bot wri
 
 The merge queue is on for `main`. The `KazmaLatestRule` ruleset blocks
 force pushes and deletion, and requires every check in section 1; repository
-admins may bypass it. Only the owner changes the ruleset.
+admins may bypass it, and their merge has no queue run. Only the owner changes the ruleset.
 
 ## How to merge
 
@@ -22,30 +22,69 @@ the PR, inspect the failed checks, fix the cause and enqueue it again.
 Each `merge_group` request runs the full suite. A single PR's changed files
 cannot account for interactions with earlier entries in the queue.
 
+The queue builds at most two entries at once (**Build concurrency**,
+`max_entries_to_build: 2`). A full run is 55 jobs and the organization runs 60
+at once, so five entries side by side only wait for each other's runners.
+
 ## Before resubmitting
 
 One person or agent owns pushes for each PR. Run `python scripts/prepush.py`
 and verify the committed tree with `python scripts/prepush.py --verify-report`.
 Keep the list of checks left to GitHub with the handoff.
 
-The eight early jobs run independently. Start diagnosing the first failure
-as soon as it appears. The selection job records all eight results and
-withholds deep tests if a required result is missing or red. A blocked plan
-also fails the required summaries. Fix the original jobs first.
-Every early job must complete successfully, including on pushes and scheduled
-runs. The Sonar job limits its PR analysis to a step so that skipping that
-step leaves the full test plan runnable on main.
+Eight early jobs start at once. Start diagnosing the first failure as soon
+as it appears. The deep tests wait only for the four that end within a
+minute: `Compile Check`, `Lint (Ruff)`, `JS Syntax Check` and `Shipped wheel
+and locked dependencies`. If one of them is missing or red, the selection job
+withholds the deep tests, and the required summaries fail with it. Fix the
+original job first.
+
+The other four run beside the deep tests, and a red or missing result still
+blocks the merge. `Every module imports on its own` and `Security Scan` are
+required by name. `Tests` reads `README metrics` and `SonarCloud has no new
+issues`. No early job has a job-level condition: all eight run on every event,
+and the Sonar job limits its PR analysis to a step.
+
+A push replaces the run in progress. A cancelled run starts no selection job
+and no deep job. Its three summaries still run for a few seconds each and
+fail: GitHub counts a required check that was skipped as passed, so they
+may never be skipped.
 
 Run `python scripts/ci_delivery.py review NUMBER` with an authenticated GitHub
 CLI. This reads the latest CI workflow for the PR head and reports job links,
 time to first failure and total elapsed seconds. Check other required statuses
 on GitHub separately. An incomplete report or a retry needs investigation.
+
+The report separates these things a red or green name hides:
+
+- `failed_heads` counts a run that the next push cancelled when one of its jobs
+  was already red. Pushing early does not reset the count of failed repairs.
+- `infrastructure` names jobs that failed because the checkout could not reach
+  GitHub or the runner was lost. The report allows one rerun of the failed jobs
+  only when `unexplained` is empty: every other job that did not succeed is a
+  summary whose only failed step is the one that reads these, or a matrix job
+  stopped because of one that had not failed by itself. `cancelled_for_cause`
+  names cancelled jobs that had: a step had failed, or the job ran past its time
+  limit. A summary without a
+  recorded failed step is unexplained. Report that rerun in the PR.
+- `ran_again` has one row for each file a unit shard had to run again. It names
+  the test that came out worst and how, says how many tests of the file ran again
+  (`tests_run_again`), what ended the process (`ended_by`: the runner, the per-test
+  limit or itself) and has every attempt as the runner recorded it.
+  `shard_exit_code` is 0 when the shard passed.
+  `damaged_records` names each record of results that something else wrote into.
+  The text in it is not repeated: look at the copy in the shard's
+  `test-recoveries-unit-N` artifact. A green shard listed here was not clean:
+  report the test, even when CI passed. `unresolved` means the test a process died
+  in was not seen to run and pass afterwards, and that shard fails.
+
 Reproduce each failure locally, or document the runner evidence and why
 local reproduction is unavailable. Batch verified fixes into one push.
 Supersede a running revision only when the remaining work cannot add useful
 evidence, and record why.
 
 After an initial failure and two failed repair commits, stop pushing.
+An infrastructure failure counts here too, so look at `infrastructure` first.
 Have an independent reviewer diagnose the cause and split work that can
 land independently. The report flags this decision for the submitter.
 It never pushes, retries or merges.
@@ -62,15 +101,14 @@ checks for `.github/workflows/ci.yml`:
 
 | Check | What it holds |
 |---|---|
-| `Tests` | the plan, all selected test shards and README metrics. Full runs use twelve shards with four chunks each and a 60-file process limit |
+| `Tests` | the plan, all selected test shards, README metrics and the SonarCloud app's successful analysis of the PR head within 20 minutes. Full runs use twelve shards with four chunks each and a 60-file process limit |
 | `Tests (Postgres backend)` | every `@pytest.mark.postgres` test on a real Postgres, once plain and once with Spaces' second lock armed. The document failure matrix and the remaining tests get separate servers in each mode |
 | `Tests (pgvector)` | the Postgres-primary memory benchmark on a real pgvector, pgvector's own search beside the exact comparison; its floors report until they are locked from a named run, and a named test that skips fails it |
 | `Tests (second lock on pgvector)` | Spaces' second lock's arming and rules tests on a Postgres that has pgvector, without and with the lock armed; its pgvector case may not skip |
 | `Document worker container profile (real Docker)` | the worker and broker images build, the container policy attests from inside the image, the container-profile qualification suite passes with no skips, and the compose-shaped broker topology leaves no container behind |
 | `Unified turn lifecycle (GATE)` | the chat turn in real browsers: approvals, reloads, watchers, chunked delivery |
-| `Playwright smoke` | the plan and all selected browser shards. Full runs cover every browser file outside Unified turn lifecycle in eight shards |
+| `Playwright smoke` | the plan and all selected browser shards. Full runs cover every browser file outside Unified turn lifecycle in eight shards (`ci_shards.browser_files`). A plan without a browser file starts none, and a shard that passed no test fails |
 | `Windows selector-loop subset` | the Windows event-loop rules (§23) |
-| `SonarCloud has no new issues` | Require the SonarCloud app's successful analysis on the PR head within 20 minutes |
 | `Compile Check` | `py_compile` over every `.py` |
 | `Every module imports on its own` | each product module imported alone, in a fresh interpreter (`scripts/check_fresh_imports.py`) |
 | `JS Syntax Check` | `node --check` over the static JS |
@@ -96,9 +134,10 @@ Use the GitHub Actions source for each name.
 
 Matrix templates are expanded here: a literal `${{ matrix.os }}`
 is not a check name GitHub will report. The shards (`Tests, shard 1`,
-`Playwright, shard 1`, ...) and `README metrics` are not required themselves:
-their number may change, and the two aggregate checks above fail when any of
-them failed, was cancelled or was skipped (`tests/test_ci_shards.py`).
+`Playwright, shard 1`, ...), `README metrics` and `SonarCloud has no new
+issues` are not required themselves: the aggregate checks above read them and
+fail when any of them failed, was cancelled or was skipped
+(`tests/test_ci_shards.py`, `tests/test_ci_delivery.py`).
 `Tests (Postgres backend)` requires all four Postgres jobs when selected.
 Each lock mode runs `scripts/postgres_suite.py --lane stores` and
 `--lane documents` on different runners. A role change in a store test
@@ -110,11 +149,11 @@ the slowest job against the 25-minute target (`tests/test_postgres_suite.py`).
 
 ### Pull requests, the queue and main
 
-Require the CI job above only after it lands, passes on a real pull request
-and a failed analysis is confirmed to block it. SonarCloud Code Analysis
-itself reports on queued commits after merge. Requiring that check directly
-would stall the queue. The CI job acknowledges the earlier PR check on
-merge groups and runs only for PRs and merge groups.
+Do not require `SonarCloud Code Analysis`, the app's own check: it reports on
+a queued commit only after the merge, and would stall the queue. CI's job
+`SonarCloud has no new issues` waits for it on a pull request. On merge
+groups, pushes and the nightly run that job reports success without an
+analysis, and `Tests` reads its result on every event.
 
 Preview the PR plan with `python scripts/prepush.py --list`. CI includes every
 nearby test, even those beyond the local time budget, plus source and register
@@ -122,14 +161,71 @@ checks. Specialist jobs run when their paths or test inputs change. Their
 literal check names remain visible when skipped. Shared UI changes expand
 browser coverage independently of unit coverage.
 
-Add the `full-ci` label for every job. Shared test helpers, dependencies, CI
-configuration, Python package initializers, Python removals and broad or
-unclassifiable changes also select the full suite.
+To run every job on a pull request, add the `full-ci` label. A label starts
+nothing by itself and never disturbs a run in progress. The plan reads the
+current labels when it runs, so the label takes effect on the next push, or at
+once with *Re-run all jobs* (`gh run rerun RUN_ID`) on the finished run.
+*Re-run failed jobs* keeps the earlier plan unless the plan itself failed. If
+the labels cannot be read, every job runs.
+
+Shared test helpers, dependencies, CI configuration, Python package
+initializers, Python removals and broad or unclassifiable changes also select
+the full suite.
+
+The queue pushes to main the commit it tested. On that push the early jobs
+run again, and the deep jobs do not: `Select affected tests` finds the one
+successful `merge_group` run of `ci.yml` on exactly that commit, names it in
+its step summary, and the required summaries pass on it
+(`ci_delivery.queue_evidence`). The full plan runs on main instead when:
+
+- there is no such run: an administrator's merge past the queue, or a direct push;
+- the answer is unclear: more than one run, one still going, a different
+  repository or workflow file, or a lookup that failed;
+- the push run is rerun. A rerun is a request to test, so *Re-run all jobs* is
+  how to run everything on a main commit. *Re-run failed jobs* also does it when
+  an early job or the plan was what failed.
+
+A queue run that passed on its second attempt counts, because the queue merged
+on it. The summary shows the attempt, and the first one stays in the run's
+history. Report what failed there.
 
 Each push to main replaces the previous push run. A separate nightly run at
-01:17 UTC also exercises the full suite. Fix a failing main immediately.
-The reporting workflow maintains a single issue with the failing commit,
-jobs and run link and closes it on recovery.
+01:17 UTC always runs the full suite. Fix a failing main immediately.
+After each push or nightly run on main, a cancelled one too, the reporting workflow brings a single
+issue in line with GitHub's runs (`python scripts/ci_delivery.py report`):
+
+- It reads every push, nightly and merge queue run of main's newest commit. A
+  job is as its newest run there ended, by when the job started. A job that was
+  skipped, or cancelled before a step of it had failed, says nothing: the result
+  before it stands.
+- GitHub also calls a job `cancelled` that ran past its `timeout-minutes`. The
+  annotation on the job tells the two apart. Such a job failed, and the issue
+  says "ran past its time limit".
+- A run that GitHub could not start (`startup_failure`) failed, although its jobs
+  stay queued. The issue names them, or the run when it lists none, with "the run
+  never started". A newer run of the same jobs answers it.
+- `JOBS` in `scripts/ci_delivery.py` says which jobs a full run of the commit has,
+  every shard by name. The issue closes only when each of them has passed on that
+  commit. A run still under way gives only the jobs that have ended. When a
+  finished run does not list them all and nothing newer tells of the missing ones,
+  nothing is written and the run's summary names them.
+- What passed in a run counts in its current attempt only. What failed in an
+  earlier attempt stands until a newer result answers it.
+- The issue is open while a job did not pass in its newest run, and names those
+  jobs. A summary such as `Tests` that was red only over other jobs stands for
+  the jobs it reads.
+- A job with no result yet keeps an open issue open and opens no closed one.
+  *Re-run all jobs* on the push run tests everything.
+- When main has moved on, the new commit counts once a run of it has finished.
+  Until then the issue says so and still names the older commit's failures.
+- Main's newest commit is read again just before the issue is written. If it
+  changed, the answer is worked out again for the new one, three times at most.
+- If GitHub's answer cannot be read, does not show the end of the finished run
+  yet, or main keeps moving, nothing changes. The report tries once more after a
+  minute, and the run's summary says why.
+
+Write notes in a comment, or in the issue below the marked line, where they are
+kept. Nothing written in the issue changes the answer.
 
 ## 2. The ruleset
 
@@ -141,7 +237,7 @@ to pass** are enabled. Compare the required names with section 1.
 Use `gh api repos/KazmaAI/kazma/rulesets` to find the ruleset ID. To review
 the active settings in `ruleset.json`, set `ID` to that number and run
 `gh api repos/KazmaAI/kazma/rulesets/$ID > ruleset.json`. Check that
-`merge_queue` is present and that each required check uses the GitHub Actions
+`merge_queue` is present with `max_entries_to_build` 2 and that each required check uses the GitHub Actions
 app (integration ID 15368). Confirm that a queued PR starts CI on its merge
 group and reports every check before the queue merges it.
 

@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._js_source import js_has_function
+
 # Paths
 _UI_DIR = Path(__file__).resolve().parent.parent / "kazma-ui" / "kazma_ui"
 _TEMPLATES_DIR = _UI_DIR / "templates"
@@ -645,7 +647,7 @@ class TestAppJS:
         assert "Alpine.store('notifications'" in js
 
     def test_has_kazma_app_function(self, js):
-        assert "function kazmaApp()" in js
+        assert js_has_function(js, "kazmaApp")
 
     def test_has_theme_management(self, js):
         assert "toggleTheme" in js

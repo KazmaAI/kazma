@@ -11,7 +11,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from tests._js_source import js_function_body
+from tests._js_source import js_function_body, js_has_function
 from kazma_ui import reply_sink
 from kazma_ui.session_manager import SessionManager, set_session_manager
 from kazma_ui.turn_runtime import ensure_session_for_thread, persist_reply
@@ -100,8 +100,8 @@ def test_apply_final_assistant_text_is_gone() -> None:
     assert "applyFinalAssistantText" not in chat
     assert "applyFinalAssistantText" not in store
     assert "kazma-working" not in chat
-    assert "function renderTurn(doc, meta)" in chat
-    assert "function applyTurnEvent(ev)" in chat
+    assert js_has_function(chat, "renderTurn")
+    assert js_has_function(chat, "applyTurnEvent")
     assert "hasLiveSSE" not in chat
     assert "hasLiveSSE" not in store
 
@@ -157,7 +157,7 @@ def test_assistant_snapshot_runs_are_coalesced_before_render() -> None:
     CoT bubbles. Both API payload and chat renderer now coalesce related runs.
     """
     chat = _src(_CHAT_JS)
-    assert "function _coalesceAssistantRuns(rows)" in chat
+    assert js_has_function(chat, "_coalesceAssistantRuns")
     assert "messages = _coalesceAssistantRuns(messages);" in chat
     # Negative control: plain identical-only collapse misses prefix ladders.
     assert "prevAssistantContent === _cTrim" in chat
@@ -171,7 +171,7 @@ def test_error_frame_finishes_the_sse_stream() -> None:
     err = src.split("case 'error':", 1)[1].split("case ", 1)[0]
     assert "finishStream" in err
     chat = _src(_CHAT_JS)
-    approve = chat.split("function submitApproval(action, scope, effectAnswer)", 1)[1].split(
+    approve = js_function_body(chat, "submitApproval").split(
         "var onceBtn", 1
     )[0]
     assert "state: 'error'" in approve
@@ -187,18 +187,18 @@ def test_benign_sse_close_is_not_a_failed_turn() -> None:
     refresh shows a different transcript (turn f3525a25e05c, 2026-09-01).
     """
     src = _src(_UI / "static" / "js" / "streaming.js")
-    pump = src.split("function pump()", 1)[1].split("function dispatch", 1)[0]
+    pump = js_function_body(src, "pump")
     assert "isBenignStreamClose" in pump
     assert "finishStream(undefined)" in pump
     assert "network error" in src
     chat = _src(_CHAT_JS)
-    approve = chat.split("function submitApproval(action, scope, effectAnswer)", 1)[1]
+    approve = js_function_body(chat, "submitApproval")
     approve = approve.split("var onceBtn", 1)[0]
     assert "sseFn" not in approve
     assert "fetch(approvalUrl" in approve
     assert "res.status === 409" in approve
     assert "text/event-stream" not in approve
-    main_on_error = chat.split("buildSseCallbacks", 1)[1].split("onError: function(msg, data)", 1)[1].split("};", 1)[0]
+    main_on_error = js_function_body(js_function_body(chat, "_buildSseCallbacks"), "onError")
     assert "_awaitingApproval" in main_on_error
     assert "_turnPainted" in main_on_error
     planted = "callbacks.onError(err.message);\n"  # catch with no benign guard
@@ -208,9 +208,11 @@ def test_benign_sse_close_is_not_a_failed_turn() -> None:
 
 def test_composer_clears_before_begin_turn() -> None:
     chat = _src(_CHAT_JS)
-    send = chat.split("function sendMessage()", 1)[1].split("\n  function retry(", 1)[0]
+    send = js_function_body(chat, "sendMessage")
+    # sendMessage hands the turn to _dispatchChat, which begins it.
+    assert "disableInput()" in js_function_body(chat, "_dispatchChat")
     clear_at = send.find("_clearComposer()")
-    begin_at = send.find("disableInput()")
+    begin_at = send.find("_dispatchChat(")
     assert clear_at != -1 and begin_at != -1
     assert clear_at < begin_at, "composer must empty before beginTurn can throw"
     assert "e.isComposing" in chat
@@ -229,13 +231,13 @@ def test_collapsed_cot_cannot_eat_the_answer() -> None:
     left to rescue.
     """
     chat = _src(_CHAT_JS)
-    assert "function _rescueTurnDom(el)" not in chat, (
+    assert not js_has_function(chat, "_rescueTurnDom"), (
         "a repair pass is back — something is nesting slots again"
     )
-    assert "function _answerFromDoc(TD, doc)" in chat
+    assert js_has_function(chat, "_answerFromDoc")
     view = _src(_UI / "static" / "js" / "modules" / "turn_view.js")
     # The ordering pass only ever inserts into the content host itself.
-    render_fn = js_function_body(view, "function render(el, doc, renderers, meta)")
+    render_fn = js_function_body(view, "render")
     assert "content.insertBefore(node, want || null);" in render_fn
     # Exactly one insertion site, and it inserts into the content host.
     assert view.count(".insertBefore(") == 1, (
@@ -243,10 +245,10 @@ def test_collapsed_cot_cannot_eat_the_answer() -> None:
     )
     assert "content.insertBefore(" in view
     stream = _src(_UI / "static" / "js" / "streaming.js")
-    show = stream.split("function showTyping(el, text)", 1)[1].split("function hideTyping", 1)[0]
+    show = js_function_body(stream, "showTyping")
     assert "message-content" in show
     assert "kz-typing-row" in show
-    hide = stream.split("function hideTyping(el)", 1)[1].split("function toast", 1)[0]
+    hide = js_function_body(stream, "hideTyping")
     assert "display = 'none'" in hide
     assert "message-content" in hide
     assert "message-user" in hide
@@ -266,19 +268,19 @@ def test_user_bubble_survives_cot_rescue() -> None:
     """
     chat = _src(_CHAT_JS)
     view = _src(_UI / "static" / "js" / "modules" / "turn_view.js")
-    render_fn = js_function_body(view, "function render(el, doc, renderers, meta)")
+    render_fn = js_function_body(view, "render")
     assert "contains('message-user')" in render_fn
     assert "reason: 'user-bubble'" in render_fn
-    paint = chat.split("function _paintHTML(textEl, html)", 1)[1].split("\n  function ", 1)[0]
+    paint = js_function_body(chat, "_paintHTML")
     assert "closest('.message-user')" in paint
-    live = chat.split("function _paintLiveTextNow(textEl, final)", 1)[1].split("\n  function ", 1)[0]
+    live = js_function_body(chat, "_paintLiveTextNow")
     assert "closest('.message-user')" in live
     # The live-doc reset moved out of beginTurn into _resetTurnState, which
     # beginTurn calls. Assert it where it lives and that the chain reaches
     # it, rather than pinning it inline (2026-09-12).
-    reset = js_function_body(chat, "function _resetTurnState()")
+    reset = js_function_body(chat, "_resetTurnState")
     assert "_docs.live" in reset
-    begin = js_function_body(chat, "function beginTurn(opts)")
+    begin = js_function_body(chat, "beginTurn")
     assert "_resetTurnState()" in begin, (
         "beginTurn no longer reaches the live-doc reset"
     )
@@ -319,7 +321,7 @@ def test_duplicate_terminal_flush_never_wipes_the_reply() -> None:
     an instruction to erase an answer, whatever produced it.
     """
     chat = _src(_CHAT_JS)
-    live = chat.split("function _paintLiveTextNow(textEl, final)", 1)[1].split("\n  function ", 1)[0]
+    live = js_function_body(chat, "_paintLiveTextNow")
     assert "_liveAnswerText()" in live
     # Only the comment that explains its removal may still name it.
     code = "\n".join(
@@ -327,9 +329,9 @@ def test_duplicate_terminal_flush_never_wipes_the_reply() -> None:
     )
     assert "tokenAccum" not in code, "a second text authority is back"
     assert "if (!String(liveText || '').trim()) return;" in live
-    flush = chat.split("function _flushLiveTextPaint()", 1)[1].split("\n  function ", 1)[0]
+    flush = js_function_body(chat, "_flushLiveTextPaint")
     assert "_liveRenderEl = null" in flush, "flush must release its target before painting"
-    end = chat.split("function endTurn()", 1)[1].split("\n  function ", 1)[0]
+    end = js_function_body(chat, "endTurn")
     assert "_liveRenderEl = null" in end, "endTurn must release the live-paint target"
     # Negative control: the unguarded painter shape (flush straight into the
     # retained handle with no empty-accumulator check) is exactly the bug.
@@ -347,7 +349,7 @@ def test_terminal_cot_swap_preserves_expansion() -> None:
     # after the reader gets it. (The swap is what kept smuggling a collapse
     # back in; removing it removes the class of bug, not just this instance.)
     assert "existingCot.replaceWith(cot);" not in chat
-    paint = js_function_body(chat, "function _paintWorkbenchSlot(panel, doc)")
+    paint = js_function_body(chat, "_paintWorkbenchSlot")
     assert "classList.add('is-collapsed')" not in paint, (
         "the workbench painter is collapsing the live fold again"
     )
@@ -360,9 +362,7 @@ def test_terminal_cot_swap_preserves_expansion() -> None:
     # incident this line protects — a rebuild smuggling the collapse back
     # in over a reader who opened it — is now protected by there being
     # exactly ONE writer, so that is what is asserted.
-    restored = chat.split(
-        "function _buildRestoredWorkbench(activity, turnId)", 1
-    )[1].split("\n  function ", 1)[0]
+    restored = js_function_body(chat, "_buildRestoredWorkbench")
     assert "is-collapsed" in restored, "the builder no longer starts collapsed"
     assert "_applyActivityFold" in paint, (
         "the painter no longer asks the preference store what the reader "
@@ -401,7 +401,7 @@ def test_historical_render_never_captures_open_turn_pointer() -> None:
     about _liveTurnId, and nothing needs undoing.
     """
     chat = _src(_CHAT_JS)
-    render = js_function_body(chat, "function renderTurn(doc, meta)")
+    render = js_function_body(chat, "renderTurn")
     assert "nextElementSibling" not in render, (
         "the paint path is guessing 'historical' from sibling shape again"
     )
@@ -410,7 +410,7 @@ def test_historical_render_never_captures_open_turn_pointer() -> None:
     # The open turn's wait flag is off-limits to a closed turn's render.
     assert "if (open && (doc.status === 'done'" in render
     # …and so is the painted flag, which the "no response" fallback reads.
-    paint = js_function_body(chat, "function _paintTextSlot(textEl, doc, meta)")
+    paint = js_function_body(chat, "_paintTextSlot")
     assert "if (String(doc.turnId || '') === _liveTurnId) _turnPainted = true;" in paint
     # Negative: unconditional adoption at the head is exactly the bug.
     assert "\n    currentMsgEl = el;" not in render
@@ -418,12 +418,12 @@ def test_historical_render_never_captures_open_turn_pointer() -> None:
 
 def test_live_cot_goes_through_the_document() -> None:
     chat = _src(_CHAT_JS)
-    log = chat.split("function logProgress(step)", 1)[1].split("\n  function ", 1)[0]
+    log = js_function_body(chat, "logProgress")
     assert "applyTurnEvent" in log
     # The workbench is a document-derived SLOT now, not a panel synced
     # alongside the answer by a second writer.
-    assert "function _paintWorkbenchSlot(panel, doc)" in chat
-    paint = js_function_body(chat, "function _paintWorkbenchSlot(panel, doc)")
+    assert js_has_function(chat, "_paintWorkbenchSlot")
+    paint = js_function_body(chat, "_paintWorkbenchSlot")
     assert "_activityOfDoc(doc)" in paint, "the workbench must read the document"
 
 

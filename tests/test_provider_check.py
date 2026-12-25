@@ -25,6 +25,8 @@ from kazma_core import provider_adapters
 from kazma_core import provider_check as pc
 from kazma_core.model_registry import DiscoveryResult
 
+from tests._js_source import js_function_body
+
 ANTHROPIC_ANSWER = {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-4-20250514",
                     "content": [{"type": "text", "text": "OK"}], "stop_reason": "end_turn",
                     "usage": {"input_tokens": 9, "output_tokens": 2}}
@@ -228,8 +230,7 @@ def test_the_dialog_saves_only_after_an_answer():
 
     root = Path(__file__).resolve().parents[1] / "kazma-ui" / "kazma_ui"
     js = (root / "static" / "js" / "settings_hub.js").read_text(encoding="utf-8")
-    start = js.index("async testHubProviderFromModal()")
-    body = js[start:js.index("providerCheckError(result, resp) {", start)]
+    body = js_function_body(js, "testHubProviderFromModal")
     assert "/api/providers/check" in body and "method: 'POST'" in body
     assert "fetch('/api/providers'," not in body, "Test writes the provider again"
     # Save opens on an answer, or for a speech service, which takes no chat

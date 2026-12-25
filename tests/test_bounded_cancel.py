@@ -25,12 +25,14 @@ import pytest
 
 from kazma_core.bounded_cancel import cancel_and_wait, wait_for_bounded, wait_then_cancel
 
+from tests._moved_time import in_moved_time, now
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 #: A stand-in stops absorbing after this long, so a failing test cannot leave
 #: a task that hangs the event loop's teardown.
-_ABSORB_AT_MOST_S = 10.0
+_ABSORB_AT_MOST_S = 60.0
 
 
 async def _swallow_cancels(release: asyncio.Event, *, swallow: int | None = None) -> str:
@@ -71,16 +73,16 @@ async def test_the_old_cancel_then_await_hangs_on_a_task_that_absorbs_its_cancel
     await waiter
 
 
-@pytest.mark.asyncio
+@in_moved_time
 async def test_cancel_and_wait_gives_up_within_its_bound_and_says_so(caplog):
     release = asyncio.Event()
     task = asyncio.create_task(_swallow_cancels(release))
     await asyncio.sleep(0)
-    start = time.monotonic()
+    start = now()
     with caplog.at_level("WARNING", logger="kazma_core.bounded_cancel"):
         ended = await cancel_and_wait(task, what="the stand-in", timeout=0.6)
     assert ended is False
-    assert time.monotonic() - start < 2.0
+    assert now() - start == pytest.approx(0.6)
     assert any("the stand-in did not end" in r.getMessage() for r in caplog.records)
     release.set()
     assert await task == "released"
@@ -107,7 +109,7 @@ async def test_cancel_and_wait_reads_a_failure_and_never_raises_it():
     assert await cancel_and_wait(None, what="nothing") is True
 
 
-@pytest.mark.asyncio
+@in_moved_time
 async def test_wait_then_cancel_lets_a_task_finish_then_bounds_the_cancel():
     async def quick() -> int:
         await asyncio.sleep(0.05)
@@ -119,14 +121,14 @@ async def test_wait_then_cancel_lets_a_task_finish_then_bounds_the_cancel():
 
     release = asyncio.Event()
     stuck = asyncio.create_task(_swallow_cancels(release))
-    start = time.monotonic()
+    start = now()
     assert await wait_then_cancel(stuck, what="stuck", wait=0.2, cancel_timeout=0.5) is False
-    assert time.monotonic() - start < 2.0
+    assert now() - start == pytest.approx(0.7)
     release.set()
     await stuck
 
 
-@pytest.mark.asyncio
+@in_moved_time
 async def test_wait_for_bounded_returns_raises_and_times_out_within_its_bound():
     async def value() -> int:
         return 7
@@ -139,10 +141,10 @@ async def test_wait_for_bounded_returns_raises_and_times_out_within_its_bound():
         await wait_for_bounded(fails(), 1.0, what="fails")
 
     release = asyncio.Event()
-    start = time.monotonic()
+    start = now()
     with pytest.raises(TimeoutError):
         await wait_for_bounded(_swallow_cancels(release), 0.2, what="stuck", cancel_timeout=0.5)
-    assert time.monotonic() - start < 2.0
+    assert now() - start == pytest.approx(0.7)
     release.set()
 
 
@@ -260,7 +262,7 @@ async def test_old_indicator_blocks_every_later_message_behind_an_absorbed_cance
     await old.stop("discord:other")
 
 
-@pytest.mark.asyncio
+@in_moved_time
 async def test_indicator_never_holds_a_later_message_and_its_loop_ends():
     from kazma_gateway.typing_keepalive import TypingKeepalive
 
@@ -273,11 +275,11 @@ async def test_indicator_never_holds_a_later_message_and_its_loop_ends():
     await in_flight.wait()
     loop_task = keepalive._tasks["telegram:stuck"]
 
-    start = time.monotonic()
+    start = now()
     started, stopper, _later = await _a_later_message_starts(keepalive, typing)
     assert started is True
     await stopper  # returns within its bound, the loop left running
-    assert time.monotonic() - start < 2.0
+    assert now() - start < 2.0
     assert not loop_task.done()
 
     # The request ends (in production: its 30 s read timeout); the stop flag
@@ -291,7 +293,7 @@ async def test_indicator_never_holds_a_later_message_and_its_loop_ends():
 # ── shutdown: a stuck handler no longer holds the server's stop ───────────
 
 
-@pytest.mark.asyncio
+@in_moved_time
 async def test_gateway_stop_bounds_its_wait_for_a_stuck_handler(monkeypatch):
     """Live, the old drain waited on the stuck handlers until the guard killed
     the server 60 s into its stop, and the rest of the shutdown never ran."""
@@ -312,9 +314,9 @@ async def test_gateway_stop_bounds_its_wait_for_a_stuck_handler(monkeypatch):
         done, _ = await asyncio.wait({old}, timeout=0.5)
         assert not done
 
-        start = time.monotonic()
+        start = now()
         await gm.stop()
-        assert time.monotonic() - start < 8.0
+        assert now() - start < 8.0
         assert not gm._handler_tasks and gm._started is False
     finally:
         release.set()
@@ -590,7 +592,7 @@ async def fine(self, pending):
     assert any("task.cancel() then gather" in f for f in found)
 
 
-@pytest.mark.asyncio
+@in_moved_time
 async def test_a_group_of_absorbing_tasks_ends_within_the_bound():
     from kazma_core.bounded_cancel import cancel_all_and_wait
 
@@ -598,15 +600,15 @@ async def test_a_group_of_absorbing_tasks_ends_within_the_bound():
     stuck = [asyncio.create_task(_swallow_cancels(release)) for _ in range(3)]
     once = asyncio.create_task(_swallow_cancels(release, swallow=1))
     await asyncio.sleep(0)
-    start = time.monotonic()
+    start = now()
     left = await cancel_all_and_wait([*stuck, once], what="stand-ins", timeout=0.8)
-    assert left == 3 and time.monotonic() - start < 2.5
+    assert left == 3 and now() - start == pytest.approx(0.8)
     assert once.cancelled()
     release.set()
     await asyncio.gather(*stuck)
 
 
-@pytest.mark.asyncio
+@in_moved_time
 async def test_cron_stop_ends_within_its_bound_when_the_loop_absorbs_its_cancel(monkeypatch):
     """The cron poll loop absorbs its cancel: ``stop()`` returns anyway."""
     import kazma_core.bounded_cancel as bc
@@ -630,9 +632,9 @@ async def test_cron_stop_ends_within_its_bound_when_the_loop_absorbs_its_cancel(
     sched._no_alert_pass = lambda: _NoPass()
     real = bc.cancel_and_wait
     monkeypatch.setattr(bc, "cancel_and_wait", lambda task, *, what, timeout=5.0: real(task, what=what, timeout=0.5))
-    start = time.monotonic()
-    await asyncio.wait_for(sched.stop(), timeout=4.0)
-    assert time.monotonic() - start < 3.0
+    start = now()
+    await sched.stop()
+    assert now() - start < 3.0
     release.set()
     await sched._task
 

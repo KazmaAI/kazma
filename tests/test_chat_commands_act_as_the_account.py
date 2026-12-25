@@ -38,6 +38,8 @@ from kazma_core.spaces.scope import OWNER_ACCOUNT_ID
 
 from kazma_gateway.gateway import IncomingMessage
 
+from tests._press_gates import NAMES, KindTest, adapter_kind_tests, kind_tests
+
 PASSWORD = "a-long-enough-password"
 
 #: One message for every command of the catalog. ``/help 2`` opens the Kazma
@@ -261,30 +263,39 @@ def test_a_member_s_press_reaches_the_handler_and_a_group_card_keeps_its_buttons
     assert not any(path == "/editMessageReplyMarkup" for path, _ in posted), "the group card kept its buttons"
 
 
-_ADAPTERS = ("telegram", "discord", "slack", "whatsapp")
-
-
-def _unasked_press_gates(text: str) -> list[str]:
-    """Lines that gate an approval press on the gateway-admin rule without
-    asking ``press_needs_admin`` first."""
-    return [line.strip() for line in text.splitlines()
-            if 'action.kind in ("hitl", "swarm", "run"' in line and "press_needs_admin" not in line]
+def _gate_problems(adapters: dict[str, list[KindTest]]) -> list[str]:
+    """What is wrong with the gates an approval press goes through: one that
+    does not ask ``press_needs_admin``, one that is missing, and a kind of
+    button one adapter gates and another lets through."""
+    gates = {name: [t for t in tests if t.is_press_gate] for name, tests in adapters.items()}
+    problems = [f"adapters/{name}.py has no press gate, action.kind in (...) with every kind of approval button"
+                for name, found in gates.items() if not found]
+    problems += [f"adapters/{name}.py:{t.line} gates {sorted(t.kinds)} without asking press_needs_admin(action.kind)"
+                 for name, found in gates.items() for t in found if not t.asks_admin]
+    held = {name: frozenset().union(*(t.kinds for t in found)) for name, found in gates.items()}
+    every = frozenset().union(*held.values())
+    problems += [f"adapters/{name}.py:{gates[name][0].line} its press gate lacks {sorted(every - kinds)}, which "
+                 "another adapter gates" for name, kinds in held.items() if gates[name] and every - kinds]
+    return problems
 
 
 def test_every_adapter_s_press_gate_asks_whose_rule_it_is() -> None:
-    from pathlib import Path
-
-    root = Path(__file__).resolve().parents[1] / "kazma-gateway" / "kazma_gateway" / "adapters"
-    for name in _ADAPTERS:
-        text = (root / f"{name}.py").read_text(encoding="utf-8")
-        assert 'action.kind in ("hitl", "swarm", "run", "xreply")' in text, name
-        assert _unasked_press_gates(text) == [], name
+    adapters = {name: adapter_kind_tests(name) for name in NAMES}
+    problems = _gate_problems(adapters)
+    assert not problems, "\n  ".join(["a press on an approval is refused by one rule in every chat app:", *problems])
 
 
 def test_control_a_planted_press_gate_is_found() -> None:
-    planted = '        if action.kind in ("hitl", "swarm", "run"):\n            pass\n'
-    assert _unasked_press_gates(planted) != []
-    assert _unasked_press_gates(planted.replace('"run"', '"run", "xreply"')) != []
+    asked = kind_tests('if action.kind in ("hitl", "swarm", "run") and press_needs_admin(action.kind):\n    pass\n')
+    unasked = kind_tests('if action.kind in ("hitl", "swarm", "run"):\n    pass\n')
+    more = kind_tests('if action.kind in ("hitl", "swarm", "run", "new") and press_needs_admin(action.kind):\n    pass\n')
+    assert _gate_problems({"a": asked, "b": asked}) == [] and _gate_problems({"a": more, "b": more}) == []
+    assert _gate_problems({"a": asked, "b": unasked}) == [
+        "adapters/b.py:1 gates ['hitl', 'run', 'swarm'] without asking press_needs_admin(action.kind)"]
+    assert _gate_problems({"a": asked, "b": []}) == [
+        "adapters/b.py has no press gate, action.kind in (...) with every kind of approval button"]
+    assert _gate_problems({"a": asked, "b": more}) == [
+        "adapters/a.py:1 its press gate lacks ['new'], which another adapter gates"]
 
 
 def test_before_spaces_a_press_still_needs_a_gateway_admin(world, monkeypatch) -> None:

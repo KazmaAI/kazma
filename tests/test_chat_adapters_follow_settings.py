@@ -551,13 +551,15 @@ class _Waiting(BaseAdapter):
 
 
 def test_halt_does_not_wait_out_the_stop_grace() -> None:
+    from tests._moved_time import in_moved_time, now
+
+    @in_moved_time
     async def scenario() -> None:
-        loop = asyncio.get_running_loop()
         adapter = _Waiting()
         await adapter.start(asyncio.Queue(), asyncio.Event())
-        started = loop.time()
+        started = now()
         await adapter.halt()
-        assert loop.time() - started < 1.0
+        assert now() == pytest.approx(started, abs=1e-9), "it waited for the grace"
         assert adapter._task is not None and adapter._task.done()
 
         # Negative control: stop() waits for a shutdown event a replacement
@@ -570,7 +572,7 @@ def test_halt_does_not_wait_out_the_stop_grace() -> None:
         await other.halt()
         await stopping
 
-    asyncio.run(scenario())
+    scenario()
 
 
 # ── The flood guard: sane limits, and every message it leaves accounted for ──

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests._js_source import js_function_body, js_has_function
+
 _ROOT = Path(__file__).resolve().parent.parent
 _CHAT = _ROOT / "kazma-ui" / "kazma_ui" / "templates" / "chat.html"
 _BASE = _ROOT / "kazma-ui" / "kazma_ui" / "templates" / "base.html"
@@ -141,8 +143,8 @@ def test_transcript_wider_measure_small_side_margins() -> None:
     assert "clamp(64px, 12vw, 180px)" not in css
 
 
-def test_sidebar_shows_every_destination_grouped() -> None:
-    """Chat and Workspace lead; the others are visible under headings.
+def test_the_sidebar_hides_nothing_behind_a_disclosure() -> None:
+    """No disclosure and no inline display style in the menu.
 
     This asserted the opposite until 2026-09-14: four links plus a
     `<details class="nav-more">` holding twelve. Two thirds of the product
@@ -154,20 +156,12 @@ def test_sidebar_shows_every_destination_grouped() -> None:
     `<details>` node beat the UA's closed-details hiding — a rule about how
     fragile display toggling in this nav is, which outlives the disclosure.
     """
-    from kazma_ui.nav_menu import GROUPS
-
-    from tests._sidebar_markup import nav_chunk, rendered_sidebar
-
     html = _SIDEBAR.read_text(encoding="utf-8")
     source = html.split("<nav")[1].split("</nav>")[0]
     assert "<details" not in source, "a disclosure is back in the nav"
     assert 'style="display:' not in source
-    # Every destination, each under a heading: drawn from the one catalog
-    # (kazma_ui/nav_menu.py) since 2026-12-04.
-    assert GROUPS[0].title_key == "nav.primary"
-    nav = nav_chunk(rendered_sidebar())
-    assert nav.count('class="nav-link ') == 17  # Activity (Spaces S2-09), Council; Settings is a tab
-    assert nav.count('class="nav-section-title"') >= 5
+    # That each destination is drawn, under its heading:
+    # tests/test_sidebar_shows_every_destination.py.
 
 
 def test_reduced_motion_and_tap_target() -> None:
@@ -222,16 +216,16 @@ def test_streaming_paint_throttled_not_per_token() -> None:
     renders the final formatted text exactly once."""
     js = _CHAT_JS.read_text(encoding="utf-8")
     assert "_LIVE_RENDER_MIN_MS = 150" in js
-    assert "function _scheduleLiveTextPaint(textEl)" in js
+    assert js_has_function(js, "_scheduleLiveTextPaint")
     assert "_scheduleLiveTextPaint(textEl)" in js
-    assert "function applyTurnEvent(ev)" in js
+    assert js_has_function(js, "applyTurnEvent")
     assert "transformRenderedForPlan(KS.markdown(liveParts.prose))" in js
     assert "kz-planning" in js  # plan-only hop stays visible, not a blank nbsp
     assert "kazma-cot-restored" in js
-    assert "function isPlanOnlyMessage(text)" in js
+    assert js_has_function(js, "isPlanOnlyMessage")
     assert "isPlanOnlyMessage(content)" in js
     assert "tryIngestPlanFromText(content)" in js
-    assert "function _flushLiveTextPaint()" in js
+    assert js_has_function(js, "_flushLiveTextPaint")
     # The flush releases its target BEFORE painting (duplicate-terminal
     # guard, 2026-09-02) — the old "_paintLiveTextNow(_liveRenderEl, true)"
     # shape let a second transport's done repaint a closed turn.
@@ -245,7 +239,7 @@ def test_user_bubble_renders_markdown() -> None:
     tables, identical paragraph spacing). mdRender escapes all HTML
     internally, so pasted markup can never inject."""
     js = _CHAT_JS.read_text(encoding="utf-8")
-    body = js.split("function renderUserContentHtml(", 1)[1].split("\n  function ", 1)[0]
+    body = js_function_body(js, "renderUserContentHtml")
     assert "KS.markdown(s)" in body, "user bubbles must use the shared markdown renderer"
 
 
@@ -257,10 +251,10 @@ def test_scroll_is_pin_to_bottom_not_forced() -> None:
     reader who scrolled up. Auto-scroll must respect the pin state; only send
     and session load force the jump."""
     js = _CHAT_JS.read_text(encoding="utf-8")
-    assert "function _installScrollPinTracker()" in js
+    assert js_has_function(js, "_installScrollPinTracker")
     assert "var _userPinnedToBottom = true;" in js
     assert "if (!_userPinnedToBottom) return; // reader scrolled up — don't fight them" in js
-    assert "function scrollToBottomForce()" in js
+    assert js_has_function(js, "scrollToBottomForce")
     assert js.count("scrollToBottomForce();") >= 2  # send + session load
 
 
@@ -297,7 +291,7 @@ def test_status_strip_never_toggles_per_token() -> None:
     events re-set it — constant flapping, perceived as the flicker. The strip
     must stay steady for the whole stream; only terminal paths may hide it."""
     js = _CHAT_JS.read_text(encoding="utf-8")
-    on_token_body = js.split("onToken: function(data) {", 1)[1].split("onToolCall:", 1)[0]
+    on_token_body = js_function_body(js_function_body(js, "_buildSseCallbacks"), "onToken")
     assert "_clearStatusStrip" not in on_token_body
 
 
@@ -309,8 +303,8 @@ def test_live_assistant_bubble_is_pinned_not_minted() -> None:
     after the last user). Progress/HITL/token/error pin that bubble.
     """
     js = _CHAT_JS.read_text(encoding="utf-8")
-    assert "function _pinLiveAssistantBubble(create)" in js
-    assert "function _assistantBubbleForOpenTurn(create)" in js
+    assert js_has_function(js, "_pinLiveAssistantBubble")
+    assert js_has_function(js, "_assistantBubbleForOpenTurn")
     assert "if (!currentMsgEl) currentMsgEl = createAssistantMessage()" not in js
     # `create: false` looks only. A progress-only frame that minted a bubble
     # left a bare avatar + timestamp + reaction buttons with nothing in it —
@@ -320,11 +314,11 @@ def test_live_assistant_bubble_is_pinned_not_minted() -> None:
     # painter, removed in Phase 5 of UNIFIED_TURN_BLOCK.md as the last second
     # DOM writer. `renderTurn` owns the rule now and states it the same way:
     # a document with nothing to show does not get a bubble.
-    assert "function ensureProgressPanel()" not in js, (
+    assert not js_has_function(js, "ensureProgressPanel"), (
         "the legacy progress painter is back; it is a second DOM writer "
         "(plan §14.4) and this incident's rule would then live in two places"
     )
-    body = js.split("function renderTurn(doc, meta)", 1)[1].split("\n  function ", 1)[0]
+    body = js_function_body(js, "renderTurn")
     assert "_bubbleForTurn(turnId, paintable)" in body, (
         "renderTurn no longer gates bubble creation on there being "
         "something to paint"

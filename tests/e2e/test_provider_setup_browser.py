@@ -29,6 +29,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 httpx = pytest.importorskip("httpx")
 
+from tests.e2e._waits import eventually, expect, stays_absent  # noqa: E402
 from tests.e2e.test_provider_settings_browser import kazma  # noqa: E402,F401 -- the server fixture
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
@@ -153,7 +154,7 @@ def _open_settings(browser, base: str, lang: str, errors: list[str]):
 @pytest.mark.parametrize("lang", ["en", "ar"])
 def test_provider_list_retry(kazma, lang) -> None:  # noqa: F811
     from kazma_ui.i18n import TRANSLATIONS
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import sync_playwright
 
     base, _ = kazma
     errors: list[str] = []
@@ -181,7 +182,7 @@ def test_provider_list_retry(kazma, lang) -> None:  # noqa: F811
             names = {row.get("display_name") or row["name"] for row in response.value.json()}
             rows = panel.locator(".pc-row .pc-rname > span[translate=no]")
             expect(rows.first).to_be_visible()
-            assert set(rows.all_inner_texts()) <= names
+            eventually(rows, lambda at: at.all_inner_texts(), lambda got: set(got) <= names)
             expect(notice).to_be_hidden()
             expect(panel.locator(".empty-state")).to_be_hidden()
         finally:
@@ -226,8 +227,8 @@ def test_a_provider_is_set_up_step_by_step(kazma, provider, lang) -> None:  # no
             page.locator(".ps-tile[data-provider='dashscope']").click()
             choices = page.locator("input[name='setup-endpoint']")
             page.wait_for_function("document.querySelectorAll(\"input[name='setup-endpoint']\").length === 6")
-            assert choices.first.get_attribute("value") == "singapore"
-            assert choices.last.get_attribute("value") == "custom"
+            expect(choices.first).to_have_attribute("value", "singapore")
+            expect(choices.last).to_have_attribute("value", "custom")
             page.locator("input[name='setup-endpoint'][value='workspace']").check()
             page.locator("#setup-field-workspace_id").wait_for(state="visible", timeout=5000)
             _shot(page, f"step_2_regions_{lang}")
@@ -248,19 +249,19 @@ def test_a_provider_is_set_up_step_by_step(kazma, provider, lang) -> None:  # no
             _shot(page, f"step_2_address_{lang}")
             page.locator("#setup-next").click()
             page.locator("#setup-key").wait_for(state="visible", timeout=15000)
-            assert page.locator("#setup-key").input_value() == KEY
-            assert page.locator("#setup-key-link").get_attribute("href") == "https://openrouter.ai/keys"
+            expect(page.locator("#setup-key")).to_have_value(KEY)
+            expect(page.locator("#setup-key-link")).to_have_attribute("href", "https://openrouter.ai/keys")
             _shot(page, f"step_3_key_{lang}")
             assert server.asked == [], "the provider was asked before the person asked for it"
 
             page.locator("#setup-next").click()
             page.locator("#setup-test").wait_for(state="visible", timeout=30000)
             assert [a for a, _k in server.asked] == ["GET /v1/models"], "a message was sent unasked"
-            assert page.locator("#setup-next").is_disabled()
+            expect(page.locator("#setup-next")).to_be_disabled()
             _try_model(page, "model-a")
             page.locator("#setup-test").click()
             page.locator("#setup-answer").wait_for(state="visible", timeout=30000)
-            assert page.locator(".ps-answer-text").inner_text() == "OK, I am here."
+            expect(page.locator(".ps-answer-text")).to_have_text("OK, I am here.", use_inner_text=True)
             assert server.asked[1:] == [("POST /v1/chat/completions", KEY)]
             _shot(page, f"step_4_check_{lang}")
             names = {r["name"] for r in httpx.get(f"{base}/api/providers", timeout=10).json()}
@@ -309,7 +310,7 @@ def test_what_was_typed_is_never_lost(kazma, provider, lang) -> None:  # noqa: F
             _shot(page, f"close_question_{lang}")
             modal.locator(".modal-footer .btn").first.click()
             modal.wait_for(state="detached", timeout=5000)
-            assert page.locator("#setup-key").input_value() == KEY
+            expect(page.locator("#setup-key")).to_have_value(KEY)
             page.keyboard.press("Escape")
             modal.wait_for(state="visible", timeout=5000)
             page.keyboard.press("Escape")
@@ -317,7 +318,8 @@ def test_what_was_typed_is_never_lost(kazma, provider, lang) -> None:  # noqa: F
             # The same key press asked nothing more: the question has not come back.
             page.evaluate("new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)))")
             assert page.evaluate("window.__asks") == 2
-            assert page.locator("#setup-key").is_visible() and modal.count() == 0
+            expect(page.locator("#setup-key")).to_be_visible()
+            stays_absent(modal)
 
             # Closed for now: the same page still has the key.
             _outside(page)
@@ -325,7 +327,7 @@ def test_what_was_typed_is_never_lost(kazma, provider, lang) -> None:  # noqa: F
             page.locator("#provider-setup").wait_for(state="hidden", timeout=5000)
             page.locator("#provider-add").click()
             page.locator("#setup-key").wait_for(state="visible", timeout=5000)
-            assert page.locator("#setup-key").input_value() == KEY
+            expect(page.locator("#setup-key")).to_have_value(KEY)
             _shot(page, f"resumed_{lang}")
 
             # A reload resumes it; no key is anywhere in the browser's storage.
@@ -335,10 +337,10 @@ def test_what_was_typed_is_never_lost(kazma, provider, lang) -> None:  # noqa: F
             page.locator(".pc-row").first.wait_for(state="visible", timeout=30000)
             page.locator("#provider-add").click()
             page.locator("#setup-custom-url").wait_for(state="visible", timeout=15000)
-            assert page.locator("#setup-custom-url").input_value() == url
+            expect(page.locator("#setup-custom-url")).to_have_value(url)
             page.locator("#setup-next").click()
             page.locator("#setup-key").wait_for(state="visible", timeout=15000)
-            assert page.locator("#setup-key").input_value() == ""
+            expect(page.locator("#setup-key")).to_have_value("")
 
             # Discarded: nothing is left of it.
             _outside(page)
@@ -374,7 +376,7 @@ def test_one_row_per_provider_and_the_list_is_tidied(kazma, provider, lang) -> N
             _to_key(page, url, SECOND_KEY)
             page.locator("#setup-same").wait_for(state="visible", timeout=15000)
             _shot(page, f"same_address_{lang}")
-            assert page.locator("#setup-next").is_disabled()
+            expect(page.locator("#setup-next")).to_be_disabled()
             page.locator(".ps-use-row").first.click()
             page.locator("#setup-next").click()
             page.locator("#setup-test").wait_for(state="visible", timeout=30000)
@@ -401,8 +403,8 @@ def test_one_row_per_provider_and_the_list_is_tidied(kazma, provider, lang) -> N
             _shot(page, f"tidy_{lang}")
             page.locator("#tidy-run").click()
             page.locator(".modal-overlay:has(#modal-title) .modal-footer .btn").last.click()
-            page.wait_for_function(
-                "fetch('/api/providers').then(r => r.json()).then(l => !l.some(p => p.name === 'leftover'))", timeout=15000)
+            eventually(page, lambda page: page.evaluate(
+                "fetch('/api/providers').then(r => r.json()).then(l => !l.some(p => p.name === 'leftover'))"), timeout=15000)
             rows = {r["name"]: r for r in httpx.get(f"{base}/api/providers", timeout=10).json()}
             names = set(rows)
             kept = names & {"Router A", "Router B"}
@@ -439,17 +441,19 @@ def test_the_owners_unused_qwen_rows_are_tidied(kazma, provider, lang) -> None: 
             page.locator("#provider-tidy-open").click()
             unused = page.locator("#provider-tidy .tidy-unused")
             unused.first.wait_for(state="visible", timeout=10000)
-            assert sorted(t.strip() for t in unused.locator("bdi:not(.setting-desc)").all_inner_texts()) == [
-                "Qwen", "QwenCloud"]
-            assert unused.locator("input:checked").count() == 2
-            assert page.locator("#tidy-unused-note").inner_text().strip() == TRANSLATIONS[
-                "settings.setup.tidy_unused_note"][lang]
-            assert page.locator("#tidy-run").is_enabled() and not page.locator("#tidy-pick").is_visible()
+            eventually(unused.locator("bdi:not(.setting-desc)"), lambda at: at.all_inner_texts(),
+                lambda got: sorted(t.strip() for t in got) == ["Qwen", "QwenCloud"])
+            expect(unused.locator("input:checked")).to_have_count(2)
+            expect(page.locator("#tidy-unused-note")).to_have_text(
+                TRANSLATIONS["settings.setup.tidy_unused_note"][lang], use_inner_text=True)
+            expect(page.locator("#tidy-run")).to_be_enabled()
+            expect(page.locator("#tidy-pick")).to_be_hidden()
             # Nothing ticked: Tidy cannot be pressed, and the dialog says why.
             for box in unused.locator("input").all():
                 box.uncheck()
-            assert page.locator("#tidy-run").is_disabled()
-            assert page.locator("#tidy-pick").inner_text().strip() == TRANSLATIONS["settings.setup.tidy_pick"][lang]
+            expect(page.locator("#tidy-run")).to_be_disabled()
+            expect(page.locator("#tidy-pick")).to_have_text(TRANSLATIONS["settings.setup.tidy_pick"][lang],
+                use_inner_text=True)
             for box in unused.locator("input").all():
                 box.check()
             _shot(page, f"tidy_unused_qwen_{lang}")
@@ -491,14 +495,14 @@ def test_a_key_goes_to_its_own_provider_alone(kazma, provider, lang) -> None:  #
             page.locator("#setup-guess button", has_text="OpenRouter").click()
             page.locator("#setup-next").click()
             page.locator("#setup-key").wait_for(state="visible", timeout=15000)
-            assert page.locator("#setup-key").input_value() == KEY
+            expect(page.locator("#setup-key")).to_have_value(KEY)
             page.locator("#setup-back").click()
             page.locator("#setup-back").click()
             page.locator(".ps-tile[data-provider='custom']").click()
             page.locator("#setup-custom-url").fill(url)
             page.locator("#setup-next").click()
             page.locator("#setup-key").wait_for(state="visible", timeout=15000)
-            assert page.locator("#setup-key").input_value() == ""
+            expect(page.locator("#setup-key")).to_have_value("")
             page.locator("#setup-name").fill("Gateway")
             page.locator("#setup-next").click()
             page.locator("#setup-error").wait_for(state="visible", timeout=15000)
@@ -516,14 +520,14 @@ def test_a_key_goes_to_its_own_provider_alone(kazma, provider, lang) -> None:  #
             page.locator("#setup-custom-url").fill("http://localhost:9/v1")
             page.locator("#setup-next").click()
             page.locator("#setup-cleared").wait_for(state="visible", timeout=15000)
-            assert page.locator("#setup-key").input_value() == ""
-            assert "{host}" not in page.locator("#setup-cleared").inner_text()
+            expect(page.locator("#setup-key")).to_have_value("")
+            expect(page.locator("#setup-cleared")).not_to_contain_text("{host}", use_inner_text=True)
 
             # Tab stays in the dialog, both ways.
             for key in ("Tab", "Shift+Tab"):
                 for _ in range(45):
                     page.keyboard.press(key)
-                    assert page.evaluate("document.querySelector('#provider-setup').contains(document.activeElement)"), key
+                    page.wait_for_function("document.querySelector('#provider-setup').contains(document.activeElement)")
         finally:
             browser.close()
     assert errors == [], errors
@@ -571,8 +575,8 @@ def test_a_refused_key_is_said_and_nothing_is_saved(kazma, provider) -> None:  #
             page.locator("#setup-key").wait_for(state="visible", timeout=15000)
             page.locator("#setup-next").click()
             page.locator("#setup-error").wait_for(state="visible", timeout=30000)
-            assert "refused" in page.locator("#setup-error").inner_text().lower()
-            assert page.locator("#setup-key").is_visible()
+            eventually(page.locator("#setup-error"), lambda at: at.inner_text(), lambda said: "refused" in said.lower())
+            expect(page.locator("#setup-key")).to_be_visible()
             # The key's shape is another provider's: said where it is typed.
             page.locator("#setup-key").fill("gsk_demo_browser_key")
             page.locator("#setup-mismatch button", has_text="Groq").wait_for(state="visible", timeout=5000)
@@ -607,7 +611,7 @@ def test_the_dialogs_beside_it_ask_too(kazma) -> None:  # noqa: F811
             _shot(page, "sibling_question_en")
             modal.locator(".modal-footer .btn").first.click()
             modal.wait_for(state="detached", timeout=5000)
-            assert field.input_value() == "My OpenAI"
+            expect(field).to_have_value("My OpenAI")
             page.keyboard.press("Escape")
             modal.wait_for(state="visible", timeout=5000)
             modal.locator(".modal-footer .btn").last.click()
@@ -623,7 +627,7 @@ def test_the_dialogs_beside_it_ask_too(kazma) -> None:  # noqa: F811
             _outside(page)
             modal.wait_for(state="visible", timeout=5000)
             modal.locator(".modal-footer .btn").first.click()
-            assert server_name.input_value() == "my-server"
+            expect(server_name).to_have_value("my-server")
         finally:
             browser.close()
     assert errors == [], errors
@@ -665,10 +669,10 @@ def test_the_swarm_edit_worker_dialog_asks_too(kazma, lang) -> None:  # noqa: F8
             # Opened and left as it was filled in: a click outside closes it.
             page.evaluate("KazmaSwarm.editWorker('w1')")
             dialog.wait_for(state="visible", timeout=5000)
-            assert role.input_value() == "backend"
+            expect(role).to_have_value("backend")
             _outside(page)
             dialog.wait_for(state="hidden", timeout=5000)
-            assert question.count() == 0
+            stays_absent(question)
 
             # Changed: a click outside asks, in the page's language; going on keeps it.
             page.evaluate("KazmaSwarm.editWorker('w1')")
@@ -676,19 +680,22 @@ def test_the_swarm_edit_worker_dialog_asks_too(kazma, lang) -> None:  # noqa: F8
             role.select_option("reviewer")
             _outside(page)
             question.wait_for(state="visible", timeout=5000)
-            assert question.locator("#modal-title").inner_text().strip() == TRANSLATIONS["common.discard_title"][lang]
+            expect(question.locator("#modal-title")).to_have_text(TRANSLATIONS["common.discard_title"][lang],
+                use_inner_text=True)
             question.locator(".modal-footer .btn").first.click()
             question.wait_for(state="detached", timeout=5000)
-            assert dialog.is_visible() and role.input_value() == "reviewer"
+            expect(dialog).to_be_visible()
+            expect(role).to_have_value("reviewer")
 
             # Escape asks too, and the question stays up; Escape on it keeps the dialog.
             page.keyboard.press("Escape")
             question.wait_for(state="visible", timeout=5000)
             page.evaluate("new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)))")
-            assert question.is_visible()
+            expect(question).to_be_visible()
             page.keyboard.press("Escape")
             question.wait_for(state="detached", timeout=5000)
-            assert dialog.is_visible() and role.input_value() == "reviewer"
+            expect(dialog).to_be_visible()
+            expect(role).to_have_value("reviewer")
 
             # Discard closes it; opened again, it starts clean.
             page.keyboard.press("Escape")
@@ -697,10 +704,10 @@ def test_the_swarm_edit_worker_dialog_asks_too(kazma, lang) -> None:  # noqa: F8
             dialog.wait_for(state="hidden", timeout=5000)
             page.evaluate("KazmaSwarm.editWorker('w1')")
             dialog.wait_for(state="visible", timeout=5000)
-            assert role.input_value() == "backend"
+            expect(role).to_have_value("backend")
             page.keyboard.press("Escape")
             dialog.wait_for(state="hidden", timeout=5000)
-            assert question.count() == 0
+            stays_absent(question)
         finally:
             browser.close()
     assert errors == [], errors
@@ -725,19 +732,22 @@ def test_an_alpine_dialog_asks_on_the_same_key_press(kazma, lang) -> None:  # no
             field = page.locator("#f-hub-editing-provider-display-name")
             field.wait_for(state="visible", timeout=10000)
             field.fill("My OpenAI")
+            expect(field).to_have_value("My OpenAI")
             asked_at_once = page.evaluate("""() => {
                 const field = document.querySelector('#f-hub-editing-provider-display-name');
                 field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
                 return Alpine.store('modal').open; }""")
             assert asked_at_once is True
             question.wait_for(state="visible", timeout=5000)
-            assert question.locator("#modal-title").inner_text().strip() == TRANSLATIONS["common.discard_title"][lang]
+            expect(question.locator("#modal-title")).to_have_text(TRANSLATIONS["common.discard_title"][lang],
+                use_inner_text=True)
             # The question stays up after the key press has gone round.
             page.evaluate("new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)))")
-            assert question.is_visible()
+            expect(question).to_be_visible()
             page.keyboard.press("Escape")
             question.wait_for(state="detached", timeout=5000)
-            assert field.is_visible() and field.input_value() == "My OpenAI"
+            expect(field).to_be_visible()
+            expect(field).to_have_value("My OpenAI")
         finally:
             browser.close()
     assert errors == [], errors
@@ -775,7 +785,8 @@ def test_escape_on_a_question_closes_no_swarm_dialog(kazma, lang) -> None:  # no
             question.wait_for(state="visible", timeout=5000)
             page.keyboard.press("Escape")
             question.wait_for(state="detached", timeout=5000)
-            assert detail.is_visible() and logs.is_visible()
+            expect(detail).to_be_visible()
+            expect(logs).to_be_visible()
 
             # No question: Escape closes them.
             page.keyboard.press("Escape")

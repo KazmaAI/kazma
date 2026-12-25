@@ -26,6 +26,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -109,7 +110,7 @@ def test_tools_fold_under_their_plan_step(harness: Harness, lang: str) -> None:
             _SHOTS.mkdir(parents=True, exist_ok=True)
             page.locator(".task-plan-card").first.screenshot(path=str(_SHOTS / f"outline-{lang}.png"))
             page.locator("details[data-step='s1'] > summary").click()
-            opened = page.evaluate("() => document.querySelector(\"details[data-step='s1']\").open")
+            expect(page.locator("details[data-step='s1']").first).to_have_js_property("open", True)
         finally:
             browser.close()
     assert errors == []
@@ -121,4 +122,3 @@ def test_tools_fold_under_their_plan_step(harness: Harness, lang: str) -> None:
     assert got["rowHeight"] == 22, got
     # Folded tools are not rows of their own; the one called before the plan is.
     assert len(got["flowTools"]) == 1, got
-    assert opened is True

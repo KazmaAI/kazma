@@ -32,6 +32,8 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 httpx = pytest.importorskip("httpx")
 
+from tests.e2e._waits import eventually, expect, stays_hidden  # noqa: E402
+
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
 MODEL = "tiny-model"
@@ -158,7 +160,7 @@ def test_the_guide_takes_a_fresh_install_to_a_working_model(fresh_kazma: str) ->
             pg.locator("#setup-wall-start").click()
             pg.wait_for_function("location.pathname === '/setup'", timeout=15000)
             pg.locator("#setup-step-welcome").wait_for(state="visible", timeout=15000)
-            assert pg.locator("#setup-step-welcome h2").inner_text() == "Welcome to Kazma"
+            expect(pg.locator("#setup-step-welcome h2")).to_have_text("Welcome to Kazma", use_inner_text=True)
             pg.locator("#setup-start").click()
             pg.locator("#setup-choose-local").click()
             ollama = pg.locator(".setup-server", has_text="Ollama")
@@ -168,20 +170,21 @@ def test_the_guide_takes_a_fresh_install_to_a_working_model(fresh_kazma: str) ->
             picker = pg.locator("#setup-model")
             picker.wait_for(state="visible", timeout=20000)
             pg.wait_for_function("document.querySelectorAll('#setup-model option').length === 4", timeout=20000)
-            options = picker.locator("option").all_inner_texts()
-            assert sorted(options[:3]) == sorted(MODELS) and options[3] == "Another model…", options
-            assert "3 models found." in pg.locator("#setup-step-model").inner_text()
-            assert not pg.locator("#setup-model-name").is_visible()  # never shown
+            eventually(picker.locator("option"), lambda at: at.all_inner_texts(),
+                       lambda options: sorted(options[:3]) == sorted(MODELS) and options[3:] == ["Another model…"])
+            expect(pg.locator("#setup-step-model")).to_contain_text("3 models found.", use_inner_text=True)
+            stays_hidden(pg.locator("#setup-model-name"))
             guide = "Alpine.$data(document.querySelector('.setup-guide'))"
             picker.select_option("m:third-model")
-            assert pg.evaluate(guide + ".model") == "third-model"
+            pg.wait_for_function(guide + ".model === 'third-model'")
             # "Another model": a name the server did not list, typed.
             picker.select_option("other")
             typed = pg.locator("#setup-model-name")
             typed.wait_for(state="visible", timeout=5000)
-            assert typed.input_value() == "" and pg.locator("#setup-use-model").is_disabled()
+            expect(typed).to_have_value("")
+            expect(pg.locator("#setup-use-model")).to_be_disabled()
             typed.fill(MODEL)
-            assert pg.evaluate(guide + ".model") == MODEL
+            pg.wait_for_function("(model) => " + guide + ".model === model", arg=MODEL)
             pg.locator("#setup-use-model").click()
             pg.locator("#setup-check-ok").wait_for(state="visible", timeout=60000)
             pg.locator("#setup-next").click()
@@ -190,12 +193,14 @@ def test_the_guide_takes_a_fresh_install_to_a_working_model(fresh_kazma: str) ->
             pg.locator("#setup-to-memory-model").click()
             said = pg.locator("#memory-model-explanation")
             said.wait_for(state="visible", timeout=15000)
-            assert "Standard (bge-m3)" in said.inner_text() and "Model size" in said.inner_text()
+            expect(said).to_contain_text("Standard (bge-m3)", use_inner_text=True)
+            expect(said).to_contain_text("Model size", use_inner_text=True)
             pg.locator("#setup-to-extras").click()
             pg.locator("#setup-to-done").click()
             done = pg.locator("#setup-step-done")
             done.wait_for(state="visible")
-            assert "Kazma is ready" in done.inner_text() and MODEL in done.inner_text()
+            expect(done).to_contain_text("Kazma is ready", use_inner_text=True)
+            expect(done).to_contain_text(MODEL, use_inner_text=True)
             status = httpx.get(f"{base}/api/setup/status", timeout=10).json()
             assert status["ready"] is True and status["active_provider"] == "ollama"
             assert status["active_model"] == MODEL
@@ -211,23 +216,22 @@ def test_the_guide_takes_a_fresh_install_to_a_working_model(fresh_kazma: str) ->
             ar.wait_for_function("location.pathname === '/setup'", timeout=15000)
             ar.locator("#setup-step-welcome").wait_for(state="visible", timeout=15000)
             assert ar.evaluate("document.documentElement.dir") == "rtl"
-            assert ar.locator("#setup-step-welcome h2").inner_text() == "مرحبًا بك في كاظمه"
+            expect(ar.locator("#setup-step-welcome h2")).to_have_text("مرحبًا بك في كاظمه", use_inner_text=True)
             # Saving Ollama before the switch let Kazma fall back to it from the
             # placeholder provider; the switch ends that notice.
-            assert "Model fallback" not in ar.locator("body").inner_text()
-            assert "غيّر النموذج" in ar.locator("#setup-start").inner_text()  # ready: change it
+            expect(ar.locator("body")).not_to_contain_text("Model fallback", use_inner_text=True)
+            expect(ar.locator("#setup-start")).to_contain_text("غيّر النموذج", use_inner_text=True)  # ready: change it
             ar.locator("#setup-start").click()
             ar.locator("#setup-choose-cloud").click()
             # The list shows the provider the guide uses: a fresh install's
             # placeholder ("custom") was chosen while the list showed OpenAI.
-            assert ar.evaluate(
-                "Alpine.$data(document.querySelector('.setup-guide')).provider"
-            ) == ar.locator("#setup-provider").input_value() == "openai"
+            eventually(ar.locator("#setup-provider"), lambda at: at.input_value(), lambda value: ar.evaluate(
+                "Alpine.$data(document.querySelector('.setup-guide')).provider" ) == value == "openai")
             ar.locator("#setup-provider").select_option("deepseek")
-            assert ar.locator("a[href='https://platform.deepseek.com/api_keys']").is_visible()
+            expect(ar.locator("a[href='https://platform.deepseek.com/api_keys']")).to_be_visible()
             ar.locator("#setup-connect").click()
             ar.locator("#setup-error").wait_for(state="visible", timeout=15000)
-            assert "أدخل مفتاح API الخاص بالمزوّد." in ar.locator("#setup-error").inner_text()
+            expect(ar.locator("#setup-error")).to_contain_text("أدخل مفتاح API الخاص بالمزوّد.", use_inner_text=True)
         finally:
             browser.close()
     assert errors == [], errors

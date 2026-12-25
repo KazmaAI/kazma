@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests._js_source import js_function_body
+
 _ROOT = Path(__file__).resolve().parent.parent
 _CHAT_HTML = _ROOT / "kazma-ui" / "kazma_ui" / "templates" / "chat.html"
 _CHAT_JS = _ROOT / "kazma-ui" / "kazma_ui" / "static" / "js" / "chat.js"
@@ -73,7 +75,6 @@ def _capacity_paths(source: str, html: str) -> set[str]:
     """Every template command uses one delegated path with an empty payload."""
     import re
 
-    from tests._js_source import js_function_body
 
     buttons = re.findall(r"<button\b[^>]*\bdata-cap=\"[^\"]+\"[^>]*>", html)
     commands = set(re.findall(r'\bdata-cap="([^"]+)"', html))
@@ -81,11 +82,11 @@ def _capacity_paths(source: str, html: str) -> set[str]:
     assert commands and len(buttons) == html.count("data-cap=")
     for button in buttons:
         assert not re.search(r"(?:onclick|@click|x-on:click)\b", button)
-    binding = js_function_body(source, "function bindCapacityBar()")
-    dispatch = js_function_body(source, "function _dispatchChat(")
+    binding = js_function_body(source, "bindCapacityBar")
+    dispatch = js_function_body(source, "_dispatchChat")
     assert "closest('[data-cap]')" in binding
     assert "_dispatchChat(cap, { commandOnly: true })" in binding
-    for path in (binding, dispatch, js_function_body(source, "function _showOutgoing(")):
+    for path in (binding, dispatch, js_function_body(source, "_showOutgoing")):
         assert not re.search(
             r"inputEl\.value\s*=|\b(?:pendingText\w*|pendingUploads|clearPendingAttachments"
             r"|_clearComposer|sendMessage)\b", path

@@ -191,8 +191,8 @@ class TestMSATokenizer:
         import time
 
         texts = ["هذا تقرير رسمي"] * 100
-        start = time.perf_counter()
+        start = time.thread_time()
         for text in texts:
             self.tok.tokenize(text)
-        elapsed = time.perf_counter() - start
+        elapsed = time.thread_time() - start
         assert elapsed < 1.0, f"Batch tokenization took {elapsed:.2f}s, expected <1s"

@@ -7,7 +7,6 @@ from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parent.parent
 _MISC = _ROOT / "kazma-ui" / "kazma_ui" / "routes_direct" / "misc.py"
-_SIDEBAR = _ROOT / "kazma-ui" / "kazma_ui" / "templates" / "components" / "sidebar.html"
 _V5 = _ROOT / "kazma-ui" / "kazma_ui" / "static" / "css" / "kazma.v5.css"
 
 
@@ -64,28 +63,9 @@ def test_ide_review_panel_markers() -> None:
 
 
 def test_sidebar_leads_with_the_work_surfaces() -> None:
-    """Chat leads; Dashboard is an inspector and comes later.
+    """Chat leads; Dashboard is an inspector and comes later."""
+    from tests._sidebar_markup import drawn_menu, rendered_sidebar
 
-    The ordering used to be enforced by hiding Dashboard behind "More". It is
-    visible now, so the grouping carries the distinction: Work first, the rest
-    under their own headings.
-
-    The inline-display check stays. That was the 2026-08-26 lesson — a
-    `display:` in this nav beat the UA's own hiding — and it is about how
-    fragile display toggling here is, not about the disclosure it was written
-    for.
-    """
-    from tests._sidebar_markup import nav_chunk, rendered_sidebar
-
-    html = _SIDEBAR.read_text(encoding="utf-8")
-    source = html.split("<nav")[1].split("</nav>")[0]
-    assert 'style="display:' not in source
-    assert "<details" not in source
-    # The menu is drawn from its catalog (kazma_ui/nav_menu.py): the default
-    # menu, as a page draws it.
-    drawn = rendered_sidebar()
-    nav = nav_chunk(drawn)
-    assert 'id="view-settings"' in drawn
-    for href in ("/chat", "/dashboard"):
-        assert f'href="{href}"' in nav
-    assert nav.index('href="/chat"') < nav.index('href="/dashboard"')
+    drawn = [href for hrefs in drawn_menu(rendered_sidebar()).values() for href in hrefs]
+    assert drawn[0] == "/chat"
+    assert drawn.index("/chat") < drawn.index("/dashboard")

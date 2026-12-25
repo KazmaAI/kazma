@@ -27,6 +27,7 @@ import pytest
 pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
+from tests.e2e._shell_navigation import new_chat  # noqa: E402
 from tests.e2e._unified_turn_harness import (  # noqa: E402
     Harness,
     unified_turn_server,
@@ -36,6 +37,7 @@ from tests.e2e.test_pages_load_clean import (  # noqa: E402
     _SETTINGS_TABS_JS,
     _settle,
 )
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -207,8 +209,7 @@ def test_a_chat_turn_reads_in_arabic(harness: Harness) -> None:
             pg = context.new_page()
             pg.goto(f"{harness.base}/chat", wait_until="domcontentloaded", timeout=30000)
             pg.locator("#chat-input").wait_for(state="visible", timeout=20000)
-            pg.evaluate("() => window.KazmaChat.newSession()")
-            pg.wait_for_timeout(800)
+            new_chat(pg)
             # Typing "/" opens the command menu: twenty descriptions that were
             # English in every language until 2026-09-28.
             pg.fill("#chat-input", "/")
@@ -235,7 +236,7 @@ def test_a_chat_turn_reads_in_arabic(harness: Harness) -> None:
             for leg in range(4):
                 approve = cards.nth(leg).locator(".hitl-approve:not([disabled])")
                 approve.wait_for(state="visible", timeout=30000)
-                assert pg.locator(".turn-approvals .hitl-approve:not([disabled])").count() == 1
+                expect(pg.locator(".turn-approvals .hitl-approve:not([disabled])")).to_have_count(1)
                 approve.click()
             pg.wait_for_function(
                 "() => { const h = document.querySelector('.turn-header');"
@@ -313,12 +314,11 @@ def test_research_results_read_in_arabic(harness: Harness) -> None:
             pe.evaluate("() => window.KazmaResearch.switchTab('archived')")
             pe.wait_for_function(
                 "() => document.querySelectorAll('#research-archived-list .card').length >= 1", timeout=30000)
-            archived_text = pe.locator("#research-archived-list").inner_text()
+            expect(pe.locator("#research-archived-list")).not_to_contain_text("1970", use_inner_text=True)
             english.close()
         finally:
             browser.close()
     assert not problems, f"{len(problems)} English strings on the Arabic Research page:\n  " + "\n  ".join(problems)
-    assert "1970" not in archived_text, archived_text
 
 
 _SWARM_TABS = ("task-history", "results-dashboard", "templates", "worker-registry", "workflow-editor")

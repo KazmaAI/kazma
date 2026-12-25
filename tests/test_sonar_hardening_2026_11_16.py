@@ -136,8 +136,9 @@ def test_no_source_file_holds_a_raw_direction_character():
         except (OSError, UnicodeDecodeError):
             continue
         if _BIDI.search(text):
-            found.append(rel)
-    assert found == [], found
+            line = next(n for n, words in enumerate(text.splitlines(), 1) if _BIDI.search(words))
+            found.append(f"{rel}:{line}")
+    assert not found, f"write the direction mark as an escape, such as \\u2066, in {found}"
 
 
 def test_the_bidi_gate_sees_a_raw_override():

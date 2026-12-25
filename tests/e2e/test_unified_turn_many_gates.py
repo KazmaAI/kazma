@@ -42,6 +42,8 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     unified_turn_server,
 )
 
+from tests.e2e._waits import keeps  # noqa: E402
+
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
 PROMPT = "Fire nine approval cards so I can check the gate."
@@ -152,16 +154,12 @@ def _wait_for_next_card(pg, timeout: int = 90000) -> bool:
     log showed it had already reached the third. The resume leg has to
     run a tool and go back to the model before the next gate exists.
     """
-    try:
-        pg.wait_for_function(
-            "() => !!document.querySelector("
-            "'.turn-approvals-rows .hitl-approval-card "
-            "button:not([disabled])')",
-            timeout=timeout,
-        )
-        return True
-    except Exception:
-        return False
+    return pg.wait_for_function(
+        "() => document.querySelector("
+        "'.turn-approvals-rows .hitl-approval-card button:not([disabled])') ? 'card'"
+        " : document.querySelector('.message-assistant .turn-header.is-completed') ? 'done' : ''",
+        timeout=timeout,
+    ).json_value() == "card"
 
 
 def test_nine_gates_keep_ask_order_as_they_settle(harness: Harness, page) -> None:
@@ -252,18 +250,11 @@ def test_nine_gates_keep_ask_order_as_they_settle(harness: Harness, page) -> Non
         if not _wait_for_next_card(page):
             # The turn finished, or no further card is coming. Take one
             # last look: the settled rows must still be in ask order.
-            page.wait_for_timeout(1500)
-            final = page.evaluate(_ROWS_JS)
-            if final and final["rows"]:
-                order = [r["gate"] for r in final["rows"] if r["gate"]]
-                snapshots.append(order)
-                expected = [g for g in seen_order if g in order]
-                assert order == expected, (
-                    "after the last decision the rows are out of ask "
-                    f"order.\n  shown        : {order}\n"
-                    f"  first seen as: {expected}\n"
-                    f"  history      : {snapshots}"
-                )
+            # Every one of them, and they stay so through the last renders.
+            keeps(page, lambda page: [r["gate"] for r in page.evaluate(_ROWS_JS)["rows"]],
+                  lambda order: order == seen_order,
+                  f"after the last decision the rows are not {seen_order} in ask order; history: {snapshots}",
+                  for_ms=1500)
             break
 
     assert len(seen_order) >= 5, (

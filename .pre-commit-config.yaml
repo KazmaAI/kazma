@@ -1,4 +1,5 @@
 # Tier 1 targets under ten seconds. Install with python -m pre_commit install.
+# The push check is git's own hook: python scripts/prepush.py --install-hook.
 repos:
   - repo: local
     hooks:
@@ -12,6 +13,12 @@ repos:
         language: system
         entry: python scripts/agents_md.py check
         files: '^(AGENTS\.md|GEMINI\.md|docs/agents/|scripts/agents_md\.py)'
+        pass_filenames: false
+      - id: changelog-entry
+        name: Read the pending changelog entries
+        language: system
+        entry: python scripts/refresh_repository.py --check-staged
+        files: '^(changelog\.d/|CHANGELOG\.md$)'
         pass_filenames: false
       - id: js-parse
         name: Parse staged JavaScript

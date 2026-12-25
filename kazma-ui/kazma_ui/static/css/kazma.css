@@ -3714,6 +3714,7 @@ textarea {
 .task-plan-tool-mark[data-mark="ok"] { color: var(--success); }
 .task-plan-tool-mark[data-mark="bad"] { color: var(--danger); }
 .task-plan-tool-mark[data-mark="run"] { color: var(--accent); }
+.task-plan-tool-mark[data-mark="cut"] { color: var(--text-muted); }
 .task-plan-tool-mark .task-plan-spin { width: 9px; height: 9px; border-width: 1.5px; }
 .task-plan-tool-name { flex: none; font-weight: 600; }
 .task-plan-tool-summary {
@@ -8506,6 +8507,7 @@ html.kazma-soft-nav #main-content {
 }
 .turn-tool-state { flex: none; width: 16px; text-align: center; color: var(--success); }
 .turn-tool.is-failed .turn-tool-state { color: var(--danger); }
+.turn-tool.is-cut .turn-tool-state { color: var(--text-muted); }
 .turn-tool-spin {
   display: inline-block;
   width: 12px;

@@ -256,10 +256,7 @@ _CLOCKS = {"perf_counter", "perf_counter_ns", "monotonic", "monotonic_ns", "proc
 _CLOCK_MODULES = {"time": _CLOCKS, "timeit": {"default_timer"}}
 
 #: Tests that compare two timings by a ratio, and why no count measures it.
-TIMED_RATIOS_DECLARED = {
-    "tests/test_session_list_concurrency.py":
-        "ten readers against one: what it holds is that none waits behind a lock, a wait no count measures",
-}
+TIMED_RATIOS_DECLARED: dict[str, str] = {}
 
 
 def _clock_names(tree: ast.AST) -> tuple[dict[str, str], set[str]]:

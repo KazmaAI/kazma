@@ -130,11 +130,11 @@ come from `kazma_core.paths` (§37, §38).
 ## Three-tier verification
 
 <!-- piece: test-commands -->
-- **Edit loop** — `python scripts/wt_pytest.py <test_file>` in any checkout.
+- **Edit loop** — `python scripts/wt_pytest.py <test_file>`, or `python scripts/prepush.py --quick`, in any checkout.
 - **Tier 1 · every commit (≤10 s)** — run pre-commit hooks (`.pre-commit-config.yaml`).
-- **Tier 2 · handoff (≤90 s)** — run `python scripts/prepush.py` and apply the path checks in `docs/agents/testing-2-full-suite.md`.
+- **Tier 2 · handoff (says its minutes, one at a time)** — commit, run `python scripts/prepush.py`, apply `docs/agents/testing-2-full-suite.md`'s path checks.
 - **Tier 3 · deep check** — optional: PR CI runs this plan in parallel. Run `python scripts/prepush.py --only linux` outside the sandbox to reproduce a failed PR (`scripts/prepush.py`).
-- **Merge gate** — verify `scripts/prepush.py --verify-report` before pushing. Require green CI. Never push directly to `main` (`.github/workflows/ci.yml`).
+- **Merge gate** — the pre-push hook refuses a commit with no passing handoff. Require green CI. Never push directly to `main` (`.github/workflows/ci.yml`).
 <!-- /piece -->
 - A test never touches an install's data, the network, a real provider, the
   real embedder or the running Kazma; stub them (testing-1). Never mark or
@@ -301,6 +301,7 @@ Paths are short: `core/` is `kazma-core/kazma_core/`, `gw/`
 - `71-windows-file-check.md` **§71** Windows trust, signed parts and preflight — `core/windows_trust.py`, `core/windows_policy.py`, `core/libpq_reach.py`
 - `72-councils.md` **§72** Councils of models: seat binding, the driver, the cap, fences and points — `core/council/`, `ui/council_api.py`, `ui/static/js/council.js`
 - `73-guide.md` **§73** The Kazma Guide: topics, router, checks, release gate — `core/guide/`, `ui/i18n/catalog/guide.py`, `scripts/guide_bench.py`
+- `74-change-map.md` **§74** What each change breaks in CI, and what to do first; read before a push: `tests/`, `changelog.d/`
 - `ui-1-words-and-direction.md` **UI (1)** Dialogs, bilingual text and direction — `ui/templates/`, `ui/static/js/`, `ui/i18n/`, `tui/`
 - `ui-2-look-and-components.md` **UI (2)** Theme, components and bindings — `ui/static/css/`
 - `ui-3-pages-and-controls.md` **UI (3)** Pages, navigation, routes, controls and polling — `ui/templates/`, `ui/static/js/modules/nav.js`

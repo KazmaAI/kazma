@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-import time
 from pathlib import Path
 from typing import Any
 
@@ -440,9 +439,11 @@ def test_the_log_line_prints_on_a_windows_console(sent, caplog):
     lines[0].encode("cp1252")
 
 
-def test_the_card_is_sent_within_the_wait_not_after_it(sent):
+def test_the_card_is_sent_within_the_wait_not_after_it(sent, monkeypatch):
     """A connected set of adapters does not sit out the whole wait."""
-    began = time.monotonic()
+    slept: list[float] = []
+    real = asyncio.sleep
+    monkeypatch.setattr(ln.asyncio, "sleep", lambda s, *a: slept.append(s) or real(0, *a))
     asyncio.run(ln.announce_started(_connected("Telegram"), wait_s=30))
-    assert time.monotonic() - began < 5
+    assert sum(slept) < 30, slept
     assert len(sent) == 1

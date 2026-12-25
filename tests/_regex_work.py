@@ -631,14 +631,53 @@ def _count_in(space: dict, set_item: Callable[[str, Any], None], undo: list[Call
             undo.append(lambda a=attr, v=value: set_item(a, v))
 
 
+#: The threads inside :func:`counting`.
+_COUNTING: set[int] = set()
+
+
 @contextmanager
 def _patterns_counted(fn: Callable[..., Any]):
     """Every pattern *fn* can reach answers through a :class:`CountingPattern`:
-    held in a module's globals (a Kazma or test module), in a class of one,
-    in a function's default arguments, in *fn*'s closure, or made by ``re``'s
-    own functions on the measured thread. A pattern held elsewhere (a module
-    outside Kazma, an instance, a cache filled before) is not counted:
-    :mod:`tests._growth` refuses a count that reached no pattern."""
+    those :func:`counting` finds, and those in *fn*'s own default arguments
+    and closure. A pattern held elsewhere (a module outside Kazma, an
+    instance, a cache filled before) is not counted: :mod:`tests._growth`
+    refuses a count that reached no pattern."""
+    undo: list[Callable[[], None]] = []
+    with counting():
+        try:
+            _counted_defaults(fn, undo)
+            for cell in getattr(fn, "__closure__", None) or ():
+                try:
+                    value = cell.cell_contents
+                except ValueError:
+                    continue
+                counted = _counted(value)
+                if counted is not None:
+                    cell.cell_contents = counted
+                    undo.append(lambda c=cell, v=value: setattr(c, "cell_contents", v))
+            yield
+        finally:
+            for step in reversed(undo):
+                step()
+
+
+@contextmanager
+def counting():
+    """While it lasts, a pattern answers through a :class:`CountingPattern`
+    when it is held in a module's globals (a Kazma or test module), in a
+    class of one or in a function's default arguments, or made by ``re``'s
+    own functions on this thread.
+
+    Finding them reads every loaded module: 0.13 s with one test file loaded,
+    more in a run that has loaded many, and it is no part of any count. One
+    claim takes five counts and a test may make a hundred claims, so whoever
+    makes several holds this around them; inside it, the thread's further
+    calls find nothing again. Call what is measured once before, so that what
+    it imports is loaded (a module loaded inside is still counted: ``re``
+    makes its patterns)."""
+    if threading.get_ident() in _COUNTING:
+        yield
+        return
     undo: list[Callable[[], None]] = []
     for name, module in list(sys.modules.items()):
         if not isinstance(module, types.ModuleType) or not name.startswith(_MODULE_PREFIXES):
@@ -652,16 +691,6 @@ def _patterns_counted(fn: Callable[..., Any]):
                     _counted_defaults(getattr(member, "__func__", member), undo)
             elif isinstance(value, types.FunctionType) and getattr(value, "__module__", None) == name:
                 _counted_defaults(value, undo)
-    _counted_defaults(fn, undo)
-    for cell in getattr(fn, "__closure__", None) or ():
-        try:
-            value = cell.cell_contents
-        except ValueError:
-            continue
-        counted = _counted(value)
-        if counted is not None:
-            cell.cell_contents = counted
-            undo.append(lambda c=cell, v=value: setattr(c, "cell_contents", v))
     originals = {name: getattr(re, name) for name in _RE_FUNCTIONS}
     owner = threading.get_ident()
 
@@ -712,9 +741,11 @@ def _patterns_counted(fn: Callable[..., Any]):
 
     for name in _RE_FUNCTIONS:
         setattr(re, name, on_this_thread(name))
+    _COUNTING.add(owner)
     try:
         yield
     finally:
+        _COUNTING.discard(owner)
         for name, value in originals.items():
             setattr(re, name, value)
         for step in reversed(undo):

@@ -39,6 +39,7 @@ from packaging.version import InvalidVersion, Version
 __all__ = [
     "REQUIREMENTS_KEY",
     "UnmetRequirement",
+    "declared_packages",
     "last_requirements_check",
     "report_unmet_requirements",
     "unmet_requirements",
@@ -107,6 +108,38 @@ def _installed_version(name: str) -> str | None:
         return importlib.metadata.version(name)
     except importlib.metadata.PackageNotFoundError:
         return None
+
+
+def declared_packages(project_root: Path | None = None) -> dict[str, list[str]]:
+    """What this build declares: ``"base"`` and each extra -> its packages, by
+    the names they are declared under, in that order.
+
+    An extra that takes others in (``kazma[document,ocr]``) holds their
+    packages too, as installing it does. Another platform's are not here."""
+    own: dict[str, list[str]] = {"base": []}
+    takes: dict[str, list[str]] = {}
+    for spec, group in _declared_requirements(project_root):
+        names = own.setdefault(group, [])
+        try:
+            req = Requirement(spec)
+        except InvalidRequirement:
+            logger.warning("[install] cannot read the declared requirement %r", spec)
+            continue
+        if req.marker is not None and not req.marker.evaluate({"extra": "" if group == "base" else group}):
+            continue
+        if canonicalize_name(req.name) == _SELF:
+            takes.setdefault(group, []).extend(sorted(req.extras))
+        else:
+            names.append(req.name)
+
+    def packages(group: str, inside: tuple[str, ...]) -> list[str]:
+        found = list(own.get(group, []))
+        for other in takes.get(group, []):
+            if other not in inside:
+                found += packages(other, (*inside, other))
+        return found
+
+    return {group: list(dict.fromkeys(packages(group, (group,)))) for group in own}
 
 
 def unmet_requirements(project_root: Path | None = None) -> list[UnmetRequirement]:

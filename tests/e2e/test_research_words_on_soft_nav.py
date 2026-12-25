@@ -16,6 +16,7 @@ words.
 
 from __future__ import annotations
 
+import contextlib
 from typing import Any
 
 import pytest
@@ -63,6 +64,7 @@ class _OldNavRule:
 def _research_words_after_the_sidebar(*, old_rule: bool) -> tuple[Any, str]:
     """A tab opened on Memory in Arabic goes to Research by the sidebar:
     the merged word for "View report", and what the catalog says."""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
     from playwright.sync_api import sync_playwright
 
     with unified_turn_server(Script(steps=[], final="ok"), asgi_wrapper=_OldNavRule if old_rule else None) as h, \
@@ -81,7 +83,10 @@ def _research_words_after_the_sidebar(*, old_rule: bool) -> tuple[Any, str]:
             pg.wait_for_function("() => !!document.querySelector('#research-start-btn')", timeout=30000)
             assert pg.evaluate("() => window.__noFullLoad === true"), "arrived by a page load, not the sidebar"
             # The page's inline scripts ran: its words are on the window.
-            pg.wait_for_timeout(500)
+            # With the old rule they never come: that is watched for half a second.
+            with contextlib.suppress(PlaywrightTimeout):
+                pg.wait_for_function("() => !!(window.KAZMA_I18N || {}).research_view_report",
+                                     timeout=500 if old_rule else 20000)
             word = pg.evaluate("() => (window.KAZMA_I18N || {}).research_view_report")
             return word, _t("research.view_report", "ar")
         finally:

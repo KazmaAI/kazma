@@ -6,6 +6,7 @@ import ast
 import sqlite3
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -31,7 +32,7 @@ def test_task_gate_ttl_uses_approval_wait_hours_when_runtime_on_and_default_when
         led.task_state = "running"
         store.save(led)
 
-        t0 = time.time()
+        monkeypatch.setattr(hg, "time", SimpleNamespace(time=lambda: 1_000_000.0))  # a clock that stands still
         row_on = hg.register_gate(
             hg.GateRow(
                 gate_id="g-ttl-on",
@@ -40,13 +41,10 @@ def test_task_gate_ttl_uses_approval_wait_hours_when_runtime_on_and_default_when
                 args_json='{"command": "echo hi"}',
             )
         )
-        assert row_on.expires_at is not None
-        ttl_on = row_on.expires_at - t0
-        assert 11.9 * 3600 <= ttl_on <= 12.1 * 3600
+        assert row_on.expires_at == 1_000_000.0 + 12 * 3600
 
         # 2. Negative control: switch OFF -> standard 30-min TTL.
         cs_mod.get_config_store().set("agent.task_runtime.enabled", False, "agent")
-        t1 = time.time()
         row_off = hg.register_gate(
             hg.GateRow(
                 gate_id="g-ttl-off",
@@ -55,9 +53,7 @@ def test_task_gate_ttl_uses_approval_wait_hours_when_runtime_on_and_default_when
                 args_json='{"command": "echo hi2"}',
             )
         )
-        assert row_off.expires_at is not None
-        ttl_off = row_off.expires_at - t1
-        assert 1700 <= ttl_off <= 1900
+        assert row_off.expires_at == 1_000_000.0 + 30 * 60
     finally:
         cs_mod.get_config_store().delete("agent.task_runtime.enabled")
         hg.set_db_path_for_tests(None)

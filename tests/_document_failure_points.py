@@ -44,6 +44,32 @@ The connections are counted by class, not by reaching into a store:
 installed (every SQLite store a case opens), and psycopg's ``Cursor.execute``,
 ``Connection.commit``/``rollback``/``connect`` and the pool's checkout are
 wrapped. Outside a run nothing is failed or counted.
+
+**Every cell starts with the same database connections** (:func:`_connections`).
+With the second lock armed a new connection of the pool's space half is checked
+by Kazma's own code, in the pool's worker thread. A connection is given back by
+that thread too, so a checkout that came before it was back made the pool grow:
+a race, met by one clean run in five on four busy cores. A recording that lost
+it planned faults for a check no later run made (CI, 2026-12-23). So a run
+starts with that half full, and a full pool never grows. The check itself is
+failed in runs that start with no connection, where the first checkout has to
+make one (:func:`_first_connection_faults`).
+
+**No flush reaches the disk** (:func:`_no_flush`, ``PRAGMA synchronous=OFF``).
+An ``os.fsync`` is a step, counted and failed like any other, but the one that
+succeeds waits for no hardware. A flush matters when the machine loses power,
+which no cell does: a cell's process fails or dies, and what it wrote is read
+back from the same running system. A matrix makes thousands of them, and on a
+disk others are writing to they were most of its time (CI, 2026-12-22: one
+test passed its 120 s and took 54 other files down with it).
+
+**No closed connection holds a port** (:func:`_free_its_port`). Windows keeps
+the port of a connection its client closed for two minutes, and has 16,000 of
+them. The matrix left up to 5,700 waiting, and Windows then now and again found
+no free one: a sign-in failed with no fault planned (``Address already in
+use``, 10048), three tests in one run. That is a verdict on how fast the machine
+was, not on the operation (2026-12-24). ``pg_dump`` and ``pg_restore`` are
+their own programs and still leave one each.
 """
 
 from __future__ import annotations
@@ -53,14 +79,17 @@ import errno
 import io
 import json
 import os
+import socket
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -127,6 +156,13 @@ def remade_by_the_pool(key: Key) -> bool:
     family, _what, site = key
     if family == "connect" and site.startswith("db/postgres_pool.py:"):
         return True
+    return set_up_by_the_pool(key)
+
+
+def set_up_by_the_pool(key: Key) -> bool:
+    """A step of the check each new space connection passes before it is
+    handed out (``row_security.check_space_role``), in the pool's thread."""
+    site = key[2]
     own = any(part.split(":")[0].startswith(("documents/", "migration/")) for part in site.split("<"))
     return site.startswith("db/row_security.py:") and not own
 
@@ -156,6 +192,8 @@ class Fault:
     key: Key
     occurrence: int
     failure: str
+    #: Its cell starts with no space connection (:func:`_connections`).
+    cold: bool = False
     #: Reached: the step came at its occurrence and the failure was given.
     fired: str = ""
     #: Delivered: the failure happened as planned (recheck 10, R10-Q1: a
@@ -168,7 +206,7 @@ class Fault:
     def label(self) -> str:
         where = f"{self.key[0]} {self.key[1]} @ {self.key[2]}"
         nth = f" #{self.occurrence}" if self.occurrence > 1 else ""
-        return f"{'' if self.phase == 'run' else 'retry: '}{where}{nth}"
+        return f"{'' if self.phase == 'run' else 'retry: '}{where}{nth}{', the first connection' if self.cold else ''}"
 
 
 @dataclass
@@ -385,6 +423,15 @@ def _os_close_hook(real: Callable[..., Any]) -> Callable[..., Any]:
     return hook
 
 
+def _no_flush(fd: Any) -> None:
+    """``os.fsync`` that asks the disk for nothing: a descriptor that is not
+    open is refused as the real one refuses it."""
+    _REAL_FSTAT(fd if isinstance(fd, int) else fd.fileno())
+
+
+_REAL_FSTAT = os.fstat
+
+
 def _fd_hook(real: Callable[..., Any], what: str) -> Callable[..., Any]:
     def hook(fd: Any, *args: Any) -> Any:
         if _PLAN:
@@ -597,6 +644,15 @@ def _sql_head(sql: Any) -> str:
     return " ".join(words[:4])[:60]
 
 
+def _never_sync(conn: sqlite3.Connection) -> None:
+    """No commit or online backup of *conn* waits for the disk (the module's
+    docstring). The harness's own statement, no step. A file that is no
+    database refuses it, and the product then meets that at its own first
+    statement, as ever."""
+    with suppress(sqlite3.Error):
+        sqlite3.Connection.cursor(conn, sqlite3.Cursor).execute("PRAGMA synchronous=OFF")
+
+
 class _CountedCursor(sqlite3.Cursor):
     def execute(self, sql: str, parameters: Any = (), /) -> Any:  # type: ignore[override]
         head = _sql_head(sql)
@@ -610,6 +666,8 @@ class _CountedCursor(sqlite3.Cursor):
         if failure == "driver_error":
             raise sqlite3.OperationalError(f"injected: disk I/O error ({head})")
         result = super().execute(sql, parameters)
+        if head.upper().startswith("PRAGMA SYNCHRONOUS"):
+            _never_sync(self.connection)  # a store's own setting of it
         if failure == "applied_then_error":
             raise sqlite3.OperationalError(f"injected: the answer to {head} was lost")
         return result
@@ -705,7 +763,9 @@ def _connect_hook(real: Callable[..., Any]) -> Callable[..., Any]:
                 raise _file_error(failure, "sqlite3.connect")
         if "factory" not in kwargs and len(args) < 5:
             kwargs["factory"] = _CountedConnection
-        return real(database, *args, **kwargs)
+        conn = real(database, *args, **kwargs)
+        _never_sync(conn)
+        return conn
     return connect
 
 
@@ -746,6 +806,19 @@ def _gone(call: Callable[[], Any], lost: type[BaseException], what: str) -> Any:
         raise
     _delivery(False, f"{what} ran on a session that should have ended")
     return result
+
+
+def _free_its_port(conn: Any) -> Any:
+    """*conn*, whose close resets it (``SO_LINGER``, no wait), so its port is
+    free at once. Nothing is lost: every statement and commit has waited for its
+    answer by then, and the server ends the session as it does for any
+    client that is gone."""
+    sock = socket.socket(fileno=conn.fileno())
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh" if os.name == "nt" else "ii", 1, 0))
+    finally:
+        sock.detach()  # the connection's still, not this object's to close
+    return conn
 
 
 def _psycopg_hooks() -> list[tuple[Any, str, Any]]:
@@ -804,7 +877,7 @@ def _psycopg_hooks() -> list[tuple[Any, str, Any]]:
     def connect(cls: Any, *args: Any, **kwargs: Any) -> Any:
         if _PLAN and _step("connect", "postgres connect", pathless=True):
             raise psycopg.OperationalError("injected: the server refused the connection")
-        return real_connect.__func__(cls, *args, **kwargs)
+        return _free_its_port(real_connect.__func__(cls, *args, **kwargs))
 
     def module_connect(*args: Any, **kwargs: Any) -> Any:
         return connect(psycopg.Connection, *args, **kwargs)
@@ -837,7 +910,7 @@ def installed(monkeypatch: Any, *, admin_dsn: str = "") -> Iterator[None]:
     monkeypatch.setattr(os, "open", _os_open_hook(os.open))
     monkeypatch.setattr(os, "close", _os_close_hook(os.close))
     monkeypatch.setattr(os, "scandir", _scandir_hook(os.scandir))
-    monkeypatch.setattr(os, "fsync", _fd_hook(os.fsync, "os.fsync"))
+    monkeypatch.setattr(os, "fsync", _fd_hook(_no_flush, "os.fsync"))
     monkeypatch.setattr(os, "fstat", _fd_hook(os.fstat, "os.fstat"))
     opener = _open_hook(io.open)
     monkeypatch.setattr(io, "open", opener)
@@ -925,24 +998,114 @@ class Operation:
         return None
 
 
+@dataclass
+class Shared:
+    """What the parts of one matrix tell each other. The undo steps they meet
+    overlap, and most are met by the first of them.
+
+    *together*: every part runs in this session, in order. Then the steps are
+    dealt: each part fails its share of what is met and not yet failed, and
+    the last all that is left. A part run alone, or again, fails every undo
+    step it meets itself: more work, never less."""
+
+    together: bool = False
+    #: The undo steps (phase, step) some part has met.
+    met: set[tuple[str, Key]] = field(default_factory=set)
+    #: Those no part has failed yet: the fault that leads there, and how often it ran.
+    waiting: dict[tuple[str, Key], tuple[Fault, int, set[int]]] = field(default_factory=dict)
+    ran: set[int] = field(default_factory=set)
+
+    def deal(self, part: tuple[int, int], found: dict[tuple[str, Key], tuple[Fault, int, set[int]]],
+             ) -> list[tuple[tuple[str, Key], tuple[Fault, int, set[int]]]]:
+        """The undo steps *part* fails, after it met *found*."""
+        at, of = part
+        if not self.together or at in self.ran:
+            return sorted(found.items(), key=lambda item: self._order(item[0]))
+        self.ran.add(at)
+        self.waiting.update({step: how for step, how in found.items() if step not in self.met})
+        self.met |= set(found)
+        share = -(-len(self.waiting) // (of - at))
+        return [(step, self.waiting.pop(step)) for step in sorted(self.waiting, key=self._order)[:share]]
+
+    @staticmethod
+    def _order(step: tuple[str, Key]) -> tuple[bool, Key]:
+        return step[0] != "run", step[1]
+
+
 def run_matrix(
     op: Operation, base: Path, *, backend: str, limit: int = 3000,
     only: Callable[[Key], bool] | None = None, first: Callable[[Key], bool] | None = None,
-    prepared: Callable[[], None] | None = None,
+    prepared: Callable[[], None] | None = None, part: tuple[int, int] = (0, 1),
+    shared: Shared | None = None,
 ) -> list[Row]:
     """Every step of *op* failed in turn, by each failure of its family.
     *only*: the steps a control narrows the whole matrix to; *first*: the
     steps this test fails first (a share of them; the undo and recovery
     steps each fault leads to are failed whatever their family);
     *prepared*: called once what every case starts from is made (a control
-    plants its regression in the operation, not in the fixture)."""
+    plants its regression in the operation, not in the fixture).
+
+    *part* ``(k, n)``: the k-th of n runs of its faults, for a matrix too long
+    for one test: every fault is in one part, and the undo steps are dealt by
+    *shared*. Run in order, the parts' cells are the whole matrix's, one for
+    one."""
     try:
-        op.prepare(base)
+        # In order too, under a seed no cell has: the backups a case starts
+        # from are named by the second and an id, and which of two made in one
+        # second is read first decided how often a step was reached.
+        with same_ids(_PREPARED):
+            op.prepare(base)
         if prepared is not None:
             prepared()
-        return _matrix_rows(op, base, backend=backend, limit=limit, only=only, first_only=first)
+        return _matrix_rows(op, base, backend=backend, limit=limit, only=only, first_only=first, part=part,
+                            shared=shared or Shared())
     finally:
         op.finish()
+
+
+#: The seeds of what every cell starts from, and of the recording that starts
+#: with no space connection; a matrix has 3,000 cells at most.
+_PREPARED, _COLD = 0xFFFF, 0xFFFE
+
+
+def _connections(*, cold: bool = False) -> bool:
+    """Before a run: the pool's space half full and every connection of it
+    idle, or with *cold* none of it left, so the first checkout must sign in.
+    False, and nothing done, where there is no space half (the lock not armed,
+    SQLite). Outside a run, so nothing here is counted or failed."""
+    from kazma_core.db import row_security
+
+    if not row_security.armed():
+        return False
+    from kazma_core.db.postgres_pool import get_postgres_pool
+
+    shared = get_postgres_pool()
+    if cold:
+        with shared._space_lock:
+            half, shared._space_pool = shared._space_pool, None
+        if half is not None:
+            half.close()
+        return True
+    half = shared._space_half()
+    deadline = time.monotonic() + 60
+    while (idle := half.get_stats()["pool_available"]) < half.max_size:
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"the space half holds {idle} idle connections of {half.max_size}: a run would record "
+                               "the pool's own growth")
+        # Held together, so the pool has to make the ones it lacks. Given back
+        # by its worker: looked at again until all are there.
+        held: list[Any] = []
+        try:
+            while len(held) < half.max_size:
+                held.append(half.getconn(timeout=30))
+        finally:
+            for conn in held:
+                half.putconn(conn)
+        for _ in range(200):
+            if half.get_stats()["pool_available"] == half.max_size:
+                break
+            time.sleep(0.01)
+    return True
 
 
 @contextmanager
@@ -980,6 +1143,7 @@ def _cell_run(op: Operation, base: Path, root: str, n: int, faults: list[Fault])
     plan = Plan(faults=faults, root=root)
     case = op.case(base / f"c{n}")
     try:
+        _connections(cold=any(fault.cold for fault in faults))
         error: BaseException | None = None
         outcome = None
         with running(plan, "run"):
@@ -1008,7 +1172,10 @@ def _cell_run(op: Operation, base: Path, root: str, n: int, faults: list[Fault])
             problems += found
     finally:
         op.close(case)
-    return plan, outcome, "" if error is None else type(error).__name__, problems
+    said = "" if error is None else type(error).__name__
+    if said and not plan.reached:  # the operation stopped on something no cell planned
+        said += f": {error}"
+    return plan, outcome, said, problems
 
 
 def _planned(key: Key, count: int, in_tx: set[int]) -> list[tuple[int, str]]:
@@ -1025,39 +1192,65 @@ def _planned(key: Key, count: int, in_tx: set[int]) -> list[tuple[int, str]]:
     return out
 
 
-def _matrix_rows(
-    op: Operation, base: Path, *, backend: str, limit: int, only: Callable[[Key], bool] | None,
-    first_only: Callable[[Key], bool] | None = None,
-) -> list[Row]:
-    root = os.path.normcase(str(base.resolve())) + os.sep
-    rows: list[Row] = []
+def _record(op: Operation, base: Path, root: str, *, cold: bool = False) -> tuple[Plan, list[str]]:
+    """A run and a retry with no failure: every step they take, and what is
+    wrong after them."""
     dry = Plan(root=root)
-    with same_ids(0):
-        case = op.case(base / "dry")
+    with same_ids(_COLD if cold else 0):
+        case = op.case(base / ("dry-cold" if cold else "dry"))
         try:
+            _connections(cold=cold)
             with running(dry, "run"):
                 outcome = op.run(case)
             with checking():
                 problems = op.after_failure(case, outcome, None)
             with running(dry, "retry"):
                 problems += op.after_retry(case)
-            rows.append(Row(op.name, backend, "(no failure)", "", True, "", problems, kind="baseline"))
         finally:
             op.close(case)
+    return dry, problems
+
+
+def _first_connection_faults(op: Operation, base: Path, root: str) -> tuple[list[Fault], list[str]]:
+    """The faults of the check a new space connection passes, each given to
+    the first connection of a run that starts with none. How many more the run
+    makes is the pool's timing, so only the first is failed."""
+    dry, problems = _record(op, base, root, cold=True)
+    keys = sorted(key for key in dry.seen["run"] if set_up_by_the_pool(key))
+    return [Fault("run", key, 1, failure, cold=True)
+            for key in keys for failure in failures_for(key, in_transaction=1 in dry.in_tx_at["run"].get(key, ()))
+            ], problems
+
+
+def _matrix_rows(
+    op: Operation, base: Path, *, backend: str, limit: int, only: Callable[[Key], bool] | None,
+    first_only: Callable[[Key], bool] | None, part: tuple[int, int], shared: Shared,
+) -> list[Row]:
+    root = os.path.normcase(str(base.resolve())) + os.sep
+    rows: list[Row] = []
+    dry, problems = _record(op, base, root)
+    rows.append(Row(op.name, backend, "(no failure)", "", True, "", problems, kind="baseline"))
     known = set(dry.seen["run"]) | set(dry.seen["retry"])
 
     def wanted(key: Key) -> bool:
         return only is None or only(key)
 
-    first: list[Fault] = [
+    whole: list[Fault] = [
         Fault("run", key, nth, failure)
         for key, count in sorted(dry.seen["run"].items()) if wanted(key) and (first_only is None or first_only(key))
         for nth, failure in _planned(key, count, dry.in_tx_at["run"].get(key, set()))
     ]
+    if _connections():
+        set_up, problems = _first_connection_faults(op, base, root)
+        rows.append(Row(op.name, backend, "(no failure, no connection kept)", "", True, "", problems, kind="baseline"))
+        whole += [f for f in set_up if wanted(f.key) and (first_only is None or first_only(f.key))]
+    # What discovery found, whatever part of it is failed here.
+    rows[0].families = sorted({fault.key[0] for fault in whole})
+    at, of = part
+    first = whole[len(whole) * at // of:len(whole) * (at + 1) // of]
     n = 0
     #: A step first seen on an error path -> the fault that led there, and how often it ran.
-    undo: dict[Key, tuple[Fault, int, bool]] = {}
-    recovery: dict[Key, tuple[Fault, int, bool]] = {}
+    found: dict[tuple[str, Key], tuple[Fault, int, set[int]]] = {}
 
     def over_limit(planned: int) -> bool:
         if n <= limit:
@@ -1073,24 +1266,23 @@ def _matrix_rows(
         plan, _outcome, error, problems = _cell(op, base, root, n, [fault])
         rows.append(Row(op.name, backend, fault.label(), fault.failure, plan.fired, error, problems,
                         families=[fault.key[0]], reached=plan.reached, undelivered=_undelivered(plan)))
-        for phase, found in (("run", undo), ("retry", recovery)):
-            source = plan.after["run"] if phase == "run" else plan.seen["retry"]
+        for phase, source in (("run", plan.after["run"]), ("retry", plan.seen["retry"])):
             for key, count in source.items():
-                if key not in known and key not in found and wanted(key) and not remade_by_the_pool(key):
-                    found[key] = (fault, count, plan.in_tx_at[phase].get(key, set()))
-    for phase, found, kind in (("run", undo, "after_error"), ("retry", recovery, "recovery")):
-        for key, (cause, count, in_tx) in sorted(found.items()):
-            for nth, failure in _planned(key, count, in_tx):
-                n += 1
-                if over_limit(n):
-                    return rows
-                lead = Fault(cause.phase, cause.key, cause.occurrence, cause.failure)
-                second = Fault(phase, key, nth, failure)
-                plan, _outcome, error, problems = _cell(op, base, root, n, [lead, second])
-                rows.append(Row(op.name, backend, f"{lead.label()} [{lead.failure}], then {second.label()}",
-                                failure, plan.fired, error, problems, kind=kind,
-                                families=[lead.key[0], key[0]], reached=plan.reached,
-                                undelivered=_undelivered(plan)))
+                if (key not in known and (phase, key) not in found and wanted(key)
+                        and not remade_by_the_pool(key)):
+                    found[phase, key] = (fault, count, plan.in_tx_at[phase].get(key, set()))
+    for (phase, key), (cause, count, in_tx) in shared.deal(part, found):
+        for nth, failure in _planned(key, count, in_tx):
+            n += 1
+            if over_limit(n):
+                return rows
+            lead = Fault(cause.phase, cause.key, cause.occurrence, cause.failure, cold=cause.cold)
+            second = Fault(phase, key, nth, failure)
+            plan, _outcome, error, problems = _cell(op, base, root, n, [lead, second])
+            rows.append(Row(op.name, backend, f"{lead.label()} [{lead.failure}], then {second.label()}",
+                            failure, plan.fired, error, problems, kind="after_error" if phase == "run" else "recovery",
+                            families=[lead.key[0], key[0]], reached=plan.reached,
+                            undelivered=_undelivered(plan)))
     return rows
 
 

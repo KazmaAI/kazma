@@ -109,7 +109,7 @@ When the source is Postgres-backed, the bundle also includes a `data/postgres.du
 The migration engine finds the binaries automatically:
 
 1. `pg_dump` / `pg_restore` on `PATH`
-2. `docker exec ${KAZMA_DB_CONTAINER:-kazma-db} <bin>` — the common Docker-deployment default
+2. `docker exec ${KAZMA_DB_CONTAINER:-kazma-db} <bin>` — the common Docker-deployment default. Kazma first checks that this container runs the server `KAZMA_DATABASE_URL` names, and refuses to use its tools when it does not
 3. Clear error with install hint if neither is available
 
 Override the container name:
@@ -184,7 +184,7 @@ kazma migrate import BUNDLE [--workspace PATH] [--reset-vault-key] [--dry-run]
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `KAZMA_DB_CONTAINER` | `kazma-db` | Docker container name for `pg_dump` / `pg_restore` discovery |
+| `KAZMA_DB_CONTAINER` | `kazma-db` | Docker container name for `pg_dump` / `pg_restore` discovery. `-` means no container: only this machine's own tools are used |
 | `KAZMA_DB_INTERNAL_PORT` | `5432` | Container-internal Postgres port (when running via `docker exec`) |
 
 See also: [Environment variables](../reference/environment-variables) · [Portability](portability) · [Disaster recovery](disaster-recovery)

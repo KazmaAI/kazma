@@ -1,0 +1,33 @@
+test_check_swarm_task_waits.py took < 8
+test_checkpoint_retention.py abs(born - time.time()) < 5
+test_council_concurrency.py took < 30
+test_cron_load.py took <= FIRE_BOUND_S
+test_dashboard_session_table.py abs(when.timestamp() - time.time()) < 120
+test_document_fault_transitions.py time.monotonic() - started < 10
+test_document_ocr_batches.py time.monotonic() - started < 15
+test_document_stalled_stage_lease.py left_after < 8
+test_document_worker.py elapsed < 10.0
+test_document_worker_container_docker.py time.monotonic() - started < 30
+test_document_worker_container_docker.py time.monotonic() - started < 30
+test_drill_graceful_reload.py time.monotonic() - asked < 900
+test_fatal_error_exits_now.py took < 10
+test_git_settings_start_nothing_and_quote_no_file.py time.monotonic() - started < 8
+test_guard_integration.py time.monotonic() - started < 40
+test_guard_integration.py time.time() - float(state['heartbeat']) < 30
+test_memory_event_time.py abs(facts[0][1] - (time.time() - 40 * DAY)) < 60
+test_memory_every_turn.py abs(written[0]['created_at'] - (time.time() - 39 * 86400)) < 5
+test_memory_lists_any_spelling.py took < 20
+test_memory_tidy.py time.monotonic() - started < 15
+test_past_chats_search.py time.monotonic() - started < 10
+test_past_chats_search.py time.monotonic() - started < 20
+test_past_chats_search.py time.monotonic() - started < 20
+test_pg_pool_recovery.py time.monotonic() - started < 20
+test_pg_pool_recovery.py time.monotonic() - started < 5
+test_readiness_needs_setup.py time.monotonic() - started < 30
+test_readiness_waits_for_docker.py time.monotonic() - started < 30
+test_server_exit_after_stop.py BUDGET_S + EXIT_MARGIN_S - 1 <= took <= BUDGET_S + EXIT_MARGIN_S + 8
+test_shutdown_fits_one_budget.py took < 6 + 3
+test_soffice_call_bounded.py time.monotonic() - started < 1 + binaries._DRAIN_SECONDS + 2
+test_soffice_call_bounded.py time.monotonic() - started < 5 + binaries._DRAIN_SECONDS + 4
+test_swarm_temporal_durable.py lost_after < 30
+test_x_recovery_drill.py elapsed < 30

@@ -36,7 +36,6 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -158,7 +157,7 @@ def test_a_hung_publication_does_not_hold_the_worker(svc, monkeypatch):
 
     def hung(*args):
         entered.set()
-        release.wait(10)
+        release.wait(120)
         return real(*args)
 
     monkeypatch.setattr(svc, "_publish_manifest", hung)
@@ -168,10 +167,8 @@ def test_a_hung_publication_does_not_hold_the_worker(svc, monkeypatch):
         run = asyncio.ensure_future(worker._process_claimed(claimed, "w"))
         try:
             assert await asyncio.to_thread(entered.wait, 5)
-            started = time.monotonic()
-            await asyncio.wait({run}, timeout=2)
-            assert run.done(), "the worker waited for the publication"
-            assert time.monotonic() - started < 1.5
+            await asyncio.wait({run}, timeout=60)
+            assert run.done() and not release.is_set(), "the worker waited for the publication"
         finally:
             release.set()
             await run

@@ -107,13 +107,12 @@ async def test_a_quiet_stream_keeps_alive_and_ends_at_its_lifetime(monkeypatch) 
     bus = swarm_sse.SSEEventBus()
     task = SwarmTask(prompt="p", workers=["w"], status=TaskStatus.RUNNING)
     gen = swarm_sse._stream_events(task.id, bus, task, heartbeat_s=0.2, max_stream_s=3.0)
-    started = time.monotonic()
-    first = await asyncio.wait_for(gen.__anext__(), 5)
+    first = await asyncio.wait_for(gen.__anext__(), 60)
     assert first == ": keepalive\n\n"
     rest = []
-    async for frame in gen:
-        rest.append(frame)
-    assert time.monotonic() - started < 6, "the stream ended at its lifetime"
+    async with asyncio.timeout(60):  # nothing ends the task: the stream ends at its lifetime
+        async for frame in gen:
+            rest.append(frame)
     assert all(f == ": keepalive\n\n" for f in rest)
 
 
@@ -427,13 +426,45 @@ async def test_the_approval_path_reads_settings_off_the_loop(monkeypatch) -> Non
     assert on_loop == [], on_loop
 
 
+def _the_loop_answers(monkeypatch: pytest.MonkeyPatch, limit: float = 60) -> tuple[list[str], list[str]]:
+    """Each settings read and approval-row call of the approval path goes on
+    only once the running loop has answered it, within *limit*. Two lists: the
+    calls made on the loop itself, and those the loop answered."""
+    import kazma_core.safety.hitl as hitl_mod
+    from kazma_core.swarm import shared_approvals as sa
+
+    loop = asyncio.get_running_loop()
+    on_loop: list[str] = []
+    answered: list[str] = []
+
+    def asks_first(name: str, real: Any) -> Any:
+        def call(*args: Any, **kwargs: Any) -> Any:
+            if _on_loop():
+                on_loop.append(name)
+            else:
+                asyncio.run_coroutine_threadsafe(asyncio.sleep(0), loop).result(limit)
+                answered.append(name)
+            return real(*args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(sa, "_store", asks_first("approval row", sa._store))
+    monkeypatch.setattr(hitl_mod, "get_hitl_config", asks_first("settings", hitl_mod.get_hitl_config))
+    return on_loop, answered
+
+
 @pytest.mark.postgres
 async def test_twenty_parallel_approvals_keep_the_loop_responsive(monkeypatch) -> None:
-    """20 approvals at once: the loop never stalls a second (measured; on a
-    Postgres settings store in the CI Postgres job)."""
+    """20 approvals wait at once, and the loop answers during every settings
+    read and row call they make (on a Postgres settings store in the CI
+    Postgres job). A heartbeat held under a second measured the PC: 6.2 s
+    late beside a full handoff, with nothing on the loop (2026-12-24)."""
     import kazma_core.swarm.bus as bus_mod
     from kazma_core.swarm import shared_approvals as sa
     from kazma_core.swarm.safety import SafetyMiddleware
+
+    asked: list[str] = []
+    all_asked = asyncio.Event()
 
     class _Bus:
         class _Adapter:
@@ -442,28 +473,41 @@ async def test_twenty_parallel_approvals_keep_the_loop_responsive(monkeypatch) -
         adapter = _Adapter()
 
         async def request_approval(self, **kw):
-            await asyncio.sleep(0.05)
+            asked.append(kw["task_id"])
+            if len(asked) == 20:
+                all_asked.set()
+            await asyncio.wait_for(all_asked.wait(), 60)
             await asyncio.to_thread(sa.resolve, kw["task_id"], True, actor="telegram:1")
             return True
 
     monkeypatch.setattr(bus_mod, "get_message_bus", lambda: _Bus())
-    worst = 0.0
-    stop = asyncio.Event()
-
-    async def probe() -> None:
-        nonlocal worst
-        while not stop.is_set():
-            t0 = time.perf_counter()
-            await asyncio.sleep(0.01)
-            worst = max(worst, time.perf_counter() - t0 - 0.01)
-
-    watcher = asyncio.create_task(probe())
+    on_loop, answered = _the_loop_answers(monkeypatch)
     mw = SafetyMiddleware()
     results = await asyncio.gather(*(mw.check("file_write", json.dumps({"path": f"f{i}"})) for i in range(20)))
-    stop.set()
-    await watcher
-    assert all(results)
-    assert worst < 1.0, f"the loop stalled {worst:.2f}s"
+    assert results == [True] * 20 and len(set(asked)) == 20
+    assert on_loop == [], on_loop
+    # Opened, decided, read and closed for each, and the settings read.
+    assert answered.count("approval row") >= 80 and answered.count("settings") >= 20, answered
+
+
+async def test_control_a_call_on_the_loop_and_a_held_loop_are_seen(monkeypatch) -> None:
+    from kazma_core.swarm import shared_approvals as sa
+
+    on_loop, answered = _the_loop_answers(monkeypatch, limit=0.2)
+    assert sa.get("no-such-request") is None
+    assert on_loop == ["approval row"] and answered == []
+    unanswered: list[type[BaseException]] = []
+
+    def read() -> None:
+        try:
+            sa.get("no-such-request")
+        except TimeoutError as exc:
+            unanswered.append(type(exc))
+
+    reader = threading.Thread(target=read)
+    reader.start()
+    reader.join(60)  # on the loop: it cannot answer
+    assert unanswered == [TimeoutError] and answered == []
 
 
 _ASYNC_FORBIDDEN = {"is_danger_tool", "approval_timeout", "_allowed_without_asking"}

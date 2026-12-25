@@ -24,6 +24,8 @@ from typing import Any
 import httpx
 import pytest
 
+from tests._js_source import js_function_body
+
 REPO = Path(__file__).resolve().parents[1]
 GATEWAY = REPO / "kazma-gateway" / "kazma_gateway"
 NOW = datetime.now(timezone.utc)
@@ -579,7 +581,7 @@ def test_every_check_of_every_adapter_has_a_title_on_the_card() -> None:
         keys |= set(re.findall(r'add\("([a-z_]+)"', path.read_text(encoding="utf-8")))
     keys.add("listening")
     js = (REPO / "kazma-ui" / "kazma_ui" / "static" / "js" / "settings_hub.js").read_text(encoding="utf-8")
-    body = js[js.index("connectorCheckTitle(key)"):]
+    body = js_function_body(js, "connectorCheckTitle")
     titled = set(re.findall(r"^\s*([a-z_]+): _k\(", body[: body.index("return titles")], re.M))
     assert keys == titled, (keys - titled, titled - keys)
 
@@ -596,7 +598,6 @@ def test_every_check_of_every_adapter_has_a_title_on_the_card() -> None:
         start = html.index(card)
         assert f"{{{{ connector_checks('{platform}') }}}}" in html[start: start + 6000], platform
     # A check's link opens the platform's own app only.
-    guard = js[js.index("connectorLinkOk(link)"):]
-    guard = guard[: guard.index("},")]
+    guard = js_function_body(js, "connectorLinkOk")
     assert "https://discord.com/" in guard and "https://slack.com/" in guard
     assert guard.count("startsWith(") == 2

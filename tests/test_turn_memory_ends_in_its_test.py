@@ -169,15 +169,17 @@ def test_control_a_drain_with_the_default_settle_is_caught():
     assert _per_test_settle(planted) is None
 
 
-def test_with_no_memory_work_the_drain_without_settle_costs_nothing():
+def test_with_no_memory_work_the_drain_without_settle_costs_nothing(monkeypatch):
     """And the settle is real where it is kept: the control half."""
     if os.environ.get(_PROBE):
         return
+    from tests import _no_models
     from tests._no_models import _SETTLE_S, finish_turn_memory
 
-    started = time.perf_counter()
-    assert finish_turn_memory(settle=0.0) == []
-    assert time.perf_counter() - started < 0.2
+    slept: list[float] = []
+    real = _no_models._real_sleep
+    monkeypatch.setattr(_no_models, "_real_sleep", lambda s: slept.append(s) or real(s))
+    assert finish_turn_memory(settle=0.0) == [] and slept == []
     started = time.perf_counter()
     assert finish_turn_memory() == []
     assert time.perf_counter() - started >= _SETTLE_S

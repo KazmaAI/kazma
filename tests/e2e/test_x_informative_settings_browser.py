@@ -8,6 +8,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -41,7 +42,7 @@ def test_an_informative_card_survives_a_settings_save_of_another_field():
                 timeout=30000,
             )
             page.locator("#xr-group-pace > summary").click()
-            assert page.locator("#xr-poll").input_value() == "10"
+            expect(page.locator("#xr-poll")).to_have_value("10")
             page.locator("#xr-poll").fill("15")
             page.locator(".x-controls button.btn-primary", has_text="Apply changes").click()
             page.wait_for_function(
@@ -102,12 +103,12 @@ def test_choose_voice_and_review_before_using_facts():
             }""", name)
             page.get_by_text(t("x_studio.account_suggest", lang), exact=True).first.wait_for()
             voice = page.locator("#xr-voice-0")
-            assert not voice.input_value()
+            expect(voice).to_have_value("")
             voice.select_option(choice)
             page.get_by_text(t("x_studio.account_propose", lang), exact=True).first.click()
             use = page.get_by_text(t("x_studio.account_use", lang), exact=True).first
             use.wait_for()
-            assert not page.locator("#xr-facts-0").input_value()
+            expect(page.locator("#xr-facts-0")).to_have_value("")
             use.click()
             page.wait_for_function("words => document.querySelector('#xr-facts-0').value === words", arg=words)
             saved = page.evaluate("Alpine.$data(document.querySelector('#settings-root')).xReplySubjectPayload()[0]")

@@ -43,6 +43,8 @@ from typing import Any
 
 import pytest
 
+from tests._js_source import js_function_body
+
 SECRET = "demo_vault_key_Rk42"
 OTHER = "text_of_another_repository_Qm7"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -137,9 +139,12 @@ def user_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def _git(root: Path, *args: str) -> str:
+    # No maintenance: a commit starts one that outlives it, and it may remove
+    # the entry a ``worktree add`` has not finished (CI, 2026-12-22).
     return subprocess.run(
         [shutil.which("git") or "git", "-c", "core.fsmonitor=false", "-c", "core.autocrlf=false",
-         "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args],
+         "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "maintenance.auto=false",
+         "-c", "gc.auto=0", *args],
         cwd=root, capture_output=True, text=True, check=True,
     ).stdout
 
@@ -254,9 +259,17 @@ def card_less_commands() -> list[str]:
     return commands
 
 
-def test_every_card_less_form_runs_with_no_card(user_repo: Path, carded: list[str]) -> None:
-    commands = card_less_commands()
-    assert len(commands) > 150
+#: Each form is a git process of its own, and all of them in one test passed its 120 s on a busy PC.
+CARD_LESS_PARTS = 6
+
+
+def test_there_are_forms_to_run() -> None:
+    assert len(card_less_commands()) > 150
+
+
+@pytest.mark.parametrize("part", range(CARD_LESS_PARTS))
+def test_every_card_less_form_runs_with_no_card(part: int, user_repo: Path, carded: list[str]) -> None:
+    commands = card_less_commands()[part::CARD_LESS_PARTS]
     asked = []
     for command in commands:
         _ide(command)
@@ -414,8 +427,7 @@ def test_the_web_route_answers_a_read_it_admitted_with_needs_approval(ws: Path, 
 
 def test_the_page_sends_a_needs_approval_read_to_the_card() -> None:
     source = (Path(__file__).resolve().parents[1] / "kazma-ui/kazma_ui/static/js/ide.js").read_text(encoding="utf-8")
-    body = source[source.index("async gitCmd(sub)"):]
-    body = body[: body.index("finally")]
+    body = js_function_body(source, "gitCmd")
     assert "needs_approval" in body and "'/api/ide/run'" in body and "data.command" in body
 
 

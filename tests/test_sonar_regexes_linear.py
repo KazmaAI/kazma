@@ -12,9 +12,10 @@ loop), a skill manifest, a config line in the security report, a document's
 resources, a belief's date.
 
 Each new pattern is held to the old one's answers on random inputs (an
-intended difference is said and tested), and to a time on hostile input,
-through the product function where one can be called; the old patterns'
-growth is the negative control. The class gate is
+intended difference is said and tested), and to work that grows no faster
+than hostile input does, through the product function where one can be called
+(counted by ``tests/_growth.py``, never timed); the old patterns' growth is
+the negative control. The class gate is
 ``tests/test_regex_sweep.py``.
 """
 
@@ -47,7 +48,8 @@ from kazma_gateway.adapters import telegram as telegram_adapter
 from kazma_gateway.adapters import voice_helpers, whatsapp_format
 from kazma_gateway.agent_handler import swarm_dispatch
 
-from tests._growth import grows_faster_than_linear
+from tests._growth import grows_faster_than_linear, stays_linear
+from tests._regex_work import counting
 
 RNG = random.Random(20261116)
 
@@ -176,12 +178,6 @@ COMMONMARK_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 def _source_holds(module, pattern: str) -> None:
     source = inspect.getsource(module)
     assert ('r"' + pattern + '"') in source, f"{module.__name__} no longer holds {pattern!r}"
-
-
-def _timed(fn, *args) -> float:
-    start = time.perf_counter()
-    fn(*args)
-    return time.perf_counter() - start
 
 
 def _random(alphabet, longest: int) -> str:
@@ -668,71 +664,118 @@ def test_url_passwords_are_found_as_before():
 
 # ── linear on hostile input, through the product ─────────────────────────
 
-def test_hostile_inputs_finish_at_once():
-    n = 100_000
-    checks = [
-        ("image body line", lambda: image_refs.inline_images("x" + "`" * n)),
-        ("image runs growing", lambda: image_refs.inline_images("".join("`" * k + "a" for k in range(1, 450)))),
-        ("image starts", lambda: image_refs.inline_images("![" * (n // 2))),
-        ("image openers", lambda: image_refs.inline_images("![a](" * (n // 5))),
-        ("one paragraph", lambda: answer_format._requests_one_paragraph("one paragraph" + " " * n + "x")),
-        ("fence line", lambda: answer_format._requests_one_paragraph("`" * n + "a")),
-        ("dsml", lambda: graph_helpers.is_unusable_assistant_content("x<" + " " * n + "x")),
-        ("braces", lambda: filesystem._expand_braces("{" + "," * n)),
-        ("shell braces", lambda: shell_paths._expand_braces("{" + "," * n)),
-        ("attachment stub", lambda: extract_active_attachments(None, user_text="[Attached: a" + " " * n + "b]")),
-        ("frontmatter", lambda: skill_parser.parse_skill_md("---" + "\n" * n)),
-        ("css", lambda: renderer_worker._CSS_RULE.findall("a" * n)),
-        ("resources", lambda: _new_resources_pass("![" * (5 * n), frozenset())),
-        ("filler words", lambda: episode_text.is_small_talk_words("okay" + " " * n + "x")),
-        ("filler sounds", lambda: episode_text.is_small_talk_words("u" + "h" * n + "x")),
-        ("reset line", lambda: current_facts.parse_current_facts("grok reset 1" + " " * n + "x")),
-        ("reset value", lambda: current_facts.parse_current_facts("grok reset x" + " " * n + "y")),
-        ("fork bomb", lambda: [p.search(":(){ " + ":|&" * (n // 3)) for p in authorize._EXEC_DENYLIST]),
-        ("dd", lambda: [p.search("dd " * (n // 3)) for p in authorize._EXEC_DENYLIST]),
-        ("belief date", lambda: relative_time.parse_belief_date("2026" + " " * n + "x")),
-        ("manifest keys", lambda: dependency_scanner._manifest_issues("command:" * (n // 8))),
-        ("manifest blank", lambda: dependency_scanner._manifest_issues("command:" + " " * n + "x")),
-        ("config lines", lambda: secret_scan.find_credentials((" " * 4089 + "token=x\n") * 25, bare_values=True)),
-        ("page text", lambda: html_extract.strip_html_fallback(" " * n + "x")),
-        ("whatsapp heading", lambda: whatsapp_format.md_to_whatsapp("# a" + " " * n + "b")),
-        ("whatsapp blank heading", lambda: whatsapp_format.md_to_whatsapp("# " + " " * n)),
-        ("whatsapp links", lambda: whatsapp_format.md_to_whatsapp("[" * n)),
-        ("whatsapp images", lambda: whatsapp_format.md_to_whatsapp("![a](" * (n // 5))),
-        ("swarm target", lambda: swarm_dispatch._parse_output_target_suffix("a" + " " * n + "x y")),
-        ("whatsapp bullets", lambda: whatsapp_format.md_to_whatsapp("\n" * n + "x")),
-        ("attachment tildes", lambda: extract_active_attachments(None, user_text="~" * n)),
-        ("time units", lambda: relative_time._RE_N_UNITS_EN.findall("0" * n)),
-        ("arabic units", lambda: relative_time._RE_AR_UNIT.findall("\t" * n)),
-        ("arabic digits", lambda: relative_time._RE_AR_UNIT.findall("0" * n)),
-        ("model fence tail", lambda: re.sub(NEW_FENCE_TAIL, "", "```" + " " * n + "x")),
-        ("telegram links", lambda: telegram_format.md_to_tg_html("[" * n)),
-        ("telegram link openers", lambda: telegram_format.md_to_tg_html("[a](https://x" * (n // 14))),
-        ("telegram inline code backticks", lambda: telegram_format._INLINE_CODE_RE.sub("<code></code>", "`" * n)),
-        ("telegram inline code mixed runs", lambda: telegram_format._INLINE_CODE_RE.sub("<code></code>", "a`" * n)),
-        ("speech links", lambda: voice_helpers.prepare_tts_text("[" * n)),
-        ("speech tags", lambda: voice_helpers.prepare_tts_text("<" * n)),
-        ("speech link openers", lambda: voice_helpers.prepare_tts_text("[a](" * (n // 4))),
-        ("telegram speech", lambda: [re.sub(p, "", "[" * n + "<" * n) for p in (NEW_TTS_LINK, NEW_TAG)]),
-        ("plan fence line", lambda: plan_fence.split_plan_and_prose("```plan" + "\t" * n)),
-        ("plan fence fences", lambda: plan_fence.split_plan_and_prose("```plan " + "```" * (n // 3))),
-        ("enumerated items", lambda: semantic_compact._enumerated_items("\n" * n + "x")),
-        ("research line", lambda: research_policy.is_deep_research_intent("a" + "\n" * n + "b")),
-        ("python symbols", lambda: symbols._regex_symbols("python", "\n" * n + "x")),
-        ("javascript symbols", lambda: symbols._regex_symbols("javascript", "\n" * n + "x")),
-        ("open quotes", lambda: answer_format._requests_one_paragraph("«" * n)),
-        ("curly quotes", lambda: [m.span() for m in answer_format._QUOTED.finditer("“" * n + "‘" * n)]),
-        ("knowledge backticks", lambda: knowledge_chunker._split_into_segments("`" * n)),
-        ("knowledge openers", lambda: knowledge_chunker._split_into_segments("```a" * (n // 4) + "\nx")),
-        ("knowledge open fences", lambda: knowledge_chunker._split_into_segments("```x\n" * (n // 5))),
-        ("knowledge links", lambda: knowledge_ingest._extract_links_from_text("[" * n, "https://e.example/")),
-        ("knowledge link openers", lambda: re.findall(NEW_KB_LINK, "[a](x" * (n // 5))),
-        ("research file refs", lambda: research_eval._FILE_REF.search("research/" * (n // 9))),
-        ("post quotes", lambda: text_display.extract_post_body("“" * n)),
-        ("url schemes", lambda: secret_scan.find_credentials(("A" * 4000 + " x://@\n") * 25)),
-    ]
-    for name, check in checks:
-        assert _timed(check) < 1.0, name
+#: (name, what reads it, the hostile text of about n characters).
+HOSTILE = [
+    ("image body line", image_refs.inline_images, lambda n: "x" + "`" * n),
+    ("image runs growing", image_refs.inline_images,
+     lambda n: "".join("`" * k + "a" for k in range(1, int((2 * n) ** 0.5)))),
+    ("image starts", image_refs.inline_images, lambda n: "![" * (n // 2)),
+    ("image openers", image_refs.inline_images, lambda n: "![a](" * (n // 5)),
+    ("one paragraph", answer_format._requests_one_paragraph, lambda n: "one paragraph" + " " * n + "x"),
+    ("fence line", answer_format._requests_one_paragraph, lambda n: "`" * n + "a"),
+    ("dsml", graph_helpers.is_unusable_assistant_content, lambda n: "x<" + " " * n + "x"),
+    ("braces", filesystem._expand_braces, lambda n: "{" + "," * n),
+    ("shell braces", shell_paths._expand_braces, lambda n: "{" + "," * n),
+    ("attachment stub", lambda s: extract_active_attachments(None, user_text=s),
+     lambda n: "[Attached: a" + " " * n + "b]"),
+    ("frontmatter", skill_parser.parse_skill_md, lambda n: "---" + "\n" * n),
+    ("css", lambda s: renderer_worker._CSS_RULE.findall(s), lambda n: "a" * n),
+    ("resources", lambda s: _new_resources_pass(s, frozenset()), lambda n: "![" * (5 * n)),
+    ("filler words", episode_text.is_small_talk_words, lambda n: "okay" + " " * n + "x"),
+    ("filler sounds", episode_text.is_small_talk_words, lambda n: "u" + "h" * n + "x"),
+    ("reset line", current_facts.parse_current_facts, lambda n: "grok reset 1" + " " * n + "x"),
+    ("reset value", current_facts.parse_current_facts, lambda n: "grok reset x" + " " * n + "y"),
+    ("fork bomb", lambda s: [p.search(s) for p in authorize._EXEC_DENYLIST], lambda n: ":(){ " + ":|&" * (n // 3)),
+    ("dd", lambda s: [p.search(s) for p in authorize._EXEC_DENYLIST], lambda n: "dd " * (n // 3)),
+    ("belief date", relative_time.parse_belief_date, lambda n: "2026" + " " * n + "x"),
+    ("manifest keys", dependency_scanner._manifest_issues, lambda n: "command:" * (n // 8)),
+    ("manifest blank", dependency_scanner._manifest_issues, lambda n: "command:" + " " * n + "x"),
+    ("config lines", lambda s: secret_scan.find_credentials(s, bare_values=True),
+     lambda n: (" " * 4089 + "token=x\n") * (n // 4000)),
+    ("page text", html_extract.strip_html_fallback, lambda n: " " * n + "x"),
+    ("whatsapp heading", whatsapp_format.md_to_whatsapp, lambda n: "# a" + " " * n + "b"),
+    ("whatsapp blank heading", whatsapp_format.md_to_whatsapp, lambda n: "# " + " " * n),
+    ("whatsapp links", whatsapp_format.md_to_whatsapp, lambda n: "[" * n),
+    ("whatsapp images", whatsapp_format.md_to_whatsapp, lambda n: "![a](" * (n // 5)),
+    ("swarm target", swarm_dispatch._parse_output_target_suffix, lambda n: "a" + " " * n + "x y"),
+    ("whatsapp bullets", whatsapp_format.md_to_whatsapp, lambda n: "\n" * n + "x"),
+    ("attachment tildes", lambda s: extract_active_attachments(None, user_text=s), lambda n: "~" * n),
+    ("time units", lambda s: relative_time._RE_N_UNITS_EN.findall(s), lambda n: "0" * n),
+    ("arabic units", lambda s: relative_time._RE_AR_UNIT.findall(s), lambda n: "\t" * n),
+    ("arabic digits", lambda s: relative_time._RE_AR_UNIT.findall(s), lambda n: "0" * n),
+    ("model fence tail", lambda s: re.sub(NEW_FENCE_TAIL, "", s), lambda n: "```" + " " * n + "x"),
+    ("telegram links", telegram_format.md_to_tg_html, lambda n: "[" * n),
+    ("telegram link openers", telegram_format.md_to_tg_html, lambda n: "[a](https://x" * (n // 14)),
+    ("telegram inline code backticks", lambda s: telegram_format._INLINE_CODE_RE.sub("<code></code>", s),
+     lambda n: "`" * n),
+    ("telegram inline code mixed runs", lambda s: telegram_format._INLINE_CODE_RE.sub("<code></code>", s),
+     lambda n: "a`" * n),
+    ("speech links", voice_helpers.prepare_tts_text, lambda n: "[" * n),
+    ("speech tags", voice_helpers.prepare_tts_text, lambda n: "<" * n),
+    ("speech link openers", voice_helpers.prepare_tts_text, lambda n: "[a](" * (n // 4)),
+    ("telegram speech", lambda s: [re.sub(p, "", s) for p in (NEW_TTS_LINK, NEW_TAG)], lambda n: "[" * n + "<" * n),
+    ("plan fence line", plan_fence.split_plan_and_prose, lambda n: "```plan" + "\t" * n),
+    ("plan fence fences", plan_fence.split_plan_and_prose, lambda n: "```plan " + "```" * (n // 3)),
+    ("enumerated items", semantic_compact._enumerated_items, lambda n: "\n" * n + "x"),
+    ("research line", research_policy.is_deep_research_intent, lambda n: "a" + "\n" * n + "b"),
+    ("python symbols", lambda s: symbols._regex_symbols("python", s), lambda n: "\n" * n + "x"),
+    ("javascript symbols", lambda s: symbols._regex_symbols("javascript", s), lambda n: "\n" * n + "x"),
+    ("open quotes", answer_format._requests_one_paragraph, lambda n: "«" * n),
+    ("curly quotes", lambda s: [m.span() for m in answer_format._QUOTED.finditer(s)],
+     lambda n: "“" * n + "‘" * n),
+    ("knowledge backticks", knowledge_chunker._split_into_segments, lambda n: "`" * n),
+    ("knowledge openers", knowledge_chunker._split_into_segments, lambda n: "```a" * (n // 4) + "\nx"),
+    ("knowledge open fences", knowledge_chunker._split_into_segments, lambda n: "```x\n" * (n // 5)),
+    ("knowledge links", lambda s: knowledge_ingest._extract_links_from_text(s, "https://e.example/"),
+     lambda n: "[" * n),
+    ("knowledge link openers", lambda s: re.findall(NEW_KB_LINK, s), lambda n: "[a](x" * (n // 5)),
+    ("research file refs", lambda s: research_eval._FILE_REF.search(s), lambda n: "research/" * (n // 9)),
+    ("post quotes", text_display.extract_post_body, lambda n: "“" * n),
+    ("url schemes", secret_scan.find_credentials, lambda n: ("A" * 4000 + " x://@\n") * (n // 4000)),
+]
+
+#: The size a hostile text is counted at, against four times it: past the
+#: bounds the patterns hold (255 at most, but for the two below).
+_COUNT_AT = 600
+#: A config line is read to 4,096 characters and its value to 512: these are
+#: counted by the line.
+_COUNT_LINES_AT = 4000
+_BY_THE_LINE = frozenset({"config lines", "url schemes"})
+
+
+def _cpu(fn, *args) -> float:
+    """The processor time this thread spends in ``fn(*args)``: a runner busy
+    with other processes adds none to it. Only for a coarse ceiling on what
+    the count cannot see (a slice, a builtin's own scan)."""
+    start = time.thread_time()
+    fn(*args)
+    return time.thread_time() - start
+
+
+def test_hostile_input_costs_what_its_length_does():
+    """Four times the text costs four times the work (measured: 3.6 to 4.1
+    times; a quadratic reader 16), counted, never timed. The ceiling is for
+    what a count cannot see: 100,000 characters take 0.05 s at most. Every
+    case is read, and each that grows is named."""
+    grows, slow = [], []
+    for _name, fn, make in HOSTILE:
+        fn(make(_COUNT_AT))  # what it imports, before the patterns are found
+    with counting():
+        for name, fn, make in HOSTILE:
+            if not stays_linear(fn, make, _COUNT_LINES_AT if name in _BY_THE_LINE else _COUNT_AT):
+                grows.append(name)
+    for name, fn, make in HOSTILE:
+        if name not in grows and _cpu(fn, make(100_000)) >= 1.0:
+            slow.append(name)
+    assert not grows and not slow, f"work grows faster than the text: {grows}; over the ceiling: {slow}"
+
+
+def test_control_an_old_pattern_put_back_is_not_linear(monkeypatch):
+    """The same reading, of the product with one quadratic pattern in it."""
+    fn, make = next((fn, make) for name, fn, make in HOSTILE if name == "time units")
+    assert stays_linear(fn, make, 150)
+    monkeypatch.setattr(relative_time, "_RE_N_UNITS_EN", OLD_N_UNITS)
+    assert not stays_linear(fn, make, 150)
 
 
 def _growth_controls():
@@ -757,7 +800,6 @@ def _growth_controls():
         (lambda s: OLD_TZ_PAREN_ONLY.sub("", s), lambda k: " " * k + "x", 1500),
         (lambda s: OLD_LOCAL_SUFFIX.sub("", s), lambda k: " " * k + "x", 1000),
         (OLD_SHELL_PROGRAM.search, lambda k: "command:" + " " * k + "x", 1000),
-        (OLD_BARE_ASSIGNMENT.match, lambda k: " " * k + "token=x", 1000),
         (lambda s: OLD_TRAILING_BLANKS.sub("", s), lambda k: " " * k + "x", 1500),
         (lambda s: OLD_WA_HEADING.sub("", s), lambda k: "# a" + " " * k + "b", 150),
         (lambda s: OLD_WA_LINK.sub("", s), lambda k: "[" * k, 1500),
@@ -786,11 +828,35 @@ def _growth_controls():
     ]
 
 
-# Each planted regression has its own budget and failure report. No
-# preceding case can consume another's time under a busy worker.
-@pytest.mark.parametrize("fn,make,small", _growth_controls())
-def test_control_the_old_patterns_grow_faster_than_the_input(fn, make, small):
-    assert _grows_faster_than_linear(fn, make, small), make(3)
+def test_control_the_old_patterns_grow_faster_than_the_input():
+    """Every planted regression is read, and each that reads as linear is
+    named. One search for the patterns serves them all: a search for each of
+    the five counts of each case took most of the two minutes at which CI
+    killed this file's process (18 and 20 December 2026), and grew with every
+    module the other files of its run had loaded."""
+    cases = _growth_controls()
+    with counting():
+        linear = [(at, make(3)) for at, (fn, make, small) in enumerate(cases)
+                  if not _grows_faster_than_linear(fn, make, small)]
+    assert len(cases) >= 48 and not linear, linear
+
+
+def _only_the_old_one_grows(new, old, make, small: int, factor: int) -> None:
+    """The control of a pattern that holds a large bound, or of a cubic one:
+    old and new read at the same two sizes. A growth claim alone reads past
+    twice the bound (``_growth.growth_sizes``), where these cost 10 to 40
+    million steps, 10 to 20 s on an idle machine (CI, December 2026: this
+    file's process was killed at 120 s). That the new pattern, which holds
+    the same bound, reads as linear at these sizes is what shows that the
+    bound is not what grows in the old one."""
+    with counting():
+        assert stays_linear(new, make, small, factor)
+        assert not stays_linear(old, make, small, factor), "control: the old pattern grows with the square"
+
+
+def test_control_only_the_old_bare_assignment_grows():
+    _only_the_old_one_grows(secret_scan._BARE_ASSIGNMENT.match, OLD_BARE_ASSIGNMENT.match,
+                            lambda k: " " * k + "token=x", 50, 4)
 
 
 # ── the gateway's fenced-block strip (found by the sweep on Linux CI) ─────
@@ -827,9 +893,9 @@ def test_the_gateway_fence_strip_answers_as_the_one_reader():
 def test_the_gateway_fence_strip_is_linear():
     from kazma_gateway.agent_handler.graph import _without_fenced_blocks
 
-    hostile = "<kazma:data" * 20000
-    assert _timed(_without_fenced_blocks, hostile) < 0.5
-    assert _timed(_without_fenced_blocks, "<kazma:data>" + "x" * 200000) < 0.5
+    for make in (lambda n: "<kazma:data" * n, lambda n: "<kazma:data>" + "x" * n):
+        assert stays_linear(_without_fenced_blocks, make, _COUNT_AT)
+        assert _cpu(_without_fenced_blocks, make(20_000)) < 1.0
     assert _grows_faster_than_linear(lambda s: OLD_GATEWAY_FENCE.sub("", s), lambda n: "<kazma:data" * n, 200), \
         "control: the old pattern grows with the square"
 
@@ -852,8 +918,8 @@ def test_the_settings_opening_answers_as_the_old_pattern():
 def test_the_settings_opening_is_linear():
     from kazma_core.documents.engines.docx_fonts import _settings_opening_end
 
-    hostile = "<w:settings" * 20000
-    assert _timed(_settings_opening_end, hostile) < 0.5
+    # It runs no pattern: a count sees none of ``str.find``'s work.
+    assert _cpu(_settings_opening_end, "<w:settings" * 20_000) < 1.0
     assert _grows_faster_than_linear(OLD_SETTINGS_OPENING.search, lambda n: "<w:settings" * n, 200), \
         "control: the old pattern grows with the square"
 
@@ -882,7 +948,7 @@ def test_no_then_is_linear():
     from kazma_core.memory.event_text import _NO_THEN
 
     for unit in (",", ".", "!", "،"):
-        assert _timed(_NO_THEN.match, "no" + unit * 20000) < 0.1, unit
+        assert stays_linear(_NO_THEN.match, lambda n, u=unit: "no" + u * n, 150), unit
     assert _grows_faster_than_linear(OLD_NO_THEN.match, lambda n: "no" + "," * n, 200), \
         "control: the old pattern grows with the square"
 
@@ -910,7 +976,8 @@ def test_the_auto_attach_paths_are_read_in_linear_time():
     from kazma_gateway.agent_handler.attachments import _auto_attach_matches
 
     for unit in ("data/", "kazma-data/documents/", "data/.pdf", "reports/x"):
-        assert _timed(_auto_attach_matches, unit * 20000) < 0.5, unit
+        assert stays_linear(_auto_attach_matches, lambda n, u=unit: u * n, 150), unit
+        assert _cpu(_auto_attach_matches, unit * 20_000) < 1.0, unit
     assert _grows_faster_than_linear(OLD_AUTO_ATTACH.findall, lambda n: "data/" * n, 200), \
         "control: the old pattern grows with the square"
 
@@ -925,8 +992,8 @@ def test_the_sign_off_and_run_code_answer_as_before_and_are_linear():
         assert bool(NEW_SIGN_OFF_TAIL.fullmatch(s)) == bool(OLD_SIGN_OFF_TAIL.fullmatch(s)), s
         t = _words(["run", "exec", " ", "\t", "this", "the", "code", "script", "x", "thiscode"], 8)
         assert bool(run_code.search(t)) == bool(OLD_RUN_CODE.search(t)), t
-    assert _timed(_SIGN_OFF.fullmatch, "best" + "\t" * 40000) < 0.1
-    assert _timed(run_code.search, "run" + "\t" * 40000) < 0.1
+    assert stays_linear(_SIGN_OFF.fullmatch, lambda n: "best" + "\t" * n, _COUNT_AT)
+    assert stays_linear(run_code.search, lambda n: "run" + "\t" * n, _COUNT_AT)
     assert _grows_faster_than_linear(OLD_RUN_CODE.search, lambda n: "run" + "\t" * n, 200), "control"
 
 
@@ -937,30 +1004,38 @@ STEP4_NO_THEN = re.compile(r"^\W*(?:(?:no|لا|لاء|كلا)(?:[ \t]*[,،.!-]|[
                            r"(?:\W+(?:i (?:told|said) (?:you|it|that)|i said|قلت ?لك|قلتلك|قلت لكم|قلت))?\W*$")
 
 
-def test_no_then_reads_a_run_of_marks_after_the_mark_once():
+@pytest.mark.parametrize("head", ["No,", "Nope ", "Nah ", "لا،", "No ~", "لا يا كازما", "No, يا x", "كلا يا x",
+                                  "لا، يا كازما"])
+def test_no_then_reads_a_run_of_marks_after_the_mark_once(head):
     """Step 4's delta review, N2: "No," + "-" * 6000 + "x.y" took 28 s and
     "Nope " the same 56 s, through ``no_then``. Each mark, each head, and a
-    tail that fails late."""
+    tail that fails late. Counted, never timed: a bound on the time read
+    0.201 s for its 0.2 s on a busy runner (2026-11-27)."""
     from kazma_core.memory.event_text import _NO_THEN, no_then
 
     no_then("No, Omar", "Omar")  # warm the folding
-    for head in ("No,", "Nope ", "Nah ", "لا،", "No ~", "لا يا كازما", "No, يا x", "كلا يا x", "لا، يا كازما"):
+    with counting():
         for unit in ("-", "~", "*", "#", ":", ";", '"', "/", "(", "@", "- ", "—"):
+            def make(n, unit=unit):
+                return head + unit * (n // len(unit)) + "x.y"
+
+            # The sizes its control below is read at.
+            assert stays_linear(lambda s: no_then(s, "Omar"), make, 75, 2), unit
             # Inside the own-text cap (6,000): the tail that fails late is read
             # (the third review, C: past the cap it was cut off, and proved nothing).
-            text = head + unit * ((5980 - len(head)) // len(unit)) + "x.y"
-            # Bounds with room for a loaded CI runner (the 0.2 s first set read
-            # 0.201 s on a busy Linux run, 2026-11-27): the quadratic pattern took
-            # 28-56 s here, so 0.5 s and 1 s still tell the two apart thirtyfold.
-            assert _timed(no_then, text, "Omar") < 0.5, (head, unit)
+            assert _cpu(no_then, make(5980 - len(head)), "Omar") < 1.0, unit
             # And the pattern itself, past the cap, on the folded text.
-            assert _timed(_NO_THEN.match, head.lower() + unit * 24000 + "x.y") < 1.0, (head, unit)
+            assert _cpu(_NO_THEN.match, make(24_000).lower()) < 1.0, unit
+
+
+def test_no_then_reads_the_marks_as_step_4_did():
+    from kazma_core.memory.event_text import _NO_THEN
+
     for text in ("no, omar", "no - omar", "nope omar!", "لا، عمر", "no,- omar", "no, -omar", "no.  omar",
                  "لا يا كازما، عمر", "no, omar, i told you"):
         new, old = _NO_THEN.match(text), STEP4_NO_THEN.match(text)
         assert (new and new["value"]) == (old and old["value"]), text
-    assert _grows_faster_than_linear(STEP4_NO_THEN.match, lambda n: "no," + "-" * n + "x.y", 200), \
-        "control: step 4's pattern grows with the square"
+    _only_the_old_one_grows(_NO_THEN.match, STEP4_NO_THEN.match, lambda n: "no," + "-" * n + "x.y", 75, 2)
 
 
 #: ``_NO_THEN`` at de794c799: the vocative's ``\W+`` handed its run back.
@@ -979,8 +1054,7 @@ def test_no_then_reads_the_vocative_once():
                  "لا، يا كازما، عمر"):
         new, old = _NO_THEN.match(text), STEP4_DELTA_NO_THEN.match(text)
         assert (new and new["value"]) == (old and old["value"]), text
-    assert _grows_faster_than_linear(STEP4_DELTA_NO_THEN.match, lambda n: "لا يا كازما" + "-" * n + "x.y", 200), \
-        "control: the vocative grew with the square"
+    _only_the_old_one_grows(_NO_THEN.match, STEP4_DELTA_NO_THEN.match, lambda n: "لا يا كازما" + "-" * n + "x.y", 75, 2)
 
 
 def test_the_whatsapp_heading_and_the_plan_approval_answer_as_before_and_are_linear():
@@ -996,8 +1070,8 @@ def test_the_whatsapp_heading_and_the_plan_approval_answer_as_before_and_are_lin
         assert heading.sub(lambda m: f"<{m.group(1)}>", s) == STEP4_WA_HEADING.sub(lambda m: f"<{m.group(1)}>", s), s
         t = _words(["/plan", "plan", " ", "\t", "go", "approve", " the plan", ".", "!", "\n", "موافق", "x"], 6)
         assert bool(plan_mode._APPROVE_RE.match(t)) == bool(old_approve.match(t)), t
-    assert _timed(heading.sub, "x", "# a#" + "#" * 48000 + "a.a") < 0.05
-    assert _timed(plan_mode._APPROVE_RE.match, "/plan go" + "\t" * 48000 + "a.a") < 0.05
+    assert stays_linear(lambda s: heading.sub("x", s), lambda n: "# a#" + "#" * n + "a.a", _COUNT_AT)
+    assert stays_linear(plan_mode._APPROVE_RE.match, lambda n: "/plan go" + "\t" * n + "a.a", _COUNT_AT)
     assert _grows_faster_than_linear(lambda s: STEP4_WA_HEADING.sub("x", s), lambda n: "# a#" + "#" * n + "a.a",
                                      200), "control"
     assert _grows_faster_than_linear(old_approve.match, lambda n: "/plan go" + "\t" * n + "a.a", 200), "control"

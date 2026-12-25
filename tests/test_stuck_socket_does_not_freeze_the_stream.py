@@ -17,13 +17,15 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import time
 from pathlib import Path
 
 import pytest
 
 from kazma_ui import delivery
 from kazma_ui.delivery import TurnBroker
+
+from tests._moved_time import in_moved_time, now
+
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -58,27 +60,27 @@ async def _emit_three(broker: TurnBroker) -> tuple[_Healthy, _Stuck, asyncio.Que
     broker.register_socket("t1", stuck)
     broker.register_socket("t1", healthy)
     queue = broker.subscribe("t1")
-    start = time.monotonic()
+    start = now()
 
     async def emits() -> None:
         for i in range(3):
             await broker.emit("t1", {"type": "token", "data": {"content": str(i)}})
 
     task = asyncio.create_task(emits())
-    await asyncio.wait({task}, timeout=1.0)
-    took = time.monotonic() - start
+    await asyncio.wait({task}, timeout=60.0)
+    took = now() - start
     stuck.release.set()
     await asyncio.wait({task}, timeout=5.0)
     return healthy, stuck, queue, took
 
 
-@pytest.mark.asyncio
+@in_moved_time
 async def test_the_healthy_socket_and_the_sse_queue_get_every_frame_within_a_second():
     broker = TurnBroker()
     healthy, stuck, queue, took = await _emit_three(broker)
     assert [f["data"]["content"] for f in healthy.frames] == ["0", "1", "2"]
     assert queue.qsize() == 3
-    assert took < 1.5
+    assert took <= delivery._SOCKET_SEND_BOUND_S + 1e-3, "each frame waited for the stuck socket"
     assert broker.socket_count("t1") == 1, "the stuck socket is dropped"
     await asyncio.sleep(0)
     assert stuck.closed

@@ -26,6 +26,7 @@ pytest.importorskip("uvicorn")
 httpx = pytest.importorskip("httpx")
 
 from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -69,9 +70,9 @@ def _shot(page, name: str) -> None:
         page.screenshot(path=str(Path(folder) / f"{name}.png"))
 
 
-def _badge(page, extra: str) -> str:
+def _badge(page, extra: str):
     row = page.locator(".pkg-extra-row", has=page.locator(".pkg-extra-slug", has_text=f"[{extra}]"))
-    return row.locator(".pkg-badge").inner_text().strip()
+    return row.locator(".pkg-badge")
 
 
 def test_packages_names_the_parts_not_in_place() -> None:
@@ -89,12 +90,12 @@ def test_packages_names_the_parts_not_in_place() -> None:
                 pg = browser.new_context(viewport={"width": 1366, "height": 900}, locale="en-US").new_page()
                 pg.on("pageerror", lambda exc: errors.append(str(exc)))
                 _open_packages(pg, h.base, "Packages")
-                notice = pg.locator("#pkg-not-in-place").inner_text()
+                notice = pg.locator("#pkg-not-in-place")
                 for title in ("Docker", "Locked document worker", "Private web search (SearXNG)",
                               "Neo4j memory graph", by_id(part).title):
-                    assert title in notice, notice
-                assert "kazma setup install" in notice
-                assert _badge(pg, extra) == "Part not in place"
+                    expect(notice).to_contain_text(title, use_inner_text=True)
+                expect(notice).to_contain_text("kazma setup install", use_inner_text=True)
+                expect(_badge(pg, extra)).to_have_text("Part not in place", use_inner_text=True)
                 _shot(pg, "packages-en")
 
                 ctx = browser.new_context(viewport={"width": 1366, "height": 900})
@@ -103,8 +104,8 @@ def test_packages_names_the_parts_not_in_place() -> None:
                 ar.on("pageerror", lambda exc: errors.append(str(exc)))
                 _open_packages(ar, h.base, "الحزم")
                 assert ar.evaluate("document.documentElement.dir") == "rtl"
-                assert "لم يكتمل تثبيت" in ar.locator("#pkg-not-in-place").inner_text()
-                assert _badge(ar, extra) == "الجزء غير مكتمل"
+                expect(ar.locator("#pkg-not-in-place")).to_contain_text("لم يكتمل تثبيت", use_inner_text=True)
+                expect(_badge(ar, extra)).to_have_text("الجزء غير مكتمل", use_inner_text=True)
                 _shot(ar, "packages-ar")
             finally:
                 browser.close()

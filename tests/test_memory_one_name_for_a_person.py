@@ -764,14 +764,15 @@ def test_an_open_reading_follows_the_fact_it_is_filed_under(conn):
 
 def test_the_kinds_rows_are_read_by_their_words(conn):
     """N6: a role's name read every fact of the user's; now the rows whose names hold the kind's words."""
-    import time
-
     rows = [(f"b{i}", "default", "user", f"likes_{i}", f"thing {i}", "set", float(i), float(i), "llm_inferred")
             for i in range(10000)]
     conn.executemany("INSERT INTO beliefs (id, tenant_id, subject, predicate, object, predicate_type, valid_from, ingested_at, "
                      "extraction_method) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
-    start = time.perf_counter()
-    for _ in range(10):
-        fact_names.name_to_file(conn, tenant_id="default", subject="user", predicate="has_occupation",
-                                predicate_type="functional", value="engineer")
-    assert (time.perf_counter() - start) / 10 < 0.02
+    read: list[tuple] = []
+    factory = conn.row_factory
+    conn.row_factory = lambda cursor, row: read.append(row) or (factory(cursor, row) if factory else row)
+    fact_names.name_to_file(conn, tenant_id="default", subject="user", predicate="has_occupation",
+                            predicate_type="functional", value="engineer")
+    assert len(read) < 10, f"{len(read)} of the user's 10,000 facts were read"
+    # Control: a fact read is counted.
+    assert conn.execute("SELECT id FROM beliefs LIMIT 20").fetchall() and len(read) >= 20

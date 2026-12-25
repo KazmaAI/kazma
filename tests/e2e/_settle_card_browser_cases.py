@@ -30,6 +30,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     unified_turn_server,
 )
 from tests.e2e.test_chat_moves_browser import _chat, _open_menu, _plain  # noqa: E402
+from tests.e2e._waits import eventually  # noqa: E402
 from tests.e2e.test_people_page_browser import _modal_action, _soft_nav, _t  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
@@ -56,10 +57,10 @@ def _unsettled(thread: str, space: str) -> list[str]:
 def _settle_card(pg, lang: str) -> str:
     """The settle card, open: its words."""
     pg.locator("[data-settle-item]").first.wait_for(state="visible", timeout=20000)
-    said = _plain(pg.locator(".modal", has=pg.locator("[data-settle-item]")).inner_text())
-    assert _plain(_t("chat.settle_title", lang)) in said, said
-    assert _plain(_t("chat.settle_body", lang)) in said, said
-    assert _plain(_t("chat.step.email_send", lang)) in said and "email_send" not in said, said
+    words = [_plain(_t(key, lang)) for key in ("chat.settle_title", "chat.settle_body", "chat.step.email_send")]
+    said = eventually(pg.locator(".modal", has=pg.locator("[data-settle-item]")), lambda at: _plain(at.inner_text()),
+                      lambda said: all(word in said for word in words), str(words))
+    assert "email_send" not in said, said
     return said
 
 

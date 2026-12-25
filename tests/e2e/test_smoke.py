@@ -20,6 +20,8 @@ from tests.e2e._unified_turn_harness import isolated_browser_config
 pytest.importorskip("playwright")
 httpx = pytest.importorskip("httpx")
 
+from tests.e2e._waits import eventually, expect  # noqa: E402
+
 pytestmark = pytest.mark.e2e
 
 
@@ -167,12 +169,11 @@ def test_reload_restores_answer_and_cot(live_server: str) -> None:
             page.locator(".message-assistant .turn-narration").first.wait_for(
                 state="attached", timeout=15000
             )
-            narr = page.locator(".message-assistant .turn-narration").first.inner_text()
-            assert "live API endpoint" in narr
-            assert page.locator(".message-assistant .turn-tool.is-done").count() == 1
-            assert "300 seconds" in page.locator(
-                ".message-assistant .message-text"
-            ).first.inner_text()
+            narr = page.locator(".message-assistant .turn-narration").first
+            expect(narr).to_contain_text("live API endpoint", use_inner_text=True)
+            expect(page.locator(".message-assistant .turn-tool.is-done")).to_have_count(1)
+            expect(page.locator(".message-assistant .message-text" ).first).to_contain_text("300 seconds",
+                use_inner_text=True)
         finally:
             browser.close()
 
@@ -225,9 +226,8 @@ def test_a_pause_after_two_stretches_reloads_each_once(live_server: str) -> None
             page.locator(".message-assistant .turn-narration").first.wait_for(
                 state="attached", timeout=15000
             )
-            body = page.locator(".message-assistant").first.inner_text()
-            assert body.count(first) == 1, body
-            assert body.count(second) == 1, body
+            eventually(page.locator(".message-assistant").first, lambda at: at.inner_text(),
+                       lambda body: body.count(first) == 1 and body.count(second) == 1)
             order = page.evaluate(
                 """() => Array.from(document.querySelector('.message-assistant .message-content').children)
                   .map((el) => (el.classList.contains('turn-narration') || el.classList.contains('message-text'))
@@ -246,16 +246,25 @@ def test_health_and_chat_composer(live_server: str) -> None:
     body = r.json()
     assert body.get("status") == "alive"
 
+    from kazma_ui.i18n import t
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         try:
             page = browser.new_page()
+            # A new install's setup guide would cover the composer.
+            page.route("**/api/setup/status", lambda route: route.fulfill(json={"ready": True}))
             page.goto(live_server, timeout=30000, wait_until="domcontentloaded")
             page.locator("#chat-input").wait_for(state="visible", timeout=15000)
+            # The live voice button: once, named, and on offer to the owner.
             live = page.locator("#voice-live-btn")
-            assert live.count() >= 0
+            expect(live).to_have_count(1)
+            expect(live).not_to_have_attribute("data-unavailable")
+            page.locator("#chat-add").click()
+            expect(live).to_be_visible()
+            expect(live).to_be_enabled()
+            expect(live).to_have_accessible_name(t("chat.live_voice", "en"))
             page.goto(live_server + "/settings", timeout=30000, wait_until="domcontentloaded")
             page.locator("#settings-tab-account.active").wait_for(timeout=15000)
             page.locator(".settings-group:visible").first.wait_for(timeout=15000)

@@ -75,6 +75,36 @@ def status_words(text: str) -> set[str]:
     return out
 
 
+#: Kinds with no stored status: their adapters work the state out, so there is
+#: nothing else to compare the mapping with. Three kinds that store one (a
+#: council, a chat's task, the memory tidy-up) were compared with themselves
+#: until 2026-12-23, and a state dropped from their mapping was not seen.
+DERIVED = {
+    "chat_turn": "a turn that runs, waits or was cut: three cases of a thread's saved step",
+    "maintenance": "a sweep's outcome: its count of failures in a row",
+}
+
+_TASK_STATE = (
+    re.compile(r"""\btask_state\s*(?:=|==|!=)\s*['"]([a-z_]+)['"]"""),
+    re.compile(r"""\btask_state\s+(?:not\s+)?in\s*[({\[]([^)}\]]*)[)}\]]""", re.I),
+)
+
+
+def task_state_words(text: str) -> set[str]:
+    """The states a module gives or compares with a task ledger's ``task_state``."""
+    given, listed = _TASK_STATE
+    return set(given.findall(text)) | {
+        word for words in listed.findall(text) for word in re.findall(r"""['"]([a-z_]+)['"]""", words)}
+
+
+def check_states(text: str, table: str) -> set[str]:
+    """The states *table*'s own ``CHECK (status IN (...))`` allows."""
+    made = text[text.index(f"CREATE TABLE IF NOT EXISTS {table} ("):]
+    allowed = re.search(r"CHECK\s*\(status IN \(([^)]*)\)\)", made[:made.index(");")])
+    assert allowed, f"{table} no longer checks its status: say in native_states where its states are defined"
+    return set(re.findall(r"'([a-z_]+)'", allowed.group(1)))
+
+
 def _module_text(module: str) -> str:
     return (REPO / module).read_text(encoding="utf-8")
 
@@ -103,8 +133,17 @@ def native_states(kind: str) -> set[str]:
         return status_words(_module_text("kazma-core/kazma_core/x_api/publication_store.py"))
     if kind == "memory_task":
         return status_words(_module_text("kazma-core/kazma_core/memory/task_queue.py"))
-    # Derived by the adapter itself (no stored status of its own): the chat
-    # turn's three cases and the maintenance sweep's three outcomes.
+    if kind == "council":
+        return check_states(_module_text("kazma-core/kazma_core/council/store.py"), "councils")
+    if kind == "memory_tidy":
+        from kazma_core.memory.tidy_store import RUN_STATES
+
+        return set(RUN_STATES)
+    if kind == "chat_task":
+        return {word for rel, text in _product_sources().items() if rel.startswith("kazma-core/kazma_core/agent/")
+                for word in task_state_words(text)}
+    assert kind in DERIVED, (
+        f"{kind}: say in native_states where its states are defined, or, if its adapter works them out, in DERIVED")
     return set(adapter_for(kind).STATE_MAP)
 
 
@@ -135,14 +174,16 @@ def test_not_runs_names_only_real_tables():
 def test_every_native_state_is_mapped(kind):
     adapter = adapter_for(kind)
     missing = unmapped(kind, adapter.STATE_MAP)
-    assert not missing, f"{kind}: native states with no RunState: {sorted(missing)}"
+    assert not missing, (
+        f"{kind}: native states with no RunState: {sorted(missing)}. Add each to STATE_MAP of "
+        f"{type(adapter).__name__} (kazma_core/runs/adapters/)")
     assert {RunState(v) for v in adapter.STATE_MAP.values()}  # every value is a RunState
 
 
-@pytest.mark.parametrize("kind", ["swarm_task", "document_job", "research_session", "x_post"])
+@pytest.mark.parametrize("kind", sorted(set(KINDS) - set(DERIVED)))
 def test_a_mapping_missing_a_state_is_caught(kind):
-    state_map = dict(adapter_for(kind).STATE_MAP)
-    dropped = sorted(native_states(kind))[0]
+    state_map = dict.fromkeys(native_states(kind), "")
+    dropped = sorted(state_map)[0]
     state_map.pop(dropped)
     assert unmapped(kind, state_map) == {dropped}
 
@@ -150,6 +191,18 @@ def test_a_mapping_missing_a_state_is_caught(kind):
 def test_a_planted_status_word_is_read_from_source():
     assert "zombie" in status_words("row.update(status='zombie')")
     assert {"a", "b"} <= status_words("WHERE status IN ('a', 'b')")
+
+
+@pytest.mark.parametrize("kind", sorted(KINDS))
+def test_every_derived_kind_is_one_with_no_table_of_its_own(kind):
+    if kind in DERIVED:
+        assert not KINDS[kind].tables, f"{kind} stores its status in {KINDS[kind].tables}: read it in native_states"
+
+
+def test_a_planted_task_state_is_read_from_source():
+    assert task_state_words("led.task_state = 'zombie'") == {"zombie"}
+    assert task_state_words('if led.task_state not in ("a", "b"):') == {"a", "b"}
+    assert check_states("CREATE TABLE IF NOT EXISTS t (\n status TEXT CHECK (status IN ('x', 'y')),\n);", "t") == {"x", "y"}
 
 
 @pytest.mark.parametrize("kind", sorted(KINDS))

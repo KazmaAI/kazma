@@ -21,6 +21,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Harness,
     unified_turn_server,
 )
+from tests.e2e._waits import eventually, expect  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -65,13 +66,14 @@ def _delete(pg, sid: str, *, tick: bool) -> list[tuple[str, str]]:
     pg.on("request", note)
     try:
         pg.evaluate("(sid) => { window.KazmaChat.deleteSession(sid); }", sid)
-        box = pg.wait_for_selector(".modal-checkbox input", state="visible", timeout=10000)
-        assert not box.is_checked(), "the box must start unticked: keeping memory is the default"
+        box = pg.locator(".modal-checkbox input")
+        box.wait_for(state="visible", timeout=10000)
+        expect(box, "the box must start unticked: keeping memory is the default").not_to_be_checked()
         if tick:
             box.check()
         with pg.expect_response(lambda r: r.request.method == "DELETE" and sid in r.url, timeout=15000):
             pg.click(".modal-footer .btn-danger")
-        pg.wait_for_function(f"async () => !(await ({_HAS_JS})({sid!r}))", timeout=15000)
+        eventually(pg, lambda pg: pg.evaluate(f"async () => !(await ({_HAS_JS})({sid!r}))"), timeout=15000)
     finally:
         pg.remove_listener("request", note)
     return sent

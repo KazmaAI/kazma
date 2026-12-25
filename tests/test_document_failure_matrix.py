@@ -70,7 +70,9 @@ import json
 import multiprocessing
 import os
 import shutil
+import socket
 import sqlite3
+import struct
 import tempfile
 import threading
 import time
@@ -625,13 +627,20 @@ class Backup(_ServiceOp):
         return self._state(case, outcome, after_failure=True) + ([f"the backup raised {error!r}"] if raised else [])
 
     def after_retry(self, case: Any) -> list[str]:
+        with points.checking():
+            before = {folder.name for folder in _finals(case.dest)}
         report = self.run(case)
         with points.checking():
             found = self._state(case, report, after_failure=False)
             if not report.get("ok"):
                 found.append(f"the backup run again did not verify: {report.get('error') or report.get('verification')}")
-            elif _finals(case.dest)[-1] != Path(report["path"]) or not _verify(Path(report["path"]))["ok"]:
-                found.append("the backup run again is not the newest freshly verified one")
+            elif Path(report["path"]).name in before or Path(report["path"]) not in _finals(case.dest):
+                # New by its name, not by its folder's time: a machine whose
+                # clock was set back between the two runs put it behind the
+                # first (a container whose clock stepped 3.8 s, 2026-12-23).
+                found.append(f"the backup run again is not a new one: {report['path']}, before it {sorted(before)}")
+            elif not (again := _verify(Path(report["path"])))["ok"]:
+                found.append(f"the backup run again verified once and does not now: {again}")
         return found
 
 
@@ -1322,7 +1331,7 @@ def _not_empty(root: Path) -> bool:
 
 def _matrix(
     op_name: str, backend: str, base: Path, monkeypatch: Any, *, admin_dsn: str = "", control: str = "",
-    group: str = "",
+    group: str = "", part: tuple[int, int] = (0, 1), shared: points.Shared | None = None,
 ) -> list[points.Row]:
     stores = Stores(backend, base)
     cls = OPERATIONS[op_name]
@@ -1337,7 +1346,8 @@ def _matrix(
 
     with points.installed(monkeypatch, admin_dsn=admin_dsn):
         return points.run_matrix(op, base, backend=backend, only=narrowed if control else None,
-                                 first=GROUPS[group] if group else None, prepared=plant if control else None)
+                                 first=GROUPS[group] if group else None, prepared=plant if control else None,
+                                 part=part, shared=shared)
 
 
 def _plant(control: str, monkeypatch: Any) -> Callable[[points.Key], bool]:
@@ -1401,15 +1411,35 @@ def _plant(control: str, monkeypatch: Any) -> Callable[[points.Key], bool]:
 
         monkeypatch.setattr(backup_pg, "_undo", lambda *_a, **_k: backup_pg._UndoOutcome())
         return lambda key: key[0] == "process" or (key[1].startswith("open") and "backup_pg.py" in key[2])
+    if control.startswith("pool_grows"):
+        # CI, 2026-12-23: while a recording ran, a space connection was given
+        # back after the next checkout, so the pool grew. No cell met that.
+        from kazma_core.db import row_security
+
+        real = row_security.end_space
+
+        def late(conn: Any) -> None:
+            if points._PLAN and not points._PLAN[-1].faults:
+                time.sleep(0.05)
+            real(conn)
+
+        monkeypatch.setattr(row_security, "end_space", late)
+        points._connections(cold=True)  # the next half gives back through it
+        if control == "pool_grows_unsettled":
+            monkeypatch.setattr(points, "_connections", lambda **_kwargs: False)
+        return points.set_up_by_the_pool
     raise ValueError(control)
 
 
-def _report(rows: list[points.Row], record_property: Any, *, expected: frozenset[str] = frozenset()) -> dict:
+def _report(rows: list[points.Row], record_property: Any, *, expected: frozenset[str] = frozenset(),
+            part: tuple[int, int] = (0, 1)) -> dict:
     """The matrix's verdict (recheck 9, R9-Q1): every planned fault fired --
     a cell whose fault never fired is a finding, never a pass, and there is
     no share of cells allowed to miss -- every expected family got at least
     one real injection, and no cell found a problem. Baseline, injected and
-    unreachable cells are counted apart."""
+    unreachable cells are counted apart. In one *part* of a matrix a family is
+    expected where discovery found it: each of its faults is planned in one of
+    the parts, and every planned fault must fire."""
     text = points.table(rows)
     counts = points.summary(rows)
     print(f"\n{text}\nSUMMARY {json.dumps(counts, sort_keys=True)}")
@@ -1418,7 +1448,9 @@ def _report(rows: list[points.Row], record_property: Any, *, expected: frozenset
     assert counts["baseline"] >= 1, "the matrix has no baseline run"
     never = [row for row in rows if row.kind != "baseline" and not row.fired]
     assert not never, "planned faults that never fired:\n" + points.table(never)
-    missing = sorted(expected - set(counts["families"]))
+    got = set(counts["families"]) if part[1] == 1 else {f for r in rows if r.kind == "baseline" for f in r.families}
+    assert part[1] == 1 or counts["injected"] >= 1, f"a part of nothing: {counts}"
+    missing = sorted(expected - got)
     assert not missing, f"no real injection of {missing}: {counts}"
     failed = [row for row in rows if not row.ok]
     assert not failed, "\n" + points.table(failed)
@@ -1432,41 +1464,62 @@ def _expected(op_name: str, backend: str, group: str) -> frozenset[str]:
 # ── the tests ─────────────────────────────────────────────────────────────
 
 
-def _one_parser_registry(monkeypatch: Any) -> None:
+def _one_registry_of_each(monkeypatch: Any) -> None:
     """Every service a matrix builds -- the store's, and the one each check
     reads a restored store or an imported bundle through -- shares one
-    parser registry: building one probes every system binary (LibreOffice
-    among them) and took seconds a cell. Nothing a matrix fails is in it."""
+    registry of parsers, one of renderers and one of mutations: building one
+    looks for its programs on the whole PATH, starts LibreOffice for its
+    version, and took seconds a cell. Nothing a matrix fails is in them."""
     from kazma_core.documents import service
 
-    made: list[Any] = []
-    real = service.get_parser_registry
-
-    def one() -> Any:
-        if not made:
-            made.append(real())
-        return made[0]
-
-    monkeypatch.setattr(service, "get_parser_registry", one)
-    one()
+    for name in ("get_parser_registry", "get_renderer_registry", "get_mutation_registry"):
+        monkeypatch.setattr(service, name, lambda made=getattr(service, name)(): made)
 
 
 def _sqlite_env(monkeypatch: Any) -> None:
     monkeypatch.setenv("KAZMA_DOCUMENTS_METADATA_BACKEND", "sqlite")
     monkeypatch.setenv("KAZMA_DOCUMENTS_JOBS_BACKEND", "sqlite")
     monkeypatch.setattr("kazma_core.observability.ops_alerts.alert", _record_alert)
-    _one_parser_registry(monkeypatch)
+    _one_registry_of_each(monkeypatch)
 
 
-_SQLITE_CELLS = [(op, group) for op in OPERATIONS if op not in POSTGRES_ONLY for group in GROUPS]
+#: The shares too long for one test, and in how many parts each is run. Linux
+#: resolves a path one ``lstat`` at a time, so a backup there has 800 steps
+#: that look where Windows has 310; a test has 120 s in the full suite, on a
+#: runner three others share. A cell is file work, and that does not share
+#: well: beside seven processes like it on a Windows PC a share took five times
+#: as long as alone (16 s, 75 s). So none is meant to take 15 s alone.
+SQLITE_PARTS: dict[tuple[str, str], int] = {
+    ("backup", "looks"): 10, ("backup", "changes"): 8, ("backup", "streams"): 6, ("backup", "data"): 5,
+    ("retention", "looks"): 4, ("retention", "changes"): 4, ("retention", "streams"): 2, ("retention", "data"): 2,
+    ("restore", "looks"): 3, ("restore", "changes"): 3, ("restore", "streams"): 2,
+    ("restore_empty", "looks"): 3, ("restore_empty", "changes"): 3, ("export", "looks"): 2, ("export", "changes"): 2}
+#: What the parts of a share tell each other (``points.Shared``).
+_SHARED: dict[tuple[str, str], points.Shared] = {}
 
 
-@pytest.mark.parametrize(("op_name", "group"), _SQLITE_CELLS)
-def test_every_step_of_an_operation_failed_in_turn_on_sqlite(op_name, group, tmp_path, monkeypatch, record_property):
+def _sqlite_cells() -> list[Any]:
+    cells = []
+    for op in OPERATIONS:
+        for group in GROUPS:
+            of = SQLITE_PARTS.get((op, group), 1)
+            if op not in POSTGRES_ONLY:
+                cells += [pytest.param(op, group, (at, of), id=f"{op}-{group}" + (f"-{at + 1}of{of}" if of > 1 else ""))
+                          for at in range(of)]
+    return cells
+
+
+@pytest.mark.parametrize(("op_name", "group", "part"), _sqlite_cells())
+def test_every_step_of_an_operation_failed_in_turn_on_sqlite(op_name, group, part, tmp_path, monkeypatch,
+                                                              record_property, request):
     _sqlite_env(monkeypatch)
+    here = [item.callspec.params["part"][0] for item in request.session.items
+            if getattr(item, "originalname", "") == request.node.originalname
+            and (item.callspec.params["op_name"], item.callspec.params["group"]) == (op_name, group)]
+    shared = _SHARED.setdefault((op_name, group), points.Shared(together=here == list(range(part[1]))))
     with tests_own():
-        rows = _matrix(op_name, "sqlite", tmp_path, monkeypatch, group=group)
-    _report(rows, record_property, expected=_expected(op_name, "sqlite", group))
+        rows = _matrix(op_name, "sqlite", tmp_path, monkeypatch, group=group, part=part, shared=shared)
+    _report(rows, record_property, expected=_expected(op_name, "sqlite", group), part=part)
 
 
 def _child(op_name: str, dsn: str, base: str, admin_dsn: str, queue: Any, control: str = "", group: str = "",
@@ -1478,7 +1531,7 @@ def _child(op_name: str, dsn: str, base: str, admin_dsn: str, queue: Any, contro
         _arm_if_asked(dsn)
         patch = pytest.MonkeyPatch()
         patch.setattr("kazma_core.observability.ops_alerts.alert", _record_alert)
-        _one_parser_registry(patch)
+        _one_registry_of_each(patch)
         root = Path(base) / "shared-store"
         patch.setattr("kazma_core.documents.config.get_document_storage_root", lambda: root)
         try:
@@ -1618,7 +1671,7 @@ def _crash_child(op_name: str, backend: str, base: str, admin_dsn: str, dsn: str
             root_store = Path(base) / "shared-store"
             patch.setattr("kazma_core.documents.config.get_document_storage_root", lambda: root_store)
         patch.setattr("kazma_core.observability.ops_alerts.alert", _record_alert)
-        _one_parser_registry(patch)
+        _one_registry_of_each(patch)
         stores = Stores(backend, Path(base))
         cls = OPERATIONS[op_name]
         op = cls(stores, admin_dsn=admin_dsn) if issubclass(cls, Restore) else cls(stores)
@@ -1759,6 +1812,54 @@ def test_control_the_matrix_finds_a_failed_restore_left_in_place(tmp_path, priva
 def test_control_the_matrix_finds_a_publication_that_consumes_its_evidence(tmp_path, private_database):
     rows = _in_a_child("publication", tmp_path, private_database, control="evidence_consumed")
     assert _found(rows, "its staged evidence is gone"), points.table(rows)
+
+
+@pytest.mark.postgres
+def test_a_connection_the_pool_adds_is_no_step_of_an_operation(tmp_path, private_database, monkeypatch, record_property):
+    """The check of a new space connection is failed where a run must make
+    one, however late the pool takes a connection back while a run is
+    recorded."""
+    monkeypatch.setenv("KAZMA_TEST_SECOND_LOCK", "armed")
+    rows = _in_a_child("publication", tmp_path, private_database, control="pool_grows")
+    counts = _report(rows, record_property, expected=frozenset({"statement", "rollback"}))
+    assert counts["injected"] == counts["scheduled"] == 2, points.table(rows)
+
+
+@pytest.mark.postgres
+def test_control_a_recording_that_met_a_growing_pool_plans_faults_that_never_fire(tmp_path, private_database,
+                                                                                 monkeypatch):
+    monkeypatch.setenv("KAZMA_TEST_SECOND_LOCK", "armed")
+    rows = _in_a_child("publication", tmp_path, private_database, control="pool_grows_unsettled")
+    with pytest.raises(AssertionError, match="never fired"):
+        _report(rows, lambda *_a: None)
+
+
+def test_a_cell_whose_fault_never_came_says_what_stopped_it(tmp_path):
+    """2026-12-24: ``restore_empty-data`` answered "never fired" and the
+    error's type. What it said was kept nowhere, so its cause had to be found
+    again. Control: a fault that came is its own reason."""
+    step = ("file", "os.stat", "toy")
+
+    class Stopped(points.Operation):
+        def case(self, folder: Path) -> Any:
+            return folder
+
+        def run(self, case: Any) -> Any:
+            for fault in points._PLAN[-1].faults if came else ():
+                fault.fired, fault.delivered = "came", True
+            raise RuntimeError("no port was free")
+
+        def after_failure(self, case: Any, outcome: Any, error: BaseException | None) -> list[str]:
+            return []
+
+        def after_retry(self, case: Any) -> list[str]:
+            return []
+
+    said = []
+    for came in (False, True):
+        fault = points.Fault("run", step, 1, "permission")
+        said.append(points._cell(Stopped(), tmp_path, str(tmp_path), 1, [fault])[2])
+    assert said == ["RuntimeError: no port was free", "RuntimeError"]
 
 
 # ── negative controls of each check (recheck 9, R9-Q1; Astra's test_gate.py) ─
@@ -1995,6 +2096,145 @@ def test_control_the_harness_fails_every_occurrence_and_the_undo_path(tmp_path, 
     with points.installed(monkeypatch):
         clean = points.run_matrix(_Toy(bug=False), tmp_path / "fixed", backend="toy")
     assert all(row.ok for row in clean), points.table(clean)
+
+
+def test_a_clock_set_back_between_two_runs_is_no_finding(tmp_path, monkeypatch):
+    """The run after a failure must make a new backup that verifies. Which
+    was new was read from the folders' times, so on a machine whose clock was
+    set back between the two runs, 1 or 2 of 1,800 cells said the second was
+    not. Control: a run that answers with the backup before it is a finding."""
+    _sqlite_env(monkeypatch)
+    op = Backup(Stores("sqlite", tmp_path))
+    with tests_own():
+        op.prepare(tmp_path)
+        try:
+            case = op.case(tmp_path / "case")
+            first = op.run(case)
+            later = time.time() + 60
+            os.utime(first["path"], (later, later))
+            assert op.after_retry(case) == []
+            monkeypatch.setattr(op, "run", lambda _case: first)
+            assert [f for f in op.after_retry(case) if "is not a new one" in f]
+        finally:
+            op.finish()
+
+
+def test_the_parts_of_a_matrix_are_the_whole_of_it(tmp_path, monkeypatch, toy):
+    """Run in turn, the parts' cells are the whole matrix's, one for one, the
+    undo steps the parts share included. A part run alone fails every undo
+    step it meets, and one run again fails them again. Control: one part left
+    out leaves cells out."""
+    def cells(folder: str, **kwargs: Any) -> list[tuple[str, str, str]]:
+        rows = points.run_matrix(_Toy(bug=False), tmp_path / folder, backend="toy", **kwargs)
+        assert all(row.fired and row.ok for row in rows), points.table(rows)
+        assert rows[0].families == ["file", "iterator", "stream"], "discovery is the whole matrix's"
+        return [(row.kind, row.step, row.failure) for row in rows[1:]]
+
+    with points.installed(monkeypatch):
+        whole, shared = cells("whole"), points.Shared(together=True)
+        parts = [cells(f"part{at}", part=(at, 3), shared=shared) for at in range(3)]
+        again = cells("again", part=(0, 3), shared=shared)
+        alone = cells("alone", part=(2, 3))
+    assert sorted(cell for part in parts for cell in part) == sorted(whole)
+    assert sorted(parts[0] + parts[1]) != sorted(whole)
+    assert again == parts[0] and any(kind == "after_error" for kind, _step, _failure in again)
+    assert len(alone) > len(parts[2]) and set(parts[2]) <= set(alone)
+
+
+def test_the_undo_steps_the_first_part_meets_are_dealt_to_every_part():
+    """It meets most of them, and a third of a matrix took three times as long as the rest."""
+    fault = points.Fault("run", ("file", "open", "toy"), 1, "io_error")
+    met = {("run", ("file", "unlink", f"site {n}")): (fault, 1, set()) for n in range(10)}
+    shared = points.Shared(together=True)
+    late = {("retry", ("file", "open", "late")): (fault, 1, set())}
+    dealt = [[step for step, _how in shared.deal((at, 3), found)] for at, found in enumerate((met, {}, late))]
+    assert [len(steps) for steps in dealt] == [4, 3, 4]
+    assert sorted(step for steps in dealt for step in steps) == sorted([*met, *late])
+    assert [step for step, _how in points.Shared().deal((1, 3), met)] == sorted(met), "alone: all it meets"
+
+
+def test_a_flush_is_a_step_that_waits_for_no_disk(tmp_path, monkeypatch):
+    """A cell's time was its disk's: on one other programs were writing to, a
+    matrix of 310 cells took 342 s, and 773 of the 983 s of the four longest
+    operations went to 66,000 flushes (a Linux container, 2026-12-23). No
+    flush is made of a harness's ``os.fsync`` or SQLite commit, whatever the
+    store sets; each is still a step that is counted and failed. Control: a
+    connection the harness did not make waits for the disk."""
+    flushed: list[Any] = []
+    monkeypatch.setattr(os, "fsync", flushed.append)
+    plain = sqlite3.connect(tmp_path / "plain.db")
+    with closing(plain):
+        assert plain.execute("PRAGMA synchronous").fetchone()[0] == 2
+    monkeypatch.setattr(points, "_site", lambda: "toy")
+    with points.installed(monkeypatch):
+        with closing(sqlite3.connect(tmp_path / "store.db")) as conn:
+            assert conn.execute("PRAGMA synchronous").fetchone()[0] == 0
+            conn.execute("PRAGMA synchronous=NORMAL")
+            assert conn.execute("PRAGMA synchronous").fetchone()[0] == 0
+        fault = points.Fault("run", ("file", "os.fsync", "toy"), 2, "io_error")
+        plan = points.Plan([fault], root=str(tmp_path))
+        with (tmp_path / "file").open("wb") as handle, points.running(plan):
+            os.fsync(handle.fileno())
+            with pytest.raises(OSError, match="injected"):
+                os.fsync(handle.fileno())
+        assert plan.fired and flushed == []
+        with pytest.raises(OSError):
+            os.fsync(handle_closed(tmp_path))
+
+
+def handle_closed(folder: Path) -> int:
+    """A descriptor that is not open any more."""
+    fd = os.open(folder / "gone", os.O_CREAT | os.O_WRONLY)
+    os.close(fd)
+    return fd
+
+
+def _how_a_connection_ends(use: Callable[[str], None]) -> str:
+    """What a Postgres server sees when *use* (given its DSN) has closed its
+    connection: ``closed``, and the client's port then waits two minutes, or
+    ``reset``, and it is free. The server is a socket that signs anyone in."""
+    ended: list[str] = []
+
+    def serve(listener: socket.socket) -> None:
+        conn, _peer = listener.accept()
+        with conn:
+            conn.settimeout(30)
+            conn.recv(struct.unpack("!i", conn.recv(4))[0] - 4)
+            conn.sendall(b"R" + struct.pack("!ii", 8, 0) + b"Z" + struct.pack("!i", 5) + b"I")
+            try:
+                while conn.recv(1024):
+                    pass
+                ended.append("closed")
+            except ConnectionResetError:
+                ended.append("reset")
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(30)
+        server = threading.Thread(target=serve, args=(listener,))
+        server.start()
+        use(f"postgresql://u@127.0.0.1:{listener.getsockname()[1]}/d?sslmode=disable&gssencmode=disable")
+        server.join()
+    return ended[0]
+
+
+def test_a_closed_connection_holds_no_port(monkeypatch):
+    """Windows keeps the port of a connection closed the plain way for two
+    minutes, and has 16,000. With 5,000 of the matrix's waiting, a cell's
+    sign-in was now and then refused by the machine itself, and a faster
+    machine leaves more (2026-12-24). Every connection made under the
+    harness, by the product or by the matrix, gives its port back at once.
+    Control: one made outside it does not."""
+    psycopg = pytest.importorskip("psycopg")
+
+    def by_module(dsn: str) -> None:
+        psycopg.connect(dsn).close()
+
+    def by_class(dsn: str) -> None:  # as the pool does
+        psycopg.Connection.connect(dsn).close()
+
+    assert [_how_a_connection_ends(use) for use in (by_module, by_class)] == ["closed", "closed"]
+    with points.installed(monkeypatch, admin_dsn="postgresql://unused"):
+        assert [_how_a_connection_ends(use) for use in (by_module, by_class)] == ["reset", "reset"]
 
 
 def test_the_harness_fails_seven_occurrences_with_the_middle_ones():

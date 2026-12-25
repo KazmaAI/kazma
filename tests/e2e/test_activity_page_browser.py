@@ -19,6 +19,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import at_rest, expect  # noqa: E402
 
 
 def _soft_nav(pg, href: str) -> None:
@@ -79,14 +80,14 @@ def test_the_activity_page_lists_what_was_done_here(lang):
             row = pg.locator(f"[data-activity-who='{OWNER_ACCOUNT_ID}']").filter(
                 has=pg.locator(".activity-route code", has_text="PUT /api/people/space-limits")).first
             row.wait_for(state="visible", timeout=20000)
-            text = row.inner_text()
             # Plain words first, in the page's language; the route kept as a detail.
-            words = row.locator(".activity-words").inner_text().strip()
-            assert words == _t("activity.action.managed_people", lang), words
-            assert row.locator(".activity-route code").inner_text().strip() == "PUT /api/people/space-limits"
-            assert "PUT /api/people/space-limits" in text, text
-            assert _t("activity.done", lang) in text, text
-            assert "/api/elsewhere" not in pg.locator("#activity-list").inner_text()
+            words = row.locator(".activity-words")
+            expect(words).to_have_text(_t("activity.action.managed_people", lang), use_inner_text=True)
+            expect(row.locator(".activity-route code")).to_have_text("PUT /api/people/space-limits",
+                use_inner_text=True)
+            expect(row).to_contain_text("PUT /api/people/space-limits", use_inner_text=True)
+            expect(row).to_contain_text(_t("activity.done", lang), use_inner_text=True)
+            expect(pg.locator("#activity-list")).not_to_contain_text("/api/elsewhere", use_inner_text=True)
             assert _t("activity.title", lang) in pg.title()
             # A narrow RTL table previously clipped the result off the left edge.
             fits = """row => {
@@ -101,6 +102,7 @@ def test_the_activity_page_lists_what_was_done_here(lang):
             }"""
             for width in (1280, 390):
                 pg.set_viewport_size({"width": width, "height": 844})
+                at_rest(pg)
                 assert row.evaluate(fits), width
             table = pg.locator("#activity-list table")
             table.evaluate("node => node.style.minWidth = '640px'")

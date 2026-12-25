@@ -7,9 +7,11 @@ ships to production. The store is isolated per test via KAZMA_MEMORY_OPS_DB.
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
 import pytest
 
+from kazma_core.safety.commitment import store
 from kazma_core.safety.commitment.store import (
     Commitment,
     PENDING_CAP_PER_THREAD,
@@ -51,16 +53,15 @@ def test_create_get_roundtrip(ops_db):
     assert got.status == "draft"
 
 
-def test_expires_at_set_by_status(ops_db):
+def test_expires_at_set_by_status(ops_db, monkeypatch):
     """§3.9 TTL: draft → +3600s; needs_confirm → +86400s; ready → +900s."""
-    before = time.time()
+    monkeypatch.setattr(store, "time", SimpleNamespace(time=lambda: 1_000_000.0))  # a clock that stands still
     cid_draft = create_commitment(_cmt(status="draft"))
     cid_confirm = create_commitment(_cmt(status="needs_confirm"))
     cid_ready = create_commitment(_cmt(status="ready"))
     d, n, r = get_commitment(cid_draft), get_commitment(cid_confirm), get_commitment(cid_ready)
-    assert d.expires_at and abs(d.expires_at - before - 3600) < 5
-    assert n.expires_at and abs(n.expires_at - before - 86400) < 5
-    assert r.expires_at and abs(r.expires_at - before - 900) < 5
+    assert [c.created_at for c in (d, n, r)] == [1_000_000.0] * 3
+    assert [c.expires_at for c in (d, n, r)] == [1_003_600.0, 1_086_400.0, 1_000_900.0]
 
 
 def test_update_status_to_terminal_clears_expiry(ops_db):

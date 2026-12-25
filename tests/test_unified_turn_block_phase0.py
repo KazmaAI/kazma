@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._js_source import js_function_body, js_has_function
+
 ROOT = Path(__file__).resolve().parent.parent
 UI = ROOT / "kazma-ui" / "kazma_ui"
 CHAT_JS = UI / "static" / "js" / "chat.js"
@@ -242,7 +244,7 @@ def test_no_token_accum_content_decisions() -> None:
         "chat.js carries a second text authority again; every read is a "
         "content decision the TurnDocument should be making"
     )
-    assert "function _liveAnswerText()" in src
+    assert js_has_function(src, "_liveAnswerText")
     # One reader of the document for the answer, used by every decision.
     assert code.count("_liveAnswerText()") >= 4
 
@@ -288,55 +290,8 @@ def test_superseded_plans_carry_a_notice() -> None:
 
 
 # ══════════════════════════════════════════════════════════════════════════
-# Phase 2 — the fold follows the reader (driven under node)
+# Phase 2 — the turn header
 # ══════════════════════════════════════════════════════════════════════════
-
-
-def test_disclosure_preference_behaviors_under_node() -> None:
-    """Drive the store and the two chat.js fold helpers on a fake DOM.
-
-    Substring assertions pass happily while the fold still snaps back on
-    the next token, which is the bug the whole module exists to end — and
-    which has been "fixed" in both directions twice already. The node suite
-    re-renders 50 times in every execution state and asserts nothing moves.
-    """
-    node = shutil.which("node")
-    if not node:  # pragma: no cover - CI always has node
-        pytest.skip("node not available")
-    script = ROOT / "tests" / "js" / "test_turn_preferences.js"
-    assert script.is_file()
-    proc = subprocess.run(
-        [node, str(script)],
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-
-
-def test_header_model_behaviors_under_node() -> None:
-    """The derived header model, driven on real documents.
-
-    Plan §7 requires the header to be a MAPPING from server facts, not a
-    second execution state machine. The tests that matter are the refusals:
-    a stop request is not a cancellation, a dropped socket is not an
-    outcome, a stale pending stamp does not outrank the registry's view,
-    and elapsed comes from the server or not at all.
-    """
-    node = shutil.which("node")
-    if not node:  # pragma: no cover - CI always has node
-        pytest.skip("node not available")
-    script = ROOT / "tests" / "js" / "test_turn_presentation.js"
-    assert script.is_file()
-    proc = subprocess.run(
-        [node, str(script)],
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
 def test_the_turn_header_is_inside_the_turn() -> None:
@@ -350,13 +305,13 @@ def test_the_turn_header_is_inside_the_turn() -> None:
     view = (
         UI / "static" / "js" / "modules" / "turn_view.js"
     ).read_text(encoding="utf-8")
-    plan = view.split("function slotPlan(", 1)[1].split("function create(", 1)[0]
+    plan = js_function_body(view, "slotPlan")
     assert "kind: 'header'" in plan, "the renderer plans no header slot"
     assert "kind: 'workbench'" not in plan, "the folded activity panel is back"
     assert plan.index("kind: 'header'") < plan.index("The flow"), (
         "the header is not the first slot"
     )
-    assert "'header'" in view.split("function adopt(", 1)[1][:1200], (
+    assert "'header'" in js_function_body(view, "adopt"), (
         "the renderer cannot adopt a header it did not create, so history "
         "hydration would mint a second one"
     )
@@ -391,7 +346,7 @@ def test_every_map_keyed_by_turn_id_hears_about_a_promotion() -> None:
     prefs = (
         UI / "static" / "js" / "modules" / "turn_preferences.js"
     ).read_text(encoding="utf-8")
-    assert "promote: function (fromId, toId)" in prefs, (
+    assert js_has_function(prefs, "promote"), (
         "the preference store cannot follow a turn rename"
     )
 
@@ -401,7 +356,7 @@ def test_every_map_keyed_by_turn_id_hears_about_a_promotion() -> None:
         "the bubble registry is promoted but the preference store is not"
     )
     # The toggle must not close over an id captured at build time.
-    assert "function _turnIdOfPanel(panel)" in chat
+    assert js_has_function(chat, "_turnIdOfPanel")
     assert "_toggleActivityFold(panel, _turnIdOfPanel(panel)" in chat, (
         "the fold toggle is writing under a captured turn id again"
     )

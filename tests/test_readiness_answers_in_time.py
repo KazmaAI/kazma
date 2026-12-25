@@ -13,6 +13,7 @@ database -- and the guard can tell "down" from "its database is down".
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 
 import pytest
@@ -42,38 +43,69 @@ def slow_checks(monkeypatch):
     return install
 
 
-def _timed(coro) -> tuple[float, object]:
-    """How long the route took to answer -- measured inside the loop, since
-    asyncio.run then waits for a capped check's thread to finish, which a
-    running server never does."""
-    async def run() -> tuple[float, object]:
-        start = time.monotonic()
-        result = await coro
-        return time.monotonic() - start, result
-
-    return asyncio.run(run())
+def _answer(coro) -> object:
+    return asyncio.run(coro)
 
 
-def test_the_checks_run_at_once(slow_checks):
-    slow_checks(0.3)
-    elapsed, resp = _timed(health._readiness())
-    assert resp.status_code == 200
-    # Nine checks of 0.3 s: one after another is 2.7 s.
-    assert elapsed < 1.2, elapsed
+#: Checks inside at one moment that show they are not one after another: a
+#: pool of threads has five at least, whatever the machine.
+TOGETHER = 4
 
 
-def test_a_hung_database_is_a_quick_503_naming_it(slow_checks):
+def _most_inside(monkeypatch, patience: float) -> tuple[int, object]:
+    """The most checks inside at one moment, each staying until
+    :data:`TOGETHER` are there or its *patience* ends; and the answer."""
+    lock, enough = threading.Lock(), threading.Event()
+    inside, most = [0], [0]
+
+    def check(component: str):
+        def run():
+            with lock:
+                inside[0] += 1
+                most[0] = max(most[0], inside[0])
+                if inside[0] >= TOGETHER:
+                    enough.set()
+            enough.wait(patience)
+            with lock:
+                inside[0] -= 1
+            return {"status": "ok", "component": component}
+        return run
+
+    for name in _CHECKS:
+        monkeypatch.setattr(health, name, check(name.removeprefix("check_")))
+    resp = _answer(health._readiness())
+    return most[0], resp
+
+
+def test_the_checks_run_at_once(monkeypatch):
+    most, resp = _most_inside(monkeypatch, 60.0)
+    assert most >= TOGETHER and resp.status_code == 200
+
+
+def test_a_hung_database_is_a_quick_503_naming_it(slow_checks, monkeypatch):
     # The pool waits 5 s per call while Postgres is away; the check is capped.
-    slow_checks(0.05, check_database=5.0, check_config_store=5.0)
-    elapsed, resp = _timed(health._readiness())
+    slow_checks(0.05)
+    away = threading.Event()
+
+    def hung(component: str):
+        return lambda: away.wait(60) and {"status": "ok", "component": component}
+
+    monkeypatch.setattr(health, "check_database", hung("database"))
+    monkeypatch.setattr(health, "check_config_store", hung("config_store"))
+
+    async def probe():
+        try:
+            return await health._readiness()  # answered while both still hang
+        finally:
+            away.set()
+
+    resp = asyncio.run(probe())
     assert resp.status_code == 503
     import json
 
     body = json.loads(resp.body)
     assert body["checks"]["database"]["status"] == "failed"
     assert "timed out" in body["checks"]["database"]["error"]
-    # Well inside the guard's probe timeout (10 s).
-    assert elapsed < 6.0, elapsed
 
 
 def test_a_volatile_settings_store_says_only_a_restart_clears_it(slow_checks, monkeypatch):
@@ -86,7 +118,7 @@ def test_a_volatile_settings_store_says_only_a_restart_clears_it(slow_checks, mo
         "status": "failed", "component": "config_store", "error": "VOLATILE",
         "restart_required": True,
     })
-    _elapsed, resp = _timed(health._readiness())
+    resp = _answer(health._readiness())
     assert resp.status_code == 503
     assert json.loads(resp.body)["restart_required"] is True
 
@@ -95,7 +127,7 @@ def test_a_volatile_settings_store_says_only_a_restart_clears_it(slow_checks, mo
     monkeypatch.setattr(health, "check_database", lambda: {
         "status": "failed", "component": "database", "error": "timed out (3s)",
     })
-    _elapsed, resp = _timed(health._readiness())
+    resp = _answer(health._readiness())
     assert resp.status_code == 503
     assert "restart_required" not in json.loads(resp.body)
 
@@ -107,7 +139,7 @@ def test_one_check_that_raises_fails_only_itself(slow_checks, monkeypatch):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(health, "check_mcp", broken)
-    _elapsed, resp = _timed(health._readiness())
+    resp = _answer(health._readiness())
     import json
 
     body = json.loads(resp.body)
@@ -115,13 +147,10 @@ def test_one_check_that_raises_fails_only_itself(slow_checks, monkeypatch):
     assert resp.status_code == 200  # mcp is not critical
 
 
-def test_one_after_another_is_what_the_timing_catches(slow_checks, monkeypatch):
-    """Negative control: the same checks gathered one after another."""
-    slow_checks(0.3)
-
+def test_control_checks_one_after_another_are_never_together(monkeypatch):
     async def sequential(*aws, **_kw):
         return [await aw for aw in aws]
 
     monkeypatch.setattr(health.asyncio, "gather", sequential)
-    elapsed, _resp = _timed(health._readiness())
-    assert elapsed > 2.0, elapsed
+    most, _resp = _most_inside(monkeypatch, 0.05)
+    assert most == 1

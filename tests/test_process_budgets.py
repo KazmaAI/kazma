@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import subprocess
 import sys
-import time
 
 import psutil
 import pytest
@@ -46,10 +45,9 @@ def test_missing_executable_keeps_the_launch_error_contract(tmp_path):
 
 
 def test_excess_output_is_a_bounded_failure_without_pipe_deadlock():
-    started = time.monotonic()
+    # Never by its time limit, which has an error of its own.
     with pytest.raises(OutputLimitExceeded):
-        run("import os;\nwhile True: os.write(1,b'x'*4096)", output_bytes=8192, timeout=3)
-    assert time.monotonic() - started < 6
+        run("import os;\nwhile True: os.write(1,b'x'*4096)", output_bytes=8192, timeout=60)
 
 
 def test_timeout_kills_the_descendant_not_only_the_launcher(tmp_path):

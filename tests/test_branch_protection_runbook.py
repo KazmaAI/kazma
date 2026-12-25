@@ -15,7 +15,7 @@ from pathlib import Path
 
 import yaml
 
-from scripts import prepush
+from scripts import ci_shards, prepush
 
 REPO = Path(__file__).resolve().parents[1]
 CI = REPO / ".github" / "workflows" / "ci.yml"
@@ -59,7 +59,11 @@ def runbook_check_names(runbook_text: str) -> set[str]:
 
 
 def plan_selector(condition: str) -> str | None:
-    match = re.fullmatch(r"fromJSON\(needs\.plan\.outputs\.selection\)\.jobs\['([\w-]+)'\]", condition)
+    """The plan's answer a deep job waits for, or None when its condition is not
+    the whole one: not cancelled, the plan itself succeeded, and that answer.
+    Without a status function GitHub would add success() over every ancestor."""
+    match = re.fullmatch(r"\$\{\{ !cancelled\(\) && needs\.plan\.result == 'success' && "
+                         r"fromJSON\(needs\.plan\.outputs\.selection\)\.jobs\['([\w-]+)'\] \}\}", condition)
     return match[1] if match else None
 
 
@@ -68,10 +72,10 @@ def skipped_in_merge_group(jobs: dict) -> set[str]:
 
     Include dependencies too. A skipped plan or shard breaks its aggregate.
     """
-    enabled = prepush.full_plan("merge_group")["jobs"]
+    enabled = ci_shards.deep_jobs(prepush.full_plan("merge_group"))
     return {
         key for key, job in jobs.items()
-        if "if" in job and job["if"] != "always()"
+        if "if" in job and job["if"] not in ("always()", "${{ !cancelled() }}")
         and (job.get("needs") != ["plan"] or not enabled.get(plan_selector(str(job["if"]))))
     }
 
@@ -125,7 +129,7 @@ def test_required_names_survive_selected_and_full_runs():
     source = CI.read_text(encoding="utf-8")
     jobs = yaml.safe_load(source)["jobs"]
     required = runbook_check_names(RUNBOOK.read_text(encoding="utf-8"))
-    decisions = prepush.full_plan("push")["jobs"]
+    decisions = ci_shards.deep_jobs(prepush.full_plan("push"))
     for full in (False, True):
         flags = dict.fromkeys(decisions, full)
         reported = set()
@@ -134,10 +138,7 @@ def test_required_names_survive_selected_and_full_runs():
                 continue
             name = job["name"]
             condition = job.get("if", "")
-            if key == "sonar-merge":
-                assert "if" not in job, "a skipped ancestor suppresses the full push and schedule plans"
-                assert not job.get("needs") and "strategy" not in job
-            elif condition and condition != "always()":
+            if condition and condition != "always()":
                 group = plan_selector(condition)
                 assert group and job["needs"] == ["plan"]
                 assert key == group or key.startswith(group + "-")

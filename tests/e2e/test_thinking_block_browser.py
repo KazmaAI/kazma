@@ -34,6 +34,8 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     unified_turn_server,
 )
 
+from tests.e2e._waits import eventually  # noqa: E402
+
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
 ANSWER = "The meeting is on Thursday at ten."
@@ -85,6 +87,8 @@ def _open(p, harness: Harness, lang: str):
     context = browser.new_context(viewport={"width": 1280, "height": 900})
     context.add_cookies([{"name": "kazma-lang", "value": lang, "url": harness.base}])
     page = context.new_page()
+    # A new install's setup guide would cover the chat.
+    page.route("**/api/setup/status", lambda route: route.fulfill(json={"ready": True}))
     # By the sidebar, as a person arrives: a soft navigation re-runs the
     # page's scripts and fetches the page the setting is drawn into.
     page.goto(f"{harness.base}/memory", wait_until="domcontentloaded", timeout=30000)
@@ -173,10 +177,9 @@ def test_the_thinking_block_in_each_language(harness: Harness, lang: str) -> Non
             assert live["answer"].strip() == ANSWER and "<b>" not in live["answer"], live
             assert want not in live["answer"], live
             assert live["collapsed"] is True and not live["bodyVisible"], live
-            page.evaluate("() => Array.from(document.querySelectorAll("
-                          "'.message-assistant .turn-flow-think-toggle')).pop().click()")
-            opened = page.evaluate(_BLOCK_JS)
-            assert opened["bodyVisible"] and opened["body"] == want, opened
+            page.locator(".message-assistant .turn-flow-think-toggle").last.click()
+            eventually(page, lambda page: page.evaluate(_BLOCK_JS),
+                       lambda opened: opened["bodyVisible"] and opened["body"] == want)
             # A reload draws the same block. The closed duration is stored
             # on the thinking part, so the label is the catalog's thought_for.
             again = _reloaded(page)

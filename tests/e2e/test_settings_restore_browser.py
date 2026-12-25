@@ -23,6 +23,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     Script,
     unified_turn_server,
 )
+from tests.e2e._waits import eventually  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -42,19 +43,19 @@ def harness() -> Iterator[Harness]:
         yield h
 
 
-def _answer(pg, button: str) -> str:
-    """The open dialog's text, then press *button* in it. (The Settings page
-    holds other, hidden modals: the dialog is the one with a message.)"""
+def _answer(pg, button: str, *words: str) -> None:
+    """Press *button* in the open dialog, once it says *words*. (The Settings
+    page holds other, hidden modals: the dialog is the one with a message.)"""
     dialog = pg.locator(".modal", has=pg.locator(".confirm-message"))
     dialog.wait_for(timeout=15000)
-    text = dialog.locator(".confirm-message").inner_text()
+    text = eventually(dialog.locator(".confirm-message"), lambda at: at.inner_text(),
+                      lambda said: said and all(word in said for word in words), str(words))
     dialog.locator(".modal-footer button", has_text=button).click()
     pg.wait_for_function(
         "(t) => { const el = document.querySelector('.modal .confirm-message');"
         " return !el || el.innerText !== t; }",
         arg=text, timeout=10000,
     )
-    return text
 
 
 def test_a_backup_restores_and_undoes_through_the_page(harness: Harness, tmp_path: Path) -> None:
@@ -77,20 +78,16 @@ def test_a_backup_restores_and_undoes_through_the_page(harness: Harness, tmp_pat
             pg.set_input_files("#settings-restore-file", str(file))
             pg.locator(".modal .confirm-message").wait_for(timeout=15000)
             pg.screenshot(path=str(tmp_path / "restore-preview.png"))
-            preview = _answer(pg, "Restore")
-            assert KEY in preview and "kazma-settings-2026-10-01.yaml" in preview, preview
-            assert "Nothing is deleted" in preview, preview
+            _answer(pg, "Restore", KEY, "kazma-settings-2026-10-01.yaml", "Nothing is deleted")
 
-            restart = _answer(pg, "Cancel")  # the restart offer: declined
-            assert "read when Kazma starts" in restart, restart
+            _answer(pg, "Cancel", "read when Kazma starts")  # the restart offer: declined
             assert pg.evaluate(_READ, KEY) == 4
 
             undo = pg.locator("button", has_text="Undo last restore")
             undo.wait_for(state="visible", timeout=10000)
             pg.screenshot(path=str(tmp_path / "restore-undo-offer.png"))
             undo.click()
-            text = _answer(pg, "Undo")
-            assert KEY in text, text
+            _answer(pg, "Undo", KEY)
             _answer(pg, "Cancel")  # the restart offer again
             assert pg.evaluate(_READ, KEY) == 9
             pg.locator("button", has_text="Undo last restore").wait_for(state="hidden", timeout=10000)
@@ -120,8 +117,7 @@ def test_the_preview_reads_in_arabic(harness: Harness, tmp_path: Path) -> None:
             pg.set_input_files("#settings-restore-file", str(file))
             pg.locator(".modal .confirm-message").wait_for(timeout=15000)
             pg.screenshot(path=str(tmp_path / "restore-preview-ar.png"))
-            text = _answer(pg, "إلغاء")
-            assert "الإعدادات التي ستتغير" in text and "لا يُحذف شيء" in text, text
+            _answer(pg, "إلغاء", "الإعدادات التي ستتغير", "لا يُحذف شيء")
             assert pg.evaluate(_READ, KEY) == 9, "a cancelled preview writes nothing"
         finally:
             context.close()

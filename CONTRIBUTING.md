@@ -82,11 +82,14 @@ uv run pre-commit install
 During edits, run `python scripts/wt_pytest.py <test_file>` in any checkout.
 
 1. **Every commit (under 10 seconds)** checks staged Python with Ruff,
-   parses staged JavaScript and checks changes to the agent guide.
-2. **Before handoff or branch push (target 60–90 seconds)** run
-   `python scripts/prepush.py` for affected tests and Ruff, plus every
-   matching [path escalation](docs/agents/testing-2-full-suite.md#path-filter-escalation-table).
-   Fast checks in separate worktrees run concurrently. Push-disabled builders stop here.
+   parses staged JavaScript, and checks pending changelog entries and
+   changes to the agent guide.
+2. **Before a branch push (many minutes, and it says how many)** commit, then run
+   `python scripts/prepush.py`. It runs every rule check, the tests near the
+   change, Ruff, Bandit and the README checks, one run at a time on a machine.
+   The `pre-push` hook (`python scripts/prepush.py --install-hook`, once per
+   clone) refuses a branch whose commit has not passed it. While editing, use
+   `python scripts/prepush.py --quick`. Push-disabled builders stop here.
 3. **Before merge** the integrator pushes a branch and opens a PR to `main`.
    Required GitHub CI checks must pass. Agents may never push directly to `main`.
 
@@ -450,7 +453,10 @@ The conversation keeps the text that arrived before the interruption.
 The maintainer runs `python scripts/refresh_repository.py` in a clean branch
 from main when the daily check reports pending entries or stale numbers.
 The command groups committed entries by month, newest first, and orders ties
-by filename. Review the generated files and fragment deletions together in
+by filename. It also takes each test file's duration from the newest full
+green CI run (`scripts/ci_test_durations.json`, needs `gh`), which CI's shards
+are balanced by; `--durations` refreshes only that table, and
+`--drop-gone-durations` takes a removed test file out of it. Review the generated files and fragment deletions together in
 one PR. CI checks that the changelog matches the compiled entries exactly.
 The release script can also insert its version entry below the title.
 
@@ -484,7 +490,7 @@ git add -p
 # 4. Commit with a clear message
 git commit -m "feat: add my-new-feature with tests"
 
-# 5. Apply the path escalations and run Tier 2 before a branch push
+# 5. Run the handoff on that commit; the pre-push hook asks for it
 python scripts/prepush.py
 git push origin feature/my-new-feature
 ```

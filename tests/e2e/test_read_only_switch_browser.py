@@ -18,6 +18,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
+from tests.e2e._waits import containing, eventually, expect, keeps, stays_absent  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
@@ -105,13 +106,13 @@ def test_the_pill_toggles_and_a_pressed_send_is_read_only(harness: Harness, lang
         browser, page = _open(p, harness, lang)
         try:
             pill = _pill(page)
-            assert pill.count() == 1
-            assert page.get_by_role("button", name=label, exact=True).count() == 1
-            assert page.locator("input#read-only-switch, label.read-only-switch").count() == 0
-            assert pill.inner_text().strip() == label
-            assert pill.get_attribute("title") == _HINT[lang]
-            assert "capacity-pill" in (pill.get_attribute("class") or "")
-            assert pill.get_attribute("aria-pressed") == "false"
+            expect(pill).to_have_count(1)
+            expect(page.get_by_role("button", name=label, exact=True)).to_have_count(1)
+            stays_absent(page.locator("input#read-only-switch, label.read-only-switch"))
+            expect(pill).to_have_text(label, use_inner_text=True)
+            expect(pill).to_have_attribute("title", _HINT[lang])
+            expect(pill).to_have_attribute("class", containing("capacity-pill"))
+            expect(pill).to_have_attribute("aria-pressed", "false")
             order = """() => {
                 const groups = [...document.querySelectorAll('#capacity-bar .chat-mode-options > .capacity-group')];
                 const plan = groups.findIndex(g => g.querySelector('[data-cap="/plan on"]'));
@@ -127,13 +128,13 @@ def test_the_pill_toggles_and_a_pressed_send_is_read_only(harness: Harness, lang
             assert page.evaluate(order)
             _focus_pill(page)
             page.keyboard.press("Space")
-            assert pill.get_attribute("aria-pressed") == "true"
-            assert "is-on" in (pill.get_attribute("class") or "")
+            expect(pill).to_have_attribute("aria-pressed", "true")
+            expect(pill).to_have_attribute("class", containing("is-on"))
             page.keyboard.press("Space")
-            assert pill.get_attribute("aria-pressed") == "false"
-            assert "is-on" not in (pill.get_attribute("class") or "")
+            expect(pill).to_have_attribute("aria-pressed", "false")
+            expect(pill).not_to_have_attribute("class", containing("is-on"))
             page.keyboard.press("Enter")
-            assert pill.get_attribute("aria-pressed") == "true"
+            expect(pill).to_have_attribute("aria-pressed", "true")
             page.locator("#capacity-bar").screenshot(path=str(_SHOTS / f"{lang}.png"))
             prompt = "what day is it?" if lang == "en" else "ما اليوم؟"
             body = _send_and_body(page, prompt)
@@ -151,7 +152,7 @@ def test_a_released_send_does_not_pin_read_only(harness: Harness, lang: str) -> 
         browser, page = _open(p, harness, lang)
         try:
             pill = _pill(page)
-            assert pill.get_attribute("aria-pressed") == "false"
+            expect(pill).to_have_attribute("aria-pressed", "false")
             prompt = "what day is it?" if lang == "en" else "ما اليوم؟"
             body = _send_and_body(page, prompt)
             assert body.get("read_only") is not True
@@ -219,8 +220,8 @@ def test_capacity_commands_leave_the_draft_alone(harness: Harness, lang: str, wi
                     page.locator('[data-attach-key="up:sample-id"]').wait_for()
                 field.evaluate("el => el.setSelectionRange(1, 5, 'backward')")
                 chips = page.locator("#chat-attachments")
-                before = chips.inner_html()
-                assert ("is-uploading" in before) == (index == 1)
+                before = eventually(chips, lambda at: at.inner_html(),
+                                    lambda drawn: ("is-uploading" in drawn) == (index == 1))
                 with page.expect_response("**/api/chat/stream", timeout=5000):
                     if width <= 820 and not chip:
                         page.locator("#chat-add").click()
@@ -229,10 +230,10 @@ def test_capacity_commands_leave_the_draft_alone(harness: Harness, lang: str, wi
                 body = sent.pop()
                 assert body["message"] == command
                 assert not body.get("text_attachment") and not body.get("attachments")
-                assert field.input_value() == draft
+                expect(field).to_have_value(draft)
                 assert field.evaluate("el => [el.selectionStart, el.selectionEnd, el.selectionDirection]") == [
                     1, 5, "backward"]
-                assert chips.inner_html() == before
+                eventually(chips, lambda at: at.inner_html(), lambda got: got == before)
                 if uploads:
                     uploads.pop().fulfill(json=binary)
                     page.locator('[data-attach-key="up:sample-id"]').wait_for()
@@ -244,7 +245,8 @@ def test_capacity_commands_leave_the_draft_alone(harness: Harness, lang: str, wi
                 assert body["message"] == draft
                 assert body["text_attachment"] == {"name": "sample.txt", "text": "example"}
                 assert body["attachments"] == [binary]
-                assert not field.input_value() and not chips.is_visible()
+                expect(field).to_have_value("")
+                expect(chips).to_be_hidden()
 
             # Hold an ordinary turn open. A mode must not abort or steer it.
             # The POST is intercepted, so its real server status would say idle.
@@ -259,13 +261,14 @@ def test_capacity_commands_leave_the_draft_alone(harness: Harness, lang: str, wi
             if width <= 820:
                 page.locator("#chat-add").click()
             page.locator('[data-cap="/plan on"]').click()
-            assert field.input_value() == draft
-            assert page.locator("#send-btn.stop-mode").is_visible()
+            expect(field).to_have_value(draft)
+            expect(page.locator("#send-btn.stop-mode")).to_be_visible()
             assert len(held) == 1, [r.request.post_data_json for r in held]
             page.unroute("**/api/chat/sessions/*/status")
             held[0].fulfill(content_type="text/event-stream", body='event: done\ndata: {"content":"OK"}\n\n')
             page.locator("#send-btn:not(.stop-mode)").wait_for()
-            assert len(held) == 1 and field.input_value() == draft
+            assert len(held) == 1
+            expect(field).to_have_value(draft)
         finally:
             browser.close()
 
@@ -313,16 +316,16 @@ def test_phone_capacity_after_closing_add(harness: Harness, lang: str) -> None:
                 {id: 'sample', subsystem: 'llm-fallback:example', severity: 'WARN', title: 'A → B'}];
             }""")
             active = page.locator('#chat-add-sheet .capacity-pill[aria-pressed="true"]')
-            labels = active.all_text_contents()
-            assert len(labels) == 5
+            labels = eventually(active, lambda at: at.all_text_contents(), lambda labels: len(labels) == 5)
             for label in labels:
-                assert label in page.locator("#active-modes").inner_text()
+                expect(page.locator("#active-modes")).to_contain_text(label, use_inner_text=True)
             chips = page.locator("#active-modes button")
             page.screenshot(path=str(_SHOTS / f"modes-{lang}.png"))
-            assert chips.count() == 4  # Long and Mission share one off action.
+            expect(chips).to_have_count(4)  # Long and Mission share one off action.
             controls = [*chips.all(), *[page.locator(sel) for sel in (
                 "#capacity-status", "#session-cost", "#session-tokens", "#context-size",
                 ".chat-offline", ".chat-fallback", "#send-btn", "#chat-add")]]
+            assert len(controls) == 12
             for control in controls:
                 assert control.evaluate(_REACHABLE), control
                 control.evaluate("el => el.style.visibility = 'hidden'")
@@ -330,7 +333,7 @@ def test_phone_capacity_after_closing_add(harness: Harness, lang: str) -> None:
                 control.evaluate("el => el.style.removeProperty('visibility')")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.locator("[data-release-read-only]").click()
-            assert _pill(page).get_attribute("aria-pressed") == "false"
+            expect(_pill(page)).to_have_attribute("aria-pressed", "false")
             snap.update(preset="unrestricted")
             page.evaluate("() => KazmaChat.refreshCapacity()")
             page.locator('#active-modes [data-cap="/unrestricted off"]').wait_for()
@@ -344,8 +347,6 @@ def _prove_present(page, selector: str) -> None:
     """Plant a missing button for every action, including the phone's off chips."""
     button = page.locator(selector)
     button.wait_for(state="visible")
-    from playwright.sync_api import expect
-
     expect(button).to_be_enabled()
     page.wait_for_function("() => document.getAnimations().every(a => "
                            "!(a instanceof CSSTransition) || a.playState !== 'running')")
@@ -401,13 +402,14 @@ def test_mic_keyboard_hold_during_sheet_open(harness: Harness, lang: str, width:
             page.locator("#chat-add").click()
             page.wait_for_function("() => window.focusSettled")
             mic = page.locator("#voice-btn")
-            assert mic.evaluate("el => document.activeElement === el")
+            expect(mic).to_be_focused()
             mic.hover()
             page.keyboard.down("Space")
             page.locator("#voice-btn.is-recording").wait_for()
             # A pointer leaving the button as the panel reflows isn't Space up.
             page.mouse.move(0, 0)
-            assert mic.evaluate("el => el.classList.contains('is-recording')")
+            keeps(mic, lambda at: at.evaluate("el => el.classList.contains('is-recording')"), bool,
+                  "the pointer leaving ended the recording")
             page.keyboard.up("Space")
             page.wait_for_function("() => window.released && !document.querySelector('#voice-btn.is-recording')")
         finally:
@@ -418,7 +420,7 @@ def test_mic_keyboard_hold_during_sheet_open(harness: Harness, lang: str, width:
 @pytest.mark.parametrize("width", [390, 1280])
 def test_mode_round_trips_and_grants(harness: Harness, lang: str, width: int, monkeypatch) -> None:
     """Real command responses and reads. No optimistic toggles or stale offers."""
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import sync_playwright
 
     monkeypatch.setenv("KAZMA_ALLOW_YOLO", "1")
     monkeypatch.setenv("KAZMA_PLAN_MODE", "1")
@@ -602,16 +604,16 @@ def test_mode_round_trips_and_grants(harness: Harness, lang: str, width: int, mo
 @pytest.mark.parametrize("lang", ["en", "ar"])
 def test_active_chip_follows_its_current_label(harness: Harness, lang: str) -> None:
     """Both aliases share one off command. Keep the node and refresh both names."""
-    from playwright.sync_api import expect, sync_playwright
+    from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
         browser, page = _open(p, harness, lang, width=390)
         try:
             first = page.locator('[data-cap="/long on"]')
             second = page.locator('[data-cap="/long mission"]')
-            before = first.text_content().strip()
-            after = second.text_content().strip()
-            assert before and after and before != after
+            before = eventually(first, lambda at: at.text_content().strip())
+            after = eventually(second, lambda at: at.text_content().strip())
+            assert before != after
             snap = {"ok": True, "preset": "long", "long_active": True, "long_allowed": True,
                     "max_iterations": 73}
             page.route("**/api/chat/capacity?*", lambda r: r.fulfill(json=snap))

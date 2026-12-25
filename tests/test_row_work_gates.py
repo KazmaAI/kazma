@@ -497,12 +497,15 @@ def test_a_second_use_in_a_declared_function_is_found() -> None:
 def test_every_form_that_names_a_space_is_declared_with_where_it_comes_from() -> None:
     used = [u for u in _uses() if u.form in ROW_FORMS_DECLARED]
     where = {u.where for u in used}
-    assert where - set(ROWS) == set(), "declare these in ROWS with where the space comes from"
-    assert set(ROWS) - where == set(), "declared, and no longer there"
+    undeclared = sorted(f"{u.where}:{u.line} {u.written}" for u in used if u.where not in ROWS)
+    assert not undeclared, (
+        "declare each function in ROWS in this file, with its exact forms and where the space comes from:\n  "
+        + "\n  ".join(undeclared))
+    assert not set(ROWS) - where, f"no longer there: remove {sorted(set(ROWS) - where)} from ROWS"
     kinds = ("statements:", "Kazma's own work:", "a person's act:")
     assert all(r.startswith(kinds) and len(r.split()) >= 5 for r, _written in ROWS.values())
-    assert _written_problems(used, ROWS) == []
-    assert _reason_problems(used, ROWS) == []
+    problems = _written_problems(used, ROWS) + _reason_problems(used, ROWS)
+    assert not problems, "make each row of ROWS say what the function does now:\n  " + "\n  ".join(map(str, problems))
 
 
 # ── a delete that trusts "nothing there" asks whose door it is (0b M1) ──

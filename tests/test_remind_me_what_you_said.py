@@ -95,6 +95,6 @@ def test_the_rules_take_long_input_in_linear_time():
     import time
 
     text = ("remind me " * 4000) + ("ذكرني ب" * 4000)
-    started = time.perf_counter()
+    started = time.thread_time()
     heuristics._books_a_reminder(text)
-    assert time.perf_counter() - started < 1.0
+    assert time.thread_time() - started < 1.0

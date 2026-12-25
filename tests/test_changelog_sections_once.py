@@ -44,9 +44,96 @@ ENTRY = "## Next (2026-12-11)\n\n**Developer** · One sentence.\n\nMore details.
 
 
 def test_pending_entries_and_history_have_unique_headings():
-    pending = refresh.fragments_at("HEAD")
-    result = refresh.compile_entries(CHANGELOG.read_text(encoding="utf-8"), pending)
+    """What is here, not what HEAD has: reading HEAD, a bad entry that was staged
+    passed this test, and failed it in CI once it was committed."""
+    result = refresh.compile_entries(CHANGELOG.read_text(encoding="utf-8"), refresh.fragments_here())
     assert _repeated_headings(result) == []
+
+
+@pytest.mark.parametrize(("bad", "at"), [
+    ("", 1), ("\n\n# Next\n", 3), (ENTRY.replace("## Next", "## v2 -"), 0), (ENTRY.replace("12-11", "02-30"), 1),
+    (ENTRY.replace("**Developer** · ", ""), 3), (ENTRY.replace("Developer", "Unknown"), 3),
+    (ENTRY.replace("More details.\n", ""), 4), (ENTRY + "\n## Second\n", 7), (ENTRY + "\n**January 2027**\n", 7),
+])
+def test_a_refusal_names_the_line_and_the_shape(bad, at):
+    if not at:  # control: any words make a heading
+        assert refresh.parse_entry(NAME, bad)[1] == "## v2 - (2026-12-11)"
+        return
+    with pytest.raises(ValueError) as said:
+        refresh.parse_entry(NAME, bad)
+    assert str(said.value).startswith(f"{NAME}:{at}: expected ")
+    assert "**Area** · One sentence." in str(said.value) and "Developer" in str(said.value)
+
+
+@pytest.mark.parametrize("state", ["committed", "staged", "edited"])
+@pytest.mark.parametrize("bad", [None, "wrong\n", ENTRY.replace("Next (2026-12-11)", "First (2026-12-10)")])
+def test_every_check_gives_one_verdict_whether_an_entry_is_committed_staged_or_edited(history, tmp_path, monkeypatch, state, bad):
+    """The handoff, the pull request's check, this file's own and the commit
+    hook read the same words from different places."""
+    import importlib
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("prepush_changelog", Path(__file__).parents[1] / "scripts/prepush.py")
+    prepush = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(prepush)
+    monkeypatch.setattr(prepush, "REPO", tmp_path)
+    monkeypatch.setattr(importlib.import_module("refresh_repository"), "ROOT", tmp_path)
+    base = history(BODY, None)
+    refresh.git("update-ref", "refs/remotes/origin/main", base)
+    if state == "edited":
+        history(BODY, ENTRY)
+    text = bad or ENTRY.replace("More", "Other")
+    if state == "committed":
+        history(BODY, text)
+    else:
+        (tmp_path / NAME).write_text(text, encoding="utf-8")
+        if state == "staged":
+            refresh.git("add", "-A")
+
+    def verdict(check):
+        try:
+            check()
+        except ValueError:
+            return "refused"
+        return "accepted"
+
+    here = verdict(lambda: refresh.compile_entries((tmp_path / "CHANGELOG.md").read_text(encoding="utf-8"), refresh.fragments_here()))
+    handoff = verdict(lambda: prepush.check_changelog(prepush.candidate("origin/main")))
+    refresh.git("add", "-A")
+    hook = refresh.main(["--check-staged"])
+    pushed = refresh.main(["--check-pr", base, history(BODY, text) if state != "committed" else "HEAD"])
+    expected = "refused" if bad else "accepted"
+    assert (here, handoff, hook, pushed) == (expected, expected, int(bool(bad)), int(bool(bad)))
+
+
+def test_the_commit_hook_refuses_a_change_to_an_entry_main_has_and_lets_a_merge_bring_mains(history, tmp_path, capsys):
+    base = history(BODY, ENTRY)
+    refresh.git("update-ref", "refs/remotes/origin/main", base)
+    other = tmp_path / "changelog.d/other.md"
+    other.write_text(ENTRY.replace("Next", "Another"), encoding="utf-8")
+    refresh.git("add", "-A")
+    assert refresh.main(["--check-staged"]) == 0  # an entry of its own
+    (tmp_path / NAME).write_text(ENTRY.replace("More", "Other"), encoding="utf-8")
+    refresh.git("add", "-A")
+    assert refresh.main(["--check-staged"]) == 1
+    assert NAME in capsys.readouterr().err
+    # main moves on: it changes that entry itself, and this branch merges it.
+    theirs = history(BODY, ENTRY.replace("More", "Other"))
+    refresh.git("update-ref", "refs/remotes/origin/main", theirs)
+    refresh.git("reset", "-q", "--soft", base)
+    assert refresh.main(["--check-staged"]) == 1  # control: the same tree with no merge under way
+    (tmp_path / ".git/MERGE_HEAD").write_text(theirs + "\n", encoding="utf-8")
+    assert refresh.main(["--check-staged"]) == 0
+
+
+def test_the_commit_hook_is_the_one_validator():
+    import yaml
+
+    config = yaml.safe_load((CHANGELOG.parent / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    hook, = (h for repo in config["repos"] for h in repo["hooks"] if h["id"] == "changelog-entry")
+    assert hook["entry"] == "python scripts/refresh_repository.py --check-staged" and "stages" not in hook
+    assert re.search(hook["files"], NAME) and re.search(hook["files"], "changelog.d/Bad Name.txt")
+    assert not re.search(hook["files"], "docs/changelog.d.md")
 
 
 def test_compiler_preserves_release_and_sorts_across_months():
@@ -131,7 +218,7 @@ def test_failed_collection_leaves_pending_entries_and_history(history, monkeypat
     history(BODY, ENTRY)
     seen = []
     monkeypatch.setattr(refresh.metrics, "main", lambda args: seen.append(args) or 1)
-    assert refresh.main([]) == 1
+    assert refresh.main(["--keep-durations"]) == 1
     assert seen == [["--write", "--require-collected"]]
     assert (tmp_path / NAME).read_text(encoding="utf-8") == ENTRY
     assert (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8") == BODY

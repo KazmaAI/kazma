@@ -338,16 +338,16 @@ def test_a_turn_that_absorbs_its_cancel_is_waited_for_with_a_bound(store, monkey
         active_turns.register_turn(thread, task)
         reply_sink.open_reply_turn(thread, "turn-1")
         await asyncio.sleep(0)
-        began = time.monotonic()
-        ended = await chat_runs_end.end_chat_runs(thread, reason="chat_cleared")
-        took = time.monotonic() - began
+        # The turn runs until the test stops it: an answer before that is the bound's.
+        ended = await asyncio.wait_for(chat_runs_end.end_chat_runs(thread, reason="chat_cleared"), 60)
+        still = not task.done()
         stop.set()
-        await asyncio.wait({task}, timeout=2)
-        return ended, took
+        await asyncio.wait({task}, timeout=60)
+        return ended, still
 
     with caplog.at_level(logging.WARNING, logger="kazma_core.bounded_cancel"):
-        ended, took = asyncio.run(scenario())
-    assert took < 2.0 and ended.recorded
+        ended, still = asyncio.run(scenario())
+    assert still and ended.recorded
     assert any("did not end" in r.getMessage() for r in caplog.records), caplog.text
     assert thread not in reply_sink.open_turns_snapshot()
 

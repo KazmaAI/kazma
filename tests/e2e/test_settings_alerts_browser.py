@@ -34,6 +34,7 @@ pytest.importorskip("playwright")
 pytest.importorskip("uvicorn")
 
 from tests.e2e._unified_turn_harness import Harness, unified_turn_server  # noqa: E402
+from tests.e2e._waits import eventually, expect, stays_hidden  # noqa: E402
 from tests.test_settings_alerts import TOKEN, _Watch  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
@@ -156,8 +157,8 @@ def _pair_test_unpair(page, watch, *, paired_word: str, channel_word: str, unpai
     page.locator("#alerts-watch-url").fill(watch.url)
     page.locator("#alerts-watch-pair").click()
     page.locator("[data-watch-paired]").wait_for(state="visible", timeout=30000)
-    assert paired_word in page.locator("#alerts-watch-result").inner_text()
-    assert page.locator("#alerts-watch-token").input_value() == "", "the token is not kept in the page"
+    expect(page.locator("#alerts-watch-result")).to_contain_text(paired_word, use_inner_text=True)
+    expect(page.locator("#alerts-watch-token"), "the token is not kept in the page").to_have_value("")
     assert len(watch.keys) == 1
     page.locator("#alerts-watch-test").click()
     page.wait_for_function(
@@ -170,7 +171,7 @@ def _pair_test_unpair(page, watch, *, paired_word: str, channel_word: str, unpai
     dialog.locator("input[type=checkbox]").check()
     dialog.locator(".modal-footer button").last.click()
     page.locator("[data-watch-not-paired]").wait_for(state="visible", timeout=30000)
-    assert unpaired_word in page.locator("#alerts-watch-result").inner_text()
+    expect(page.locator("#alerts-watch-result")).to_contain_text(unpaired_word, use_inner_text=True)
     assert watch.keys == {}
     forgets = [json.loads(s["raw"]) for s in watch.seen if s["path"] == "/v1/leave"]
     assert forgets and forgets[-1]["forget"] is True
@@ -191,7 +192,7 @@ def test_the_alerts_tab_in_a_browser(setup) -> None:
             assert "tab=alerts" in pg.url
             for section in ("#alerts-routes", "#alerts-status", "#alerts-guard", "#alerts-watch",
                             "#alerts-notices", "#alerts-recent"):
-                assert pg.locator(section).is_visible(), section
+                expect(pg.locator(section), str(section)).to_be_visible()
             assert _cards_are_the_card(pg) == []
             _shot(pg, "en-light-not-paired")
 
@@ -212,9 +213,8 @@ def test_the_alerts_tab_in_a_browser(setup) -> None:
             # A save: the notices to the bell only, then back.
             pg.locator("#alerts-notices-choice").select_option("bell")
             pg.locator("#alerts-save").click()
-            pg.wait_for_function(
-                "fetch('/api/settings/alerts').then(r => r.json()).then(d => d.notices_to_chats === false)",
-                timeout=15000)
+            eventually(pg, lambda pg: pg.evaluate(
+                "fetch('/api/settings/alerts').then(r => r.json()).then(d => d.notices_to_chats === false)"), timeout=15000)
 
             # Dark: the cards are still the wall.
             pg.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
@@ -228,8 +228,8 @@ def test_the_alerts_tab_in_a_browser(setup) -> None:
             ar.on("pageerror", lambda exc: errors.append(str(exc)))
             _open_alerts(ar, h.base, "التنبيهات")
             assert ar.evaluate("document.documentElement.dir") == "rtl"
-            assert ar.locator("#alerts-routes-title").inner_text() == "وجهة تنبيهات كاظمه"
-            assert ar.locator("#alerts-guard-title").inner_text() == "منبّه الحارس"
+            expect(ar.locator("#alerts-routes-title")).to_have_text("وجهة تنبيهات كاظمه", use_inner_text=True)
+            expect(ar.locator("#alerts-guard-title")).to_have_text("منبّه الحارس", use_inner_text=True)
             _shot(ar, "ar-light-not-paired")
             _pair_test_unpair(ar, setup.watch, paired_word="تم الربط", channel_word="استلمها",
                               unpaired_word="فُكّ الربط", shot="ar-light-paired")
@@ -275,8 +275,9 @@ def test_a_separate_alerts_bot_from_the_alerts_tab(setup, monkeypatch) -> None:
                 pg = browser.new_context(viewport={"width": 1366, "height": 900}, locale="en-US").new_page()
                 pg.on("pageerror", lambda exc: errors.append(str(exc)))
                 _open_alerts(pg, h.base, "Alerts")
-                assert not pg.locator("#alerts-bot-fields").is_visible()  # never shown
-                assert pg.locator("[data-route=telegram] .alerts-row-line").inner_text() != "The alerts bot's chat"
+                stays_hidden(pg.locator("#alerts-bot-fields"))
+                expect(pg.locator("[data-route=telegram] .alerts-row-line")).not_to_have_text("The alerts bot's chat",
+                    use_inner_text=True)
                 pg.locator("#alerts-bot-choice").select_option("alerts_bot")
                 pg.locator("#alerts-bot-fields").wait_for(state="visible", timeout=10000)
 
@@ -295,9 +296,11 @@ def test_a_separate_alerts_bot_from_the_alerts_tab(setup, monkeypatch) -> None:
                 assert state == {"choice": "alerts_bot", "token_saved": True, "chat": "-100555", "active": True}
                 assert BOT_TOKEN not in pg.content()
                 pg.wait_for_function("document.querySelector('#alerts-bot-token').value === ''", timeout=15000)
-                assert pg.locator("#alerts-bot-token").get_attribute("placeholder").startswith("Saved")
-                assert pg.locator("[data-route=telegram] .alerts-row-line").inner_text() == "The alerts bot's chat"
-                assert pg.locator("#alerts-guard-by-bot").is_visible()
+                eventually(pg.locator("#alerts-bot-token"), lambda at: at.get_attribute("placeholder"),
+                    lambda value: value.startswith("Saved"))
+                expect(pg.locator("[data-route=telegram] .alerts-row-line")).to_have_text("The alerts bot's chat",
+                    use_inner_text=True)
+                expect(pg.locator("#alerts-guard-by-bot")).to_be_visible()
                 pg.locator("#alerts-guard-chat").wait_for(state="hidden", timeout=10000)  # leaves on the save
                 _shot(pg, "en-alerts-bot")
 
@@ -313,8 +316,9 @@ def test_a_separate_alerts_bot_from_the_alerts_tab(setup, monkeypatch) -> None:
                 ar = ctx.new_page()
                 ar.on("pageerror", lambda exc: errors.append(str(exc)))
                 _open_alerts(ar, h.base, "التنبيهات")
-                assert ar.locator("label[for='alerts-bot-choice']").inner_text() == "بوت Telegram الذي يرسلها"
-                assert ar.locator("#alerts-bot-fields").is_visible()
+                expect(ar.locator("label[for='alerts-bot-choice']")).to_have_text("بوت Telegram الذي يرسلها",
+                    use_inner_text=True)
+                expect(ar.locator("#alerts-bot-fields")).to_be_visible()
                 ar.locator("#alerts-bot-chat").fill("-100999")
                 ar.locator("#alerts-save").click()
                 note(ar, "لا يرى تلك المحادثة بعد")
@@ -334,9 +338,8 @@ def test_a_separate_alerts_bot_from_the_alerts_tab(setup, monkeypatch) -> None:
                 pg.wait_for_function("(document.querySelector('#alerts-save') || {}).disabled === false",
                                      timeout=15000)
                 pg.locator("#alerts-save").click()
-                pg.wait_for_function(
-                    "fetch('/api/settings/alerts').then(r => r.json()).then(d => d.bot.choice === 'chat_bot')",
-                    timeout=15000)
+                eventually(pg, lambda pg: pg.evaluate(
+                    "fetch('/api/settings/alerts').then(r => r.json()).then(d => d.bot.choice === 'chat_bot')"), timeout=15000)
                 pg.locator("#alerts-guard-chat").wait_for(state="visible", timeout=15000)
             finally:
                 browser.close()

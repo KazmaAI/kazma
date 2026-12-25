@@ -75,11 +75,13 @@ class _Opener:
         self.error = error
         self.hold = hold
         self.requests: list = []
+        self.answered = 0
 
     def __call__(self, req, timeout=None):
         self.requests.append(req)
         if self.hold is not None:
-            self.hold.wait(10)
+            self.hold.wait(60)
+        self.answered += 1
         if self.error is not None:
             raise self.error
         return _Resp(self.status)
@@ -357,10 +359,9 @@ def test_a_refusal_and_an_outage_are_told_apart(monkeypatch, tmp_path):
 def test_a_hung_observer_never_holds_up_the_guard(monkeypatch, tmp_path):
     hold = threading.Event()
     h = _Harness(monkeypatch, tmp_path, opener=_Opener(hold=hold))
-    began = time.perf_counter()
     for _ in range(185):
         h.tick()
-    assert time.perf_counter() - began < 3.0
+    assert not h.opener.answered, "a tick waited for the hung send"
     assert len(h.opener.requests) == 1   # one send in flight, the rest skipped
     assert h.watch.skipped == 3
     hold.set()

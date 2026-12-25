@@ -22,6 +22,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from tests._js_source import js_has_function
+
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "kazma-ui" / "kazma_ui" / "static" / "js"
 TEMPLATES = ROOT / "kazma-ui" / "kazma_ui" / "templates"
@@ -64,7 +66,7 @@ def test_no_page_shows_a_space_name_before_the_own_space_rule() -> None:
 
 def test_the_rule_is_the_one_in_space_scope() -> None:
     source = (STATIC / "space_scope.js").read_text(encoding="utf-8")
-    assert "function spaceLabel(space, personalWord)" in source
+    assert js_has_function(source, "spaceLabel")
     assert source.count("spaceLabel(") >= 4  # the rule, the switcher, the header, kazmaSpace.label
 
 

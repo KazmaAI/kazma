@@ -345,41 +345,104 @@ def test_the_batch_claim_ran_a_task_twice(mem):
     assert runs["quick"] == 2
 
 
-def _maintenance_then_turn(mem) -> dict:
-    done: dict[str, float] = {}
+def _turn_beside_maintenance(mem, *, backup_s: float = 30.0, poll_s: float = 60.0,
+                             then_passes: float = 0.0) -> dict[str, int]:
+    """Two backups hold both maintenance slots, then a user's turn is queued.
+    What was so when the turn was written: the backups that ``ran`` still, that
+    had ``ended``, and the ``timers`` that had to run out first (each sleep,
+    each poll interval and each timeout of the loop is one, in a thread too).
 
-    async def backup(payload):
-        await asyncio.sleep(2.0)
-        done.setdefault("backup", time.monotonic())
-        return True
+    *then_passes*: once the turn is queued and what needs no timer has run, the
+    loop's clock is moved on by this many seconds. A timer of minutes then runs
+    out after the turn was queued, however long the process stood still before;
+    one of 0.3 s could run out first, and was not counted."""
+    seen: dict[str, int] = {}
 
-    async def turn(payload):
-        done["turn"] = time.monotonic()
-        return True
+    async def main() -> None:
+        started, ended, timers = [], [], []
+        both, written = asyncio.Event(), asyncio.Event()
+        loop = asyncio.get_running_loop()
+        call_at, real_time, queued_at, moved = loop.call_at, loop.time, 0, 0.0
 
-    mem.mp.setitem(tq._HANDLERS, "probe_backup", backup)
-    mem.mp.setitem(tq._HANDLERS, "post_turn_memory", turn)
-    assert tq.enqueue_task("probe_backup", {})
-    assert tq.enqueue_task("probe_backup", {})
-    assert tq.enqueue_task("post_turn_memory", {"user_text": "x"})
-    _first(mem, "probe_backup")
-    started = time.monotonic()
-    _run_worker(2.5, max_concurrency=2)
-    return {k: v - started for k, v in done.items()}
+        def counted(when, callback, *args, context=None):
+            def fire() -> None:
+                timers.append(callback)
+                callback(*args)
+            return call_at(when, fire, context=context)
+
+        def slept(seconds: float) -> None:
+            timers.append(seconds)
+            pause(seconds)
+
+        pause = time.sleep
+        loop.call_at = counted
+        loop.time = lambda: real_time() + moved
+        mem.mp.setattr(time, "sleep", slept)
+
+        async def backup(payload):
+            started.append(1)
+            if len(started) == 2:
+                both.set()
+            try:
+                await asyncio.wait_for(written.wait(), backup_s)
+            except TimeoutError:
+                pass
+            ended.append(1)
+            return True
+
+        async def turn(payload):
+            seen.update(ran=len(started) - len(ended), ended=len(ended), timers=len(timers) - queued_at)
+            written.set()
+            return True
+
+        mem.mp.setitem(tq._HANDLERS, "probe_backup", backup)
+        mem.mp.setitem(tq._HANDLERS, "post_turn_memory", turn)
+        mem.mp.setattr(tq, "_LEASE_RENEW_INTERVAL_SEC", 3_600.0)  # its sleep holds nothing up
+        worker = tq._MemoryWorker(poll_interval=poll_s, max_concurrency=2)
+        mem.mp.setattr(tq, "_worker", worker)  # the one enqueue_task wakes
+        assert tq.enqueue_task("probe_backup", {}) and tq.enqueue_task("probe_backup", {})
+        worker.start()
+        await asyncio.wait_for(both.wait(), 60)
+        queued_at = len(timers)
+        assert await asyncio.to_thread(tq.enqueue_task, "post_turn_memory", {"user_text": "x"})
+        if then_passes:
+            await asyncio.to_thread(pause, 0.5)  # a turn that waits for nothing is written now
+            moved = then_passes
+        await asyncio.wait_for(written.wait(), 60)
+        await worker.stop()
+
+    asyncio.run(main())
+    return seen
 
 
 def test_a_memory_write_never_waits_behind_maintenance(mem):
-    """Two long maintenance tasks hold both maintenance slots; a user's turn
-    is written within half a second."""
-    took = _maintenance_then_turn(mem)
-    assert took["turn"] < 0.5, took
+    """Two long maintenance tasks hold both maintenance slots; a user's turn is
+    written while both still run, and after no wait of the worker's own. The
+    old bound (half a second) guarded these two; how many milliseconds a claim
+    takes is a benchmark's to say."""
+    assert _turn_beside_maintenance(mem) == {"ran": 2, "ended": 0, "timers": 0}
 
 
 def test_without_lanes_the_turn_waited_for_the_backups(mem):
     """Negative control: one lane for everything."""
     mem.mp.setattr(tq, "MEMORY_LANE", frozenset())
-    took = _maintenance_then_turn(mem)
-    assert took.get("turn", 99) > 1.5, took
+    seen = _turn_beside_maintenance(mem, backup_s=300, poll_s=900, then_passes=301)
+    assert seen["ended"] >= 1 and seen["timers"] >= 1, seen
+
+
+def test_control_a_turn_that_waits_first_is_seen(mem):
+    """A pause before the handler, and a worker nobody wakes."""
+    process = tq._MemoryWorker._process
+
+    async def late(self, lane, task):
+        await asyncio.sleep(0.05)
+        await process(self, lane, task)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(tq._MemoryWorker, "_process", late)
+        assert _turn_beside_maintenance(mem)["timers"] >= 1
+    mem.mp.setattr(tq._MemoryWorker, "wake", lambda self: None)
+    assert _turn_beside_maintenance(mem, backup_s=900, poll_s=300, then_passes=301)["timers"] >= 1
 
 
 # ── audit 2026-10-26 AUD-048: a reclaim's count survives the failed ack ────

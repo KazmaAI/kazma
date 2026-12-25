@@ -22,6 +22,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server  # noqa: E402
+from tests.e2e._waits import expect, stays_absent  # noqa: E402
 
 pytestmark = pytest.mark.real_features
 
@@ -59,8 +60,8 @@ def _their_page(browser, base: str, lang: str, person: dict):
     return pg
 
 
-def _sidebar_has(pg, href: str) -> bool:
-    return pg.locator(f".sidebar .nav-links a[href='{href}']").count() > 0
+def _sidebar_link(pg, href: str):
+    return pg.locator(f".sidebar .nav-links a[href='{href}']").first
 
 
 def _palette_offers(pg, href: str) -> bool:
@@ -91,13 +92,13 @@ def test_the_admin_gives_x_studio_to_one_person_and_not_another(lang):
             pg.locator(".settings-tab", has_text=_t("settings.tab_people", lang)).click()
             group = pg.locator("#people-features")
             group.wait_for(state="visible", timeout=20000)
-            assert _t("settings.people_features_title", lang) in group.inner_text()
+            expect(group).to_contain_text(_t("settings.people_features_title", lang), use_inner_text=True)
 
             # X Studio on for Y, with Y's own switch.
             switch = pg.locator(f"[data-person-features='{y['id']}'] input[data-feature='x_studio']")
-            assert not switch.is_checked()
-            assert switch.get_attribute("aria-label") == _t(
-                "settings.people_feature_of", lang, feature=_t("settings.feature.x_studio", lang), name=y["name"])
+            expect(switch).not_to_be_checked()
+            expect(switch).to_have_attribute("aria-label",
+                _t("settings.people_feature_of", lang, feature=_t("settings.feature.x_studio", lang), name=y["name"]))
             with pg.expect_response(lambda r: r.url.endswith(f"/api/people/{y['id']}/features")) as saved:
                 switch.check()
             assert saved.value.ok, saved.value.text()
@@ -106,18 +107,21 @@ def test_the_admin_gives_x_studio_to_one_person_and_not_another(lang):
                 arg=y["id"], timeout=20000)
             # The admin's own: every feature, only Development switchable.
             owner_x = pg.locator(f"[data-person-features='{OWNER_ACCOUNT_ID}'] input[data-feature='x_studio']")
-            assert owner_x.is_checked() and owner_x.is_disabled()
+            expect(owner_x).to_be_checked()
+            expect(owner_x).to_be_disabled()
 
             # Y: the entry, the page, the palette.
             yours = _their_page(browser, h.base, lang, y)
-            assert _sidebar_has(yours, "/x") and _sidebar_has(yours, "/documents")
+            expect(_sidebar_link(yours, "/x")).to_be_attached()
+            expect(_sidebar_link(yours, "/documents")).to_be_attached()
             assert _palette_offers(yours, "/x")
             _soft_nav(yours, "/x")
             assert yours.evaluate("() => fetch('/x').then(r => r.status)") == 200
 
             # G: no entry, the page and its routes refuse, the palette leaves it out.
             theirs = _their_page(browser, h.base, lang, g)
-            assert not _sidebar_has(theirs, "/x") and _sidebar_has(theirs, "/documents")
+            expect(_sidebar_link(theirs, "/documents")).to_be_attached()
+            stays_absent(_sidebar_link(theirs, "/x"))
             assert not _palette_offers(theirs, "/x") and _palette_offers(theirs, "/documents")
             refused = theirs.evaluate(
                 "() => fetch('/api/x/status').then(async r => [r.status, (await r.json()).code])")
