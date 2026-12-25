@@ -443,6 +443,12 @@
     out.push(out.pop().replace(/\r$/, ''));  // no line end of the card's follows the last line
     return out;
   }
+  // The direction of a row of a patch, which reads from the left, as code does: a row of Arabic prose reads
+  // from the right, or "from A to B" says "from B to A". A row with any mark that code uses stays as code.
+  function rowDir(row) {
+    var text = String(row).replace(/^[-+]/, '').replace(/^[\s#*>-]+/, '');
+    return ARABIC_RE.test(text.charAt(0)) && !/[(){}[\]<>=;"'`\\|&$⟨]/.test(text) && !markHidden(text)[1] ? ' dir="rtl"' : '';
+  }
   function drawsPatch(item) {
     return !!item && typeof item === 'object' && !(item.patch && (item.old_string || item.new_string)) &&
       Object.keys(item).every(function (key) { return PATCH_FIELDS.indexOf(key) !== -1; });
@@ -478,6 +484,7 @@
     cardText: cardText,
     jsonValues: jsonValues,
     patchLines: patchLines,
+    rowDir: rowDir,
     markHidden: markHidden,
     hasArabic: hasArabic,
     isArabicDominant: isArabicDominant,

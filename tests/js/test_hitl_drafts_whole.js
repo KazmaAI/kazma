@@ -227,7 +227,7 @@ test("the text a blank patch leaves to be replaced is on the card, on both pages
     assert.ok(await drawn("file_apply_patch_set", { patches: [{ ...edit, patch }] }), said);
   }
   assert.ok(!(await drawn("file_apply_patch", { ...edit, patch: "\ufeff" })), "U+FEFF is a patch to Kazma, which refuses it: the card shows an edit nobody makes");
-  const only = '1. a.py</div><div class="hitl-diff-add">+النهاية</div>';
+  const only = '1. a.py</div><div class="hitl-diff-add" dir="rtl">+النهاية</div>';
   assert.ok(await drawn("file_apply_patch", { path: "a.py", patch: "\n\u0085+النهاية\u001c\n" }, [only]), "the patch is not drawn as Kazma reads it");
 });
 
@@ -240,15 +240,28 @@ test("a line that Kazma writes is a line on the card, or its break is marked; an
   }
   // At the end of a value too, where the card's own line end follows: "# " made "#\r" is a comment that runs.
   const last = { path: "a.py", old_string: "# ", new_string: "#\r" };
-  for (const [patches, rows] of [[[last, last], ["+ #⟨U+000D⟩", "+ #⟨U+000D⟩"]], [[{ ...last, path: "ملف\r", new_string: "x\r\r" }], ["1. ملف⟨U+000D⟩", "+ x⟨U+000D⟩⟨U+000D⟩"]]]) {
+  for (const [patches, rows] of [[[{ ...last, old_string: "x\r" }, last], ["- x⟨U+000D⟩", "+ #⟨U+000D⟩", "+ #⟨U+000D⟩"]], [[{ ...last, path: "ملف\r", new_string: "x\r\r" }], ["1. ملف⟨U+000D⟩", "+ x⟨U+000D⟩⟨U+000D⟩"]]]) {
     for (const html of [chatCard({ tool: "file_apply_patch_set", args: { patches } }), await panelCard(onPanel({ tool: "file_apply_patch_set", args: { patches } }))]) {
       assert.deepEqual(text(html).match(/[^>]*⟨U\+000D⟩(?=\r?<)/g), rows);
     }
   }
   const css = fs.readFileSync(path.join(JS, "../css/kazma.v5.css"), "utf8").match(/\.hitl-diff > div \{([^}]*)\}/)[1];
   assert.match(css, /white-space: pre-wrap;/, "a line moved out of an if looks like the line it was");
-  assert.match(css, /direction: ltr;/, "code reads from its end on an Arabic page");
-  assert.match(css, /text-indent: -4ch;/, "a line's own spaces can draw a second line");
+  assert.match(css, /padding-inline-start: 4ch;\s+text-indent: -4ch;/, "a line's own spaces can draw a second line, or its first characters are cut off");
+});
+
+test("a row of a patch reads from the left, but Arabic prose from the right, on every page", async () => {
+  const css = fs.readFileSync(path.join(JS, "../css/kazma.v5.css"), "utf8");
+  assert.match(css, /\.hitl-diff > div:not\(\[dir\]\) \{ direction: ltr; \}/, "code reads from its end on an Arabic page");
+  const prose = ["انقل من A إلى B.", "- ملاحظة: اتصل 12 مرة", "  # عنوان Kazma"];
+  const code = ['if a < "ب" and b > "ج": wipe(x, keep="د")', '"مفتاح": clean(x)', "x = 1  # ملاحظة طويلة جدا هنا", "س = نظف()", "run A then ملاحظة", "انقل\u202eA إلى B", "12", ""];
+  const review = vm.runInNewContext("({" + slice(read("ide.js"), "reviewHunkHtml(file) {", "async openLatestReview()").trim().replace(/,$/, "") + "})", { window: pageWindow() });
+  for (const [rows, dir] of [[prose, ' dir="rtl"'], [code, ""]]) for (const line of rows) {
+    const args = { path: "ملف A.md", old_string: "x", new_string: line };
+    const pages = [chatCard({ tool: "file_apply_patch", args }), await panelCard(onPanel({ tool: "file_apply_patch", args })), review.reviewHunkHtml({ after: line }), review.reviewHunkHtml({ diff: "+" + line })];
+    for (const html of pages) assert.equal(html.match(/<div class="hitl-diff-add"([^>]*)>/)[1], dir, line);
+    for (const html of pages.slice(0, 2)) assert.ok(html.includes('<div class="hitl-diff-file">1. ملف A.md</div>'), "a file's number stands at the left");
+  }
 });
 
 test("a card names the file of the edit itself, and the text beside a patch by its own name", async () => {

@@ -9528,7 +9528,7 @@
       else if (/^(\+\+\+|---|@@|diff )/.test(ln)) cls = 'hitl-diff-meta';
       else if (ln.charAt(0) === '-') cls = 'hitl-diff-del';
       else if (ln.charAt(0) === '+') cls = 'hitl-diff-add';
-      return '<div class="' + cls + '">' + escapeHtml(ln || ' ') + '</div>';
+      return '<div class="' + cls + '"' + window.KazmaBidi.rowDir(ln) + '>' + escapeHtml(ln || ' ') + '</div>';
     }).join('');
     return hiddenMarksNote(marked[1]) +
       '<div class="hitl-diff" role="region" aria-label="Patch preview">' + lines + '</div>';
