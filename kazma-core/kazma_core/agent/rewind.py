@@ -35,8 +35,7 @@ def drop_last_answer(messages: list[Any]) -> list[Any] | None:
 
 
 def turn_of_answer(messages: list[Any], answer: int) -> int:
-    """The number (``user_turn_index``'s) of the turn ``messages[answer]`` ends: its question's. By the
-    number of a message added within it (a steer, a continue) none of its memories was found."""
+    """The number (``user_turn_index``'s) of the turn ``messages[answer]`` ends: its question's, never a steer's."""
     from kazma_core.agent.steer import opens_turn
     from kazma_core.agent.turn_identity import uid_of
     from kazma_core.memory.consolidator import user_turn_index

@@ -262,10 +262,11 @@ def test_only_the_answers_of_that_turn_leave_the_stored_chat(world):
     assert take_back_answer(world.thread, stored[:5], "الأخضر")
     left = [(m["role"], m["content"]) for m in world.store.get("web-1").messages]
     assert left == [*rows[:3], rows[4], ("assistant", "الأخضر"), *rows[6:]]
-    with world.store.transact("web-1") as chat:  # the first one has its name, the same words said later have none yet
-        chat.messages = [named := {**stored[0], "turn_uid": "turn-1"}, *stored[1:4]]
-    assert take_back_answer(world.thread, [named])
-    assert [m["content"] for m in world.store.get("web-1").messages] == ["أي خط؟", "أي خط؟", "نصف"]
+    for first, later in (({"turn_uid": "turn-1"}, {}), ({}, {"turn_uid": "turn-2"})):  # only one has a name
+        with world.store.transact("web-1") as chat:
+            chat.messages = [asked := {**stored[0], **first}, stored[1], {**stored[2], **later}, stored[3]]
+        assert take_back_answer(world.thread, [asked])
+        assert [m["content"] for m in world.store.get("web-1").messages] == ["أي خط؟", "أي خط؟", "نصف"]
 
 
 def test_the_person_is_told_what_could_not_be_taken_back(world, monkeypatch):
