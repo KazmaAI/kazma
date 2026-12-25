@@ -336,6 +336,7 @@ def _merge_transcript(existing: list, converted: list) -> list:
             by_turn[tid] = m
         by_key[(m.get("role"), str(m.get("content") or ""))] = m
 
+    named = {m["turn_uid"] for m in converted if m.get("turn_uid")}
     out: list[dict[str, Any]] = []
     used_turns: set[str] = set()
     used_keys: set[tuple[Any, str]] = set()
@@ -343,11 +344,14 @@ def _merge_transcript(existing: list, converted: list) -> list:
         row = dict(m)
         tid = str(row.get("turn_id") or "")
         prev = by_turn.get(tid) if tid else None
+        same_words = by_key.get((row.get("role"), str(row.get("content") or "")))
         if row.get("role") == "user" and row.get("turn_uid"):
             # Repeated words can be a different turn, even in the same sync.
-            prev = by_uid.get(row["turn_uid"])
-        elif prev is None:
-            prev = by_key.get((row.get("role"), str(row.get("content") or "")))
+            # A question is stored before its turn is named: that row is its own.
+            unnamed = same_words if same_words is not None and not same_words.get("turn_uid") else None
+            prev = by_uid.get(row["turn_uid"], unnamed)
+        elif prev is None and (same_words is None or same_words.get("turn_uid") not in named):
+            prev = same_words  # never the row of a turn that has its own here
         if prev is not None:
             for key in _WEB_EXTRAS:
                 if not row.get(key) and prev.get(key) not in (None, "", []):
@@ -473,6 +477,14 @@ def _rewind_memory_note(memory: Any, what: str) -> str:
                 f"from {what} within a few minutes.")
     return (f". Kazma could not take back what it remembered from {what}: forget it on the "
             "Memory page if it matters.")
+
+
+async def _take_back_on_the_page(thread_id: str, before: list, answer: int, corrected: str = "") -> str:
+    """Take the undone or replaced answer out of the stored chat too; what to tell the person when it could not."""
+    from kazma_ui.thread_rewind import take_back_answer
+
+    done = await asyncio.to_thread(take_back_answer, thread_id, _convert_messages_to_dicts(before[:answer]), corrected)
+    return "" if done else " The web page still shows the old answer."
 
 
 def _turn_tool_names(messages: list) -> list[str]:
@@ -2715,9 +2727,24 @@ def create_graph_handler(
 
     # ── /undo and /edit helpers (LangGraph aget_state / aupdate_state) ──
 
+    async def _question_waits(thread_id: str, said: str = "") -> str:
+        """Why /undo and /edit change nothing now, as /replay: a card waits, and a rewrite would wipe its question,
+        or its answer is being carried out. ``""`` when neither. *said*: the person's words, for the language."""
+        from kazma_ui.i18n import t
+        from kazma_ui.thread_rewind import open_questions
+
+        gates, in_flight = await open_questions(graph, thread_id)
+        en, ar = _REFUSAL_TEXT["turn_running"], "⏳ يجري دور في هذه المحادثة. حاول مرة أخرى حين ينتهي."
+        if gates:
+            tools = ", ".join(sorted({g["tool"] or "?" for g in gates}))
+            en, ar = (f"⏸️ {t('replay.refused_approval_pending', lang, tools=tools)}" for lang in ("en", "ar"))
+        return language_lock.in_their_language(said, en, ar) if gates or in_flight else ""
+
     async def _handle_undo(thread_id: str, config: dict[str, Any]) -> str:
         """Remove the last assistant turn (and trailing tool msgs) from checkpoint."""
         try:
+            if waits := await _question_waits(thread_id):
+                return waits
             snap = await graph.aget_state(config)
             if snap is None or not getattr(snap, "values", None):
                 return "↩️ No conversation history to undo."
@@ -2727,7 +2754,7 @@ def create_graph_handler(
                 return "↩️ No messages in conversation."
             before = list(messages)
             # The last answer, and its turn's tool calls and results.
-            from kazma_core.agent.rewind import drop_last_answer
+            from kazma_core.agent.rewind import drop_last_answer, turn_of_answer
 
             dropped = drop_last_answer(messages)
             if dropped is None:
@@ -2744,10 +2771,12 @@ def create_graph_handler(
                 # The undone answer leaves memory too (Memory audit M09).
                 from kazma_core.memory.forget import rewind_memory
 
-                memory = await rewind_memory(thread_id, before, messages,
-                                             tenant_id=space_of_state(snap.values))
+                answer = max(i for i, m in enumerate(before) if isinstance(m, dict) and m.get("role") == "assistant")
+                memory = await rewind_memory(thread_id, before, messages, tenant_id=space_of_state(snap.values),
+                                             from_turn=turn_of_answer(before, answer))
+                page = await _take_back_on_the_page(thread_id, before, answer)
             return (
-                "✅ Removed last assistant response" + _rewind_memory_note(memory, "it")
+                "✅ Removed last assistant response" + _rewind_memory_note(memory, "it") + page
                 + " You can continue the conversation."
             )
         except Exception as exc:
@@ -2758,14 +2787,12 @@ def create_graph_handler(
         """Extract corrected text from ``/edit …``, or empty string if bare ``/edit``."""
         if not text:
             return None
-        stripped = text.strip()
-        if not stripped.lower().startswith("/edit"):
+        # Bare "/edit" → empty string (show usage); "/edit foo" → "foo". The
+        # whole first word: "/edit-in-place is ..." replaced the last answer.
+        parts = text.strip().split(maxsplit=1)
+        if not parts or parts[0].lower() != "/edit":
             return None
-        # Bare "/edit" → empty string (show usage); "/edit foo" → "foo"
-        parts = stripped.split(maxsplit=1)
-        if len(parts) < 2:
-            return ""
-        return parts[1]
+        return parts[1] if len(parts) == 2 else ""
 
     async def _handle_edit(
         thread_id: str, config: dict[str, Any], corrected_text: str
@@ -2781,6 +2808,8 @@ def create_graph_handler(
                 "Replaces the last assistant message in conversation history.",
             )
         try:
+            if waits := await _question_waits(thread_id, corrected_text):
+                return corrected_text, waits
             snap = await graph.aget_state(config)
             if snap is None or not getattr(snap, "values", None):
                 return corrected_text, "✏️ No conversation history to edit."
@@ -2789,7 +2818,7 @@ def create_graph_handler(
             if not messages:
                 return corrected_text, "✏️ No messages in conversation."
 
-            from kazma_core.agent.rewind import replace_last_answer
+            from kazma_core.agent.rewind import replace_last_answer, turn_of_answer
 
             before = list(messages)
             messages, edited = replace_last_answer(messages, corrected_text)
@@ -2802,17 +2831,17 @@ def create_graph_handler(
                     return corrected_text, "✅ Added corrected text as new message."
                 # The replaced answer leaves memory: its turn is forgotten, never
                 # kept beside the correction (Memory audit M09).
-                from kazma_core.memory.consolidator import user_turn_index
                 from kazma_core.memory.forget import rewind_memory
 
                 memory = await rewind_memory(
                     thread_id, before, messages,
                     tenant_id=space_of_state(snap.values),
-                    from_turn=max(1, user_turn_index(messages[: edited + 1])))
+                    from_turn=turn_of_answer(before, edited))
+                page = await _take_back_on_the_page(thread_id, before, edited, corrected_text)
             logger.info("[agent-handler] /edit thread=%s len=%d", thread_id, len(corrected_text))
             return (
                 corrected_text,
-                "✅ Replaced last response" + _rewind_memory_note(memory, "the old one")
+                "✅ Replaced last response" + _rewind_memory_note(memory, "the old one") + page
                 + " You can continue the conversation.",
             )
         except Exception as exc:
