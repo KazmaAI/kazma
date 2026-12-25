@@ -14,7 +14,7 @@
 # Codecov token is stored anywhere.
 name: Coverage
 
-# Once a day, not on every push (2026-11-26): its six jobs run the suites
+# Once a day, not on every push (2026-11-26): its jobs run the suites
 # again, up to two and a half hours, and on a push to main they held runners
 # CI's required checks then waited for. Codecov reports the commit measured.
 on:
@@ -31,9 +31,16 @@ concurrency:
 
 jobs:
   coverage:
-    name: "Coverage: unit suite"
+    # In four parts (2026-12-25): as one job it was cut off at 150 minutes on
+    # every night since 26 November, about 85% done, and its result was lost.
+    # Codecov joins the parts of one flag.
+    name: "Coverage: unit suite, part ${{ matrix.part }}"
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 120
     permissions:
       contents: read
       id-token: write
@@ -62,7 +69,7 @@ jobs:
         # --files-per-process: as the Tests job (ci.yml). One process per
         # chunk grows for the whole run and ran the 16 GB runner out of
         # memory; coverage's tracer only adds to each process.
-        run: python -m coverage run scripts/fast_test.py --chunks 4 --files-per-process 60
+        run: python -m coverage run scripts/fast_test.py --shard ${{ matrix.part }}/${{ strategy.job-total }} --chunks 4 --files-per-process 60
       - uses: ./.github/actions/coverage-upload
         if: always()
         with:
