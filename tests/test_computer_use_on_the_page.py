@@ -24,7 +24,7 @@ from kazma_core.safety import call_preflight
 from kazma_core.tools import computer_use as cu
 from kazma_core.tools import computer_use_planners as planners
 from kazma_core.tools import vision_analyze
-from kazma_core.web_acquire import output_allowance
+from kazma_core.web_acquire import interactive, output_allowance
 
 from kazma_skills.native.browser_automation import tools as browser
 
@@ -71,6 +71,7 @@ class Page:
         return self.text
 
     def screenshot(self, full_page: bool) -> bytes:
+        assert not full_page, "a place on the whole long page is no place on the screen"
         return self.picture
 
 
@@ -155,7 +156,41 @@ async def test_a_click_lands_on_what_the_model_saw(desk, monkeypatch, size, own_
     assert _pressed(desk.page), f"{desk.page.done} is not the button at {desk.page.button}"
 
 
-@pytest.mark.parametrize("nowhere", [{}, {"x": "left", "y": "top"}, {"x": 5000, "y": 10}, {"x": 10, "y": -3}, {"x": 9}])
+async def test_another_persons_page_is_never_shown_to_the_model(desk, monkeypatch) -> None:
+    theirs, mine = desk.page, Page(800, 600)
+    monkeypatch.setitem(browser._state, "space", "theirs")
+    monkeypatch.setattr(browser, "_page_space", lambda: "mine")
+    monkeypatch.setattr(interactive, "open_page", lambda: mine)
+    desk.says = [_points_at_it]
+    await cu.computer_use(GOAL, max_steps=1)
+    assert _pressed(mine) and theirs.done == [], "the model was shown another person's page"
+
+
+@pytest.mark.parametrize("last", [{"action": "done"}, {"action": "fail"}, {"content": "I cannot"}, {"action": "buy"}])
+async def test_nothing_is_done_after_the_model_ends_the_run(desk, last) -> None:
+    desk.says = [last, _points_at_it]
+    await cu.computer_use(GOAL)
+    assert desk.page.done == [] and len(desk.asked) == 1
+
+
+@pytest.mark.parametrize(("named", "done"), [
+    ({"action": "scroll", "coordinate": [9, 9], "scroll_direction": "down"}, [("scroll", 400)]),
+    ({"action": "scroll", "coordinate": [9, 9], "scroll_direction": "up"}, [("scroll", -400)]),
+    ({"action": "key", "text": "ctrl+a"}, [("key", "Control+a")]), ({"action": "screenshot", "coordinate": [9, 9]}, []),
+])
+async def test_what_claude_names_its_own_way_is_done_as_it_meant(desk, monkeypatch, named, done) -> None:
+    _claude(monkeypatch, lambda _asked: named)
+    await cu.computer_use(GOAL, max_steps=1)
+    assert desk.page.done == done
+
+
+def test_geminis_place_and_its_way_back_are_read() -> None:
+    click, back = (planners.adapt_planner_payload("gemini_computer_use", said) for said in (
+        {"name": "click_at", "args": {"x": 3, "y": "4"}}, {"name": "go_back"}))
+    assert (click.action, click.x, click.y, back.action, back.key) == ("click", 3, 4, "key", "Alt+ArrowLeft")
+
+
+@pytest.mark.parametrize("nowhere", [{}, {"x": "left", "y": "top"}, {"x": 1280, "y": 10}, {"x": 10, "y": -3}, {"x": 9}])
 async def test_a_click_without_a_place_is_not_made(desk, nowhere) -> None:
     """It was made in the corner, where a site's own menu is, or outside the
     page and called done. The model is told, and may name the place."""
