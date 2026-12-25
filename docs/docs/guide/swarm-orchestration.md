@@ -37,7 +37,7 @@ Outbound swarm progress + danger-tool approvals go through `SwarmMessageBus`
   A gate row in `hitl_gates.db` (mechanism `swarm_bus`) records it.
 - Every platform's card shows the **whole call**: each argument's name and a
   bounded value, marked when cut, plus the arguments' hash
-  (`swarm/approval_card.py`). Arguments that cannot be shown are refused.
+  (`swarm/approval_card.py`). What cannot be shown is refused; a long post is answered in the web UI.
 - The decision is **one shared row** in the settings store
   (`swarm.approval.<id>`), decided once by compare-and-set. The first human
   decision on any platform decides it: an Approve, or a **Deny, which is

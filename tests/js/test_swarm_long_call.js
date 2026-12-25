@@ -33,11 +33,12 @@ function panel(args) {
 test("a whole post can be approved, its invisible characters shown and said", () => {
   const { said, approve } = panel(JSON.stringify({ text: "كلمة ".repeat(900) + "sales\u202egpj.exe" }));
   assert.ok(said.includes("كلمة ".repeat(900) + "sales⟨U+202E⟩gpj.exe"), "the post is not shown as it is");
-  assert.ok(said.includes("chat.hitl_hidden_marks") && approve);
+  assert.ok(said.includes("chat.hitl_hidden_marks"), "nothing says what the marks are");
+  assert.ok(approve, "a post shown whole cannot be approved");
 });
 
 test("a post whose end the record lost can only be denied", () => {
   const { said, approve, shown } = panel(JSON.stringify({ text: "كلمة ".repeat(9000) }).slice(0, 20000));
   assert.ok(said.includes("chat.hitl_note_text_missing"), "nothing says that text is missing");
-  assert.deepEqual([approve, shown], [false, "flex"]);
+  assert.deepEqual([approve, shown], [false, "flex"], "it offers more than Deny, or no Deny");
 });

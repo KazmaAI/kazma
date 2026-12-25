@@ -119,7 +119,9 @@ def test_a_workers_long_post_is_read_and_answered_on_the_web_page_the_chat_names
             told = arrive.shown(app, body)
             assert "واجهة الويب" in told and "web UI" in told, f"{app} does not say where to answer"
             assert not arrive.buttons(app, body), f"{app} approves a post it did not show"
-            links.add(re.search(r"/swarm\?approval=(\S+)", told)[1])
+            link = re.search(r"/swarm\?approval=(\S+)", told)
+            assert link, f"{app} gives no link to the post"
+            links.add(link[1])
         url = f"/api/swarm/approvals/{links.pop()}"
         assert not links, "the apps name different requests"
         view = (await asyncio.to_thread(web.get, url)).json()["approval"]
@@ -130,9 +132,13 @@ def test_a_workers_long_post_is_read_and_answered_on_the_web_page_the_chat_names
     assert asyncio.run(ask()) is (decision == "approve")
 
 
-def test_a_worker_does_not_wait_for_an_answer_nobody_was_asked_for(apps, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("why", ["no app takes the message", "the page has no record of it"])
+def test_a_worker_does_not_wait_for_an_answer_nobody_can_give(apps, monkeypatch, why):  # noqa: F811
     arrive._bus(monkeypatch, *arrive.PLATFORMS)
-    apps.answers = {app: ["refused"] * 9 for app in arrive.PLATFORMS}
+    if "app" in why:
+        apps.answers = {app: ["refused"] * 9 for app in arrive.PLATFORMS}
+    else:
+        monkeypatch.setenv("KAZMA_GATE_REGISTRY", "off")
     asked = SafetyMiddleware(enabled=True).check("x_post", json.dumps({"text": _draft("1", 3000)}))
     assert asyncio.run(asyncio.wait_for(asked, 9)) is False
 
