@@ -34,6 +34,10 @@ def _registry_options() -> dict[str, Any] | None:
         return None
 
 
+def _template_named(scaler: Any, name: str) -> Any:
+    return next((t for t in scaler.list_templates() if t.name == name), None)
+
+
 def register_general_routes(
     router: APIRouter,
     templates: Any,
@@ -209,10 +213,15 @@ def register_general_routes(
             template = WorkerTemplate.from_dict(payload)
             if not template.name:
                 return JSONResponse({"status": "error", "message": "Template name required"}, status_code=400)
+            before = _template_named(scaler, template.name)
             scaler.register_template(template)
             # The template file is written in a thread; the change itself
             # stays on the loop, which reads the templates when it dispatches.
-            await asyncio.to_thread(scaler.save_templates)
+            try:
+                await asyncio.to_thread(scaler.save_templates)
+            except OSError:  # not saved: not shown as if it were
+                scaler.unregister_template(template.name) if before is None else scaler.register_template(before)
+                raise
             return JSONResponse({"status": "ok", "template": template.to_dict()})
         except Exception as exc:
             return JSONResponse({"status": "error", "message": safe_error(exc)}, status_code=500)
@@ -229,8 +238,14 @@ def register_general_routes(
         if scaler is None:
             return JSONResponse({"status": "error", "message": "AutoScaler not available"}, status_code=503)
         try:
+            before = _template_named(scaler, name)
             scaler.unregister_template(name)
-            await asyncio.to_thread(scaler.save_templates)
+            try:
+                await asyncio.to_thread(scaler.save_templates)
+            except OSError:  # it is still in the file, and comes back at the next start
+                if before is not None:
+                    scaler.register_template(before)
+                raise
             return JSONResponse({"status": "ok"})
         except Exception as exc:
             return JSONResponse({"status": "error", "message": safe_error(exc)}, status_code=500)
