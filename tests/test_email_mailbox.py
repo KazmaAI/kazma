@@ -270,8 +270,8 @@ async def test_a_mail_that_was_not_sent_is_not_a_step_done(box, monkeypatch) -> 
     monkeypatch.setattr("kazma_skills.native.email_manager.backends.imap_smtp.CheckedSMTP", smtp := MagicMock())
     smtp().__enter__().login.side_effect = smtplib.SMTPAuthenticationError(535, b"no")
     _nothing_happened(await _call(tools.email_send, **{**DRAFT, "action": "send"}))
-    smtp().__enter__().login.side_effect = TimeoutError("timed out")
-    assert (await _call(tools.email_send, **{**DRAFT, "action": "send"})).get("effect_uncertain")
+    smtp().__enter__().login.side_effect = TimeoutError("timed out")  # it never had the mail
+    _nothing_happened(await _call(tools.email_send, **{**DRAFT, "action": "send"}))
 
 
 async def test_a_draft_is_saved_or_said_not_to_be(box) -> None:
