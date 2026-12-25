@@ -166,7 +166,7 @@ async def _load(recorder: Any, thread_id: str, snapshot_id: str) -> Any:
     return record
 
 
-async def _open_questions(graph: Any, thread_id: str) -> tuple[list[dict[str, Any]], bool]:
+async def open_questions(graph: Any, thread_id: str) -> tuple[list[dict[str, Any]], bool]:
     """The approval cards waiting on *thread_id*, and whether a decision is
     being carried out. The checkpoint (a live interrupt) and the gate
     registry (decision truth, §30) both answer; either one is enough."""
@@ -318,7 +318,10 @@ def _rewind_transcript(thread_id: str, restored: list[Any], at: float | None = N
 
 
 def _take_back_answer(thread_id: str, earlier: list[Any], corrected: str) -> None:
+    from kazma_core.agent.plan_fence import is_graph_nudge
+    from kazma_core.agent.steer import opens_turn
     from kazma_core.agent.turn_identity import uid_of
+    from kazma_core.sessions.directory import canonical_web_session
     from kazma_ui.session_manager import get_session_manager
 
     def is_row_of(question: Any, row: Any) -> bool:
@@ -328,39 +331,29 @@ def _take_back_answer(thread_id: str, earlier: list[Any], corrected: str) -> Non
         return _said(question) == _said(row)
 
     store = get_session_manager()
-    session = store.get_by_thread_id(thread_id)
-    if session is None:
+    if store.get_by_thread_id(thread_id) is None:
         return
-    with store.transact(session.session_id) as sess:
+    with store.transact(canonical_web_session(thread_id).session_id) as sess:  # the row the gateway's sync writes
         rows = sess.messages
-        asked = [i for i, m in enumerate(rows) if _role(m) == "user"]
+        asked = [i for i, m in enumerate(rows) if opens_turn(m) and not is_graph_nudge(_said(m))]
         at: int | None = None
         for question in (m for m in reversed(earlier) if _role(m) == "user"):
             at = next((i for i in reversed(asked) if is_row_of(question, rows[i])), None)
-            # A message Kazma added within the turn (a steer) names no turn:
-            # the question is further up. Never past it, to an earlier turn.
+            # A steer names no turn: the question is further up. Never past it, to an earlier turn.
             if at is not None or uid_of(question):
                 break
         if at is None:
             raise LookupError("the question of the answer is not in the transcript")
         end = next((i for i in asked if i > at), len(rows))
-        for i in reversed(range(at + 1, end)):
-            if _role(rows[i]) == "assistant":
-                del rows[i]
-        if corrected:
-            rows.insert(at + 1, {"role": "assistant", "content": corrected})
+        rows[at + 1:end] = [m for m in rows[at + 1:end] if _role(m) != "assistant"] + (
+            [{"role": "assistant", "content": corrected}] if corrected else [])
 
 
 def take_back_answer(thread_id: str, earlier: list[Any], corrected: str = "") -> bool:
-    """Take the answer a chat app's ``/undo`` or ``/edit`` took back out of
-    the chat's stored transcript, with *corrected* in its place. *earlier* is
-    the conversation before that answer, as transcript rows. False when it
-    could not (said at WARNING). Blocking.
-
-    Left there, the next message's sync did not find it in the checkpoint and
-    kept it as an answer to that message (the gateway's ``_merge_transcript``):
-    the web page showed it under the wrong question, and a search of past
-    chats read it under a turn nobody forgot."""
+    """Take the answer a chat app's ``/undo`` or ``/edit`` took back out of the stored chat, *corrected* in its
+    place; *earlier*: the rows before it. False when it could not (said at WARNING). Blocking. Left there, the next
+    message's sync kept it as an answer to that message (the gateway's ``_merge_transcript``), on the web page and
+    in the search of past chats, under a turn nobody forgot."""
     done, _ = _best_effort(f"taking the old answer out of the transcript of {thread_id}",
                            _take_back_answer, thread_id, earlier, corrected)
     return done
@@ -392,7 +385,7 @@ async def rewind_thread(
         async with thread_mutation(thread_id):
             if is_turn_running(thread_id):
                 raise RewindRefused("turn_running", "A turn is running in this chat. Restore it when it ends.")
-            gates, in_flight = await _open_questions(graph, thread_id)
+            gates, in_flight = await open_questions(graph, thread_id)
             if gates:
                 tools = ", ".join(sorted({g["tool"] for g in gates if g["tool"]})) or "a tool"
                 raise RewindRefused(
