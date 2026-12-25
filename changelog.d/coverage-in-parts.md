@@ -1,4 +1,4 @@
-## What changed (2026-12-25)
+## The nightly coverage run finishes (2026-12-25)
 
 **Developer** · The nightly coverage of the unit suite is measured in four parts.
 
