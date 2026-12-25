@@ -1199,7 +1199,7 @@ class GatewayManager:
         text = in_their_language(
             said,
             "⚠️ Something went wrong here, so this may not have been done. Kazma's log says what happened.",
-            "⚠️ حدث خطأ هنا، فقد لا يكون هذا قد تم. سجل كاظمه يوضح ما حدث.")
+            "⚠️ حدث خطأ هنا، فقد لا يكون هذا قد تم. التفاصيل في سجل كاظمه.")
         if not await self.send(OutboundMessage(target_id=msg.reply_target(), text=text,
                                                context_metadata=msg.context_metadata)):
             logger.warning("[Gateway] the notice of a failed message did not reach its chat (%s)", msg.platform)
