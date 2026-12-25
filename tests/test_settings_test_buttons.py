@@ -114,6 +114,19 @@ async def test_the_crawl_check_asks_the_saved_page_and_says_why_it_failed(page, 
     assert KEY not in told and "layla" not in told, told
 
 
+async def test_the_checked_address_is_named_without_its_login_and_fragment(page, monkeypatch) -> None:
+    alerts, name = [], KEY.replace("-", "")
+    page_with_login = f"https://{name}@example.com/feed#{KEY}"
+    monkeypatch.setattr(canary, "_render_leg", AsyncMock(return_value=("skipped", "no browser")))
+    monkeypatch.setattr("kazma_core.observability.ops_alerts.alert", lambda *said, **_more: alerts.append(said))
+    monkeypatch.setattr(knowledge_ingest, "_prepare_ingest_site", AsyncMock(side_effect=AcquisitionError(
+        FetchErrorCode.ROBOTS, f"robots.txt of https://{name}@example.com/feed says no")))
+    await page.put("/api/settings/acquisition/canary", json={"enabled": True, "url": page_with_login, "marker": "x"})
+    told = (await page.post("/api/settings/acquisition/canary/run")).json()
+    assert told["url"].endswith("example.com/feed") and "says no" in told["reason"], told
+    assert name not in str((told, alerts)) and KEY not in str((told, alerts)), told
+
+
 async def test_a_tool_is_tested_only_with_the_owners_yes_and_its_failure_shows_no_key(page, monkeypatch, tmp_path) -> None:
     (folder := tmp_path / "workspace").mkdir()
     monkeypatch.setattr("kazma_core.workspace.binding._WORKSPACE_ROOT", folder)
@@ -210,6 +223,16 @@ async def test_no_shape_of_a_refusal_shows_the_key_or_hides_the_reason(page, cap
         assert form not in said and form not in caplog.text, "the key is on the page or in the log"
 
 
+@pytest.mark.parametrize("path_and_body", [TEST, COMPARE], ids=["test", "compare"])
+async def test_a_key_pasted_with_a_space_or_a_line_break_is_known_again(page, path_and_body) -> None:
+    pasted = f" {PLAIN}\n"
+    get_config_store().set("llm.api_key", pasted, category="llm")
+    page.answer = _refusal(401, f"Incorrect API key provided: {PLAIN}")
+    answer = (await page.post(path_and_body[0], json={**path_and_body[1], "api_key": pasted})).json()
+    said = (answer[0] if path_and_body is COMPARE else answer)["error"]
+    assert said.endswith("provided: <redacted>"), said
+
+
 async def test_an_address_out_of_reach_is_named_without_its_password_and_query(page) -> None:
     get_config_store().set("llm.base_url", f"https://layla:{PLAIN[:8]}@93.184.216.34/v1?sig={KEY}", category="llm")
     page.answer = httpx.ConnectError("no way")
@@ -240,3 +263,10 @@ async def test_a_failed_page_and_a_reason_kept_from_before_show_no_key(page, mon
     assert passed["ok"] is True and [said[0] for said in alerts] == ["acquisition.canary_failed", "acquisition.canary_recovered"]
     told = str((failed, passed, alerts))
     assert "an older one" in told and KEY not in told and "layla" not in told, told
+
+
+async def test_an_address_that_is_none_fails_its_models_and_not_the_page(page) -> None:
+    get_config_store().set("llm.base_url", "http://[bad/v1", category="llm")
+    page.answer = httpx.ConnectError("no way")
+    answer = await page.post(COMPARE[0], json=COMPARE[1])
+    assert answer.status_code == 200 and "could not be reached" in answer.json()[0]["error"], answer.text
