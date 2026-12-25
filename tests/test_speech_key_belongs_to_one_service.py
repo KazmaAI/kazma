@@ -188,6 +188,43 @@ async def test_a_restored_backup_brings_each_key_back_to_its_service(services, f
     assert _asked(services) == [(WRITERS["groq"][0], "Bearer demo-key-of-groq")] and form("openai") == SHOWN
 
 
+@pytest.mark.parametrize("address", [ADDRESS, ""], ids=["typed address", "no address"])
+def test_a_restore_never_changes_whose_an_old_key_is(form, vault, address) -> None:  # noqa: F811
+    store = get_config_store()
+    _older(store, stt_provider="nvidia", stt_base_url=address)
+    assert _whose() == ["nvidia"], "used as before until the start"
+    store.reconcile_from_yaml()
+    kept = backup_text(store)
+    store.reset_all()
+    restore(kept, store)
+    store.reconcile_from_yaml()
+    assert form("nvidia", "", ADDRESS + "/other") == "" and form("nvidia", "", address) == SHOWN
+    store.reset_all()
+    _older(store, stt_provider="groq")
+    store.reconcile_from_yaml()
+    restore(kept, store)  # the backup of another install, whose old key was NVIDIA's
+    store.reconcile_from_yaml()
+    assert _whose() == ["groq"]
+
+
+def test_a_nvidia_key_is_used_again_after_a_reset_and_a_restore(form, vault) -> None:  # noqa: F811
+    store = get_config_store()
+    form("nvidia", TYPED)
+    kept = backup_text(store)
+    store.reset_all()
+    restore(kept, store)
+    assert form() == SHOWN and form("nvidia", "", ADDRESS + "/other") == ""
+
+
+def test_an_old_key_that_arrives_later_moves_no_newer_one(form) -> None:
+    """From an older bundle: the newer key would go to the older one's address."""
+    store = get_config_store()
+    form("nvidia", LATER, ADDRESS + "/other")
+    _older(store, stt_provider="nvidia")
+    store.reconcile_from_yaml()
+    assert _whose() == [] and form("nvidia", "", ADDRESS + "/other") == SHOWN
+
+
 async def test_the_nvidia_key_goes_to_the_address_it_was_typed_for(services, form) -> None:  # noqa: F811
     """The one service whose address is typed: another address is another company's server."""
     other = "http://other.example/v1"
