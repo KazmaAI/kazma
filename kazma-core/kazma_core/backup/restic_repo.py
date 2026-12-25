@@ -1146,9 +1146,9 @@ def _snapshot_when(snap: dict[str, Any]) -> Any:
 
     try:
         when = datetime.datetime.fromisoformat(str(snap.get("time") or "").replace("Z", "+00:00"))
-    except ValueError:
+        return when if when.tzinfo else when.astimezone()
+    except (ValueError, OverflowError, OSError):  # the last two: a time this machine's zone cannot place
         return None
-    return when if when.tzinfo else when.astimezone()
 
 
 def snapshots_listed(repo: str, password: str, *, tag: str = "") -> list[dict[str, Any]] | None:

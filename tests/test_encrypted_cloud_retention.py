@@ -152,7 +152,7 @@ def test_a_removal_that_fails_is_told_and_the_next_night_does_it(cloud, keep, mo
         asyncio.run(worker_bootstrap._handle_restic_maintenance({}))
         told = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
         assert any("forget cloud" in line and "lock" in line for line in told), told
-        assert "maintenance ok" not in caplog.text
+        assert "maintenance ok" not in caplog.text and "check FAILED" not in caplog.text, "busy is not damaged"
         assert held() == _ALL
     finally:
         copying.communicate(b"done", timeout=60)
@@ -205,14 +205,15 @@ _CLOCKS_BACK = (("earlier", "2026-10-25T02:50:00.5+02:00"), ("later", "2026-10-2
 
 def test_the_newest_backup_is_kept_when_the_clocks_go_back(tmp_path, keep, monkeypatch):
     keep(1)
-    restic = _Restic(monkeypatch, _listed(*_CLOCKS_BACK, ("no-time", "soon")))
+    restic = _Restic(monkeypatch, _listed(*_CLOCKS_BACK, ("no-time", "soon"), ("no-zone", "0001-01-01")))
     assert ec.apply_retention(str(tmp_path), _PW).ok
     assert restic.forgotten() == ["earlier"], "a backup whose moment is not known is kept"
 
 
 def test_a_restore_takes_the_newer_copy_of_the_night_the_clocks_went_back(monkeypatch):
-    _Restic(monkeypatch, _listed(*reversed(_CLOCKS_BACK)))
-    assert [point.snapshot_id for point in restore.list_restore_points("repo", _PW)] == ["later"]
+    for order in (1, -1):
+        _Restic(monkeypatch, _listed(*_CLOCKS_BACK[::order]))
+        assert [point.snapshot_id for point in restore.list_restore_points("repo", _PW)] == ["later"]
 
 
 def test_more_old_backups_than_one_command_can_name_all_go(tmp_path, keep, monkeypatch):
