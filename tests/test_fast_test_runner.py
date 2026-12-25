@@ -1793,7 +1793,8 @@ def test_a_teardown_that_does_not_end_in_time_is_unresolved_whoever_ends_it(tmp_
     assert code == 1 and (row["name"], row["reason"], row["after"]) == ("test_ends.py::test_x", "unresolved", "timed out"), out
     assert "test_ends.py::test_x lost its process in its teardown" in out and row["retry"] in ("passed only alone", "unresolved")
     assert (death["reason"], death["ended_by"], death["in_teardown"]) == ("timed out", runner.BY_RUNNER, True)
-    assert "in the test's teardown, which did not end in the 0 s more it was given" in death["detail"]
+    # The seconds are the ones that passed, rounded: a slow runner sees more than the 0.3 s given.
+    assert re.search(r"in the test's teardown, which did not end in the \d+ s more it was given", death["detail"]), death
 
 
 def test_a_teardown_under_way_when_the_time_is_over_comes_to_its_end(tmp_path, monkeypatch, capsys) -> None:
@@ -1811,11 +1812,18 @@ def test_what_a_teardown_finds_after_the_time_is_over_is_heard(tmp_path, monkeyp
 
 def test_the_process_ends_after_the_teardown_it_was_in(tmp_path, monkeypatch, capsys) -> None:
     """Its budget is over: what comes after that teardown runs in another process."""
-    runner, code, out, (row, death) = _budget_ends_in_a_teardown(
+    runner, code, out, rows = _budget_ends_in_a_teardown(
         tmp_path, monkeypatch, capsys, "def test_x(after): pass\ndef test_y():\n    if RUN == 1:\n        time.sleep(600)\n", ends=True)
-    assert code == 0 and (row["name"], row["reason"]) == ("test_ends.py::test_y", "passed only alone"), out
-    assert (death["reason"], death["test"], death["ended_by"]) == ("timed out", "test_ends.py::test_y", runner.BY_RUNNER)
+    death = rows[-1]
+    assert code == 0 and (death["reason"], death["ended_by"]) == ("timed out", runner.BY_RUNNER), out
     assert "in_teardown" not in death and "s: 4 passed; NOT CLEAN" in out, out
+    # The process ends at once when the teardown is over. On a slow runner that
+    # is before the next test has started, and then no test was under way.
+    if death.get("test"):
+        (row,) = rows[:-1]
+        assert death["test"] == "test_ends.py::test_y" and (row["name"], row["reason"]) == (death["test"], "passed only alone"), out
+    else:
+        assert rows == [death] and _calls(tmp_path)["test_y"] == 1, out
 
 
 def test_a_session_that_is_ending_when_the_time_is_over_comes_to_its_end(tmp_path, monkeypatch, capsys) -> None:
