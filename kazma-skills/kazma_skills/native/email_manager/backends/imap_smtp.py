@@ -8,10 +8,10 @@ import imaplib
 import logging
 import ssl
 import uuid
-from email.message import EmailMessage as StdEmailMessage
 
 from kazma_core.security.ssrf_mail import CheckedIMAP4_SSL, CheckedSMTP, CheckedSMTP_SSL
 
+from kazma_skills.native.email_manager.imap_mailbox import MailboxRefused, list_mails, read_mail
 from kazma_skills.native.email_manager.models import (
     CategorizeRequest,
     EmailMessage,
@@ -19,14 +19,11 @@ from kazma_skills.native.email_manager.models import (
     SendRequest,
     SendResult,
 )
+from kazma_skills.native.email_manager.written_mail import new_mail
+
+__all__ = ["ImapSmtpBackend", "MailboxRefused"]
 
 logger = logging.getLogger(__name__)
-
-
-class MailboxRefused(RuntimeError):
-    """The mail server refused a mailbox step after the login (a folder it
-    would not select). The message is Kazma's sentence naming the step, so
-    the page that adds an account may show it (``email_api._login_refusal``)."""
 
 
 class ImapSmtpBackend:
@@ -122,92 +119,14 @@ class ImapSmtpBackend:
         )
 
     async def list_messages(self, query: ListQuery) -> list[EmailMessage]:
-        folder = query.folder or "INBOX"
-        if folder.lower() == "inbox":
-            folder = "INBOX"
-        limit = max(1, min(50, int(query.limit or 20)))
-        offset = max(0, int(query.offset or 0))
-        M = self._imap()
-        try:
-            typ, _ = M.select(folder, readonly=True)
-            if typ != "OK":
-                raise MailboxRefused(f"Cannot select folder {folder}")
-            criteria = "UNSEEN" if query.unread_only else "ALL"
-            if query.query:
-                # Simple subject search
-                q = query.query.replace('"', "")
-                criteria = f'(OR SUBJECT "{q}" FROM "{q}")'
-            typ, data = M.uid("search", None, criteria)
-            if typ != "OK" or not data or not data[0]:
-                return []
-            uids = data[0].split()
-            # newest last in IMAP often — reverse
-            uids = list(reversed(uids))
-            page = uids[offset : offset + limit]
-            out: list[EmailMessage] = []
-            for uid in page:
-                uid_s = uid.decode() if isinstance(uid, bytes) else str(uid)
-                typ, msg_data = M.uid("fetch", uid, "(FLAGS RFC822.HEADER)")
-                if typ != "OK" or not msg_data or not msg_data[0]:
-                    continue
-                # Response shape: [(b'1 (FLAGS (\\Seen) RFC822.HEADER {n}', bytes), b')']
-                flags_blob = ""
-                raw = None
-                for part in msg_data:
-                    if isinstance(part, tuple) and len(part) >= 2:
-                        flags_blob = part[0].decode(errors="replace") if isinstance(part[0], bytes) else str(part[0])
-                        if isinstance(part[1], (bytes, bytearray)):
-                            raw = bytes(part[1])
-                if raw is None:
-                    continue
-                m = self._parse_msg(raw, uid_s, folder)
-                if not m.snippet:
-                    m.snippet = m.subject[:80]
-                seen = "\\Seen" in flags_blob or "\\seen" in flags_blob.lower()
-                flagged = "\\Flagged" in flags_blob or "\\flagged" in flags_blob.lower()
-                m.unread = not seen
-                m.starred = flagged
-                # Gmail labels in FLAGS response (X-GM-LABELS) best-effort
-                if "X-GM-LABELS" in flags_blob or "x-gm-labels" in flags_blob.lower():
-                    import re as _re
-
-                    gm = _re.search(r"X-GM-LABELS\s*\(([^)]*)\)", flags_blob, flags=_re.I)
-                    if gm:
-                        labels = [x.strip().strip('"') for x in gm.group(1).split() if x.strip()]
-                        m.labels = list(dict.fromkeys([*m.labels, *labels]))
-                out.append(m)
-            return out
-        finally:
-            try:
-                M.logout()
-            except Exception:
-                pass
+        return await list_mails(self._imap, query, self._parse_msg)
 
     async def get_message(self, message_id: str) -> EmailMessage:
-        M = self._imap()
-        try:
-            for folder in ("INBOX", "[Gmail]/All Mail", "All Mail", "Sent"):
-                try:
-                    typ, _ = M.select(folder, readonly=True)
-                    if typ != "OK":
-                        continue
-                    typ, msg_data = M.uid("fetch", message_id.encode() if isinstance(message_id, str) else message_id, "(RFC822)")
-                    if typ == "OK" and msg_data and msg_data[0]:
-                        raw = msg_data[0][1] if isinstance(msg_data[0], tuple) else None
-                        if isinstance(raw, (bytes, bytearray)):
-                            return self._parse_msg(bytes(raw), message_id, folder)
-                except Exception:
-                    continue
-            raise KeyError(f"Message not found: {message_id}")
-        finally:
-            try:
-                M.logout()
-            except Exception:
-                pass
+        return await read_mail(self._imap, message_id, self._parse_msg)
 
     async def send(self, req: SendRequest) -> SendResult:
         to_list = req.to if isinstance(req.to, list) else [str(req.to)]
-        msg = StdEmailMessage()
+        msg = new_mail()
         msg["From"] = self.address
         msg["To"] = ", ".join(to_list)
         if req.cc:
@@ -219,7 +138,6 @@ class ImapSmtpBackend:
                 orig = await self.get_message(req.message_id)
                 if not subject.lower().startswith("re:"):
                     subject = f"Re: {orig.subject}"
-                msg["In-Reply-To"] = req.message_id
             except Exception:
                 pass
         if req.action == "forward" and req.message_id:

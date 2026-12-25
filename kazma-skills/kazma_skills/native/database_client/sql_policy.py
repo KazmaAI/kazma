@@ -60,19 +60,27 @@ def compile_read(query: str, *, dialect: str, tables: frozenset[str], limit: int
         raise ValueError("Recursive SQL is not supported")
     if any(node.this for node in tree.find_all(exp.Placeholder)):
         raise ValueError("Use positional SQL parameters")
-    from sqlglot.optimizer.scope import Scope, traverse_scope
+    from sqlglot.optimizer.scope import traverse_scope
 
+    if dialect == "postgres":
+        # It reads an unquoted name in lower case: PG_STATS is not the CTE "PG_STATS".
+        for node in tree.find_all(exp.Table, exp.CTE):
+            for part in node.parts if isinstance(node, exp.Table) else [node.args["alias"].this]:
+                if isinstance(part, exp.Identifier) and not part.quoted:
+                    part.set("this", part.name.lower())
+    # Only a bare name can mean a CTE. An alias proves nothing: a subquery beside the table may share it.
+    ctes = {id(table) for scope in traverse_scope(tree) for table in scope.tables
+            if not table.db and table.name in scope.cte_sources}
     used = set()
-    for scope in traverse_scope(tree):
-        for table in scope.tables:
-            if table.catalog:
-                raise ValueError("Cross-database SQL is not supported")
-            if isinstance(scope.sources.get(table.alias_or_name), Scope):
-                continue
-            name = f"{table.db}.{table.name}"
-            if name not in tables:
-                raise ValueError("SQL table is outside this connection's capability")
-            used.add(name)
+    for table in tree.find_all(exp.Table):
+        if table.catalog:
+            raise ValueError("Cross-database SQL is not supported")
+        if id(table) in ctes:
+            continue
+        name = f"{table.db}.{table.name}"
+        if name not in tables:
+            raise ValueError("SQL table is outside this connection's capability")
+        used.add(name)
     if len(used) > 8:
         raise ValueError("SQL may read at most eight declared tables")
     # The parsed tree is the payload; comments/hints/extraneous raw text never

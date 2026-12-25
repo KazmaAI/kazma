@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
+from urllib.parse import quote
+
 from kazma_core.http_tls import shared_ssl_context
 
 logger = logging.getLogger(__name__)
@@ -144,7 +146,7 @@ class GoogleCalendarBackend:
             body["end"] = {"dateTime": fields["end"], "timeZone": "UTC"}
         return self._norm(
             await self._request(
-                "PATCH", f"{_API}/calendars/primary/events/{event_id}", json=body
+                "PATCH", f"{_API}/calendars/primary/events/{quote(event_id, safe='')}", json=body
             )
         )
 
@@ -154,12 +156,12 @@ class GoogleCalendarBackend:
         await self._ensure_token()
         async with httpx.AsyncClient(timeout=30.0, verify=shared_ssl_context()) as c:
             r = await c.delete(
-                f"{_API}/calendars/primary/events/{event_id}",
+                f"{_API}/calendars/primary/events/{quote(event_id, safe='')}",
                 headers=self._headers(),
             )
             if r.status_code == 401 and await self._do_refresh():
                 r = await c.delete(
-                    f"{_API}/calendars/primary/events/{event_id}",
+                    f"{_API}/calendars/primary/events/{quote(event_id, safe='')}",
                     headers=self._headers(),
                 )
             return r.status_code in (204, 200)

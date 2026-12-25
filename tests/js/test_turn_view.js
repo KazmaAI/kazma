@@ -601,7 +601,7 @@ function feed(events, turnId) {
   const resetTurnState = new Function(
     "_turnView", "messagesEl",
     "var currentMsgEl, _liveTurnId, _turnPainted, _progressEl, _progressStepCount," +
-    " _progressToolCount, _planItems, _planParsedFromText, _lastTurnStats, _docs = {};" +
+    " _progressToolCount, _planItems, _planParsedFromText, _lastTurnStats, _turnNo, _olderTurns, _docs = {};" +
     " var window = {};\n" +
     chatSrc.slice(start, end).replace(/\/\*\*[\s\S]*$/, "") +
     "\nreturn _resetTurnState;"

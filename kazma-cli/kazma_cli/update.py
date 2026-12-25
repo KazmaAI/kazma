@@ -1639,6 +1639,13 @@ def _clear_update_state(cwd: str) -> None:
         logger.warning("Could not clear update state", exc_info=True)
 
 
+def _cut_off(cwd: str) -> bool:
+    """Whether the last update stopped while it replaced Kazma: the version on disk may be new
+    already. In the two phases named Kazma is whole; a state that cannot be read was cut off too."""
+    whole = _read_update_state(cwd).get("phase") in ("preflight_ok", "postflight")
+    return _update_state_path(cwd).is_file() and not whole
+
+
 def _preflight_git(
     cwd: str,
     *,
@@ -1806,6 +1813,14 @@ def _restore_stash(cwd: str, oid: str) -> bool:
         console.print(
             operator_message("packages.update.conflicts") + "\n  git status", style="red"
         )
+    return False
+
+
+def _nothing_changed(cwd: str, oid: str | None) -> bool:
+    """End an update before the checkout moved: the edits go back, and the
+    next update is not told that this one was cut off. Always False."""
+    if oid is None or _restore_stash(cwd, oid):
+        _clear_update_state(cwd)
     return False
 
 
@@ -2449,9 +2464,7 @@ def do_git_update(
                 f"[red]git fetch failed:[/red]\n"
                 f"{(fetch.stderr or fetch.stdout or '').strip()}"
             )
-            if stash_oid:
-                _restore_stash(cwd, stash_oid)
-            return False
+            return _nothing_changed(cwd, stash_oid)
 
         ahead = _commits_ahead_of_origin(cwd)
         if ahead > 0 and not accept_discard_local_commits:
@@ -2460,9 +2473,7 @@ def do_git_update(
                 f"{_UPDATE_REMOTE_REF}.[/red]\n"
                 "Re-run with [cyan]--accept-discard-local-commits[/cyan] to discard them."
             )
-            if stash_oid:
-                _restore_stash(cwd, stash_oid)
-            return False
+            return _nothing_changed(cwd, stash_oid)
 
         console.print(
             f"[cyan]Updating to {_UPDATE_REMOTE_REF} "
@@ -2479,9 +2490,7 @@ def do_git_update(
                     "signed by a trusted key.[/red]\n"
                     "Unset KAZMA_UPDATE_VERIFY_SIGNATURES to skip this check."
                 )
-                if stash_oid:
-                    _restore_stash(cwd, stash_oid)
-                return False
+                return _nothing_changed(cwd, stash_oid)
             console.print("[green]Target commit signature verified.[/green]")
         _write_update_state(cwd, phase="resetting")
         result = _run_cmd(
@@ -2839,6 +2848,8 @@ def _run_git_check_and_update(
     elif force:
         console.print()
         console.print("[yellow]Forcing update (--force)[/yellow]")
+    elif _cut_off(cwd):
+        console.print("\n" + operator_message("packages.update.unfinished"), style="yellow")
     else:
         console.print()
         console.print("[green]Already up to date.[/green]")
@@ -2976,14 +2987,18 @@ def _download_source(release: ReleaseInfo, folder: Path) -> Path | None:
     return path
 
 
-def do_release_update(release: ReleaseInfo, root: Path, command: str) -> bool:
+def do_release_update(release: ReleaseInfo, root: Path, command: str, *, finishing: bool = False) -> bool:
     """Update the release install at *root* to *release*: its verified source
     archive laid over the tree (:func:`kazma_cli.release_tree.apply_archive`),
     then the locked packages installed with Kazma held stopped, as after a git
     pull (:func:`_reinstall_via_subprocess`). An install that is refused or
     fails puts the tree back and its packages with it. Returns ``True`` on
-    success; the newest backup is kept to roll back by hand."""
+    success; the newest backup is kept to roll back by hand. *finishing* a
+    cut-off update keeps that one's backup too: it has the owner's files."""
+    import httpx
+
     from kazma_cli import release_tree
+    from kazma_core.errors import described_error
 
     if release.source_problem or not release.source_url:
         console.print(f"[red]Not updating to v{release.version}: "
@@ -2991,33 +3006,59 @@ def do_release_update(release: ReleaseInfo, root: Path, command: str) -> bool:
         console.print(f"Release: {release.page}")
         return False
     with tempfile.TemporaryDirectory(prefix="kazma-update-") as tmp:
-        archive = _download_source(release, Path(tmp))
+        try:
+            archive = _download_source(release, Path(tmp))
+        except (httpx.HTTPError, OSError) as exc:  # the download broke off, or GitHub refused it
+            said = described_error(operator_message("packages.update.download_failed"), exc, level=logging.WARNING)
+            console.print(f"{said}\n  {command}\nRelease: {release.page}", soft_wrap=True, markup=False)
+            return False
         if archive is None:
             return False
+        # The version on disk is new as soon as the files are: only this says that
+        # a cut-off update is not done. It goes once the install is whole.
+        _write_update_state(str(root), phase="replacing", target=f"v{release.version}")
         try:
             applied = release_tree.apply_archive(root, archive, release.version)
+        except release_tree.NotPutBack as exc:
+            console.print(f"[red]v{release.version}'s files are only partly in place ({exc}).[/red]\n"
+                          + operator_message("packages.update.unfinished"))
+            return False
         except release_tree.ArchiveRefused as exc:
             console.print(f"[red]Not updating to v{release.version}: its source archive is refused ({exc}).[/red]")
+            console.print(f"Release: {release.page}")
+            if not finishing:
+                _clear_update_state(str(root))
             return False
         except OSError as exc:
             console.print(f"[red]Could not lay down v{release.version}'s files ({exc}); "
                           "nothing was changed.[/red]")
+            if not finishing:
+                _clear_update_state(str(root))
             return False
+    _write_update_state(str(root), phase="reinstalling")
     console.print(f"[cyan]v{release.version}'s files are in place ({len(applied.replaced)} replaced, "
                   f"{len(applied.added)} added, {len(applied.removed)} removed).[/cyan]")
     outcome = _install_held(command, lambda: _reinstall_via_subprocess(str(root)))
     if outcome in ("done", "not_back"):
-        release_tree.prune_backups(root, keep=applied.backup)
+        _clear_update_state(str(root))
+        if not finishing:
+            release_tree.prune_backups(root, keep=applied.backup)
         return outcome == "done"
     console.print("[yellow]Putting back the previous release's files...[/yellow]")
+    _write_update_state(str(root), phase="replacing")
     release_tree.rollback(applied)
+    whole = not finishing  # else what is back is what the cut-off update left
     if outcome == "failed":
         # The new packages may be half installed: the old tree's, again.
         again = _install_held(command, lambda: _reinstall_via_subprocess(str(root)))
-        if again != "done":
+        if again not in ("done", "not_back"):
+            whole = False
             console.print(f"[red]v{applied.old_version}'s packages are not back either. Run "
                           f"{_update_command('--reinstall', '-y')} to repair them.[/red]", soft_wrap=True)
-    console.print(f"[red]Kazma stays at v{applied.old_version or 'its previous release'}.[/red]")
+    if whole:
+        _clear_update_state(str(root))
+    console.print(operator_message("packages.update.unfinished") if finishing
+                  else f"[red]Kazma stays at v{applied.old_version or 'its previous release'}.[/red]")
     return False
 
 
@@ -3044,9 +3085,12 @@ def _run_release_check_and_update(
     console.print(f"  Latest:       [cyan]v{latest}[/cyan] (GitHub release)")
     console.print()
     _print_version_table("release", current_version, latest_version=latest)
+    unfinished = _cut_off(str(root))
     if is_newer(current_version, latest):
         console.print()
         console.print(f"[green]Update available![/green] v{current_version} -> v{latest}")
+    elif unfinished:
+        console.print("\n" + operator_message("packages.update.unfinished"), style="yellow")
     elif force:
         console.print()
         console.print("[yellow]Forcing update (--force)[/yellow]")
@@ -3063,7 +3107,7 @@ def _run_release_check_and_update(
     if not skip_confirm and not _confirm(f"Update kazma from v{current_version} to v{latest}?{note} [y/N] "):
         console.print("Update cancelled.")
         return
-    if not do_release_update(release, root, command):
+    if not do_release_update(release, root, command, finishing=unfinished):
         sys.exit(1)
     console.print()
     console.print(f"[green]Update complete![/green] Now at v{latest}")
@@ -3164,6 +3208,8 @@ def run(args: list[str]) -> None:
             return
         # In-process is fine: no git pull happened, module matches disk
         outcome = _install_held(command, lambda: _reinstall_local(cwd))
+        if outcome in ("done", "not_back") and _read_update_state(cwd).get("phase") == "reinstalling":
+            _write_update_state(cwd, phase="postflight")  # a cut-off update lacked only the packages
         if outcome == "done":
             console.print("[green]Reinstall complete.[/green]")
             return
