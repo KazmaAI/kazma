@@ -492,12 +492,10 @@ def _boot_env(*, workspace: str = "", model: str = "") -> None:
     except Exception:
         logger.debug("[ask] configure_workspace skipped", exc_info=True)
     if model:
-        try:
-            from kazma_core.model_registry import get_model_registry
+        # This run's only: it changed the model of every chat on the install.
+        from kazma_core.runtime.turn_model import pin_turn_model
 
-            get_model_registry().set_active_model(model)
-        except Exception:
-            logger.warning("[ask] set_active_model(%s) failed", model, exc_info=True)
+        pin_turn_model(model)
 
 
 def _emit(on_event: Callable[[dict[str, Any]], Any] | None, event: dict[str, Any]) -> None:
@@ -540,6 +538,10 @@ class _EmittingExecutor:
             "text": str(result.get("content") or "")[:2000],
         })
         return result
+
+
+class _TurnFailed(RuntimeError):
+    """The turn ended in a failure; the text is what the person is told."""
 
 
 def _token_text(ev: Any) -> str:
@@ -616,6 +618,10 @@ async def _run_ask_in_scope(
             on_event=on_event,
             hitl_decide=hitl_decide,
         )
+    except _TurnFailed as exc:
+        _emit(on_event, {"event": "error", "text": str(exc)})
+        return AskResult(ok=False, text=str(exc), thread_id=thread_id, error=str(exc),
+                         plan=opts.plan, yolo=opts.yolo)
     except Exception as exc:
         logger.error("[ask] invoke failed: %s", exc, exc_info=True)
         try:
@@ -662,8 +668,15 @@ async def _invoke_supervisor(
 
     agent = KazmaAgent(await asyncio.to_thread(load_config))  # kazma.yaml and settings (audit 2026-10-26 AUD-111)
     executor: Any = agent.tools
+    live: list[str] = []  # the answer's text sent as it was written, since the last tool
+
+    def _tell(ev: dict[str, Any]) -> None:
+        if ev["event"] == "tool_start":
+            live.clear()
+        _emit(on_event, ev)
+
     if on_event is not None:
-        executor = _EmittingExecutor(agent.tools, on_event)
+        executor = _EmittingExecutor(agent.tools, _tell)
 
     hitl = None
     checkpointer: Any = None
@@ -722,6 +735,7 @@ async def _invoke_supervisor(
                     return
                 piece = _token_text(item)
                 if piece:
+                    live.append(piece)
                     _emit(on_event, {"event": "token", "text": piece})
 
         drain_task = asyncio.create_task(_drain())
@@ -753,6 +767,7 @@ async def _invoke_supervisor(
     token = set_current_thread_id(thread_id)
     payload: Any = state
     last_text = ""
+    failure = ""
     try:
         hitl_rounds = 0
         while True:
@@ -776,6 +791,7 @@ async def _invoke_supervisor(
                     last_text = _turn.text
                 hitl_payload = _turn.interrupt_payload
                 result = _turn.state
+                failure = (_turn.text or _turn.error or "") if _turn.turn_failed or _turn.error else ""
             else:
                 result = {}
                 hitl_payload = None
@@ -840,6 +856,12 @@ async def _invoke_supervisor(
                 pass
             await wait_then_cancel(drain_task, what="ask token drain", wait=2.0)
             unregister_delta_queue(thread_id)
+    if failure:
+        raise _TurnFailed(failure)
+    # A retry's answer, or a spare model's, is not streamed: the editor and
+    # the terminal were told the turn had ended, and were shown nothing.
+    if drain_task is not None and last_text and not "".join(live).strip():
+        _emit(on_event, {"event": "token", "text": last_text})
     return last_text
 
 
@@ -1005,6 +1027,7 @@ class _JsonRpcStdio:
             line = await asyncio.to_thread(self._stdin.readline)
             if line == "":
                 self._eof = True
+                self.fail_pending()  # nobody is left to answer an approval
                 await self._inbox.put({"_eof": True})
                 return
             line = line.strip()
@@ -1049,6 +1072,8 @@ class _JsonRpcStdio:
         return msg
 
     async def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if self._eof:
+            return {"outcome": {"outcome": "cancelled"}}
         rid = self._next_id
         self._next_id += 1
         loop = asyncio.get_running_loop()

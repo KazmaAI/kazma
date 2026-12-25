@@ -144,6 +144,7 @@ Runs the LangGraph supervisor **in-process** (`kazma_core.cli.ask`). Does
 
 On a TTY, danger tools prompt `y/N` (or `a` = allow for this session).
 Piped stdin / `kazma ask -` fail closed unless `--yolo`.
+The exit code is 1 when the turn failed, for example a refused API key.
 
 ```bash
 kazma ask "What files define the supervisor graph?"
