@@ -119,6 +119,27 @@ def process_tree_sample() -> dict[str, float | int]:
     return {"rss_mib": round(rss / 2**20, 1), "handles": handles, "processes": len(procs)}
 
 
+def memory_detail() -> dict[str, float]:
+    """What this process's memory is made of, in MiB (``threads`` is a count):
+    the kernel's own lines of ``/proc/self/status`` and ``smaps_rollup``. Empty
+    elsewhere. A soak that passed its ceiling says these, or nobody can tell
+    a real growth from a wrong reading (CI, 2026-12-25)."""
+    wanted = {"VmHWM": "peak", "VmRSS": "now", "RssAnon": "anon", "RssFile": "file", "VmPeak": "virtual_peak",
+              "Threads": "threads", "Rss": "counted", "AnonHugePages": "huge"}
+    out: dict[str, float] = {}
+    for name in ("status", "smaps_rollup"):
+        try:
+            with open(f"/proc/self/{name}", encoding="ascii", errors="replace") as fh:
+                for line in fh:
+                    key, _, value = line.partition(":")
+                    if key in wanted:
+                        number = int(value.split()[0])
+                        out[wanted[key]] = number if key == "Threads" else round(number / 1024, 1)
+        except (OSError, ValueError, IndexError):
+            continue
+    return out
+
+
 def peak_rss_bytes() -> int | None:
     """This process's own peak resident memory, in bytes; None when unknown.
 
