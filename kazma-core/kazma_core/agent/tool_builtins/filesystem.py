@@ -497,7 +497,7 @@ def register_filesystem_tools(registry: Any) -> None:
                     pass
                 return f"Appended {len(content)} chars to: {path}"
             except Exception as exc:
-                return f"Error appending to {path}: {exc}"
+                return f"Error: could not append to {path}: {exc}"
 
         return await asyncio.to_thread(_run)
     @registry.register(
@@ -540,7 +540,10 @@ def register_filesystem_tools(registry: Any) -> None:
                     pass
                 return f"Deleted: {path}"
             except Exception as exc:
-                return f"Error deleting {path}: {exc}"
+                failure = f"Error: could not delete {path}: {exc}"
+                if p.is_file():  # one file, and it is still there: nothing was done
+                    raise RefusedBeforeEffect(failure) from exc
+                return failure
 
         return await asyncio.to_thread(_run)
     @registry.register(
@@ -809,7 +812,7 @@ def register_filesystem_tools(registry: Any) -> None:
                 # disk limit -- share_file's ValueError): nothing was shared.
                 raise RefusedBeforeEffect(f"Error sharing file: {exc}") from exc
             except OSError as exc:
-                return f"Error sharing file: {exc}"
+                return f"Error: could not share the file: {exc}"
             return (
                 f"File shared in this chat: {shared.name} ({max(1, shared.size // 1024)} KB). "
                 "The user sees it only where your answer shows it: include this "
@@ -861,4 +864,4 @@ def register_filesystem_tools(registry: Any) -> None:
             return f"File sent: {p.name} ({size // 1024} KB) → {result}"
         except Exception as exc:
             logger.warning("[ToolRegistry] send_file failed: %s", exc)
-            return f"Error sending file: {exc}"
+            return f"Error: could not send the file: {exc}"
