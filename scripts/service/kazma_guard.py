@@ -903,11 +903,13 @@ def read_pause() -> dict | None:
         if not path.exists():
             return None
         data = json.loads(_read_shared_text(path) or "{}")
+        until, since = float(data.get("until") or 0.0), float(data.get("since") or 0.0)
+        for at in (until, since):
+            datetime.fromtimestamp(at, UTC)  # NaN, Infinity or 1e300: no date to hold until or to show
     except Exception:
         # An unreadable pause file still means "paused" -- fail safe toward
         # the operator's intent rather than restarting under them.
         return {"reason": "unreadable pause file", "until": 0.0, "since": 0.0}
-    until = float(data.get("until") or 0.0)
     if until and time.time() >= until:
         try:
             path.unlink()
@@ -2927,10 +2929,16 @@ class DocumentBroker:
     def request_path(self) -> Path:
         return _broker_file("document_broker.request.json")
 
+    @staticmethod
+    def _recorded() -> dict:
+        """The last guard's broker record. Anything else there ended every new guard as it started."""
+        rec = _read_state().get("document_broker")
+        return rec if isinstance(rec, dict) else {}
+
     def _ensure_port(self) -> None:
         if self.port is None:
-            recorded = (_read_state().get("document_broker") or {}).get("port")
-            recorded = recorded if isinstance(recorded, int) else None
+            recorded = self._recorded().get("port")
+            recorded = recorded if type(recorded) is int and 0 < recorded < 65536 else None
             self.port = _choose_broker_port(recorded)
             if recorded and recorded != self.port:
                 # Kazma's last request may still name the old address.
@@ -2994,10 +3002,10 @@ class DocumentBroker:
 
     def reap_orphan(self) -> None:
         """A broker left by a guard that was killed without cleanup."""
-        rec = _read_state().get("document_broker") or {}
+        rec = self._recorded()
         try:
             pid = int(rec.get("pid") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return
         if not pid or pid == os.getpid() or not _pid_alive(pid):
             return
@@ -3124,7 +3132,8 @@ class DocumentBroker:
             self._write()
 
     def _tick(self) -> None:
-        if self.mode == "off":
+        # Each start asks Docker, which wakes the engine Windows is stopping.
+        if self.mode == "off" or windows_shutting_down():
             return
         if self._request_signature() != self._request_seen:
             self._refresh("request")
@@ -4105,12 +4114,13 @@ class Dependencies:
         self.state, self.detail = "ok", "the Docker engine answers"
 
     def _engine_is_down(self, now: float) -> None:
-        if self.engine_up is not False:
+        # No start time: its disk was being moved (_tick), and the outage counts from here.
+        if self.engine_up is not False or self._down_since is None:
             self.engine_up, self._up_since = False, None
             self._down_since, self._seen_down = now, True
             self.log("warn", "deps.engine_down", wanted=self.containers,
                      grace_s=int(DEPS_ENGINE_GRACE_S))
-        down_for = now - (self._down_since or now)
+        down_for = now - self._down_since
         self._maybe_launch(now, down_for)
         page_after = DEPS_STUCK_PAGE_AFTER_S if self.state in DEPS_STUCK_STATES else DEPS_PAGE_AFTER_S
         if down_for >= page_after and not self._paged:
@@ -4519,7 +4529,8 @@ class DatabaseServiceWatch:
 
     def _tick(self) -> None:
         now = time.monotonic()
-        if now < self._next_check:
+        # Windows shutting down refuses every start: the outage's one try is kept for after it.
+        if now < self._next_check or windows_shutting_down():
             return
         self._next_check = now + DBSVC_CHECK_EVERY_S
         rec = self._record()
@@ -7412,7 +7423,7 @@ def _stop_recorded_child(log: GuardLog, *, spawned_before: float | None = None) 
     state = _read_state()
     try:
         pid = int(state.get("child_pid") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         pid = 0
     spawned = state.get("child_spawned")
     if (
@@ -7797,7 +7808,7 @@ def _guard_alive() -> bool:
         return (time.time() - float(beat)) < GUARD_STALE_S
     try:
         gpid = int(state.get("guard_pid") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
     if not gpid or gpid == os.getpid() or not _pid_alive(gpid):
         return False
@@ -7839,6 +7850,16 @@ def _cmd_install() -> int:
     return int(subprocess.call(cmd))
 
 
+def _pause_ttl(text: str) -> float:
+    """``--ttl``: refused, before anything stops, when its end is no date (nan, inf, 1e300)."""
+    try:
+        ttl = float(text)
+        datetime.fromtimestamp(time.time() + ttl, UTC)
+    except (ValueError, OverflowError, OSError):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of seconds; 0 = never") from None
+    return ttl
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="Health-gated supervisor for Kazma.",
@@ -7877,7 +7898,7 @@ def main() -> int:
     ap.add_argument("--page", metavar="TITLE",
                     help="send the owner one page the way the guard does (deploy and maintenance checks)")
     ap.add_argument("--detail", default="", help="with --page: the page's detail")
-    ap.add_argument("--ttl", type=float, default=DEFAULT_PAUSE_TTL_S,
+    ap.add_argument("--ttl", type=_pause_ttl, default=DEFAULT_PAUSE_TTL_S,
                     help="seconds before the pause auto-expires; 0 = never "
                          f"(default {DEFAULT_PAUSE_TTL_S:.0f})")
     args = ap.parse_args()
