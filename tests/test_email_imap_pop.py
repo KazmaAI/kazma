@@ -204,7 +204,7 @@ async def test_pop_backend_list_send_delete() -> None:
         assert "Hello POP" in msgs[0].subject
         full = await b.get_message("1")
         assert "Body" in full.body or full.subject
-        await b.delete("1")
+        await b.delete("1", permanent=True)
 
     # SMTP send
     # The backend sends through the checked SMTP client (2026-12).
