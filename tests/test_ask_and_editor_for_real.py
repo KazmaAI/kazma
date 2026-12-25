@@ -238,16 +238,17 @@ def test_the_editor_writes_only_after_a_yes(world, option, written) -> None:
     assert editor.sent[-1]["result"] == {"stopReason": "end_turn"}
 
 
-@pytest.mark.parametrize("answer", [
-    lambda editor, asked: editor._put(method="session/cancel", params={"sessionId": editor.session}),
-    lambda editor, asked: editor.lines.put(""),
-    lambda editor, asked: editor._put(id=asked["id"], error={"code": -32601, "message": "no such method"}),
+@pytest.mark.parametrize(("answer", "ended"), [
+    (lambda editor, asked: editor._put(method="session/cancel", params={"sessionId": editor.session}), "cancelled"),
+    (lambda editor, asked: editor.lines.put(""), "end_turn"),
+    (lambda editor, asked: editor._put(id=asked["id"], error={"code": -32601, "message": "no such method"}),
+     "end_turn"),
 ], ids=["cancelled", "closed", "cannot-ask"])
-def test_an_editor_that_gives_no_answer_gets_no_file(world, answer) -> None:
+def test_an_editor_that_gives_no_answer_gets_no_file(world, answer, ended) -> None:
     editor = _edit(world, answer)
     assert len(_asked(editor)) == 1
     assert not world.file.exists(), "it wrote the file, and nobody had said yes"
-    assert editor.sent[-1]["id"] == 1002, "the prompt was never ended"
+    assert editor.sent[-1].get("result") == {"stopReason": ended}, "the prompt did not end, or went on when cancelled"
 
 
 def test_the_editor_is_sent_the_answer_of_a_second_try(world) -> None:
