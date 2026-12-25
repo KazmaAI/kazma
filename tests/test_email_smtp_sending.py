@@ -62,7 +62,9 @@ async def test_an_arabic_mail_leaves_whole_to_the_people_named(smtp) -> None:
                          ids=["login", "person", "mail", "later", "a bad goodbye too", "gone at hello", "gone at login"])
 async def test_a_mail_the_server_did_not_take_is_not_called_sent(smtp, answers) -> None:
     smtp.answers.update(answers)
-    refused_and_correctable(await send_from_chat({**MAIL, "provider": smtp.provider}))
+    result = await send_from_chat({**MAIL, "provider": smtp.provider})
+    refused_and_correctable(result)
+    assert next(iter(answers.values()))[:3] in result["content"], "why the server refused it is lost"
     assert not smtp.taken
 
 
