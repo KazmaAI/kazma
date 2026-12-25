@@ -6346,6 +6346,20 @@ class Guard:
                      health=self.health_url, detail=detail)
         return ok
 
+    @staticmethod
+    def _guard_is_gone(state: dict) -> bool:
+        """*state* names no other guard, or one whose process ended or whose
+        pid is a program's that was born after the guard's last beat."""
+        pid, beat = state.get("guard_pid"), state.get("heartbeat")
+        if not isinstance(pid, int) or pid == os.getpid() or not isinstance(beat, float):
+            return True
+        if (_process_started_at(pid) or 0.0) > beat + 2.0:
+            return True
+        if _pid_alive(pid) or _pid_alive(pid):  # asked twice: tasklist times out on a busy PC
+            return False
+        # Another guard may have taken over while tasklist answered.
+        return (_read_state() or state).get("guard_pid") == pid
+
     def _another_guard_runs(self) -> bool:
         """Another guard supervises this install: its process lives and its heartbeat moves.
 
@@ -6353,24 +6367,17 @@ class Guard:
         first one's healthy child for an orphan. The first may write no beat
         for 80 s (it waits for Kazma to stop), so it is looked for as long as a
         living guard may be silent, and longer (REFUSE_AFTER_S). One that is
-        gone is replaced at once, also while this looks: its process ended, or
-        its pid is a program's that was born after its last beat. A beat that
-        is too old gets STALE_LOOK_S to move. Looks are counted, not time: the
-        clock runs on while a PC sleeps, and no guard beats then.
+        gone is replaced at once, also while this looks. A beat that is too
+        old gets STALE_LOOK_S to move. Looks are counted, not time: the clock
+        runs on while a PC sleeps, and no guard beats then.
         """
         state = _read_state()
         first, moves, looks, old = state.get("heartbeat"), False, 0, 0
         while not self._stop:
             state = _read_state() or state  # {}: the file is being replaced, which says nothing
-            pid, beat = state.get("guard_pid"), state.get("heartbeat")
-            if not isinstance(pid, int) or pid == os.getpid() or not isinstance(beat, float):
+            if self._guard_is_gone(state):
                 return False
-            if (_process_started_at(pid) or 0.0) > beat + 2.0:
-                return False
-            if not (_pid_alive(pid) or _pid_alive(pid)):  # asked twice: tasklist times out on a busy PC
-                if (_read_state() or state).get("guard_pid") == pid:
-                    return False
-                continue  # a third guard took over while tasklist answered
+            pid, beat = state["guard_pid"], state["heartbeat"]
             # Written this way, a beat of NaN is too old as well.
             old = 0 if time.time() - beat < GUARD_STALE_S else old + 1
             if old * LOOK_EVERY_S > STALE_LOOK_S:
