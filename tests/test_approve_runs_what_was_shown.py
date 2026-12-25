@@ -139,8 +139,7 @@ def _ran(calls: list[str]) -> list[str]:
 
 
 async def test_an_approve_runs_the_calls_the_page_showed(kazma):
-    """Three requests, none answered: only the last one's card can be approved,
-    and it runs its own calls. The older cards run nothing."""
+    """Three requests, none answered: only the last one's card can be approved."""
     async with kazma(OLD, NEW, LAST) as app:
         shown = [await app.asks(text, calls) for text, calls in
                  (("clean up", OLD), ("نظف هذا أيضا", NEW), ("and these", LAST))]
@@ -153,8 +152,7 @@ async def test_an_approve_runs_the_calls_the_page_showed(kazma):
 
 
 async def test_the_same_calls_asked_twice_are_two_questions(kazma):
-    """Asked again on purpose, the calls wait on a card of their own: the first
-    one's Approve runs nothing, and the second one's runs them once."""
+    """Asked again on purpose, the calls wait on a card of their own, and run once."""
     async with kazma(NEW, NEW) as app:
         first = await app.asks("احذف الملفين", NEW)
         app.streams.append(asyncio.create_task(app.http.post(
@@ -171,8 +169,7 @@ async def test_the_same_calls_asked_twice_are_two_questions(kazma):
 
 
 async def test_a_restart_finds_the_waiting_card_again(kazma):
-    """The same pause read again after a restart is the same card, and its
-    Approve runs its calls."""
+    """The same pause read again after a restart is the same card."""
     async with kazma(NEW) as before:
         shown = await before.asks("احذف الملفين", NEW)
         async with kazma([], graph=before.graph) as app:
@@ -185,9 +182,8 @@ async def test_a_restart_finds_the_waiting_card_again(kazma):
 
 @pytest.mark.parametrize("kept", ["the older question's card", "its own card"])
 async def test_a_card_an_older_kazma_kept_is_asked_again(kazma, kept):
-    """An older Kazma knew both questions by their tools' names, so it kept one
-    card, the first. It is matched with nothing: its Approve runs nothing, and
-    the page then shows the calls that wait."""
+    """An older Kazma knew both questions by their tools' names and kept one
+    card. It is matched with nothing, and the page then shows the calls that wait."""
     async with kazma(OLD, NEW) as app:
         first = await app.asks("clean up", OLD)
         second = await app.asks("نظف هذا أيضا", NEW)
@@ -203,8 +199,7 @@ async def test_a_card_an_older_kazma_kept_is_asked_again(kazma, kept):
 
 @pytest.mark.parametrize("by", ["the chat app alone", "the page first", "the chat app first"])
 async def test_the_page_and_a_chat_app_answer_at_the_same_moment(kazma, by):
-    """Answers to the waiting card and to an older one, at once: the waiting
-    card's calls run, once, and the record names that card."""
+    """Answers to the waiting card and to an older one, at once."""
     async with kazma(OLD, NEW) as app:
         first, second = await app.asks("clean up", OLD), await app.asks("نظف هذا أيضا", NEW)
         answers = [app.press(first), app.press(second)]
@@ -216,8 +211,7 @@ async def test_the_page_and_a_chat_app_answer_at_the_same_moment(kazma, by):
 
 
 async def test_an_older_cards_press_leaves_the_answer_being_carried_out(kazma):
-    """The waiting card was just approved and its calls are about to run: a
-    press on an older card is refused and does not end that answer."""
+    """The waiting card was just approved, and its calls are about to run."""
     async with kazma(OLD, NEW) as app:
         first, second = await app.asks("clean up", OLD), await app.asks("نظف هذا أيضا", NEW)
         hitl_gates.claim_gate(second, "approve", "telegram:user")
@@ -225,11 +219,18 @@ async def test_an_older_cards_press_leaves_the_answer_being_carried_out(kazma):
         assert hitl_gates.gate_for(second).state == "claimed", "the answer was ended before it was carried out"
 
 
+async def test_a_workers_request_stays_open_when_its_chat_waits_at_another_card(kazma):
+    """A swarm worker's request with this chat's id waits in the worker: its card stays."""
+    async with kazma(NEW) as app:
+        shown = await app.asks("احذف الملفين", NEW)
+        hitl_gates.register_gate(hitl_gates.GateRow(gate_id="w1", thread_id=app.thread, tool="shell_exec", mechanism="swarm_bus"))
+        assert await app.approve("w1") == 409 and app.ran == []
+        assert [hitl_gates.gate_for(gate).state for gate in ("w1", shown)] == ["pending", "pending"]
+
+
 @pytest.mark.parametrize("ends", ["approve", "deny"])
 async def test_the_record_names_the_card_that_was_decided(kazma, ends):
-    """The chat's page may hold an older card alone (the newer question came
-    from a chat app): an Approve, and the denial when nobody answers in time,
-    are recorded on the card they decided."""
+    """An Approve, and the denial when nobody answers in time, while the chat's page holds an older card alone."""
     from kazma_ui.hitl_timeout import _auto_deny
     from kazma_ui.session_manager import get_session_manager
     async with kazma(OLD, NEW) as app:

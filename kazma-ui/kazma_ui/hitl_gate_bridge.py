@@ -147,12 +147,11 @@ async def gate_names_interrupt(
 async def show_the_waiting_card(
     thread_id: str, refused_id: str, live_iid: str, live_payload: dict[str, Any],
 ) -> None:
-    """After an answer to a card the chat does not wait on: that card is closed
-    (its question is gone), and the one that waits is on record with its own
-    calls for every page to show. One somebody just answered stays as it is,
-    so nothing is settled here."""
+    """After an answer to a card the chat does not wait on: it is closed (its question is gone; a worker's
+    waits elsewhere), and the one that waits is on record with its own calls for every page to show.
+    One somebody just answered stays as it is, so nothing is settled here."""
     refused = await _gate_row(refused_id)
-    if refused is not None and refused.gate_id != live_iid:
+    if refused is not None and refused.gate_id != live_iid and refused.mechanism == "graph":
         from kazma_core.safety.hitl_gates import supersede_gate
 
         try:
