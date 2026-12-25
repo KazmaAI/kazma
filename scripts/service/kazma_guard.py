@@ -98,6 +98,7 @@ from collections import deque
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO
 
 # -- configuration ----------------------------------------------------
 
@@ -259,13 +260,9 @@ HEARTBEAT_EVERY_S = 10.0
 # No heartbeat for this long = no guard. Longer than the longest stretch the
 # guard spends without beating (a stop: graceful wait + kill wait).
 GUARD_STALE_S = max(120.0, GRACEFUL_STOP_S + TERMINATE_GRACE_S + 3 * HEARTBEAT_EVERY_S)
-# How long a second guard looks before it ends with code 2: longer than a
-# living guard may be silent.
+# How long a second guard waits for the first one's lock before it ends with
+# code 2: longer than a guard that was told to stop needs to stop Kazma.
 REFUSE_AFTER_S = GUARD_STALE_S + 30.0
-# A heartbeat that is already too old: the PC may have slept, and a guard that
-# lives writes the next one within a round of its checks.
-STALE_LOOK_S = 60.0
-LOOK_EVERY_S = 2.0
 # --reload hands the stop to the running guard; this is how long it waits
 # for the guard to take the request before doing the stop itself.
 GUARD_ACK_S = 20.0
@@ -362,6 +359,28 @@ def _guard_file(name: str) -> Path:
         except OSError:
             pass
     return dest
+
+
+def _take_guard_lock() -> BinaryIO | None:
+    """This process is the install's one guard while the file returned stays
+    open; None: another one is. ``OSError``: no such file, or no locks here.
+
+    The system's own lock, as in ``kazma_core.runtime_writer`` (the guard must
+    not import that): freed however the process ends, inherited by no program
+    it starts. Never delete the file: a new one would be a second lock."""
+    stream = _state_path().with_suffix(".lock").open("a+b")
+    try:
+        stream.seek(1 << 30)  # behind the end: Windows lets no backup read a locked byte
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (PermissionError, BlockingIOError):  # what a lock that is taken gives
+        stream.close()
+        return None
+    return stream
 
 
 def _state_path() -> Path:
@@ -1099,6 +1118,7 @@ class Notifier:
         self.on_delivered: Callable[[str], None] | None = None
         # Why the last post failed (``_post``), for its outcome.
         self._post_error = ""
+        self.lost = False  # it is certain that nobody got the last page
 
     def _resolve(self) -> None:
         """Fill in missing credentials from the app's settings. Lazily, retried.
@@ -1274,6 +1294,7 @@ class Notifier:
         Alerts lists the guard's pages from it."""
         lines = text.split("\n")
         head = (lines[1] if delayed and len(lines) > 1 else lines[0])[:160]
+        self.lost = False
         try:
             url = f"https://api.telegram.org/bot{self.token}/sendMessage"
             body = urllib.parse.urlencode(
@@ -1291,6 +1312,9 @@ class Notifier:
             # An alert that fails must not take the supervisor down with it.
             self._log("warn", "notify.failed", error=str(exc)[:200], head=head)
             self._post_error = f"{type(exc).__name__}: {exc}"
+            # Telegram was not reached, or refused it. Any other failure (its
+            # answer came late) may follow a page it took: never sent again.
+            self.lost = isinstance(exc, urllib.error.URLError) and getattr(exc, "code", 0) < 500
             return False
 
 
@@ -4439,6 +4463,7 @@ class DatabaseServiceWatch:
         self._down_since: float | None = None
         self._started_this_outage = False
         self._paged = False
+        self._lost_at = float("-inf")
         self._refusal_said = False
         self.start_refused = False
         self.state = "none"
@@ -4538,20 +4563,21 @@ class DatabaseServiceWatch:
             self._started_this_outage = True
             started = self._start(os_name, service)
             self.log("warn" if started else "error", "dbsvc.start_tried", service=service, accepted=started)
-        if down_for >= DBSVC_PAGE_AFTER_S and not self._paged:
+        if down_for >= DBSVC_PAGE_AFTER_S and not self._paged and now - self._lost_at >= DBSVC_PAGE_AFTER_S:
             what = ("the guard is not allowed to start it: start it yourself, and "
                     "run scripts/service/install_service.py --install from an admin "
                     "PowerShell once, so the guard may next time" if self.start_refused
                     else "the guard asked the OS to start it" if self._started_this_outage
                     else "the OS's own restart rule is the one that starts it")
             # False while Kazma's own page has this outage (one page per
-            # problem), or when Telegram did not take the page: asked again
-            # next check, and no recovery for it.
+            # problem): asked again next check, and no recovery for it.
             self._paged = self.guard._page(
                 "critical", "Kazma's database service is down",
                 f"The {service} service has not answered for {int(down_for // 60)} minutes; "
                 f"{what}. Chats, settings and memory wait until it is back.",
                 kind="dbsvc.down", fingerprint="dbsvc:down", force=True)
+            if self.guard._page_lost:
+                self._lost_at = now  # asked again after DBSVC_PAGE_AFTER_S
         self._set("down")
 
     def _set(self, state: str) -> None:
@@ -5570,6 +5596,8 @@ class Guard:
     dbsvc = None
     started_at = 0.0
     _started_mono = 0.0
+    _lock: BinaryIO | None = None  # held open while this guard lives
+    _page_lost = False
     # The last readiness answer (state, check names, database), for the
     # outside watch: see _note_probe.
     _probe_note: dict | None = None
@@ -5711,9 +5739,9 @@ class Guard:
             self.log("warn", "health.waiting_for", waits_for=",".join(waits), detail=detail,
                      restart="never: a restart cannot bring it back")
             w = {"waits": waits, "since": w["since"] if w else now,
-                 "paged": w["paged"] if w else ""}
+                 "paged": w["paged"] if w else "", "lost": w["lost"] if w else 0.0}
             self._waiting = w
-        if w["paged"] or now - max(w["since"], w.get("lost", 0.0)) < WAIT_PAGE_S:
+        if w["paged"] or now - max(w["since"], w["lost"]) < WAIT_PAGE_S:
             return
         if self._deps_speaks_for(waits):
             w["paged"] = "deps"
@@ -5725,8 +5753,8 @@ class Guard:
             f"{detail}. Kazma keeps serving what does not need {what}; what needs it waits. "
             f"Not restarting: a restart cannot bring {what} back.",
             kind="health.dependency_down", fingerprint="waiting-for")
-        if getattr(self, "_page_lost", False):
-            w["lost"] = now  # nobody was told: asked again after WAIT_PAGE_S
+        if self._page_lost:
+            w["lost"] = now  # nobody got it: asked again after WAIT_PAGE_S
             return
         w["paged"] = "guard" if sent else "not_sent"
 
@@ -5765,11 +5793,8 @@ class Guard:
         (``_page_held_by``) is recorded, not sent (``guard.page_held``, once
         a kind until it pages), and False is returned, so the caller sends
         no recovery for it. A page sent that opens an incident is a receipt
-        until its recovery (``PageReceipts``).
-
-        True: Telegram took the page, or the notifier holds it until the
-        credentials resolve. False too when Telegram did not take it
-        (``_page_lost``): nobody was told, so the caller may ask again."""
+        until its recovery (``PageReceipts``). False too when it is certain
+        that nobody got the page (``_page_lost``): the caller may ask again."""
         self._page_lost = False
         known = guard_alert_kinds()
         if known and kind not in known and kind not in _UNKNOWN_KINDS_SAID:
@@ -5793,11 +5818,11 @@ class Guard:
             self._last_page_fp = fp
             self._last_page_at = time.monotonic()
         text = format_operator_card("Guard", severity, title, detail)
-        taken = self.notify.send(text)
+        delivered = self.notify.send(text) is True
         receipts = getattr(self, "receipts", None)
         if receipts is not None:
-            receipts.paged(kind, taken is True, text)
-        self._page_lost = taken is False and not getattr(self.notify, "_held", None)
+            receipts.paged(kind, delivered, text)
+        self._page_lost = getattr(self.notify, "lost", False)
         if self._page_lost:
             self._last_page_fp = ""  # the cooldown is for a page somebody got
         return not self._page_lost
@@ -5867,7 +5892,7 @@ class Guard:
             last = "\n".join(tail.splitlines()[-8:])[-600:]
             detail += f"\nIts last words (server.stderr.log):\n{last}"
         sent = self._page("warn", title, detail, kind="guard.restarting", fingerprint=reason)
-        if not getattr(self, "_page_lost", False):
+        if not self._page_lost:
             paged[reason] = (now, 0)
         elif last_page is not None:
             paged[reason] = (last_page[0], last_page[1] + 1)
@@ -6346,53 +6371,70 @@ class Guard:
                      health=self.health_url, detail=detail)
         return ok
 
-    @staticmethod
-    def _guard_is_gone(state: dict) -> bool:
-        """*state* names no other guard, or one whose process ended or whose
-        pid is a program's that was born after the guard's last beat."""
-        pid, beat = state.get("guard_pid"), state.get("heartbeat")
-        if not isinstance(pid, int) or pid == os.getpid() or not isinstance(beat, float):
-            return True
-        if (_process_started_at(pid) or 0.0) > beat + 2.0:
-            return True
-        if _pid_alive(pid) or _pid_alive(pid):  # asked twice: tasklist times out on a busy PC
-            return False
-        # Another guard may have taken over while tasklist answered.
-        return (_read_state() or state).get("guard_pid") == pid
-
-    def _another_guard_runs(self) -> bool:
-        """Another guard supervises this install: its process lives and its heartbeat moves.
+    def _only_guard(self) -> bool:
+        """Become the install's one guard (``_take_guard_lock``).
 
         Two guards stop each other's Kazma without end: a second one took the
-        first one's healthy child for an orphan. The first may write no beat
-        for 80 s (it waits for Kazma to stop), so it is looked for as long as a
-        living guard may be silent, and longer (REFUSE_AFTER_S). One that is
-        gone is replaced at once, also while this looks. A beat that is too
-        old gets STALE_LOOK_S to move. Looks are counted, not time: the clock
-        runs on while a PC sleeps, and no guard beats then.
+        first one's healthy child for an orphan. While another one lives this
+        waits, takes over if that one ends, and then gives up. One that hangs
+        keeps the lock: the owner is told, and decides."""
+        beat = _read_state().get("heartbeat")
+        for look in range(int(REFUSE_AFTER_S) // 2 + 1):
+            if look:
+                time.sleep(2.0)
+            if self._stop:
+                return False
+            try:
+                self._lock = _take_guard_lock()
+            except OSError as exc:
+                self.log("warn", "guard.no_lock", error=f"{type(exc).__name__}: {exc}"[:200],
+                         note="another guard is noticed by its heartbeat alone")
+                return not self._another_guard_runs()
+            if self._lock is not None:
+                return not self._another_guard_runs()
+            if not look:
+                self.log("warn", "guard.waits_for_another", pid=_read_state().get("guard_pid"),
+                         note=f"ends in {int(REFUSE_AFTER_S)} s, or takes over when that one ends")
+        state = _read_state()
+        if state.get("heartbeat") == beat:
+            self._refuse(f"Another guard (process {state.get('guard_pid')}) runs, but gave no sign of life for "
+                         f"{int(REFUSE_AFTER_S)} s. While it hangs, nobody watches Kazma, and a guard never ends "
+                         f"another one. End process {state.get('guard_pid')} or restart this PC.")
+        return False
+
+    def _another_guard_runs(self) -> bool:
+        """A guard without the lock (one from before it, which an update left
+        running, or this disk has no locks) supervises this install now.
+
+        One that was ended hard leaves a fresh heartbeat too, and its pid may
+        be another program's by now, so only a beat that moves counts.
         """
         state = _read_state()
-        first, moves, looks, old = state.get("heartbeat"), False, 0, 0
-        while not self._stop:
-            state = _read_state() or state  # {}: the file is being replaced, which says nothing
-            if self._guard_is_gone(state):
-                return False
-            pid, beat = state["guard_pid"], state["heartbeat"]
-            # Written this way, a beat of NaN is too old as well.
-            old = 0 if time.time() - beat < GUARD_STALE_S else old + 1
-            if old * LOOK_EVERY_S > STALE_LOOK_S:
-                return False
-            left = REFUSE_AFTER_S - looks * LOOK_EVERY_S
-            if beat != first and not old and not moves:
-                moves = True
-                self.log("warn", "guard.another_guard_runs", pid=pid, ends_in_s=int(left))
-                print(f"Another guard (pid {pid}) already supervises this Kazma. This one starts nothing and "
-                      f"ends in {int(left)} s; if that one ends first, it takes over.", file=sys.stderr)
-            if left <= 0 and not old:
-                return moves
-            looks += 1
-            time.sleep(LOOK_EVERY_S)
-        return True
+        pid, beat = state.get("guard_pid"), state.get("heartbeat")
+        if self._lock is not None and state.get("guard_lock") == pid:
+            return False  # it had the lock that this one has now: it ended
+        if not isinstance(pid, int) or pid == os.getpid() or not isinstance(beat, float) or not _guard_alive():
+            return False
+        end = time.monotonic() + 3 * HEARTBEAT_EVERY_S
+        while time.monotonic() < end and _pid_alive(pid):
+            if _read_state().get("heartbeat") != beat:
+                return True
+            time.sleep(1.0)
+        return False
+
+    def _refuse(self, detail: str) -> int:
+        """Say why this guard starts nothing; its exit code. Every platform
+        tries again, minutes or seconds later: told once an hour."""
+        title = "Kazma guard did not start"
+        self.log("error", "guard.refused_to_start", detail=detail)
+        paged = _read_state().get("refused_paged")
+        if not isinstance(paged, float) or not 0 <= time.time() - paged < PAUSE_NAG_EVERY_S:
+            told = self._page("error", title, detail, kind="guard.refused_to_start", force=True)
+            # A page the notifier holds is lost when this guard ends, now.
+            if told and not getattr(self.notify, "_held", None):
+                _update_state(refused_paged=time.time())
+        print(format_operator_card("Guard", "error", title, detail), file=sys.stderr)
+        return 2
 
     def run(self) -> int:
         self._install_signals()
@@ -6409,43 +6451,35 @@ class Guard:
         # cache. Doing it before spawning delays the server by exactly that
         # long for a log line. It is emitted after the child is up instead.
 
-        if self._another_guard_runs():
-            return 0 if self._stop else 2
+        if not self._only_guard() or self._stop:
+            if self._stop:
+                return 0
+            self.log("error", "guard.another_guard_runs", pid=_read_state().get("guard_pid"))
+            print("Another guard already runs for this Kazma; this one starts nothing.", file=sys.stderr)
+            return 2
 
         # Order matters: reap a known orphan from a previous guard FIRST,
         # then check whether anything else is serving. Reversed, a booting
         # orphan is invisible to the probe (nothing bound yet) and both
-        # instances race for the port. Reaping takes seconds: another guard
-        # that waited for the same one to end sees from here that it is replaced.
-        self._beat(force=True)
+        # instances race for the port.
         reap_orphan(self.log)
         self.started_at = time.time()
         self._started_mono = time.monotonic()
         # From here on this is the guard --reload, --status and the server
         # see as alive (the heartbeat; see HEARTBEAT_EVERY_S).
         _update_state(guard_pid=os.getpid(), guard_started=time.time(),
+                      guard_lock=None if self._lock is None else os.getpid(),
                       guard_features=list(GUARD_FEATURES), pause_held=None,
                       health_url=self.health_url,
                       guard_code=_file_sha(Path(__file__).resolve()))
         self._beat(force=True)
 
         if self._foreign_server_present():
-            title = "Kazma guard did not start"
-            detail = (
+            return self._refuse(
                 f"Something is already serving {self.health_url}. "
                 "Stop the existing instance first, then start the guard — "
                 "otherwise it would supervise a process it did not launch."
             )
-            self.log("error", "guard.refused_to_start")
-            # Every platform tries again, minutes or seconds later: told once an hour.
-            paged = _read_state().get("refused_paged")
-            if not isinstance(paged, float) or not 0 <= time.time() - paged < PAUSE_NAG_EVERY_S:
-                told = self._page("error", title, detail, kind="guard.refused_to_start", force=True)
-                # A page the notifier holds is lost when this guard ends, now.
-                if told and not getattr(self.notify, "_held", None):
-                    _update_state(refused_paged=time.time())
-            print(format_operator_card("Guard", "error", title, detail), file=sys.stderr)
-            return 2
         _update_state(refused_paged=None)
         # Only a guard that will supervise touches the broker: a refused one
         # rewrote the broker's record (and could reap it) on its way out.
@@ -6584,9 +6618,8 @@ class Guard:
                         stop_child(self.proc, self.log, grace_s=NEVER_READY_STOP_S)
 
                 if ready_at is not None and time.monotonic() - ready_at >= CRASH_LOOP_WINDOW_S:
-                    # It served: the next crash starts a new series. Counted for
-                    # the guard's whole life, the fifth crash in a month and
-                    # every one after it kept Kazma down five minutes.
+                    # It served: a new series. Counted for the guard's whole life,
+                    # the fifth crash in a month kept Kazma down five minutes.
                     self.restarts = 0
                 if self._stop:
                     break

@@ -1,5 +1,5 @@
 ## Two guards no longer end each other's Kazma (2026-12-25)
 
-**Install** · A second guard leaves Kazma alone while the first one is at work, also while that one waits for a stuck Kazma to stop, and takes over as soon as the first one ends.
+**Install** · Only one guard at a time looks after Kazma: a second one leaves it alone, waits, and takes over as soon as the first one ends.
 
-It looks for two and a half minutes, ends with exit code 2 and is tried again by itself; `install_service.py --status` explains the code. A guard that finds a Kazma no guard started tells you once an hour, not at every try, and tries again when the message could not be sent; so do its messages about a crash, a database that is down and a Kazma that waits for Docker. A PC that slept no longer lets a second guard end a healthy Kazma. After an error in the guard's own code, crashes from long ago no longer delay the next start.
+If the first one goes on, the second one gives up after at least two and a half minutes, ends with exit code 2 and is tried again by itself; `install_service.py --status` explains the code. If the first one hangs, you get a message that says which process to end. A guard that starts nothing tells you at most once an hour, not at every try. A guard's message about that, a crash, a stopped database or a wait for Docker is sent again when it certainly did not reach Telegram. After an error in the guard's own code, crashes from long ago no longer delay the next start.

@@ -316,6 +316,24 @@ def test_the_windows_task_runs_at_an_interactive_programs_priority(elevated):
     assert "-Priority 4" in settings, settings
 
 
+def test_the_windows_task_says_what_exit_code_2_means():
+    words = installer.explain_task_result(2)
+    assert "another guard" in words and "guard.log" in words and "tried again" in words
+
+
+@pytest.mark.parametrize(("target", "answer", "said"), [
+    ("linux", "Main PID: 7 (code=exited, status=2/INVALIDARGUMENT)", True),
+    ("linux", "Main PID: 7 (code=exited, status=203/EXEC)", False),
+    ("macos", '"LastExitStatus" = 512;', True),
+    ("macos", '"LastExitStatus" = 0;', False),
+])
+def test_the_status_of_a_unit_explains_a_refused_guard(monkeypatch, capsys, target, answer, said):
+    monkeypatch.setattr(installer, "_run", lambda _cmd: (3, answer))
+    assert installer.do_status(target) == 3
+    out = capsys.readouterr().out
+    assert answer in out and ("another guard" in out) is said
+
+
 def test_every_platform_runs_the_same_guard():
     """One health contract, five supervisors. If a platform launches the
     server directly it loses health-gated restart and silently drifts."""

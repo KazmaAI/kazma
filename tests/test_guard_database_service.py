@@ -15,8 +15,11 @@ from __future__ import annotations
 import importlib.util
 import sys
 import time
+import urllib.error
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 GUARD = ROOT / "scripts" / "service" / "kazma_guard.py"
@@ -90,19 +93,20 @@ def test_a_stopped_service_is_started_once_and_paged_once(monkeypatch):
     assert guard._read_state()["database_service"]["state"] == "running"
 
 
-def test_a_page_telegram_did_not_take_is_sent_again_and_its_end_only_when_it_was_told(monkeypatch):
-    h, taken = _Harness(monkeypatch), []
-    h.g.notify.send = lambda text: bool(taken) and not h.pages.append(text)
-    h.run(300)
-    for network in (False, True):
-        h.running = h.answers = False
-        h.run(600)
-        taken += ["the network is back"] * network
-        h.run(120)
-        h.running = h.answers = True
-        h.run(60)
-        assert len(h.pages) == (2 if network else 0), h.pages
-    assert "database service is down" in h.pages[0] and "running again" in h.pages[1]
+@pytest.mark.parametrize(("fails", "tries"), [
+    (urllib.error.URLError("no network"), 6), (urllib.error.HTTPError("", 429, "", None, None), 6),
+    (urllib.error.HTTPError("", 502, "", None, None), 2), (TimeoutError("read"), 2)])
+def test_only_a_page_nobody_got_is_sent_again_every_five_minutes(monkeypatch, fails, tries):
+    """Down for 35 minutes. A late or broken answer may follow a page that Telegram took: sent once, then its end."""
+    h, sent = _Harness(monkeypatch), []
+    del h.g.notify.send  # the real one, to a Telegram that fails
+    monkeypatch.setattr(guard.Notifier, "configured", True)
+    monkeypatch.setattr(guard.urllib.request, "urlopen",
+                        lambda *_a, **_k: sent.append(h.now) or (_ for _ in ()).throw(fails))
+    for up, seconds in ((True, 300), (False, 35 * 60), (True, 60)):
+        h.running = h.answers = up
+        h.run(seconds)
+    assert len(sent) == tries and min(b - a for a, b in zip(sent, sent[1:], strict=False)) >= 300, sent
 
 
 def test_a_short_outage_is_neither_started_nor_paged(monkeypatch):
