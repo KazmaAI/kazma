@@ -150,7 +150,7 @@ Resolve file locks, then use the printed reset and stash commands with their
 exact IDs. Repair packages with `python -m kazma_cli update --reinstall -y`.
 A verified checkout alone does not establish that installation finished.
 
-State while running: `kazma-data/update-state.json` (cleared on success).
+State while running: `kazma-data/update-state.json`. The next `kazma update` completes an update that was cut off.
 
 ## Commands
 

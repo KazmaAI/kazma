@@ -12,8 +12,10 @@ Real git, a real origin; the server hold and the package reinstall stubbed.
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -236,19 +238,18 @@ def test_failed_reinstall_returns_tracked_edits_without_an_older_stash(local_rep
     assert _git(local_repo, "rev-parse", "HEAD").strip() == old
 
 
-#: What the ``checkout`` fixture replaces and the tests of a cut-off update need.
-_REAL = {name: getattr(update, name) for name in
-         ("_write_update_state", "_read_update_state", "_clear_update_state", "_reinstall_after_reset")}
+_REAL = dict(vars(update))  # the ``checkout`` fixture replaces some that a cut-off update needs
 
 
 @pytest.fixture
 def saved_state(checkout, tmp_path, monkeypatch):
     """The real saved state of an update, in a data folder of its own."""
-    for name, real in _REAL.items():
-        monkeypatch.setattr(update, name, real)
+    for name in ("_write_update_state", "_read_update_state", "_clear_update_state", "_reinstall_after_reset"):
+        monkeypatch.setattr(update, name, _REAL[name])
     monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setattr(update, "_reinstall_via_subprocess", lambda cwd: True)
-    monkeypatch.setattr(update, "_verify_cli_importable", lambda: True)
+    for name, answer in (("_reinstall_via_subprocess", True), ("_verify_cli_importable", True),
+                         ("_fresh_version_report", ("0.0", "abc"))):
+        monkeypatch.setattr(update, name, lambda *_args, answer=answer: answer)
     return tmp_path / "data" / "update-state.json"
 
 
@@ -257,36 +258,30 @@ def test_the_next_update_says_the_last_was_cut_off_and_how_to_repair_it(checkout
     _git(checkout, "checkout", "--", "kazma.yaml")
     (checkout / "notes.txt").write_text("mine", encoding="utf-8")
     old = _git(checkout, "rev-parse", "HEAD").strip()
-
-    def cut_off(cwd):
-        raise KeyboardInterrupt
-
-    with monkeypatch.context() as during:
-        during.setattr(update, "_reinstall_via_subprocess", cut_off)
-        with pytest.raises(KeyboardInterrupt):
-            update.do_git_update()
+    with monkeypatch.context() as during, pytest.raises(KeyboardInterrupt):
+        during.setattr(update, "_reinstall_via_subprocess", Mock(side_effect=KeyboardInterrupt))
+        update.do_git_update()
     edits = _git(checkout, "rev-parse", "refs/stash").strip()
     capsys.readouterr()
-
-    assert update.do_git_update() is True
-    said = " ".join(capsys.readouterr().out.split())
+    # Git has nothing newer, so the command itself called half a Kazma up to date.
+    for check_only in (True, False):
+        update._run_git_check_and_update("0.0", check_only, False, True)
+        said = " ".join(capsys.readouterr().out.split())
+        assert "The last update was cut off" in said and "up to date" not in said
     assert f"a previous update was interrupted (phase='reinstalling', from_commit='{old}')" in said
     assert "-m kazma_cli update --reinstall -y" in said and f"git stash apply --index {edits}" in said
-    assert (checkout / "notes.txt").read_text(encoding="utf-8") == "mine"
-    assert not saved_state.exists()
-
+    assert (checkout / "notes.txt").read_text(encoding="utf-8") == "mine" and not saved_state.exists()
     saved_state.write_text('{"phase": "reinst', encoding="utf-8")  # cut off while it was written
     assert update.do_git_update() is True
     assert "interrupted" not in capsys.readouterr().out and not saved_state.exists()
 
 
-def test_an_update_that_could_not_begin_is_not_called_interrupted(checkout, saved_state, capsys):
+def test_an_update_that_could_not_begin_is_not_called_interrupted(checkout, saved_state, monkeypatch, capsys):
     """Offline: nothing was changed, and the edits are back. There is nothing to repair or apply."""
-    origin = checkout.parent / "origin.bundle"
-    origin.rename(origin.with_suffix(".away"))
-    assert update.do_git_update() is False
-    assert "git fetch failed" in capsys.readouterr().out
+    (checkout.parent / "origin.bundle").unlink()
+    assert update.do_git_update() is False and "git fetch failed" in capsys.readouterr().out
     assert "language: ar" in (checkout / "kazma.yaml").read_text(encoding="utf-8")
-    origin.with_suffix(".away").rename(origin)
-    update.do_git_update()
-    assert "interrupted" not in capsys.readouterr().out
+    assert not saved_state.exists()
+    monkeypatch.setattr(update, "_restore_stash", lambda cwd, oid: False)
+    assert update.do_git_update() is False
+    assert json.loads(saved_state.read_text(encoding="utf-8"))["stash_oid"], "edits that are not back are not forgotten"
