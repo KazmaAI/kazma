@@ -75,7 +75,10 @@ async def test_the_inbox_is_listed_newest_first_and_left_as_it_was(box) -> None:
     assert ("●" in rows["5"], "●" in rows["4"]) == (True, False), "read and unread"
     assert "Room B-2" in (await _call(tools.email_get, message_id="5"))["content"]
     assert not [said for said in box.asked if said.startswith("SELECT")], "opened for writing: that marks a mail read"
-    assert list(await _listed(limit=1, offset=1)) == ["4"]
+    assert list(await _listed(limit=1, offset=1)) == ["4"] and box.asked[-1] == "LOGOUT"
+    box.folders["INBOX"][10] = box.folders["INBOX"][4]
+    assert list(rows := await _listed()) == ["10", "5", "4"], "by number, not as text"
+    assert "○★" in rows["10"] and "○★" in rows["4"]
 
 
 async def test_a_search_finds_the_mail_in_both_languages(box) -> None:
@@ -83,8 +86,9 @@ async def test_a_search_finds_the_mail_in_both_languages(box) -> None:
     assert list(await _listed(query="موعد الاجتماع")) == ["5"]
     assert list(await _listed(query="منى")) == ["5"], "found by its sender"
     # Unread mails only: the search word dropped the condition.
-    none = await _call(tools.email_list, query="invoice", unread_only=True)
-    assert "No messages found" in none["content"] and not none["is_error"]
+    for word in ("invoice", "omar"):
+        none = await _call(tools.email_list, query=word, unread_only=True)
+        assert "No messages found" in none["content"] and not none["is_error"]
     assert list(await _listed(unread_only=True)) == ["5"]
 
 
@@ -172,8 +176,9 @@ async def test_a_deleted_mail_can_be_found_in_trash(box, able, trash) -> None:
 async def test_without_a_trash_the_mail_is_not_erased(box) -> None:
     _nothing_happened(await _call(tools.email_delete, message_id="4"))
     assert list(box.folders["INBOX"]) == [4, 5] and "\\Deleted" not in box.folders["INBOX"][4][1]
-    box.folders["Trash"] = {7: [_mail("Old", "a@example.com"), set()]}
-    _nothing_happened(await _call(tools.email_delete, message_id="Trash/7"))  # it is there already
+    for name, shown in (("Trash", "Trash"), ("&BicGRAZFBkcGRQZEBicGKg-", "المهملات")):  # it is there already
+        box.folders = {name: {7: [_mail("Old", "a@example.com"), set()]}}
+        _nothing_happened(await _call(tools.email_delete, message_id=f"{shown}/7"))
 
 
 async def test_only_the_mail_named_is_erased(box) -> None:
@@ -203,6 +208,7 @@ async def test_a_mail_listed_in_sent_is_the_one_changed(box) -> None:
 async def test_a_deletion_names_one_mail_or_none(box, no_mail, permanent) -> None:
     box.folders["Trash"] = {}
     _nothing_happened(await _call(tools.email_delete, message_id=no_mail, permanent=permanent))
+    _nothing_happened(await _call(tools.email_categorize, message_id=no_mail, star=True))
     assert [len(mails) for mails in box.folders.values()] == [2, 1, 0]
 
 
@@ -306,6 +312,12 @@ async def test_an_arabic_mail_is_read_as_it_was_written(box) -> None:
     for shown in (row, said):
         assert SUBJECT in shown and "منى العلي <mona@example.com>" in shown and "=?" not in shown
     assert BODY in said and "not the mail's text" not in said
+    mail = EmailMessage()
+    mail.set_content("The plain part")
+    mail.add_alternative("<p>The other</p>", subtype="html")
+    box.folders["INBOX"][2] = [mail.as_bytes().replace(b"\n", b"\r\n"), set()]
+    both = (await _call(tools.email_get, message_id="2"))["content"]
+    assert "The plain part" in both and "The other" not in both
 
 
 async def test_a_mail_with_raw_or_broken_headers_is_still_read(box) -> None:
@@ -316,15 +328,33 @@ async def test_a_mail_with_raw_or_broken_headers_is_still_read(box) -> None:
         1: [f"From: {name} <a@example.com>\r\nSubject: فاتورة\r\n\r\nنص".encode(), set()],
         2: [b'From: "\r\n'
             b"Subject: =?no-such-charset?B?YWJj?=\r\n"
-            b"Content-Type: text/plain; charset=no-such\r\n\r\nstill here", set()]}
+            b"Content-Type: text/plain; charset=no-such\r\n\r\nstill here", set()],
+        3: [b"Subject: =?utf-8?q?one=0D=0Atwo?=\r\n\r\n", set()]}
+    assert "**Subject:**" in (said := (await _call(tools.email_get, message_id="3"))["content"]) and "one two" in said
     rows = await _listed()
     assert "فاتورة" in rows["1"] and "عرض <a@example.com>" in rows["1"] and "2" in rows
     assert "still here" in (await _call(tools.email_get, message_id="2"))["content"]
 
 
-async def test_an_arabic_folder_is_opened(box) -> None:
-    box.folders["&BicGRAY5BkYGJwY1BjE- &BicGRAZFBjEGMwZEBik- &- 1"] = {5: [_mail("What I wrote", "me@example.com"), set()]}
-    [mail_id] = await _listed(folder="العناصر المرسلة & 1")
+@pytest.mark.parametrize("header", [
+    b"Content-Type: text/plain; name*", b"Content-Type: text/plain; charset=utf-7", b"From: =?utf-8?q??=(\xe9)",
+    b"Content-Type: text/plain; charset=undefined", b'Content-Type: text/plain; charset="a\0b"',
+    b"Content-Disposition: inline; filename*", b"Content-Type: multipart/mixed; boundary*=undefined''x"])
+async def test_no_mail_can_hide_the_others(box, header) -> None:
+    """Anyone can send one: a header that crashed Python's reader failed the whole listing."""
+    box.folders["INBOX"][9] = [header + b"\r\n\r\nstill here +2AA-", set()]
+    assert list(rows := await _listed()) == ["9", "5", "4"]
+    said = (await _call(tools.email_get, message_id="9"))["content"]
+    assert ("still here" in said) is (b"multipart" not in header), "its parts cannot be told apart"
+    assert (rows["9"] + said).encode(), "half a character fails the model's request"
+
+
+@pytest.mark.parametrize(("name", "folder"), [
+    ("&BicGRAY5BkYGJwY1BjE- &BicGRAZFBjEGMwZEBik- &- 1", "العناصر المرسلة & 1"), ('My \\"own\\" mail', 'My "own" mail'),
+    ("~peter/mail/&U,BTFw-/&ZeVnLIqe-", "~peter/mail/台北/日本語")], ids=["arabic", "quotes", "the standard's own"])
+async def test_a_folder_is_opened_by_its_name(box, name, folder) -> None:
+    box.folders[name] = {5: [_mail("What I wrote", "me@example.com"), set()]}
+    [mail_id] = await _listed(folder=folder)
     assert "What I wrote" in (await _call(tools.email_get, message_id=mail_id))["content"]
 
 
