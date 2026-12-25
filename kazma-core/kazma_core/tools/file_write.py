@@ -125,7 +125,8 @@ async def file_write(path: str, content: str) -> str:
         # LF file into CRLF on Windows); a new file takes the platform's.
         nl = existing_newline(p)
         if nl is None:
-            p.write_text(content, encoding="utf-8")
+            # Text with CRLF ends is written as it is: text mode made them \r\r\n.
+            p.write_text(content, encoding="utf-8", newline="" if "\r\n" in content else None)
         else:
             p.write_text(in_newline_style(content, nl), encoding="utf-8", newline="")
 

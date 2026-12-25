@@ -415,6 +415,7 @@ class IdeService:
             "error": None,
             "path": rel_path,
             "content": content,
+            "whole": content.encode("utf-8") == raw,  # every byte is shown
             "lang": _lang_for_path(target),
             "lines": content.count("\n") + (1 if content and not content.endswith("\n") else 0),
         }
@@ -430,6 +431,10 @@ class IdeService:
             target = await self._aresolve(rel_path, write=True)
         except ValueError as exc:
             return {"ok": False, "error": str(exc), "path": rel_path}
+        # A file in an old Arabic encoding is read as a page of U+FFFD, and was
+        # saved as that.
+        if "\ufffd" in content and not (await self.read_file(rel_path)).get("whole", True):
+            return {"ok": False, "error": _said("ide.not_utf8", path=rel_path), "path": rel_path}
         res = await self._call_tool("file_write", {"path": str(target), "content": content})
         res["path"] = rel_path
         return res

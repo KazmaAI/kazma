@@ -8,20 +8,26 @@ HITL danger-tool gate the agent/swarm use is enforced here too.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
+from textual.content import Content
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Input, RichLog, Static, TextArea
 
 from kazma_core.english_count import count_noun
+from kazma_tui.i18n import word
 
 __all__ = ["EditorScreen", "PromptScreen"]
 
 logger = logging.getLogger(__name__)
+
+_BAD, _GOOD, _WARN, _TITLE = "#ef4444", "#22c55e", "#f59e0b", "bold"
 
 # A file's language is set only when this Textual build can highlight it
 # (``TextArea.available_languages``); plain text is no language at all. With
@@ -113,7 +119,8 @@ class EditorScreen(Screen[None]):
         Binding("ctrl+s", "save", "Save"),
         Binding("ctrl+r", "run_file", "Run File"),
         Binding("ctrl+t", "git_status", "Git Status"),
-        Binding("ctrl+d", "git_diff", "Git Diff"),
+        # priority: in the text ^D deleted a letter where the button says "Git diff".
+        Binding("ctrl+d", "git_diff", "Git Diff", priority=True),
         Binding("ctrl+g", "show_diff", "Diff vs Saved"),
         Binding("ctrl+f", "grep", "Grep"),
         Binding("ctrl+w", "send_swarm", "Swarm"),
@@ -125,11 +132,18 @@ class EditorScreen(Screen[None]):
         self.rel_path = rel_path
         self.workspace_root = workspace_root
         self._original: str = ""
+        #: What the file held when it was opened, saved, or last said to have
+        #: changed: a save over anything else asks first.
+        self._on_disk: str = ""
+        self._saving = asyncio.Lock()
 
     def compose(self) -> ComposeResult:
         abs_path = (self.workspace_root / self.rel_path).as_posix()
-        yield Static(f"[bold]Editing:[/] {self.rel_path or '(workspace root)'}  [dim]{abs_path}[/]", classes="editor-header")
-        yield TextArea(id="editor-text")
+        yield Static(Content.assemble(("Editing:", "bold"), f" {self.rel_path or '(workspace root)'}  ", (abs_path, "dim")),
+                     classes="editor-header")
+        # Locked until the file is in it: a file that could not be read left
+        # an empty box here, and Save emptied the file.
+        yield TextArea(id="editor-text", read_only=True)
         with Horizontal(classes="editor-toolbar"):
             yield Button("Save (^S)", id="btn-save", variant="primary")
             yield Button("Run (^R)", id="btn-run")
@@ -141,7 +155,7 @@ class EditorScreen(Screen[None]):
             yield Button("Swarm (^W)", id="btn-swarm", variant="success")
             yield Button("Close", id="btn-close")
         yield Static("Ready", id="editor-status", classes="editor-status")
-        yield RichLog(id="editor-output", markup=True, highlight=True, max_lines=2000)
+        yield RichLog(id="editor-output", markup=False, highlight=True, max_lines=2000)
 
     async def on_mount(self) -> None:
         self.run_worker(self._load(), exclusive=True)
@@ -157,19 +171,20 @@ class EditorScreen(Screen[None]):
             result = await get_ide_service().read_file(self.rel_path)
         except Exception as exc:  # backend raised unexpectedly
             logger.exception("IDE read_file failed")
-            self._set_status(f"[#ef4444]Error: {exc}[/]")
-            self._write_output(f"[#ef4444]Failed to read file: {exc}[/]")
+            self._set_status(f"Error: {exc}", _BAD)
+            self._write_output(f"Failed to read file: {exc}", _BAD)
             return
 
         if not result.get("ok"):
-            self._set_status(f"[#ef4444]{result.get('error', 'read failed')}[/]")
-            self._write_output(f"[#ef4444]{result.get('error', 'read failed')}[/]")
+            self._set_status(result.get("error", "read failed"), _BAD)
+            self._write_output(result.get("error", "read failed"), _BAD)
             return
 
-        content = result.get("content", "")
-        self._original = content
+        self._on_disk = result.get("content", "")
         text_area = self.query_one("#editor-text", TextArea)
-        text_area.load_text(content)
+        text_area.load_text(self._on_disk)
+        self._original = text_area.text
+        text_area.read_only = False
 
         lang = result.get("lang", "plaintext")
         if lang in text_area.available_languages:
@@ -179,27 +194,43 @@ class EditorScreen(Screen[None]):
     # ── Actions ──────────────────────────────────────────────────────────
 
     def action_save(self) -> None:
-        self.run_worker(self._save(), exclusive=False)
+        self.run_worker(self._save_in_turn(), exclusive=False)
+
+    async def _save_in_turn(self) -> None:
+        async with self._saving:  # a second ^S found the first one's text and called it a change on disk
+            await self._save()
 
     async def _save(self) -> None:
         from kazma_core.ide.service import get_ide_service
 
-        text = self.query_one("#editor-text", TextArea).text
+        text_area = self.query_one("#editor-text", TextArea)
+        if text_area.read_only:
+            self._set_status(word("editor.not_open"))
+            return
+        text = text_area.text
         self._set_status("Saving…")
+        service = get_ide_service()
         try:
-            result = await get_ide_service().write_file(self.rel_path, text)
+            found = (await service.read_file(self.rel_path)).get("content", "")
+            if found != self._on_disk:  # gone or unreadable now counts too
+                self._on_disk = found
+                self._set_status(word("editor.changed"), _WARN)
+                return
+            result = await service.write_file(self.rel_path, text)
+            if result.get("ok"):
+                self._on_disk = (await service.read_file(self.rel_path)).get("content", text)
         except Exception as exc:
             logger.exception("IDE write_file failed")
-            self._set_status(f"[#ef4444]Error: {exc}[/]")
-            self._write_output(f"[#ef4444]Save failed: {exc}[/]")
+            self._set_status(f"Error: {exc}", _BAD)
+            self._write_output(f"Save failed: {exc}", _BAD)
             return
-        self._original = text
         if result.get("ok"):
-            self._set_status(f"[#22c55e]Saved[/] · {result.get('output', '')}")
-            self._write_output(f"[#22c55e]Saved {self.rel_path}[/]")
+            self._original = text  # not before: a refused save asks at Close
+            self._set_status(f"Saved · {result.get('output', '')}", _GOOD)
+            self._write_output(f"Saved {self.rel_path}", _GOOD)
         else:
-            self._set_status(f"[#ef4444]{result.get('error', 'save failed')}[/]")
-            self._write_output(f"[#ef4444]{result.get('error', 'save failed')}[/]")
+            self._set_status(result.get("error", "save failed"), _BAD)
+            self._write_output(result.get("error", "save failed"), _BAD)
 
     def action_run_file(self) -> None:
         self.run_worker(self._run_file(), exclusive=False)
@@ -212,8 +243,8 @@ class EditorScreen(Screen[None]):
             result = await get_ide_service().run_file(self.rel_path)
         except Exception as exc:
             logger.exception("IDE run_file failed")
-            self._set_status(f"[#ef4444]Error: {exc}[/]")
-            self._write_output(f"[#ef4444]Run failed: {exc}[/]")
+            self._set_status(f"Error: {exc}", _BAD)
+            self._write_output(f"Run failed: {exc}", _BAD)
             return
         self._show_run_result(result)
 
@@ -240,8 +271,8 @@ class EditorScreen(Screen[None]):
             result = await get_ide_service().diff(self.rel_path, self._original, current)
         except Exception as exc:
             logger.exception("IDE diff failed")
-            self._set_status(f"[#ef4444]Error: {exc}[/]")
-            self._write_output(f"[#ef4444]Diff failed: {exc}[/]")
+            self._set_status(f"Error: {exc}", _BAD)
+            self._write_output(f"Diff failed: {exc}", _BAD)
             return
         # Adapt the diff() result shape ({diff, changed}) to the output
         # shape _show_run_result expects ({output}).
@@ -260,8 +291,8 @@ class EditorScreen(Screen[None]):
             result = await get_ide_service().git(subcommand)
         except Exception as exc:
             logger.exception("IDE git failed")
-            self._set_status(f"[#ef4444]Error: {exc}[/]")
-            self._write_output(f"[#ef4444]git {subcommand} failed: {exc}[/]")
+            self._set_status(f"Error: {exc}", _BAD)
+            self._write_output(f"git {subcommand} failed: {exc}", _BAD)
             return
         self._show_run_result(result, title=f"git {subcommand}")
 
@@ -284,21 +315,21 @@ class EditorScreen(Screen[None]):
             result = await get_ide_service().search(pattern, glob="*", limit=100)
         except Exception as exc:
             logger.exception("IDE search failed")
-            self._set_status(f"[#ef4444]Error: {exc}[/]")
-            self._write_output(f"[#ef4444]grep failed: {exc}[/]")
+            self._set_status(f"Error: {exc}", _BAD)
+            self._write_output(f"grep failed: {exc}", _BAD)
             return
         if not result.get("ok"):
-            self._set_status(f"[#ef4444]{result.get('error', 'grep failed')}[/]")
-            self._write_output(f"[#ef4444]{result.get('error')}[/]")
+            self._set_status(result.get("error", "grep failed"), _BAD)
+            self._write_output(str(result.get("error")), _BAD)
             return
         matches = result.get("matches", [])
-        self._set_status(f"[#22c55e]{len(matches)} match(es)[/]")
-        self._write_output(f"[bold $primary]grep: {pattern}[/]")
+        self._set_status(f"{len(matches)} match(es)", _GOOD)
+        self._write_output(f"grep: {pattern}", _TITLE)
         if matches:
             for line in matches[:100]:
                 self._write_output(line)
         else:
-            self._write_output("[dim]no matches[/]")
+            self._write_output("no matches")
 
     def action_send_swarm(self) -> None:
         self.run_worker(self._send_swarm(), exclusive=False)
@@ -312,25 +343,30 @@ class EditorScreen(Screen[None]):
             result = await get_ide_service().send_to_swarm(instruction, pattern="auto")
         except Exception as exc:
             logger.exception("IDE send_to_swarm failed")
-            self._set_status(f"[#ef4444]Error: {exc}[/]")
-            self._write_output(f"[#ef4444]Swarm dispatch failed: {exc}[/]")
+            self._set_status(f"Error: {exc}", _BAD)
+            self._write_output(f"Swarm dispatch failed: {exc}", _BAD)
             return
         if result.get("ok"):
             task_id = result.get("task_id")
-            self._set_status(f"[#22c55e]Swarm task {task_id}[/]")
-            self._write_output(f"[#22c55e]Dispatched swarm task {task_id}[/]")
+            self._set_status(f"Swarm task {task_id}", _GOOD)
+            self._write_output(f"Dispatched swarm task {task_id}", _GOOD)
         else:
-            self._set_status(f"[#ef4444]{result.get('error', 'swarm failed')}[/]")
-            self._write_output(f"[#ef4444]{result.get('error')}[/]")
+            self._set_status(result.get("error", "swarm failed"), _BAD)
+            self._write_output(str(result.get("error")), _BAD)
 
     def action_close(self) -> None:
+        if not self.asks_before_leaving("editor.close"):
+            self.dismiss()
+
+    def asks_before_leaving(self, question: str) -> bool:
+        """Unsaved text, and the person was not told yet: says *question*
+        (a word key) and answers True; the second time it answers False."""
         text = self.query_one("#editor-text", TextArea).text
-        if text != self._original and not getattr(self, "_confirm_close", False):
-            # First Esc with unsaved changes — warn, require a second Esc.
-            self._confirm_close = True  # type: ignore[attr-defined]
-            self._set_status("[#f59e0b]Unsaved changes — press Esc again to discard & close[/]")
-            return
-        self.dismiss()
+        if text == self._original or getattr(self, "_confirm_close", False):
+            return False
+        self._confirm_close = True  # type: ignore[attr-defined]
+        self._set_status(word(question), _WARN)
+        return True
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         # New edits invalidate the "press Esc again" ack — without this, the
@@ -360,8 +396,8 @@ class EditorScreen(Screen[None]):
             result = await get_ide_service().run(command)
         except Exception as exc:
             logger.exception("IDE run failed")
-            self._set_status(f"[#ef4444]Error: {exc}[/]")
-            self._write_output(f"[#ef4444]Run failed: {exc}[/]")
+            self._set_status(f"Error: {exc}", _BAD)
+            self._write_output(f"Run failed: {exc}", _BAD)
             return
         self._show_run_result(result, title=command)
 
@@ -385,15 +421,17 @@ class EditorScreen(Screen[None]):
 
     # ── Helpers ──────────────────────────────────────────────────────────
 
-    def _set_status(self, message: str) -> None:
+    # Both show *message* as it is written: a line of code, a command or an
+    # error may hold square brackets, which were read as markup and vanished.
+    def _set_status(self, message: str, style: str = "") -> None:
         try:
-            self.query_one("#editor-status", Static).update(message)
+            self.query_one("#editor-status", Static).update(Content.styled(message, style))
         except Exception:
             logger.debug("status widget missing")
 
-    def _write_output(self, message: str) -> None:
+    def _write_output(self, message: str, style: str = "") -> None:
         try:
-            self.query_one("#editor-output", RichLog).write(message)
+            self.query_one("#editor-output", RichLog).write(Text(message, style) if style else message)
         except Exception:
             logger.debug("output log missing")
 
@@ -402,10 +440,10 @@ class EditorScreen(Screen[None]):
         output = result.get("output", "")
         error = result.get("error")
         if ok:
-            self._set_status(f"[#22c55e]{title}: ok[/]")
-            self._write_output(f"[bold $primary]{title}[/]")
-            self._write_output(output or "[dim](no output)[/]")
+            self._set_status(f"{title}: ok", _GOOD)
+            self._write_output(title, _TITLE)
+            self._write_output(output or "(no output)")
         else:
-            self._set_status(f"[#ef4444]{title}: {error}[/]")
-            self._write_output(f"[#ef4444]{title} failed[/]")
-            self._write_output(error or output or "[dim](no output)[/]")
+            self._set_status(f"{title}: {error}", _BAD)
+            self._write_output(f"{title} failed", _BAD)
+            self._write_output(error or output or "(no output)")

@@ -484,7 +484,8 @@ def register_filesystem_tools(registry: Any) -> None:
                 # wrote CRLF lines onto the end of an LF file on Windows.
                 nl = existing_newline(p)
                 if nl is None:
-                    with open(p, "a", encoding=encoding) as f:
+                    # CRLF ends as they are: text mode made them \r\r\n (file_write).
+                    with open(p, "a", encoding=encoding, newline="" if "\r\n" in content else None) as f:
                         f.write(content)
                 else:
                     with open(p, "a", encoding=encoding, newline="") as f:
