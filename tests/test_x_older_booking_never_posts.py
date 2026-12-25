@@ -133,20 +133,21 @@ async def test_switched_off_it_fails_and_does_not_go_out_when_x_is_back_on(older
 
 async def test_interrupted_in_the_middle_and_fired_again_it_never_goes_out(older, monkeypatch) -> None:
     """Kazma stops while the booking is being taken over; the next start polls again."""
-    entered, go_on, fence = threading.Event(), threading.Event(), older.scheduled.fence_legacy
+    entered, go_on = threading.Event(), threading.Event()
 
-    def slow(**given):
+    def cut_off(**given):
         entered.set()
         go_on.wait(timeout=30)
-        return fence(**given)
+        return []
 
-    monkeypatch.setattr(older.scheduled, "fence_legacy", slow)
-    firing = asyncio.create_task(scheduled_fire._fire_post(older.post))
-    assert await asyncio.to_thread(entered.wait, 30)
-    firing.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await firing
-    go_on.set()
+    with monkeypatch.context() as patch:
+        patch.setattr(older.scheduled, "fence_legacy", cut_off)
+        firing = asyncio.create_task(scheduled_fire._fire_post(older.post))
+        assert await asyncio.to_thread(entered.wait, 30)
+        firing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await firing
+        go_on.set()
 
     await _every_way_again(older)
     _waits_and_can_be_released(older)
