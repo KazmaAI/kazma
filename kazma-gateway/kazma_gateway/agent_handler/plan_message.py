@@ -57,6 +57,9 @@ class PlanMessage:
         # The turn's start: a task that finished in it still shows its end.
         self.since = float(since)
         self.target = str(self.ctx.get("chat_id") or self.ctx.get("channel_id") or "")
+        # The Slack thread or Telegram forum topic the turn's answer goes to:
+        # the card went to the whole channel instead (2026-12-25).
+        self.place = str(self.ctx.get("thread_ts") or self.ctx.get("message_thread_id") or "")
         # Whose turn it is, once Spaces is enforced: a resume's card is theirs.
         from kazma_core.spaces.scope import current_scope, spaces_enforced
 
@@ -129,7 +132,8 @@ class _Carry:
             return ""
         adapter = plan.manager.adapter_named(plan.platform)
         if plan.platform != "whatsapp" and adapter is not None and hasattr(adapter, "plan_send"):
-            sent = str(await adapter.plan_send(plan.target, text) or "")
+            place = {"thread": plan.place} if plan.place else {}
+            sent = str(await adapter.plan_send(plan.target, text, **place) or "")
             if sent:
                 return sent
         delivered = await plan.manager.send(OutboundMessage(

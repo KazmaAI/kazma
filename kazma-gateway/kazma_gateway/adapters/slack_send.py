@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+from html import escape
 from typing import Any
 
 __all__ = [
     "SLACK_MAX_MESSAGE_LEN",
     "chunk_message",
+    "escape_markup",
     "resolve_channel_id",
     "sanitize_outbound",
 ]
@@ -37,6 +39,12 @@ def sanitize_outbound(text: str) -> str:
     text = _SLACK_MENTION_RE.sub("@user", text)
     text = _SLACK_RAW_AT_RE.sub("@\u200b", text)
     return text
+
+
+def escape_markup(text: str) -> str:
+    """*text* with Slack's three control characters (``&``, ``<``, ``>``)
+    escaped, as its API asks: no link, mention or broadcast in it is live."""
+    return escape(text, quote=False)
 
 
 def resolve_channel_id(

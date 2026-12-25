@@ -140,9 +140,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "⚠️ لا يظهر {shown} من الأحرف الإضافية.",
     },
     "gateway.hitl.clip_exec": {
-        "en": "Do NOT approve this from chat — you would be authorising a command you cannot read. "
+        "en": "Do NOT approve this from chat — you would be authorising a post or a command you cannot read. "
               "Open the web UI, which shows all of it.",
-        "ar": "لا توافق على هذا من المحادثة — فستأذن بأمر لا يمكنك قراءته. "
+        "ar": "لا توافق على هذا من المحادثة — فستأذن بمنشور أو أمر لا يمكنك قراءته. "
               "افتح واجهة الويب، فهي تعرضه كاملًا.",
     },
     "gateway.hitl.clip_follow": {
@@ -289,15 +289,15 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Nothing was approved: the login list is cut. Open the web UI to approve it.",
         "ar": "لم تتم الموافقة على شيء: قائمة الحسابات مقطوعة. افتح واجهة الويب للموافقة عليها.",
     },
-    # A command or code a chat card cut is approved where it is read whole.
+    # A command, code or draft a chat card cut is approved where it is read whole.
     "gateway.hitl.command_cut": {
-        "en": "The command is cut. Open the web UI, which shows all of it, to approve it.",
-        "ar": "الأمر مقطوع. افتح واجهة الويب، فهي تعرضه كاملًا، للموافقة عليه.",
+        "en": "The post or command is cut. Open the web UI, which shows all of it, to approve it.",
+        "ar": "المنشور أو الأمر مقطوع. افتح واجهة الويب، فهي تعرضه كاملًا، للموافقة عليه.",
     },
     "gateway.hitl.command_cut_refused": {
-        "en": "Nothing was approved: the command is cut on this card. "
+        "en": "Nothing was approved: the post or command is cut on this card. "
               "Open the web UI, which shows all of it, to approve it.",
-        "ar": "لم تتم الموافقة على شيء: الأمر مقطوع في هذه البطاقة. "
+        "ar": "لم تتم الموافقة على شيء: المنشور أو الأمر مقطوع في هذه البطاقة. "
               "افتح واجهة الويب، فهي تعرضه كاملًا، للموافقة عليه.",
     },
     # A typed approval that names no card: it answered whatever card was live.

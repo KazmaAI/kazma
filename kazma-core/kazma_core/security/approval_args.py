@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import unicodedata
 from typing import Any
 
@@ -46,6 +47,7 @@ __all__ = [
     "SECRET_WHEN_NAMED",
     "arguments_digest",
     "deny_only_when_cut",
+    "fence_safe",
     "redact_arguments",
     "redact_text",
     "redacted_arguments_json",
@@ -80,6 +82,14 @@ def visible_marks(text: str) -> tuple[str, int]:
     return "".join(out), marked
 
 
+def fence_safe(text: str) -> str:
+    """*text* that cannot end a chat card's code block (a zero-width space breaks
+    every run of three backticks). Past a closed block text is live markup: a
+    Discord ``||spoiler||`` hides what the person is asked to approve. One breaks
+    ``<@id>`` too: the senders would write "@user" for it, not whom it names."""
+    return re.sub("``(?=`)|<(?=@)", "\\g<0>\u200b", text)
+
+
 #: Tools whose arguments are the list of what they will do: each line is
 #: something the person agrees to, and a cut list hides some of it.
 _LISTS_ITS_EFFECTS = frozenset({"file_restore"})
@@ -89,14 +99,16 @@ def deny_only_when_cut(tool: str) -> bool:
     """Whether a card for *tool* cut at its budget may only be denied: a
     tool that runs a command or code (effect EXEC, ``safety.side_effects``),
     where the hidden tail of a chained command is the difference between a
-    copy and a wipe, and one whose card lists what it changes
-    (``_LISTS_ITS_EFFECTS``), where a hidden line can be a file it deletes.
+    copy and a wipe, one whose card lists what it changes
+    (``_LISTS_ITS_EFFECTS``), where a hidden line can be a file it deletes,
+    and one that publishes a saved draft, whose words are what is approved.
     The text said "Do NOT approve this from chat" and the button approved
     (2026-12)."""
+    from kazma_core.safety.commitment.proposals import is_proposal_tool
     from kazma_core.safety.side_effects import EffectKind, get_effect_profile
 
     name = str(tool or "")
-    return name in _LISTS_ITS_EFFECTS or get_effect_profile(name).effect is EffectKind.EXEC
+    return name in _LISTS_ITS_EFFECTS or is_proposal_tool(name) or get_effect_profile(name).effect is EffectKind.EXEC
 
 
 #: What a hidden value reads as.

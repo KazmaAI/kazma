@@ -201,7 +201,7 @@ def test_a_clipped_follow_card_has_no_approving_chat_button(platform):
     # A cut command is Deny only from chat (2026-12): the card said "Do NOT
     # approve" while its button approved.
     assert "hitl approve t1" not in other["text"]
-    assert "The command is cut" in other["text"]
+    assert "The post or command is cut" in other["text"]
     assert not _has_approve_button(other["markup"])
 
     quiet = _build_approval_prompt(

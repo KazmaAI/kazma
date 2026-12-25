@@ -201,12 +201,23 @@ class GateRow:
         except Exception:
             return {}
 
+    @property
+    def args_cut(self) -> bool:
+        """True when ``args_json`` lost its end (``_ARGS_MAX``): ``args()`` reads nothing from it."""
+        try:
+            json.loads(self.args_json or "{}")
+        except ValueError:
+            return True
+        return False
+
     def payload(self) -> dict[str, Any]:
+        """The card as recorded. One that lost its end (``_PAYLOAD_MAX``) reads as a card that says so, which
+        every page only lets a person deny (``card_notes`` "text_missing")."""
         try:
             v = json.loads(self.payload_json or "{}")
             return v if isinstance(v, dict) else {}
         except Exception:
-            return {}
+            return {"card_notes": [{"code": "text_missing"}], "yolo_allowed": False}
 
 
 # ── kill-switch (live-read; mirrors get_hitl_config) ───────────────────────
@@ -319,7 +330,7 @@ def ensure_gate_schema() -> None:
 #: A row's arguments and payload are bounded AFTER they are masked: cut first,
 #: a JSON text no longer parses and its secret-named members are not found.
 _ARGS_MAX = 20_000
-_PAYLOAD_MAX = 40_000
+_PAYLOAD_MAX = 400_000  # past it the web card loses every call: room for a batch of whole drafts
 _MESSAGE_MAX = 2_000
 #: Rows redacted per transaction when an older build's rows are converted.
 _REDACT_BATCH = 500

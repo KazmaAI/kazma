@@ -1720,8 +1720,8 @@ class TelegramAdapter(SenderGate, BaseAdapter):
 
         return _build(provider_name, models, marked)
 
-    async def plan_send(self, target: str, text: str) -> str:
-        """Send the plan card. The platform message id, or "" when it was not taken."""
+    async def plan_send(self, target: str, text: str, *, thread: str = "") -> str:
+        """Send the plan card, in the turn's forum topic. The message id, or "" when it was not taken."""
         if not target or not text:
             return ""
         try:
@@ -1734,7 +1734,10 @@ class TelegramAdapter(SenderGate, BaseAdapter):
         try:
             resp = await self._http.post(
                 "/sendMessage",
-                json=outbound_flags.telegram({"chat_id": chat_id, "text": text[:4000]}),
+                json=outbound_flags.telegram({
+                    "chat_id": chat_id, "text": text[:4000],
+                    **({"message_thread_id": int(thread)} if thread.isdigit() else {}),
+                }),
             )
         except (httpx.HTTPError, OSError, ValueError):
             logger.warning("[telegram] plan send failed", exc_info=True)
