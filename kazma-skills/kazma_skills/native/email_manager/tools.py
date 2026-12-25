@@ -244,7 +244,7 @@ async def email_send(
         if action_n not in ("send", "reply", "forward", "draft"):
             raise RefusedBeforeEffect("Error: action must be send|reply|forward|draft")
         to_list = _people(to, "to")
-        if action_n in ("send", "forward") and not to_list:
+        if action_n != "draft" and not to_list:
             raise RefusedBeforeEffect(f"Error: `to` is required for {action_n}.")
         if action_n == "forward" and not str(message_id or "").strip():
             raise RefusedBeforeEffect("Error: `message_id` is required: it names the mail to forward.")
