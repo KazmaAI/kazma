@@ -7,9 +7,8 @@ import email
 import email.policy
 import os
 from collections.abc import Callable
-from dataclasses import dataclass
 from email.utils import getaddresses
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -23,8 +22,7 @@ BODY = "مرحبًا منى،\n\nالاجتماع الساعة 10:30 في الق
 MAIL = {"to": "mona@example.com", "subject": SUBJECT, "body": BODY}
 
 
-@dataclass
-class Left:
+class Left(NamedTuple):
     """One mail that left: who gets it (address to name), and what it says."""
 
     people: dict[str, str]

@@ -1,10 +1,6 @@
-"""The mail Kazma writes itself, and how a send that failed ended.
-
-One copy for every backend that writes a whole mail, and one answer to "did
-it go?" for the ``email_send`` tool and the invitation's mail. Each backend
-had its own, and each forwarded an empty mail, called sent, when the original
-could not be read (2026-12).
-"""
+"""The mail Kazma writes itself, and how a send that failed ended: one copy for
+every backend, for ``email_send`` and for the invitation's mail. Each backend
+forwarded an empty mail, called sent, when it could not read the original (2026-12)."""
 
 from __future__ import annotations
 
@@ -39,9 +35,8 @@ _NO_CONNECTION = (socket.gaierror, ConnectionRefusedError, ssl.SSLCertVerificati
 
 
 def outcome_of(exc: BaseException) -> tuple[str, str]:
-    """What *exc* from a send says of the mail: ``(state, reason)``. Only
-    what is sure is ``not_sent``; anything else is ``unknown``: it may have
-    arrived, so nothing sends it again by itself (section 30 G)."""
+    """What *exc* from a send says of the mail: ``(state, reason)``. Only what is sure is
+    ``not_sent``; else ``unknown``: it may have arrived, so nothing repeats it (section 30 G)."""
     import httpx
     from kazma_core.security.ssrf import SSRFError
     from kazma_skills.native.email_manager.router import EmailNotConnectedError
@@ -59,9 +54,8 @@ def outcome_of(exc: BaseException) -> tuple[str, str]:
 
 async def compose(req: SendRequest, sender: str,
                   read: Callable[[str], Awaitable[EmailMessage]]) -> WrittenMail:
-    """*req* as a whole mail from *sender*; *read* fetches the mail it
-    answers or forwards. Raises :class:`NotSent` for one that cannot be
-    written, before anything leaves."""
+    """*req* as a whole mail from *sender*; *read* fetches the mail it answers or forwards.
+    Raises :class:`NotSent` for one that cannot be written, before anything leaves."""
     if not req.to and req.action != "draft":
         raise NotSent("`to` is required: this mailbox sends only to the addresses named.")
     subject, body = req.subject, req.body
