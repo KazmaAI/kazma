@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import pytest
@@ -45,6 +46,7 @@ import pytest
 pytest.importorskip("playwright.sync_api")
 pytest.importorskip("uvicorn")
 
+from tests.e2e._installed_edge import installed_edge  # noqa: E402
 from tests.e2e._unified_turn_harness import Harness, Script, Step, unified_turn_server  # noqa: E402
 from tests.e2e._waits import at_rest, containing, expect  # noqa: E402
 from tests.e2e.test_approval_card_reaches_the_asker import (  # noqa: E402
@@ -267,14 +269,17 @@ def harness() -> Iterator[Harness]:
             scope.set_enforced(False)
 
 
-def _browser(p, channel: str):
-    if channel == "chromium":
-        return p.chromium.launch(headless=True)
+@contextmanager
+def _browser(p, channel: str) -> Iterator:
+    if channel == "msedge":
+        with installed_edge(p) as browser:
+            yield browser
+        return
+    browser = p.chromium.launch(headless=True)
     try:
-        return p.chromium.launch(headless=True, channel=channel)
-    except Exception as exc:  # noqa: BLE001 -- the channel is not installed here
-        pytest.skip(f"Microsoft Edge is not installed on this machine ({type(exc).__name__}); "
-                    "the Chromium case still runs")
+        yield browser
+    finally:
+        browser.close()
 
 
 @pytest.mark.parametrize("channel", ["chromium", "msedge"])
@@ -282,13 +287,10 @@ def test_the_chat_reaches_the_foot_through_a_turn(harness: Harness, channel: str
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
-        browser = _browser(p, channel)
-        try:
+        with _browser(p, channel) as browser:
             problems = []
             for case in CASES:
                 problems += run_case(browser, harness.base, case)
-        finally:
-            browser.close()
     assert not problems, "\n".join(problems[:40])
 
 
@@ -351,16 +353,13 @@ def test_approval_bars_do_not_lift_the_chat(approvals_harness: Harness, channel:
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
-        browser = _browser(p, channel)
-        try:
+        with _browser(p, channel) as browser:
             problems, most = [], 0
             for case in APPROVAL_CASES:
                 found, bars = run_approval_case(browser, approvals_harness.base, case,
                                                 stack=case.name.startswith("laptop"))
                 problems += found
                 most = max(most, bars)
-        finally:
-            browser.close()
     assert most >= 2, f"the bars never stacked above the chat ({most}): the case did not happen"
     assert not problems, "\n".join(problems[:40])
 
@@ -414,8 +413,7 @@ def test_the_slash_menu_is_whole(harness: Harness, channel: str) -> None:
 
     problems = []
     with sync_playwright() as p:
-        browser = _browser(p, channel)
-        try:
+        with _browser(p, channel) as browser:
             for case in MENU_CASES:
                 ctx = _context(browser, harness.base, case, False)
                 try:
@@ -432,8 +430,6 @@ def test_the_slash_menu_is_whole(harness: Harness, channel: str) -> None:
                     problems += [f"{case.name} '/s': {x}" for x in pg.evaluate(_POPUPS_JS)]
                 finally:
                     ctx.close()
-        finally:
-            browser.close()
     assert not problems, "\n".join(problems)
 
 

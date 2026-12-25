@@ -137,9 +137,10 @@ def test_an_unexpected_error_in_a_save_never_skips_the_later_steps(fresh_seen, m
     warnings: list[logging.LogRecord] = []
     handler = logging.Handler(logging.WARNING)
     handler.emit = warnings.append
+    app = create_app()
+    # After the app: the first one of a process sets up logging, and drops a handler added before.
     logging.getLogger().addHandler(handler)
     try:
-        app = create_app()
         client = TestClient(app)
         client.__enter__()
         client.__exit__(None, None, None)  # an escaped error would raise here
