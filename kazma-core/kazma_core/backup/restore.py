@@ -137,7 +137,10 @@ def _snapshots(repo: str, password: str) -> list[dict[str, Any]]:
 
 def list_restore_points(repo: str, password: str) -> list[RestorePoint]:
     """Index snapshots by generation. Only the manifest can pair an earlier dump."""
+    from kazma_core.backup.restic_repo import newest_of
+
     snaps = _snapshots(repo, password)
+    newest: dict[int, dict[str, Any]] = {}
     gens: dict[int, RestorePoint] = {}
     pg: dict[int, str] = {}
 
@@ -148,8 +151,8 @@ def list_restore_points(repo: str, password: str) -> list[RestorePoint]:
                 g = int(m.group(1))
                 # Keep the newest snapshot for a generation: bulk re-ingest
                 # can produce more than one for identical content.
-                prev = gens.get(g)
-                if prev is None or s["time"] > prev.taken_at:
+                if g not in newest or newest_of([newest[g], s]) is s:
+                    newest[g] = s
                     gens[g] = RestorePoint(
                         generation=g, snapshot_id=s["short_id"],
                         taken_at=s["time"][:19], repo=repo,

@@ -341,8 +341,8 @@ def _close_functions(dep: _Deployment, run, say) -> None:
     privileges, they have PUBLIC's default: Spaces S4-01 step 2 review L3)."""
     from kazma_core.db.pg_backup import revoke_public_execute_sql
 
-    done = run([dep.d.docker, "exec", dep.name, "psql", "-U", dep.user, "-d", dep.database, "-v",
-                "ON_ERROR_STOP=1", "-At", "-c", revoke_public_execute_sql()],
+    done = run(docker_call(dep.d.docker, ["exec", dep.name, "psql", "-U", dep.user, "-d", dep.database, "-v",
+                "ON_ERROR_STOP=1", "-At", "-c", revoke_public_execute_sql()]),
                stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False)
     if done.returncode != 0:
         say(f"   PUBLIC may still run Kazma's functions (exit {done.returncode}): "

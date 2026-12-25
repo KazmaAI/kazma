@@ -304,7 +304,9 @@ def _refusals() -> list[tuple[BaseException, tuple[str, str]]]:
 
 @pytest.mark.parametrize(("raised", "outcome"), _refusals(), ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else "")
 def test_how_a_failed_send_ended(raised: BaseException, outcome: tuple[str, str]) -> None:
-    assert invitation_mail._outcome_of(raised) == outcome
+    from kazma_skills.native.email_manager.outgoing import outcome_of
+
+    assert outcome_of(raised) == outcome
 
 
 def test_a_send_nobody_knows_the_end_of_is_never_repeated_by_itself(app, admin, mailbox, told) -> None:
