@@ -126,8 +126,6 @@ READERS: dict[tuple[str, str], tuple[str, str] | None] = {
     # Returns it to the update's trust check, whose refusal prints it.
     ("kazma-cli/kazma_cli/update.py", "_origin_remote_url"):
         ("kazma-cli/kazma_cli/update.py", "do_git_update"),
-    # Compares it with the address git pushes to, and returns the remote's name.
-    ("scripts/prepush.py", "fetched_from"): None,
 }
 
 

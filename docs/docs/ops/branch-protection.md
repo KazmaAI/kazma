@@ -29,8 +29,7 @@ at once, so five entries side by side only wait for each other's runners.
 ## Before resubmitting
 
 One person or agent owns pushes for each PR. Run `python scripts/prepush.py`
-and verify the committed tree with `python scripts/prepush.py --verify-report`.
-Keep the list of checks left to GitHub with the handoff.
+(two minutes at most) and say in the PR what it left to GitHub.
 
 Eight early jobs start at once. Start diagnosing the first failure as soon
 as it appears. The deep tests wait only for the four that end within a

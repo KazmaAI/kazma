@@ -1,5 +1,5 @@
 # Tier 1 targets under ten seconds. Install with python -m pre_commit install.
-# The push check is git's own hook: python scripts/prepush.py --install-hook.
+# Before a push: python scripts/prepush.py (two minutes at most). CI judges the rest.
 repos:
   - repo: local
     hooks:
