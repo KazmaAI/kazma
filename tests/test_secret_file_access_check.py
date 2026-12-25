@@ -18,6 +18,7 @@ import subprocess
 
 import pytest
 
+from kazma_core.security import owner_only
 from kazma_core.security.file_access import readable_by_others, sddl_readers
 
 OWNER = "S-1-5-21-1-2-3-1001"
@@ -31,6 +32,13 @@ def test_an_acl_of_the_owner_system_and_administrators_is_private():
                                       ("S-1-5-21-1-2-3-1003", "another account (S-1-5-21-1-2-3-1003)")])
 def test_anyone_else_is_named(sid, who):
     assert sddl_readers(f"D:(A;ID;FA;;;SY)(A;ID;FR;;;{sid})(A;;FA;;;{OWNER})", OWNER) == [who]
+
+
+def test_the_owner_is_known_however_the_acl_writes_it(monkeypatch):
+    """The built-in administrator's own files named ``another account (LA)`` a reader (first Windows run in CI, 2026-12-25)."""
+    monkeypatch.setattr(owner_only, "trustee_form", lambda sid: "LA" if sid.endswith("-500") else sid)
+    assert sddl_readers("D:P(A;;FA;;;LA)", "S-1-5-21-1-2-3-500") == []
+    assert sddl_readers("D:P(A;;FA;;;LA)", OWNER) == ["another account (LA)"]  # control: not the owner
 
 
 def test_a_deny_entry_is_not_a_reader():
