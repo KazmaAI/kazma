@@ -418,11 +418,12 @@ class SlackAdapter(SenderGate, BaseAdapter):
         except Exception as exc:
             logger.debug("Slack typing indicator failed: %s", exc)
 
-    async def plan_send(self, target: str, text: str) -> str:
-        """Send the plan card. Slack's ``ts``, or ""."""
+    async def plan_send(self, target: str, text: str, *, thread: str = "") -> str:
+        """Send the plan card, in the turn's Slack thread. Slack's ``ts``, or ""."""
         if not target or not text:
             return ""
         from kazma_gateway import outbound_flags
+        from kazma_gateway.adapters.slack_send import sanitize_outbound
 
         if not self._http:
             self._http = httpx.AsyncClient(
@@ -431,7 +432,11 @@ class SlackAdapter(SenderGate, BaseAdapter):
         try:
             resp = await self._http.post(
                 f"{_SLACK_API}/chat.postMessage",
-                json=outbound_flags.slack({"channel": target, "text": text[:4000], "mrkdwn": True}),
+                # A step's title is the model's text: it pings nobody, as an answer's does not (send).
+                json=outbound_flags.slack({
+                    "channel": target, "text": sanitize_outbound(text)[:4000], "mrkdwn": True,
+                    **({"thread_ts": thread} if thread else {}),
+                }),
                 headers=self._headers(),
             )
             data = resp.json()
@@ -448,6 +453,7 @@ class SlackAdapter(SenderGate, BaseAdapter):
         if not target or not message_id or not text:
             return False
         from kazma_gateway import outbound_flags
+        from kazma_gateway.adapters.slack_send import sanitize_outbound
 
         if not self._http:
             self._http = httpx.AsyncClient(
@@ -457,7 +463,7 @@ class SlackAdapter(SenderGate, BaseAdapter):
             resp = await self._http.post(
                 f"{_SLACK_API}/chat.update",
                 json=outbound_flags.slack({
-                    "channel": target, "ts": message_id, "text": text[:4000], "mrkdwn": True,
+                    "channel": target, "ts": message_id, "text": sanitize_outbound(text)[:4000], "mrkdwn": True,
                 }, "chat.update"),
                 headers=self._headers(),
             )

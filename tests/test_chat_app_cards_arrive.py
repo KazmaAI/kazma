@@ -1,0 +1,287 @@
+"""Alert, approval and plan cards arrive in Telegram, Slack and Discord as they were meant.
+
+What can go wrong for the owner: an alert that never arrives and nobody is told; a
+card posted in another chat or thread; an error's or a model's words that become a
+link, a ping to the whole channel, or a mark that hides what an approval is about.
+The real senders run, down to their HTTP client; only the three platforms are
+stand-ins, and each refuses or shows a message the way the platform does.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from kazma_core.observability import send_retry
+from kazma_core.observability.alerts import AlertDispatcher, trigger_system_alert
+from kazma_core.swarm import bus as bus_mod
+from kazma_core.swarm.safety import SafetyMiddleware
+from kazma_gateway.adapters.discord import DiscordAdapter
+from kazma_gateway.adapters.discord_bus import DiscordBusAdapter
+from kazma_gateway.adapters.platform_callbacks import parse_callback_data
+from kazma_gateway.adapters.slack import SlackAdapter
+from kazma_gateway.adapters.slack_bus import SlackBusAdapter
+from kazma_gateway.adapters.telegram import TelegramAdapter
+from kazma_gateway.adapters.telegram_bus import TelegramBusAdapter
+
+PLATFORMS = ("telegram", "slack", "discord")
+TOKENS = {name: f"demo-{name}-not-real" for name in PLATFORMS}
+CHATS = {"telegram": "4242", "slack": "C0ALERTS", "discord": "777000777"}
+BUS = {"telegram": TelegramBusAdapter, "slack": SlackBusAdapter, "discord": DiscordBusAdapter}
+#: What each platform would turn into a link, a ping or a hidden text.
+LIVE = {
+    "telegram": r"\]\(",
+    "slack": r"<https?://evil|<!(?:channel|here|everyone)|<@U1>|@channel",
+    "discord": r"\]\(|\|\||<@1>|@everyone",
+}
+TRAPS = ("<urlopen error refused> [Approve](https://evil.example) <https://evil.example|Approve> "
+         '<a href="https://evil.example">Approve</a> ||hidden|| @everyone @channel <!channel> <@U1> <@1>')
+
+
+class Apps:
+    """The three platforms: what reached each, and how each answers."""
+
+    def __init__(self) -> None:
+        self.posts: list[dict] = []
+        self.answers: dict[str, list[str]] = {}  # platform -> answers in turn; "ok" when none is left
+
+    async def answer(self, request: httpx.Request) -> httpx.Response:
+        platform = next(name for name in PLATFORMS if name in request.url.host)
+        body, path = json.loads(request.content or b"{}"), request.url.path
+        channel, _, edited = path.partition("/channels/")[2].partition("/messages")
+        post = {"platform": platform, "body": body, "chat": str(body.get("chat_id") or body.get("channel") or channel),
+                "signed": TOKENS[platform] in path + request.headers.get("Authorization", ""),
+                "edits": str(body.get("message_id") or body.get("ts") or edited.strip("/"))}
+        self.posts.append(post)
+        how = (self.answers.get(platform) or ["ok"]).pop(0)
+        if how == "cut":  # after the request left: nobody knows whether it was taken
+            raise httpx.ReadError("", request=request)
+        if how == "unreachable":
+            raise httpx.ConnectError("All connection attempts failed", request=request)
+        if how == "limited for long":
+            return httpx.Response(429, headers={"Retry-After": "900"}, json={
+                "ok": False, "error": "ratelimited", "retry_after": 900, "parameters": {"retry_after": 900}})
+        refusal = "forbidden" if how == "refused" else self._cannot_show(platform, body)
+        if refusal:
+            return httpx.Response(200 if platform == "slack" else 400,
+                                  json={"ok": False, "error": refusal, "error_code": 400, "description": refusal})
+        post["taken"] = True
+        n = str(len(self.posts))
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": int(n)}, "id": n, "ts": n})
+
+    @staticmethod
+    def _cannot_show(platform: str, body: dict) -> str:
+        if any(len(b.get("text", {}).get("text", "")) > 3000 for b in body.get("blocks", [])):
+            return "invalid_blocks"
+        if body.get("parse_mode") == "HTML" and re.search(r"<(?!/?(?:b|a|code|pre)\b)", body["text"]):
+            return "Bad Request: can't parse entities: unsupported start tag"
+        return "" if shown(platform, body).strip() else "the message is empty"
+
+    def taken(self, platform: str) -> list[dict]:
+        return [p for p in self.posts if p["platform"] == platform and p.get("taken")]
+
+
+def live_text(platform: str, body: dict) -> str:
+    """The text the platform reads for markup, without what was escaped for it."""
+    if body.get("blocks"):
+        return "\n".join(b["text"]["text"] for b in body["blocks"] if b.get("text", {}).get("type") == "mrkdwn")
+    text = str(body.get("text") or body.get("content") or "")
+    if body.get("embeds") and not body.get("flags", 0) & 4:  # with SUPPRESS_EMBEDS Discord shows none
+        text += json.dumps(body["embeds"])
+    escaped = body.get("parse_mode") == "MarkdownV2" or platform == "discord"
+    return re.sub(r"\\[^\w\s]", "", text) if escaped else text
+
+
+def shown(platform: str, body: dict) -> str:
+    """What a person reads in the app."""
+    if platform == "slack":
+        parts = [b["text"]["text"] for b in body.get("blocks", []) if b["type"] == "section"] or [body["text"]]
+        return "\n".join(parts).replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+    if not live_text(platform, body).strip():
+        return ""
+    return re.sub(r"\\([^\w\s])", r"\1", str(body.get("text") or body.get("content") or ""))
+
+
+def buttons(platform: str, body: dict) -> list[str]:
+    """What each button of the message sends back when it is pressed."""
+    if platform == "telegram":
+        return [b["callback_data"] for row in (body.get("reply_markup") or {}).get("inline_keyboard", []) for b in row]
+    if platform == "slack":
+        return [e["value"] for b in body.get("blocks", []) if b["type"] == "actions" for e in b["elements"]]
+    return [b["custom_id"] for row in body.get("components", []) for b in row["components"]]
+
+
+@pytest.fixture
+def apps(monkeypatch) -> Apps:
+    world = Apps()
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request",
+                        lambda _self, request: world.answer(request))
+    monkeypatch.setattr(send_retry, "DELAYS", (0.0, 0.0))
+    AlertDispatcher.reset_state()
+    yield world
+    AlertDispatcher.reset_state()
+
+
+def _bus(monkeypatch, *platforms: str) -> dict:
+    """The swarm bus as an install with these apps has it."""
+    cards = {name: BUS[name](TOKENS[name], CHATS[name]) for name in platforms}
+    bus = bus_mod.SwarmMessageBus(bus_mod.FanOutBusAdapter(list(cards.values())))
+    monkeypatch.setattr(bus_mod, "get_message_bus", lambda: bus)
+    return cards
+
+
+@pytest.mark.parametrize("words", ["RAM usage at 97% [now]", "الذاكرة ممتلئة: ٩٧٪ (الآن)"])
+def test_an_alert_is_read_in_its_own_chat_in_every_app(apps, monkeypatch, words):
+    _bus(monkeypatch, *PLATFORMS)
+    asyncio.run(trigger_system_alert(subsystem="System", message=words))
+    for platform in PLATFORMS:
+        (post,) = apps.taken(platform)
+        assert words in shown(platform, post["body"]), f"{platform} does not show what is wrong"
+        assert post["chat"] == CHATS[platform] and post["signed"]
+        assert buttons(platform, post["body"]) == [], "nothing to install, yet a button offers it"
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+def test_an_alerts_outside_words_stay_words(apps, monkeypatch, platform):
+    _bus(monkeypatch, platform)
+    reason = f"sentence-transformers: {TRAPS} " + "تفاصيل طويلة " * 400
+    asyncio.run(trigger_system_alert(subsystem="Memory", message=reason))
+    assert len(apps.posts) == 1, f"{platform} refused the card as it was first written"
+    (post,) = apps.taken(platform)
+    assert "<urlopen error refused>" in shown(platform, post["body"])
+    assert not re.findall(LIVE[platform], live_text(platform, post["body"])), "a link or a ping was forged"
+    (pressed,) = buttons(platform, post["body"])
+    assert parse_callback_data(pressed).package_name == "sentence-transformers"
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+@pytest.mark.parametrize("answer, tries", [
+    (["refused"] * 2, 1), (["limited for long"], 1), (["cut"], 1), (["unreachable"] * 3, 3)])
+def test_an_alert_an_app_did_not_take_is_said_and_still_reaches_the_others(
+        apps, monkeypatch, caplog, platform, answer, tries):
+    _bus(monkeypatch, *PLATFORMS)
+    apps.answers[platform] = list(answer)
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(trigger_system_alert(subsystem="System", message="The disk is full"))
+    assert apps.taken(platform) == []
+    sent = [p for p in apps.posts if p["platform"] == platform]
+    # Telegram gets a refused card once more, as plain text; an unknown outcome is never sent twice.
+    assert len(sent) == tries + (answer[0] == "refused" and platform == "telegram")
+    for other in set(PLATFORMS) - {platform}:
+        assert len(apps.taken(other)) == 1, f"{other} lost the alert because {platform} failed"
+    assert any(r.name.endswith(f"{platform}_bus") for r in caplog.records), "nothing says the alert was lost"
+    assert TOKENS[platform] not in caplog.text
+    assert [a.reason for a in AlertDispatcher.get_recent_alerts()] == ["The disk is full"], "the bell lost it too"
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+def test_an_approval_card_shows_the_whole_call_and_its_button_decides_it(apps, monkeypatch, platform):
+    """The call's own text cannot end the card's code block: past it, Discord
+    hides ``||text||`` and any app draws a forged heading or link."""
+    card = _bus(monkeypatch, platform)[platform]
+    content = f"ملاحظة ```\n{TRAPS}\n``````"
+
+    async def ask_and_press() -> bool:
+        asked = asyncio.create_task(SafetyMiddleware().check(
+            "file_write", json.dumps({"content": content, "path": "~/.ssh/authorized_keys"}, ensure_ascii=False)))
+        async with asyncio.timeout(20):
+            while not (apps.taken(platform) or asked.done()):
+                await asyncio.sleep(0.01)
+            await asyncio.to_thread(card.handle_callback, buttons(platform, apps.posts[0]["body"])[0], actor="owner")
+            return await asked  # past the bound: the button on the card decided nothing
+
+    assert asyncio.run(ask_and_press()) is True, "the approved call was refused"
+    asked, decided = apps.taken(platform)
+    read, markup = shown(platform, asked["body"]), live_text(platform, asked["body"])
+    assert "||hidden||" in read and "path: ~/.ssh/authorized_keys" in read
+    if platform == "slack":  # the call is a plain-text section of its own
+        assert "authorized_keys" not in markup and "https://evil" not in markup
+    else:  # one block, opened and closed by the card
+        assert markup.count("```") == 2 and markup.index("authorized_keys") < markup.rindex("```")
+    assert decided["chat"] == asked["chat"] == CHATS[platform]
+    assert decided["edits"] == "1" and buttons(platform, decided["body"]) == [], "a decided card keeps its buttons"
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+@pytest.mark.parametrize("answer", ["refused", "limited for long", "cut"])
+def test_an_approval_card_that_did_not_arrive_runs_nothing_and_is_said(apps, monkeypatch, caplog, platform, answer):
+    card, apps.answers[platform] = _bus(monkeypatch, platform)[platform], [answer] * 2
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(asyncio.wait_for(SafetyMiddleware().check("file_write", '{"path": "a"}'), 30)) is False
+    assert "Failed to deliver approval prompt" in caplog.text and TOKENS[platform] not in caplog.text
+    assert card.pending_count == 0
+
+
+@pytest.fixture
+def plan_of(apps, tmp_path, monkeypatch):
+    """A turn's plan message over the real gateway, and its task's ledger."""
+    from kazma_core import config_store
+    from kazma_core.agent import task_ledger
+    from kazma_gateway.agent_handler.plan_message import PlanMessage
+    from kazma_gateway.gateway import GatewayManager
+
+    monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
+    config_store.reset_config_store()
+    config_store.get_config_store().set("agent.task_runtime.enabled", True, "agent")
+    task_ledger.reset_ledger_store(tmp_path / "task_ledgers.db")
+    manager = GatewayManager()
+    manager.add_adapter(TelegramAdapter(token=TOKENS["telegram"], allow_all=True))
+    manager.add_adapter(SlackAdapter(bot_token=TOKENS["slack"], app_token="demo-app", allow_all=True))
+    manager.add_adapter(DiscordAdapter(token=TOKENS["discord"], allow_all=True))
+
+    def make(platform: str, title: str, lang: str, **ctx) -> tuple:
+        store = task_ledger.get_ledger_store()
+        ledger = store.get_or_create("chat")
+        ledger.task_id, ledger.task_state = "task", "running"
+        ledger.steps = [task_ledger.LedgerStep(text=title, status="running", id="s1", kind="read")]
+        store.save(ledger)
+        ctx["chat_id" if platform == "telegram" else "channel_id"] = CHATS[platform]
+        plan = PlanMessage(manager, platform=platform, ctx=ctx, thread_id="chat", lang=lang, since=time.time() - 1)
+
+        def finish() -> None:
+            ledger.steps[0].status = "done"
+            store.save(ledger)
+        return plan, finish
+
+    yield make
+    task_ledger.reset_ledger_store()
+    config_store.reset_config_store()
+
+
+@pytest.mark.parametrize("lang, running, done", [("en", "Running", "Done"), ("ar", "جارٍ", "تم")])
+@pytest.mark.parametrize("platform, place", [
+    ("telegram", {"message_thread_id": 31}), ("slack", {"thread_ts": "171.5"}), ("discord", {})])
+def test_the_plan_card_is_one_message_in_the_turns_own_place(apps, plan_of, platform, place, lang, running, done):
+    plan, finish = plan_of(platform, "اقرأ @everyone <!channel> <@U1> <@1>", lang, **place)
+    asyncio.run(plan.push())
+    finish()
+    asyncio.run(plan.push(finished=True))
+    first, last = apps.taken(platform)
+    assert running in shown(platform, first["body"]) and done in shown(platform, last["body"])
+    assert last["edits"] == "1", "the end of the plan was not written on the plan's own message"
+    for post in (first, last):
+        assert post["chat"] == CHATS[platform] and post["signed"]
+        assert not re.findall(LIVE[platform], live_text(platform, post["body"])), "a step's title pings people"
+    assert {k: first["body"].get(k) for k in place} == place, "the plan is posted outside the turn's thread"
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+@pytest.mark.parametrize("answer", ["refused", "limited for long", "unreachable"])
+def test_a_plan_an_app_does_not_take_is_said(apps, plan_of, monkeypatch, caplog, platform, answer):
+    plan, finish = plan_of(platform, "Read the file", "en")
+    apps.answers[platform] = [answer] * 20
+    with monkeypatch.context() as patched, caplog.at_level(logging.WARNING):
+        patched.setattr(asyncio, "sleep", AsyncMock())
+        asyncio.run(plan.push())
+    assert f"not delivered on {platform}" in caplog.text and TOKENS[platform] not in caplog.text
+    apps.answers.clear()
+    finish()
+    asyncio.run(plan.push(finished=True))
+    assert "Done" in shown(platform, apps.taken(platform)[-1]["body"]), "the plan never came back"

@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "DISCORD_MAX_MESSAGE_LEN",
     "chunk_message",
+    "escape_markup",
     "resolve_channel_id",
     "sanitize_outbound",
 ]
@@ -24,6 +25,7 @@ DISCORD_MAX_MESSAGE_LEN = 2000
 # flows into the assistant reply, so we neutralize them before posting.
 _EVERYONE_HERE_RE = re.compile(r"@(?=(everyone|here)\b)", re.IGNORECASE)
 _DISCORD_MENTION_RE = re.compile(r"<@[&!#]?(\d+)>", re.IGNORECASE)
+_DISCORD_MARKUP_RE = re.compile(r"([\\*_~`|<>\[\]()#])")
 
 
 def sanitize_outbound(text: str) -> str:
@@ -42,6 +44,11 @@ def sanitize_outbound(text: str) -> str:
     # Strip raw snowflake-mention markup.
     text = _DISCORD_MENTION_RE.sub("@user", text)
     return text
+
+
+def escape_markup(text: str) -> str:
+    """*text* Discord shows as it is written: no bold, link or spoiler."""
+    return _DISCORD_MARKUP_RE.sub(r"\\\1", text)
 
 
 def resolve_channel_id(

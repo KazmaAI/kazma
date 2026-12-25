@@ -894,11 +894,13 @@ class DiscordAdapter(SenderGate, BaseAdapter):
         if not target or not text:
             return ""
         from kazma_gateway import outbound_flags
+        from kazma_gateway.adapters.discord_send import sanitize_outbound
 
         try:
             resp = await self._plan_client().post(
                 f"/channels/{target}/messages",
-                json=outbound_flags.discord({"content": text[:2000]}),
+                # A step's title is the model's text: it pings nobody, as an answer's does not (send).
+                json=outbound_flags.discord({"content": sanitize_outbound(text)[:2000]}),
             )
         except (httpx.HTTPError, OSError, ValueError):
             logger.warning("[discord] plan send failed", exc_info=True)
@@ -916,11 +918,12 @@ class DiscordAdapter(SenderGate, BaseAdapter):
         if not target or not message_id or not text:
             return False
         from kazma_gateway import outbound_flags
+        from kazma_gateway.adapters.discord_send import sanitize_outbound
 
         try:
             resp = await self._plan_client().patch(
                 f"/channels/{target}/messages/{message_id}",
-                json=outbound_flags.discord({"content": text[:2000]}),
+                json=outbound_flags.discord({"content": sanitize_outbound(text)[:2000]}),
             )
         except (httpx.HTTPError, OSError, ValueError):
             logger.warning("[discord] plan edit failed", exc_info=True)

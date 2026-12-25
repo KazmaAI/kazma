@@ -64,12 +64,6 @@ def _escape_md(text: str) -> str:
     return result
 
 
-def _telegram_cut(text: str, limit: int) -> int:
-    from kazma_gateway.adapters.telegram_send import telegram_cut
-
-    return telegram_cut(text, limit)
-
-
 def _safe_slice_md(text: str, limit: int = 4096) -> str:
     """Safely slice markdown text at limit without leaving dangling escape
     slashes. The limit is Telegram's own count, UTF-16 units (FA-140)."""
@@ -280,40 +274,23 @@ class TelegramBusAdapter(BusAdapter):
             callback_data = f"sys_install:{callback_id}"
         has_button = bool(callback_id) and status != "ACTIVE"
 
-        # If it's a sys_install callback data, use the requested HTML-formatted text block
-        if callback_data and "sys_install:" in callback_data:
-            text = (
-                f"🚨 <b>{title}</b>\n"
-                "━━━━━━━━━━━━━━━━━━━━━\n"
-                f"<b>Subsystem:</b> {subsystem}\n"
-                f"<b>Status:</b> {status}\n"
-                f"<b>Reason:</b> {reason}\n"
-                "━━━━━━━━━━━━━━━━━━━━━\n"
-                + ("Click below to trigger the remote installation safely."
-                   if has_button else "")
-            )
-            parse_mode = "HTML"
-        else:
-            safe_title = _escape_md(title)
-            safe_subsystem = _escape_md(subsystem)
-            safe_status = _escape_md(status)
-            safe_reason = _escape_md(reason)
-            text = (
-                f"🚨 *{safe_title}*\n"
-                "━━━━━━━━━━━━━━━━━━━━━\n"
-                f"*Subsystem:* {safe_subsystem}\n"
-                f"*Status:* {safe_status}\n"
-                f"*Reason:* {safe_reason}\n"
-                "━━━━━━━━━━━━━━━━━━━━━\n"
-                + ("Click below to trigger the remote installation safely\\."
-                   if has_button else "")
-            )
-            parse_mode = "MarkdownV2"
+        # Every part is outside text to the card (an error's words): escaped,
+        # so a "<urlopen error ...>" is shown and a link in it is not one.
+        text = (
+            f"🚨 *{_escape_md(title)}*\n"
+            "━━━━━━━━━━━━━━━━━━━━━\n"
+            f"*Subsystem:* {_escape_md(subsystem)}\n"
+            f"*Status:* {_escape_md(status)}\n"
+            f"*Reason:* {_safe_slice_md(_escape_md(reason), 3500)}\n"
+            "━━━━━━━━━━━━━━━━━━━━━\n"
+            + ("Click below to trigger the remote installation safely\\."
+               if has_button else "")
+        )
 
         payload: dict[str, Any] = {
             "chat_id": self._chat_id,
-            "text": text[:_telegram_cut(text, 4096)],
-            "parse_mode": parse_mode,
+            "text": _safe_slice_md(text, 4096),
+            "parse_mode": "MarkdownV2",
         }
 
         # Include inline keyboard ONLY if we have a callback_id and status is not ACTIVE
