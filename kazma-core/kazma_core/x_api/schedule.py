@@ -269,15 +269,19 @@ class XScheduledStore:
             finally:
                 conn.close()
 
-    def fence_legacy(self, *, tenant_id: str) -> list[ScheduledXPost]:
-        """Hold old account-unbound bookings before newer reservations or sends."""
+    def fence_legacy(self, *, tenant_id: str, unsent_id: int = 0) -> list[ScheduledXPost]:
+        """Hold old account-unbound bookings before newer reservations or sends.
+
+        A send that never finished may be on X: it stays unknown at every pass.
+        *unsent_id*: the row the caller claimed itself and sent nothing of."""
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
-                conn.execute("UPDATE x_scheduled_posts SET status = CASE WHEN status = 'sending' THEN 'outcome_unknown' ELSE 'held' END, "
+                conn.execute("UPDATE x_scheduled_posts SET status = CASE WHEN status = 'outcome_unknown' OR (status = 'sending' AND id != ?) "
+                             "THEN 'outcome_unknown' ELSE 'held' END, "
                              "error = 'Legacy account binding unavailable; review before release' "
-                             "WHERE tenant_id = ? AND operation_id = '' AND status IN ('pending', 'sending', 'held', 'outcome_unknown')", (tenant_id,))
+                             "WHERE tenant_id = ? AND operation_id = '' AND status IN ('pending', 'sending', 'held', 'outcome_unknown')", (unsent_id, tenant_id))
                 rows = conn.execute("SELECT * FROM x_scheduled_posts WHERE tenant_id = ? AND operation_id = '' AND status IN ('held', 'outcome_unknown')", (tenant_id,)).fetchall()
                 conn.commit()
                 return [ScheduledXPost(r) for r in rows]
