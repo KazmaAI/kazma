@@ -186,6 +186,8 @@ def _find_skill_dirs(root: Path) -> list[Path]:
             parts = set(path.parts)
             if parts & {".git", "node_modules", "__pycache__", ".venv"}:
                 continue
+            if any(part.startswith((".installing-", ".removed-")) for part in path.relative_to(root).parts):
+                continue  # what a killed install or uninstall left there: an older copy
             found.append(path.parent)
     return found
 
@@ -259,7 +261,7 @@ def _copy_skill(src_dir: Path, dest_dir: Path, *, source: str) -> dict[str, str]
     # built there stays so. The dot keeps it out of every list of skills.
     beside = dest_dir / f".installing-{uuid4().hex[:8]}"
     beside.mkdir()
-    fresh = beside / "new"
+    fresh = beside / ".new"  # a name no skill can have: the old one waits beside it under its own
     try:
         shutil.copytree(
             src_dir,
@@ -293,8 +295,7 @@ async def _download_github_zip(
 ) -> tuple[Path, Path]:
     """Download a GitHub repo zipball into *tmp*, or a new temporary folder.
 
-    Returns ``(repo_root, cleanup_dir)`` — caller must delete *cleanup_dir*;
-    one that must do so after a failure or a stop too gives its own *tmp*.
+    Returns ``(repo_root, cleanup_dir)`` — caller must delete *cleanup_dir*.
     """
     import httpx
 
