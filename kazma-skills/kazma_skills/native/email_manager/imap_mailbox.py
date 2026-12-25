@@ -52,7 +52,7 @@ def search(box: imaplib.IMAP4_SSL, *criteria: str, text: str = "") -> set[int]:
     return {int(uid) for uid in b" ".join(f for f in found if f).split()}
 
 
-def open_mail(box: imaplib.IMAP4_SSL, mail_id: str, *, readonly: bool = True) -> tuple[str, str]:
+def _open_mail(box: imaplib.IMAP4_SSL, mail_id: str, *, readonly: bool = True) -> tuple[str, str]:
     """Select the folder of the mail *mail_id* names. One number, never a set: ``1:*`` is every mail in the folder."""
     folder, _, uid = str(mail_id).strip().rpartition("/")
     folder = folder or "INBOX"
@@ -105,7 +105,7 @@ async def read_mail(sign_in: SignIn, mail_id: str, parse: Parse) -> EmailMessage
 
 def _read(sign_in: SignIn, mail_id: str, parse: Parse) -> EmailMessage:
     with signed_in(sign_in) as box:
-        folder, uid = open_mail(box, mail_id)
+        folder, uid = _open_mail(box, mail_id)
         if (raw := _fetch(box, uid, "(RFC822)")[0]) is None:
             raise KeyError(f"Message not found: {mail_id}")
         return parse(raw, mail_id, folder)
