@@ -7,6 +7,7 @@ database. Nothing here starts a program, asks Docker or opens an address.
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 
@@ -20,7 +21,8 @@ from tests.test_guard_document_broker import guard
 
 
 @pytest.mark.parametrize("content", [
-    "1", "[]", '"stop"', '{"until": "later"}', '{"until": [5]}', '{"since": "today"}', "{half a"])
+    "1", "[]", '"stop"', '{"until": "later"}', '{"until": [5]}', '{"since": "today"}', "{half a",
+    '{"until": NaN}', '{"until": Infinity}', '{"until": 1e300}', '{"since": NaN}', '{"since": -Infinity}'])
 def test_a_pause_file_with_the_wrong_content_still_holds(content):
     """Somebody asked for quiet: Kazma must not be started under them."""
     guard._pause_path().write_text(content, encoding="utf-8")
@@ -29,18 +31,65 @@ def test_a_pause_file_with_the_wrong_content_still_holds(content):
     assert guard.clear_pause() and guard.read_pause() is None, "the hold could not be ended"
 
 
-@pytest.mark.parametrize("record", ["running", 7, ["pid", 4], True])
+@pytest.mark.parametrize("ttl", ["nan", "inf", "1e300", "soon"])
+def test_a_pause_without_an_end_that_is_a_date_is_refused_before_anything_stops(monkeypatch, capsys, ttl):
+    asked: list[float] = []
+    monkeypatch.setattr(guard, "_cmd_pause", lambda _reason, seconds, **_kw: asked.append(seconds) or 0)
+    monkeypatch.setattr(sys, "argv", ["kazma_guard.py", "--pause", "--stop", "--ttl", ttl])
+    with pytest.raises(SystemExit) as refused:
+        guard.main()
+    assert refused.value.code == 2 and not asked and "--ttl" in capsys.readouterr().err
+    for good in ("0", "90"):
+        monkeypatch.setattr(sys, "argv", ["kazma_guard.py", "--pause", "--ttl", good])
+        assert guard.main() == 0
+    assert asked == [0.0, 90.0], "a pause without an end, or of a minute and a half, was refused"
+
+
+_INFINITE = float("inf")
+
+
+@pytest.mark.parametrize("record", [
+    "running", 7, ["pid", 4], True, {"port": 99999}, {"port": -1}, {"port": True}, {"pid": _INFINITE}])
 def test_a_broker_record_of_the_wrong_kind_does_not_end_the_guard(monkeypatch, tmp_path, record):
     """Read before the guard's own error handling: an error here kept Kazma down at every start."""
     h = _BrokerHarness(monkeypatch, tmp_path)
     monkeypatch.delenv("KAZMA_GUARD_BROKER_PORT")
-    monkeypatch.setattr(guard, "_port_is_free", lambda _port: True)
+
+    def free(port: int) -> bool:
+        if not 0 <= port <= 65535:
+            raise OverflowError("bind(): port must be 0-65535.")
+        return True
+
+    monkeypatch.setattr(guard, "_port_is_free", free)
     guard._update_state(document_broker=record)
     h.b.port = None
-    h.b.reap_orphan()
+    h.b.on_guard_start()
     h.b.before_spawn()
     h.run_for(3)
     assert h.b.state == "running" and len(h.procs) == 1, "the broker was not started"
+    assert guard.BROKER_PORT_LOW <= h.b.port <= guard.BROKER_PORT_HIGH
+
+
+def test_a_recorded_pid_no_process_can_have_is_nobody():
+    guard._update_state(guard_pid=_INFINITE, child_pid=_INFINITE)
+    assert guard._guard_alive() is False
+    assert guard._stop_recorded_child(lambda *_a, **_kw: None) == 0
+
+
+def test_the_broker_is_not_started_behind_a_windows_shutdown_but_after_one_called_off(monkeypatch, tmp_path):
+    """Each start asks Docker through wsl.exe, which wakes the engine Windows is stopping."""
+    leaving = [False]
+    monkeypatch.setattr(guard, "windows_shutting_down", lambda: leaving[0])
+    h = _BrokerHarness(monkeypatch, tmp_path)
+    h.b.before_spawn()
+    h.run_for(3)
+    leaving[0] = True
+    h.exit_current(guard.BROKER_EXIT_NO_ENGINE)
+    h.run_for(200)
+    assert len(h.procs) == 1, "the broker was started behind the shutdown"
+    leaving[0] = False
+    h.run_for(200)
+    assert len(h.procs) == 2 and h.b.state == "running", "nobody started the broker after it was called off"
 
 
 def test_an_engine_that_was_down_before_its_disk_moved_is_started_after_the_move(monkeypatch, tmp_path):
