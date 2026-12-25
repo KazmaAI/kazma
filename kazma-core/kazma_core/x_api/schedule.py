@@ -56,6 +56,7 @@ STATUS_CANCELLED = "cancelled"
 STATUS_FAILED = "failed"
 STATUS_SENDING = "sending"
 STATUS_UNKNOWN = "outcome_unknown"
+STATUS_HELD = "held"
 STATUS_MANAGED = "managed"
 
 _CREATE = """
@@ -223,7 +224,7 @@ class XScheduledStore:
         metadata = json.loads(operation.get("metadata") or "{}")
         states = {"scheduled": STATUS_MANAGED, "deferred": STATUS_MANAGED, "sending": STATUS_SENDING,
                   "published": STATUS_FIRED, "cancelled": STATUS_CANCELLED, "failed_permanent": STATUS_FAILED,
-                  "outcome_unknown": STATUS_UNKNOWN, "awaiting_approval": "held", "expired": "expired"}
+                  "outcome_unknown": STATUS_UNKNOWN, "awaiting_approval": STATUS_HELD, "expired": "expired"}
         status = states[operation["state"]]
         with self._lock:
             conn = self._connect()
@@ -382,13 +383,13 @@ class XScheduledStore:
             finally:
                 conn.close()
 
-    def mark_unknown(self, post_id: int, error: str) -> None:
-        """Hold a possibly accepted write; never make it pending on restart."""
+    def mark_held(self, post_id: int, error: str) -> None:
+        """The caller claimed this row and sent nothing of it: it waits for review."""
         with self._lock:
             conn = self._connect()
             try:
-                conn.execute("UPDATE x_scheduled_posts SET status = ?, error = ? WHERE id = ? AND status = ?",
-                             (STATUS_UNKNOWN, str(error)[:500], post_id, STATUS_SENDING))
+                conn.execute("UPDATE x_scheduled_posts SET status = ?, error = ? WHERE id = ? AND status = ? AND operation_id = ''",
+                             (STATUS_HELD, str(error)[:500], post_id, STATUS_SENDING))
                 conn.commit()
             finally:
                 conn.close()

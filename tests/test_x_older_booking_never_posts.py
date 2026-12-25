@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import sqlite3
 import threading
 import time
 from dataclasses import replace
@@ -136,9 +137,47 @@ async def test_interrupted_in_the_middle_and_fired_again_it_never_goes_out(older
     go_on.set()
 
     await _every_way_again(older)
+    _waits_and_can_be_released(older)
 
-    assert older.state["calls"] == [] and len(older.operations()) == 1
-    assert older.row().status in ("held", "outcome_unknown")
+
+def _waits_and_can_be_released(older) -> None:
+    """Nothing was sent, and that is known: "unknown" could never be released, nor the same words booked again."""
+    assert older.state["calls"] == [] and older.row().status == "held"
+    (waiting,) = older.operations()
+    assert (waiting["state"], waiting["outcome"]) == ("awaiting_approval", "not_sent")
+    assert older.service.update_schedule(waiting["id"], expected_version=waiting["version"], action="reschedule",
+                                         due_at=time.time() + 60)
+
+
+async def test_an_error_in_the_middle_leaves_it_waiting_for_its_owner(older, monkeypatch) -> None:
+    """The store answers with an error once, after the booking was claimed."""
+    async def nothing() -> None:
+        return None
+
+    def locked(**given):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(older.service, "fire_due_operations", nothing)
+        patch.setattr(older.scheduled, "fence_legacy", locked)
+        await scheduled_fire._fire_due_posts()
+    await _every_way_again(older)
+    _waits_and_can_be_released(older)
+
+
+async def test_an_error_before_the_claim_leaves_another_kazmas_send_unknown(older, monkeypatch) -> None:
+    """The poll found it, then another Kazma on the same data claimed it: whether that one sent it is not known here."""
+    def claimed_elsewhere():
+        older.scheduled.claim_send(older.post.id, tenant_id="default")
+        raise RuntimeError("the settings cannot be read")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scheduled_fire._config, "get_x_config", claimed_elsewhere)
+        patch.setattr(older.scheduled, "list_due", lambda: [older.post])
+        patch.setattr(older.service, "fire_due_operations", lambda: asyncio.sleep(0))
+        await scheduled_fire._fire_due_posts()
+    await _every_way_again(older)
+    assert older.state["calls"] == [] and older.row().status == "outcome_unknown"
 
 
 async def test_a_send_an_older_kazma_never_finished_is_not_offered_as_unsent(older) -> None:
