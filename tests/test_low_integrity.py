@@ -248,7 +248,8 @@ raise SystemExit(7)
     assert "ERR" in done.stderr
     crash = _low([PY, "-I", "-S", "-c", "import ctypes; ctypes.WinDLL('kernel32').ExitProcess(0xC0000005)"])
     assert crash.returncode == 0xC0000005
-    assert f"LEVEL {il.MEDIUM_RID}" in _at_medium([PY, "-I", "-S", "-c", _OWN_LEVEL]).stdout
+    # Control: without the launcher it runs at Kazma's own level, Medium or (as an administrator) above.
+    assert int(_at_medium([PY, "-I", "-S", "-c", _OWN_LEVEL]).stdout.split()[-1]) >= il.MEDIUM_RID > il.LOW_RID
 
 
 @WINDOWS
@@ -1237,6 +1238,8 @@ def test_a_label_that_still_fails_after_the_grant_leaves_no_grant_behind(setup_w
     from kazma_core.security import low_integrity_setup as setup
 
     projects, *_rest = setup_world
+    # What an administrator makes belongs to the administrators: this folder is the account's own.
+    subprocess.run(["icacls", str(projects), "/setowner", f"*{setup._account_sid()}"], capture_output=True, check=True)
 
     def run(argv, **kwargs):
         if "/setintegritylevel" in argv:
