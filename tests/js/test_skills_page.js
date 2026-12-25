@@ -111,9 +111,9 @@ for (const [search, box, list] of [["searchHub", "hubQuery", "hubResults"],
     ["tide", ""].forEach(type);
     await page.last().reply(200, [{ id: "late" }]);
     assert.deepEqual([page.app[list].length, page.app.marketSearching], [0, false], "a late answer filled the list of an emptied box");
-    // A lost answer: the marketplace's list only. The hub's keeps the older results.
-    const lost = list === "marketResults" ? [[[200, [{ id: "found" }]], 1], [[0], 0]] : [];
-    for (const [answer, shown] of [[[200, [{ id: "found" }]], 1], [[500, { error: "internal_error", detail: "x" }], 0], ...lost]) {
+    const found = [[200, [{ id: "found" }]], 1];
+    // Refused, then lost: neither leaves the older results.
+    for (const [answer, shown] of [found, [[500, { error: "internal_error", detail: "x" }], 0], found, [[0], 0]]) {
       type("tide");
       await page.last().reply(...answer);
       assert.equal(page.app[list].length, shown, "a refusal was drawn as skills, or left the older ones under new words");

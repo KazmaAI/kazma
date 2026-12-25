@@ -124,6 +124,7 @@ function skillsApp() {
                 if (asked === this._hubAsked) this.hubResults = Array.isArray(found) ? found : [];
             } catch (e) {
                 console.error('Hub search failed:', e);
+                if (asked === this._hubAsked) this.hubResults = [];
             }
         },
 
