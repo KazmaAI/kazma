@@ -951,7 +951,9 @@ def shipped_settings(data: dict[str, Any]) -> list[tuple[str, Any, str]]:
 
     if isinstance(data, dict):
         _flatten(data)
-    return items
+    from kazma_core.voice.stt_keys import with_own_names
+
+    return with_own_names(items)
 
 
 # ─── Migration Framework ────────────────────────────────────────────────
@@ -3461,6 +3463,9 @@ class ConfigStore(_ChangeNotices):
         # kazma.yaml below, and a seeded value would win over the owner's
         # stored one (the voice switch an owner turned on).
         self.move_renamed_keys()
+        from kazma_core.voice.stt_keys import move_old_key
+
+        move_old_key(self)
 
         # Find which keys are NOT already in the active backend.
         with self._statement_lock(write=False):

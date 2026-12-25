@@ -134,6 +134,7 @@ gateway:
 | **STT language** (`stt_language`) | `auto` lets the provider detect. `ar` selects Cohere's Arabic STT path when Cohere is the STT provider |
 | **Voice** (`tts_voice`) | `default` or `auto`: each reply is read by a voice of its own language, on every platform. A named voice reads everything |
 | **STT / TTS provider** | Name only. The key is the same card as Settings → Providers |
+| **STT API key** | A key for speech alone, kept for the STT provider chosen when you type it and not sent to another. The NVIDIA key is kept for the address typed beside it: after another address, type it again. With none here, the key of Settings → Providers is used |
 
 The same keys are read live by all adapters (`voice_helpers.py`), so changing
 a setting in the UI affects Telegram, Discord, Slack, and Web at once.

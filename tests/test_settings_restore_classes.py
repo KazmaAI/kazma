@@ -52,6 +52,9 @@ DYNAMIC_WRITES: dict[str, tuple[str, ...] | str] = {
     # space's account list, and the space's copies of the connection keys
     # they connected deleted (space_setting_key of _MOVED_SETTINGS keys).
     "kazma-core/kazma_core/spaces/connected_accounts.py::_forget_settings": ("email.accounts_by_space",),
+    # Settings -> Voice: the speech service, its address and that service's own key.
+    "kazma-core/kazma_core/voice/stt_keys.py::save_choice": ("voice.stt_provider", "voice.stt_base_url", "voice.stt."),
+    "kazma-core/kazma_core/voice/stt_keys.py::move_old_key": ("voice.stt.",),
     # The one writer of the Spaces switch (S1-33), by its constant.
     "kazma-core/kazma_core/spaces/preconditions.py::switch_on": ("identity.enforced",),
     # `kazma setup policy`: the two execution policies, through

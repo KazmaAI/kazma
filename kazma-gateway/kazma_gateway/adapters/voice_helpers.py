@@ -77,7 +77,7 @@ def live_voice_settings() -> dict[str, str | bool]:
 
     Mirrors ``TelegramAdapter._live_voice_settings``. Returns a dict with
     keys: ``enabled``, ``tts_reply``, ``stt_provider``, ``stt_language``,
-    ``stt_api_key``, ``stt_model``, ``tts_provider``, ``tts_voice``,
+    ``stt_model``, ``tts_provider``, ``tts_voice``,
     ``tts_output_format``.
     """
     out: dict[str, str | bool] = {
@@ -87,7 +87,6 @@ def live_voice_settings() -> dict[str, str | bool]:
         "tts_reply": True,
         "stt_provider": "openai",
         "stt_language": "auto",
-        "stt_api_key": "",
         "stt_model": "default",
         "tts_provider": "edgetts",
         "tts_voice": "default",
@@ -102,7 +101,6 @@ def live_voice_settings() -> dict[str, str | bool]:
             ("voice.tts_reply", "tts_reply"),
             ("voice.stt_provider", "stt_provider"),
             ("voice.stt_language", "stt_language"),
-            ("voice.stt_api_key", "stt_api_key"),
             ("voice.stt_model", "stt_model"),
             ("voice.tts_provider", "tts_provider"),
             ("voice.tts_voice", "tts_voice"),
@@ -317,7 +315,6 @@ async def transcribe_audio(
     cfg = await asyncio.to_thread(live_voice_settings)
     provider = str(cfg["stt_provider"])
     language = str(cfg["stt_language"])
-    key = api_key or str(cfg.get("stt_api_key") or "") or None
 
     # Infer format from filename extension for the provider contract
     audio_format = "ogg"
@@ -344,7 +341,7 @@ async def transcribe_audio(
             audio_bytes,
             provider=provider,
             language=language,
-            api_key=key,
+            api_key=api_key,
             audio_format=audio_format,
         )
         if text:
