@@ -3,14 +3,13 @@
 
 No options: Ruff, the changelog entry CI asks for, and the tests part. That
 part takes, while they fit its budget (``--near-minutes``, measured minutes of
-one process): the changed tests, the tests a path rule adds, the tests near
-the change, and of the files measured short the functions that read the
-checkout, a register or a changed file (``gate_scan.py``). What does not fit
-is named and left to CI. The part is stopped after :data:`CHECK_SECONDS`: a
-test that failed by then fails the check, and what had not run is CI's.
-
-This file also holds the plan of a pull request's CI jobs (:func:`pr_plan`),
-which ``ci_shards.py`` asks.
+one process): the changed tests, the tests a path rule adds and the tests near
+the change, whole; then the functions that read a changed file, and of the
+files measured short those that read the checkout or a register
+(``gate_scan.py``). What does not fit is left to CI, and said. The part is
+stopped after :data:`CHECK_SECONDS`: a test that failed by then fails the
+check, and what had not run is CI's. Bandit and the README checks are CI's
+too (``--only bandit,readme``). The plan of CI's jobs is :func:`pr_plan`.
 
 Use --only to select tests, linux, browser, ruff, bandit or readme.
 Linux runs the PR unit plan on Docker Desktop. --whole runs the entire Linux suite.
@@ -77,12 +76,11 @@ LOG_DIR = REPO / ".pytest-tmp" / "prepush"
 
 #: The check's parts; the changelog entry is checked beside them. The others run by name (``--only``).
 DEFAULT_PARTS = ("tests", "ruff")
-#: The tests part is ended after this many seconds, whatever it had left: the
-#: whole check takes two minutes at most (the owner, 25 Dec 2026).
+#: The tests part is ended after this many seconds: the whole check takes two minutes (the owner, 25 Dec 2026).
 CHECK_SECONDS = 90.0
 #: What starting one test file costs beside its tests, in the budget's seconds.
 FILE_SECONDS = 1.0
-#: A file measured longer than this is CI's: one process runs it, and it alone would reach the limit.
+#: A file measured longer than this (CI seconds) is CI's: one process runs it, and it alone would reach the limit.
 LONG_FILE_SECONDS = 45.0
 
 #: How many at a time, measured on this machine (32 logical cores, 31 GB):
@@ -119,8 +117,7 @@ SPLIT_BROWSER_SECONDS, SPLIT_BROWSER_WAYS = 200.0, 4
 #: container's files, which are in memory too), and what is left free.
 TEST_GB, BROWSER_GB, LINUX_GB, LINUX_FILES_GB, LEFT_FREE_GB = 0.9, 0.8, 0.8, 2.0, 2.0
 
-#: What the tests part chooses: this many measured minutes of one process (CI's
-#: minutes, so a held run chooses the same files). Eight processes run them.
+#: What the tests part chooses: this many measured minutes of one process (CI's, so a held run chooses the same).
 NEAR_MINUTES = 4.0
 
 #: Rule checks run of the files measured no longer than this (CI seconds).
@@ -442,21 +439,19 @@ def near_tests(changed: list[str], texts: dict[str, str], *, unmatched: list[str
 
 
 def file_cost(name: str, seconds: dict[str, float]) -> float:
-    """What a file takes of the budget: its measured seconds (the middle one's where
-    nobody measured it), and what starting any file costs."""
+    """What a file takes of the budget: its measured seconds (unmeasured: the middle one's), and its start."""
     known = sorted(seconds.values())
     return seconds.get(name, known[len(known) // 2] if known else 1.0) + FILE_SECONDS
 
 
 def cut_to_budget(files: list[str], seconds: dict[str, float], budget_s: float) -> tuple[list[str], list[str]]:
-    """*files*, nearest first, while their cost fits; and the rest. One that
-    does not fit is left, and a shorter one after it may still be taken."""
+    """*files*, nearest first, while their cost fits; and the rest. A shorter one after one left is still taken."""
     kept: list[str] = []
     left: list[str] = []
     total = 0.0
     for name in files:
         cost = file_cost(name, seconds)
-        if total + cost > budget_s or cost > LONG_FILE_SECONDS:
+        if total + cost > budget_s or cost - FILE_SECONDS > LONG_FILE_SECONDS:
             left.append(name)
         else:
             kept.append(name)
@@ -493,12 +488,10 @@ def read_texts(names: Iterable[str]) -> dict[str, str]:
 class Part:
     """One part of the run: what it found, and how long it took.
 
-    The tests part passes when every test that ran passed, fails when one
-    failed, and has "nothing checked" when no test ran: a change to a test of
-    a database alone has no other near it, and CI's shard of it runs a gate
-    beside. Stopped at its limit it passes unless a test had failed, and says
-    so (``cut``). A part with nothing near the change passes: it was asked
-    for nothing."""
+    The tests part has "nothing checked" when no test ran: a change to a test
+    of a database alone has no other near it. Stopped at its limit it passes
+    unless a test had failed, and says so. A part with nothing near
+    the change passes: it was asked for nothing."""
 
     def __init__(self, name: str) -> None:
         self.name = name
@@ -511,8 +504,6 @@ class Part:
         #: The files of which nothing ran, with what became of their tests
         #: (:func:`what_ran_nothing`); None while nobody has said.
         self.ran_nothing: dict[str, str] | None = None
-        #: What the part did not get to before it was stopped.
-        self.cut = ""
         self.log = LOG_DIR / f"{name}.log"
 
 
@@ -549,14 +540,13 @@ def end_tree(proc: subprocess.Popen) -> None:
     """End *proc* and every process it started: a runner ended alone leaves its pytest processes running."""
     import psutil
 
+    children: list = []
     with contextlib.suppress(psutil.Error):
         children = psutil.Process(proc.pid).children(recursive=True)
-        proc.kill()
-        for child in children:
-            with contextlib.suppress(psutil.Error):
-                child.kill()
-        return
     proc.kill()
+    for child in children:
+        with contextlib.suppress(psutil.Error):
+            child.kill()
 
 
 def failed_so_far(results: Path) -> list[str]:
@@ -858,6 +848,7 @@ def run_tests(part: Part, files: list[str], processes: int, quiet: Quiet | None 
     process's own hold, to the schedule's."""
     quiet = quiet or whole_machine()
     cores = str(quiet.host if quiet.held else 0)
+    begun = time.monotonic()
     # Its own folder: beside the durations the runner lists what ran again, and a quick run goes on beside a handoff.
     told = LOG_DIR / f"{part.name}-told"
     told.mkdir(parents=True, exist_ok=True)
@@ -882,7 +873,7 @@ def run_tests(part: Part, files: list[str], processes: int, quiet: Quiet | None 
         failed = failed_so_far(Path(results)) if code == 124 else []
     if code == 124:  # stopped at the limit: what failed by then failed, the rest is CI's
         part.ok, part.failures = not failed, "failed before the stop:\n  " + "\n  ".join(failed)
-        part.note = part.cut = f"stopped after {CHECK_SECONDS:g} s with tests still to run: CI runs them"
+        part.note = f"stopped after {CHECK_SECONDS:g} s with tests still to run: CI runs them"
         return
     part.ran_nothing = what_ran_nothing(output, durations)
 
@@ -890,7 +881,8 @@ def run_tests(part: Part, files: list[str], processes: int, quiet: Quiet | None 
         with tempfile.TemporaryDirectory(prefix=f"{part.name}-alone-", dir=LOG_DIR, ignore_cleanup_errors=True) as folder:
             ended, _ = run_logged([sys.executable, "-P", str(REPO / "scripts" / "fast_test.py"),
                                    "--files-from", str(write_list(f"{part.name}-alone.txt", ids)), "--chunks", "1",
-                                   "--cores", cores, "--results-dir", folder], part.log.with_name(f"{part.name}-alone.log"))
+                                   "--cores", cores, "--results-dir", folder], part.log.with_name(f"{part.name}-alone.log"),
+                                  timeout=max(10.0, CHECK_SECONDS - (time.monotonic() - begun)))  # what the limit has left
             return finished_runs(Path(folder).glob("*.jsonl")) if ended in (0, 1) else []
 
     judge(part, code, output, lambda: record, alone)
@@ -1673,6 +1665,7 @@ def plan_files(base: str, near_minutes: float, *, gates: bool = False) -> dict:
             used += cost
             checks[name] = sorted({*reads.get(name, ()), *short.get(name, ())})
     return {**plan, "changed": changed, "near": [n for n in whole if n not in held], "left": left,
+            "scan near": list(plan["near"]), "checks left": len({*reads, *short}.difference(whole, checks)),
             "here": listing(whole, checks)}
 
 
@@ -1701,7 +1694,7 @@ PATH_RULES: tuple[tuple[Callable[[str], bool], tuple[str, ...]], ...] = (
     # The runner's own tests: what they check is in scripts/, whichever file of it changed.
     (lambda n: n.startswith("scripts/"),
      tuple(f"tests/test_{name}.py" for name in (
-         "ci_delivery", "fast_test_runner", "gate_scan", "prepush"))),
+         "ci_delivery", "fast_test_runner", "gate_scan", "prepush", "prepush_jobs"))),
 )
 
 
@@ -1721,13 +1714,16 @@ def required_local(changed: list[str]) -> set[str]:
 
 
 def why(plan: dict, selection: dict | None, *, most: int | None = 8) -> list[str]:
-    """One line for each reason a path added checks, *most* of them (None: all)."""
+    """One line for each reason a path added checks here (*most*; None: all), with what the budget left to CI."""
+    here = {file_of(entry) for entry in plan["here"]}
     lines = []
     for paths, tests in path_rules(plan["changed"]):
         more = f" (and {len(paths) - 1} more)" if len(paths) > 1 else ""
-        lines.append(f"{paths[0]}{more} changed -> {', '.join(tests)}")
+        rest = [n for n in tests if n not in here]
+        lines.append(f"{paths[0]}{more} changed -> {', '.join(n for n in tests if n in here) or 'nothing here'}"
+                     + (f"; left to CI: {', '.join(rest)}" if rest else ""))
     for name, tests in plan["named"].items():
-        extra = [n for n in tests if n not in MANDATORY]
+        extra = [n for n in tests if n in here]
         if extra:
             lines.append(f"{name} changed -> the tests that read it in {len(extra)} files: "
                          + (", ".join(extra[:3]) + "..." if most and len(extra) > 3 else ", ".join(extra)))
@@ -1750,7 +1746,7 @@ def candidate(base: str) -> dict[str, str]:
     *base* itself moves whenever any worktree of the clone fetches, and is kept
     only to be told (:func:`same_candidate`)."""
     if untracked_files():
-        raise ValueError("stage new files before handoff so git-based gates see them")
+        raise ValueError("stage new files first (git add) so git-based gates see them")
     with tempfile.TemporaryDirectory(prefix="kazma-candidate-") as folder:
         newest, head = git("rev-parse", "--end-of-options", base + "^{commit}", "HEAD^{commit}").split()[-2:]
         return {"base": newest, "start": git("merge-base", newest, head).strip(), "head": head, "index": git("write-tree").strip(),
@@ -1801,7 +1797,7 @@ def choose_parts(only: str | None, skip: str | None) -> list[str]:
 
 
 def parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     ap.add_argument("--base", type=base_ref, default="origin/main", help="what the change is measured against")
     ap.add_argument("--near", action="store_true", help="also the browser files near the change")
     ap.add_argument("--all-browsers", action="store_true", help="every browser file")
@@ -1883,7 +1879,7 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
     browser = plan["browser"] if args.all_browsers else plan["browser near"]
     selection = None
     if args.list or ("linux" in parts and not args.whole):
-        selection = pr_plan(plan["changed"], scan={**plan, "near": plan["near"] + plan["left"]})
+        selection = pr_plan(plan["changed"], scan={**plan, "near": plan["scan near"]})
     linux = None if args.whole or selection is None or selection["unit"] is None else selection["unit"]
     count = sized(parts, linux is None and "linux" in parts, available_gb(), quiet)
     count = {**count, "tests": args.processes or count["tests"], "browser": args.browsers or count["browser"]}
@@ -1900,9 +1896,10 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
               f"{count['tests']} at a time, stopped after {CHECK_SECONDS:g} s", flush=True)
         for line in why(plan, selection, most=None if args.list else 8):
             print(f"[prepush] {line}")
-        if plan["left"]:
-            print(f"[prepush] tests: {len(plan['left'])} more files left to CI (--near-minutes {args.near_minutes:g}): "
-                  f"{', '.join(plan['left'][:5])}{'...' if len(plan['left']) > 5 else ''}")
+        if plan["left"] or plan["checks left"]:
+            print(f"[prepush] tests: left to CI (--near-minutes {args.near_minutes:g}): {len(plan['left'])} files"
+                  f"{': ' + ', '.join(plan['left'][:5]) + ('...' if len(plan['left']) > 5 else '') if plan['left'] else ''}, "
+                  f"and the rule checks of {plan['checks left']} more")
     if "linux" in parts:
         print(f"[prepush] linux: {'full suite' if linux is None else f'{len(linux)} PR unit files'} on Docker Desktop")
     for name in untracked_files():
@@ -1969,10 +1966,8 @@ def run_parts(args: argparse.Namespace, parts: list[str]) -> int:
         print(f"\n[prepush] ===== {part.name} FAILED (all of it: {part.log}) =====\n{part.failures[:12000]}")
     for part in idle:
         print(f"\n[prepush] {part.name}: no test near the change runs here, so nothing was checked and nothing failed:\n{part.failures[:4000]}")
-    for part in done:
-        if part.cut:
-            print(f"\n[prepush] {part.name}: {part.cut}")
-    ended = "FAILED: " + ", ".join(p.name for p in failed) if failed else "all ok"
+    ended = ("FAILED: " + ", ".join(p.name for p in failed) if failed else
+             "ok, but nothing checked by " + ", ".join(p.name for p in idle) if idle else "all ok")
     print(f"\n[prepush] {ended} in {(time.monotonic() - started) / 60:.1f} minutes. CI judges the rest: push as a draft pull request.")
     return 1 if failed else 0
 

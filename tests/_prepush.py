@@ -64,7 +64,8 @@ def _prepush(monkeypatch, *flags: str, fails: tuple[str, ...] = (), near: tuple[
     monkeypatch.setattr(prepush, "changelog_problem", lambda base: "no entry" if "changelog" in fails else "")
     monkeypatch.setattr(prepush, "MANDATORY", set())
     monkeypatch.setattr(prepush, "plan_files", lambda *args, **kw: {
-        "changed": [], "near": [], "left": [], "gates": [], "here": ["tests/test_a.py"], "named": {}, "browser": [A, B], "browser near": list(near)})
+        "changed": [], "near": [], "left": [], "scan near": [], "checks left": 0, "gates": [], "here": ["tests/test_a.py"], "named": {},
+        "browser": [A, B], "browser near": list(near)})
     monkeypatch.setattr(prepush, "pr_plan", lambda *args, **kw: {"unit": [], "e2e": [], "jobs": {}, "reason": "control"})
     monkeypatch.setattr(prepush, "workflow_tests", lambda: {"unified-turn-lifecycle": set(), "playwright-smoke": set()})
     monkeypatch.setattr(prepush, "ci_commands", lambda *args: [])
@@ -96,6 +97,7 @@ def _run_main(monkeypatch, tmp_path, *, cores: int | None = None, schedule: dict
     monkeypatch.setattr(prepush, "lower_priority", lambda: None)
     monkeypatch.setattr(prepush, "plan_files", lambda base, minutes, *, gates: {
         "changed": list(changed), "near": ["tests/test_a.py"], "left": [], "gates": ["tests/test_b.py"], "named": {},
+        "scan near": ["tests/test_a.py"], "checks left": 0,
         "here": ["tests/test_a.py", "tests/test_b.py"],
         "browser": ["tests/e2e/test_c.py", "tests/e2e/test_d.py"], "browser near": ["tests/e2e/test_d.py"]})
     # These invented paths model a small run. The real planner treats a missing module as a deletion.

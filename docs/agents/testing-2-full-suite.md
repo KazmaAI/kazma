@@ -9,10 +9,10 @@
 
 **Tier 2**
 
-- Before a push run `python scripts/prepush.py` against origin/main: two minutes at most. Never edit files under test (`CHECK_SECONDS` in `scripts/prepush.py`).
-- It runs Ruff, the changelog entry check, then changed tests, path rules' tests and near tests while they fit its budget (`plan_files` in `scripts/prepush.py`).
+- Before a push run `python scripts/prepush.py` against origin/main. Its tests part stops after 90 s. Never edit files under test (`CHECK_SECONDS` in `scripts/prepush.py`).
+- Beside Ruff and the changelog entry check it runs changed tests, path rules' tests and near tests while they fit its budget (`plan_files` in `scripts/prepush.py`).
 - Of other test files it runs functions that read a changed file, then short files' rule checks. CI runs those files whole (`scripts/gate_scan.py`).
-- It names what the budget left; a file measured over 45 s is always CI's. Push a draft pull request and say what was not checked (`cut_to_budget` in `scripts/prepush.py`).
+- It says what the budget left; a file measured over 45 s, Bandit and the README checks are always CI's. Push a draft pull request (`cut_to_budget` in `scripts/prepush.py`).
 - Add a new register to `REGISTERS`, with a planted test (`scripts/gate_scan.py`, `tests/test_gate_scan.py`).
 - Add one `changelog.d/<slug>.md` fragment per change and never stage generated metrics. Refresh weekly, or when the owner asks, through one refresh PR (`scripts/refresh_repository.py`).
 - One submitter per PR. Collect failures with `python scripts/ci_delivery.py review NUMBER`. After two failed repairs stop for independent diagnosis and split separable changes.

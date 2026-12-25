@@ -84,14 +84,11 @@ During edits, run `python scripts/wt_pytest.py <test_file>` in any checkout.
 1. **Every commit (under 10 seconds)** checks staged Python with Ruff,
    parses staged JavaScript, and checks pending changelog entries and
    changes to the agent guide.
-2. **Before a branch push (two minutes at most)** run
-   `python scripts/prepush.py`. It runs Ruff, the changelog entry check and
-   the tests near the change, and names what it left to CI. Push-disabled
-   builders stop here.
-3. **Before merge** the integrator pushes a branch and opens a draft PR to
-   `main`. CI judges the rest: every required GitHub CI check must pass, and
-   the PR reaches `main` through the merge queue. Agents may never push
-   directly to `main`.
+2. **Before a branch push (two minutes)** run `python scripts/prepush.py`: Ruff,
+   the changelog entry check and the tests near the change. It says what it
+   left to CI. Push-disabled builders stop here.
+3. **Before merge** the integrator pushes a branch and opens a draft PR to `main`.
+   Required GitHub CI checks must pass. Agents may never push directly to `main`.
 
 ### Environment Variables
 
@@ -490,7 +487,7 @@ git add -p
 # 4. Commit with a clear message
 git commit -m "feat: add my-new-feature with tests"
 
-# 5. Run the handoff on that commit; the pre-push hook asks for it
+# 5. Run the check (two minutes), then push and open a draft pull request
 python scripts/prepush.py
 git push origin feature/my-new-feature
 ```

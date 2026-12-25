@@ -82,7 +82,8 @@ def test_the_nearest_come_first_and_the_budget_says_what_it_left():
     assert (len(kept), len(left)) == (3, 4) and kept + left == near
     # One too long for the check is CI's, however near, and a shorter one after it is still taken.
     long, short = near[:2]
-    assert prepush.cut_to_budget([long, short], {long: prepush.LONG_FILE_SECONDS, short: 5.0}, 600) == ([short], [long])
+    assert prepush.cut_to_budget([long, short], {long: prepush.LONG_FILE_SECONDS + 0.1, short: 5.0}, 600) == ([short], [long])
+    assert prepush.cut_to_budget([long], {long: prepush.LONG_FILE_SECONDS}, 600) == ([long], [])
     assert prepush.cut_to_budget([long, short], {long: 30.0, short: 5.0}, 10) == ([short], [long])
 
 
@@ -461,6 +462,12 @@ def test_the_check_takes_the_changed_tests_then_the_rules_then_the_near_and_name
     # 60 s: the changed test (21), the path rule's two (12), the nearest that fits (21); the long one never.
     assert plan["here"] == sorted([own, near, "tests/test_agents_md_names.py", "tests/test_agents_md_split.py"])
     assert plan["left"] == [long, far] and plan["near"] == [near]
+    assert plan["scan near"] == [own, long, near, far]  # whole, for the pull request's plan
+    lines = prepush.why(plan, None)
+    assert lines == ["docs/agents/x.md changed -> tests/test_agents_md_names.py, tests/test_agents_md_split.py"]
+    tight = _planned(monkeypatch, tmp_path, [own, "docs/agents/x.md"], {"near": [own]}, {own: 20.0, "tests/test_agents_md_names.py": 5.0}, minutes=0.45)
+    assert prepush.why(tight, None) == [
+        "docs/agents/x.md changed -> tests/test_agents_md_names.py; left to CI: tests/test_agents_md_split.py"]
 
 
 def test_what_reads_a_changed_file_comes_before_the_short_files_rule_checks(monkeypatch, tmp_path):
@@ -471,7 +478,9 @@ def test_what_reads_a_changed_file_comes_before_the_short_files_rule_checks(monk
     scan = {"named": {page: {reads: ["test_text"]}}, "checks": {short: ["test_a"], slow: ["test_a"], late: ["test_a"], reads: ["test_b"]}}
     seconds = {reads: 80.0, short: 1.0, late: 2.0, slow: 3.3}
     plan = _planned(monkeypatch, tmp_path, [page], scan, seconds, minutes=0.1)  # 6 s: one read (4), one short (2)
-    assert plan["here"] == [f"{reads}::test_text", f"{short}::test_a"]
+    assert plan["here"] == [f"{reads}::test_text", f"{short}::test_a"] and plan["checks left"] == 1
+    assert prepush.why(plan, {"unit": None, "e2e": [], "reason": "why"}) == [
+        f"{page} changed -> the tests that read it in 1 files: {reads}", "CI runs every test -> why"]
     plan = _planned(monkeypatch, tmp_path, [page, "docs/a.md"], scan, seconds)
     assert plan["here"] == [f"{late}::test_a", f"{reads}::test_text", f"{short}::test_a"]  # never the file measured over the limit
 
@@ -707,12 +716,12 @@ def test_the_pace_is_said_once_while_the_run_goes_on_or_never(monkeypatch, tmp_p
             return 0, "[fast-test] TOTALS in 1s: 3 passed\n"
 
         monkeypatch.setattr(prepush, "run_logged", run)
-        part = prepush.Part("quick-tests")
+        part = prepush.Part("tests")
         prepush.run_tests(part, files, 4)
         assert part.ok and not list(tmp_path.glob("*-results-*")), "the results folder is the run's own"
         return capsys.readouterr().out
 
-    assert run_with(files[:3]) == ("[prepush] quick-tests: this machine takes 4.0 times CI's time now, so about 40 minutes in all\n")
+    assert run_with(files[:3]) == ("[prepush] tests: this machine takes 4.0 times CI's time now, so about 40 minutes in all\n")
     # Control: too little was done when the run ended, and nothing is guessed.
     assert run_with(files[:2]) == "" and said == [4.0, 0.0]
 
@@ -831,6 +840,18 @@ def test_a_browser_part_in_which_no_test_passed_failed(monkeypatch, tmp_path, te
     part = prepush.Part("browser")
     prepush.run_browser(part, ["tests/e2e/test_x.py"], 1)
     assert not part.ok and not part.nothing and part.failures == "no browser test ran"
+
+
+@pytest.mark.parametrize("base", [
+    "-x", "--upload-pack=touch pwned", "--output=kept.py", "origin/main --all", "origin/main\n", "", " ",
+    "origin/main..HEAD", "origin:refs/heads/main", "https://example.test/r.git", "ext::sh -c id", "main;id", "@{-1}"])
+def test_a_base_git_could_read_as_something_else_is_refused_before_git_runs(base, monkeypatch, capsys):
+    monkeypatch.setattr(prepush.subprocess, "run", lambda *a, **k: pytest.fail(f"started {a}"))
+    monkeypatch.setattr(prepush.subprocess, "call", lambda *a, **k: pytest.fail(f"started {a}"))
+    for mode in (["--verify-push", "origin"], ["--list"], []):
+        with pytest.raises(SystemExit) as stopped:
+            prepush.main([f"--base={base}", *mode])
+        assert stopped.value.code == 2 and "not a git ref" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("base", ["origin/main", "main", "HEAD", "HEAD~1", "HEAD^2~3", "v0.23.0", "bc25eafc7",
@@ -1564,6 +1585,39 @@ def test_pr_keeps_the_matches_outside_the_local_budget_and_mandatory_gates(monke
     assert "tests/test_unrelated.py" not in plan["unit"]
 
 
+def test_a_test_only_a_helper_ties_to_a_change_is_in_every_list(monkeypatch, tmp_path):
+    """The local list held it, and the pull request's plan and the Linux list did not."""
+    import ci_shards
+
+    owner, rows, plain, page = ("tests/test_owner.py", "tests/test_rows.py", "tests/test_plain.py",
+                                "kazma-ui/kazma_ui/templates/probe.html")
+    repo = _repo(tmp_path)
+    (repo / "tests").mkdir()
+    for name, text in {
+        "tests/_probe.py": 'PROBE = "probe.html"\ndef page():\n    return open(PROBE).read()\n',
+        owner: "from tests._probe import page\ndef test_page():\n    page()\ndef test_other():\n    pass\n",
+        rows: "import pytest\nfrom tests._probe import page\n@pytest.mark.postgres\ndef test_rows():\n    page()\n",
+        plain: "def test_x():\n    pass\n",
+    }.items():
+        (repo / name).write_text(text)
+    for name in ci_shards.e2e_files():
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text("")
+    monkeypatch.setattr(prepush, "REPO", repo)
+    monkeypatch.setattr(prepush, "MANDATORY", set())
+    monkeypatch.setattr(prepush.wt_pytest, "temp_root", lambda: tmp_path)
+    monkeypatch.setattr(prepush, "changed_files", lambda base: [page])
+    inputs = {**dict.fromkeys(prepush.SPECIALISTS, set()), "readme-metrics": set(),
+              "playwright-smoke": set(ci_shards.browser_files()), "unified-turn-lifecycle": set(ci_shards.LIFECYCLE)}
+    monkeypatch.setattr(prepush, "workflow_tests", lambda: inputs)
+    plan = prepush.plan_files("HEAD", 1.5, gates=True)
+    assert not plan["near"] and not plan["gates"]  # nothing else ties them to the page
+    assert set(plan["here"]) == {f"{owner}::test_page", f"{rows}::test_rows"}
+    selection = prepush.pr_plan([page], scan={**plan, "near": plan["scan near"]})  # what run_parts hands to the Linux part too
+    assert selection["unit"] == [owner, rows]
+    assert selection["jobs"]["postgres"] and not selection["jobs"]["pgvector"]
+
+
 def test_pr_full_fallbacks_and_browser_only_shell(monkeypatch):
     import ci_shards
 
@@ -1658,7 +1712,7 @@ def test_the_runners_own_tests_are_held_whole_here_only_when_scripts_change(monk
     each holds tests that read the checkout."""
     import ci_shards
 
-    runner = {f"tests/test_{n}.py" for n in ("ci_delivery", "fast_test_runner", "gate_scan", "prepush")}
+    runner = {f"tests/test_{n}.py" for n in ("ci_delivery", "fast_test_runner", "gate_scan", "prepush", "prepush_jobs")}
     assert not runner & prepush.MANDATORY and not runner & prepush.always_run(())
     monkeypatch.setattr(prepush, "_scan", lambda *args, **kwargs: {
         "near": [], "gates": [], "browser": ci_shards.e2e_files(), "browser near": [], "unmatched": [], "named": {}})
@@ -1681,6 +1735,7 @@ def test_local_preview_passes_every_match_to_the_ci_planner(monkeypatch, capsys)
     def near(base, minutes, *, gates):
         assert gates
         return {"changed": ["docs/change.md"], "near": ["first"], "left": ["second"], "here": ["first", "guard"], "named": {},
+                "scan near": ["first", "second"], "checks left": 0,
                 "gates": ["guard"], "browser near": [], "browser": []}
 
     def preview(changed, *, scan):
@@ -1729,11 +1784,11 @@ def test_the_check_is_ruff_the_changelog_and_the_tests_and_any_of_them_fails_it(
     for part in ("changelog", "tests", "ruff"):
         assert _prepush(monkeypatch, fails=(part,)) == 1
         assert f"FAILED: {part}" in capsys.readouterr().out
-    # A part asked for by name is that part: no changelog beside it.
-    assert _prepush(monkeypatch, "--only", "ruff", fails=("changelog",)) == 0
-    # Tests of a database alone run nowhere here: nothing checked is no failure, and it is said.
-    assert _prepush(monkeypatch, idle=("tests",)) == 0
-    assert "nothing was checked" in capsys.readouterr().out
+    assert _prepush(monkeypatch, "--only", "ruff", fails=("changelog",)) == 0  # a part asked for by name is that part
+    capsys.readouterr()
+    assert _prepush(monkeypatch, idle=("tests",)) == 0  # tests of a database alone: no failure, and it is said
+    out = capsys.readouterr().out
+    assert "nothing was checked" in out and "ok, but nothing checked by tests" in out and "all ok" not in out
 
 
 def test_the_check_needs_no_turn_and_only_the_long_parts_wait_for_each_other():
@@ -1761,37 +1816,51 @@ def test_the_tests_part_is_stopped_at_its_limit_and_says_what_failed_by_then(mon
     part = prepush.Part("tests")
     prepush.run_tests(part, ["tests/test_a.py"], 1)
     assert seen["timeout"] == prepush.CHECK_SECONDS <= 90 and part.ok is ok and not part.nothing
-    assert "CI runs them" in part.cut and all(test in part.failures for test in failed)
+    assert "CI runs them" in part.note and all(test in part.failures for test in failed)
 
 
-def test_a_stopped_run_ends_every_process_it_started(tmp_path):
+def test_a_stopped_run_ends_every_process_it_started(tmp_path, monkeypatch):
     """A runner ended alone left its pytest processes running after the check had answered."""
     import psutil
 
-    child = "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']); time.sleep(120)"
-    before = {p.pid for p in psutil.Process().children(recursive=True)}
-    code, _ = prepush.run_logged([sys.executable, "-c", child], tmp_path / "log", timeout=3)
-    assert code == 124
-    deadline = time.monotonic() + 20
-    while (left := {p.pid for p in psutil.Process().children(recursive=True) if p.is_running()} - before) and time.monotonic() < deadline:
+    note = tmp_path / "pid"
+    grandchild = "import time; time.sleep(120)"
+    child = (f"import subprocess, sys, time; p = subprocess.Popen([sys.executable, '-c', {grandchild!r}]); "
+             f"open({str(note)!r}, 'w').write(str(p.pid)); time.sleep(120)")
+
+    def stopped(end) -> int:
+        note.unlink(missing_ok=True)
+        monkeypatch.setattr(prepush, "end_tree", end)
+        # Long enough for the grandchild to be there: a stop before it checks nothing.
+        assert prepush.run_logged([sys.executable, "-c", child], tmp_path / "log", timeout=8)[0] == 124
+        return int(note.read_text())
+
+    def runs(pid: int) -> bool:
+        with contextlib.suppress(psutil.Error):
+            return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+        return False
+
+    ended, deadline = stopped(prepush.end_tree), time.monotonic() + 20
+    while runs(ended) and time.monotonic() < deadline:
         time.sleep(0.2)
-    assert not left
+    assert not runs(ended)
+    orphan = stopped(lambda proc: proc.kill())  # the control: the runner alone
+    try:
+        assert runs(orphan)
+    finally:
+        with contextlib.suppress(psutil.Error):
+            psutil.Process(orphan).kill()
 
 
-def test_what_failed_before_a_stop_is_read_from_what_the_processes_wrote(tmp_path):
+def test_what_failed_before_a_stop_is_read_from_what_the_processes_wrote(tmp_path, monkeypatch):
     import fast_test_results
 
-    assert prepush.failed_so_far(tmp_path) == []
     (tmp_path / "torn.jsonl").write_bytes(b'{"not the runner')
     assert prepush.failed_so_far(tmp_path) == []
     results = fast_test_results.Results()
     results.failed["tests/test_a.py::test_x"] = "assert 0"
-    real = fast_test_results.read_results
-    try:
-        fast_test_results.read_results = lambda path: results
-        assert prepush.failed_so_far(tmp_path) == ["tests/test_a.py::test_x"]
-    finally:
-        fast_test_results.read_results = real
+    monkeypatch.setattr(fast_test_results, "read_results", lambda path: results)
+    assert prepush.failed_so_far(tmp_path) == ["tests/test_a.py::test_x"]
 
 
 def test_the_old_names_of_the_check_still_run_it_and_an_old_hook_lets_the_push_go(monkeypatch, capsys):
@@ -1801,6 +1870,8 @@ def test_the_old_names_of_the_check_still_run_it_and_an_old_hook_lets_the_push_g
         assert prepush.selected_parts(args) == ["tests", "ruff"]
     assert prepush.main(["--verify-push", "origin", "https://example.invalid/x.git"]) == 0
     assert "Delete .git/hooks/pre-push" in capsys.readouterr().out
+    with pytest.raises(SystemExit):  # no shorter word is read as one of them
+        prepush.parser().parse_args(["--verify"])
     for gone in ("--install-hook", "--verify-report"):
         with pytest.raises(SystemExit):
             prepush.parser().parse_args([gone])

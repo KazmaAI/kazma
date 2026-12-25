@@ -77,7 +77,7 @@
 
 **Before you push**
 
-- Commit, run `python scripts/prepush.py`, and push only a commit that passed it. It runs every gate CI always runs (`tests/test_prepush.py`).
+- Run `python scripts/prepush.py` before a push: the tests part stops after 90 s. CI runs every gate (`tests/test_prepush.py`).
 
 **CI jobs**
 
