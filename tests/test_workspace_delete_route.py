@@ -27,7 +27,6 @@ DELETE = "/api/workspaces/delete"
 
 
 def _project(folder: Path) -> Path:
-    """A folder with work in it, as a person's project has."""
     (folder / "src").mkdir(parents=True)
     (folder / "src" / "work.txt").write_text(folder.name, encoding="utf-8")
     return folder
