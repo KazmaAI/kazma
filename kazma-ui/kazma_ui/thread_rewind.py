@@ -317,6 +317,55 @@ def _rewind_transcript(thread_id: str, restored: list[Any], at: float | None = N
     return session.session_id, None if cut is None else len(rows) - cut
 
 
+def _take_back_answer(thread_id: str, earlier: list[Any], corrected: str) -> None:
+    from kazma_core.agent.turn_identity import uid_of
+    from kazma_ui.session_manager import get_session_manager
+
+    def is_row_of(question: Any, row: Any) -> bool:
+        # A chat app's newest question is stored before its turn is named.
+        if uid_of(question) and uid_of(row):
+            return uid_of(question) == uid_of(row)
+        return _said(question) == _said(row)
+
+    store = get_session_manager()
+    session = store.get_by_thread_id(thread_id)
+    if session is None:
+        return
+    with store.transact(session.session_id) as sess:
+        rows = sess.messages
+        asked = [i for i, m in enumerate(rows) if _role(m) == "user"]
+        at: int | None = None
+        for question in (m for m in reversed(earlier) if _role(m) == "user"):
+            at = next((i for i in reversed(asked) if is_row_of(question, rows[i])), None)
+            # A message Kazma added within the turn (a steer) names no turn:
+            # the question is further up. Never past it, to an earlier turn.
+            if at is not None or uid_of(question):
+                break
+        if at is None:
+            raise LookupError("the question of the answer is not in the transcript")
+        end = next((i for i in asked if i > at), len(rows))
+        for i in reversed(range(at + 1, end)):
+            if _role(rows[i]) == "assistant":
+                del rows[i]
+        if corrected:
+            rows.insert(at + 1, {"role": "assistant", "content": corrected})
+
+
+def take_back_answer(thread_id: str, earlier: list[Any], corrected: str = "") -> bool:
+    """Take the answer a chat app's ``/undo`` or ``/edit`` took back out of
+    the chat's stored transcript, with *corrected* in its place. *earlier* is
+    the conversation before that answer, as transcript rows. False when it
+    could not (said at WARNING). Blocking.
+
+    Left there, the next message's sync did not find it in the checkpoint and
+    kept it as an answer to that message (the gateway's ``_merge_transcript``):
+    the web page showed it under the wrong question, and a search of past
+    chats read it under a turn nobody forgot."""
+    done, _ = _best_effort(f"taking the old answer out of the transcript of {thread_id}",
+                           _take_back_answer, thread_id, earlier, corrected)
+    return done
+
+
 async def rewind_thread(
     graph: Any,
     thread_id: str,

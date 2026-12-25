@@ -336,6 +336,7 @@ def _merge_transcript(existing: list, converted: list) -> list:
             by_turn[tid] = m
         by_key[(m.get("role"), str(m.get("content") or ""))] = m
 
+    named = {m["turn_uid"] for m in converted if m.get("turn_uid")}
     out: list[dict[str, Any]] = []
     used_turns: set[str] = set()
     used_keys: set[tuple[Any, str]] = set()
@@ -343,11 +344,14 @@ def _merge_transcript(existing: list, converted: list) -> list:
         row = dict(m)
         tid = str(row.get("turn_id") or "")
         prev = by_turn.get(tid) if tid else None
+        same_words = by_key.get((row.get("role"), str(row.get("content") or "")))
         if row.get("role") == "user" and row.get("turn_uid"):
             # Repeated words can be a different turn, even in the same sync.
-            prev = by_uid.get(row["turn_uid"])
-        elif prev is None:
-            prev = by_key.get((row.get("role"), str(row.get("content") or "")))
+            # A question is stored before its turn is named: that row is its own.
+            unnamed = same_words if same_words is not None and not same_words.get("turn_uid") else None
+            prev = by_uid.get(row["turn_uid"], unnamed)
+        elif prev is None and (same_words is None or same_words.get("turn_uid") not in named):
+            prev = same_words  # never the row of a turn that has its own here
         if prev is not None:
             for key in _WEB_EXTRAS:
                 if not row.get(key) and prev.get(key) not in (None, "", []):
@@ -473,6 +477,18 @@ def _rewind_memory_note(memory: Any, what: str) -> str:
                 f"from {what} within a few minutes.")
     return (f". Kazma could not take back what it remembered from {what}: forget it on the "
             "Memory page if it matters.")
+
+
+async def _take_back_on_the_page(thread_id: str, before: list, answer: int, corrected: str = "") -> str:
+    """Take the undone or replaced answer out of the chat's web transcript
+    too (``thread_rewind.take_back_answer``); what to tell the person when it
+    could not."""
+    from kazma_ui.thread_rewind import take_back_answer
+
+    earlier = _convert_messages_to_dicts(before[:answer])
+    if await asyncio.to_thread(take_back_answer, thread_id, earlier, corrected):
+        return ""
+    return " The web page still shows the old answer."
 
 
 def _turn_tool_names(messages: list) -> list[str]:
@@ -2746,8 +2762,10 @@ def create_graph_handler(
 
                 memory = await rewind_memory(thread_id, before, messages,
                                              tenant_id=space_of_state(snap.values))
+                answer = max(i for i, m in enumerate(before) if isinstance(m, dict) and m.get("role") == "assistant")
+                page = await _take_back_on_the_page(thread_id, before, answer)
             return (
-                "✅ Removed last assistant response" + _rewind_memory_note(memory, "it")
+                "✅ Removed last assistant response" + _rewind_memory_note(memory, "it") + page
                 + " You can continue the conversation."
             )
         except Exception as exc:
@@ -2758,14 +2776,12 @@ def create_graph_handler(
         """Extract corrected text from ``/edit …``, or empty string if bare ``/edit``."""
         if not text:
             return None
-        stripped = text.strip()
-        if not stripped.lower().startswith("/edit"):
+        # Bare "/edit" → empty string (show usage); "/edit foo" → "foo". The
+        # whole first word: "/edit-in-place is ..." replaced the last answer.
+        parts = text.strip().split(maxsplit=1)
+        if not parts or parts[0].lower() != "/edit":
             return None
-        # Bare "/edit" → empty string (show usage); "/edit foo" → "foo"
-        parts = stripped.split(maxsplit=1)
-        if len(parts) < 2:
-            return ""
-        return parts[1]
+        return parts[1] if len(parts) == 2 else ""
 
     async def _handle_edit(
         thread_id: str, config: dict[str, Any], corrected_text: str
@@ -2809,10 +2825,11 @@ def create_graph_handler(
                     thread_id, before, messages,
                     tenant_id=space_of_state(snap.values),
                     from_turn=max(1, user_turn_index(messages[: edited + 1])))
+                page = await _take_back_on_the_page(thread_id, before, edited, corrected_text)
             logger.info("[agent-handler] /edit thread=%s len=%d", thread_id, len(corrected_text))
             return (
                 corrected_text,
-                "✅ Replaced last response" + _rewind_memory_note(memory, "the old one")
+                "✅ Replaced last response" + _rewind_memory_note(memory, "the old one") + page
                 + " You can continue the conversation.",
             )
         except Exception as exc:
