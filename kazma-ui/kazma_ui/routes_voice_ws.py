@@ -56,6 +56,7 @@ import time
 from typing import Any
 
 from fastapi import WebSocket
+from kazma_core.observability.log_words import words_for_log
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,10 @@ def _public_stt_hint(err: str) -> str:
         return "STT engine is not installed on this server"
     if "401" in low or "403" in low or "unauthorized" in low:
         return "STT authentication failed — check the API key in Settings → Voice"
+    if "413" in low:
+        return "The recording is too large for the STT provider"
+    if "connect" in low or "timed out" in low or "timeout" in low:
+        return "The STT provider could not be reached — try again in a minute"
     if "404" in low:
         return "STT endpoint not found — check the provider in Settings → Voice"
     if "400" in low or "unsupported" in low or "invalid" in low or "could not" in low:
@@ -459,7 +464,7 @@ async def _process_utterance(
     record_voice_stt(stt_provider, "ok", time.monotonic() - _t0)
     record_voice_utterance("ws", "stt_ok")
     await _ws_send(websocket, {"type": "transcribed", "text": text})
-    logger.info("[ws-voice] Transcribed: %.100s", text)
+    logger.info("[ws-voice] Transcribed: %s", words_for_log(text, 100))
 
     if cancel is not None and cancel.is_set():
         return

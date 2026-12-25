@@ -36,6 +36,7 @@ from typing import Any, Protocol, runtime_checkable
 
 import httpx
 from kazma_core.http_tls import shared_ssl_context
+from kazma_core.runtime.live_llm import header_key
 
 __all__ = [
     "AUTO_VOICE",
@@ -276,19 +277,33 @@ def tts_provider_instead(provider: str) -> str:
     return "edgetts"
 
 
+def _voices_by_script() -> dict[str, str]:
+    """The voice chosen on Settings -> Voice for each language. Blocking."""
+    from kazma_core.config_store import get_config_store
+
+    try:
+        cs = get_config_store()
+        return {"latin": str(cs.get("voice.tts_voice_en") or ""), "arabic": str(cs.get("voice.tts_voice_ar") or "")}
+    except Exception:
+        logger.debug("[TTS] the voices of each language cannot be read", exc_info=True)
+        return {}
+
+
 async def _speaker_for(provider: str, text: str, voice: str) -> tuple[str, str]:
-    """The provider and voice that read *text*: a stopped provider hands over
-    to :func:`tts_provider_instead`, with that provider's voice for the text
+    """The provider and voice that read *text*: a voice of its language when
+    none is pinned (:func:`pick_voice_for_text`; an Arabic reply went to the
+    English voice on every door but the web's button). A stopped provider
+    hands over to :func:`tts_provider_instead`, with that provider's voice
     (a stopped provider's voice names are its own)."""
     if provider not in stopped_tts_providers():
-        return provider, voice
+        return provider, pick_voice_for_text(text, voice, provider, await asyncio.to_thread(_voices_by_script))
     instead = await asyncio.to_thread(tts_provider_instead, provider)
     _replaced.set((provider, instead))
     if (provider, instead) not in _said_replaced:
         _said_replaced.add((provider, instead))
         logger.warning("[TTS] %s no longer serves its speech models; replies are read with %s. "
                        "Choose a speech provider on Settings -> Voice.", provider, instead)
-    return instead, pick_voice_for_text(text, AUTO_VOICE, instead)
+    return instead, pick_voice_for_text(text, AUTO_VOICE, instead, await asyncio.to_thread(_voices_by_script))
 
 
 # ── High-level API ─────────────────────────────────────────────────────
@@ -492,7 +507,7 @@ def _openai_tts_provider() -> TTSProvider:
                 hint="Choose another speech provider on Settings -> Voice (Edge TTS needs no key)",
                 is_config=True,
             )
-        key = api_key or os.environ.get("OPENAI_API_KEY") or _get_provider_api_key_from_db("openai")
+        key = header_key(api_key or os.environ.get("OPENAI_API_KEY") or _get_provider_api_key_from_db("openai"))
         if not key:
             raise TTSError(
                 "OpenAI API key not configured",
@@ -540,7 +555,7 @@ def _nvidia_tts_provider() -> TTSProvider:
         api_key: str | None = None,
         output_format: str = "mp3",
     ) -> bytes | None:
-        key = (
+        key = header_key(
             api_key
             or os.environ.get("NVIDIA_API_KEY")
             or os.environ.get("NGC_API_KEY")

@@ -132,6 +132,7 @@ gateway:
 | **Voice subsystem** (`enabled`) | Master on/off for STT + TTS everywhere |
 | **Auto voice-note replies** (`tts_reply`) | Telegram/Discord/Slack: speak the reply after a voice inbound. Off = text-only replies; STT still works |
 | **STT language** (`stt_language`) | `auto` lets the provider detect. `ar` selects Cohere's Arabic STT path when Cohere is the STT provider |
+| **Voice** (`tts_voice`) | `default` or `auto`: each reply is read by a voice of its own language, on every platform. A named voice reads everything |
 | **STT / TTS provider** | Name only. The key is the same card as Settings → Providers |
 
 The same keys are read live by all adapters (`voice_helpers.py`), so changing
@@ -147,7 +148,7 @@ it and falls back to OpenAI then Groq.
 |---|---|---|---|
 | OpenAI | `openai` | Provider card / `OPENAI_API_KEY` | Default; `gpt-transcribe` (`whisper-1` stops on 2027-02-26). A chosen model OpenAI no longer serves is not sent. |
 | Groq Whisper | `groq` | Provider card / `GROQ_API_KEY` | Fastest; great for real-time. |
-| Cohere | `cohere` | Provider card / `COHERE_API_KEY` | Arabic model when language is `ar`. |
+| Cohere | `cohere` | Provider card / `COHERE_API_KEY` | Arabic model when language is `ar`; with `auto`, the model that finds the language itself. |
 | NVIDIA Speech NIM | `nvidia` | `voice.stt_base_url` + key | Not the LLM integrate URL. |
 | faster-whisper (local) | `faster-whisper` | `pip install faster-whisper` | On-device; no API key. |
 
