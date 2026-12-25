@@ -21,22 +21,16 @@ SLACK_MAX_MESSAGE_LEN = 40_000  # chat.postMessage truncates longer text
 # <!here> / <!channel> or <@U123> mentions would broadcast/ping. These come
 # from untrusted content (knowledge library, tool/web output) flowing into the
 # assistant reply, so we neutralize them before posting.
-_SLACK_BROADCAST_RE = re.compile(r"<!(everyone|here|channel|subteam)\b", re.IGNORECASE)
-_SLACK_MENTION_RE = re.compile(r"<@[WUB]\w+(?:\|[^<>]*)?>", re.IGNORECASE)
+_SLACK_PING_RE = re.compile(r"<(?=@[WUB]\w|!(?:everyone|here|channel|subteam)\b)", re.IGNORECASE)
 _SLACK_RAW_AT_RE = re.compile(r"@(?=(everyone|here|channel)\b)", re.IGNORECASE)
 
 
 def sanitize_outbound(text: str) -> str:
-    """Neutralize Slack broadcast/mention markup in outbound agent text.
-
-    - ``<!everyone>`` / ``<!here>`` / ``<!channel>`` and bare ``@everyone`` /
-      ``@here`` / ``@channel`` → de-pinged (zero-width space after ``@``).
-    - ``<@U123>`` / ``<@W123>`` / ``<@B123>`` user mentions → ``@user``.
-    """
+    """Break Slack's pings in outbound agent text with a zero-width space. Nothing is taken out:
+    an approval card must show every word of the command it asks about."""
     if not text:
         return text
-    text = _SLACK_BROADCAST_RE.sub("<!\u200b\\1", text)
-    text = _SLACK_MENTION_RE.sub("@user", text)
+    text = _SLACK_PING_RE.sub("<\u200b", text)
     text = _SLACK_RAW_AT_RE.sub("@\u200b", text)
     return text
 

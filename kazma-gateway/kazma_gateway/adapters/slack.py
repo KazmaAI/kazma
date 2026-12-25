@@ -429,14 +429,11 @@ class SlackAdapter(SenderGate, BaseAdapter):
             self._http = httpx.AsyncClient(
                 timeout=httpx.Timeout(10.0, connect=5.0), verify=shared_ssl_context(),
             )
+        place = {"channel": target, **({"thread_ts": thread} if thread else {})}
         try:
             resp = await self._http.post(
                 f"{_SLACK_API}/chat.postMessage",
-                # A step's title is the model's text: it pings nobody, as an answer's does not (send).
-                json=outbound_flags.slack({
-                    "channel": target, "text": sanitize_outbound(text)[:4000], "mrkdwn": True,
-                    **({"thread_ts": thread} if thread else {}),
-                }),
+                json=outbound_flags.slack({**place, "text": sanitize_outbound(text)[:4000], "mrkdwn": True}),
                 headers=self._headers(),
             )
             data = resp.json()
