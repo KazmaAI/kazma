@@ -76,7 +76,7 @@ def search(box: imaplib.IMAP4_SSL, *criteria: str, text: str = "") -> set[int]:
     return {int(uid) for uid in b" ".join(f for f in found if f).split()}
 
 
-def open_mail(box: imaplib.IMAP4_SSL, mail_id: str, *, readonly: bool = True) -> tuple[str, str]:
+def _open_mail(box: imaplib.IMAP4_SSL, mail_id: str, *, readonly: bool = True) -> tuple[str, str]:
     """Select the folder of the mail *mail_id* names. One number, never a set: ``1:*`` is every mail in the folder."""
     folder, _, uid = str(mail_id).strip().rpartition("/")
     folder = folder or "INBOX"
@@ -129,7 +129,7 @@ async def read_mail(sign_in: SignIn, mail_id: str, parse: Parse) -> EmailMessage
 
 def _read(sign_in: SignIn, mail_id: str, parse: Parse) -> EmailMessage:
     with signed_in(sign_in) as box:
-        folder, uid = open_mail(box, mail_id)
+        folder, uid = _open_mail(box, mail_id)
         if (raw := _fetch(box, uid, "(RFC822)")[0]) is None:
             raise KeyError(f"Message not found: {mail_id}")
         return parse(raw, mail_id, folder)
@@ -183,7 +183,7 @@ def _delete(sign_in: SignIn, mail_id: str, permanent: bool) -> None:
     """This mail and no other. Erasing (``EXPUNGE``) takes every mail marked
     as deleted, whoever marked it, unless the server can be told which one."""
     with _to_change(sign_in) as (box, begun):
-        folder, uid = open_mail(box, mail_id, readonly=False)
+        folder, uid = _open_mail(box, mail_id, readonly=False)
         able = b" ".join(said for said in box.capability()[1] if said).upper().split()
         trash = "" if permanent else _trash(box, folder)
         alone = b"UIDPLUS" in able
@@ -215,7 +215,7 @@ def _change(sign_in: SignIn, req: CategorizeRequest) -> None:
     changes += [(sign, "X-GM-LABELS", quoted(label))  # labels are Gmail's own
                 for sign, labels in (("+", req.add_labels), ("-", req.remove_labels)) for label in labels or []]
     with _to_change(sign_in) as (box, begun):
-        _, uid = open_mail(box, req.message_id, readonly=False)
+        _, uid = _open_mail(box, req.message_id, readonly=False)
         begun.set()
         for made, (sign, what, value) in enumerate(changes):
             _took("make every change", box.uid, "STORE", uid, sign + what, f"({value})",
