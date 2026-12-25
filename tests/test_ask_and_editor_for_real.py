@@ -40,14 +40,16 @@ class _Model(ThreadingHTTPServer):
     def __init__(self) -> None:
         self.asked: list[dict] = []
         self.fails: dict[int, int] = {}  # which request, and the status it gets
+        self.words = ""  # what it says while it asks for the file
         super().__init__(("127.0.0.1", 0), _Requests)
 
     def answer(self, asked: dict) -> dict:
         last = asked["messages"][-1]
         if last["role"] != "tool":
             call = {"path": "notes.txt", "content": WRITTEN}
-            return {"tool_calls": [{"index": 0, "id": f"call-{len(self.asked)}", "type": "function", "function": {
-                "name": "file_write", "arguments": json.dumps(call, ensure_ascii=False)}}]}
+            wants = {"name": "file_write", "arguments": json.dumps(call, ensure_ascii=False)}
+            return {"content": self.words, "tool_calls": [
+                {"index": 0, "id": f"call-{len(self.asked)}", "type": "function", "function": wants}]}
         return {"content": REFUSED if "denied" in str(last["content"]).lower() else ANSWER}
 
 
@@ -151,6 +153,13 @@ def test_the_answer_of_a_second_try_is_shown(world, monkeypatch, capsys, stream)
     assert capsys.readouterr().out.count(ANSWER) == 1, "the person sees no answer, or sees it twice"
 
 
+def test_words_said_with_the_request_do_not_hide_the_answer(world, monkeypatch, capsys) -> None:
+    """The answer of a second try is not sent as it is written; the words before the file was written were."""
+    world.model.words, world.model.fails = "سأكتبها الآن. ", {2: 500}
+    out = _ask(world, monkeypatch, capsys, _Terminal("y\n")).out
+    assert world.file.exists() and out.count(world.model.words) == out.count(ANSWER) == 1, f"no answer: {out!r}"
+
+
 def test_a_model_that_refuses_is_a_failure_and_says_so(world, monkeypatch, capsys) -> None:
     world.model.fails = dict.fromkeys(range(1, 50), 401)
     ran = _ask(world, monkeypatch, capsys, _Terminal(""), "--json", "--no-stream")
@@ -249,6 +258,19 @@ def test_an_editor_that_gives_no_answer_gets_no_file(world, answer, ended) -> No
     assert len(_asked(editor)) == 1
     assert not world.file.exists(), "it wrote the file, and nobody had said yes"
     assert editor.sent[-1].get("result") == {"stopReason": ended}, "the prompt did not end, or went on when cancelled"
+
+
+def test_an_editor_that_closed_before_it_was_asked_is_not_waited_for(world, monkeypatch) -> None:
+    say = _Editor._say
+
+    def and_close(editor: _Editor, id_: int, method: str, **params: Any) -> None:
+        say(editor, id_, method, **params)
+        if method == "session/prompt":
+            editor.lines.put("")
+
+    monkeypatch.setattr(_Editor, "_say", and_close)
+    editor = _edit(world, lambda editor, asked: None)  # it answers nothing: the turn would wait ten minutes
+    assert not world.file.exists() and editor.sent[-1]["result"] == {"stopReason": "end_turn"}
 
 
 def test_the_editor_is_sent_the_answer_of_a_second_try(world) -> None:
