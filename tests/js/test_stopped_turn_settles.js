@@ -1,10 +1,8 @@
 "use strict";
-// A person pressed Stop and the page said "Stopping…" until a reload (CI,
-// 2026-12-25, three times). The server had stopped the turn and said so. The
-// page had not kept the name its frames gave the turn, and a frame that came
-// between the press and the answer made it throw the answer away. These run
-// chat.js's own functions, the socket store and the projector, and give them
-// each order a stop can meet.
+// A person pressed Stop and the page said "Stopping…" until a reload (CI, 2026-12-25, three times). The server had
+// stopped the turn and said so. The page had not kept the name its frames gave the turn, and a frame that came between
+// the press and the answer made it throw the answer away. These run chat.js's own functions, the socket store and the
+// projector, and give them each order a stop can meet.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -80,7 +78,7 @@ function page(source = chat) {
     }`, context);
   let seq = 0;
   return {
-    server, bubbles, send: context.send, stop: () => { context.abortGeneration({ silent: true }); return server.stops.at(-1); },
+    server, bubbles, send: context.send, quick: () => context._resetTurnState(true), stop: () => { context.abortGeneration({ silent: true }); return server.stops.at(-1); },
     resync: () => { context._resyncDelivery("reconcile"); return settled(); },
     frame(type, turn, data) {
       seq += 1;
@@ -218,6 +216,15 @@ test("a turn that ends as the next message replaces it says so, and ends nothing
   p.frame("done", "t1", { content: "Done." });
   assert.deepEqual(p.phases(), ["completed", "working"]);
   assert.equal(p.running(), true, "the new turn keeps its Stop");
+});
+
+test("a quick command (/yolo) while a turn runs leaves it its end and its Stop", async () => {
+  const p = page();
+  p.send();
+  p.frame("tool_call", "t1", LOOK);
+  p.quick();
+  p.frame("done", "t1", { content: "Done." });
+  assert.deepEqual([p.phases(), p.running()], [["completed"], false]);
 });
 
 test("a second stop does not undo the first", async () => {

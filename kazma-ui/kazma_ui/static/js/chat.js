@@ -2218,9 +2218,12 @@
     }
   }
 
-  function _resetTurnState() {
+  /** `quick`: a command opens no turn, so one still running is not older. */
+  function _resetTurnState(quick) {
     _turnNo++;
-    _olderTurns = Object.keys(_docs).filter(function (id) { return id !== 'live'; });
+    _olderTurns = Object.keys(_docs).filter(function (id) {
+      return id !== 'live' && !(quick && _docs[id].status !== 'done');
+    });
     currentMsgEl = null;
     _liveTurnId = '';
     _turnPainted = false;
@@ -3513,7 +3516,7 @@
         console.error('[KazmaChat] beginTurn failed', eBegin);
       }
     } else {
-      _resetTurnState();
+      _resetTurnState(true);
     }
 
 
