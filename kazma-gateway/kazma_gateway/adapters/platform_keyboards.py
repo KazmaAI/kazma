@@ -305,7 +305,7 @@ def slack_semantic_blocks(request_id: str, text: str, options: list[dict], **lab
         })
     if not elements:
         return slack_approval_blocks(request_id, text, **labels)
-    return [
-        {"type": "section", "text": {"type": "mrkdwn", "text": f"❓ *{text}*"}},
+    return [  # The question or the whole card, in the plain text of an approval card's sections.
+        *slack_approval_blocks(request_id, details=f"❓ {text}", **labels)[:-1],
         {"type": "actions", "block_id": f"hitl_actions_{request_id}", "elements": elements},
     ]

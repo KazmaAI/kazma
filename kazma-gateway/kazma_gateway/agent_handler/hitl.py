@@ -9,9 +9,11 @@ from collections.abc import Callable
 from typing import Any
 
 from kazma_core.english_count import count_noun
-from kazma_core.security.approval_args import deny_only_when_cut
+from kazma_core.security.approval_args import deny_only_when_cut, visible_marks
 
-from kazma_gateway.approval_words import BOTH, LANGS, button_labels, count, lang_of, say, say_key, word
+from kazma_gateway.adapters.markup import card_message
+from kazma_gateway.approval_words import (BOTH, LANGS, as_written, button_labels, count, lang_of, plain_card, say,
+                                          say_key, word)
 from kazma_gateway.gateway import IncomingMessage, OutboundMessage, SessionStore
 
 from .store import _build_target_id
@@ -41,7 +43,7 @@ def _minutes_ago(at: float | None) -> Callable[[str], str]:
 def _tool_named(tool: Any, unnamed: str = "gateway.hitl.the_tool") -> Any:
     """A card's tool as its words name it: the name, or the catalog's word
     for a tool with none (*unnamed*: "the tool", "unknown tool")."""
-    return str(tool) if tool else (lambda lang: word(unnamed, lang))
+    return visible_marks(str(tool))[0] if tool else (lambda lang: word(unnamed, lang))
 
 
 #: The states a card that is no longer active can be in, each worded
@@ -808,7 +810,7 @@ def _card_note_lines(payload: dict[str, Any], *, public: bool = False) -> list[s
     from kazma_core.safety.card_notes import note_lines
 
     lang = str(payload.get("card_lang") or "")
-    return [f"⚠️ {line}" for line in note_lines(payload.get("card_notes"), lang, public=public)]
+    return [f"⚠️ {visible_marks(line)[0]}" for line in note_lines(payload.get("card_notes"), lang, public=public)]
 
 
 def _says_it_always_asks(payload: dict[str, Any]) -> bool:
@@ -824,7 +826,7 @@ def _call_lines(tool: Any, args_str: str, lang: str) -> str:
     arguments after them: "المعطيات:" stood alone above "Args: {...}"."""
     named = say_key("gateway.hitl.card_tool", lang, tool=_tool_named(tool, "gateway.hitl.unknown_tool"))
     labels = say_key("gateway.hitl.card_args", lang)
-    return named + "\n" + labels + ("\n" if lang == BOTH else " ") + args_str
+    return named + "\n" + labels + ("\n" if lang == BOTH else " ") + as_written(args_str)
 
 
 def _single_tool_card_text(
@@ -863,7 +865,8 @@ def _build_approval_prompt(
     without buttons, saying whom it waits for.
 
     Its words are in the language of the message it answers (``card_lang``),
-    both when it has none (``approval_words``).
+    both when it has none (``approval_words``). ``text`` is what a person reads,
+    ``card`` the same with the call's own words marked (``adapters.markup.card_message``).
     """
     out = _approval_prompt(payload, thread_id, platform=platform)
     answerers = [str(a) for a in payload.get("answered_by") or () if a]
@@ -873,7 +876,7 @@ def _build_approval_prompt(
         names = named or (lambda lang: word("gateway.hitl.someone_else", lang))
         out = {**out, "markup": None,
                "text": out["text"] + "\n\n" + say_key("gateway.hitl.waiting_for", lang_of(payload), names=names)}
-    return out
+    return {**out, "text": plain_card(out["text"]), "card": out["text"]}
 
 
 def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str, clip: int) -> list[str]:
@@ -896,7 +899,8 @@ def _proposal_lines(payload: dict[str, Any], tools: Any, lang: str, clip: int) -
                 continue
             lines.extend(say_key("gateway.hitl.proposal", lang,
                                  id=str(proposal.get("proposal_id", ""))).splitlines())
-            lines.extend(f"  • {item.get('id', '')}: {visible_marks(str(item.get('text') or '')[:clip])[0]}"
+            lines.extend(f"  • {item.get('id', '')}: "
+                         f"{as_written(visible_marks(str(item.get('text') or '')[:clip])[0])}"
                          for item in items[:8] if isinstance(item, dict))
         if lines:
             lines.append("")
@@ -966,10 +970,10 @@ def _approval_prompt(
                 chat_approve = False
                 why_multi = why_multi or say_key("gateway.hitl.command_cut", lang)
             if tname:
-                lines.append(f"{i}. {tname}: {tstr}")
+                lines.append(f"{i}. {_tool_named(tname)}: {as_written(tstr)}")
             else:   # no name: the catalog's word, a line per language
                 *heads, last = say(lang, lambda each: f"{i}. {word('gateway.hitl.unknown_tool', each)}:").splitlines()
-                lines.extend([*heads, f"{last} {tstr}"])
+                lines.extend([*heads, f"{last} {as_written(tstr)}"])
         lines.extend(_note_lines)
         lines.extend(proposal_lines)
         if _always_tool and not _public and not _always_said:
@@ -984,7 +988,7 @@ def _approval_prompt(
             labels_multi["approve"] = False
             labels_multi["task"] = False
         markup_multi = _repeat_markup(plat_multi, request_id, text_multi, payload, labels_multi) or approval_markup(
-            plat_multi, request_id, details=text_multi, **labels_multi,
+            plat_multi, request_id, details=plain_card(text_multi), **labels_multi,
         )
         return {"text": text_multi, "markup": markup_multi, "platform": plat_multi}
     # Phase 3: semantic clarify/confirm → render question + per-option keyboard
@@ -994,6 +998,7 @@ def _approval_prompt(
         question = ((items[0].get("question") if items else "")
                     or payload.get("message", "")) or say_key("chat.needs_clarification", lang)
         options = (items[0].get("options") if items else []) or []
+        question = visible_marks(str(question))[0]
         text = f"❓ {question}\n\n{say_key('gateway.hitl.choose_option', lang)}"
         from kazma_gateway.adapters.markup import semantic_markup
 
@@ -1019,7 +1024,7 @@ def _approval_prompt(
         labels["approve"] = False
         labels["task"] = False
     markup = _repeat_markup(plat, request_id, text, payload, labels) or approval_markup(
-        plat, request_id, details=text, **labels)
+        plat, request_id, details=plain_card(text), **labels)
     return {"text": text, "markup": markup, "platform": plat}
 
 
@@ -1039,7 +1044,8 @@ def _repeat_markup(platform: str, request_id: str, text: str, payload: dict[str,
 
     options = [o for o in repeat_options(lang_of(payload), effect)
                if o["id"] != "again" or labels.get("approve", True) is not False]
-    return semantic_markup(platform, request_id, text, options, **button_labels(lang_of(payload))) if options else None
+    return (semantic_markup(platform, request_id, plain_card(text), options, **button_labels(lang_of(payload)))
+            if options else None)
 
 
 _SAID_BEFORE = "_kazma_said_before_resume"
@@ -1173,17 +1179,7 @@ async def _deliver_resume(
     if chained is not None:
         # The card reads the HITL settings and the gate registry (AUD-111).
         prompt = await asyncio.to_thread(_build_approval_prompt, chained, thread_id, platform=platform)
-        prompt_text, send_ctx = _prepare_outbound(platform, prompt["text"], ctx)
-        from kazma_gateway.adapters.markup import attach_markup
-
-        attach_markup(send_ctx, platform, prompt.get("markup"))
-        await manager.send(
-            OutboundMessage(
-                target_id=target_id,
-                text=prompt_text,
-                context_metadata=send_ctx,
-            )
-        )
+        await manager.send(card_message(platform, target_id, prompt, ctx))
         return
 
     if not assistant_text:
@@ -1213,7 +1209,7 @@ async def _resume_into_chat(
     import contextlib
 
     async def tell(text: str) -> None:
-        if not await manager.send(OutboundMessage(target_id=target_id, text=text, context_metadata={})):
+        if not await manager.send(card_message(platform, target_id, {"card": text}, {})):
             logger.warning("[%s] a notice did not reach %s (thread=%s)", label, platform, thread_id[:12])
 
     try:
@@ -1896,13 +1892,8 @@ async def _handle_hitl_resume_here(
                     soft is not None,
                 )
                 if soft:
-                    await manager.send(
-                        OutboundMessage(
-                            target_id=_build_target_id(msg.platform, ctx),
-                            text=soft,
-                            context_metadata=ctx,
-                        )
-                    )
+                    target = _build_target_id(msg.platform, ctx)
+                    await manager.send(card_message(msg.platform, target, {"card": soft}, ctx))
                 return True
 
             # The presser's language (the card's, when they asked it).

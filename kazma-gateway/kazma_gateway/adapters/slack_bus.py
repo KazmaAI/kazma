@@ -22,6 +22,7 @@ from kazma_core.swarm.bus import (
 )
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.security.approval_args import fence_safe
+from kazma_gateway.adapters.slack_send import escape_markup
 
 logger = logging.getLogger(__name__)
 
@@ -178,13 +179,13 @@ class SlackBusAdapter(BusAdapter):
             "timeout": "⏱️",
             "rejected": "🚫",
         }.get(report.status, "📋")
-        output = fence_safe((report.output or "")[:2500])
+        output = fence_safe(escape_markup((report.output or "")[:2500]))
         text = (
-            f"{status_emoji} *{report.worker_name}* ({report.worker_role})\n"
+            f"{status_emoji} *{escape_markup(report.worker_name)}* ({escape_markup(report.worker_role)})\n"
             f"Status: `{report.status}` · {report.duration_ms:.0f}ms\n"
             f"```\n{output}\n```"
         )
-        await self._post_message({"text": text[:2900], "mrkdwn": True})
+        await self._post_message({"text": text, "mrkdwn": True})
 
     async def send_alert(
         self,
@@ -206,8 +207,6 @@ class SlackBusAdapter(BusAdapter):
         has_button = bool(callback_id) and status != "ACTIVE"
         # Every part is outside text to the card (an error's words). Slack
         # refuses the whole message over a section past 3,000 characters.
-        from kazma_gateway.adapters.slack_send import escape_markup
-
         title, subsystem, status = escape_markup(title), escape_markup(subsystem), escape_markup(status)
         reason = escape_markup(reason)[:2500]
 
@@ -283,8 +282,8 @@ class SlackBusAdapter(BusAdapter):
             timeout = _APPROVAL_TIMEOUT
         text = (
             "⚠️ *APPROVAL REQUIRED*\n"
-            f"*Worker:* {approval.worker_name}\n"
-            f"*Task:* {approval.task_description[:300]}\n"
+            f"*Worker:* {escape_markup(approval.worker_name)}\n"
+            f"*Task:* {escape_markup(approval.task_description[:300])}\n"
         )
         if approval.web_link:
             # Before the arguments block: the section's cut never reaches it.

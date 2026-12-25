@@ -2457,17 +2457,10 @@ def create_graph_handler(
                     )
                     # Interactive controls travel in context_metadata, in the
                     # platform's own field (adapters.markup.MARKUP_KEYS).
-                    from kazma_gateway.adapters.markup import attach_markup
+                    from kazma_gateway.adapters.markup import card_message
 
-                    prompt_text, send_ctx = _prepare_tg_outbound(msg, prompt["text"], ctx)
-                    attach_markup(send_ctx, msg.platform, prompt.get("markup"))
                     card_sent = await manager.send(
-                        OutboundMessage(
-                            target_id=_build_target_id(msg.platform, ctx),
-                            text=prompt_text,
-                            context_metadata=send_ctx,
-                        )
-                    )
+                        card_message(msg.platform, _build_target_id(msg.platform, ctx), prompt, ctx))
                     if card_sent:
                         logger.info(
                             "[agent-handler] HITL interrupt surfaced: thread=%s tool=%s",

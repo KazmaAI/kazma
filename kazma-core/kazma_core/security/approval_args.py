@@ -85,8 +85,9 @@ def visible_marks(text: str) -> tuple[str, int]:
 def fence_safe(text: str) -> str:
     """*text* that cannot end a chat card's code block (a zero-width space breaks
     every run of three backticks). Past a closed block text is live markup: a
-    Discord ``||spoiler||`` hides what the person is asked to approve."""
-    return re.sub("``(?=`)", "``\u200b", text)
+    Discord ``||spoiler||`` hides what the person is asked to approve. One breaks
+    ``<@id>`` too: the senders would write "@user" for it, not whom it names."""
+    return re.sub("``(?=`)|<(?=@)", "\\g<0>\u200b", text)
 
 
 #: Tools whose arguments are the list of what they will do: each line is
