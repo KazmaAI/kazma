@@ -114,6 +114,8 @@ class SendResult:
     message_id: str = ""
     detail: str = ""
     draft: bool = False
+    #: Who the mail server refused while it took the mail for the others.
+    not_sent_to: list[str] = field(default_factory=list)
 
 
 @dataclass
