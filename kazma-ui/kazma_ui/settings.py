@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -34,7 +35,7 @@ from kazma_core.eventloop import run_coroutine_sync
 from kazma_core.security.config_mask import MASK, key_is_secret, mask_deep
 from kazma_core.settings_restore import MAX_BACKUP_BYTES, NotABackup, PlanChanged
 from kazma_core.settings_scope import install_writer_refusal
-from kazma_core.settings_validation import SettingRejected, validate_setting
+from kazma_core.settings_validation import SettingRejected, switch_is_on, validate_setting
 from kazma_core.swarm.task_store import (
     DEFAULT_TASK_RETENTION_DAYS,
     MAX_TASK_RETENTION_DAYS,
@@ -62,6 +63,8 @@ if TYPE_CHECKING:
     from kazma_core.config_store import ConfigStore
 
 logger = logging.getLogger(__name__)
+#: One save of the offsite form at a time; only worker threads wait for it.
+_OFFSITE_SAVE = threading.Lock()
 
 __all__ = [
     "SettingsRouterBuilder",
@@ -772,103 +775,86 @@ class SettingsRouterBuilder:
             active — without the pin the password lands in a scope the backup
             can never read (same class of split that broke Gmail token
             refresh, incident 2026-08-16).
+
+            Raises :class:`SettingRejected` when the vault did not take it. The value
+            before (``""``: none) is put back when the settings beside it are not written.
             """
+            from kazma_core.config_store import _held_value
+            from kazma_core.db.pg_helpers import store_errors
+            from kazma_core.security.secret_with_row import note_secret_written
             from kazma_core.tenant_context import (
                 reset_current_tenant_id,
                 set_current_tenant_id,
             )
+            from kazma_core.security.vault import get_vault as _gv
 
+            _v = _gv()
+            if _v is None:
+                raise SettingRejected(
+                    "The password was not kept, so nothing was saved: the vault is closed (check KAZMA_VAULT_KEY).")
             token = set_current_tenant_id(None)
             try:
-                from kazma_core.security.vault import get_vault as _gv
-
-                _v = _gv()
-                if _v is not None:
+                before = _held_value(_v, key) or ""  # a failed read is a refusal, not "none"
+                if value:
                     _v.store(key, value, category=category)
+                else:
+                    _v.delete(key)
+                note_secret_written(key, lambda: _store_vault_global(key, before, category))
+            except store_errors() as exc:
+                raise SettingRejected(
+                    f"The password was not kept, so nothing was saved: {safe_error(exc)}") from None
             finally:
                 reset_current_tenant_id(token)
 
         def _apply_offsite_payload(req: dict[str, Any]) -> None:
-            """Persist provider + credentials from the offsite settings form.
+            """Persist provider + credentials from the offsite settings form: all of it, or nothing.
 
-            Raises :class:`SettingRejected` for a ``keep`` the setting cannot
-            hold, before anything is written."""
+            Raises :class:`SettingRejected` for a ``keep`` or a provider Kazma cannot use (left out when the
+            copy is switched off: that always works). The passwords go to the vault, then the settings in one
+            step; a refusal puts the old passwords back. A stop in between leaves a new password beside the
+            old address: the copy fails until the form is saved again."""
+            from kazma_core.backup.cloud_sync import get_sync_provider
             from kazma_core.backup.universal import OFFSITE_KEEP_KEY
             from kazma_core.config_store import get_config_store as _gcs
+            from kazma_core.config_store import is_masked_secret_placeholder
+            from kazma_core.security.secret_with_row import secrets_follow_the_row
             store = _gcs()
 
-            keep = None
+            items: list[tuple[str, Any, str]] = []
             if req.get("keep") not in (None, ""):
                 keep, _category = validate_setting(OFFSITE_KEEP_KEY, req.get("keep"))
+                items.append((OFFSITE_KEEP_KEY, keep, "backups"))
 
             provider = str(req.get("provider") or "").strip()
-            store.set("backups.offsite.provider", provider, category="backups")
             enabled = req.get("enabled")
             if enabled is not None:
-                store.set("backups.offsite.enabled", bool(enabled), category="backups")
-            if keep is not None:
-                store.set(OFFSITE_KEEP_KEY, keep, category="backups")
+                enabled = switch_is_on(enabled)
+                items.append(("backups.offsite.enabled", enabled, "backups"))
+            if not provider or get_sync_provider(provider):
+                items.append(("backups.offsite.provider", provider, "backups"))
+            elif enabled is not False:
+                raise SettingRejected(f"Unknown provider: {provider}")
 
-            # WebDAV credentials (password to vault; blank keeps the old value)
-            webdav_url = str(req.get("webdav_url") or "").strip()
-            if webdav_url:
-                store.set("backups.offsite.webdav.url", webdav_url, category="backups")
-            webdav_user = str(req.get("webdav_username") or "").strip()
-            if webdav_user:
-                store.set("backups.offsite.webdav.username", webdav_user, category="backups")
-            webdav_pass = str(req.get("webdav_password") or "")
-            if webdav_pass:
-                try:
-                    _store_vault_global("backups.offsite.webdav.password", webdav_pass)
-                except Exception:
-                    pass
-
-            # FTP credentials (password to vault; blank keeps the old value)
-            ftp_host = str(req.get("ftp_host") or "").strip()
-            if ftp_host:
-                store.set("backups.offsite.ftp.host", ftp_host, category="backups")
-            ftp_port = str(req.get("ftp_port") or "").strip()
-            if ftp_port:
-                store.set("backups.offsite.ftp.port", ftp_port, category="backups")
-            ftp_user = str(req.get("ftp_username") or "").strip()
-            if ftp_user:
-                store.set("backups.offsite.ftp.username", ftp_user, category="backups")
-            ftp_path = str(req.get("ftp_path") or "").strip()
-            if ftp_path:
-                store.set("backups.offsite.ftp.path", ftp_path, category="backups")
-            ftp_pass = str(req.get("ftp_password") or "")
-            if ftp_pass:
-                try:
-                    _store_vault_global("backups.offsite.ftp.password", ftp_pass)
-                except Exception:
-                    pass
-
-            # S3 credentials (secret to vault)
-            s3_key = str(req.get("s3_access_key") or "").strip()
-            from kazma_core.config_store import is_masked_secret_placeholder
-
-            if s3_key and not is_masked_secret_placeholder(s3_key):  # the mask shown: keep it
-                store.set("backups.offsite.s3.access_key", s3_key, category="backups")
-            s3_bucket = str(req.get("s3_bucket") or "").strip()
-            if s3_bucket:
-                store.set("backups.offsite.s3.bucket", s3_bucket, category="backups")
-            s3_endpoint = str(req.get("s3_endpoint") or "").strip()
-            if s3_endpoint:
-                store.set("backups.offsite.s3.endpoint", s3_endpoint, category="backups")
-            s3_region = str(req.get("s3_region") or "").strip()
-            if s3_region:
-                store.set("backups.offsite.s3.region", s3_region, category="backups")
-            s3_secret = str(req.get("s3_secret_key") or "")
-            if s3_secret:
-                try:
-                    _store_vault_global("backups.offsite.s3.secret_key", s3_secret)
-                except Exception:
-                    pass
-
-            # Legacy rclone remote
-            rclone = str(req.get("rclone_remote") or "").strip()
-            if rclone:
-                store.set("backups.offsite.rclone_remote", rclone, category="backups")
+            # A blank field keeps the old value, and so does the mask the page shows for the S3 key.
+            for key, field in (
+                ("backups.offsite.webdav.url", "webdav_url"), ("backups.offsite.webdav.username", "webdav_username"),
+                ("backups.offsite.ftp.host", "ftp_host"), ("backups.offsite.ftp.port", "ftp_port"),
+                ("backups.offsite.ftp.username", "ftp_username"), ("backups.offsite.ftp.path", "ftp_path"),
+                ("backups.offsite.s3.access_key", "s3_access_key"), ("backups.offsite.s3.bucket", "s3_bucket"),
+                ("backups.offsite.s3.endpoint", "s3_endpoint"), ("backups.offsite.s3.region", "s3_region"),
+                ("backups.offsite.rclone_remote", "rclone_remote"),
+            ):
+                value = str(req.get(field) or "").strip()
+                if value and not is_masked_secret_placeholder(value):
+                    items.append((key, value, "backups"))
+            with _OFFSITE_SAVE, secrets_follow_the_row() as row:
+                for key, field in (("backups.offsite.webdav.password", "webdav_password"),
+                                   ("backups.offsite.ftp.password", "ftp_password"),
+                                   ("backups.offsite.s3.secret_key", "s3_secret_key")):
+                    if req.get(field):
+                        _store_vault_global(key, str(req[field]))
+                store.batch_set(items)
+                row.kept()
 
         @router.put("/api/settings/backup/offsite")
         def api_set_offsite_config(req: dict[str, Any]) -> dict[str, str]:
@@ -919,7 +905,7 @@ class SettingsRouterBuilder:
 
                 def _saved_provider() -> Any:
                     _apply_offsite_payload(req)
-                    return get_sync_provider()
+                    return get_sync_provider(provider_name)
 
                 # Settings writes, then the provider built from them, with
                 # vault reads (audit 2026-10-26 AUD-111).
@@ -945,9 +931,9 @@ class SettingsRouterBuilder:
             from kazma_core.config_store import get_config_store as _gcs
 
             try:
-                value = max(1, int(req.get("retention")))  # type: ignore[arg-type]
-            except (TypeError, ValueError):
-                return {"status": "error", "error": "retention must be a number >= 1"}
+                value, _category = validate_setting("backups.retention", req.get("retention"))
+            except SettingRejected as exc:
+                return {"status": "error", "error": validation_error(exc)}
             _gcs().set("backups.retention", value, category="backups")
             return {"status": "ok"}
 
@@ -1176,7 +1162,10 @@ class SettingsRouterBuilder:
             Level hot-applies; rotation/retention changes take effect on next
             server restart (Python logging handlers are configured at boot).
             """
-            _get_sm().save_logging_settings(req)
+            try:
+                _get_sm().save_logging_settings(req)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=validation_error(exc)) from None
             return {"status": "ok"}
 
         @router.get("/api/settings/acquisition/monitor")
@@ -1619,7 +1608,10 @@ class SettingsRouterBuilder:
         @router.put("/api/settings/agent/context")
         def api_save_context(req: dict[str, Any]) -> dict[str, str]:
             """Save context window settings."""
-            _get_sm().save_context_settings(req)
+            try:
+                _get_sm().save_context_settings(req)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=validation_error(exc)) from None
             return {"status": "ok"}
 
         @router.get("/api/settings/agent/context")
