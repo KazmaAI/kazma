@@ -26,6 +26,7 @@ import uuid
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -117,6 +118,34 @@ def test_the_report_is_on_disk_while_the_soak_runs(run):
     the report is rewritten, whole, after every cycle, then marked finished."""
     assert _WRITTEN.count("running") >= 5, _WRITTEN
     assert _WRITTEN[-1] == "passed" and "passed" not in _WRITTEN[:-1], _WRITTEN
+
+
+def test_a_child_past_its_memory_ceiling_is_a_violation_that_says_every_reading():
+    """"RSS peaked at 818 MiB" alone did not tell a child that grew from a
+    wrong reading, nor after which work (CI, 2026-12-25)."""
+    limits = SimpleNamespace(rss_growth_mib=128.0, rss_ceiling_mib=384.0)
+    child = {"rss_baseline_mib": 110.0, "rss_peak_mib": 130.0, "rss_mib": 128.0,
+             "rss_top": {"mib": 129.0, "after": "restore"}, "memory_end": {"anon": 90.5}}
+    polled = {"polled_peak_mib": 131.0, "first_poll_mib": 9.0, "parent_mib": 818.0, "seconds": 3.0}
+    assert soak._memory_problems(4, child, polled, limits) == []
+    for grown_child, grown_poll in (({**child, "rss_peak_mib": 818.0}, polled),
+                                    (child, {**polled, "polled_peak_mib": 818.0})):
+        grew, peaked, readings = soak._memory_problems(4, grown_child, grown_poll, limits)
+        assert grew.startswith("cycle 4: RSS grew 708 MiB") and peaked.startswith("cycle 4: RSS peaked at 818 MiB")
+        said = json.loads(readings.split("memory readings: ", 1)[1])
+        assert said["rss_peak_mib"] == grown_child["rss_peak_mib"]
+        assert said["polled_peak_mib"] == grown_poll["polled_peak_mib"]
+        assert said["rss_top"]["after"] == "restore" and said["memory_end"] == {"anon": 90.5}
+        assert said["parent_mib"] == 818.0 and said["first_poll_mib"] == 9.0
+
+
+def test_a_process_can_say_what_its_memory_is_made_of():
+    """The parts are the kernel's, so they are Linux's: empty elsewhere."""
+    detail = soak.memory_detail()
+    if sys.platform.startswith("linux"):
+        assert detail["peak"] >= detail["now"] > 0 and detail["threads"] >= 1 and detail["anon"] > 0, detail
+    else:
+        assert detail == {}
 
 
 def test_the_check_sees_rows_past_a_cap(run, tmp_path):

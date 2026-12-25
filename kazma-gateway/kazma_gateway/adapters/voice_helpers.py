@@ -306,13 +306,13 @@ async def transcribe_audio(
 ) -> str | None:
     """Transcribe audio via the configured STT provider (full core pipeline).
 
-    Uses ``kazma_core.voice.stt.transcribe`` so Discord/Slack get the same
-    providers as Telegram (openai, groq, local faster-whisper, nvidia, …)
-    plus language and model from ConfigStore.
+    ``kazma_core.voice.stt.transcribe_preferring``, as the web's: the chosen
+    provider with its key, then OpenAI and Groq with their own. Silence is
+    None and is asked of nobody else.
     """
     if not audio_bytes:
         return None
-    from kazma_core.voice.stt import sanitize_transcript, transcribe, transcribe_with_fallback
+    from kazma_core.voice.stt import sanitize_transcript, transcribe_preferring
 
     cfg = await asyncio.to_thread(live_voice_settings)
     provider = str(cfg["stt_provider"])
@@ -340,7 +340,7 @@ async def transcribe_audio(
         from kazma_core.metrics import record_voice_stt, record_voice_utterance
 
         _t0 = time.monotonic()
-        text = await transcribe(
+        text = await transcribe_preferring(
             audio_bytes,
             provider=provider,
             language=language,
@@ -357,31 +357,10 @@ async def transcribe_audio(
             record_voice_stt(provider, "ok", time.monotonic() - _t0)
             record_voice_utterance("gateway", "ok")
             return sanitize_transcript(text.strip())
-        # Fallback chain if primary returns empty
-        text = await transcribe_with_fallback(
-            audio_bytes,
-            providers=[provider, "openai", "groq"],
-            language=language,
-            api_key=key,
-            audio_format=audio_format,
-        )
-        _status = "ok" if text else "empty"
+        _status = "error" if text is None else "empty"
         record_voice_stt(provider, _status, time.monotonic() - _t0)
         record_voice_utterance("gateway", _status)
-        return sanitize_transcript((text or "").strip())
-    except TypeError:
-        # Older transcribe signature without audio_format
-        try:
-            text = await transcribe(
-                audio_bytes,
-                provider=provider,
-                language=language,
-                api_key=key,
-            )
-            return sanitize_transcript((text or "").strip())
-        except Exception:
-            logger.exception("[voice] STT failed provider=%s", provider)
-            return None
+        return None
     except Exception:
         logger.exception("[voice] STT failed provider=%s", provider)
         return None

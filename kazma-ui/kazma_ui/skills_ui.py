@@ -190,6 +190,7 @@ def create_skills_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRo
                 "tags": ["agent-skills", skill.scope],
                 "location": str(skill.location),
                 "source": skill.source,
+                "builtin": skill.scope == "bundled",  # ships with Kazma: nothing to uninstall
             })
         return entries
 
