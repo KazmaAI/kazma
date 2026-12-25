@@ -395,6 +395,8 @@ async def test_outlook_lists_the_folder_asked_for(outlook) -> None:
     [asked] = outlook.asked
     assert asked.url.path == "/v1.0/me/mailFolders/sentitems/messages" and "$filter" not in asked.url.params
     assert (asked.url.params["$top"], asked.url.params["$skip"]) == ("5", "10")
+    await _listed(provider="microsoft", folder="Work/2026")  # another folder is never answered from the Inbox
+    assert outlook.asked[1].url.raw_path.startswith(b"/v1.0/me/mailFolders/Work%2F2026/messages?")
 
 
 async def test_an_outlook_search_is_one_microsoft_answers(outlook) -> None:
