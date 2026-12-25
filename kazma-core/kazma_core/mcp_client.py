@@ -462,8 +462,12 @@ class MCPClient:
                     f"{self._config.timeout:g}s"
                 ) from exc
         elif self._config.transport == "sse" and self._http is not None:
-            await self._http.post(request_address(self._config.url, "/notifications"), content=raw,
-                                  headers={"Content-Type": "application/json"})
+            try:
+                async with asyncio.timeout(self._config.timeout):
+                    await self._http.post(request_address(self._config.url, "/notifications"), content=raw,
+                                          headers={"Content-Type": "application/json"})
+            except TimeoutError as exc:
+                raise MCPConnectionError(f"SSE request timed out after {self._config.timeout:g}s") from exc
 
     async def _send_stdio(self, raw: str) -> Any:
         proc = self._process

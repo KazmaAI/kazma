@@ -27,9 +27,10 @@ __all__ = [
     "handle_mcp_server_request",
     "jsonrpc_reply",
     "list_sampling_pending",
-    "moved_by_a_slash",
+    "not_here",
     "request_address",
     "resolve_sampling_hitl",
+    "with_the_other_slash",
     "workspace_roots",
 ]
 
@@ -48,14 +49,21 @@ def request_address(url: str, path: str) -> str:
     return urlunsplit(parts._replace(path=parts.path.rstrip("/") + path))
 
 
-def moved_by_a_slash(url: str, answer: Any) -> str:
-    """The owner's address with the last slash a redirect asks for (or without
-    the one it refuses), or "". No other redirect is followed: it would take the
-    server's key to an address the owner did not write."""
+def not_here(answer: Any) -> bool:
+    """Whether *answer* says nothing answers at this address: a redirect, 404 or 405."""
+    return answer.status_code in (301, 302, 307, 308, 404, 405)
+
+
+def with_the_other_slash(url: str, answer: Any) -> str:
+    """Where else to ask when *url* was :func:`not_here`, or "": with a last slash
+    (Kazma asked every address so until 2026-12-25, and a server that takes no other
+    must still connect), or without the one a redirect refuses. No other redirect is
+    followed: it would take the server's key to an address the owner did not write."""
     here, there = urlsplit(url), urlsplit(answer.headers.get("location") or "")
-    if answer.status_code not in (301, 302, 307, 308) or here.path.rstrip("/") != there.path.rstrip("/"):
+    path = here.path.rstrip("/")
+    if here.path.endswith("/") and there.path != path:
         return ""
-    return "" if there.path == here.path else urlunsplit(here._replace(path=there.path))
+    return urlunsplit(here._replace(path=path if here.path.endswith("/") else f"{path}/"))
 
 
 def client_initialize_params(protocol_version: str = "2024-11-05") -> dict[str, Any]:
