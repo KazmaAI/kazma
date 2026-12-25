@@ -22,6 +22,7 @@ from kazma_core.swarm.bus import (
 )
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.security.approval_args import fence_safe
+from kazma_gateway.adapters.discord_send import escape_markup
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +172,7 @@ class DiscordBusAdapter(BusAdapter):
             "timeout": "⏱️",
             "rejected": "🚫",
         }.get(report.status, "📋")
-        output = fence_safe((report.output or "")[:1500])
+        output = fence_safe(report.output or "")[:1500]  # cut last: the block's end always fits
         text = (
             f"{status_emoji} **{report.worker_name}** ({report.worker_role})\n"
             f"Status: `{report.status}` · {report.duration_ms:.0f}ms\n"
@@ -190,8 +191,6 @@ class DiscordBusAdapter(BusAdapter):
     ) -> None:
         """Deliver an alert card, with an install button only if one applies. As text,
         never an embed: under SUPPRESS_EMBEDS (every post, FA-128) Discord shows none."""
-        from kazma_gateway.adapters.discord_send import escape_markup
-
         callback_data = callback_id
         if callback_data and not (callback_data.startswith("sys_install:") or callback_data.startswith("install_dependency:")):
             callback_data = f"sys_install:{callback_id}"

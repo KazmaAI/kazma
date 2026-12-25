@@ -21,8 +21,8 @@ SLACK_MAX_MESSAGE_LEN = 40_000  # chat.postMessage truncates longer text
 # <!here> / <!channel> or <@U123> mentions would broadcast/ping. These come
 # from untrusted content (knowledge library, tool/web output) flowing into the
 # assistant reply, so we neutralize them before posting.
-_SLACK_BROADCAST_RE = re.compile(r"<!(everyone|here|channel)\b", re.IGNORECASE)
-_SLACK_MENTION_RE = re.compile(r"<@[WUB]\w+>", re.IGNORECASE)
+_SLACK_BROADCAST_RE = re.compile(r"<!(everyone|here|channel|subteam)\b", re.IGNORECASE)
+_SLACK_MENTION_RE = re.compile(r"<@[WUB]\w+(?:\|[^<>]*)?>", re.IGNORECASE)
 _SLACK_RAW_AT_RE = re.compile(r"@(?=(everyone|here|channel)\b)", re.IGNORECASE)
 
 
@@ -42,8 +42,7 @@ def sanitize_outbound(text: str) -> str:
 
 
 def escape_markup(text: str) -> str:
-    """*text* with Slack's three control characters (``&``, ``<``, ``>``)
-    escaped, as its API asks: no link, mention or broadcast in it is live."""
+    """*text* with ``&``, ``<`` and ``>`` escaped, as Slack's API asks: no link or ping in it is live."""
     return escape(text, quote=False)
 
 

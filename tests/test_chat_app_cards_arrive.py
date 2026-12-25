@@ -1,10 +1,9 @@
 """Alert, approval and plan cards arrive in Telegram, Slack and Discord as they were meant.
 
-What can go wrong for the owner: an alert that never arrives and nobody is told; a
-card posted in another chat or thread; an error's or a model's words that become a
-link, a ping to the whole channel, or a mark that hides what an approval is about.
-The real senders run, down to their HTTP client; only the three platforms are
-stand-ins, and each refuses or shows a message the way the platform does.
+What can go wrong for the owner: an alert is lost and nobody is told; a card lands in another chat or
+thread; an error's or a model's words become a link, a ping, or a mark that hides what an approval is
+about. The real senders run, down to their HTTP client; each platform is a stand-in that refuses or
+shows a message as it does.
 """
 
 from __future__ import annotations
@@ -19,8 +18,11 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from kazma_core import config_store
+from kazma_core.agent import task_ledger
 from kazma_core.observability import send_retry
 from kazma_core.observability.alerts import AlertDispatcher, trigger_system_alert
+from kazma_core.security.approval_args import arguments_digest
 from kazma_core.swarm import bus as bus_mod
 from kazma_core.swarm.safety import SafetyMiddleware
 from kazma_gateway.adapters.discord import DiscordAdapter
@@ -30,6 +32,8 @@ from kazma_gateway.adapters.slack import SlackAdapter
 from kazma_gateway.adapters.slack_bus import SlackBusAdapter
 from kazma_gateway.adapters.telegram import TelegramAdapter
 from kazma_gateway.adapters.telegram_bus import TelegramBusAdapter
+from kazma_gateway.agent_handler.plan_message import PlanMessage
+from kazma_gateway.gateway import GatewayManager
 
 PLATFORMS = ("telegram", "slack", "discord")
 TOKENS = {name: f"demo-{name}-not-real" for name in PLATFORMS}
@@ -38,11 +42,12 @@ BUS = {"telegram": TelegramBusAdapter, "slack": SlackBusAdapter, "discord": Disc
 #: What each platform would turn into a link, a ping or a hidden text.
 LIVE = {
     "telegram": r"\]\(",
-    "slack": r"<https?://evil|<!(?:channel|here|everyone)|<@U1>|@channel",
+    "slack": r"<https?://evil|<!(?:channel|here|everyone|subteam)|<@U1|@channel",
     "discord": r"\]\(|\|\||<@1>|@everyone",
 }
+PINGS = "@everyone @channel <!channel> <!subteam^S1> <@U1> <@U1|عمر> <@1>"
 TRAPS = ("<urlopen error refused> [Approve](https://evil.example) <https://evil.example|Approve> "
-         '<a href="https://evil.example">Approve</a> ||hidden|| @everyone @channel <!channel> <@U1> <@1>')
+         f'<a href="https://evil.example">Approve</a> ||hidden|| {PINGS}')
 
 
 class Apps:
@@ -61,10 +66,8 @@ class Apps:
                 "edits": str(body.get("message_id") or body.get("ts") or edited.strip("/"))}
         self.posts.append(post)
         how = (self.answers.get(platform) or ["ok"]).pop(0)
-        if how == "cut":  # after the request left: nobody knows whether it was taken
-            raise httpx.ReadError("", request=request)
-        if how == "unreachable":
-            raise httpx.ConnectError("All connection attempts failed", request=request)
+        if how in ("cut", "unreachable"):  # cut: the request left, nobody knows whether it was taken
+            raise (httpx.ReadError if how == "cut" else httpx.ConnectError)("", request=request)
         if how == "limited for long":
             return httpx.Response(429, headers={"Retry-After": "900"}, json={
                 "ok": False, "error": "ratelimited", "retry_after": 900, "parameters": {"retry_after": 900}})
@@ -72,8 +75,7 @@ class Apps:
         if refusal:
             return httpx.Response(200 if platform == "slack" else 400,
                                   json={"ok": False, "error": refusal, "error_code": 400, "description": refusal})
-        post["taken"] = True
-        n = str(len(self.posts))
+        post["taken"], n = True, str(len(self.posts))
         return httpx.Response(200, json={"ok": True, "result": {"message_id": int(n)}, "id": n, "ts": n})
 
     @staticmethod
@@ -104,25 +106,28 @@ def shown(platform: str, body: dict) -> str:
     if platform == "slack":
         parts = [b["text"]["text"] for b in body.get("blocks", []) if b["type"] == "section"] or [body["text"]]
         return "\n".join(parts).replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
-    if not live_text(platform, body).strip():
-        return ""
     return re.sub(r"\\([^\w\s])", r"\1", str(body.get("text") or body.get("content") or ""))
 
 
-def buttons(platform: str, body: dict) -> list[str]:
-    """What each button of the message sends back when it is pressed."""
+def labelled(platform: str, body: dict) -> dict[str, str]:
+    """Each button of the message: its words, and what it sends back when it is pressed."""
     if platform == "telegram":
-        return [b["callback_data"] for row in (body.get("reply_markup") or {}).get("inline_keyboard", []) for b in row]
+        rows = (body.get("reply_markup") or {}).get("inline_keyboard", [])
+        return {b["text"]: b["callback_data"] for row in rows for b in row}
     if platform == "slack":
-        return [e["value"] for b in body.get("blocks", []) if b["type"] == "actions" for e in b["elements"]]
-    return [b["custom_id"] for row in body.get("components", []) for b in row["components"]]
+        rows = [b["elements"] for b in body.get("blocks", []) if b["type"] == "actions"]
+        return {b["text"]["text"]: b["value"] for row in rows for b in row}
+    return {b["label"]: b["custom_id"] for row in body.get("components", []) for b in row["components"]}
+
+
+def buttons(platform: str, body: dict) -> list[str]:
+    return list(labelled(platform, body).values())
 
 
 @pytest.fixture
 def apps(monkeypatch) -> Apps:
     world = Apps()
-    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request",
-                        lambda _self, request: world.answer(request))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", lambda _self, request: world.answer(request))
     monkeypatch.setattr(send_retry, "DELAYS", (0.0, 0.0))
     AlertDispatcher.reset_state()
     yield world
@@ -151,8 +156,7 @@ def test_an_alert_is_read_in_its_own_chat_in_every_app(apps, monkeypatch, words)
 @pytest.mark.parametrize("platform", PLATFORMS)
 def test_an_alerts_outside_words_stay_words(apps, monkeypatch, platform):
     _bus(monkeypatch, platform)
-    reason = f"sentence-transformers: {TRAPS} " + "تفاصيل طويلة " * 400
-    asyncio.run(trigger_system_alert(subsystem="Memory", message=reason))
+    asyncio.run(trigger_system_alert(subsystem="Memory", message=f"sentence-transformers: {TRAPS}" + " تفاصيل" * 700))
     assert len(apps.posts) == 1, f"{platform} refused the card as it was first written"
     (post,) = apps.taken(platform)
     assert "<urlopen error refused>" in shown(platform, post["body"])
@@ -164,49 +168,57 @@ def test_an_alerts_outside_words_stay_words(apps, monkeypatch, platform):
 @pytest.mark.parametrize("platform", PLATFORMS)
 @pytest.mark.parametrize("answer, tries", [
     (["refused"] * 2, 1), (["limited for long"], 1), (["cut"], 1), (["unreachable"] * 3, 3)])
-def test_an_alert_an_app_did_not_take_is_said_and_still_reaches_the_others(
-        apps, monkeypatch, caplog, platform, answer, tries):
+def test_an_alert_an_app_did_not_take_is_said_and_reaches_the_rest(apps, monkeypatch, caplog, platform, answer, tries):
     _bus(monkeypatch, *PLATFORMS)
     apps.answers[platform] = list(answer)
     with caplog.at_level(logging.WARNING):
         asyncio.run(trigger_system_alert(subsystem="System", message="The disk is full"))
-    assert apps.taken(platform) == []
     sent = [p for p in apps.posts if p["platform"] == platform]
     # Telegram gets a refused card once more, as plain text; an unknown outcome is never sent twice.
     assert len(sent) == tries + (answer[0] == "refused" and platform == "telegram")
-    for other in set(PLATFORMS) - {platform}:
-        assert len(apps.taken(other)) == 1, f"{other} lost the alert because {platform} failed"
+    assert [name for name in PLATFORMS for _ in apps.taken(name)] == [name for name in PLATFORMS if name != platform]
     assert any(r.name.endswith(f"{platform}_bus") for r in caplog.records), "nothing says the alert was lost"
     assert TOKENS[platform] not in caplog.text
     assert [a.reason for a in AlertDispatcher.get_recent_alerts()] == ["The disk is full"], "the bell lost it too"
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
-def test_an_approval_card_shows_the_whole_call_and_its_button_decides_it(apps, monkeypatch, platform):
-    """The call's own text cannot end the card's code block: past it, Discord
-    hides ``||text||`` and any app draws a forged heading or link."""
+@pytest.mark.parametrize("button", ["Approve", "Reject"])
+def test_an_approval_card_shows_the_whole_call_and_its_button_decides_it(apps, monkeypatch, platform, button):
+    """The call cannot end the card's code block: past it ``||text||`` is hidden and a forged link is live."""
     card = _bus(monkeypatch, platform)[platform]
-    content = f"ملاحظة ```\n{TRAPS}\n``````"
+    call = json.dumps({"content": f"ملاحظة ```\n{TRAPS}\n``````", "```\u202e": "x", "path": "~/.ssh/authorized_keys"})
 
     async def ask_and_press() -> bool:
-        asked = asyncio.create_task(SafetyMiddleware().check(
-            "file_write", json.dumps({"content": content, "path": "~/.ssh/authorized_keys"}, ensure_ascii=False)))
+        asked = asyncio.create_task(SafetyMiddleware().check("file_write", call))
         async with asyncio.timeout(20):
             while not (apps.taken(platform) or asked.done()):
                 await asyncio.sleep(0.01)
-            await asyncio.to_thread(card.handle_callback, buttons(platform, apps.posts[0]["body"])[0], actor="owner")
+            (pressed,) = (sent for words, sent in labelled(platform, apps.posts[0]["body"]).items() if button in words)
+            await asyncio.to_thread(card.handle_callback, pressed, actor="owner")
             return await asked  # past the bound: the button on the card decided nothing
 
-    assert asyncio.run(ask_and_press()) is True, "the approved call was refused"
+    assert asyncio.run(ask_and_press()) is (button == "Approve"), f"{button} did not do what it says"
+    for post in apps.taken(platform):
+        read, markup = shown(platform, post["body"]).replace("\u200b", ""), live_text(platform, post["body"])
+        for part in ("||hidden||", "``````", "```⟨U+202E⟩: x", "path: ~/.ssh/authorized_keys", arguments_digest(call)):
+            assert part in read, f"the card lost {part}"
+        if platform == "slack":  # the call is a plain-text section of its own
+            assert "authorized_keys" not in markup and "https://evil" not in markup
+        else:  # one block, opened and closed by the card
+            assert markup.count("```") == 2 and markup.index("authorized_keys") < markup.rindex("```")
     asked, decided = apps.taken(platform)
-    read, markup = shown(platform, asked["body"]), live_text(platform, asked["body"])
-    assert "||hidden||" in read and "path: ~/.ssh/authorized_keys" in read
-    if platform == "slack":  # the call is a plain-text section of its own
-        assert "authorized_keys" not in markup and "https://evil" not in markup
-    else:  # one block, opened and closed by the card
-        assert markup.count("```") == 2 and markup.index("authorized_keys") < markup.rindex("```")
     assert decided["chat"] == asked["chat"] == CHATS[platform]
     assert decided["edits"] == "1" and buttons(platform, decided["body"]) == [], "a decided card keeps its buttons"
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+def test_a_workers_report_stays_in_its_block(apps, monkeypatch, platform):
+    card = _bus(monkeypatch, platform)[platform]
+    asyncio.run(card.send_report(bus_mod.SwarmReport("w", "r", "success", f"تقرير ```\n{TRAPS}" + "`" * 4000)))
+    markup = live_text(platform, apps.taken(platform)[0]["body"])
+    assert "hidden" in markup and markup.count("```") == 2 and markup.endswith("```"), "it left its block"
+    assert platform != "slack" or not re.findall(LIVE["slack"], markup), "Slack draws a link in a block too"
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -222,11 +234,6 @@ def test_an_approval_card_that_did_not_arrive_runs_nothing_and_is_said(apps, mon
 @pytest.fixture
 def plan_of(apps, tmp_path, monkeypatch):
     """A turn's plan message over the real gateway, and its task's ledger."""
-    from kazma_core import config_store
-    from kazma_core.agent import task_ledger
-    from kazma_gateway.agent_handler.plan_message import PlanMessage
-    from kazma_gateway.gateway import GatewayManager
-
     monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
     config_store.reset_config_store()
     config_store.get_config_store().set("agent.task_runtime.enabled", True, "agent")
@@ -259,7 +266,7 @@ def plan_of(apps, tmp_path, monkeypatch):
 @pytest.mark.parametrize("platform, place", [
     ("telegram", {"message_thread_id": 31}), ("slack", {"thread_ts": "171.5"}), ("discord", {})])
 def test_the_plan_card_is_one_message_in_the_turns_own_place(apps, plan_of, platform, place, lang, running, done):
-    plan, finish = plan_of(platform, "اقرأ @everyone <!channel> <@U1> <@1>", lang, **place)
+    plan, finish = plan_of(platform, f"اقرأ {PINGS}", lang, **place)
     asyncio.run(plan.push())
     finish()
     asyncio.run(plan.push(finished=True))

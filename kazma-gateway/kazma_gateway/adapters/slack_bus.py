@@ -22,6 +22,7 @@ from kazma_core.swarm.bus import (
 )
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.security.approval_args import fence_safe
+from kazma_gateway.adapters.slack_send import escape_markup
 
 logger = logging.getLogger(__name__)
 
@@ -33,9 +34,8 @@ def _card_body(text: str) -> str:
 
 
 def _approval_sections(text: str) -> list[dict[str, Any]]:
-    """An approval card's sections. The call's arguments, the card's code
-    block, are plain text, as on the chat card (``slack_approval_blocks``):
-    Slack draws ``<address|label>`` as a link inside a code block too."""
+    """An approval card's sections, the call's arguments as plain text (``slack_approval_blocks``
+    does too): Slack draws ``<address|label>`` as a link inside a code block as well."""
     head, fence, rest = text.partition("```\n")
     arguments, _end, foot = rest.partition("\n```")
     parts = [("mrkdwn", head), ("plain_text", arguments if fence else ""), ("mrkdwn", foot.strip())]
@@ -178,13 +178,13 @@ class SlackBusAdapter(BusAdapter):
             "timeout": "⏱️",
             "rejected": "🚫",
         }.get(report.status, "📋")
-        output = fence_safe((report.output or "")[:2500])
+        output = fence_safe(escape_markup((report.output or "")[:2500]))
         text = (
             f"{status_emoji} *{report.worker_name}* ({report.worker_role})\n"
             f"Status: `{report.status}` · {report.duration_ms:.0f}ms\n"
             f"```\n{output}\n```"
         )
-        await self._post_message({"text": text[:2900], "mrkdwn": True})
+        await self._post_message({"text": text, "mrkdwn": True})
 
     async def send_alert(
         self,
@@ -206,8 +206,6 @@ class SlackBusAdapter(BusAdapter):
         has_button = bool(callback_id) and status != "ACTIVE"
         # Every part is outside text to the card (an error's words). Slack
         # refuses the whole message over a section past 3,000 characters.
-        from kazma_gateway.adapters.slack_send import escape_markup
-
         title, subsystem, status = escape_markup(title), escape_markup(subsystem), escape_markup(status)
         reason = escape_markup(reason)[:2500]
 

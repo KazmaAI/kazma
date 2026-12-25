@@ -38,6 +38,7 @@ from kazma_core.english_count import count_noun
 from kazma_core.env_files import env_credential
 from kazma_gateway.adapters.slack_parse import is_new_message
 from kazma_gateway.adapters.slack_receive import SLACK_REASONS, drop_reason, event_key, where_of
+from kazma_gateway.adapters.slack_send import sanitize_outbound
 from kazma_gateway.gateway import (
     Attachment,
     BaseAdapter,
@@ -423,7 +424,6 @@ class SlackAdapter(SenderGate, BaseAdapter):
         if not target or not text:
             return ""
         from kazma_gateway import outbound_flags
-        from kazma_gateway.adapters.slack_send import sanitize_outbound
 
         if not self._http:
             self._http = httpx.AsyncClient(
@@ -453,7 +453,6 @@ class SlackAdapter(SenderGate, BaseAdapter):
         if not target or not message_id or not text:
             return False
         from kazma_gateway import outbound_flags
-        from kazma_gateway.adapters.slack_send import sanitize_outbound
 
         if not self._http:
             self._http = httpx.AsyncClient(

@@ -274,8 +274,7 @@ class TelegramBusAdapter(BusAdapter):
             callback_data = f"sys_install:{callback_id}"
         has_button = bool(callback_id) and status != "ACTIVE"
 
-        # Every part is outside text to the card (an error's words): escaped,
-        # so a "<urlopen error ...>" is shown and a link in it is not one.
+        # Every part is outside text to the card (an error's words): escaped, no link in it is one.
         text = (
             f"🚨 *{_escape_md(title)}*\n"
             "━━━━━━━━━━━━━━━━━━━━━\n"

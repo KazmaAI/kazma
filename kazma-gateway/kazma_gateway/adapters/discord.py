@@ -32,6 +32,7 @@ import httpx
 
 from kazma_core.background import spawn_background
 from kazma_gateway.adapters.discord_receive import DiscordReceiveLog
+from kazma_gateway.adapters.discord_send import sanitize_outbound
 from kazma_gateway.receive_log import logged_text
 from kazma_gateway.sender_rule import LINK_CODE, SenderGate
 from kazma_gateway.gateway import (
@@ -894,7 +895,6 @@ class DiscordAdapter(SenderGate, BaseAdapter):
         if not target or not text:
             return ""
         from kazma_gateway import outbound_flags
-        from kazma_gateway.adapters.discord_send import sanitize_outbound
 
         try:
             resp = await self._plan_client().post(
@@ -918,7 +918,6 @@ class DiscordAdapter(SenderGate, BaseAdapter):
         if not target or not message_id or not text:
             return False
         from kazma_gateway import outbound_flags
-        from kazma_gateway.adapters.discord_send import sanitize_outbound
 
         try:
             resp = await self._plan_client().patch(
