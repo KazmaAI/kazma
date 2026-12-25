@@ -14,6 +14,7 @@ import os
 import re
 from email.message import EmailMessage
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -92,10 +93,15 @@ async def test_a_failure_is_never_told_as_no_mail(box, command, said) -> None:
         assert "No messages" not in result["content"] and "not found" not in result["content"].lower()
 
 
-async def test_a_mail_is_opened_in_the_folder_it_was_listed_in(box) -> None:
+async def test_a_mail_is_opened_in_the_folder_it_was_listed_in(box, monkeypatch) -> None:
     """Inbox and Sent each have a mail 5: listed in Sent, the Inbox's was read."""
     [mail_id] = await _listed(folder="Sent Items")
     assert "What I wrote" in (await _call(tools.email_get, message_id=mail_id))["content"]
+    # A reply told the other side the folder: the id went out as its "In-Reply-To".
+    monkeypatch.setattr("kazma_skills.native.email_manager.backends.imap_smtp.CheckedSMTP", smtp := MagicMock())
+    await tools.email_send(to="omar@example.com", body="Yes", action="reply", message_id=mail_id, provider="imap")
+    sent = str(smtp().__enter__().send_message.call_args.args[0])
+    assert "Subject: Re: What I wrote" in sent and "Sent Items" not in sent
 
 
 @pytest.mark.parametrize("no_mail", ["1:*", "4,5", "99", "Sent Items/", "x"])
