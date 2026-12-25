@@ -75,7 +75,7 @@ def get_sync_provider(name: str = "") -> "CloudSyncProvider | None":
     }
     cls = providers.get(provider_name)
     if cls is None:
-        logger.warning("[cloud_sync] unknown provider %r", provider_name)
+        logger.warning("[cloud_sync] unknown provider in Settings or in a form; known: %s", ", ".join(providers))
         return None
     return cls()
 
