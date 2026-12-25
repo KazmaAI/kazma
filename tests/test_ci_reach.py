@@ -29,6 +29,9 @@ _NEEDS = {
     "a fixture's helper": "def _driver():\n    return pytest.importorskip('psycopg')\n@pytest.fixture\ndef pool():\n    _driver()\n"
                           "def test_a(pool): pass\n",
     "a helper it calls": "def _driver():\n    return pytest.importorskip('psycopg')\ndef test_a():\n    _driver()\n",
+    "another file's fixture": "from tests.test_document_backup_digests import pg_store as store\ndef test_a(store): pass\n",
+    "a fixture on another file's": "from tests.test_document_backup_digests import pg_store\n@pytest.fixture\ndef mine(pg_store): pass\n"
+                                   "def test_a(mine): pass\n",
 }
 _NEEDS_NOT = {
     "only says the word": "def test_a():\n    # pytest.importorskip('psycopg')\n    assert 'psycopg'\n",
@@ -38,6 +41,7 @@ _NEEDS_NOT = {
     "needs Windows too": "@pytest.mark.skipif(os.name != 'nt', reason='x and y')\ndef test_a():\n    pytest.importorskip('psycopg')\n",
     "needs a server too": "DSN = os.environ.get('KAZMA_DATABASE_URL')\ndef test_a():\n    pytest.importorskip('psycopg')\n"
                           "    if not DSN:\n        pytest.skip('x')\n",
+    "another file's, not asked for": "from tests.test_document_backup_digests import pg_store\ndef test_a(): pass\n",
     "another test's helper": "def _driver():\n    return pytest.importorskip('psycopg')\ndef test_a(): pass\n",
 }
 
@@ -144,6 +148,7 @@ _SKIPPED = {
     "Postgres's jobs leave it out": ("def test_a(store):\n    if not os.environ.get('KAZMA_TEST_X'):\n        pytest.skip('x')\n", ["postgres"], False),
     "it says why none does": ("def test_a():\n    pytest.importorskip('agentdojo')\n", [], True),
     "its mark says why": ("def test_a(): pass\n", ["asyncio", "network"], True),
+    "its id says why": ("def test_a(): pass\n", ["id"], True),
     "nothing runs it": ("def test_a():\n    pytest.importorskip('nobody_has_it')\n", ["asyncio"], False),
     "no word of a skip": ("def test_a(case): pass\n", ["parametrize"], False),
 }
@@ -165,8 +170,9 @@ def judged(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("known", _SKIPPED)
-def test_a_skipped_test_that_no_job_runs_is_named(judged, known):
+def test_a_skipped_test_that_no_job_runs_is_named(judged, known, monkeypatch):
     source, marks, runs = _SKIPPED[known]
+    monkeypatch.setitem(ci_reach.BY_HAND, r"^tests/test_x\.py::test_a\[1\]" if marks == ["id"] else "$^", "x")
     found = judged(source, marks, named=known == "a job names its file")
     assert found == ([] if runs else ["tests/test_x.py::test_a[1]"])
 
@@ -196,9 +202,10 @@ def test_every_reason_of_by_hand_is_some_tests():
     """A reason whose last test is gone, or runs by now, goes too."""
     import fast_test
 
-    texts = (f.read_text(encoding="utf-8", errors="replace") for f in fast_test.discover_test_files())
-    said = {what for text in texts if "skip" in text or "mark.network" in text or "mark.real_model" in text
-            for case in ci_reach.cases_in(text, "x") for what in (*(f"mark.{m}" for m in case.marks), *case.conditions)}
+    texts = {fast_test.name_of(f): f.read_text(encoding="utf-8", errors="replace") for f in fast_test.discover_test_files()}
+    said = {what for name, text in texts.items() if "skip" in text or "mark.network" in text or "mark.real_model" in text
+            for case in ci_reach.cases_in(text, name)
+            for what in (f"{case.id}[neural]", *(f"mark.{m}" for m in case.marks), *case.conditions)}
     assert [need for need in ci_reach.BY_HAND if not any(re.search(need, what) for what in said)] == []
 
 

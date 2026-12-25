@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import functools
 import re
 import subprocess
 import sys
@@ -86,7 +87,7 @@ DAILY: dict[str, Group] = {
 }
 EVERY = {**GROUPS, **DAILY}
 
-#: What a test needs that no job of CI has, and why: found in a skip condition, or as ``mark.x`` in what the test carries.
+#: What a test needs that no job of CI has, and why: found in a skip condition, as ``mark.x`` in what the test carries, or in its id.
 BY_HAND: dict[str, str] = {
     r"^mark\.network$": "reaches the network",
     r"^mark\.real_model$": "asks a real model",
@@ -103,10 +104,25 @@ BY_HAND: dict[str, str] = {
     r"\bKAZMA_TEST_(?:RESTORE_DRILL_DOCUMENTS|MEMORY_SCALE)\b": "a measurement at a size that is asked for",
     r"importorskip\('(?:tree_sitter_\w+|cv2|scipy[\w.]*)'": "in uv.lock; no job installs it yet",
     r"no longer exist \(store removed or migrated\)": "what it tested is gone",
+    r"\bKAZMA_\w+_PROBES?\b": "a probe: its own file runs it, in a pytest of its own",
+    r"importorskip\('playwright": "drives a real browser; the jobs that have one do not name the file yet",
+    r"^tests/test_crawl_canary\.py::test_a_real_chromium_": "drives a real browser; the jobs that have one do not name the file yet",
+    r"^tests/test_document_fidelity\.py::.*\[neural\]|\bnot status\.ready =>": "reads with the neural OCR; no job installs its models yet",
+    r"Impress or Calc is not installed": "CI installs LibreOffice's Writer only",
+    r"\b_docker_with_image\(": "no job builds the sandbox image yet",
+    r"^tests/test_swarm_chaos\.py::|importorskip\('temporalio'": "the Temporal job does not name the file yet",
+    r"importorskip\('bandit": "the security job has bandit and does not name the file yet",
+    r"importorskip\('pandas'|importorskip\(module\)|no interpreter that audits": "asks a library or an interpreter that Kazma does not ship",
+    r"verified real redaction engine is available": "asks what happens without an engine that CI has",
+    r"\balias is None =>": "needs the machine's own administrative share",
+    r"the old writer's fault is a Windows path": "needs Postgres's own programs on Windows",
+    r"a stream for a task that does not exist": "another test asks this route",
 }
 
 _SKIPS = ("pytest.skip", "pytest.importorskip")
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
+#: Another test module that a test takes a fixture or a helper from.
+_TAKES_FROM = re.compile(r"^from (tests\.[\w.]+) import ", re.M)
 
 
 class Case(NamedTuple):
@@ -128,6 +144,42 @@ def _skips_inside(function: ast.AST, text: Callable[[ast.AST], str]) -> list[str
 
     walk(function, ())
     return found
+
+
+@functools.cache
+def _text_of(module: str) -> str:
+    file = REPO / f"{module.replace('.', '/')}.py"
+    return file.read_text(encoding="utf-8", errors="replace") if file.is_file() else ""
+
+
+@functools.cache
+def _taken_from(module: str) -> dict[str, tuple[ast.AST, tuple[str, ...]]]:
+    """What another test module has to give: see :func:`_functions`."""
+    return _functions(ast.parse(_text_of(module)))
+
+
+def _functions(tree: ast.Module, text: Callable[[ast.AST], str] = ast.unparse) -> dict[str, tuple[ast.AST, tuple[str, ...]]]:
+    """The functions a test of the module *tree* can ask for or call, its own and those it
+    takes from other test modules, each with every condition it skips on, itself or by another."""
+    own = {s.name: (s, _skips_inside(s, text)) for s in tree.body if isinstance(s, _FUNCTION) and not s.name.startswith("test_")}
+    taken = {a.asname or a.name: _taken_from(s.module)[a.name] for s in tree.body
+             if isinstance(s, ast.ImportFrom) and (s.module or "").startswith("tests.") for a in s.names
+             if a.name in _taken_from(s.module)}
+
+    def every(name: str, seen: frozenset[str] = frozenset()) -> tuple[str, ...]:
+        if name in taken or name in seen:
+            return () if name in seen else taken[name][1]
+        node, skips = own[name]
+        return (*skips, *(said for other in sorted(_asks_for(node).intersection(own.keys() | taken.keys()))
+                          for said in every(other, seen | {name})))
+
+    return taken | {name: (node, every(name)) for name, (node, _) in own.items()}
+
+
+def _asks_for(function: ast.AST) -> set[str]:
+    """The names *function* has as an argument (a fixture) or calls."""
+    return {a.arg for a in function.args.args} | {c.func.id for c in ast.walk(function)
+                                                  if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
 
 
 def cases_in(source: str, name: str) -> Iterator[Case]:
@@ -159,21 +211,7 @@ def cases_in(source: str, name: str) -> Iterator[Case]:
         mark = re.search(r"\bmark\.(\w+)", ast.unparse(node))
         return [(mark[1], text(node))] if mark else []
 
-    helpers = {s.name: (s, _skips_inside(s, text)) for s in tree.body
-               if isinstance(s, _FUNCTION) and not s.name.startswith("test_")}
-
-    def used(function: ast.AST) -> set[str]:
-        """The module's own functions that *function* asks for or calls, and theirs."""
-        seen: set[str] = set()
-        left = [function]
-        while left:
-            node = left.pop()
-            asks = {a.arg for a in node.args.args} | {c.func.id for c in ast.walk(node)
-                                                      if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
-            fresh = asks.intersection(helpers) - seen
-            seen |= fresh
-            left += [helpers[h][0] for h in fresh]
-        return seen
+    functions = _functions(tree, text)
 
     def visit(node: ast.AST, prefix: str, above: list[tuple[str, str]]) -> Iterator[Case]:
         for child in ast.iter_child_nodes(node):
@@ -182,7 +220,7 @@ def cases_in(source: str, name: str) -> Iterator[Case]:
             if isinstance(child, ast.ClassDef):
                 yield from visit(child, f"{prefix}{child.name}::", marks)
             elif isinstance(child, _FUNCTION) and child.name.startswith("test_"):
-                inside = _skips_inside(child, text) + [c for h in sorted(used(child)) for c in helpers[h][1]]
+                inside = _skips_inside(child, text) + [c for f in sorted(_asks_for(child) & functions.keys()) for c in functions[f][1]]
                 yield Case(f"{name}::{prefix}{child.name}", frozenset(m for m, _ in marks),
                            (*(said for m, said in marks if m in ("skip", "skipif")), *inside))
 
@@ -194,8 +232,8 @@ def cases_in(source: str, name: str) -> Iterator[Case]:
 
 def of_group(group: str, source: str, name: str) -> list[str]:
     """The ids of the tests of *group* in one file."""
-    what = EVERY[group]
-    if "skip" not in source or not what.word.search(source):
+    what, near = EVERY[group], [source, *(_text_of(module) for module in _TAKES_FROM.findall(source))]
+    if not any("skip" in text and what.word.search(text) for text in near):
         return []
     return [case.id for case in cases_in(source, name)
             if not case.marks & what.not_marked and any(map(what.needs.search, case.conditions))
@@ -255,7 +293,7 @@ class _Elsewhere:
         conditions = [condition for i in ids if i in cases for condition in cases[i].conditions]
         if not self.postgres_marks.isdisjoint(marks) and set(re.findall(r"\bKAZMA_[A-Z0-9_]+", " ".join(conditions))) <= self.postgres_sets:
             return True
-        said = [*(f"mark.{mark}" for mark in marks), *conditions]
+        said = [test, *(f"mark.{mark}" for mark in marks), *conditions]
         return any(re.search(need, what) for need in BY_HAND for what in said)
 
 
