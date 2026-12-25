@@ -391,6 +391,11 @@ class ChatPanel(Vertical):
                 self._messages.append({"role": "assistant", "content": self._last_response,
                                        "turn_id": turn.turn_id, "lifecycle": "closed"})
                 self.write("assistant", self._last_response)
+            elif turn.state == "unsent":
+                self.write("error", word("turn.unsent"))
+                box = self.query_one("#chat-input", Input)
+                box.value = box.value or prompt
+                box.cursor_position = len(box.value)
             else:
                 if turn.draft:
                     self.write("system", word("turn.partial") + " · " + turn.draft)

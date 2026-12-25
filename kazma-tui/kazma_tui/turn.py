@@ -117,6 +117,10 @@ class Turn:
         for attempt in range(2):
             try:
                 await self._read(http, body, paint)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                if not attempt:  # nothing listened: the message never left
+                    self.state = "unsent"
+                    return
             except (httpx.HTTPError, ValueError, TypeError) as exc:
                 logger.warning("Terminal stream interrupted (%s)", type(exc).__name__)
             if self.state in ("closed", "empty", "failed"):
