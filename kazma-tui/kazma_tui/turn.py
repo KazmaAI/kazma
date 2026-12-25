@@ -15,6 +15,10 @@ from kazma_tui.client import TerminalClient, Unavailable
 
 logger = logging.getLogger(__name__)
 
+#: Kazma answers these before it takes a message. A 500 or a gateway's 502 says
+#: nothing about that, so its message is never called unsent.
+_NOT_TAKEN = (401, 403, 404, 413, 429, 503)
+
 
 async def frames(response: httpx.Response) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     kind, parts, seq = "", [], ""
@@ -50,6 +54,8 @@ class Turn:
     state: str = "open"
     tokens: int = 0
     gate: str = ""
+    #: Why an "unsent" message was not sent (a word key).
+    why: str = "turn.unsent"
 
     def apply(self, kind: str, data: dict[str, Any]) -> None:
         if kind == "resumed":
@@ -95,6 +101,10 @@ class Turn:
                                headers={"Accept": "text/event-stream"}, timeout=90) as response:
             if not response.is_success or "text/event-stream" not in response.headers.get("content-type", ""):
                 self.state = "failed"
+                # The settings store's own 503 can come after the message was kept.
+                if "message" in body and response.status_code in _NOT_TAKEN and (
+                        b"config_store_unavailable" not in await response.aread()):
+                    self.state, self.why = "unsent", f"turn.refused_{response.status_code}"
                 return
             async for kind, data in frames(response):
                 self.apply(kind, data)
@@ -123,7 +133,7 @@ class Turn:
                     return
             except (httpx.HTTPError, ValueError, TypeError) as exc:
                 logger.warning("Terminal stream interrupted (%s)", type(exc).__name__)
-            if self.state in ("closed", "empty", "failed"):
+            if self.state in ("closed", "empty", "failed", "unsent"):
                 return
             try:
                 status = await client.json("GET", path + "/status")

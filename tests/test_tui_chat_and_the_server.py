@@ -7,13 +7,18 @@ Kazma it talks to is a small one of the test on a free port of this machine.
 
 from __future__ import annotations
 
+import asyncio
 import http.server
 import json
 import threading
+from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
+from kazma_core.agent.slash_turns import rewrite_work_slash
 from kazma_tui.chat import ChatPanel
 from kazma_tui.client import TerminalClient
+from kazma_tui.turn import Turn
 from kazma_ui.sse_chat._streaming import _frame_from_journaled
 from textual.app import App
 from textual.widgets import Input, RichLog
@@ -106,3 +111,141 @@ async def test_messages_are_sent_once_and_one_that_was_not_is_said_and_kept(monk
             assert _Kazma.sent == [ASKED, "second", "third!"]
     finally:
         _stopped(kazma)
+
+
+class _Cut(_Kazma):
+    """Takes the message and then goes away: before any answer, or in the middle of one."""
+
+    how = "in the middle"
+
+    def do_POST(self) -> None:  # noqa: N802
+        self.sent.append(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["message"])
+        self.close_connection = True
+        if self.how == "in the middle":
+            half = _frame_from_journaled({"type": "token", "seq": 1, "data": {"turn_id": "mine", "content": "half"}},
+                                         replay=False).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(half) + 100))
+            self.end_headers()
+            self.wfile.write(half)
+
+
+@pytest.fixture
+def port(monkeypatch) -> int:
+    """A port of this machine that nothing listens on, which the terminal app takes for Kazma's."""
+    free = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Kazma)
+    free.server_close()
+    monkeypatch.setenv("KAZMA_PORT", str(free.server_port))
+    monkeypatch.delenv("KAZMA_BASE_URL", raising=False)
+    monkeypatch.setattr(_Kazma, "sent", [])
+    return free.server_port
+
+
+@pytest.mark.parametrize("how", ["before an answer", "in the middle"])
+async def test_a_message_that_arrived_is_never_called_unsent(monkeypatch, port, how) -> None:
+    """Put back in the box, it would be sent a second time."""
+    monkeypatch.setattr(_Cut, "how", how)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), _Cut)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        async with _Terminal().run_test(size=(120, 40)) as pilot:
+            await pilot.click("#chat-input")
+            shown = await _send(pilot, "pay")
+            assert _Kazma.sent == ["pay"] and "was not sent" not in shown, shown
+            assert pilot.app.query_one("#chat-input", Input).value == ""
+    finally:
+        _stopped(server)
+
+
+@pytest.mark.parametrize("first, state", [
+    (httpx.ConnectError, "unsent"), (httpx.ConnectTimeout, "unsent"), (httpx.ReadError, "recover"),
+    (httpx.WriteError, "recover"), (httpx.ReadTimeout, "recover"), (httpx.RemoteProtocolError, "recover"),
+])
+async def test_only_a_connection_that_never_was_means_unsent(first, state) -> None:
+    turn = Turn("s")
+    turn._read = AsyncMock(side_effect=first("x"))
+    client = Mock(http_client=AsyncMock(), json=AsyncMock(return_value={}))
+    await turn.run(client, text="t", model="", workspace_id="", paint=Mock())
+    assert turn.state == state
+
+
+async def test_kazma_gone_while_its_answer_is_picked_up_is_not_unsent() -> None:
+    turn = Turn("s")
+
+    async def read(_http, body, _paint) -> None:
+        if "message" not in body:
+            raise httpx.ConnectError("gone")
+        turn.turn_id, turn.cursor = "mine", 1
+        raise httpx.ReadError("cut")
+
+    turn._read = read
+    client = Mock(http_client=AsyncMock(), json=AsyncMock(return_value={"generating": True}))
+    await turn.run(client, text="t", model="", workspace_id="", paint=Mock())
+    assert turn.state == "recover"
+
+
+@pytest.mark.parametrize("status, answer, why", [
+    (401, "", "did not accept the sign-in"), (413, "", "too long for Kazma"), (503, "", "cannot take messages"),
+    (403, "", "may not send"), (404, "", "does not have this chat"), (429, "", "Too many messages"),
+    (500, "", ""), (502, "", ""), (503, "config_store_unavailable", ""),
+])
+async def test_a_message_kazma_did_not_take_comes_back_with_the_reason(monkeypatch, port, status, answer, why) -> None:
+    """The text was gone and a refused sign-in was not named. Where it may have arrived, it does not come back."""
+    monkeypatch.setattr(_Kazma, "status", status)
+    monkeypatch.setitem(globals(), "ANSWERED", answer)
+    kazma = _started(port)
+    try:
+        async with _Terminal().run_test(size=(120, 40)) as pilot:
+            await pilot.click("#chat-input")
+            shown = " ".join((await _send(pilot, "pay")).split())
+            kept = pilot.app.query_one("#chat-input", Input).value
+            assert (why in shown and "not sent" in shown and kept == "pay") if why else (
+                "not sent" not in shown and kept == ""), shown
+    finally:
+        _stopped(kazma)
+
+
+async def test_a_message_not_sent_is_not_lost_when_newer_text_was_typed_meanwhile(monkeypatch, port) -> None:
+    """On Windows a closed port takes seconds to be refused: time enough to type the next message."""
+    typed, run = asyncio.Event(), Turn.run  # Linux refuses at once: there the try waits for the typing
+
+    async def after_the_typing(*args, **kwargs) -> None:
+        await typed.wait()
+        await run(*args, **kwargs)
+
+    monkeypatch.setattr(Turn, "run", after_the_typing)
+    async with _Terminal().run_test(size=(120, 40)) as pilot:
+        await pilot.click("#chat-input")
+        await pilot.press(*"first", "enter", *"newer")
+        typed.set()
+        shown = await _send_nothing(pilot)
+        box = pilot.app.query_one("#chat-input", Input).value
+        assert box == "first newer" and "back in the box below, in front of what you typed" in shown, shown
+        await pilot.press("!")
+        assert pilot.app.query_one("#chat-input", Input).value == "first newer!", "the cursor stays where it was"
+
+
+@pytest.mark.parametrize("typed", ["/research cats", "use the swarm to paint"])
+async def test_what_comes_back_in_the_box_is_what_was_typed(port, typed) -> None:
+    """Kazma's own instruction came back, and Enter wrapped it in a second one."""
+    async with _Terminal().run_test(size=(120, 40)) as pilot:
+        box = pilot.app.query_one("#chat-input", Input)
+        await pilot.click("#chat-input")
+        box.value = typed
+        await pilot.press("enter")
+        await _send_nothing(pilot)
+        assert box.value == typed
+        kazma = _started(port)
+        try:
+            await pilot.press("enter")
+            await _send_nothing(pilot)
+            assert _Kazma.sent == [rewrite_work_slash(typed)] and box.value == ""
+        finally:
+            _stopped(kazma)
+
+
+async def _send_nothing(pilot) -> str:
+    await pilot.app.workers.wait_for_complete()
+    await pilot.pause()
+    return " ".join(word for line in pilot.app.query_one("#chat-log", RichLog).lines for word in line.text.split())
