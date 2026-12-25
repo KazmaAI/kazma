@@ -309,12 +309,12 @@ def test_a_forgotten_update_pause_holds_everything_and_ends_by_itself(pc):
     assert (pc.told("supervision paused"), pc.told("still paused"), pc.told("supervision resumed")) == (1, 1, 1)
 
 
-def test_nothing_is_started_behind_a_windows_shutdown_and_all_of_it_when_it_is_called_off(pc):
+def test_nothing_is_started_behind_a_windows_shutdown_and_all_of_it_when_it_is_called_off(pc, tmp_path):
     off, on = 1000 + 10 * MIN, 1000 + 16 * MIN
 
     def shuts_down():
         pc.shutting_down, pc.engine = True, False
-        pc.kazma[0].end("stopped", 0)
+        pc.kazma[0].end("crashed", 3)
 
     pc.engine_heals = True
     pc.at(off, shuts_down)
@@ -323,6 +323,7 @@ def test_nothing_is_started_behind_a_windows_shutdown_and_all_of_it_when_it_is_c
     assert len(pc.kazma) == 2 and 0 <= pc.kazma[1].born - on < 15, "started behind the shutdown, or not after it"
     assert pc.engine_starts[0] > on and pc.engine, "the engine was started behind the shutdown, or never again"
     assert not pc.told("Kazma stopped"), "a PC that shuts down paged that Kazma died"
+    assert "process exited (code 3)" in (tmp_path / "guard.log").read_text(encoding="utf-8"), "why it ended is lost"
 
 
 def test_a_second_guard_leaves_a_guarded_kazma_alone(pc):

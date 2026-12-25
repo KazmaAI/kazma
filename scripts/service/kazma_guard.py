@@ -6568,8 +6568,9 @@ class Guard:
                             self.log("debug", "guard.operator_reload.notify_failed")
                     continue
 
-                if windows_shutting_down():
-                    continue  # stopped with Windows, not a crash: the gate above holds
+                if windows_shutting_down():  # not a crash to count or page: the gate above holds
+                    self.log("warn", "guard.ended_with_windows", reason=reason, stderr_tail=server_stderr_tail(self.proc))
+                    continue
                 self.restarts += 1
                 if self._crash_looping():
                     self.log("error", "guard.crash_loop", restarts=self.restarts,
