@@ -6679,6 +6679,17 @@
           state: 'pending',
           tool: hit.tool_name || hit.tool || 'unknown',
           interrupt_id: hit.interrupt_id || '',
+          // A request the registry lists (it names its mechanism) waits, and its card is drawn by this
+          // view. Without one the page held a card it did not show (2026-12-26).
+          view: hit.mechanism && hit.interrupt_id ? {
+            gate_id: hit.gate_id || hit.interrupt_id,
+            interrupt_id: hit.interrupt_id,
+            tool: hit.tool_name || hit.tool || 'unknown',
+            kind: hit.kind || 'security',
+            state: 'pending',
+            interactive: true,
+            slot: 'pending',
+          } : undefined,
           payload: Object.assign({
             thread_id: hit.thread_id,
             kind: hit.kind || 'security',
