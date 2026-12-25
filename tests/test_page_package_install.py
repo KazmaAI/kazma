@@ -40,7 +40,8 @@ with open(here / "asked.jsonl", "a", encoding="utf-8") as log:
 turn = len((here / "asked.jsonl").read_text(encoding="utf-8").splitlines()) - 1
 says, code, hold = json.loads((here / "steps.json").read_text(encoding="utf-8"))[turn]
 if hold == "build":  # a package's build: a program of its own, which has the same outputs
-    build = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    waits = "import pathlib, sys, time; time.sleep(60); pathlib.Path(sys.argv[1]).touch()"
+    build = subprocess.Popen([sys.executable, "-c", waits, str(here / "build.gave_up")])
     (here / "build.pid").write_text(str(build.pid))
 until = time.monotonic() + 60
 while hold and not (here / "go").exists() and time.monotonic() < until:
@@ -162,9 +163,8 @@ def test_an_install_that_never_ends_is_stopped_and_can_be_tried_again(packages, 
     packages.steps(("", 0, "build"), OK)
     with monkeypatch.context() as short:
         short.setattr(installer, "INSTALL_TIMEOUT_S", 10.0)
-        started = time.monotonic()
         now = _install(page, extra="push")
-    assert time.monotonic() - started < 50, "it waited for the build, which gives up after a minute"
+    assert not (packages.folder / "build.gave_up").exists(), "it waited until the build gave up by itself"
     _wait(lambda: _ended(int((packages.folder / "build.pid").read_text())), 10)
     assert now["status"] == "FAILED" and "did not finish in time" in now["error"] and "لم يكتمل التثبيت" in now["error"]
     (packages.folder / "go").touch()
