@@ -18,3 +18,8 @@ def whole_card(head: str, words: str, foot: str, limit: int, safe: Callable[[str
         kept = words[:telegram_cut(words, room - 30)].rstrip("\\")  # never half of an escape
         words = kept + safe(f"… [{len(words) - len(kept)} chars hidden]")
     return head + words + foot
+
+
+def block_end(hidden: int) -> str:
+    """The end of a report's code block, which says how many characters the report left out."""
+    return f"… [{hidden} chars hidden]\n```" if hidden > 0 else "\n```"

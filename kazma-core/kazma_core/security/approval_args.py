@@ -57,12 +57,12 @@ __all__ = [
 
 #: Letters that are drawn as nothing (Hangul fillers); every format
 #: character (Unicode category Cf: zero-width, bidi controls, soft hyphen,
-#: tags) is marked too.
+#: tags) is marked too, and half a character (Cs): no app takes a text with one.
 _BLANK_LETTERS = frozenset({0x115F, 0x1160, 0x3164, 0xFFA0})
 
 
 def _hidden_char(ch: str) -> bool:
-    return unicodedata.category(ch) == "Cf" or ord(ch) in _BLANK_LETTERS
+    return unicodedata.category(ch) in ("Cf", "Cs") or ord(ch) in _BLANK_LETTERS
 
 
 def visible_marks(text: str) -> tuple[str, int]:

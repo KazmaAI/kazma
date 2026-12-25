@@ -22,7 +22,7 @@ from kazma_core.swarm.bus import (
     SwarmReport,
 )
 from kazma_core.http_tls import shared_ssl_context
-from kazma_gateway.adapters.whole_card import whole_card
+from kazma_gateway.adapters.whole_card import block_end, whole_card
 
 logger = logging.getLogger(__name__)
 
@@ -214,9 +214,10 @@ class TelegramBusAdapter(BusAdapter):
         lines.append("━━━━━━━━━━━━━━━━━━━━━")
 
         if report.output.strip():
-            # Truncate for mobile readability and escape codeblock specials (\ and `)
-            output = report.output[:400].replace("\\", "\\\\").replace("`", "\\`")
-            lines.append(f"```\n{output}\n```")
+            # Truncate for mobile readability (past the bus's own cut and its mark)
+            # and escape codeblock specials (\ and `)
+            output = report.output[:550].replace("\\", "\\\\").replace("`", "\\`")
+            lines.append(f"```\n{output}{block_end(len(report.output) - 550)}")
 
         return "\n".join(lines)
 

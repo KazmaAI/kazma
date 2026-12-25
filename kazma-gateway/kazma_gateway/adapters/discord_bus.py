@@ -21,7 +21,7 @@ from kazma_core.swarm.bus import (
     SwarmReport,
 )
 from kazma_gateway.adapters.discord_send import sanitize_outbound
-from kazma_gateway.adapters.whole_card import whole_card
+from kazma_gateway.adapters.whole_card import block_end, whole_card
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.security.approval_args import fence_safe
 from kazma_gateway.adapters.discord_send import escape_markup
@@ -175,7 +175,8 @@ class DiscordBusAdapter(BusAdapter):
             f"Status: `{report.status}` · {report.duration_ms:.0f}ms\n"
             "```\n"
         )
-        await self._post_message({"content": whole_card(text, output, "\n```", 2000, sanitize_outbound)})
+        end = block_end(len(fence_safe(report.output or "")) - len(output))
+        await self._post_message({"content": whole_card(text, output, end, 2000, sanitize_outbound)})
 
     async def send_alert(
         self,

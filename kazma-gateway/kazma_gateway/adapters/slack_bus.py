@@ -21,7 +21,7 @@ from kazma_core.swarm.bus import (
     SwarmReport,
 )
 from kazma_gateway.adapters.slack_send import sanitize_outbound
-from kazma_gateway.adapters.whole_card import whole_card
+from kazma_gateway.adapters.whole_card import block_end, whole_card
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.security.approval_args import fence_safe
 from kazma_gateway.adapters.slack_send import escape_markup
@@ -183,7 +183,7 @@ class SlackBusAdapter(BusAdapter):
         text = (
             f"{status_emoji} *{report.worker_name}* ({report.worker_role})\n"
             f"Status: `{report.status}` · {report.duration_ms:.0f}ms\n"
-            f"```\n{output}\n```"
+            f"```\n{output}{block_end(len(report.output or '') - 2500)}"
         )
         await self._post_message({"text": text, "mrkdwn": True})
 

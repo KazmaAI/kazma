@@ -24,6 +24,7 @@ from kazma_core.security.approval_args import arguments_digest
 from kazma_core.swarm import bus as bus_mod
 from kazma_core.swarm.approval_card import render_arguments
 from kazma_core.swarm.safety import SafetyMiddleware
+from kazma_core.x_api import irreversible_card
 from kazma_gateway.adapters.discord import DiscordAdapter
 from kazma_gateway.adapters.discord_bus import DiscordBusAdapter
 from kazma_gateway.adapters.platform_callbacks import parse_callback_data
@@ -84,8 +85,11 @@ class Apps:
         text = str(body.get("text") or body.get("content") or "")
         if len(text.encode("utf-16-le")) // 2 > LONGEST[platform]:
             return "Bad Request: message is too long"
-        if body.get("parse_mode") == "MarkdownV2" and live_text(platform, body).count("```") % 2:
-            return "Bad Request: can't parse entities: can't find end of Pre entity"
+        if body.get("parse_mode") == "MarkdownV2":  # outside code, links and marks in pairs, every mark is escaped
+            bare = re.sub(r"```.*?```|`[^`]*`", "", re.sub(r"\\.", "", text, flags=re.S), flags=re.S)
+            bare = re.sub(r"\[([^][]*)\]\([^()]*\)|\*([^*]+)\*|_([^_]+)_", lambda m: m[1] or m[2] or m[3], bare)
+            if re.search(r"[][_*()~`>#+=|{}.!-]", bare):
+                return "Bad Request: can't parse entities: a reserved character must be escaped"
         if any(len(b.get("text", {}).get("text", "")) > 3000 for b in body.get("blocks", [])):
             return "invalid_blocks"
         if body.get("parse_mode") == "HTML" and re.search(r"<(?!/?(?:b|a|code|pre)\b)", body["text"]):
@@ -196,7 +200,7 @@ def test_an_alert_an_app_did_not_take_is_said_and_reaches_the_rest(apps, monkeyp
 @pytest.mark.parametrize("button, address, more", [
     ("Approve", 95, "س" * 900), ("Reject", 160, "س" * 900),
     ("Approve", 54, "@here " * 900), ("Reject", 300, "\\`" * 900),
-    ("Approve", 370, "@here" * 900), ("Reject", 95, "😀" * 5000)])
+    ("Approve", 370, "@here" * 900), ("Reject", 95, "😀" * 5000), ("Approve", 54, "x\ud83dy")])
 def test_an_approval_card_shows_the_call_and_its_button_decides_it(apps, monkeypatch, platform, button, address, more):
     """The call cannot end the card's code block: past it ``||text||`` is hidden and a forged link is live."""
     card = _bus(monkeypatch, platform)[platform]
@@ -219,6 +223,7 @@ def test_an_approval_card_shows_the_call_and_its_button_decides_it(apps, monkeyp
         read, markup = shown(platform, post["body"]).replace("\u200b", ""), live_text(platform, post["body"])
         for part in ("||hidden||", "``````", "```⟨U+202E⟩: x", "path: ~/.ssh/authorized_keys", arguments_digest(call)):
             assert part in read, f"the card lost {part}"
+        assert "\ud83d" not in more or "x⟨U+D83D⟩y" in read, "half a character is not marked"
         rest = read.rpartition("sha256: ")[2]
         assert "request: " in rest or "chars hidden]" in rest, "a cut nobody is told of"
         if platform == "slack":  # the call is a plain-text section of its own
@@ -273,6 +278,27 @@ def test_a_call_no_app_shows_whole_is_cut_and_keeps_its_end(apps, monkeypatch, p
     assert "(times out in 60s; the tool does not run unless approved)" in shown(platform, asked["body"])
     assert len(buttons(platform, asked["body"])) == 2
     assert len(shown(platform, asked["body"]).encode("utf-16-le")) // 2 > 1500, "more was cut than had to be"
+
+
+def test_a_card_that_cannot_be_shortened_is_measured_as_the_apps_count(monkeypatch):
+    """The post an X call deletes is shown whole or not offered: a picture character is two."""
+    for pictures, fits in ((100, True), (400, False)):
+        monkeypatch.setattr(irreversible_card, "_local_post", lambda _id, n=pictures: {"text": "😀" * n})
+        card = render_arguments('{"tweet_id": "1"}', tool="x_delete_post")
+        assert card.text.count("😀") == 2 * pictures and card.complete is fits
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+@pytest.mark.parametrize("length", [300, 5000])
+def test_a_cut_report_says_how_much_is_left_out(apps, monkeypatch, platform, length):
+    card, words = _bus(monkeypatch, platform)[platform], "س" * length
+    asyncio.run(bus_mod.get_message_bus().report("w", "r", "success", words))
+    asyncio.run(card.send_report(bus_mod.SwarmReport("w", "r", "success", words)))
+    for post in apps.taken(platform):
+        read = shown(platform, post["body"])
+        hidden = [int(n) for n in re.findall(r"… \[(\d+) chars hidden\]", read)]
+        assert read.count("س") + sum(hidden) == length and len(hidden) == (length > 300), read[-80:]
+    assert len(apps.taken(platform)) == 2
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
