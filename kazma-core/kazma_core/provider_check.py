@@ -37,6 +37,7 @@ __all__ = [
     "CandidateRefused",
     "candidate_entry",
     "check_model",
+    "failure_sentence",
     "known_price",
     "list_models",
 ]
@@ -593,6 +594,13 @@ def _check_error(exc: BaseException, entry: dict[str, Any] | None = None, *,
         }[code]
         return code, f"{words} (HTTP {status})."
     return "failed", f"The check failed ({type(exc).__name__})."
+
+
+def failure_sentence(exc: BaseException) -> str:
+    """What a page may say of a failed call to a provider: what failed and
+    the HTTP status, never the reply or the exception's text (either can
+    repeat the key)."""
+    return _check_error(exc)[1]
 
 
 async def check_model(

@@ -180,6 +180,7 @@ async def run_canary(*, alert=None) -> dict[str, Any]:
     """One canary crawl; records and announces the outcome, returns it."""
     from kazma_core.bounded_cancel import wait_for_bounded
     from kazma_core.db.pg_helpers import store_errors
+    from kazma_core.errors import validation_error
     from kazma_core.stores import knowledge_ingest as ki
     from kazma_core.stores.knowledge import KnowledgeLibraryGone, KnowledgeStorageFull
     from kazma_core.web_acquire import crawl_jobs
@@ -223,7 +224,7 @@ async def run_canary(*, alert=None) -> dict[str, Any]:
         # error ends the daily task loudly instead, and the weekly report
         # counts the days it did not run.
         logger.warning("[acquisition] canary could not run", exc_info=True)
-        reason = f"{type(exc).__name__}: {exc}"
+        reason = f"{type(exc).__name__}: {validation_error(exc)}"  # shown and sent: no path, no key
     finally:
         if scope_tokens is not None:
             reset_scope(scope_tokens)

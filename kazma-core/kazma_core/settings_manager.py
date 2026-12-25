@@ -18,6 +18,7 @@ import secrets
 import time
 from datetime import UTC, datetime
 from typing import Any
+from kazma_core.errors import described_error, redact_secrets
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.safety.install_edits import INSTALL_EDITS_KEY as _INSTALL_EDITS_KEY
 from kazma_core.token_counter import DEFAULT_CONTEXT_WINDOW
@@ -264,6 +265,7 @@ class SettingsManager:
     ) -> list[dict[str, Any]]:
         """Run the same prompt across multiple models and return results."""
         import httpx
+        from kazma_core.provider_check import failure_sentence
 
         base_url = self._cs.get("llm.base_url", "")
         api_key = self._cs.get("llm.api_key", "")
@@ -302,11 +304,11 @@ class SettingsManager:
                         "latency_ms": latency,
                         "tokens": token_usage,
                     })
-            except Exception as e:
+            except Exception as exc:
                 latency = int((time.monotonic() - start) * 1000)
                 results.append({
                     "model": model_name,
-                    "error": str(e),
+                    "error": failure_sentence(exc),
                     "latency_ms": latency,
                 })
         return results
@@ -1072,9 +1074,11 @@ class SettingsManager:
             from kazma_core.agent.tool_registry import LocalToolRegistry
             registry = LocalToolRegistry(include_builtins=True)
             result = await registry.execute(tool_name, arguments)
-            return result
-        except Exception as e:
-            return {"content": f"Error: {e}", "is_error": True}
+        except Exception as exc:
+            return {"content": described_error("The tool could not be tested", exc), "is_error": True}
+        if result.get("is_error"):  # the tool's own words, to mend it by; never a key in them
+            result = {**result, "content": redact_secrets(str(result.get("content") or ""))}
+        return result
 
 
     # ══════════════════════════════════════════════════════════════════

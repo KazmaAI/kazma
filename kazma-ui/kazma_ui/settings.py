@@ -2245,6 +2245,7 @@ class SettingsRouterBuilder:
         async def api_test_model(req: ModelTestRequest) -> dict[str, Any]:
             """Test a model connection by sending a simple request."""
             import httpx
+            from kazma_core.provider_check import failure_sentence
 
             try:
                 # SSRF protection: validate the base_url
@@ -2289,13 +2290,9 @@ class SettingsRouterBuilder:
                     data = resp.json()
                     content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
                     return {"success": True, "response": content, "model": data.get("model", req.model)}
-            except httpx.ConnectError:
-                return {"success": False, "error": f"Cannot connect to {req.base_url}"}
-            except httpx.HTTPStatusError as e:
-                return {"success": False, "error": f"HTTP {e.response.status_code}: {e.response.text[:200]}"}
-            except Exception as e:
-                logger.debug("Provider test failed: %s", e)
-                return {"success": False, "error": "Connection test failed unexpectedly"}
+            except Exception as exc:
+                logger.debug("Provider test failed: %s", exc)
+                return {"success": False, "error": failure_sentence(exc)}
 
         @router.get("/api/settings/models/registry")
         def api_model_registry() -> list[dict[str, Any]]:
