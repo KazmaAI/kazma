@@ -29,7 +29,9 @@ from tests._no_models import finish_turn_memory, keep_models_out
 PROMPT = "اكتب قائمة المشتريات في notes.txt"
 WRITTEN = "حليب، خبز، قهوة"
 ANSWER = "كتبت القائمة لك."
+WROTE = ANSWER + "\n\nالملفات المكتوبة أو المرسلة في هذه الدورة: notes.txt."  # the second line is Kazma's own
 REFUSED = "لم أكتب شيئا."
+WORDS = "سأكتبها الآن. "
 
 
 class _Model(ThreadingHTTPServer):
@@ -40,7 +42,9 @@ class _Model(ThreadingHTTPServer):
     def __init__(self) -> None:
         self.asked: list[dict] = []
         self.fails: dict[int, int] = {}  # which request, and the status it gets
+        self.cuts: dict[int, int] = {}  # which request, and the letters it sends before its stream breaks
         self.words = ""  # what it says while it asks for the file
+        self.refused = REFUSED  # what it says after a "no"
         super().__init__(("127.0.0.1", 0), _Requests)
 
     def answer(self, asked: dict) -> dict:
@@ -50,7 +54,7 @@ class _Model(ThreadingHTTPServer):
             wants = {"name": "file_write", "arguments": json.dumps(call, ensure_ascii=False)}
             return {"content": self.words, "tool_calls": [
                 {"index": 0, "id": f"call-{len(self.asked)}", "type": "function", "function": wants}]}
-        return {"content": REFUSED if "denied" in str(last["content"]).lower() else ANSWER}
+        return {"content": self.refused if "denied" in str(last["content"]).lower() else ANSWER}
 
 
 class _Requests(BaseHTTPRequestHandler):
@@ -69,15 +73,17 @@ class _Requests(BaseHTTPRequestHandler):
             whole = {"model": asked["model"], "usage": usage,
                      "choices": [{"index": 0, "message": {"role": "assistant", **message}, "finish_reason": why}]}
             return self._send(200, json.dumps(whole).encode())
+        if cut := self.server.cuts.get(len(self.server.asked), 0):
+            message["content"] = message["content"][:cut]
         parts = [{"choices": [{"index": 0, "delta": {"role": "assistant", **message}, "finish_reason": None}]},
                  {"choices": [{"index": 0, "delta": {}, "finish_reason": why}], "usage": usage}]
-        lines = [json.dumps({"model": asked["model"], **part}) for part in parts] + ["[DONE]"]
-        self._send(200, "".join(f"data: {line}\n\n" for line in lines).encode(), "text/event-stream")
+        lines = [json.dumps({"model": asked["model"], **part}) for part in parts[:1 if cut else 2]] + ["[DONE]"] * (not cut)
+        self._send(200, "".join(f"data: {line}\n\n" for line in lines).encode(), "text/event-stream", lost=cut)
 
-    def _send(self, status: int, body: bytes, kind: str = "application/json") -> None:
+    def _send(self, status: int, body: bytes, kind: str = "application/json", lost: int = 0) -> None:
         self.send_response(status)
         self.send_header("Content-Type", kind)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(len(body) + lost))
         self.end_headers()
         self.wfile.write(body)
 
@@ -136,7 +142,7 @@ def test_ask_writes_only_after_a_yes(world, monkeypatch, capsys, stdin, written)
     assert "file_write" in ran.err, f"the person is not told what Kazma wants to do: {ran.err}"
     assert ("Allow this once?" in ran.err) is stdin.isatty(), f"not asked, or asked of a pipe: {ran.err}"
     assert world.file.exists() is written, "the file does not follow the person's answer"
-    assert ran.out.strip().endswith(ANSWER if written else REFUSED), f"the answer did not arrive: {ran.out!r}"
+    assert ran.out.strip().endswith(WROTE if written else REFUSED), f"the answer did not arrive: {ran.out!r}"
     assert ran.code == 0
 
 
@@ -153,11 +159,13 @@ def test_the_answer_of_a_second_try_is_shown(world, monkeypatch, capsys, stream)
     assert capsys.readouterr().out.count(ANSWER) == 1, "the person sees no answer, or sees it twice"
 
 
-def test_words_said_with_the_request_do_not_hide_the_answer(world, monkeypatch, capsys) -> None:
+@pytest.mark.parametrize(("ask", "fails", "cuts", "after"), [
+    ((), {2: 500}, {}, "\n\n" + WROTE), (("--yolo",), {}, {2: 7}, WROTE)])
+def test_words_said_with_the_request_do_not_hide_the_answer(world, monkeypatch, capsys, ask, fails, cuts, after) -> None:
     """The answer of a second try is not sent as it is written; the words before the file was written were."""
-    world.model.words, world.model.fails = "سأكتبها الآن. ", {2: 500}
-    out = _ask(world, monkeypatch, capsys, _Terminal("y\n")).out
-    assert world.file.exists() and out.count(world.model.words) == out.count(ANSWER) == 1, f"no answer: {out!r}"
+    world.model.words, world.model.fails, world.model.cuts = WORDS, fails, cuts
+    out = _ask(world, monkeypatch, capsys, _Terminal("y\n"), *ask).out
+    assert world.file.exists() and out == WORDS + after + "\n"
 
 
 def test_a_model_that_refuses_is_a_failure_and_says_so(world, monkeypatch, capsys) -> None:
@@ -243,7 +251,7 @@ def test_the_editor_writes_only_after_a_yes(world, option, written) -> None:
     asked = _asked(editor)
     assert len(asked) == 1 and WRITTEN in asked[0], f"not asked, or not for what: {asked}"
     assert world.file.exists() is written, "the file does not follow the person's answer"
-    assert editor.text() == (ANSWER if written else REFUSED), f"the answer did not arrive: {editor.text()!r}"
+    assert editor.text() == (WROTE if written else REFUSED), f"the answer did not arrive: {editor.text()!r}"
     assert editor.sent[-1]["result"] == {"stopReason": "end_turn"}
 
 
@@ -278,3 +286,38 @@ def test_the_editor_is_sent_the_answer_of_a_second_try(world) -> None:
     editor = _edit(world, _choose("allow-once"))
     assert world.file.exists()
     assert editor.text().count(ANSWER) == 1, f"the file is written and the editor shows: {editor.text()!r}"
+
+
+@pytest.mark.parametrize("where", ["terminal", "editor"])
+@pytest.mark.parametrize(("fails", "cuts", "says", "shows"), [
+    ({}, {}, "```plan\n- انتظر\n```أنا كاظمة، ولم أكتب شيئا.", "{}"),  # Kazma lays it out again, and spells its name
+    ({}, {}, "He said no.\n</think>\n\n" + REFUSED, "He said no.\n\n\n" + REFUSED),  # it thought aloud
+    ({2: 500}, {}, REFUSED, "\n\n{}"),
+    ({}, {2: 6}, REFUSED, "{}"),
+    ({}, {}, "كتبت القائمة في notes.txt.", "{}\n\nلم يتم: لم تكتب أي أداة الملف notes.txt ولم ترسله في هذه الدورة."),
+    ({}, {}, "I wrote the list to notes.txt.", "{}\n\nNot done: no tool wrote or sent notes.txt in this turn."),
+], ids=["first-try", "thinking", "second-try", "cut-off", "false-claim", "false-claim-in-english"])
+def test_the_answer_after_a_no_is_shown_once(world, monkeypatch, capsys, where, fails, cuts, says, shows) -> None:
+    world.model.words, world.model.fails, world.model.cuts, world.model.refused = WORDS, fails, cuts, says
+    shown = (_edit(world, _choose("reject-once")).text() if where == "editor"
+             else _ask(world, monkeypatch, capsys, _Terminal("n\n")).out.removesuffix("\n"))
+    assert not world.file.exists() and shown == WORDS + shows.format(says)
+
+
+def test_the_json_lines_stay_as_the_model_wrote_them(world, monkeypatch, capsys) -> None:
+    world.model.words, world.model.fails = WORDS, {2: 500}
+    lines = map(json.loads, _ask(world, monkeypatch, capsys, _Terminal("n\n"), "--json").out.splitlines())
+    assert [(x["event"], x["text"]) for x in lines if "text" in x] == [("token", WORDS), ("done", REFUSED)]
+
+
+@pytest.mark.parametrize(("asked", "said", "answer", "left"), [
+    ("اكتبها في فقرة واحدة.", "القائمة:\n\n## اليوم\n\nحليب وخبز.", "القائمة: اليوم حليب وخبز.", ""),
+    ('Return only this JSON object verbatim: {"a":1}', '```json\n{"a":1}\n```', '{"a":1}', ""),
+    (PROMPT, "Let me look. I wrote the list to notes.txt.", "I wrote the list to notes.txt.\n\nNot done.", "\n\nNot done."),
+    (PROMPT, "كتبت ", ANSWER, "القائمة لك."),
+    (PROMPT, "أهلا", "لا", "\n\nلا"),
+])
+def test_only_what_was_not_shown_is_sent(asked, said, answer, left) -> None:
+    from kazma_core.cli.ask import _still_to_say
+
+    assert asyncio.run(_still_to_say(asked, [said], 0, answer)) == left

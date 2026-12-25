@@ -556,6 +556,30 @@ def _token_text(ev: Any) -> str:
     return ""
 
 
+async def _still_to_say(prompt: str, live: list[str], step: int, answer: str) -> str:
+    """What the person has not seen of the final *answer* after *live* was shown
+    (its last step from *step* on): its end when that began it, all of it on a
+    new line when they differ. A change of layout alone is no difference. The
+    web chat replaces what it showed; a terminal cannot."""
+    from kazma_core.agent.answer_format import _HEADING, format_terminal_answer
+    from kazma_core.agent.plan_fence import rewrite_terminal_assistant_message
+
+    said = "".join(live[step:])
+    turn = [{"role": "user", "content": prompt}, {"role": "assistant", "content": said}]
+    laid_out = (await format_terminal_answer(rewrite_terminal_assistant_message(turn)))[-1]["content"]
+    whole = "".join(answer.split())
+    for text in (said, laid_out, _HEADING.sub("", laid_out)):
+        seen = "".join(text.split())
+        at = [i for i, char in enumerate(text) if not char.isspace()]
+        for start in (0, len(seen) - len(whole), seen.rfind(whole[:20])):  # or after a draft
+            if start > 0 and text[at[start] - 1].isalnum():
+                continue  # the end of a longer word, not the answer
+            if start >= 0 and seen[start:] and whole.startswith(seen[start:]):
+                last = [i for i, char in enumerate(answer) if not char.isspace()][len(seen) - start - 1]
+                return answer[last + 1:].removeprefix(said[len(said.rstrip()):])
+    return "\n\n" + answer if "".join(live).strip() else answer
+
+
 async def run_ask(
     prompt: str,
     opts: AskOptions | None = None,
@@ -615,6 +639,7 @@ async def _run_ask_in_scope(
             thread_id=thread_id,
             yolo=opts.yolo,
             stream=opts.stream,
+            json_out=opts.json_out,
             on_event=on_event,
             hitl_decide=hitl_decide,
         )
@@ -653,6 +678,7 @@ async def _invoke_supervisor(
     thread_id: str,
     yolo: bool = False,
     stream: bool = True,
+    json_out: bool = False,
     on_event: Callable[[dict[str, Any]], Any] | None = None,
     hitl_decide: Callable[[dict[str, Any]], Any] | None = None,
 ) -> str:
@@ -668,11 +694,13 @@ async def _invoke_supervisor(
 
     agent = KazmaAgent(await asyncio.to_thread(load_config))  # kazma.yaml and settings (audit 2026-10-26 AUD-111)
     executor: Any = agent.tools
-    live: list[str] = []  # the answer's text sent as it was written, since the last tool
+    live: list[str] = []  # the text sent as it was written
+    step = 0  # where the running step begins in it: after a tool, or the person's decision
 
     def _tell(ev: dict[str, Any]) -> None:
+        nonlocal step
         if ev["event"] == "tool_start":
-            live.clear()
+            step = len(live)
         _emit(on_event, ev)
 
     if on_event is not None:
@@ -846,6 +874,7 @@ async def _invoke_supervisor(
             if payload is None:
                 # Stale HITL card — nothing pending to resume.
                 break
+            step = step if json_out else len(live)  # a refused tool never starts
     finally:
         reset_plan_listener(_plan_tokens)
         reset_current_thread_id(token)
@@ -858,10 +887,14 @@ async def _invoke_supervisor(
             unregister_delta_queue(thread_id)
     if failure:
         raise _TurnFailed(failure)
-    # A retry's answer, or a spare model's, is not streamed: the editor and
-    # the terminal were told the turn had ended, and were shown nothing.
-    if drain_task is not None and last_text and not "".join(live).strip():
-        _emit(on_event, {"event": "token", "text": last_text})
+    # A retry's answer, or a spare model's, is not streamed, and Kazma's own
+    # lines ("Not done: ...") come later: what was shown is not yet the answer.
+    if drain_task is not None and last_text:
+        rest = await _still_to_say(prompt, live, step, last_text)
+        if json_out:  # its `done` line has the whole answer
+            rest = "" if "".join(live[step:]).strip() else last_text
+        if rest:
+            _emit(on_event, {"event": "token", "text": rest})
     return last_text
 
 

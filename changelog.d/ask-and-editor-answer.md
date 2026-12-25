@@ -1,7 +1,7 @@
 ## An editor or terminal gets Kazma's answer, or the reason there is none (2026-12-25)
 
-**Developer** · `kazma ask` and editors now show the answer when the model needed a second try, and a refusal as one.
+**Developer** · `kazma ask` and editors now show the whole answer, also after a "no" or when the model tried again.
 
-The file was written and the editor showed nothing. `kazma ask` now ends with exit code 1, and `"ok": false`, when the
-turn failed. `--model` holds for that run only; it changed the model of every chat. An approval whose editor was closed
-counts as "no" at once.
+What was shown while the model wrote was taken for the answer: a second try's answer, the rest of one that broke off and
+Kazma's own lines ("Not done: ...", the files written) were missing. A failed turn now ends with exit code 1. `--model`
+holds for that run only; it changed the model of every chat. A closed editor counts as "no" at once.
