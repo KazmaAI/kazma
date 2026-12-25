@@ -508,7 +508,7 @@ def register_filesystem_tools(registry: Any) -> None:
         category="filesystem",
     )
     async def file_delete(path: str) -> str:
-        import shutil as _shutil
+        from kazma_core.spaces.space_data import _remove_folder
 
         p, scope_err = await resolve_in_scope(path, "deletions")
         if scope_err:
@@ -529,7 +529,7 @@ def register_filesystem_tools(registry: Any) -> None:
         def _run() -> str:
             try:
                 if p.is_dir():
-                    _shutil.rmtree(p)
+                    _remove_folder(p)  # git's own files are read-only
                 else:
                     p.unlink()
                 try:

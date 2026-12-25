@@ -16,10 +16,15 @@ _PG_TYPES = frozenset({"bool", "int2", "int4", "int8", "float4", "float8", "nume
                        "timestamptz", "interval", "uuid", "bytea"})
 
 
+class ReadRefused(ValueError):
+    """Kazma's own refusal, told in its words. A driver's ``ValueError`` is
+    not one: it can repeat the address, the password included."""
+
+
 def _result(rows) -> str:
     value = json.dumps(rows, ensure_ascii=False, default=str)
     if len(value) > MAX_OUTPUT_CHARS:
-        raise ValueError("Query result exceeds the output size limit; select fewer/smaller columns")
+        raise ReadRefused("Query result exceeds the output size limit; select fewer/smaller columns")
     return value
 
 
@@ -48,7 +53,7 @@ def _check_postgres(cur, capability: ReadConnection, used: frozenset[str]) -> No
     """)
     role = cur.fetchone()
     if not role or role[:2] != (capability.role, capability.role) or any(role[2:]):
-        raise ValueError("Database role is not a dedicated constrained reader; see database access setup")
+        raise ReadRefused("Database role is not a dedicated constrained reader; see database access setup")
     for name in used:
         schema, table = name.split(".")
         cur.execute("""
@@ -60,7 +65,7 @@ def _check_postgres(cur, capability: ReadConnection, used: frozenset[str]) -> No
         # Views/FDWs/RLS/inherited relations can invoke code or read tables the
         # capability did not name. Dedicated base-table reads have no such path.
         if not relation or relation[0] != "r" or relation[1] or relation[2]:
-            raise ValueError("Remote SQL reads require ordinary base tables without RLS or inheritance")
+            raise ReadRefused("Remote SQL reads require ordinary base tables without RLS or inheritance")
         cur.execute("""
             SELECT n.nspname, t.typname, a.attgenerated
             FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid=a.atttypid
@@ -69,7 +74,7 @@ def _check_postgres(cur, capability: ReadConnection, used: frozenset[str]) -> No
         """, (relation[3],))
         if any(namespace != "pg_catalog" or kind not in _PG_TYPES or generated
                for namespace, kind, generated in cur.fetchall()):
-            raise ValueError("Remote SQL table contains unsupported types or generated columns")
+            raise ReadRefused("Remote SQL table contains unsupported types or generated columns")
 
 
 def read_postgres(capability: ReadConnection, sql: str, params: list, limit: int,
@@ -85,7 +90,7 @@ def read_postgres(capability: ReadConnection, sql: str, params: list, limit: int
                              sslmode="verify-full" if remote else "prefer", options=(
             "-c default_transaction_read_only=on -c statement_timeout=2000 "
             "-c lock_timeout=1000 -c idle_in_transaction_session_timeout=5000 "
-            "-c search_path=pg_catalog -c work_mem=1MB"
+            "-c search_path=pg_catalog -c work_mem=1MB -c standard_conforming_strings=on"
         )) as conn:
             with conn.cursor() as cur:
                 _check_postgres(cur, capability, used)
@@ -93,7 +98,7 @@ def read_postgres(capability: ReadConnection, sql: str, params: list, limit: int
                 cols = [d.name for d in cur.description or ()]
                 rows = [dict(zip(cols, row)) for row in cur.fetchmany(limit)]
                 return _result(rows)
-    except ImportError:
+    except (ImportError, ReadRefused):
         raise
     except (ValueError, psycopg.Error, OSError) as exc:
         # No URI, SQL text, server path or administrative detail is model output.
@@ -118,23 +123,23 @@ def read_mysql(capability: ReadConnection, sql: str, params: list, limit: int,
             cur.execute("START TRANSACTION READ ONLY")
             cur.execute("SELECT CURRENT_USER()")
             if cur.fetchone()[0].split("@", 1)[0] != capability.role:
-                raise ValueError("Database role does not match the declared reader")
+                raise ReadRefused("Database role does not match the declared reader")
             cur.execute("SHOW GRANTS FOR CURRENT_USER")
             for (grant,) in cur.fetchall():
                 upper = grant.upper()
                 if (not upper.startswith(("GRANT SELECT ON ", "GRANT USAGE ON "))
                         or "WITH GRANT OPTION" in upper):
-                    raise ValueError("MySQL reader must have only SELECT/USAGE and no role memberships")
+                    raise ReadRefused("MySQL reader must have only SELECT/USAGE and no role memberships")
             for name in used:
                 schema, table = name.split(".")
                 cur.execute("SELECT TABLE_TYPE, ENGINE FROM information_schema.TABLES "
                             "WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s", (schema, table))
                 if cur.fetchone() != ("BASE TABLE", "InnoDB"):
-                    raise ValueError("MySQL reads require InnoDB base tables")
+                    raise ReadRefused("MySQL reads require InnoDB base tables")
                 cur.execute("SELECT EXTRA FROM information_schema.COLUMNS "
                             "WHERE TABLE_SCHEMA=%s AND TABLE_NAME=%s", (schema, table))
                 if any("GENERATED" in extra.upper() for (extra,) in cur.fetchall()):
-                    raise ValueError("Generated columns are not supported")
+                    raise ReadRefused("Generated columns are not supported")
             cur.execute(sql, params)
             cols = [d[0] for d in cur.description or ()]
             return _result([dict(zip(cols, row)) for row in cur.fetchmany(limit)])
@@ -155,22 +160,22 @@ def read_mongo(capability: ReadConnection, filt: dict, collection: str, limit: i
         status = client[database].command("connectionStatus", showPrivileges=True)["authInfo"]
         users = status.get("authenticatedUsers", [])
         if len(users) != 1 or users[0].get("user") != capability.role:
-            raise ValueError("MongoDB user does not match the declared reader")
+            raise ReadRefused("MongoDB user does not match the declared reader")
         privileges = status.get("authenticatedUserPrivileges", [])
         if not privileges:
-            raise ValueError("MongoDB reader has no qualified find privileges")
+            raise ReadRefused("MongoDB reader has no qualified find privileges")
         for privilege in privileges:
             resource = privilege.get("resource", {})
             if (set(privilege.get("actions", [])) != {"find"}
                     or resource.get("db") != database
                     or resource.get("collection") not in capability.tables):
-                raise ValueError("MongoDB reader needs collection-specific find-only privileges")
+                raise ReadRefused("MongoDB reader needs collection-specific find-only privileges")
         metadata = client[database].command(
             "listCollections", filter={"name": collection},
             nameOnly=True, authorizedCollections=True,
         )["cursor"]["firstBatch"]
         if len(metadata) != 1 or metadata[0].get("type") != "collection":
-            raise ValueError("MongoDB reads require ordinary collections; views are refused")
+            raise ReadRefused("MongoDB reads require ordinary collections; views are refused")
         cursor = client[database][collection].find(filt).limit(limit).max_time_ms(STATEMENT_MS)
         try:
             return _result(list(cursor))

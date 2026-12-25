@@ -27,7 +27,6 @@ from kazma_core.x_api import config as _config
 from kazma_core.x_api.client import XApiError
 from kazma_core.x_api.schedule import (
     STATUS_PENDING,
-    STATUS_SENDING,
     ScheduledXPost,
     get_x_scheduled_store,
     x_schedule_enabled,
@@ -111,9 +110,9 @@ async def _fire_due_posts() -> None:
         except Exception:
             logger.exception("[x-schedule] unexpected error firing post %s", post.id)
             current = await asyncio.to_thread(store.get, post.id, tenant_id=post.tenant_id)
-            if current and current.status == STATUS_SENDING:
-                await asyncio.to_thread(store.mark_unknown, post.id, "internal error after send claim; verify on X")
-            elif current and current.status == STATUS_PENDING:
+            # Still "sending" is not this pass's claim (_fire_post_inner puts its
+            # own on hold): it may be out, and the next pass calls it unknown.
+            if current and current.status == STATUS_PENDING:
                 await asyncio.to_thread(store.mark_failed, post.id, "internal error before send")
 
 
@@ -206,8 +205,9 @@ async def _fire_post_inner(post: ScheduledXPost) -> None:
 
     try:
         ok, result = await fire_legacy_schedule(post, cfg)
-    except asyncio.CancelledError:
-        await asyncio.shield(asyncio.to_thread(store.mark_unknown, post.id, "send interrupted; verify on X before any resend"))
+    except (asyncio.CancelledError, Exception):
+        # Claimed above and never sent from here: unknown could not be released.
+        await asyncio.shield(asyncio.to_thread(store.mark_held, post.id, "interrupted before send; review before release"))
         raise
     if result.get("replayed"):
         return
