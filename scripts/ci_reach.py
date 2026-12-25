@@ -117,6 +117,7 @@ BY_HAND: dict[str, str] = {
     r"\balias is None =>": "needs the machine's own administrative share",
     r"the old writer's fault is a Windows path": "needs Postgres's own programs on Windows",
     r"a stream for a task that does not exist": "another test asks this route",
+    r"a reminder runs no turn": "a case that cannot happen: the test is made of all pairs",
 }
 
 _SKIPS = ("pytest.skip", "pytest.importorskip")
