@@ -31,7 +31,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from kazma_core.errors import described_error
+from kazma_core.errors import described_error, validation_error
 
 #: Cap on what the web editor will open as text. CodeMirror bogs down long
 #: before this, and a multi-MB buffer in a browser tab helps nobody.
@@ -803,6 +803,26 @@ class IdeService:
             return None
         return _git_answer(parts, read.code, read.out, read.err)
 
+    async def send_skill_to_swarm(self, skill_name: str, path: str) -> dict[str, Any]:
+        """Have the swarm run a coding skill on *path*; the answer is
+        :meth:`send_to_swarm`'s. Every door comes through here, so a name that
+        no worker may open, or that would add lines to its instruction, is
+        refused before one is paid."""
+        def _instruction() -> str:
+            from kazma_skills.coding_skills import render_instruction
+
+            if path.splitlines() != [path]:
+                raise ValueError("A file name is one line.")
+            if not self.resolve(path).exists():
+                raise ValueError(f"There is no file '{path}' in the workspace.")
+            return render_instruction(skill_name, path)
+
+        try:
+            instruction = await asyncio.to_thread(_instruction)
+        except ValueError as exc:
+            return {"ok": False, "error": validation_error(exc), "task_id": None}
+        return await self.send_to_swarm(instruction)
+
     async def send_to_swarm(
         self,
         instruction: str,
@@ -829,7 +849,15 @@ class IdeService:
         (``InProcessWorker.dispatch``) surfaces them — this closes the gap
         where ``IdeService`` knew the root but dropped it at the swarm
         boundary.
+
+        Refused where the swarm takes no new work from this caller
+        (``single_operator.swarm_write_refusal``), whatever the door.
         """
+        from kazma_core.swarm.single_operator import swarm_write_refusal
+
+        refusal = await asyncio.to_thread(swarm_write_refusal)
+        if refusal:
+            return {"ok": False, "error": refusal, "task_id": None}
         try:
             from kazma_core.swarm.engine import get_swarm_engine
             from kazma_core.swarm.task import SwarmTask, TaskType
@@ -893,7 +921,9 @@ class IdeService:
             return {"ok": False, "error": described_error("The swarm could not take the task", exc), "task_id": None}
         # The dispatch waits for the work: its end is the answer, not "sent".
         if getattr(result, "status", "") in ("failed", "timeout", "cancelled"):
-            return {"ok": False, "error": f"The swarm task failed: {result.error or result.status}", "task_id": task.id}
+            # The worker's own words, for the page, the chat and the terminal: no key, no path.
+            why = validation_error(RuntimeError(result.error or result.status))
+            return {"ok": False, "error": f"The swarm task failed: {why}", "task_id": task.id}
         return {"ok": True, "error": None, "task_id": task.id}
 
 

@@ -394,18 +394,7 @@ def create_ide_router() -> APIRouter:
         if not path:
             return {"ok": False, "error": "Missing 'path'", "task_id": None}
         try:
-            from kazma_skills.coding_skills import render_instruction
-
-            instruction = render_instruction(skill_name, path)
-            # A worker would be paid to find that it may not open the file.
-            await asyncio.to_thread((await _service()).resolve, path)
-        except ValueError as exc:
-            return {"ok": False, "error": validation_error(exc), "task_id": None}
-        except Exception as exc:  # pragma: no cover - defensive
-            logger.warning("[ide_api] render skill failed: %s", exc)
-            return {"ok": False, "error": safe_error(exc), "task_id": None}
-        try:
-            return await (await _service()).send_to_swarm(instruction, pattern="auto")
+            return await (await _service()).send_skill_to_swarm(skill_name, path)
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("[ide_api] skill dispatch failed: %s", exc)
             return {"ok": False, "error": safe_error(exc), "task_id": None}

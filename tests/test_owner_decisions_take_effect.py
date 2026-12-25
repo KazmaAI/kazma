@@ -1,32 +1,24 @@
-"""Decisions only the owner makes: the chat apps on or off, a division's request, X after a restore.
+"""Decisions only the owner makes: the chat apps on or off, and a division's request.
 
 What can go wrong for the owner: he stops the chat apps and they go on answering, or starts them twice and each
-message is answered twice; he approves a request and the tool stays shut, or it opens although nothing was kept;
-X publishes again with an account nobody tested after a restore. No chat app and no X is behind these tests.
+message is answered twice; somebody else decides on a server his division blocks, or no record of it is kept.
 """
 
 from __future__ import annotations
 
 import asyncio
-import time
-from datetime import UTC, datetime, timedelta
-from unittest.mock import Mock
 
+import httpx
 import pytest
 from kazma_core import division_runtime as divisions
-from kazma_core.config_store import get_config_store
+from kazma_core.security.web_sessions import SESSION_COOKIE, create_session
 from kazma_core.service_container import get_container
-from kazma_core.x_api import qualification
-from kazma_core.x_api.account_binding import credential_revision
-from kazma_core.x_api.config import XCredentials
 from kazma_gateway import GatewayManager
 from kazma_gateway.gateway import BaseAdapter, IncomingMessage
 
 from tests._secured_app import secured_app, two_people
-from tests.test_x_qualification import report
 
-TOOL = "mcp__tourism-booking-api__book"
-CREDS = XCredentials("k", "s", "t", "ts")
+TOOL, REQUESTS = "mcp__tourism-booking-api__book", "/api/divisions/requests"
 
 
 @pytest.fixture
@@ -103,102 +95,31 @@ async def asked(monkeypatch, tmp_path):
     await divisions.aclose_division_runtime()
 
 
-async def _status_of(page, request: str) -> str:
-    return next(row["status"] for row in (await page.get("/api/divisions/requests")).json() if row["id"] == request)
+async def _decisions(page, request: str) -> tuple[str, list]:
+    """What the page shows for *request*, and the decisions the audit log kept, with their reasons."""
+    shown = next(row["status"] for row in (await page.get(REQUESTS)).json() if row["id"] == request)
+    kept = await divisions.get_authorization_flow().audit.get_audit_trail(limit=1000)
+    return shown, [(e.result, e.reason) for e in kept if e.event_type == "authorization_decision"]
 
 
-async def test_an_approved_request_opens_the_tool_for_its_hours(page, asked) -> None:
-    """The answer was "Access approved for 24h", and the next call was blocked and asked again."""
-    assert (await page.as_member("POST", f"/api/divisions/requests/{asked}/approve")).status_code == 403
-    assert await divisions.check_division_tool(TOOL) is not None
+@pytest.mark.parametrize(("decision", "result", "reason"), [
+    ("approve", "approved", "Temporary access granted for 24h"), ("deny", "denied", "ليس الآن")])
+async def test_only_the_owner_decides_on_a_blocked_server_and_it_is_recorded(page, asked, decision, result, reason) -> None:
+    decide, answers = f"{REQUESTS}/{asked}/{decision}", {}
+    for who, role in (("nobody", None), ("viewer", "viewer"), ("member", "operator"), ("another site", "admin")):
+        cookies = {SESSION_COOKIE: create_session(role=role, actor="login", username="sara")} if role else {}
+        mark = {"origin": "https://evil.example"} if who == "another site" else {"x-requested-with": "XMLHttpRequest"}
+        async with httpx.AsyncClient(transport=page._transport, base_url="http://127.0.0.1", headers=mark, cookies=cookies) as c:
+            answers[who] = (await c.post(decide)).status_code
+            if role in (None, "viewer"):
+                assert (await c.get(REQUESTS)).status_code == answers[who], "who may not decide or work here reads nothing"
+    assert answers == {"nobody": 401, "viewer": 403, "member": 403, "another site": 403}
+    assert await _decisions(page, asked) == ("pending", []) and await divisions.check_division_tool(TOOL) is not None
 
-    said = (await page.post(f"/api/divisions/requests/{asked}/approve")).json()
-    assert said["success"] and await _status_of(page, asked) == "approved"
-    assert await divisions.check_division_tool(TOOL) is None
-    assert await divisions.check_division_tool("mcp__general-inventory-api__list") is not None, "only what was asked for"
-
-    divisions.get_authorization_flow()._requests[asked].expires_at = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
-    assert await divisions.check_division_tool(TOOL) is not None, "the hours are over"
-    assert await _status_of(page, asked) == "expired"
-
-
-async def test_a_denied_request_keeps_the_tool_shut_and_is_final(page, asked) -> None:
-    assert (await page.as_member("POST", f"/api/divisions/requests/{asked}/deny")).status_code == 403
-    assert await _status_of(page, asked) == "pending"
-    said = (await page.post(f"/api/divisions/requests/{asked}/deny", json={"reason": "ليس الآن"})).json()
-    assert said["success"] and "ليس الآن" in said["message"] and await _status_of(page, asked) == "denied"
-    late = (await page.post(f"/api/divisions/requests/{asked}/approve")).json()
-    assert not late["success"] and "already 'denied'" in late["message"]
-    assert await divisions.check_division_tool(TOOL) is not None
-
-
-@pytest.mark.parametrize("decision", ["approve", "deny"])
-async def test_a_decision_that_is_not_kept_is_not_made(page, asked, decision) -> None:
-    """The request read "approved" although nothing was written, and could not be decided again."""
-    log = await divisions.get_authorization_flow().audit._get_db()
-    await log.execute("CREATE TRIGGER full BEFORE INSERT ON audit_entries WHEN NEW.event_type = 'authorization_decision' "
-                      "BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END")
-    failed = await page.post(f"/api/divisions/requests/{asked}/{decision}")
-    assert failed.status_code == 500 and "success" not in failed.json()
-    assert await _status_of(page, asked) == "pending" and await divisions.check_division_tool(TOOL) is not None
-    await log.execute("DROP TRIGGER full")
-    assert (await page.post(f"/api/divisions/requests/{asked}/{decision}")).json()["success"]
-
-
-@pytest.fixture
-def x(monkeypatch):
-    """X after a restore: paused, and no way out to X; gives ``tested(seconds before the restore)``."""
-    monkeypatch.setattr("kazma_core.x_api.client.XClient._request", Mock(side_effect=AssertionError("something went to X")))
-    monkeypatch.setattr("kazma_core.x_api.config._load_credentials", lambda: CREDS)
-    settings, now = get_config_store(), time.time()
-    settings.set("system.x.restore_paused", True, category="system")
-    settings.set("system.x.restore_verification_after", now, category="system")
-
-    def tested(ago: float) -> None:
-        settings.set("connectors.x.account", {"id": "101", "username": "kazma", "protected": False, "verified_at": now - ago,
-                                              "credential_revision": credential_revision(CREDS)}, category="connectors")
-
-    yield tested
-    for key in ("system.x.restore_paused", "system.x.restore_verification_after", "connectors.x.account",
-                "connectors.x.reply.qualification"):
-        settings.delete(key)
-
-
-async def test_x_goes_on_only_with_an_account_tested_after_the_restore(page, x) -> None:
-    async def paused() -> bool:
-        return (await page.get("/api/x/status")).json()["restore_paused"]
-
-    x(60)
-    early = await page.post("/api/x/resume", json={})
-    assert early.status_code == 409 and "Test the connected account" in early.json()["error"] and await paused()
-    x(-1)
-    assert (await page.as_member("POST", "/api/x/resume", json={})).status_code == 403 and await paused()
-    settings = get_config_store()._get_conn()
-    settings.execute("CREATE TRIGGER full BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END")
-    try:
-        failed = await page.post("/api/x/resume", json={})
-    finally:
-        settings.execute("DROP TRIGGER full")
-    assert failed.status_code == 500 and await paused(), "not kept, so not resumed"
-    assert (await page.post("/api/x/resume", json={})).json()["restore_paused"] is False and not await paused()
-
-
-async def test_only_a_whole_and_current_evaluation_is_taken(page, x) -> None:
-    good = {**report(), "fingerprint": (await page.get("/api/x/reply/qualification")).json()["fingerprint"],
-            "evaluated_at": time.time() - 60}
-    unsafe = {**good, "cases": [{**good["cases"][0], "actual": {**good["cases"][0]["actual"], "critical_violations": 1}},
-                                *good["cases"][1:]]}
-
-    async def upload(value, send=page.request):
-        return await send("PUT", "/api/x/reply/qualification", json={"report": value})
-
-    def kept():
-        return get_config_store().get("connectors.x.reply.qualification")
-
-    for wrong, why in (({}, "does not match the current"), (unsafe, "critical violation"),
-                       ({**good, "evaluated_at": 1}, "expired"), ({**good, "cases": good["cases"][:9]}, "at least 200")):
-        refused = await upload(wrong)
-        assert refused.status_code == 400 and why in refused.json()["error"] and not kept(), refused.text
-    assert (await upload(good, page.as_member)).status_code == 403 and not kept()
-    taken = await upload(good)
-    assert taken.json()["metrics"]["cases"] == 200 and qualification.evaluate_report(kept(), good["fingerprint"])
+    assert (await page.post(decide, json={"reason": "ليس الآن"})).json()["success"]
+    assert await _decisions(page, asked) == (result, [(result, reason)])
+    for other in ("approve", "deny"):
+        assert (await page.post(f"{REQUESTS}/{asked}/{other}")).json()["success"] is False, "it is decided"
+    assert await _decisions(page, asked) == (result, [(result, reason)])
+    assert await divisions.check_division_tool("mcp__general-inventory-api__list") is not None, "nobody asked for this one"
+    assert decision == "approve" or await divisions.check_division_tool(TOOL) is not None

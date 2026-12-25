@@ -19,6 +19,8 @@ from kazma_core.errors import validation_error
 # New POST operations receive receipts by default. Only declared reads bypass
 # them, so adding an endpoint cannot silently create another mutation path.
 _READ_ONLY_PATHS = frozenset({"/api/ide/diff", "/api/ide/lsp"})
+#: Doors to the swarm: served to whom ``/api/swarm/dispatch`` is, asked before a receipt is claimed.
+_SWARM_PATHS = frozenset({"/api/ide/swarm", "/api/ide/skill"})
 
 
 class IdeEffectRoute(APIRoute):
@@ -41,6 +43,13 @@ class IdeEffectRoute(APIRoute):
                 check = dependency.dependency
                 if getattr(check, "_kazma_rate_limit", False):
                     await check(request)
+            if path in _SWARM_PATHS:
+                from kazma_ui.swarm_panel.route_roles import swarm_route_refusal
+
+                refused = await swarm_route_refusal(request, "POST", "/api/swarm/dispatch")
+                if refused is not None:
+                    status, code, message = refused
+                    return JSONResponse({"ok": False, "error": message, "code": code, "task_id": None}, status_code=status)
             raw = await request.body()
             try:
                 payload = await request.json() if raw else {}
