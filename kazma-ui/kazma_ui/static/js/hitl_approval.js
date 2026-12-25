@@ -53,19 +53,22 @@
     var header = window.kazmaCount
       ? window.kazmaCount('dashboard.hitl_patch_files', patches.length)
       : String(patches.length);
-    var out = [];
-    patches.slice(0, 20).forEach(function (item, i) {
+    // Whole, however long: what a person approves is what they read (2026-12-25).
+    var rest = (window.KazmaBidi && window.KazmaBidi.patchRest) || function () { return []; };
+    var out = patches[0] === args ? [] : rest(args);
+    patches.forEach(function (item, i) {
       if (!item || typeof item !== 'object') return;
       out.push('\n' + (i + 1) + '. ' + (item.path || args.path || '?'));
+      out = out.concat(rest(item));
       var patch = String(item.patch || '').trim();
       if (patch) {
-        out = out.concat(patch.split('\n').slice(0, 80));
+        out = out.concat(patch.split('\n'));
         return;
       }
-      String(item.old_string || '').split('\n').slice(0, 40).forEach(function (ln) {
+      String(item.old_string || '').split('\n').forEach(function (ln) {
         out.push('- ' + ln);
       });
-      String(item.new_string || '').split('\n').slice(0, 40).forEach(function (ln) {
+      String(item.new_string || '').split('\n').forEach(function (ln) {
         out.push('+ ' + ln);
       });
     });
@@ -250,6 +253,9 @@
     } catch (eGone) { /* the notice must never break the card */ }
   }
 
+  // The cards the panel shows, as the server sent them; "" once a button of one was pressed.
+  var drawnCards = '';
+
   function renderApprovals(pending) {
     var panel = document.getElementById(containerId);
     if (!panel) return;
@@ -276,6 +282,12 @@
       return true;
     });
 
+    // Nothing changed since the last poll: the cards stay, and the reader in them. A pressed card is
+    // drawn again: an answer that failed gets its buttons back.
+    var cards = JSON.stringify(pending);
+    if (cards === drawnCards) return;
+    drawnCards = cards;
+
     if (badge) {
       badge.textContent = String(pending.length);
       badge.style.display = pending.length > 0 ? 'inline-block' : 'none';
@@ -296,7 +308,7 @@
     if (empty) empty.style.display = 'none';
     panel.classList.add('has-pending');
 
-    // Each poll draws the cards again: a person reading a long call stays where they were.
+    // Another card came or went: a person reading a long call stays where they were.
     function eachBox(visit) {
       list.querySelectorAll('.hitl-approval-args').forEach(function (box) {
         visit(box, box.closest('.hitl-approval-card').getAttribute('data-gate-id'));
@@ -468,6 +480,7 @@
         var tcid = btn.getAttribute('data-tcid');
         var optId = btn.getAttribute('data-opt');
         var card = btn.closest('.hitl-approval-card');
+        drawnCards = '';
         if (card) card.querySelectorAll('button').forEach(function(b) { b.disabled = true; });
         var act = card ? card.querySelector('.hitl-approval-actions') : null;
         if (act) act.innerHTML = '<span>' + escapeHtml(t('chat.gate_resolving', 'Resolving…')) + '</span>';
@@ -540,6 +553,7 @@
     var buttons = card ? card.querySelectorAll('button') : [];
     scope = scope || 'once';
     tool = tool || '';
+    drawnCards = '';
 
     buttons.forEach(function (b) { b.disabled = true; });
     if (statusEl) {

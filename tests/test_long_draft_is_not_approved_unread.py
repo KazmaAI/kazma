@@ -191,3 +191,4 @@ def test_a_call_kept_only_in_part_says_so():
     for kept, missing in (('{"text": "كلمة', True), ('{"text": "كلمة"}', False), ("{}", False)):
         item = gate_row_to_pending_item(GateRow(gate_id="g", thread_id="t", tool="x_post", args_json=kept))
         assert _says_text_is_missing(item) is missing, f"the card is wrong about whether text is missing: {kept}"
+        assert item["yolo_allowed"] is not missing, f"the card is wrong about YOLO: {kept}"

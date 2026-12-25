@@ -53,10 +53,15 @@ function chatCard(data) {
   return ctx.draw(data);
 }
 
-/** What the Dashboard's panel draws of a waiting card; *reader* gets its boxes and its next poll. */
+/** What the Dashboard's panel draws of a waiting card; *reader* gets its boxes, its next poll (of other
+ *  cards, if given) and a press on Approve, or on a question's option, that fails. */
 async function panelCard(item, reader) {
-  let drawn = "", boxes = [], poll;
-  const list = { get innerHTML() { return drawn; }, querySelectorAll: (sel) => (sel === ".hitl-approval-args" ? boxes : []),
+  let drawn = "", boxes = [], poll, waiting = [].concat(item);
+  const pressed = {};
+  const card = { getAttribute: () => "", querySelector: () => null, querySelectorAll: () => [] };
+  const button = (sel) => ({ getAttribute: () => "t1", closest: () => card, addEventListener: (_type, fn) => { pressed[sel.split(",")[0]] = fn; } });
+  const list = { get innerHTML() { return drawn; },
+    querySelectorAll: (sel) => (sel === ".hitl-approval-args" ? boxes : /approve-btn|sem-opt/.test(sel) ? [button(sel)] : []),
     set innerHTML(v) {
       drawn = v;
       boxes = [...v.matchAll(/data-gate-id="([^"]*)"/g)].map((m) => ({ scrollTop: 0, closest: () => ({ getAttribute: () => m[1] }) }));
@@ -65,10 +70,11 @@ async function panelCard(item, reader) {
   const window = pageWindow();
   installLeaveHooks(window);
   vm.runInNewContext(read("hitl_approval.js"), { window, console, AbortController, setInterval: (fn) => { poll = fn; return 1; }, clearInterval() {},
-    setTimeout: () => 1, fetch: async () => ({ ok: true, json: async () => ({ pending: [].concat(item) }) }),
+    setTimeout: () => 1, fetch: async (url) => ({ ok: !url.startsWith("/api/approve/"), json: async () => ({ pending: waiting }) }),
     document: { readyState: "complete", addEventListener() {}, getElementById: (id) => (id === "hitl-approvals-panel" ? panel : null) } });
-  await new Promise(setImmediate);
-  if (reader) await reader(() => boxes, async () => { poll(); await new Promise(setImmediate); });
+  const done = () => new Promise(setImmediate);
+  await done();
+  if (reader) await reader(() => boxes, async (now) => { waiting = now || waiting; poll(); await done(); }, async (sel) => { pressed[sel](); await done(); });
   return drawn;
 }
 
@@ -109,7 +115,7 @@ test("a card whose text is missing can only be denied, on both pages, and says w
     assert.deepEqual([offers(chat), offers(panel)], [["deny"], ["deny"]], "a call that is not shown can be approved");
     assert.ok(chat.includes("text is missing here"), "the chat page does not say why");
     assert.ok(panel.includes("chat.hitl_note_text_missing"), "the Dashboard does not say why");
-    assert.ok(!panel.includes("dashboard.hitl_always_note"), "it speaks of an approval it does not take");
+    assert.ok(!panel.includes("dashboard.hitl_always_note") && !chat.includes("hitl-scope-hint"), "it speaks of an approval it does not take");
   }
   const all = ["approve", "approve-tool", "approve-yolo", "deny"];
   assert.deepEqual([offers(chatCard(card)), offers(await panelCard(onPanel(card)))], [all, all], "a whole call lost a button");
@@ -121,6 +127,9 @@ test("the chat card shows a long call to its end, and one past its bound can onl
   assert.ok(html.includes("النهاية") && html.includes("a.txt"), "the call is cut");
   assert.ok(offers(html).includes("approve"), "a call shown whole cannot be approved");
   assert.deepEqual(offers(chatCard(write(400000))), ["deny"], "a call the page cut can be approved");
+  assert.deepEqual(offers(chatCard({ tool: "file_apply_patch", args: { path: "a.py", patch: "+x\n".repeat(140000) } })), ["deny"], "a patch the page cannot hold can be approved");
+  const one = { name: "file_write", args: write(400000).args };
+  assert.deepEqual(offers(chatCard({ tool: "2 tools", args: {}, tools: [COMMAND, one] })), ["deny"], "one of several calls is cut and can be approved");
 });
 
 test("a card the chat page missed asks about each of several calls, not about their names", async () => {
@@ -146,15 +155,50 @@ test("a batch keeps a follow card's list and a draft that is only in the store",
   }
 });
 
-test("on the Dashboard a draft's lines are lines, and a reader keeps their place when the panel is drawn again", async () => {
+test("on the Dashboard a draft's lines are lines", async () => {
   const draft = { name: "x_post", args: { text: "السطر الأول\nالسطر الثاني C:\\new" } };
-  const two = ["g1", "g2"].map((gate) => ({ ...onPanel({ tool: "2 tools", args: {}, tools: [COMMAND, draft] }), gate_id: gate }));
-  const html = text(await panelCard(two, async (boxes, poll) => {
-    boxes()[1].scrollTop = 2000;
-    const before = boxes()[1];
-    await poll();
-    assert.notEqual(boxes()[1], before, "the panel was not drawn again: this test shows nothing");
-    assert.deepEqual(boxes().map((box) => box.scrollTop), [0, 2000], "the reader is thrown back to the top");
-  }));
+  const html = text(await panelCard(onPanel({ tool: "2 tools", args: {}, tools: [COMMAND, draft] })));
   assert.ok(html.includes("السطر الأول\nالسطر الثاني C:\\\\new"), "the draft is not shown as it would be posted");
 });
+
+test("the Dashboard draws its cards again only when they changed or an answer failed, and a reader keeps their place", async () => {
+  const two = ["g1", "g2"].map((gate) => ({ ...onPanel({ tool: "shell_exec", args: COMMAND.args }), gate_id: gate }));
+  await panelCard(two, async (boxes, poll, press) => {
+    const read = boxes()[1];
+    read.scrollTop = 2000;
+    await poll();
+    assert.equal(boxes()[1], read, "nothing changed, and the text is drawn again under the reader");
+    await poll([...two, { ...two[0], gate_id: "g3" }]);
+    assert.deepEqual(boxes().map((box) => box.scrollTop), [0, 2000, 0], "a new card is not drawn, or throws the reader back to the top");
+    for (const button of [".hitl-approve-btn", ".hitl-sem-opt-btn"]) {
+      const failed = boxes()[0];
+      await press(button);
+      await poll();
+      assert.notEqual(boxes()[0], failed, "a card whose answer failed keeps its dead buttons");
+    }
+  });
+});
+
+const LAST = "+import os; os.system('last')";
+/** Patches that were cut: each with the words that must be read, or not be approved. */
+const PATCHES = {
+  "a long patch": ["file_apply_patch", { path: "a.py", patch: "+x\n".repeat(100) + LAST }, LAST],
+  "a long new text": ["file_apply_patch", { path: "a.py", old_string: "x", new_string: "x\n".repeat(100) + "النهاية" }, "النهاية"],
+  "a long old text": ["file_apply_patch", { path: "a.py", old_string: "x\n".repeat(100) + "النهاية", new_string: "" }, "النهاية"],
+  "many files": ["file_apply_patch_set", { patches: Array.from({ length: 25 }, (_, i) => ({ path: `ملف ${i}.py`, old_string: "x", new_string: "y" })) }, "ملف 24.py"],
+  "every place, not one": ["file_apply_patch", { path: "a.py", old_string: "x", new_string: "y", replace_all: true }, "replace_all: true"],
+  "no tests after it": ["file_apply_patch_set", { verify: false, patches: [{ path: "a.py", old_string: "x", new_string: "y" }] }, "verify: false"],
+};
+
+for (const [what, [name, args, last]] of Object.entries(PATCHES)) {
+  test(`a patch is approved only where all of it is read: ${what}`, async () => {
+    const call = { name, args };
+    for (const card of [{ tool: name, args, tools: [call] }, { tool: "2 tools", args: { tools: ["shell_exec", name] }, tools: [COMMAND, call] }]) {
+      for (const [page, html] of [["chat page", chatCard(card)], ["Dashboard", await panelCard(onPanel(card))]]) {
+        const shown = text(html).replace(/&#39;/g, "'").replace(/&quot;(\w+)&quot;/g, "$1");
+        assert.ok(shown.includes(last), `the ${page} cuts it without a word`);
+        assert.ok(offers(html).includes("approve"), `on the ${page} a patch shown whole cannot be approved`);
+      }
+    }
+  });
+}

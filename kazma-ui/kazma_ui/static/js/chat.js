@@ -9439,19 +9439,23 @@
     if (!args || typeof args !== 'object') return null;
     var patches = tool === 'file_apply_patch' ? [args] : args.patches;
     if (!Array.isArray(patches) || !patches.length) return null;
+    // Whole, however long: what a person approves is what they read (2026-12-25).
+    var rest = (window.KazmaBidi && window.KazmaBidi.patchRest) || function () { return []; };
     var out = [patches.length + ' file(s):'];
-    patches.slice(0, 20).forEach(function (item, i) {
+    if (patches[0] !== args) out = out.concat(rest(args));
+    patches.forEach(function (item, i) {
       if (!item || typeof item !== 'object') return;
       out.push('\n' + (i + 1) + '. ' + (item.path || args.path || '?'));
+      out = out.concat(rest(item));
       var patch = String(item.patch || '').trim();
       if (patch) {
-        out = out.concat(patch.split('\n').slice(0, 80));
+        out = out.concat(patch.split('\n'));
         return;
       }
-      String(item.old_string || '').split('\n').slice(0, 40).forEach(function (ln) {
+      String(item.old_string || '').split('\n').forEach(function (ln) {
         out.push('- ' + ln);
       });
-      String(item.new_string || '').split('\n').slice(0, 40).forEach(function (ln) {
+      String(item.new_string || '').split('\n').forEach(function (ln) {
         out.push('+ ' + ln);
       });
     });

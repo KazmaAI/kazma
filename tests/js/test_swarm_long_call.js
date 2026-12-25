@@ -14,20 +14,22 @@ const { test } = require("node:test");
 const JS = path.join(__dirname, "../../kazma-ui/kazma_ui/static/js");
 const read = (name) => fs.readFileSync(path.join(JS, name), "utf8").replace(/\r\n/g, "\n");
 
-/** The panel for a waiting request: what it says, and whether Approve is offered. */
-function panel(args) {
+/** The panel for a waiting request: what it says, whether Approve is offered, and its next poll. */
+function panel(args, more) {
   const window = { document: { readyState: "loading", addEventListener() {} }, t: (key) => key };
   window.window = window;
   vm.runInNewContext(read("bidi.js"), window);
   const src = read("swarm.js");
   const cut = (from, to) => src.slice(src.indexOf(from), src.indexOf(to));
   const approve = { style: {} };
-  const parts = { "swarm-approval-body": {}, "swarm-approval-actions": { style: {}, querySelector: () => approve } };
+  let said = "", box = null, draws = 0;
+  const body = { get innerHTML() { return said; }, set innerHTML(html) { said = html; draws += 1; box = { scrollTop: 0 }; }, querySelector: () => box };
+  const parts = { "swarm-approval-body": body, "swarm-approval-actions": { style: {}, querySelector: () => approve } };
   const ctx = vm.createContext({ window, $: (id) => parts[id], t: window.t });
   vm.runInContext(cut("  function esc(str) {", "  function escapeMermaidLabel") + cut("  var approvalPoll", "  function loadApproval()"), ctx);
-  ctx.renderApproval({ tool: "x_post", status: "pending", arguments: args });
-  return { said: parts["swarm-approval-body"].innerHTML, approve: approve.style.display !== "none",
-    shown: parts["swarm-approval-actions"].style.display };
+  const poll = (now) => { ctx.renderApproval({ tool: "x_post", status: "pending", arguments: args, ...more, ...now }); return { box, draws }; };
+  poll();
+  return { said, approve: approve.style.display !== "none", shown: parts["swarm-approval-actions"].style.display, poll };
 }
 
 test("a whole post can be approved, its invisible characters shown and said", () => {
@@ -41,4 +43,20 @@ test("a post whose end the record lost can only be denied", () => {
   const { said, approve, shown } = panel(JSON.stringify({ text: "كلمة ".repeat(9000) }).slice(0, 20000));
   assert.ok(said.includes("chat.hitl_note_text_missing"), "nothing says that text is missing");
   assert.deepEqual([approve, shown], [false, "flex"], "it offers more than Deny, or no Deny");
+});
+
+test("a reader of a long post keeps their place while the panel asks again", () => {
+  const { poll } = panel(JSON.stringify({ text: "كلمة ".repeat(900) }));
+  poll().box.scrollTop = 900;
+  assert.equal(poll().draws, 1, "nothing changed, and the post is drawn again under the reader");
+  const { box, draws } = poll({ deadline_at: "2026-12-25T10:00:00Z", decided_by: "Reem" });
+  assert.deepEqual([draws, box.scrollTop], [2, 900], "a change is not shown, or throws the reader back to the top");
+});
+
+test("no word of a request is taken for the page's own code", () => {
+  const html = '<img src=x onerror="fetch(1)"> نص';
+  const { said } = panel(JSON.stringify({ text: html }), { tool: html, decided_by: html, decided_on: html, arguments_digest: html });
+  assert.ok(!said.includes("<img"), "a post can run code in the page of the person who approves it");
+  assert.equal(said.split("&lt;img src=x onerror=").length, 6, "words of the request are not shown");
+  assert.ok(!panel("{}", { status: html }).said.includes("<img"), "a request's state can run code in the page");
 });

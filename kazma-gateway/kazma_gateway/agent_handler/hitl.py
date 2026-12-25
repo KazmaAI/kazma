@@ -461,13 +461,8 @@ _INVISIBLE: dict[int, str | None] = {
 }
 
 
-def _hunk_lines(old: str, new: str, *, limit: int = 40) -> list[str]:
-    lines: list[str] = []
-    for ln in str(old or "").splitlines()[:limit]:
-        lines.append(f"- {ln}")
-    for ln in str(new or "").splitlines()[:limit]:
-        lines.append(f"+ {ln}")
-    return lines
+def _hunk_lines(old: str, new: str) -> list[str]:
+    return [f"- {ln}" for ln in str(old or "").splitlines()] + [f"+ {ln}" for ln in str(new or "").splitlines()]
 
 
 def _describe_noop(old: str, new: str, lang: str = "en") -> str | None:
@@ -499,7 +494,10 @@ def _describe_noop(old: str, new: str, lang: str = "en") -> str | None:
 
 
 def _format_patch_preview(tool: str, args: Any, lang: str = "en") -> str | None:
-    """Human diff for apply-patch tools, its words in *lang*. None → fall back to JSON."""
+    """Human diff for apply-patch tools, its words in *lang*. None → fall back to JSON.
+
+    Whole: it cut a patch at 80 lines, a text at 40 and a set at 20 files without
+    a word (2026-12-25). What the card has no room for, :func:`_clip_to_budget` says."""
     if tool not in _PATCH_TOOLS or not isinstance(args, dict):
         return None
     patches = args.get("patches")
@@ -507,15 +505,19 @@ def _format_patch_preview(tool: str, args: Any, lang: str = "en") -> str | None:
         patches = [args]
     if not isinstance(patches, list) or not patches:
         return None
-    out: list[str] = [say(lang, count("gateway.hitl.patch_files", len(patches)))]
-    for i, item in enumerate(patches[:20], 1):
+
+    def rest(call: dict[str, Any]) -> list[str]:  # "replace_all: True" changes every place, not one
+        return [f"{k}: {v!r}" for k, v in call.items() if k not in {"path", "patch", "patches", "old_string", "new_string"}]
+
+    out: list[str] = [say(lang, count("gateway.hitl.patch_files", len(patches))), *(rest(args) if patches[0] is not args else ())]
+    for i, item in enumerate(patches, 1):
         if not isinstance(item, dict):
             continue
         path = str(item.get("path") or args.get("path") or "?")
-        out.append(f"\n{i}. {path}")
+        out += [f"\n{i}. {path}", *rest(item)]
         patch = str(item.get("patch") or "").strip()
         if patch:
-            out.extend(patch.splitlines()[:80])
+            out.extend(patch.splitlines())
         else:
             old = str(item.get("old_string") or "")
             new = str(item.get("new_string") or "")
