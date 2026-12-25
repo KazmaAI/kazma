@@ -7,12 +7,17 @@ removed worker comes back; a member of the house changes what the workers obey. 
 
 from __future__ import annotations
 
+import asyncio
+import json
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from kazma_core.security.web_sessions import SESSION_COOKIE, create_session
 from kazma_core.swarm import registry as registry_mod
 from kazma_core.swarm.autoscaler import AutoScaler
 from kazma_core.swarm.consultation import _build_consult_system_prompt
+from kazma_ui.app import create_app
 
 from tests._secured_app import SECRET, secured_app
 
@@ -99,6 +104,41 @@ def test_a_change_that_is_not_saved_is_said_and_not_made(owner, full_disk) -> No
     assert [w.name for w in registry_mod.get_worker_registry().list_all()] == [NAME]
 
 
+def test_an_edit_that_was_refused_is_not_saved_by_the_next_one(owner, full_disk, monkeypatch) -> None:
+    registry = registry_mod.get_worker_registry()
+    path = registry._path
+    full_disk()
+    assert owner.put(f"/api/swarm/workers/{NAME}", json=EDIT).status_code == 500
+    monkeypatch.setattr(registry, "_path", path)
+    assert owner.post("/api/swarm/workers", json={**WORKER, "name": "second"}).status_code == 201
+    assert _after_a_restart().model == "model-one"
+
+
+def test_a_broken_character_is_said_and_nothing_of_it_runs(owner) -> None:
+    """Half of an emoji, as a cut text leaves it, fits in no file: the worker ran unsaved behind an internal error."""
+    cut = {"system_prompt": "Write. \ud83d"}
+    owner.headers["content-type"] = "application/json"
+    for method, path, body in (("PUT", f"/{NAME}", {"model": "model-two", **cut}),
+                               ("POST", "", {**WORKER, "name": "second", **cut}),
+                               ("POST", "/spawn", {"name": "third", "role": "coder", **cut})):
+        answer = owner.request(method, f"/api/swarm/workers{path}", content=json.dumps(body))
+        assert answer.status_code == 400 and "broken character" in answer.json()["message"], answer.text
+    assert owner.post("/api/swarm/templates", content=json.dumps({"name": "fourth", **cut})).json()["status"] == "error"
+    assert _shown(owner)["model"] == _after_a_restart().model == "model-one"
+    assert _shown(owner, "second") is None and _shown(owner, "third") is None
+    assert "fourth" not in [t.name for t in _scaler().list_templates()], "no template can be saved while it is there"
+
+
+def test_a_worker_an_older_kazma_saved_with_an_empty_field_stops_no_other(owner, monkeypatch) -> None:
+    path = registry_mod.get_worker_registry()._path
+    row = {"name": "older", "model": "model-one", "expertise": None, "tools": None}
+    path.write_text(json.dumps([row]), encoding="utf-8")
+    monkeypatch.setattr(registry_mod, "_REGISTRY_SINGLETON", None)  # the next start
+    assert owner.post("/api/swarm/workers", json={**WORKER, "name": "second"}).status_code == 201
+    older = _after_a_restart("older")
+    assert (older.model, older.expertise, older.tools) == ("model-one", ["general"], [])
+
+
 def test_an_added_worker_is_the_same_after_a_restart_and_a_removed_one_is_gone(owner) -> None:
     """The tools a worker is limited to were not kept: from the next start on it had every tool."""
     spawned = owner.post("/api/swarm/workers/spawn", json={**WORKER, "name": "spawned"})
@@ -113,6 +153,25 @@ def test_an_added_worker_is_the_same_after_a_restart_and_a_removed_one_is_gone(o
     assert _shown(owner, "wrong") is None
     assert owner.delete(f"/api/swarm/workers/{NAME}").status_code == 200
     assert _shown(owner) is None and _after_a_restart() is None
+    create_app()  # the next start
+    worker = _engine().get_worker("spawned")
+    assert (worker.capabilities.tools, worker.role, worker.system_prompt) == (["file_read"], "writer", "Write.")
+
+
+async def test_a_second_press_of_remove_is_answered_in_words(owner) -> None:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(owner.app, raise_app_exceptions=False),
+                                 base_url="http://127.0.0.1", headers={"x-kazma-secret": SECRET}) as page:
+        answers = await asyncio.gather(*[page.delete(f"/api/swarm/workers/{NAME}") for _ in range(2)])
+    assert sorted(answer.status_code for answer in answers) == [200, 404]
+
+
+def test_editing_one_made_worker_changes_no_template_and_no_other_worker(owner) -> None:
+    template = next(t for t in _scaler().list_templates() if t.name == "coder")
+    before = template.capabilities.to_dict()
+    one, two = _scaler().spawn_by_name("coder"), _scaler().spawn_by_name("coder")
+    owner.put(f"/api/swarm/workers/{one.name}", json={"role": "treasurer", "expertise": ["money"]})
+    assert one.capabilities.role == "treasurer" and one is not two
+    assert template.capabilities.to_dict() == two.capabilities.to_dict() == before, "the others changed with it"
 
 
 def test_start_and_stop_are_what_the_card_shows(owner) -> None:

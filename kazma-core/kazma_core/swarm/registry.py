@@ -144,6 +144,8 @@ class WorkerEntry:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> WorkerEntry:
+        # A null of an older file is a value not set: it stopped the whole list.
+        data = {key: value for key, value in data.items() if value is not None}
         return cls(
             name=str(data.get("name", "")),
             expertise=list(data.get("expertise", ["general"])),

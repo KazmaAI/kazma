@@ -14,6 +14,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from kazma_ui.services import get_swarm_service
+from kazma_core.db.pg_helpers import store_errors
 from kazma_core.errors import safe_error, validation_error
 
 logger = logging.getLogger(__name__)
@@ -87,10 +88,12 @@ async def _not_saved(change: Callable[[Any], Any]) -> JSONResponse | None:
 
     try:
         await asyncio.to_thread(lambda: change(get_worker_registry()))
-    except OSError as exc:
+    except store_errors() as exc:
+        broken = isinstance(exc, UnicodeError)  # half of a character, as a cut emoji leaves
+        why = "a text holds a broken character" if broken else safe_error(exc)
         return JSONResponse(
-            {"status": "error", "message": f"This was not saved, so nothing was changed: {safe_error(exc)}"},
-            status_code=500,
+            {"status": "error", "message": f"This was not saved, so nothing was changed: {why}"},
+            status_code=400 if broken else 500,
         )
     return None
 
@@ -278,14 +281,14 @@ def register_workers_routes(
         """Remove a worker from the shared engine registry."""
         svc = get_swarm_service()
         engine = svc._get_engine() if hasattr(svc, "_get_engine") else None
+        gone = JSONResponse({"status": "error", "message": f"Worker '{name}' not found"}, status_code=404)
         if engine is None or engine.get_worker(name) is None:
-            return JSONResponse(
-                {"status": "error", "message": f"Worker '{name}' not found"},
-                status_code=404,
-            )
+            return gone
 
         if unsaved := await _not_saved(lambda registry: registry.delete(name)):
             return unsaved
+        if engine.get_worker(name) is None:  # pressed twice: the other press removed it meanwhile
+            return gone
         if hasattr(engine, 'remove_worker'):
             engine.remove_worker(name)
         _sync_external_manager_remove(swarm_manager, name, engine)

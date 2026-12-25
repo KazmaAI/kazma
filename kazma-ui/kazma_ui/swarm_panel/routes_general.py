@@ -15,6 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 
 from kazma_ui.services import SWARM_CORE_MISSING, get_swarm_service
 from kazma_ui.swarm_panel.routes_approvals import valid_approval_id
+from kazma_core.db.pg_helpers import store_errors
 from kazma_core.errors import safe_error, validation_error
 
 logger = logging.getLogger(__name__)
@@ -219,7 +220,7 @@ def register_general_routes(
             # stays on the loop, which reads the templates when it dispatches.
             try:
                 await asyncio.to_thread(scaler.save_templates)
-            except OSError:  # not saved: not shown as if it were
+            except store_errors():  # not saved: not shown as if it were
                 scaler.unregister_template(template.name) if before is None else scaler.register_template(before)
                 raise
             return JSONResponse({"status": "ok", "template": template.to_dict()})
