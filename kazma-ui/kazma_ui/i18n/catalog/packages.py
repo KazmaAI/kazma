@@ -44,6 +44,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "فشل التحديث عبر Git",
         "en": "Git update failed",
     },
+    "packages.update.download_failed": {
+        "ar": "تعذّر تنزيل الإصدار ولم يتغيّر شيء. أعد تشغيل التحديث",
+        "en": "The release could not be downloaded and nothing was changed. Run the update again",
+    },
+    "packages.update.unfinished": {
+        "ar": "انقطع التحديث السابق قبل اكتماله، وتشغيل التحديث يُكمله",
+        "en": "The last update was cut off before it finished. Running the update completes it",
+    },
     "packages.update.back": {
         "ar": "عادت نسخة العمل إلى الإصدار {commit}",
         "en": "Checkout back at {commit}",
@@ -71,6 +79,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "packages.update.stash_help": {
         "ar": "تُحفظ التعديلات المحلية على الملفات المتتبَّعة وغير المتتبَّعة تلقائيًا ثم تُستعاد بالمعرّف.",
         "en": "Local edits (tracked and untracked) are saved automatically and restored by ID.",
+    },
+    "packages.install_timed_out": {
+        "ar": "لم يكتمل التثبيت في الوقت المحدد فأُوقف. حاول مرة أخرى",
+        "en": "The install did not finish in time and was stopped. Try again",
     },
     "packages.browser": {"en": "Browser libraries", "ar": "مكتبات المتصفح"},
     "packages.browser_hint": {

@@ -185,11 +185,11 @@ def _backfill(cfg: XConfig) -> None:
     _migrate_legacy_schedule(cfg)
 
 
-def _migrate_legacy_schedule(cfg: XConfig) -> None:
+def _migrate_legacy_schedule(cfg: XConfig, unsent_id: int = 0) -> None:
     from kazma_core.x_api.schedule import get_x_scheduled_store
 
     legacy = get_x_scheduled_store()
-    rows = legacy.fence_legacy(tenant_id=x_tenant_id())
+    rows = legacy.fence_legacy(tenant_id=x_tenant_id(), unsent_id=unsent_id)
     if cfg.account_id:
         store = get_publication_store()
         for post in rows:
@@ -1120,8 +1120,9 @@ def cancel_schedule(post_id: int) -> bool:
 
 
 async def fire_legacy_schedule(post: Any, cfg: XConfig) -> tuple[bool, dict[str, Any]]:
-    """Legacy bookings have no verified account approval; migration holds them."""
-    await asyncio.to_thread(_migrate_legacy_schedule, cfg)
+    """Legacy bookings have no verified account approval; migration holds them.
+    The caller claimed *post* and nothing of it was sent."""
+    await asyncio.to_thread(_migrate_legacy_schedule, cfg, post.id)
     from kazma_core.x_api.schedule import get_x_scheduled_store
 
     current = await asyncio.to_thread(lambda: get_x_scheduled_store().get(post.id, tenant_id=post.tenant_id))

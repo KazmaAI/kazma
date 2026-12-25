@@ -51,6 +51,10 @@ class ArchiveRefused(Exception):
     """The archive is not one this updater lays down (the reason is the message)."""
 
 
+class NotPutBack(OSError):
+    """An update stopped half way, and the files it had moved could not all be put back."""
+
+
 @dataclass
 class Applied:
     """What :func:`apply_archive` did, enough to undo it."""
@@ -208,7 +212,10 @@ def apply_archive(root: Path, archive: Path, version: str) -> Applied:
         # Anything that stopped it half way -- an error, Ctrl+C -- puts the
         # tree back before the error goes on.
         if not laid_down:
-            rollback(applied)
+            try:
+                rollback(applied)
+            except OSError as exc:
+                raise NotPutBack(str(exc)) from exc
         shutil.rmtree(staging, ignore_errors=True)
     return applied
 

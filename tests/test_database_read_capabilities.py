@@ -35,6 +35,7 @@ def test_unsafe_sql_never_compiles(sql):
 @pytest.mark.parametrize("sql", [
     "SELECT id, name FROM public.items WHERE id = %s",
     "WITH x AS (SELECT id FROM public.items) SELECT count(*) FROM x",
+    "WITH Latest AS (SELECT id FROM Public.Items) SELECT count(*) FROM latest",  # one name to PostgreSQL
     "SELECT count(*), min(id), max(id) FROM public.items",
 ])
 def test_supported_reads_have_an_outer_bound(sql):
