@@ -1,8 +1,9 @@
-"""The mailbox Kazma lists and reads is the owner's own, as it is.
+"""The mailbox Kazma lists, reads and deletes from is the owner's, as it is.
 
 A mail server that failed, told as "no messages", is an important mail missed,
 and a number that names one mail in the Inbox and another in Sent opens the
-wrong one. The tools run whole, inside the registry, against a mailbox on this
+wrong one, or erases it. "Moved to Trash" must be true: a mail erased for good
+cannot be brought back. The tools run whole, inside the registry, against a mailbox on this
 machine (``_imap_server``).
 """
 
@@ -19,6 +20,9 @@ import pytest
 from kazma_skills.native.email_manager import tools
 from tests._imap_server import ImapServer
 from tests._local_certificate import local_certificate
+
+
+DRAFT = {"to": "omar@example.com", "subject": "Later", "body": "Not yet", "action": "draft"}
 
 
 def _mail(subject: str, sender: str, body: str = "Hello") -> bytes:
@@ -46,11 +50,12 @@ def box(tmp_path, monkeypatch):
 
 async def _call(tool: Any, **arguments: Any) -> dict[str, Any]:
     """The tool as a chat turn runs it: what the model reads, and whether it failed."""
-    from kazma_core.agent.tool_registry import LocalToolRegistry
+    from kazma_core.agent.tool_registry import LocalToolRegistry, _graph_hitl_gate_ctx, call_authority
 
-    registry = LocalToolRegistry(include_builtins=False)
-    registry.register(description="Read mail", category="email")(tool)
-    return await registry.execute(tool.__name__, {"provider": "imap", **arguments})
+    registry, arguments = LocalToolRegistry(include_builtins=False), {"provider": "imap", **arguments}
+    registry.register(description="Use the mailbox", category="email")(tool)
+    with call_authority(_graph_hitl_gate_ctx, tool.__name__, arguments, "call-1"):  # a person approved it
+        return await registry.execute(tool.__name__, arguments)
 
 
 async def _listed(**arguments: Any) -> dict[str, str]:
@@ -110,12 +115,102 @@ async def test_no_word_of_a_reading_call_becomes_a_command(box, tool, field) -> 
     assert box.asked and [said for said in box.asked if not said.startswith(reading)] == []
 
 
-@pytest.mark.parametrize("read", [{}, {"message_id": "5"}], ids=["list", "read"])
-async def test_a_slow_mail_server_does_not_stop_kazma(box, read) -> None:
+@pytest.mark.parametrize(("tool", "given"), [
+    ("email_list", {}), ("email_get", {"message_id": "5"}), ("email_delete", {"message_id": "5", "permanent": True}),
+    ("email_categorize", {"message_id": "5", "star": True}), ("email_send", DRAFT)])
+async def test_a_slow_mail_server_does_not_stop_kazma(box, tool, given) -> None:
     """The server only goes on when the event loop, free meanwhile, tells it to."""
     box.go_on.clear()
-    calling = asyncio.create_task(_call(tools.email_get if read else tools.email_list, **read))
+    calling = asyncio.create_task(_call(getattr(tools, tool), **given))
     await asyncio.to_thread(box.reached.wait, 5)
     box.go_on.set()
     assert not (await calling)["is_error"]
     assert box.told_to_go_on, "the event loop stood still while the mail server was slow"
+
+
+# -- Deleting -----------------------------------------------------------------
+
+
+def _subjects(box: ImapServer, folder: str) -> list[str]:
+    return [raw.split(b"Subject: ")[1].split(b"\r\n")[0].decode() for raw, _ in box.folders[folder].values()]
+
+
+def _nothing_happened(result: dict[str, Any]) -> None:
+    """Said as an error, and as one that changed nothing: the agent may correct it."""
+    assert result["is_error"] and result.get("refused") and result["content"].startswith("Error:"), result
+
+
+@pytest.mark.parametrize("able", ["UIDPLUS MOVE", "UIDPLUS", ""])
+@pytest.mark.parametrize("trash", ["Deleted Items", "&BicGRAZFBjEGLAZIBkEGJw-"], ids=["by name", "by its use"])
+async def test_a_deleted_mail_can_be_found_in_trash(box, able, trash) -> None:
+    """Elsewhere than Gmail the mail was erased for good, and called "Moved to Trash"."""
+    box.able, box.folders[trash] = able, {}
+    box.uses = {trash: "\\Trash"} if trash.startswith("&") else {}
+    said = await _call(tools.email_delete, message_id="4")
+    assert not said["is_error"] and "Moved to Trash" in said["content"]
+    assert _subjects(box, trash) == ["Invoice 7"] and list(box.folders["INBOX"]) == [5]
+
+
+async def test_without_a_trash_the_mail_is_not_erased(box) -> None:
+    _nothing_happened(await _call(tools.email_delete, message_id="4"))
+    assert list(box.folders["INBOX"]) == [4, 5] and "\\Deleted" not in box.folders["INBOX"][4][1]
+
+
+async def test_only_the_mail_named_is_erased(box) -> None:
+    """Another program had marked a mail as deleted: erasing one erased both."""
+    box.folders["INBOX"][5][1].add("\\Deleted")
+    box.able = ""  # an older server, which can only erase them all together
+    _nothing_happened(await _call(tools.email_delete, message_id="4", permanent=True))
+    assert list(box.folders["INBOX"]) == [4, 5] and "\\Deleted" not in box.folders["INBOX"][4][1]
+    box.able = "UIDPLUS"
+    assert "Permanently deleted" in (await _call(tools.email_delete, message_id="4", permanent=True))["content"]
+    assert list(box.folders["INBOX"]) == [5]
+
+
+async def test_a_mail_listed_in_sent_is_the_one_changed(box) -> None:
+    """Inbox and Sent each have a mail 5: the Inbox's was starred, and erased."""
+    [mail_id] = await _listed(folder="Sent Items")
+    assert not (await _call(tools.email_categorize, message_id=mail_id, star=True, mark_read=False))["is_error"]
+    assert box.folders["Sent Items"][5][1] == {"\\Flagged"} and box.folders["INBOX"][5][1] == set()
+    await _call(tools.email_delete, message_id=mail_id, permanent=True)
+    assert not box.folders["Sent Items"] and list(box.folders["INBOX"]) == [4, 5]
+
+
+@pytest.mark.parametrize("permanent", [True, False])
+@pytest.mark.parametrize("no_mail", ["1:*", "4,5", "99", "Sent Items/1:*"])
+async def test_a_deletion_names_one_mail_or_none(box, no_mail, permanent) -> None:
+    box.folders["Trash"] = {}
+    _nothing_happened(await _call(tools.email_delete, message_id=no_mail, permanent=permanent))
+    assert [len(mails) for mails in box.folders.values()] == [2, 1, 0]
+
+
+@pytest.mark.parametrize(("command", "permanent"), [("LOGIN", False), ("SELECT", True), ("UID MOVE", False),
+                                                    ("UID COPY", False), ("UID STORE", True)])
+async def test_a_deletion_the_server_refused_is_not_called_done(box, command, permanent) -> None:
+    box.folders["Trash"], box.answers[command] = {}, "NO not allowed"
+    box.able = "UIDPLUS" if command == "UID COPY" else box.able
+    _nothing_happened(await _call(tools.email_delete, message_id="4", permanent=permanent))
+    assert list(box.folders["INBOX"]) == [4, 5]
+
+
+@pytest.mark.parametrize(("command", "permanent"), [("UID MOVE", False), ("UID EXPUNGE", True)])
+async def test_a_deletion_cut_off_may_have_happened(box, command, permanent) -> None:
+    box.folders["Trash"], box.answers[command] = {}, ""
+    said = await _call(tools.email_delete, message_id="4", permanent=permanent)
+    assert said["effect_uncertain"] and "may have been deleted" in said["content"]
+
+
+async def test_a_change_the_server_did_not_make_is_not_called_made(box) -> None:
+    part = await _call(tools.email_categorize, message_id="5", star=True, add_labels="Work")
+    assert part["effect_uncertain"] and box.folders["INBOX"][5][1] == {"\\Flagged"}, "labels are Gmail's own"
+    box.answers["UID STORE"] = "NO not allowed"
+    for change in ({"star": True}, {"add_labels": "Work"}, {"move_to_folder": "Archive"}):
+        _nothing_happened(await _call(tools.email_categorize, message_id="4", **change))
+
+
+async def test_a_draft_is_saved_or_said_not_to_be(box) -> None:
+    box.folders["Drafts"], box.answers["APPEND"] = {}, "NO over quota"
+    assert "Draft saved" not in (await _call(tools.email_send, **DRAFT))["content"]
+    box.answers.clear()
+    assert "Draft saved" in (await _call(tools.email_send, **DRAFT))["content"]
+    assert _subjects(box, "Drafts") == ["Later"] and box.folders["Drafts"][1][1] == {"\\Draft"}

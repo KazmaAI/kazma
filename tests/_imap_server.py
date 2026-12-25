@@ -3,6 +3,8 @@
 ``folders`` is ``{name: {uid: [raw mail, flags]}}``: a UID means a mail only
 within its folder, as on a real server. ``answers`` replaces the answer to a
 command, ``""`` being a connection it drops; ``asked`` keeps every command.
+``able`` is what it says it can do (an older server lacks ``MOVE`` or
+``UIDPLUS``), and ``uses`` a folder's special use, such as ``\\Trash``.
 """
 
 from __future__ import annotations
@@ -64,7 +66,7 @@ class _Talk(socketserver.StreamRequestHandler):
         return [u for u in sorted(self.here) for a, _, b in spans if int(a) <= u and (b == "*" or u <= int(b or a))]
 
     def capability(self) -> str:
-        return self.tell("CAPABILITY IMAP4rev1")
+        return self.tell("CAPABILITY IMAP4rev1 " + self.server.able)
 
     def login(self, person: bytes, password: bytes) -> str:
         return "OK in" if password == b"app-password" else "NO [AUTHENTICATIONFAILED] Invalid credentials"
@@ -90,6 +92,8 @@ class _Talk(socketserver.StreamRequestHandler):
                     self.here[u][0], policy=email.policy.default)[key.decode()]).lower()}
             elif key == b"UNSEEN":
                 found = {u for u in found if "\\Seen" not in self.here[u][1]}
+            elif key == b"DELETED":
+                found = {u for u in found if "\\Deleted" in self.here[u][1]}
             elif key == b"UID":
                 found &= set(self.uids(value))
         return self.tell("SEARCH " + " ".join(map(str, sorted(found))))
@@ -103,6 +107,48 @@ class _Talk(socketserver.StreamRequestHandler):
                 uid, len(text), text, " ".join(sorted(flags)).encode()))
         return "OK done"
 
+    def list(self, *_: bytes) -> str:
+        for name in self.server.folders:
+            self.tell(f'LIST (\\HasNoChildren {self.server.uses.get(name, "")}) "/" "{name}"')
+        return "OK done"
+
+    def uid_store(self, given: bytes, how: bytes, flags: bytes) -> str:
+        if how[1:] != b"FLAGS":
+            return "NO labels are Gmail's own"
+        for uid in self.uids(given):
+            change, now = set(flags.decode().strip("()").split()), self.here[uid][1]
+            self.here[uid][1] = now | change if how[:1] == b"+" else now - change
+        return "OK done"
+
+    def expunge(self, given: bytes = b"1:*") -> str:
+        for uid in self.uids(given):
+            if "\\Deleted" in self.here[uid][1]:
+                del self.here[uid]
+        return "OK done"
+
+    def uid_expunge(self, given: bytes) -> str:
+        return self.expunge(given) if "UIDPLUS" in self.server.able else "BAD unknown command"
+
+    def uid_copy(self, given: bytes, folder: bytes) -> str:
+        for uid in self.uids(given):
+            self.append(folder, b"", self.here[uid][0])
+        return "OK done"
+
+    def uid_move(self, given: bytes, folder: bytes) -> str:
+        if "MOVE" not in self.server.able:
+            return "BAD unknown command"
+        self.uid_copy(given, folder)
+        for uid in self.uids(given):
+            del self.here[uid]
+        return "OK done"
+
+    def append(self, folder: bytes, flags: bytes, raw: bytes) -> str:
+        there = self.server.folders.get(folder.decode())
+        if there is None:
+            return "NO [TRYCREATE] no such folder"
+        there[max(there, default=0) + 1] = [raw, set(flags.decode().strip("()").split())]
+        return "OK done"
+
 
 class ImapServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
@@ -110,6 +156,7 @@ class ImapServer(socketserver.ThreadingTCPServer):
     def __init__(self, tls: ssl.SSLContext, folders: dict[str, dict[int, list[Any]]]) -> None:
         super().__init__(("127.0.0.1", 0), _Talk)
         self.tls, self.folders = tls, folders
+        self.able, self.uses = "UIDPLUS MOVE", dict[str, str]()
         self.answers: dict[str, str] = {}
         self.asked: list[str] = []
         self.reached, self.go_on = threading.Event(), threading.Event()

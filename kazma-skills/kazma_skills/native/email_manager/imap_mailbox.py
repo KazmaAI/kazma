@@ -1,4 +1,5 @@
-"""The IMAP mailbox as the tools read it: which mails there are, and one mail.
+"""The IMAP mailbox as the tools use it: which mails there are, one mail, and
+what is changed, moved to Trash or erased.
 
 A UID means a mail only within its folder, so a mail outside the Inbox is
 named ``folder/uid``. With the bare number, number 5 of Sent opened number 5
@@ -10,15 +11,22 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import imaplib
+import re
 from collections.abc import Callable, Iterator
+from typing import Any
 
-from kazma_skills.native.email_manager.models import EmailMessage, ListQuery
+from kazma_skills.native.email_manager.models import (
+    CategorizeRequest,
+    EmailMessage,
+    ListQuery,
+    ProviderRefused,
+)
 
 SignIn = Callable[[], imaplib.IMAP4_SSL]
 Parse = Callable[[bytes, str, str], EmailMessage]  # the raw mail, its id, its folder
 
 
-class MailboxRefused(RuntimeError):
+class MailboxRefused(ProviderRefused):
     """The mail server refused a mailbox step after the login (a folder it
     would not select). The message is Kazma's sentence naming the step, so
     the page that adds an account may show it (``email_api._login_refusal``)."""
@@ -34,11 +42,14 @@ def signed_in(sign_in: SignIn) -> Iterator[imaplib.IMAP4_SSL]:
             box.logout()
 
 
+def quoted(name: str) -> str:
+    if not name.isprintable():  # a line break would begin a command of its own
+        raise MailboxRefused("That is not the name of a folder or a label")
+    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def select(box: imaplib.IMAP4_SSL, folder: str, *, readonly: bool = True) -> None:
-    if not folder.isprintable():  # a line break would begin a command of its own
-        raise MailboxRefused("That is not a folder's name")
-    quoted = folder.replace("\\", "\\\\").replace('"', '\\"')
-    if box.select(f'"{quoted}"', readonly=readonly)[0] != "OK":
+    if box.select(quoted(folder), readonly=readonly)[0] != "OK":
         raise MailboxRefused(f"Cannot select folder {folder}")
 
 
@@ -113,3 +124,89 @@ def _read(sign_in: SignIn, mail_id: str, parse: Parse) -> EmailMessage:
         if (raw := _fetch(box, uid, "(RFC822)")[0]) is None:
             raise KeyError(f"Message not found: {mail_id}")
         return parse(raw, mail_id, folder)
+
+
+def _trash(box: imaplib.IMAP4_SSL, but: str) -> str:
+    """The folder the server uses as Trash (RFC 6154), else one named so, as
+    the server writes it. *but* is the mail's own folder: already in Trash, it
+    is not moved there again."""
+    folders = [re.match(r'\((.*?)\) (?:"[^"]*"|NIL) "?(.*?)"?$', row.decode("ascii", "replace"))
+               for row in box.list()[1] or () if isinstance(row, bytes)]
+    named = {found[2]: found[1].lower().split() for found in folders if found and found[2] != but}
+    by_use = [name for name, uses in named.items() if "\\trash" in uses]
+    by_name = [name for name in named
+               if re.split(r"[./]", name.lower())[-1] in ("trash", "deleted items", "deleted messages")]
+    if not by_use + by_name:
+        raise MailboxRefused("This mailbox has no other folder for deleted mail: the mail can only be deleted for good")
+    return f'"{(by_use + by_name)[0]}"'
+
+
+def _took(answer: tuple[str, Any], step: str) -> None:
+    if answer[0] != "OK":  # imaplib raises for a BAD, never for a NO
+        raise MailboxRefused(f"The mail server would not {step}")
+
+
+def _delete(sign_in: SignIn, mail_id: str, permanent: bool) -> None:
+    """This mail and no other. Erasing (``EXPUNGE``) takes every mail marked
+    as deleted, whoever marked it, unless the server can be told which one.
+    What fails before the first change is a refusal; after it, nobody knows."""
+    begun = False
+    try:
+        with signed_in(sign_in) as box:
+            folder, uid = open_mail(box, mail_id, readonly=False)
+            able = b" ".join(said for said in box.capability()[1] if said).upper().split()
+            trash = "" if permanent else _trash(box, folder)
+            alone = b"UIDPLUS" in able
+            moves = bool(trash) and b"MOVE" in able
+            if not moves and not alone and search(box, "DELETED") - {int(uid)}:
+                raise MailboxRefused("Other mails in this folder are marked as deleted, and this mail server can "
+                                     "only erase them all together")
+            begun = True
+            if moves:
+                return _took(box.uid("MOVE", uid, trash), "move the mail to Trash")
+            if trash:
+                _took(box.uid("COPY", uid, trash), "copy the mail to Trash")
+            _took(box.uid("STORE", uid, "+FLAGS", "(\\Deleted)"), "delete the mail")
+            if (box.uid("EXPUNGE", uid) if alone else box.expunge())[0] != "OK":
+                raise RuntimeError("the mail is marked as deleted, and the server did not erase it")
+    except (imaplib.IMAP4.error, OSError) as exc:
+        if begun:
+            raise
+        raise MailboxRefused(f"The mailbox could not be opened: {exc}") from exc
+
+
+async def delete_mail(sign_in: SignIn, mail_id: str, *, permanent: bool) -> None:
+    await asyncio.to_thread(_delete, sign_in, mail_id, permanent)
+
+
+def _change(sign_in: SignIn, req: CategorizeRequest) -> None:
+    if req.move_to_folder:
+        raise MailboxRefused("Kazma cannot move a mail to another folder over IMAP; nothing was changed")
+    changes = [(sign, "FLAGS", flag) for sign, flag, wanted in (
+        ("+", "\\Seen", req.mark_read is True), ("-", "\\Seen", req.mark_read is False),
+        ("+", "\\Flagged", req.star is True), ("-", "\\Flagged", req.star is False)) if wanted]
+    changes += [(sign, "X-GM-LABELS", quoted(label))  # labels are Gmail's own
+                for sign, labels in (("+", req.add_labels), ("-", req.remove_labels)) for label in labels or []]
+    with signed_in(sign_in) as box:
+        _, uid = open_mail(box, req.message_id, readonly=False)
+        for made, (sign, what, value) in enumerate(changes):
+            if box.uid("STORE", uid, sign + what, f"({value})")[0] != "OK":
+                raise (RuntimeError if made else MailboxRefused)("The mail server would not make every change")
+
+
+async def change_mail(sign_in: SignIn, req: CategorizeRequest) -> None:
+    await asyncio.to_thread(_change, sign_in, req)
+
+
+def _keep_draft(sign_in: SignIn, mail: bytes) -> str:
+    with signed_in(sign_in) as box:
+        for folder in ("[Gmail]/Drafts", "Drafts", "INBOX"):
+            with contextlib.suppress(imaplib.IMAP4.error):
+                if box.append(quoted(folder), "\\Draft", None, mail)[0] == "OK":
+                    return folder
+    return ""
+
+
+async def keep_draft(sign_in: SignIn, mail: bytes) -> str:
+    """The folder that took the draft, or nothing when none did."""
+    return await asyncio.to_thread(_keep_draft, sign_in, mail)
