@@ -130,7 +130,7 @@ async def update_event(
 
     fields: only the fields to change (summary, start, end, location, description)
     """
-    if not event_id or not event_id.strip():
+    if not event_id or not event_id.strip().strip("."):  # ".." is no event: it is the calendar itself
         raise RefusedBeforeEffect("Error: event_id is required.")
     from kazma_skills.native.calendar.router import (
         CalendarNotConnectedError,
@@ -152,7 +152,7 @@ async def update_event(
 
 async def delete_event(event_id: str, provider: str = "auto", account: str = "") -> str:
     """Delete a calendar event by id."""
-    if not event_id or not event_id.strip():
+    if not event_id or not event_id.strip().strip("."):  # ".." is no event: it is the calendar itself
         raise RefusedBeforeEffect("Error: event_id is required.")
     from kazma_skills.native.calendar.router import (
         CalendarNotConnectedError,
