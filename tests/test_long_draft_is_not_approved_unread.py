@@ -29,7 +29,7 @@ WRITE = {"name": "file_write", "arguments": {"path": "a.txt", "content": "x"}}
 CARDS = {
     "a post that fits": ([[2900]], True),
     "a post too long": ([[5000]], False),
-    "ten drafts that fit": ([[200] * 10], True),
+    "ten drafts that fit": ([[900] + [200] * 9], True),
     "ten drafts too long": ([[500] * 10], False),
     "two posts that fit": ([[350], [350]], True),
     "a post too long among others": ([[900], []], False),
