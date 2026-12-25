@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 import uuid
 
 import pytest
@@ -56,6 +57,16 @@ def postgres_reader():
         admin.close()
 
 
+def _still_connected(setup, role) -> int:
+    """How many connections *role* has, once the server had time to end a closed one."""
+    deadline = time.monotonic() + 10
+    while True:
+        count = setup.execute("SELECT count(*) FROM pg_stat_activity WHERE usename=%s", (role,)).fetchone()[0]
+        if not count or time.monotonic() > deadline:
+            return count
+        time.sleep(0.05)
+
+
 @pytest.mark.asyncio
 async def test_real_constrained_role_reads_and_rejects_privileged_functions(postgres_reader, monkeypatch):
     setup, role, entry = postgres_reader
@@ -104,7 +115,7 @@ async def test_real_views_rls_and_custom_types_are_refused(postgres_reader):
         setup.execute("ALTER TABLE audit_data.items ENABLE ROW LEVEL SECURITY")
         answer = await tools.execute_db_query("connection:proof", "SELECT * FROM audit_data.items")
         assert answer.startswith("Error:"), answer
-    assert setup.execute("SELECT count(*) FROM pg_stat_activity WHERE usename=%s", (role,)).fetchone() == (0,)
+    assert _still_connected(setup, role) == 0
 
 
 @pytest.mark.asyncio
@@ -115,7 +126,7 @@ async def test_real_reader_times_out_and_closes_connection(postgres_reader):
             "SELECT count(*) FROM audit_data.items a CROSS JOIN audit_data.items b "
             "CROSS JOIN audit_data.items c")
         assert answer.startswith("Error:"), answer
-    assert setup.execute("SELECT count(*) FROM pg_stat_activity WHERE usename=%s", (role,)).fetchone() == (0,)
+    assert _still_connected(setup, role) == 0
 
 
 @pytest.mark.asyncio

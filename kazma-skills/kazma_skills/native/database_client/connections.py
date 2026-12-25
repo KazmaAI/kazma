@@ -41,7 +41,15 @@ def resolve_connection(target: str) -> ReadConnection:
     tables = entry.get("tables")
     if not isinstance(dsn, str) or not isinstance(role, str) or not role:
         raise ValueError("Database connection needs a DSN and a dedicated read role")
-    url = urlsplit(dsn)
+    try:
+        url = urlsplit(dsn)
+    except ValueError:
+        url = None  # its words name a piece of the address
+    # A "/" in the password ends the address early: the driver would look up
+    # a piece of the password as the host.
+    if url is None or "@" in url.path:
+        raise ValueError("Database connection address cannot be read; percent-encode special "
+                         "characters in its password")
     dialect = {"postgres": "postgres", "postgresql": "postgres", "mysql": "mysql",
                "mongodb": "mongodb", "mongodb+srv": "mongodb"}.get(url.scheme)
     if not dialect or not url.hostname or not url.username or not url.path.strip("/"):
