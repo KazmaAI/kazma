@@ -16,6 +16,7 @@ from kazma_skills.native.email_manager.models import (
     CategorizeRequest,
     EmailMessage,
     ListQuery,
+    ProviderRefused,
     SendRequest,
     SendResult,
 )
@@ -180,23 +181,20 @@ class PopSmtpBackend:
         return await send_by_smtp(self, msg, req.to, plain=CheckedSMTP, secure=CheckedSMTP_SSL)
 
     async def delete(self, message_id: str, permanent: bool = False) -> None:
-        # POP only supports permanent delete (DELE + QUIT)
+        """A mailbox read by POP has no Trash. The server erases at the QUIT,
+        so what fails before it changed nothing, and what fails there may have."""
+        if not permanent:
+            raise ProviderRefused("POP has no Trash: the mail can only be deleted for good")
         try:
             n = int(str(message_id).strip())
         except ValueError as exc:
             raise KeyError(f"Invalid POP message id: {message_id}") from exc
-        M = self._pop()
         try:
+            M = self._pop()
             M.dele(n)
-        finally:
-            try:
-                M.quit()
-            except Exception:
-                pass
+        except Exception as exc:
+            raise ProviderRefused(f"The mail server did not take the deletion: {exc}") from exc
+        M.quit()
 
     async def categorize(self, req: CategorizeRequest) -> None:
-        # POP has no flags/labels. No-op with log so tools don't crash.
-        logger.info(
-            "[email.pop] categorize not supported on POP (message_id=%s)",
-            req.message_id,
-        )
+        raise ProviderRefused("POP has no read marks, stars, labels or folders")
