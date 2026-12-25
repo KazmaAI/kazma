@@ -3935,7 +3935,8 @@ class Dependencies:
     # -- the check ---------------------------------------------------------
 
     def _tick(self) -> None:
-        if self.mode == "off" or self.held:
+        # Windows shutting down stops the engine on purpose, its disk being written out.
+        if self.mode == "off" or self.held or windows_shutting_down():
             return
         now = time.monotonic()
         if now < self._next_check:
@@ -6334,6 +6335,25 @@ class Guard:
                      health=self.health_url, detail=detail)
         return ok
 
+    def _another_guard_runs(self) -> bool:
+        """Another guard supervises this install now: its heartbeat moves.
+
+        Two guards stop each other's Kazma without end: a second one took the
+        first one's healthy child for an orphan. A guard that was ended hard
+        leaves a fresh heartbeat too, and its pid may be another program's by
+        now, so only a beat that moves counts.
+        """
+        state = _read_state()
+        pid, beat = state.get("guard_pid"), state.get("heartbeat")
+        if not isinstance(pid, int) or pid == os.getpid() or not _guard_alive():
+            return False
+        end = time.monotonic() + 3 * HEARTBEAT_EVERY_S
+        while time.monotonic() < end and _pid_alive(pid):
+            if _read_state().get("heartbeat") != beat:
+                return True
+            time.sleep(1.0)
+        return False
+
     def run(self) -> int:
         self._install_signals()
         # Logged FIRST, and with nothing that can block: if the guard is
@@ -6348,6 +6368,11 @@ class Guard:
         # importing kazma_core -- measured at tens of seconds on a cold
         # cache. Doing it before spawning delays the server by exactly that
         # long for a log line. It is emitted after the child is up instead.
+
+        if self._another_guard_runs():
+            self.log("error", "guard.another_guard_runs", pid=_read_state().get("guard_pid"))
+            print("Another guard already supervises this Kazma; this one starts nothing.", file=sys.stderr)
+            return 2
 
         # Order matters: reap a known orphan from a previous guard FIRST,
         # then check whether anything else is serving. Reversed, a booting
@@ -6498,7 +6523,13 @@ class Guard:
                         self.notify_recovered()
                         first = False
                         self._internal_errors = 0
+                        ready_at = time.monotonic()
                         reason = self._supervise()
+                        if time.monotonic() - ready_at >= CRASH_LOOP_WINDOW_S:
+                            # It served: the next crash starts a new series. Counted for
+                            # the guard's whole life, the fifth crash in a month and
+                            # every one after it kept Kazma down five minutes.
+                            self.restarts = 0
                     elif self._stopped_for_reload:
                         reason = RELOAD_REASON
                     elif self._stopped_for_maintenance:
@@ -6548,6 +6579,9 @@ class Guard:
                             self.log("debug", "guard.operator_reload.notify_failed")
                     continue
 
+                if windows_shutting_down():  # not a crash to count or page: the gate above holds
+                    self.log("warn", "guard.ended_with_windows", reason=reason, stderr_tail=server_stderr_tail(self.proc))
+                    continue
                 self.restarts += 1
                 if self._crash_looping():
                     self.log("error", "guard.crash_loop", restarts=self.restarts,
