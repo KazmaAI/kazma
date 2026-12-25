@@ -87,7 +87,7 @@ def register_system_routes(self: Any) -> None:
         import os as _os
         import sqlite3
 
-        from kazma_core.config_store import get_config_store
+        from kazma_core.system.installer import memory_install_status
         from kazma_core.system.maintenance import get_memory_paths
 
         # Demo mode: report DEMO instead of DEGRADED so the UI hides the
@@ -96,11 +96,10 @@ def register_system_routes(self: Any) -> None:
 
         _demo_mode = env_flag("KAZMA_DEMO_MODE")
 
-        store = get_config_store()
         if _demo_mode:
             status = "DEMO"
         else:
-            status = store.get("system.memory.status") or "ACTIVE"
+            status = memory_install_status() or "ACTIVE"
 
         fts5_path, vector_path, _ = get_memory_paths()
 
@@ -280,13 +279,14 @@ def register_system_routes(self: Any) -> None:
     def _get_install_status() -> dict[str, Any]:
         """Last background install status (for Settings → Packages UI)."""
         from kazma_core.config_store import get_config_store
+        from kazma_core.system.installer import memory_install_status
 
         store = get_config_store()
         return {
             "target": store.get("system.install.last_target", ""),
             "status": store.get("system.install.last_status", ""),
             "error": store.get("system.install.last_error", ""),
-            "memory_status": store.get("system.memory.status", ""),
+            "memory_status": memory_install_status(),
         }
     @self.app.get("/api/system/memory/backups")
     def _list_memory_backups():

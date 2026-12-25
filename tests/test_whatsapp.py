@@ -406,8 +406,10 @@ def test_a_stranger_is_told_once_that_the_number_is_private() -> None:
 
 
 def test_no_message_is_unaccounted_for() -> None:
+    meta = FakeMeta()
+
     async def run() -> None:
-        async with _Rig(FakeMeta()) as rig:
+        async with _Rig(meta) as rig:
             await rig.post(_payload(
                 _text("w1", "hi"),
                 _text("w2", "x", sender=STRANGER),
@@ -421,6 +423,10 @@ def test_no_message_is_unaccounted_for() -> None:
             assert snap["passed_on"] == 1
             assert snap["dropped"] == {"user_not_allowed": 1, "unsupported_type": 1, "not_this_number": 1}
             assert snap["events"]["status"] == 3
+            # The stranger is told in the background: sent after the adapter had closed
+            # its connection, the note opened a real one to Meta (CI, 2026-12-25).
+            await _until(lambda: any(sent["to"] == STRANGER for sent in meta.sent))
+            assert [sent["to"] for sent in meta.sent if sent["to"] == STRANGER] == [STRANGER]
 
     asyncio.run(run())
 

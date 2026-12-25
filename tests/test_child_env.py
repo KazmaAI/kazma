@@ -229,6 +229,9 @@ _SPAWN_DIRS = (
     # The approval card's git disclosure reads a repository's configuration
     # (2026-11-11): git in the user's workspace, like the tools above.
     "kazma-core/kazma_core/safety/git_repo_programs.py",
+    # Settings -> Packages and the alert cards' Install button ran uv and pip,
+    # and so every package's build script, with the vault key (2026-12-25).
+    "kazma-core/kazma_core/system",
 )
 _SPAWNERS = {
     "subprocess.run", "subprocess.Popen", "subprocess.check_output",
