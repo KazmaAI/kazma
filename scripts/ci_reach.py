@@ -178,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="kazma-reach-") as folder:
         chosen, results = Path(folder) / "tests.txt", Path(folder) / "results"
         chosen.write_text("\n".join(tests) + "\n", encoding="utf-8")
-        code = subprocess.call([sys.executable, str(REPO / "scripts" / "fast_test.py"), "--files-from", str(chosen),
+        code = subprocess.call([sys.executable, "-P", str(REPO / "scripts" / "fast_test.py"), "--files-from", str(chosen),
                                 "--results-dir", str(results), *options], cwd=str(REPO))
         silent = not_run(tests, [fast_test_results.read_results(f) for f in results.glob("*.jsonl")])
     for test in silent:
