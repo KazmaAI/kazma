@@ -26,6 +26,8 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 WRITES: dict[tuple[str, str, str], str] = {
     ("red-main.yml", "report", "issues"):
         "maintains the one CI failure issue for main without checking out triggering code",
+    ("daily-tests.yml", "report", "issues"):
+        "keeps the one issue that says the daily tests fail; it checks out no code",
     ("release.yml", "release", "contents"):
         "creates the version tag and the release, and uploads its files",
     ("release.yml", "release", "id-token"):

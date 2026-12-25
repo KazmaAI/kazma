@@ -155,7 +155,7 @@ class TestV2ArchitecturePresent:
         # (stale _liveTurnId painted into the previous turn's bubble; the
         # stale _docs.live dedupe key ate the identical Retry re-send).
         assert re.search(
-            r"if \(!_instantSlash\) \{[\s\S]*?\} else \{\s*_resetTurnState\(\);\s*\}",
+            r"if \(!_instantSlash\) \{[\s\S]*?\} else \{\s*_resetTurnState\(true\);\s*\}",
             src,
         ), "instant-slash else-branch must call _resetTurnState()"
         # beginTurn's non-resume path resets through the same helper (one

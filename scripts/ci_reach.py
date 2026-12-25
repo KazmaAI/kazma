@@ -65,6 +65,23 @@ GROUPS: dict[str, Group] = {
                      beside=("windows-selector-loop", "runtime-compatibility")),
 }
 
+
+def _but_for(names: str) -> tuple[re.Pattern[str], ...]:
+    """Not where a variable of Kazma's other than these decides: the job sets these."""
+    return re.compile(rf"\bKAZMA_(?!(?:{names})\b)[A-Z]"), WINDOWS
+
+
+#: What the pull requests' jobs do not install or start, once a day (daily-tests.yml).
+DAILY: dict[str, Group] = {
+    "chromadb": Group("daily", re.compile("chromadb"), re.compile(r"importorskip\('chromadb'"), frozenset({"real_model"})),
+    "neo4j": Group("daily", re.compile("neo4j|NEO4J"), re.compile(r"importorskip\('neo4j'|\bKAZMA_TEST_NEO4J_URL\b"),
+                   unless=_but_for("TEST_NEO4J_URL|TEST_NEO4J_THROWAWAY")),
+    "pywebpush": Group("daily", re.compile("pywebpush"), re.compile(r"importorskip\('pywebpush'")),
+    "postgres-upgrade": Group("daily", re.compile("KAZMA_TEST_PG_"), re.compile(r"\bKAZMA_TEST_PG_(?:COMPOSE_UPGRADE|UPGRADE_BIN)\b"),
+                              unless=_but_for("TEST_PG_COMPOSE_UPGRADE|TEST_PG_UPGRADE_BIN")),
+}
+EVERY = {**GROUPS, **DAILY}
+
 _SKIPS = ("pytest.skip", "pytest.importorskip")
 _FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -154,7 +171,7 @@ def cases_in(source: str, name: str) -> Iterator[Case]:
 
 def of_group(group: str, source: str, name: str) -> list[str]:
     """The ids of the tests of *group* in one file."""
-    what = GROUPS[group]
+    what = EVERY[group]
     if "skip" not in source or not what.word.search(source):
         return []
     return [case.id for case in cases_in(source, name)
@@ -167,7 +184,7 @@ def tests_of(group: str) -> list[str]:
     import fast_test
     import prepush
 
-    named = set().union(*map(prepush.named_whole, (GROUPS[group].job, *GROUPS[group].beside)))
+    named = set().union(*map(prepush.named_whole, (EVERY[group].job, *EVERY[group].beside)))
     files = {fast_test.name_of(f): f for f in fast_test.discover_test_files()}
     return [test for name in sorted(files.keys() - named)
             for test in of_group(group, files[name].read_text(encoding="utf-8", errors="replace"), name)]
