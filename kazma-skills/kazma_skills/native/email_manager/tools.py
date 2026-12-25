@@ -19,7 +19,9 @@ from kazma_skills.native.email_manager.router import (
     mode_banner,
     resolve_provider,
 )
+from kazma_skills.native.email_manager.outgoing import outcome_of
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+from kazma_core.errors import described_error, validation_error
 
 # account= names a mail account: its name ("work"), its address, or a main
 # account's word ("gmail"); email_accounts lists them (email_manager.accounts).
@@ -220,9 +222,10 @@ async def email_send(
         if action_n not in ("send", "reply", "forward", "draft"):
             raise RefusedBeforeEffect("Error: action must be send|reply|forward|draft")
         to_list = _parse_addr_list(to)
-        if action_n in ("send", "forward") and not to_list and action_n != "draft":
-            if action_n == "send" and not to_list:
-                raise RefusedBeforeEffect("Error: `to` is required for send.")
+        if action_n in ("send", "forward") and not to_list:
+            raise RefusedBeforeEffect(f"Error: `to` is required for {action_n}.")
+        if action_n == "forward" and not str(message_id or "").strip():
+            raise RefusedBeforeEffect("Error: `message_id` is required: it names the mail to forward.")
         backend = await asyncio.to_thread(get_backend, provider, account or None)
         banner = mode_banner(backend)
         result = await backend.send(
@@ -237,7 +240,7 @@ async def email_send(
             )
         )
         if not result.ok:
-            return f"{banner}\nError: {result.detail}"
+            raise RefusedBeforeEffect(f"Error: {result.detail}")
         kind = "Draft saved" if result.draft else "Sent"
         return (
             f"{banner}\n{kind} successfully.\n"
@@ -250,8 +253,13 @@ async def email_send(
         # Raised while choosing the account, before anything was read or sent.
         raise RefusedBeforeEffect(f"Error: {exc.hint}") from exc
     except Exception as exc:
-        logger.exception("email_send failed")
-        return f"Error sending email: {exc}"
+        if outcome_of(exc)[0] == "not_sent":
+            logger.warning("[email] a mail was not sent: %s", type(exc).__name__)
+            raise RefusedBeforeEffect(f"Error: the email was not sent: {validation_error(exc)}") from exc
+        # Marked an error of unknown end, which the effect journal never
+        # repeats: as "Error sending email" it was recorded as a success.
+        return described_error("Error: the email may have been sent: no clear answer came back. Look in the "
+                               "mailbox (Sent or Drafts) before sending it again", exc)
 
 
 async def email_delete(
@@ -384,6 +392,4 @@ async def email_analyze(
         # Raised while choosing the account, before anything was read or sent.
         raise RefusedBeforeEffect(f"Error: {exc.hint}") from exc
     except Exception as exc:
-        from kazma_core.errors import described_error
-
         return "Error: " + described_error("Could not analyze the email", exc)

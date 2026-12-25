@@ -296,6 +296,9 @@ GET /api/email/accounts
 ## Safety
 
 - Mutating tools require **HITL** approval (same gates as file/shell).  
+- A mail the provider refused is reported as not sent. When no clear answer came
+  back it may have arrived: Kazma says so, never sends it again by itself, and
+  asks you to look in Sent first.  
 - Never paste app passwords into chat; use env or vault.  
 - Sandbox never sends real mail.  
 - Graph OAuth is the recommended M365 path; IMAP/POP basic auth only works when the tenant still allows it.  

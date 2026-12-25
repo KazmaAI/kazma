@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from email.utils import parseaddr
 from typing import Any
 from urllib.parse import quote
 
@@ -51,6 +52,12 @@ _WELL_KNOWN_FOLDERS = {
     "spam": "junkemail",
     "archive": "archive",
 }
+
+
+def _recipient(person: str) -> dict[str, Any]:
+    """``Name <address>`` or an address, as Graph takes one: the name apart."""
+    name, address = parseaddr(person)
+    return {"emailAddress": {"address": address or person, **({"name": name} if name else {})}}
 
 
 class MicrosoftGraphBackend:
@@ -280,21 +287,20 @@ class MicrosoftGraphBackend:
         return self._map_message(data)
 
     async def send(self, req: SendRequest) -> SendResult:
-        to_list = req.to if isinstance(req.to, list) else [str(req.to)]
-        to_recipients = [{"emailAddress": {"address": a}} for a in to_list]
-        cc_recipients = [
-            {"emailAddress": {"address": a}}
-            for a in (req.cc if isinstance(req.cc, list) else ([req.cc] if req.cc else []))
-        ]
+        to_recipients = [_recipient(a) for a in req.to]
+        cc_recipients = [_recipient(a) for a in req.cc]
         content_type = "HTML" if req.body_format == "html" else "Text"
         subject = req.subject
         body = req.body
 
         if req.action == "reply" and req.message_id:
+            # Untold, Graph answers the original's sender, whoever the
+            # approval card named (2026-12).
+            named = {k: v for k, v in (("toRecipients", to_recipients), ("ccRecipients", cc_recipients)) if v}
             await self._request(
                 "POST",
                 f"/me/messages/{quote(req.message_id, safe='')}/reply",
-                json_body={"comment": body},
+                json_body={"comment": body, **({"message": named} if named else {})},
             )
             return SendResult(ok=True, message_id=req.message_id, detail="Reply sent via Graph")
 
@@ -305,6 +311,7 @@ class MicrosoftGraphBackend:
                 json_body={
                     "comment": body,
                     "toRecipients": to_recipients,
+                    **({"message": {"ccRecipients": cc_recipients}} if cc_recipients else {}),
                 },
             )
             return SendResult(ok=True, message_id=req.message_id, detail="Forwarded via Graph")
@@ -330,7 +337,7 @@ class MicrosoftGraphBackend:
             "/me/sendMail",
             json_body={"message": message, "saveToSentItems": True},
         )
-        return SendResult(ok=True, detail=f"Sent via Graph to {', '.join(to_list)}")
+        return SendResult(ok=True, detail=f"Sent via Graph to {', '.join(req.to)}")
 
     async def delete(self, message_id: str, permanent: bool = False) -> None:
         if permanent:
