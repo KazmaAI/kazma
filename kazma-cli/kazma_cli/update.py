@@ -2983,7 +2983,10 @@ def do_release_update(release: ReleaseInfo, root: Path, command: str) -> bool:
     pull (:func:`_reinstall_via_subprocess`). An install that is refused or
     fails puts the tree back and its packages with it. Returns ``True`` on
     success; the newest backup is kept to roll back by hand."""
+    import httpx
+
     from kazma_cli import release_tree
+    from kazma_core.errors import described_error
 
     if release.source_problem or not release.source_url:
         console.print(f"[red]Not updating to v{release.version}: "
@@ -2991,13 +2994,19 @@ def do_release_update(release: ReleaseInfo, root: Path, command: str) -> bool:
         console.print(f"Release: {release.page}")
         return False
     with tempfile.TemporaryDirectory(prefix="kazma-update-") as tmp:
-        archive = _download_source(release, Path(tmp))
+        try:
+            archive = _download_source(release, Path(tmp))
+        except (httpx.HTTPError, OSError) as exc:  # the download broke off, or GitHub refused it
+            said = described_error(operator_message("packages.update.download_failed"), exc, level=logging.WARNING)
+            console.print(f"{said}\n  {command}\nRelease: {release.page}", soft_wrap=True, markup=False)
+            return False
         if archive is None:
             return False
         try:
             applied = release_tree.apply_archive(root, archive, release.version)
         except release_tree.ArchiveRefused as exc:
             console.print(f"[red]Not updating to v{release.version}: its source archive is refused ({exc}).[/red]")
+            console.print(f"Release: {release.page}")
             return False
         except OSError as exc:
             console.print(f"[red]Could not lay down v{release.version}'s files ({exc}); "
