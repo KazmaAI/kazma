@@ -40,6 +40,17 @@ def _keep_refreshed_tokens(
     keep_refreshed_microsoft_grant(used_refresh, access, new_refresh, scope)
 
 
+def _when(moment: dict[str, Any], all_day: bool) -> str:
+    """Graph's time as the other calendars say it. Its zone stands beside the
+    time (UTC, unless asked otherwise): dropped, 12:00 was read as the
+    person's own noon. A whole day is midnight UTC whatever the zone: a date."""
+    text = str(moment.get("dateTime") or "")
+    day, _, clock = text.partition("T")
+    if all_day and clock.startswith("00:00"):
+        return day
+    return f"{text.split('.')[0]}Z" if clock and moment.get("timeZone") == "UTC" else text
+
+
 class OutlookCalendarBackend:
     """Microsoft Outlook calendar via MS Graph."""
 
@@ -222,8 +233,7 @@ class OutlookCalendarBackend:
 
     @staticmethod
     def _norm(e: dict[str, Any]) -> dict[str, Any]:
-        start = ((e.get("start") or {}).get("dateTime")) or ""
-        end = ((e.get("end") or {}).get("dateTime")) or ""
+        start, end = (_when(e.get(side) or {}, bool(e.get("isAllDay"))) for side in ("start", "end"))
         loc = ((e.get("location") or {}).get("displayName")) or ""
         desc = ((e.get("body") or {}).get("content")) or ""
         return {

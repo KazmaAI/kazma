@@ -79,7 +79,7 @@ class SandboxBackend:
                         elif k == "end":
                             e["_end"] = _parse_iso(v)
                 return {k: v for k, v in e.items() if not k.startswith("_")}
-        return {"error": f"Event {event_id} not found"}
+        raise LookupError(f"no event has the id {event_id}")
 
     async def delete_event(self, event_id: str) -> bool:
         before = len(self._events)
