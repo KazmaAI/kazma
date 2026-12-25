@@ -21,6 +21,10 @@
 
     const POLL_MS = 3000;
 
+    function accountOf(link) {
+        return link.platform + ':' + link.user_id;
+    }
+
     function chatLinksPanel() {
         return {
             links: [],
@@ -40,6 +44,8 @@
             justLinked: '',
             _tick: null,
             _poll: null,
+            _asked: 0,
+            _shown: 0,
 
             async init() {
                 const self = this;
@@ -50,24 +56,30 @@
             },
 
             async load() {
-                const before = this.links.length;
+                const asked = this._asked += 1;
+                let body = null;
                 try {
                     const resp = await fetch('/api/account/chat-links', { credentials: 'same-origin' });
-                    const body = await resp.json().catch(function () { return null; });
-                    if (!resp.ok || !body || !body.ok) throw new Error('not ok');
-                    this.links = Array.isArray(body.links) ? body.links : [];
-                    this.platforms = Array.isArray(body.platforms) ? body.platforms : [];
-                    this.allowed = body.allowed !== false;
-                    if (!this.allowed) this.clearCode();
-                    this.failed = false;
-                    this.linksLoaded = true;
+                    if (resp.ok) body = await resp.json();
                 } catch (e) {
-                    this.failed = true;
-                    return;
+                    body = null;
                 }
-                if (this.code && this.links.length > before) {
-                    const linked = this.links.find(
-                        (l) => l.platform === this.codePlatform) || this.links[this.links.length - 1];
+                // Older than what is shown: it would bring back an unlinked account.
+                if (asked < this._shown) return;
+                this._shown = asked;
+                this.failed = !(body && body.ok);
+                if (this.failed) return;
+                const known = new Set(this.links.map(accountOf));
+                this.links = Array.isArray(body.links) ? body.links : [];
+                this.platforms = Array.isArray(body.platforms) ? body.platforms : [];
+                this.allowed = body.allowed !== false;
+                if (!this.allowed) this.clearCode();
+                this.linksLoaded = true;
+                // The account just linked is the one not listed before: a person
+                // may link several of one app.
+                const fresh = this.links.filter((l) => !known.has(accountOf(l)));
+                if (this.code && fresh.length) {
+                    const linked = fresh.find((l) => l.platform === this.codePlatform) || fresh[0];
                     this.justLinked = say('chat_links.done', 'Linked: your {platform} account {id}.',
                         { platform: linked.label || this.codeLabel, id: linked.user_id });
                     this.clearCode();
