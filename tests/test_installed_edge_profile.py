@@ -107,7 +107,7 @@ class _Playwright:
 
 
 def test_the_profile_holds_the_answer_before_edge_starts() -> None:
-    p = _Playwright()
+    p, before = _Playwright(), datetime.now(UTC)
     with _installed_edge.installed_edge(p) as browser:
         assert browser is p.browser
         assert p.options["channel"] == "msedge" and p.options["headless"] is True
@@ -115,7 +115,7 @@ def test_the_profile_holds_the_answer_before_edge_starts() -> None:
     assert answer["os_password_blank"] is False
     # Microseconds since 1601, as text. One older than the password's last change makes the browser ask again.
     checked = datetime(1601, 1, 1, tzinfo=UTC) + timedelta(microseconds=int(answer["os_password_last_changed"]))
-    assert abs(datetime.now(UTC) - checked) < timedelta(minutes=5)
+    assert before <= checked <= datetime.now(UTC)
     assert p.closed and not p.folder.exists()
 
 

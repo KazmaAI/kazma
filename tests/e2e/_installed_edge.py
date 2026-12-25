@@ -18,7 +18,7 @@ import json
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -32,7 +32,7 @@ _CHROMIUM_EPOCH = datetime(1601, 1, 1, tzinfo=UTC)
 
 
 def _prepare(profile: Path) -> None:
-    now = int((datetime.now(UTC) - _CHROMIUM_EPOCH).total_seconds() * 1_000_000)
+    now = (datetime.now(UTC) - _CHROMIUM_EPOCH) // timedelta(microseconds=1)
     state = {"password_manager": {"os_password_blank": False, "os_password_last_changed": str(now)}}
     (profile / "Local State").write_text(json.dumps(state), encoding="utf-8")
 
