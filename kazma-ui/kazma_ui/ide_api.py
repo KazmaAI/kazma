@@ -397,6 +397,8 @@ def create_ide_router() -> APIRouter:
             from kazma_skills.coding_skills import render_instruction
 
             instruction = render_instruction(skill_name, path)
+            # A worker would be paid to find that it may not open the file.
+            await asyncio.to_thread((await _service()).resolve, path)
         except ValueError as exc:
             return {"ok": False, "error": validation_error(exc), "task_id": None}
         except Exception as exc:  # pragma: no cover - defensive

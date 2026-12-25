@@ -213,20 +213,8 @@ class AuthorizationFlow:
         now = datetime.now(UTC)
         expires = now + timedelta(hours=effective_duration)
 
-        request.status = "approved"
-        request.resolved_at = now.isoformat()
-        request.approver_id = approver_id
-        request.expires_at = expires.isoformat()
-
-        # Grant a viewer role in the target division
-        await self.rbac.assign_role(
-            request.user_id,
-            request.target_division,
-            "viewer",
-            granted_by=f"auth_flow:{approver_id}",
-        )
-
-        # Log the approval
+        # Recorded first: a decision that could not be kept is not made, and the
+        # request stays pending to be decided again.
         await self.audit.log_authorization_decision(
             request_id=request_id,
             approver_id=approver_id,
@@ -236,6 +224,19 @@ class AuthorizationFlow:
             division=request.target_division,
             resource=request.resource,
         )
+
+        # Grant a viewer role in the target division
+        await self.rbac.assign_role(
+            request.user_id,
+            request.target_division,
+            "viewer",
+            granted_by=f"auth_flow:{approver_id}",
+        )
+
+        request.status = "approved"
+        request.resolved_at = now.isoformat()
+        request.approver_id = approver_id
+        request.expires_at = expires.isoformat()
 
         logger.info(
             "Request %s approved by %s (expires %s)",
@@ -292,12 +293,6 @@ class AuthorizationFlow:
                 message=f"Approver '{approver_id}' is not an admin in division '{request.target_division}'",
             )
 
-        now = datetime.now(UTC)
-        request.status = "denied"
-        request.resolved_at = now.isoformat()
-        request.approver_id = approver_id
-        request.denial_reason = reason
-
         # Log the denial
         await self.audit.log_authorization_decision(
             request_id=request_id,
@@ -309,6 +304,11 @@ class AuthorizationFlow:
             resource=request.resource,
         )
 
+        request.status = "denied"
+        request.resolved_at = datetime.now(UTC).isoformat()
+        request.approver_id = approver_id
+        request.denial_reason = reason
+
         logger.info("Request %s denied by %s: %s", request_id[:8], approver_id, reason)
 
         return DenialResult(
@@ -316,6 +316,12 @@ class AuthorizationFlow:
             request_id=request_id,
             message=f"Request denied: {reason}",
         )
+
+    async def has_access(self, user_id: str, division: str, resource: str) -> bool:
+        """Whether an approved request that has not run out covers *resource*."""
+        await self.check_expired()
+        return any(r.status == "approved" and (r.user_id, r.target_division, r.resource) == (user_id, division, resource)
+                   for r in self._requests.values())
 
     async def get_request(self, request_id: str) -> AuthorizationRequest | None:
         """Get an authorization request by ID."""

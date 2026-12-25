@@ -31,6 +31,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from kazma_core.errors import described_error
+
 #: Cap on what the web editor will open as text. CodeMirror bogs down long
 #: before this, and a multi-MB buffer in a browser tab helps nobody.
 MAX_EDITOR_FILE_BYTES = 2 * 1024 * 1024
@@ -835,6 +837,8 @@ class IdeService:
             engine = get_swarm_engine()
         except Exception as exc:
             logger.debug("[IdeService] Swarm engine unavailable: %s", exc)
+            engine = None
+        if engine is None:
             return {
                 "ok": False,
                 "error": "Swarm engine is not available in this deployment.",
@@ -876,17 +880,20 @@ class IdeService:
         task = SwarmTask(
             prompt=instruction,
             type=task_type,
-            workers=list(workers or []),
+            # With none named the engine chooses: an empty list is refused.
+            workers=list(workers or (["auto"] if task_type is TaskType.DISPATCH else [])),
             context=full_context,
             timeout=300.0,
             metadata=meta,
             workspace_id=workspace_id,
         )
         try:
-            await engine.dispatch(task)
+            result = await engine.dispatch(task)
         except Exception as exc:
-            logger.warning("[IdeService] Swarm dispatch failed: %s", exc)
-            return {"ok": False, "error": f"Swarm dispatch failed: {exc}", "task_id": None}
+            return {"ok": False, "error": described_error("The swarm could not take the task", exc), "task_id": None}
+        # The dispatch waits for the work: its end is the answer, not "sent".
+        if getattr(result, "status", "") in ("failed", "timeout", "cancelled"):
+            return {"ok": False, "error": f"The swarm task failed: {result.error or result.status}", "task_id": task.id}
         return {"ok": True, "error": None, "task_id": task.id}
 
 

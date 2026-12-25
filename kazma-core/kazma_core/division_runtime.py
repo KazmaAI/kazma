@@ -254,6 +254,8 @@ async def check_division_tool(tool_name: str) -> str | None:
     if server and not _mcp_allowed(server, division):
         try:
             flow = get_authorization_flow()
+            if await flow.has_access(user, division, server):
+                return None
             req = await flow.request_access(
                 user_id=user,
                 source_division=division,
