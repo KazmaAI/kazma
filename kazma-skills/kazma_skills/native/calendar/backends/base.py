@@ -86,10 +86,11 @@ def asked_times(times: dict[str, Any], zone: tzinfo) -> dict[str, str]:
     """The ``start`` and ``end`` a person asked for, each as one instant every
     calendar reads alike: UTC, written with its ``Z``.
 
-    A time that names no offset is on the operator's clock (*zone*), and a
-    date alone is its midnight: "15:00" was sent as UTC, so a meeting at three
-    in Kuwait stood at six. Microsoft documents no offset inside the time, so
-    one is converted, not passed on. ``ValueError`` says what cannot be.
+    A time that names no offset is on the operator's clock (*zone*): "15:00"
+    was sent as UTC, so a meeting at three in Kuwait stood at six. Microsoft
+    documents no offset inside the time, so one is converted, not passed on.
+    Dates alone are whole days and stay dates, or an event listed as one could
+    not be changed. ``ValueError`` says what cannot be.
     """
     asked: dict[str, datetime] = {}
     for name, text in times.items():
@@ -98,10 +99,11 @@ def asked_times(times: dict[str, Any], zone: tzinfo) -> dict[str, str]:
         except ValueError:
             raise ValueError(f"{name} {text!r} is not an ISO 8601 time, for example 2027-01-05T15:00") from None
         asked[name] = (moment if moment.tzinfo else moment.replace(tzinfo=zone)).astimezone(timezone.utc)
-    if len(asked) == 2:
-        whole_day = len(str(times["end"]).strip()) == 10
-        if asked["end"] < asked["start"] or (whole_day and asked["end"] == asked["start"]):
-            raise ValueError("the end must be after the start (for a whole day, the end is the next day)")
+    whole_day = all(len(str(text).strip()) == 10 for text in times.values())
+    if len(asked) == 2 and (asked["end"] < asked["start"] or (whole_day and asked["end"] == asked["start"])):
+        raise ValueError("the end must be after the start (for a whole day, the end is the next day)")
+    if whole_day:
+        return {name: moment.astimezone(zone).date().isoformat() for name, moment in asked.items()}
     return {name: f"{moment:%Y-%m-%dT%H:%M:%S}Z" for name, moment in asked.items()}
 
 

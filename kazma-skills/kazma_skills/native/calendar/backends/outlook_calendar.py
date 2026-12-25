@@ -51,6 +51,13 @@ def _when(moment: dict[str, Any], all_day: bool) -> str:
     return f"{text.split('.')[0]}Z" if clock and moment.get("timeZone") == "UTC" else text
 
 
+def _sides(times: dict[str, str]) -> dict[str, Any]:
+    """Start and end as Graph takes them: dates are midnights, marked a whole day."""
+    whole_day = all(len(at) == 10 for at in times.values())
+    return {"isAllDay": whole_day} | {
+        side: {"dateTime": f"{at}T00:00:00" if whole_day else at, "timeZone": "UTC"} for side, at in times.items()}
+
+
 class OutlookCalendarBackend:
     """Microsoft Outlook calendar via MS Graph."""
 
@@ -181,9 +188,8 @@ class OutlookCalendarBackend:
         body = {
             "subject": summary,
             "body": {"contentType": "Text", "content": description},
-            "start": {"dateTime": start, "timeZone": "UTC"},
-            "end": {"dateTime": end, "timeZone": "UTC"},
             "location": {"displayName": location},
+            **_sides({"start": start, "end": end}),
         }
         return self._norm(await self._request("POST", f"{_GRAPH}/events", json=body))
 
@@ -197,10 +203,8 @@ class OutlookCalendarBackend:
             body["body"] = {"contentType": "Text", "content": fields["description"]}
         if "location" in fields:
             body["location"] = {"displayName": fields["location"]}
-        if "start" in fields:
-            body["start"] = {"dateTime": fields["start"], "timeZone": "UTC"}
-        if "end" in fields:
-            body["end"] = {"dateTime": fields["end"], "timeZone": "UTC"}
+        if times := {side: fields[side] for side in ("start", "end") if side in fields}:
+            body |= _sides(times)
         return self._norm(
             await self._request("PATCH", f"{_GRAPH}/events/{event_id}", json=body)
         )

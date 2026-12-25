@@ -43,7 +43,6 @@ def failure_said(provider: str) -> Callable[[_Finish], _Finish]:
                     "Try again in a minute.")}
 
         return finished
-
     return wrap
 
 
