@@ -90,7 +90,7 @@ def read_postgres(capability: ReadConnection, sql: str, params: list, limit: int
                              sslmode="verify-full" if remote else "prefer", options=(
             "-c default_transaction_read_only=on -c statement_timeout=2000 "
             "-c lock_timeout=1000 -c idle_in_transaction_session_timeout=5000 "
-            "-c search_path=pg_catalog -c work_mem=1MB"
+            "-c search_path=pg_catalog -c work_mem=1MB -c standard_conforming_strings=on"
         )) as conn:
             with conn.cursor() as cur:
                 _check_postgres(cur, capability, used)
@@ -98,7 +98,7 @@ def read_postgres(capability: ReadConnection, sql: str, params: list, limit: int
                 cols = [d.name for d in cur.description or ()]
                 rows = [dict(zip(cols, row)) for row in cur.fetchmany(limit)]
                 return _result(rows)
-    except ImportError:
+    except (ImportError, ReadRefused):
         raise
     except (ValueError, psycopg.Error, OSError) as exc:
         # No URI, SQL text, server path or administrative detail is model output.

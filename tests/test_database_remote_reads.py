@@ -4,9 +4,8 @@ Kazma promises that this tool only reads. If a write got through, or a login tha
 accepted, one wrong answer of a model could change or empty a database that is not Kazma's. A read
 without limits could stop that database, and an error could carry its password into the chat.
 
-The product runs whole here, from the tool to its driver. Only the driver is a stand-in (``psycopg``,
-``pymysql``, ``pymongo``): it answers what the outside server would and keeps what it was sent. A real
-Postgres is asked in ``test_database_read_roles_postgres.py``.
+The product runs whole here, from the tool to its driver. Only the driver is a stand-in: it answers what the
+outside server would and keeps what it was sent. ``test_database_read_roles_postgres.py`` asks a real one.
 """
 from __future__ import annotations
 
@@ -40,10 +39,7 @@ _READER = {
 }
 
 Column = namedtuple("Column", "name")  # psycopg names a column, PyMySQL puts the name first
-
-
-class DriverError(Exception):
-    pass
+DriverError = type("DriverError", (Exception,), {})
 
 
 class _Outside:
@@ -69,8 +65,6 @@ class _Outside:
         if self.fails_at == "read":
             raise self.failure
 
-    # Postgres and MySQL.
-
     def execute(self, sql, params=None) -> None:
         about = next((rows for words, rows in self.facts.items() if words in sql), None)
         if about is not None or sql.startswith(("SET ", "START ")):
@@ -79,8 +73,9 @@ class _Outside:
             return
         self.result, self.description = list(self.rows), [Column("id"), Column("name")]
         if self.dialect == "postgres":
-            told = self.opened["options"]
-            read_only, encrypted = "default_transaction_read_only=on" in told, self.opened["sslmode"] == "verify-full"
+            told, encrypted = self.opened["options"], self.opened["sslmode"] == "verify-full"
+            # Without the second, a server set so ends the string 'a\' elsewhere than the check of the query did.
+            read_only = all(f"{name}=on" in told for name in ("transaction_read_only", "standard_conforming_strings"))
         else:
             told, tls = "; ".join(self.said), self.opened["ssl"]
             read_only = "START TRANSACTION READ ONLY" in told and not self.opened["autocommit"]
@@ -208,13 +203,17 @@ _SQL_WRITES = (
     "DELETE FROM shop.items", "UPDATE shop.items SET name = 'x'", "INSERT INTO shop.items VALUES (4, 'x')",
     "DROP TABLE shop.items", "TRUNCATE TABLE shop.items", "SELECT id FROM shop.items; DELETE FROM shop.items",
     "SELECT id FROM shop.items FOR UPDATE", "SELECT shop.empty_the_table() FROM shop.items",
-    "SELECT id FROM shop.customers",
+    "SELECT id FROM shop.customers", "SELECT * FROM ((shop.customers)) AS q",
+    "WITH customers AS (SELECT 1) SELECT id FROM shop.customers",
+    # A table outside the list beside a harmless subquery of its name (MySQL allows the two together):
+    "SELECT name FROM (SELECT 1) AS customers, shop.customers", "SELECT name FROM (SELECT 1) AS customers, customers",
 )
 
 
 @pytest.mark.parametrize(("dialect", "query"), [
     *[(dialect, sql) for dialect in ("postgres", "mysql") for sql in _SQL_WRITES],
     ("postgres", "WITH gone AS (DELETE FROM shop.items RETURNING id) SELECT id FROM gone"),
+    ("postgres", 'WITH "PG_STATS" AS (SELECT 1) SELECT * FROM PG_STATS'),  # unquoted, it is the system's pg_stats
     ("mysql", "SELECT id FROM shop.items INTO OUTFILE '/tmp/items'"),
     ("mongodb", '{"$where": "db.items.drop()"}'), ("mongodb", '[{"$out": "items"}]'),
 ])
@@ -270,7 +269,7 @@ async def test_an_answer_that_would_fill_the_chat_is_refused_whole(outside, dial
     server = outside(dialect)
     server.rows = [(1, "x" * 1_000_001)]
     told = await _ask(dialect)
-    assert told.startswith("Error: ") and len(told) < 300
+    assert told.startswith("Error: ") and "select fewer" in told and len(told) < 300
     assert server.closed == 1
 
 
@@ -286,8 +285,12 @@ async def test_a_driver_failure_is_told_without_the_password(outside, dialect, a
     assert server.closed == (at == "read"), "the connection stays open"
 
 
-@pytest.mark.parametrize("password", [f"pa@ss:{_PASSWORD}/1", f"pa@{_PASSWORD}/1", f"pa[{_PASSWORD}]ss"])
-@pytest.mark.parametrize("dialect", _DRIVERS)
+@pytest.mark.parametrize(("dialect", "password"), [
+    *[(dialect, password) for dialect in _DRIVERS
+      for password in (f"pa@ss:{_PASSWORD}/1", f"pa@{_PASSWORD}/1", f"pa[{_PASSWORD}]ss")],
+    # libpq ends the password at the first "@", and names one with a stray "%" or a space in its error.
+    *[("postgres", pw) for pw in (f"pa@{_PASSWORD}", f"{_PASSWORD}%", f"{_PASSWORD}%00", f"pa {_PASSWORD}")],
+])
 async def test_a_password_that_breaks_the_address_is_neither_repeated_nor_looked_up(outside, dialect, password):
     """Saved as it is, a password with ``@`` and ``/`` in it ends the address early: a piece of it became
     the port in the error, or the name of the host to sign in to."""
@@ -296,6 +299,14 @@ async def test_a_password_that_breaks_the_address_is_neither_repeated_nor_looked
     assert told.startswith("Error: ") and "percent-encode" in told
     assert _PASSWORD not in told and _HOST not in told
     assert server.opened is None
+
+
+@pytest.mark.parametrize(("dialect", "saved", "password"), [
+    ("mysql", "pa@s%s", "pa@s%s"), ("mysql", "pa%40s", "pa@s"), ("postgres", "pa%40%25s", None)])
+async def test_a_password_its_driver_gets_whole_is_not_refused(outside, dialect, saved, password):
+    server = outside(dialect)
+    assert "lamp" in await _ask(dialect, dsn=f"{dialect}://reader:{saved}@{_HOST}/shop")
+    assert server.opened.get("password") == password
 
 
 @pytest.mark.parametrize(("dialect", "driver"), _DRIVERS.items())

@@ -58,8 +58,8 @@ def postgres_reader():
 
 
 def _still_connected(setup, role) -> int:
-    """How many connections *role* has, once the server had time to end a closed one."""
-    deadline = time.monotonic() + 10
+    """How many connections *role* has, once the server had time to end a closed one (it ends an idle one after 5 s)."""
+    deadline = time.monotonic() + 3
     while True:
         count = setup.execute("SELECT count(*) FROM pg_stat_activity WHERE usename=%s", (role,)).fetchone()[0]
         if not count or time.monotonic() > deadline:
