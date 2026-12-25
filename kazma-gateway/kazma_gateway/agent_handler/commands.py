@@ -1371,8 +1371,8 @@ async def _try_documents_command(
     """
     text = (msg.text or "").strip()
     low = text.lower()
-    claimed = await _command_claimed(msg, store, manager, thread_id, "documents", mine=(
-        low == "/documents" or low.startswith("/documents ") or low == "/docs" or low.startswith("/docs ")))
+    claimed = await _command_claimed(msg, store, manager, thread_id, "documents",
+                                     mine=low.split()[:1] in (["/documents"], ["/docs"]))
     if claimed is not None:
         return claimed
 
@@ -1991,7 +1991,7 @@ async def _try_skill_command(
     text = _normalize_slash_text(msg.text or "")
     low = text.lower()
     claimed = await _command_claimed(msg, store, manager, thread_id, "development",
-                                     mine=low == "/skill" or low.startswith("/skill "))
+                                     mine=low.split()[:1] == ["/skill"])
     if claimed is not None:
         return claimed
 
@@ -2545,7 +2545,7 @@ async def _try_x_command(
     text = (msg.text or "").strip()
     low = text.lower()
     claimed = await _command_claimed(msg, store, manager, thread_id, "x_studio",
-                                     mine=low == "/x" or low.startswith("/x "))
+                                     mine=low.split()[:1] == ["/x"])
     if claimed is not None:
         return claimed
 

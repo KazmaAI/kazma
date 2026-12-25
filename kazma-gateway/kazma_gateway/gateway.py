@@ -1189,15 +1189,17 @@ class GatewayManager:
             if await sleep_or_shutdown(_OUTBOX_POLL_S):
                 return
 
-    async def _say_it_failed(self, msg: IncomingMessage) -> None:
+    async def _say_it_failed(self, msg: IncomingMessage, said: str) -> None:
         """Tell the person their message ended in an error nobody caught: a
-        command whose settings could not be saved was answered with silence."""
+        command whose settings could not be saved was answered with silence.
+        In the language of what they *said*: the handler may have made an
+        English task of it."""
         from kazma_core.language_lock import in_their_language
 
         text = in_their_language(
-            msg.text,
+            said,
             "⚠️ Something went wrong here, so this may not have been done. Kazma's log says what happened.",
-            "⚠️ حدث خطأ هنا، فقد لا يكون هذا قد تم. سجل Kazma يوضح ما حدث.")
+            "⚠️ حدث خطأ هنا، فقد لا يكون هذا قد تم. سجل كاظمه يوضح ما حدث.")
         if not await self.send(OutboundMessage(target_id=msg.reply_target(), text=text,
                                                context_metadata=msg.context_metadata)):
             logger.warning("[Gateway] the notice of a failed message did not reach its chat (%s)", msg.platform)
@@ -1259,6 +1261,7 @@ class GatewayManager:
                         suggester: Any = suggester,
                     ) -> None:
                         handler_ok = False
+                        said = msg.text
                         try:
                             await handler(msg)
                             handler_ok = True
@@ -1267,7 +1270,7 @@ class GatewayManager:
                                 "Handler error for message from %s",
                                 msg.sender_id,
                             )
-                            await self._say_it_failed(msg)
+                            await self._say_it_failed(msg, said)
 
                         # ── Post-task suggestions ────────────────────────
                         # Send next-step hints after the handler completes

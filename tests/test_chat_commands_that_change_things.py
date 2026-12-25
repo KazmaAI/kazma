@@ -25,9 +25,11 @@ from typing import Any
 
 import pytest
 
+from kazma_gateway.agent_handler.store import _InMemoryStore
 from tests._no_models import keep_models_out
 
 ADMIN, GUEST = "7", "8"
+GitError = subprocess.CalledProcessError
 PLACES = {
     "telegram": lambda who: {"chat_id": int(who), "user_id": int(who), "chat_type": "private", "username": "n"},
     "slack": lambda who: {"channel": "D1", "user": who, "channel_type": "im"},
@@ -88,7 +90,7 @@ def world(tmp_path, monkeypatch):
         if "clone" not in argv:
             return real_run(argv, *args, **kwargs)
         git.asked.append(list(argv))
-        if git.fails is not None:
+        if git.fails is not None and (kwargs.get("check") or not isinstance(git.fails, GitError)):
             raise git.fails
         Path(argv[-1]).mkdir(parents=True)
         return subprocess.CompletedProcess(argv, 0, "", "")
@@ -132,7 +134,6 @@ def _chat(platform: str) -> Any:
 def _say(world, who: str, platform: str, text: str) -> str:
     """Send *text* as *who* in *platform*; what the person is told."""
     from kazma_gateway.agent_handler.graph import create_graph_handler
-    from kazma_gateway.agent_handler.store import _InMemoryStore
     from kazma_gateway.gateway import GatewayManager, IncomingMessage
 
     chat = _chat(platform)
@@ -196,8 +197,9 @@ def test_what_changes_kazma_for_everyone_is_the_admins(world, text) -> None:
         assert "admin-only" in said or "للمسؤول وحده" in said, f"the guest is not told why: {said}"
         assert world.graph.turns == [], "a refused command still started, and paid for, a model turn"
     if FOR_EVERYONE[text] is not None:
-        _say(world, ADMIN, "slack", text)
+        said = _say(world, ADMIN, "slack", text)
         assert _state(world) == {**before, **FOR_EVERYONE[text]}, "the admin's own command did not do its work"
+        assert "went wrong" not in said and "حدث خطأ" not in said, f"done, and called a failure: {said}"
 
 
 @pytest.mark.parametrize("text", [
@@ -212,7 +214,7 @@ def test_no_spelling_gets_past_the_admin_check(world, text) -> None:
         assert _state(world) == before, f"a guest in {platform} ran the command, spelled {text!r}: {said}"
 
 
-GIT_REFUSED = subprocess.CalledProcessError(128, ["git"], stderr="fatal: repository not found")
+GIT_REFUSED = GitError(128, ["git"], stderr="fatal: repository not found")
 
 
 @pytest.mark.parametrize(("text", "told", "git_fails"), [
@@ -239,18 +241,35 @@ def test_a_command_that_cannot_be_done_changes_nothing_and_says_why(world, text,
     assert told in said and "✅" not in said, f"the person is not told what was wrong: {said}"
 
 
-def test_settings_that_cannot_be_written_are_not_called_done(world, monkeypatch) -> None:
+@pytest.mark.parametrize(("text", "told", "other"), [
+    ("/swarm config group -100777", "went wrong", "حدث خطأ"), ("/swarm config disable", "went wrong", "حدث خطأ"),
+    ("/swarm config clear امسح إعدادات السرب كلها من فضلك", "حدث خطأ", "went wrong"),
+    # It becomes a task in English before it fails: the person wrote Arabic.
+    ("/research deep أسعار الشاي في الكويت", "حدث خطأ", "went wrong"),
+])
+def test_what_could_not_be_written_is_not_called_done(world, monkeypatch, text, told, other) -> None:
     import sqlite3
 
     def full(*_: Any, **__: Any) -> None:
         raise sqlite3.OperationalError("database or disk is full")
 
+    async def full_too(*_: Any) -> None:
+        full()
+
     monkeypatch.setattr(world.settings, "set", full)
     monkeypatch.setattr(world.settings, "delete", full)
-    for text, told in {"/swarm config group -100777": "went wrong", "/swarm config disable": "went wrong",
-                       "/swarm config clear امسح إعدادات السرب": "حدث خطأ"}.items():
-        said = _say(world, ADMIN, "slack", text)
-        assert "✅" not in said and told in said, f"the person is not told that nothing was saved: {said}"
+    if text.startswith("/research"):  # it writes no setting: its turn cannot be opened
+        monkeypatch.setattr(_InMemoryStore, "put", full_too)
+    said = _say(world, ADMIN, "slack", text)
+    assert "✅" not in said and told in said, f"the person is not told that nothing was saved: {said}"
+    assert other not in said and said.count("⚠️") == 1, f"told twice, or not in their language: {said}"
+    assert "disk" not in said, f"the error's own text went to the chat: {said}"
+
+
+@pytest.mark.parametrize("text", ["/ide\nrepo list", "/x\nhelp", "/documents\nhealth", "/Skill\tlist", "/KB\nlist"])
+def test_a_line_break_after_the_command_is_a_space(world, text) -> None:
+    said = _say(world, ADMIN, "telegram", text)
+    assert said and world.graph.turns == [], f"the command went to the model as a question: {said}"
 
 
 class _Phone:
