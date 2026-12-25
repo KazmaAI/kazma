@@ -132,18 +132,16 @@ class EditorScreen(Screen[None]):
         self.rel_path = rel_path
         self.workspace_root = workspace_root
         self._original: str = ""
-        #: read_file's ``mark`` when it was opened, saved, or last said to have
-        #: changed: a save over anything else asks first.
-        self._on_disk: str | None = None
-        self._asked: str = ""  # the question about unsaved text on the screen now
+        self._on_disk: str | None = None  # read_file's ``mark`` of what this text was made from
+        #: The question on the screen now (a word key, or a changed file's mark) and the text it is about.
+        self._asked: tuple[str, ...] = ()
         self._saving = asyncio.Lock()
 
     def compose(self) -> ComposeResult:
         abs_path = (self.workspace_root / self.rel_path).as_posix()
         yield Static(Content.assemble(("Editing:", "bold"), f" {self.rel_path or '(workspace root)'}  ", (abs_path, "dim")),
                      classes="editor-header")
-        # Locked until the file is in it: a file that could not be read left
-        # an empty box here, and Save emptied the file.
+        # Locked until the file is in it: one that could not be read was an empty box, and Save emptied it.
         yield TextArea(id="editor-text", read_only=True)
         with Horizontal(classes="editor-toolbar"):
             yield Button("Save (^S)", id="btn-save", variant="primary")
@@ -193,13 +191,13 @@ class EditorScreen(Screen[None]):
     # ── Actions ──────────────────────────────────────────────────────────
 
     def action_save(self) -> None:
-        self.run_worker(self._save_in_turn(), exclusive=False)
+        self.run_worker(self._save_in_turn(self._asked), exclusive=False)
 
-    async def _save_in_turn(self) -> None:
+    async def _save_in_turn(self, asked: tuple[str, ...]) -> None:
         async with self._saving:  # a second ^S found the first one's text and called it a change on disk
-            await self._save()
+            await self._save(asked)
 
-    async def _save(self) -> None:
+    async def _save(self, asked: tuple[str, ...]) -> None:
         from kazma_core.ide.service import get_ide_service
 
         text_area = self.query_one("#editor-text", TextArea)
@@ -210,12 +208,12 @@ class EditorScreen(Screen[None]):
         self._set_status("Saving…")
         service = get_ide_service()
         try:
-            if await self._changed_on_disk(service):
+            if (over := await self._may_replace(service, text, asked)) is None:
                 return
-            result = await service.write_file(self.rel_path, text, over=self._on_disk)
+            result = await service.write_file(self.rel_path, text, over=over)
             if not result.get("ok"):
                 self._failed(result.get("error", "save failed"), result.get("error", "save failed"))
-                await self._changed_on_disk(service)  # it may have, while the owner was asked
+                await self._may_replace(service, text, asked)  # it may have changed while the owner was asked
                 return
             self._on_disk = (await service.read_file(self.rel_path)).get("mark")
         except Exception as exc:
@@ -226,18 +224,17 @@ class EditorScreen(Screen[None]):
         self._set_status(f"Saved · {result.get('output', '')}", _GOOD)
         self._write_output(f"Saved {self.rel_path}", _GOOD)
 
-    async def _changed_on_disk(self, service) -> bool:
-        """The file is no longer what this text was made from: it is said, and the next save replaces it."""
+    async def _may_replace(self, service, text: str, asked: tuple[str, ...]) -> str | None:
+        """The file's mark, if *text* was made from it or *asked* was about it; else None, and why is said."""
         found = await service.read_file(self.rel_path)
-        mark = found.get("mark")
-        if mark is None:  # another program holds it: nobody knows if it changed
+        if (mark := found.get("mark")) is None:  # another program holds it: nobody knows if it changed
             self._set_status(found.get("error", "read failed"), _BAD)
-        elif mark != self._on_disk:
-            self._on_disk = mark
-            self._set_status(word("editor.changed"), _WARN)
+        elif mark == self._on_disk or asked == (mark, text):
+            return mark
         else:
-            return False
-        return True
+            self._set_status(word("editor.changed"), _WARN)
+            self._asked = (mark, text)
+        return None
 
     def action_run_file(self) -> None:
         self.run_worker(self._run_file(), exclusive=False)
@@ -359,19 +356,18 @@ class EditorScreen(Screen[None]):
             self.dismiss()
 
     def asks_before_leaving(self, question: str) -> bool:
-        """Unsaved text, and *question* (a word key) is not on the screen: puts
-        it there and answers True; asked again right away it answers False."""
-        text = self.query_one("#editor-text", TextArea).text
-        if text == self._original or self._asked == question:
+        """Unsaved text, and *question* (a word key) about it is not on the screen: puts it there, answers True."""
+        text_area = self.query_one("#editor-text", TextArea)
+        text = text_area.text  # without the letters that still wait in its queue
+        if not text_area.message_queue_size and (text == self._original or self._asked == (question, text)):
             return False
         self._set_status(word(question), _WARN)
-        self._asked = question
+        self._asked = (question, text)
         return True
 
-    def _take_the_question_back(self) -> None:
-        """Anything done after the question (typing, a refused save, another
-        key) needs a new one: the answer was about what was there before."""
-        if self._asked:
+    def _take_the_question_back(self, event) -> None:
+        """Anything done after the question needs a new one: the answer was about what was there before."""
+        if self._asked and getattr(event, "key", "") != "ctrl+s":  # ^S answers "changed on disk"
             self._set_status("Ready")
 
     on_text_area_changed = on_text_area_selection_changed = on_key = _take_the_question_back
@@ -419,10 +415,9 @@ class EditorScreen(Screen[None]):
 
     # ── Helpers ──────────────────────────────────────────────────────────
 
-    # Both show *message* as it is written: a line of code, a command or an
-    # error may hold square brackets, which were read as markup and vanished.
+    # Both show *message* as it is written: square brackets in it were read as markup and vanished.
     def _set_status(self, message: str, style: str = "") -> None:
-        self._asked = ""  # whatever is said here replaces the question
+        self._asked = ()  # whatever is said here replaces the question
         try:
             self.query_one("#editor-status", Static).update(Content.styled(message, style))
         except Exception:

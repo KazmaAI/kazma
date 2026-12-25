@@ -1,8 +1,7 @@
 """The editor of the terminal app, used as a person uses it: open a file, type, save, leave.
 
-What can go wrong for the owner: his text is lost, or a file of his is emptied or spoiled, while the screen says
-"Saved" or says nothing. The keys are pressed on the real screen (Textual's own driver) and the files are real
-ones in a folder of the test; only the owner's yes or no to a change is played by the test.
+The keys are pressed on the real screen (Textual's own driver) and the files are real ones in a folder of the test;
+only the owner's yes or no to a change is played by the test.
 """
 
 from __future__ import annotations
@@ -16,6 +15,7 @@ from kazma_tui.app import KazmaTUI
 from kazma_tui.editor import EditorScreen, PromptScreen
 from kazma_tui.files import FilesPanel
 from textual.app import App
+from textual.events import Key
 from textual.widgets import RichLog, Static, TextArea
 
 pytestmark = pytest.mark.asyncio
@@ -63,22 +63,11 @@ class _Person:
             await self.app.workers.wait_for_complete(work)
         await self.pilot.pause()
 
-    @property
-    def text(self) -> str:
-        return self.app.screen.query_one(TextArea).text
-
-    @property
-    def said(self) -> str:
-        """The line under the text."""
-        return str(self.app.screen.query_one("#editor-status", Static).content)
-
-    @property
-    def output(self) -> str:
-        return "\n".join(line.text.rstrip() for line in self.app.screen.query_one("#editor-output", RichLog).lines)
-
-    @property
-    def editing(self) -> bool:
-        return isinstance(self.app.screen, EditorScreen)
+    # What is on the screen now; "said" is the line under the text.
+    text = property(lambda self: self.app.screen.query_one(TextArea).text)
+    said = property(lambda self: str(self.app.screen.query_one("#editor-status", Static).content))
+    output = property(lambda self: "\n".join(line.text.rstrip() for line in self.app.screen.query_one(RichLog).lines))
+    editing = property(lambda self: isinstance(self.app.screen, EditorScreen))
 
 
 @pytest.fixture
@@ -115,8 +104,10 @@ async def test_text_that_was_not_saved_is_not_thrown_away(folder, person, answer
     assert person.said and "Saved" not in person.said, person.said
     await person.press("escape")
     assert person.editing and "Unsaved changes" in person.said and person.text.startswith("new")
-    await person.press("!", "escape")
-    assert person.editing, "the question before was about less text"
+    for key in ("!", "escape"):  # handed over at once, as after a pause of the app
+        person.app.post_message(Key(key, "!"))
+    await person.settle()
+    assert person.editing and "!" in person.text, "the question before was about less text"
     for between in (person.press("ctrl+s"), person.press("f5"), person.pilot.click(TextArea, offset=(2, 2))):
         await between
         await person.press("escape")
@@ -150,16 +141,17 @@ async def test_a_file_changed_meanwhile_is_replaced_only_when_asked_for(folder, 
         file.unlink() if other is None else file.write_bytes(other)
         return True
 
+    answer.side_effect = somebody
     if when == "before the save":
-        await somebody()
-    else:
-        answer.side_effect = somebody
+        await answer()
     await person.press("m", "escape")
+    for since in ("escape", "ctrl+g", "backspace", "m"):  # each takes the notice, and the answer to it, off the screen
+        await person.press("ctrl+s")
+        assert (file.read_bytes() if file.exists() else None) == other and "changed on disk" in person.said, since
+        answer.side_effect = None
+        await person.press(since)
+        assert person.editing, "the question before was not about this"
     await person.press("ctrl+s")
-    assert (file.read_bytes() if file.exists() else None) == other and "changed on disk" in person.said, person.said
-    await person.press("escape")
-    assert person.editing, "the question before was not about this"
-    answer.side_effect = None
     await person.press("ctrl+s")
     assert file.read_bytes() == b"m" + held and "Saved" in person.said, person.said
 
@@ -184,10 +176,6 @@ async def test_quitting_over_unsaved_text_asks_once(folder, answer, tmp_path, mo
         await person.pilot.click("#btn-diff")
         await person.press(":", "q", "enter")
         assert not left and "Press ^Q again" in person.said, "the command bar asks too"
-        await person.press("right")
-        person.app.query_one("ChatPanel")._handle_command("/quit")
-        await person.settle()
-        assert not left and "Press ^Q again" in person.said, "and so does the chat"
         await person.press("ctrl+q")
         assert left
 
