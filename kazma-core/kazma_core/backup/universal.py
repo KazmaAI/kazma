@@ -149,9 +149,6 @@ def _universal_copy_settings(store: Any) -> tuple[str, str, bool]:
     return provider, remote, switched_on and bool(provider or remote)
 
 
-#: The setting that says how many backups Kazma keeps on this computer.
-BACKUPS_KEPT_KEY = "backups.retention"
-
 #: The setting that says how many offsite copies Kazma keeps.
 OFFSITE_KEEP_KEY = "backups.offsite.keep"
 
@@ -1270,7 +1267,7 @@ def _read_retention() -> int:
             return max(1, int(env))
         from kazma_core.config_store import get_config_store
 
-        val = get_config_store().get(BACKUPS_KEPT_KEY)
+        val = get_config_store().get("backups.retention")
         if val is not None:
             return max(1, int(val))
     except Exception:

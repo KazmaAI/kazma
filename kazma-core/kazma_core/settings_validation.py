@@ -540,17 +540,14 @@ def _max_iterations(value: Any) -> int:
 
 
 def _backups_kept(value: Any) -> int:
-    """``backups.retention``: a whole number, 1 or more. Unlike the two counts
-    below, 0 is not "keep every copy": it was saved as 1, and the next backup
-    deleted every older one."""
-    from kazma_core.backup.universal import BACKUPS_KEPT_KEY
-
+    """``backups.retention``: 1 to a million. Unlike the two counts below, 0 is
+    refused: it was saved as 1, and the next backup deleted every older one."""
     try:
-        number = _shipped_type_value(BACKUPS_KEPT_KEY, value, int)
+        number = _shipped_type_value("backups.retention", value, int)
     except SettingRejected:
         number = 0
-    if number < 1:
-        raise SettingRejected("The number of backups to keep must be a whole number, 1 or more")
+    if not 1 <= number <= 1_000_000:
+        raise SettingRejected("The number of backups to keep must be a whole number, 1 or more (at most 1000000)")
     return number
 
 
@@ -670,7 +667,7 @@ def _shipped_type_value(key: str, value: Any, kind: type) -> Any:
     if isinstance(value, (int, float)) or (isinstance(value, str) and value.strip()):
         try:
             number = float(str(value).strip()) if isinstance(value, str) else float(value)
-        except ValueError:
+        except (ValueError, OverflowError):  # 10**400 fits no float
             raise SettingRejected(f"{key} is a number") from None
         if kind is int:
             if not number.is_integer():
@@ -718,7 +715,7 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
     from kazma_core.backup.folder_copy import ENABLED_KEY as FOLDER_ENABLED_KEY
     from kazma_core.backup.folder_copy import KEEP_KEY as FOLDER_KEEP_KEY
     from kazma_core.backup.folder_copy import PATH_KEY as FOLDER_PATH_KEY
-    from kazma_core.backup.universal import BACKUPS_KEPT_KEY, OFFSITE_KEEP_KEY
+    from kazma_core.backup.universal import OFFSITE_KEEP_KEY
     from kazma_core.checkpoint_retention import RETENTION_KEY
     from kazma_core.cron.settings import FIRE_WITHOUT_HITL_KEY, SETTING_BOUNDS
     from kazma_core.docker_cli import ENGINE_KEY
@@ -806,7 +803,7 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
         "agent.max_iterations": (_max_iterations, "agent"),
         RETIRED_PRICES_KEY: (_retired_model_prices, "models"),
         MODEL_DETAILS_KEY: (_model_details, "models"),
-        BACKUPS_KEPT_KEY: (_backups_kept, "backups"),
+        "backups.retention": (_backups_kept, "backups"),
         OFFSITE_KEEP_KEY: (_offsite_keep, "backups"),
         # The backup folder on this computer (backup.folder_copy).
         FOLDER_ENABLED_KEY: (_strict_bool, "backups"),

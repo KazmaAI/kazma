@@ -61,23 +61,19 @@ __all__ = [
 # ─── Provider selection ─────────────────────────────────────────────────
 
 
-def sync_providers() -> dict[str, type]:
-    """The places Kazma can write an offsite copy to, by the name it saves."""
-    return {
+def get_sync_provider(name: str = "") -> "CloudSyncProvider | None":
+    """The provider called *name*, else the one Settings keeps; None when there is none."""
+    provider_name = name or _read_config("backups.offsite.provider", "")
+    if not provider_name:
+        return None
+    providers: dict[str, type] = {
         "google_drive": GoogleDriveSync,
         "onedrive": OneDriveSync,
         "webdav": WebDAVSync,
         "ftp": FTPSync,
         "s3": S3Sync,
     }
-
-
-def get_sync_provider() -> "CloudSyncProvider | None":
-    """Read config and return the active provider, or None if not configured."""
-    provider_name = _read_config("backups.offsite.provider", "")
-    if not provider_name:
-        return None
-    cls = sync_providers().get(provider_name)
+    cls = providers.get(provider_name)
     if cls is None:
         logger.warning("[cloud_sync] unknown provider %r", provider_name)
         return None

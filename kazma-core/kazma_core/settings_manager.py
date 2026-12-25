@@ -81,7 +81,7 @@ def _between(value: Any, low: float, high: float, refusal: str) -> float:
     *refusal*: an emptied box, a word, a switch or NaN is no number either."""
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # 10**400 is over every limit
         number = float("nan")
     if isinstance(value, bool) or not low <= number <= high:
         raise ValueError(refusal)
@@ -583,27 +583,28 @@ class SettingsManager:
 
         Persists to ConfigStore. The level applies now (``logging_config.
         apply_level``); rotation/retention changes require a server restart
-        (handlers are set at boot). A value it cannot hold is a ValueError,
-        and nothing is saved: it was left out, and the page said "saved".
+        (handlers are set at boot). A wrong value: ValueError, nothing saved.
         """
         allowed_levels = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
         items: list[tuple[str, Any, str]] = []
+        kept = self.get_logging_settings()
         for key, value in data.items():
             if key not in _LOGGING_FIELDS:
                 continue  # a field logging_config does not read
+            if value == kept[key]:
+                continue  # not changed: a "warn" saved before the check stopped the whole form
             if key == "level":
                 value = str(value).strip().upper()
                 if value not in allowed_levels:
                     raise ValueError("The log level is DEBUG, INFO, WARNING, ERROR or CRITICAL.")
             elif key == "retention_days":
-                value = int(_between(value, 1, 36500, "Days to keep the log must be a number, 1 or more."))
+                value = int(_between(value, 1, 36500, "The log's days must be a number, 1 or more (at most 36500)."))
             elif key == "format":
                 value = str(value).strip().lower()
                 if value not in ("text", "json"):
                     raise ValueError("The log's format is text or json.")
             items.append((f"logging.{key}", value, "logging"))
-        if items:
-            self._cs.batch_set(items)
+        self._cs.batch_set(items)
 
         # The level applies now, everywhere boot set it: Kazma's loggers, the
         # root and its file and console handlers (FA-114: the root alone was
@@ -773,7 +774,7 @@ class SettingsManager:
             raise ValueError("Snapshots per thread is required.")
         try:
             max_snapshots = int(raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # Infinity
             raise ValueError("Snapshots per thread must be an integer.")
         if max_snapshots < 1:
             raise ValueError("Snapshots per thread must be at least 1.")
@@ -785,7 +786,6 @@ class SettingsManager:
             items.append(("time_travel.retention_days", int(days), "time_travel"))
         if data.get("auto_maintain") is not None:
             items.append(("time_travel.auto_maintain", switch_is_on(data["auto_maintain"]), "time_travel"))
-        # Written together: a refused form kept its first half.
         self._cs.batch_set(items)
 
     def get_context_settings(self) -> dict[str, Any]:
@@ -903,7 +903,7 @@ class SettingsManager:
         items: list[tuple[str, Any, str]] = []
         if "max_context_tokens" in data:
             v = _between(data["max_context_tokens"], 1024, 100_000_000,
-                         "The context size must be a number of tokens, 1024 or more.")
+                         "The context size must be a number of tokens, 1024 or more (at most 100000000).")
             items.append(("context.max_context_tokens", int(v), "context"))
         if items:
             self._cs.batch_set(items)
