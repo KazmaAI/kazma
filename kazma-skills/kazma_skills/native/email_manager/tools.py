@@ -241,9 +241,12 @@ async def email_send(
         )
         if not result.ok:
             raise RefusedBeforeEffect(f"Error: {result.detail}")
-        kind = "Draft saved" if result.draft else "Sent"
+        ended = "Draft saved successfully." if result.draft else "Sent successfully."
+        if result.not_sent_to:
+            ended = (f"NOT sent to: {', '.join(result.not_sent_to)} (the mail server refused them). "
+                     "The others got it: do not send it to them again.")
         return (
-            f"{banner}\n{kind} successfully.\n"
+            f"{banner}\n{ended}\n"
             f"message_id: `{result.message_id or 'n/a'}`\n"
             f"{result.detail}"
         )

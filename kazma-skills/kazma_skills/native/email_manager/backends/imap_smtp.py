@@ -6,9 +6,7 @@ import email
 import email.utils
 import imaplib
 import logging
-import ssl
 import uuid
-from email.message import EmailMessage as StdEmailMessage
 
 from kazma_core.security.ssrf_mail import CheckedIMAP4_SSL, CheckedSMTP, CheckedSMTP_SSL
 
@@ -19,6 +17,7 @@ from kazma_skills.native.email_manager.models import (
     SendRequest,
     SendResult,
 )
+from kazma_skills.native.email_manager.outgoing import compose, send_by_smtp
 
 logger = logging.getLogger(__name__)
 
@@ -206,36 +205,8 @@ class ImapSmtpBackend:
                 pass
 
     async def send(self, req: SendRequest) -> SendResult:
-        to_list = req.to if isinstance(req.to, list) else [str(req.to)]
-        msg = StdEmailMessage()
-        msg["From"] = self.address
-        msg["To"] = ", ".join(to_list)
-        if req.cc:
-            msg["Cc"] = ", ".join(req.cc if isinstance(req.cc, list) else [req.cc])
-        subject = req.subject
-        body = req.body
-        if req.action == "reply" and req.message_id:
-            try:
-                orig = await self.get_message(req.message_id)
-                if not subject.lower().startswith("re:"):
-                    subject = f"Re: {orig.subject}"
-                msg["In-Reply-To"] = req.message_id
-            except Exception:
-                pass
-        if req.action == "forward" and req.message_id:
-            try:
-                orig = await self.get_message(req.message_id)
-                if not subject.lower().startswith("fwd:"):
-                    subject = f"Fwd: {orig.subject}"
-                body = f"{req.body}\n\n---------- Forwarded message ----------\n{orig.body}"
-            except Exception:
-                pass
-        msg["Subject"] = subject
+        msg = await compose(req, self.address, self.get_message)
         msg["Message-ID"] = f"<{uuid.uuid4().hex}@{self.address.split('@')[-1]}>"
-        if req.body_format == "html":
-            msg.set_content(body, subtype="html")
-        else:
-            msg.set_content(body)
 
         if req.action == "draft":
             # Best-effort APPEND to Drafts
@@ -264,23 +235,7 @@ class ImapSmtpBackend:
                 except Exception:
                     pass
 
-        context = ssl.create_default_context()
-        if self.smtp_starttls:
-            with CheckedSMTP(self.smtp_host, int(self.smtp_port), timeout=30) as s:
-                s.ehlo()
-                s.starttls(context=context)
-                s.login(self.address, self.password)
-                s.send_message(msg)
-        else:
-            with CheckedSMTP_SSL(self.smtp_host, int(self.smtp_port), context=context, timeout=30) as s:
-                s.login(self.address, self.password)
-                s.send_message(msg)
-        return SendResult(
-            ok=True,
-            message_id=str(msg["Message-ID"] or ""),
-            detail=f"Sent via SMTP to {', '.join(to_list)}",
-            draft=False,
-        )
+        return await send_by_smtp(self, msg, req.to, plain=CheckedSMTP, secure=CheckedSMTP_SSL)
 
     async def delete(self, message_id: str, permanent: bool = False) -> None:
         M = self._imap()

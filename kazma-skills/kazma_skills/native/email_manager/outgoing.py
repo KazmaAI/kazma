@@ -8,24 +8,28 @@ could not be read (2026-12).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import smtplib
 import socket
 import ssl
 from collections.abc import Awaitable, Callable
 from email.message import EmailMessage as WrittenMail
+from email.utils import parseaddr
+from typing import Any
 
 from kazma_skills.native.email_manager.models import (
     EmailMessage,
     NotSent,
     ProviderRefused,
     SendRequest,
+    SendResult,
     SignInLost,
 )
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["compose", "outcome_of"]
+__all__ = ["compose", "outcome_of", "send_by_smtp"]
 
 #: What smtplib raises for what the server refused to take.
 _SMTP_REFUSED = (smtplib.SMTPSenderRefused, smtplib.SMTPRecipientsRefused, smtplib.SMTPDataError,
@@ -87,3 +91,33 @@ async def compose(req: SendRequest, sender: str,
     except ValueError as exc:
         raise NotSent(f"The mail could not be written: {exc}") from exc
     return mail
+
+
+async def send_by_smtp(account: Any, mail: WrittenMail, to: list[str], *, plain: Any, secure: Any) -> SendResult:
+    """Hand *mail* to *account*'s mail server, off the event loop; *plain* and
+    *secure* are the checked clients (``ssrf_mail``)."""
+    return await asyncio.to_thread(_hand_over, account, mail, to, plain, secure)
+
+
+def _hand_over(account: Any, mail: WrittenMail, to: list[str], plain: Any, secure: Any) -> SendResult:
+    """The server's answer to the mail decides. A goodbye that fails after it
+    took the mail does not unsend it (told as an error, the mail was sent
+    again), and whom it refused while it took it for the others is named."""
+    context = ssl.create_default_context()
+    host, port = account.smtp_host, int(account.smtp_port)
+    refused: list[str] | None = None
+    try:
+        with (plain(host, port, timeout=30) if account.smtp_starttls
+              else secure(host, port, context=context, timeout=30)) as server:
+            if account.smtp_starttls:
+                server.ehlo()
+                server.starttls(context=context)
+            server.login(account.address, account.password)
+            refused = list(server.send_message(mail))
+    except smtplib.SMTPException:
+        if refused is None:
+            raise
+        logger.info("[email] the mail server took the mail and then broke off")
+    taken = [person for person in to if parseaddr(person)[1] not in refused]
+    return SendResult(ok=True, message_id=str(mail["Message-ID"] or ""), not_sent_to=refused,
+                      detail=f"Sent via SMTP to {', '.join(taken)}")
