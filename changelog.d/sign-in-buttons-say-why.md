@@ -2,4 +2,6 @@
 
 **Web UI** · The Sign in button of an MCP server names what is wrong instead of an internal error number.
 
-A Google, Gmail or Microsoft account that could not be saved is no longer used until the next start: the one before it stays.
+Kazma used a Google client, a Gmail app password or a Microsoft app that its vault had refused until the next start;
+it no longer does. When the vault takes the first value and refuses the second, the first one stays in it. The IMAP
+and POP form, and what a finished sign-in brings, are used before the vault has them, as before.

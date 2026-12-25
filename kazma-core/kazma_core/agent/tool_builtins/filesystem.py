@@ -478,17 +478,19 @@ def register_filesystem_tools(registry: Any) -> None:
         def _run() -> str:
             from kazma_core.tools.text_newlines import existing_newline, in_newline_style
 
-            try:
-                p.parent.mkdir(parents=True, exist_ok=True)
+            try:  # a text the encoding cannot hold, a folder, a read-only file: nothing is written yet
                 # Appended lines take the file's own line endings; text mode
                 # wrote CRLF lines onto the end of an LF file on Windows.
                 nl = existing_newline(p)
-                if nl is None:
-                    with open(p, "a", encoding=encoding) as f:
-                        f.write(content)
-                else:
-                    with open(p, "a", encoding=encoding, newline="") as f:
-                        f.write(in_newline_style(content, nl))
+                text = content if nl is None else in_newline_style(content, nl)
+                text.encode(encoding)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                f = open(p, "a", encoding=encoding, newline=None if nl is None else "")
+            except (OSError, ValueError, LookupError, TypeError) as exc:
+                raise RefusedBeforeEffect(f"Error: could not append to {path}: {exc}") from exc
+            try:
+                with f:
+                    f.write(text)
                 try:
                     from kazma_core.code_index.indexer import notify_file_changed
 

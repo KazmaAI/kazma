@@ -9,12 +9,15 @@ played by the test.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
+from kazma_core.agent.tool_registry import get_tool_registry
 from kazma_core.ide.service import IdeService
+from kazma_core.safety.hitl import CANONICAL_DANGER_TOOLS
 from kazma_core.security.web_sessions import SESSION_COOKIE, create_session
 
 from tests._secured_app import SECRET, secured_app
@@ -127,3 +130,40 @@ def test_the_test_button_of_a_tool_asks_like_every_other_way(editor) -> None:
         SESSION_COOKIE: create_session(role="operator", actor="login", username="layla@example.com")})
     assert member.post(button.format("file_delete"), json={"arguments": letter}).status_code == 403
     assert _files(editor) == before
+
+
+def _run(tool: str, path, **arguments) -> dict:
+    """The tool as an agent calls it: a failure whose effects are unknown stops the chat."""
+    return asyncio.run(get_tool_registry().execute(tool, {"path": str(path), **arguments}))
+
+
+def test_text_refused_before_it_is_written_lets_the_chat_go_on(editor, monkeypatch) -> None:
+    editor.safety.check.return_value = True
+    before, note = _files(editor), editor.folder / "note.py"
+    note.chmod(0o444)
+    for path, encoding in ((editor.folder, "utf-8"), (note, "utf-8"), (editor.folder / "new.txt", "ascii"), (note, "no such")):
+        answer = _run("file_append", path, content="سلام", encoding=encoding)
+        assert answer["is_error"] and answer.get("refused") and not answer.get("effect_uncertain"), answer
+        assert "could not append" in answer["content"] and _files(editor) == before
+    note.chmod(0o644)
+    full = MagicMock()
+    full.__exit__.side_effect = OSError(28, "No space left on device")
+    monkeypatch.setattr("kazma_core.agent.tool_builtins.filesystem.open", lambda *_a, **_k: full, raising=False)
+    answer = _run("file_append", note, content="سلام")
+    assert "No space left" in answer["content"] and answer["effect_uncertain"] and not answer.get("refused"), answer
+
+
+def test_a_folder_half_deleted_is_not_called_untouched(editor, monkeypatch) -> None:
+    editor.safety.check.return_value = True
+    (editor.folder / "papers").mkdir()
+    for held, path, untouched in (("shutil.rmtree", "papers", False), ("pathlib.Path.unlink", "note.py", True)):
+        with monkeypatch.context() as patch:
+            patch.setattr(held, Mock(side_effect=PermissionError(13, "in use")))
+            answer = _run("file_delete", editor.folder / path)
+        assert answer["is_error"] is True and "in use" in answer["content"], answer
+        assert (bool(answer.get("refused")), bool(answer.get("effect_uncertain"))) == (untouched, not untouched), answer
+
+
+def test_the_real_list_of_dangerous_tools_names_what_the_editor_calls() -> None:
+    """The owner's part above says yes to every name but one, so it proves nothing about the real list."""
+    assert {"file_delete", "file_apply_patch", "file_apply_patch_set"} <= set(CANONICAL_DANGER_TOOLS)
