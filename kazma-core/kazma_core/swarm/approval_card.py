@@ -52,16 +52,17 @@ class CardArguments:
 def _value(raw: Any) -> str:
     """A value as the card shows it: a character a chat app would not draw,
     or would draw in another order (a bidi override), as a mark (2026-12,
-    ``approval_args.visible_marks``)."""
-    from kazma_core.security.approval_args import visible_marks
+    ``approval_args.visible_marks``), and no run of backticks that would end
+    the card's code block (``fence_safe``)."""
+    from kazma_core.security.approval_args import fence_safe, visible_marks
 
     if isinstance(raw, str):
-        return visible_marks(raw)[0]
+        return fence_safe(visible_marks(raw)[0])
     try:
         text = json.dumps(raw, ensure_ascii=False, default=str)
     except (TypeError, ValueError):
         text = str(raw)
-    return visible_marks(text)[0]
+    return fence_safe(visible_marks(text)[0])
 
 
 def _lines(pairs: list[tuple[str, str]], budget: int) -> list[str]:
@@ -120,7 +121,7 @@ def render_arguments(tool_args: str | None, *, tool: str = "") -> CardArguments:
         # card; when it does not, the card is incomplete so chat cannot
         # approve a cut list. The web card shows the same words.
         return CardArguments(text=text, digest=digest, complete=len(text) <= _LIMIT)
-    pairs = [(str(k), _value(v)) for k, v in parsed.items()]
+    pairs = [(_value(str(k)), _value(v)) for k, v in parsed.items()]
     footer = f"arguments sha256: {digest}"
     if not pairs:
         return CardArguments(text=f"(no arguments)\n{footer}", digest=digest, complete=True)
