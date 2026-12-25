@@ -54,7 +54,9 @@ def _http_request(
     """Make an HTTP request with retry and timeout.
 
     Uses httpx for async-capable HTTP calls, wrapped synchronously.
-    Returns parsed JSON dict or None on failure.
+    Returns parsed JSON dict or None on failure. A POST is sent again only
+    when it never arrived: after a timeout or an error of the hub the skill
+    may be submitted already.
     """
     import time
 
@@ -72,15 +74,22 @@ def _http_request(
                     raise ValueError(f"Unsupported method: {method}")
 
                 resp.raise_for_status()
-                return resp.json()
+                answer = resp.json()
+                if not isinstance(answer, dict):
+                    raise ValueError("the hub did not answer with an object")
+                return answer
         except httpx.HTTPStatusError as exc:
             last_error = exc
             if exc.response.status_code in (404, 422):
                 return None
+            if method.upper() == "POST":
+                break
             if attempt < retries - 1:
                 time.sleep(2**attempt)
         except (httpx.ConnectError, httpx.TimeoutException) as exc:
             last_error = exc
+            if method.upper() == "POST" and not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+                break
             if attempt < retries - 1:
                 time.sleep(2**attempt)
         except Exception as exc:
@@ -138,7 +147,7 @@ def register(ctx, path: str) -> None:
         sys.exit(1)
 
     try:
-        with open(manifest_path) as f:
+        with open(manifest_path, encoding="utf-8") as f:
             data = yaml.safe_load(f)
         manifest = SkillManifest.from_dict(data)
         vr = manifest.validate()
@@ -404,7 +413,7 @@ def submit(ctx, path: str, output_json: bool = False, source_url: str = "") -> N
 
     # Load and validate manifest locally first
     try:
-        with open(manifest_path) as f:
+        with open(manifest_path, encoding="utf-8") as f:
             data = yaml.safe_load(f)
         manifest = SkillManifest.from_dict(data)
         vr = manifest.validate()
@@ -426,7 +435,7 @@ def submit(ctx, path: str, output_json: bool = False, source_url: str = "") -> N
     }
 
     result = _http_request("POST", url, json_data=payload)
-    if result is None:
+    if result is None or not result.get("submission_id"):
         click.echo("Failed to submit skill to hub.", err=True)
         sys.exit(1)
 
@@ -434,9 +443,9 @@ def submit(ctx, path: str, output_json: bool = False, source_url: str = "") -> N
         click.echo(json.dumps(result, indent=2))
     else:
         click.echo(f"Submission ID: {result['submission_id']}")
-        click.echo(f"Skill ID:      {result['skill_id']}")
-        click.echo(f"Status:        {result['status']}")
-        click.echo(f"Message:       {result['message']}")
+        click.echo(f"Skill ID:      {result.get('skill_id') or 'N/A'}")
+        click.echo(f"Status:        {result.get('status') or 'N/A'}")
+        click.echo(f"Message:       {result.get('message') or ''}")
 
 
 # ─── status ───────────────────────────────────────────────────────────────
@@ -500,7 +509,7 @@ def badge(ctx, skill_ref: str, output_json: bool = False) -> None:
     if output_json:
         click.echo(json.dumps(result, indent=2))
     else:
-        level = result.get("level", "none")
+        level = str(result.get("level") or "none")
         click.echo(f"Skill:     {skill_ref}")
         click.echo(f"Badge:     {level.upper()}")
         if result.get("issued_at"):
@@ -619,7 +628,7 @@ def check_certification(path: str, output_json: bool = False) -> None:
 
     # Validate manifest
     try:
-        with open(manifest_path) as f:
+        with open(manifest_path, encoding="utf-8") as f:
             data = yaml.safe_load(f)
         manifest = SkillManifest.from_dict(data)
         vr = manifest.validate()
