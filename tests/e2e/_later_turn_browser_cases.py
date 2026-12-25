@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 from collections.abc import Iterator
 from typing import Any
 from unittest import mock
@@ -144,6 +145,48 @@ def _held_after_a_tool() -> Any:
     return mock.patch.object(LLMProvider, "chat_stream", chat_stream)
 
 
+def _result_after_the_stop() -> Any:
+    """The running tool's result is sent only once the stop has been taken."""
+    from kazma_ui import sse_chat
+    from kazma_ui.delivery import TurnBroker
+
+    taken = threading.Event()
+    emit, cancel = TurnBroker.emit, sse_chat.cancel_turn
+
+    async def held(self, thread_id, frame):
+        if frame.get("type") == "tool_result":
+            assert await asyncio.to_thread(taken.wait, HELD_S), "nobody pressed Stop"
+        return await emit(self, thread_id, frame)
+
+    def cancelled(*args, **kwargs):
+        try:
+            return cancel(*args, **kwargs)
+        finally:
+            taken.set()
+
+    return mock.patch.multiple(TurnBroker, emit=held), mock.patch.object(sse_chat, "cancel_turn", cancelled)
+
+
+#: Notes the frames the socket handled. The page reads the stop's answer only
+#: after the tool's result is one of them.
+_ANSWER_AFTER_THE_RESULT = """() => {
+  const store = window.Alpine.store('agent'), handle = store.handleSocketMessage, real = window.fetch;
+  let came; const result = new Promise((done) => { came = done; });
+  window.__handled = [];
+  store.handleSocketMessage = function (frame) {
+    const out = handle.call(this, frame);
+    window.__handled.push(frame.type);
+    if (frame.type === 'tool_result') came();
+    return out;
+  };
+  window.fetch = async (url, options) => {
+    const answer = await real(url, options);
+    if (String(url).endsWith('/api/chat/stop')) await result;
+    return answer;
+  };
+}"""
+
+
 class LaterTurnCases:
     """Two turns in one chat. A class, so its fixtures are its own."""
 
@@ -232,6 +275,31 @@ class LaterTurnCases:
             again = _until(page, "the stopped turn after a reload", lambda s: s["count"] == 2 and s["running"] == 0)
             assert FIRST not in again["text"], f"saved as the stopped turn's reply: {again['text']}"
             assert "Stopped" in again["header"], again
+
+    @pytest.mark.parametrize("narration", [""], indirect=True, ids=["says nothing first"])
+    @pytest.mark.parametrize("lang", ["en", "ar"])
+    def test_a_stop_answered_after_the_last_step_settles(self, page, harness, narration, lang) -> None:
+        """The order that left "Stopping..." until a reload (CI, 2026-12-25)."""
+        from kazma_ui.i18n import t
+
+        words = t("chat.phase_cancelled", lang)
+        page.context.add_cookies([{"name": "kazma-lang", "value": lang, "url": harness.base}])
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_function("() => !!window.KazmaChat && !!window.Alpine", timeout=20000)
+        page.evaluate(_ANSWER_AFTER_THE_RESULT)
+        harness.script.steps[:] = [Step("file_list", {"path": harness.workspace}, narration)]
+        _send(page, "What is the capital?")
+        _until(page, "the first turn ends", lambda s: FIRST in s["text"] and "is-completed" in s["cls"], 120)
+        page.wait_for_function("() => window.__handled.includes('turn_complete')", timeout=20000)
+        tool = page.locator(".message-assistant").nth(1).locator(".turn-tool")
+        result_held, stop_seen = _result_after_the_stop()
+        with result_held, stop_seen, _held_after_a_tool():
+            _send(page, "Now look at the folder.")
+            expect(tool).to_have_count(1, timeout=20000)
+            page.locator("#send-btn").click()
+            stopped = _until(page, "the stopped turn settles without a reload", lambda s: words in s["header"], 20)
+            assert FIRST not in stopped["text"], stopped
+            expect(tool, "what the turn did is kept").to_have_count(1)
 
     def test_a_turn_stopped_at_its_approval_is_stopped(self, page, harness, narration) -> None:
         """No run to cancel: the turn waits for a person, who stops it instead."""

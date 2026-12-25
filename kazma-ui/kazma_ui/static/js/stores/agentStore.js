@@ -196,7 +196,14 @@ function registerAgentStore() {
       }
       return false;
     },
+    /** The end of an older turn is not the end of the one that runs now. */
+    _frameIsOlder() {
+      const chat = window.KazmaChat;
+      return !!(chat && typeof chat.isOlderTurn === 'function' && chat.isOlderTurn(this._frameTurn));
+    },
     _progress(step) {
+      // The turn the frame being handled names, so the step is filed under it.
+      if (this._frameTurn) step.turn_id = this._frameTurn;
       const chat = this._chat();
       if (chat && typeof chat.logProgress === 'function') chat.logProgress(step);
     },
@@ -562,6 +569,7 @@ function registerAgentStore() {
         }
       }
 
+      this._frameTurn = this._frameTurnId(data, frame);
       // Mid-turn send retired the previous turn_id. Old WS tokens/done
       // must not resurrect `_turnActive`, arm the watchdog, or paint
       // the first bubble (seq tracking above still runs).
@@ -798,7 +806,7 @@ function registerAgentStore() {
             var stIdle = window.KazmaChat && typeof window.KazmaChat.turnStatus === 'function'
               ? window.KazmaChat.turnStatus()
               : '';
-            if (stIdle !== 'streaming') this._endTurn();
+            if (stIdle !== 'streaming' && !this._frameIsOlder()) this._endTurn();
           }
           break;
         }
@@ -1053,7 +1061,7 @@ function registerAgentStore() {
           if (window.KazmaChat && typeof window.KazmaChat.applyTurnStats === 'function') {
             try { window.KazmaChat.applyTurnStats(data || {}); } catch (e) { /* stats must never break the turn */ }
           }
-          if (!this.pendingApproval) {
+          if (!this.pendingApproval && !this._frameIsOlder()) {
             this._endTurnOnce((data && data.interrupted) ? '' : ((data && data.turn_id) || frame.turn_id));
           }
           break;
