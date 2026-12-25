@@ -89,6 +89,7 @@ async def _run_promotion_task(package_name: str) -> None:
             # Install both to fully resolve the memory pillar
             packages = ["sentence-transformers", "chromadb"]
 
+        from kazma_core.system.installer import run_package_command
         from kazma_core.uv_cli import find_uv
 
         uv_path = await asyncio.to_thread(find_uv)
@@ -101,14 +102,7 @@ async def _run_promotion_task(package_name: str) -> None:
             try:
                 # Windows: the server's SelectorEventLoop (psycopg compat)
                 # cannot host asyncio subprocesses — run via a worker thread.
-                import subprocess
-
-                result = await asyncio.to_thread(
-                    subprocess.run,
-                    cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
+                result = await asyncio.to_thread(run_package_command, cmd)
                 if result.returncode == 0:
                     logger.info("[RuntimeManager] Package(s) %s added successfully with uv add!", packages)
                     success = True
@@ -126,14 +120,7 @@ async def _run_promotion_task(package_name: str) -> None:
                 cmd = [sys.executable, "-P", "-m", "pip", "install"] + packages
 
             logger.info("[RuntimeManager] Executing fallback promotion command: %s", " ".join(cmd))
-            import subprocess
-
-            result = await asyncio.to_thread(
-                subprocess.run,
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
+            result = await asyncio.to_thread(run_package_command, cmd)
             if result.returncode == 0:
                 logger.info("[RuntimeManager] Package(s) %s installed successfully via fallback!", packages)
                 success = True
