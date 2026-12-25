@@ -2180,7 +2180,7 @@ class AsyncMCPManager:
             try:
                 from kazma_core.mcp.oauth import get_valid_token
 
-                oauth_token = await get_valid_token(name)
+                oauth_token = await get_valid_token(name, resource_url=url)
                 if oauth_token:
                     headers["Authorization"] = f"Bearer {oauth_token}"
             except Exception as exc:  # noqa: BLE001

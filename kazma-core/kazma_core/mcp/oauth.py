@@ -80,6 +80,8 @@ class OAuthPending:
     scopes: str
     listener_port: int
     done: asyncio.Event = field(default_factory=asyncio.Event)
+    #: The token is stored, or the login failed (``error`` says so).
+    finished: asyncio.Event = field(default_factory=asyncio.Event)
     code: str | None = None
     error: str | None = None
     #: The MCP server this login is for (where the token request may go).
@@ -473,34 +475,47 @@ async def _register_client(
 # ---------------------------------------------------------------------------
 
 
+_PAGES = {
+    True: ("Sign-in complete", "You can close this tab and return to Kazma.",
+           "اكتمل تسجيل الدخول", "يمكنك إغلاق هذه الصفحة والعودة إلى Kazma."),
+    False: ("Sign-in not completed", "Return to Kazma and sign in again.",
+            "لم يكتمل تسجيل الدخول", "عد إلى Kazma وسجّل الدخول من جديد."),
+}
+
+
 async def _run_callback_listener(pending: OAuthPending, port: int) -> None:
-    """Serve one loopback HTTP request carrying the authorization code."""
+    """Serve the loopback request carrying the authorization code. Its page
+    says what became of the login, once the token is stored or refused."""
     from aiohttp import web  # local import — optional dependency guard
 
     async def _handler(request: "web.Request") -> "web.Response":
         params = request.rel_url.query
-        if params.get("state") != pending.state:
-            pending.error = "OAuth state mismatch"
-        elif "error" in params:
-            pending.error = params.get("error_description") or params["error"]
-        else:
-            pending.code = params.get("code")
-        pending.done.set()
+        # Any page the person has open can send a browser here: without this
+        # login's state it neither ends the login nor fills it.
+        ours = params.get("state") == pending.state
+        if ours:
+            if "error" in params:
+                pending.error = "the sign-in page refused"  # its own words are never repeated
+            else:
+                pending.code = params.get("code")
+            pending.done.set()
+            await pending.finished.wait()
+        title, text, title_ar, text_ar = _PAGES[ours and pending.error is None]
         body = (
-            "<html><body style='font-family:sans-serif;text-align:center;"
-            "padding:4em'><h2>Login complete</h2>"
-            "<p>You can close this tab and return to Kazma.</p></body></html>"
+            "<html><body style='font-family:sans-serif;text-align:center;padding:4em'>"
+            f"<h2>{title}</h2><p>{text}</p>"
+            f"<div dir='rtl' lang='ar'><h2>{title_ar}</h2><p>{text_ar}</p></div></body></html>"
         )
-        return web.Response(text=body, content_type="text/html")
+        return web.Response(text=body, content_type="text/html", status=200 if ours else 400)
 
     app = web.Application()
     app.router.add_get(_CALLBACK_PATH, _handler)
-    runner = web.AppRunner(app)
+    runner = web.AppRunner(app, access_log=None)  # its lines hold the code
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", port)
     await site.start()
     try:
-        await pending.done.wait()
+        await pending.finished.wait()
     finally:
         await runner.cleanup()
 
@@ -572,7 +587,8 @@ async def start_oauth_flow(
         "code_challenge": challenge,
         "code_challenge_method": "S256",
     })
-    authorization_url = f"{endpoints['authorization_endpoint']}?{query}"
+    endpoint = endpoints["authorization_endpoint"]
+    authorization_url = f"{endpoint}{'&' if urlparse(endpoint).query else '?'}{query}"
 
     pending = OAuthPending(
         server_name=server_name,
@@ -595,7 +611,7 @@ async def start_oauth_flow(
             pending.error = f"Callback listener failed: {exc}"
             pending.done.set()
 
-    listener_task = asyncio.create_task(_listen())
+    spawn_background(_listen(), name="mcp-oauth-callback")
 
     if open_browser:
         try:
@@ -611,11 +627,15 @@ async def start_oauth_flow(
             tokens = await _exchange_code(pending, code)
             # The token is a settings write, vault-encrypted (audit 2026-10-26 AUD-111).
             await asyncio.to_thread(_save_tokens, server_name, resource_url, pending.client_id, tokens)
+            stored = await asyncio.to_thread(_load_tokens, server_name)
+            if not stored or stored.get("access_token") != tokens["access_token"]:
+                raise MCPOAuthError("the token could not be stored")
         except Exception as exc:  # noqa: BLE001
+            pending.error = pending.error or type(exc).__name__
             logger.warning("[MCP-OAuth] login for '%s' failed: %s", server_name, exc)
         finally:
             _pending.pop(server_name, None)
-            listener_task.cancel()
+            pending.finished.set()
 
     spawn_background(_await_and_exchange(), name="mcp-oauth-exchange")
     return {"status": "ok", "authorization_url": authorization_url,
@@ -669,6 +689,14 @@ def _config_key(server_name: str) -> str:
     return f"{_CONFIG_PREFIX}.{safe}_token"
 
 
+def _lifetime(expires_in: Any) -> float:
+    """The seconds a token lives, as its server said; an hour when that is no number."""
+    try:
+        return float(expires_in)
+    except (TypeError, ValueError):
+        return 3600.0
+
+
 def _save_tokens(
     server_name: str,
     resource_url: str,
@@ -686,7 +714,7 @@ def _save_tokens(
         "client_id": client_id,
         "resource_url": resource_url,
         # ``expires_in`` is seconds; keep a 60s safety margin.
-        "expires_at": time.time() + float(tokens.get("expires_in", 3600)) - 60.0,
+        "expires_at": time.time() + _lifetime(tokens.get("expires_in")) - 60.0,
         "token_type": tokens.get("token_type", "Bearer"),
     }
     try:
@@ -733,10 +761,15 @@ async def _refresh(pending_record: dict[str, Any]) -> dict[str, Any] | None:
     return body
 
 
-async def get_valid_token(server_name: str) -> str | None:
-    """Return a usable access token for *server_name*, refreshing if needed."""
+async def get_valid_token(server_name: str, *, resource_url: str | None = None) -> str | None:
+    """Return a usable access token for *server_name*, refreshing if needed.
+    With *resource_url*, only one signed in to that very server: another put
+    under the same name since is not given the old one's token."""
     record = await asyncio.to_thread(_load_tokens, server_name)  # a settings read (audit 2026-10-26 AUD-111)
     if not record or not record.get("access_token"):
+        return None
+    if resource_url is not None and not _same_resource(record.get("resource_url"), resource_url):
+        logger.info("[MCP-OAuth] '%s' has another address since its sign-in; its token is not sent", server_name)
         return None
     if time.time() < float(record.get("expires_at", 0)):
         return record["access_token"]
