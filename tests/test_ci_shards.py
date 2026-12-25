@@ -267,7 +267,9 @@ def aggregate_problems(jobs: dict) -> list[str]:
                  "PLAN": "${{ needs.plan.result }}", "RESULT": "${{ needs." + shards + ".result }}",
                  "RESULTS": "${{ join(needs.*.result, ' ') }}"}
         if kind == "unit":
-            reads |= {"README": "${{ needs.readme-metrics.result }}", "SONAR": "${{ needs.sonar-merge.result }}"}
+            reads |= {"README": "${{ needs.readme-metrics.result }}", "SONAR": "${{ needs.sonar-merge.result }}",
+                      "WINDOWS": "${{ needs.windows-only.result }}",
+                      "WINDOWS_WANTED": "${{ fromJSON(needs.plan.outputs.selection || '{}').jobs.windows-only }}"}
         if len(steps) != 1 or {key: env.get(key) for key in reads} != reads:
             problems.append(f"{name!r} does not read every result")
         if any(step.get("continue-on-error") or step.get("if") for step in steps) or job.get("continue-on-error"):
@@ -296,20 +298,22 @@ def aggregate_problems(jobs: dict) -> list[str]:
 def test_the_aggregates_keep_the_required_names_and_need_every_shard():
     jobs = _jobs()
     assert aggregate_problems(jobs) == []
-    assert {"readme-metrics", "sonar-merge"} <= set(jobs["tests-passed"]["needs"])
+    assert {"windows-only", "readme-metrics", "sonar-merge"} <= set(jobs["tests-passed"]["needs"])
     assert jobs["plan"]["outputs"]["selection"] == "${{ steps.select.outputs.selection }}"
     assert any(step.get("id") == "select" and step.get("run") == "python scripts/ci_shards.py plan"
                for step in jobs["plan"]["steps"])
 
 
 @pytest.mark.parametrize("old,new", [
-    ("    needs: [plan, tests, readme-metrics, sonar-merge]\n", "    needs: [readme-metrics, sonar-merge]\n"),
+    ("    needs: [plan, tests, windows-only, readme-metrics, sonar-merge]\n", "    needs: [readme-metrics, sonar-merge]\n"),
     ("\n    if: always()\n", "\n"),
     ("\n    if: always()\n", "\n    if: success()\n"),
     ("\n    if: always()\n", "\n    if: github.event_name != 'merge_group'\n"),
     ("RESULTS: ${{ join(needs.*.result, ' ') }}", "RESULTS: success"),
     ("RESULT: ${{ needs.tests.result }}", "RESULT: success"),
     ("SONAR: ${{ needs.sonar-merge.result }}", "SONAR: success"),
+    ("WINDOWS: ${{ needs.windows-only.result }}", "WINDOWS: success"),
+    ("WINDOWS_WANTED: ${{ fromJSON(needs.plan.outputs.selection || '{}').jobs.windows-only }}", "WINDOWS_WANTED: false"),
     ("WANTED: ${{ fromJSON(needs.plan.outputs.selection || '{}').jobs.playwright-smoke }}", "WANTED: false"),
     (".unit_shards }}", ".e2e_shards }}"),
     ("e2e --planned", "e2e"),
@@ -341,7 +345,8 @@ def test_the_aggregates_gate_itself(plan, wanted, result, passes):
         pytest.skip("no bash on this machine (CI has one)")
 
     def outcome(key, **others):
-        env = {"PLAN": plan, "WANTED": wanted, "RESULT": result, "README": "success", "SONAR": "success", **others}
+        env = {"PLAN": plan, "WANTED": wanted, "RESULT": result, "README": "success", "SONAR": "success",
+               "WINDOWS_WANTED": "true", "WINDOWS": "success", **others}
         return subprocess.run([bash, "-e", "-c", _jobs()[key]["steps"][0]["run"]], capture_output=True, timeout=60,
                               env={**env, "PATH": "/usr/bin:/bin"}).returncode == 0
 
@@ -351,6 +356,11 @@ def test_the_aggregates_gate_itself(plan, wanted, result, passes):
         for other in ("README", "SONAR"):
             for ended in ("failure", "cancelled", "skipped", ""):
                 assert not outcome("tests-passed", **{other: ended}), (other, ended)
+        # The Windows-only tests: their one skip that passes is the plan's own, like the shards'.
+        assert outcome("tests-passed", WINDOWS_WANTED="false", WINDOWS="skipped")
+        for asked, ended in (("true", "failure"), ("true", "skipped"), ("true", "cancelled"), ("true", ""), ("", "skipped"),
+                             ("false", "failure"), ("false", "cancelled")):
+            assert not outcome("tests-passed", WINDOWS_WANTED=asked, WINDOWS=ended), (asked, ended)
 
 
 # ── the packages each Tests shard downloads ──────────────────────────────
@@ -817,6 +827,7 @@ def test_every_specialist_tracks_its_inputs_and_rejects_unrelated_changes():
         "recovery-drills": "kazma-core/kazma_core/backup/restic_repo.py",
         "temporal-recovery-drill": "kazma-core/kazma_core/swarm/durable_temporal.py",
         "windows-selector-loop": "kazma-core/kazma_core/process_start.py",
+        "windows-only": "kazma-core/kazma_core/windows_trust.py",
         "runtime-compatibility": "kazma-core/kazma_core/runtime/ownership.py",
     }
     assert paths.keys() == prepush.SPECIALISTS.keys()

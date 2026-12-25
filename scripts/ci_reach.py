@@ -1,9 +1,9 @@
 #!/usr/bin/env python
 """Run the tests that skip themselves in CI's unit shards, in a job that has what they need.
 
-A test that needs psycopg or restic skips where it is missing. The unit shards
-have neither, on purpose: they show that a plain install works. A skip is
-green, so on 2026-12-24 some 350 tests ran in no job, and nobody could see it.
+A test that needs psycopg, restic or Windows skips where it is missing. The unit
+shards have none of them: they show that a plain install works, on Linux. A skip
+is green, so on 2026-12-24 some 350 tests ran in no job, and nobody could see it.
 
 Each :class:`Group` is one such need and the job of ci.yml that meets it. The
 tests are found by reading their skip conditions, so a new test with the same
@@ -18,6 +18,7 @@ Standard library only: CI's plan step reads it before anything is installed.
 from __future__ import annotations
 
 import ast
+import copy
 import re
 import subprocess
 import sys
@@ -31,26 +32,37 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.append(str(Path(__file__).resolve().parent))
 
 
+_SYSTEM = r"(?:os\.name|__import__\('os'\)\.name|sys\.platform|platform\.system\(\))"
+_IS = r"'(?:nt|win32|Windows)'"
+#: Skips a test, or a case of it, where the system is not Windows. Not when Linux runs it with a shell or without root.
+WINDOWS = re.compile(rf"^(?!.*\b(?:access|geteuid)\().*(?:(?<!not ){_SYSTEM} != {_IS}|not {_SYSTEM} == {_IS}"
+                     r"|not hasattr\(ctypes, 'WinDLL'\))", re.S)
+#: Only where a variable of Kazma's says so: a database, an image, a drill somebody asks for. The job that sets it runs it.
+OPT_IN = re.compile(r"\bKAZMA_[A-Z]")
+
+
 class Group(NamedTuple):
     #: The job of ci.yml that runs the group.
     job: str
     #: In the text of every file that has one of its tests: the others are not parsed.
-    word: str
+    word: re.Pattern[str]
     #: Found in the skip condition of each of its tests.
     needs: re.Pattern[str]
     #: Tests with one of these marks have a job of their own.
     not_marked: frozenset[str] = frozenset()
+    #: Tests with one of these conditions too: this group's job does not meet it.
+    unless: tuple[re.Pattern[str], ...] = (OPT_IN, WINDOWS)
+    #: Other jobs whose named files are left to them.
+    beside: tuple[str, ...] = ()
 
-
-#: A condition no group's job meets: the test runs on Windows alone, or only where a variable of
-#: Kazma's says so (a database, an image, a drill somebody asks for). The job that sets it runs it.
-ELSEWHERE = re.compile(r"(?:os\.name|sys\.platform|platform\.system\(\)) != '(?:nt|win32|Windows)'|\bKAZMA_[A-Z]")
 
 GROUPS: dict[str, Group] = {
-    "psycopg": Group("recovery-drills", "psycopg",
+    "psycopg": Group("recovery-drills", re.compile("psycopg"),
                      re.compile(r"importorskip\('psycopg|\bpsycopg is None"),
                      frozenset({"postgres", "pgvector"})),
-    "restic": Group("recovery-drills", "restic", re.compile(r"\brestic_available\(")),
+    "restic": Group("recovery-drills", re.compile("restic"), re.compile(r"\brestic_available\(")),
+    "windows": Group("windows-only", re.compile(r"\.name\b|\bplatform\b|WinDLL"), WINDOWS, unless=(OPT_IN,),
+                     beside=("windows-selector-loop", "runtime-compatibility")),
 }
 
 _SKIPS = ("pytest.skip", "pytest.importorskip")
@@ -70,7 +82,7 @@ def _skips_inside(function: ast.AST, text: Callable[[ast.AST], str]) -> list[str
 
     def walk(node: ast.AST, under: tuple[str, ...]) -> None:
         if isinstance(node, ast.Call) and ast.unparse(node.func) in _SKIPS:
-            found.append(" and ".join([*under, text(node)]))
+            found.append(" => ".join([*under, text(node)]))
         for child in ast.iter_child_nodes(node):
             walk(child, (*under, text(node.test)) if isinstance(node, ast.If) and child is not node.test else under)
 
@@ -85,13 +97,19 @@ def cases_in(source: str, name: str) -> Iterator[Case]:
     named = {s.targets[0].id: s.value for s in tree.body
              if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name)}
 
-    def text(node: ast.AST, depth: int = 3) -> str:
-        """The node as code, a module's own names replaced by what they stand for."""
-        said = ast.unparse(node)
-        for part in ast.walk(node) if depth else ():
-            if isinstance(part, ast.Name) and part.id in named and not isinstance(named[part.id], (ast.Dict, ast.List, ast.Set)):
-                said += f" [{part.id}: {text(named[part.id], depth - 1)}]"
-        return said
+    class InPlace(ast.NodeTransformer):
+        """A module's own names replaced by what they stand for."""
+        def __init__(self, depth: int = 3) -> None:
+            self.depth = depth
+
+        def visit_Name(self, node: ast.Name) -> ast.AST:
+            stands_for = named.get(node.id) if self.depth else None
+            if stands_for is None or isinstance(stands_for, (ast.Dict, ast.List, ast.Set)):
+                return node
+            return InPlace(self.depth - 1).visit(copy.deepcopy(stands_for))
+
+    def text(node: ast.AST) -> str:
+        return ast.unparse(InPlace().visit(copy.deepcopy(node)))
 
     def marks_of(node: ast.AST) -> list[tuple[str, str]]:
         if isinstance(node, ast.Name) and node.id in named:
@@ -137,19 +155,19 @@ def cases_in(source: str, name: str) -> Iterator[Case]:
 def of_group(group: str, source: str, name: str) -> list[str]:
     """The ids of the tests of *group* in one file."""
     what = GROUPS[group]
-    if what.word not in source or "skip" not in source:
+    if "skip" not in source or not what.word.search(source):
         return []
     return [case.id for case in cases_in(source, name)
             if not case.marks & what.not_marked and any(map(what.needs.search, case.conditions))
-            and not any(map(ELSEWHERE.search, case.conditions))]
+            and not any(there.search(said) for there in what.unless for said in case.conditions)]
 
 
 def tests_of(group: str) -> list[str]:
-    """Every test of *group*, but those in a file its job already runs whole by name."""
+    """Every test of *group*, but those in a file that its job, or one beside it, already runs whole by name."""
     import fast_test
     import prepush
 
-    named = prepush.named_whole(GROUPS[group].job)
+    named = set().union(*map(prepush.named_whole, (GROUPS[group].job, *GROUPS[group].beside)))
     files = {fast_test.name_of(f): f for f in fast_test.discover_test_files()}
     return [test for name in sorted(files.keys() - named)
             for test in of_group(group, files[name].read_text(encoding="utf-8", errors="replace"), name)]

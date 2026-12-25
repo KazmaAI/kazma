@@ -455,7 +455,7 @@ jobs:
     # when the plan itself left them out. The ruleset requires neither of the last two by
     # name, so this job is what makes them block a merge.
     name: Tests
-    needs: [plan, tests, readme-metrics, sonar-merge]
+    needs: [plan, tests, windows-only, readme-metrics, sonar-merge]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -466,6 +466,8 @@ jobs:
           WANTED: ${{ fromJSON(needs.plan.outputs.selection || '{}').jobs.tests }}
           PLAN: ${{ needs.plan.result }}
           RESULT: ${{ needs.tests.result }}
+          WINDOWS_WANTED: ${{ fromJSON(needs.plan.outputs.selection || '{}').jobs.windows-only }}
+          WINDOWS: ${{ needs.windows-only.result }}
           README: ${{ needs.readme-metrics.result }}
           SONAR: ${{ needs.sonar-merge.result }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
@@ -476,6 +478,8 @@ jobs:
           # The one skip that passes is the plan's own "false".
           if [ "$WANTED" = false ]; then expected=skipped; else expected=success; fi
           [ "$RESULT" = "$expected" ] || { echo "::error::the shards ended '$RESULT', not '$expected'"; exit 1; }
+          if [ "$WINDOWS_WANTED" = false ]; then expected=skipped; else expected=success; fi
+          [ "$WINDOWS" = "$expected" ] || { echo "::error::the Windows-only tests ended '$WINDOWS', not '$expected'"; exit 1; }
           [ "$README" = success ] || { echo "::error::README metrics ended '$README'"; exit 1; }
           [ "$SONAR" = success ] || { echo "::error::SonarCloud has no new issues ended '$SONAR'"; exit 1; }
 
@@ -1218,6 +1222,33 @@ jobs:
         run: python -m pytest tests/test_audit_2026_08_31_strengthen.py tests/test_audit_deep_structure_fixes.py -q --timeout=120
         env:
           KAZMA_DB_BACKEND: sqlite
+
+  windows-only:
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.selection).jobs['windows-only'] }}
+    # The tests that skip everywhere but on Windows: every other job that
+    # collected them runs Linux, so they ran in none. The script finds them by
+    # their skip conditions, and one that does not run here fails the job.
+    name: Windows-only tests
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install deps
+        uses: ./.github/actions/install-locked
+        with:
+          extras: test web
+          groups: ci-light
+      - name: Install Playwright's Chromium
+        run: python -m playwright install chromium
+      - name: The tests that need Windows (GATE, no skips)
+        run: python scripts/ci_reach.py windows --chunks 4 --files-per-process 6
+        env:
+          KAZMA_DB_BACKEND: sqlite
+          PYTHONUNBUFFERED: "1"
 
   temporal-recovery-drill:
     needs: [plan]

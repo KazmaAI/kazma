@@ -1190,7 +1190,7 @@ def test_the_jobs_the_report_expects_are_those_ci_yml_has():
             found[job["name"]].append(name)
     assert delivery.JOBS == found and delivery.DERIVED.keys() < delivery.JOBS.keys()
     names = [name for job, lanes in found.items() for name in lanes or [job]]
-    assert len(names) == len(set(names)) == 55 and not any("${{" in name for name in names)
+    assert len(names) == len(set(names)) == 56 and not any("${{" in name for name in names)
 
 
 def test_green_needs_a_pass_of_every_job_ci_yml_has(published):
