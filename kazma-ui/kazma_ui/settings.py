@@ -2291,8 +2291,9 @@ class SettingsRouterBuilder:
                     content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
                     return {"success": True, "response": content, "model": data.get("model", req.model)}
             except Exception as exc:
-                logger.debug("Provider test failed: %s", exc)
-                return {"success": False, "error": failure_sentence(exc)}
+                why = failure_sentence(exc, key=req.api_key or "", address=req.base_url)
+                logger.debug("Provider test failed: %s", why)  # never the exception: it can hold the key
+                return {"success": False, "error": why}
 
         @router.get("/api/settings/models/registry")
         def api_model_registry() -> list[dict[str, Any]]:

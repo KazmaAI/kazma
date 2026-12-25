@@ -90,12 +90,8 @@ def register_chaos_routes(app: FastAPI) -> None:
         try:
             removed = await injector.remove_injection(injection_id)
         except Exception as e:
-            logger.error(
-                "[Chaos] Failed to stop injection %s: %s",
-                injection_id,
-                e,
-                exc_info=True,
-            )
+            # Not the id: it is the address's, and could write lines of the log.
+            logger.error("[Chaos] Failed to stop an injection: %s: %s", type(e).__name__, e, exc_info=True)
             raise HTTPException(status_code=500, detail="Failed to stop injection") from e
         if not removed:  # the one meant goes on failing calls
             raise HTTPException(status_code=404, detail=f"Injection not found: {injection_id}")

@@ -308,7 +308,7 @@ class SettingsManager:
                 latency = int((time.monotonic() - start) * 1000)
                 results.append({
                     "model": model_name,
-                    "error": failure_sentence(exc),
+                    "error": failure_sentence(exc, key=str(api_key or ""), address=base_url),
                     "latency_ms": latency,
                 })
         return results

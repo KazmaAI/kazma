@@ -29,6 +29,7 @@ async function press(name, status, body) {
 const CASES = [
   ["reapIdle", 200, { status: "ok", reaped: 2 }, "done: swarm.reaped 2"],
   ["reapIdle", 503, { status: "error", message: "AutoScaler not available" }, "failed: swarm.ui.reap_failed"],
+  ["reapIdle", 403, { error: "Admin role required." }, "failed: swarm.ui.reap_failed"],
   ["clearOutputTarget", 200, { status: "ok" }, "done: swarm.routing_cleared"],
   ["clearOutputTarget", 503, { status: "error", message: "Config store unavailable" }, "failed: Config store unavailable"],
   ["clearOutputTarget", 403, { error: "Admin role required." }, "failed: swarm.routing_save_failed"],

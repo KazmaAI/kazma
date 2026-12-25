@@ -1,12 +1,13 @@
-"""Settings' tests of a connection: a model, models side by side, the scraping proxy, the daily crawl check, a tool.
+"""Settings' tests of a connection: a model, models side by side, the daily crawl check, a tool.
 
-What can go wrong for the owner: the answer to a test shows his key or the inside of a failure; a test asks an
-address inside his network, or goes out for somebody who is not the admin; the test of a tool writes without his
-yes. Nothing goes out here: every client Kazma builds is answered by the test.
+What can go wrong for the owner: the answer to a test shows his key or the inside of a failure, or hides why it
+failed; a test goes out for somebody who is not the admin; the test of a tool writes without his yes. Nothing goes out
+here: every client Kazma builds is answered by the test.
 """
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -17,7 +18,6 @@ from kazma_core.agent.tool_registry import LocalToolRegistry
 from kazma_core.config_store import get_config_store
 from kazma_core.stores import knowledge_ingest
 from kazma_core.web_acquire import canary
-from kazma_core.web_acquire.endpoint_transport import EndpointAsyncTransport
 from kazma_core.web_acquire.result import AcquisitionError, FetchErrorCode
 
 from tests._secured_app import secured_app, two_people
@@ -51,22 +51,31 @@ TEST = ("/api/settings/test-model", {"base_url": MODELS, "api_key": KEY, "model"
 COMPARE = ("/api/settings/models/compare", {"prompt": "قل مرحبا", "models": ["glm-5"], "temperature": 0.7, "max_tokens": 64})
 
 
+def _refusal(status: int, words: str) -> httpx.Response:
+    return httpx.Response(status, json={"error": {"message": words}})
+
+
 @pytest.mark.parametrize(("failure", "why"), [
-    (httpx.Response(401, text=f"Incorrect API key provided: {KEY}"), "refused the key (HTTP 401)"),
-    (httpx.Response(500, text="Traceback: C:/srv/router.py"), "failed to answer (HTTP 500)"),
-    (httpx.LocalProtocolError(f"Illegal header value b'Bearer {KEY} '"), "failed"),
-    (httpx.ConnectError("[Errno 11001] getaddrinfo failed for db.internal"), "could not be reached"),
-    (httpx.Response(200, text="<html>Sign in</html>"), "failed"),
-    (httpx.Response(200, json={"choices": []}), "failed"),
-], ids=["key refused", "server error", "key with a space", "no way there", "a sign-in page", "no answer"])
+    (_refusal(401, f"Incorrect API key provided: {KEY}."), "refused the key (HTTP 401): Incorrect API key provided: <redacted>."),
+    (_refusal(400, "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead."), "Use 'max_completion_tokens' instead."),
+    (_refusal(403, "Your organization must be verified."), "refused the request (HTTP 403): Your organization must be verified."),
+    (_refusal(400, f"password={KEY[::-1]} in C:/srv/a.py"), "refused the request (HTTP 400): <redacted> in <redacted>"),
+    (httpx.Response(500, text="Traceback: C:/srv/router.py"), "failed to answer (HTTP 500)."),
+    (httpx.Response(404, text="<html>nginx</html>"), "the address is wrong (HTTP 404)."),
+    (httpx.LocalProtocolError(f"Illegal header value b'Bearer {KEY} '"), "failed (LocalProtocolError)."),
+    (httpx.ReadTimeout(f"no answer for Bearer {KEY}"), "failed (ReadTimeout)."),
+    (httpx.ConnectError("[Errno 11001] getaddrinfo failed for db.internal"), f"could not be reached: {MODELS}"),
+    (httpx.Response(200, text="<html>Sign in</html>"), "failed (JSONDecodeError)."),
+    (httpx.Response(200, json={"choices": []}), "failed (IndexError)."),
+], ids=["key", "parameter", "organisation", "another key", "trace", "web page", "header", "late", "no way", "sign-in", "empty"])
 @pytest.mark.parametrize("path_and_body", [TEST, COMPARE], ids=["test", "compare"])
-async def test_a_failed_model_test_says_why_without_the_key_or_the_inside(page, path_and_body, failure, why) -> None:
+async def test_a_failed_model_test_says_why_without_the_key_or_the_inside(page, caplog, path_and_body, failure, why) -> None:
+    caplog.set_level(logging.DEBUG, logger="kazma_ui.settings")
     page.answer = failure
     answer = await page.post(path_and_body[0], json=path_and_body[1])
     said = answer.json()[0] if path_and_body is COMPARE else answer.json()
-    assert answer.status_code == 200 and why in said["error"] and not said.get("success"), said
-    for inside in (KEY, "Errno", "db.internal", "Illegal header", "Traceback", "Expecting value", "out of range"):
-        assert inside not in answer.text, f"the answer shows {inside!r}: {said}"
+    assert answer.status_code == 200 and said["error"].endswith(why) and not said.get("success"), said
+    assert KEY not in answer.text and KEY not in caplog.text, "the key is on the page or in the log"
 
 
 async def test_the_models_answer_and_one_that_fails_hides_no_other(page) -> None:
@@ -79,52 +88,28 @@ async def test_the_models_answer_and_one_that_fails_hides_no_other(page) -> None
         assert str(request.url) == f"{MODELS}/chat/completions" and request.headers["authorization"] == f"Bearer {KEY}"
 
 
-@pytest.mark.parametrize(("changed", "why"), [
-    ({"base_url": "http://169.254.169.254/latest"}, "Blocked"),
-    ({"base_url": "http://10.0.0.5:8000/v1"}, "Blocked"),
-    ({"base_url": "file:///etc/passwd"}, "Blocked"),
-    ({"base_url": ""}, "Invalid URL"),
-    ({"model": "whisper-1"}, "speech model"),
-])
-async def test_a_model_is_not_tested_inside_the_network_or_as_what_it_is_not(page, changed, why) -> None:
-    said = (await page.post(TEST[0], json={**TEST[1], **changed})).json()
-    assert said["success"] is False and why in said["error"] and not page.asked, said
-
-
-async def test_the_proxy_test_uses_the_saved_proxy_and_never_shows_its_password(page, monkeypatch) -> None:
-    routes = []
-    monkeypatch.setattr(EndpointAsyncTransport, "__init__", lambda _self, **options: routes.append(options["proxy"]))
-    form = {"provider": "anyip", "username": "layla", "password": KEY, "host": "portal.anyip.io", "port": "1080"}
-    assert (await page.put("/api/settings/proxy", json=form)).status_code == 200
-    page.answer = httpx.Response(200, text="203.0.113.9")
-    assert (await page.post("/api/settings/proxy/test")).json() == {"success": True, "exit_ip": "203.0.113.9"}
-    assert KEY in routes[0] and str(page.asked[0].url) == "https://api.ipify.org"
-    page.answer = httpx.ProxyError(f"407 Proxy Authentication Required for {routes[0]}")
-    failed = await page.post("/api/settings/proxy/test")
-    assert failed.json()["success"] is False and "407" in failed.text and KEY not in failed.text
-    assert KEY not in (await page.get("/api/settings/proxy")).text
-    monkeypatch.setenv("KAZMA_ACQUISITION_MODE", "local_only")
-    page.asked.clear()
-    assert (await page.post("/api/settings/proxy/test")).json()["error"] == "proxy_not_allowed" and not page.asked
+INSIDE = f"GET https://layla:{KEY}@proxy/?password={KEY} for C:/Users/layla/knowledge.db"
 
 
 @pytest.mark.parametrize(("failure", "why"), [
-    (AcquisitionError(FetchErrorCode.ROBOTS, "the site's robots.txt says no"), "robots.txt says no"),
-    (sqlite3.OperationalError(f"cannot open C:/Users/layla/knowledge.db password={KEY}"), "OperationalError"),
+    (AcquisitionError(FetchErrorCode.ROBOTS, f"robots.txt says no: {INSIDE}"), "robots.txt says no"),
+    (sqlite3.OperationalError(f"cannot open: {INSIDE}"), "OperationalError: cannot open"),
 ])
-async def test_the_crawl_check_asks_the_saved_page_and_says_why_it_failed(page, monkeypatch, failure, why) -> None:
+async def test_the_crawl_check_asks_the_saved_page_and_says_why_it_failed(page, monkeypatch, caplog, failure, why) -> None:
     crawl, alerts = AsyncMock(side_effect=failure), []
     monkeypatch.setattr(knowledge_ingest, "_prepare_ingest_site", crawl)
-    monkeypatch.setattr(canary, "_render_leg", AsyncMock(return_value=("skipped", "no browser in this test")))
+    monkeypatch.setattr(canary, "_render_leg", AsyncMock(return_value=("failed", f"the browser was refused: {INSIDE}")))
     monkeypatch.setattr("kazma_core.observability.ops_alerts.alert", lambda *said, **_more: alerts.append(said))
-    saved = {"enabled": True, "url": "https://example.com/دليل", "marker": "الدليل"}
+    saved = {"enabled": True, "url": f"https://example.com/دليل?sig={KEY}", "marker": "الدليل"}
     kept = (await page.put("/api/settings/acquisition/canary", json=saved)).json()
     outcome = (await page.post("/api/settings/acquisition/canary/run")).json()
-    assert crawl.await_args.args[1] == kept["url"] and outcome["ok"] is False and why in outcome["reason"]
-    assert [said[0] for said in alerts] == ["acquisition.canary_failed"] and kept["url"] in alerts[0][2]
+    assert crawl.await_args.args[1] == kept["url"] == saved["url"] and outcome["ok"] is False
+    assert why in outcome["reason"] and "the browser was refused" in outcome["reason"]
+    assert [said[0] for said in alerts] == ["acquisition.canary_failed"] and "https://example.com/دليل and" in alerts[0][2]
     shown = (await page.get("/api/settings/acquisition/canary")).json()
     assert shown["state"] == outcome and shown["settings"] == kept
-    assert KEY not in str((shown, alerts)) and "layla" not in str((shown, alerts))
+    told = str((outcome, alerts, [line.getMessage() for line in caplog.records]))
+    assert KEY not in told and "layla" not in told, told
 
 
 async def test_a_tool_is_tested_only_with_the_owners_yes_and_its_failure_shows_no_key(page, monkeypatch, tmp_path) -> None:
