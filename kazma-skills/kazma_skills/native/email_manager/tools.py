@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import smtplib
 from typing import Any
 
 from kazma_skills.native.email_manager.analyze import analyze_email_text, failure_notice
@@ -237,8 +238,8 @@ async def email_send(
                 message_id=message_id or "",
             )
         )
-        if not result.ok:
-            return f"{banner}\nError: {result.detail}"
+        if not result.ok:  # the provider said no: nothing was sent or kept
+            raise RefusedBeforeEffect(f"Error: {result.detail}")
         kind = "Draft saved" if result.draft else "Sent"
         return (
             f"{banner}\n{kind} successfully.\n"
@@ -250,9 +251,11 @@ async def email_send(
     except EmailNotConnectedError as exc:
         # Raised while choosing the account, before anything was read or sent.
         raise RefusedBeforeEffect(f"Error: {exc.hint}") from exc
+    except (ProviderRefused, smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused) as exc:
+        raise RefusedBeforeEffect(f"Error: nothing was sent or saved: {exc}") from exc
     except Exception as exc:
         logger.exception("email_send failed")
-        return f"Error sending email: {exc}"
+        return f"Error: could not finish sending the mail: {exc}"
 
 
 async def email_delete(

@@ -114,7 +114,7 @@ class _Talk(socketserver.StreamRequestHandler):
 
     def uid_store(self, given: bytes, how: bytes, flags: bytes) -> str:
         if how[1:] != b"FLAGS":
-            return "NO labels are Gmail's own"
+            return "BAD labels are Gmail's own"
         for uid in self.uids(given):
             change, now = set(flags.decode().strip("()").split()), self.here[uid][1]
             self.here[uid][1] = now | change if how[:1] == b"+" else now - change

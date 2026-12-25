@@ -61,6 +61,8 @@ class ImapSmtpBackend:
         self.smtp_starttls = smtp_starttls
 
     def _imap(self) -> imaplib.IMAP4_SSL:
+        if not (self.address + self.password).isprintable():  # a line break would begin a command of its own
+            raise MailboxRefused("The mail address or its password holds a character neither can have")
         # A bounded wait, like the POP and SMTP connections: a server that
         # never answers must not hold a worker thread for the OS's default.
         # The checked address of the host (2026-12): a member's account
@@ -165,7 +167,7 @@ class ImapSmtpBackend:
         if req.action == "draft":
             folder = await keep_draft(self._imap, msg.as_bytes())
             return SendResult(ok=bool(folder), message_id=msg["Message-ID"] or "", draft=True,
-                              detail=f"Draft appended to {folder}" if folder else "Could not save draft folder")
+                              detail=f"Draft appended to {folder}" if folder else "The server would not keep the draft")
 
         context = ssl.create_default_context()
         if self.smtp_starttls:
