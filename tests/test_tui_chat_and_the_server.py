@@ -249,3 +249,34 @@ async def _send_nothing(pilot) -> str:
     await pilot.app.workers.wait_for_complete()
     await pilot.pause()
     return " ".join(word for line in pilot.app.query_one("#chat-log", RichLog).lines for word in line.text.split())
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 413, 429, 503])
+async def test_a_refusal_while_its_answer_is_picked_up_is_not_unsent(status) -> None:
+    """The message was taken and began to be answered. Put back in the box, it would be sent a second time."""
+    begun = _frame_from_journaled({"type": "token", "seq": 1, "data": {"turn_id": "mine", "content": "half"}}, replay=False)
+    answers = [httpx.Response(200, headers={"content-type": "text/event-stream"}, text=begun), httpx.Response(status, json={})]
+    turn = Turn("s")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _request: answers.pop(0)), base_url="http://kazma") as http:
+        client = Mock(http_client=AsyncMock(return_value=http), json=AsyncMock(return_value={"generating": True}))
+        await turn.run(client, text="pay", model="", workspace_id="", paint=Mock())
+    assert not answers and turn.state != "unsent"
+
+
+async def test_what_comes_back_keeps_its_letters_and_the_cursor_where_it_was(monkeypatch, port) -> None:
+    tried, run = asyncio.Event(), Turn.run
+
+    async def later(*args, **kwargs) -> None:
+        await tried.wait()
+        await run(*args, **kwargs)
+
+    monkeypatch.setattr(Turn, "run", later)
+    async with _Terminal().run_test(size=(120, 40)) as pilot:
+        box = pilot.app.query_one("#chat-input", Input)
+        await pilot.click("#chat-input")
+        await pilot.press("space", *("space" if key == " " else key for key in "Call Ali"), "enter", *"now", "left", "left")
+        tried.set()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+        await pilot.press("X")
+        assert box.value == " Call Ali nXow"
