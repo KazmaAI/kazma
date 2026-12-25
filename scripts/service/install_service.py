@@ -118,18 +118,17 @@ def systemd_unit() -> str:
 Description=Kazma agent
 After=network-online.target postgresql.service
 Wants=network-online.target
-# Never the end of guarding: a guard that refuses to start (another Kazma or
-# guard runs) or cannot stay up is tried again after RestartSec, for good.
-# This limit is out of reach of that; systemd reads it in this section only.
-StartLimitIntervalSec=60
-StartLimitBurst=5
 
 [Service]
 Type=simple
 WorkingDirectory={REPO_ROOT}
 ExecStart={python_exe()} {GUARD}
 Restart=always
-RestartSec=30
+RestartSec=5
+# systemd ignores the interval here: it never stops trying, which is right. In
+# [Unit] it would count, and five quick refusals would end the guarding.
+StartLimitIntervalSec=600
+StartLimitBurst=5
 KillMode=mixed
 KillSignal=SIGTERM
 TimeoutStopSec=45

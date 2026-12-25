@@ -90,6 +90,21 @@ def test_a_stopped_service_is_started_once_and_paged_once(monkeypatch):
     assert guard._read_state()["database_service"]["state"] == "running"
 
 
+def test_a_page_telegram_did_not_take_is_sent_again_and_its_end_only_when_it_was_told(monkeypatch):
+    h, taken = _Harness(monkeypatch), []
+    h.g.notify.send = lambda text: bool(taken) and not h.pages.append(text)
+    h.run(300)
+    for network in (False, True):
+        h.running = h.answers = False
+        h.run(600)
+        taken += ["the network is back"] * network
+        h.run(120)
+        h.running = h.answers = True
+        h.run(60)
+        assert len(h.pages) == (2 if network else 0), h.pages
+    assert "database service is down" in h.pages[0] and "running again" in h.pages[1]
+
+
 def test_a_short_outage_is_neither_started_nor_paged(monkeypatch):
     h = _Harness(monkeypatch)
     h.run(300)

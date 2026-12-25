@@ -393,6 +393,17 @@ def test_a_wait_nothing_else_pages_is_paged_once_and_its_end_once(monkeypatch):
     assert len(h.pages_titled("Kazma is ready again")) == 1
 
 
+def test_a_wait_whose_page_was_lost_is_paged_again_after_five_minutes(monkeypatch):
+    h, tries = _Harness(monkeypatch, mode="off"), []
+    h.g.notify.send = lambda text: tries.append(h.clock.now) or (len(tries) > 2 and not h.pages.append(text))
+    for _ in range(80):
+        h.g._note_waiting(("docker",), "code_execution: waits")
+        h.clock.now += 30
+    assert [round(b - a) for a, b in zip(tries, tries[1:], strict=False)] == [300, 300], "lost, or asked without a pause"
+    h.g._end_waiting()
+    assert len(h.pages_titled("Kazma is up, but not ready")) == len(h.pages_titled("Kazma is ready again")) == 1
+
+
 # ── restart pages ─────────────────────────────────────────────────────
 
 
@@ -420,6 +431,15 @@ def test_one_restart_page_an_hour_per_reason(monkeypatch):
     assert len(h.pages_titled("Kazma stopped: never became healthy")) == 3
     # Control: the cooldown alone (900 s) let a restart every 20 min page.
     assert guard.PAGE_COOLDOWN_S < 1200 < guard.RESTART_REPAGE_S
+
+
+def test_the_restart_a_lost_page_was_for_is_counted_in_the_next_page(monkeypatch):
+    h, tries = _Harness(monkeypatch), []
+    h.g.notify.send = lambda text: tries.append(text) or (len(tries) != 2 and not h.pages.append(text))
+    for _ in range(3):
+        h.g.notify_restart("never became healthy", 300)
+        h.clock.now += guard.RESTART_REPAGE_S
+    assert len(h.pages) == 2 and "It restarted 1 more time for this since the last page." in h.pages[1], h.pages
 
 
 def test_last_words_only_from_a_server_that_ended_by_itself(monkeypatch):

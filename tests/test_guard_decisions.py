@@ -359,19 +359,21 @@ def test_a_second_guard_waits_while_the_first_one_stops_kazma(pc):
     assert codes == [2] and len(pc.kazma) == 2, "the first guard's Kazma was ended behind its back"
 
 
+@pytest.mark.parametrize("silent", [20, HOUR])
 @pytest.mark.parametrize("last_guard", ["ended", "its pid is another program's", "nobody knows whose the pid is"])
-def test_a_guard_that_was_ended_hard_is_replaced_by_the_next(pc, last_guard):
+def test_a_guard_that_was_ended_hard_is_replaced_by_the_next(pc, last_guard, silent):
     """The control: Task Scheduler ends a guard without a word, and its Kazma runs on with nobody watching."""
     left = pc.spawn(["kazma-stand-in"])
     guard._record_child(left.pid)
-    guard._update_state(guard_pid=500, heartbeat=pc.wall() - 20)
+    guard._update_state(guard_pid=500, heartbeat=pc.wall() - silent)
     if last_guard != "ended":
         pc.guards[500] = _Process(pc, 500)
         if last_guard.startswith("nobody"):
             pc.guards[500].born = None
     pc.guard(until=1000 + 8 * MIN, pid=501)
     assert left.how == "killed" and len(pc.kazma) == 2, "nobody looked after the Kazma it left"
-    assert pc.kazma[1].born < 1000 + (3 * MIN if last_guard.startswith("nobody") else 5)
+    longest = 5 if not last_guard.startswith("nobody") else 3 * MIN if silent < HOUR else 80
+    assert pc.kazma[1].born < 1000 + longest
 
 
 def _a_guard_at_work(pc, until: float) -> _Process:
@@ -386,15 +388,59 @@ def _a_guard_at_work(pc, until: float) -> _Process:
 
 
 def test_a_refused_guard_takes_over_when_the_other_one_ends_and_never_ends_too_fast(pc, capsys):
-    """systemd gives a unit up after 5 starts in 600 seconds, 5 seconds apart: units installed before say so."""
+    """It looks for longer than a guard may write no heartbeat, and the service manager's next try takes over."""
     left = _a_guard_at_work(pc, until=1000 + 6 * MIN)
     assert pc.guard(until=1000 + HOUR, pid=501) == 2 and not left.how
-    assert 5 * (pc.now - 1000 + 5) > 600, "five refusals and systemd starts no guard any more"
+    assert pc.now - 1000 > guard.GUARD_STALE_S, "it looked for less time than a guard may be silent"
     assert "Another guard (pid 500)" in capsys.readouterr().err and not pc.pages
     while pc.guard(until=1000 + 20 * MIN, pid=502) == 2:
         pc.sleep(5)
     assert left.how == "killed" and len(pc.kazma) == 2, "nobody guards Kazma after the other guard ended"
     assert pc.kazma[1].born < 1000 + 6 * MIN + 15, "it did not take over as soon as the other guard ended"
+
+
+@pytest.mark.parametrize("second_starts", ["as the PC wakes up", "before the PC sleeps"])
+def test_a_pc_that_slept_does_not_cost_a_guarded_kazma(pc, second_starts):
+    """The first guard's heartbeat is an hour old, and it writes the next one 40 seconds after the PC woke up."""
+    left, woke = _a_guard_at_work(pc, until=1000 + 20), 1000 + 25 + HOUR
+    pc.plan.clear()
+    for beat in range(30):
+        pc.at(woke + 40 + 10 * beat, lambda: guard._update_state(guard_pid=500, heartbeat=pc.wall()))
+    if second_starts.startswith("as"):
+        pc.now = woke
+    else:
+        pc.at(1000 + 25, lambda: setattr(pc, "now", woke))
+    assert pc.guard(until=woke + 6 * MIN, pid=501) == 2 and not left.how, "a healthy Kazma was ended"
+
+
+def test_a_third_guard_waits_while_the_second_one_ends_the_old_kazma(pc, monkeypatch):
+    """Two guards wait, the first one ends, and ending its Kazma takes the one that takes over some seconds."""
+    left, real, third = _a_guard_at_work(pc, until=1000 + MIN), guard.reap_orphan, []
+
+    def reap(log):
+        if not third:
+            third.append("starts")
+            third[:] = [pc.guard(until=pc.now + 20, pid=502), len(pc.kazma), left.how]
+        real(log)
+
+    monkeypatch.setattr(guard, "reap_orphan", reap)
+    pc.guard(until=1000 + 5 * MIN, pid=501)
+    assert third == [0, 1, ""], "the third guard began as well"
+    assert left.how == "killed" and len(pc.kazma) == 2, "nobody took over"
+
+
+def test_a_guard_that_took_over_while_the_task_list_was_asked_is_seen(pc, monkeypatch):
+    left, real = _a_guard_at_work(pc, until=1000 + 30), guard._pid_alive
+
+    def alive(pid):
+        if pid == 500 and not real(pid) and 502 not in pc.guards:
+            pc.guards[502] = _Process(pc, 502)
+            guard._update_state(guard_pid=502, heartbeat=pc.wall())
+        return real(pid)
+
+    monkeypatch.setattr(guard, "_pid_alive", alive)
+    assert pc.guard(until=1000 + MIN, pid=501) == 0 and 502 in pc.guards
+    assert not left.how and len(pc.kazma) == 1, "it began although another guard had taken over"
 
 
 def test_a_busy_pc_or_a_file_being_replaced_does_not_hand_a_guarded_kazma_over(pc, monkeypatch):
@@ -409,6 +455,7 @@ def test_a_busy_pc_or_a_file_being_replaced_does_not_hand_a_guarded_kazma_over(p
 def test_a_guard_asked_to_stop_while_it_looks_ends_without_touching_kazma(pc):
     left = _a_guard_at_work(pc, until=1000 + 6 * MIN)
     assert pc.guard(until=1000 + 30, pid=501) == 0 and not left.how and len(pc.kazma) == 1
+    assert pc.now < 1000 + 35, "it was asked to stop and went on looking"
 
 
 @pytest.mark.parametrize("beat", [float("nan"), 1e300, 10 ** 400, "now", None],
@@ -429,6 +476,47 @@ def test_a_kazma_no_guard_started_is_paged_once_an_hour_and_not_at_every_start(p
     pc.kazma[0].end("stopped", 0)
     assert pc.guard(until=pc.now + 3 * MIN, pid=501) == 0 and len(pc.kazma) == 2, "no guard after that Kazma ended"
     assert guard._read_state()["refused_paged"] is None, "the next refusal would not be told"
+
+
+@pytest.mark.parametrize("why", ["no network yet", "credentials not readable yet"])
+def test_a_refusal_nobody_was_told_is_told_at_the_next_try(pc, monkeypatch, why):
+    pc.spawn(["kazma-stand-in"])
+    pc.sleep(2 * MIN)
+    real = pc.urlopen
+
+    def urlopen(request, timeout=None):
+        if "telegram" in request.full_url and pc.now < 1000 + 5 * MIN:
+            raise urllib.error.URLError(why)
+        return real(request, timeout)
+
+    if why.startswith("no"):
+        monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    else:
+        for name in ("KAZMA_GUARD_TELEGRAM_TOKEN", "KAZMA_GUARD_TELEGRAM_CHAT", "SWARM_BOT_TOKEN", "SWARM_CHAT_ID"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(guard.Notifier, "_from_config_store",
+                            lambda _self: ("", "") if pc.now < 1000 + 5 * MIN else ("stand-in", "1"))
+    for _start in range(4):
+        assert pc.guard(until=pc.now + HOUR, pid=501) == 2
+        pc.sleep(4 * MIN)
+    assert pc.told("Kazma guard did not start") == 1, pc.pages
+
+
+def test_a_crash_page_that_was_lost_does_not_silence_the_next_crash(pc, monkeypatch):
+    """Kazma cannot start: told once an hour. Its first page is lost; it crashes again within a minute."""
+    real, crash = pc.urlopen, 1000 + 10 * MIN
+
+    def urlopen(request, timeout=None):
+        if "telegram" in request.full_url and pc.now < crash + 40:
+            raise urllib.error.URLError("no network")
+        return real(request, timeout)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    for when, boots in ((crash, False), (crash + 80, True)):
+        pc.at(when, lambda boots=boots: setattr(pc, "boots", boots))
+    pc.at(crash, lambda: pc.kazma[0].end("crashed"))
+    pc.guard(until=crash + 5 * MIN)
+    assert len(pc.kazma) == 4 and (pc.told("Kazma stopped"), pc.told("healthy again")) == (1, 1), pc.pages
 
 
 @pytest.mark.parametrize("error_at", [15 * MIN, 10 * MIN + 40], ids=["while Kazma serves", "while it starts"])

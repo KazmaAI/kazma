@@ -1,25 +1,17 @@
 """What the service managers do with a guard that refuses to start, and what --status says about it."""
 from __future__ import annotations
 
-import re
-
 import pytest
 
 from tests.test_service_supervision import installer
 
 
 def test_systemd_never_gives_a_refused_guard_up():
-    """A refusal may end at once (another Kazma holds the port). The limit counts only in [Unit]."""
-    unit = installer.systemd_unit()
-    head, service = unit[unit.index("[Unit]"):unit.index("[Service]")], unit[unit.index("[Service]"):]
-
-    def seconds(name: str, part: str) -> int:
-        return int(re.search(rf"^{name}=(\d+)$", part, re.M).group(1))
-
-    assert "StartLimit" not in service, "systemd ignores the interval there"
-    wait = seconds("RestartSec", service)
-    assert wait * (seconds("StartLimitBurst", head) - 1) > seconds("StartLimitIntervalSec", head)
-    assert 15 <= wait <= 60, "too fast to leave alone, or too slow for a guard that crashed"
+    """A refusal can end at once (another Kazma holds the port). systemd counts starts over 600 s only when [Unit]
+    says so, or [Service] under the old name; over its own 10 s it never sees five starts, 5 s apart."""
+    head, _, service = installer.systemd_unit().partition("[Service]")
+    assert "StartLimit" not in head and "\nStartLimitInterval=" not in service, "five refusals end the guarding"
+    assert "\nRestartSec=5\n" in service, "too fast for that limit, or too slow for a guard that crashed"
 
 
 def test_the_windows_task_says_what_exit_code_2_means():
