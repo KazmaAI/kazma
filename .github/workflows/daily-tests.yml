@@ -72,7 +72,7 @@ jobs:
           KAZMA_TEST_PG_COMPOSE_UPGRADE: "1"
         run: |
           set -euo pipefail
-          KAZMA_TEST_PG_UPGRADE_BIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)"
+          KAZMA_TEST_PG_UPGRADE_BIN="$(find /usr/lib/postgresql -mindepth 2 -maxdepth 2 -name bin | sort -V | tail -n 1)"
           export KAZMA_TEST_PG_UPGRADE_BIN
           python scripts/ci_reach.py postgres-upgrade --chunks 1
 
