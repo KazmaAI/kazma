@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -94,8 +93,29 @@ def _clone_base_dirs() -> list[Path]:
     return bases
 
 
+def _holds_more_than_itself(folder: Path, bases: list[Path]) -> str | None:
+    """Why deleting *folder* (resolved) would take more than this workspace, or
+    None. The store keeps rows from before a rule refused them, so the rule is
+    asked again here, as ``switch`` does."""
+    from kazma_core.stores import get_workspace_store
+    from kazma_core.workspace.projects_folder import path_problem, problem_words
+
+    problem = path_problem(str(folder))
+    if problem in ("inside_install", "holds_install", "holds_data"):
+        return problem_words(problem)
+    for base in bases:
+        if base != folder and base.is_relative_to(folder):
+            return f"the projects folder (or an allowed clone folder) is inside it: {base}"
+    for _space, text in get_workspace_store().roots_by_space():
+        other = Path(text)
+        if text and other != folder and other.is_relative_to(folder) and other.exists():
+            return "another workspace's folder is inside it; remove that workspace from the list first"
+    return None
+
+
 def _is_safe_to_delete_files(root: Path) -> tuple[bool, str]:
-    """Return (ok, reason). Refuse home, roots, and the Kazma monorepo."""
+    """Return (ok, reason). Refuse home, roots, the Kazma monorepo, and a
+    folder that holds more than the workspace (:func:`_holds_more_than_itself`)."""
     try:
         resolved = root.expanduser().resolve()
     except Exception as exc:
@@ -134,7 +154,11 @@ def _is_safe_to_delete_files(root: Path) -> tuple[bool, str]:
         pass
 
     # Must live under an allowed clone/base directory
-    for base in _clone_base_dirs():
+    bases = _clone_base_dirs()
+    holds = _holds_more_than_itself(resolved, bases)
+    if holds:
+        return False, holds
+    for base in bases:
         try:
             resolved.relative_to(base)
             # Also refuse deleting the base itself
@@ -349,7 +373,9 @@ def create_workspaces_router() -> APIRouter:
 
         Safety: on-disk delete is limited to paths inside the projects
         folder (or ``~/kazma-repos`` / ``KAZMA_WORKSPACE_ROOT``). Never deletes
-        home, drive roots, process cwd, or a tree whose pyproject is Kazma.
+        home, drive roots, process cwd, a tree whose pyproject is Kazma, or a
+        folder that holds Kazma's install or data, the projects folder or
+        another workspace.
         """
         ws_id = (body.workspace_id or "").strip()
         if not ws_id:
@@ -357,6 +383,7 @@ def create_workspaces_router() -> APIRouter:
 
         from kazma_core.stores import get_workspace_store
         from kazma_core.config_store import get_config_store
+        from kazma_core.spaces.space_data import _remove_folder
         from kazma_core.tools.file_write import configure_workspace
 
         store = get_workspace_store()
@@ -378,7 +405,8 @@ def create_workspaces_router() -> APIRouter:
                 )
             try:
                 if root.exists():
-                    shutil.rmtree(root)
+                    # Git's own files are read-only: Windows refused every clone.
+                    _remove_folder(root)
                     files_deleted = True
                     logger.warning(
                         "[workspaces] Deleted on-disk workspace tree %s (%s)",
