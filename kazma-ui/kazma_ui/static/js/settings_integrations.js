@@ -158,7 +158,10 @@
                 });
                 // Only "ok" removed something ("not_found" removed nothing).
                 if (!body || body.status !== 'ok') {
-                    showToast(_k('skills.ui.nothing_uninstalled', 'Nothing was uninstalled: {reason}', { reason: (body && (body.error || body.status)) || _k('skills.ui.no_answer', 'no answer') }), 'error');
+                    const why = body && body.status === 'not_found'
+                        ? _k('skills.ui.reason_not_found', 'this skill is not one Kazma installed. Switch it off instead.')
+                        : (body && (body.error || body.status)) || _k('skills.ui.no_answer', 'no answer');
+                    showToast(_k('skills.ui.nothing_uninstalled', 'Nothing was uninstalled: {reason}', { reason: why }), 'error');
                 } else {
                     showToast(_k('settings.int.skill_uninstalled', 'Skill uninstalled'), 'success');
                 }
