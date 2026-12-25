@@ -39,6 +39,8 @@ class SignInServer:
         self.asked: list[tuple[str, dict]] = []
         self.keys: list[str] = []
         self.token_answer: tuple[int, dict | str] = (200, GOOD)
+        self.answers = threading.Event()  # cleared: the token request waits
+        self.answers.set()
         self.authorize = "/authorize"
         world = self
 
@@ -70,6 +72,7 @@ class SignInServer:
                     self._say(200, {"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "read_note"}]}})
                     return
                 world.asked.append((self.path, dict(parse_qsl(sent)) if self.path == "/token" else json.loads(sent)))
+                world.answers.wait(20)
                 self._say(*(world.token_answer if self.path == "/token" else (201, {"client_id": "kazma-1"})))
 
             def log_message(self, *_args) -> None:
@@ -195,6 +198,8 @@ async def test_another_page_can_neither_end_nor_fill_the_sign_in(server):
     ({"code": CODE}, (400, {"error": "invalid_grant", "error_description": FORGED})),
     ({"code": CODE}, (200, "<html>عذرا</html>")),
     ({"code": CODE}, (200, {"token_type": "Bearer"})),
+    ({"code": CODE}, (200, {**GOOD, "access_token": " "})),
+    ({"code": CODE}, (200, {**GOOD, "access_token": 7})),
     ({}, (200, GOOD)),
 ])
 async def test_a_sign_in_that_failed_is_said_and_leaves_nothing(server, caplog, back, token_answer):
@@ -216,6 +221,22 @@ async def test_a_sign_in_that_failed_is_said_and_leaves_nothing(server, caplog, 
     assert oauth.oauth_status("notes") == "authenticated", "the next sign-in does not work"
 
 
+async def test_a_sign_in_cut_by_a_stop_is_not_called_complete(server):
+    """Kazma stops while the code is exchanged: nothing is stored."""
+    asked = await _start(server)
+    server.answers.clear()
+    page = asyncio.create_task(_browser(asked, code=CODE))
+    async with asyncio.timeout(20):
+        while "/token" not in [path for path, _sent in server.asked]:
+            await asyncio.sleep(0.01)
+    (exchange,) = [task for task in asyncio.all_tasks() if task.get_name() == "mcp-oauth-exchange"]
+    exchange.cancel()
+    said = (await page).text
+    server.answers.set()
+    assert "Sign-in complete" not in said and "لم يكتمل تسجيل الدخول" in said
+    assert oauth.oauth_status("notes") == "none"
+
+
 async def test_a_token_that_was_not_stored_is_not_a_sign_in(server, monkeypatch):
     def full(*_args, **_kw) -> None:
         raise OSError("the disk is full")
@@ -229,11 +250,17 @@ async def test_a_token_that_was_not_stored_is_not_a_sign_in(server, monkeypatch)
 
 
 async def test_a_renewal_keeps_the_sign_in(server):
-    """Some servers take each renewal key once and send the next; the others send none again."""
+    """Some servers take each renewal key once and send the next; the others send none again.
+    An answer without a token replaced the sign-in that worked."""
     server.token_answer = (200, {**GOOD, "expires_in": 0})
     await _browser(await _start(server), code=CODE)
     await _over()
+    for useless in ("", None, 7):
+        server.token_answer = (200, {"access_token": useless, "refresh_token": "lost-not-real"})
+        assert await oauth.get_valid_token("notes", resource_url=server.entry["url"]) is None
+        assert oauth.oauth_status("notes") == "authenticated", "the sign-in was lost"
     for used, following in ((GOOD["refresh_token"], {"refresh_token": "next-not-real"}), ("next-not-real", {}),
+                            ("next-not-real", {"refresh_token": ""}), ("next-not-real", {"refresh_token": None}),
                             ("next-not-real", {})):
         server.token_answer = (200, {"access_token": TOKEN, "expires_in": 0, **following})
         assert await oauth.get_valid_token("notes", resource_url=server.entry["url"]) == TOKEN, "the sign-in was lost"

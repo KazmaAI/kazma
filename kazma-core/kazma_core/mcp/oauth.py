@@ -83,8 +83,9 @@ class OAuthPending:
     #: The callback is open, or could not be (``error`` says so).
     listening: asyncio.Event = field(default_factory=asyncio.Event)
     done: asyncio.Event = field(default_factory=asyncio.Event)
-    #: The token is stored, or the login failed (``error`` says so).
+    #: The login is over; ``stored`` says whether its token was kept.
     finished: asyncio.Event = field(default_factory=asyncio.Event)
+    stored: bool = False
     code: str | None = None
     error: str | None = None
     #: The MCP server this login is for (where the token request may go).
@@ -503,7 +504,7 @@ async def _run_callback_listener(pending: OAuthPending, port: int) -> None:
                 pending.code = params.get("code")
             pending.done.set()
             await pending.finished.wait()
-        title, text, title_ar, text_ar = _PAGES[ours and pending.error is None]
+        title, text, title_ar, text_ar = _PAGES[ours and pending.stored]
         body = (
             "<html><body style='font-family:sans-serif;text-align:center;padding:4em'>"
             f"<h2>{title}</h2><p>{text}</p>"
@@ -645,8 +646,8 @@ async def start_oauth_flow(
             stored = await asyncio.to_thread(_load_tokens, server_name)
             if not stored or stored.get("access_token") != tokens["access_token"]:
                 raise MCPOAuthError("the token could not be stored")
+            pending.stored = True
         except Exception as exc:  # noqa: BLE001
-            pending.error = pending.error or type(exc).__name__
             logger.warning("[MCP-OAuth] login for '%s' failed: %s", server_name, exc)
         finally:
             _pending.pop(server_name, None)
@@ -672,6 +673,12 @@ async def _wait_for_code(server_name: str) -> str:
     return pending.code
 
 
+def _token_in(body: dict[str, Any], name: str) -> str:
+    """The token an answer holds under *name*; "" when it is missing, empty or no text."""
+    value = body.get(name)
+    return value if isinstance(value, str) and value.strip() else ""
+
+
 async def _exchange_code(pending: OAuthPending, code: str) -> dict[str, Any]:
     if pending.place is None:
         raise MCPOAuthError("No MCP server recorded for this login")
@@ -689,7 +696,7 @@ async def _exchange_code(pending: OAuthPending, code: str) -> dict[str, Any]:
         # The server's text is never repeated: the OAuth error code at most.
         raise _refused("Token exchange", r)
     body = _json_answer(r, "token endpoint")
-    if "access_token" not in body:
+    if not _token_in(body, "access_token"):
         raise MCPOAuthError("Token response missing access_token")
     return body
 
@@ -725,7 +732,7 @@ def _save_tokens(
         return
     record = {
         "access_token": tokens.get("access_token", ""),
-        "refresh_token": tokens.get("refresh_token", ""),
+        "refresh_token": _token_in(tokens, "refresh_token"),
         "client_id": client_id,
         "resource_url": resource_url,
         # ``expires_in`` is seconds; keep a 60s safety margin.
@@ -771,9 +778,11 @@ async def _refresh(pending_record: dict[str, Any]) -> dict[str, Any] | None:
         logger.warning("[MCP-OAuth] refresh failed (HTTP %s)", r.status_code)
         return None
     body = _json_answer(r, "token endpoint")
-    if "access_token" not in body:
+    if not _token_in(body, "access_token"):
+        logger.warning("[MCP-OAuth] refresh failed (the answer holds no token)")
         return None
-    return body
+    # A server that sends no new renewal key, or an empty one, keeps the old one good.
+    return {**body, "refresh_token": _token_in(body, "refresh_token") or pending_record["refresh_token"]}
 
 
 async def get_valid_token(server_name: str, *, resource_url: str | None = None) -> str | None:
