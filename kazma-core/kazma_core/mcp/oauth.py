@@ -28,6 +28,7 @@ import base64
 import hashlib
 import json
 import logging
+import os
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -79,6 +80,8 @@ class OAuthPending:
     token_endpoint: str
     scopes: str
     listener_port: int
+    #: The callback is open, or could not be (``error`` says so).
+    listening: asyncio.Event = field(default_factory=asyncio.Event)
     done: asyncio.Event = field(default_factory=asyncio.Event)
     #: The token is stored, or the login failed (``error`` says so).
     finished: asyncio.Event = field(default_factory=asyncio.Event)
@@ -477,9 +480,9 @@ async def _register_client(
 
 _PAGES = {
     True: ("Sign-in complete", "You can close this tab and return to Kazma.",
-           "اكتمل تسجيل الدخول", "يمكنك إغلاق هذه الصفحة والعودة إلى Kazma."),
+           "اكتمل تسجيل الدخول", "يمكنك إغلاق هذه الصفحة والعودة إلى كاظمه."),
     False: ("Sign-in not completed", "Return to Kazma and sign in again.",
-            "لم يكتمل تسجيل الدخول", "عد إلى Kazma وسجّل الدخول من جديد."),
+            "لم يكتمل تسجيل الدخول", "عد إلى كاظمه وسجّل الدخول من جديد."),
 }
 
 
@@ -514,6 +517,7 @@ async def _run_callback_listener(pending: OAuthPending, port: int) -> None:
     await runner.setup()
     site = web.TCPSite(runner, "127.0.0.1", port)
     await site.start()
+    pending.listening.set()
     try:
         await pending.finished.wait()
     finally:
@@ -561,6 +565,8 @@ async def start_oauth_flow(
             import socket
 
             with socket.socket() as s:
+                if os.name == "posix":  # as the listener binds: a port just closed is free
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 s.bind(("127.0.0.1", port))
             listener_port = port
             break
@@ -602,7 +608,6 @@ async def start_oauth_flow(
         listener_port=listener_port,
         place=place,
     )
-    _pending[server_name] = pending
 
     async def _listen() -> None:
         try:
@@ -610,8 +615,18 @@ async def start_oauth_flow(
         except Exception as exc:  # noqa: BLE001
             pending.error = f"Callback listener failed: {exc}"
             pending.done.set()
+        finally:
+            pending.listening.set()
 
     spawn_background(_listen(), name="mcp-oauth-callback")
+    try:
+        await pending.listening.wait()  # a person already signed in is back at once
+    except asyncio.CancelledError:
+        pending.finished.set()  # nobody will come back: the port is given up
+        raise
+    if pending.error:
+        raise MCPOAuthError(pending.error)
+    _pending[server_name] = pending
 
     if open_browser:
         try:

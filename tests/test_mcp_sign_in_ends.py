@@ -15,12 +15,14 @@ import hashlib
 import http.server
 import json
 import logging
+import socket
 import threading
 from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 import httpx
 import pytest
 
+from kazma_core.config_store import get_config_store
 from kazma_core.mcp import oauth
 from kazma_core.mcp.manager import AsyncMCPManager
 from kazma_core.security import vault as vault_mod
@@ -115,6 +117,13 @@ def _logged(caplog) -> str:
     return "\n".join(r.getMessage() for r in caplog.records if not r.name.startswith(("httpx", "httpcore")))
 
 
+def _heard(asked: dict[str, str]) -> bool:
+    """Whether the callback takes a connection at this moment."""
+    with socket.socket() as caller:
+        caller.settimeout(5)
+        return caller.connect_ex(("127.0.0.1", urlsplit(asked["redirect_uri"]).port)) == 0
+
+
 async def _over() -> None:
     async with asyncio.timeout(20):
         while "notes" in oauth._pending:
@@ -146,6 +155,26 @@ async def test_a_person_signs_in_and_the_server_is_connected(server, caplog, tmp
         assert secret not in _logged(caplog)
 
 
+async def test_the_person_is_sent_away_only_when_kazma_can_hear_them_come_back(server, monkeypatch):
+    """A person already signed in is back at once. The callback was not open yet: Linux
+    refuses such a connection there and then, Windows tries it again and hid it."""
+    asked = await _start(server)
+    assert _heard(asked), "sent away too early"  # nothing was awaited since
+    await _browser(asked, error="access_denied")
+    await _over()
+    async with asyncio.timeout(20):  # it ends: the callback does not stay open after the sign-in
+        while _heard(asked):
+            await asyncio.sleep(0.01)
+
+    async def taken(_site) -> None:
+        raise OSError(98, "address already in use")
+
+    monkeypatch.setattr("aiohttp.web.TCPSite.start", taken)
+    with pytest.raises(oauth.MCPOAuthError, match="already in use"):
+        await _start(server)  # it said "ok" and sent the person to a sign-in nobody waits for
+    assert oauth.oauth_status("notes") == "none"
+
+
 async def test_another_page_can_neither_end_nor_fill_the_sign_in(server):
     """Any site the person has open can send a browser to the callback."""
     asked = await _start(server)
@@ -157,6 +186,8 @@ async def test_another_page_can_neither_end_nor_fill_the_sign_in(server):
     await _over()
     assert [sent["code"] for path, sent in server.asked if path == "/token"] == [CODE]
     assert await oauth.get_valid_token("notes") == TOKEN
+    oauth.clear_oauth("notes")
+    assert await oauth.get_valid_token("notes") is None, "signing out kept the token"
 
 
 @pytest.mark.parametrize("back, token_answer", [
@@ -174,6 +205,7 @@ async def test_a_sign_in_that_failed_is_said_and_leaves_nothing(server, caplog, 
         page = await _browser(asked, **back)
         await _over()
     assert "Sign-in complete" not in page.text and "لم يكتمل تسجيل الدخول" in page.text
+    assert "عد إلى كاظمه" in page.text, "the Arabic page does not name Kazma as Arabic does"
     assert "all is well" not in page.text + _logged(caplog), "the server's words were repeated"
     assert CODE not in _logged(caplog)
     assert any(r.levelno >= logging.WARNING and "login for 'notes' failed" in r.getMessage() for r in caplog.records)
@@ -182,6 +214,30 @@ async def test_a_sign_in_that_failed_is_said_and_leaves_nothing(server, caplog, 
     await _browser(await _start(server), code=CODE)
     await _over()
     assert oauth.oauth_status("notes") == "authenticated", "the next sign-in does not work"
+
+
+async def test_a_token_that_was_not_stored_is_not_a_sign_in(server, monkeypatch):
+    def full(*_args, **_kw) -> None:
+        raise OSError("the disk is full")
+
+    await _browser(await _start(server), code=CODE)
+    await _over()
+    monkeypatch.setattr(type(get_config_store()), "set", full)
+    server.token_answer = (200, {**GOOD, "access_token": "second-not-real"})
+    assert "لم يكتمل تسجيل الدخول" in (await _browser(await _start(server), code=CODE)).text
+    assert await oauth.get_valid_token("notes") == TOKEN, "the sign-in that worked was thrown away"
+
+
+async def test_a_renewal_keeps_the_sign_in(server):
+    """Some servers take each renewal key once and send the next; the others send none again."""
+    server.token_answer = (200, {**GOOD, "expires_in": 0})
+    await _browser(await _start(server), code=CODE)
+    await _over()
+    for used, following in ((GOOD["refresh_token"], {"refresh_token": "next-not-real"}), ("next-not-real", {}),
+                            ("next-not-real", {})):
+        server.token_answer = (200, {"access_token": TOKEN, "expires_in": 0, **following})
+        assert await oauth.get_valid_token("notes", resource_url=server.entry["url"]) == TOKEN, "the sign-in was lost"
+        assert server.asked[-1][1]["refresh_token"] == used
 
 
 async def test_a_sign_in_page_with_its_own_question_is_kept(server):
@@ -201,7 +257,11 @@ async def test_a_token_is_given_only_to_the_server_it_was_signed_in_to(server):
     try:
         assert await manager.connect_from_config([{**other.entry, "name": "notes"}]) == 0
         assert other.keys == [""], "another server was given the token"
-        assert await manager.connect_from_config([server.entry]) == 1, manager.connection_errors
+        server.keys.clear()
+        assert await manager.connect_from_config([{**server.entry, "url": f"{server.base}/mcp-of-another"}]) == 0
+        assert server.keys == [""], "another server on the same host was given the token"
+        for url in (server.entry["url"] + "/", server.entry["url"]):
+            assert await manager.connect_from_config([{**server.entry, "url": url}]) == 1, manager.connection_errors
     finally:
         await manager.shutdown()
         other.close()
