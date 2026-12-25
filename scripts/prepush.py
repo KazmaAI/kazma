@@ -1295,6 +1295,25 @@ def unmatched_files(no_unit: Iterable[str], no_browser: Iterable[str], roots: li
     return product + pages
 
 
+def is_helper(name: str, roots: Iterable[str]) -> bool:
+    """A Python file of the tests that is no test: what they share, a ``conftest.py`` too."""
+    return (name.endswith(".py") and name.startswith(tuple(d.rstrip("/") + "/" for d in roots))
+            and not is_test_file(name, roots))
+
+
+def helpers_reached(changed: list[str], others: Iterable[str], roots: Iterable[str]) -> list[str]:
+    """The changed helpers of the tests, and every helper among *others* that
+    names one of them, itself or through another. A test's text names only the
+    helper it imports: one behind it is found here."""
+    found = [n for n in changed if is_helper(n, roots)]
+    texts = read_texts(n for n in others if found and is_helper(n, roots) and (REPO / n).is_file())
+    for name in found:  # grows as it is read
+        patterns, stem = patterns_for(name), Path(name).stem
+        found += [other for other, text in texts.items()
+                  if other not in found and stem in text and any(p.search(text) for p in patterns)]
+    return found
+
+
 def _scan(roots: list[str], changed: list[str], gates: bool) -> dict:
     names = [n for n in git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *roots).split("\0")
              if n.endswith(".py") and (REPO / n).is_file()]
@@ -1303,8 +1322,10 @@ def _scan(roots: list[str], changed: list[str], gates: bool) -> dict:
     e2e = {n: t for n, t in texts.items() if n.startswith("tests/e2e/")}
     no_unit: list[str] = []
     no_browser: list[str] = []
-    near = near_tests(changed, unit, unmatched=no_unit)
-    browsers = near_tests(changed, e2e, unmatched=no_browser)
+    shared = helpers_reached(changed, [n for n in names if n not in texts], roots)
+    reach = [*changed, *(n for n in shared if n not in changed)]
+    near = near_tests(reach, unit, unmatched=no_unit)
+    browsers = near_tests(reach, e2e, unmatched=no_browser)
     js_suite = "tests/test_js_suites.py"
     if any(n.endswith((".js", ".mjs", ".cjs")) for n in changed) and js_suite in unit and js_suite not in near:
         near.append(js_suite)
@@ -1318,7 +1339,7 @@ def _scan(roots: list[str], changed: list[str], gates: bool) -> dict:
                                wt_pytest.temp_root() / "kazma-prepush" / "scan-cache.json")
         checks = gate_scan.merged(found.source_tests(), found.register_tests(), {n: [] for n in found.unread})
         named = found.tests_naming()
-    return {"near": near, "gates": sorted(checks), "browser": sorted(e2e), "browser near": browsers,
+    return {"near": near, "gates": sorted(checks), "browser": sorted(e2e), "browser near": browsers, "helpers": shared,
             "unmatched": unmatched_files(no_unit, no_browser, roots),
             "checks": checks, "named": named}
 
@@ -1540,8 +1561,15 @@ def specialists(changed: list[str], near: list[str], inputs: dict[str, set[str]]
         for marker in postgres_suite.MARKERS:
             if marker in source and postgres_suite.carries_marker(source, marker):
                 inputs[marker].add(name)
+    folders = [folder for folder in map(package_folder, changed) if folder]
     return {job: bool(inputs[job].intersection(near)) or any(n.startswith(paths) for n in changed)
+            or any(folder.startswith(paths) or any(p.startswith(folder) for p in paths) for folder in folders)
             for job, paths in SPECIALISTS.items()}
+
+
+def package_folder(name: str) -> str | None:
+    """The folder of a changed package initializer, which every module in it imports first; else None."""
+    return name[:-len("__init__.py")] if Path(name).name == "__init__.py" else None
 
 
 def always_run(gates: Iterable[str]) -> set[str]:
@@ -1559,16 +1587,14 @@ def reached_units(scan: dict) -> set[str]:
 
 def every_unit(changed: list[str], roots: Iterable[str]) -> str:
     """Why a change runs every unit test, or nothing: which tests it reaches cannot be read from their text."""
-    if sum(not name.startswith(_WORDS) for name in changed) > MOST_CHANGED:
-        return f"over {MOST_CHANGED} changed paths"
     for name in changed:
         if not name.endswith(".py"):
             continue
-        if Path(name).name == "__init__.py":
+        if package_folder(name) is not None:
             return f"package file: {name}"
         if not (REPO / name).is_file():
             return f"deleted or renamed Python file: {name}"
-        if name.startswith(tuple(d.rstrip("/") + "/" for d in roots)) and not is_test_file(name, roots):
+        if is_helper(name, roots):
             return f"shared test helper: {name}"
     return ""
 
@@ -1588,16 +1614,28 @@ def pr_plan(changed: list[str], *, scan: dict[str, list[str]] | None = None) -> 
         if (name in _GLOBAL or Path(name).name in _SHARED_CONFIG
                 or name.startswith((".github/workflows/", ".github/actions/"))):
             return full_plan(f"shared configuration or CI runner: {name}")
+    inputs = workflow_tests()
+    if sum(not name.startswith(_WORDS) for name in changed) > MOST_CHANGED:
+        # No scan, which reads every test once for each path: every unit test and browser file, the other jobs by path.
+        tests = [n for n in changed if is_test_file(n, roots) and "e2e" not in Path(n).parts and (REPO / n).is_file()]
+        return {"reason": f"over {MOST_CHANGED} changed paths", "unit": None, "e2e": None,
+                "jobs": specialists(changed, tests, inputs)}
     wide = every_unit(changed, roots)
     if scan is None:
         scan = _scan(roots, changed, gates=True)
+    helpers = [*(n for n in changed if is_helper(n, roots)), *scan.get("helpers", ())]
+    over_all = [n for n in helpers if Path(n).name == "conftest.py"]
+    if over_all:
+        return full_plan(f"a conftest.py uses the changed helper: {over_all[0]}")
     unnamed = [n for n in scan["unmatched"] if n.endswith(".py") or not n.startswith(_WEB)]
     if unnamed and not wide:
         wide = f"no unit test names this product file: {unnamed[0]}"
-    # A page no browser test names, the shell every page has, and a helper the browser tests share.
+    # A page no browser test names, the shell every page has, a helper the browser tests
+    # share, and a package or a removed module of the app they all start.
     all_browsers = [*(n for n in scan["unmatched"] if n not in unnamed), *(n for n in changed if n.startswith(_SHELL)),
-                    *(n for n in changed if n.startswith("tests/e2e/") and n.endswith(".py") and not is_test_file(n, roots))]
-    inputs = workflow_tests()
+                    *(n for n in helpers if n.startswith("tests/e2e/")),
+                    *(n for n in changed if n.startswith(_UI) and n.endswith(".py")
+                      and (package_folder(n) is not None or not (REPO / n).is_file()))]
     smoke = inputs["playwright-smoke"]
     lifecycle = {n for n in inputs["unified-turn-lifecycle"] if n.startswith("tests/e2e/")}
     if smoke & lifecycle or (smoke | lifecycle) != set(scan["browser"]):
@@ -1611,10 +1649,10 @@ def pr_plan(changed: list[str], *, scan: dict[str, list[str]] | None = None) -> 
             "unit": None if wide else units,
             "e2e": None if all_browsers else sorted(smoke.intersection(scan["browser near"])),
             "jobs": specialists(changed, sorted(reached), inputs)}
-    # Keep the single environment value below the Linux argument limit.
+    # Keep the single environment value below the Linux argument limit: every unit test needs no list.
     if len(json.dumps(plan)) > 90000:
         plan = {**plan, "reason": "selection too large to transmit", "unit": None}
-    return full_plan("selection too large to transmit") if len(json.dumps(plan)) > 90000 else plan
+    return plan
 
 
 def plan_files(base: str, near_minutes: float, *, gates: bool = False, quick: bool = False) -> dict:
@@ -1680,7 +1718,8 @@ def extra_test(name: str) -> bool:
 PATH_RULES: tuple[tuple[Callable[[str], bool], tuple[str, ...]], ...] = (
     (lambda n: n.startswith("scripts/") or "/" not in n or Path(n).name == "conftest.py",
      ("tests/test_install_edits_refused.py", "tests/test_script_stream_errors_gate.py")),
-    (lambda n: n.endswith(".py") and (not (REPO / n).is_file() or Path(n).name in _SHARED_CONFIG),
+    (lambda n: n.endswith(".py") and (not (REPO / n).is_file() or Path(n).name in _SHARED_CONFIG
+                                      or package_folder(n) is not None),
      ("tests/test_imports.py",)),
     (lambda n: Path(n).name in ("uv.lock", "pyproject.toml"),
      ("tests/test_dependency_floors.py", "tests/test_document_worker_locks.py")),

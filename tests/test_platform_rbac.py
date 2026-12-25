@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from kazma_core.security.platform_rbac import (
@@ -10,6 +12,18 @@ from kazma_core.security.platform_rbac import (
     create_local_user,
     role_allows,
 )
+
+
+@pytest.fixture(autouse=True)
+def _users_stay_in_this_tests_own_store(tmp_path):
+    """Two users stayed in the one settings file every test of the process
+    shares, and every later test that opened it found a multi-user install:
+    13 receipt tests failed whenever a shard ran them after this file
+    (2026-12-25)."""
+    from kazma_core.config_store import get_config_store
+
+    yield
+    assert Path(get_config_store()._db_path) == tmp_path / "settings.db"
 
 
 def test_role_allows_admin_everything():
@@ -29,12 +43,9 @@ def test_role_allows_operator_chat_not_settings():
     assert role_allows("operator", "/api/settings", "GET") is False
 
 
-def test_local_user_roundtrip(tmp_path, monkeypatch):
-    # Isolate config store
-    monkeypatch.setenv("KAZMA_CONFIG_DB", str(tmp_path / "settings.db"))
-    from kazma_core.config_store import reset_config_store
-
-    reset_config_store()
+def test_local_user_roundtrip():
+    # The store is this test's own (conftest's _isolate_process_singletons). reset_config_store()
+    # here opened the one file every test of the process shares, and the users stayed in it.
     create_local_user("alice", "s3cret-pass", role="operator")
     user = authenticate_local_user("alice", "s3cret-pass")
     assert user is not None
@@ -44,18 +55,15 @@ def test_local_user_roundtrip(tmp_path, monkeypatch):
     assert PlatformUser("1", "alice", "operator").has_at_least("admin") is False
 
 
-def test_new_hash_uses_aligned_iterations_and_encoded_format(tmp_path, monkeypatch):
+def test_new_hash_uses_aligned_iterations_and_encoded_format():
     """2026-09-02 audit: login-password PBKDF2 must match the vault's 600k
     and encode its iteration count so a future bump cannot orphan hashes."""
-    monkeypatch.setenv("KAZMA_CONFIG_DB", str(tmp_path / "settings.db"))
-    from kazma_core.config_store import reset_config_store
     from kazma_core.security.platform_rbac import (
         _PBKDF2_ITERATIONS,
         _hash_password,
         _verify_password,
     )
 
-    reset_config_store()
     assert _PBKDF2_ITERATIONS == 600_000
     stored = _hash_password("s3cret-pass")
     parts = stored.split("$")
@@ -65,14 +73,13 @@ def test_new_hash_uses_aligned_iterations_and_encoded_format(tmp_path, monkeypat
     assert _verify_password("wrong", stored) is False
 
 
-def test_legacy_200k_hash_verifies_then_upgrades_on_login(tmp_path, monkeypatch):
+def test_legacy_200k_hash_verifies_then_upgrades_on_login():
     """A pre-alignment 3-field hash (implicit 200k) must still authenticate
     and be silently re-hashed at 600k on the next successful login."""
     import hashlib as _hl
     import secrets as _secrets
 
-    monkeypatch.setenv("KAZMA_CONFIG_DB", str(tmp_path / "settings.db"))
-    from kazma_core.config_store import get_config_store, reset_config_store
+    from kazma_core.config_store import get_config_store
     from kazma_core.security.platform_rbac import (
         _PBKDF2_LEGACY_ITERATIONS,
         _load_users_from_store,
@@ -80,7 +87,6 @@ def test_legacy_200k_hash_verifies_then_upgrades_on_login(tmp_path, monkeypatch)
         create_local_user,
     )
 
-    reset_config_store()
     create_local_user("bob", "legacy-pass", role="viewer")
     # Overwrite with a legacy-format hash exactly as the old code wrote it.
     salt = _secrets.token_hex(16)
@@ -110,3 +116,4 @@ def test_legacy_200k_hash_verifies_then_upgrades_on_login(tmp_path, monkeypatch)
     assert len(parts) == 4 and int(parts[1]) == 600_000
     # Still authenticating after the upgrade.
     assert authenticate_local_user("bob", "legacy-pass") is not None
+
