@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import replace
 
 import pytest
@@ -18,11 +19,15 @@ from kazma_ui.i18n import t
 from kazma_core.agent.artifacts import get_artifact_store
 from kazma_core.safety.commitment.proposals import PROPOSAL_TOOLS
 from kazma_core.swarm.approval_card import render_arguments
+from kazma_core.swarm.safety import SafetyMiddleware
 from kazma_core.x_api import policy
 from kazma_core.x_api.config import XCredentials
+from tests import test_chat_app_cards_arrive as arrive
 from tests.test_chat_approval_card_shows_the_call import APPS, apps, chat, read  # noqa: F401 -- the fixtures
 from tests.test_hitl_card_readability import _card_of
 from tests.test_no_card_no_approve import _typed
+from tests.test_swarm_approval_page import _client
+from tests.test_swarm_bus_approvals import _until
 
 WRITE = {"name": "file_write", "arguments": {"path": "a.txt", "content": "x"}}
 #: The lengths of a call's drafts, for each call of a card; whether a chat app's card has room for all of it.
@@ -33,7 +38,7 @@ CARDS = {
     "ten drafts too long": ([[500] * 10], False),
     "two posts that fit": ([[350], [350]], True),
     "a post too long among others": ([[900], []], False),
-    "ten drafts too long among others": ([[500] * 10, []], False),
+    "three drafts too long among others": ([[500] * 3, []], False),
 }
 
 
@@ -82,6 +87,8 @@ def test_a_chat_app_approves_only_drafts_it_showed_to_their_end(chat, monkeypatc
             assert [d[-20:] for d in drafts if _squeezed(d) not in seen] == [], f"{app} approves a draft it did not show"
         else:
             assert _squeezed(t("gateway.hitl.command_cut", lang)) in seen, f"{app} does not say where to approve it"
+            how_much = _squeezed(t("gateway.hitl.clip_hidden", lang)).split("{shown}")
+            assert re.search(r"[\d,]+".join(map(re.escape, how_much)), seen), f"{app} does not say how much is missing"
     said, recorder = _typed(monkeypatch, "/hitl approve thread~gate-1", card)
     if fits:
         assert recorder.await_args.kwargs["decision"] == "approved"
@@ -98,9 +105,41 @@ def test_a_workers_post_too_long_for_a_chat_card_is_not_offered_there(tool):
     assert render_arguments(json.dumps({"text": _draft("1", 200)}), tool=tool).complete is True
 
 
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+def test_a_workers_long_post_is_read_and_answered_on_the_web_page_the_chat_names(apps, monkeypatch, decision):  # noqa: F811
+    arrive._bus(monkeypatch, *arrive.PLATFORMS)
+    web, post = _client(monkeypatch), {"text": _draft("1", 3000)}
+
+    async def ask() -> bool:
+        waiting = asyncio.create_task(SafetyMiddleware(enabled=True).check("x_post", json.dumps(post)))
+        await _until(lambda: waiting.done() or all(apps.taken(app) for app in arrive.PLATFORMS))
+        links = set()
+        for app in arrive.PLATFORMS:
+            (body,) = [p["body"] for p in apps.taken(app)]
+            told = arrive.shown(app, body)
+            assert "واجهة الويب" in told and "web UI" in told, f"{app} does not say where to answer"
+            assert not arrive.buttons(app, body), f"{app} approves a post it did not show"
+            links.add(re.search(r"/swarm\?approval=(\S+)", told)[1])
+        url = f"/api/swarm/approvals/{links.pop()}"
+        assert not links, "the apps name different requests"
+        view = (await asyncio.to_thread(web.get, url)).json()["approval"]
+        assert (json.loads(view["arguments"]), view["status"]) == (post, "pending")
+        await asyncio.to_thread(web.post, f"{url}/decide", json={"decision": decision})
+        return await waiting
+
+    assert asyncio.run(ask()) is (decision == "approve")
+
+
+def test_a_worker_does_not_wait_for_an_answer_nobody_was_asked_for(apps, monkeypatch):  # noqa: F811
+    arrive._bus(monkeypatch, *arrive.PLATFORMS)
+    apps.answers = {app: ["refused"] * 9 for app in arrive.PLATFORMS}
+    asked = SafetyMiddleware(enabled=True).check("x_post", json.dumps({"text": _draft("1", 3000)}))
+    assert asyncio.run(asyncio.wait_for(asked, 9)) is False
+
+
 def test_the_web_page_still_has_every_draft_of_a_card_it_draws_again(monkeypatch):
     """The page a chat app sends the person to draws a waiting card from its record."""
-    calls, drafts = _calls([[7900], [7900], [7900]])
+    calls, drafts = _calls([[7900] * 5] * 3)
     card = asyncio.run(_card_of(monkeypatch, *calls))
 
     async def recorded() -> list[dict]:

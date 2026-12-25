@@ -506,7 +506,9 @@ class SafetyMiddleware:
           their own, recorded as such in the gate registry with the human
           actor of a decision (SW-S15).
         * The card shows every argument name (SW-S03); a call whose arguments
-          cannot be shown on a chat card is refused.
+          cannot be shown on a chat card is refused. A post or draft too long
+          for one is answered on the web page, which shows all of it: the
+          chat gets the link, no card (2026-12).
         * With *bus* None no card is posted: the request is someone else's
           than the owner's (Spaces enforced, :func:`_kept_in_its_space`) and
           waits for its decision in its own space.
@@ -518,7 +520,10 @@ class SafetyMiddleware:
 
         # The card may read Kazma's X records (and, once, X) to name a post.
         card = await _aio.to_thread(render_arguments, tool_args, tool=tool_name)
-        if not card.complete:
+        from kazma_core.safety.commitment.proposals import is_proposal_tool
+
+        on_web = not card.complete and is_proposal_tool(tool_name)
+        if not card.complete and not on_web:
             logger.warning("[Safety] A call was refused: its arguments cannot be shown on a chat card")
             return False
 
@@ -553,8 +558,11 @@ class SafetyMiddleware:
         except Exception:
             logger.warning("[Safety] a bus approval's gate could not be registered", exc_info=True)
             gate_id = ""
+        if on_web and not gate_id:
+            logger.warning("[Safety] A post was refused: too long for a chat card, and the web page has no record of it")
+            return False
         approval_id = gate_id or ("swarm-" + uuid.uuid4().hex)
-        platforms = 1 if bus is None else len(getattr(bus.adapter, "adapters", None) or [bus.adapter])
+        platforms = 1 if bus is None or on_web else len(getattr(bus.adapter, "adapters", None) or [bus.adapter])
         await _aio.to_thread(
             shared_approvals.open_request, approval_id, tool=tool_name, args=tool_args,
             deadline=time.time() + timeout, platforms=platforms, space=_asking_space(),
@@ -566,13 +574,22 @@ class SafetyMiddleware:
         from kazma_core.safety.outside_text_fetch import bound_tracker
 
         _tracker = bound_tracker()
-        _lines = note_lines(card_notes or [], card_language(_tracker.task_text if _tracker else ""))
+        _lang = card_language(_tracker.task_text if _tracker else "")
+        _lines = note_lines(card_notes or [], _lang)
         # Bounded: the card stays inside Discord's 2,000 characters.
         _noted = "".join(f"{line}\n" for line in _lines)
         if len(_noted) > 500:
             _noted = _noted[:499] + "…\n"
         try:
-            if bus is None:
+            if on_web and bus is not None:
+                from kazma_core.swarm.bus import BusMessage
+
+                told = "\n".join(note_lines([{"code": "read_on_web"}], _lang))
+                if await bus.adapter.send(BusMessage(worker_name, "", f"{_noted}{told}\n{web_link(approval_id)}", "warning")):
+                    await shared_approvals.wait_for_outcome(approval_id)
+                else:
+                    logger.warning("[Safety] A post was refused: nobody could be told where to read and approve it")
+            elif bus is None:
                 await shared_approvals.wait_for_outcome(approval_id)
             else:
                 await bus.request_approval(

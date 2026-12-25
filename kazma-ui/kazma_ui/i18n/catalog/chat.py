@@ -1514,6 +1514,17 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "كان هذا الاستدعاء في بطاقة أُجيب عنها، وتلك الإجابة هي التي تقرّر أمره.",
         "en": "This call was on a card that was already answered, and that answer decides it.",
     },
+    # A worker's post a chat card cannot show whole, and a call whose record on the web page lost text.
+    "chat.hitl_note_read_on_web": {
+        "en": "A worker asks to publish a post too long for a chat card. Read all of it, then approve or deny it, "
+              "in the web UI:",
+        "ar": "يستأذن أحد العمال في نشر منشور أطول من بطاقة المحادثة. اقرأه كاملًا ثم وافق عليه أو ارفضه في "
+              "واجهة الويب:",
+    },
+    "chat.hitl_note_text_missing": {
+        "en": "Part of this request's text is missing here, so it can only be denied.",
+        "ar": "جزء من نص هذا الطلب غير موجود هنا، فلا يمكن إلا رفضه.",
+    },
     "chat.hitl_note_reason_of": {
         "ar": "{reason} ({tools})",
         "en": "{reason} ({tools})",
