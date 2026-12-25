@@ -80,6 +80,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "تُحفظ التعديلات المحلية على الملفات المتتبَّعة وغير المتتبَّعة تلقائيًا ثم تُستعاد بالمعرّف.",
         "en": "Local edits (tracked and untracked) are saved automatically and restored by ID.",
     },
+    "packages.install_timed_out": {
+        "ar": "لم يكتمل التثبيت في الوقت المحدد فأُوقف. حاول مرة أخرى",
+        "en": "The install did not finish in time and was stopped. Try again",
+    },
     "packages.browser": {"en": "Browser libraries", "ar": "مكتبات المتصفح"},
     "packages.browser_hint": {
         "en": "Shipped with Kazma and served from this server, each pinned to the file its record names.",

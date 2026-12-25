@@ -24,9 +24,6 @@ from __future__ import annotations
 
 import logging
 import os
-import smtplib
-import socket
-import ssl
 from html import escape
 from typing import Any
 from urllib.parse import urlsplit
@@ -39,12 +36,6 @@ logger = logging.getLogger(__name__)
 
 #: Why a mail was not sent, as the page words it (``sign_in.mail_*``).
 REASONS = ("no_public_address", "not_connected", "sign_in_lost", "refused", "no_connection", "no_backend")
-
-#: What smtplib raises for what the server refused to take.
-_SMTP_REFUSED = (smtplib.SMTPSenderRefused, smtplib.SMTPRecipientsRefused, smtplib.SMTPDataError,
-                 smtplib.SMTPHeloError, smtplib.SMTPNotSupportedError)
-#: No connection was made, so nothing left.
-_NO_CONNECTION = (socket.gaierror, ConnectionRefusedError, ssl.SSLCertVerificationError, smtplib.SMTPConnectError)
 
 
 def _public_address() -> str:
@@ -85,25 +76,6 @@ def _words(link: str, *, language: str, hours: int) -> tuple[str, str]:
         f"<p>{escape(t('invite_mail.ignore', lang))}</p></div>"
     )
     return t("invite_mail.subject", lang), body
-
-
-def _outcome_of(exc: BaseException) -> tuple[str, str]:
-    """What *exc* from a send says of the mail: ``(state, reason)``. Only
-    what is sure is "not sent"; anything else is unknown."""
-    import httpx
-    from kazma_core.security.ssrf import SSRFError
-    from kazma_skills.native.email_manager.models import ProviderRefused, SignInLost
-    from kazma_skills.native.email_manager.router import EmailNotConnectedError
-
-    if isinstance(exc, EmailNotConnectedError):
-        return "not_sent", "not_connected"
-    if isinstance(exc, (SignInLost, smtplib.SMTPAuthenticationError)):
-        return "not_sent", "sign_in_lost"
-    if isinstance(exc, (ProviderRefused, *_SMTP_REFUSED)):
-        return "not_sent", "refused"
-    if isinstance(exc, (*_NO_CONNECTION, SSRFError, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
-        return "not_sent", "no_connection"
-    return "unknown", ""
 
 
 def _send(to: str, subject: str, body: str) -> tuple[str, str]:
@@ -155,7 +127,9 @@ def deliver(invitation_id: str, *, by: str, again: bool = False) -> dict[str, An
     except ImportError:  # an install without the mail skill
         state, reason, raised = "not_sent", "no_backend", True
     except (RuntimeError, OSError, ValueError, LookupError, httpx.HTTPError) as exc:
-        state, reason = _outcome_of(exc)
+        from kazma_skills.native.email_manager.outgoing import outcome_of
+
+        state, reason = outcome_of(exc)
         raised = True
     finally:
         kept = invitations.end_mail(invitation_id, begun["token"], state, reason)
