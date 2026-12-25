@@ -24,6 +24,7 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
+from kazma_core.agent_skills import installer
 from kazma_core.agent_skills.checkup import check_skill
 from kazma_core.agent_skills.discovery import discover_skills
 from kazma_core.agent_skills.installer import install_from_any
@@ -128,6 +129,11 @@ async def test_an_archive_kazma_refuses_changes_nothing(github, answer, why):
     assert list(github.outside.iterdir()) == [], "the refused download was left behind"
 
 
+def test_a_download_is_stopped_at_100_mb():
+    """The other tests lower the cap, so that none of them sends 100 MB."""
+    assert installer._MAX_ZIP_BYTES == 100 << 20
+
+
 async def test_a_file_that_leaves_its_folder_lands_nowhere_else(github, tmp_path):
     await github.install(("skills/coffee/SKILL.md", GOOD), ("../../../../out.txt", "x"), ("skills/coffee/../../up", "x"))
     assert github.installed()[".agents/skills/coffee/SKILL.md"] == GOOD
@@ -186,6 +192,8 @@ async def test_a_skill_another_program_holds_is_updated_or_kept(github, monkeypa
     assert found.parent == place or str(found.parent) in said, "the owner is not told where the skill is"
     assert [p.name for p in github.home.iterdir()] == ([found.parent.parent.name] if "back" in stuck else [name])
     assert (name in discover_skills()) == ("back" not in stuck)
+    if "back" in stuck:
+        assert (await install_from_any(str(github.home))).message == "No SKILL.md found", "the kept copy is a source"
 
 
 async def test_only_the_asked_branch_and_skill_come_in(github):
@@ -298,16 +306,36 @@ async def test_a_skill_that_can_not_be_removed_stays_whole(github, monkeypatch):
     assert github.installed() == before
 
 
-async def test_a_skill_in_an_old_windows_encoding_costs_only_itself(github, caplog):
+async def test_what_an_uninstall_left_behind_is_no_skill(github, monkeypatch, caplog):
+    """A virus scanner may still hold a file of the folder that was moved out."""
+    await github.install(("skills/coffee/SKILL.md", GOOD))
+    monkeypatch.setattr(shutil, "rmtree", lambda *_args, **_kw: None)
+    assert "Uninstalled coffee" in await uninstall_agent_skill("coffee")
+    (left,) = github.home.rglob("SKILL.md")
+    assert "coffee" not in discover_skills(), "the removed skill is still listed"
+    assert (await install_from_any(str(github.home))).message == "No SKILL.md found", "the removed skill is a source"
+    assert str(left.parent) in caplog.text, "nothing says what was left behind"
+
+
+async def test_a_skill_that_can_not_be_read_costs_only_itself(github, monkeypatch, caplog):
     """One SKILL.md saved as Windows-1256 emptied the list of all skills, for the chat too."""
-    for name, encoding in {"coffee": "utf-8", "old": "cp1256"}.items():
+    for name, encoding in {"coffee": "utf-8", "old": "cp1256", "locked": "utf-8"}.items():
         (github.home / name).mkdir(parents=True)
         (github.home / name / "SKILL.md").write_text(GOOD.replace("coffee", name), encoding=encoding)
-    assert "coffee" in discover_skills() and "old" not in discover_skills()
-    assert str(github.home / "old") in caplog.text, "nothing says which skill was left out"
+    real = Path.read_text
+
+    def read_text(path, *args, **kw):
+        if path.parent.name == "locked":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *args, **kw)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    found, report = discover_skills(), await SecurityHardeningRunner(github.outside).check_skill_manifest_validity()
+    assert "coffee" in found
+    for name in ("old", "locked"):
+        assert name not in found and str(github.home / name) in caplog.text, "nothing says which skill was left out"
+        assert str(github.home / name) in report.recommendation
     assert "utf-8" in str(check_skill("old")["errors"])
-    report = await SecurityHardeningRunner(github.outside).check_skill_manifest_validity()
-    assert str(github.home / "old") in report.recommendation
 
 
 # the hub commands
