@@ -10,7 +10,6 @@ import logging
 import poplib
 import ssl
 import uuid
-from email.message import EmailMessage as StdEmailMessage
 
 from kazma_core.security.ssrf_mail import CheckedPOP3_SSL, CheckedSMTP, CheckedSMTP_SSL
 
@@ -21,6 +20,7 @@ from kazma_skills.native.email_manager.models import (
     SendRequest,
     SendResult,
 )
+from kazma_skills.native.email_manager.written_mail import new_mail
 
 logger = logging.getLogger(__name__)
 
@@ -169,7 +169,7 @@ class PopSmtpBackend:
 
     async def send(self, req: SendRequest) -> SendResult:
         to_list = req.to if isinstance(req.to, list) else [str(req.to)]
-        msg = StdEmailMessage()
+        msg = new_mail()
         msg["From"] = self.address
         msg["To"] = ", ".join(to_list)
         if req.cc:

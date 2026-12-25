@@ -7,7 +7,6 @@ import base64
 import contextlib
 import logging
 from collections.abc import AsyncIterator
-from email.message import EmailMessage as StdEmailMessage
 from typing import Any
 from urllib.parse import quote
 
@@ -22,6 +21,7 @@ from kazma_skills.native.email_manager.models import (
     SendResult,
     SignInLost,
 )
+from kazma_skills.native.email_manager.written_mail import new_mail
 from kazma_core.http_tls import shared_ssl_context
 
 logger = logging.getLogger(__name__)
@@ -285,7 +285,7 @@ class GmailApiBackend:
         to_list = req.to if isinstance(req.to, list) else [str(req.to)]
         subject = req.subject
         body = req.body
-        msg = StdEmailMessage()
+        msg = new_mail()
         msg["To"] = ", ".join(to_list)
         if req.cc:
             msg["Cc"] = ", ".join(req.cc if isinstance(req.cc, list) else [req.cc])
