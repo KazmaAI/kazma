@@ -816,6 +816,17 @@ jobs:
           if grep -Eq "[0-9]+ skipped" "$RUNNER_TEMP/restic.log"; then
             echo "::error::a restic drill was skipped"; exit 1
           fi
+      # The unit shards have neither restic nor psycopg, so the tests that need
+      # one skipped there and ran in no job. The script finds them by their skip
+      # conditions, and fails when one of them does not run here either.
+      - name: The other tests that need restic (GATE, no skips)
+        run: python scripts/ci_reach.py restic --chunks 2
+        env:
+          KAZMA_DB_BACKEND: sqlite
+      - name: The tests that need psycopg and no database (GATE, no skips)
+        run: python scripts/ci_reach.py psycopg --chunks 4
+        env:
+          KAZMA_DB_BACKEND: sqlite
       - name: A database outage is ridden out (GATE, no skips)
         run: |
           set -o pipefail
