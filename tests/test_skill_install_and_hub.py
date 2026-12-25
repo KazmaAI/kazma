@@ -14,6 +14,7 @@ import json
 import os
 import tempfile
 import zipfile
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -84,10 +85,14 @@ def github(tmp_path, monkeypatch):
     return world
 
 
-async def test_a_good_skill_is_installed_whole_and_a_bad_neighbour_is_said(github):
+async def test_a_good_skill_is_installed_whole_and_a_bad_neighbour_is_said(github, monkeypatch):
     github.answer = _zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/scripts/brew.py", "print('قهوة')\n"),
                          ("skills/broken/SKILL.md", "no frontmatter"), ("README.md", "x"))
+    private, real = [], os.mkdir
+    monkeypatch.setattr(os, "mkdir", lambda path, mode=0o777, **kw: (
+        private.append(Path(path)) if mode == 0o700 else None, real(path, mode, **kw)))
     said = await install_agent_skill("https://github.com/team/skills")
+    assert [p for p in private if p.is_relative_to(github.home)] == [], "on Windows the skill keeps such a folder's rights"
     assert github.installed() == {".agents/skills/coffee/SKILL.md": GOOD,
                                   ".agents/skills/coffee/scripts/brew.py": "print('قهوة')\n"}
     assert "Installed 1 skill(s)" in said and "coffee" in said and "يحضّر القهوة" in said
@@ -153,23 +158,37 @@ async def test_an_update_that_fails_half_way_keeps_the_working_skill(github):
     assert [p.name for p in Path(github.home).iterdir()] == ["coffee"], "a half copy was left behind"
 
 
-async def test_a_skill_another_program_holds_is_kept(github, monkeypatch):
-    """Windows refuses to rename a folder with a file open in another program."""
+@pytest.mark.parametrize("stuck, times", [
+    ("aside", 2), ("in", 2), ("aside", 999), ("in", 999), ("in, back", 999)])
+async def test_a_skill_another_program_holds_is_updated_or_kept(github, monkeypatch, stuck, times):
+    """Windows refuses to rename a folder with a file open in another program, such as
+    a virus scanner. A moment is waited out; after that the old skill is in its
+    place, or in the folder the answer names: cleaning up deleted the only copy."""
     github.answer = _zip(("skills/coffee/SKILL.md", OLD))
     await install_agent_skill("team/skills")
     github.answer = _zip(("skills/coffee/SKILL.md", GOOD))
-    real = os.rename
+    place, refused = github.home / "coffee", []
 
-    def rename(src, dst, **kw):
-        if Path(src).name == Path(dst).name == "coffee":  # the new one into its place
+    def rename(src, dst, real, **kw):
+        move = "aside" if Path(src) == place else None
+        if Path(dst) == place:
+            move = "back" if (Path(src) / "SKILL.md").read_text(encoding="utf-8") == OLD else "in"
+        if move and move in stuck and len(refused) < times:
+            refused.append(asyncio._get_running_loop())
             raise PermissionError(13, "open in another program", str(dst))
         return real(src, dst, **kw)
 
-    monkeypatch.setattr(os, "rename", rename)
+    for name in ("rename", "replace"):
+        monkeypatch.setattr(os, name, partial(rename, real=getattr(os, name)))
+    monkeypatch.setattr("kazma_core.atomic_files._SHARED_READ_WAIT_S", 0)
     said = await install_agent_skill("team/skills")
-    assert "failed" in said and "open in another program" in said
-    assert github.installed() == {".agents/skills/coffee/SKILL.md": OLD}, "the working skill was not put back"
-    assert [p.name for p in github.home.iterdir()] == ["coffee"]
+    assert refused and set(refused) == {None}, "waiting for the other program stops every chat"
+    assert list(github.installed().values()) == [GOOD if times == 2 else OLD], "not updated, or the only copy is lost"
+    assert ("open in another program" in said) == (times > 2)
+    (found,) = github.home.rglob("SKILL.md")
+    assert found.parent == place or str(found.parent) in said, "the owner is not told where the skill is"
+    assert [p.name for p in github.home.iterdir()] == ([found.parent.parent.name] if "back" in stuck else ["coffee"])
+    assert ("coffee" in discover_skills()) == ("back" not in stuck)
 
 
 async def test_only_the_asked_branch_and_skill_come_in(github):

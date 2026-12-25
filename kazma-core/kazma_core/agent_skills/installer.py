@@ -12,6 +12,7 @@ Downloads via GitHub zipball (httpx) — no shell, no npx.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -22,7 +23,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+from uuid import uuid4
 
+from kazma_core import atomic_files
 from kazma_core.agent_skills.discovery import user_agent_skills_dir, user_skill_folders
 from kazma_core.agent_skills.parser import is_safe_skill_name, parse_skill_md
 from kazma_core.http_tls import shared_ssl_context
@@ -208,17 +211,23 @@ def _outcome(installed: list[dict[str, str]], errors: list[str]) -> str:
     return "; ".join([f"Installed {len(installed)} skill(s)", *(f"not installed: {error}" for error in errors)])
 
 
-def _put_in_place(fresh: Path, target: Path) -> None:
-    """*fresh*, a whole skill beside it, becomes *target*; what was there is back if it cannot."""
-    old = fresh.with_name(".replaced")
-    if target.exists():
-        target.rename(old)
+def _put_in_place(fresh: Path, target: Path, old: Path) -> None:
+    """*fresh*, a whole skill, becomes *target*. What was there waits in *old* and is
+    deleted only when *fresh* is in: else it is put back, or stays where the error says.
+    Each move waits out a virus scanner or an editor for about a second."""
+    placed = False
     try:
-        fresh.rename(target)
-    except OSError:
-        if old.exists():
-            old.rename(target)
-        raise
+        if target.exists():
+            atomic_files.replace_shared(target, old)
+        atomic_files.replace_shared(fresh, target)
+        placed = True
+    finally:
+        if not placed and old.exists():
+            try:
+                atomic_files.replace_shared(old, target)
+            except OSError as exc:
+                raise OSError(f"the skill you had could not be put back and is kept in {old}: {exc}") from exc
+    shutil.rmtree(old, ignore_errors=True)
 
 
 def _copy_skill(src_dir: Path, dest_dir: Path, *, source: str) -> dict[str, str]:
@@ -246,8 +255,12 @@ def _copy_skill(src_dir: Path, dest_dir: Path, *, source: str) -> dict[str, str]
         meta.update(compute_skill_signature(text))
     except Exception:
         logger.debug("[agent_skills] integrity signing skipped", exc_info=True)
-    with tempfile.TemporaryDirectory(prefix=".installing-", dir=dest_dir, ignore_cleanup_errors=True) as beside:
-        fresh = Path(beside) / name
+    # Not a folder of tempfile: on Windows only its maker may open that, and a skill
+    # built there stays so. The dot keeps it out of every list of skills.
+    beside = dest_dir / f".installing-{uuid4().hex[:8]}"
+    beside.mkdir()
+    fresh = beside / "new"
+    try:
         shutil.copytree(
             src_dir,
             fresh,
@@ -256,7 +269,11 @@ def _copy_skill(src_dir: Path, dest_dir: Path, *, source: str) -> dict[str, str]
             ),
         )
         (fresh / ".kazma-install.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-        _put_in_place(fresh, target)
+        _put_in_place(fresh, target, beside / name)
+    finally:
+        shutil.rmtree(fresh, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            beside.rmdir()  # never with what is in it: that may be the only copy of the old skill
     return {
         "name": name,
         "description": parsed.description,
