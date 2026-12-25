@@ -28,6 +28,8 @@ from typing import Any, Protocol, runtime_checkable
 
 import httpx
 from kazma_core.http_tls import shared_ssl_context
+from kazma_core.observability.log_words import words_for_log
+from kazma_core.runtime.live_llm import header_key
 
 __all__ = [
     "OPENAI_STT_MODEL",
@@ -40,7 +42,6 @@ __all__ = [
     "sanitize_transcript",
     "transcribe",
     "transcribe_preferring",
-    "transcribe_with_fallback",
 ]
 
 _last_error: ContextVar[str | None] = ContextVar("kazma_stt_last_error", default=None)
@@ -219,7 +220,7 @@ async def transcribe(
     p = get_stt_provider(provider)
     if p is None:
         logger.warning("[STT] Unknown provider '%s' — falling back to openai", provider)
-        p = get_stt_provider("openai")
+        p, api_key = get_stt_provider("openai"), None  # that provider's key, not OpenAI's
     if p is None:
         _note_error("No STT providers registered")
         logger.error("[STT] No providers registered")
@@ -240,7 +241,9 @@ async def transcribe_preferring(
     NVIDIA without a Speech NIM URL is skipped (the LLM integrate URL is
     not ASR — that used to toast "add a key" on live voice). An empty
     successful transcript (no speech) is returned immediately so a later
-    provider cannot hallucinate a word onto silence.
+    provider cannot hallucinate a word onto silence. *api_key* is the first
+    provider's: the others use their own. When all fail,
+    :func:`get_last_error` says why the first did.
     """
     primary = (provider or "openai").strip().lower() or "openai"
     chain: list[str] = []
@@ -249,6 +252,7 @@ async def transcribe_preferring(
             chain.append(name)
 
     last: str | None = None
+    first_error: str | None = None
     for name in chain:
         if name == "nvidia":
             try:
@@ -257,6 +261,7 @@ async def transcribe_preferring(
                         "[STT] skipping nvidia — no Speech NIM URL "
                         "(set voice.stt_base_url or pick openai/groq)"
                     )
+                    first_error = "NVIDIA ASR endpoint not configured"
                     continue
             except Exception:
                 continue
@@ -271,43 +276,10 @@ async def transcribe_preferring(
             return last
         if last == "":
             return ""
+        first_error = first_error or get_last_error()
+    if first_error:
+        _note_error(first_error)
     return last
-
-
-async def transcribe_with_fallback(
-    audio_bytes: bytes,
-    *,
-    providers: list[str] | None = None,
-    language: str = "auto",
-    api_key: str | None = None,
-    audio_format: str = "ogg",
-) -> str | None:
-    """Try multiple STT providers in order until one succeeds.
-
-    Args:
-        audio_bytes: Raw audio data.
-        providers: Ordered list of provider names to try.
-            Defaults to ``["openai", "groq", "cohere"]``.
-        language: ISO-639-1 code or ``"auto"``.
-        api_key: Optional API key override (provider-specific).
-        audio_format: Audio container format hint.
-
-    Returns:
-        Transcribed text or None if all providers fail.
-    """
-    if providers is None:
-        providers = ["openai", "groq", "cohere"]
-    for name in providers:
-        p = get_stt_provider(name)
-        if p is None:
-            continue
-        try:
-            result = await p(audio_bytes, language=language, api_key=api_key, audio_format=audio_format)
-            if result:
-                return result
-        except Exception as exc:
-            logger.warning("[STT] Provider '%s' failed: %s", name, exc)
-    return None
 
 
 # ── Built-in providers ─────────────────────────────────────────────────
@@ -357,7 +329,7 @@ def _openai_stt() -> STTProvider:
         api_key: str | None = None,
         audio_format: str = "ogg",
     ) -> str | None:
-        key = api_key or os.environ.get("OPENAI_API_KEY") or _get_provider_api_key_from_db("openai")
+        key = header_key(api_key or os.environ.get("OPENAI_API_KEY") or _get_provider_api_key_from_db("openai"))
         if not key:
             _note_error("OpenAI API key not configured")
             logger.error("[STT/openai] No API key")
@@ -382,10 +354,10 @@ def _openai_stt() -> STTProvider:
                 resp.raise_for_status()
                 text = resp.json().get("text", "").strip()
                 if text:
-                    logger.info("[STT/openai] Transcribed: %.100s", text)
+                    logger.info("[STT/openai] Transcribed: %s", words_for_log(text, 100))
                 return text
         except Exception as exc:
-            _note_error(str(exc) or "OpenAI STT failed")
+            _note_error(f"{type(exc).__name__}: {exc}")
             logger.exception("[STT/openai] Failed")
             return None
 
@@ -402,7 +374,7 @@ def _groq_stt() -> STTProvider:
         api_key: str | None = None,
         audio_format: str = "ogg",
     ) -> str | None:
-        key = api_key or os.environ.get("GROQ_API_KEY") or _get_provider_api_key_from_db("groq")
+        key = header_key(api_key or os.environ.get("GROQ_API_KEY") or _get_provider_api_key_from_db("groq"))
         if not key:
             _note_error("Groq API key not configured")
             logger.error("[STT/groq] No API key")
@@ -430,10 +402,10 @@ def _groq_stt() -> STTProvider:
                 resp.raise_for_status()
                 text = resp.json().get("text", "").strip()
                 if text:
-                    logger.info("[STT/groq] Transcribed: %.100s", text)
+                    logger.info("[STT/groq] Transcribed: %s", words_for_log(text, 100))
                 return text
         except Exception as exc:
-            _note_error(str(exc) or "Groq STT failed")
+            _note_error(f"{type(exc).__name__}: {exc}")
             logger.exception("[STT/groq] Failed")
             return None
 
@@ -443,8 +415,7 @@ def _groq_stt() -> STTProvider:
 def _cohere_stt() -> STTProvider:
     """Cohere Transcribe STT provider.
 
-    Supports 14 languages. Model: ``cohere-transcribe-03-2026``.
-    For Arabic, use ``cohere-transcribe-arabic-07-2026``.
+    One model for Arabic, one for a named language, one that finds it.
     """
 
     async def _transcribe(
@@ -454,7 +425,7 @@ def _cohere_stt() -> STTProvider:
         api_key: str | None = None,
         audio_format: str = "ogg",
     ) -> str | None:
-        key = api_key or os.environ.get("COHERE_API_KEY") or _get_provider_api_key_from_db("cohere")
+        key = header_key(api_key or os.environ.get("COHERE_API_KEY") or _get_provider_api_key_from_db("cohere"))
         if not key:
             _note_error("Cohere API key not configured")
             logger.error("[STT/cohere] No API key")
@@ -469,29 +440,25 @@ def _cohere_stt() -> STTProvider:
             "m4a": "audio/mp4",
             "webm": "audio/webm",
         }.get(ext, f"audio/{ext}")
-        # Select model based on language
-        if language == "ar":
-            model = "cohere-transcribe-arabic-07-2026"
-        else:
-            model = "cohere-transcribe-03-2026"
+        # Cohere refuses a request without ``language``, and only the 2.0
+        # models find it themselves (its API page, read 2026-12-25).
+        model = {"ar": "cohere-transcribe-arabic-07-2026",
+                 "auto": "cohere-transcribe-2.0"}.get(language, "cohere-transcribe-03-2026")
         try:
             async with httpx.AsyncClient(timeout=60.0, verify=shared_ssl_context()) as client:
-                data: dict[str, Any] = {"model": model}
-                if language != "auto":
-                    data["language"] = language
                 resp = await client.post(
                     "https://api.cohere.com/v2/audio/transcriptions",
                     headers={"Authorization": f"Bearer {key}"},
                     files={"file": (f"audio.{ext}", audio_bytes, mime)},
-                    data=data,
+                    data={"model": model, "language": language},
                 )
                 resp.raise_for_status()
                 text = resp.json().get("text", "").strip()
                 if text:
-                    logger.info("[STT/cohere] Transcribed: %.100s", text)
+                    logger.info("[STT/cohere] Transcribed: %s", words_for_log(text, 100))
                 return text
         except Exception as exc:
-            _note_error(str(exc) or "Cohere STT failed")
+            _note_error(f"{type(exc).__name__}: {exc}")
             logger.exception("[STT/cohere] Failed")
             return None
 
@@ -587,7 +554,7 @@ def _nvidia_stt() -> STTProvider:
         api_key: str | None = None,
         audio_format: str = "ogg",
     ) -> str | None:
-        key = (
+        key = header_key(
             api_key
             or os.environ.get("NVIDIA_API_KEY")
             or os.environ.get("NGC_API_KEY")
@@ -680,10 +647,10 @@ def _nvidia_stt() -> STTProvider:
                         text = transcriptions[0].get("text", "")
                 text = (text or "").strip()
                 if text:
-                    logger.info("[STT/nvidia] Transcribed via %s: %.100s", model, text)
+                    logger.info("[STT/nvidia] Transcribed via %s: %s", model, words_for_log(text, 100))
                 return text
         except Exception as exc:
-            _note_error(str(exc) or "NVIDIA STT failed")
+            _note_error(f"{type(exc).__name__}: {exc}")
             logger.exception("[STT/nvidia] Failed url=%s model=%s", target_url, model)
             return None
 
@@ -738,10 +705,10 @@ def _faster_whisper_stt() -> STTProvider:
             text = " ".join(seg.text for seg in segments).strip()
             if text:
                 logger.info(
-                    "[STT/faster-whisper] Transcribed (%s, %.1fs): %.100s",
+                    "[STT/faster-whisper] Transcribed (%s, %.1fs): %s",
                     info.language,
                     info.duration,
-                    text,
+                    words_for_log(text, 100),
                 )
             return text
         finally:
