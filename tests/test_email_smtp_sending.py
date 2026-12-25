@@ -12,6 +12,7 @@ on this machine (``_smtp_server``), over TLS whose certificate is checked.
 from __future__ import annotations
 
 import asyncio
+import email
 
 import pytest
 
@@ -50,14 +51,15 @@ def smtp(request, tmp_path, monkeypatch):
 async def test_an_arabic_mail_leaves_whole_to_the_people_named(smtp) -> None:
     said = await tools.email_send(**NAMED, provider=smtp.provider)
     [(envelope, raw)] = smtp.taken
-    assert sorted(envelope) == sorted(WHOLE.people) and read_mail(raw) == WHOLE
+    assert sorted(envelope) == sorted(p.removeprefix("Cc ") for p in WHOLE.people) and read_mail(raw) == WHOLE
     assert "Sent successfully" in said and "omar@example.com" in said
+    assert email.message_from_bytes(raw)["Message-ID"] in said, "the mail cannot be found again"
 
 
 @pytest.mark.parametrize("answers", [{"AUTH": "535 wrong password"}, {"RCPT": "550 no such person"},
-                                     {"MAIL TAKEN": "554 refused as spam"}, {"MAIL TAKEN": "554 spam", "QUIT": "421 bye"},
-                                     {"EHLO": ""}, {"AUTH": ""}],
-                         ids=["login", "person", "mail", "a bad goodbye too", "gone at hello", "gone at login"])
+                                     {"MAIL TAKEN": "554 refused as spam"}, {"MAIL TAKEN": "451 not now"},
+                                     {"MAIL TAKEN": "554 spam", "QUIT": "421 bye"}, {"EHLO": ""}, {"AUTH": ""}],
+                         ids=["login", "person", "mail", "later", "a bad goodbye too", "gone at hello", "gone at login"])
 async def test_a_mail_the_server_did_not_take_is_not_called_sent(smtp, answers) -> None:
     smtp.answers.update(answers)
     refused_and_correctable(await send_from_chat({**MAIL, "provider": smtp.provider}))
@@ -66,12 +68,16 @@ async def test_a_mail_the_server_did_not_take_is_not_called_sent(smtp, answers) 
 
 async def test_a_mail_no_server_was_reached_for_is_not_sent(smtp, monkeypatch) -> None:
     """Said "may have been sent", the owner looks for a mail that never left."""
-    def no_answer(*args, **kwargs):
+    waits = []
+
+    def no_answer(address, timeout, *rest):
+        waits.append(timeout)
         raise TimeoutError("timed out")
 
     with monkeypatch.context() as slow:
         slow.setattr("kazma_core.security.ssrf_mail.socket.create_connection", no_answer)
         refused_and_correctable(await send_from_chat({**MAIL, "provider": smtp.provider}))
+    assert waits == [30], "a server that never answers held the mail for ever"
     monkeypatch.setenv("EMAIL_SMTP_PORT", "no number")
     refused_and_correctable(await send_from_chat({**MAIL, "provider": smtp.provider}, "call-2"))
 
@@ -83,6 +89,22 @@ async def test_a_server_that_is_not_who_it_says_gets_no_password(smtp, monkeypat
     assert not smtp.logins and not smtp.taken
 
 
+async def test_a_server_that_offers_no_tls_gets_no_password(smtp) -> None:
+    smtp.answers["EHLO"] = "250-here\r\n250 AUTH PLAIN"
+    await send_from_chat({**MAIL, "provider": smtp.provider})
+    assert smtp.logins == (1 if smtp.tls_first else 0), "the password went in the clear"
+
+
+async def test_a_draft_no_mailbox_kept_is_not_called_saved(smtp, monkeypatch) -> None:
+    """POP has no drafts, and this IMAP server cannot be reached."""
+    def closed(*args, **kwargs):
+        raise ConnectionRefusedError("closed")
+
+    monkeypatch.setattr("kazma_skills.native.email_manager.backends.imap_smtp.CheckedIMAP4_SSL", closed)
+    refused_and_correctable(await send_from_chat({**MAIL, "action": "draft", "provider": smtp.provider}))
+    assert not smtp.arrived
+
+
 async def test_a_person_the_server_refused_is_named(smtp) -> None:
     """One of the three did not get it, and Kazma said all did."""
     smtp.unknown = {"omar@example.com"}
@@ -90,6 +112,7 @@ async def test_a_person_the_server_refused_is_named(smtp) -> None:
     [(envelope, _)] = smtp.taken
     assert envelope == ["mona@example.com", "boss@example.com"]
     assert "successfully" not in said and "NOT sent to: omar@example.com" in said
+    assert said.count("omar@example.com") == 1, "the one refused is also named as sent to"
 
 
 async def test_a_mail_taken_before_a_broken_goodbye_is_sent(smtp) -> None:
@@ -111,7 +134,7 @@ async def test_a_slow_mail_server_does_not_stop_kazma(smtp) -> None:
     """The server only goes on when the event loop, free meanwhile, tells it to."""
     smtp.go_on.clear()
     sending = asyncio.create_task(tools.email_send(**MAIL, provider=smtp.provider))
-    while not smtp.reached.is_set():
+    while not smtp.reached.is_set() and not sending.done():
         await asyncio.sleep(0.01)
     smtp.go_on.set()
     assert "Sent successfully" in await sending
