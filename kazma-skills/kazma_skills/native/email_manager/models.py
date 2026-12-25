@@ -92,6 +92,10 @@ class SignInLost(ProviderRefused):
     renewed, so the request was not taken either."""
 
 
+class NotSent(ProviderRefused):
+    """Kazma stopped before the provider was asked to send: nothing left."""
+
+
 @dataclass
 class SendRequest:
     action: SendAction = "send"
