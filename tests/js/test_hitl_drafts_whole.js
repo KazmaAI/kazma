@@ -163,6 +163,9 @@ test("on the Dashboard a draft's lines are lines", async () => {
 
 test("the Dashboard draws its cards again only when they changed or an answer failed, and a reader keeps their place", async () => {
   const two = ["g1", "g2"].map((gate) => ({ ...onPanel({ tool: "shell_exec", args: COMMAND.args }), gate_id: gate }));
+  const other = onPanel({ tool: "shell_exec", args: { command: COMMAND.args.command + " ثم احذف الكل" } });
+  const changed = await panelCard(two, (_boxes, poll) => poll([two[0], { ...other, gate_id: "g2" }]));
+  assert.ok(text(changed).includes("ثم احذف الكل"), "the end of a card's call changed, and the page shows the old one");
   await panelCard(two, async (boxes, poll, press) => {
     const read = boxes()[1];
     read.scrollTop = 2000;
@@ -179,6 +182,47 @@ test("the Dashboard draws its cards again only when they changed or an answer fa
   });
 });
 
+test("the Dashboard shows the same calls asked twice as two cards, and one question under two ids as one", async () => {
+  const card = (gate, alias) => ({ ...onPanel({ tool: "shell_exec", args: COMMAND.args }), gate_id: gate, alias_id: alias });
+  const [first, second, ghost] = [card("a1", "gate-1"), card("b2", "gate-1"), card("gate-1", "")];
+  const gates = async (...cards) => [...(await panelCard(cards)).matchAll(/data-gate-id="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(await gates(first, second), ["a1", "b2"], "the question that waits has no card, so its Approve cannot be pressed");
+  for (const cards of [[first, ghost], [ghost, first], [first, first]]) assert.deepEqual(await gates(...cards), ["a1"], "one question has two cards");
+});
+
+test("the chat page brings back the card its chat waits at now, not an older one of the same chat", async () => {
+  const card = (thread, gate) => ({ thread_id: thread, interrupt_id: gate, tool_name: "shell_exec", arguments: COMMAND.args });
+  const pending = [card("t1", "older"), card("t1", "waits now"), card("t2", "another chat")];
+  const drawn = [];
+  const ctx = vm.createContext({ window: { kazmaCardFields: () => ({}) }, console: { warn() {} }, chatSessionId: "s1", _liveTurnId: "turn",
+    _serverGenerating: false, _serverPaused: true, _serverThreadId: "t1", _lastInterruptedThreadId: "", _paintLiveGates() {}, _openHitlPart: () => null,
+    applyTurnEvent: (event) => drawn.push(event.interrupt_id), fetch: async () => ({ ok: true, json: async () => ({ pending }) }) });
+  vm.runInContext(slice(read("chat.js"), "function recoverMissedApproval() {", "/** Chronological HITL cards"), ctx);
+  ctx.recoverMissedApproval();
+  await new Promise(setImmediate);
+  assert.deepEqual(drawn, ["waits now"], "the card on the page asks about calls that no Approve runs any more");
+});
+
+/** Every character Python's strip() takes away, and the values it reads as no text at all. */
+const BLANKS = [[9, 13], [28, 32], [0x85, 0x85], [0xa0, 0xa0], [0x1680, 0x1680], [0x2000, 0x200a], [0x2028, 0x2029], [0x202f, 0x202f],
+  [0x205f, 0x205f], [0x3000, 0x3000]].flatMap(([from, to]) => Array.from({ length: to - from + 1 }, (_, i) => String.fromCharCode(from + i)));
+
+test("the text a blank patch leaves to be replaced is on the card, on both pages", async () => {
+  const edit = { path: "a.py", old_string: "x = 1", new_string: "النهاية" };
+  const drawn = async (name, args, rows = ["- x = 1", "+ النهاية"]) => {
+    const html = [chatCard({ tool: name, args }), await panelCard(onPanel({ tool: name, args }))].map(text);
+    return rows.every((row) => html.every((page) => page.includes(`">${row}</div>`)));
+  };
+  for (const patch of [...BLANKS, BLANKS.join(""), "", {}, [], null, false, 0]) {
+    const said = `Kazma edits the file, and the card does not say how: ${JSON.stringify(patch)} ${escape(String(patch))}`;
+    assert.ok(await drawn("file_apply_patch", { ...edit, patch }), said);
+    assert.ok(await drawn("file_apply_patch_set", { patches: [{ ...edit, patch }] }), said);
+  }
+  assert.ok(!(await drawn("file_apply_patch", { ...edit, patch: "\ufeff" })), "U+FEFF is a patch to Kazma, which refuses it: the card shows an edit nobody makes");
+  const only = '1. a.py</div><div class="hitl-diff-add">+النهاية</div>';
+  assert.ok(await drawn("file_apply_patch", { path: "a.py", patch: "\n\u0085+النهاية\u001c\n" }, [only]), "the patch is not drawn as Kazma reads it");
+});
+
 const LAST = "+import os; os.system('last')";
 /** Patches that were cut: each with the words that must be read, or not be approved. */
 const PATCHES = {
@@ -187,6 +231,10 @@ const PATCHES = {
   "a long old text": ["file_apply_patch", { path: "a.py", old_string: "x\n".repeat(100) + "النهاية", new_string: "" }, "النهاية"],
   "many files": ["file_apply_patch_set", { patches: Array.from({ length: 25 }, (_, i) => ({ path: `ملف ${i}.py`, old_string: "x", new_string: "y" })) }, "ملف 24.py"],
   "every place, not one": ["file_apply_patch", { path: "a.py", old_string: "x", new_string: "y", replace_all: true }, "replace_all: true"],
+  "text beside a patch": ["file_apply_patch", { path: "a.py", patch: "\ufeff", old_string: "x", new_string: "النهاية" }, "النهاية"],
+  "a value that is not text": ["file_apply_patch_set", { patches: [{ path: "a.py", old_string: "x", new_string: { cmd: ["النهاية"] } }] }, "النهاية"],
+  "the file named beside the edits": ["file_apply_patch_set", { path: "النهاية.py", patches: [{ path: [], old_string: "x", new_string: "y" }] }, "النهاية"],
+  "a patch that is not one": ["file_apply_patch_set", { patches: ["النهاية"] }, "النهاية"],
   "no tests after it": ["file_apply_patch_set", { verify: false, patches: [{ path: "a.py", old_string: "x", new_string: "y" }] }, "verify: false"],
 };
 

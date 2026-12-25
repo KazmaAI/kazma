@@ -402,6 +402,41 @@
     return Object.keys(item).filter(function (key) { return key !== 'patches' && PATCH_FIELDS.indexOf(key) === -1; })
       .map(function (key) { return key + ': ' + JSON.stringify(item[key]); });
   }
+  // A value of a patch as the tool reads it, in Python: null, false, 0, "", [] and {} are no text.
+  function patchValue(value) {
+    if (!value || (typeof value === 'object' && !Object.keys(value).length)) return '';
+    return typeof value === 'string' ? value : JSON.stringify(value);
+  }
+  // Python's strip() takes away what trim() keeps (U+001C to U+001F, U+0085), and keeps U+FEFF.
+  function isBlank(ch) {
+    return ch !== '\uFEFF' && (!ch.trim() || ch === '\u0085' || (ch >= '\u001C' && ch <= '\u001F'));
+  }
+  function strip(text) {
+    var from = 0;
+    var to = text.length;
+    while (from < to && isBlank(text.charAt(from))) from += 1;
+    while (to > from && isBlank(text.charAt(to - 1))) to -= 1;
+    return text.slice(from, to);
+  }
+  // Every line both cards draw of a patch call: whole, however long, and nothing it holds left out,
+  // for what a person approves is what they read (2026-12-25). A patch of one U+0085 hid the text the
+  // tool replaced instead (2026-12-26). Beside a patch the tool reads no other text, so it is only named.
+  function patchLines(args, patches) {
+    var out = patches[0] === args ? [] : patchRest(args);
+    patches.forEach(function (item, i) {
+      var call = item && typeof item === 'object' ? item : { patch: item };
+      var patch = strip(patchValue(call.patch));
+      var texts = [patchValue(call.old_string), patchValue(call.new_string)];
+      out.push('\n' + (i + 1) + '. ' + (patchValue(call.path) || patchValue(args.path) || '?'));
+      out = out.concat(patchRest(call));
+      texts.forEach(function (text, n) {
+        if (!patch) out = out.concat(text.split('\n').map(function (ln) { return (n ? '+ ' : '- ') + ln; }));
+        else if (text) out.push(PATCH_FIELDS[2 + n] + ': ' + JSON.stringify(text));
+      });
+      if (patch) out = out.concat(patch.split('\n'));
+    });
+    return out;
+  }
   function drawsPatch(item) {
     return !!item && typeof item === 'object' && !(item.patch && (item.old_string || item.new_string)) &&
       Object.keys(item).every(function (key) { return PATCH_FIELDS.indexOf(key) !== -1; });
@@ -436,7 +471,7 @@
   window.KazmaBidi = {
     cardText: cardText,
     jsonValues: jsonValues,
-    patchRest: patchRest,
+    patchLines: patchLines,
     markHidden: markHidden,
     hasArabic: hasArabic,
     isArabicDominant: isArabicDominant,

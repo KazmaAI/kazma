@@ -17,7 +17,12 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from kazma_core.safety import hitl_gates
-from kazma_ui.hitl_gate_bridge import gate_names_interrupt, gate_pending_from_payload, pending_items_from_registry
+from kazma_ui.hitl_gate_bridge import (
+    gate_claimed,
+    gate_names_interrupt,
+    gate_pending_from_payload,
+    pending_items_from_registry,
+)
 
 from tests.test_answered_card_decides_its_calls import _graph, _Script, world  # noqa: F401 -- world is a fixture
 from tests.test_hitl_card_readability import _card_of
@@ -253,7 +258,7 @@ def _question(words: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("own_ids", [True, False], ids=["with LangGraph's ids", "without"])
-@pytest.mark.parametrize("differ", ["the text", "the order", "the question"])
+@pytest.mark.parametrize("differ", ["the text", "the order", "the tool", "the text, kept as arguments", "the question"])
 async def test_two_cards_are_told_apart_by_all_they_ask(monkeypatch, differ, own_ids):
     """Two questions of one chat are two cards, by anything that differs in
     what they ask, also while LangGraph gave them no id of their own. The same
@@ -262,7 +267,12 @@ async def test_two_cards_are_told_apart_by_all_they_ask(monkeypatch, differ, own
         first, second = _question("Every day at nine?"), _question("كل يوم في التاسعة؟")
     else:
         first = await _card_of(monkeypatch, *_writes(NEW))
-        second = await _card_of(monkeypatch, *(_writes(OLD) if differ == "the text" else _writes(NEW)[::-1]))
+        same, last = _writes(NEW)
+        calls = {"the order": [last, same], "the tool": [same, {**last, "name": "file_append"}]}
+        second = await _card_of(monkeypatch, *calls.get(differ, _writes([NEW[0], OLD[1]])))
+        if differ == "the text, kept as arguments":
+            first, second = ({**card, "tools": [{"name": t["name"], "arguments": t["args"]} for t in card["tools"]]}
+                             for card in (first, second))
     for payload, iid in ((first, "a" * 32), (second, "b" * 32)):
         await gate_pending_from_payload({**payload, "thread_id": "th-2", **({"interrupt_id": iid} if own_ids else {})})
     cards = await pending_items_from_registry()
@@ -272,3 +282,37 @@ async def test_two_cards_are_told_apart_by_all_they_ask(monkeypatch, differ, own
     assert named == [False, True], "an answer to the first card is taken for the second question"
     await gate_pending_from_payload({**second, "thread_id": "th-2", "interrupt_id": "b" * 32})
     assert [card["gate_id"] for card in await pending_items_from_registry()] == [cards[0]["gate_id"], "b" * 32]
+
+
+@pytest.mark.parametrize("named", ["", "omar", "reem", "omar reem"])
+async def test_one_persons_answer_leaves_another_persons_same_card_open(monkeypatch, named):
+    """Two members of a shared chat are asked about the same calls: two cards,
+    whichever of them LangGraph has named already."""
+    card = await _card_of(monkeypatch, *_writes(NEW))
+    for asker, iid in (("omar", "a" * 32), ("reem", "b" * 32)):
+        await gate_pending_from_payload(
+            {**card, "thread_id": "th-2", "asker": asker, **({"interrupt_id": iid} if asker in named else {})})
+    cards = {item["asker"]: item["gate_id"] for item in await pending_items_from_registry()}
+    assert sorted(cards) == ["omar", "reem"], "a person is not asked: their card is hidden by another's"
+    for asker, other in (("reem", "omar"), ("omar", "reem")):
+        hitl_gates.claim_gate(cards[asker], "approve", f"web:{asker}")
+        assert hitl_gates.gate_for(cards[other]).actor in ("", f"web:{other}")
+        assert asker == "omar" or hitl_gates.gate_for(cards[other]).state == "pending", "Omar's card closed, and Omar did not answer"
+
+
+async def test_a_card_without_its_calls_is_known_by_langgraphs_id_alone(monkeypatch):
+    """An older Kazma kept no hash of a card's calls. Its own question takes the answer, no other does."""
+    hitl_gates.register_gate(hitl_gates.GateRow(gate_id="a" * 32, thread_id="th-2", tool="file_write"))
+    waits = await _card_of(monkeypatch, *_writes(NEW))
+    assert [await gate_names_interrupt("th-2", "a" * 32, live, waits) for live in ("a" * 32, "b" * 32, "")] == [True, False, False]
+
+
+async def test_an_answer_whose_card_was_not_on_record_is_recorded_whole(monkeypatch):
+    """Kazma stopped between asking and keeping the card. The answer makes the record: it says
+    what was approved, and a second press on the card is known under either of its ids."""
+    card = await _card_of(monkeypatch, *_writes(NEW))
+    await gate_claimed("th-1", "a" * 32, "approve", "web:reem", payload=card)
+    record = hitl_gates.gate_for("a" * 32)
+    assert record.payload()["tools"] == card["tools"] and record.args() == card["args"], "it does not say what was approved"
+    by_hash = hitl_gates.gate_for(hitl_gates.make_gate_id("th-1", card["tool"], hitl_gates.card_calls(card)))
+    assert by_hash == record and record.state == "claimed", "the card's other id is unknown, so it is answered again"

@@ -199,6 +199,16 @@ def test_a_long_patch_is_shown_to_its_end_or_says_it_is_cut(args):
     assert "24.py" in _format_args_for_approval("file_apply_patch_set", several, budget=99_999), "the last file is left out"
 
 
+@pytest.mark.parametrize("patch", ["\x85", "\x1c \x1f", "\u3000", {}, [], 0, False, None], ids=repr)
+def test_a_blank_patch_does_not_hide_the_edit(patch):
+    """The tool reads each as no patch, and replaces the old text by the new."""
+    edit = {"path": PATH, "patch": patch, "old_string": "x = 1", "new_string": "النهاية"}
+    for tool, args in (("file_apply_patch", edit), ("file_apply_patch_set", {"patches": [edit, "ليس تعديلا"]})):
+        card = _format_args_for_approval(tool, args)
+        assert "- x = 1\n+ النهاية" in card, "the chat app's card does not say what is replaced"
+    assert "ليس تعديلا" in card, "the card counts two patches, and leaves one out without a word"
+
+
 def test_a_real_patch_carries_no_warning():
     out = _format_patch_preview(
         "file_apply_patch",

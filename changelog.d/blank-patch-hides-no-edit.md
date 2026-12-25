@@ -1,0 +1,5 @@
+## A blank patch hides no edit (2026-12-26)
+
+**Security** · The chat page and the Dashboard show the text an edit replaces and the text it puts there, also when an empty-looking patch comes with them.
+
+An edit can come as a patch, or as an old text and a new one. A patch of one invisible character, or an empty value that is not text, was taken for a real patch by both pages: the card showed the file's name alone and offered Approve, while Kazma read the patch as empty and replaced the old text by the new. The pages now read a patch as Kazma does. They also name the file of an edit whose own path is empty, a value that is not text, a text given beside a real patch, and an entry that is no edit at all; the chat apps' cards name the last one too. The same calls asked twice are two cards on the Dashboard, where only the older one was drawn and its Approve was refused, and the chat page brings back the card its chat waits at now. A person's card is no longer missing because another person in the same chat was asked about the same calls.

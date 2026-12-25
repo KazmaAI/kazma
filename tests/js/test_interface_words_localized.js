@@ -27,8 +27,11 @@ function slice(src, from, to) {
 function patchPreview(windowStub) {
   const src = fs.readFileSync(path.join(JS, 'hitl_approval.js'), 'utf8');
   const body = slice(src, 'function _hitlPatchArgsHtml(', 'function safeIcon(');
+  const page = { document: { readyState: 'loading', addEventListener() {} } };
+  page.window = page;
+  vm.runInNewContext(fs.readFileSync(path.join(JS, 'bidi.js'), 'utf8'), page);
   const ctx = vm.createContext({
-    window: windowStub,
+    window: { KazmaBidi: page.KazmaBidi, ...windowStub },
     JSON,
     String,
     Array,

@@ -6666,7 +6666,7 @@
         // cross-tenant abuse.
         var candidates = [_lastInterruptedThreadId, _serverThreadId || '', chatSessionId || ''];
         for (var c = 0; c < candidates.length && !hit; c++) {
-          for (var i = 0; i < pending.length; i++) {
+          for (var i = pending.length - 1; i >= 0; i--) {  // oldest first: a chat waits at its last card
             var p = pending[i] || {};
             if (candidates[c] && String(p.thread_id || '') === candidates[c]) { hit = p; break; }
           }
@@ -9481,28 +9481,8 @@
     if (tool !== 'file_apply_patch' && tool !== 'file_apply_patch_set') return null;
     if (!args || typeof args !== 'object') return null;
     var patches = tool === 'file_apply_patch' ? [args] : args.patches;
-    if (!Array.isArray(patches) || !patches.length) return null;
-    // Whole, however long: what a person approves is what they read (2026-12-25).
-    var rest = (window.KazmaBidi && window.KazmaBidi.patchRest) || function () { return []; };
-    var out = [patches.length + ' file(s):'];
-    if (patches[0] !== args) out = out.concat(rest(args));
-    patches.forEach(function (item, i) {
-      if (!item || typeof item !== 'object') return;
-      out.push('\n' + (i + 1) + '. ' + (item.path || args.path || '?'));
-      out = out.concat(rest(item));
-      var patch = String(item.patch || '').trim();
-      if (patch) {
-        out = out.concat(patch.split('\n'));
-        return;
-      }
-      String(item.old_string || '').split('\n').forEach(function (ln) {
-        out.push('- ' + ln);
-      });
-      String(item.new_string || '').split('\n').forEach(function (ln) {
-        out.push('+ ' + ln);
-      });
-    });
-    return out.join('\n');
+    if (!Array.isArray(patches) || !patches.length || !window.KazmaBidi) return null;
+    return [patches.length + ' file(s):'].concat(window.KazmaBidi.patchLines(args, patches)).join('\n');
   }
 
   function receivedLoginLines(loginLines) {

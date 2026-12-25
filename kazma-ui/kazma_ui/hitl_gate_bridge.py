@@ -584,14 +584,16 @@ async def pending_items_from_registry() -> list[dict[str, Any]] | None:
     if not registry_on():
         return None
     try:
-        from kazma_core.safety.hitl_gates import pending_gates_async
+        from kazma_core.safety import hitl_gates
 
-        rows = await pending_gates_async()
-        aliases = {str(getattr(r, "alias_id", "") or "") for r in rows}
-        aliases.discard("")
+        rows = await hitl_gates.pending_gates_async()
         # A native-id row carries the hash as alias_id. The hash-id ghost
-        # of the same pause must not become a second dashboard card.
-        collapsed = [r for r in rows if str(getattr(r, "gate_id", "") or "") not in aliases]
+        # of the same pause must not become a second dashboard card; another
+        # person's card for the same calls has that hash too, and stays.
+        named: dict[str, list[Any]] = {}
+        for r in rows:
+            named.setdefault(r.alias_id, []).append(r)
+        collapsed = [r for r in rows if all(hitl_gates._askers_differ(r, own) for own in named.get(r.gate_id, ()))]
         # Each item's deadline reads the HITL settings (audit 2026-10-26 AUD-111).
         return await asyncio.to_thread(lambda: [gate_row_to_pending_item(r) for r in collapsed])
     except Exception:
