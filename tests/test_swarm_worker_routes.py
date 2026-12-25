@@ -13,6 +13,7 @@ import json
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from kazma_core.llm_provider import LLMResponse
 from kazma_core.security.web_sessions import SESSION_COOKIE, create_session
 from kazma_core.swarm import registry as registry_mod
 from kazma_core.swarm.autoscaler import AutoScaler
@@ -104,6 +105,26 @@ def test_a_change_that_is_not_saved_is_said_and_not_made(owner, full_disk) -> No
     assert [w.name for w in registry_mod.get_worker_registry().list_all()] == [NAME]
 
 
+def test_a_worker_is_offered_only_its_tools_before_and_after_an_edit_and_a_restart(owner, monkeypatch) -> None:
+    offered = []
+
+    async def answer(_client, *, tools=None, **_kwargs):
+        offered.append([tool["function"]["name"] for tool in tools or []])
+        return LLMResponse(content="done", model="model-one")
+
+    def run_and_edit(model: str) -> None:
+        result = asyncio.run(_engine().get_worker(NAME).dispatch("Write a letter."))
+        assert result["status"] != "error", result
+        assert owner.put(f"/api/swarm/workers/{NAME}", json={"model": model}).json()["status"] == "ok"
+
+    monkeypatch.setattr("kazma_core.agent.resilient_chat.resilient_chat", answer)
+    run_and_edit("model-two")
+    run_and_edit("model-three")
+    create_app()  # the next start
+    run_and_edit("model-four")
+    assert offered == [["file_read"]] * 3 and _after_a_restart().tools == ["file_read"]
+
+
 def test_an_edit_that_was_refused_is_not_saved_by_the_next_one(owner, full_disk, monkeypatch) -> None:
     registry = registry_mod.get_worker_registry()
     path = registry._path
@@ -131,12 +152,13 @@ def test_a_broken_character_is_said_and_nothing_of_it_runs(owner) -> None:
 
 def test_a_worker_an_older_kazma_saved_with_an_empty_field_stops_no_other(owner, monkeypatch) -> None:
     path = registry_mod.get_worker_registry()._path
-    row = {"name": "older", "model": "model-one", "expertise": None, "tools": None}
+    row = {"name": "older", "model": "model-one", "expertise": None, "tools": None, "enabled": False}
     path.write_text(json.dumps([row]), encoding="utf-8")
     monkeypatch.setattr(registry_mod, "_REGISTRY_SINGLETON", None)  # the next start
     assert owner.post("/api/swarm/workers", json={**WORKER, "name": "second"}).status_code == 201
     older = _after_a_restart("older")
     assert (older.model, older.expertise, older.tools) == ("model-one", ["general"], [])
+    assert older.enabled is False, "the saved off was read as not set"
 
 
 def test_an_added_worker_is_the_same_after_a_restart_and_a_removed_one_is_gone(owner) -> None:
