@@ -9,6 +9,9 @@ from kazma_core import config_store, tenant_isolation
 
 CONNECTIONS_KEY = "security.database_client.connections"
 _NAME = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*\Z")
+#: What libpq cannot read in a user or password. It ends the password at the
+#: first "@" (the rest is its host) and names one with the others in its error.
+_LIBPQ_BREAKS = re.compile(r"[@ ]|%(?:00|(?![0-9A-Fa-f]{2}))")
 
 
 @dataclass(frozen=True)
@@ -41,7 +44,16 @@ def resolve_connection(target: str) -> ReadConnection:
     tables = entry.get("tables")
     if not isinstance(dsn, str) or not isinstance(role, str) or not role:
         raise ValueError("Database connection needs a DSN and a dedicated read role")
-    url = urlsplit(dsn)
+    try:
+        url = urlsplit(dsn)
+    except ValueError:
+        url = None  # its words name a piece of the address
+    # A "/" in the password ends the address early: the driver would look up
+    # a piece of the password as the host.
+    if url is None or "@" in url.path or (
+            url.scheme.startswith("postgres") and _LIBPQ_BREAKS.search(url.netloc.rpartition("@")[0])):
+        raise ValueError("Database connection address cannot be read; percent-encode special "
+                         "characters in its password")
     dialect = {"postgres": "postgres", "postgresql": "postgres", "mysql": "mysql",
                "mongodb": "mongodb", "mongodb+srv": "mongodb"}.get(url.scheme)
     if not dialect or not url.hostname or not url.username or not url.path.strip("/"):

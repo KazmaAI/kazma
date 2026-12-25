@@ -7,7 +7,6 @@ import base64
 import contextlib
 import logging
 from collections.abc import AsyncIterator
-from email.message import EmailMessage as StdEmailMessage
 from typing import Any
 from urllib.parse import quote
 
@@ -22,6 +21,7 @@ from kazma_skills.native.email_manager.models import (
     SendResult,
     SignInLost,
 )
+from kazma_skills.native.email_manager.outgoing import compose
 from kazma_core.http_tls import shared_ssl_context
 
 logger = logging.getLogger(__name__)
@@ -282,35 +282,7 @@ class GmailApiBackend:
         return self._map(meta, body=body)
 
     async def send(self, req: SendRequest) -> SendResult:
-        to_list = req.to if isinstance(req.to, list) else [str(req.to)]
-        subject = req.subject
-        body = req.body
-        msg = StdEmailMessage()
-        msg["To"] = ", ".join(to_list)
-        if req.cc:
-            msg["Cc"] = ", ".join(req.cc if isinstance(req.cc, list) else [req.cc])
-        if self.email_address:
-            msg["From"] = self.email_address
-        if req.action == "reply" and req.message_id:
-            try:
-                orig = await self.get_message(req.message_id)
-                if not subject.lower().startswith("re:"):
-                    subject = f"Re: {orig.subject}"
-            except Exception:
-                pass
-        if req.action == "forward" and req.message_id:
-            try:
-                orig = await self.get_message(req.message_id)
-                if not subject.lower().startswith("fwd:"):
-                    subject = f"Fwd: {orig.subject}"
-                body = f"{req.body}\n\n---------- Forwarded ----------\n{orig.body}"
-            except Exception:
-                pass
-        msg["Subject"] = subject
-        if req.body_format == "html":
-            msg.set_content(body, subtype="html")
-        else:
-            msg.set_content(body)
+        msg = await compose(req, self.email_address, self.get_message)
         raw = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii").rstrip("=")
         if req.action == "draft":
             created = await self._request(
@@ -322,7 +294,7 @@ class GmailApiBackend:
         return SendResult(
             ok=True,
             message_id=str(sent.get("id") or ""),
-            detail=f"Sent via Gmail API to {', '.join(to_list)}",
+            detail=f"Sent via Gmail API to {', '.join(req.to)}",
         )
 
     async def delete(self, message_id: str, permanent: bool = False) -> None:

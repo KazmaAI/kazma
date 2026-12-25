@@ -2760,6 +2760,9 @@ ci-light = [
     { name = "pypdfium2" },
     { name = "sqlite-vec" },
 ]
+daily = [
+    { name = "chromadb" },
+]
 fuzz = [
     { name = "atheris", marker = "python_full_version >= '3.12' and sys_platform == 'linux'" },
 ]
@@ -2910,6 +2913,7 @@ ci-light = [
     { name = "pypdfium2", specifier = ">=5.15.2" },
     { name = "sqlite-vec", specifier = ">=0.1.6" },
 ]
+daily = [{ name = "chromadb", specifier = ">=1.5.9" }]
 fuzz = [{ name = "atheris", marker = "python_full_version >= '3.12' and sys_platform == 'linux'", specifier = "==3.1.0" }]
 lint = [{ name = "ruff", specifier = "==0.17.7" }]
 sbom = [{ name = "cyclonedx-bom", specifier = "==8.0.1" }]

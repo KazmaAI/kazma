@@ -44,11 +44,12 @@ def _exe(name: str) -> str:
 
 def _start(data: Path, port: int) -> bool:
     """``pg_ctl start`` on *port*; True once a connection is accepted. No
+    socket file: Debian's folder for it is the postgres account's alone. No
     pipes: the server would inherit them, and the wait would never end. Not
     pg_ctl's exit code: it said "started" for a server whose recovery failed
     a moment later (measured here)."""
     subprocess.run([_exe("pg_ctl"), "-D", str(data), "-l", str(_log_path(data)),
-                    "-o", f"-p {port} -c listen_addresses=localhost", "-w", "-t", "120", "start"],
+                    "-o", f"-p {port} -c listen_addresses=localhost -c unix_socket_directories=", "-w", "-t", "120", "start"],
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
     psycopg = pytest.importorskip("psycopg")
     deadline = time.monotonic() + 30

@@ -80,6 +80,15 @@ def test_control_a_test_that_linux_runs_is_not(way):
     assert ci_reach.of_group("windows", _IN + _ON_LINUX_TOO[way], "tests/test_x.py") == []
 
 
+def test_a_daily_test_is_found_by_the_variable_its_job_sets_and_no_other():
+    """``neo4j`` reads its server's address through a name of the module's, as the real tests do."""
+    head = _IN + "URL = os.environ.get('KAZMA_TEST_NEO4J_URL', '').strip()\n@pytest.fixture\ndef real():\n    if not URL:\n        pytest.skip('x')\n"
+    more = "    if os.environ.get('KAZMA_TEST_OTHER') != '1':\n        pytest.skip('x')\n"
+    test = "def test_a(real): pass\n"
+    assert ci_reach.of_group("neo4j", head + test, "tests/test_x.py") == ["tests/test_x.py::test_a"]
+    assert ci_reach.of_group("neo4j", head + more + test, "tests/test_x.py") == []
+
+
 def _seen(**calls: str) -> SimpleNamespace:
     return SimpleNamespace(calls={f"tests/test_x.py::{name.replace('__', '[')}": did for name, did in calls.items()})
 
