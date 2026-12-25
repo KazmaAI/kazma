@@ -318,10 +318,12 @@ async def test_control_a_fresh_source_says_nothing_and_goes_out(cites):
     assert rows[0]["action"] == "posted" and "notice" not in rows[0]
 
 
-def test_the_chat_command_tells_it_too():
-    from kazma_gateway.agent_handler.commands import _x_draft
+async def test_the_chat_command_tells_it_too(cites):
+    from kazma_core.x_api.review_card import presentation
 
-    held = reply_mod.SummonResult(True, "awaiting_approval", draft="Nine.", summon_id="7", approval_token="token",
-                                  notice={"en": "45 days old", "ar": "عمر المصدر"})
-    assert "45 days old\nعمر المصدر" in _x_draft(held) and "/x approve 7 token" in _x_draft(held)
-    assert "None" not in _x_draft(replace(held, notice=None))
+    asked = cites.say(at(10), "@KazmaAI please explain Harbor")
+    await poll(cites)
+    held = cites.store.get(asked)
+    card = presentation(held)[0]  # what /x list, /x retry and /x roast send
+    _says_the_age(card)
+    assert f"/x approve {asked} {held.approval_token}" in card and "None" not in card

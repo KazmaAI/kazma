@@ -22,6 +22,7 @@ from kazma_core.swarm.bus import (
 )
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.security.approval_args import fence_safe
+from kazma_gateway.adapters.markup import drawn
 from kazma_gateway.adapters.slack_send import escape_markup
 
 logger = logging.getLogger(__name__)
@@ -161,14 +162,14 @@ class SlackBusAdapter(BusAdapter):
 
         content = message.content or ""
         if is_operator_card(content):
-            text = content[:2900]
+            text = drawn("slack", content, links=True)
         else:
             icon = {"info": "ℹ️", "warning": "⚠️", "error": "🔴"}.get(message.level, "•")
             text = f"{icon} *{message.worker_name}*: {content[:2500]}"
         from kazma_core.x_api.review_card import notice_markup
 
         blocks = notice_markup("slack", content)
-        return await self._post_message({"text": text[:2900], "mrkdwn": True,
+        return await self._post_message({"text": text, "mrkdwn": True,
                                          **({"blocks": blocks} if blocks else {})}) is not None
 
     async def send_report(self, report: SwarmReport) -> None:

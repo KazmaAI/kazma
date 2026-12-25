@@ -2231,21 +2231,22 @@ async def _send_model_reply(
     For Telegram, converts Markdown to HTML so command output (e.g. /help,
     /models) renders bold/code instead of showing literal markers.
     """
+    from kazma_core.security.approval_args import card_parts, plain_card
+    from kazma_gateway.adapters.markup import attach_markup, drawn, x_reply_markup
+
     ctx = await store.get(thread_id)
     if not ctx:
         ctx = msg.context_metadata
+    out_ctx, out_text = dict(ctx), text
     if msg.platform == "telegram":
         from kazma_gateway.telegram_format import md_to_tg_html
 
-        out_ctx = dict(ctx)
         out_ctx["parse_mode"] = "HTML"
-        out_text: str = md_to_tg_html(text)
-    else:
-        out_ctx, out_text = dict(ctx), text
+        out_text = md_to_tg_html(text)
+    if len(card_parts(text)) > 1:  # it holds a draft, shown as it is
+        out_text = drawn(msg.platform, text, links=True)
     if review:
-        from kazma_gateway.adapters.markup import attach_markup, x_reply_markup
-
-        attach_markup(out_ctx, msg.platform, x_reply_markup(msg.platform, review[0], review[1], out_text,
+        attach_markup(out_ctx, msg.platform, x_reply_markup(msg.platform, review[0], review[1], plain_card(text),
                                                                 review[2] if len(review) == 3 else ""))
     if msg.platform == "whatsapp" and msg.context_metadata.get("x_card_id"):
         out_ctx["x_reply_to"] = msg.context_metadata["x_card_id"]
@@ -2455,12 +2456,6 @@ def _x_notice(res: Any) -> str:
     """What a reply's result says of its sources, in both languages; "" for nothing."""
     said = getattr(res, "notice", None) or {}
     return f"\n\n{said['en']}\n{said['ar']}" if said else ""
-
-
-def _x_draft(res: Any) -> str:
-    """A held reply as ``/x retry`` and ``/x roast`` show it."""
-    return (f"📝 *Draft* (subject: `{res.subject_id}`)\n\n{res.draft}{_x_notice(res)}\n\n"
-            f"Post it: `/x approve {res.summon_id} {res.approval_token}`")
 
 
 async def _x_show_review(result: Any, send: Any) -> None:

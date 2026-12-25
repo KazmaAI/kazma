@@ -46,8 +46,11 @@ __all__ = [
     "SECRET_ARGUMENTS",
     "SECRET_WHEN_NAMED",
     "arguments_digest",
+    "as_written",
+    "card_parts",
     "deny_only_when_cut",
     "fence_safe",
+    "plain_card",
     "redact_arguments",
     "redact_text",
     "redacted_arguments_json",
@@ -88,6 +91,21 @@ def fence_safe(text: str) -> str:
     Discord ``||spoiler||`` hides what the person is asked to approve. One breaks
     ``<@id>`` too: the senders would write "@user" for it, not whom it names."""
     return re.sub("``(?=`)|<(?=@)", "\\g<0>\u200b", text)
+
+
+def plain_card(text: str) -> str:
+    """A card's *text* without the marks of :func:`as_written`."""
+    return re.sub("[\u2061\u2062]", "", text)
+
+
+def as_written(words: str) -> str:
+    """*words* (a call's arguments, a draft) every app shows as they are, between two characters none draws."""
+    return f"\u2061{plain_card(words)}\u2062"
+
+
+def card_parts(text: str) -> list[str]:
+    """A card's *text*: Kazma's words, a call's own, Kazma's, and so on in turn."""
+    return [plain_card(part) for part in re.split("\u2061([^\u2061\u2062]*)\u2062", text)]
 
 
 #: Tools whose arguments are the list of what they will do: each line is

@@ -237,12 +237,13 @@ class ReplyRecord:
     def danger_card(self) -> str:
         from kazma_core.errors import redact_secrets
         from kazma_core.observability.alert_card import format_operator_card
+        from kazma_core.security.approval_args import as_written, visible_marks
         from kazma_core.x_api.governance import REASONS, REVIEW_ACTIONS
 
         words = self.summon_text if self.decision.get("danger_source") == "mention" else self.parent_text
         return format_operator_card("X", "warning", REASONS["danger"],
                                     f"{REVIEW_ACTIONS['open']} https://x.com/i/web/status/{self.danger_id}\n"
-                                    f"“{redact_secrets(words)[:900]}”")
+                                    + as_written(f"“{visible_marks(redact_secrets(words)[:900])[0]}”"))
 
     @property
     def can_archive(self) -> bool:

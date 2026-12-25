@@ -22,6 +22,7 @@ from kazma_core.swarm.bus import (
     SwarmReport,
 )
 from kazma_core.http_tls import shared_ssl_context
+from kazma_gateway.adapters.markup import drawn
 
 logger = logging.getLogger(__name__)
 
@@ -227,19 +228,24 @@ class TelegramBusAdapter(BusAdapter):
         # line and the source line (Guard / Ops / System).
         from kazma_core.observability.alert_card import is_operator_card
 
-        raw = message.content or ""
-        if is_operator_card(raw):
+        from kazma_core.security.approval_args import card_parts
+
+        raw, how = message.content or "", "MarkdownV2"
+        if len(card_parts(raw)) > 1:  # it holds a draft, shown as it is
+            head, _, rest = drawn("telegram", raw, links=True).partition("\n")
+            text, how = f"<b>{head}</b>\n{rest}", "HTML"
+        elif is_operator_card(raw):
             text = _format_operator_card_md(raw)
         else:
             text = _escape_md(raw[:3500])
         from kazma_core.x_api.review_card import notice_markup
 
-        keyboard = notice_markup("telegram", text)
+        keyboard = notice_markup("telegram", raw)
         result = await self._post({
             **({"reply_markup": keyboard} if keyboard else {}),
             "chat_id": self._chat_id,
-            "text": _safe_slice_md(text, 4096),
-            "parse_mode": "MarkdownV2",
+            "text": text if how == "HTML" else _safe_slice_md(text, 4096),
+            "parse_mode": how,
         })
         return bool(result and result.get("ok"))
 
