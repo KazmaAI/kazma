@@ -54,14 +54,16 @@ def _listed(app) -> set[str]:
 @pytest.mark.parametrize("role, name", [("operator", "leaked"), ("admin", "ci-secret")])
 def test_a_revoked_key_opens_nothing_and_the_other_key_goes_on(app, role, name) -> None:
     """A key named like a secret has its fields in the vault: the list holds only where they are."""
-    leaked, kept = _key(app, name, role), _key(app, "kept", role)
+    leaked = _key(app, name, role)
+    if name == "leaked":  # the list as an older Kazma kept it: text in text
+        get_config_store().set("account.tokens", json.dumps(get_config_store().get("account.tokens")))
+    kept = _key(app, "kept", role)
     ways = ("x-api-token", "x-kazma-secret", "authorization")
     assert [_opens(app, leaked, way) for way in ways] == [200, 200, 200]
     answer = _revoke(app, leaked["id"])
     assert answer.status == 200 and answer.json() == {"status": "ok", "removed": True, "id": leaked["id"]}
     assert [_opens(app, leaked, way) for way in ways] == [401, 401, 401]
-    assert _opens(app, kept) == 200
-    assert _listed(app) == {kept["id"]}
+    assert _opens(app, kept) == 200 and _listed(app) == {kept["id"]}
 
 
 def test_an_id_no_key_has_is_said_and_every_key_stays(app) -> None:
