@@ -1,0 +1,247 @@
+"""A skill from GitHub is installed whole or not at all; the hub commands say what happened.
+
+What can go wrong for the owner: an archive writes outside the skill's folder, brings
+a link to his own files or fills his disk; an update that fails half way takes the
+working skill with it; a skill that was not installed is called installed; a skill is
+submitted twice, or with its Arabic garbled. Only GitHub and the hub are stand-ins.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import zipfile
+from pathlib import Path
+
+import httpx
+import pytest
+import yaml
+from click.testing import CliRunner
+
+from kazma_core.agent_skills.discovery import discover_skills
+from kazma_core.agent_skills.installer import install_from_any
+from kazma_core.agent_skills.tools import install_agent_skill, uninstall_agent_skill
+from kazma_core.hub.cli import hub
+
+ROOT = "team-skills-abc123/"
+GOOD = "---\nname: coffee\ndescription: يحضّر القهوة\n---\nقهوة بالهيل\n"
+OLD = GOOD.replace("بالهيل", "سادة")
+
+
+def _zip(*files: tuple[str, str], late=None) -> bytes:
+    """A repository's archive as GitHub sends it; *late* may spoil its directory."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, text in files:
+            archive.writestr(ROOT + name, text)
+        if late is not None:
+            late(archive.infolist())
+    return out.getvalue()
+
+
+def _link(members) -> None:
+    members[-1].external_attr = 0o120777 << 16
+
+
+def _claims_600_mb(members) -> None:
+    members[-1].file_size, members[-1].compress_size = 600 << 20, 100 << 20
+
+
+@pytest.fixture
+def github(tmp_path, monkeypatch):
+    """GitHub's answer to every download: bytes, a status, or an exception to raise."""
+    home, temp = tmp_path / "skills", tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    monkeypatch.setenv("KAZMA_SKILLS_HOME", str(home))
+
+    class GitHub:
+        answer: object = 404
+        outside, home = temp, tmp_path / "skills" / ".agents" / "skills"
+
+        async def reply(self, _transport, request: httpx.Request) -> httpx.Response:
+            self.asked.append(str(request.url))
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            if isinstance(self.answer, int):
+                return httpx.Response(self.answer, request=request)
+            return httpx.Response(200, content=self.answer, request=request)
+
+        def installed(self) -> dict[str, str]:
+            """Every file under the skills home and what it says."""
+            return {p.relative_to(home).as_posix(): p.read_text(encoding="utf-8")
+                    for p in sorted(home.rglob("*")) if p.is_file() and p.name != ".kazma-install.json"}
+
+        def __init__(self) -> None:
+            self.asked: list[str] = []
+
+    world = GitHub()
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request",
+                        lambda transport, request: world.reply(transport, request))
+    return world
+
+
+async def test_a_good_skill_is_installed_whole_and_a_bad_neighbour_is_said(github):
+    github.answer = _zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/scripts/brew.py", "print('قهوة')\n"),
+                         ("skills/broken/SKILL.md", "no frontmatter"), ("README.md", "x"))
+    said = await install_agent_skill("https://github.com/team/skills")
+    assert github.installed() == {".agents/skills/coffee/SKILL.md": GOOD,
+                                  ".agents/skills/coffee/scripts/brew.py": "print('قهوة')\n"}
+    assert "Installed 1 skill(s)" in said and "coffee" in said and "يحضّر القهوة" in said
+    page = (await install_from_any("https://github.com/team/skills")).message
+    assert "broken" in said and "broken" in page, "the skill that was not installed is not named"
+    assert {httpx.URL(address).host for address in github.asked} == {"codeload.github.com"}
+    assert [skill.name for skill in discover_skills().values() if skill.scope == "user"] == ["coffee"]
+    assert list(github.outside.iterdir()) == [], "the download was left behind"
+
+
+@pytest.mark.parametrize("answer, why", [
+    (_zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/keys", "../../../secrets"), late=_link), "symlink"),
+    (_zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/a.txt", "0" * (4 << 20))), "ratio"),
+    (_zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/a.txt", "a"), late=_claims_600_mb), "size cap"),
+    (_zip(("skills/coffee/SKILL.md", GOOD), *((f"f{n}", "") for n in range(5001))), "too many"),
+    (_zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/a.txt", "whole")).replace(b"PK\x03\x04", b"PK\x03\x05"),
+     "Bad"),
+    (b"<html>Sign in to GitHub</html>", "zip"),
+    (404, "Could not download"),
+    (503, "503"),
+    (httpx.ReadError("connection reset"), "connection reset"),
+])
+async def test_an_archive_kazma_refuses_changes_nothing(github, answer, why):
+    """The skill already there stays as it was, and no download is left on the disk."""
+    github.answer = _zip(("skills/coffee/SKILL.md", OLD))
+    await install_agent_skill("team/skills")
+    before = github.installed()
+    github.answer = answer
+    said = await install_agent_skill("team/skills")
+    assert "failed" in said and why in said, "the owner is not told why"
+    assert github.installed() == before == {".agents/skills/coffee/SKILL.md": OLD}
+    assert list(github.outside.iterdir()) == [], "the refused download was left behind"
+
+
+async def test_a_file_that_leaves_its_folder_lands_nowhere_else(github, tmp_path):
+    github.answer = _zip(("skills/coffee/SKILL.md", GOOD), ("../../../../out.txt", "x"), ("skills/coffee/../../up", "x"))
+    await install_agent_skill("team/skills")
+    assert github.installed()[".agents/skills/coffee/SKILL.md"] == GOOD
+    astray = [p for p in tmp_path.rglob("*") if p.name in ("out.txt", "up") and p.parent != github.home / "coffee"]
+    assert astray == [], "the archive wrote outside the skill's folder"
+
+
+async def test_a_source_that_climbs_out_of_the_repository_installs_nothing(github):
+    """``tree/main/../../..`` searched, and installed from, the owner's own folders."""
+    mine = github.outside / "mine" / "SKILL.md"
+    mine.parent.mkdir()
+    mine.write_text(GOOD.replace("coffee", "mine"), encoding="utf-8")
+    github.answer = _zip(("skills/coffee/SKILL.md", GOOD))
+    said = await install_agent_skill("https://github.com/team/skills/tree/main/../../..")
+    assert "failed" in said and github.installed() == {}
+
+
+async def test_an_update_that_fails_half_way_keeps_the_working_skill(github):
+    """The old folder was deleted first, and half of the new one stayed, unsigned,
+    while the answer said "failed". Here Kazma cannot write its own note: the
+    archive has a folder of that name."""
+    github.answer = _zip(("skills/coffee/SKILL.md", OLD), ("skills/coffee/tips.md", "old"))
+    await install_agent_skill("team/skills")
+    before = github.installed()
+    github.answer = _zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/.kazma-install.json/x", "x"))
+    assert "failed" in await install_agent_skill("team/skills")
+    assert github.installed() == before, "the working skill was lost, or half of the new one stayed"
+    assert [p.name for p in Path(github.home).iterdir()] == ["coffee"], "a half copy was left behind"
+
+
+async def test_a_skill_installed_from_its_own_folder_is_not_lost(github, tmp_path):
+    """The folder was deleted before it was copied: the skill was gone."""
+    github.answer = _zip(("skills/coffee/SKILL.md", GOOD))
+    await install_agent_skill("team/skills")
+    assert (await install_from_any(str(github.home / "coffee"))).success
+    assert github.installed() == {".agents/skills/coffee/SKILL.md": GOOD}
+    for name, text in {"tea": GOOD.replace("coffee", "tea"), "broken": "no frontmatter"}.items():
+        (tmp_path / "local" / name).mkdir(parents=True)
+        (tmp_path / "local" / name / "SKILL.md").write_text(text, encoding="utf-8")
+    said = (await install_from_any(str(tmp_path / "local"))).message
+    assert "Installed 1" in said and "broken" in said, "the skill that was not installed is not named"
+
+
+async def test_an_uninstalled_skill_is_not_called_installed(github):
+    github.answer = _zip(("skills/coffee/SKILL.md", GOOD))
+    await install_agent_skill("team/skills")
+    said = await uninstall_agent_skill("coffee")
+    assert github.installed() == {} and "Uninstalled coffee" in said and "Installed 1" not in said
+    assert "No installed skill" in await uninstall_agent_skill("coffee")
+
+
+# the hub commands
+
+MANIFEST = {"name": "coffee", "version": "1.0.0", "description": "يحضّر القهوة كل صباح", "author": "team",
+            "license": "MIT", "capabilities": ["brew"], "tags": ["قهوة"], "entry_point": "main:Coffee"}
+
+
+@pytest.fixture
+def hub_says(tmp_path, monkeypatch):
+    """``run(answer, *command)``: the command's result and what reached the hub."""
+    folder = tmp_path / "coffee"
+    folder.mkdir()
+    (folder / "main.py").write_text("class Coffee: ...\n", encoding="utf-8")
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+
+    def run(answer, *command: str, manifest: dict = MANIFEST):
+        (folder / "skill_manifest.yaml").write_text(yaml.dump(manifest, allow_unicode=True), encoding="utf-8")
+        asked: list[httpx.Request] = []
+
+        def reply(_transport, request: httpx.Request) -> httpx.Response:
+            request.read()
+            asked.append(request)
+            if isinstance(answer, Exception):
+                raise answer
+            status, body = answer
+            return httpx.Response(status, request=request, content=body if isinstance(body, str) else json.dumps(body))
+
+        monkeypatch.setattr(httpx.HTTPTransport, "handle_request", reply)
+        command = [str(folder) if part == "FOLDER" else part for part in command]
+        return CliRunner().invoke(hub, ["--hub-url", "https://hub.example", *command]), asked
+    return run
+
+
+def test_a_skill_is_submitted_once_with_its_own_words(hub_says):
+    taken = {"submission_id": "s-1", "skill_id": "team/coffee", "status": "pending", "message": "استلمناها"}
+    result, asked = hub_says((200, taken), "submit", "FOLDER", "--source-url", "https://example.com/coffee")
+    assert result.exit_code == 0 and "s-1" in result.output and "استلمناها" in result.output
+    (request,) = asked
+    assert (request.method, str(request.url)) == ("POST", "https://hub.example/api/v1/skills/submit")
+    sent = json.loads(request.content)
+    assert sent["manifest"] == MANIFEST and sent["source_url"] == "https://example.com/coffee"
+    refused, asked = hub_says((200, taken), "submit", "FOLDER", manifest={"name": "coffee"})
+    assert refused.exit_code == 1 and asked == [], "a manifest that is not whole was sent"
+
+
+@pytest.mark.parametrize("answer, tries", [
+    (httpx.ReadTimeout("slow"), 1), ((500, "x"), 1), ((422, {}), 1), (httpx.ConnectError("no route"), 3)])
+def test_a_submission_that_may_have_arrived_is_not_sent_twice(hub_says, answer, tries):
+    result, asked = hub_says(answer, "submit", "FOLDER")
+    assert result.exit_code == 1 and "Failed to submit" in result.output and len(asked) == tries
+
+
+@pytest.mark.parametrize("command", [("submit", "FOLDER"), ("status", "s-1"), ("badge", "team/coffee"), ("stats",)])
+@pytest.mark.parametrize("answer", [
+    (404, {}), (503, "down"), (200, "<html>صفحة</html>"), (200, []), (200, {}),
+    (200, {"level": None, "requirements_met": None, "by_category": None, "submission_id": None})])
+def test_a_strange_answer_is_never_a_crash_or_a_certificate(hub_says, command, answer):
+    result, _asked = hub_says(answer, *command)
+    assert result.exception is None or isinstance(result.exception, SystemExit), f"crashed: {result.exception!r}"
+    assert "MET]" not in result.output and "GOLD" not in result.output.upper()
+    if not isinstance(answer[1], dict) or answer[0] != 200:
+        assert result.exit_code == 1, "a failure ended as a success"
+
+
+def test_status_badge_and_stats_say_what_the_hub_said(hub_says):
+    found = {"skill_id": "team/coffee", "level": "gold", "issued_at": "2026-12-01",
+             "requirements_met": {"tests": True, "توثيق": False}, "total_skills": 7, "by_category": {"قهوة": 3}}
+    shown, asked = hub_says((200, found), "badge", "team/coffee")
+    assert "GOLD" in shown.output and "[MET] tests" in shown.output and "[UNMET] توثيق" in shown.output
+    assert str(asked[0].url).endswith("/api/v1/skills/kazma-hub://team/coffee/certification")
+    assert "[FAIL] توثيق" in hub_says((200, found), "status", "s-1")[0].output
+    counted = hub_says((200, found), "stats")[0].output
+    assert "Total Skills:     7" in counted and "قهوة: 3" in counted
+    assert json.loads(hub_says((200, found), "stats", "--json")[0].output) == found

@@ -96,6 +96,7 @@ class InstallResult:
                 f"  • **{item['name']}** — {item.get('description', '')[:120]}"
             )
             lines.append(f"    → `{item.get('path', '')}`")
+        lines += [f"⚠️ Not installed: {error}" for error in self.errors]
         lines.append(
             "\nActivate with `activate_skill(name)` or just ask me to use the skill."
         )
@@ -202,8 +203,27 @@ def _assert_skill_dest(dest_dir: Path, name: str) -> Path:
     return target
 
 
+def _outcome(installed: list[dict[str, str]], errors: list[str]) -> str:
+    """How many skills came in, and which were left out and why."""
+    return "; ".join([f"Installed {len(installed)} skill(s)", *(f"not installed: {error}" for error in errors)])
+
+
+def _put_in_place(fresh: Path, target: Path) -> None:
+    """*fresh*, a whole skill beside it, becomes *target*; what was there is back if it cannot."""
+    old = fresh.with_name(".replaced")
+    if target.exists():
+        target.rename(old)
+    try:
+        fresh.rename(target)
+    except OSError:
+        if old.exists():
+            old.rename(target)
+        raise
+
+
 def _copy_skill(src_dir: Path, dest_dir: Path, *, source: str) -> dict[str, str]:
-    """Copy a skill directory into dest_dir/<name>/ and write install meta."""
+    """Install a skill directory as dest_dir/<name>/, signed. Whole or not at
+    all: it is built beside the installed one, which a failure leaves as it was."""
     text = (src_dir / "SKILL.md").read_text(encoding="utf-8")
     parsed = parse_skill_md(text, path=src_dir / "SKILL.md", directory_name=src_dir.name)
     if parsed is None:
@@ -211,15 +231,6 @@ def _copy_skill(src_dir: Path, dest_dir: Path, *, source: str) -> dict[str, str]
 
     name = parsed.name or src_dir.name
     target = _assert_skill_dest(dest_dir, name)
-    if target.exists():
-        shutil.rmtree(target)
-    shutil.copytree(
-        src_dir,
-        target,
-        ignore=shutil.ignore_patterns(
-            ".git", "__pycache__", "*.pyc", "node_modules", ".DS_Store"
-        ),
-    )
     meta = {
         "source": source,
         "name": name,
@@ -235,10 +246,17 @@ def _copy_skill(src_dir: Path, dest_dir: Path, *, source: str) -> dict[str, str]
         meta.update(compute_skill_signature(text))
     except Exception:
         logger.debug("[agent_skills] integrity signing skipped", exc_info=True)
-    (target / ".kazma-install.json").write_text(
-        json.dumps(meta, indent=2),
-        encoding="utf-8",
-    )
+    with tempfile.TemporaryDirectory(prefix=".installing-", dir=dest_dir, ignore_cleanup_errors=True) as beside:
+        fresh = Path(beside) / name
+        shutil.copytree(
+            src_dir,
+            fresh,
+            ignore=shutil.ignore_patterns(
+                ".git", "__pycache__", "*.pyc", "node_modules", ".DS_Store"
+            ),
+        )
+        (fresh / ".kazma-install.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        _put_in_place(fresh, target)
     return {
         "name": name,
         "description": parsed.description,
@@ -336,7 +354,6 @@ async def _download_github_zip(
         with zipfile.ZipFile(zip_path, "r") as zf:
             members = zf.infolist()
             if len(members) > _MAX_MEMBERS:
-                shutil.rmtree(tmp, ignore_errors=True)
                 raise RuntimeError(
                     f"Skill bundle has too many members ({len(members)} > {_MAX_MEMBERS})"
                 )
@@ -344,11 +361,9 @@ async def _download_github_zip(
             for info in members:
                 total_expanded += max(0, info.file_size)
                 if total_expanded > _MAX_EXPANDED_BYTES:
-                    shutil.rmtree(tmp, ignore_errors=True)
                     raise RuntimeError("Skill bundle expands beyond the size cap")
                 if info.file_size > 0 and info.compress_size > 0:
                     if (info.file_size / info.compress_size) > _MAX_RATIO:
-                        shutil.rmtree(tmp, ignore_errors=True)
                         raise RuntimeError(
                             f"Skill bundle member '{info.filename}' has an extreme "
                             "compression ratio (zip bomb)"
@@ -357,13 +372,16 @@ async def _download_github_zip(
                 # writes regular members); flag them explicitly.
                 mode = getattr(info, "external_attr", 0) >> 16
                 if (mode & 0o170000) == 0o120000:
-                    shutil.rmtree(tmp, ignore_errors=True)
                     raise RuntimeError(
                         f"Skill bundle member '{info.filename}' is a symlink — refused"
                     )
             zf.extractall(extract_dir)
 
-    await asyncio.to_thread(_validate_and_extract)
+    try:
+        await asyncio.to_thread(_validate_and_extract)
+    except BaseException:  # refused, spoiled or cancelled: the download goes too
+        await asyncio.to_thread(shutil.rmtree, tmp, ignore_errors=True)
+        raise
 
     # GitHub zipballs have a single top-level folder owner-repo-sha/
     children = [p for p in extract_dir.iterdir() if p.is_dir()]
@@ -417,8 +435,10 @@ async def install_from_github(
     cleanup: Path | None = None
     try:
         root, cleanup = await _download_github_zip(owner, repo, ref)
-        search_root = root / subpath if subpath else root
-        if not search_root.exists():
+        # A subpath that climbs out of the archive ("tree/main/../..") would
+        # search, and install from, the machine's own folders.
+        search_root = (root / subpath).resolve()
+        if not search_root.is_relative_to(root.resolve()) or not search_root.exists():
             return InstallResult(
                 success=False,
                 message="Subpath not found in repo",
@@ -465,7 +485,7 @@ async def install_from_github(
 
         return InstallResult(
             success=True,
-            message=f"Installed {len(installed)} skill(s)",
+            message=_outcome(installed, errors),
             installed=installed,
             source=label,
             errors=errors,
@@ -531,7 +551,7 @@ def install_from_source(
 
     return InstallResult(
         success=bool(installed),
-        message=f"Installed {len(installed)} skill(s)" if installed else "Install failed",
+        message=_outcome(installed, errors) if installed else "Install failed",
         installed=installed,
         source=str(path),
         errors=errors,
