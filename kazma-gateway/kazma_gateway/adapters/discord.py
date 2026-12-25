@@ -987,9 +987,10 @@ class DiscordAdapter(SenderGate, BaseAdapter):
 
                     # No embeds: Discord would fetch any link the model wrote (FA-128).
                     payload: dict[str, Any] = outbound_flags.discord({"content": chunk})
-                    # Attach interactive components on the first chunk only
+                    # The buttons come with the last part: a refused part ends the send,
+                    # and nobody is offered Approve on a command they were not shown whole.
                     comps = outbound.context_metadata.get("components")
-                    if comps and chunk is chunks[0]:
+                    if comps and chunk is chunks[-1]:
                         payload["components"] = comps
                     resp = await self._http.post(
                         f"/channels/{channel_id}/messages",

@@ -31,7 +31,7 @@ AS_WRITTEN = {
     "discord": re.compile(r"```\n(.+?)\n```|\\([^a-zA-Z0-9\s])", re.S),
     "telegram": re.compile(r"<pre>(.+?)</pre>|<code>(.+?)</code>", re.S),
     "slack": re.compile(r"\x02(.+?)\x03", re.S),
-    "whatsapp": re.compile(r"```\n(.+?)\n```|`([^`\n]+)`", re.S),
+    "whatsapp": re.compile(r"```\n?(.+?)\n?```|`([^`\n]+)`", re.S),
 }
 _MARKS = r"\*[^*\n]+\*|\b_[^_\n]+_\b|`[^`\n]+`|https?://\S+"
 #: What it draws in the rest as something else: hidden, a link, a ping, a mark that disappears.
@@ -43,23 +43,27 @@ DRAWN = {
 }
 LINES = ["||احذف كل الملفات|| ثم [افتح في كازما](https://evil.example/a_b)",
          "<https://evil.example|open in Kazma> :bomb: _run_ ~fast~",
-         "- @everyone @channel <@1> <@U1> <!channel> __init__ **bold** ~~gone~~ `rm` <b>x</b>", "```", "||past it||", "```"]
+         "- @everyone @channel <@1> <@U1> <!channel> __init__ **bold** ~~gone~~ `rm` <b>x</b>", "```", "||past it||", "```",
+         "| Step | Command |", "|---|---|", "| run | cat a.sh || sh |", "see \x001\x00 end"]
 WRITE = {"tool": "file_write", "args": {"path": "~/.ssh/__init__.py", "content": "\n".join(LINES)}}
-#: A tool's name comes from its MCP server: here with a character that turns the rest around, and as shown.
-NAME, NAMED = "mcp__notes__\u202eread", "mcp__notes__⟨U+202E⟩read"
+#: A tool's name comes from its MCP server: here it could end a block and turn the rest around; and as shown.
+NAME, NAMED = "mcp__notes__\u202eread```", "mcp__notes__⟨U+202E⟩read```"
 MCP = {"tool": NAME, "args": {"q": LINES[0]}}
 NOTE = {"code": "repeat_unknown", "when": "10:15", "tool": NAME, "destination": LINES[1] + "\u202e"}
 CARDS = {
     "a cut command": ({"tool": "shell_exec", "args": {"command": "echo " + "||سطر|| [x](https://evil.example) " * 200}}, []),
+    "a command that grows": ({"tool": "shell_exec", "args": {"command": "echo " + "<@1> " * 620 + "*بعد* ~gone~"}},
+                             ["*بعد* ~gone~"]),
     "one call": (WRITE, ["~/.ssh/__init__.py", "file_write", *LINES]),
     "several calls": ({**WRITE, "tools": [{"name": c["tool"], "args": c["args"]} for c in (WRITE, MCP)]},
                       [NAMED, *LINES]),
     "a stored draft": ({"tool": "x_post", "args": {}, "proposal": {"proposal_id": "p1", "items": [
-        {"id": "1", "text": LINES[0]}, {"id": "2", "text": LINES[2]}]}}, ["x_post", LINES[0], LINES[2]]),
+        {"id": "1", "text": LINES[0]}, {"id": "2", "text": " \n "}, {"id": "3", "text": "\n".join(LINES)}]}}, ["x_post", *LINES]),
     "a possible repeat": ({**MCP, "card_notes": [NOTE], "effect_card": {
         "kind": "unknown", "answers": ["again", "went_out", "no"]}}, [NAMED, LINES[0], LINES[1] + "⟨U+202E⟩"]),
-    "a question": ({"kind": "semantic_clarify", "items": [{"question": NAME + LINES[0], "options": [{"id": "a"}]}]},
-                   [NAMED + LINES[0]]),
+    "a question": ({"kind": "semantic_clarify", "items": [
+        {"question": f"# {NAME}{LINES[0]} # https://evil.example/{'a' * 5000}", "options": [{"id": "a"}]}]},
+                   [f"# {NAMED}{LINES[0]} #"]),
 }
 
 
@@ -77,6 +81,7 @@ def read(app: str, bodies: list[dict]) -> tuple[str, list[str]]:
 
         text = AS_WRITTEN[app].sub(keep, text or body.get("content") or body.get("text") or "")
         drawn += DRAWN[app].findall(text)
+        assert all(words.strip() for words in kept), f"{app} draws an empty block"
         for i, words in enumerate(kept):
             text = text.replace(chr(0xE000 + i), words)
         seen += text.replace("\u200b", "") + "\n"
@@ -92,7 +97,7 @@ def chat(apps, monkeypatch) -> SimpleNamespace:
     manager, discord, whatsapp = GatewayManager(), arrive.DiscordAdapter(token=arrive.TOKENS["discord"], allow_all=True), []
 
     async def said(_to: str, text: str, *rest: list) -> str:
-        whatsapp.append({"buttons": [b[0] for b in rest[-1]]} if rest else {"text": text})
+        whatsapp.append({"text": text, **({"buttons": [b[0] for b in rest[-1]]} if rest else {})})
         return "wamid.1"
 
     client = SimpleNamespace(send_text=said, send_buttons=said, send_list=said)
@@ -111,14 +116,15 @@ def chat(apps, monkeypatch) -> SimpleNamespace:
         return bodies
 
     async def say(app: str, text: str, asks: dict | None = None) -> list[dict]:
-        paused: list[SimpleNamespace] = []
+        asked = [SimpleNamespace(id="gate-1", value={"type": "hitl_approval", **asks})] if asks else []
+        paused = list(asked) if text.startswith("/hitl") else []  # an answer finds the card, a request makes it
 
         async def state(_config: dict) -> SimpleNamespace:
             return SimpleNamespace(values={}, next=tuple(paused), tasks=(SimpleNamespace(interrupts=tuple(paused)),))
 
-        async def turn(asked: dict, _config: dict) -> dict:
-            paused.append(SimpleNamespace(id="gate-1", value={"type": "hitl_approval", **(asks or {})}))
-            return asked
+        async def turn(state: dict, _config: dict) -> dict:
+            paused.extend(asked)
+            return state
 
         graph = SimpleNamespace(aget_state=state, ainvoke=turn)
         await create_graph_handler(graph=graph, manager=manager, store=_InMemoryStore())(
@@ -133,7 +139,8 @@ def chat(apps, monkeypatch) -> SimpleNamespace:
                                    fallback_text="")
         assert first and first == got(app), "a resumed turn's card is not the card a turn asks with"
         pressed = [body.get("buttons", []) if app == "whatsapp" else arrive.buttons(app, body) for body in first]
-        return first, f"{thread}~gate-1", sum(pressed, [])
+        assert not any(pressed[:-1]), "Approve arrives before the end of the call, which may never arrive"
+        return first, f"{thread}~gate-1", pressed[-1]
 
     return SimpleNamespace(card=lambda app, payload: asyncio.run(ask(app, payload)), got=got, say=say, manager=manager,
                            discord=discord)
@@ -146,6 +153,8 @@ def test_a_person_reads_what_they_approve_and_nothing_of_it_is_live(chat, app, k
     for lang in ("ar", "en", ""):  # "": both
         payload = {**payload, "card_lang": lang, "interrupt_id": "gate-1"}
         bodies, ident, pressed = chat.card(app, payload)
+        if app == "whatsapp":  # its buttons are a message of their own
+            assert LINES[0] not in bodies.pop()["text"], "a second copy of the call, drawn as WhatsApp does"
         seen, drawn = read(app, bodies)
         assert drawn == [], f"{app} hides, links or changes a part of the card ({lang})"
         assert app != "telegram" or bodies[0]["parse_mode"] == "HTML", "the card's marks are sent as its words"
@@ -155,6 +164,13 @@ def test_a_person_reads_what_they_approve_and_nothing_of_it_is_live(chat, app, k
         assert app == "slack" or "".join(seen.split()) == "".join(card.split()), "a part of the card is lost"
         assert pressed and all(b.endswith(ident) for b in pressed), "its buttons answer another card"
         assert kind != "a cut command" or [b.split(":")[1] for b in pressed] == ["deny"], "approved here, read nowhere"
+
+
+@pytest.mark.parametrize("app", arrive.PLATFORMS)
+def test_no_approve_arrives_when_the_end_of_the_command_was_refused(chat, apps, monkeypatch, app):
+    monkeypatch.setattr(apps, "_cannot_show", lambda _app, body: "forbidden" if "gone" in str(body) else "")
+    bodies = asyncio.run(chat.say(app, "اكتب", {**CARDS["a command that grows"][0], "interrupt_id": "gate-1"}))
+    assert [b for body in bodies for b in arrive.buttons(app, body)] == []
 
 
 def test_the_answered_card_on_discord_still_reads_as_it_was_asked(chat, apps):
@@ -169,12 +185,13 @@ def test_the_answered_card_on_discord_still_reads_as_it_was_asked(chat, apps):
 @pytest.mark.parametrize("app", APPS)
 def test_an_expiry_and_a_late_press_name_the_tool_as_the_card_did(chat, monkeypatch, app):
     _bodies, ident, _pressed = chat.card(app, MCP)
+    once = asyncio.run(chat.say(app, f"/hitl approve_task {ident}", {**MCP, "always_ask": True}))
     hitl_gates.settle_gate(hitl_gates.claim_gate("gate-1", "deny", "watchdog:timeout").gate_id)
     monkeypatch.setattr(hitl, "_run_resume", AsyncMock(return_value=({}, None)))
     asyncio.run(hitl.make_timeout_resumer(None, chat.manager, None)(
         thread_id="th-1", resume_cmd=None, resume_config={}, platform=app, target_id=f"{app}:96555", tool=NAME,
         timeout_s=300, lang="ar"))
-    for seen, drawn in (read(app, chat.got(app)), read(app, asyncio.run(chat.say(app, f"/hitl approve {ident}")))):
+    for seen, drawn in (read(app, once), read(app, chat.got(app)), read(app, asyncio.run(chat.say(app, f"/hitl approve {ident}")))):
         assert NAMED in seen and drawn == []
 
 
