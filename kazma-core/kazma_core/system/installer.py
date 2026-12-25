@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import subprocess
 import sys
@@ -77,12 +78,37 @@ def _record_status(*pairs: tuple[str, Any]) -> None:
 
 def run_package_command(cmd: list[str], cwd: str | None = None) -> subprocess.CompletedProcess[bytes]:
     """Run uv or pip to its end, without Kazma's secrets: a package's build
-    script is a stranger's program. One stopped at :data:`INSTALL_TIMEOUT_S`
-    answers as a failure that says so. Blocking: ``asyncio.to_thread``."""
+    script is a stranger's program. One stopped at :data:`INSTALL_TIMEOUT_S`,
+    with every program it started, answers as a failure that says so.
+    Blocking: ``asyncio.to_thread``."""
+    from kazma_core.safety.git_read import _kill_tree
+
+    process = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, env=tool_child_env())
     try:
-        return subprocess.run(cmd, cwd=cwd, capture_output=True, env=tool_child_env(), timeout=INSTALL_TIMEOUT_S)
+        out, err = process.communicate(timeout=INSTALL_TIMEOUT_S)
+        return subprocess.CompletedProcess(cmd, process.returncode, out, err)
     except subprocess.TimeoutExpired:
+        # Not subprocess.run(timeout=): it ends uv or pip alone, and on Windows then waits
+        # with no limit for the outputs, which a build they started still holds.
+        _kill_tree(process)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.communicate(timeout=5)
         return subprocess.CompletedProcess(cmd, -1, b"", operator_message("packages.install_timed_out").encode())
+
+
+def _is_memory(extra: str | None, package_name: str | None) -> bool:
+    """Whether an install is one of the memory packages', so its end is memory's status too."""
+    return extra in ("rag", "all") or package_name in ("sentence-transformers", "chromadb")
+
+
+def memory_install_status() -> str:
+    """``system.memory.status``, but never INSTALLING when nothing installs: an
+    install that ended with its Kazma left that, and the page's button dead."""
+    from kazma_core.system.runtime_manager import _active_promotions
+
+    status = str(get_config_store().get("system.memory.status") or "")
+    return "DEGRADED" if status == "INSTALLING" and not (_active_installations or _active_promotions) else status
 
 
 async def asynchronous_install_package(package_name: str) -> None:
@@ -116,7 +142,7 @@ async def asynchronous_install_package(package_name: str) -> None:
     try:
         await asyncio.to_thread(
             _record_status,
-            ("system.memory.status", "INSTALLING"),
+            *([("system.memory.status", "INSTALLING")] if _is_memory(None, package_name) else []),
             ("system.install.last_target", package_name),
             ("system.install.last_status", "INSTALLING"),
         )
@@ -146,7 +172,7 @@ async def asynchronous_install_extra(extra_name: str) -> None:
             ("system.install.last_target", f"extra:{extra}"),
             ("system.install.last_status", "INSTALLING"),
         ]
-        if extra in ("rag", "all"):
+        if _is_memory(extra, None):
             status.append(("system.memory.status", "INSTALLING"))
         await asyncio.to_thread(_record_status, *status)
     except Exception as e:
@@ -161,7 +187,7 @@ async def _run_install_task(
     extra: str | None,
     track_key: str,
 ) -> None:
-    for_memory = extra in ("rag", "all") or package_name in ("sentence-transformers", "chromadb")
+    for_memory = _is_memory(extra, package_name)
     try:
         target_label = f"extra:{extra}" if extra else package_name
         logger.info("[Installer] Starting background installation of: %s", target_label)
