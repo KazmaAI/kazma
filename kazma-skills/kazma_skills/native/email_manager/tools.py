@@ -237,6 +237,7 @@ async def email_send(
     account: str = "",
 ) -> str:
     """Send, reply, forward, or save a draft. Requires HITL approval in production."""
+    backend = None
     try:
         action_n = (action or "send").lower().strip()
         if action_n not in ("send", "reply", "forward", "draft"):
@@ -276,7 +277,7 @@ async def email_send(
         # Raised while choosing the account, before anything was read or sent.
         raise RefusedBeforeEffect(f"Error: {exc.hint}") from exc
     except Exception as exc:
-        if outcome_of(exc)[0] == "not_sent":
+        if backend is None or outcome_of(exc)[0] == "not_sent":
             logger.warning("[email] a mail was not sent: %s", type(exc).__name__)
             raise RefusedBeforeEffect(f"Error: the email was not sent: {validation_error(exc)}") from exc
         # "Error:" marks an unknown end, which the effect journal never repeats.

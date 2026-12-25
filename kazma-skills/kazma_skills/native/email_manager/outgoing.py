@@ -45,6 +45,8 @@ def outcome_of(exc: BaseException) -> tuple[str, str]:
         return "not_sent", "not_connected"
     if isinstance(exc, (SignInLost, smtplib.SMTPAuthenticationError)):
         return "not_sent", "sign_in_lost"
+    if isinstance(exc, smtplib.SMTPDataError) and not 400 <= exc.smtp_code < 600:
+        return "unknown", ""  # the whole mail arrived, and the answer was no clear no
     if isinstance(exc, (ProviderRefused, *_SMTP_REFUSED)):
         return "not_sent", "refused"
     if isinstance(exc, (*_NO_CONNECTION, SSRFError, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
@@ -100,17 +102,27 @@ def _hand_over(account: Any, mail: WrittenMail, to: list[str], plain: Any, secur
     context = ssl.create_default_context()
     host, port = account.smtp_host, int(account.smtp_port)
     refused: list[str] | None = None
+    failed: Exception | None = None
+    handing_over = False
     try:
         with (plain(host, port, timeout=30) if account.smtp_starttls
               else secure(host, port, context=context, timeout=30)) as server:
-            if account.smtp_starttls:
-                server.ehlo()
-                server.starttls(context=context)
-            server.login(account.address, account.password)
-            refused = list(server.send_message(mail))
-    except smtplib.SMTPException:
-        if refused is None:
-            raise
+            try:
+                if account.smtp_starttls:
+                    server.ehlo()
+                    server.starttls(context=context)
+                server.login(account.address, account.password)
+                handing_over = True
+                refused = list(server.send_message(mail))
+            except Exception as exc:  # noqa: BLE001 -- raised below, past what the goodbye says
+                failed = exc
+    except Exception as exc:  # noqa: BLE001 -- raised below
+        failed = failed or exc
+    if refused is None:
+        if not handing_over and outcome_of(failed)[0] == "unknown":
+            raise smtplib.SMTPConnectError(-1, f"no mail was handed over: {type(failed).__name__}") from failed
+        raise failed
+    if failed:
         logger.info("[email] the mail server took the mail and then broke off")
     taken = [person for person in to if parseaddr(person)[1] not in refused]
     return SendResult(ok=True, message_id=str(mail["Message-ID"] or ""), not_sent_to=refused,

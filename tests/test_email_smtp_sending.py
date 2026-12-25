@@ -54,12 +54,26 @@ async def test_an_arabic_mail_leaves_whole_to_the_people_named(smtp) -> None:
     assert "Sent successfully" in said and "omar@example.com" in said
 
 
-@pytest.mark.parametrize(("command", "said"), [("AUTH", "535 wrong password"), ("RCPT", "550 no such person"),
-                                               ("MAIL TAKEN", "554 refused as spam")], ids=["login", "person", "mail"])
-async def test_a_mail_the_server_refused_is_not_called_sent(smtp, command, said) -> None:
-    smtp.answers[command] = said
+@pytest.mark.parametrize("answers", [{"AUTH": "535 wrong password"}, {"RCPT": "550 no such person"},
+                                     {"MAIL TAKEN": "554 refused as spam"}, {"MAIL TAKEN": "554 spam", "QUIT": "421 bye"},
+                                     {"EHLO": ""}, {"AUTH": ""}],
+                         ids=["login", "person", "mail", "a bad goodbye too", "gone at hello", "gone at login"])
+async def test_a_mail_the_server_did_not_take_is_not_called_sent(smtp, answers) -> None:
+    smtp.answers.update(answers)
     refused_and_correctable(await send_from_chat({**MAIL, "provider": smtp.provider}))
     assert not smtp.taken
+
+
+async def test_a_mail_no_server_was_reached_for_is_not_sent(smtp, monkeypatch) -> None:
+    """Said "may have been sent", the owner looks for a mail that never left."""
+    def no_answer(*args, **kwargs):
+        raise TimeoutError("timed out")
+
+    with monkeypatch.context() as slow:
+        slow.setattr("kazma_core.security.ssrf_mail.socket.create_connection", no_answer)
+        refused_and_correctable(await send_from_chat({**MAIL, "provider": smtp.provider}))
+    monkeypatch.setenv("EMAIL_SMTP_PORT", "no number")
+    refused_and_correctable(await send_from_chat({**MAIL, "provider": smtp.provider}, "call-2"))
 
 
 async def test_a_server_that_is_not_who_it_says_gets_no_password(smtp, monkeypatch) -> None:
@@ -87,8 +101,9 @@ async def test_a_mail_taken_before_a_broken_goodbye_is_sent(smtp) -> None:
     assert len(smtp.taken) == 1
 
 
-async def test_a_mail_the_server_took_without_a_word_is_never_sent_again(smtp) -> None:
-    smtp.answers["MAIL TAKEN"] = ""  # the connection drops after the whole mail arrived
+@pytest.mark.parametrize("said", ["", "queued, thanks", "251 passed on"], ids=["cut", "unreadable", "another yes"])
+async def test_a_mail_the_server_took_without_a_clear_no_is_never_sent_again(smtp, said) -> None:
+    smtp.answers["MAIL TAKEN"] = said  # after the whole mail arrived; "" drops the connection
     await is_never_sent_again({**MAIL, "provider": smtp.provider}, lambda: smtp.arrived)
 
 
