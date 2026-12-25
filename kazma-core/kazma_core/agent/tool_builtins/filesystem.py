@@ -471,6 +471,8 @@ def register_filesystem_tools(registry: Any) -> None:
         category="filesystem",
     )
     async def file_append(path: str, content: str, encoding: str = "utf-8") -> str:
+        if not isinstance(content, str):
+            raise RefusedBeforeEffect("Error: content must be text; nothing was written.")
         p, scope_err = await resolve_in_scope(path, "writes")
         if scope_err:
             raise RefusedBeforeEffect(scope_err)

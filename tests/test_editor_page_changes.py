@@ -3,8 +3,7 @@ Test button of a tool in Settings.
 
 What can go wrong for the owner: a file is changed or deleted without his yes, or another file than the one he was
 asked about; half of a change is made and the page says it failed, or none and it says it was made; a member of the
-house runs a tool from Settings. The files are real ones in a folder of the test; only the owner's yes or no is
-played by the test.
+house runs a tool from Settings. The files are real ones in a folder of the test; only the owner's answer is played.
 """
 
 from __future__ import annotations
@@ -132,34 +131,52 @@ def test_the_test_button_of_a_tool_asks_like_every_other_way(editor) -> None:
     assert _files(editor) == before
 
 
-def _run(tool: str, path, **arguments) -> dict:
-    """The tool as an agent calls it: a failure whose effects are unknown stops the chat."""
-    return asyncio.run(get_tool_registry().execute(tool, {"path": str(path), **arguments}))
+def _run(editor, tool: str, **arguments) -> dict:
+    """The tool as an agent calls it, after the owner's yes: a failure whose effects are unknown stops the chat."""
+    editor.safety.check.return_value = True
+    return asyncio.run(get_tool_registry().execute(tool, arguments))
+
+
+def test_a_long_text_is_added_whole_and_what_is_no_text_is_refused(editor) -> None:
+    before, path, text = _files(editor), str(editor.folder / "note.py"), "سطر طويل\n" * 4000
+    for tool in ("file_append", "file_write"):
+        for answer in [_run(editor, tool, path=path, content=wrong) for wrong in ({"a": 1}, ["x"], 5, None)]:
+            assert answer.get("refused") and "must be text" in answer["content"], answer
+            assert _files(editor) == before and not answer.get("effect_uncertain")
+    assert _run(editor, "file_append", path=path, content=text)["is_error"] is False
+    assert _files(editor) == {**before, "note.py": NOTE + text}
+
+
+@pytest.mark.parametrize("platform,step", [("telegram", "tools.send_message.send_file_message"), ("web", "chat_files.share_file")])
+def test_a_file_that_was_not_sent_is_a_failure_to_the_agent(editor, monkeypatch, platform, step) -> None:
+    monkeypatch.setattr("kazma_core.tools.send_message.get_current_platform", lambda: platform)
+    monkeypatch.setattr("kazma_core.tools.send_message.get_current_delivery_target", lambda: "telegram:1")
+    monkeypatch.setattr("kazma_core.chat_files.web_chat_thread", lambda: "web-1")
+    monkeypatch.setattr(f"kazma_core.{step}", Mock(side_effect=OSError("the network is away")))
+    answer = _run(editor, "send_file", file_path=str(editor.folder / "note.py"))
+    assert answer["is_error"] is True and "network is away" in answer["content"], answer
 
 
 def test_text_refused_before_it_is_written_lets_the_chat_go_on(editor, monkeypatch) -> None:
-    editor.safety.check.return_value = True
     before, note = _files(editor), editor.folder / "note.py"
     note.chmod(0o444)
     for path, encoding in ((editor.folder, "utf-8"), (note, "utf-8"), (editor.folder / "new.txt", "ascii"), (note, "no such")):
-        answer = _run("file_append", path, content="سلام", encoding=encoding)
+        answer = _run(editor, "file_append", path=str(path), content="سلام", encoding=encoding)
         assert answer["is_error"] and answer.get("refused") and not answer.get("effect_uncertain"), answer
         assert "could not append" in answer["content"] and _files(editor) == before
     note.chmod(0o644)
-    full = MagicMock()
-    full.__exit__.side_effect = OSError(28, "No space left on device")
+    full = MagicMock(**{"__exit__.side_effect": OSError(28, "No space left on device")})
     monkeypatch.setattr("kazma_core.agent.tool_builtins.filesystem.open", lambda *_a, **_k: full, raising=False)
-    answer = _run("file_append", note, content="سلام")
+    answer = _run(editor, "file_append", path=str(note), content="سلام")
     assert "No space left" in answer["content"] and answer["effect_uncertain"] and not answer.get("refused"), answer
 
 
 def test_a_folder_half_deleted_is_not_called_untouched(editor, monkeypatch) -> None:
-    editor.safety.check.return_value = True
     (editor.folder / "papers").mkdir()
     for held, path, untouched in (("shutil.rmtree", "papers", False), ("pathlib.Path.unlink", "note.py", True)):
         with monkeypatch.context() as patch:
             patch.setattr(held, Mock(side_effect=PermissionError(13, "in use")))
-            answer = _run("file_delete", editor.folder / path)
+            answer = _run(editor, "file_delete", path=str(editor.folder / path))
         assert answer["is_error"] is True and "in use" in answer["content"], answer
         assert (bool(answer.get("refused")), bool(answer.get("effect_uncertain"))) == (untouched, not untouched), answer
 
