@@ -423,7 +423,7 @@ async def execute_db_query_any(
 
     from kazma_core.errors import safe_error
     from .connections import resolve_connection
-    from .remote_reads import read_mongo, read_mysql, read_postgres
+    from .remote_reads import ReadRefused, read_mongo, read_mysql, read_postgres
     from .sql_policy import bounded_rows, compile_read, validate_mongo_filter
 
     try:
@@ -435,8 +435,7 @@ async def execute_db_query_any(
             collection = params[0] if params else "documents"
             if collection not in capability.tables:
                 return "Error: Collection is outside this connection's capability"
-            filt = validate_mongo_filter(query)
-            text = await asyncio.to_thread(read_mongo, capability, filt, collection, limit)
+            read, asked = read_mongo, (validate_mongo_filter(query), collection, limit)
         else:
             if any(type(value) not in (str, int, float, bool, type(None))
                    or (isinstance(value, str) and len(value) > 16384) for value in params or []):
@@ -444,7 +443,13 @@ async def execute_db_query_any(
             sql, used = compile_read(query, dialect=capability.dialect,
                                      tables=capability.tables, limit=limit)
             read = read_postgres if capability.dialect == "postgres" else read_mysql
-            text = await asyncio.to_thread(read, capability, sql, params or [], limit, used)
+            asked = (sql, params or [], limit, used)
+        try:
+            text = await asyncio.to_thread(read, capability, *asked)
+        except ReadRefused:
+            raise
+        except ValueError as exc:
+            return "Error: Remote database read refused or failed. " + safe_error(exc)
         return _fence_result(text, source=f"db_connection:{capability.name}")
     except ValueError as exc:
         return "Error: " + str(exc)
