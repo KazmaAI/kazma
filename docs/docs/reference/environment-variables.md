@@ -105,7 +105,7 @@ scale), `KAZMA_TEST_REAL_SCANS_MANIFEST` (real-scan measurements).
 | `KAZMA_BASE_URL` | unset | No | An extra address the agent may use to reach this server's own API (after `KAZMA_PUBLIC_URL` in the agent's runtime note, and after the loopback candidates for local API calls). |
 | `KAZMA_GIT_SHA` | `git rev-parse` | No | Commit id shown in the version string (`0.10.0+g<sha>`). Read first, then `GITHUB_SHA`, then git; set it in images that ship without a `.git` directory. |
 
-:::danger `KAZMA_TRUSTED_PROXIES` is required behind a reverse proxy
+:::danger[`KAZMA_TRUSTED_PROXIES` is required behind a reverse proxy]
 
 Kazma treats a **loopback client as the local operator** and auto-issues an
 admin session to it — that is what makes single-operator localhost use work
@@ -243,7 +243,7 @@ after.
 | `KAZMA_LLM_STREAM` | on | No | `0` falls back to blocking `chat()` (no token SSE). |
 | `KAZMA_TOOL_HOOKS` | on | No | `0` disables PreToolUse / PostToolUse (in-process and command). Empty `agent.hooks.*` lists are a no-op. Hooks cannot skip HITL. |
 | `KAZMA_PLAN_MODE` | on | No | `0` disables `/plan` enter/execute. Plan mode is not a HITL bypass. |
-| `GOOGLE_CALENDAR_TOKEN` / `MS_CALENDAR_TOKEN` | unset | Optional | Override only. Calendar tokens normally live in the vault (`calendar.google.*` / `calendar.microsoft.*`) via Settings → Email → Connect Calendar / Connect with Microsoft. |
+| `GOOGLE_CALENDAR_TOKEN` / `MS_CALENDAR_TOKEN` | unset | Optional | Override only. Calendar tokens normally live in the vault (`calendar.google.*` / `calendar.microsoft.*`) via Settings → Email → Connect Google Calendar / Connect Outlook Calendar. |
 | `KAZMA_CALENDAR_PROVIDER` | `auto` | No | Calendar backend when a call names none: `auto` picks Google if connected, else Microsoft, else the sandbox. `google`, `outlook` (also `microsoft` / `graph`) or `sandbox` force one; a forced provider with no credentials fails instead of falling back. |
 | `KAZMA_VISION_MODELS` | unset | No | Comma-separated extra model-id patterns (shell wildcards, case-insensitive) to treat as vision-capable, e.g. so `analyze_image` can pick a model the built-in list does not know. These patterns win over the built-in text-only list; only what the model's own details say comes first. |
 | `KAZMA_OPENROUTER_ATTRIBUTION` | on | No | `0` stops sending OpenRouter the two app attribution headers (`HTTP-Referer: https://kazma.ai`, `X-Title: Kazma`) that put Kazma on its public app rankings. They name Kazma, never you, and go only to OpenRouter's own API. |
@@ -671,7 +671,7 @@ Which remotes `kazma update` trusts at all is `KAZMA_UPDATE_REMOTE_ALLOWLIST`, i
 | `KAZMA_CHAOS_ENABLED` | unset | Chaos routes (must stay off in prod). |
 | `KAZMA_SMOKE_BASE` | `http://127.0.0.1:9090` | Smoke test base URL. |
 | `KAZMA_TEST_FORCE_OUTPUT_ROUTING` | unset | Test-only gateway output routing. |
-| `KAZMA_CODE_EXEC_DOCKER` | policy | `force` in hardened Docker compose for code_exec jail. |
+| `KAZMA_CODE_EXEC_DOCKER` | `auto` | `force` in hardened Docker compose for code_exec jail. |
 | `KAZMA_MARKET_STUB` | `0` | Example skill market data stub. |
 
 ---

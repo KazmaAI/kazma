@@ -12,7 +12,7 @@ description: Kazma Configuration, the reference for settings, keys and environme
 
 ## 1. Configuration sources & precedence
 
-Kazma resolves configuration from three layers. For the generic `ConfigStore.get(key)`, the order is:
+Kazma resolves configuration from the layers in the table below. For the generic `ConfigStore.get(key)`, the order is:
 
 ```mermaid
 flowchart LR
@@ -44,13 +44,13 @@ flowchart LR
 
 ### Backing up and restoring settings {#settings-backup}
 
-**Settings → System → Download settings backup** saves a YAML file named with today's date; **Settings → Import/Export → Export** gives the same file as YAML or JSON. It holds:
+**Settings → System → Download settings backup** saves a YAML file named with today's date; **Settings → Import/Export → Export Configuration** gives the same file as YAML or JSON. It holds:
 
 - every setting this install stores, one line each (`agent.language: ar`), not kazma.yaml's defaults, so a restore never pins an old default;
 - keys only by name, as references to this install's vault (`vault://cfg:providers.list.deepseek.api_key`), never the keys themselves. A key kept in plain text (no vault) and a password inside a URL are written as `****`;
 - nothing of Kazma's own state (approval grants, a chat's long-task record, boot stamps) and no credential (the sign-in secret, the password, signed-in browsers, who may use the install).
 
-**Restore settings backup…** (and **Import/Export → Import**, which can restore chosen sections) first shows what will change, and writes only after you confirm:
+**Restore settings backup…** (and **Import/Export → Import Configuration**, which can restore chosen sections) first shows what will change, and writes only after you confirm:
 
 | What the backup holds | What a restore does |
 |---|---|
