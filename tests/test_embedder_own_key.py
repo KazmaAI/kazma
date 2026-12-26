@@ -28,7 +28,8 @@ def settings(monkeypatch):
 
 @pytest.mark.parametrize("url, expected", [
     (OPENAI, "demo-openai"), (NVIDIA, "demo-nvidia"), (VOYAGE, "demo-voyage"),
-    ("https://API.OPENAI.COM/v1/", "demo-openai"), (CUSTOM, ""),
+    ("https://API.OPENAI.COM/v1/", "demo-openai"), ("https://api.openai.com:443/v1", "demo-openai"), (CUSTOM, ""),
+    ("https://ai.api.nvidia.com/v1/retrieval/nvidia", "demo-nvidia"),
     ("https://api.openai.com.example.invalid/v1", ""), (CUSTOM + "/api.openai.com", ""),
     ("https://api.openai.com@embed.example.invalid/v1", ""), ("http://api.openai.com/v1", ""),
 ])
@@ -123,6 +124,21 @@ def test_maker_qualified_model_keeps_its_address(settings, monkeypatch):
     monkeypatch.setenv("KAZMA_EMBED_MODEL", "nvidia/demo")
     monkeypatch.setenv("NVIDIA_API_KEY", "demo-nvidia")
     _check_remote(NVIDIA, "demo-nvidia")
+
+
+@pytest.mark.parametrize("model", [embedder.DEFAULT_MODEL, embedder.LIGHT_MODEL,
+                                  "intfloat/multilingual-e5-large", "text-embedding-3-large"])
+@pytest.mark.parametrize("example", [NVIDIA, NVIDIA + "/", NVIDIA.replace("integrate", "Integrate")])
+def test_a_preset_leaves_the_example_and_its_key(settings, monkeypatch, model, example):
+    """NVIDIA's key, named for the example address, stays behind with it."""
+    settings.update(provider="local", base_url=example, model=model, api_key_env="NVIDIA_API_KEY")
+    monkeypatch.setenv("KAZMA_EMBED_PROVIDER", "openai")
+    monkeypatch.setenv("NVIDIA_API_KEY", "demo-nvidia")
+    assert embedder._read_embedding_config()["api_key"] == ""
+    monkeypatch.setenv("OPENAI_API_KEY", "demo-openai")
+    _check_remote(OPENAI, "demo-openai")
+    sent = embedder._read_embedding_config()["model"]
+    assert sent == ("text-embedding-3-small" if "/" in model else model)
 
 
 @pytest.mark.parametrize("region, url", ENDPOINTS["openai"])

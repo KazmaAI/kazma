@@ -214,10 +214,15 @@ HOSTED_PRESETS: dict[str, dict[str, Any]] = {
 
 _REMOTE_PROVIDERS = ("openai-compatible", "nim", "remote", *HOSTED_PRESETS)
 _NVIDIA_URL = get_base_url("nvidia")
+_NVIDIA_KEYS = ("NVIDIA_API_KEY", "NGC_API_KEY")
+#: How the models NVIDIA's embedding server hosts are named, as it writes them
+#: ("BAAI/bge-m3" is the local model, "baai/bge-m3" the hosted one).
+_NVIDIA_MODELS = ("nvidia/", "baai/", "snowflake/")
 _KEYS_BY_HOST = {
     **{urlsplit(url).netloc: HOSTED_PRESETS["openai"]["key_envs"] for _, url in ENDPOINTS["openai"]},
     urlsplit(HOSTED_PRESETS["voyage"]["base_url"]).netloc: HOSTED_PRESETS["voyage"]["key_envs"],
-    urlsplit(_NVIDIA_URL).netloc: ("NVIDIA_API_KEY", "NGC_API_KEY"),
+    urlsplit(_NVIDIA_URL).netloc: _NVIDIA_KEYS,
+    "ai.api.nvidia.com": _NVIDIA_KEYS,
 }
 
 
@@ -265,9 +270,12 @@ def apply_hosted_fleet_defaults(
     if provider in HOSTED_PRESETS:
         preset = HOSTED_PRESETS[provider]
         out["provider"] = "openai-compatible"
-        if not str(out.get("base_url") or "").strip():
+        own_address = not str(out.get("base_url") or "").strip()
+        if own_address:
             out["base_url"] = str(preset["base_url"])
-        if not str(out.get("model") or "").strip() or out.get("model") == DEFAULT_MODEL:
+        model = str(out.get("model") or "").strip()
+        # Neither provider names a model with a slash: that one is a local model.
+        if not model or model == DEFAULT_MODEL or (own_address and "/" in model):
             out["model"] = str(preset["model"])
             out["dim"] = int(preset["dim"])
 
@@ -769,13 +777,16 @@ def _read_embedding_config() -> dict[str, Any]:
     except (ValueError, TypeError):
         dim = DEFAULT_DIM
     base_url = os.environ.get("KAZMA_EMBED_BASE_URL", "")
+    api_key_env = cfg.get("api_key_env", _EMBED_KEY_ENV)
     if not base_url:
         base_url = cfg.get("base_url", "")
-        # A maker-qualified model keeps its server. The shipped local model also has a slash.
-        if (provider in HOSTED_PRESETS and base_url == _NVIDIA_URL
-                and (model == DEFAULT_MODEL or "/" not in str(model))):
+        # A named preset has its own address: the shipped example gives way,
+        # and NVIDIA's key with it, unless the model is one NVIDIA hosts.
+        if (provider in HOSTED_PRESETS and str(base_url).strip().rstrip("/").lower() == _NVIDIA_URL
+                and not str(model).startswith(_NVIDIA_MODELS)):
             base_url = ""
-    api_key_env = cfg.get("api_key_env", _EMBED_KEY_ENV)
+            if str(api_key_env).strip() in _NVIDIA_KEYS:
+                api_key_env = ""
     if api_key_env and not embedding_key_env_allowed(str(api_key_env)):
         # Kazma's own variables (the vault key, the database URL...) are
         # never sent to an embedding endpoint (FA-126).
