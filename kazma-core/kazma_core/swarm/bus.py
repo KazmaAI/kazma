@@ -314,11 +314,13 @@ class SwarmMessageBus:
         task_id: str = "",
     ) -> None:
         """Send a completion report card for a worker task."""
+        if len(output) > 500:
+            output = f"{output[:500]}… [{len(output) - 500} chars hidden]"
         report = SwarmReport(
             worker_name=worker_name,
             worker_role=worker_role,
             status=status,
-            output=output[:500],
+            output=output,
             duration_ms=duration_ms,
             task_id=task_id,
         )
