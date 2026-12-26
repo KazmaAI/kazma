@@ -153,7 +153,6 @@ def _view(
 
 def worker_outcome(row: Any, outcome: str | None = None) -> Any:
     from dataclasses import replace
-
     if getattr(row, "mechanism", "") != "swarm_bus" or _row_state(row) not in ("pending", "claimed"):
         return row
     if outcome is None:
@@ -167,16 +166,16 @@ def worker_outcome(row: Any, outcome: str | None = None) -> Any:
 
 
 def status_rows(thread_id: str) -> tuple[list[Any], list[Any]]:
-    from kazma_core.safety.hitl_gates import status_gates
-
-    rows = status_gates(thread_id)
-    return [r for r in rows if r.is_live], [worker_outcome(r) for r in rows]
+    from kazma_core.safety.hitl_gates import live_gates, recent_worker_gates
+    live = live_gates(thread_id)
+    views = {r.gate_id: worker_outcome(r) for r in live}
+    views.update((r.gate_id, r) for r in recent_worker_gates(thread_id))
+    return live, sorted(views.values(), key=lambda r: r.created_at)
 
 
 def _view_from_row(row: Any, *, part: Mapping[str, Any] | None = None) -> GateView:
     iid = interrupt_id_of(part) if part else ""
     gid = _row_id(row)
-    worker = getattr(row, "mechanism", "") == "swarm_bus"
     st = _row_state(row)
     tool = _part_tool(part) if part else ""
     kind = _part_kind(part) if part else ""
@@ -190,9 +189,8 @@ def _view_from_row(row: Any, *, part: Mapping[str, Any] | None = None) -> GateVi
             interactive=True,
             slot="pending",
         )
-        if worker:
+        if getattr(row, "mechanism", "") == "swarm_bus":
             from kazma_ui.hitl_gate_bridge import gate_row_to_pending_item_fields
-
             item = gate_row_to_pending_item_fields(row)
             out["payload"] = dict(item, args=item["arguments"], tool=item["tool_name"])
             return out
@@ -218,14 +216,13 @@ def _view_from_row(row: Any, *, part: Mapping[str, Any] | None = None) -> GateVi
     outcome = st
     if st == "settled":
         decision = str(getattr(row, "decision", "") or "").strip().lower()
-        if decision in ("approve", "approved"):
+        if decision in ("approve", "approved", "yolo") or decision.startswith("option:"):
             outcome = "approved"
-        elif decision in ("deny", "denied", "aborted"):
+        elif decision in ("deny", "denied", "aborted", "cancelled"):
             outcome = "denied"
-        elif part is not None:
-            ps = _part_state(part)
-            if ps in _TERMINAL_PART_STATES:
-                outcome = ps
+        else:
+            ps = _part_state(part or {})
+            outcome = ps if ps in _TERMINAL_PART_STATES and ps != "inflight" else "error"
     return _view(
         gate_id=gid,
         interrupt_id=iid or gid,
@@ -546,10 +543,8 @@ async def live_snapshot_async(thread_id: str) -> tuple[list[Any], bool]:
 
         if not registry_on():
             return [], False
-        rows = list(await display_gates_async(thread_id))
-        if any(getattr(row, "mechanism", "") == "swarm_bus" for row in rows):
-            return await asyncio.to_thread(lambda: [worker_outcome(row) for row in rows]), True
-        return rows, True
+        rows = await display_gates_async(thread_id)
+        return await asyncio.to_thread(lambda: [worker_outcome(r) for r in rows]), True
     except Exception:
         logger.debug("[gate_view] live snapshot failed", exc_info=True)
         return [], False

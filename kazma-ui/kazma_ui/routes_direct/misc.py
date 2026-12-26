@@ -298,12 +298,10 @@ async def _worker_access(request: Request) -> tuple[int, str, str] | None:
 
 
 def _answer_worker(row: Any, action: str, request: Request) -> _JSONResponse | None:
-    """Only the waiting worker drives the call and settles its registry row."""
     from kazma_core.swarm import shared_approvals
     from kazma_ui.gate_view import resolve_gate_views, worker_outcome
     from kazma_ui.hitl_answerers import worker_refusal
     from kazma_ui.swarm_panel.routes_approvals import _actor
-
     gate = row.gate_id
     refusal = worker_refusal(gate, row.tenant_id)
     if refusal == "asker_left":
@@ -319,9 +317,8 @@ def _answer_worker(row: Any, action: str, request: Request) -> _JSONResponse | N
             return _JSONResponse({"ok": False, "error": "not_recorded"}, status_code=503)
     result = {"ok": decided, "status": "ok" if decided else "refused", "thread_id": row.thread_id,
               "gate_id": gate, "interrupt_id": gate}
-    if decided:
-        outcome = "approved" if action == "approve" else "denied"
-    else:
+    outcome = "approved" if action == "approve" else "denied"
+    if not decided:
         result["reason"] = refusal or "not_pending"
         outcome = (shared_approvals.describe(gate) or {}).get("status")
     if outcome in ("approved", "denied"):
@@ -329,7 +326,6 @@ def _answer_worker(row: Any, action: str, request: Request) -> _JSONResponse | N
         result.update(approved=outcome == "approved", hitl_state=outcome,
                       view=resolve_gate_views([], [answered], authoritative=True)[0])
     return _JSONResponse(result, status_code=200 if decided else 409)
-
 
 async def _decide_bridge_gate(
     thread_id: str, body: dict, approved: bool, actor: str = "web:anon"
@@ -984,7 +980,6 @@ def register_misc_routes(self: Any) -> None:
             scope = "yolo"
 
         from kazma_core.safety.hitl_gates import gate_for_async, gate_registry_enabled
-
         named = _body_interrupt_id(body)
         if named and gate_registry_enabled():
             try:
@@ -998,14 +993,12 @@ def register_misc_routes(self: Any) -> None:
                     return _JSONResponse({"ok": False, "error": "not_found"}, status_code=404)
                 if body.get("action") not in ("approve", "deny") or scope != "once":
                     return _JSONResponse({"ok": False, "error": "bad_decision"}, status_code=422)
-                refused = await _worker_access(request)
-                if refused:
+                if refused := await _worker_access(request):
                     status, code, message = refused
                     return _JSONResponse({"ok": False, "code": code, "error": message}, status_code=status)
                 from kazma_core.db.pg_helpers import store_errors
                 from kazma_core.swarm import shared_approvals
                 from kazma_ui.hitl_answerers import GateWhose
-
                 try:
                     response = await asyncio.to_thread(_answer_worker, row, action, request)
                     if response is None:
@@ -1783,8 +1776,6 @@ def register_misc_routes(self: Any) -> None:
                 from kazma_ui.hitl_approval import _get_pending_approvals
 
                 candidates = list(await _get_pending_approvals(graph, checkpointer))
-            # Workers may have only a task id. Their shared request, not a
-            # chat with a coincidentally matching id, determines ownership.
             workers = [item for item in candidates if item.get("mechanism") == "swarm_bus"]
             candidates = [item for item in candidates if item.get("mechanism") != "swarm_bus"]
             # One ownership answer for every thread route (thread_ownership):
@@ -1812,10 +1803,8 @@ def register_misc_routes(self: Any) -> None:
             pending = await asyncio.to_thread(answerable, pending)
             if workers and not await _worker_access(request):
                 from kazma_ui.hitl_answerers import worker_refusal
-
                 pending.extend(await asyncio.to_thread(lambda: [
-                    item for item in workers
-                    if not worker_refusal(item["gate_id"], item["tenant_id"])
+                    item for item in workers if not worker_refusal(item["gate_id"], item["tenant_id"])
                 ]))
             # A forget by text's examples, read now (its card holds
             # references only: forget_by_text.render_examples).

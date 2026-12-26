@@ -200,7 +200,6 @@ def worker_refusal(gate_id: str, tenant_id: str) -> str | None:
     from kazma_core.spaces.scope import spaces_enforced
     from kazma_core.swarm import shared_approvals
     from kazma_ui.swarm_panel.routes_approvals import _not_theirs, _not_this_spaces
-
     try:
         if _not_this_spaces({"space": tenant_id}):
             return "not_found"
@@ -241,7 +240,6 @@ def bell_items(language: str = "en", *, request: Any = None) -> list[dict[str, A
     from kazma_core.db.pg_helpers import store_errors
     from kazma_ui.auth import admin_decision
     from kazma_ui.i18n import t
-
     may_answer_workers = None
     ar = language == "ar"
     out: list[dict[str, Any]] = []

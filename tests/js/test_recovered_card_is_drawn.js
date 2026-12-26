@@ -85,8 +85,14 @@ test("status repaints answered worker cards only where named", () => {
     _viewIsPending: v => v.interactive, renderTurn: d => drawn.push([ctx._hitlDisplayState(d.parts[0]), ctx._hitlShouldLock(d.parts[0])]) });
   vm.runInContext(slice("function _hitlInterruptIdOf(", "function _hitlCardIsClaimed(") +
     slice("function _gateViewById(iid) {", "/**\n   * Build the card for one gate.") +
-    slice("function _rerenderHitlDocs()", "function _paintLiveGates()") + "_rerenderHitlDocs();", ctx);
+    slice("function _rerenderHitlDocs(", "function _paintLiveGates()"), ctx);
+  ctx._rerenderHitlDocs(views); ctx._rerenderHitlDocs(views);
   assert.deepEqual(drawn, [["approved", false], ["denied", false]]);
+  views[0].state = "denied";
+  ctx._rerenderHitlDocs(views);
+  assert.deepEqual(drawn.slice(2), [["denied", false]]);
+  ctx._rerenderHitlDocs();
+  assert.equal(drawn.length, 5);
 });
 test("refused answers use the page translation", () => {
   const notices = [], window = { kazmaT: key => key, showToast: text => notices.push(text) };

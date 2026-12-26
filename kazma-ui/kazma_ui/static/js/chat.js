@@ -1152,7 +1152,8 @@
       // Registry answered authoritatively and the thread is idle → stamp
       // fossil live-button cards resolved (see _reconcileHitlCardsWithGates).
       if (!generating && !liveHitl) _reconcileHitlCardsWithGates();
-      _rerenderHitlDocs();
+      if (reason === 'reconcile') _rerenderHitlDocs(status.gate_views || []);
+      else _rerenderHitlDocs();
 
       // Server idle (no live gate) after /abort or restart: do not keep the
       // composer locked on a fossil pending part. The next prompt is a turn.
@@ -6482,17 +6483,20 @@
     return out;
   }
 
-  // Repaint cards named by status, including answers. Leave uncovered history frozen.
-  function _rerenderHitlDocs() {
+  // Polls repaint changed views only. Document updates repaint every covered card.
+  function _rerenderHitlDocs(poll) {
     var TD = window.KazmaTurnDocument;
     if (!TD || typeof TD.hitlPartsOf !== 'function') return;
     var pendingIds = Object.create(null);
-    var list = _serverGateViews || [];
-    var i;
+    var last = _rerenderHitlDocs.last || {}, next = _rerenderHitlDocs.last = Object.create(null);
+    var list = poll || _serverGateViews || [], i;
     for (i = 0; i < list.length; i++) {
       var gid = String((list[i] || {}).gate_id || (list[i] || {}).interrupt_id || '');
-      if (gid) pendingIds[gid] = true;
-      if (list[i] && list[i].interrupt_id) pendingIds[list[i].interrupt_id] = true;
+      if (!gid) continue;
+      next[gid] = JSON.stringify(list[i]);
+      if (poll && last[gid] === next[gid]) continue;
+      pendingIds[gid] = true;
+      if (list[i].interrupt_id) pendingIds[list[i].interrupt_id] = true;
     }
     var id, doc, gates, g, iid, touch;
     for (id in _docs) {
