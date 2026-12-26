@@ -116,14 +116,16 @@ def test_preset_over_saved_example_and_explicit_address(settings, monkeypatch):
     _check_remote(NVIDIA, "demo-only")
 
 
-def test_maker_qualified_model_keeps_its_address(settings, monkeypatch):
+@pytest.mark.parametrize("model", ["nvidia/demo", "baai/bge-m3", "snowflake/demo"])
+def test_maker_qualified_model_keeps_its_address(settings, monkeypatch, model):
     settings.clear()
     monkeypatch.setattr("kazma_core.config_loader.install_yaml_section",
                         lambda *_: {"provider": "local", "base_url": NVIDIA})
     monkeypatch.setenv("KAZMA_EMBED_PROVIDER", "openai")
-    monkeypatch.setenv("KAZMA_EMBED_MODEL", "nvidia/demo")
+    monkeypatch.setenv("KAZMA_EMBED_MODEL", model)
     monkeypatch.setenv("NVIDIA_API_KEY", "demo-nvidia")
     _check_remote(NVIDIA, "demo-nvidia")
+    assert embedder._read_embedding_config()["model"] == model
 
 
 @pytest.mark.parametrize("model", [embedder.DEFAULT_MODEL, embedder.LIGHT_MODEL,
@@ -139,6 +141,19 @@ def test_a_preset_leaves_the_example_and_its_key(settings, monkeypatch, model, e
     _check_remote(OPENAI, "demo-openai")
     sent = embedder._read_embedding_config()["model"]
     assert sent == ("text-embedding-3-small" if "/" in model else model)
+
+
+@pytest.mark.parametrize("provider, address, named, url, key", [
+    ("voyage", NVIDIA, "OPENAI_API_KEY", VOYAGE, "demo-embed"), ("openai", "", "NGC_API_KEY", OPENAI, "demo-embed"),
+    ("openai", " ", "OPENAI_API_KEY", OPENAI, "demo-openai"), ("voyage", "", "MY_EMBED_KEY", VOYAGE, "demo-own"),
+    ("voyage", CUSTOM, "OPENAI_API_KEY", CUSTOM, "demo-openai"),
+])
+def test_a_presets_address_gets_no_other_providers_key(settings, monkeypatch, provider, address, named, url, key):
+    settings.update(provider=provider, base_url=address, model="demo/model", api_key_env=named)
+    for name, value in {**KEYS, "MY_EMBED_KEY": "demo-own", "KAZMA_EMBED_API_KEY": "demo-embed"}.items():
+        monkeypatch.setenv(name, value)
+    _check_remote(url, key)
+    assert (embedder._read_embedding_config()["model"] == "demo/model") is (url == CUSTOM)
 
 
 @pytest.mark.parametrize("region, url", ENDPOINTS["openai"])
