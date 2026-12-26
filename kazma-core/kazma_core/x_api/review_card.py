@@ -38,8 +38,10 @@ def inbox(rec: Any) -> str:
 
 
 def presentation(rec: Any) -> tuple[str, tuple[str, ...] | None]:
-    """Every transport sees the complete draft or an exact Inbox link."""
+    """Every transport sees the complete draft or an exact Inbox link. The draft, and any other words that
+    are not Kazma's, are marked (``as_written``) for each to show them as they are (``markup.drawn``)."""
     from kazma_core.observability.alert_card import format_operator_card
+    from kazma_core.security.approval_args import as_written, fence_safe, visible_marks
     from kazma_core.x_api.governance import REVIEW_ACTIONS
 
     ident, token = rec.summon_id, rec.approval_token
@@ -47,7 +49,9 @@ def presentation(rec: Any) -> tuple[str, tuple[str, ...] | None]:
         return rec.danger_card(), (ident, token, rec.danger_id)
     allowed = actions(rec)
     heading = f"{REVIEW_ACTIONS['review']} · {ident}"
-    why = "\n".join(f"{item['en']} · {item['ar']} {item['url']}" for item in rec.reasons())
+    why = "\n".join(as_written(visible_marks(item["en"])[0]) if item["code"] == "legacy" else
+                    f"{item['en']} · {item['ar']} {item['url']}" for item in rec.reasons())
+    draft, hidden = visible_marks(rec.draft_text)
     if allowed["approve"]:
         from kazma_core.x_api.approval import source_age_notice
 
@@ -58,9 +62,10 @@ def presentation(rec: Any) -> tuple[str, tuple[str, ...] | None]:
                 and not (name == "approve" and rec.decision.get("final_safety"))]
     if rec.can_archive:
         commands.append(f"/x delete {ident} {token}")
-    detail = "\n".join(filter(None, [f"https://x.com/i/web/status/{rec.parent_id}", why, rec.draft_text,
+    detail = "\n".join(filter(None, [f"https://x.com/i/web/status/{rec.parent_id}", why,
+                                     REVIEW_ACTIONS["hidden"] if hidden else "", draft and as_written(draft),
                                      *commands, inbox(rec)]))
-    if len(detail.encode("utf-8")) > 1700:
+    if len(fence_safe(detail).encode("utf-8")) > 1700:
         return format_operator_card("X", "info", heading, inbox(rec)), None
     review = (ident, token) if all(allowed.values()) and not rec.decision.get("final_safety") else None
     return format_operator_card("X", "info", heading, detail), review
@@ -82,6 +87,7 @@ def callback_command(data: str) -> str:
 
 
 def markup(platform: str, ident: str, token: str, text: str = "", danger_id: str = "") -> Any:
+    from kazma_core.security.approval_args import fence_safe
     from kazma_core.x_api.governance import REVIEW_ACTIONS
 
     numeric = ident.removeprefix("manual:")
@@ -107,7 +113,7 @@ def markup(platform: str, ident: str, token: str, text: str = "", danger_id: str
     if platform == "slack":
         open_button = [{"type": "button", "url": url, "action_id": "x_open",
                         "text": {"type": "plain_text", "text": REVIEW_ACTIONS["open"]}}] if danger_id else []
-        return [{"type": "section", "text": {"type": "plain_text", "text": text[:2900] or "X"}},
+        return [{"type": "section", "text": {"type": "plain_text", "text": fence_safe(text)[:2900] or "X", "emoji": False}},
                 {"type": "actions", "elements": open_button + [
                     {"type": "button", "action_id": "x_reply_" + data[3], "value": data,
                      "text": {"type": "plain_text", "text": label}} for data, label in buttons]}]
@@ -119,7 +125,9 @@ def markup(platform: str, ident: str, token: str, text: str = "", danger_id: str
 
 
 def notice_markup(platform: str, text: str) -> Any:
+    from kazma_core.security.approval_args import plain_card
+
     review = current_review.get()
     if not review or len(text) > {"telegram": 3900, "discord": 1900, "slack": 2850}[platform]:
         return None
-    return markup(platform, review[0], review[1], text, review[2] if len(review) == 3 else "")
+    return markup(platform, review[0], review[1], plain_card(text), review[2] if len(review) == 3 else "")

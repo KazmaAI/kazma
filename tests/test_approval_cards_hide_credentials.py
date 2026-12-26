@@ -69,6 +69,19 @@ def test_the_swarm_page_shows_the_call_without_its_secrets():
     assert approval_args.redacted_arguments_json("x", None) is None
 
 
+def test_a_call_with_half_a_character_leaves_its_record():
+    """The database takes no half a character: the card was approved and nothing recorded what it was."""
+    from kazma_core.safety.hitl_gates import GateRow, gate_for, register_gate
+
+    args = {"path": "ملف.txt", "content": "x\ud83dy"}
+    raw = json.dumps(args)
+    payload = json.dumps({"tool": "file_write", "args": args, "tools": [{"name": "file_write", "args": args}]})
+    register_gate(GateRow(gate_id="half", thread_id="t", tool="file_write", args_json=raw, payload_json=payload))
+    kept = gate_for("half")
+    assert json.loads(kept.args_json) == args and "ملف" in kept.args_json
+    assert kept.args_digest == arguments_digest(raw) and json.loads(kept.payload_json)["args"] == args
+
+
 def test_ordinary_arguments_are_shown_as_they_are():
     args = {"path": "notes/plan.md", "content": "max_tokens: 400", "pattern": "a*b"}
     assert approval_args.redact_arguments("file_write", args) == args

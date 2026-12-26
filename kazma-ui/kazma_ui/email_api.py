@@ -223,6 +223,10 @@ def gmail_connect(body: GmailConnectBody) -> JSONResponse:
     try:
         from kazma_skills.native.email_manager.credentials import vault_store
 
+        # The vault first (gmail_set_oauth_client).
+        vault_store("email.gmail.address", address, category="email")
+        vault_store("email.gmail.app_password", password, category="email")
+        vault_store("email.gmail.auth", "imap", category="email")
         set_account_env("EMAIL_GMAIL_ADDRESS", address)
         set_account_env("EMAIL_GMAIL_APP_PASSWORD", password)
         set_account_env("EMAIL_GMAIL_AUTH", "imap")
@@ -230,9 +234,6 @@ def gmail_connect(body: GmailConnectBody) -> JSONResponse:
             set_account_env("EMAIL_IMAP_HOST", "imap.gmail.com")
         if not account_env("EMAIL_SMTP_HOST"):
             set_account_env("EMAIL_SMTP_HOST", "smtp.gmail.com")
-        vault_store("email.gmail.address", address, category="email")
-        vault_store("email.gmail.app_password", password, category="email")
-        vault_store("email.gmail.auth", "imap", category="email")
         return JSONResponse(
             {
                 "ok": True,
@@ -327,10 +328,12 @@ def gmail_set_oauth_client(body: GmailOAuthClientBody) -> JSONResponse:
         problem = _gmail_client_format_error(cid, secret)
         if problem:
             return JSONResponse({"ok": False, "error": problem}, status_code=400)
-        set_account_env("EMAIL_GMAIL_CLIENT_ID", cid)
-        set_account_env("EMAIL_GMAIL_CLIENT_SECRET", secret)
+        # The vault first: it raises when it cannot keep them, and the sign-in
+        # then goes on with the client it had, not with one called not saved.
         ok_id = vault_store("email.gmail.client_id", cid, category="email")
         ok_sec = vault_store("email.gmail.client_secret", secret, category="email")
+        set_account_env("EMAIL_GMAIL_CLIENT_ID", cid)
+        set_account_env("EMAIL_GMAIL_CLIENT_SECRET", secret)
         # Process env is enough for this run; vault needed after restart
         msg = "Google OAuth client saved. Click Connect with Google."
         if not (ok_id and ok_sec):
@@ -462,16 +465,13 @@ def ms_set_client(body: MsClientBody) -> JSONResponse:
     try:
         from kazma_skills.native.email_manager.credentials import vault_store
 
+        secret = body.client_secret.strip()
+        vault_store("email.microsoft.client_id", cid, category="email")
+        if secret:
+            vault_store("email.microsoft.client_secret", secret, category="email")
+            set_account_env("EMAIL_MS_CLIENT_SECRET", secret)
         set_account_env("EMAIL_MS_CLIENT_ID", cid)
         set_account_env("EMAIL_MS_TENANT_ID", tenant)
-        vault_store("email.microsoft.client_id", cid, category="email")
-        if body.client_secret.strip():
-            set_account_env("EMAIL_MS_CLIENT_SECRET", body.client_secret.strip())
-            vault_store(
-                "email.microsoft.client_secret",
-                body.client_secret.strip(),
-                category="email",
-            )
         return JSONResponse(
             {
                 "ok": True,

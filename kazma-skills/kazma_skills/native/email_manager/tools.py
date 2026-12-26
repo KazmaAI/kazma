@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from typing import Any
 
 from kazma_skills.native.email_manager.analyze import analyze_email_text, failure_notice
 from kazma_skills.native.email_manager.models import (
     CategorizeRequest,
     ListQuery,
+    ProviderRefused,
     SendRequest,
 )
 from kazma_skills.native.email_manager.router import (
@@ -19,7 +21,9 @@ from kazma_skills.native.email_manager.router import (
     mode_banner,
     resolve_provider,
 )
+from kazma_skills.native.email_manager.outgoing import outcome_of
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+from kazma_core.errors import described_error, validation_error
 
 # account= names a mail account: its name ("work"), its address, or a main
 # account's word ("gmail"); email_accounts lists them (email_manager.accounts).
@@ -74,6 +78,25 @@ def _parse_addr_list(value: Any) -> list[str]:
     if not s:
         return []
     return [a.strip() for a in s.split(",") if a.strip()]
+
+
+#: One of several people (a comma in a quoted name parts nobody), and ``Name <address>`` or an address.
+_ONE_OF_SEVERAL = re.compile(r'(?:"[^"]*"|[^,;"]|")+')
+_PERSON = re.compile(r'(?:([^<>]*)<)?\s*([^\s<>@,;:"()\[\]\\]+@[^\s<>@,;:"()\[\]\\]+)\s*>?')
+
+
+def _people(value: Any, field: str) -> list[str]:
+    """Whom *field* names, written the one way every mailbox reads alike. One without
+    an address is refused: the others got the mail, and it was called sent to all."""
+    people = []
+    for written in value if isinstance(value, list) else [value or ""]:
+        for person in filter(None, map(str.strip, _ONE_OF_SEVERAL.findall(str(written)))):
+            if not (read := _PERSON.fullmatch(person)):
+                raise RefusedBeforeEffect(f'Error: `{field}`: no single mail address in: {person}. Write each '
+                                          'person as "Name" <address>, with a comma between two.')
+            name = " ".join(re.sub(r'["\\]', " ", read[1] or "").split())
+            people.append(f'"{name}" <{read[2]}>' if name else read[2])
+    return people
 
 
 async def email_list(
@@ -135,13 +158,13 @@ async def email_list(
         msg = str(exc)
         if "403" in msg or "insufficient" in msg.lower() or "scope" in msg.lower():
             return (
-                f"Error listing email: {exc}\n\n"
+                f"Error: could not list the mail: {exc}\n\n"
                 "**Fix:** Settings → Email → Disconnect Gmail, then in Google Cloud "
                 "add Gmail scopes (gmail.modify) on the OAuth consent screen, enable "
                 "Gmail API, reconnect with **Connect with Google**, and approve **Gmail** "
                 "access (not only email address)."
             )
-        return f"Error listing email: {exc}"
+        return f"Error: could not list the mail: {exc}"
 
 
 async def email_get(
@@ -200,7 +223,7 @@ async def email_get(
         raise RefusedBeforeEffect(f"Error: {exc.hint}") from exc
     except Exception as exc:
         logger.exception("email_get failed")
-        return f"Error getting email: {exc}"
+        return f"Error: could not read the mail: {exc}"
 
 
 async def email_send(
@@ -215,21 +238,23 @@ async def email_send(
     account: str = "",
 ) -> str:
     """Send, reply, forward, or save a draft. Requires HITL approval in production."""
+    backend = None
     try:
         action_n = (action or "send").lower().strip()
         if action_n not in ("send", "reply", "forward", "draft"):
             raise RefusedBeforeEffect("Error: action must be send|reply|forward|draft")
-        to_list = _parse_addr_list(to)
-        if action_n in ("send", "forward") and not to_list and action_n != "draft":
-            if action_n == "send" and not to_list:
-                raise RefusedBeforeEffect("Error: `to` is required for send.")
+        to_list = _people(to, "to")
+        if action_n != "draft" and not to_list:
+            raise RefusedBeforeEffect(f"Error: `to` is required for {action_n}.")
+        if action_n == "forward" and not str(message_id or "").strip():
+            raise RefusedBeforeEffect("Error: `message_id` is required: it names the mail to forward.")
         backend = await asyncio.to_thread(get_backend, provider, account or None)
         banner = mode_banner(backend)
         result = await backend.send(
             SendRequest(
                 action=action_n,  # type: ignore[arg-type]
                 to=to_list,
-                cc=_parse_addr_list(cc),
+                cc=_people(cc, "cc"),
                 subject=subject or "",
                 body=body or "",
                 body_format=body_format or "text",
@@ -237,10 +262,13 @@ async def email_send(
             )
         )
         if not result.ok:
-            return f"{banner}\nError: {result.detail}"
-        kind = "Draft saved" if result.draft else "Sent"
+            raise RefusedBeforeEffect(f"Error: {result.detail}")
+        ended = "Draft saved successfully." if result.draft else "Sent successfully."
+        if result.not_sent_to:
+            ended = (f"NOT sent to: {', '.join(result.not_sent_to)} (the mail server refused them). "
+                     "The others got it: do not send it to them again.")
         return (
-            f"{banner}\n{kind} successfully.\n"
+            f"{banner}\n{ended}\n"
             f"message_id: `{result.message_id or 'n/a'}`\n"
             f"{result.detail}"
         )
@@ -250,8 +278,13 @@ async def email_send(
         # Raised while choosing the account, before anything was read or sent.
         raise RefusedBeforeEffect(f"Error: {exc.hint}") from exc
     except Exception as exc:
-        logger.exception("email_send failed")
-        return f"Error sending email: {exc}"
+        if backend is None or outcome_of(exc)[0] == "not_sent":
+            logger.warning("[email] a mail was not sent: %s", type(exc).__name__)
+            raise RefusedBeforeEffect(f"Error: the email was not sent: {validation_error(exc)}") from exc
+        # "Error:" marks an unknown end, which the effect journal never repeats.
+        what = "draft may have been saved" if action_n == "draft" else "email may have been sent"
+        return described_error(f"Error: the {what}: no clear answer came back. Look in the "
+                               "mailbox (Sent or Drafts) before sending it again", exc)
 
 
 async def email_delete(
@@ -269,14 +302,17 @@ async def email_delete(
         await backend.delete(str(message_id).strip(), permanent=bool(permanent))
         action = "Permanently deleted" if permanent else "Moved to Trash"
         return f"{banner}\n{action}: `{message_id}`"
-    except KeyError as exc:
-        return f"Error: {exc}"
+    except (KeyError, ProviderRefused) as exc:  # the mail is not there, or the provider said no
+        raise RefusedBeforeEffect(f"Error: the mail was not deleted: {exc}") from exc
     except EmailNotConnectedError as exc:
         # Raised while choosing the account, before anything was read or sent.
         raise RefusedBeforeEffect(f"Error: {exc.hint}") from exc
     except Exception as exc:
+        from kazma_core.errors import described_error
+
         logger.exception("email_delete failed")
-        return f"Error deleting email: {exc}"
+        return described_error("Error: the mail may have been deleted: no clear answer came back. Look in the "
+                               "mailbox before deleting it again", exc)
 
 
 async def email_categorize(
@@ -306,14 +342,16 @@ async def email_categorize(
             )
         )
         return f"{banner}\nUpdated categories for `{message_id}`."
-    except KeyError as exc:
-        return f"Error: {exc}"
+    except (KeyError, ProviderRefused) as exc:  # the mail is not there, or the provider said no
+        raise RefusedBeforeEffect(f"Error: the mail was not changed: {exc}") from exc
     except EmailNotConnectedError as exc:
         # Raised while choosing the account, before anything was read or sent.
         raise RefusedBeforeEffect(f"Error: {exc.hint}") from exc
     except Exception as exc:
+        from kazma_core.errors import described_error
+
         logger.exception("email_categorize failed")
-        return f"Error categorizing email: {exc}"
+        return described_error("Error: the mail may have been changed only in part", exc)
 
 
 async def email_analyze(
@@ -384,6 +422,4 @@ async def email_analyze(
         # Raised while choosing the account, before anything was read or sent.
         raise RefusedBeforeEffect(f"Error: {exc.hint}") from exc
     except Exception as exc:
-        from kazma_core.errors import described_error
-
         return "Error: " + described_error("Could not analyze the email", exc)

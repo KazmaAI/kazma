@@ -57,8 +57,7 @@ class PlanMessage:
         # The turn's start: a task that finished in it still shows its end.
         self.since = float(since)
         self.target = str(self.ctx.get("chat_id") or self.ctx.get("channel_id") or "")
-        # The Slack thread or Telegram forum topic the turn's answer goes to:
-        # the card went to the whole channel instead (2026-12-25).
+        # The Slack thread or Telegram forum topic the turn's answer goes to.
         self.place = str(self.ctx.get("thread_ts") or self.ctx.get("message_thread_id") or "")
         # Whose turn it is, once Spaces is enforced: a resume's card is theirs.
         from kazma_core.spaces.scope import current_scope, spaces_enforced
