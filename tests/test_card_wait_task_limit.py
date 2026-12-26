@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from time import perf_counter
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -47,7 +48,7 @@ async def test_watchdog_charges_only_work(monkeypatch):
     task.started_at = "2026-12-26T00:00:00+00:00"
     engine._active_tasks[task.id] = task
     loop = asyncio.get_running_loop()
-    now = loop.time()
+    now = 1000.0
     monkeypatch.setattr(loop, "time", lambda: now)
     monkeypatch.setattr(module, "_steady_clock", lambda: now)
     engine._steady_starts[task.id] = (task.started_at, now)
@@ -86,17 +87,17 @@ async def test_work_after_card_still_times_out():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("wait", [0, 350])
-async def test_temporal_stops_at_work_limit(monkeypatch, wait):
+@pytest.mark.parametrize("start", [0.1, 146.4, 1000.1, 123456.789])
+async def test_temporal_stops_at_work_limit(monkeypatch, wait, start):
     import sys
     from types import SimpleNamespace
-    from unittest.mock import MagicMock
 
     task = SwarmTask(prompt="test", timeout=10)
     limits = durable.activity_timeouts(task)
 
     work = 10 + WATCHDOG_MARGIN_S + _STOP_GRACE_S + durable.BACKSTOP_AFTER_S
     loop = asyncio.get_running_loop()
-    start = now = loop.time()
+    now = start
     monkeypatch.setattr(loop, "time", lambda: now)
     engine = SimpleNamespace(_interrupts={}, approval_wait_seconds=lambda _: min(wait, now - start))
     entry = SimpleNamespace(task=task, engine=engine, body=MagicMock())
@@ -114,7 +115,6 @@ async def test_temporal_stops_at_work_limit(monkeypatch, wait):
     monkeypatch.setattr(asyncio, "sleep", advance)
     assert limits["start_to_close"] >= work + wait
     await durable._heartbeat(entry, start)
-    # A clock that has run for long rounds the sums.
     assert sleeps == pytest.approx([work * 0.75, work * 0.25])
     assert now - start == pytest.approx(work + wait)
     entry.body.cancel.assert_called_once()
@@ -124,7 +124,7 @@ async def test_temporal_stops_at_work_limit(monkeypatch, wait):
 @pytest.mark.asyncio
 async def test_child_and_nested_cards_do_not_double_credit(monkeypatch):
     loop = asyncio.get_running_loop()
-    now = loop.time()
+    now = 1000.0
     monkeypatch.setattr(loop, "time", lambda: now)
 
     async def child():
@@ -150,8 +150,6 @@ async def test_child_and_nested_cards_do_not_double_credit(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_broadcast_keeps_answer_when_card_goes_unanswered(monkeypatch):
-    from unittest.mock import AsyncMock
-
     from kazma_core.swarm import engine as module
     from kazma_core.swarm.config import WorkerConfig
 

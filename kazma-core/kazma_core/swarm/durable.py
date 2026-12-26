@@ -95,6 +95,8 @@ TASK_QUEUE = "kazma-swarm"
 #: How often the activity heartbeats (and so how soon a cancel made through
 #: Temporal reaches it: the activity worker sends heartbeats no less often).
 HEARTBEAT_EVERY_S = 2.0
+# A sub-millisecond remainder can round back to the same clock reading.
+_MIN_HEARTBEAT_SLEEP_S = 0.001
 #: Silence after which Temporal calls the activity's worker lost.
 HEARTBEAT_TIMEOUT_S = 20.0
 #: How long the activity may wait for this process to take it.
@@ -681,7 +683,7 @@ async def _heartbeat(entry: _DurableRun, started: float) -> None:
         if work is not None:
             waited = entry.engine.approval_wait_seconds(entry.task.id)
             remaining = work - (now() - started - waited)
-            if remaining <= 0:
+            if remaining < _MIN_HEARTBEAT_SLEEP_S:
                 # Stop heartbeating too, so Temporal still ends the activity
                 # if the body ignores cancellation.
                 if entry.body is not None and not entry.body.done():

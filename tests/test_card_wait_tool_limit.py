@@ -85,7 +85,7 @@ async def test_only_the_wait_moves_the_deadline(monkeypatch):
     from kazma_core.swarm.wait_clock import bind_deadline, waiting_for_card
 
     loop = asyncio.get_running_loop()
-    now = loop.time()
+    now = 1000.0
     monkeypatch.setattr(loop, "time", lambda: now)
     async with asyncio.timeout(10) as timer:
         with bind_deadline(timer):
