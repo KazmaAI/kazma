@@ -445,6 +445,7 @@ A container that cannot stop or a Windows terminal without the required administ
 rights also stops removal before the folders move. Fix the cause and run the command again.
 After a backup reports `NOT DONE`, Kazma is off and a container may be stopped.
 If you decide to keep Kazma, run `kazma setup install` to put it back.
+Volumes already removed start empty. Their archives stay in the data folder until you restore or delete them, and forgetting leaves them unchanged.
 
 Kazma does not make a database backup of a database you run in your own container inside its engine.
 

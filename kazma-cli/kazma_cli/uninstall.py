@@ -436,10 +436,8 @@ def _do(item: Item, machine: Machine, target: Path, *, engine_planned: bool = Fa
     if item.save_volumes:
         from kazma_core import volume_backup
 
-        if item.action == "engine":
-            problem = volume_backup.save_engine(machine.run, machine.data)
-        else:
-            problem = volume_backup.save_container(machine.run, machine.data, item.volumes, item.image)
+        problem = (volume_backup.save_engine(machine.run, machine.data) if item.action == "engine" else
+                   volume_backup.save_container(machine.run, machine.data, item.volumes, item.image))
         if problem:
             kept = "Unsaved volumes and engine kept" if engine_planned else "Unsaved volumes kept"
             return False, f"{problem}. {kept}"
@@ -499,8 +497,7 @@ def _run_plan(plan: list[Item], machine: Machine, say: Callable[[str], None] = p
     if engine:
         from kazma_core.container_engine_setup import removal_check
 
-        reason = removal_check(machine.run)[1]
-        if reason:
+        if reason := removal_check(machine.run)[1]:
             say(f"  NOT DONE: {reason}. No changes made.")
             return EXIT_NOT_DONE
     for item in plan:

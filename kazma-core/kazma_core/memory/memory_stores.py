@@ -554,6 +554,7 @@ ERASURE_HORIZON: tuple[tuple[str, str], ...] = (
     ("offsite restic snapshots", "up to 12 monthly"),
     ("nightly memory exports (exports/)", "replaced every 6 hours"),
     ("the copy kept before an embedding rebuild (memory_state.db.pre_reembed)", "until the next rebuild"),
+    ("uninstall archives (volume-*.tar, volume-*.tar.partial)", "until removed, incomplete files cleared on retry"),
     ("the copies the operator's repair scripts keep before changing the database "
      "(memory_state.db.pre_entity_key, memory_state.db.pre_relabel, memory_state.db.pre_reopen); "
      "never carried by a migration", "until the operator removes them"),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import subprocess
@@ -11,7 +12,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+logger = logging.getLogger(__name__)
 Runner = Callable[..., Any]
+
+
+def _discard(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("Could not remove a partial volume archive")
 
 
 def _archive(run: Runner, data: Path, name: str, argv: list[str]) -> None:
@@ -20,6 +29,9 @@ def _archive(run: Runner, data: Path, name: str, argv: list[str]) -> None:
     from kazma_core.security.file_access import create_private
 
     path = data / f"volume-{name}-{uuid.uuid4().hex}.tar.partial"
+    for stale in data.glob("volume-*.tar.partial"):
+        if stale != path:
+            _discard(stale)
     cleanup = True
     try:
         try:
@@ -30,26 +42,27 @@ def _archive(run: Runner, data: Path, name: str, argv: list[str]) -> None:
         if not private:
             raise OSError("could not restrict archive access to its owner")
         with path.open("wb") as output:
-            done = run(argv, stdout=output, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=3600)
+            done = run(argv, stdout=output, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=3600,
+                       env={**os.environ, "WSL_UTF8": "1"})
             if done.returncode:
                 error = done.stderr or b""
                 text = error.decode("utf-8", "replace") if isinstance(error, bytes) else error
-                lines = redact_secrets(text).strip().splitlines()
-                raise OSError(lines[0][:300] if lines else f"tar exited with {done.returncode}")
+                lines = redact_secrets(text.replace("\x00", "")).splitlines()
+                cause = "; ".join(line.strip() for line in lines if line.strip() and
+                                  not line.strip().endswith("Exiting with failure status due to previous errors"))
+                raise OSError(cause[-300:] or f"tar exited with {done.returncode}")
             output.flush()
             os.fsync(output.fileno())
-        with tarfile.open(path, "r:") as archive:
+        with path.open("rb") as saved, tarfile.open(fileobj=saved, mode="r:") as archive:
             for _ in archive:
                 archive.members.clear()
-            end = archive.offset
-        with path.open("rb") as saved:
-            saved.seek(end)
-            if not end or saved.read(1024) != bytes(1024):
+            saved.seek(archive.offset)
+            if not archive.offset or saved.read(1024) != bytes(1024):
                 raise OSError("incomplete tar archive")
         path.rename(path.with_suffix(""))
     finally:
         if cleanup:
-            path.unlink(missing_ok=True)
+            _discard(path)
 
 
 def _valid(name: str) -> bool:
@@ -64,8 +77,7 @@ def save_container(run: Runner, data: Path, volumes: tuple[str, ...], image: str
         if not _valid(name) or not image or image.startswith("-"):
             return "invalid volume name or missing service image"
         argv = docker_argv(["run", "--rm", "--pull=never", "--network", "none", "--log-driver", "none",
-                            "--user", "0:0",
-                            "--entrypoint", "tar", "--mount", f"type=volume,src={name},dst=/v,readonly,volume-nocopy",
+                            "--user", "0:0", "--entrypoint", "tar", "--mount", f"type=volume,src={name},dst=/v,readonly,volume-nocopy",
                             image, "-C", "/v", "-cf", "-", "."])
         if not argv:
             return "Docker is unavailable"
