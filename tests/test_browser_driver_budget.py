@@ -313,6 +313,32 @@ async def test_reader_keeps_call_context_in_its_owned_executor(fake_driver):
     assert observed == ['expected-tenant']
 
 
+def _browser_pids(marker, tree):
+    from tests._published_files import read_published_text
+
+    deadline = time.monotonic() + 8
+    while not marker.exists():
+        if tree.finished() or time.monotonic() >= deadline:
+            pytest.fail('The server fixture did not launch its real browser')
+        time.sleep(0.01)
+    try:
+        return json.loads(read_published_text(marker, timeout=max(0, deadline - time.monotonic())))
+    except (FileNotFoundError, PermissionError):
+        pytest.fail('The server fixture did not launch its real browser')
+
+
+def test_browser_marker_waits_for_read_access(tmp_path):
+    from unittest.mock import Mock
+
+    marker = Mock()
+    marker.read_text.side_effect = [PermissionError("busy"), PermissionError("busy"), "[42]"]
+    tree = SimpleNamespace(finished=lambda: False)
+    assert _browser_pids(marker, tree) == [42]
+    assert marker.read_text.call_count == 3
+    with pytest.raises(pytest.fail.Exception, match="The server fixture did not launch its real browser"):
+        _browser_pids(tmp_path / "missing", SimpleNamespace(finished=lambda: True))
+
+
 def test_killing_server_process_also_ends_its_real_browser_tree(tmp_path):
     if os.name != 'nt':
         pytest.skip('Windows kill-on-job-close proof; Linux guardian qualification is separate')
@@ -340,14 +366,13 @@ asyncio.run(main())
     env['KAZMA_BROWSER_NETWORK_MODE'] = 'compatibility'
     proc, tree = process_budget._start_process([sys.executable, '-I', '-c', script, str(marker)], env=env)
     try:
-        deadline = time.monotonic() + 8
-        while not marker.exists():
-            if tree.finished() or time.monotonic() >= deadline:
-                pytest.fail('The server fixture did not launch its real browser')
-            time.sleep(0.01)
-        pids = json.loads(marker.read_text())
+        pids = _browser_pids(marker, tree)
         assert len(pids) >= 4
-        parent, *descendants = [psutil.Process(pid) for pid in pids]
+        # A short-lived Chromium helper can exit while the marker is locked.
+        # Observe the live tree too, including replacements since publication.
+        parent = psutil.Process(pids[0])
+        descendants = _whole_tree(psutil.Process(pids[1]), 3)
+        assert len(descendants) >= 3
         parent.kill()  # kill the interpreter, not the Windows venv launcher
         gone, alive = psutil.wait_procs(descendants, timeout=5)
         assert len(gone) == len(descendants) and not alive
