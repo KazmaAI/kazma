@@ -8,9 +8,42 @@ browser, and lost at every reload.
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Awaitable, Callable
+from functools import wraps
 from typing import Any
 from urllib.parse import urlencode
-from kazma_skills.native.email_manager.credentials import account_env
+
+import httpx
+
+from kazma_skills.native.email_manager.credentials import VaultWriteFailed, account_env
+
+logger = logging.getLogger(__name__)
+
+_Finish = Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
+def failure_said(provider: str) -> Callable[[_Finish], _Finish]:
+    """A browser sign-in's finish that always answers: a *provider* that does
+    not answer the code exchange (or answers a page), and a vault that cannot
+    keep the tokens (FA-104), are failed sign-ins with a reason. Either left
+    the person on a bare error in place of Settings."""
+
+    def wrap(finish: _Finish) -> _Finish:
+        @wraps(finish)
+        async def finished(code: str, attempt: dict[str, Any]) -> dict[str, Any]:
+            try:
+                return await finish(code, attempt)
+            except VaultWriteFailed as exc:
+                return {"ok": False, "code": "vault_unavailable", "error": str(exc)}
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.warning("[oauth] %s did not answer a sign-in: %s", provider, type(exc).__name__)
+                return {"ok": False, "code": "provider_unavailable", "error": (
+                    f"{provider} did not answer the sign-in ({type(exc).__name__}), so nothing was connected. "
+                    "Try again in a minute.")}
+
+        return finished
+    return wrap
 
 
 def address_from_id_token(id_token: Any) -> str:

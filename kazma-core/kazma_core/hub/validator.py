@@ -89,7 +89,7 @@ class SkillValidator:
             return None, _fail(["Missing skill_manifest.yaml"], score=-30)
 
         try:
-            with open(manifest_path) as f:
+            with open(manifest_path, "rb") as f:
                 data = yaml.safe_load(f)
             if not isinstance(data, dict):
                 return None, _fail(["skill_manifest.yaml is not a valid YAML mapping"], score=-30)

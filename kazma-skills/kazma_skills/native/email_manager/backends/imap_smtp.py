@@ -6,12 +6,18 @@ import email
 import email.utils
 import imaplib
 import logging
-import ssl
 import uuid
 
 from kazma_core.security.ssrf_mail import CheckedIMAP4_SSL, CheckedSMTP, CheckedSMTP_SSL
 
-from kazma_skills.native.email_manager.imap_mailbox import MailboxRefused, list_mails, read_mail
+from kazma_skills.native.email_manager.imap_mailbox import (
+    MailboxRefused,
+    change_mail,
+    delete_mail,
+    keep_draft,
+    list_mails,
+    read_mail,
+)
 from kazma_skills.native.email_manager.models import (
     CategorizeRequest,
     EmailMessage,
@@ -19,7 +25,7 @@ from kazma_skills.native.email_manager.models import (
     SendRequest,
     SendResult,
 )
-from kazma_skills.native.email_manager.written_mail import new_mail
+from kazma_skills.native.email_manager.outgoing import compose, send_by_smtp
 
 __all__ = ["ImapSmtpBackend", "MailboxRefused"]
 
@@ -54,6 +60,8 @@ class ImapSmtpBackend:
         self.smtp_starttls = smtp_starttls
 
     def _imap(self) -> imaplib.IMAP4_SSL:
+        if not (self.address + self.password).isprintable():  # a line break would begin a command of its own
+            raise MailboxRefused("The mail address or its password holds a character neither can have")
         # A bounded wait, like the POP and SMTP connections: a server that
         # never answers must not hold a worker thread for the OS's default.
         # The checked address of the host (2026-12): a member's account
@@ -125,128 +133,18 @@ class ImapSmtpBackend:
         return await read_mail(self._imap, message_id, self._parse_msg)
 
     async def send(self, req: SendRequest) -> SendResult:
-        to_list = req.to if isinstance(req.to, list) else [str(req.to)]
-        msg = new_mail()
-        msg["From"] = self.address
-        msg["To"] = ", ".join(to_list)
-        if req.cc:
-            msg["Cc"] = ", ".join(req.cc if isinstance(req.cc, list) else [req.cc])
-        subject = req.subject
-        body = req.body
-        if req.action == "reply" and req.message_id:
-            try:
-                orig = await self.get_message(req.message_id)
-                if not subject.lower().startswith("re:"):
-                    subject = f"Re: {orig.subject}"
-            except Exception:
-                pass
-        if req.action == "forward" and req.message_id:
-            try:
-                orig = await self.get_message(req.message_id)
-                if not subject.lower().startswith("fwd:"):
-                    subject = f"Fwd: {orig.subject}"
-                body = f"{req.body}\n\n---------- Forwarded message ----------\n{orig.body}"
-            except Exception:
-                pass
-        msg["Subject"] = subject
+        msg = await compose(req, self.address, self.get_message)
         msg["Message-ID"] = f"<{uuid.uuid4().hex}@{self.address.split('@')[-1]}>"
-        if req.body_format == "html":
-            msg.set_content(body, subtype="html")
-        else:
-            msg.set_content(body)
 
         if req.action == "draft":
-            # Best-effort APPEND to Drafts
-            M = self._imap()
-            try:
-                for draft_folder in ("[Gmail]/Drafts", "Drafts", "INBOX"):
-                    try:
-                        M.append(
-                            draft_folder,
-                            "\\Draft",
-                            None,
-                            msg.as_bytes(),
-                        )
-                        return SendResult(
-                            ok=True,
-                            message_id=msg["Message-ID"] or "",
-                            detail=f"Draft appended to {draft_folder}",
-                            draft=True,
-                        )
-                    except Exception:
-                        continue
-                return SendResult(ok=False, detail="Could not save draft folder")
-            finally:
-                try:
-                    M.logout()
-                except Exception:
-                    pass
+            folder = await keep_draft(self._imap, msg.as_bytes())
+            return SendResult(ok=bool(folder), message_id=msg["Message-ID"] or "", draft=True,
+                              detail=f"Draft appended to {folder}" if folder else "The server would not keep the draft")
 
-        context = ssl.create_default_context()
-        if self.smtp_starttls:
-            with CheckedSMTP(self.smtp_host, int(self.smtp_port), timeout=30) as s:
-                s.ehlo()
-                s.starttls(context=context)
-                s.login(self.address, self.password)
-                s.send_message(msg)
-        else:
-            with CheckedSMTP_SSL(self.smtp_host, int(self.smtp_port), context=context, timeout=30) as s:
-                s.login(self.address, self.password)
-                s.send_message(msg)
-        return SendResult(
-            ok=True,
-            message_id=str(msg["Message-ID"] or ""),
-            detail=f"Sent via SMTP to {', '.join(to_list)}",
-            draft=False,
-        )
+        return await send_by_smtp(self, msg, req.to, plain=CheckedSMTP, secure=CheckedSMTP_SSL)
 
     async def delete(self, message_id: str, permanent: bool = False) -> None:
-        M = self._imap()
-        try:
-            M.select("INBOX")
-            if permanent:
-                M.uid("store", message_id, "+FLAGS", "(\\Deleted)")
-                M.expunge()
-            else:
-                # Gmail: move to trash via label if possible
-                try:
-                    M.uid("store", message_id, "+X-GM-LABELS", "(\\Trash)")
-                    M.uid("store", message_id, "+FLAGS", "(\\Deleted)")
-                except Exception:
-                    M.uid("store", message_id, "+FLAGS", "(\\Deleted)")
-                    M.expunge()
-        finally:
-            try:
-                M.logout()
-            except Exception:
-                pass
+        await delete_mail(self._imap, message_id, permanent=permanent)
 
     async def categorize(self, req: CategorizeRequest) -> None:
-        M = self._imap()
-        try:
-            M.select("INBOX")
-            mid = req.message_id
-            if req.mark_read is True:
-                M.uid("store", mid, "+FLAGS", "(\\Seen)")
-            elif req.mark_read is False:
-                M.uid("store", mid, "-FLAGS", "(\\Seen)")
-            if req.star is True:
-                M.uid("store", mid, "+FLAGS", "(\\Flagged)")
-            elif req.star is False:
-                M.uid("store", mid, "-FLAGS", "(\\Flagged)")
-            # Gmail labels best-effort
-            for lab in req.add_labels or []:
-                try:
-                    M.uid("store", mid, "+X-GM-LABELS", f"({lab})")
-                except Exception:
-                    logger.debug("label add failed: %s", lab)
-            for lab in req.remove_labels or []:
-                try:
-                    M.uid("store", mid, "-X-GM-LABELS", f"({lab})")
-                except Exception:
-                    pass
-        finally:
-            try:
-                M.logout()
-            except Exception:
-                pass
+        await change_mail(self._imap, req)

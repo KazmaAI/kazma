@@ -130,7 +130,14 @@ from typing import Any
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE))
 
-from soak_report import finished, latency_summary, peak_rss_bytes, process_tree_sample, utc_stamp  # noqa: E402
+from soak_report import (  # noqa: E402
+    finished,
+    latency_summary,
+    memory_detail,
+    peak_rss_bytes,
+    process_tree_sample,
+    utc_stamp,
+)
 from soak_report import write_report as _write_report  # noqa: E402
 
 _ROOT = _HERE.parent
@@ -512,6 +519,7 @@ class _Cycle:
         self.out["retired"] = list(self.retired)
         self.out["transients"] = sorted(self.transients - set(self.retired))
         self.out["rss_mib"], self.out["rss_peak_mib"] = _rss()
+        self.out["memory_end"] = memory_detail()
         tmp = self.result_file.with_name(self.result_file.name + ".tmp")
         tmp.write_text(json.dumps(self.out, ensure_ascii=False, default=str), encoding="utf-8")
         os.replace(tmp, self.result_file)
@@ -524,6 +532,9 @@ class _Cycle:
         entry["n"] += 1
         entry["outcomes"][outcome] = entry["outcomes"].get(outcome, 0) + 1
         entry["ms"].append(round(ms, 3))
+        now = _rss()[0]
+        if now > self.out.get("rss_top", {}).get("mib", 0):
+            self.out["rss_top"] = {"mib": now, "after": kind}
 
     def fault(self, kind: str, problems: list[str], ending: str) -> None:
         entry = self.out["faults"].setdefault(kind, {"injected": 0, "endings": {}})
@@ -577,6 +588,7 @@ class _Cycle:
         self.graph = _build_graph(self.rec, self.saver, self.holds)
         self.store = get_session_manager()
         self.out["rss_baseline_mib"] = _rss()[0]
+        self.out["memory_start"] = memory_detail()
         self.save()
 
     async def verify(self) -> None:
@@ -1613,8 +1625,10 @@ def _run_child(plan: dict[str, Any], env: dict[str, str], soak_dir: Path, timeou
     killed_by_parent = timed_out = False
     with open(soak_dir / "child.out", "w", encoding="utf-8") as out, \
             open(soak_dir / "child.err", "w", encoding="utf-8") as err:
+        parent = _rss()[0]
         proc = subprocess.Popen([sys.executable, "-P", str(Path(__file__).resolve()), "--child", str(plan_file)],
                                 env=env, stdout=out, stderr=err)
+        first_poll: int | None = None
         try:
             child = psutil.Process(proc.pid)
         except psutil.Error:
@@ -1622,7 +1636,9 @@ def _run_child(plan: dict[str, Any], env: dict[str, str], soak_dir: Path, timeou
         while proc.poll() is None:
             if child is not None:
                 try:
-                    peak = max(peak, child.memory_info().rss)
+                    seen = child.memory_info().rss
+                    peak = max(peak, seen)
+                    first_poll = seen if first_poll is None else first_poll
                 except psutil.Error:
                     pass
             now = time.monotonic()
@@ -1644,8 +1660,29 @@ def _run_child(plan: dict[str, Any], env: dict[str, str], soak_dir: Path, timeou
         result_file.unlink(missing_ok=True)
     err_tail = (soak_dir / "child.err").read_text(encoding="utf-8", errors="replace")[-2000:]
     return {"rc": proc.returncode, "killed_by_parent": killed_by_parent and not timed_out, "timed_out": timed_out,
-            "result": result, "polled_peak_mib": round(peak / _MiB, 1), "seconds": round(time.monotonic() - started, 2),
+            "result": result, "polled_peak_mib": round(peak / _MiB, 1),
+            "first_poll_mib": round((first_poll or 0) / _MiB, 1), "parent_mib": parent,
+            "seconds": round(time.monotonic() - started, 2),
             "stderr": err_tail}
+
+
+def _memory_problems(cycle: int, res: dict[str, Any], run: dict[str, Any], args: argparse.Namespace) -> list[str]:
+    """The cycle's memory against its two ceilings. One that is passed also
+    says every reading: a failure in CI read "818 MiB" and nothing told
+    whether the child had grown or the number was wrong (2026-12-25)."""
+    peak, base = max(float(res.get("rss_peak_mib") or 0), run["polled_peak_mib"]), res.get("rss_baseline_mib")
+    problems = []
+    if base and peak - float(base) > args.rss_growth_mib:
+        problems.append(f"cycle {cycle}: RSS grew {peak - float(base):.0f} MiB over its start "
+                        f"(ceiling {args.rss_growth_mib})")
+    if peak > args.rss_ceiling_mib:
+        problems.append(f"cycle {cycle}: RSS peaked at {peak:.0f} MiB (ceiling {args.rss_ceiling_mib})")
+    if problems:
+        readings = {**{k: res.get(k) for k in ("rss_baseline_mib", "rss_peak_mib", "rss_mib", "rss_top",
+                                               "memory_start", "memory_end", "phase", "mission")},
+                    **{k: run.get(k) for k in ("polled_peak_mib", "first_poll_mib", "parent_mib", "seconds")}}
+        problems.append(f"cycle {cycle}: memory readings: {json.dumps(readings, ensure_ascii=False, default=str)}")
+    return problems
 
 
 class _Run:
@@ -1848,11 +1885,7 @@ class _Run:
         if base:
             self._peak("rss_growth_mib", round(peak - float(base), 1))
             self._peak("rss_baseline_mib", float(base))
-            if peak - float(base) > self.args.rss_growth_mib:
-                problems.append(f"cycle {c}: RSS grew {peak - float(base):.0f} MiB over its start "
-                                f"(ceiling {self.args.rss_growth_mib})")
-        if peak > self.args.rss_ceiling_mib:
-            problems.append(f"cycle {c}: RSS peaked at {peak:.0f} MiB (ceiling {self.args.rss_ceiling_mib})")
+        problems += _memory_problems(c, res, run, self.args)
         self.end = {"rows": len(rows), "stored_bytes": stored, "db_file_bytes": facts["db_bytes"],
                     "wal_file_bytes": facts["wal_bytes"], "free_pages": facts["freelist"],
                     "page_count": facts["page_count"], "chats_with_steps": len(per_thread_n),

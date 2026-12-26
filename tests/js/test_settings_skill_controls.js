@@ -116,6 +116,7 @@ function toggleReachesTheSwitch(saves) {
     await app.uninstallSkill(AGENT_SKILL);
     ok("an uninstall that removed nothing is not reported as done",
       toasts.some((t) => t.type === "error") && !toasts.some((t) => t.type === "success"), toasts);
+    ok("and says why in words, not the server's code", toasts[0].msg.includes("not one Kazma installed"), toasts);
   }
   {
     const { saves } = load({ status: "ok" });

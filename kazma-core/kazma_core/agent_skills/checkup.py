@@ -90,10 +90,14 @@ def check_skill(ref: str, *, project_root: Path | None = None) -> dict[str, Any]
             md = folder / "SKILL.md"
             errors = ["no SKILL.md in this folder"] if not md.is_file() else []
             if not errors:
-                parsed = parse_skill_md(md.read_text(encoding="utf-8"), path=md, directory_name=folder.name)
-                if parsed is None:
-                    errors.append("SKILL.md could not be read: it needs YAML front matter with a "
-                                  "description, and a name that is not a path")
+                try:
+                    parsed = parse_skill_md(md.read_text(encoding="utf-8"), path=md, directory_name=folder.name)
+                except UnicodeDecodeError as exc:
+                    errors.append(f"SKILL.md could not be read: {exc}")
+                else:
+                    if parsed is None:
+                        errors.append("SKILL.md could not be read: it needs YAML front matter with a "
+                                      "description, and a name that is not a path")
             return {"name": folder.name, "kind": "agent_skill", "scope": "", "location": str(folder),
                     "passed": False, "state": "unusable", "errors": errors, "warnings": []}
     state, reason = skill_integrity(skill)

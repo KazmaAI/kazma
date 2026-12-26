@@ -539,6 +539,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "تعذّر تبديل المهارة",
         "en": "Failed to toggle skill",
     },
+    "skills.ui.toggle_failed_error": {
+        "ar": "تعذّر تبديل المهارة: {error}",
+        "en": "Failed to toggle skill: {error}",
+    },
     "skills.ui.uninstall_title": {
         "ar": "إلغاء تثبيت المهارة",
         "en": "Uninstall skill",
@@ -554,6 +558,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "skills.ui.nothing_uninstalled": {
         "ar": "لم يُلغَ تثبيت أي شيء: {reason}",
         "en": "Nothing was uninstalled: {reason}",
+    },
+    "skills.ui.reason_not_found": {
+        "ar": "هذه المهارة ليست من المهارات المثبّتة عبر كاظمه. أوقفها بدلًا من ذلك.",
+        "en": "this skill is not one Kazma installed. Switch it off instead.",
     },
     "skills.ui.no_answer": {
         "ar": "لا رد",

@@ -22,55 +22,63 @@ function skillsApp() {
         agentSkillSource: '',
         installing: false,
 
+        // One at a time (Enter is not the disabled button); any refusal is said.
+        async _install(skillId) {
+            if (this.installing) return;
+            if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
+            this.installing = skillId;
+            try {
+                var result = await window.kazmaSave('/api/skills/install', {
+                    method: 'POST', body: { skill_id: skillId },
+                });
+                showToast((result && result.message) || _k('skills.ui.installed', 'Skill installed'), 'success');
+                this.agentSkillSource = '';
+                location.reload();
+            } catch (e) {
+                showToast(e && e.status
+                    ? _k('skills.ui.install_failed_error', 'Install failed: {error}', { error: e.message })
+                    : _k('skills.ui.install_failed', 'Install failed'), 'error');
+            } finally {
+                this.installing = false;
+            }
+        },
+
         async installAgentSkill() {
             var source = (this.agentSkillSource || '').trim();
             if (!source) {
                 showToast(_k('skills.ui.enter_repo', 'Enter owner/repo or a GitHub URL'), 'error');
                 return;
             }
-            this.installing = true;
-            try {
-                if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
-                var resp = await fetch('/api/skills/install', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ skill_id: source })
-                });
-                var result = await resp.json();
-                if (result.status === 'ok') {
-                    showToast(result.message || _k('skills.ui.installed', 'Skill installed'), 'success');
-                    this.agentSkillSource = '';
-                    location.reload();
-                } else {
-                    showToast(_k('skills.ui.install_failed_error', 'Install failed: {error}', { error: result.error || '' }), 'error');
-                }
-            } catch (e) {
-                showToast(_k('skills.ui.install_failed', 'Install failed'), 'error');
-            } finally {
-                this.installing = false;
-            }
+            await this._install(source);
         },
 
-        async toggleSkill(skillId, enabled) {
+        // *box* is the switch itself: refused, it goes back to what the server holds.
+        async toggleSkill(skillId, box) {
+            if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
+            var enabled = !!box.checked;
+            box.disabled = true;
             try {
-                if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
                 await window.kazmaSave('/api/skills/toggle', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ skill_id: skillId, enabled: enabled })
+                    method: 'POST', body: { skill_id: skillId, enabled: enabled },
                 });
                 showToast(enabled
                     ? _k('skills.ui.enabled', 'Skill enabled')
                     : _k('skills.ui.disabled', 'Skill disabled'), 'success');
             } catch (e) {
-                showToast(_k('skills.ui.toggle_failed', 'Failed to toggle skill'), 'error');
+                box.checked = !enabled;
+                showToast(e && e.status
+                    ? _k('skills.ui.toggle_failed_error', 'Failed to toggle skill: {error}', { error: e.message })
+                    : _k('skills.ui.toggle_failed', 'Failed to toggle skill'), 'error');
+            } finally {
+                box.disabled = false;
             }
         },
 
-        async uninstallSkill(skillId) {
+        async uninstallSkill(skillId, name) {
             if (!(await window.kazmaConfirm({
                 title: _k('skills.ui.uninstall_title', 'Uninstall skill'),
                 message: _k('skills.ui.uninstall_message', 'Uninstall this skill? This cannot be undone.'),
+                item: name,
                 confirmText: _k('skills.ui.uninstall', 'Uninstall'),
                 danger: true,
             }))) return;
@@ -84,57 +92,49 @@ function skillsApp() {
                 // Only "ok" removed something: "not_found" used to toast
                 // "Skill uninstalled" over a skill that was still there.
                 if (!body || body.status !== 'ok') {
-                    showToast(_k('skills.ui.nothing_uninstalled', 'Nothing was uninstalled: {reason}', { reason: (body && (body.error || body.status)) || _k('skills.ui.no_answer', 'no answer') }), 'error');
+                    var why = body && body.status === 'not_found'
+                        ? _k('skills.ui.reason_not_found', 'this skill is not one Kazma installed. Switch it off instead.')
+                        : (body && (body.error || body.status)) || _k('skills.ui.no_answer', 'no answer');
+                    showToast(_k('skills.ui.nothing_uninstalled', 'Nothing was uninstalled: {reason}', { reason: why }), 'error');
                     return;
                 }
                 showToast(_k('skills.ui.uninstalled', 'Skill uninstalled'), 'success');
                 location.reload();
             } catch (e) {
-                showToast(e && e.message ? _k('skills.ui.uninstall_failed_error', 'Failed to uninstall: {error}', { error: e.message }) : _k('skills.ui.uninstall_failed', 'Failed to uninstall'), 'error');
+                showToast(e && e.status ? _k('skills.ui.uninstall_failed_error', 'Failed to uninstall: {error}', { error: e.message }) : _k('skills.ui.uninstall_failed', 'Failed to uninstall'), 'error');
             }
         },
 
         async installSkill(skillId) {
-            try {
-                if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
-                var resp = await fetch('/api/skills/install', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ skill_id: skillId })
-                });
-                var result = await resp.json();
-                if (result.status === 'ok') {
-                    showToast(_k('skills.ui.installed', 'Skill installed'), 'success');
-                    location.reload();
-                } else {
-                    showToast(_k('skills.ui.install_failed_error', 'Install failed: {error}', { error: result.error || '' }), 'error');
-                }
-            } catch (e) {
-                showToast(_k('skills.ui.install_failed', 'Install failed'), 'error');
-            }
+            await this._install(skillId);
         },
 
         async searchHub() {
             // The Hub, Marketplace and Validate tabs are the admin's (the
             // install's skills); a member's page draws none of them.
             if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
+            var asked = this._hubAsked = (this._hubAsked || 0) + 1; // an older answer, come late, is dropped
             if (!this.hubQuery.trim()) {
                 this.hubResults = [];
                 return;
             }
             try {
                 var resp = await fetch('/api/skills/hub/search?q=' + encodeURIComponent(this.hubQuery));
-                this.hubResults = await resp.json();
+                var found = await resp.json();
+                if (asked === this._hubAsked) this.hubResults = Array.isArray(found) ? found : [];
             } catch (e) {
                 console.error('Hub search failed:', e);
+                if (asked === this._hubAsked) this.hubResults = [];
             }
         },
 
         async searchMarketplace() {
             if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
+            var asked = this._marketAsked = (this._marketAsked || 0) + 1;
             var q = (this.marketQuery || '').trim();
             if (!q) {
                 this.marketResults = [];
+                this.marketSearching = false;
                 return;
             }
             this.marketSearching = true;
@@ -144,38 +144,19 @@ function skillsApp() {
             try {
                 var resp = await fetch('/api/skills/marketplace/search?q=' + encodeURIComponent(q));
                 var found = await resp.json();
+                if (asked !== this._marketAsked) return;
                 this.marketResults = Array.isArray(found) ? found : [];
                 this.marketResultsLoaded = resp.ok && Array.isArray(found);
             } catch (e) {
                 console.error('Marketplace search failed:', e);
-                this.marketResults = [];
+                if (asked === this._marketAsked) this.marketResults = [];
             } finally {
-                this.marketSearching = false;
+                if (asked === this._marketAsked) this.marketSearching = false;
             }
         },
 
         async installFromMarket(source) {
-            if (!source) return;
-            this.installing = source;
-            try {
-                if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
-                var resp = await fetch('/api/skills/install', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ skill_id: source })
-                });
-                var result = await resp.json();
-                if (result.status === 'ok') {
-                    showToast(result.message || _k('skills.ui.installed', 'Skill installed'), 'success');
-                    location.reload();
-                } else {
-                    showToast(_k('skills.ui.install_failed_error', 'Install failed: {error}', { error: result.error || '' }), 'error');
-                }
-            } catch (e) {
-                showToast(_k('skills.ui.install_failed', 'Install failed'), 'error');
-            } finally {
-                this.installing = false;
-            }
+            if (source) await this._install(source);
         },
 
         async validateSkill() {

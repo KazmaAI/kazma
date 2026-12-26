@@ -19,7 +19,7 @@ Validates:
 from __future__ import annotations
 
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 # ---------------------------------------------------------------------------
 # Header Edge Cases (VAL-TUI-003)
@@ -324,16 +324,21 @@ class TestChatBehavioral:
             mock_app.action_clear_chat.assert_called_once()
             mock_output.clear.assert_called_once()
 
-    def test_chat_quit_calls_app_exit(self) -> None:
-        """VAL-TUI-022: /quit must call app.exit()."""
-        from kazma_tui.chat import ChatPanel
+    async def test_chat_quit_calls_app_exit(self, tmp_path) -> None:
+        """VAL-TUI-022: /quit must call app.exit(); over unsaved text in the editor it asks first."""
+        from kazma_tui.app import EditorScreen, KazmaTUI
 
-        panel = ChatPanel()
-        mock_app = MagicMock()
-        # Patch the app property on the Widget base class
-        with patch.object(type(panel), "app", new_callable=lambda: property(lambda self: mock_app)):
-            panel._handle_command("/quit")
-            mock_app.exit.assert_called_once()
+        async with KazmaTUI().run_test() as pilot:
+            with patch.object(pilot.app, "exit") as left, patch.object(EditorScreen, "_load", AsyncMock()):
+                await pilot.app.push_screen(EditorScreen("note.txt", tmp_path))
+                pilot.app.screen.query_one("TextArea").text = "unsaved"
+                pilot.app.query_one("ChatPanel")._handle_command("/quit")
+                await pilot.pause()
+                left.assert_not_called()
+                await pilot.app.pop_screen()
+                pilot.app.query_one("ChatPanel")._handle_command("/quit")
+                await pilot.pause()
+                left.assert_called_once()
 
     def test_chat_unknown_command_displays_error(self) -> None:
         """VAL-TUI-022: Unknown commands must display an error message."""

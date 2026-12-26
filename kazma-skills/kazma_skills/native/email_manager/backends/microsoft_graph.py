@@ -14,6 +14,7 @@ from kazma_skills.native.email_manager.models import (
     CategorizeRequest,
     EmailMessage,
     ListQuery,
+    NotSent,
     ProviderRefused,
     SendRequest,
     SendResult,
@@ -294,14 +295,8 @@ class MicrosoftGraphBackend:
         body = req.body
 
         if req.action == "reply" and req.message_id:
-            # Untold, Graph answers the original's sender, whoever the card named (2026-12).
-            named = {k: v for k, v in (("toRecipients", to_recipients), ("ccRecipients", cc_recipients)) if v}
-            await self._request(
-                "POST",
-                f"/me/messages/{quote(req.message_id, safe='')}/reply",
-                json_body={"comment": body, **({"message": named} if named else {})},
-            )
-            return SendResult(ok=True, message_id=req.message_id, detail="Reply sent via Graph")
+            await self._reply(req.message_id, body, to_recipients, cc_recipients)
+            return SendResult(ok=True, message_id=req.message_id, detail=f"Reply sent via Graph to {', '.join(req.to)}")
 
         if req.action == "forward" and req.message_id:
             await self._request(
@@ -337,6 +332,44 @@ class MicrosoftGraphBackend:
             json_body={"message": message, "saveToSentItems": True},
         )
         return SendResult(ok=True, detail=f"Sent via Graph to {', '.join(req.to)}")
+
+    async def _reply(self, message_id: str, body: str, to: list[dict[str, Any]], cc: list[dict[str, Any]]) -> None:
+        """Answer *message_id* to these people only. Graph's one-step reply goes to the original's
+        writer, and its documentation does not say that people named with it come instead (2026-12).
+        So the reply is prepared, read back, and sent only when it reaches nobody else."""
+        people = {"toRecipients": to, "ccRecipients": cc, "bccRecipients": []}
+        draft = ""
+        try:
+            made = await self._request("POST", f"/me/messages/{quote(message_id, safe='')}/createReply",
+                                       json_body={"comment": body})
+            draft = f"/me/messages/{quote(str(made['id']), safe='')}"
+            await self._request("PATCH", draft, json_body=people)
+            kept = await self._request("GET", draft, params={"$select": ",".join(people)})
+            named, reached = (sorted(str(p["emailAddress"]["address"]).lower() for field in people for p in mail[field])
+                              for mail in (people, kept))
+        except ProviderRefused:
+            await self._drop(draft)
+            raise
+        except (RuntimeError, OSError, httpx.HTTPError, LookupError, TypeError, ValueError) as exc:
+            await self._drop(draft)
+            raise NotSent(f"Outlook could not prepare the reply, so nothing was sent ({str(exc) or type(exc).__name__}). "
+                          "An unfinished reply may be left in Drafts.") from exc
+        if reached != named:
+            await self._drop(draft)
+            raise NotSent(f"Outlook would have sent the reply to {', '.join(reached) or 'nobody'}, not to the people named.")
+        try:
+            await self._request("POST", f"{draft}/send")
+        except ProviderRefused:
+            await self._drop(draft)
+            raise
+
+    async def _drop(self, draft: str) -> None:
+        """Remove the unsent reply Kazma made (*draft*, its path), so the person does not find it half-made."""
+        try:
+            if draft:
+                await self._request("DELETE", draft)
+        except (RuntimeError, OSError, httpx.HTTPError, ValueError) as exc:
+            logger.warning("[graph] an unsent reply stays in Drafts: %s", type(exc).__name__)
 
     async def delete(self, message_id: str, permanent: bool = False) -> None:
         if permanent:

@@ -263,7 +263,7 @@ def test_secrets_are_masked_on_read_and_a_masked_save_is_a_no_op():
     from kazma_ui import settings as settings_mod
 
     src = inspect.getsource(settings_mod)
-    assert '"stt_api_key": _mask(' in src, "a stored key must never be echoed"
+    assert src.count('"stt_api_key":') == src.count('"stt_api_key": "********" if saved_key(') == 2, "a stored key must never be echoed"
     assert "is_masked_secret_placeholder(val)" in src, (
         "saving the mask back must be ignored, not written through"
     )

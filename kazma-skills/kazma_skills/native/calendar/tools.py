@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, TypedDict
 
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+from kazma_skills.native.calendar.backends.base import asked_times, operator_zone
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +29,15 @@ class _EventFields(TypedDict, total=False):
     end: Annotated[str, "the new end, ISO 8601 with its offset"]
     location: Annotated[str, "the place"]
     description: Annotated[str, "the event's notes"]
+
+
+async def _instants(times: dict[str, str]) -> dict[str, str]:
+    """``asked_times`` on the operator's clock; what cannot be is refused
+    before anything is sent."""
+    try:
+        return asked_times(times, await asyncio.to_thread(operator_zone))
+    except ValueError as exc:
+        raise RefusedBeforeEffect(f"Error: {exc}.") from exc
 
 
 def _default_window(time_min: str = "", time_max: str = "") -> tuple[str, str]:
@@ -100,6 +110,7 @@ async def create_event(
         raise RefusedBeforeEffect("Error: event summary is required.")
     if not start or not end:
         raise RefusedBeforeEffect("Error: start and end (ISO 8601) are required.")
+    when = await _instants({"start": start, "end": end})
     from kazma_skills.native.calendar.router import (
         CalendarNotConnectedError,
         get_backend,
@@ -110,7 +121,7 @@ async def create_event(
         # The router reads settings and the vault: off the event loop.
         backend = await asyncio.to_thread(get_backend, provider, account or None)
         ev = await backend.create_event(
-            summary.strip(), start, end, location, description
+            summary.strip(), when["start"], when["end"], location, description
         )
     except CalendarNotConnectedError as exc:
         # Raised while choosing the account, before anything was read or sent.
@@ -137,11 +148,18 @@ async def update_event(
         get_backend,
     )
 
+    # A null is a field not named, never "clear it"; a name no calendar has
+    # changed nothing and was answered "updated".
+    changes = {name: value for name, value in (fields or {}).items() if value is not None}
+    known = list(_EventFields.__annotations__)
+    if not changes or not set(changes) <= set(known):
+        raise RefusedBeforeEffect(f"Error: name what to change, from: {', '.join(known)}.")
+    changes |= await _instants({name: changes[name] for name in ("start", "end") if name in changes})
     try:
         # account: a mail account's name or address picks its calendar.
         # The router reads settings and the vault: off the event loop.
         backend = await asyncio.to_thread(get_backend, provider, account or None)
-        ev = await backend.update_event(event_id.strip(), fields or {})
+        ev = await backend.update_event(event_id.strip(), changes)
     except CalendarNotConnectedError as exc:
         # Raised while choosing the account, before anything was read or sent.
         raise RefusedBeforeEffect(f"Error: {exc.hint}") from exc

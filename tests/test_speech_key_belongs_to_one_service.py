@@ -181,8 +181,7 @@ async def test_a_restored_backup_brings_each_key_back_to_its_service(services, f
     services.answers.update({address: _heard(ARABIC) for address, _variable in WRITERS.values()})
     form("openai", TYPED)
     form("groq")
-    kept = backup_text(store)
-    store.reset_all()
+    kept, _emptied = backup_text(store), store.reset_all()
     restore(kept, store)
     await voice_helpers.transcribe_audio(AUDIO)
     assert _asked(services) == [(WRITERS["groq"][0], "Bearer demo-key-of-groq")] and form("openai") == SHOWN
@@ -248,8 +247,7 @@ async def test_the_next_service_is_asked_with_the_key_saved_for_it(services, for
     """The chosen service is down, and the only OpenAI key is the one typed in Settings, Voice."""
     monkeypatch.delenv("OPENAI_API_KEY")
     services.answers.update({WRITERS["cohere"][0]: httpx.Response(500), WRITERS["openai"][0]: _heard(ARABIC)})
-    form("openai", TYPED)
-    form("cohere")
+    assert form("openai", TYPED) == SHOWN and form("cohere") == ""
     assert await voice_helpers.transcribe_audio(AUDIO) == ARABIC
     assert _asked(services) == [(WRITERS["cohere"][0], "Bearer demo-key-of-cohere"),
                                 (WRITERS["openai"][0], f"Bearer {TYPED}")]

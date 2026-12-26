@@ -471,6 +471,8 @@ def register_filesystem_tools(registry: Any) -> None:
         category="filesystem",
     )
     async def file_append(path: str, content: str, encoding: str = "utf-8") -> str:
+        if not isinstance(content, str):
+            raise RefusedBeforeEffect("Error: content must be text; nothing was written.")
         p, scope_err = await resolve_in_scope(path, "writes")
         if scope_err:
             raise RefusedBeforeEffect(scope_err)
@@ -478,17 +480,20 @@ def register_filesystem_tools(registry: Any) -> None:
         def _run() -> str:
             from kazma_core.tools.text_newlines import existing_newline, in_newline_style
 
-            try:
-                p.parent.mkdir(parents=True, exist_ok=True)
+            try:  # a text the encoding cannot hold, a folder, a read-only file: nothing is written yet
                 # Appended lines take the file's own line endings; text mode
                 # wrote CRLF lines onto the end of an LF file on Windows.
                 nl = existing_newline(p)
-                if nl is None:
-                    with open(p, "a", encoding=encoding) as f:
-                        f.write(content)
-                else:
-                    with open(p, "a", encoding=encoding, newline="") as f:
-                        f.write(in_newline_style(content, nl))
+                text = content if nl is None else in_newline_style(content, nl)
+                text.encode(encoding)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                # CRLF ends of a new text stay as they are: text mode made them \r\r\n (file_write).
+                f = open(p, "a", encoding=encoding, newline=None if nl is None and "\r\n" not in content else "")
+            except (OSError, ValueError, LookupError, TypeError) as exc:
+                raise RefusedBeforeEffect(f"Error: could not append to {path}: {exc}") from exc
+            try:
+                with f:
+                    f.write(text)
                 try:
                     from kazma_core.code_index.indexer import notify_file_changed
 
@@ -497,7 +502,7 @@ def register_filesystem_tools(registry: Any) -> None:
                     pass
                 return f"Appended {len(content)} chars to: {path}"
             except Exception as exc:
-                return f"Error appending to {path}: {exc}"
+                return f"Error: could not append to {path}: {exc}"
 
         return await asyncio.to_thread(_run)
     @registry.register(
@@ -540,7 +545,10 @@ def register_filesystem_tools(registry: Any) -> None:
                     pass
                 return f"Deleted: {path}"
             except Exception as exc:
-                return f"Error deleting {path}: {exc}"
+                failure = f"Error: could not delete {path}: {exc}"
+                if p.is_file():  # one file, and it is still there: nothing was done
+                    raise RefusedBeforeEffect(failure) from exc
+                return failure
 
         return await asyncio.to_thread(_run)
     @registry.register(
@@ -809,7 +817,7 @@ def register_filesystem_tools(registry: Any) -> None:
                 # disk limit -- share_file's ValueError): nothing was shared.
                 raise RefusedBeforeEffect(f"Error sharing file: {exc}") from exc
             except OSError as exc:
-                return f"Error sharing file: {exc}"
+                return f"Error: could not share the file: {exc}"
             return (
                 f"File shared in this chat: {shared.name} ({max(1, shared.size // 1024)} KB). "
                 "The user sees it only where your answer shows it: include this "
@@ -861,4 +869,4 @@ def register_filesystem_tools(registry: Any) -> None:
             return f"File sent: {p.name} ({size // 1024} KB) → {result}"
         except Exception as exc:
             logger.warning("[ToolRegistry] send_file failed: %s", exc)
-            return f"Error sending file: {exc}"
+            return f"Error: could not send the file: {exc}"

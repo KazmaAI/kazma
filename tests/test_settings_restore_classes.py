@@ -170,6 +170,7 @@ DYNAMIC_WRITES: dict[str, tuple[str, ...] | str] = {
     "kazma-ui/kazma_ui/providers.py::_purge": ("connectors.",),
     "kazma-ui/kazma_ui/routes_direct/settings.py::_save": ("memory.v2.", "knowledge."),
     "kazma-ui/kazma_ui/settings.py::api_save_document_settings": ("documents.",),
+    "kazma-ui/kazma_ui/settings.py::_apply_offsite_payload": ("backups.offsite.",),
     "kazma-ui/kazma_ui/settings.py::api_set_backup_folder": ("backups.folder.",),
     # The encrypted cloud copy's switch (Settings -> Backup), and the last
     # copies' outcomes it shows (runtime: never restored).

@@ -365,7 +365,8 @@ class ChatPanel(Vertical):
 
     # ── Streaming ──────────────────────────────────────────────────
 
-    async def write_stream(self, prompt: str) -> None:
+    async def write_stream(self, prompt: str, typed: str = "") -> None:
+        """Send *prompt* and show the reply; *typed* is what the person wrote, when that is something else."""
         from uuid import uuid4
 
         self._session_id = self._session_id or str(uuid4())
@@ -391,6 +392,14 @@ class ChatPanel(Vertical):
                 self._messages.append({"role": "assistant", "content": self._last_response,
                                        "turn_id": turn.turn_id, "lifecycle": "closed"})
                 self.write("assistant", self._last_response)
+            elif turn.state == "unsent":
+                box = self.query_one("#chat-input", Input)
+                since = box.value  # typed while this one was on its way
+                self.write("error", word(turn.why) + " " + word("turn.back_in_front" if since else "turn.back"))
+                back = (typed or prompt) + (" " if since else "")
+                cursor = box.cursor_position + len(back)
+                box.value = back + since
+                box.cursor_position = cursor
             else:
                 if turn.draft:
                     self.write("system", word("turn.partial") + " · " + turn.draft)
@@ -431,6 +440,7 @@ class ChatPanel(Vertical):
         if self._busy:
             self.write("system", word("turn.busy"))
             return
+        typed = event.value
         event.input.clear()
         from kazma_core.agent.slash_turns import rewrite_work_slash
         text = rewrite_work_slash(text) or text
@@ -439,7 +449,7 @@ class ChatPanel(Vertical):
         else:
             self.write("user", text)
             self._busy = True
-            self.run_worker(self._generate_response(text), group="turn")
+            self.run_worker(self._generate_response(text, typed), group="turn")
 
     @staticmethod
     def _is_swarm_mention(text: str) -> bool:
@@ -490,7 +500,7 @@ class ChatPanel(Vertical):
         elif cmd == "/clear":
             self.app.action_clear_chat()
         elif cmd == "/quit":
-            self.app.exit()
+            self.app.call_later(self.app.action_quit)
         elif cmd in ("/model", "/models"):
             parts = text.split(None, 2)
             sub = parts[1].lower() if len(parts) > 1 else ""
@@ -988,8 +998,8 @@ class ChatPanel(Vertical):
         except Exception:
             self.write("error", handoff("swarm.unavailable"))
 
-    async def _generate_response(self, prompt: str) -> None:
-        await self.write_stream(prompt)
+    async def _generate_response(self, prompt: str, typed: str = "") -> None:
+        await self.write_stream(prompt, typed)
 
     @staticmethod
     def _get_system_prompt() -> str:

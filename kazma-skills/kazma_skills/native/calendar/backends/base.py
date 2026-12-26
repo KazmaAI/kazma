@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import date as _date
-from datetime import datetime, time, timedelta, tzinfo
+from datetime import datetime, time, timedelta, timezone, tzinfo
 from typing import Any, Protocol, runtime_checkable
 
 #: The working day the free-slot search looks in, in the operator's zone.
@@ -78,10 +78,33 @@ def _event_time(value: str, zone: tzinfo) -> datetime | None:
         except ValueError:
             return None
     if parsed.tzinfo is None:
-        from datetime import timezone
-
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed
+
+
+def asked_times(times: dict[str, Any], zone: tzinfo) -> dict[str, str]:
+    """The ``start`` and ``end`` a person asked for, each as one instant every
+    calendar reads alike: UTC, written with its ``Z``.
+
+    A time that names no offset is on the operator's clock (*zone*): "15:00"
+    was sent as UTC, so a meeting at three in Kuwait stood at six. Microsoft
+    documents no offset inside the time, so one is converted, not passed on.
+    Dates alone are whole days and stay dates, or an event listed as one could
+    not be changed. ``ValueError`` says what cannot be.
+    """
+    asked: dict[str, datetime] = {}
+    for name, text in times.items():
+        try:
+            moment = datetime.fromisoformat(str(text).strip())
+        except ValueError:
+            raise ValueError(f"{name} {text!r} is not an ISO 8601 time, for example 2027-01-05T15:00") from None
+        asked[name] = (moment if moment.tzinfo else moment.replace(tzinfo=zone)).astimezone(timezone.utc)
+    whole_day = all(len(str(text).strip()) == 10 for text in times.values())
+    if len(asked) == 2 and (asked["end"] < asked["start"] or (whole_day and asked["end"] == asked["start"])):
+        raise ValueError("the end must be after the start (for a whole day, the end is the next day)")
+    if whole_day:
+        return {name: moment.astimezone(zone).date().isoformat() for name, moment in asked.items()}
+    return {name: f"{moment:%Y-%m-%dT%H:%M:%S}Z" for name, moment in asked.items()}
 
 
 def workday(day: str, zone: tzinfo) -> tuple[datetime, datetime]:

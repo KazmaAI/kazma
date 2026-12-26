@@ -12,20 +12,25 @@ Downloads via GitHub zipball (httpx) — no shell, no npx.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
 import shutil
 import tempfile
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+from uuid import uuid4
 
+from kazma_core import atomic_files
 from kazma_core.agent_skills.discovery import user_agent_skills_dir, user_skill_folders
 from kazma_core.agent_skills.parser import is_safe_skill_name, parse_skill_md
 from kazma_core.http_tls import shared_ssl_context
+from kazma_core.playwright_loop import finish_owned
 
 __all__ = [
     "InstallResult",
@@ -36,6 +41,8 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+_MAX_ZIP_BYTES = 100 * 1024 * 1024  # compressed download cap
 
 _GITHUB_HTTPS = re.compile(
     r"^https?://(?:www\.)?github\.com/"
@@ -96,6 +103,7 @@ class InstallResult:
                 f"  • **{item['name']}** — {item.get('description', '')[:120]}"
             )
             lines.append(f"    → `{item.get('path', '')}`")
+        lines += [f"⚠️ Not installed: {error}" for error in self.errors]
         lines.append(
             "\nActivate with `activate_skill(name)` or just ask me to use the skill."
         )
@@ -182,6 +190,8 @@ def _find_skill_dirs(root: Path) -> list[Path]:
             parts = set(path.parts)
             if parts & {".git", "node_modules", "__pycache__", ".venv"}:
                 continue
+            if any(part.startswith((".installing-", ".removed-")) for part in path.relative_to(root).parts):
+                continue  # what a killed install or uninstall left there: an older copy
             found.append(path.parent)
     return found
 
@@ -202,8 +212,33 @@ def _assert_skill_dest(dest_dir: Path, name: str) -> Path:
     return target
 
 
+def _outcome(installed: list[dict[str, str]], errors: list[str]) -> str:
+    """How many skills came in, and which were left out and why."""
+    return "; ".join([f"Installed {len(installed)} skill(s)", *(f"not installed: {error}" for error in errors)])
+
+
+def _put_in_place(fresh: Path, target: Path, old: Path) -> None:
+    """*fresh*, a whole skill, becomes *target*. What was there waits in *old* and is
+    deleted only when *fresh* is in: else it is put back, or stays where the error says.
+    Each move waits out a virus scanner or an editor for about a second."""
+    placed = False
+    try:
+        if target.exists():
+            atomic_files.replace_shared(target, old)
+        atomic_files.replace_shared(fresh, target)
+        placed = True
+    finally:
+        if not placed and old.exists():
+            try:
+                atomic_files.replace_shared(old, target)
+            except OSError as exc:
+                raise OSError(f"the skill you had could not be put back and is kept in {old}: {exc}") from exc
+    shutil.rmtree(old, ignore_errors=True)
+
+
 def _copy_skill(src_dir: Path, dest_dir: Path, *, source: str) -> dict[str, str]:
-    """Copy a skill directory into dest_dir/<name>/ and write install meta."""
+    """Install a skill directory as dest_dir/<name>/, signed. Whole or not at
+    all: it is built beside the installed one, which a failure leaves as it was."""
     text = (src_dir / "SKILL.md").read_text(encoding="utf-8")
     parsed = parse_skill_md(text, path=src_dir / "SKILL.md", directory_name=src_dir.name)
     if parsed is None:
@@ -211,15 +246,8 @@ def _copy_skill(src_dir: Path, dest_dir: Path, *, source: str) -> dict[str, str]
 
     name = parsed.name or src_dir.name
     target = _assert_skill_dest(dest_dir, name)
-    if target.exists():
-        shutil.rmtree(target)
-    shutil.copytree(
-        src_dir,
-        target,
-        ignore=shutil.ignore_patterns(
-            ".git", "__pycache__", "*.pyc", "node_modules", ".DS_Store"
-        ),
-    )
+    if dest_dir.resolve().is_relative_to(src_dir.resolve()):
+        raise ValueError(f"{src_dir} holds the skills folder itself, so it cannot be copied into it")
     meta = {
         "source": source,
         "name": name,
@@ -235,10 +263,25 @@ def _copy_skill(src_dir: Path, dest_dir: Path, *, source: str) -> dict[str, str]
         meta.update(compute_skill_signature(text))
     except Exception:
         logger.debug("[agent_skills] integrity signing skipped", exc_info=True)
-    (target / ".kazma-install.json").write_text(
-        json.dumps(meta, indent=2),
-        encoding="utf-8",
-    )
+    # Not a folder of tempfile: on Windows only its maker may open that, and a skill
+    # built there stays so. The dot keeps it out of every list of skills.
+    beside = dest_dir / f".installing-{uuid4().hex[:8]}"
+    beside.mkdir()
+    fresh = beside / ".new"  # a name no skill can have: the old one waits beside it under its own
+    try:
+        shutil.copytree(
+            src_dir,
+            fresh,
+            ignore=shutil.ignore_patterns(
+                ".git", "__pycache__", "*.pyc", "node_modules", ".DS_Store"
+            ),
+        )
+        (fresh / ".kazma-install.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        _put_in_place(fresh, target, beside / name)
+    finally:
+        shutil.rmtree(fresh, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            beside.rmdir()  # never with what is in it: that may be the only copy of the old skill
     return {
         "name": name,
         "description": parsed.description,
@@ -250,12 +293,22 @@ def _copy_skill(src_dir: Path, dest_dir: Path, *, source: str) -> dict[str, str]
     }
 
 
+async def _to_its_end(work: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """*work* in a thread, which a stop waits for: a thread goes on after a stop, and
+    the clean-up would remove the download it still reads."""
+    (outcome,) = await finish_owned(asyncio.gather(asyncio.to_thread(work, *args, **kwargs), return_exceptions=True))
+    if isinstance(outcome, BaseException):
+        raise outcome
+    return outcome
+
+
 async def _download_github_zip(
     owner: str,
     repo: str,
     ref: str = "",
+    tmp: Path | None = None,
 ) -> tuple[Path, Path]:
-    """Download a GitHub repo zipball.
+    """Download a GitHub repo zipball into *tmp*, or a new temporary folder.
 
     Returns ``(repo_root, cleanup_dir)`` — caller must delete *cleanup_dir*.
     """
@@ -277,7 +330,7 @@ async def _download_github_zip(
             )
         candidates.append(f"https://api.github.com/repos/{owner}/{repo}/zipball")
 
-    tmp = Path(tempfile.mkdtemp(prefix="kazma-skill-"))
+    tmp = tmp or Path(tempfile.mkdtemp(prefix="kazma-skill-"))
     zip_path = tmp / "repo.zip"
     last_err: Exception | None = None
 
@@ -285,7 +338,6 @@ async def _download_github_zip(
     # buffered in memory and extractall() ran with no member-count,
     # expanded-size, or compression-ratio limits — a hostile repo could DoS
     # memory/disk through a HITL-approved install.
-    _MAX_ZIP_BYTES = 100 * 1024 * 1024       # compressed download cap
     _MAX_MEMBERS = 5_000
     _MAX_EXPANDED_BYTES = 500 * 1024 * 1024  # total uncompressed cap
     _MAX_RATIO = 200                          # per-member compression ratio
@@ -336,7 +388,6 @@ async def _download_github_zip(
         with zipfile.ZipFile(zip_path, "r") as zf:
             members = zf.infolist()
             if len(members) > _MAX_MEMBERS:
-                shutil.rmtree(tmp, ignore_errors=True)
                 raise RuntimeError(
                     f"Skill bundle has too many members ({len(members)} > {_MAX_MEMBERS})"
                 )
@@ -344,11 +395,9 @@ async def _download_github_zip(
             for info in members:
                 total_expanded += max(0, info.file_size)
                 if total_expanded > _MAX_EXPANDED_BYTES:
-                    shutil.rmtree(tmp, ignore_errors=True)
                     raise RuntimeError("Skill bundle expands beyond the size cap")
                 if info.file_size > 0 and info.compress_size > 0:
                     if (info.file_size / info.compress_size) > _MAX_RATIO:
-                        shutil.rmtree(tmp, ignore_errors=True)
                         raise RuntimeError(
                             f"Skill bundle member '{info.filename}' has an extreme "
                             "compression ratio (zip bomb)"
@@ -357,13 +406,12 @@ async def _download_github_zip(
                 # writes regular members); flag them explicitly.
                 mode = getattr(info, "external_attr", 0) >> 16
                 if (mode & 0o170000) == 0o120000:
-                    shutil.rmtree(tmp, ignore_errors=True)
                     raise RuntimeError(
                         f"Skill bundle member '{info.filename}' is a symlink — refused"
                     )
             zf.extractall(extract_dir)
 
-    await asyncio.to_thread(_validate_and_extract)
+    await _to_its_end(_validate_and_extract)
 
     # GitHub zipballs have a single top-level folder owner-repo-sha/
     children = [p for p in extract_dir.iterdir() if p.is_dir()]
@@ -414,11 +462,13 @@ async def install_from_github(
             dest = user_agent_skills_dir()
     dest.mkdir(parents=True, exist_ok=True)
 
-    cleanup: Path | None = None
+    cleanup = Path(tempfile.mkdtemp(prefix="kazma-skill-"))
     try:
-        root, cleanup = await _download_github_zip(owner, repo, ref)
-        search_root = root / subpath if subpath else root
-        if not search_root.exists():
+        root, _ = await _download_github_zip(owner, repo, ref, cleanup)
+        # A subpath that climbs out of the archive ("tree/main/../..") would
+        # search, and install from, the machine's own folders.
+        search_root = (root / subpath).resolve()
+        if not search_root.is_relative_to(root.resolve()) or not search_root.exists():
             return InstallResult(
                 success=False,
                 message="Subpath not found in repo",
@@ -450,7 +500,7 @@ async def install_from_github(
         errors: list[str] = []
         for skill_dir in skill_dirs:
             try:
-                info = await asyncio.to_thread(_copy_skill, skill_dir, dest, source=label)  # a copy and a signature (audit 2026-10-26 AUD-111)
+                info = await _to_its_end(_copy_skill, skill_dir, dest, source=label)  # a copy and a signature (audit 2026-10-26 AUD-111)
                 installed.append(info)
             except Exception as exc:
                 errors.append(f"{skill_dir.name}: {exc}")
@@ -465,7 +515,7 @@ async def install_from_github(
 
         return InstallResult(
             success=True,
-            message=f"Installed {len(installed)} skill(s)",
+            message=_outcome(installed, errors),
             installed=installed,
             source=label,
             errors=errors,
@@ -478,8 +528,7 @@ async def install_from_github(
             errors=[str(exc)],
         )
     finally:
-        if cleanup is not None:
-            await asyncio.to_thread(shutil.rmtree, cleanup, ignore_errors=True)
+        await asyncio.to_thread(shutil.rmtree, cleanup, ignore_errors=True)
 
 
 def install_from_source(
@@ -531,7 +580,7 @@ def install_from_source(
 
     return InstallResult(
         success=bool(installed),
-        message=f"Installed {len(installed)} skill(s)" if installed else "Install failed",
+        message=_outcome(installed, errors) if installed else "Install failed",
         installed=installed,
         source=str(path),
         errors=errors,
@@ -643,7 +692,12 @@ def uninstall_skill(name: str, *, target_dir: Path | None = None) -> InstallResu
         if not path.resolve().is_relative_to(parent):
             continue
         if path.is_dir() and (path / "SKILL.md").is_file():
-            shutil.rmtree(path)
+            # Moved out whole first: a file open in another program stopped the delete half way.
+            gone = path.with_name(f".removed-{uuid4().hex[:8]}")
+            atomic_files.replace_shared(path, gone)
+            shutil.rmtree(gone, ignore_errors=True)
+            if gone.exists():
+                logger.warning("[agent_skills] %s is uninstalled; files of it are left in %s", name, gone)
             removed_from.append(str(path))
     if not removed_from:
         return InstallResult(
