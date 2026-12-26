@@ -24,7 +24,6 @@ import uuid
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from tests._tool_answer import answer as tool_answer
 from kazma_core.documents.config import DocumentConfig
 from kazma_core.documents.ingestion import SYSTEM_ACTOR, DocumentIngestionService
 from kazma_core.documents.repository import DocumentAccessError
@@ -179,7 +178,7 @@ async def test_the_agent_cancel_tool_checks_the_agents_access(service, monkeypat
     monkeypatch.setattr(tools, "_ensure_service", ensure)
     monkeypatch.setattr(tools, "_document_scope", lambda _service: ("t", "w", "agent"))
     someone_elses = _upload(service, "alice")
-    refused = await tool_answer(tools.document_cancel(str(someone_elses.job_id)))
+    refused = await tools.document_cancel(str(someone_elses.job_id))
     assert refused.startswith("Error") and "state" not in refused.lower()
     assert not service.job_status(
         tenant_id="t", job_id=someone_elses.job_id, actor_id="alice")["cancel_requested"]
