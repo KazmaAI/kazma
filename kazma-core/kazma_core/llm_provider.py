@@ -160,10 +160,24 @@ def _google_thinking(reasoning: str) -> dict[str, Any]:
 
 
 def _is_openai_api(base_url: str) -> bool:
-    """True for OpenAI's own API (not an OpenAI-compatible one)."""
-    from urllib.parse import urlparse
+    """OpenAI's global and regional HTTPS origins from the endpoint catalog."""
+    from urllib.parse import urlsplit
 
-    return (urlparse(str(base_url or "")).hostname or "").lower() == "api.openai.com"
+    from kazma_core.provider_endpoints import ENDPOINTS
+
+    address = urlsplit(str(base_url or ""))
+    host = address.netloc.lower().removesuffix(":443")
+    return address.scheme == "https" and any(host == urlsplit(url).hostname for _, url in ENDPOINTS["openai"])
+
+
+def provider_key_env(name: str, base_url: str) -> str:
+    """The row's key variable, with OPENAI_API_KEY scoped to OpenAI's API."""
+    from kazma_core.providers import env_key_for
+
+    variable = env_key_for(name)
+    if variable == "OPENAI_API_KEY" and not _is_openai_api(base_url):
+        return ""
+    return variable
 
 
 def _header_dict(value: Any) -> dict[str, str]:
@@ -941,28 +955,16 @@ class LLMProvider:
         self.reconfigure(base_url=url, api_key=key, _egress_only=True)
 
     def _resolve_api_key(self) -> None:
-        """Resolve API key from config or environment.
-
-        The ``OPENAI_API_KEY`` / ``KAZMA_API_KEY`` env fallback applies ONLY
-        to the generic OpenAI-compatible client. Native subclasses
-        (Anthropic/Azure/Bedrock/Gemini) resolve their own vendor env keys in
-        their constructors — inheriting an OpenAI key here would silently
-        send it to the wrong vendor's endpoint as ``x-api-key`` / ``api-key``
-        (opaque 401s; audit finding H-10).
-        """
+        """The registry supplies row credentials. Direct clients know only their address."""
+        from kazma_core.providers import GOOGLE_API_KEY_HEADER
         from kazma_core.runtime.live_llm import coerce_api_key, url_is_local
 
-        from kazma_core.providers import GOOGLE_API_KEY_HEADER
-
         key = coerce_api_key(self.config.api_key)
-        is_generic = type(self) is LLMProvider
-        # The Agent Platform key is not an OpenAI key. OPENAI_API_KEY and
-        # KAZMA_API_KEY stay on the Bearer client (audit H-10).
-        goog = str(getattr(self.config, "auth_header", "") or "") == GOOGLE_API_KEY_HEADER
-        if not key and is_generic and not goog:
-            key = coerce_api_key(os.getenv("OPENAI_API_KEY", ""))
-        if not key and is_generic and not goog:
-            key = coerce_api_key(os.getenv("KAZMA_API_KEY", ""))
+        if not key and type(self) is LLMProvider and self.config.auth_header != GOOGLE_API_KEY_HEADER:
+            if _is_openai_api(self.config.base_url):
+                key = coerce_api_key(os.getenv("OPENAI_API_KEY", ""))
+            if not key:
+                key = coerce_api_key(os.getenv("KAZMA_API_KEY", ""))
         # Local servers need a non-empty header; cloud empty stays empty so
         # chat() can refuse instead of sending ``Bearer not-needed``.
         if not key and url_is_local(self.config.base_url or ""):
@@ -1160,8 +1162,16 @@ class LLMProvider:
         key = coerce_api_key(self.config.api_key)
         url = self.config.base_url or ""
         if url_is_cloud(url) and not key_is_usable(key):
+            from kazma_core.errors import refused_sentence
+            from kazma_core.providers import GOOGLE_API_KEY_HEADER
+
+            name = getattr(self, "provider_name", "") or "openai"
+            variable = provider_key_env(name, url) or "KAZMA_API_KEY"
+            if self.config.auth_header == GOOGLE_API_KEY_HEADER:
+                variable = "VERTEX_API_KEY"
+            message = refused_sentence("settings.provider_check.api_key_required")
             raise LLMError(
-                f"LLM call failed (HTTP 401): no usable API key for {url}",
+                f"HTTP 401 ({self._host_of(url)}) {message} ({variable})",
                 transient=False,
                 kind="auth",
             )
