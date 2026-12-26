@@ -92,6 +92,13 @@ request upper bounds, not money spent. Live capacity refers to this CLI process;
 persisted job/accounting evidence belongs to the installation. The command exits
 with 1 on unavailable status or failed readiness and 0 when ready.
 
+`kazma acquisition status [--job ID] [--json] [--language en|ar]` reads cached
+local evidence. `kazma acquisition credits` explicitly refreshes Firecrawl
+account credits through the permitted remote route, then displays cached status.
+Settings and TUI expose the same explicit action. Unsupported charges remain unknown.
+`kazma acquisition purge-finished` deletes the records of finished crawls, with
+no question; `--include-interrupted` also deletes stopped crawls you could resume.
+
 ### 2.3 `kazma serve [port]`
 
 Launches the Web UI (`kazma_ui.app:create_app` under uvicorn). The port is the argument, else Kazma's own: `KAZMA_PORT` from the shell or the install's `.env`, else `9090` (`kazma_core/server_port.py`; `kazma setup port` shows and changes it). It binds `KAZMA_HOST`, `127.0.0.1` when unset (`kazma_cli/main.py`, `_run_serve`). When `KAZMA_SECRET` is not set, Kazma makes one.
@@ -837,10 +844,3 @@ with `hitl approve <id>` (the line the card shows) or `hitl deny`, without the `
 ## Documentation Audit Notes
 
 - **`kazma hub` is the only Click subtree.** The others parse their arguments by hand or with `argparse` — flag ordering and `--help` behavior may be less uniform than a pure-Click CLI.
-
-`kazma acquisition status [--job ID] [--json] [--language en|ar]` reads cached
-local evidence. `kazma acquisition credits` explicitly refreshes Firecrawl
-account credits through the permitted remote route, then displays cached status.
-Settings and TUI expose the same explicit action. Unsupported charges remain unknown.
-`kazma acquisition purge-finished` deletes the records of finished crawls, with
-no question; `--include-interrupted` also deletes stopped crawls you could resume.
