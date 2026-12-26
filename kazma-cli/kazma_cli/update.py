@@ -13,7 +13,7 @@ git install, then checks for updates accordingly:
   reinstall extras in a fresh process, and postflight-verify HEAD + CLI.
 
 Flags:
-    --check / -c   Only check for updates, don't install (dry run)
+    --check / -c / --dry-run   Only check for updates, don't install (dry run)
     --force / -f   Force update even if already latest
     --yes   / -y   Skip confirmation prompt
     --reinstall / -r   Packages only
@@ -121,7 +121,7 @@ _KNOWN_EXTRAS: tuple[str, ...] = (
 
 # Flags that are boolean toggles (no value follows them).
 _UPDATE_BOOL_FLAGS = {
-    "--check", "-c",
+    "--check", "-c", "--dry-run",
     "--force", "-f",
     "--yes", "-y",
     "--help", "-h",
@@ -234,13 +234,15 @@ def _target_commit_signed(cwd: str, ref: str) -> bool:
 def parse_update_flags(args: list[str]) -> tuple[set[str], list[str]]:
     """Split *args* into (bool_flags, positionals).
 
-    All update flags are boolean toggles, so any token starting with ``-``
-    or matching a known flag is collected into the flags set.
+    All update flags are boolean toggles. Reject unknown options before dispatch.
     """
     flags: set[str] = set()
     positionals: list[str] = []
     for token in args:
         if token.startswith("-"):
+            if token not in _UPDATE_BOOL_FLAGS:
+                console.print(f"Unknown option {token!r}, see kazma update --help.", markup=False)
+                sys.exit(2)
             flags.add(token)
         else:
             positionals.append(token)
@@ -2645,7 +2647,7 @@ def print_help() -> None:
     console.print("Usage: kazma update [options]")
     console.print()
     console.print("Options:")
-    console.print("  --check, -c       Only check for updates, don't install (dry run)")
+    console.print("  --check, -c, --dry-run  Only check for updates, don't install (dry run)")
     console.print("  --force, -f       Sync git, or reinstall the release wheel, even if already latest")
     console.print("  --reinstall, -r   Only reinstall packages/extras: a checkout without git pull,")
     console.print("                    a wheel install from its own GitHub release")
@@ -3161,7 +3163,7 @@ def run(args: list[str]) -> None:
         print_help()
         return
 
-    check_only = "--check" in flags or "-c" in flags
+    check_only = bool(flags & {"--check", "-c", "--dry-run"})
     force = "--force" in flags or "-f" in flags
     skip_confirm = "--yes" in flags or "-y" in flags
     reinstall_only = "--reinstall" in flags or "-r" in flags
@@ -3178,6 +3180,9 @@ def run(args: list[str]) -> None:
 
     # Package-only path (no git) — recover from bare uv sync / missing rag
     if reinstall_only:
+        if check_only:
+            console.print("Would reinstall the current version's packages. No changes made.")
+            return
         command = _update_command("--reinstall", "-y")
         note = _refuse_or_note(command)
         git_root = _install_root()  # a checkout's or a release install's folder

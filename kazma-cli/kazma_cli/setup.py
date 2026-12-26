@@ -558,7 +558,6 @@ def _setup_system(options, *, run=subprocess.run, which=None, ask=input, platfor
         for text in windows_trust.notes(windows_trust.check()):
             _say(f"  note {text}")
     if options.check:
-        record_system(states)
         if problems:
             _say("Install what is missing with: kazma setup system")
         return 1 if problems else 0
@@ -570,7 +569,8 @@ def _setup_system(options, *, run=subprocess.run, which=None, ask=input, platfor
             _say("Kazma knows no package manager here (winget, Homebrew, apt, dnf): install the missing ones by hand.")
         else:
             _say("Nothing setup can install fixes what is left: each line above says what is wrong.")
-        record_system(states)
+        if not options.dry_run:
+            record_system(states)
         return 0 if not problems else 2
     _say("The plan:")
     for i, step in enumerate(steps, 1):
@@ -682,7 +682,11 @@ def _setup_engine(options, *, run=subprocess.run, ask=input, platform=None, open
     _say_engine(found)
     if options.remove:
         if options.check or options.dry_run:
-            if "distro" in found.missing:
+            absent, refusal = ces.removal_check(run, force=options.force)
+            if refusal:
+                _say(f"Would refuse removal: {refusal}")
+                return 0
+            if absent or "distro" in found.missing:
                 _say("The kazma-engine WSL distro is absent. A real run would remove only leftovers.")
             else:
                 _say("Would remove Kazma's engine, including the WSL distro and all its containers, images and volumes.")

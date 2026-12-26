@@ -182,7 +182,8 @@ def _docker_choice(options, platform) -> str:
 class _InstallLog:
     """Every line said, and every program's output, in one file."""
 
-    def __init__(self, path: Path | None) -> None:
+    def __init__(self, path: Path | None, *, preview: bool) -> None:
+        path = None if preview else path or _default_log_path()
         self.path = path
         if path is not None:
             try:
@@ -1250,12 +1251,12 @@ def install(options, machine: Machine | None = None) -> int:
     from kazma_core import postgres_service as pgs
     from kazma_core.english_count import count_noun
     from kazma_core.install_components import full_ids
-    from kazma_core.system_deps import record_system
 
     machine = machine or Machine()
     if machine.root is None:
         machine.root = _project_root()
-    log = _InstallLog(machine.log_path or _default_log_path())
+    detailed = options.check or options.dry_run
+    log = _InstallLog(machine.log_path, preview=detailed)
 
     def say(text: str = "", tone: str = "") -> None:
         print(_paint(text, tone), flush=True)
@@ -1288,7 +1289,6 @@ def install(options, machine: Machine | None = None) -> int:
     # --check and --dry-run are for reading: every part's state, what each
     # part left out lacks, every step's command. An install shows a summary
     # and keeps all of that in its log.
-    detailed = options.check or options.dry_run
     show = say if detailed else log.write
     say(f"Checking {count_noun(len(full_ids()), 'part')} ({len(parts)} in {mode.capitalize()})...")
     found, here_anyway, left_out, states = _check_every_part(mode, parts, machine, platform,
@@ -1316,7 +1316,6 @@ def install(options, machine: Machine | None = None) -> int:
         for problem in pre.problems:
             say(f"  !! {problem}", "warn")
     if options.check:
-        record_system(states, machine.record_path)
         if any(found[p.id].ok is False for p in parts):
             say("Install what is missing with: kazma setup install")
             return 1
