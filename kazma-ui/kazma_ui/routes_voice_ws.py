@@ -365,7 +365,6 @@ def _voice_settings() -> dict[str, str]:
     out: dict[str, str] = {
         "stt_provider": "",
         "stt_language": "",
-        "stt_api_key": "",
         "tts_provider": "",
         "tts_voice": "",
     }
@@ -436,7 +435,6 @@ async def _process_utterance(
         wav,
         provider=stt_provider,
         language=language,
-        api_key=cfg.get("stt_api_key") or None,
         audio_format="wav",
     )
     text = sanitize_transcript(raw)

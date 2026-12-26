@@ -1658,6 +1658,8 @@ class SettingsRouterBuilder:
         @router.get("/api/settings/voice")
         def api_get_voice_settings() -> dict[str, Any]:
             """Get voice subsystem settings."""
+            from kazma_core.voice.stt_keys import saved_key
+
             def _get_val(key: str, default: str) -> str:
                 v = config_store.get(key)
                 if v is None or str(v).strip() == "" or str(v).strip().lower() == "none":
@@ -1682,10 +1684,11 @@ class SettingsRouterBuilder:
                     return v
                 return str(v).strip().lower() in ("1", "true", "yes", "on")
 
+            stt_provider = _get_val("voice.stt_provider", "openai")
             return {
                 "enabled": _get_bool("voice.enabled", False),
                 "tts_reply": _get_bool("voice.tts_reply", True),
-                "stt_provider": _get_val("voice.stt_provider", "openai"),
+                "stt_provider": stt_provider,
                 "stt_model": _get_val("voice.stt_model", "default"),
                 "stt_base_url": _get_val("voice.stt_base_url", ""),
                 "tts_provider": _get_val("voice.tts_provider", "edgetts"),
@@ -1694,7 +1697,8 @@ class SettingsRouterBuilder:
                 "tts_voice_ar": _get_val("voice.tts_voice_ar", ""),
                 # Secrets go out MASKED, never in clear. The page shows
                 # whether one is set; the value stays in the vault.
-                "stt_api_key": _mask("voice.stt_api_key"),
+                # Each service has its own: the box shows the chosen one's.
+                "stt_api_key": "********" if saved_key(stt_provider, config_store) else "",
                 "livekit_url": _get_val("voice.livekit.url", ""),
                 "livekit_api_key": _mask("voice.livekit.api_key"),
                 "livekit_api_secret": _mask("voice.livekit.api_secret"),
@@ -1705,11 +1709,11 @@ class SettingsRouterBuilder:
         @router.put("/api/settings/voice")
         def api_save_voice_settings(req: VoiceSettingsUpdate) -> dict[str, str]:
             """Save voice subsystem settings."""
+            from kazma_core.voice.stt_keys import save_choice, saved_key
+
             config_store.set("voice.enabled", req.enabled, category="voice")
             config_store.set("voice.tts_reply", req.tts_reply, category="voice")
-            config_store.set("voice.stt_provider", req.stt_provider, category="voice")
             config_store.set("voice.stt_model", req.stt_model, category="voice")
-            config_store.set("voice.stt_base_url", req.stt_base_url or "", category="voice")
             config_store.set("voice.tts_provider", req.tts_provider, category="voice")
             config_store.set("voice.tts_voice", req.tts_voice, category="voice")
             config_store.set("voice.tts_voice_en", req.tts_voice_en, category="voice")
@@ -1719,8 +1723,10 @@ class SettingsRouterBuilder:
             # shape as the Test button that once blanked every provider key.
             from kazma_core.config_store import is_masked_secret_placeholder
 
+            typed = (req.stt_api_key or "").strip()
+            save_choice(config_store, req.stt_provider, req.stt_base_url or "",
+                        "" if is_masked_secret_placeholder(typed) else typed)
             for field, key in (
-                ("stt_api_key", "voice.stt_api_key"),
                 ("livekit_api_key", "voice.livekit.api_key"),
                 ("livekit_api_secret", "voice.livekit.api_secret"),
             ):
@@ -1730,7 +1736,7 @@ class SettingsRouterBuilder:
             config_store.set("voice.livekit.url", req.livekit_url or "", category="voice")
             config_store.set("voice.stt_language", req.stt_language, category="voice")
             config_store.set("voice.tts_output_format", req.tts_output_format, category="voice")
-            return {"status": "ok"}
+            return {"status": "ok", "stt_api_key": "********" if saved_key(req.stt_provider, config_store) else ""}
 
         @router.get("/api/settings/documents")
         def api_get_document_settings() -> dict[str, Any]:
