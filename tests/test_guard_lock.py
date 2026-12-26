@@ -1,0 +1,83 @@
+"""The system's own lock: small processes take it on a file of the test, and do nothing else of a guard's."""
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from tests.test_service_supervision import guard
+
+_HOLDER = """
+import sys, time, kazma_guard as guard
+from pathlib import Path
+name, *child = sys.argv[1:]
+if (lock := guard._take_guard_lock()) is None:
+    print("waits", name, flush=True)
+while lock is None and (lock := guard._take_guard_lock()) is None:
+    print(name, file=open("tries", "a")); time.sleep(0.01)
+if child:
+    guard.spawn([sys.executable, "-c", *child], Path.cwd(), lambda *a, **k: None)
+print("holds", name, flush=True)
+time.sleep(600)
+"""
+_KAZMA = "import os, time\nwhile True: print(os.getpid(), file=open('kazma', 'a')); time.sleep(0.05)"
+
+
+def _lines(path: Path, least: int) -> list[str]:
+    """The lines of *path* once it has so many; the test fails when they never come."""
+    for _ in range(3000):
+        if path.exists() and len(found := path.read_text().splitlines()) >= least:
+            return found
+        time.sleep(0.02)
+    pytest.fail(f"{path.name} never had {least} lines")
+
+
+def test_when_the_holder_is_killed_one_of_those_that_wait_begins(tmp_path, monkeypatch):
+    """The Kazma that the killed one leaves behind does not keep the lock."""
+    for name in ("KAZMA_USER_HOME", "HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.setenv("PYTHONPATH", str(Path(guard.__file__).parent))
+    said, kazma, tries, running = tmp_path / "said", tmp_path / "kazma", tmp_path / "tries", {}
+    out = said.open("a")
+
+    def start(name: str, *child: str) -> None:
+        running[name] = subprocess.Popen([sys.executable, "-c", _HOLDER, name, *child], cwd=tmp_path, stdout=out)
+
+    try:
+        start("first", _KAZMA)
+        held = _lines(said, 1)
+        for name in "abc":
+            start(name)
+        _lines(said, 4)
+        for begun in range(2, 5):
+            assert guard._take_guard_lock() is None, "two hold the lock"
+            running[held[-1].split()[1]].kill()
+            _lines(said, 3 + begun)
+            _lines(tries, len(_lines(tries, 1)) + 30 * (4 - begun))  # those that still wait have tried again
+            held = [line for line in _lines(said, 1) if line.startswith("holds")]
+            assert len(held) == begun, f"two guards began at once: {held}"
+        _lines(kazma, len(_lines(kazma, 1)) + 2)
+    finally:
+        for proc in running.values():
+            proc.kill()
+            proc.wait()
+        out.close()
+        os.kill(int(_lines(kazma, 1)[0]), signal.SIGTERM)
+
+
+def test_a_backup_can_copy_the_file_while_a_guard_runs(tmp_path):
+    """Windows keeps every other program from a locked byte: a backup of the folder would fail at each run."""
+    path = guard._state_path().with_suffix(".lock")
+    with guard._take_guard_lock():
+        shutil.copy(path, tmp_path / "copy")
+        assert guard._take_guard_lock() is None
+    path.unlink()
+    path.mkdir()
+    with pytest.raises(OSError):  # not "another guard has it": the guard starts, and says so
+        guard._take_guard_lock()

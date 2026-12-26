@@ -16,7 +16,7 @@ import json
 import logging
 import os
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -144,6 +144,8 @@ class WorkerEntry:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> WorkerEntry:
+        # A null of an older file is a value not set: it stopped the whole list.
+        data = {key: value for key, value in data.items() if value is not None}
         return cls(
             name=str(data.get("name", "")),
             expertise=list(data.get("expertise", ["general"])),
@@ -253,6 +255,12 @@ class WorkerRegistry:
         with self._lock:
             self._save_unlocked()
 
+    def _commit(self, entries: dict[str, WorkerEntry]) -> None:
+        """Save *entries*, then use them (caller must hold lock): a change that
+        could not be written is not made in memory either."""
+        _write_atomic(self._path, [e.to_dict() for e in entries.values()])
+        self._entries = entries
+
     # ── CRUD ────────────────────────────────────────────────────────────
 
     def register(self, entry: WorkerEntry) -> WorkerEntry:
@@ -260,8 +268,7 @@ class WorkerRegistry:
         if not entry.name.strip():
             raise ValueError("Worker name is required")
         with self._lock:
-            self._entries[entry.name] = entry
-            self._save_unlocked()
+            self._commit({**self._entries, entry.name: entry})
         logger.info("[WorkerRegistry] Registered worker: %s (expertise=%s)", entry.name, entry.expertise)
         return entry
 
@@ -276,13 +283,10 @@ class WorkerRegistry:
             if entry is None:
                 logger.warning("[WorkerRegistry] Update failed — no worker named '%s'", name)
                 return None
-            for field_name in (
-                "expertise", "roles", "model", "provider",
-                "worker_type", "system_prompt", "enabled", "metadata",
-            ):
-                if field_name in kwargs:
-                    setattr(entry, field_name, kwargs[field_name])
-            self._save_unlocked()
+            accepted = {"expertise", "roles", "model", "provider",
+                        "worker_type", "system_prompt", "enabled", "metadata"}
+            entry = replace(entry, **{k: v for k, v in kwargs.items() if k in accepted})
+            self._commit({**self._entries, name: entry})
         logger.info("[WorkerRegistry] Updated worker: %s", name)
         return entry
 
@@ -291,8 +295,7 @@ class WorkerRegistry:
         with self._lock:
             if name not in self._entries:
                 return False
-            del self._entries[name]
-            self._save_unlocked()
+            self._commit({n: e for n, e in self._entries.items() if n != name})
         logger.info("[WorkerRegistry] Deleted worker: %s", name)
         return True
 

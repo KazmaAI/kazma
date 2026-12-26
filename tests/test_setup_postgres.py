@@ -25,7 +25,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -431,6 +433,31 @@ def test_a_restore_goes_into_a_new_folder_and_replays_to_a_time(tmp_path):
     assert any("55432" in s for s in steps)
     with pytest.raises(ValueError, match="not empty"):
         wal_archive.restore_to("2026-11-20 14:05", target, tmp_path / "wal", base=root / "300")
+
+
+@pytest.mark.parametrize("made_before", [False, True], ids=["a new folder", "an empty folder that is there"])
+def test_postgres_starts_on_a_restored_folder(tmp_path, monkeypatch, made_before):
+    """On Linux and macOS Postgres refuses a data folder that others can read
+    ("data directory has invalid permissions"). The restore made one with the
+    usual rights, so what it brought back never started (2026-12-25)."""
+    _base(tmp_path / "base", 300, "000000010000000000000030")
+    target = tmp_path / "restored"
+    if made_before:
+        target.mkdir()
+    given: list[tuple[Path, int, bool]] = []
+    real = Path.chmod
+
+    def chmod(path, mode, **kw):
+        given.append((path, mode, any(path.iterdir()) if path.is_dir() else False))
+        real(path, mode, **kw)
+
+    monkeypatch.setattr(Path, "chmod", chmod)
+    wal_archive.restore_to("2026-11-20 14:05", target, tmp_path / "wal", base=tmp_path / "base" / "300",
+                           os_name="debian")
+    # Windows keeps no such rights: there the test reads what was asked for.
+    assert (target, 0o700, False) in given, "the folder is not closed before the backup is laid into it"
+    if os.name != "nt":
+        assert stat.S_IMODE(target.stat().st_mode) == 0o700
 
 
 def _postgres_reads(conf: str, name: str) -> str:

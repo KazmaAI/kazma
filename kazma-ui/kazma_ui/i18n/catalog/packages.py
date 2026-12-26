@@ -80,6 +80,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "تُحفظ التعديلات المحلية على الملفات المتتبَّعة وغير المتتبَّعة تلقائيًا ثم تُستعاد بالمعرّف.",
         "en": "Local edits (tracked and untracked) are saved automatically and restored by ID.",
     },
+    "packages.install_timed_out": {
+        "ar": "لم يكتمل التثبيت في الوقت المحدد فأُوقف. حاول مرة أخرى",
+        "en": "The install did not finish in time and was stopped. Try again",
+    },
     "packages.browser": {"en": "Browser libraries", "ar": "مكتبات المتصفح"},
     "packages.browser_hint": {
         "en": "Shipped with Kazma and served from this server, each pinned to the file its record names.",
@@ -535,6 +539,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "تعذّر تبديل المهارة",
         "en": "Failed to toggle skill",
     },
+    "skills.ui.toggle_failed_error": {
+        "ar": "تعذّر تبديل المهارة: {error}",
+        "en": "Failed to toggle skill: {error}",
+    },
     "skills.ui.uninstall_title": {
         "ar": "إلغاء تثبيت المهارة",
         "en": "Uninstall skill",
@@ -550,6 +558,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "skills.ui.nothing_uninstalled": {
         "ar": "لم يُلغَ تثبيت أي شيء: {reason}",
         "en": "Nothing was uninstalled: {reason}",
+    },
+    "skills.ui.reason_not_found": {
+        "ar": "هذه المهارة ليست من المهارات المثبّتة عبر كاظمه. أوقفها بدلًا من ذلك.",
+        "en": "this skill is not one Kazma installed. Switch it off instead.",
     },
     "skills.ui.no_answer": {
         "ar": "لا رد",

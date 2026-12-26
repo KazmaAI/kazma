@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import unicodedata
 from typing import Any
 
@@ -46,6 +47,7 @@ __all__ = [
     "SECRET_WHEN_NAMED",
     "arguments_digest",
     "deny_only_when_cut",
+    "fence_safe",
     "redact_arguments",
     "redact_text",
     "redacted_arguments_json",
@@ -78,6 +80,13 @@ def visible_marks(text: str) -> tuple[str, int]:
         else:
             out.append(ch)
     return "".join(out), marked
+
+
+def fence_safe(text: str) -> str:
+    """*text* that cannot end a chat card's code block (a zero-width space breaks
+    every run of three backticks). Past a closed block text is live markup: a
+    Discord ``||spoiler||`` hides what the person is asked to approve."""
+    return re.sub("``(?=`)", "``\u200b", text)
 
 
 #: Tools whose arguments are the list of what they will do: each line is

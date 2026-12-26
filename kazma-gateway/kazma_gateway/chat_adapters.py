@@ -284,7 +284,7 @@ def _build_chat_adapter(
             token=settings.token,
             voice_enabled=voice_cfg.get("enabled", False),
             voice_provider=voice_cfg.get("stt_provider", "openai"),
-            stt_api_key=None,  # the STT provider reads its key from the environment
+            stt_api_key=None,  # read live from voice.stt_api_key, else the provider's own
             tts_provider=voice_cfg.get("tts_provider", "edgetts"),
             tts_voice=voice_cfg.get("tts_voice", "default"),
             tts_output_format=voice_cfg.get("tts_output_format", "mp3"),

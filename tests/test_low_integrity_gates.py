@@ -132,7 +132,6 @@ NOT_A_WORKSPACE: dict[str, str] = {
     _C + "security/low_integrity.py": "the probe, in its own fresh temporary folder",
     _C + "security/service_exposure.py": "Docker, Kazma's containers",
     _C + "system/installer.py": "Kazma's own install",
-    _C + "system/runtime_manager.py": "Kazma's own runtime",
     _C + "telemetry.py": "nvidia-smi",
     _C + "tools/repository_metrics.py": "git of Kazma's own repository",
     _C + "version.py": "git of Kazma's own repository",
