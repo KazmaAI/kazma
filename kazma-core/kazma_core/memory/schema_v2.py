@@ -36,6 +36,10 @@ Resolution of blocking items (2026-07-31):
 from __future__ import annotations
 
 import logging
+import sqlite3
+import time
+from collections.abc import Callable
+from functools import wraps
 from typing import Any
 
 from kazma_core.db.sqlite_columns import add_missing_columns
@@ -717,6 +721,22 @@ def _keepouts_keyed_by_turn_uid(conn: Any) -> None:
             conn.execute("ROLLBACK")
 
 
+def _retry_schema_change(ensure: Callable[[Any], None]) -> Callable[[Any], None]:
+    """Restart only idempotent schema setup after SQLite exhausts its own retries."""
+    @wraps(ensure)
+    def run(conn: Any) -> None:
+        for attempt in range(4):
+            try:
+                return ensure(conn)
+            except sqlite3.OperationalError as exc:
+                if str(exc) != "database schema has changed" or attempt == 3:
+                    raise
+                time.sleep(0.01)
+
+    return run
+
+
+@_retry_schema_change
 def ensure_primary_schema(conn: Any) -> None:
     """Create all primary cognitive-state tables on a sync connection.
 
@@ -1153,6 +1173,7 @@ def _ensure_fts5(conn: Any) -> None:
         logger.debug("[schema_v2] entities_fts rebuild skipped", exc_info=True)
 
 
+@_retry_schema_change
 def ensure_ops_schema(conn: Any) -> None:
     """Create all operational tables on a sync connection.
 
