@@ -31,12 +31,14 @@ import re
 import sqlite3
 import uuid
 from typing import Any
+from urllib.parse import quote
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "ErrorInfo",
     "redact_secrets",
+    "redact_provider_keys",
     "safe_error",
     "described_error",
     "validation_error",
@@ -273,6 +275,19 @@ class _Redactor:
 
 
 _REDACT = _Redactor()
+
+
+def redact_provider_keys(words: str, key: str, first_key: str = "") -> str:
+    """Mask literal and URL-quoted keys, preserving longer words around short keys."""
+    forms = {key.strip(), first_key.strip()}
+    forms.update(quote(value, safe="") for value in tuple(forms))
+    for form in sorted(forms, key=len, reverse=True):
+        if len(form) >= 8:
+            words = words.replace(form, "<redacted>")
+        elif len(form) >= 2:
+            # Unicode letters and numbers are neighbours. An underscore is a separator.
+            words = re.sub(rf"(?<![^\W_]){re.escape(form)}(?![^\W_])", "<redacted>", words)
+    return words
 
 
 def redact_secrets(text: str) -> str:

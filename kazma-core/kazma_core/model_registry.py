@@ -335,12 +335,10 @@ class ModelRegistry:
         with self._lock:
             if any(client is cached for cached in self._clients.values()):
                 return
-        try:
-            await client.close()
-        finally:
-            with self._lock:
-                self._all_clients.discard(client)
-                self._client_providers.pop(client, None)
+        await client.close()
+        with self._lock:
+            self._all_clients.discard(client)
+            self._client_providers.pop(client, None)
 
     async def close(self) -> None:
         """Close all cached LLM clients (call on app shutdown)."""
@@ -974,8 +972,6 @@ class ModelRegistry:
         clean_id = (model_id or "").strip()
         if not clean_id:
             return None
-        from kazma_core.models.modality import row_is_speech
-
         rows = self.list_providers()
         named, bare = self.split_model_ref(clean_id, rows)
         if named:
@@ -983,20 +979,7 @@ class ModelRegistry:
             # or not -- the owner named it.
             row = next((r for r in rows if str(r.get("name") or "") == named), None)
             return dict(row) if row is not None and row.get("enabled", True) else None
-        owners: list[dict[str, Any]] = []
-        for provider in rows:
-            # Skip disabled providers — they should not be considered
-            # for model resolution (fixes auto-switch to disabled providers)
-            if not provider.get("enabled", True):
-                continue
-            name = provider.get("name", "")
-            discovered_ids = self._discovered_models.get(name, [])
-            # A speech service is never a chat model's owner (stage 2).
-            if row_is_speech(provider, discovered_ids):
-                continue
-            manual = set(self._normalize_models(provider.get("models", [])))
-            if clean_id in manual or clean_id in set(discovered_ids):
-                owners.append(provider)
+        owners = [row for row in self.model_owners(clean_id, rows) if row.get("enabled", True)]
         if not owners:
             return None
         # One name under two providers: the provider in use, else the first
@@ -1006,6 +989,19 @@ class ModelRegistry:
             if str(row.get("name") or "").strip().lower() == active:
                 return dict(row)
         return dict(owners[0])
+
+    def model_owners(self, model: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Chat providers listing this model, including disabled rows so Compare can explain a refusal."""
+        from kazma_core.models.modality import row_is_speech
+
+        owners = []
+        for row in rows:
+            discovered = self._discovered_models.get(row.get("name", ""), [])
+            if row_is_speech(row, discovered):
+                continue
+            if model in discovered or model in self._normalize_models(row.get("models", [])):
+                owners.append(row)
+        return owners
 
     def split_model_ref(
         self, ref: str, rows: list[dict[str, Any]] | None = None,
@@ -1487,10 +1483,12 @@ class ModelRegistry:
                 if isinstance(v, list)
             }
 
+        self._legacy_profile = False
         # Legacy fallback: if no active provider, check llm.* keys
         if not self._active_provider:
             legacy_url = str(self._config_store.get("llm.base_url", "") or "")
             if legacy_url:
+                self._legacy_profile = True
                 self._active_provider = "custom"
                 if not self._active_model:
                     self._active_model = str(self._config_store.get("llm.model", "") or "")
@@ -1502,6 +1500,7 @@ class ModelRegistry:
         env_provider = os.getenv("KAZMA_PROVIDER", "").strip()
         env_model = os.getenv("KAZMA_MODEL", "").strip()
         if env_provider:
+            self._legacy_profile = False
             self._active_provider = env_provider
         if env_model:
             self._active_model = env_model

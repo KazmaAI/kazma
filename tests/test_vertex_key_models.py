@@ -594,7 +594,8 @@ _DECLARED: dict[tuple[str, str], str] = {
     ("kazma-core/kazma_core/model_prices.py", "parse_price_list"): _OTHER,
     ("scripts/model_prices.py", "__init__"): _OTHER,
     ("kazma-core/kazma_core/model_registry.py", "__init__"): _SHOWS,
-    ("kazma-core/kazma_core/model_registry.py", "find_provider_for_model"): _OWNER,
+    ("kazma-core/kazma_core/model_registry.py", "model_owners"): _OWNER,
+    ("kazma-core/kazma_core/settings_manager.py", "client_for"): _KIND,
     ("kazma-core/kazma_core/model_registry.py", "discover"): _SHOWS,
     # discover's no-address branch, split out (the debt ratchet): it keeps
     # what AI Studio or the built-in list answers, as discover does.

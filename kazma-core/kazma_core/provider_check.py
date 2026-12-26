@@ -25,9 +25,9 @@ import logging
 import re
 import time
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
-from kazma_core.errors import validation_error
+from kazma_core.errors import redact_provider_keys, validation_error
 
 logger = logging.getLogger(__name__)
 
@@ -601,12 +601,15 @@ def _check_error(exc: BaseException, entry: dict[str, Any] | None = None, *,
     return "failed", f"The check failed ({type(exc).__name__})."
 
 
-def failure_sentence(exc: BaseException, *, key: str, address: str) -> str:
+def failure_sentence(exc: BaseException, *, key: str, address: str, first_key: str = "") -> str:
     """What Settings' own tests say of a failed call: what failed, and the
     provider's words to mend the setting by, cut, with *key* taken out by its
     value and any other secret by its shape. *address* is shown without its
     password and query; the exception's text never is."""
     code, sentence = _check_error(exc)
+    if code == "failed" and exc.__cause__ is not None:
+        # Chat wraps transport errors. Keep the original type without its message.
+        sentence = f"The check failed ({type(exc.__cause__).__name__})."
     sentence, words = sentence.removesuffix("."), _provider_words(exc, code)
     if code == "unreachable" and address:
         with contextlib.suppress(ValueError):  # one that is no address is not shown
@@ -614,9 +617,7 @@ def failure_sentence(exc: BaseException, *, key: str, address: str) -> str:
             words = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}{parts.path}"
     elif sentence.endswith("(HTTP 403)"):  # as often the country or the organisation as the key
         sentence = "The provider refused the request (HTTP 403)"
-    for form in {key.strip(), quote(key.strip(), safe="")}:
-        if len(form) >= 8:  # a shorter one would match ordinary words
-            words = words.replace(form, "<redacted>")
+    words = redact_provider_keys(words, key, first_key)
     return f"{sentence}: {validation_error(ValueError(words))}" if words else f"{sentence}."
 
 

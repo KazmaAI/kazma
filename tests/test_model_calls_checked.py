@@ -92,6 +92,8 @@ DECLARED: dict[tuple[str, str], tuple[int, str]] = {
     ("kazma-core/kazma_core/skills/self_improvement.py", "analyze_and_apply_chat_turn"): (
         1, KAZMA_OWN + " (the lesson refiner, only on a signal)"),
     # ── the admin's own ──
+    ("kazma-core/kazma_core/settings_manager.py", "SettingsManager.compare_models"): (
+        1, ADMIN + ": Compare is an install-only Settings route (/api/settings/models/compare)"),
     ("kazma-core/kazma_core/provider_check.py", "check_model"): (
         1, ADMIN + ": Settings' provider Test and the setup guide, admin routes; and a member's own "
                    "key before it is kept (S2-04), on their key, which no limit counts"),

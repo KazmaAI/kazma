@@ -287,26 +287,53 @@ class SettingsManager:
         def client_for(model: str) -> tuple[Any, str]:
             """The client of the provider *model* names, else of the one that lists it, else of the
             active one, and why that provider isn't asked. No other provider answers in its place."""
+            from kazma_core.models.modality import row_is_speech
+
             registry = self._registry
             registry._deserialize()
-            named, bare = registry.split_model_ref(model)
-            listed = named or (registry.find_provider_for_model(bare) or {}).get("name")
-            provider = str(listed or registry._active_provider or "")
-            if provider and registry.get_provider(provider) is not None:
-                client = registry.get_client_by_provider(provider, bare)
+            rows = registry.list_providers()
+            ref = (model or "").strip()
+            named, bare = registry.split_model_ref(ref, rows)
+            if not bare or (not named and ref.endswith(":")):
+                return None, "A model name is required."
+            active = "" if registry._legacy_profile else registry._active_provider.strip()
+            provider = named or active
+            if not named:
+                owners = registry.model_owners(bare, rows)
+                enabled = [r["name"] for r in owners if r.get("enabled", True)]
+                if active.lower() in (name.lower() for name in enabled):
+                    provider = active
+                elif len(enabled) == 1:
+                    provider = enabled[0]
+                elif enabled:
+                    return None, f"{bare} is listed by more than one provider; use provider:model."
+                elif owners:
+                    provider = owners[0]["name"]
+                elif ":" in ref:
+                    prefix = ref.partition(":")[0].strip()
+                    return None, f"No provider in Settings lists {ref}, and none is named {prefix}."
+            if provider:
+                row = next((r for r in rows if r["name"].lower() == provider.lower()), None)
+                if row is None:
+                    return None, f"{provider} is not configured in Settings."
+                if row_is_speech(row, registry._discovered_models.get(row["name"], [])):
+                    return None, f"{provider} is a speech service."
+                client = registry.get_client_by_provider(row["name"], bare)
                 return client, "" if client is not None else f"{provider} is switched off in Settings."
-            client, outcome = registry._build_client(model)
+            client, outcome = registry._build_client(bare)
             return client, f"{outcome[1]} has no usable API key." if outcome[0] == "substituted" else ""
 
         results: list[dict[str, Any]] = []
         for model_name in models:
             start = time.monotonic()
             client = None
+            first_key = ""
             try:
                 client, refusal = await asyncio.to_thread(client_for, model_name)
                 if refusal:
                     results.append({"model": model_name, "error": refusal, "latency_ms": 0})
                     continue
+                first_key = str(client.config.api_key or "")
                 with bound_call("compare"):
                     answer = await asyncio.wait_for(client.chat(
                         [{"role": "user", "content": prompt}], max_tokens=max_tokens, temperature=temperature,
@@ -321,17 +348,21 @@ class SettingsManager:
                 # Read now: a provider with several keys may have moved on to its next one.
                 used = getattr(client, "config", None)
                 key, address = (str(getattr(used, name, "") or "") for name in ("api_key", "base_url"))
+                if client is None and isinstance(exc, ValueError):
+                    reason = "The provider could not be reached. Check its settings."
+                else:
+                    reason = failure_sentence(exc, key=key, address=address, first_key=first_key)
                 results.append({
                     "model": model_name,
-                    "error": failure_sentence(exc, key=key, address=address),
+                    "error": reason,
                     "latency_ms": int((time.monotonic() - start) * 1000),
                 })
             finally:
                 if client is not None:
                     try:
                         await self._registry.release_client(client)
-                    except Exception:
-                        logger.warning("The connection to a compared model did not close", exc_info=True)
+                    except Exception as exc:
+                        logger.warning("The connection to a compared model did not close (%s)", type(exc).__name__)
         return results
 
     # ══════════════════════════════════════════════════════════════════

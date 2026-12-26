@@ -43,7 +43,13 @@ async def page(monkeypatch):
                 raise owner.answer
             return owner.answer(request) if callable(owner.answer) else owner.answer
 
-        monkeypatch.setattr(httpx, "AsyncClient", lambda **_options: real(transport=httpx.MockTransport(reply)))
+        def offline(**options):
+            return real(base_url=options.get("base_url", ""), headers=options.get("headers"),
+                        transport=httpx.MockTransport(reply))
+
+        monkeypatch.setattr(httpx, "AsyncClient", offline)
+        monkeypatch.setattr("kazma_core.model_registry.ModelRegistry._default_provider_entries", lambda self: [])
+        monkeypatch.setattr("kazma_core.llm_provider.LLMProvider._egress_target", lambda self: None)
         get_config_store().batch_set([("llm.base_url", MODELS, "llm"), ("llm.api_key", KEY, "llm")])
         yield owner
 
@@ -76,6 +82,9 @@ async def test_a_failed_model_test_says_why_without_the_key_or_the_inside(page, 
     page.answer = failure
     answer = await page.post(path_and_body[0], json=path_and_body[1])
     said = answer.json()[0] if path_and_body is COMPARE else answer.json()
+    # The chat client classifies malformed successes before returning a response.
+    if path_and_body is COMPARE and isinstance(failure, httpx.Response) and failure.status_code == 200:
+        why = "The provider answered, but not with a model answer."
     assert answer.status_code == 200 and said["error"].endswith(why) and not said.get("success"), said
     assert KEY not in answer.text and KEY not in caplog.text, "the key is on the page or in the log"
 
@@ -191,6 +200,15 @@ PLAIN = "/".join(("3f9a8b7c", "6d5e4f3a+2b1c", "0d9e=="))  # a key no pattern kn
 WHY = "The model takes no picture."
 
 
+async def test_compare_logs_one_safe_traceback(page, caplog):
+    get_config_store().set("llm.api_key", PLAIN, category="llm")
+    page.answer = RuntimeError(f"Region unavailable\r\n{PLAIN} {quote(PLAIN, safe='')} password=hiddenword")
+    await page.post(COMPARE[0], json=COMPARE[1])
+    line, = [r.getMessage() for r in caplog.records if r.name == "kazma_core.llm_provider" and r.levelno == logging.ERROR]
+    assert "Traceback" in line and "RuntimeError: Region unavailable" in line and len(line.splitlines()) == 1
+    assert all(value not in caplog.text for value in (PLAIN, quote(PLAIN, safe=""), "hiddenword"))
+
+
 def _refused_twice() -> Exception:
     """A failure whose cause holds the key in every place a client keeps it."""
     asked = httpx.Request("POST", f"{MODELS}?key={PLAIN}", headers={"authorization": f"Bearer {PLAIN}"})
@@ -218,6 +236,8 @@ async def test_no_shape_of_a_refusal_shows_the_key_or_hides_the_reason(page, cap
     page.answer = failure
     answer = await page.post(path_and_body[0], json={**path_and_body[1], "api_key": PLAIN})
     said = (answer.json()[0] if path_and_body is COMPARE else answer.json())["error"]
+    if path_and_body is COMPARE and isinstance(failure, httpx.Response) and failure.status_code == 200:
+        why = "The provider answered, but not with a model answer."
     assert answer.status_code == 200 and why in said and len(said) < 400, said
     for form in (PLAIN, quote(PLAIN, safe="")):
         assert form not in said and form not in caplog.text, "the key is on the page or in the log"

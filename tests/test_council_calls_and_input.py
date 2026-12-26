@@ -129,7 +129,11 @@ def _cut_client(http_log: list):
     return client
 
 
-@pytest.mark.parametrize("work", sorted(w for w in BOUNDS if not w.startswith("council_")))
+# The council enforces its budget and Compare preserves the requested token limit.
+_SEND_ONCE = {"council_seat", "council_close", "compare"}
+
+
+@pytest.mark.parametrize("work", sorted(BOUNDS.keys() - _SEND_ONCE))
 def test_every_other_work_keeps_its_cut_answer_retry(work):
     log: list = []
     client = _cut_client(log)
@@ -142,8 +146,8 @@ def test_every_other_work_keeps_its_cut_answer_retry(work):
     assert log == [4096, 8192], (work, log)
 
 
-def test_every_council_work_sends_once():
-    assert [w for w in BOUNDS if w.startswith("council_") and not BOUNDS[w].send_once] == []
+def test_only_declared_work_sends_once():
+    assert {w for w in BOUNDS if BOUNDS[w].send_once} == _SEND_ONCE
 
 
 def test_a_council_bound_does_not_reach_a_concurrent_call_on_the_same_client():
