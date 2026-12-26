@@ -88,7 +88,7 @@ def enforce_arabic_brand(text: str | None) -> str:
     # Even indices are outside fences (a leading ``` makes index 0 empty).
     for i in range(0, len(parts), 2):
         parts[i] = _FORBIDDEN_NAME_RE.sub(_brand_or_place, parts[i])
-    return "".join(parts)
+    return "```".join(parts)
 
 
 def identity_line() -> str:
