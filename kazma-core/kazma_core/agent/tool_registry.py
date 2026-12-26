@@ -1043,10 +1043,11 @@ class LocalToolRegistry:
                 # The tool refused before it changed anything: an ordinary,
                 # correctable error, never "effects unknown" (tool_refusal).
                 _invoked = False
+                preview = (str(exc)[:200].splitlines() or [""])[0]
                 if isinstance(exc, KnownEffectError):
-                    logger.info("Tool '%s' failed with a known, repeatable effect: %s", tool_name, exc)
+                    logger.info("Tool '%s' failed with a known, repeatable effect: %s", tool.name, preview)
                 else:
-                    logger.info("Tool '%s' refused before running: %s", tool_name, exc)
+                    logger.info("Tool '%s' refused before running: %s", tool.name, preview)
                 await asyncio.to_thread(_record_procedural_outcome, tool_name, arguments, success=False)
                 return await _with_post({"content": exc.content(), "is_error": True, "refused": True})
 

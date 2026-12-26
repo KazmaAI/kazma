@@ -221,7 +221,7 @@ async def hijri_convert(date_str: str, to_hijri: bool = True) -> str:
             month_name = _hijri_month_name(m)
             return f"{d} {month_name} {y} هـ (الموافق لـ {date_str})"
         except Exception as e:
-            return f"Error parsing Gregorian date (Format must be YYYY-MM-DD): {e}"
+            return f"Error: parsing Gregorian date (Format must be YYYY-MM-DD): {e}"
     else:
         # Convert Hijri → Gregorian (Tabular Islamic Calendar approximation)
         try:
@@ -257,7 +257,7 @@ async def hijri_convert(date_str: str, to_hijri: bool = True) -> str:
             return f"{g_date.isoformat()} مـ (الموافق لـ {h_day} {_hijri_month_name(h_month)} {h_year} هـ)"
 
         except Exception as e:
-            return f"Error converting Hijri date: {e}"
+            return f"Error: converting Hijri date: {e}"
 
 
 async def insert_diacritics(text: str) -> str:

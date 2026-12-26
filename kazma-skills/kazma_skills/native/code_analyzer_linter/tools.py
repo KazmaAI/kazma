@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import logging
 import os
 import shutil
@@ -10,15 +11,20 @@ import subprocess
 import tempfile
 
 from kazma_core.agent.tool_scope import resolve_in_scope
+from kazma_core.security.process_budget import OutputLimitExceeded
 from kazma_core.tools.file_write import _get_workspace
 
 # `subprocess` stays imported for TimeoutExpired / PIPE; every RUN goes
 # through run_off_loop so a 60s pytest does not freeze the whole server
 # (audit 2026-09-16 F-4).
 from kazma_skills.native._subprocess import run_off_loop
-from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect, effect_unknown
 
 logger = logging.getLogger(__name__)
+
+
+def _scope_error(reason: str) -> str:
+    return f"Error: {reason}" if reason.startswith("Safety:") else reason
 
 
 async def lint_code(path: str) -> str:
@@ -32,12 +38,12 @@ async def lint_code(path: str) -> str:
     """
     p, scope_err = await resolve_in_scope(path, "searches")
     if scope_err:
-        return scope_err
+        return _scope_error(scope_err)
 
-    if not p.exists():
+    if not await asyncio.to_thread(p.exists):
         return f"Error: Path not found: {path}"
 
-    ruff_path = shutil.which("ruff")
+    ruff_path = await asyncio.to_thread(shutil.which, "ruff")
     if not ruff_path:
         # Fallback to basic python compile check
         if p.is_file() and p.suffix == ".py":
@@ -64,10 +70,12 @@ async def lint_code(path: str) -> str:
         output = res.stdout.strip() or res.stderr.strip()
         if res.returncode == 0:
             return f"Linter passed! No issues detected in: {path}\n{output}"
+        if res.returncode != 1:
+            return f"Error: Linter failed (Exit code {res.returncode}):\n{output}"
         return f"Linter found potential issues (Exit code {res.returncode}):\n{output}"
-    except Exception as e:
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
         logger.error("Error executing ruff check on %s: %s", path, e)
-        return f"Error executing linter: {e}"
+        return f"Error: executing linter: {e}"
 
 
 async def format_code(path: str) -> str:
@@ -81,16 +89,17 @@ async def format_code(path: str) -> str:
     """
     p, scope_err = await resolve_in_scope(path, "writes")
     if scope_err:
-        raise RefusedBeforeEffect(scope_err)
+        raise RefusedBeforeEffect(_scope_error(scope_err))
 
-    if not p.exists():
+    if not await asyncio.to_thread(p.exists):
         raise RefusedBeforeEffect(f"Error: Path not found: {path}")
 
-    ruff_path = shutil.which("ruff")
+    ruff_path = await asyncio.to_thread(shutil.which, "ruff")
     if not ruff_path:
         raise RefusedBeforeEffect("Error: ruff formatter command not found. Run 'pip install ruff' to enable code formatting.")
 
     # In the workspace, with no cache (see lint_code).
+    note = " If the path is a folder, some files may already be formatted."
     cmd = [ruff_path, "format", "--no-cache", str(p)]
     try:
         workspace = await asyncio.to_thread(_get_workspace)
@@ -99,14 +108,23 @@ async def format_code(path: str) -> str:
         from kazma_core.security.low_integrity import low_command
 
         cmd = await asyncio.to_thread(low_command, cmd, tool="ruff_format", cwd=str(workspace))
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise RefusedBeforeEffect(f"Error: preparing formatter: {exc}") from exc
+    try:
         res = await run_off_loop(cmd, cwd=str(workspace), capture_output=True, text=True, timeout=30)
         output = res.stdout.strip() or res.stderr.strip()
         if res.returncode == 0:
             return f"Formatting successfully completed on: {path}\n{output}"
-        return f"Formatting failed (Exit code {res.returncode}):\n{output}"
-    except Exception as e:
+        raise KnownEffectError(f"Error: Formatting failed (Exit code {res.returncode}).{note}\n{output}")
+    except RefusedBeforeEffect:
+        raise
+    except (subprocess.TimeoutExpired, OutputLimitExceeded):
+        return effect_unknown(f"Error: Formatting stopped at a time or output limit.{note}")
+    except OSError as exc:
+        raise RefusedBeforeEffect(f"Error: starting formatter: {exc}") from exc
+    except (RuntimeError, ValueError, subprocess.SubprocessError) as e:
         logger.error("Error formatting code on %s: %s", path, e)
-        return f"Error formatting code: {e}"
+        raise KnownEffectError(f"Error: formatting code: {e}.{note}") from e
 
 
 async def run_unit_tests(test_path: str) -> str:
@@ -120,9 +138,9 @@ async def run_unit_tests(test_path: str) -> str:
     """
     p, scope_err = await resolve_in_scope(test_path, "searches")
     if scope_err:
-        raise RefusedBeforeEffect(scope_err)
+        raise RefusedBeforeEffect(_scope_error(scope_err))
 
-    if not p.exists():
+    if not await asyncio.to_thread(p.exists):
         raise RefusedBeforeEffect(f"Error: Test path not found: {test_path}")
 
     # Never Kazma's own install (live 2026-12-01: a test run there left
@@ -140,17 +158,18 @@ async def run_unit_tests(test_path: str) -> str:
     collected = await asyncio.to_thread(collected_install_refusal, p, door="run_unit_tests",
                                         tool="run_unit_tests")
     if collected:
-        raise RefusedBeforeEffect(collected)
+        raise RefusedBeforeEffect(_scope_error(collected))
 
-    # A test run leaves nothing in the project: pytest's temporary folders
-    # go to a fresh folder outside it, removed after, and no cache is
-    # written. A run named ``kazma`` used to put ``.pytest_tmp_run_skills_tests``
-    # in the folder it ran in; on live 2026-12-01 that folder, readable only
-    # by the sandbox, broke the deploy's image build.
-    scratch = await asyncio.to_thread(tempfile.mkdtemp, prefix="kazma_tests_")
-    basetemp = os.path.join(scratch, "basetemp")
-
+    scratch = None
     try:
+        spec = await asyncio.to_thread(importlib.util.find_spec, "pytest")
+        if spec is None or spec.loader is None:
+            raise RefusedBeforeEffect(
+                "Error: pytest isn't installed, so run python -m pip install pytest in Kazma's environment."
+            )
+        # A test run leaves nothing in the project: pytest's temporary folders
+        # go to a fresh folder outside it, removed after, and no cache is written.
+        scratch = await asyncio.to_thread(tempfile.mkdtemp, prefix="kazma_tests_")
         # This interpreter's pytest, with the install guard in its process
         # (the tests are code the model may have written: a write into the
         # install, a process or a native call is refused as it happens), held
@@ -158,26 +177,34 @@ async def run_unit_tests(test_path: str) -> str:
         # conftest.py (safety/install_guard_boot, install_edits).
         guarded = await asyncio.to_thread(guarded_pytest_command, workspace, [p],
                                           scratch=scratch, tool="run_unit_tests")
-        cmd = [*guarded, str(p), "-v", "--basetemp", basetemp]
-        # Limit test suite execution to 60 seconds to prevent hanging
-        # In the workspace, like shell_exec: the server's own working
-        # directory is the Kazma install, and relative imports and fixtures
-        # belong to the project being tested.
-        res = await run_off_loop(
-            cmd, cwd=str(workspace), capture_output=True, text=True, timeout=60
-        )
+        cmd = [*guarded, str(p), "-v", "--basetemp", os.path.join(scratch, "basetemp")]
+    except RefusedBeforeEffect:
+        raise
+    except Exception as exc:
+        raise RefusedBeforeEffect(f"Error: preparing tests: {exc}") from exc
+    else:
+        try:
+            # In the workspace, like shell_exec: relative imports and fixtures
+            # belong to the project being tested, not to the Kazma install.
+            res = await run_off_loop(cmd, cwd=str(workspace), capture_output=True, text=True, timeout=60)
+        except OutputLimitExceeded:
+            return effect_unknown("Error: Test run stopped for excessive output. Use a smaller path or reduce output.")
+        except subprocess.TimeoutExpired:
+            return effect_unknown("Error: Test suite execution timed out (limit: 60s).")
+        except Exception as exc:
+            logger.error("Error running pytest on %s: %s", test_path, exc)
+            return effect_unknown(f"Error: running tests: {exc}")
         output = res.stdout.strip()
         err = res.stderr.strip()
         combined = f"{output}\n{err}".strip()
         if len(combined) > 12000:
             combined = combined[:6000] + "\n\n[... TRUNCATED MIDDLE CONTENT ...]\n\n" + combined[-6000:]
-        return f"Test results (Exit code {res.returncode}):\n{combined}"
-    except subprocess.TimeoutExpired:
-        return "Error: Test suite execution timed out (limit: 60s)."
-    except Exception as e:
-        logger.error("Error running pytest on %s: %s", test_path, e)
-        return f"Error running tests: {e}"
+        report = f"Test results (Exit code {res.returncode}):\n{combined}"
+        if res.returncode not in (0, 1):
+            raise KnownEffectError(f"Error: {report}")
+        return report
     finally:
-        from kazma_core.safety.install_guard_boot import remove_guard_folder
+        if scratch is not None:
+            from kazma_core.safety.install_guard_boot import remove_guard_folder
 
-        await asyncio.to_thread(remove_guard_folder, scratch)
+            await asyncio.to_thread(remove_guard_folder, scratch)
