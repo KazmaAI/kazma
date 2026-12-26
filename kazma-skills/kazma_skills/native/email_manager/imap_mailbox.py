@@ -8,6 +8,7 @@ number 5 of Sent opened number 5 of the Inbox, and a search the server refused w
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import imaplib
 import re
@@ -43,9 +44,20 @@ def signed_in(sign_in: SignIn) -> Iterator[imaplib.IMAP4_SSL]:
 
 
 def quoted(name: str) -> str:
-    if not name.isprintable():  # a line break would begin a command of its own
-        raise MailboxRefused("That is not the name of a folder or a label")
+    """*name* as IMAP takes a folder or a label: in quotes, and what is not
+    plain ASCII in IMAP's own UTF-7 (RFC 3501, 5.1.3). Arabic folders need it,
+    and a line break, coded too, cannot begin a command of its own."""
+    def coded(found: re.Match[str]) -> str:
+        letters = base64.b64encode(found[0].encode("utf-16-be")).decode().rstrip("=").replace("/", ",")
+        return "&-" if found[0] == "&" else f"&{letters}-"
+
+    name = re.sub(r"&|[^\x20-\x7e]+", coded, name)
     return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+#: What servers call the folder of deleted mail, when they do not say its use.
+_TRASH = tuple(quoted(name).strip('"').lower() for name in (
+    "Trash", "Deleted Items", "Deleted Messages", "المهملات", "سلة المهملات", "العناصر المحذوفة"))
 
 
 def select(box: imaplib.IMAP4_SSL, folder: str, *, readonly: bool = True) -> None:
@@ -130,10 +142,9 @@ def _trash(box: imaplib.IMAP4_SSL, but: str) -> str:
     folders = [re.match(r'\(([^()]*)\) (?:"[^"]*"|NIL) (.*)$', row.decode("ascii", "replace"))
                for row in box.list()[1] or () if isinstance(row, bytes)]
     named = {name: found[1].lower().split() for found in folders
-             if found and (name := found[2].removeprefix('"').removesuffix('"')) != but}
+             if found and (name := found[2].removeprefix('"').removesuffix('"')) != quoted(but)[1:-1]}
     by_use = [name for name, uses in named.items() if "\\trash" in uses]
-    by_name = [name for name in named
-               if re.split(r"[./]", name.lower())[-1] in ("trash", "deleted items", "deleted messages")]
+    by_name = [name for name in named if re.split(r"[./]", name.lower())[-1] in _TRASH]
     if not by_use + by_name:
         raise MailboxRefused("This mailbox has no other folder for deleted mail: the mail can only be deleted for good")
     return f'"{(by_use + by_name)[0]}"'

@@ -98,9 +98,7 @@ async def speech_to_text(
 
     from kazma_ui.routes_voice_ws import _public_stt_hint
 
-    conf = await asyncio.to_thread(
-        _read_settings, "voice.stt_provider", "voice.stt_language", "voice.stt_api_key",
-    )
+    conf = await asyncio.to_thread(_read_settings, "voice.stt_provider", "voice.stt_language")
     db_provider = conf["voice.stt_provider"]
     if db_provider and str(db_provider).strip() and str(db_provider).strip().lower() != "none":
         provider = str(db_provider)
@@ -123,12 +121,10 @@ async def speech_to_text(
 
     started = time.monotonic()
     try:
-        stt_key = conf["voice.stt_api_key"]
         text = await transcribe_preferring(
             audio_bytes,
             provider=provider,
             language=language,
-            api_key=str(stt_key).strip() if stt_key else None,
             audio_format=ext,
         )
     except Exception as e:

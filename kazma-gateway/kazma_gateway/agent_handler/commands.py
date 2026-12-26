@@ -718,14 +718,7 @@ async def _try_ide_command(
                 f"⚠️ Usage: /ide skill {skill_name} <file>",
             )
             return True
-        try:
-            from kazma_skills.coding_skills import render_instruction
-
-            instruction = render_instruction(skill_name, target_file)
-        except ValueError as exc:
-            await _send_model_reply(msg, store, manager, thread_id, f"⚠️ {exc}")
-            return True
-        res = await ide.send_to_swarm(instruction, pattern="auto")
+        res = await ide.send_skill_to_swarm(skill_name, target_file)
         if not res["ok"]:
             await _send_model_reply(msg, store, manager, thread_id, f"⚠️ {res['error']}")
             return True

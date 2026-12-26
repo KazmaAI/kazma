@@ -1337,11 +1337,12 @@ def register_misc_routes(self: Any) -> None:
             # paused at (TT-02, §30 B2). A gate the registry knows that is not
             # this interrupt answers 409; an id it has never heard of reaches
             # the live interrupt as before (legacy dashboard/TUI clients).
-            from kazma_ui.hitl_gate_bridge import gate_names_interrupt
+            from kazma_ui.hitl_gate_bridge import gate_names_interrupt, show_the_waiting_card
 
             if _req_gate and not await gate_names_interrupt(thread_id, _req_gate, _live_iid, _live_payload):
                 logger.info("[HITL] gate=%s is not the live interrupt of thread=%s — refused",
                             _req_gate, thread_id)
+                await show_the_waiting_card(thread_id, _req_gate, _live_iid, _live_payload)
                 return _JSONResponse(
                     await asyncio.to_thread(_attach_hitl_view,
                         {
@@ -1496,10 +1497,12 @@ def register_misc_routes(self: Any) -> None:
                 except Exception:
                     _stored_iid = ""
                 _req_iid = _body_interrupt_id(body)
-                if _stored_iid:
+                # The transcript's last card may be an older question's: the
+                # decision is recorded on the one that is carried out.
+                if _stored_iid and await gate_names_interrupt(thread_id, _stored_iid, _live_iid, _live_payload):
                     _stamp_payload["interrupt_id"] = _stored_iid
-                elif _req_iid:
-                    _stamp_payload["interrupt_id"] = _req_iid
+                elif _req_iid or _live_iid:
+                    _stamp_payload["interrupt_id"] = _req_iid or _live_iid
                 else:
                     try:
                         from kazma_ui.turn_document import assign_interrupt_id

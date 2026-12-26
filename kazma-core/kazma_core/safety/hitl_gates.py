@@ -461,6 +461,51 @@ def make_gate_id(thread_id: str, tool: str, args: Any = None, *, seq: int = 0) -
     return f"gate-{h}"
 
 
+def card_calls(payload: dict[str, Any]) -> Any:
+    """What a card is known by (:func:`make_gate_id`'s *args*): every call it
+    asks about, whole and in order. No I/O.
+
+    One call is its arguments; several are each call's name and arguments
+    (their card's ``args`` hold the names alone, so all cards for two file
+    writes were one card, and an Approve ran calls it did not show:
+    2026-12-25); a question is its questions.
+    """
+    tools = payload.get("tools")
+    if payload.get("items"):
+        return {"items": payload["items"]}
+    if isinstance(tools, list) and len(tools) > 1:
+        return {"tools": [{"name": t.get("name"), "args": t.get("args", t.get("arguments"))}
+                          if isinstance(t, dict) else t for t in tools]}
+    return payload.get("args") or {}
+
+
+def _calls_hash(row: GateRow) -> str:
+    """The hash id of the calls *row* asks about; "" when it holds none."""
+    return next((i for i in (row.alias_id, row.gate_id) if i.startswith("gate-")), "")
+
+
+def is_card_of(row: GateRow, live_id: str, calls_hash: str) -> bool:
+    """Whether *row* is the card of the pause LangGraph calls *live_id*, whose
+    calls hash to *calls_hash*: it holds these very calls, and any id of
+    LangGraph's it has is this one (the same calls asked again are a second
+    question). An answer to another card is refused. A row with no hash is
+    known by LangGraph's id alone."""
+    if not _calls_hash(row):
+        return bool(live_id) and row.gate_id == live_id
+    own = row.gate_id.startswith("gate-") or not live_id or row.gate_id == live_id
+    return own and _calls_hash(row) == calls_hash
+
+
+def _another_pause(a: GateRow, b: GateRow) -> bool:
+    """True when the two rows ask about two pauses: LangGraph named them
+    differently, or their calls differ. Only a hash id stands for a pause
+    whose own id is not known yet."""
+    hashes = {_calls_hash(a), _calls_hash(b)} - {""}
+    provisional = a.gate_id.startswith("gate-") or b.gate_id.startswith("gate-") or (
+        a.gate_id in (b.gate_id, b.alias_id) or b.gate_id == a.alias_id)
+    return len(hashes) > 1 or not provisional
+
+
 def _row_to_gate(r: sqlite3.Row) -> GateRow:
     return GateRow(
         gate_id=r["gate_id"],
@@ -567,11 +612,10 @@ def register_gate(gate: GateRow, *, ttl_seconds: float | None = None) -> GateRow
                         "UPDATE hitl_gates SET gate_id = ?, alias_id = ? WHERE gate_id = ?",
                         (gate.gate_id, existing.gate_id, existing.gate_id),
                     )
-                    conn.commit()
                     existing.alias_id = existing.gate_id
                     existing.gate_id = gate.gate_id
-                else:
-                    conn.commit()
+                existing = _with_its_calls(conn, existing, gate)
+                conn.commit()
                 return existing
             # Terminal collision under a HASH id: a NEW pause for the same
             # tool+args (the user asked again after a timeout/deny) must get
@@ -583,6 +627,7 @@ def register_gate(gate: GateRow, *, ttl_seconds: float | None = None) -> GateRow
             if r is not None:
                 existing = _row_to_gate(r)
                 if existing.is_live and not _askers_differ(existing, gate):
+                    existing = _with_its_calls(conn, existing, gate)
                     conn.commit()
                     return existing
                 if existing.is_live:
@@ -630,6 +675,22 @@ def register_gate(gate: GateRow, *, ttl_seconds: float | None = None) -> GateRow
     return gate
 
 
+def _with_its_calls(conn: sqlite3.Connection, existing: GateRow, gate: GateRow) -> GateRow:
+    """*existing* holding the calls of *gate*, the same pause: a row kept
+    before they were known, or by an older Kazma that knew a card by less
+    than its whole calls. A row somebody answered keeps what they saw."""
+    known = _calls_hash(existing) == _calls_hash(gate) and (
+        _no_arguments(gate.args_json) or not _no_arguments(existing.args_json))
+    if existing.state != "pending" or known or not _calls_hash(gate):
+        return existing
+    conn.execute(
+        "UPDATE hitl_gates SET alias_id = ?, tool = ?, args_json = ?, args_digest = ?, message = ?, "
+        "payload_json = ? WHERE gate_id = ? AND state = 'pending'",
+        (gate.alias_id or existing.alias_id, gate.tool, gate.args_json, gate.args_digest, gate.message,
+         gate.payload_json, existing.gate_id))
+    return _get(conn, existing.gate_id) or existing
+
+
 def _no_arguments(args_json: str | None) -> bool:
     text = (args_json or "").strip()
     return not text or text in ("{}", "null")
@@ -652,7 +713,7 @@ def _same_pause_args(a: GateRow, b: GateRow) -> bool:
     that text is masked, and two calls that differ only in a hidden secret
     are two calls.
     """
-    if _no_arguments(a.args_json) or _no_arguments(b.args_json):
+    if _no_arguments(a.args_json) or _no_arguments(b.args_json) or _another_pause(a, b):
         return False
     return _row_digest(a) == _row_digest(b)
 
@@ -670,7 +731,8 @@ def _askers_differ(a: GateRow, b: GateRow) -> bool:
 
 def _lookup_live_gate(conn: sqlite3.Connection, gate: GateRow) -> GateRow | None:
     """Find an already-live row for this pause (id, alias, or same args), of
-    the same person (:func:`_askers_differ`)."""
+    the same person (:func:`_askers_differ`): never another pause's
+    (:func:`_another_pause`), whose card would then stand for this one."""
     candidates = [x for x in (gate.alias_id, gate.gate_id) if x]
     for cid in candidates:
         cur = conn.execute(
@@ -681,7 +743,7 @@ def _lookup_live_gate(conn: sqlite3.Connection, gate: GateRow) -> GateRow | None
         )
         for r in cur.fetchall():
             existing = _row_to_gate(r)
-            if existing.is_live and not _askers_differ(existing, gate):
+            if existing.is_live and not _askers_differ(existing, gate) and not _another_pause(existing, gate):
                 return existing
     if not (gate.thread_id and gate.tool):
         return None
@@ -702,12 +764,6 @@ def _lookup_live_gate(conn: sqlite3.Connection, gate: GateRow) -> GateRow | None
         existing = _row_to_gate(r)
         if _askers_differ(existing, gate):
             continue
-        if gate.gate_id and existing.gate_id == gate.gate_id:
-            return existing
-        if gate.alias_id and existing.gate_id == gate.alias_id:
-            return existing
-        if existing.alias_id and existing.alias_id in (gate.gate_id, gate.alias_id):
-            return existing
         if _same_pause_args(existing, gate):
             if not existing.alias_id and gate.gate_id != existing.gate_id:
                 conn.execute(

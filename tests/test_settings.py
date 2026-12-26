@@ -744,7 +744,7 @@ class TestSettingsAPI:
         }
         resp = client.put("/api/settings/voice", json=payload)
         assert resp.status_code == 200
-        assert resp.json() == {"status": "ok"}
+        assert resp.json() == {"status": "ok", "stt_api_key": ""}
 
         # 3. Verify GET returns updated values
         resp = client.get("/api/settings/voice")

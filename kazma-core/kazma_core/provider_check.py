@@ -19,10 +19,15 @@ saved: the caller saves only after the check answered.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import logging
 import re
 import time
 from typing import Any
+from urllib.parse import quote, urlsplit
+
+from kazma_core.errors import validation_error
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +42,7 @@ __all__ = [
     "CandidateRefused",
     "candidate_entry",
     "check_model",
+    "failure_sentence",
     "known_price",
     "list_models",
 ]
@@ -353,7 +359,7 @@ CHECK_MAX_TOKENS = 160
 
 #: What a failed check says, by what failed: a code the pages word in their
 #: language, and the HTTP status -- never the provider's reply text, which can
-#: carry what an internal proxy or error page holds (the Test route's rule).
+#: carry what an internal proxy or error page holds.
 _STATUS_CODES = {401: "key_refused", 402: "no_credit", 403: "key_refused", 404: "not_found", 429: "rate_limited"}
 
 #: Google's reason names, as whole words in an HTTP body. The sentence never
@@ -593,6 +599,39 @@ def _check_error(exc: BaseException, entry: dict[str, Any] | None = None, *,
         }[code]
         return code, f"{words} (HTTP {status})."
     return "failed", f"The check failed ({type(exc).__name__})."
+
+
+def failure_sentence(exc: BaseException, *, key: str, address: str) -> str:
+    """What Settings' own tests say of a failed call: what failed, and the
+    provider's words to mend the setting by, cut, with *key* taken out by its
+    value and any other secret by its shape. *address* is shown without its
+    password and query; the exception's text never is."""
+    code, sentence = _check_error(exc)
+    sentence, words = sentence.removesuffix("."), _provider_words(exc, code)
+    if code == "unreachable" and address:
+        with contextlib.suppress(ValueError):  # one that is no address is not shown
+            parts = urlsplit(address)
+            words = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}{parts.path}"
+    elif sentence.endswith("(HTTP 403)"):  # as often the country or the organisation as the key
+        sentence = "The provider refused the request (HTTP 403)"
+    for form in {key.strip(), quote(key.strip(), safe="")}:
+        if len(form) >= 8:  # a shorter one would match ordinary words
+            words = words.replace(form, "<redacted>")
+    return f"{sentence}: {validation_error(ValueError(words))}" if words else f"{sentence}."
+
+
+def _provider_words(exc: BaseException, code: str) -> str:
+    """The reason in an HTTP answer's body, on one line; "" for a web page or a server's trace."""
+    body = _status_body(exc).strip()
+    try:
+        said = json.loads(body)
+    except (ValueError, RecursionError):
+        said = "" if body.startswith("<") or code == "provider_error" else body
+    if isinstance(said, list) and said:  # Google's
+        said = said[0]
+    for name in ("error", "message", "detail"):
+        said = (said.get(name) or said) if isinstance(said, dict) else said
+    return " ".join(str(said or "")[:20_000].split())
 
 
 async def check_model(

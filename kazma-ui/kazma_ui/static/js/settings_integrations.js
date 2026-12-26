@@ -180,8 +180,16 @@
             );
         },
 
+        /** Another service is chosen: the key in the box is the last one's. */
+        onSttProviderChange() {
+            this.voiceForm.stt_api_key = '';
+            this.saveVoiceSettings();
+            this.loadSttModels();
+        },
+
         async saveVoiceSettings() {
             this.saving = true;
+            const { stt_provider: sentFor, stt_api_key: sentKey } = this.voiceForm;
             try {
                 const resp = await fetch('/api/settings/voice', {
                     method: 'PUT',
@@ -195,6 +203,11 @@
                 const saved = await resp.json().catch(() => ({}));
                 if (saved && (saved.ok === false || saved.status === 'error')) {
                     throw new Error(window.kazmaErrorText(saved, 'HTTP ' + resp.status));
+                }
+                // The key's box shows what is saved for the service chosen now. A
+                // typed key left in it would be sent again with the next service.
+                if (this.voiceForm.stt_provider === sentFor && this.voiceForm.stt_api_key === sentKey) {
+                    this.voiceForm.stt_api_key = saved.stt_api_key || '';
                 }
                 showToast(_k('settings.int.voice_settings_saved', 'Voice settings saved'), 'success');
             } catch (e) {

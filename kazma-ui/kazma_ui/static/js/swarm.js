@@ -2163,7 +2163,8 @@
       body: JSON.stringify({ clear: true }),
     })
       .then(function(r) { return r.json(); })
-      .then(function() {
+      .then(function(data) {
+        if (data.status !== 'ok') { showError(data.message || t('swarm.routing_save_failed')); return; }
         if (cb) cb.checked = false;
         if (id) id.value = '';
         if (bt) bt.value = '';
@@ -3425,7 +3426,11 @@
   function reapIdle() {
     if (typeof kazmaInstallSettings === 'function' && !kazmaInstallSettings()) return;
     fetch('/api/swarm/autoscaler/reap', { method: 'POST' })
-      .then(function(r) { return r.json(); })
+      .then(function(r) {
+        // An error's body has no count: it read as "Reaped 0".
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
       .then(function(data) {
         var n = (data && data.reaped) || 0;
         if (window.showToast) showToast((window.t ? t('swarm.reaped') : 'Reaped') + ' ' + n, 'success');

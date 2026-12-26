@@ -470,7 +470,7 @@ def create_skills_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRo
                 name = skill_id.split(":", 1)[1]
                 from kazma_core.agent_skills.installer import uninstall_skill
 
-                result = uninstall_skill(name)
+                result = await asyncio.to_thread(uninstall_skill, name)
                 return JSONResponse({"status": "ok" if result.success else "not_found"})
 
             from kazma_core.hub.registry import KazmaHub

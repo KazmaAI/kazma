@@ -296,7 +296,8 @@ VAULT_WRITERS: dict[str, Writer] = {
     "kazma-core/kazma_core/spaces/own_keys.py::set_key": Writer(
         "record", "a person's own model key: the vault entry is the record, no row names it"),
     "kazma-ui/kazma_ui/settings.py::SettingsRouterBuilder._build_general_routes._store_vault_global": Writer(
-        "record", "an offsite store's password under its fixed name"),
+        "noted", "an offsite store's password, put back when the address beside it is not saved",
+        "kazma-ui/kazma_ui/settings.py::SettingsRouterBuilder._build_general_routes._store_vault_global"),
     "kazma-skills/kazma_skills/native/secret_vault/tools.py::vault_store": Writer(
         "record", "the agent's own secret under the name it chose"),
 }

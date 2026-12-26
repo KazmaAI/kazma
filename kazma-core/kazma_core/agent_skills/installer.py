@@ -19,6 +19,7 @@ import re
 import shutil
 import tempfile
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from kazma_core import atomic_files
 from kazma_core.agent_skills.discovery import user_agent_skills_dir, user_skill_folders
 from kazma_core.agent_skills.parser import is_safe_skill_name, parse_skill_md
 from kazma_core.http_tls import shared_ssl_context
+from kazma_core.playwright_loop import finish_owned
 
 __all__ = [
     "InstallResult",
@@ -39,6 +41,8 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+_MAX_ZIP_BYTES = 100 * 1024 * 1024  # compressed download cap
 
 _GITHUB_HTTPS = re.compile(
     r"^https?://(?:www\.)?github\.com/"
@@ -242,6 +246,8 @@ def _copy_skill(src_dir: Path, dest_dir: Path, *, source: str) -> dict[str, str]
 
     name = parsed.name or src_dir.name
     target = _assert_skill_dest(dest_dir, name)
+    if dest_dir.resolve().is_relative_to(src_dir.resolve()):
+        raise ValueError(f"{src_dir} holds the skills folder itself, so it cannot be copied into it")
     meta = {
         "source": source,
         "name": name,
@@ -287,6 +293,15 @@ def _copy_skill(src_dir: Path, dest_dir: Path, *, source: str) -> dict[str, str]
     }
 
 
+async def _to_its_end(work: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """*work* in a thread, which a stop waits for: a thread goes on after a stop, and
+    the clean-up would remove the download it still reads."""
+    (outcome,) = await finish_owned(asyncio.gather(asyncio.to_thread(work, *args, **kwargs), return_exceptions=True))
+    if isinstance(outcome, BaseException):
+        raise outcome
+    return outcome
+
+
 async def _download_github_zip(
     owner: str,
     repo: str,
@@ -323,7 +338,6 @@ async def _download_github_zip(
     # buffered in memory and extractall() ran with no member-count,
     # expanded-size, or compression-ratio limits — a hostile repo could DoS
     # memory/disk through a HITL-approved install.
-    _MAX_ZIP_BYTES = 100 * 1024 * 1024       # compressed download cap
     _MAX_MEMBERS = 5_000
     _MAX_EXPANDED_BYTES = 500 * 1024 * 1024  # total uncompressed cap
     _MAX_RATIO = 200                          # per-member compression ratio
@@ -397,7 +411,7 @@ async def _download_github_zip(
                     )
             zf.extractall(extract_dir)
 
-    await asyncio.to_thread(_validate_and_extract)
+    await _to_its_end(_validate_and_extract)
 
     # GitHub zipballs have a single top-level folder owner-repo-sha/
     children = [p for p in extract_dir.iterdir() if p.is_dir()]
@@ -486,7 +500,7 @@ async def install_from_github(
         errors: list[str] = []
         for skill_dir in skill_dirs:
             try:
-                info = await asyncio.to_thread(_copy_skill, skill_dir, dest, source=label)  # a copy and a signature (audit 2026-10-26 AUD-111)
+                info = await _to_its_end(_copy_skill, skill_dir, dest, source=label)  # a copy and a signature (audit 2026-10-26 AUD-111)
                 installed.append(info)
             except Exception as exc:
                 errors.append(f"{skill_dir.name}: {exc}")
@@ -678,7 +692,12 @@ def uninstall_skill(name: str, *, target_dir: Path | None = None) -> InstallResu
         if not path.resolve().is_relative_to(parent):
             continue
         if path.is_dir() and (path / "SKILL.md").is_file():
-            shutil.rmtree(path)
+            # Moved out whole first: a file open in another program stopped the delete half way.
+            gone = path.with_name(f".removed-{uuid4().hex[:8]}")
+            atomic_files.replace_shared(path, gone)
+            shutil.rmtree(gone, ignore_errors=True)
+            if gone.exists():
+                logger.warning("[agent_skills] %s is uninstalled; files of it are left in %s", name, gone)
             removed_from.append(str(path))
     if not removed_from:
         return InstallResult(

@@ -26,6 +26,7 @@ from kazma_tui.chat import ChatPanel
 from kazma_tui.client import TerminalClient
 from kazma_tui.dashboard import MetricsDashboard
 from kazma_tui.documents import DocumentsPanel
+from kazma_tui.editor import EditorScreen
 from kazma_tui.files import FilesPanel
 from kazma_tui.header import KazmaHeader
 from kazma_tui.memory_panel import MemoryTab
@@ -111,6 +112,12 @@ class KazmaTUI(App[None]):
 
     async def on_unmount(self) -> None:
         await self.terminal_client.close()
+
+    async def action_quit(self) -> None:
+        """Quit, but not over unsaved text without saying so once."""
+        unsaved = [s for s in self.screen_stack if isinstance(s, EditorScreen) and s.asks_before_leaving("editor.quit")]
+        if not unsaved:
+            await super().action_quit()
 
     def compose(self) -> ComposeResult:
         yield KazmaHeader(id="kazma-header")
