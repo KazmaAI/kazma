@@ -11,10 +11,10 @@
 from __future__ import annotations
 
 import asyncio
+import uuid
 
+import pytest
 from kazma_core.council import engine, store
-
-from tests._council_world import state_of
 
 
 def _run(coro):
@@ -22,7 +22,16 @@ def _run(coro):
 
 
 class _Request:
+    """A page that stays. *meanwhile* runs once, when the stream has sent its
+    first state and has not begun to wait: it asks for the page just there."""
+
+    def __init__(self, meanwhile=None) -> None:
+        self._meanwhile = meanwhile
+
     async def is_disconnected(self) -> bool:
+        meanwhile, self._meanwhile = self._meanwhile, None
+        if meanwhile is not None:
+            await asyncio.to_thread(meanwhile)
         return False
 
 
@@ -35,18 +44,15 @@ def _stream_route():
     return next(r for r in router.routes if getattr(r, "path", "") == "/api/council/{council_id}/stream")
 
 
-def _event(frame: str) -> str:
-    return next((line for line in frame.splitlines() if line.startswith("event:")), "")
-
-
-async def _frames(response) -> list[str]:
-    """Every frame up to the stream's own end. No read is cancelled on the way:
-    that would end the stream. The limit is only for one that never ends."""
-    out: list[str] = []
-    async with asyncio.timeout(20):
+async def _events(cid: str, request: _Request) -> list[str]:
+    """The name of every event up to the stream's own end, in order. The limit
+    is only for a stream that never ends."""
+    response = await _stream_route().endpoint(council_id=cid, request=request, after=0)
+    out = []
+    async with asyncio.timeout(30):
         async for frame in response.body_iterator:
             out.append(frame if isinstance(frame, str) else frame.decode())
-    return out
+    return [line.partition(":")[2].strip() for line in "".join(out).splitlines() if line.startswith("event:")]
 
 
 def _council(cid: str, token: str) -> None:
@@ -56,79 +62,47 @@ def _council(cid: str, token: str) -> None:
                          close_reserve_tokens=0, sealed_view="", settings={}, driver=token)
 
 
-def _stream_case(monkeypatch, *, write_between: bool) -> tuple[list[str], str]:
-    import kazma_ui.council_api as api
-
-    monkeypatch.setattr(api, "_HEARTBEAT_S", 0.2)
-    token = store.new_driver_token()
-    cid = "cstream" + ("a" if write_between else "b")
+@pytest.fixture
+def council():
+    """A council that runs, and the write that ends it."""
+    cid, token = "cstream" + uuid.uuid4().hex[:8], store.new_driver_token()
     _council(cid, token)
+    yield cid, lambda: store.finish_council(cid, "done", "closed", token=token)
+    store.forget_token(token)
+
+
+@pytest.mark.parametrize(("read_no", "events"), [
+    (1, ["state", "ended"]),  # after the route's "is there such a council?"
+    (2, ["state", "state", "ended"]),  # after the stream read its first state: only the bell tells it
+])
+def test_a_council_that_ends_as_the_stream_opens_is_sent_as_ended(council, monkeypatch, read_no, events):
+    cid, end = council
     real_read = engine.read
-    calls = {"n": 0}
+    reads = []
 
     async def read(council_id, *, after=0):
-        calls["n"] += 1
         state = await real_read(council_id, after=after)
-        if calls["n"] == 1 and write_between:
-            # The council ends between the stream's first read and what follows.
-            await asyncio.to_thread(store.finish_council, council_id, "done", "closed", token=token)
+        reads.append(council_id)
+        if len(reads) == read_no:
+            await asyncio.to_thread(end)
         return state
 
     monkeypatch.setattr(engine, "read", read)
-
-    async def go():
-        response = await _stream_route().endpoint(council_id=cid, request=_Request(), after=0)
-        if not write_between:
-            async def later():
-                await asyncio.sleep(0.3)
-                await asyncio.to_thread(store.finish_council, cid, "done", "closed", token=token)
-            asyncio.ensure_future(later())
-        frames = await _frames(response)
-        status = (await state_of(cid))["council"]["status"]
-        return frames, status
-
-    try:
-        return _run(go())
-    finally:
-        store.forget_token(token)
+    assert _run(_events(cid, _Request())) == events
 
 
-def test_a_council_that_ends_as_the_stream_opens_is_sent_as_ended(monkeypatch):
-    frames, status = _stream_case(monkeypatch, write_between=True)
-    kinds = [_event(f) for f in frames]
-    assert status == "done"
-    assert kinds.count("event: ended") == 1 and kinds[-1] == "event: ended", kinds
+def test_control_a_council_that_ends_after_the_stream_opened_is_sent_as_ended(council):
+    """The bell wakes the stream: no heartbeat (15 s) comes before the end."""
+    cid, end = council
+    assert _run(_events(cid, _Request(end))) == ["state", "state", "ended"]
 
 
-def test_control_a_council_that_ends_after_the_stream_opened_is_sent_as_ended(monkeypatch):
-    frames, status = _stream_case(monkeypatch, write_between=False)
-    kinds = [_event(f) for f in frames]
-    assert status == "done"
-    assert kinds.count("event: ended") == 1 and kinds[-1] == "event: ended", kinds
-
-
-def test_a_change_whose_bell_never_rang_is_sent_at_the_next_heartbeat(monkeypatch):
+def test_a_change_whose_bell_never_rang_is_sent_at_the_next_heartbeat(council, monkeypatch):
     import kazma_ui.council_api as api
     from kazma_core.council import live
 
+    # Written as another process would: no bell rings here.
+    monkeypatch.setattr(live, "changed", lambda council_id: None)
     monkeypatch.setattr(api, "_HEARTBEAT_S", 0.2)
-    token = store.new_driver_token()
-    _council("cstreamquiet", token)
-
-    async def go():
-        response = await _stream_route().endpoint(council_id="cstreamquiet", request=_Request(), after=0)
-
-        async def later():
-            await asyncio.sleep(0.3)
-            # Written as another process would: no bell rings here.
-            monkeypatch.setattr(live, "changed", lambda council_id: None)
-            await asyncio.to_thread(store.finish_council, "cstreamquiet", "done", "closed", token=token)
-        asyncio.ensure_future(later())
-        return await _frames(response)
-
-    try:
-        frames = _run(go())
-    finally:
-        store.forget_token(token)
-    kinds = [_event(f) for f in frames]
-    assert kinds.count("event: ended") == 1 and kinds[-1] == "event: ended", kinds
+    cid, end = council
+    assert _run(_events(cid, _Request(end))) == ["state", "heartbeat", "state", "ended"]
