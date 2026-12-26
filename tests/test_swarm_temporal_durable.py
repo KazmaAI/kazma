@@ -52,6 +52,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from scripts.wt_pytest import temporal_server_dir
 from tests._no_models import finish_turn_memory, keep_models_out
 
 
@@ -98,7 +99,7 @@ async def server():
     from temporalio.testing import WorkflowEnvironment
 
     try:
-        env = await WorkflowEnvironment.start_time_skipping()
+        env = await WorkflowEnvironment.start_time_skipping(download_dest_dir=temporal_server_dir())
     except Exception as exc:  # no network for the first download, no binary for this platform
         if _REQUIRED:
             raise
@@ -677,7 +678,7 @@ async def test_temporal_going_away_mid_run_holds_no_ending_hostage(tmp_path, mon
         monkeypatch.setattr(durable, "_await_workflow", _old_wait)
         monkeypatch.setattr(durable, "_settle", _old_settle)
     try:
-        env = await WorkflowEnvironment.start_time_skipping()
+        env = await WorkflowEnvironment.start_time_skipping(download_dest_dir=temporal_server_dir())
     except Exception as exc:
         if _REQUIRED:
             raise

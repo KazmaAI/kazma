@@ -681,6 +681,16 @@ def _setup_engine(options, *, run=subprocess.run, ask=input, platform=None, open
     _say("Kazma's container engine (Docker as a service, started at boot):")
     _say_engine(found)
     if options.remove:
+        if options.check or options.dry_run:
+            if "distro" in found.missing:
+                _say("The kazma-engine WSL distro is absent. A real run would remove only leftovers.")
+            else:
+                _say("Would remove Kazma's engine, including the WSL distro and all its containers, images and volumes.")
+                _say("Without --force, removal is refused if another project's containers are in the engine "
+                     "or the engine cannot be checked.")
+            _say("Removal also covers any remaining startup task, shutdown service, Docker context, "
+                 "client keys and CLI tools installed by Kazma.")
+            return 0
         if not options.yes and _ask(ask, "Remove Kazma's engine, with every container, image and volume in it? "
                                          "[y/N] ").strip().lower() not in ("y", "yes"):
             _say("Nothing was done.")
@@ -838,6 +848,9 @@ def _move_from_desktop(options, *, run=subprocess.run, ask=input, platform=None,
                              root=_install_root(), python=sys.executable, run=run)
     try:
         if journal.unfinished():
+            if options.check or options.dry_run:
+                _say("An earlier move from Docker Desktop is unfinished. A real run would recover it first.")
+                return 0
             hold.adopt_leftover()
             outcome = em.recover(docker, journal, steps_for)
             if outcome == "finished":
