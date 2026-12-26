@@ -223,11 +223,15 @@ after.
 
 ## LLM / provider
 
+The provider's saved key takes priority over its environment variable.
+For a row named `Z.AI`, use `Z_AI_API_KEY`. See [API keys](../guide/configuration.md#api-keys).
+
 | Variable | Default | Prod required? | Purpose |
 |----------|---------|----------------|---------|
-| `OPENAI_API_KEY` | unset | One provider key | OpenAI-compatible key; also used for the `dall-e` image-gen backend (OpenAI GPT Image). |
-| `KAZMA_API_KEY` | unset | Fallback | Generic API key fallback. |
-| `KAZMA_PROVIDER` | unset | Optional boot | Provider id at startup. |
+| `OPENAI_API_KEY` | unset | For OpenAI | Enough on its own for OpenAI. Also applies to the generic remote `llm.base_url` you choose and OpenAI image generation. |
+| `DEEPSEEK_API_KEY` | unset | For DeepSeek | Key for the `deepseek` provider. |
+| `KAZMA_API_KEY` | unset | Fallback | General key for providers using Bearer authentication. |
+| `KAZMA_PROVIDER` | unset | Optional boot | Selects the provider at startup with the same key priority as a model choice. |
 | `KAZMA_MODEL` | unset | Optional boot | Model id at startup. |
 | `ANTHROPIC_API_KEY` | unset | For Claude | Native Anthropic Messages API (`anthropic_llm.py`). |
 | `AZURE_OPENAI_ENDPOINT` / `AZURE_OPENAI_API_KEY` / `AZURE_OPENAI_DEPLOYMENT` / `AZURE_OPENAI_API_VERSION` | unset | For Azure | Azure OpenAI (`azure_llm.py`). |

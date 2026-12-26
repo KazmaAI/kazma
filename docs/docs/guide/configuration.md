@@ -158,7 +158,7 @@ Configurable via Settings UI (**Settings → Agent → Non-Stop & Self-Healing**
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `llm.base_url` | string | `https://api.openai.com/v1` | OpenAI-compatible endpoint. `/v1` is auto-appended if missing (except Ollama :11434 and LiteLLM :4000). |
-| `llm.api_key` | string | `''` | Leave empty to load from env (`OPENAI_API_KEY` → `KAZMA_API_KEY` → `"not-needed"` for local). |
+| `llm.api_key` | string | `''` | Key for the generic `llm.base_url`. See [API keys](#api-keys) for environment defaults. |
 | `llm.model` | string | `gpt-6.1-terra` | Model id of the `custom` profile: an install set up by environment variables alone. An install that already stored one keeps it. |
 | `llm.max_tokens` | int | `4096` | Completion token cap. |
 | `llm.temperature` | float | `0.7` | Sampling temperature. |
@@ -500,9 +500,9 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 | `DISCORD_BOT_TOKEN` | Discord adapter token. | empty |
 | `SLACK_BOT_TOKEN` | Slack bot token. | empty |
 | `SLACK_APP_TOKEN` | Slack app token (Socket Mode). | empty |
-| `OPENAI_API_KEY` | OpenAI key (also generic LLM fallback #2). | empty |
-| `DEEPSEEK_API_KEY` | **Declared in `.env.example` but not read by code** — set the key via the provider list instead. | empty |
-| `ANTHROPIC_API_KEY` | **Declared in `.env.example` but not read by code.** | empty |
+| `OPENAI_API_KEY` | OpenAI or the generic `llm.base_url` you configure. | empty |
+| `DEEPSEEK_API_KEY` | Key for the `deepseek` provider. | empty |
+| `ANTHROPIC_API_KEY` | Key for the `anthropic` provider. | empty |
 | `GOOGLE_CLOUD_PROJECT` | GCP project for Vertex AI (if ADC lacks a default). | commented out |
 | `SWARM_CHAT_ID` | Swarm group chat id (feeds `swarm.group_chat_id`). | empty |
 | `KAZMA_SECRET` | HITL shared secret; binds `serve` to `0.0.0.0`; hub write-auth; `kazma hub sign`. | commented out |
@@ -516,7 +516,7 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 |---|---|---|
 | `KAZMA_AUTH_DISABLED` | If `true`/`1`/`yes`, `get_kazma_secret()` returns `""` (auth disabled). | `config_store.py:52` |
 | `KAZMA_DISCLOSURE_KEY` | Disclosure HMAC key; auto-generated if unset. | `config_store.py:95` |
-| `KAZMA_API_KEY` | LLM key fallback #3. | `llm_provider.py:142` |
+| `KAZMA_API_KEY` | General fallback for Bearer authentication. | `model_registry.py`, `llm_provider.py` |
 | `KAZMA_MAX_COST` | Cost breaker ceiling (default `$0.50`). | `cost_breaker.py:42` |
 | `KAZMA_HARD_MAX_COST` | Hard max cost ceiling for immediate trip (default 3x soft max, `$15.0`). | `cost_breaker.py:46` |
 | `KAZMA_SILENCE_WINDOW` | Cost breaker silence window (default `300`s). | `cost_breaker.py:44` |
@@ -531,18 +531,21 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 | `KAZMA_PORT` | The server's port (default `9090`): `serve.py` (what the guard runs), `kazma serve` and `kazma gateway`. | `serve.py`, `kazma_cli/gateway.py` |
 | `HF_HUB_DISABLE_SYMLINKS_WARNING` / `HF_HUB_DISABLE_TELEMETRY` | Silence HuggingFace telemetry (set by CLI). | `main.py:9-10` |
 
-> **No dedicated per-provider env vars** for DeepSeek/Anthropic/xAI/Groq/Gemini are read by `kazma_core`. Key those providers through the ConfigStore provider list or `kazma.yaml`.
-
 ---
 
 ## 4. API keys {#api-keys}
 
-`LLMProvider._resolve_api_key()` (`llm_provider.py:136-146`) resolves in this order:
+When you choose a provider or model, including with `KAZMA_PROVIDER` at startup,
+Kazma uses the key saved for that provider first. Otherwise it reads the
+provider's environment variable. Uppercase the provider name, replace each
+non-alphanumeric character with `_` and append `_API_KEY`. For example,
+`deepseek` uses `DEEPSEEK_API_KEY` and a row named `Z.AI` uses `Z_AI_API_KEY`.
+`KAZMA_API_KEY` is the general fallback for providers that use Bearer tokens.
 
-1. `self.config.api_key` (from `LLMConfig`)
-2. `os.getenv("OPENAI_API_KEY")`
-3. `os.getenv("KAZMA_API_KEY")`
-4. `"not-needed"` (for local LM Studio/Ollama)
+With just `OPENAI_API_KEY`, Kazma uses OpenAI. This key applies to OpenAI's
+own API addresses and the generic remote endpoint you choose in `llm.base_url`.
+That generic profile checks `llm.api_key`, `CUSTOM_API_KEY`, `OPENAI_API_KEY`
+and `KAZMA_API_KEY` in order. Local servers can run without a key.
 
 Provider-specific **dummy keys** for local servers (`url_utils.py:138-172`):
 
@@ -737,5 +740,4 @@ variables; these alert controls do not grant hosted-service permission.
 
 - **Version drift:** `pyproject.toml` is `0.3.0`; `kazma.yaml` `agent.version` is `0.2.0`; the CLI `--help` text prints `v0.2.0`. These are independent and unsynchronized — a known wart.
 - **Memory flags** are read via `kazma_core.memory.config` (ConfigStore ← yaml). See [Memory & RAG](memory-and-rag) and `docs/plans/MEMORY_REMAINING.md`.
-- **`.env.example` lists `DEEPSEEK_API_KEY` / `ANTHROPIC_API_KEY`** but no code reads them — flagged to prevent user confusion.
 - **`mcp.servers[].trust`** is a plain YAML string with no enforcing consumer — not a cryptographic trust tier.
