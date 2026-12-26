@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 import psutil
 
+from kazma_core.errors import described_error
 from kazma_core.tools.file_write import _get_workspace
 
 logger = logging.getLogger(__name__)
@@ -55,8 +56,7 @@ async def get_system_stats() -> str:
         ]
         return "\n".join(stats)
     except Exception as e:
-        logger.error("Error fetching system stats: %s", e)
-        return f"Error fetching system statistics: {e}"
+        return described_error("Error: Could not fetch system statistics", e)
 
 
 async def list_active_processes() -> str:
@@ -105,9 +105,7 @@ async def list_active_processes() -> str:
 
         return "\n".join(report)
     except Exception as e:
-        from kazma_core.errors import described_error
-
-        return str(described_error("Error listing active processes", e))
+        return described_error("Error: Could not list active processes", e)
 
 
 #: How much of a command line the table shows.
@@ -202,8 +200,7 @@ def _read_system_logs_sync(lines: int) -> str:
         ]
         return "\n".join(report)
     except Exception as e:
-        logger.error("Error reading system logs: %s", e)
-        return f"Error reading system logs: {e}"
+        return described_error("Error: Could not read system logs", e)
 
 
 async def read_system_logs(lines: int = 100) -> str:

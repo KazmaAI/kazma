@@ -8,6 +8,7 @@ import logging
 import re
 import sqlite3
 
+from kazma_core.errors import described_error
 from kazma_core.x_api.booking import delete_x_post, publish_x_post
 from kazma_core.x_api.config import get_x_config
 from kazma_core.x_api.ledger import get_ledger
@@ -147,8 +148,7 @@ async def x_status(recent: int = 5, offset: int = 0, metrics: bool = False) -> s
         payload["ai_budget"] = await asyncio.to_thread(budget_status)
         return _json(payload)
     except Exception as exc:
-        logger.exception("x_status failed")
-        return f"Error reading X status: {exc}"
+        return described_error("Error: Could not read X status", exc)
 
 
 #: The account's last counts and followers seen, for "since the last check".
