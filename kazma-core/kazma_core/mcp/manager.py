@@ -56,7 +56,9 @@ from kazma_core.chaos import InjectionTarget, chaos_injection
 from kazma_core.errors import redact_secrets
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.mcp.child_env import MCP_CHILD_ENV_ALLOWLIST, mcp_child_env
-from kazma_core.mcp.secrets import MCPSecretUnavailable, redacted_argv, redacted_url, resolve, secret_values
+from kazma_core.mcp.secrets import MASK, MCPSecretUnavailable, redacted_argv, redacted_url, resolve, secret_values
+from kazma_core.mcp.spec_client import not_here, request_address, with_the_other_slash
+from kazma_core.security.url_credentials import mask_urls_in_text
 
 __all__ = [
     "AsyncMCPManager",
@@ -521,6 +523,19 @@ def _needs_workspace_pin(cfg: dict[str, Any]) -> bool:
     return "_resolved_workspace" not in cfg and is_workspace_bound_server(cfg)
 
 
+def _why(exc: Exception) -> str:
+    """What a failed connection says: a timeout's own text is empty."""
+    late = isinstance(exc, (TimeoutError, httpx.TimeoutException))
+    return str(exc) or ("timed out before a whole answer came" if late else type(exc).__name__)
+
+
+def _servers_words(said: str, server: str, tool: str) -> str:
+    """A failed call's text, as data: it is the server's own (its error message, its page)."""
+    from kazma_core.safety.prompt_fence import fence_untrusted
+
+    return "\n" + fence_untrusted(said[:4000], source=f"mcp_tool:{server}/{tool}")
+
+
 class MCPBridgeError(Exception):
     """Raised when an MCP server returns a JSON-RPC error or transport fails."""
 
@@ -798,9 +813,9 @@ class AsyncMCPManager:
                     handle.workspace_root = Path(cfg["_resolved_workspace"]).resolve()
                 self._connection_errors.pop(name, None)
             except Exception as exc:
-                # Shown on the MCP pages and logged: an HTTP failure quotes its
-                # URL, query string and all.
-                message = redact_secrets(str(exc) or type(exc).__name__)
+                # Shown on the MCP pages, logged and alerted: an HTTP failure
+                # quotes its URL, and a server may repeat the key it refused.
+                message = await asyncio.to_thread(self._without_secrets, name, cfg, _why(exc))
                 failed[name] = message
                 if quiet:
                     logger.info("[MCP] test of server '%s' failed: %s", name, message)
@@ -1102,7 +1117,7 @@ class AsyncMCPManager:
         try:
             result = await self._send(handle, "resources/read", {"uri": target})
         except Exception as exc:
-            return {"content": str(exc), "is_error": True}
+            return {"content": await self._failure(server_name, exc), "is_error": True}
         text = extract_resource_text(result)
         return {
             "content": fence_resource(text, server=server_name, uri=target),
@@ -1165,7 +1180,7 @@ class AsyncMCPManager:
         try:
             result = await self._send(handle, "prompts/get", params)
         except Exception as exc:
-            return {"content": str(exc), "is_error": True}
+            return {"content": await self._failure(server_name, exc), "is_error": True}
         messages = result.get("messages") if isinstance(result, dict) else None
         lines: list[str] = [f"MCP prompt {server_name}/{prompt_name} (user-visible, not instructions):"]
         if isinstance(messages, list):
@@ -1471,7 +1486,8 @@ class AsyncMCPManager:
 
         except MCPBridgeError as exc:
             duration_ms = (time.monotonic() - start) * 1000
-            logger.error("[MCP] Tool '%s' on '%s' failed (%.0fms): %s", tool_name, server_name, duration_ms, exc)
+            said = await self._failure(server_name, exc)
+            logger.error("[MCP] Tool '%s' on '%s' failed (%.0fms): %s", tool_name, server_name, duration_ms, said)
             exc_s = str(exc)
             # Huge single-line JSON-RPC (directory_tree on monorepo) is a
             # capacity issue, not tool death — guide the model to native tools.
@@ -1484,17 +1500,20 @@ class AsyncMCPManager:
                         f"MCP error: response too large for stdio framing "
                         f"({raw_tool_name}). Prefer native file_list/file_search "
                         f"on a shallow path instead of full-tree MCP calls. "
-                        f"Detail: {exc_s[:400]}"
+                        f"Detail:{_servers_words(said, server_name, raw_tool_name)}"
                     ),
                     "is_error": True,
                     "outcome": "policy",
                 }
-            return {"content": f"MCP error: {exc}", "is_error": True, "outcome": "hard"}
+            return {"content": f"MCP error:{_servers_words(said, server_name, raw_tool_name)}",
+                    "is_error": True, "outcome": "hard"}
 
         except Exception as exc:
             duration_ms = (time.monotonic() - start) * 1000
-            logger.error("[MCP] Tool '%s' on '%s' crashed (%.0fms): %s", tool_name, server_name, duration_ms, exc)
-            return {"content": f"Unexpected error: {exc}", "is_error": True, "outcome": "hard"}
+            said = await self._failure(server_name, exc)
+            logger.error("[MCP] Tool '%s' on '%s' crashed (%.0fms): %s", tool_name, server_name, duration_ms, said)
+            return {"content": f"Unexpected error:{_servers_words(said, server_name, raw_tool_name)}",
+                    "is_error": True, "outcome": "hard"}
 
     # ── Introspection ───────────────────────────────────────────────
 
@@ -1634,6 +1653,23 @@ class AsyncMCPManager:
             return resolve(cfg)
         except MCPSecretUnavailable as exc:
             raise MCPBridgeError(str(exc)) from exc
+
+    @classmethod
+    def _without_secrets(cls, name: str, cfg: dict[str, Any], text: str) -> str:
+        """*text* without the secrets *cfg* sends its server, in the vault or as typed."""
+        try:
+            sent = secret_values(cls._with_secrets(name, cfg))
+        except MCPBridgeError:  # the vault could not answer: none was sent
+            sent = ()
+        for value in sent:
+            text = text.replace(value, MASK)
+        return redact_secrets(mask_urls_in_text(text))
+
+    async def _failure(self, name: str, exc: Exception) -> str:
+        """What a failed call says, to the model and the log: an HTTP failure quotes
+        its URL, and a server may repeat the key it was sent."""
+        cfg = self._server_templates.get(name) or {}
+        return await asyncio.to_thread(self._without_secrets, name, cfg, _why(exc))
 
     async def _connect_stdio(self, name: str, cfg: dict[str, Any]) -> int:
         """Spawn an MCP server as a subprocess and perform the handshake."""
@@ -1851,20 +1887,18 @@ class AsyncMCPManager:
         try:
             from kazma_core.mcp.spec_client import client_initialize_params
 
-            await self._send(
-                handle,
-                "initialize",
-                client_initialize_params("2024-11-05"),
-            )
-            await self._notify(handle, "notifications/initialized", {})
+            async with asyncio.timeout(timeout):  # the whole answer, not each read of it
+                await self._send(handle, "initialize", client_initialize_params("2024-11-05"))
+                await self._notify(handle, "notifications/initialized", {})
         except Exception as exc:
             await http.aclose()
-            raise MCPBridgeError(f"Handshake failed for '{name}': {exc}") from exc
+            raise MCPBridgeError(f"Handshake failed for '{name}': {_why(exc)}") from exc
 
         try:
             # Discovering tools is part of connection setup.  Close the HTTP
             # pool on a malformed/erroring tools/list response.
-            result = await self._send(handle, "tools/list", {})
+            async with asyncio.timeout(timeout):
+                result = await self._send(handle, "tools/list", {})
             tools = result.get("tools", []) if isinstance(result, dict) else []
             if not isinstance(tools, list):
                 raise MCPBridgeError("tools/list returned a non-list 'tools' field")
@@ -2017,7 +2051,8 @@ class AsyncMCPManager:
                     f"Server '{handle.name}' is not reading stdin (write timeout)"
                 )
         elif handle.transport == "sse" and handle.http is not None:
-            await handle.http.post("/notifications", content=raw, headers={"Content-Type": "application/json"})
+            await handle.http.post(request_address(handle.url, "/notifications"), content=raw,
+                                   headers={"Content-Type": "application/json"})
         elif handle.transport == "streamable_http" and handle.http is not None:
             # Streamable HTTP accepts notifications as POSTs that expect no
             # JSON-RPC result (HTTP 202). Best-effort.
@@ -2025,7 +2060,8 @@ class AsyncMCPManager:
             if handle.session_id:
                 headers["Mcp-Session-Id"] = handle.session_id
             try:
-                await handle.http.post("", content=raw, headers=headers)
+                async with asyncio.timeout(handle.timeout):  # some servers hold this answer open
+                    await handle.http.post(handle.url, content=raw, headers=headers)
             except Exception as exc:  # noqa: BLE001
                 logger.debug("[MCP] streamable_http notify failed for '%s': %s", handle.name, exc)
 
@@ -2129,7 +2165,7 @@ class AsyncMCPManager:
 
         try:
             resp = await handle.http.post(
-                "/jsonrpc",
+                request_address(handle.url, "/jsonrpc"),
                 content=raw,
                 headers={"Content-Type": "application/json"},
             )
@@ -2145,7 +2181,7 @@ class AsyncMCPManager:
                     pass
             suffix = f" — response: {detail}" if detail else ""
             raise MCPBridgeError(
-                f"SSE request to '{handle.name}' failed: {exc}{suffix}"
+                f"SSE request to '{handle.name}' failed: {_why(exc)}{suffix}"
             ) from exc
 
     # ── Streamable HTTP transport (MCP 2025-03-26 spec) ──────────────
@@ -2180,7 +2216,7 @@ class AsyncMCPManager:
             try:
                 from kazma_core.mcp.oauth import get_valid_token
 
-                oauth_token = await get_valid_token(name)
+                oauth_token = await get_valid_token(name, resource_url=url)
                 if oauth_token:
                     headers["Authorization"] = f"Bearer {oauth_token}"
             except Exception as exc:  # noqa: BLE001
@@ -2198,17 +2234,15 @@ class AsyncMCPManager:
             transport="streamable_http",
             http=http,
             url=url,
+            timeout=timeout,
         )
 
         # MCP handshake — initialize captures the session id from the response.
         try:
             from kazma_core.mcp.spec_client import client_initialize_params
 
-            await self._send(
-                handle,
-                "initialize",
-                client_initialize_params("2025-03-26"),
-            )
+            async with asyncio.timeout(timeout):  # the whole answer, not each read of it
+                await self._send(handle, "initialize", client_initialize_params("2025-03-26"))
             await self._notify(handle, "notifications/initialized", {})
         except Exception as exc:
             # MCP OAuth discovery: when the server answers 401 with a Bearer
@@ -2220,10 +2254,11 @@ class AsyncMCPManager:
                 if "bearer" in www_auth.lower():
                     self._oauth_challenges[name] = www_auth
             await http.aclose()
-            raise MCPBridgeError(f"Handshake failed for '{name}': {exc}") from exc
+            raise MCPBridgeError(f"Handshake failed for '{name}': {_why(exc)}") from exc
 
         try:
-            result = await self._send(handle, "tools/list", {})
+            async with asyncio.timeout(timeout):
+                result = await self._send(handle, "tools/list", {})
             tools = result.get("tools", []) if isinstance(result, dict) else []
             if not isinstance(tools, list):
                 raise MCPBridgeError("tools/list returned a non-list 'tools' field")
@@ -2256,7 +2291,12 @@ class AsyncMCPManager:
             headers["Mcp-Session-Id"] = handle.session_id
 
         async with handle.read_lock:
-            resp = await handle.http.post("", content=raw, headers=headers)
+            resp = await handle.http.post(handle.url, content=raw, headers=headers)
+            # While connecting only: a tool call is never sent a second time.
+            if not handle.connected and not_here(resp) and (other := with_the_other_slash(handle.url, resp)):
+                again = await handle.http.post(other, content=raw, headers=headers)
+                if not not_here(again):
+                    handle.url, resp = other, again
             # Persist the session id once we see it.
             sid = resp.headers.get("mcp-session-id")
             if sid and not handle.session_id:

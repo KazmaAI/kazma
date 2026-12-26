@@ -21,6 +21,8 @@ from kazma_core.swarm.bus import (
     SwarmReport,
 )
 from kazma_core.http_tls import shared_ssl_context
+from kazma_core.security.approval_args import fence_safe
+from kazma_gateway.adapters.discord_send import escape_markup
 
 logger = logging.getLogger(__name__)
 
@@ -170,7 +172,7 @@ class DiscordBusAdapter(BusAdapter):
             "timeout": "⏱️",
             "rejected": "🚫",
         }.get(report.status, "📋")
-        output = (report.output or "")[:1500]
+        output = fence_safe(report.output or "")[:1500]  # cut last: the block's end always fits
         text = (
             f"{status_emoji} **{report.worker_name}** ({report.worker_role})\n"
             f"Status: `{report.status}` · {report.duration_ms:.0f}ms\n"
@@ -187,28 +189,22 @@ class DiscordBusAdapter(BusAdapter):
         callback_id: str,
         button_text: str,
     ) -> None:
-        """Deliver an alert card with Discord embed and buttons for dependency installation."""
+        """Deliver an alert card, with an install button only if one applies. As text,
+        never an embed: under SUPPRESS_EMBEDS (every post, FA-128) Discord shows none."""
         callback_data = callback_id
         if callback_data and not (callback_data.startswith("sys_install:") or callback_data.startswith("install_dependency:")):
             callback_data = f"sys_install:{callback_id}"
 
-        description = (
-            f"**Subsystem:** {subsystem}\n"
-            f"**Status:** {status}\n"
-            f"**Reason:** {reason}\n\n"
+        text = (
+            f"{'✅' if status == 'ACTIVE' else '🚨'} **{escape_markup(title)}**\n"
+            f"**Subsystem:** {escape_markup(subsystem)}\n"
+            f"**Status:** {escape_markup(status)}\n"
+            f"**Reason:** {escape_markup(reason)[:1700]}"
         )
         if callback_id and status != "ACTIVE":
-            description += "Click below to trigger the remote installation safely."
+            text += "\n\nClick below to trigger the remote installation safely."
 
-        color = 0x55FF55 if status == "ACTIVE" else 0xFF5555
-
-        embed = {
-            "title": f"🚨 {title}" if status != "ACTIVE" else f"✅ {title}",
-            "description": description[:2000],
-            "color": color,
-        }
-
-        payload: dict[str, Any] = {"embeds": [embed]}
+        payload: dict[str, Any] = {"content": text[:2000]}
 
         if callback_id and status != "ACTIVE":
             payload["components"] = [
@@ -248,7 +244,7 @@ class DiscordBusAdapter(BusAdapter):
             link = approval.web_link
             text += f"**Full call:** <{link}>\n" if link.startswith("http") else f"**Full call:** `{link}`\n"
         if approval.proposed_output:
-            text += f"```\n{approval.proposed_output}\n```\n"
+            text += f"```\n{fence_safe(approval.proposed_output)}\n```\n"
         text += f"\n_(times out in {int(timeout)}s; the tool does not run unless approved)_"
 
         # Discord components v2: a row with two buttons.

@@ -119,7 +119,7 @@ async def _try_swarm_command(
 
     # ── Detect swarm intent ─────────────────────────────────────
     # Accept both "/swarm ..." and bare "swarm" mentions.
-    is_slash = text.lower().startswith("/swarm")
+    is_slash = text.lower().split()[0] == "/swarm"
     # Bare-word detection: only trigger on explicit intent patterns,
     # not just any message containing the word "swarm".
     # E.g. "use the swarm to X" → yes, "I saw a swarm of bees" → no.
@@ -499,7 +499,7 @@ async def _try_ide_command(
     """
     text = (msg.text or "").strip()
     claimed = await _command_claimed(msg, store, manager, thread_id, "development",
-                                     mine=text.lower().startswith("/ide"))
+                                     mine=text.lower().split()[:1] == ["/ide"])
     if claimed is not None:
         return claimed
 
@@ -594,12 +594,11 @@ async def _try_ide_command(
     # ── /ide edit <file> <text> ────────────────────────────────────
     if sub == "edit":
         rest = body[len("edit"):].strip()
-        if not rest:
+        sp = rest.split(None, 1)
+        if len(sp) < 2:  # a file and no text: it asked to write the file empty
             await _send_model_reply(msg, store, manager, thread_id, "⚠️ Usage: /ide edit <file> <text>")
             return True
-        sp = rest.split(None, 1)
-        rel = sp[0]
-        content = sp[1] if len(sp) > 1 else ""
+        rel, content = sp
         res = await ide.write_file(rel, content)
         if not res["ok"]:
             # HITL rejection surfaces here as a denied error.
@@ -735,7 +734,7 @@ async def _try_ide_command(
     # repo X from any input source" entry point (Phase 3).
     if sub == "repo":
         rest = body[len("repo"):].strip()
-        if not rest:
+        if not rest or rest.lower() == "list":
             # List registered workspaces with their repo identity.
             try:
                 from kazma_core.stores import get_workspace_store
@@ -775,8 +774,8 @@ async def _try_ide_command(
             return True
 
         # /ide repo clone <owner/repo> — clone from GitHub + activate.
-        if action == "clone" and len(sp) > 1:
-            slug = sp[1].strip()
+        if action == "clone":
+            slug = sp[1].strip() if len(sp) > 1 else ""
             if "/" not in slug:
                 await _send_model_reply(
                     msg, store, manager, thread_id,
@@ -1084,7 +1083,7 @@ async def _try_kb_command(
     """
     text = (msg.text or "").strip()
     claimed = await _command_claimed(msg, store, manager, thread_id, "knowledge",
-                                     mine=text.lower().startswith("/kb"))
+                                     mine=text.lower().split()[:1] == ["/kb"])
     if claimed is not None:
         return claimed
 
@@ -1365,8 +1364,8 @@ async def _try_documents_command(
     """
     text = (msg.text or "").strip()
     low = text.lower()
-    claimed = await _command_claimed(msg, store, manager, thread_id, "documents", mine=(
-        low == "/documents" or low.startswith("/documents ") or low == "/docs" or low.startswith("/docs ")))
+    claimed = await _command_claimed(msg, store, manager, thread_id, "documents",
+                                     mine=low.split()[:1] in (["/documents"], ["/docs"]))
     if claimed is not None:
         return claimed
 
@@ -1620,7 +1619,7 @@ async def _try_research_command(
     text = (msg.text or "").strip()
     low = text.lower()
     claimed = await _command_claimed(msg, store, manager, thread_id, "research",
-                                     mine=low.startswith("/research"))
+                                     mine=low.split()[:1] == ["/research"])
     if claimed is not None:
         return claimed
     parts = text.split(maxsplit=2)
@@ -1985,7 +1984,7 @@ async def _try_skill_command(
     text = _normalize_slash_text(msg.text or "")
     low = text.lower()
     claimed = await _command_claimed(msg, store, manager, thread_id, "development",
-                                     mine=low == "/skill" or low.startswith("/skill "))
+                                     mine=low.split()[:1] == ["/skill"])
     if claimed is not None:
         return claimed
 
@@ -2539,7 +2538,7 @@ async def _try_x_command(
     text = (msg.text or "").strip()
     low = text.lower()
     claimed = await _command_claimed(msg, store, manager, thread_id, "x_studio",
-                                     mine=low == "/x" or low.startswith("/x "))
+                                     mine=low.split()[:1] == ["/x"])
     if claimed is not None:
         return claimed
 
