@@ -65,6 +65,12 @@ def _value(raw: Any) -> str:
     return fence_safe(visible_marks(text)[0])
 
 
+def _fits(text: str) -> bool:
+    """Within the limit as the card is sent: a sender breaks every ping, which adds a character to
+    each, and an app counts a picture character as two."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2 + text.count("@") <= _LIMIT
+
+
 def _lines(pairs: list[tuple[str, str]], budget: int) -> list[str]:
     out = []
     for name, value in pairs:
@@ -120,7 +126,7 @@ def render_arguments(tool_args: str | None, *, tool: str = "") -> CardArguments:
         # The login list is the decision. Shown whole when it fits a chat
         # card; when it does not, the card is incomplete so chat cannot
         # approve a cut list. The web card shows the same words.
-        return CardArguments(text=text, digest=digest, complete=len(text) <= _LIMIT)
+        return CardArguments(text=text, digest=digest, complete=_fits(text))
     pairs = [(_value(str(k)), _value(v)) for k, v in parsed.items()]
     footer = f"arguments sha256: {digest}"
     if not pairs:
@@ -132,7 +138,7 @@ def render_arguments(tool_args: str | None, *, tool: str = "") -> CardArguments:
     budget = max(len(v) for _n, v in pairs)
     while True:
         text = "\n".join([*_lines(pairs, budget), footer])
-        if len(text) <= _LIMIT:
+        if _fits(text):
             if deny_only_when_cut(tool) and any(len(v) > budget for _n, v in pairs):
                 # A command or code cut on the card: the hidden tail of a
                 # chained command is the difference between a copy and a

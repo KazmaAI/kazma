@@ -347,19 +347,23 @@ def snapshots_to_forget(snapshots: list[dict[str, Any]], keep: int) -> list[str]
     pgwal) the newest *keep* are kept, and of the universal backups also the
     newest complete one, wherever it is: seven incomplete runs in a row (a
     database that keeps failing) must not leave the cloud with no complete
-    backup, as the local copies keep theirs (``universal._prune``). A
-    snapshot whose time cannot be read is kept. *keep* 0 forgets nothing."""
+    backup, as the local copies keep theirs (``universal._prune``). Newest by
+    the moment, not by the text: after the clocks go back, a later backup's
+    clock shows less. A snapshot whose time cannot be read is kept, and not
+    counted. *keep* 0 forgets nothing."""
+    from kazma_core.backup.restic_repo import _snapshot_when
+
     if keep <= 0:
         return []
     groups: dict[tuple[str, frozenset[str]], list[dict[str, Any]]] = {}
     for snap in snapshots:
-        if not isinstance(snap, dict) or not snap.get("id") or not snap.get("time"):
+        if not isinstance(snap, dict) or not snap.get("id") or _snapshot_when(snap) is None:
             continue
         tags = frozenset(snap.get("tags") or ()) - {COMPLETE, INCOMPLETE}
         groups.setdefault((str(snap.get("hostname") or ""), tags), []).append(snap)
     forget: list[str] = []
     for (_host, tags), group in groups.items():
-        group.sort(key=lambda s: str(s["time"]), reverse=True)
+        group.sort(key=_snapshot_when, reverse=True)
         kept = {s["id"] for s in group[:keep]}
         if "universal" in tags:
             newest_complete = next((s for s in group if COMPLETE in (s.get("tags") or ())), None)
@@ -387,9 +391,11 @@ def apply_retention(repo: str, password: str) -> Any:
     try:
         snapshots = json.loads(listed.stdout or "[]")
     except ValueError:
+        snapshots = None
+    if not isinstance(snapshots, list):
         listed.ok, listed.error = False, "restic answered a snapshot list that could not be read"
         return listed
-    ids = snapshots_to_forget(snapshots if isinstance(snapshots, list) else [], keep)
+    ids = snapshots_to_forget(snapshots, keep)
     return restic_repo.forget_ids(repo, password, ids) if ids else None
 
 

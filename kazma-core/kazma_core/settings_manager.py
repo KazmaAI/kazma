@@ -130,7 +130,14 @@ def _effective_tool_timeout() -> float:
 def stored_api_tokens(store: Any) -> list[dict[str, Any]]:
     """The API tokens *store* holds (metadata only; the raw token is never
     stored)."""
-    tokens = store.get("account.tokens", [])
+    return _token_rows(store.get("account.tokens", []))
+
+
+def _token_rows(tokens: Any, store: Any = None) -> list[dict[str, Any]]:
+    """The rows of a stored ``account.tokens`` value; with *store*, as its
+    ``atomic_update`` gives it: a key named like a secret ("ci-secret") has vault pointers there."""
+    if resolve := getattr(store, "_resolve_vault_value", None):
+        tokens = resolve("account.tokens", tokens, migrate=False)
     # ConfigStore json.dumps on write; older code double-encoded with
     # json.dumps before set(), so peel nested JSON strings.
     for _ in range(3):
@@ -168,10 +175,9 @@ def create_api_token_in(store: Any, name: str, role: str = "operator") -> dict[s
         "created_at": datetime.now(UTC).isoformat(),
         "expires_days": 90,
     }
-    tokens = stored_api_tokens(store)
-    tokens.append(token_entry)
-    # Pass a list — ConfigStore already json.dumps; do NOT double-encode.
-    store.set("account.tokens", tokens, category="account")
+    # In one step: a list read before another key's revoke brought that key
+    # back. A list, not JSON text: ConfigStore already json.dumps.
+    store.atomic_update("account.tokens", lambda held: [*_token_rows(held, store), token_entry], category="account")
     return {"status": "ok", "token": token, "id": token_entry["id"], "role": role}
 
 
@@ -1013,12 +1019,17 @@ class SettingsManager:
         tid = (token_id or "").strip()
         if not tid:
             return False
-        tokens = self.get_api_tokens()
-        kept = [t for t in tokens if str(t.get("id", "")) != tid]
-        if len(kept) == len(tokens):
-            return False
-        self._cs.set("account.tokens", kept, category="account")
-        return True
+        removed = False
+
+        def _without(held: Any) -> list[dict[str, Any]]:
+            nonlocal removed
+            tokens = _token_rows(held, self._cs)
+            kept = [t for t in tokens if str(t.get("id", "")) != tid]
+            removed = len(kept) < len(tokens)
+            return kept
+
+        self._cs.atomic_update("account.tokens", _without, category="account")
+        return removed
 
 
     # ══════════════════════════════════════════════════════════════════

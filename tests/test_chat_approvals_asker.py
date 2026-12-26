@@ -37,6 +37,7 @@ from kazma_core.spaces import chat_apps, chat_links, identity, people, scope
 from kazma_core.spaces.scope import OWNER_ACCOUNT_ID
 
 from kazma_gateway.gateway import IncomingMessage
+from tests.test_chat_approval_card_shows_the_call import apps, chat, read  # noqa: F401 -- the fixtures
 
 PASSWORD = "a-long-enough-password"
 GROUP = -100991
@@ -106,8 +107,10 @@ def world(monkeypatch):
     monkeypatch.setenv("KAZMA_GATEWAY_ADMINS", f"telegram:{uids['owner']}")
     graph = _Graph()
     sent: list[tuple[str, str, Any]] = []
+    whole: list[Any] = []
 
     async def send(out):
+        whole.append(out)
         sent.append((out.target_id, out.text, (out.context_metadata or {}).get("reply_markup")))
         return True
 
@@ -125,7 +128,7 @@ def world(monkeypatch):
     manager = SimpleNamespace(send=AsyncMock(side_effect=send), adapters=[])
     handler = create_graph_handler(graph=graph, manager=manager, store=_InMemoryStore())
     w = SimpleNamespace(who=who, uids=uids, garden=garden, graph=graph, sent=sent, resumes=resumes,
-                        handler=handler)
+                        handler=handler, whole=whole)
     _say(w, "dana", "/space Garden", group=True)
     yield w
     for key in (identity.REGISTRY_KEY, chat_apps.BINDINGS_KEY, chat_links.CODES_KEY):
@@ -184,6 +187,17 @@ def test_another_member_s_press_is_not_theirs_and_changes_nothing(world) -> None
     assert world.resumes == [], "nothing was resumed"
     assert thread in world.graph.paused, "the card still waits"
     assert _gate_state(thread) in (None, "pending")
+
+
+def test_the_refusal_shows_the_asker_s_name_as_they_wrote_it(world, chat) -> None:  # noqa: F811
+    """A name is another person's words: drawn, "**دانة**" lost its marks and "[here](...)" was a link."""
+    name = "**دانة** __x__ [here](https://x.example)"
+    identity.update_registry(lambda reg: reg["accounts"][world.who["dana"]].update(name=name))
+    thread, _card = _paused_card(world)
+    _press(world, "rami", thread)
+    asyncio.run(chat.manager.send(world.whole[-1]))
+    seen, drawn = read("telegram", chat.got("telegram"))
+    assert "not yours" in seen and name in seen and not drawn, (seen, drawn)
 
 
 def test_the_admin_s_press_is_not_theirs_either(world) -> None:

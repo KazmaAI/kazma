@@ -119,7 +119,7 @@ async def _try_swarm_command(
 
     # ── Detect swarm intent ─────────────────────────────────────
     # Accept both "/swarm ..." and bare "swarm" mentions.
-    is_slash = text.lower().startswith("/swarm")
+    is_slash = text.lower().split()[0] == "/swarm"
     # Bare-word detection: only trigger on explicit intent patterns,
     # not just any message containing the word "swarm".
     # E.g. "use the swarm to X" → yes, "I saw a swarm of bees" → no.
@@ -499,7 +499,7 @@ async def _try_ide_command(
     """
     text = (msg.text or "").strip()
     claimed = await _command_claimed(msg, store, manager, thread_id, "development",
-                                     mine=text.lower().startswith("/ide"))
+                                     mine=text.lower().split()[:1] == ["/ide"])
     if claimed is not None:
         return claimed
 
@@ -594,12 +594,11 @@ async def _try_ide_command(
     # ── /ide edit <file> <text> ────────────────────────────────────
     if sub == "edit":
         rest = body[len("edit"):].strip()
-        if not rest:
+        sp = rest.split(None, 1)
+        if len(sp) < 2:  # a file and no text: it asked to write the file empty
             await _send_model_reply(msg, store, manager, thread_id, "⚠️ Usage: /ide edit <file> <text>")
             return True
-        sp = rest.split(None, 1)
-        rel = sp[0]
-        content = sp[1] if len(sp) > 1 else ""
+        rel, content = sp
         res = await ide.write_file(rel, content)
         if not res["ok"]:
             # HITL rejection surfaces here as a denied error.
@@ -742,7 +741,7 @@ async def _try_ide_command(
     # repo X from any input source" entry point (Phase 3).
     if sub == "repo":
         rest = body[len("repo"):].strip()
-        if not rest:
+        if not rest or rest.lower() == "list":
             # List registered workspaces with their repo identity.
             try:
                 from kazma_core.stores import get_workspace_store
@@ -782,8 +781,8 @@ async def _try_ide_command(
             return True
 
         # /ide repo clone <owner/repo> — clone from GitHub + activate.
-        if action == "clone" and len(sp) > 1:
-            slug = sp[1].strip()
+        if action == "clone":
+            slug = sp[1].strip() if len(sp) > 1 else ""
             if "/" not in slug:
                 await _send_model_reply(
                     msg, store, manager, thread_id,
@@ -1091,7 +1090,7 @@ async def _try_kb_command(
     """
     text = (msg.text or "").strip()
     claimed = await _command_claimed(msg, store, manager, thread_id, "knowledge",
-                                     mine=text.lower().startswith("/kb"))
+                                     mine=text.lower().split()[:1] == ["/kb"])
     if claimed is not None:
         return claimed
 
@@ -1372,8 +1371,8 @@ async def _try_documents_command(
     """
     text = (msg.text or "").strip()
     low = text.lower()
-    claimed = await _command_claimed(msg, store, manager, thread_id, "documents", mine=(
-        low == "/documents" or low.startswith("/documents ") or low == "/docs" or low.startswith("/docs ")))
+    claimed = await _command_claimed(msg, store, manager, thread_id, "documents",
+                                     mine=low.split()[:1] in (["/documents"], ["/docs"]))
     if claimed is not None:
         return claimed
 
@@ -1627,7 +1626,7 @@ async def _try_research_command(
     text = (msg.text or "").strip()
     low = text.lower()
     claimed = await _command_claimed(msg, store, manager, thread_id, "research",
-                                     mine=low.startswith("/research"))
+                                     mine=low.split()[:1] == ["/research"])
     if claimed is not None:
         return claimed
     parts = text.split(maxsplit=2)
@@ -1992,7 +1991,7 @@ async def _try_skill_command(
     text = _normalize_slash_text(msg.text or "")
     low = text.lower()
     claimed = await _command_claimed(msg, store, manager, thread_id, "development",
-                                     mine=low == "/skill" or low.startswith("/skill "))
+                                     mine=low.split()[:1] == ["/skill"])
     if claimed is not None:
         return claimed
 
@@ -2231,21 +2230,23 @@ async def _send_model_reply(
     For Telegram, converts Markdown to HTML so command output (e.g. /help,
     /models) renders bold/code instead of showing literal markers.
     """
+    from kazma_core.security.approval_args import card_parts, plain_card
+    from kazma_gateway.adapters.markup import attach_markup, drawn, x_reply_markup
+    from kazma_gateway.gateway import DRAWN_KEY
+
     ctx = await store.get(thread_id)
     if not ctx:
         ctx = msg.context_metadata
+    out_ctx, out_text = dict(ctx), text
     if msg.platform == "telegram":
         from kazma_gateway.telegram_format import md_to_tg_html
 
-        out_ctx = dict(ctx)
         out_ctx["parse_mode"] = "HTML"
-        out_text: str = md_to_tg_html(text)
-    else:
-        out_ctx, out_text = dict(ctx), text
+        out_text = md_to_tg_html(text)
+    if len(card_parts(text)) > 1:  # it holds a draft, shown as it is
+        out_ctx[DRAWN_KEY], out_text = True, drawn(msg.platform, text, links=True)
     if review:
-        from kazma_gateway.adapters.markup import attach_markup, x_reply_markup
-
-        attach_markup(out_ctx, msg.platform, x_reply_markup(msg.platform, review[0], review[1], out_text,
+        attach_markup(out_ctx, msg.platform, x_reply_markup(msg.platform, review[0], review[1], plain_card(text),
                                                                 review[2] if len(review) == 3 else ""))
     if msg.platform == "whatsapp" and msg.context_metadata.get("x_card_id"):
         out_ctx["x_reply_to"] = msg.context_metadata["x_card_id"]
@@ -2457,12 +2458,6 @@ def _x_notice(res: Any) -> str:
     return f"\n\n{said['en']}\n{said['ar']}" if said else ""
 
 
-def _x_draft(res: Any) -> str:
-    """A held reply as ``/x retry`` and ``/x roast`` show it."""
-    return (f"📝 *Draft* (subject: `{res.subject_id}`)\n\n{res.draft}{_x_notice(res)}\n\n"
-            f"Post it: `/x approve {res.summon_id} {res.approval_token}`")
-
-
 async def _x_show_review(result: Any, send: Any) -> None:
     from kazma_core.x_api.reply_store import get_reply_store
     from kazma_core.x_api.review_card import presentation
@@ -2546,7 +2541,7 @@ async def _try_x_command(
     text = (msg.text or "").strip()
     low = text.lower()
     claimed = await _command_claimed(msg, store, manager, thread_id, "x_studio",
-                                     mine=low == "/x" or low.startswith("/x "))
+                                     mine=low.split()[:1] == ["/x"])
     if claimed is not None:
         return claimed
 

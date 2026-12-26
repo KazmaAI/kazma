@@ -228,6 +228,7 @@ REVIEW_ACTIONS = {
     "retry": "Write again · اكتبه من جديد",
     "inbox": "Open in the Inbox · افتح في الوارد",
     "review": "Review X reply · مراجعة رد إكس",
+    "hidden": "⟨U+…⟩: an invisible character · حرف غير مرئي",
     "posted": "Posted · نُشر الرد",
     "denied": "Denied · رُفض الرد",
     "retry_done": "New draft ready · المسودة الجديدة جاهزة",

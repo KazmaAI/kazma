@@ -29,7 +29,7 @@ from kazma_gateway.gateway import DRAWN_KEY, OutboundMessage
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["MARKUP_KEYS", "approval_markup", "attach_markup", "card_message", "semantic_markup"]
+__all__ = ["MARKUP_KEYS", "approval_markup", "attach_markup", "card_message", "drawn", "semantic_markup"]
 
 #: The send-context field each platform reads its buttons from.
 MARKUP_KEYS: dict[str, str] = {
@@ -55,26 +55,35 @@ def _whatsapp_code(word: str) -> str:
     return f"```\u200b{fence_safe(word)}\u200b```" if "`" in word or len(word) > 200 else f"`{word}`"
 
 
-def card_message(platform: str, target_id: str, prompt: dict[str, Any], ctx: dict[str, Any]) -> OutboundMessage:
-    """An approval card (``hitl._build_approval_prompt``), or a notice of one, that a person reads exactly
-    as its ``text``: a call's own words (``as_written``) go in a code block, where no app draws a mark, a
-    link or a hidden ``||spoiler||``, the rest is escaped. Slack shows a card in its buttons' blocks."""
-    from kazma_core.security.approval_args import fence_safe
+def drawn(platform: str, card: str, *, links: bool = False) -> str:
+    """*card* as *platform* is sent it, for a person to read exactly: a call's own words, a draft
+    (``as_written``) go in a code block, where no app draws a mark, a link or a hidden ``||spoiler||``, the
+    rest is escaped. *links*: the rest is Kazma's own words, and an address in them can be pressed."""
+    from kazma_core.security.approval_args import card_parts, fence_safe
     from kazma_gateway.adapters import discord_send, slack_send
-    from kazma_gateway.approval_words import card_parts
     from kazma_gateway.telegram_format import tg_escape
+
+    def fenced(words: str) -> str:
+        return f"```\n{fence_safe(words)}\n```"
 
     outside, block = {
         "telegram": (lambda words: _coded(tg_escape(words), "<code>{}</code>".format),
                      lambda words: f"<pre>{tg_escape(words)}</pre>"),
-        "discord": (discord_send.escape_markup, lambda words: f"```\n{fence_safe(words)}\n```"),
-        "slack": (slack_send.escape_markup, slack_send.escape_markup),
-        "whatsapp": (lambda words: _coded(words, _whatsapp_code), lambda words: f"```\n{fence_safe(words)}\n```"),
+        "discord": (discord_send.escape_markup, fenced),
+        "slack": (slack_send.escape_markup, lambda words: fenced(slack_send.escape_markup(words))),
+        "whatsapp": (lambda words: _coded(words, _whatsapp_code), fenced),
     }.get(platform, (str, str))
-    text = "".join(block(part) if i % 2 and part.strip() else outside(part)
-                   for i, part in enumerate(card_parts(prompt["card"])))
+    if links:
+        outside = {"telegram": tg_escape, "slack": slack_send.escape_markup}.get(platform, str)
+    return "".join(block(part) if i % 2 and part.strip() else outside(part)
+                   for i, part in enumerate(card_parts(card)))
+
+
+def card_message(platform: str, target_id: str, prompt: dict[str, Any], ctx: dict[str, Any]) -> OutboundMessage:
+    """An approval card (``hitl._build_approval_prompt``), or a notice of one, that a person reads exactly
+    as its ``text`` (:func:`drawn`). Slack shows a card in its buttons' blocks."""
     out = {**ctx, DRAWN_KEY: True, **({"parse_mode": "HTML"} if platform == "telegram" else {})}
-    return OutboundMessage(target_id=target_id, text=text,
+    return OutboundMessage(target_id=target_id, text=drawn(platform, prompt["card"]),
                            context_metadata=attach_markup(out, platform, prompt.get("markup")))
 
 
