@@ -128,7 +128,7 @@ def _note_progress(context: str | SwarmDispatchContext, what: str) -> None:
     stamps, so a single worker working through many model calls and tool
     rounds looked idle between them: the run supervisor judged a busy task
     "stalled" 600 s after its worker started (audit 2026-10-26 AUD-043).
-    Each model reply and each finished tool round is meaningful progress.
+    Each model reply and each finished tool call is meaningful progress.
     A dispatch outside the engine (no task id) stamps nothing.
     """
     task_id = context.task_id if isinstance(context, SwarmDispatchContext) else ""
@@ -829,6 +829,7 @@ class InProcessWorker(SwarmWorker):
                                         "is_error": True,
                                     }
 
+                    _note_progress(context, "worker_tool_call")
                     batch_results.append(result)
                     batch_meta.append((tc, result))
 
@@ -880,7 +881,6 @@ class InProcessWorker(SwarmWorker):
                         "tool_call_id": tc.id,
                         "content": _truncated.output,
                     })
-                _note_progress(context, "worker_tool_round")
 
             else:
                 # Iteration limit exhausted — make one final LLM call WITHOUT

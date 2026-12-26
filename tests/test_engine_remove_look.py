@@ -20,6 +20,8 @@ def machine(monkeypatch):
     fake.check.return_value = engine.EngineCheck(False, "missing task", ["task"], "")
     fake.remove.return_value = (True, "removed")
     monkeypatch.setattr(engine, "check", fake.check)
+    monkeypatch.setattr(engine, "_foreign_containers", fake.foreign)
+    fake.foreign.return_value = []
     monkeypatch.setattr(engine, "remove", fake.remove)
     monkeypatch.setattr(setup, "_setup_engine", partial(
         setup._setup_engine, run=fake.run, ask=fake.ask, platform=Platform("windows", "winget")))
@@ -33,6 +35,7 @@ def test_remove_only_previews(machine, capsys, preview, flags, distro):
     if not distro:
         machine.check.return_value = engine.EngineCheck(False, "missing distro", ["distro", "docker"], "")
     code = setup.run(["engine", "--remove", preview, *flags])
+    assert machine.foreign.call_count == (0 if "--force" in flags else 1)
     machine.ask.assert_not_called()
     machine.remove.assert_not_called()
     machine.check.assert_called_once_with(machine.run)

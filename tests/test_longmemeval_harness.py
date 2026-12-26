@@ -1831,12 +1831,14 @@ def test_a_writes_spend_stop_is_hard_for_calls_in_flight(lme, tmp_path):
 
     asked: list[int] = []
     gate = asyncio.Event()
+    started = asyncio.Event()
 
     async def slow(request: httpx.Request) -> httpx.Response:
         # Kazma's own provider over a slow stand-in: a capped write's
         # requests go through the spend guard (a double that sends none is
         # refused in a capped run, the third review).
         asked.append(1)
+        started.set()
         await gate.wait()
         return httpx.Response(200, json={
             "id": "x", "object": "chat.completion", "model": "gemini-2.5-flash-lite",
@@ -1849,17 +1851,23 @@ def test_a_writes_spend_stop_is_hard_for_calls_in_flight(lme, tmp_path):
     spend = pilot.Spend((0.025, 0.25, 1.50), stop=0.03)
     model = pilot.CachedModel(provider, tmp_path / "replies-m.jsonl", spend)
 
-    async def two() -> list:
+    async def two():
         first = asyncio.ensure_future(model.chat([{"role": "user", "content": "a"}], max_tokens=16384))
-        while not asked:
-            await asyncio.sleep(0)
-        second = asyncio.ensure_future(model.chat([{"role": "user", "content": "b"}], max_tokens=16384))
-        await asyncio.sleep(0.05)
-        gate.set()
-        return await asyncio.gather(first, second, return_exceptions=True)
+        try:
+            await asyncio.wait_for(started.wait(), timeout=10)
+            second = model.chat([{"role": "user", "content": "b"}], max_tokens=16384)
+            try:
+                with pytest.raises(pilot.SpendLimitError):
+                    await asyncio.wait_for(second, timeout=10)
+            except asyncio.TimeoutError:
+                pytest.fail("Second call was not refused while the first reservation was held")
+        finally:
+            gate.set()
+            reply = await asyncio.wait_for(first, timeout=10)
+        return reply
 
-    first, second = asyncio.run(two())
-    assert isinstance(second, pilot.SpendLimitError) and len(asked) == 1
+    first = asyncio.run(two())
+    assert len(asked) == 1
     assert first.content == "{}" and spend.reserved == 0.0
 
 

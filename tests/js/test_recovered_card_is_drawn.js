@@ -77,3 +77,25 @@ test("the server's word on the card stays the first: an answered one gets no but
 test("a request that no record holds is not drawn as one that can be answered", async () => {
   for (const item of [{ ...WAITS, mechanism: undefined }, { ...WAITS, interrupt_id: "" }]) assert.equal((await recovered(item)).buttons, false);
 });
+
+test("status repaints answered worker cards only where named", () => {
+  const drawn = [], views = ["approved", "denied"].map(state => ({gate_id: state, state, interactive: false}));
+  const ctx = vm.createContext({ window: {KazmaTurnDocument: {hitlPartsOf: p => p}}, _hitlOverlay: {}, _serverGateViews: views,
+    _docs: ["approved", "denied", "history"].map(interrupt_id => ({parts: [{interrupt_id, state: "pending"}]})),
+    _viewIsPending: v => v.interactive, renderTurn: d => drawn.push([ctx._hitlDisplayState(d.parts[0]), ctx._hitlShouldLock(d.parts[0])]) });
+  vm.runInContext(slice("function _hitlInterruptIdOf(", "function _hitlCardIsClaimed(") +
+    slice("function _gateViewById(iid) {", "/**\n   * Build the card for one gate.") +
+    slice("function _rerenderHitlDocs(", "function _paintLiveGates()"), ctx);
+  ctx._rerenderHitlDocs(views); ctx._rerenderHitlDocs(views);
+  assert.deepEqual(drawn, [["approved", false], ["denied", false]]);
+  views[0].state = "denied";
+  ctx._rerenderHitlDocs(views);
+  assert.deepEqual(drawn.slice(2), [["denied", false]]);
+  ctx._rerenderHitlDocs();
+  assert.equal(drawn.length, 5);
+});
+test("refused answers use the page translation", () => {
+  const notices = [], window = { kazmaT: key => key, showToast: text => notices.push(text) };
+  for (const status of [403, 409, 500, 503]) vm.runInNewContext(slice("if (res.status >= 400 && !(acceptedView", "if (res.status === 409) {"), { window, acceptedView: null, res: {status, body: {error: "not_recorded"}} });
+  assert.deepEqual(notices, Array(4).fill("chat.approval_failed"));
+});

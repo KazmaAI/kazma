@@ -1830,15 +1830,15 @@ def create_sse_chat_router(
         # only then may it treat the LIST (including an empty list) as
         # truth. A read failure must not look like "no live gates".
         gates_authoritative = False
-        live_row_objs: list[Any] = []
+        live_row_objs, view_rows = [], []
         if thread_id:
             try:
                 from kazma_ui.hitl_gate_bridge import registry_on
 
                 if registry_on():
-                    from kazma_core.safety.hitl_gates import live_gates_async
+                    from kazma_ui.gate_view import status_rows
 
-                    live_row_objs = list(await live_gates_async(thread_id))
+                    live_row_objs, view_rows = await asyncio.to_thread(status_rows, thread_id)
                     gates_authoritative = True
             except Exception:
                 live_row_objs = []
@@ -1862,7 +1862,7 @@ def create_sse_chat_router(
             gate_views = list(
                 resolve_gate_views(
                     parts_for_view,
-                    live_row_objs,
+                    view_rows,
                     authoritative=gates_authoritative,
                 )
             )

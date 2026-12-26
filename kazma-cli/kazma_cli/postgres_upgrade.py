@@ -93,8 +93,12 @@ def upgrade_postgres(options, *, run=subprocess.run, hold: _MoveHold | None = No
     platform = pgs.detect_platform()
     record = pgs.read_record()
     rec = record.get("postgres") or {}
+    preview = options.check or options.dry_run
     entry = pgu.journal()
     if entry.get("stage") == "switched" and int(rec.get("major") or 0) == int(entry.get("to") or 0):
+        if preview:
+            _say(f"Already switched to PostgreSQL {rec['major']}. Would finish the upgrade and take a base backup.")
+            return 0
         return _finish(entry, hold or _MoveHold(UPGRADE_PAUSE_REASON), run=run)
     if entry.get("old_record"):
         rec = entry["old_record"]           # the server Kazma used before this upgrade began
@@ -156,7 +160,7 @@ def upgrade_postgres(options, *, run=subprocess.run, hold: _MoveHold | None = No
         _say(f"  then: {step.title}")
     _say(f"  then: start Kazma and see it signed in to PostgreSQL {up.new_major}. .env does not change.")
     _say(f"  PostgreSQL {up.old_major} is kept, stopped, with its data: the way back.")
-    if options.dry_run:
+    if preview:
         return 0
     if platform.os == "windows" and not pgs.is_admin():
         _say("Run this from an elevated terminal (Run as administrator): installing a service needs it.")
