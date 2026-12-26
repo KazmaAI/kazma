@@ -282,3 +282,34 @@ class TestEndToEnd:
 
         r = await self.protocol.process_input("وين المطعم؟")
         assert r.metadata["intent"] == "inquiry"
+
+
+_REACHES_THE_MODEL = (
+    "زين الافضل مو موجود بامازون او اي باي؟",
+    "كم سعره في إيباي",
+    "ابي بايثون",
+    "شلون الجو في بايرن",
+    "سكر الجهاز الله يحفظك",
+    "هلا، شنو احسن جوال؟",
+)
+_SHORT_REPLY = ("باي", "باي باي", "مع السلامة", "هلا والله")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", _REACHES_THE_MODEL)
+async def test_a_question_that_contains_a_goodbye_reaches_the_model(text):
+    """eBay, Python, Bayern and a real question are not a canned goodbye."""
+    from kazma_core.majlis_runtime import maybe_majlis_short_circuit, reset_majlis_runtime
+
+    reset_majlis_runtime()
+    assert await maybe_majlis_short_circuit(text, sender_id="courtesy-test") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", _SHORT_REPLY)
+async def test_a_courtesy_alone_gets_the_short_reply(text):
+    from kazma_core.majlis_runtime import maybe_majlis_short_circuit, reset_majlis_runtime
+
+    reset_majlis_runtime()
+    reply = await maybe_majlis_short_circuit(text, sender_id="courtesy-test")
+    assert reply
