@@ -287,6 +287,47 @@ async def _request_actor(request: Any) -> str:
         return "web:anon"
 
 
+async def _worker_access(request: Request) -> tuple[int, str, str] | None:
+    from kazma_ui.swarm_panel.route_roles import swarm_route_refusal
+
+    return await swarm_route_refusal(request, "POST", "/api/swarm/approvals/{approval_id}/decide")
+
+
+def _answer_worker(row: Any, action: str, request: Request) -> _JSONResponse:
+    """Only the waiting worker drives the call and settles its registry row."""
+    from dataclasses import replace
+
+    from kazma_core.swarm import shared_approvals
+    from kazma_ui.gate_view import resolve_gate_views
+    from kazma_ui.hitl_answerers import worker_refusal
+    from kazma_ui.swarm_panel.routes_approvals import _actor
+
+    gate = row.gate_id
+    refusal = worker_refusal(gate, row.tenant_id)
+    if refusal in ("not_yours", "identity_unavailable"):
+        return _not_yours_response(row.thread_id, refusal, None)
+    if refusal == "not_found":
+        return _JSONResponse({"ok": False, "error": refusal}, status_code=404)
+    decided = False
+    if not refusal and row.state == "pending":
+        decided = shared_approvals.decide_from_web(gate, action == "approve", actor=_actor(request))
+        if decided is None:
+            return _JSONResponse({"ok": False, "error": "not_recorded"}, status_code=500)
+    # The worker may not have copied the answer into the registry yet.
+    result = {"ok": decided, "status": "ok" if decided else "refused", "thread_id": row.thread_id,
+              "gate_id": gate, "interrupt_id": gate}
+    if decided:
+        outcome = "approved" if action == "approve" else "denied"
+    else:
+        result["reason"] = refusal or "not_pending"
+        outcome = (shared_approvals.describe(gate) or {}).get("status")
+    if outcome in ("approved", "denied"):
+        answered = replace(row, state="settled", decision=outcome)
+        result.update(approved=outcome == "approved", hitl_state=outcome,
+                      view=resolve_gate_views([], [answered], authoritative=True)[0])
+    return _JSONResponse(result, status_code=200 if decided else 409)
+
+
 async def _decide_bridge_gate(
     thread_id: str, body: dict, approved: bool, actor: str = "web:anon"
 ):
@@ -938,6 +979,29 @@ def register_misc_routes(self: Any) -> None:
             scope = "tool"
         if scope == "session":
             scope = "yolo"
+
+        # A worker can be waiting while the graph is still running. Its
+        # request id is the exact registry id, never a thread or an alias.
+        from kazma_core.safety.hitl_gates import gate_for_async, gate_registry_enabled
+
+        named = _body_interrupt_id(body)
+        if named and gate_registry_enabled():
+            try:
+                row = await gate_for_async(named)
+            except (sqlite3.Error, OSError):
+                logger.warning("[HITL] approval registry unavailable", exc_info=True)
+                return _JSONResponse({"ok": False, "error": "registry_unavailable"}, status_code=503)
+            if row is not None and row.mechanism == "swarm_bus":
+                if (row.thread_id != thread_id or row.gate_id != named
+                        or (body.get("gate_id") and body["gate_id"] != named)):
+                    return _JSONResponse({"ok": False, "error": "not_found"}, status_code=404)
+                if body.get("action") not in ("approve", "deny") or scope != "once":
+                    return _JSONResponse({"ok": False, "error": "bad_decision"}, status_code=422)
+                refused = await _worker_access(request)
+                if refused:
+                    status, code, message = refused
+                    return _JSONResponse({"ok": False, "code": code, "error": message}, status_code=status)
+                return await asyncio.to_thread(_answer_worker, row, action, request)
 
         # A bus-bridge gate is decided here and goes no further. There is no
         # graph to resume and no session to own it: the waiting process is
@@ -1707,6 +1771,10 @@ def register_misc_routes(self: Any) -> None:
                 from kazma_ui.hitl_approval import _get_pending_approvals
 
                 candidates = list(await _get_pending_approvals(graph, checkpointer))
+            # Workers may have only a task id. Their shared request, not a
+            # chat with a coincidentally matching id, determines ownership.
+            workers = [item for item in candidates if item.get("mechanism") == "swarm_bus"]
+            candidates = [item for item in candidates if item.get("mechanism") != "swarm_bus"]
             # One ownership answer for every thread route (thread_ownership):
             # off the event loop, and closed when the session store fails.
             from kazma_ui.thread_ownership import owned_threads_async
@@ -1730,6 +1798,13 @@ def register_misc_routes(self: Any) -> None:
             from kazma_ui.hitl_answerers import answerable
 
             pending = await asyncio.to_thread(answerable, pending)
+            if workers and not await _worker_access(request):
+                from kazma_ui.hitl_answerers import worker_refusal
+
+                pending.extend(await asyncio.to_thread(lambda: [
+                    dict(item, always_ask=True, yolo_allowed=False) for item in workers
+                    if not worker_refusal(item["gate_id"], item["tenant_id"])
+                ]))
             # A forget by text's examples, read now (its card holds
             # references only: forget_by_text.render_examples).
             from kazma_ui.forget_receipt import session_of

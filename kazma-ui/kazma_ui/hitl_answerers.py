@@ -33,7 +33,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["WHO_FIELDS", "GateWhose", "answerable", "as_the_asker", "bell_items", "card_who", "cards_of_this_space", "clearable_thread", "waiting_for_someone_else", "whose_turn", "refusal_for_card", "whose_card"]
+__all__ = ["WHO_FIELDS", "GateWhose", "answerable", "as_the_asker", "bell_items", "card_who", "cards_of_this_space", "clearable_thread", "waiting_for_someone_else", "whose_turn", "worker_refusal", "refusal_for_card", "whose_card"]
 
 
 #: What a card carries about who answers it (S2-05), from the graph's
@@ -195,10 +195,34 @@ def clearable_thread(thread_id: str, item: dict[str, Any] | None = None, *,
     return refusal_for_card(thread_id, str(card.get("gate_id") or ""), card, caller=caller)[0] is None
 
 
+def worker_refusal(gate_id: str, tenant_id: str) -> str | None:
+    """A worker waits on its shared request, whose asker can differ from the chat's."""
+    from kazma_core.spaces.identity import IdentityUnavailable
+    from kazma_core.spaces.scope import spaces_enforced
+    from kazma_core.swarm import shared_approvals
+    from kazma_ui.swarm_panel.routes_approvals import _not_theirs, _not_this_spaces
+
+    if _not_this_spaces({"space": tenant_id}):
+        return "not_found"
+    request = shared_approvals.get(gate_id)
+    if _not_this_spaces(request):
+        return "not_found"
+    if not request or request.get("status") != "pending":
+        return "not_pending"
+    if spaces_enforced():
+        try:
+            if _not_theirs(gate_id):
+                return "not_yours"
+        except IdentityUnavailable:
+            logger.warning("[HITL] worker approval identity unavailable")
+            return "identity_unavailable"
+    return shared_approvals.departed_refusal(gate_id)
+
+
 def bell_items(language: str = "en") -> list[dict[str, Any]]:
     """The cards waiting for the person looking, in the notification bell's
     shape (``/api/alerts/recent``, Spaces S2-05): the pending cards of the
-    space bound to the page that they may answer, each linking to its chat.
+    space bound to the page that they may answer, linking to the chat or worker request.
     Nothing while the install does not enforce Spaces (the bell is as
     before), and nothing with no person bound. A card names its tool, never
     its arguments. Blocking."""
@@ -219,9 +243,17 @@ def bell_items(language: str = "en") -> list[dict[str, Any]]:
     ar = language == "ar"
     out: list[dict[str, Any]] = []
     for row in rows:
-        if refusal_for_card(row.thread_id, row.gate_id, row.payload(), caller=bound.asker, row=row)[0]:
+        worker = row.mechanism == "swarm_bus"
+        if worker:
+            from kazma_ui.i18n import t
+
+            if worker_refusal(row.gate_id, row.tenant_id):
+                continue
+            link = f"link:/swarm?approval={row.gate_id}"
+        elif refusal_for_card(row.thread_id, row.gate_id, row.payload(), caller=bound.asker, row=row)[0]:
             continue
-        link = f"link:/chat?s={row.session_id}" if row.session_id else "link:/dashboard"
+        else:
+            link = f"link:/chat?s={row.session_id}" if row.session_id else "link:/dashboard"
         tool = str(row.tool or "")
         out.append({
             "id": f"approval-{row.gate_id}",
@@ -231,7 +263,7 @@ def bell_items(language: str = "en") -> list[dict[str, Any]]:
             "status": "pending",
             "reason": "",
             "callback_id": link,
-            "button_text": "افتح المحادثة" if ar else "Open the chat",
+            "button_text": t("common.open", language) if worker else ("افتح المحادثة" if ar else "Open the chat"),
             "timestamp": float(row.created_at or 0.0),
             "severity": "WARNING",
         })
