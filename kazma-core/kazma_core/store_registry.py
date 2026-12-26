@@ -526,6 +526,9 @@ DATA_DIR_ENTRIES: dict[str, DataDirEntry] = {
         "the retired cache of vulnerability lookups", "legacy",
         reason="answers were kept forever and hid new advisories; the scanner asks OSV "
                "each time since 2026-10-02"),
+    **{pattern: DataDirEntry("uninstall volume archive", "machine", backed_up=False,
+                             reason="local recovery only, may contain forgotten memories")
+       for pattern in ("volume-*.tar", "volume-*.tar.partial")},
     "backups": DataDirEntry(
         "this machine's backups", "machine",
         reason="the target keeps its own; the source's history stays in its restic repository"),
@@ -1032,6 +1035,7 @@ SPACE_RULES: dict[str, SpaceRule] = {
         "host", why="indexes of the host's workspaces", today="whole"),
     "models": _install("downloaded OCR models: programs, not anyone's data"),
     "vuln_cache.json": _retired(),
+    **{pattern: _install("a whole volume can hold every space") for pattern in ("volume-*.tar", "volume-*.tar.partial")},
     "backups": _install("a backup is of the whole install, and holds every space"),
     "settings_snapshot.yaml": _install("the install's settings, for a start without the database"),
     "setup_record.json": _install("what setup installed on this machine"),
