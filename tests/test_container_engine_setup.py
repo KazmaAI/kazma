@@ -860,7 +860,7 @@ def test_removing_protects_unlisted_volume_containers(machine, name):
     machine.containers = [svc.container for svc in SERVICES] + [name]
     machine.mounts[name] = [{"Type": "volume", "Name": "database"}]
     ok, detail = ces.remove(machine)
-    assert not ok and name in detail and "--force" in detail
+    assert not ok and name in detail and "kazma setup engine --remove --force" in detail
     assert "not Kazma's setup services" in detail and "their data" in detail
     assert ces.DISTRO in machine.distros and machine.task and machine.service == "RUNNING"
     ok, detail = ces.remove(machine, force=True)
@@ -882,7 +882,7 @@ def test_removing_refuses_unreadable_mounts(machine):
     machine.mounts["kazma-db"] = None
     ok, detail = ces.remove(machine)
     assert not ok and "--force" in detail
-    assert "could not be checked" in detail
+    assert "could not be checked" in detail and "kazma setup engine --remove --force" in detail
     assert ces.DISTRO in machine.distros and machine.task
 
 
@@ -893,8 +893,21 @@ def test_removing_refuses_when_the_engine_cannot_be_asked(machine):
     assert ces.DISTRO in machine.distros
 
 
+@pytest.fixture
+def registry(monkeypatch):
+    import sys
+    from unittest.mock import MagicMock
+
+    reg = MagicMock()
+    monkeypatch.setenv("KAZMA_DOCKER_ROUTE", "cli")
+    reg.EnumKey.side_effect = ["distro", OSError()]
+    reg.QueryInfoKey.return_value = (0, 0, 0)
+    monkeypatch.setitem(sys.modules, "winreg", reg)
+    return reg
+
+
 @pytest.mark.parametrize(("wsl", "distros"), [(False, []), (True, ["Ubuntu"]), (True, [])])
-def test_removing_cleans_up_after_the_distro_is_gone(machine, wsl, distros):
+def test_removing_cleans_up_after_the_distro_is_gone(machine, wsl, distros, registry):
     from kazma_core.container_engine import RECORD_KEY
     from kazma_core.postgres_service import _record_path, read_record
 
@@ -909,7 +922,29 @@ def test_removing_cleans_up_after_the_distro_is_gone(machine, wsl, distros):
     assert not any("--unregister" in a for a in machine.ran)
 
 
-def test_removing_refuses_when_the_distro_list_fails(machine):
+@pytest.mark.parametrize("message", ["The Windows Subsystem for Linux is not installed", "WSL ist nicht installiert"])
+@pytest.mark.parametrize("force", [False, True])
+def test_cleanup_uses_registration_when_wsl_fails(machine, registry, message, force):
+    machine.engine_version = ""
+    machine.answers[("wsl.exe",)] = (1, message)
+    ok, detail = ces.remove(machine, force=force)
+    assert ok and not machine.task and machine.service is None, detail
+
+
+@pytest.mark.parametrize("registered", [True, None])
+def test_force_after_failed_unregister_requires_positive_presence_to_fail(machine, registry, registered):
+    machine.answers[("wsl.exe",)] = (1, "Access denied")
+    registry.QueryInfoKey.return_value = (1, 0, 0)
+    if registered:
+        registry.QueryValueEx.return_value = ("Kazma-Engine", 1)
+    else:
+        registry.EnumKey.side_effect = PermissionError()
+    ok, detail = ces.remove(machine, force=True)
+    assert ok is (registered is None), detail
+
+
+def test_removing_refuses_when_the_distro_list_fails(machine, registry):
+    registry.OpenKey.side_effect = PermissionError()
     machine.engine_version = ""
     machine.answers[("wsl.exe", "-l", "-q")] = (1, "Access denied")
     ok, detail = ces.remove(machine)
@@ -917,7 +952,8 @@ def test_removing_refuses_when_the_distro_list_fails(machine):
     assert machine.task and machine.service == "RUNNING" and ces.DISTRO in machine.distros
 
 
-def test_failed_unregister_needs_proof_the_distro_is_gone(machine):
+def test_failed_unregister_needs_proof_the_distro_is_gone(machine, registry):
+    registry.OpenKey.side_effect = PermissionError()
     machine.answers[("wsl.exe", "--unregister")] = (1, "busy")
     machine.answers[("wsl.exe", "-l", "-q")] = (1, "Access denied")
     ok, detail = ces.remove(machine)

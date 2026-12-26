@@ -224,7 +224,7 @@ def _asset(name: str) -> str:
 
 
 def _out(run: Runner, argv: list[str], *, timeout: float = 60, stdin: str | None = None,
-         env: dict[str, str] | None = None) -> tuple[int, str]:
+         env: dict[str, str] | None = None, stdout_only: bool = False) -> tuple[int, str]:
     # Bytes both ways: in text mode Windows writes every "\n" of stdin as
     # "\r\n", and bash then reads `set -o pipefail\r` (the clean VM,
     # 2026-11-12: the engine's setup script failed on its first line).
@@ -240,7 +240,8 @@ def _out(run: Runner, argv: list[str], *, timeout: float = 60, stdin: str | None
                    creationflags=_NO_WINDOW)
     except (OSError, subprocess.SubprocessError) as exc:
         return 127, str(exc)
-    return done.returncode, (_text(done.stdout) + _text(done.stderr)).replace("\x00", "")
+    errors = "" if stdout_only and not done.returncode else _text(done.stderr)
+    return done.returncode, (_text(done.stdout) + errors).replace("\x00", "")
 
 
 def _text(data: bytes | str | None) -> str:
@@ -272,13 +273,10 @@ def _distros(run: Runner, *, running: bool = False) -> list[str] | None:
 
 
 def _listed_distros(run: Runner, *, running: bool = False) -> list[str] | None:
-    """Keep a failed list distinct from WSL's explicit empty-list error for removal."""
+    """A nonzero exit may mean no distributions or a failed query."""
     argv = ["wsl.exe", "-l", "-q"] + (["--running"] if running else [])
-    code, text = _out(run, argv, env=_wsl_env())
+    code, text = _out(run, argv, env=_wsl_env(), stdout_only=True)
     if code != 0:
-        if text.strip().startswith(("WSL is not installed", "Windows Subsystem for Linux is not installed.",
-                                    "Windows Subsystem for Linux has no installed distributions.")):
-            return []
         return None
     return [line.strip() for line in text.splitlines() if line.strip()]
 
@@ -299,7 +297,7 @@ def _docker(run: Runner, *args: str, timeout: float = 30) -> tuple[int, str]:
     cmd = docker_command(list(args), context=CONTEXT)
     if cmd is None:
         return 127, "the docker CLI is not installed"
-    return _out(run, cmd.argv, timeout=timeout, env=cmd.env)
+    return _out(run, cmd.argv, timeout=timeout, env=cmd.env, stdout_only=True)
 
 
 # ── checking ──────────────────────────────────────────────────────────────
@@ -1114,17 +1112,44 @@ def run_action(action: str, *, run: Runner = subprocess.run, log: Callable[[str]
 # ── removing ──────────────────────────────────────────────────────────────
 
 
-def _distro_absent(run: Runner) -> bool:
-    """A failed probe must never authorize unregistering a possibly live distro."""
+def _registered_distro() -> bool | None:
+    """Unlike wsl_distro_location, distinguish an unreadable registration from absence."""
+    try:
+        import winreg
+    except ImportError:
+        return None
+    try:
+        root = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Lxss")
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    try:
+        with root:
+            for index in range(winreg.QueryInfoKey(root)[0]):
+                with winreg.OpenKey(root, winreg.EnumKey(root, index)) as key:
+                    name = winreg.QueryValueEx(key, "DistributionName")[0]
+                    if not isinstance(name, str) or not name:
+                        return None
+                    if name.casefold() == DISTRO.casefold():
+                        return True
+    except OSError:
+        return None
+    return False
+
+
+def _distro_present(run: Runner) -> bool | None:
     names = _listed_distros(run)
-    return names is not None and all(name.casefold() != DISTRO.casefold() for name in names)
+    if names is None:
+        return _registered_distro()
+    return any(name.casefold() == DISTRO.casefold() for name in names)
 
 
 def volume_keep_reason(run: Runner) -> str:
     """An empty inventory or a missing distro rules out losing even detached volumes."""
     code, text = _docker(run, "volume", "ls", "-q")
     if code != 0:
-        return "" if _distro_absent(run) else "the engine does not answer, so its data volumes cannot be checked"
+        return "" if _distro_present(run) is False else "the engine does not answer, so its data volumes cannot be checked"
     if text.strip():
         return "removing the engine would delete its data volumes"
     return ""
@@ -1187,19 +1212,23 @@ def remove(run: Runner = subprocess.run, log: Callable[[str], None] | None = Non
     if not force:
         foreign = _foreign_containers(run)
         if foreign is None:
-            absent = _distro_absent(run)
+            absent = _distro_present(run) is False
             if not absent:
-                return False, "the engine's containers or mounts could not be checked (--force removes it)"
+                return False, ("the engine's containers or mounts could not be checked. "
+                               "kazma setup engine --remove --force deletes the engine and its data")
         if foreign:
             return False, ("these containers are not Kazma's setup services and live in the engine: "
-                           + ", ".join(foreign) + ". Move them first, or remove with --force (their data goes with it)")
+                           + ", ".join(foreign) + ". Move them first, or run kazma setup engine --remove --force "
+                           "(their data goes with it)")
     _out(run, ["schtasks", "/End", "/TN", TASK_NAME])
     _out(run, ["schtasks", "/Delete", "/TN", TASK_NAME, "/F"])
     remove_shutdown_service(run)
     if not absent:
         code, text = _out(run, ["wsl.exe", "--unregister", DISTRO], timeout=300, env=_wsl_env())
-        if code != 0 and not _distro_absent(run):
-            return False, f"wsl --unregister failed: {text.strip()[-300:]}"
+        if code != 0:
+            present = _distro_present(run)
+            if present or (present is None and not force):
+                return False, f"wsl --unregister failed: {text.strip()[-300:]}"
     from kazma_core.docker_cli import find_docker_cli
 
     cli = find_docker_cli()

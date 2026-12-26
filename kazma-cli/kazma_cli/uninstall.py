@@ -269,9 +269,11 @@ def _engine_items(machine: Machine, owner: str | None, *, remove_data: bool) -> 
     if not machine.record.get(RECORD_KEY):
         return []
     if not remove_data and (reason := volume_keep_reason(machine.run)):
-        return [Item("Kazma's container engine", "keep", reason)]
+        return [Item("Kazma's container engine", "keep", reason +
+                     ". To delete the engine and its data, run kazma setup engine --remove before uninstalling")]
+    warning = "deletes every container, image and volume in the engine. " if remove_data else ""
     return [Item("Kazma's container engine (its WSL distro, tasks, shutdown service and Docker tools)",
-                 "remove", "refused while another project's containers live in it", action="engine", admin=True,
+                 "remove", warning + "refused while another project's containers live in it", action="engine", admin=True,
                  keep_volumes=not remove_data)]
 
 
