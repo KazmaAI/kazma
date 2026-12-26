@@ -278,59 +278,45 @@ class SettingsManager:
         temperature: float = 0.7,
         max_tokens: int = 256,
     ) -> list[dict[str, Any]]:
-        """Run the same prompt across multiple models of the active provider."""
+        """Run the same prompt across several models, each through the client chat uses for it."""
         import asyncio
 
-        import httpx
         from kazma_core.provider_check import failure_sentence
 
-        def active_credentials() -> tuple[str, str]:
-            self._registry._deserialize()
-            return self._registry.resolve_provider_credentials(self._registry._active_provider)
-
-        base_url, api_key = await asyncio.to_thread(active_credentials)
-
-        if not base_url:
-            return [{"model": m, "error": "No base URL configured"} for m in models]
+        def client_for(model: str) -> Any:
+            """The named provider, else the one that lists *model*, else the active one."""
+            registry = self._registry
+            registry._deserialize()
+            named, bare = registry.split_model_ref(model)
+            owner = named or (registry.find_provider_for_model(bare) or {}).get("name") or registry._active_provider
+            return registry.get_client_by_provider(owner, bare) or registry.get_client(model)
 
         results: list[dict[str, Any]] = []
-        headers: dict[str, str] = {"Content-Type": "application/json"}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-
         for model_name in models:
             start = time.monotonic()
+            key = address = ""
+            client = None
             try:
-                payload = {
-                    "model": model_name,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": temperature,
-                    "max_tokens": max_tokens,
-                }
-                async with httpx.AsyncClient(timeout=30.0, verify=shared_ssl_context()) as client:
-                    resp = await client.post(
-                        f"{base_url}/chat/completions",
-                        json=payload,
-                        headers=headers,
-                    )
-                    latency = int((time.monotonic() - start) * 1000)
-                    resp.raise_for_status()
-                    data = resp.json()
-                    content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-                    token_usage = data.get("usage", {})
-                    results.append({
-                        "model": model_name,
-                        "response": content,
-                        "latency_ms": latency,
-                        "tokens": token_usage,
-                    })
-            except Exception as exc:
-                latency = int((time.monotonic() - start) * 1000)
+                client = await asyncio.to_thread(client_for, model_name)
+                key, address = str(client.config.api_key or ""), str(client.config.base_url or "")
+                answer = await asyncio.wait_for(client.chat(
+                    [{"role": "user", "content": prompt}], max_tokens=max_tokens, temperature=temperature,
+                ), 30.0)
                 results.append({
                     "model": model_name,
-                    "error": failure_sentence(exc, key=str(api_key or ""), address=base_url),
-                    "latency_ms": latency,
+                    "response": answer.content,
+                    "latency_ms": int((time.monotonic() - start) * 1000),
+                    "tokens": answer.usage,
                 })
+            except Exception as exc:
+                results.append({
+                    "model": model_name,
+                    "error": failure_sentence(exc, key=key, address=address),
+                    "latency_ms": int((time.monotonic() - start) * 1000),
+                })
+            finally:
+                if client is not None:
+                    await self._registry.release_client(client)
         return results
 
     # ══════════════════════════════════════════════════════════════════

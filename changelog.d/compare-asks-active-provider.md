@@ -1,5 +1,5 @@
-## Compare asks the provider that is in use (2026-12-26)
+## Compare works with every provider (2026-12-26)
 
-**Web UI** · Comparing models sends the prompt to the active provider's address with that provider's key.
+**Web UI** · Comparing models asks each model at its own provider, the way chat does.
 
 For Gemini on Vertex AI, the model list comes from Kazma's built-in list.

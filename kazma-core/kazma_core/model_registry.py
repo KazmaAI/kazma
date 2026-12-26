@@ -1076,12 +1076,11 @@ class ModelRegistry:
         # Never GET generativelanguage for this preset. A row in one region
         # lists only what that region serves (the 3.x models are global's).
         discover_preset = str(provider_entry.get("preset") or "").strip().lower() or clean_name.lower()
-        from kazma_core.providers import is_vertex_key
+        from kazma_core.providers import GEMINI_MODELS, calls_vertex_with_adc, is_vertex_key, vertex_key_models
 
-        if is_vertex_key(discover_preset):
-            from kazma_core.providers import vertex_key_models
-
-            ids = vertex_key_models(str(provider_entry.get("location") or ""))
+        adc = calls_vertex_with_adc({**provider_entry, "preset": discover_preset})
+        if adc or is_vertex_key(discover_preset):
+            ids = list(GEMINI_MODELS) if adc else vertex_key_models(str(provider_entry.get("location") or ""))
             keep(ids)
             return DiscoveryResult(True, list(ids), source="built_in")
 
@@ -1208,7 +1207,7 @@ class ModelRegistry:
         preset_name = str(provider_entry.get("preset") or "").strip().lower() or clean_name.lower()
         own_preset = PROVIDER_PRESETS.get(preset_name) or {}
         if preset_name == "google":
-            if api_key and provider_entry.get("google_mode") != "vertex_ai":
+            if api_key:
                 try:
                     async with httpx.AsyncClient(timeout=10.0, verify=shared_ssl_context()) as client:
                         # Pass the key via header, not the URL query string —
