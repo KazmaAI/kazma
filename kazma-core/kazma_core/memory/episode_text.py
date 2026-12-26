@@ -278,7 +278,9 @@ def _courtesy_phrase(text: str) -> str:
     word ("باي" in "ايباي", "بايثون" or "بايرن") are not it."""
     from kazma_core.documents.arabic import fold_for_search
 
-    return " ".join(_WORD_RE.findall(fold_for_search(text or "")))
+    phrase = " ".join(_WORD_RE.findall(fold_for_search(text or "")))
+    # "بأي؟" asks "which one?": without its hamza it would read as "باي".
+    return "" if "أ" in (text or "") and phrase.startswith("باي") else phrase
 
 
 def _without_and(folded: str) -> str:

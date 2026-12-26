@@ -316,7 +316,7 @@ class ConversationPacing:
         if is_ramadan:
             return "رمضان كريم! عساك من عواده"
 
-        t = (text or "").strip()
+        t = _courtesy_phrase(text)
         # Ordered: most specific greeting first (السلام عليكم before هلا).
         replies_by_type: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
             (("السلام عليكم", "سلام عليكم"), ("وعليكم السلام ورحمة الله وبركاته", "وعليكم السلام")),

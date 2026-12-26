@@ -103,6 +103,15 @@ class TestWholeCourtesy:
             assert self.pacing.detect_intent(pattern) == Intent.GREETING, pattern
 
 
+@pytest.mark.parametrize("text", ["بأي؟", "بِأَيِّ؟", "بأي"])
+def test_which_one_is_not_a_goodbye(text):
+    assert ConversationPacing().detect_intent(text) != Intent.FAREWELL
+
+
+def test_a_vowelled_greeting_gets_the_reply_of_that_greeting():
+    assert ConversationPacing().get_greeting_reply("السَّلَامُ عَلَيْكُمْ").startswith("وعليكم السلام")
+
+
 def test_ebay_as_a_whole_answer_is_not_small_talk():
     from kazma_core.memory.episode_text import is_small_talk_words
 
