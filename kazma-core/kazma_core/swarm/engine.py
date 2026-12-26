@@ -76,6 +76,7 @@ from kazma_core.swarm.task_lifecycle import record_task as _hist_record_task
 from kazma_core.swarm.task_lifecycle import update_task as _hist_update_task
 from kazma_core.metrics import record_swarm_failure, record_swarm_handoff
 from kazma_core.swarm.task_store import TaskStore
+from kazma_core.swarm.wait_clock import WaitClock, bind_deadline
 from kazma_core.swarm.tracing import TracingEmitter
 from kazma_core.swarm.worker import SwarmWorker
 from kazma_core.swarm.worker_factory import create_worker as _create_worker_impl
@@ -282,6 +283,7 @@ class SwarmEngine:
         # CancelledError path to record it once the work has stopped.
         self._runs: dict[str, asyncio.Task] = {}
         self._interrupts: dict[str, tuple[str, str, str]] = {}
+        self._card_waits: dict[str, WaitClock] = {}
         # When each running task started on the steady clock, with the
         # wall-clock stamp it was taken for (a resume stamps a new start).
         self._steady_starts: dict[str, tuple[str, float]] = {}
@@ -1169,17 +1171,16 @@ class SwarmEngine:
         try:
             if task.type == TaskType.BROADCAST:
                 return await self._broadcast_task(task)
-            if (
-                task.timeout
-                and float(task.timeout) > 0
-                and task.type not in _PER_STEP_PATTERN_TYPES
-            ):
+            if task.type == TaskType.DISPATCH:
                 # In the run's own task: on Python 3.11 ``asyncio.wait_for``
                 # ran the work in a task of its own, and a second stop of the
                 # run (a shutdown after a cancel) left it running after the
                 # run had ended (tests/test_work_deadlines_stay_in_the_task.py).
-                async with asyncio.timeout(float(task.timeout)):
-                    return await self._dispatch_inner(task, started, task_span)
+                limit = float(task.timeout or 0)
+                async with asyncio.timeout(limit if limit > 0 else None) as timer:
+                    with bind_deadline(timer) as clock:
+                        self._card_waits[task.id] = clock
+                        return await self._dispatch_inner(task, started, task_span)
             return await self._dispatch_inner(task, started, task_span)
         except asyncio.TimeoutError:
             logger.warning("[SwarmEngine] Task '%s' timed out after %.1fs", task.id, float(task.timeout or 0))
@@ -1217,6 +1218,13 @@ class SwarmEngine:
                 error=str(exc),
                 duration_seconds=perf_counter() - started,
             )
+        finally:
+            self._card_waits.pop(task.id, None)
+
+    def approval_wait_seconds(self, task_id: str) -> float:
+        """Include the open card so a watchdog check during the wait is accurate."""
+        clock = self._card_waits.get(task_id)
+        return clock.seconds() if clock else 0.0
 
     def reap_stale_tasks(self) -> int:
         """Stop every running task past its deadline (timeout + margin).
@@ -1250,6 +1258,7 @@ class SwarmEngine:
             except (TypeError, ValueError) as exc:
                 logger.warning("[SwarmEngine] cannot read the start time of task %s: %s", tid, exc)
                 continue
+            elapsed -= self.approval_wait_seconds(tid)
             if elapsed <= timeout * step_budget + WATCHDOG_MARGIN_S:
                 continue
             logger.warning(
@@ -2140,6 +2149,8 @@ class SwarmEngine:
                 duration_seconds=duration_seconds,
                 metadata=dict(metadata or {}),
             )
+            if task.id in self._card_waits:
+                result.metadata["approval_wait_seconds"] = self.approval_wait_seconds(task.id)
             task.result = result
             _hist_record_task(
                 self._task_history,
