@@ -1016,7 +1016,7 @@ def _approval_prompt(
     # A single follow card holds its whole list at today's cap, so this stays
     # True for it; only the batch card above clips one (_payload_follow_clipped).
     # A command or code the card cut is Deny only here too (2026-12).
-    _command_cut = _command_card_cut(str(tool or ""), args_str) or _draft_cut(proposal_lines)
+    _command_cut = _command_card_cut(tool, args_str) or _draft_cut(proposal_lines)
     chat_approve = (not _follow_card_clipped(str(tool or ""), args_str) and not _forget_refused
                     and not _command_cut)
     _why = _forget_refused or (say_key("gateway.hitl.command_cut", lang) if _command_cut else "")
