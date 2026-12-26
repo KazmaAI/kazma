@@ -550,7 +550,7 @@ def tool_document_status(matrix: Matrix) -> None:
     tools = _tools()
     with world(matrix) as w, matrix.as_a():
         by_job = w.run(tools.document_status(job_id=w.b.job_id))
-        by_document = w.run(tools.document_status(document_id=w.b.document_id))
+        by_document = w.run(tool_answer(tools.document_status(document_id=w.b.document_id)))
         assert by_job.startswith("Error") and by_document.startswith("Error"), (by_job, by_document)
         overview = w.run(tools.document_status())
         for reply in (by_job, by_document, overview):
@@ -584,7 +584,7 @@ def _tool_operation(name: str, **kwargs: Any):
             assert other.startswith("Error"), other
             w.nothing_of_b(other)
             assert w.engine_calls() == before, "B's document reached an engine"
-            own = w.run(call(w.a.document_id, **kwargs))
+            own = w.run(tool_answer(call(w.a.document_id, **kwargs)))
             assert "unavailable" not in own.lower(), own
             w.engine_ran_for_a(before)
             w.b_is_untouched()

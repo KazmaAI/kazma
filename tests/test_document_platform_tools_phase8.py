@@ -93,7 +93,7 @@ async def test_document_status_uses_tenant_context(wired_service, tmp_path, monk
     # A different tenant must NOT see it.
     token2 = set_current_tenant_id("tenant-y")
     try:
-        status2 = await tools.document_status(document_id=doc_id)
+        status2 = await tool_answer(tools.document_status(document_id=doc_id))
         assert status2.startswith("Error")
     finally:
         reset_current_tenant_id(token2)

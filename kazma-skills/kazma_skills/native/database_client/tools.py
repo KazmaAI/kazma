@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from kazma_core.agent.tool_scope import _workspace_scope_error
+from kazma_core.errors import redact_secrets, tool_error_reason
 from kazma_core.tools.file_write import _get_workspace
 from kazma_core.workspace.binding import resolve_tool_path
 
@@ -165,9 +166,9 @@ def _checked_sqlite_file(db_uri: str) -> tuple[str, str | None]:
         return resolved, denied
     scope_err = _workspace_scope_error(p, db_uri, "reads")
     if scope_err:
-        return resolved, "Error: " + scope_err
+        return resolved, f"Error: Database path denied by workspace access rules: {redact_secrets(db_uri)}"
     if not _is_path_allowed(resolved):
-        return resolved, f"Error: Database access denied for path: {db_uri}"
+        return resolved, f"Error: Database access denied for this path: {redact_secrets(db_uri)}"
     if not p.exists():
         return resolved, f"Error: Database file not found: {db_uri}"
     return resolved, None
@@ -222,8 +223,9 @@ async def inspect_db_schema(db_uri: str) -> str:
         text = await asyncio.to_thread(_inspect)
         return _fence_result(text, source=f"db_schema:{db_uri}")
     except Exception as e:
-        logger.error("Error inspecting database schema %s: %s", db_uri, e)
-        return f"Error: inspecting database: {e}"
+        reason = tool_error_reason(str(e)) or type(e).__name__
+        logger.error("Error inspecting database schema: %s", reason)
+        return f"Error: inspecting database: {reason}"
 
 
 async def execute_db_query(
@@ -324,8 +326,9 @@ async def execute_db_query(
         text = await asyncio.to_thread(_query)
         return _fence_result(text, source=f"db_query:{db_uri}")
     except Exception as e:
-        logger.error("SQL query execution failed: %s", e)
-        return f"Error: SQL query execution failed. Check syntax and permissions. Detail: {e}"
+        reason = tool_error_reason(str(e)) or type(e).__name__
+        logger.error("SQL query execution failed: %s", reason)
+        return f"Error: SQL query execution failed. Check syntax and permissions. Detail: {reason}"
 
 
 async def sqlite_query(

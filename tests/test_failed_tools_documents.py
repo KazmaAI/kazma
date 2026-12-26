@@ -16,7 +16,7 @@ from kazma_skills.native.document_processor import tools as processor
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["platform", "processor", "schema", "query", "text"])
-async def test_registry_records_tool_answer(monkeypatch, case):
+async def test_registry_records_tool_answer(monkeypatch, caplog, case):
     failure = OSError("fixture detail")
     if case == "platform":
         monkeypatch.setattr(platform_tools, "_ensure_service", AsyncMock(side_effect=failure))
@@ -32,6 +32,9 @@ async def test_registry_records_tool_answer(monkeypatch, case):
         monkeypatch.setattr(processor, "DocumentService", lambda: service)
         tool, args = processor.read_document, {"path": "guide.txt"}
     else:
+        failure = OSError("cannot open /srv/private/data/exports/archive/internal/records.db via "
+                          "postgresql://reader:fixturePass@host or postgresql://fixtureUser@host token: fixtureToken "
+                          "api_key=fixtureKey password=fixtureSecret")
         monkeypatch.setattr(db, "_checked_sqlite_file", lambda uri: (uri, None))
         monkeypatch.setattr(db, "_connect_sqlite", Mock(side_effect=failure))
         tool, args = db.inspect_db_schema, {"db_uri": "demo.db"}
@@ -47,9 +50,14 @@ async def test_registry_records_tool_answer(monkeypatch, case):
     else:
         assert answer["is_error"] is True, answer
         assert answer["content"].startswith("Error:")
-        if case in ("platform", "processor"):
-            assert answer["content"].endswith("OSError")
-            assert "fixture detail" not in answer["content"]
+        if case in {"schema", "query"}:
+            for text in (answer["content"], caplog.text):
+                assert "cannot open records.db via" in text
+                for hidden in ("reader:", "fixtureUser", "fixturePass", "fixtureKey", "fixtureSecret", "fixtureToken", "/srv/"):
+                    assert hidden not in text
+            return
+        assert answer["content"].endswith("OSError")
+        assert "fixture detail" not in answer["content"]
 
 
 def _bad_returns(source):
@@ -112,10 +120,123 @@ def test_document_results(monkeypatch, tmp_path):
     (processor.convert_document, {"file_path": "absent.txt", "target_format": "html"}),
     (platform_tools.document_import, {"path": "absent.txt"}),
 ])
-def test_a_missing_file_is_refused_before_anything_runs(monkeypatch, tmp_path, tool, args):
+def test_a_missing_file_is_refused_before_anything_runs(tool, args):
     from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect
 
-    monkeypatch.setattr("kazma_core.workspace.binding.get_active_workspace", lambda: tmp_path, raising=False)
     with pytest.raises(RefusedBeforeEffect, match="^Error: ") as refused:
         asyncio.run(tool(**args))
     assert not isinstance(refused.value, KnownEffectError)
+
+
+_DOC = {"document_id": "bad"}
+_ARGS = {
+    "import": {"path": "note.txt"},
+    "status": {"job_id": "bad"},
+    "read": _DOC,
+    "index": {**_DOC, "library_id": "lib"},
+    "cancel": {"job_id": "bad"},
+    "convert": {**_DOC, "target_format": "pdf"},
+    "redact": {**_DOC, "terms": ["x"]},
+}
+
+
+@pytest.mark.parametrize("name,case,words", [
+    *((name, "scope", "scope denied") for name in _ARGS if name not in {"read", "status"}),
+    *((name, "id", "UUID") for name in _ARGS if name != "import"),
+    *((name, "access", "permission") for name in _ARGS if name != "import"),
+    ("cancel", "job_id", "job_id is required"),
+    ("redact", "document_id", "document_id is required"),
+    ("redact", "terms", "at least one"),
+    ("cancel", "finished", "ready"),
+    ("cancel", "unknown", "OSError"),
+    ("redact", "document_operation_failed", "operation failed"),
+    ("redact", "not_ready", "not ready"),
+    ("redact", "library_not_found", "library not found"),
+    ("redact", "document_access_denied", "access denied"),
+    ("redact", "invalid_request", "empty"),
+    ("redact", "long", "too long"),
+    ("redact", "unsupported_document_format", "PDF required"),
+    ("redact", "redaction_term_not_located", "term missing"),
+    ("index", "library_id", "library_id is required"),
+    ("convert", "document_id", "are required"),
+    ("convert", "target_format", "are required"),
+    ("import", "path", "cannot open fixture.db today"),
+    ("import", "secret", "Reason:"),
+    ("import", "code", "parse_failed"),
+    ("database", "outside", "workspace"),
+    ("database", "denied", "access denied"),
+])
+def test_registry_outcomes(monkeypatch, tmp_path, name, case, words):
+    from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect
+    from kazma_core.documents.ingestion import DocumentIngestionError
+    from kazma_core.documents.jobs import InvalidJobTransitionError
+    from kazma_core.documents.models import InvalidIdError
+    from kazma_core.documents.repository import DocumentAccessError
+
+    # The registry returns the same flags for both classes. Observe what it renders.
+    rendered = []
+    content = RefusedBeforeEffect.content
+
+    def observe(exc):
+        rendered.append(type(exc))
+        return content(exc)
+
+    monkeypatch.setattr(RefusedBeforeEffect, "content", observe)
+    private = "/private/fixture.db"
+    if name == "database":
+        denial = "Safety: outside workspace " + private if case == "outside" else None
+        monkeypatch.setattr(db, "_workspace_scope_error", lambda *a: denial)
+        monkeypatch.setattr(db, "_is_path_allowed", lambda path: False)
+        requested = "../asked.db"
+        answer = check(db.inspect_db_schema, words, db_uri=requested)
+        assert requested in answer and private not in answer
+        return
+    source = tmp_path / "note.txt"
+    source.write_text("text")
+    monkeypatch.setattr("kazma_core.safety.file_preflight.workspace_file", lambda path: (source, None))
+    svc = Mock()
+    monkeypatch.setattr(platform_tools, "_ensure_service", AsyncMock(return_value=svc))
+    scope = "Error: scope denied" if case == "scope" else ("t", "w", "a")
+    monkeypatch.setattr(platform_tools, "_scope", AsyncMock(return_value=scope))
+    args = _ARGS[name].copy()
+    expected = RefusedBeforeEffect
+    secret = "fixtureSensitiveValue"
+    if name == "import" and case != "scope":
+        message = {"path": f"cannot open {private} today", "secret": "api_key=" + secret}.get(case, "")
+        svc.job_status.return_value = dict(state="rejected", error_code="parse_failed", error_message=message)
+        expected = KnownEffectError
+    elif case in args:
+        args[case] = [] if case == "terms" else " "
+    elif case != "scope":
+        if case in {"invalid_request", "long"}:
+            args["terms"] = ["" if case == "invalid_request" else "x" * 257]
+        failure = {
+            "finished": InvalidJobTransitionError("terminal job ready is immutable"),
+            "access": DocumentAccessError(private),
+            "id": InvalidIdError("JobId" if "job_id" in args else "DocumentId", private),
+            "unknown": OSError(private),
+        }.get(case, DocumentIngestionError("invalid_request" if case == "long" else case, words))
+        methods = {"cancel": "cancel_job", "index": "index_document", "read": "get_content", "status": "job_status"}
+        if name in methods:
+            getattr(svc, methods[name]).side_effect = failure
+        else:
+            setattr(svc, name + "_document", AsyncMock(side_effect=failure))
+        if case in {"invalid_request", "long", "unsupported_document_format", "redaction_term_not_located"}:
+            expected = KnownEffectError
+    unknown = case in {"unknown", "document_operation_failed"}
+    answer = check(getattr(platform_tools, "document_" + name), words, uncertain=unknown, **args)
+    assert private not in answer and secret not in answer
+    assert rendered == ([] if unknown else [expected])
+
+
+def test_wrong_column():
+    check(db.execute_db_query, "no such column: nme", db_uri=":memory:", query="SELECT nme")
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("Unsupported input/output format", "Unsupported input/output format"),
+    (r"Could not read 'C:\Private Files\docs\a.pdf' today", "Could not read 'a.pdf' today"),
+    ("Could not read /srv/private/docs/a.pdf today", "Could not read a.pdf today"),
+])
+def test_reason_keeps_context(message, expected):
+    assert platform_tools._reason(message) == expected

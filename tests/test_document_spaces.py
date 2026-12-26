@@ -52,6 +52,7 @@ from kazma_core.spaces.scope import OWNER_ACCOUNT_ID, OWNER_SPACE_ID
 
 from tests._documents_seed import seed_document, seeded_service
 from tests._space_matrix import Matrix
+from tests._tool_answer import answer as tool_answer
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -256,7 +257,7 @@ async def test_control_the_old_agent_principal_cannot_read_the_owners_document(s
         return acting
 
     monkeypatch.setattr(principal, "surface_scope", old_resolution)
-    reply = await tools.document_read(seeded.document_id)
+    reply = await tool_answer(tools.document_read(seeded.document_id))
     assert resolved == [principal.DocumentScope(OWNER_SPACE_ID, "agent")], "the tool resolved its scope"
     assert reply.startswith("Error") and marker not in reply
 
@@ -268,7 +269,7 @@ async def test_control_without_the_grant_the_owner_cannot_read_older_documents(s
     marker = _marker("ungranted")
     old = seed_document(service, tenant_id=OWNER_SPACE_ID, owner="operator", marker=marker)
     monkeypatch.setattr(service, "grant_member_access", lambda **_kw: 0)
-    reply = await tools.document_read(old.document_id)
+    reply = await tool_answer(tools.document_read(old.document_id))
     assert reply.startswith("Error") and marker not in reply
     assert old.document_id not in await _chat("/documents list")
     with _web(service, monkeypatch, OWNER_PRINCIPAL) as client:
@@ -299,7 +300,7 @@ async def test_control_granting_through_the_installed_service_fails_the_first_ca
     set_ingestion_service(None)
     real = tools._document_scope
     monkeypatch.setattr(tools, "_document_scope", lambda _built: real(peek_ingestion_service()))
-    reply = await tools.document_read(old.document_id)
+    reply = await tool_answer(tools.document_read(old.document_id))
     assert reply.startswith("Error") and marker not in reply
 
 
@@ -512,7 +513,7 @@ async def test_control_without_the_grant_a_member_cannot_read_anothers_document(
     from_a = seed_document(service, tenant_id=Matrix.SPACE_A, owner=spaces.account_a, marker=marks.a)
     monkeypatch.setattr(service, "grant_member_access", lambda **_kw: 0)
     with scope.bind_scope(Matrix.SPACE_A, account_c):
-        reply = await tools.document_read(from_a.document_id)
+        reply = await tool_answer(tools.document_read(from_a.document_id))
     assert marks.a not in reply and reply.startswith("Error")
 
 

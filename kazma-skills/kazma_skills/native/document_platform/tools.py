@@ -14,13 +14,24 @@ import logging
 from pathlib import Path
 from typing import Any
 from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect
+from kazma_core.documents.jobs import InvalidJobTransitionError
 from kazma_core.documents.knowledge import SEARCH_PARTIAL_NOTE
+from kazma_core.documents.models import InvalidIdError
+from kazma_core.documents.repository import DocumentAccessError
+from kazma_core.errors import tool_error_reason as _reason
 
 logger = logging.getLogger(__name__)
 
 _MAX_OUTPUT_CHARS = 20_000
 _INGEST_WAIT_SECONDS = 30.0
 _TERMINAL_STATES = frozenset({"ready", "cancelled", "dead_letter", "rejected"})
+
+
+def _refuse_bad_reference(exc: Exception) -> None:
+    if isinstance(exc, InvalidIdError):
+        raise RefusedBeforeEffect("Error: expected a valid UUID") from exc
+    if isinstance(exc, DocumentAccessError):
+        raise RefusedBeforeEffect("Error: insufficient document permission") from exc
 
 
 def _workspace() -> str:
@@ -149,7 +160,7 @@ async def document_import(path: str, title: str = "") -> str:
         from kazma_core.documents.ingestion import DocumentIngestionError
 
         if isinstance(exc, DocumentIngestionError):
-            return f"Error: {exc.safe_message}"
+            return f"Error: {_reason(exc.safe_message)}"
         logger.warning("[document_platform] import failed: %s", type(exc).__name__)
         return f"Error: importing document: {type(exc).__name__}"
 
@@ -186,6 +197,7 @@ async def document_status(document_id: str = "", job_id: str = "", query: str = 
             return _format_status(jobs[0])
         return await asyncio.to_thread(_platform_overview, svc, tenant, actor, query=query, page=page)
     except Exception as exc:  # noqa: BLE001
+        _refuse_bad_reference(exc)
         logger.warning("[document_platform] status failed: %s", type(exc).__name__)
         return f"Error: reading status: {type(exc).__name__}"
 
@@ -222,10 +234,11 @@ async def document_read(
             )
         return text
     except Exception as exc:  # noqa: BLE001
+        _refuse_bad_reference(exc)
         from kazma_core.documents.ingestion import DocumentIngestionError
 
         if isinstance(exc, DocumentIngestionError):
-            return f"Error: {exc.safe_message}"
+            return f"Error: {_reason(exc.safe_message)}"
         logger.warning("[document_platform] read failed: %s", type(exc).__name__)
         return f"Error: reading document: {type(exc).__name__}"
 
@@ -255,12 +268,13 @@ async def document_index(document_id: str, library_id: str) -> str:
     except RefusedBeforeEffect:
         raise
     except Exception as exc:  # noqa: BLE001
+        _refuse_bad_reference(exc)
         from kazma_core.documents.ingestion import DocumentIngestionError
 
         if isinstance(exc, DocumentIngestionError):
             if exc.code in {"document_access_denied", "library_not_found", "not_ready"}:
-                raise RefusedBeforeEffect(exc.safe_message) from exc
-            return f"Error: {exc.safe_message}"
+                raise RefusedBeforeEffect(_reason(exc.safe_message)) from exc
+            return f"Error: {_reason(exc.safe_message)}"
         logger.warning("[document_platform] index failed: %s", type(exc).__name__)
         return f"Error: indexing document: {type(exc).__name__}"
 
@@ -309,11 +323,16 @@ async def document_cancel(job_id: str) -> str:
             svc.cancel_job, tenant_id=tenant, job_id=job_id.strip(), actor_id=actor
         )
         return f"Cancellation requested. Current state: {status['state']}"
+    except InvalidJobTransitionError as exc:
+        state = next((item for item in str(exc).split() if item in _TERMINAL_STATES), None)
+        detail = f" (state: {state})" if state else ""
+        raise RefusedBeforeEffect("Error: job cannot be cancelled" + detail) from exc
     except JobNotFoundError as exc:
         raise RefusedBeforeEffect("Error: job not found") from exc
     except RefusedBeforeEffect:
         raise
     except Exception as exc:  # noqa: BLE001
+        _refuse_bad_reference(exc)
         logger.warning("[document_platform] cancel failed: %s", type(exc).__name__)
         return f"Error: cancelling job: {type(exc).__name__}"
 
@@ -328,7 +347,6 @@ async def document_convert(
     under the data folder's ``documents`` and its path returned, ready for
     ``send_file``, with its ``artifact_id`` and any warnings.
     """
-
 
     if not document_id.strip() or not target_format.strip():
         raise RefusedBeforeEffect("Error: document_id and target_format are required")
@@ -351,12 +369,13 @@ async def document_convert(
     except RefusedBeforeEffect:
         raise
     except Exception as exc:  # noqa: BLE001
+        _refuse_bad_reference(exc)
         from kazma_core.documents.ingestion import DocumentIngestionError
 
         if isinstance(exc, DocumentIngestionError):
             if exc.code in {"document_access_denied", "library_not_found", "not_ready"}:
-                raise RefusedBeforeEffect(exc.safe_message) from exc
-            return f"Error: {exc.safe_message}"
+                raise RefusedBeforeEffect(_reason(exc.safe_message)) from exc
+            return f"Error: {_reason(exc.safe_message)}"
         logger.warning("[document_platform] convert failed: %s", type(exc).__name__)
         return f"Error: converting document: {type(exc).__name__}"
 
@@ -393,12 +412,17 @@ async def document_redact(
     except RefusedBeforeEffect:
         raise
     except Exception as exc:  # noqa: BLE001
+        _refuse_bad_reference(exc)
         from kazma_core.documents.ingestion import DocumentIngestionError
 
         if isinstance(exc, DocumentIngestionError):
             if exc.code in {"document_access_denied", "library_not_found", "not_ready"}:
-                raise RefusedBeforeEffect(exc.safe_message) from exc
-            return f"Error: {exc.safe_message}"
+                raise RefusedBeforeEffect(_reason(exc.safe_message)) from exc
+            # The generic operation failure includes errors registering an
+            # artifact after put_stream has already stored its blob.
+            if exc.code == "document_operation_failed":
+                return f"Error: {_reason(exc.safe_message)}"
+            raise KnownEffectError(_reason(exc.safe_message)) from exc
         logger.warning("[document_platform] redact failed: %s", type(exc).__name__)
         return f"Error: redacting document: {type(exc).__name__}"
 
@@ -485,7 +509,7 @@ async def _wait_terminal(svc, tenant: str, job_id: str, actor: str) -> tuple[str
         if status is not None:
             state = status["state"]
             if state in terminal:
-                reason = status.get("error_message") or status.get("error_code")
+                reason = _reason(status.get("error_message") or status.get("error_code") or "")
                 return state, f"\n  Reason: {reason}" if reason else ""
         await asyncio.sleep(0.2)
     return state, ""
@@ -506,7 +530,7 @@ def _format_status(status: dict[str, Any]) -> str:
         # on a job that was working.
         lines.append(_progress_line(progress))
     if status.get("error_code"):
-        lines.append(f"  error: {status['error_code']} — {status.get('error_message')}")
+        lines.append(f"  error: {_reason(status['error_code'])} — {_reason(status.get('error_message') or '')}")
     read = status.get("read") or {}
     if read and not read.get("complete", True):
         # What the read left out, said where the state is (never "ready" alone).
