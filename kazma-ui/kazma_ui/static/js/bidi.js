@@ -393,10 +393,15 @@
   }
 
   // Whether an approval card's details box draws every argument of the call:
-  // a patch's box draws chosen fields, and the chat's box stops at
-  // DETAILS_MAX characters.
+  // a patch's box draws chosen fields. A call past DETAILS_MAX characters
+  // keeps its line too.
   var DETAILS_MAX = 20000;
   var PATCH_FIELDS = ['path', 'patch', 'old_string', 'new_string'];
+  // What a patch's box must say beside them: "replace_all: true" changes every place, not one.
+  function patchRest(item) {
+    return Object.keys(item).filter(function (key) { return key !== 'patches' && PATCH_FIELDS.indexOf(key) === -1; })
+      .map(function (key) { return key + ': ' + JSON.stringify(item[key]); });
+  }
   function drawsPatch(item) {
     return !!item && typeof item === 'object' && !(item.patch && (item.old_string || item.new_string)) &&
       Object.keys(item).every(function (key) { return PATCH_FIELDS.indexOf(key) !== -1; });
@@ -431,6 +436,7 @@
   window.KazmaBidi = {
     cardText: cardText,
     jsonValues: jsonValues,
+    patchRest: patchRest,
     markHidden: markHidden,
     hasArabic: hasArabic,
     isArabicDominant: isArabicDominant,

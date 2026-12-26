@@ -13,11 +13,13 @@ import re
 from dataclasses import replace
 
 import pytest
-from kazma_ui.hitl_gate_bridge import gate_pending_from_payload, pending_items_from_registry
+from kazma_ui.gate_view import resolve_gate_views
+from kazma_ui.hitl_gate_bridge import gate_pending_from_payload, gate_row_to_pending_item, pending_items_from_registry
 from kazma_ui.i18n import t
 
 from kazma_core.agent.artifacts import get_artifact_store
 from kazma_core.safety.commitment.proposals import PROPOSAL_TOOLS
+from kazma_core.safety.hitl_gates import GateRow, live_gates_async
 from kazma_core.swarm.approval_card import render_arguments
 from kazma_core.swarm.safety import SafetyMiddleware
 from kazma_core.x_api import policy
@@ -143,15 +145,50 @@ def test_a_worker_does_not_wait_for_an_answer_nobody_can_give(apps, monkeypatch,
     assert asyncio.run(asyncio.wait_for(asked, 9)) is False
 
 
+def _drawn_again(monkeypatch, calls: list[dict]) -> tuple[dict, dict]:
+    """A waiting card as the Dashboard and the chat page draw it again, from its record."""
+    card = asyncio.run(_card_of(monkeypatch, *calls))
+
+    async def recorded() -> tuple[dict, dict]:
+        await gate_pending_from_payload({**card, "thread_id": "th-1", "interrupt_id": "gate-1"})
+        (item,) = await pending_items_from_registry() or []
+        (view,) = resolve_gate_views(None, await live_gates_async("th-1"), authoritative=True)
+        return item, view.get("payload") or {}
+
+    return asyncio.run(recorded())
+
+
+def _says_text_is_missing(card: dict) -> bool:
+    return "text_missing" in [note["code"] for note in card.get("card_notes") or []]
+
+
 def test_the_web_page_still_has_every_draft_of_a_card_it_draws_again(monkeypatch):
     """The page a chat app sends the person to draws a waiting card from its record."""
     calls, drafts = _calls([[7900] * 5] * 3)
-    card = asyncio.run(_card_of(monkeypatch, *calls))
-
-    async def recorded() -> list[dict]:
-        await gate_pending_from_payload({**card, "thread_id": "th-1", "interrupt_id": "gate-1"})
-        return await pending_items_from_registry() or []
-
-    (item,) = asyncio.run(recorded())
+    item, _view = _drawn_again(monkeypatch, calls)
     shown = [i["text"] for call in item["tools"] for i in call["proposal"]["items"]]
     assert shown == drafts, "the page offers to approve drafts it no longer has"
+
+
+def test_a_long_call_is_drawn_again_whole(monkeypatch):
+    call = {**WRITE, "arguments": {"path": "a.txt", "content": _draft("1", 30_000)}}
+    item, view = _drawn_again(monkeypatch, [call])
+    assert (item["arguments"], view["args"]) == (call["arguments"],) * 2, "the card asks about a call it does not show"
+    assert not _says_text_is_missing(item) and not _says_text_is_missing(view), "it can only be denied, though nothing is missing"
+
+
+@pytest.mark.parametrize("calls", [1, 3])
+def test_a_card_whose_text_the_record_lost_says_so(monkeypatch, calls):
+    """Each page then offers Deny alone (tests/js/test_hitl_drafts_whole.js)."""
+    write = {**WRITE, "arguments": {"path": "a.txt", "content": _draft("1", 420_000 // calls)}}
+    for page, card in zip(("the Dashboard", "the chat page"), _drawn_again(monkeypatch, [write] * calls), strict=True):
+        assert _says_text_is_missing(card), f"{page} asks to approve a call it cannot show"
+        assert card.get("yolo_allowed") is False, f"{page} offers YOLO for a call it cannot show"
+
+
+def test_a_call_kept_only_in_part_says_so():
+    """A call of ``kazma mcp`` has no card in its record, only its arguments."""
+    for kept, missing in (('{"text": "كلمة', True), ('{"text": "كلمة"}', False), ("{}", False)):
+        item = gate_row_to_pending_item(GateRow(gate_id="g", thread_id="t", tool="x_post", args_json=kept))
+        assert _says_text_is_missing(item) is missing, f"the card is wrong about whether text is missing: {kept}"
+        assert item["yolo_allowed"] is not missing, f"the card is wrong about YOLO: {kept}"

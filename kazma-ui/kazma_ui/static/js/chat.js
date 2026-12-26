@@ -4752,6 +4752,9 @@
       return ti('hitl_note_outside_memory', 'This chat recalled a memory that quotes outside text ' +
         '(a web page, a file or a forward), so Kazma asks before each action.');
     },
+    text_missing: function () {
+      return ti('hitl_note_text_missing', "Part of this request's text is missing here, so it can only be denied.");
+    },
     repeat_unread: function () {
       return ti('hitl_note_repeat_unread', 'Kazma could not check whether this repeats something done earlier ' +
         'in this chat, so it will not run it now; it asks again once it can check.');
@@ -7189,6 +7192,13 @@
     if (said && String(data.jail_note || '').split('\n').indexOf(said) !== -1) said = '';
     // The last line can be the only warning about the effect of approving.
     var messageHtml = _hitlMessageHtml(said);
+    // Text of the call is missing: its record lost it, or it is longer than this page draws. Nobody approves
+    // what they cannot read, so the card offers Deny alone.
+    var notes = Array.isArray(data.card_notes) ? data.card_notes : [];
+    if ([{ name: data.tool, args: data.args }].concat(tools).some(function (c) {
+      return c && formatApprovalArgs(c.name, c.args).length > CALL_MAX;
+    })) notes = notes.concat([{ code: 'text_missing' }]);
+    var textMissing = notes.some(function (n) { return n && n.code === 'text_missing'; });
     // Server marks always-HITL batches (X ToU fail-safes) yolo_allowed=false —
     // offering a YOLO button there reads as "approve once" when it re-prompts.
     var yoloOk = data.yolo_allowed !== false;
@@ -7224,8 +7234,9 @@
         (data.jail_note
           ? '<p class="hitl-jail-note" dir="auto">' + escapeHtml(String(data.jail_note)) + '</p>'
           : '') +
-        '<div class="hitl-card-notes">' + _hitlNotesHtml(data, data.card_notes) + '</div>' +
+        '<div class="hitl-card-notes">' + _hitlNotesHtml(data, notes) + '</div>' +
         (messageHtml ? '<p class="hitl-message" dir="auto">' + messageHtml + '</p>' : '') +
+        (textMissing ? '' :
         '<p class="hitl-scope-hint" style="font-size:0.72rem;color:var(--text-muted);margin-top:6px;">' +
           (effectCard
             ? escapeHtml(ti('hitl_effect_tip', 'This may repeat something done before, and Kazma does not decide that: only the person whose task it is, or this space\'s owner, answers here.'))
@@ -7240,9 +7251,11 @@
             ? ti('hitl_tip_yolo', 'Tip: <strong>Allow tool</strong> stops repeat prompts for this tool only. ' +
               '<strong>YOLO session</strong> skips every danger tool (native + MCP) until you <code>/yolo off</code> or TTL.')
             : ti('hitl_tip_tool', 'Tip: <strong>Allow tool</strong> stops repeat prompts for this tool only.')) +
-        '</p>' +
+        '</p>') +
       '</div>' +
-      (effectCard
+      (textMissing
+        ? '<div class="hitl-approval-actions" style="flex-wrap:wrap;gap:6px;">' + _hitlButtonHtml('deny', ti('hitl_deny', 'Deny'), '')
+        : (effectCard
         ? '<div class="hitl-approval-actions" style="flex-wrap:wrap;gap:6px;">' + _hitlEffectButtonsHtml(effectCard)
         : '<div class="hitl-approval-actions" style="flex-wrap:wrap;gap:6px;">' +
         _hitlButtonHtml('once',
@@ -7268,7 +7281,7 @@
           ? _hitlButtonHtml('yolo',
               ti('hitl_yolo', 'YOLO session'), ti('hitl_yolo_title', 'Skip all danger tools for this session'))
           : '') +
-        _hitlButtonHtml('deny', ti('hitl_deny', 'Deny'), '')) +
+        _hitlButtonHtml('deny', ti('hitl_deny', 'Deny'), ''))) +
       '</div>';
     _markHitlWaiting(card, _hitlWaitingFor(data, _pageAccount()));
     // Attach only — TurnView's next pass moves it to its declared slot.
@@ -9484,19 +9497,23 @@
     if (!args || typeof args !== 'object') return null;
     var patches = tool === 'file_apply_patch' ? [args] : args.patches;
     if (!Array.isArray(patches) || !patches.length) return null;
+    // Whole, however long: what a person approves is what they read (2026-12-25).
+    var rest = (window.KazmaBidi && window.KazmaBidi.patchRest) || function () { return []; };
     var out = [patches.length + ' file(s):'];
-    patches.slice(0, 20).forEach(function (item, i) {
+    if (patches[0] !== args) out = out.concat(rest(args));
+    patches.forEach(function (item, i) {
       if (!item || typeof item !== 'object') return;
       out.push('\n' + (i + 1) + '. ' + (item.path || args.path || '?'));
+      out = out.concat(rest(item));
       var patch = String(item.patch || '').trim();
       if (patch) {
-        out = out.concat(patch.split('\n').slice(0, 80));
+        out = out.concat(patch.split('\n'));
         return;
       }
-      String(item.old_string || '').split('\n').slice(0, 40).forEach(function (ln) {
+      String(item.old_string || '').split('\n').forEach(function (ln) {
         out.push('- ' + ln);
       });
-      String(item.new_string || '').split('\n').slice(0, 40).forEach(function (ln) {
+      String(item.new_string || '').split('\n').forEach(function (ln) {
         out.push('+ ' + ln);
       });
     });
@@ -9549,6 +9566,10 @@
       '<div class="hitl-diff" role="region" aria-label="Patch preview">' + lines + '</div>';
   }
 
+  // The most this page draws of one call, as much as a card's record keeps (hitl_gates._PAYLOAD_MAX):
+  // a longer one says so and is only denied (renderHitlCard).
+  var CALL_MAX = 400000;
+
   function formatApprovalArgs(tool, args) {
     var text = formatPatchPreview(tool, args);
     if (text == null) {
@@ -9558,13 +9579,13 @@
         text = String(args);
       }
     }
-    if (text.length <= 20000) return text;
-    var hidden = text.length - 20000;
+    if (text.length <= CALL_MAX) return text;
+    var hidden = text.length - CALL_MAX;
     var warn = '\n\n\u26A0 ' + hidden + ' MORE CHARACTERS ARE NOT SHOWN.';
     if (EXEC_TOOLS.indexOf(tool) !== -1) {
       warn += '\nDo NOT approve without reading all of it.';
     }
-    return text.slice(0, 20000) + warn;
+    return text.slice(0, CALL_MAX) + warn;
   }
 
   function truncateStr(str, max) {

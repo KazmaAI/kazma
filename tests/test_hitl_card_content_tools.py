@@ -188,6 +188,17 @@ def test_the_patch_card_warns_before_the_hunk_not_after():
     )
 
 
+@pytest.mark.parametrize("args", [{"patch": "+x\n" * 100 + "+النهاية"}, {"old_string": "x", "new_string": "x\n" * 100 + "النهاية"},
+                                  {"old_string": "x\n" * 100 + "النهاية"}], ids=["a patch", "a new text", "an old text"])
+def test_a_long_patch_is_shown_to_its_end_or_says_it_is_cut(args):
+    card = _format_args_for_approval("file_apply_patch", {"path": PATH, "replace_all": True, **args})
+    assert "النهاية" in card and "replace_all: True" in card, "the card cuts the patch without a word"
+    several = {"verify": False, "patches": [{"path": f"{n}.py", **args} for n in range(25)]}
+    cut = _format_args_for_approval("file_apply_patch_set", several, budget=600)
+    assert "verify: False" in cut and "NOT SHOWN" in cut.upper(), "nothing says that files are missing"
+    assert "24.py" in _format_args_for_approval("file_apply_patch_set", several, budget=99_999), "the last file is left out"
+
+
 def test_a_real_patch_carries_no_warning():
     out = _format_patch_preview(
         "file_apply_patch",
