@@ -52,7 +52,13 @@
       : '/api/research/tasks/' + encodeURIComponent(s) + '/' + action;
   }
 
-  function $(id) { return document.getElementById(id); }
+  // A later visit can have new elements with the same IDs.
+  var left = false;
+  function $(id) { return left ? null : document.getElementById(id); }
+  function hasDetail() {
+    return $('research-list') && $('research-detail') && $('research-detail-title') &&
+      $('research-detail-meta') && $('research-detail-output');
+  }
   function warning(id, visible, key) {
     var el = $(id);
     if (el) { el.textContent = visible ? i18n(key) : ''; el.style.display = visible ? 'block' : 'none'; }
@@ -209,6 +215,7 @@
 
   window.KazmaResearch = {
     init: function () {
+      left = false;
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       this.load();
       // Skip the poll while the tab is hidden (matches memory_console.js).
@@ -229,6 +236,7 @@
     },
 
     destroy: function () {
+      left = true;
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       closeLiveStream();
       if (_delegatedListeners) { _delegatedListeners.abort(); _delegatedListeners = null; }
@@ -285,6 +293,7 @@
           toast(data.error || i18n('research.ui.resume_failed'), 'error');
           return;
         }
+        if (left) return;
         liveSessionId = data.session.id;
         showLivePanel();
         applyLiveSession(data.session);
@@ -331,15 +340,17 @@
       })
         .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
         .then(function (res) {
-          if (btn) {
+          var here = !left && btn === $('research-start-btn');
+          if (here && btn) {
             btn.disabled = false;
             btn.textContent = startLabel;
           }
           if (!res.ok || !res.data || res.data.error) {
             toast((res.data && res.data.error) || i18n('research.ui.could_not_start_research', 'Could not start research'), 'error');
-            hideLivePanel();
+            if (here) hideLivePanel();
             return;
           }
+          if (!here) return;
           var sess = res.data.session || {};
           liveSessionId = sess.id;
           applyLiveSession(sess);
@@ -347,16 +358,18 @@
           toast(i18n('research_start_running'), 'info');
         })
         .catch(function () {
-          if (btn) {
+          var here = !left && btn === $('research-start-btn');
+          if (here && btn) {
             btn.disabled = false;
             btn.textContent = startLabel;
           }
           toast(i18n('research.ui.could_not_start_research', 'Could not start research'), 'error');
-          hideLivePanel();
+          if (here) hideLivePanel();
         });
     },
 
     load: function () {
+      if (left) return;
       // Research runs and the chat's web searches are asked for apart: the
       // newest 30 rows held 26 chat searches (live 2026-10-31), and they were
       // listed first, above every report, as "session · done · 1 source".
@@ -369,7 +382,7 @@
         readResults(OLDER_URLS.research, 'sessions'),
         readResults(OLDER_URLS.search, 'sessions'),
       ]).then(function (triple) {
-        if (seq !== loadSeq) return;  // a newer refresh has been asked for
+        if (left || seq !== loadSeq) return;  // a newer refresh has been asked for
         listIncomplete = triple.some(function (p) { return p.error; });
         warning('research-load-error', listIncomplete, 'research.ui.results_unavailable');
         var data = triple[0] || {};
@@ -418,6 +431,7 @@
       if (!cursor || !OLDER_URLS[list]) return;
       olderCursor[list] = '';
       readResults(OLDER_URLS[list] + '&cursor=' + encodeURIComponent(cursor), 'sessions').then(function (page) {
+        if (left) return;
         if (page.error) {
           olderCursor[list] = cursor;  // asked again on the next click
           toast(i18n('research.ui.results_unavailable'), 'error');
@@ -441,11 +455,13 @@
     },
 
     loadArchived: function () {
+      if (left) return;
       // Archived tab = archived swarm tasks + archived durable sessions.
       Promise.all([
         readResults('/api/research/tasks?page=1&page_size=50&archived=true', 'tasks'),
         readResults(OLDER_URLS.archived, 'sessions'),
       ]).then(function (results) {
+        if (left) return;
         archivedIncomplete = results.some(function (p) { return p.error; });
         warning('research-archived-load-error', archivedIncomplete, 'research.ui.results_unavailable');
         var tasks = results[0].tasks || [];
@@ -454,6 +470,7 @@
         archivedTasks = tasks.concat(sessions);
         renderArchivedList(archivedTasks);
       }).catch(function () {
+        if (left) return;
         archivedIncomplete = true;
         warning('research-archived-load-error', true, 'research.ui.results_unavailable');
       });
@@ -474,6 +491,7 @@
     },
 
     viewAcquisitionJob: function (id) {
+      if (!hasDetail()) return;
       currentId = null;
       if ($('research-detail-actions')) $('research-detail-actions').style.display = 'none';
       $('research-list').style.display = 'none';
@@ -485,6 +503,7 @@
       fetch('/api/research/acquisition?job_id=' + encodeURIComponent(id) + '&language=' + (window.KAZMA_LANG === 'ar' ? 'ar' : 'en'), { credentials: 'same-origin' })
         .then(function (r) { if (!r.ok) throw new Error('Unavailable'); return r.json(); })
         .then(function (data) {
+          if (output !== $('research-detail-output')) return;
           output.textContent = data.text || i18n('research.ui.status_unavailable');
           output.style.whiteSpace = 'pre-wrap';
           if (data.report_url && data.report_url.indexOf('/api/research/papers/file?path=') === 0) {
@@ -494,13 +513,14 @@
             output.appendChild(document.createElement('br')); output.appendChild(link);
           }
         })
-        .catch(function () { output.textContent = i18n('research.ui.status_unavailable'); });
+        .catch(function () { if (output === $('research-detail-output')) output.textContent = i18n('research.ui.status_unavailable'); });
       ['detail-archive-btn', 'detail-restore-btn', 'detail-delete-btn'].forEach(function (name) {
         var button = $(name); if (button) button.style.display = 'none';
       });
     },
 
     viewDetail: function (id) {
+      if (!hasDetail()) return;
       currentId = id;
       if ($('research-detail-actions')) $('research-detail-actions').style.display = 'flex';
       $('research-detail-output').style.whiteSpace = '';
@@ -515,6 +535,7 @@
         fetch('/api/research/sessions/' + encodeURIComponent(sid), { credentials: 'same-origin' })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (data) {
+            if (!hasDetail()) return;
             if (!data || !data.session) {
               $('research-detail-output').textContent = i18n('research.ui.status_unavailable');
               toast(i18n('research.ui.session_not_found', 'Session not found'), 'error');
@@ -541,6 +562,7 @@
               })
                 .then(function (r) { return r.ok ? r.text() : Promise.reject(); })
                 .then(function (md) {
+                  if (el !== $('research-detail-output')) return;
                   if (window.KazmaStream && KazmaStream.markdown) {
                     el.innerHTML = KazmaStream.markdown(md);
                   } else {
@@ -549,6 +571,7 @@
                   if (window.KazmaBidi) KazmaBidi.apply(el, md);
                 })
                 .catch(function () {
+                  if (el !== $('research-detail-output')) return;
                   if (window.KazmaStream && KazmaStream.markdown) {
                     el.innerHTML = KazmaStream.markdown(body);
                   } else {
@@ -583,7 +606,11 @@
               openLiveStream(s.id);
             }
           })
-          .catch(function () { $('research-detail-output').textContent = i18n('research.ui.status_unavailable'); toast(i18n('research.ui.could_not_load_session', 'Could not load session'), 'error'); });
+          .catch(function () {
+            if (!hasDetail()) return;
+            $('research-detail-output').textContent = i18n('research.ui.status_unavailable');
+            toast(i18n('research.ui.could_not_load_session', 'Could not load session'), 'error');
+          });
         return;
       }
 
@@ -609,6 +636,7 @@
         })
           .then(function (r) { return r.ok ? r.text() : Promise.reject(r.status); })
           .then(function (md) {
+            if (el !== $('research-detail-output')) return;
             if (window.KazmaStream && KazmaStream.markdown) {
               el.innerHTML = KazmaStream.markdown(md);
             } else {
@@ -621,6 +649,7 @@
             if (restBtn) restBtn.style.display = 'none';
           })
           .catch(function () {
+            if (el !== $('research-detail-output')) return;
             el.textContent = i18n('research.ui.could_not_load_report_file', 'Could not load report file.');
             toast(i18n('research.ui.could_not_load_paper', 'Could not load paper'), 'error');
           });
@@ -630,6 +659,7 @@
       fetch(researchDeleteUrl(id), { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (data) {
+          if (!hasDetail()) return;
           if (!data || data.error) { $('research-detail-output').textContent = i18n('research.ui.status_unavailable'); toast(i18n('research.ui.could_not_load', 'Could not load'), 'error'); return; }
           var t = data.task;
           $('research-detail').style.display = 'block';
@@ -657,7 +687,7 @@
           var restBtn = $('detail-restore-btn');
           if (archBtn) archBtn.style.display = isArchived ? 'none' : '';
           if (restBtn) restBtn.style.display = isArchived ? '' : 'none';
-        }).catch(function () { $('research-detail-output').textContent = i18n('research.ui.status_unavailable'); });
+        }).catch(function () { if (hasDetail()) $('research-detail-output').textContent = i18n('research.ui.status_unavailable'); });
     },
 
     exportCurrent: function (fmt) {
@@ -714,12 +744,14 @@
     },
 
     backToList: function () {
+      if (!$('research-detail') || !$('research-list')) return;
       $('research-detail').style.display = 'none';
       $('research-list').style.display = 'flex';
       currentId = null;
     },
 
     delAndBack: async function () {
+      if (!$('research-detail-title')) return;
       if (!currentId) return;
       if (!await confirmDelete($('research-detail-title').textContent)) return;
       var id = currentId;
@@ -731,9 +763,7 @@
         .then(function (data) {
           if (data.error) { toast(i18n('research.ui.delete_failed', 'Delete failed: ') + data.error, 'error'); return; }
           toast(i18n('research.ui.deleted', 'Deleted'), 'success');
-          currentId = null;
-          $('research-detail').style.display = 'none';
-          $('research-list').style.display = 'flex';
+          if (currentId === id) window.KazmaResearch.backToList();
           window.KazmaResearch.load();
         })
         .catch(function () { toast(i18n('research.ui.delete_failed_2', 'Delete failed'), 'error'); });
@@ -836,6 +866,7 @@
     },
 
     compare: function () {
+      if (!$('research-cmp-a') || !$('research-cmp-b') || !$('research-cmp-result')) return;
       var a = $('research-cmp-a').value;
       var b = $('research-cmp-b').value;
       if (!a || !b) { toast(i18n('research.ui.pick_two_runs', 'Pick two runs'), 'error'); return; }
@@ -848,6 +879,7 @@
       })
         .then(function (r) { return r.json(); })
         .then(function (data) {
+          if (!$('research-cmp-result')) return;
           if (data.error) { $('research-cmp-result').innerHTML = '<div translate="no" style="color:var(--danger);">' + esc(data.error) + '</div>'; return; }
           var d = data.diff;
           function arrow(v) { return v > 0 ? '+' + v : String(v); }
@@ -877,7 +909,9 @@
           if (d.identical) html += '<p style="color:var(--success);display:flex;align-items:center;gap:4px;">' + CHECK_SVG + ' ' + esc(i18n('research.identical')) + '</p>';
           $('research-cmp-result').innerHTML = html;
         })
-        .catch(function () { toast(i18n('research.ui.compare_failed', 'Compare failed'), 'error'); });
+        .catch(function () {
+          if ($('research-cmp-result')) toast(i18n('research.ui.compare_failed', 'Compare failed'), 'error');
+        });
     },
   };
 
@@ -899,7 +933,7 @@
   }
 
   function applyLiveSession(s) {
-    if (!s) return;
+    if (left || !s) return;
     var versionId = s.id || liveSessionId;
     if (versionId !== liveVersionId) {
       liveVersionId = versionId;
@@ -988,6 +1022,7 @@
       window.__kazmaEventSources.push(liveSource);
     }
     function onPayload(raw) {
+      if (left) return;
       var data;
       try { data = JSON.parse(raw.data); } catch (e) { return; }
       if (!data) return;
@@ -1241,6 +1276,7 @@
 
   function renderList(tasks, searches) {
     var el = $('research-list');
+    if (!el) return;
     searches = searches || [];
     var shown = el.querySelector ? el.querySelector('details.research-searches') : null;
     if (shown) searchesOpen = !!shown.open;
