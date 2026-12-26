@@ -1162,18 +1162,8 @@ class LLMProvider:
         key = coerce_api_key(self.config.api_key)
         url = self.config.base_url or ""
         if url_is_cloud(url) and not key_is_usable(key):
-            from kazma_core.errors import refused_sentence
-            from kazma_core.providers import GOOGLE_API_KEY_HEADER
-
-            name = getattr(self, "provider_name", "") or "openai"
-            variable = provider_key_env(name, url) or "KAZMA_API_KEY"
-            if _is_openai_api(url):
-                variable = "OPENAI_API_KEY"
-            elif self.config.auth_header == GOOGLE_API_KEY_HEADER:
-                variable = "VERTEX_API_KEY"
-            message = refused_sentence("settings.provider_check.api_key_required")
             raise LLMError(
-                f"HTTP 401 ({self._host_of(url)}) {message} ({variable})",
+                f"LLM call failed (HTTP 401): no usable API key for {url}",
                 transient=False,
                 kind="auth",
             )

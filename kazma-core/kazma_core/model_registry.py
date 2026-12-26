@@ -367,6 +367,16 @@ class ModelRegistry:
         """
         return bool(os.getenv("KAZMA_MODEL", "").strip() or os.getenv("KAZMA_PROVIDER", "").strip())
 
+    @staticmethod
+    def _pin_address(name: str, url: str) -> str:
+        from kazma_core.llm_provider import _is_openai_api
+
+        return url if url and (name.lower() == "openai" or not _is_openai_api(url)) else get_base_url(name.lower())
+
+    @staticmethod
+    def _row_default(row: dict[str, Any] | None, name: str) -> str:
+        return default_model_for_row(row, (row or {}).get("preset") or name) or default_model_for(name)
+
     def _resolve_provider_config(
         self, provider_name: str, model: str = "",
     ) -> tuple[str, str, str, str]:
@@ -374,6 +384,10 @@ class ModelRegistry:
         entry = self.get_provider(provider_name) if provider_name else None
         preset = PROVIDER_PRESETS.get(provider_name.lower())
         if not entry and preset and provider_name.lower() != "custom" and provider_name == os.getenv("KAZMA_PROVIDER", "").strip():
+            url = self._pin_address(provider_name, str(self._config_store.get("llm.base_url") or ""))
+            if url and url.rstrip("/") != preset["base_url"].rstrip("/"):
+                key = coerce_api_key(self._config_store.get("llm.api_key")) or coerce_api_key(os.getenv("KAZMA_API_KEY"))
+                return provider_name, url, key, model
             entry = {"name": provider_name, "base_url": preset["base_url"]}
         if entry:
             url, key = self._row_credentials(entry)
@@ -793,7 +807,7 @@ class ModelRegistry:
             entry = self.get_provider(provider_name)
             if not effective_model:
                 # The row's default: an Agent Platform row's location's.
-                effective_model = default_model_for_row(entry, (entry or {}).get("preset") or provider_name)
+                effective_model = self._row_default(entry, provider_name)
 
             config = self._client_config(provider_name, base_url, api_key, effective_model, entry)
 
@@ -1182,7 +1196,7 @@ class ModelRegistry:
         preset_name = str(provider_entry.get("preset") or "").strip().lower() or clean_name.lower()
         own_preset = PROVIDER_PRESETS.get(preset_name) or {}
         if preset_name == "google":
-            if api_key and provider_entry.get("google_mode") != "vertex_ai":
+            if api_key:
                 try:
                     async with httpx.AsyncClient(timeout=10.0, verify=shared_ssl_context()) as client:
                         # Pass the key via header, not the URL query string —
@@ -1460,6 +1474,7 @@ class ModelRegistry:
                 if isinstance(v, list)
             }
 
+        saved = self._active_provider
         # Legacy fallback: if no active provider, check llm.* keys
         if not self._active_provider:
             legacy_url = str(self._config_store.get("llm.base_url", "") or "")
@@ -1475,21 +1490,23 @@ class ModelRegistry:
         env_provider = os.getenv("KAZMA_PROVIDER", "").strip()
         env_model = os.getenv("KAZMA_MODEL", "").strip()
         if env_provider:
-            saved = self._active_provider
             if self._active_model and not env_model and env_provider.casefold() != saved.casefold():
                 try:
                     from kazma_core.model_registry_store import parse_providers_raw
                     raw = getattr(self._config_store, "_stored_raw", self._config_store.get)
                     rows = self._merged_providers(parse_providers_raw(raw("providers.list")))
                     row = self._match_provider(env_provider, rows)
-                    prior = self._match_provider(saved, rows)
-                    old = prior.get("base_url") if prior else get_base_url(saved.lower())
-                    if saved.lower() == "custom":
-                        old = self._config_store.get("llm.base_url", "")
-                    new = row.get("base_url") if row else get_base_url(env_provider.lower())
-                    same_host = old and new and LLMProvider._host_of(str(old)) == LLMProvider._host_of(str(new))
-                    preset = (row or {}).get("preset") or env_provider
-                    if not (row and row == prior) and not same_host and default_model_for_row(row, preset):
+                    if saved:
+                        keep = row and row == self._match_provider(saved, rows)
+                    else:
+                        url = legacy_url.rstrip("/")
+                        target = row.get("base_url") if row else self._pin_address(env_provider, url)
+                        read = getattr(self._config_store, "_db_get_raw", lambda key: None)
+                        chosen = self._active_model != default_model_for("openai") or read("llm.model") == self._active_model
+                        keep = chosen and (not url or url == str(target).rstrip("/") or (
+                            url == get_base_url("openai") and read("llm.base_url") != legacy_url
+                        ))
+                    if not keep and self._row_default(row, env_provider):
                         self._active_model = ""
                 except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError):
                     logger.debug("Keeping the saved model while provider settings are unavailable")

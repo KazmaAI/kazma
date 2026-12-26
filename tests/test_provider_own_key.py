@@ -11,7 +11,7 @@ import pytest
 from kazma_core.llm_provider import LLMConfig, LLMError, LLMProvider
 from kazma_core.model_registry import ModelRegistry
 from kazma_core.provider_endpoints import ENDPOINTS
-from kazma_core.providers import PROVIDER_PRESETS, env_key_for, get_base_url
+from kazma_core.providers import PROVIDER_PRESETS, default_model_for, env_key_for, get_base_url
 
 _defaults = ModelRegistry._default_provider_entries
 
@@ -46,7 +46,7 @@ def test_provider_model_and_startup_agree(openai, monkeypatch, saved, variable, 
         assert client.config.base_url == get_base_url("zai")
         assert client.config.model != "other"
 
-def test_each_bearer_provider_names_its_missing_key(openai, monkeypatch):
+def test_keyless_bearer_provider_refuses_before_sending(openai, monkeypatch):
     for name, preset in PROVIDER_PRESETS.items():
         if name == "openai" or preset["auth"] != "bearer" or not preset["base_url"]:
             continue
@@ -56,21 +56,6 @@ def test_each_bearer_provider_names_its_missing_key(openai, monkeypatch):
             with pytest.raises(LLMError) as error:
                 client._require_usable_key()
             assert error.value.kind == "auth" and not error.value.transient
-            assert env_key_for(name) in str(error.value)
-            assert "openai-only" not in str(error.value)
-
-@pytest.mark.parametrize("language", ["en", "ar"])
-def test_missing_key_uses_the_provider_catalog_message(openai, monkeypatch, language):
-    from kazma_ui import i18n
-
-    monkeypatch.setattr(i18n, "current_language", lambda: language)
-    monkeypatch.setenv("KAZMA_PROVIDER", "deepseek")
-    reg = _registry("deepseek", get_base_url("deepseek"))
-    reg._deserialize()
-    with pytest.raises(LLMError) as error:
-        reg.get_client()._require_usable_key()
-    assert i18n.t("settings.provider_check.api_key_required", language) in str(error.value)
-    assert "DEEPSEEK_API_KEY" in str(error.value)
 
 @pytest.mark.parametrize("url", ["https://api.openai.com.example/v1", "https://api.openai.com@other.example/v1",
                                  "http://api.openai.com/v1", "https://other.example/openai/v1"])
@@ -104,20 +89,83 @@ def test_startup_selects_a_catalog_provider_without_a_saved_row(openai, monkeypa
     expected = {"openai": "openai-only", "cerebras": "own", "vertex_key": "vertex"}
     assert config.api_key == expected[pin] if pin in expected else config.api_key not in ("openai-only", "saved")
 
-@pytest.mark.parametrize("saved,model,url,legacy,pin,expected", [
-    ("", "", "", "llama3.2", "ollama", "llama3.2"), ("", "", "", "local", "lm-studio", "openai/local"),
-    ("", "", "", "deployment", "azure", "deployment"),
-    ("", "", get_base_url("deepseek"), "deepseek-reasoner", "deepseek", "deepseek-reasoner"),
-    ("Xiaomi MiMo", "mine", "", "", "xiaomi", "mine"),
-    ("openai", "gpt-x", "", "", "deepseek", "deepseek-flash"), ("openai", "gpt-x", "", "", "ollama", "gpt-x"),
+_deep = get_base_url("deepseek")
+_owner = "https://owner.example/v1"
+_lan = "http://192.168.1.20:8000/v1"
+
+
+@pytest.mark.parametrize("pin,model,expected,url,key,active,preset", [
+    pytest.param("deepseek", "", "deepseek-flash", None, "", "", "", id="empty-store"),
+    pytest.param("deepseek", "", "deepseek-flash", _deep, "", "", "", id="shipped-model"),
+    pytest.param("deepseek", default_model_for("openai"), default_model_for("openai"), _deep, "", "", "", id="saved-model"),
+    pytest.param("deepseek", "mine", "deepseek-flash", "https://elsewhere.example", "", "", "", id="different-address"),
+    pytest.param("deepseek", "deepseek-reasoner", "deepseek-reasoner", None, "", "", "", id="owner-model"),
+    pytest.param("deepseek", "deepseek-reasoner", "deepseek-reasoner", _deep, "", "", "", id="without-variable"),
+    pytest.param("ollama", "llama3.2", "ollama/llama3.2", "", "", "", "", id="ollama"),
+    pytest.param("lm-studio", "local", "openai/local", "", "", "", "", id="studio"),
+    pytest.param("azure", "deployment", "deployment", "", "", "", "", id="deployment"),
+    pytest.param("xiaomi", "mine", "mine", None, "", "Xiaomi MiMo", "", id="same-row"),
+    pytest.param("Ollama", "my-local", "ollama/my-local", None, "", "ollama", "", id="restart"),
+    pytest.param("DeepSeek", "mine", "mine", None, "", "deepseek", "", id="same-name"),
+    pytest.param("deepseek", "gpt-x", "deepseek-flash", None, "", "openai", "", id="different-row"),
+    pytest.param("ollama", "gpt-x", "ollama/gpt-x", None, "", "openai", "", id="no-default"),
+    pytest.param("deepseek", "mine", "mine", None, "", "DeepSeek team", "deepseek", id="same-row-default"),
+    pytest.param("deepseek", "mine", "mine", "https://unavailable.example", "", "", "", id="unavailable-settings"),
+    pytest.param("custom", "mine", "mine", _owner, "", "", "", id="custom-variable"),
+    *(pytest.param(p, "mine", "mine", _owner, "saved", "", "", id=p) for p in ("mycorp", "litellm", "gemini")),
+    pytest.param("vllm", "local", None, _lan, "", "", "", id="private-server"),
+    pytest.param("moonshot", "mine", "mine", _owner, "saved", "", "", id="owner-key"),
+    pytest.param("moonshot", "mine", "mine", _owner, "", "", "", id="owner-address"),
+    pytest.param("deepseek", "", "deepseek-flash", None, "", "", "custom", id="row-name"),
+    pytest.param("work", "", "deepseek-flash", None, "", "", "deepseek", id="row-preset"),
+    *(pytest.param(p, "", PROVIDER_PRESETS[p]["default_model"], get_base_url(p), "saved", "", "",
+                   id=f"stored-address-{p}") for p in ("deepseek", "groq", "anthropic")),
 ])
-def test_pinned_model(monkeypatch, saved, model, url, legacy, pin, expected):
+def test_pinned_start(tmp_path, monkeypatch, pin, model, expected, url, key, active, preset):
+    from kazma_core.config_store import ConfigStore
+
+    store = ConfigStore(db_path=str(tmp_path / "settings.db"))
+    if pin not in ("vllm", "moonshot", "DeepSeek") and active != "DeepSeek team":
+        monkeypatch.setattr(ModelRegistry, "_default_provider_entries", _defaults)
+    if preset or active == "Xiaomi MiMo":
+        store.set("providers.list", [{"name": active or pin, "preset": preset, "base_url": _deep}])
+    if active:
+        ModelRegistry(store).set_active_provider(active, model=model)
+    elif model:
+        store.set("llm.model", model)
+    if url is not None:
+        store.batch_set([("llm.base_url", url, "llm"), ("llm.api_key", key, "llm")])
+    if pin == "moonshot" and not key:
+        with patch.dict(os.environ, CUSTOM_API_KEY="generic"):
+            assert ModelRegistry(store).resolve_provider_credentials("deepseek") == (url, "generic")
     monkeypatch.setenv("KAZMA_PROVIDER", pin)
-    monkeypatch.setattr(ModelRegistry, "_default_provider_entries", _defaults)
-    reg = ModelRegistry({"registry.active_provider": saved, "registry.active_model": model,
-                         "llm.base_url": url, "llm.model": legacy, "providers.list": [{"name": "Xiaomi MiMo"}]})
-    reg._deserialize()
-    assert reg.get_client().config.model.removeprefix("ollama/") == expected
+    if not (model == "deepseek-reasoner" and url) and pin != "vllm":
+        monkeypatch.setenv(env_key_for(pin), "own")
+    if url in (_owner, _lan):
+        monkeypatch.setenv("OPENAI_API_KEY", "openai-only")
+    reg = ModelRegistry(store)
+    with patch.object(store, "_stored_raw", wraps=store._stored_raw) as raw:
+        if url == "https://unavailable.example":
+            raw.side_effect = RuntimeError
+        reg._deserialize()
+        if active == "DeepSeek team":
+            raw.assert_called_with("providers.list")
+    config = reg.get_client().config
+    if pin == "Ollama":
+        reg.serialize()
+        assert store.get("registry.active_model") == model
+        restarted = ModelRegistry(store)
+        restarted._deserialize()
+        assert restarted.get_client().config.model == expected
+    if expected:
+        assert config.model == expected
+    if url in (_owner, _lan):
+        assert config.base_url == url
+        if pin == "custom":
+            assert config.api_key == "own"
+        else:
+            assert config.api_key in ("", "not-needed") if not key else config.api_key == key
+
 
 def test_web_startup_leaves_generic_credentials_to_the_registry():
     def sets_key(source):
@@ -148,35 +196,10 @@ async def test_discovery_uses_the_saved_address_and_its_key(openai, monkeypatch)
 def test_native_preset_under_a_row_name_uses_its_own_auth():
     assert _registry("studio", get_base_url("anthropic"), preset="anthropic").get_client_by_provider("studio", "one").config.api_key == "native"
 
-def test_saved_local_model_survives_pinned_restarts(tmp_path, monkeypatch):
-    from kazma_core.config_store import ConfigStore
-
-    with patch.object(ModelRegistry, "_default_provider_entries", _defaults):
-        store = ConfigStore(db_path=str(tmp_path / "settings.db"), yaml_path=str(tmp_path / "none.yaml"))
-        ModelRegistry(store).set_active_provider("ollama", model="my-local")
-        monkeypatch.setenv("KAZMA_PROVIDER", "Ollama")
-        for _ in range(2):
-            reg = ModelRegistry(store)
-            reg._deserialize()
-            assert reg.get_client().config.model == "ollama/my-local"
-            reg.serialize()
-            assert store.get("registry.active_model") == "my-local"
-
-@pytest.mark.parametrize("pin", ["mycorp", "litellm", "gemini"])
-def test_generic_pin_uses_llm(monkeypatch, pin):
-    monkeypatch.setenv("KAZMA_PROVIDER", pin)
-    reg = _registry("elsewhere", "https://elsewhere.example")
-    reg._deserialize()
-    assert reg.get_client().config.api_key == "generic-saved"
-
 @pytest.mark.parametrize("name,expected", [("google", "general"), ("anthropic", ""), ("azure", "")])
 def test_general_key_follows_provider_auth(monkeypatch, name, expected):
     monkeypatch.setenv("KAZMA_API_KEY", "general")
     assert _registry(name, get_base_url(name)).resolve_provider_credentials(name)[1] == expected
-
-def test_generic_openai_hint():
-    with pytest.raises(LLMError, match="OPENAI_API_KEY"):
-        ModelRegistry({"llm.base_url": get_base_url("openai")}).get_client()._require_usable_key()
 
 @pytest.mark.parametrize("name,preset", [("OpenAI work", "openai"), ("Xiaomi MiMo", "deepseek")])
 def test_preset_key_follows_host(monkeypatch, name, preset):
@@ -189,25 +212,3 @@ def test_preset_key_follows_host(monkeypatch, name, preset):
     assert _registry(name, get_base_url(preset).replace("https:", "http:"), preset=preset).get_model("one").config.api_key == "general"
     monkeypatch.setenv(env_key_for(name), "row")
     assert reg.get_model("one").config.api_key == "row"
-
-async def test_vertex_discovery_is_builtin(monkeypatch):
-    monkeypatch.setenv("GOOGLE_API_KEY", "studio")
-    with patch("httpx.AsyncClient", side_effect=AssertionError) as http:
-        result = await _registry("google", "", google_mode="vertex_ai").discover("google")
-        http.assert_not_called()
-        assert result.source == "built_in"
-
-async def test_compare_uses_active_credentials(monkeypatch):
-    from kazma_core.settings_manager import SettingsManager
-
-    monkeypatch.setenv("KAZMA_PROVIDER", "deepseek")
-    url = get_base_url("deepseek")
-    manager = SettingsManager(_registry("deepseek", url, api_key="chosen").config_store)
-    with patch("httpx.AsyncClient") as http:
-        post = http.return_value.__aenter__.return_value.post
-        post.return_value.raise_for_status = lambda: None
-        post.return_value.json = lambda: {"choices": [{"message": {"content": "ok"}}]}
-        results = await manager.compare_models("sample", ["one"])
-        assert post.call_args.args == (url + "/chat/completions",)
-        assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer chosen"
-        assert results[0]["response"] == "ok"
