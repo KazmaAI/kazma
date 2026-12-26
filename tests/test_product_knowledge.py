@@ -65,6 +65,7 @@ class TestEnforceArabicBrand:
         out = enforce_arabic_brand(s)
         assert ARABIC_NAME_PRIMARY in out
         assert "name = 'كازما'" in out  # fenced content is data
+        assert out == f"قلت {ARABIC_NAME_PRIMARY} في النص\n\n```python\nname = 'كازما'\n```\n\nخلاص"
 
     def test_no_arabic_is_noop(self) -> None:
         assert enforce_arabic_brand("Kazma helps you code.") == "Kazma helps you code."
