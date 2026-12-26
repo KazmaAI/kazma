@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import email
-import email.utils
 import imaplib
 import logging
 import uuid
@@ -18,6 +16,7 @@ from kazma_skills.native.email_manager.imap_mailbox import (
     list_mails,
     read_mail,
 )
+from kazma_skills.native.email_manager.incoming import parse_mail
 from kazma_skills.native.email_manager.models import (
     CategorizeRequest,
     EmailMessage,
@@ -71,60 +70,7 @@ class ImapSmtpBackend:
         return M
 
     def _parse_msg(self, raw: bytes, uid: str, folder: str) -> EmailMessage:
-        msg = email.message_from_bytes(raw)
-        subject = str(msg.get("Subject", ""))
-        from_addr = str(msg.get("From", ""))
-        to_raw = str(msg.get("To", ""))
-        cc_raw = str(msg.get("Cc", ""))
-        date = str(msg.get("Date", ""))
-        body = ""
-        if msg.is_multipart():
-            for part in msg.walk():
-                ctype = part.get_content_type()
-                if ctype == "text/plain":
-                    try:
-                        body = part.get_payload(decode=True).decode(
-                            part.get_content_charset() or "utf-8", errors="replace"
-                        )
-                    except Exception:
-                        body = str(part.get_payload())
-                    break
-            if not body:
-                for part in msg.walk():
-                    if part.get_content_type() == "text/html":
-                        try:
-                            body = part.get_payload(decode=True).decode(
-                                part.get_content_charset() or "utf-8", errors="replace"
-                            )
-                        except Exception:
-                            pass
-                        break
-        else:
-            try:
-                payload = msg.get_payload(decode=True)
-                if isinstance(payload, bytes):
-                    body = payload.decode(msg.get_content_charset() or "utf-8", errors="replace")
-                else:
-                    body = str(msg.get_payload())
-            except Exception:
-                body = str(msg.get_payload())
-        to_addrs = [a.strip() for a in to_raw.split(",") if a.strip()]
-        cc_addrs = [a.strip() for a in cc_raw.split(",") if a.strip()]
-        return EmailMessage(
-            id=uid,
-            subject=subject,
-            from_addr=from_addr,
-            to_addrs=to_addrs,
-            cc_addrs=cc_addrs,
-            date=date,
-            body=body,
-            snippet=(body or "")[:120].replace("\n", " "),
-            unread=True,
-            starred=False,
-            labels=[folder],
-            folder=folder,
-            provider=self.name,
-        )
+        return parse_mail(raw, uid, folder, self.name)
 
     async def list_messages(self, query: ListQuery) -> list[EmailMessage]:
         return await list_mails(self._imap, query, self._parse_msg)
