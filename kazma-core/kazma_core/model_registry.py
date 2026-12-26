@@ -1208,7 +1208,7 @@ class ModelRegistry:
         preset_name = str(provider_entry.get("preset") or "").strip().lower() or clean_name.lower()
         own_preset = PROVIDER_PRESETS.get(preset_name) or {}
         if preset_name == "google":
-            if api_key:
+            if api_key and provider_entry.get("google_mode") != "vertex_ai":
                 try:
                     async with httpx.AsyncClient(timeout=10.0, verify=shared_ssl_context()) as client:
                         # Pass the key via header, not the URL query string —
