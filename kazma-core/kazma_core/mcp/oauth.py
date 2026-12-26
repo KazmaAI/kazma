@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import errno
 import hashlib
 import json
 import logging
@@ -37,6 +38,7 @@ from urllib.parse import urlencode, urlparse, urlunparse
 
 import httpx
 from kazma_core.background import spawn_background
+from kazma_core.errors import described_error
 from kazma_core.http_tls import shared_ssl_context
 
 logger = logging.getLogger(__name__)
@@ -64,7 +66,11 @@ _CONFIG_PREFIX = "mcp.oauth"
 
 
 class MCPOAuthError(Exception):
-    """Raised when an MCP OAuth step fails (discovery, DCR, token exchange)."""
+    """An OAuth failure whose message gives the sign-in page the reason."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
 
 
 @dataclass
@@ -614,7 +620,12 @@ async def start_oauth_flow(
         try:
             await _run_callback_listener(pending, listener_port)
         except Exception as exc:  # noqa: BLE001
-            pending.error = f"Callback listener failed: {exc}"
+            # The port can be taken between the probe and the bind. Keep the
+            # reason without copying the listener's diagnostic (Linux uses 98).
+            if isinstance(exc, OSError) and exc.errno in (errno.EADDRINUSE, 98):
+                pending.error = "Callback listener failed: address already in use"
+            else:
+                pending.error = described_error("Callback listener failed", exc)
             pending.done.set()
         finally:
             pending.listening.set()

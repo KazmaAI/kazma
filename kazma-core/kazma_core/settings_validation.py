@@ -24,7 +24,11 @@ __all__ = ["SettingRejected", "base_key", "import_leaves", "validate_import_rows
 
 
 class SettingRejected(ValueError):
-    """A value the setting cannot hold; the message says what it may hold."""
+    """A rejected setting whose message tells the page which values it accepts."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
 
 
 def base_key(key: str) -> str:
@@ -944,6 +948,9 @@ def validate_setting(key: str, value: Any) -> tuple[Any, str | None]:
                 and "engine" in value["ocr"]):
             ocr = {**value["ocr"], "engine": _ocr_engine(value["ocr"]["engine"])}
             return {**value, "ocr": ocr}, "documents"
+    except SettingRejected:
+        # Nested rules already supplied a public message. Keep it through the parent save.
+        raise
     except ValueError as exc:
         raise SettingRejected(str(exc)) from None
     rule = _rules().get(name)

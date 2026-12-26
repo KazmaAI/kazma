@@ -401,7 +401,7 @@ class SettingsRouterBuilder:
                 try:
                     value, category = validate_setting(u.key, u.value)
                 except SettingRejected as exc:
-                    raise HTTPException(status_code=400, detail=f"{u.key}: {validation_error(exc)}") from None
+                    raise HTTPException(status_code=400, detail=f"{u.key}: {refusal_message(exc)}") from None
                 items.append((u.key, value, category or u.category))
             count = config_store.batch_set(items)
             return {"status": "ok", "updated": str(count)}
@@ -419,7 +419,7 @@ class SettingsRouterBuilder:
             try:
                 value, category = validate_setting(setting.key, setting.value)
             except SettingRejected as exc:
-                raise HTTPException(status_code=400, detail=validation_error(exc)) from None
+                raise HTTPException(status_code=400, detail=refusal_message(exc)) from None
             config_store.set(setting.key, value, category=category or setting.category)
             return {"status": "ok"}
 
@@ -600,7 +600,7 @@ class SettingsRouterBuilder:
             try:
                 config_store.atomic_update(OVERRIDES_KEY, update, category="models")
             except SettingRejected as exc:
-                raise HTTPException(status_code=400, detail=validation_error(exc)) from None
+                raise HTTPException(status_code=400, detail=refusal_message(exc)) from None
             return {"status": "ok"}
 
         # The outside watch (Kazma Watch) moved to Settings -> Alerts, which
@@ -862,7 +862,7 @@ class SettingsRouterBuilder:
             try:
                 _apply_offsite_payload(req)
             except SettingRejected as exc:
-                raise HTTPException(status_code=400, detail=validation_error(exc)) from None
+                raise HTTPException(status_code=400, detail=refusal_message(exc)) from None
             return {"status": "ok"}
 
         @router.post("/api/settings/backup/offsite/test")
@@ -914,7 +914,7 @@ class SettingsRouterBuilder:
                     return {"ok": False, "error": f"Unknown provider: {provider_name}"}
                 return await provider.test_connection()
             except SettingRejected as exc:
-                return {"ok": False, "error": validation_error(exc)}
+                return {"ok": False, "error": refusal_message(exc)}
             except Exception as exc:
                 return {"ok": False, "error": safe_error(exc)}
 
@@ -933,7 +933,7 @@ class SettingsRouterBuilder:
             try:
                 value, _category = validate_setting("backups.retention", req.get("retention"))
             except SettingRejected as exc:
-                return {"status": "error", "error": validation_error(exc)}
+                return {"status": "error", "error": refusal_message(exc)}
             _gcs().set("backups.retention", value, category="backups")
             return {"status": "ok"}
 
@@ -975,7 +975,7 @@ class SettingsRouterBuilder:
                     if field in req:
                         values[key], _category = validate_setting(key, req[field])
             except SettingRejected as exc:
-                raise HTTPException(status_code=400, detail=validation_error(exc)) from None
+                raise HTTPException(status_code=400, detail=refusal_message(exc)) from None
             current = folder_copy.folder_settings()
             enabled = values.get(folder_copy.ENABLED_KEY, current["enabled"])
             path = values.get(folder_copy.PATH_KEY, current["path"])
@@ -1064,7 +1064,7 @@ class SettingsRouterBuilder:
                     if field in req:
                         values[key], _category = validate_setting(key, req[field])
             except SettingRejected as exc:
-                raise HTTPException(status_code=400, detail=validation_error(exc)) from None
+                raise HTTPException(status_code=400, detail=refusal_message(exc)) from None
             if values.get(encrypted_cloud.ENABLED_KEY):
                 problem = encrypted_cloud.switch_on_problem(passphrase_offsite=values.get(PASSWORD_OFFSITE_ACK_KEY))
                 if problem:
@@ -1827,7 +1827,7 @@ class SettingsRouterBuilder:
                 try:
                     value, category = validate_setting(key, req[field])
                 except SettingRejected as exc:
-                    raise HTTPException(status_code=400, detail=f"{key}: {validation_error(exc)}") from None
+                    raise HTTPException(status_code=400, detail=f"{key}: {refusal_message(exc)}") from None
                 items.append((key, value, category or cat))
             if "worker_isolation" in req:
                 # Where untrusted documents run: a security setting, checked
@@ -1838,7 +1838,7 @@ class SettingsRouterBuilder:
                     value, category = validate_setting(
                         DOCUMENT_WORKER_ISOLATION_KEY, req["worker_isolation"])
                 except SettingRejected as exc:
-                    raise HTTPException(status_code=400, detail=validation_error(exc)) from None
+                    raise HTTPException(status_code=400, detail=refusal_message(exc)) from None
                 items.append((DOCUMENT_WORKER_ISOLATION_KEY, value, category or "security"))
             if items:
                 config_store.batch_set(items)
