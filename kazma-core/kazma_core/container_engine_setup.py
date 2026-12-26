@@ -1124,25 +1124,32 @@ def _registered_distro() -> bool | None:
         return False
     except OSError:
         return None
+    unread = False
     try:
         with root:
             for index in range(winreg.QueryInfoKey(root)[0]):
-                with winreg.OpenKey(root, winreg.EnumKey(root, index)) as key:
-                    name = winreg.QueryValueEx(key, "DistributionName")[0]
-                    if not isinstance(name, str) or not name:
-                        return None
-                    if name.casefold() == DISTRO.casefold():
-                        return True
+                try:
+                    with winreg.OpenKey(root, winreg.EnumKey(root, index)) as key:
+                        name = str(winreg.QueryValueEx(key, "DistributionName")[0])
+                except FileNotFoundError:
+                    continue  # a subkey without a name is no distro
+                except OSError:
+                    unread = True
+                    continue
+                if name.casefold() == DISTRO.casefold():
+                    return True
     except OSError:
         return None
-    return False
+    return None if unread else False
 
 
 def _distro_present(run: Runner) -> bool | None:
     names = _listed_distros(run)
-    if names is None:
-        return _registered_distro()
-    return any(name.casefold() == DISTRO.casefold() for name in names)
+    if names and any(name.casefold() == DISTRO.casefold() for name in names):
+        return True
+    # The list may leave out a distro that is still registered.
+    registered = _registered_distro()
+    return registered if names is None else registered is True
 
 
 def volume_keep_reason(run: Runner) -> str:
@@ -1225,10 +1232,9 @@ def remove(run: Runner = subprocess.run, log: Callable[[str], None] | None = Non
     remove_shutdown_service(run)
     if not absent:
         code, text = _out(run, ["wsl.exe", "--unregister", DISTRO], timeout=300, env=_wsl_env())
-        if code != 0:
-            present = _distro_present(run)
-            if present or (present is None and not force):
-                return False, f"wsl --unregister failed: {text.strip()[-300:]}"
+        if code != 0 and _distro_present(run) is not False:
+            return False, ("wsl --unregister failed, so the engine and its data may still be there: "
+                           + text.strip()[-300:])
     from kazma_core.docker_cli import find_docker_cli
 
     cli = find_docker_cli()

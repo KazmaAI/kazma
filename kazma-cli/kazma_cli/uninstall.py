@@ -439,7 +439,7 @@ def _do(item: Item, machine: Machine, target: Path) -> tuple[bool, str]:
 
         # A volume may have appeared while the plan waited for confirmation.
         if item.keep_volumes and (reason := container_engine_setup.volume_keep_reason(machine.run)):
-            return False, reason
+            return False, f"{reason}. To delete it with its data: wsl --unregister {container_engine_setup.DISTRO}"
         return container_engine_setup.remove(machine.run)
     if item.action == "shutdown_service":
         from kazma_core import container_engine_setup

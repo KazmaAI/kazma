@@ -431,8 +431,8 @@ you type `uninstall` (or pass `-y`).
 
 On Windows, Kazma removes its container engine by default when it has no volumes.
 If the engine holds a data volume (even a detached one) or does not answer,
-the plan lists it under **Kept** and explains why. If WSL or the engine's
-distro is confirmed absent, Kazma cleans up the remaining components.
+the plan lists it under **Kept** and explains why. If Windows no longer has
+the engine's WSL distro registered, Kazma cleans up the remaining components.
 To delete the engine and all its data, run `kazma setup engine --remove`
 **before** uninstalling. Uninstalling removes the Python environment that
 provides this command.

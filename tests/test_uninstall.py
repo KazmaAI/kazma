@@ -340,7 +340,7 @@ def test_uninstall_rechecks_volumes_after_confirmation(engine_machine, monkeypat
     engine_machine.run.volumes = "new-volume"
     said = []
     assert un._run_plan(plan, engine_machine, say=said.append) == un.EXIT_NOT_DONE
-    assert any("data volume" in line for line in said)
+    assert any("data volume" in line and "wsl --unregister kazma-engine" in line for line in said)
 
 
 def test_kazmas_engine_is_removed_through_its_own_removal(engine_machine, monkeypatch) -> None:
