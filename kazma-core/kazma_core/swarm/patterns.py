@@ -15,6 +15,7 @@ from kazma_core.swarm.blackboard import BlackboardStore
 from kazma_core.swarm.dispatch_helpers import pattern_dispatch_context, step_timeout_result, wait_timeout
 from kazma_core.swarm.reliability import BoundedConcurrency
 from kazma_core.swarm.task import SwarmTask, WorkerResult
+from kazma_core.swarm.wait_clock import current_clock, step_deadline
 
 logger = logging.getLogger(__name__)
 
@@ -470,7 +471,7 @@ async def execute_pipeline(
         step_effects = DispatchEffects()
         try:
             with track_effects(step_effects):
-                async with asyncio.timeout(wait_timeout(task.timeout)):
+                async with step_deadline(wait_timeout(task.timeout)):
                     worker_result = await dispatch_worker_by_name(
                         worker_name,
                         task.prompt,
@@ -601,7 +602,7 @@ async def resume_pipeline(
         step_effects = DispatchEffects()
         try:
             with track_effects(step_effects):
-                async with asyncio.timeout(wait_timeout(task.timeout)):
+                async with step_deadline(wait_timeout(task.timeout)):
                     worker_result = await dispatch_worker_by_name(
                         worker_name,
                         task.prompt,
@@ -726,7 +727,7 @@ async def execute_conditional(
     step_effects = DispatchEffects()
     try:
         with track_effects(step_effects):
-            async with asyncio.timeout(wait_timeout(task.timeout)):
+            async with step_deadline(wait_timeout(task.timeout)):
                 router_result = await dispatch_worker_by_name(
                     router_name,
                     task.prompt,
@@ -785,7 +786,7 @@ async def execute_conditional(
     step_effects = DispatchEffects()
     try:
         with track_effects(step_effects):
-            async with asyncio.timeout(wait_timeout(task.timeout)):
+            async with step_deadline(wait_timeout(task.timeout)):
                 target_result = await dispatch_worker_by_name(
                     target_worker,
                     task.prompt,
@@ -845,6 +846,8 @@ async def execute_fan_out(
             max_concurrent=max(1, min(max_concurrent, len(task.workers)))
         )
 
+    task_clock = current_clock()
+
     async def dispatch_one(worker_name: str) -> WorkerResult:
         dispatch_context = pattern_dispatch_context(
             task,
@@ -859,7 +862,7 @@ async def execute_fan_out(
         try:
             async with concurrency:
                 with track_effects(step_effects):
-                    async with asyncio.timeout(wait_timeout(task.timeout)):
+                    async with step_deadline(wait_timeout(task.timeout), task_clock):
                         worker_result = await dispatch_worker_by_name(
                             worker_name,
                             task.prompt,
