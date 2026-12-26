@@ -179,6 +179,47 @@ _GREETING_REPLY = 1000
 _ACKNOWLEDGEMENT_REPLY = 200
 
 
+#: Whole goodbyes and greetings, folded. The one copy of these words:
+#: pacing sends a ready reply only when the message is one of them, and
+#: small talk includes the same set. "باي" inside "ايباي" or "بايثون" is
+#: not a goodbye, and "هلا" at the start of a question is not a greeting.
+_FAREWELL_PATTERNS: frozenset[str] = frozenset({
+    "في امان الله",
+    "الله يحفظك",
+    "مع السلامه",
+    "يله مع السلامه",
+    "باي",
+    "باي باي",
+    "الي اللقاء",
+    "الله معك",
+    "تصبحون علي خير",
+    "يالله مع السلامه",
+})
+_GREETING_PHRASES: frozenset[str] = frozenset({
+    "السلام عليكم",
+    "السلام عليكم ورحمه الله",
+    "السلام عليكم ورحمه الله وبركاته",
+    "هلا والله",
+    "هلا والله هلا",
+    "شلونك",
+    "كيف حالك",
+    "ها شلونك",
+    "صباح الخير",
+    "مساء الخير",
+    "هلا فيك",
+    "اهلا وسهلا",
+    "كيفك",
+    "شخبارك",
+    "عساك طيب",
+    "الحمد لله",
+    "الله يسلمك",
+    "تمام الحمد لله",
+    "مرحبا",
+    "مرحب",
+    "مرحبتين",
+    "اهلا",
+    "هلا",
+})
 #: The phrases small talk is made of, folded, each WHOLE: greetings, thanks,
 #: goodbyes, acknowledgements, the go-aheads and answers a person replies
 #: with ("thank you", "صباح الخير", "يعطيك العافية", "go ahead", "ان شاء
@@ -198,11 +239,11 @@ _SMALL_TALK_PHRASES = frozenset({
     "go ahead", "go on", "go for it", "proceed", "continue", "done", "do it", "will do", "sounds good",
     "sounds great", "that s it", "thats it", "that s all", "thats all", "i m good", "im good", "i am good",
     "i m fine", "im fine", "i am fine", "i m ok", "im ok", "i am ok", "i m okay", "i am okay",
-    "mrhba", "مرحبا", "اهلا", "اهلا وسهلا", "هلا", "هلا والله", "السلام عليكم", "وعليكم السلام",
-    "صباح الخير", "مساء الخير", "صباح النور", "مساء النور", "شكرا", "شكرا جزيلا", "مشكور", "مشكوره",
-    "يعطيك العافيه", "الله يعطيك العافيه", "الله يعافيك", "يعافيك", "مع السلامه", "تمام", "طيب", "اوك",
+    "mrhba", "وعليكم السلام",
+    "صباح النور", "مساء النور", "شكرا", "شكرا جزيلا", "مشكور", "مشكوره",
+    "يعطيك العافيه", "الله يعطيك العافيه", "الله يعافيك", "يعافيك", "تمام", "طيب", "اوك",
     "اوكي", "ممتاز", "حلو", "زين", "يسلمو", "تسلم", "تسلم ايدك", "نعم", "لا", "لا شكرا", "اي", "ايوه",
-    "ايه", "كمل", "كملي", "يلا", "خلاص", "تم", "ماشي", "صح", "الحمدلله", "الحمد لله", "ان شاء الله",
+    "ايه", "كمل", "كملي", "يلا", "خلاص", "تم", "ماشي", "صح", "الحمدلله", "ان شاء الله",
     "حياك", "حياك الله", "ابشر", "انا زين", "انا بخير", "بخير", "اي والله", "والله",
     # Blessings, good nights and thanks, both languages (2026-12: "جزاك
     # الله خير", "بارك الله فيك", "تصبح على خير" and "God bless you",
@@ -211,10 +252,11 @@ _SMALL_TALK_PHRASES = frozenset({
     "have a good night", "have a nice weekend", "sleep well", "sweet dreams", "much appreciated",
     "appreciate it", "i appreciate it", "cheers", "see you later", "talk to you later", "talk later",
     "good bye", "جزاك الله خير", "جزاك الله خيرا", "جزاكم الله خير", "جزاكم الله خيرا", "الله يجزاك خير",
-    "بارك الله فيك", "الله يبارك فيك", "تصبح علي خير", "تصبحين علي خير", "تصبحون علي خير", "وانت من اهله",
-    "الله يخليك", "الله يحفظك", "الله يسعدك", "الله يسلمك", "يسلمك", "في امان الله", "ما قصرت", "ما قصرتي",
+    "بارك الله فيك", "الله يبارك فيك", "تصبح علي خير", "تصبحين علي خير", "وانت من اهله",
+    "الله يخليك", "الله يسعدك", "يسلمك", "ما قصرت", "ما قصرتي",
     "ما تقصر", "اشوفك علي خير", "نشوفك علي خير", "ليله سعيده", "نهارك سعيد", "يومك سعيد", "تحياتي",
-})
+    # Not a bare "باي": "اي باي" (eBay) would read as "yes" and "bye".
+}) | _GREETING_PHRASES | (_FAREWELL_PATTERNS - {"باي"})
 #: Every word of the phrases, folded: what the one prefix reader reads behind
 #: "and" or "so" ("وشكرا" is "and thanks", as English writes it apart).
 _SMALL_TALK_WORDS = frozenset(word for phrase in _SMALL_TALK_PHRASES for word in phrase.split())
@@ -224,9 +266,19 @@ _SMALL_TALK_TAILS = frozenset({
     "kazma", "there", "you", "all", "a lot", "so much", "very much", "again", "bro", "man", "buddy",
     "dude", "so", "very", "too", "then", "now", "حبيبي", "جزيلا", "والله", "كثير", "مره", "يالغالي",
 })
-_PHRASE_WORDS = 4  # the longest phrase or tail, in words
+_PHRASE_WORDS = 5  # the longest phrase or tail, in words ("السلام عليكم ورحمه الله وبركاته")
 _LAUGH_OR_PAUSE_RE = re.compile(r"(?:ha){2,}+|(?:he){2,}+|lo+l|hm+|uh+|um+|ه{2,}+")
 _WORD_RE = re.compile(r"\w+")
+
+
+def _courtesy_phrase(text: str) -> str:
+    """*text* as one folded phrase, punctuation dropped.
+
+    A ready greeting or goodbye is this whole phrase. Letters inside another
+    word ("باي" in "ايباي", "بايثون" or "بايرن") are not it."""
+    from kazma_core.documents.arabic import fold_for_search
+
+    return " ".join(_WORD_RE.findall(fold_for_search(text or "")))
 
 
 def _without_and(folded: str) -> str:

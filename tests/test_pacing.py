@@ -7,6 +7,8 @@ from kazma_core.pacing import (
     ConversationPacing,
     Intent,
     TransitionDecision,
+    _FAREWELL_PATTERNS,
+    _GREETING_PATTERNS,
 )
 
 
@@ -51,6 +53,61 @@ class TestIntentDetection:
 
     def test_empty_text(self):
         assert self.pacing.detect_intent("") == Intent.UNKNOWN
+
+
+#: A question that only contains a courtesy word. The whole message is not one.
+_NOT_A_COURTESY = (
+    "زين الافضل مو موجود بامازون او اي باي؟",
+    "كم سعره في إيباي",
+    "ابي بايثون",
+    "شلون الجو في بايرن",
+    "سكر الجهاز الله يحفظك",
+    "هلا، شنو احسن جوال؟",
+)
+
+
+class TestWholeCourtesy:
+    """A greeting or goodbye is one only when the whole message is that phrase."""
+
+    def setup_method(self):
+        self.pacing = ConversationPacing()
+
+    @pytest.mark.parametrize("text", _NOT_A_COURTESY)
+    def test_a_question_is_not_a_greeting_or_goodbye(self, text):
+        intent = self.pacing.detect_intent(text)
+        assert intent not in (Intent.GREETING, Intent.FAREWELL), (text, intent)
+
+    @pytest.mark.parametrize(("text", "intent"), [
+        ("باي", Intent.FAREWELL),
+        ("باي باي", Intent.FAREWELL),
+        ("مع السلامة", Intent.FAREWELL),
+        ("هلا والله", Intent.GREETING),
+    ])
+    def test_a_courtesy_alone_keeps_its_intent(self, text, intent):
+        assert self.pacing.detect_intent(text) == intent
+
+    def test_gate_a_courtesy_inside_a_message_is_not_that_courtesy(self):
+        """Every courtesy phrase, not only باي: inside a question it is not the intent."""
+        for pattern in _FAREWELL_PATTERNS:
+            intent = self.pacing.detect_intent(f"سؤال عن {pattern} اليوم")
+            assert intent != Intent.FAREWELL, pattern
+        for pattern in _GREETING_PATTERNS:
+            intent = self.pacing.detect_intent(f"بعد {pattern} شنو رايك")
+            assert intent != Intent.GREETING, pattern
+
+    def test_gate_negative_control_the_phrase_alone_is_that_courtesy(self):
+        """Without a whole-message rule the phrases would still match; alone, they must."""
+        for pattern in _FAREWELL_PATTERNS:
+            assert self.pacing.detect_intent(pattern) == Intent.FAREWELL, pattern
+        for pattern in _GREETING_PATTERNS:
+            assert self.pacing.detect_intent(pattern) == Intent.GREETING, pattern
+
+
+def test_ebay_as_a_whole_answer_is_not_small_talk():
+    from kazma_core.memory.episode_text import is_small_talk_words
+
+    assert not is_small_talk_words("اي باي")
+    assert is_small_talk_words("مع السلامة")
 
 
 class TestTransitionDecision:
