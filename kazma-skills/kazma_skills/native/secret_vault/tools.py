@@ -27,7 +27,7 @@ import json
 # ``get_vault`` was when this file was first imported, so a replacement
 # (tests, a reset vault) never reaches these tools.
 from kazma_core.security import vault as _vault
-from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect
 from kazma_core.spaces.connected_accounts import connecting
 
 
@@ -73,7 +73,8 @@ async def vault_store(
             sid = await asyncio.to_thread(vault.store, name, value, category=category, metadata=meta)
         return f"Secret '{name}' stored securely (id={sid}, category={category})."
     except Exception as exc:
-        return f"Error storing secret: {exc}"
+        # The kind only: the exception's own text can carry the value.
+        raise KnownEffectError(f"Error: storing secret failed ({type(exc).__name__}).") from None
 
 
 async def vault_retrieve(name: str) -> str:

@@ -16,7 +16,7 @@ from kazma_core.tools.file_write import _get_workspace
 # through run_off_loop so a 60s pytest does not freeze the whole server
 # (audit 2026-09-16 F-4).
 from kazma_skills.native._subprocess import run_off_loop
-from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect
 
 logger = logging.getLogger(__name__)
 
@@ -64,10 +64,12 @@ async def lint_code(path: str) -> str:
         output = res.stdout.strip() or res.stderr.strip()
         if res.returncode == 0:
             return f"Linter passed! No issues detected in: {path}\n{output}"
+        if res.returncode != 1:
+            return f"Error: Linter failed (Exit code {res.returncode}):\n{output}"
         return f"Linter found potential issues (Exit code {res.returncode}):\n{output}"
     except Exception as e:
         logger.error("Error executing ruff check on %s: %s", path, e)
-        return f"Error executing linter: {e}"
+        return f"Error: executing linter: {e}"
 
 
 async def format_code(path: str) -> str:
@@ -91,6 +93,7 @@ async def format_code(path: str) -> str:
         raise RefusedBeforeEffect("Error: ruff formatter command not found. Run 'pip install ruff' to enable code formatting.")
 
     # In the workspace, with no cache (see lint_code).
+    note = " If the path is a folder, some files may already be formatted."
     cmd = [ruff_path, "format", "--no-cache", str(p)]
     try:
         workspace = await asyncio.to_thread(_get_workspace)
@@ -103,10 +106,12 @@ async def format_code(path: str) -> str:
         output = res.stdout.strip() or res.stderr.strip()
         if res.returncode == 0:
             return f"Formatting successfully completed on: {path}\n{output}"
-        return f"Formatting failed (Exit code {res.returncode}):\n{output}"
+        raise KnownEffectError(f"Error: Formatting failed (Exit code {res.returncode}).{note}\n{output}")
+    except RefusedBeforeEffect:
+        raise
     except Exception as e:
         logger.error("Error formatting code on %s: %s", path, e)
-        return f"Error formatting code: {e}"
+        raise KnownEffectError(f"Error: formatting code: {e}.{note}") from e
 
 
 async def run_unit_tests(test_path: str) -> str:
@@ -171,12 +176,17 @@ async def run_unit_tests(test_path: str) -> str:
         combined = f"{output}\n{err}".strip()
         if len(combined) > 12000:
             combined = combined[:6000] + "\n\n[... TRUNCATED MIDDLE CONTENT ...]\n\n" + combined[-6000:]
-        return f"Test results (Exit code {res.returncode}):\n{combined}"
+        report = f"Test results (Exit code {res.returncode}):\n{combined}"
+        if res.returncode in (2, 3, 4, 5):
+            raise KnownEffectError(f"Error: {report}")
+        return report if res.returncode in (0, 1) else f"Error: {report}"
+    except RefusedBeforeEffect:
+        raise
     except subprocess.TimeoutExpired:
         return "Error: Test suite execution timed out (limit: 60s)."
     except Exception as e:
         logger.error("Error running pytest on %s: %s", test_path, e)
-        return f"Error running tests: {e}"
+        raise KnownEffectError(f"Error: running tests: {e}") from e
     finally:
         from kazma_core.safety.install_guard_boot import remove_guard_folder
 
