@@ -6482,29 +6482,17 @@
     return out;
   }
 
-  /**
-   * Re-paint every turn that holds a gate the registry currently lists as
-   * pending.
-   *
-   * After /status lands, re-paint turns whose views became pending so a
-   * frozen card (data-hitl-shown) can rebuild with live buttons.
-   *
-   * Only covering pending rows are touched. Historical awaiting cards
-   * with no registry row stay frozen: that is the ghost-card defence, and
-   * re-rendering them would mint live buttons for gates that have already
-   * settled (the 2026-09-03 flash, on every old turn, while a current
-   * pause is live).
-   */
+  // Repaint cards named by status, including answers. Leave uncovered history frozen.
   function _rerenderHitlDocs() {
     var TD = window.KazmaTurnDocument;
     if (!TD || typeof TD.hitlPartsOf !== 'function') return;
-    var pendingIds = {};
+    var pendingIds = Object.create(null);
     var list = _serverGateViews || [];
     var i;
     for (i = 0; i < list.length; i++) {
-      if (!_viewIsPending(list[i])) continue;
       var gid = String((list[i] || {}).gate_id || (list[i] || {}).interrupt_id || '');
       if (gid) pendingIds[gid] = true;
+      if (list[i] && list[i].interrupt_id) pendingIds[list[i].interrupt_id] = true;
     }
     var id, doc, gates, g, iid, touch;
     for (id in _docs) {

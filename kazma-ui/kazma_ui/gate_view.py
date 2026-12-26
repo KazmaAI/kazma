@@ -151,36 +151,32 @@ def _view(
     }
 
 
-def worker_outcome(row: Any, outcome: str | None) -> Any:
-    """Project the shared decision without modifying the worker's gate."""
+def worker_outcome(row: Any, outcome: str | None = None) -> Any:
     from dataclasses import replace
 
     if getattr(row, "mechanism", "") != "swarm_bus" or _row_state(row) not in ("pending", "claimed"):
         return row
+    if outcome is None:
+        from kazma_core.db.pg_helpers import store_errors
+        from kazma_core.swarm import shared_approvals
+        try:
+            outcome = (shared_approvals.get(row.gate_id) or {}).get("status")
+        except store_errors():
+            logger.warning("[gate_view] worker decision unavailable")
     return replace(row, state="settled", decision=outcome) if outcome in ("approved", "denied") else row
 
 
-def _stored_worker(row: Any) -> Any:
-    if getattr(row, "mechanism", "") != "swarm_bus" or _row_state(row) != "pending":
-        return row
-    from kazma_core.db.pg_helpers import store_errors
-    from kazma_core.swarm import shared_approvals
+def status_rows(thread_id: str) -> tuple[list[Any], list[Any]]:
+    from kazma_core.safety.hitl_gates import status_gates
 
-    try:
-        return worker_outcome(row, (shared_approvals.get(row.gate_id) or {}).get("status"))
-    except store_errors():
-        logger.warning("[gate_view] worker decision unavailable")
-        return row
+    rows = status_gates(thread_id)
+    return [r for r in rows if r.is_live], [worker_outcome(r) for r in rows]
 
 
 def _view_from_row(row: Any, *, part: Mapping[str, Any] | None = None) -> GateView:
     iid = interrupt_id_of(part) if part else ""
     gid = _row_id(row)
     worker = getattr(row, "mechanism", "") == "swarm_bus"
-    if worker and _row_state(row) in ("pending", "claimed"):
-        from kazma_core.swarm.shared_approvals import recorded_answer
-
-        row = worker_outcome(row, recorded_answer(gid))
     st = _row_state(row)
     tool = _part_tool(part) if part else ""
     kind = _part_kind(part) if part else ""
@@ -459,7 +455,7 @@ def attach_view_to_hitl_frame(frame: dict[str, Any], thread_id: str) -> dict[str
             "tool": str(src.get("tool") or ""),
             "payload": src,
         }
-        rows = [_stored_worker(r) for r in display_gates(thread_id) or []]
+        rows = [worker_outcome(r) for r in display_gates(thread_id) or []]
         rows_for_this = rows
         if str(part_state).lower() in _DECISION_FRAME_STATES and iid:
             rows_for_this = [
@@ -535,7 +531,7 @@ def live_snapshot(thread_id: str) -> tuple[list[Any], bool]:
 
         if not registry_on():
             return [], False
-        return [_stored_worker(r) for r in display_gates(thread_id)], True
+        return [worker_outcome(r) for r in display_gates(thread_id)], True
     except Exception:
         logger.debug("[gate_view] live snapshot failed", exc_info=True)
         return [], False
@@ -552,7 +548,7 @@ async def live_snapshot_async(thread_id: str) -> tuple[list[Any], bool]:
             return [], False
         rows = list(await display_gates_async(thread_id))
         if any(getattr(row, "mechanism", "") == "swarm_bus" for row in rows):
-            return await asyncio.to_thread(lambda: [_stored_worker(row) for row in rows]), True
+            return await asyncio.to_thread(lambda: [worker_outcome(row) for row in rows]), True
         return rows, True
     except Exception:
         logger.debug("[gate_view] live snapshot failed", exc_info=True)

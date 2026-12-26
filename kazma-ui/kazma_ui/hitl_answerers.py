@@ -197,35 +197,24 @@ def clearable_thread(thread_id: str, item: dict[str, Any] | None = None, *,
 
 def worker_refusal(gate_id: str, tenant_id: str) -> str | None:
     from kazma_core.db.pg_helpers import store_errors
-
-    try:
-        return _worker_refusal(gate_id, tenant_id)
-    except store_errors():
-        logger.warning("[HITL] worker request unavailable")
-        return "identity_unavailable"
-
-
-def _worker_refusal(gate_id: str, tenant_id: str) -> str | None:
-    from kazma_core.spaces.identity import IdentityUnavailable
     from kazma_core.spaces.scope import spaces_enforced
     from kazma_core.swarm import shared_approvals
     from kazma_ui.swarm_panel.routes_approvals import _not_theirs, _not_this_spaces
 
-    if _not_this_spaces({"space": tenant_id}):
-        return "not_found"
-    request = shared_approvals.get(gate_id)
-    if _not_this_spaces(request):
-        return "not_found"
-    if not request or request.get("status") != "pending":
-        return "not_pending"
-    if spaces_enforced():
-        try:
-            if _not_theirs(gate_id):
-                return "not_yours"
-        except IdentityUnavailable:
-            logger.warning("[HITL] worker approval identity unavailable")
-            return "identity_unavailable"
-    return shared_approvals.departed_refusal(gate_id)
+    try:
+        if _not_this_spaces({"space": tenant_id}):
+            return "not_found"
+        request = shared_approvals.get(gate_id)
+        if _not_this_spaces(request):
+            return "not_found"
+        if not request or request.get("status") != "pending":
+            return "not_pending"
+        if spaces_enforced() and _not_theirs(gate_id):
+            return "not_yours"
+        return shared_approvals.departed_refusal(gate_id)
+    except store_errors():
+        logger.warning("[HITL] worker request unavailable")
+        return "identity_unavailable"
 
 
 def bell_items(language: str = "en", *, request: Any = None) -> list[dict[str, Any]]:

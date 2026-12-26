@@ -289,7 +289,6 @@ async def _request_actor(request: Any) -> str:
 
 async def _worker_access(request: Request) -> tuple[int, str, str] | None:
     from kazma_ui.swarm_panel.route_roles import swarm_route_refusal
-
     from kazma_core.db.pg_helpers import store_errors
     try:
         return await swarm_route_refusal(request, "POST", "/api/swarm/approvals/{approval_id}/decide")
@@ -318,7 +317,6 @@ def _answer_worker(row: Any, action: str, request: Request) -> _JSONResponse | N
         decided = shared_approvals.decide_from_web(gate, action == "approve", actor=_actor(request))
         if decided is None:
             return _JSONResponse({"ok": False, "error": "not_recorded"}, status_code=503)
-    # The worker may not have copied the answer into the registry yet.
     result = {"ok": decided, "status": "ok" if decided else "refused", "thread_id": row.thread_id,
               "gate_id": gate, "interrupt_id": gate}
     if decided:
@@ -985,8 +983,6 @@ def register_misc_routes(self: Any) -> None:
         if scope == "session":
             scope = "yolo"
 
-        # A worker can be waiting while the graph is still running. Its
-        # request id is the exact registry id, never a thread or an alias.
         from kazma_core.safety.hitl_gates import gate_for_async, gate_registry_enabled
 
         named = _body_interrupt_id(body)

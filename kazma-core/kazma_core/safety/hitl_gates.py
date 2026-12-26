@@ -1092,6 +1092,25 @@ def live_gates(thread_id: str) -> list[GateRow]:
         conn.close()
 
 
+def status_gates(thread_id: str) -> list[GateRow]:
+    """Live gates and at most 100 recent worker outcomes in this space."""
+    from kazma_core.spaces.scope import OWNER_SPACE_ID, require_space_id
+
+    space = require_space_id()
+    ensure_gate_schema()
+    conn = _connect()
+    try:
+        rows = conn.execute(
+            "WITH own AS (SELECT * FROM hitl_gates WHERE thread_id=? AND COALESCE(NULLIF(tenant_id,''),?)=?) "
+            "SELECT * FROM own WHERE state IN (?,?,?) UNION ALL SELECT * FROM (SELECT * FROM own "
+            "WHERE mechanism='swarm_bus' AND state IN ('settled','timeout') AND settled_at>=? "
+            "ORDER BY settled_at DESC LIMIT 100) ORDER BY created_at",
+            (thread_id, OWNER_SPACE_ID, space, *LIVE_STATES, time.time() - 600))
+        return [_row_to_gate(r) for r in rows]
+    finally:
+        conn.close()
+
+
 def display_gates(thread_id: str) -> list[GateRow]:
     """Live questions plus failed resumes overriding stale transcript stamps.
 

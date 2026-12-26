@@ -1,11 +1,9 @@
-"""One worker decision across chat, Dashboard and the Swarm page."""
-
 from __future__ import annotations
 
 import asyncio
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -13,13 +11,13 @@ from fastapi import FastAPI
 from kazma_core.safety import hitl_gates
 from kazma_core.spaces import scope
 from kazma_core.swarm import shared_approvals, single_operator
-from kazma_ui import active_turns, auth
+from kazma_ui import active_turns, auth, gate_view
 from kazma_ui.hitl_answerers import bell_items
 from kazma_ui.routes_direct import misc
 
 from tests.test_approvals_reach_the_asker import team  # noqa: F401
+from tests.test_chat_session_routes_off_loop import client_and_store  # noqa: F401
 from tests.test_swarm_bus_approvals import _Card, _id_of, _middleware, _until
-
 
 @pytest.fixture
 def web(monkeypatch, tmp_path):
@@ -36,13 +34,11 @@ def web(monkeypatch, tmp_path):
         session_store=None, _graph_holder={}, _hitl_state={"graph": object(), "checkpointer": object()}))
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost")
 
-
 @pytest.mark.parametrize("action,outcome", [("approve", "approved"), ("deny", "denied")])
 async def test_running_worker(web, monkeypatch, action, outcome):
     card = _Card("telegram", monkeypatch)
     worker = _middleware(monkeypatch, card.adapter)
     ran = []
-
     async def work():
         if await worker.check("file_write", '{"path":"one.txt"}', task_id="job"):
             ran.append("one.txt")
@@ -60,11 +56,9 @@ async def test_running_worker(web, monkeypatch, action, outcome):
             assert (await web.post("/api/approve/other", json=body)).status_code >= 400
             assert (await web.post(url, json=dict(body, gate_id="other"))).status_code >= 400
             response = await web.post(url, json=body)
-            assert response.status_code == 200, response.text
-            assert response.json()["view"]["state"] == outcome
+            assert (response.status_code, response.json()["view"]["state"]) == (200, outcome)
             repeat = await web.post(url, json=dict(body, action="deny" if action == "approve" else "approve"))
-            assert repeat.status_code == 409
-            assert repeat.json()["view"]["state"] == outcome
+            assert (repeat.status_code, repeat.json()["view"]["state"]) == (409, outcome)
             await task
             assert ran == (["one.txt"] if action == "approve" else [])
             assert (await hitl_gates.gate_for_async(gate)).decision == action
@@ -74,12 +68,10 @@ async def test_running_worker(web, monkeypatch, action, outcome):
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
-
 @pytest.mark.real_features
 @pytest.mark.parametrize("case", ["answer", "role", "left", "unavailable"])
 async def test_dashboard_and_bell(web, team, monkeypatch, case):
     from kazma_core.observability.alerts import alert_link
-
     gate = "worker-1"
     with scope.bind_scope(team.space, team.accounts["reem"]):
         await asyncio.to_thread(hitl_gates.register_gate, hitl_gates.GateRow(
@@ -97,6 +89,8 @@ async def test_dashboard_and_bell(web, team, monkeypatch, case):
             if case == "role":
                 monkeypatch.setattr(auth, "admin_decision", lambda request: "forbidden")
                 assert not any(i.get("id") == "approval-worker-1" for i in (await web.get("/api/alerts/recent")).json())
+                monkeypatch.setattr(auth, "admin_decision", Mock(side_effect=OSError))
+                assert (await web.post(url, json=body)).status_code == 503
                 return
             if case == "left":
                 monkeypatch.setattr(shared_approvals, "departed_refusal", lambda _: "asker_left")
@@ -107,9 +101,7 @@ async def test_dashboard_and_bell(web, team, monkeypatch, case):
                 await asyncio.to_thread(hitl_gates.register_gate, hitl_gates.GateRow(
                     gate_id="other", thread_id="job", tenant_id=team.space, mechanism="bus_bridge",
                     asker=team.accounts["reem"], tool="file_write"))
-                def unavailable(_):
-                    raise OSError
-                monkeypatch.setattr(shared_approvals, "get", unavailable)
+                monkeypatch.setattr(shared_approvals, "get", Mock(side_effect=OSError))
                 assert (await web.post(url, json=body)).status_code == 503
                 assert [i["gate_id"] for i in (await web.get("/api/pending-approvals")).json()["pending"]] == ["other"]
                 assert [i["id"] for i in await asyncio.to_thread(bell_items, request=object())] == ["approval-other"]
@@ -125,30 +117,36 @@ async def test_dashboard_and_bell(web, team, monkeypatch, case):
                 assert (await web.post(url, json=body)).status_code == 403
             assert (await web.post(url, json=body)).status_code == 200
             assert not (await web.get("/api/pending-approvals")).json()["pending"]
-            from kazma_ui.gate_view import resolve_gate_views
-            rows = await hitl_gates.live_gates_async("job")
-            assert resolve_gate_views([], rows, authoritative=True)[0]["state"] == "approved"
+            _, rows = await asyncio.to_thread(gate_view.status_rows, "job")
+            assert gate_view.resolve_gate_views([], rows, authoritative=True)[0]["state"] == "approved"
             await asyncio.to_thread(shared_approvals.close, gate)
-
 
 @pytest.mark.parametrize("args", ['{"path":"one.txt"}', '{"path":'])
 def test_worker_view(args):
-    from kazma_ui.gate_view import resolve_gate_views
     from kazma_ui.hitl_gate_bridge import gate_row_to_pending_item
-
     row = hitl_gates.GateRow(gate_id="a", thread_id="job", tool="file_write", mechanism="swarm_bus", args_json=args)
-    card = resolve_gate_views([], [row], authoritative=True)[0]["payload"]
+    card = gate_view.resolve_gate_views([], [row], authoritative=True)[0]["payload"]
     item = gate_row_to_pending_item(row)
     assert card["args"] == item["arguments"] == row.args()
     assert card["always_ask"] and item["always_ask"] and not card["yolo_allowed"] and not item["yolo_allowed"]
     assert card["card_notes"] == ([{"code": "text_missing"}] if row.args_cut else [])
 
-
 async def test_shared_answer_in_status(web, monkeypatch):
-    from kazma_ui.gate_view import live_snapshot_async, resolve_gate_views
-
     await asyncio.to_thread(hitl_gates.register_gate, hitl_gates.GateRow(
         gate_id="a", thread_id="job", tool="file_write", mechanism="swarm_bus"))
     monkeypatch.setattr(shared_approvals, "get", lambda _: {"status": "denied"})
-    rows, auth = await live_snapshot_async("job")
-    assert resolve_gate_views([], rows, authoritative=auth)[0]["state"] == "denied"
+    rows, auth = await gate_view.live_snapshot_async("job")
+    assert gate_view.resolve_gate_views([], rows, authoritative=auth)[0]["state"] == "denied"
+
+def test_status_worker_outcomes(web, client_and_store):
+    client, store = client_and_store
+    thread = store.get("s-off-loop").thread_id or "s-off-loop"
+    for key in ("yes", "no", "late", "other", "old", "foreign"):
+        hitl_gates.register_gate(hitl_gates.GateRow(
+            gate_id=key, thread_id="other" if key == "other" else thread, mechanism="swarm_bus",
+            tenant_id="elsewhere" if key == "foreign" else "", tool="file_write",
+            state="timeout" if key == "late" else "settled", decision="approve" if key == "yes" else "deny",
+            settled_at=time.time() - (601 if key == "old" else 1)))
+    status = client.get("/api/chat/sessions/s-off-loop/status").json()
+    assert not status["paused"] and not status["generating"]
+    assert {v["gate_id"]: v["state"] for v in status["gate_views"]} == {"yes": "approved", "no": "denied", "late": "timeout"}
