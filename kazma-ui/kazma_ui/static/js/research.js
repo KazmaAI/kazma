@@ -1028,7 +1028,7 @@
           'error',
         );
       }
-      if (s.status === 'cancelled') toast(i18n('research.cancelled', 'Cancelled'), 'info');
+      if (s.status === 'cancelled') toast(i18n('research.cancelled', i18n('research_cancelled', 'Cancelled')), 'info');
     }
   }
 
