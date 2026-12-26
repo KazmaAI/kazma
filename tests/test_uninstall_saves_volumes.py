@@ -26,7 +26,12 @@ def computer(tmp_path, monkeypatch):
         if "tar" in argv:
             name = "graph" if any("src=graph," in arg for arg in argv) else "detached"
             events.append("save " + name)
+            if "interrupt" in faults:
+                kw["stdout"].write(b"partial")
+                assert kw["stdout"].name.endswith(".tar.partial")
+                raise KeyboardInterrupt
             if name == "graph":
+                assert argv[argv.index("--log-driver") + 1] == "none"
                 assert "readonly" in next(arg for arg in argv if "src=graph," in arg).split(",")
             if name in faults:
                 kw["stdout"].write(b"partial")
@@ -38,7 +43,8 @@ def computer(tmp_path, monkeypatch):
                     archive.addfile(info, io.BytesIO(b"abc"))
             if "cut" in faults:
                 kw["stdout"].truncate(1024)
-            return subprocess.CompletedProcess(argv, int("exit" in faults), stderr=b"first\npermission denied")
+            error = b"\n  \ntar: permission denied\ntar: Exiting with failure status due to previous errors\n"
+            return subprocess.CompletedProcess(argv, int("exit" in faults), stderr=error)
         if "volume" in argv and "rm" in argv:
             events.append("remove graph")
         if "compose" in argv:
@@ -51,7 +57,7 @@ def computer(tmp_path, monkeypatch):
         if args == ("volume", "ls", "-q"):
             if "changed" in faults and "save detached" in events:
                 return 0, "detached\nnew\n"
-            return int("listing" in faults), "detached\n"
+            return (1, "") if "listing" in faults else (0, "detached\n")
         if args[0] == "ps":
             if "--filter" in args:
                 return 0, "writer" if "busy" in faults and "{{.Names}}" in args else ""
@@ -115,6 +121,23 @@ def test_failure_keeps_volume_and_engine(computer, fault, monkeypatch):
     if fault != "stop":
         assert any("engine kept" in line and "NOT DONE" in line for line in said)
     assert all(tarfile.is_tarfile(path) for path in machine.user_home.rglob("*.tar"))
+
+
+@pytest.mark.parametrize("creating", [False, True])
+def test_interrupted_save(computer, creating, monkeypatch):
+    if creating:
+        from kazma_core.security import file_access
+
+        def interrupt(path):
+            path.touch(exist_ok=False)
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(file_access, "create_private", interrupt)
+    machine, _, faults = computer
+    faults.add("interrupt")
+    with pytest.raises(KeyboardInterrupt):
+        un.main(["--remove-data", "-y"], machine=machine)
+    assert not list(machine.data.glob("volume-*"))
 
 
 def test_purge_skips_archives(computer):

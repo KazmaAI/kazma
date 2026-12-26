@@ -443,6 +443,9 @@ leaves the data folder in place and exits with code 1. Earlier backups stay in t
 
 A container that cannot stop or a Windows terminal without the required administrator
 rights also stops removal before the folders move. Fix the cause and run the command again.
+After a backup reports `NOT DONE`, Kazma is off and a container may be stopped.
+If you decide to keep Kazma, run `kazma setup install` to put it back.
+
 Kazma does not make a database backup of a database you run in your own container inside its engine.
 
 Even with `--remove-data`, Kazma refuses to remove the engine while it holds

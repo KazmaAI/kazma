@@ -19,9 +19,14 @@ def _archive(run: Runner, data: Path, name: str, argv: list[str]) -> None:
     from kazma_core.errors import redact_secrets
     from kazma_core.security.file_access import create_private
 
-    path = data / f"volume-{name}-{uuid.uuid4().hex}.tar"
-    private = create_private(path)
+    path = data / f"volume-{name}-{uuid.uuid4().hex}.tar.partial"
+    cleanup = True
     try:
+        try:
+            private = create_private(path)
+        except FileExistsError:
+            cleanup = False
+            raise
         if not private:
             raise OSError("could not restrict archive access to its owner")
         with path.open("wb") as output:
@@ -30,7 +35,7 @@ def _archive(run: Runner, data: Path, name: str, argv: list[str]) -> None:
                 error = done.stderr or b""
                 text = error.decode("utf-8", "replace") if isinstance(error, bytes) else error
                 lines = redact_secrets(text).strip().splitlines()
-                raise OSError(lines[-1][:300] if lines else f"tar exited with {done.returncode}")
+                raise OSError(lines[0][:300] if lines else f"tar exited with {done.returncode}")
             output.flush()
             os.fsync(output.fileno())
         with tarfile.open(path, "r:") as archive:
@@ -41,9 +46,10 @@ def _archive(run: Runner, data: Path, name: str, argv: list[str]) -> None:
             saved.seek(end)
             if not end or saved.read(1024) != bytes(1024):
                 raise OSError("incomplete tar archive")
-    except (OSError, subprocess.SubprocessError, tarfile.TarError):
-        path.unlink(missing_ok=True)
-        raise
+        path.rename(path.with_suffix(""))
+    finally:
+        if cleanup:
+            path.unlink(missing_ok=True)
 
 
 def _valid(name: str) -> bool:
@@ -57,7 +63,8 @@ def save_container(run: Runner, data: Path, volumes: tuple[str, ...], image: str
     for name in volumes:
         if not _valid(name) or not image or image.startswith("-"):
             return "invalid volume name or missing service image"
-        argv = docker_argv(["run", "--rm", "--pull=never", "--network", "none", "--user", "0:0",
+        argv = docker_argv(["run", "--rm", "--pull=never", "--network", "none", "--log-driver", "none",
+                            "--user", "0:0",
                             "--entrypoint", "tar", "--mount", f"type=volume,src={name},dst=/v,readonly,volume-nocopy",
                             image, "-C", "/v", "-cf", "-", "."])
         if not argv:

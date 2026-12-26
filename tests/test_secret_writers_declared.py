@@ -134,7 +134,7 @@ def _targets(name: str, base: Path) -> list[Path]:
         "pg_dumps": [data / f".migrate-backup-{STAMP}" / "postgres.dump",
                      data / f".migrate-export-{STAMP}" / "data" / "postgres.dump",
                      data / "backups" / "pg" / f"pg_shared_{STAMP}.dump"],
-        "volume_archive": [data / "volume-graph-123.tar"],
+        "volume_archive": [data / "volume-graph-123.tar", data / "volume-graph-123.tar.partial"],
         "bundle_partial": [elsewhere / f".kazma-bundle-{STAMP}.zip.partial"],
         "observer_key": [_pairing_path(), _pairing_path().with_name("observer.key.new")],
         "pg_journal": [root / JOURNAL_NAME, elsewhere / "compose" / JOURNAL_NAME],
