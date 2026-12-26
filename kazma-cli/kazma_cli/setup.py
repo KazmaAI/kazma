@@ -682,7 +682,11 @@ def _setup_engine(options, *, run=subprocess.run, ask=input, platform=None, open
     _say_engine(found)
     if options.remove:
         if options.check or options.dry_run:
-            if "distro" in found.missing:
+            absent, refusal = ces.removal_check(run, force=options.force)
+            if refusal:
+                _say(f"Would refuse removal: {refusal}")
+                return 0
+            if absent or "distro" in found.missing:
                 _say("The kazma-engine WSL distro is absent. A real run would remove only leftovers.")
             else:
                 _say("Would remove Kazma's engine, including the WSL distro and all its containers, images and volumes.")

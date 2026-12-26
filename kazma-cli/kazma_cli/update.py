@@ -3178,6 +3178,9 @@ def run(args: list[str]) -> None:
 
     # Package-only path (no git) — recover from bare uv sync / missing rag
     if reinstall_only:
+        if check_only:
+            console.print("Would reinstall the current version's packages. No changes made.")
+            return
         command = _update_command("--reinstall", "-y")
         note = _refuse_or_note(command)
         git_root = _install_root()  # a checkout's or a release install's folder
