@@ -230,7 +230,7 @@ async def test_git_authentication_and_refresh_never_put_tokens_in_argv(tmp_path,
         if "push" in argv:
             attempts += 1
             return subprocess.CompletedProcess(argv, 1 if attempts == 1 else 0,
-                                               "", "bad credentials" if attempts == 1 else "updated")
+                                               "", "fatal: Authentication failed" if attempts == 1 else "updated")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(tools, "run_off_loop", run)

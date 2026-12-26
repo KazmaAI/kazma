@@ -351,25 +351,34 @@ def _streams(result: Any, mask=_masked) -> str:
     return "\n".join(mask(part.strip()) for part in (result.stdout, result.stderr) if part and part.strip())
 
 
-def _git_result(code: int, output: str, *, remote: bool = False, note: str = "") -> str:
+def _push_known(code: int, stdout: str, err: str) -> bool:
+    refs = [line.split("\t", 2) for line in stdout.splitlines() if line[1:2] == "\t" and line.count("\t") >= 2]
+    if refs:
+        return all(flag == "=" or flag == "!" and reason.startswith(("[rejected]", "[remote rejected]"))
+                   for flag, _, reason in refs)
+    text = err.lower()
+    if any(w in text for w in ("rpc failed", "unexpected disconnect", "send-pack:", "unpack-objects", "bad line length")):
+        return False
+    if "hung up unexpectedly" in text and "upon initial contact" not in text:
+        return False
+    return (code == 1 and "failed to push some refs" in text) or any(w in text for w in (
+        "unable to access '", "could not read from remote repository", "authentication failed", "could not read username",
+        "could not read password", "not found", "not currently on a branch", "src refspec"))
+
+
+def _git_result(code: int, output: str, *, known: bool = True, note: str = "") -> str:
     if not code:
         return output
-    lower = output.lower()
-    # A pre-push hook refusal has no porcelain destination or transport diagnostic.
-    hook = code == 1 and not lower.startswith("to ") and "error: failed to push some refs" in lower and not any(
-        x in lower for x in ("fatal:", "rpc failed", "disconnect", "http 5", "remote:", "send-pack", "connection", "error: 5"))
-    missing = "repository '" in lower and "' not found" in lower
-    if not 0 < code <= 128 or (remote and not hook and not missing and not any(word in lower for word in (
-        "[rejected]", "[remote rejected]", "permission denied", "authentication failed",
-        "repository not found", "does not appear to be a git repository", "could not read username",
-        "returned error: 403", "returned error: 401", "src refspec", "access denied",
-        "not currently on a branch",
-    ))):
+    logger.warning("git failed (code=%s): %r", code, _masked(output)[-300:])
+    if not 0 < code <= 128 or not known:
         return effect_unknown("Error: " + output)
+    lower = output.lower()
     if "conflict (" in lower or "automatic merge failed" in lower:
         output += ("\nThe merge is unfinished. Resolve conflicts, stage the files with git add and "
                    "run git merge --continue, or cancel with git merge --abort.")
-    raise KnownEffectError("Error: " + (output or f"git ended with exit code {code} and gave no reason") + note)
+    note = "" if "nothing to commit" in lower else note
+    reason = output or f"git ended with exit code {code} and gave no reason"
+    raise KnownEffectError("Error: " + reason + ("." if note and not reason.endswith(".") else "") + note)
 
 
 async def git_commit(message: str, files: list[str] | None = None) -> str:
@@ -419,7 +428,7 @@ async def git_commit(message: str, files: list[str] | None = None) -> str:
     except RefusedBeforeEffect:
         raise
     except Exception as e:
-        return f"Error: committing changes: {_masked(str(e))}"
+        return _git_result(-1, f"committing changes: {_masked(str(e))}")
 
 
 async def _git_token() -> str:
@@ -564,8 +573,6 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
     cmd.append(_git_verb(action))
     if action == "push":
         cmd.extend(["--porcelain", *git_auth.no_verify(env)])
-    else:
-        cmd.extend(["--", remote])
 
     if action == "push":
         # Push the URL directly when resolved (extraheader auth applies to it).
@@ -620,146 +627,26 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
                 text = text.replace(value, "[REDACTED_TOKEN]")
         return _masked(text)
 
-    async def _run() -> tuple[int, str]:
+    async def _run(refresh: bool = False) -> tuple[int, str]:
+        nonlocal token
         r = await run_off_loop(
             cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=30
         )
-        return r.returncode, _streams(r, _safe_output)
-
-    async def _remote_has_commit(ref: str, sha: str) -> bool:
-        """Verify the remote actually points at *sha* (don't trust local exit codes).
-
-        Some auth failures make ``git push origin main`` print a benign
-        "Everything up-to-date" / "Already up to date" with exit 0 while
-        silently NOT contacting GitHub — so we query the live remote ref.
-        """
-        try:
-            ls_cmd = ["git", "-c", "credential.helper="]
-            ls_target = remote_url if remote_url else remote
-            ls_cmd.extend(["ls-remote", ls_target, ref])
-            r = await run_off_loop(
-                ls_cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=20
-            )
-            out = _safe_output(r.stdout.strip())
-            logger.info(
-                "[git_push_pull] verify ls-remote %s returncode=%d out_tail=%r",
-                ref,
-                r.returncode,
-                out[-200:],
-            )
-            # ls-remote output: "<sha>\t<ref>"
-            return r.returncode == 0 and sha in out and bool(out)
-        except Exception as exc:
-            logger.warning("[git_push_pull] verify ls-remote failed: %s", _safe_output(str(exc)))
-            return False
+        err = "\n".join(line for line in r.stderr.splitlines() if not line.startswith("remote:"))
+        known = action == "pull" or _push_known(r.returncode, r.stdout, err)
+        if refresh and known and 0 < r.returncode <= 128 and _looks_like_auth_failure(err):
+            fresh = await _owners_app_token(fresh=True)
+            if fresh and fresh != token:
+                token = fresh
+                git_auth.set_token_header(env, token)
+                return await _run()
+        return r.returncode, _git_result(r.returncode, _streams(r, _safe_output), known=known, note=" Nothing merged." if fetching else "")
 
     fetching = action == "pull"
     try:
-        returncode, output = await _run()
-        fetching = False
-
-        async def _refresh_and_retry(prev_output: str) -> str | None:
-            """Mint a fresh App token, rebuild cmd, retry once -- in the
-            owner's space only (``_owners_app_token``): elsewhere the push
-            used the space's own account, and the App is the owner's.
-
-            Returns the retry output string if a retry happened, else None.
-            Handles the rebuild + single retry shared by the exit-nonzero path
-            and the verify-mismatch path.
-            """
-            nonlocal token
-            fresh = await _owners_app_token(fresh=True)
-            if fresh:
-                logger.info(
-                    "[git_push_pull] Push auth failure — a fresh App token for a single retry"
-                )
-
-            if not (fresh and fresh != token):
-                return None  # No fresh token available; caller reports prev_output.
-
-            # Refresh the URL-scoped header in the same child environment.
-            token = fresh
-            git_auth.set_token_header(env, token)
-            retry_code, retry_output = await _run()
-            return _git_result(retry_code, retry_output, remote=True)
-
-        token_prefix = (token[:4] + "***") if token else "none"
-
-        # ── Path 1: explicit failure (non-zero exit) ──
-        if returncode != 0:
-            if action == "push" and _looks_like_auth_failure(output):
-                retried = await _refresh_and_retry(output)
-                if retried is not None:
-                    # Verify the retry actually landed.
-                    if target_branch:
-                        try:
-                            head_sha = (await run_off_loop(
-                                ["git", "rev-parse", "HEAD"], cwd=cwd, env=env,
-                                capture_output=True, text=True, timeout=5,
-                            )).stdout.strip()
-                            if head_sha and await _remote_has_commit(f"refs/heads/{target_branch}", head_sha):
-                                return retried
-                        except Exception:
-                            pass
-                    return retried
-
-            return _git_result(returncode, output, remote=action == "push", note=" Nothing merged." if action == "pull" else "")
-
-        # ── Path 2: push reported success — VERIFY it actually landed ──
-        # Some auth failures make `git push origin main` print a benign
-        # "Everything up-to-date" / "Already up to date" with exit 0 while
-        # silently NOT contacting GitHub (the commit never reaches the remote).
-        # We confirm the remote ref actually points at HEAD; if it doesn't AND
-        # local is ahead, the push was a no-op and we treat it as an auth fail.
-        if action == "push" and target_branch:
-            looks_noop = ("up-to-date" in output.lower()) or ("already up to date" in output.lower())
-            try:
-                head_sha = (await run_off_loop(
-                    ["git", "rev-parse", "HEAD"], cwd=cwd, env=env,
-                    capture_output=True, text=True, timeout=5,
-                )).stdout.strip()
-                ahead = (await run_off_loop(
-                    ["git", "rev-list", "--count", f"origin/{target_branch}..HEAD"],
-                    cwd=cwd, env=env, capture_output=True, text=True, timeout=5,
-                )).stdout.strip()
-            except Exception:
-                head_sha, ahead = "", ""
-            ahead_n = 0
-            try:
-                ahead_n = int(ahead) if ahead else 0
-            except ValueError:
-                ahead_n = 0
-
-            if looks_noop and ahead_n > 0 and head_sha:
-                # Local is ahead but push said "up to date" — verify the remote.
-                if not await _remote_has_commit(f"refs/heads/{target_branch}", head_sha):
-                    logger.warning(
-                        "[git_push_pull] Push reported up-to-date but HEAD is %d commit(s) "
-                        "ahead and remote does NOT have %s — treating as auth failure",
-                        ahead_n,
-                        head_sha[:8],
-                    )
-                    synthetic = (
-                        "[Kazma] Push reported 'up to date' but the commit did not reach GitHub "
-                        "(local is ahead, remote unchanged). This is usually an auth/token failure "
-                        "that git surfaced as a no-op. Attempting token refresh...\n"
-                    )
-                    retried = await _refresh_and_retry(synthetic)
-                    if retried is not None:
-                        # Verify the retry landed.
-                        if await _remote_has_commit(f"refs/heads/{target_branch}", head_sha):
-                            return retried
-                        diag = (
-                            "[Kazma] Auth failed or rejected after token refresh. "
-                            f"(Used token prefix: {token_prefix}). The commit still did not reach GitHub. "
-                            "Ensure token/app is valid and the App is installed on the repo.\n"
-                        )
-                        return effect_unknown("Error: " + diag + retried)
-                    diag = (
-                        "[Kazma] Push did not reach GitHub and no fresh token could be minted. "
-                        f"(Used token prefix: {token_prefix}). Ensure token/app is valid.\n"
-                    )
-                    return effect_unknown("Error: " + diag + synthetic + output)
+        returncode, output = await _run(action == "push")
+        if returncode:
+            return output
 
         # Self-healing: if push rejected because remote is ahead, auto-rebase and retry push!
         if action == "push" and ("fetch first" in output or "non-fast-forward" in output or "remote contains work" in output):
@@ -770,22 +657,17 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
                 return effect_unknown("Error: " + output + not_rebased)
 
             # Retry push
-            rc2, out2 = await _run()
-            if rc2 != 0:
-                return _git_result(rc2, out2, remote=True)
-
-            return out2
+            return (await _run())[1]
 
         if action == "pull":
+            fetching = False
             return await _merge_upstream(cwd, output)
         return output
     except RefusedBeforeEffect:
         raise
     except Exception as e:
         err_msg = _safe_output(str(e) or type(e).__name__)
-        if fetching:
-            raise KnownEffectError(f"Error: git fetch failed: {err_msg}. Nothing merged.") from e
-        return f"Error: running git {action}: {err_msg}"
+        return _git_result(1 if fetching else -1, f"running git {action}: {err_msg}", note=" Nothing merged." if fetching else "")
 
 
 async def _rebase_onto_remote(cwd: str, token: str, remote: str, branch: str) -> str | None:
@@ -981,7 +863,7 @@ async def git_checkout(branch: str, create: bool = False) -> str:
     except RefusedBeforeEffect:
         raise
     except Exception as e:
-        return f"Error: running git checkout: {_masked(str(e))}"
+        return _git_result(-1, f"running git checkout: {_masked(str(e))}")
 
 
 async def git_merge(source_branch: str) -> str:
@@ -1006,10 +888,12 @@ async def git_merge(source_branch: str) -> str:
     except RefusedBeforeEffect:
         raise
     except Exception as e:
-        return f"Error: merging branch {source_branch}: {_masked(str(e))}"
+        return _git_result(-1, f"merging branch {source_branch}: {_masked(str(e))}")
 
 
 def _github_failure(response: Any, message: str) -> str:
+    if isinstance(response, RefusedBeforeEffect):
+        raise response
     status = getattr(response, "status_code", 0)
     if isinstance(status, int) and 300 <= status < 400:
         location = getattr(response, "location", "") or getattr(response, "headers", {}).get("location", "")
@@ -1042,8 +926,6 @@ async def github_create_pr(title: str, body: str, head: str, base: str = "main")
                     json={"title": title, "body": body, "head": head, "base": base},
                 )
             return f"Successfully created Pull Request: {data.get('html_url')}"
-        except RefusedBeforeEffect:
-            raise
         except Exception as e:
             return _github_failure(e, f"Error: creating Pull Request: {e}")
 
@@ -1062,10 +944,8 @@ async def github_create_pr(title: str, body: str, head: str, base: str = "main")
             if r.status_code == 201:
                 return f"Successfully created Pull Request: {r.json().get('html_url')}"
             return _github_failure(r, f"Error: Failed to create PR (status {r.status_code}): {r.text}")
-    except RefusedBeforeEffect:
-        raise
     except Exception as e:
-        return f"Error: creating Pull Request: {e}"
+        return _github_failure(e, f"Error: creating Pull Request: {e}")
 
 
 async def github_merge_pr(number: int, commit_title: str | None = None, merge_method: str = "squash") -> str:
@@ -1136,8 +1016,6 @@ async def github_create_issue(title: str, body: str, labels: list[str] | None = 
             async with client as gh:
                 data = await gh.request("POST", f"/repos/{owner}/{repo}/issues", json=payload)
             return f"Successfully created Issue #{data.get('number')}: {data.get('html_url')}"
-        except RefusedBeforeEffect:
-            raise
         except Exception as e:
             return _github_failure(e, f"Error: creating issue: {e}")
 
@@ -1155,10 +1033,8 @@ async def github_create_issue(title: str, body: str, labels: list[str] | None = 
                 data = r.json()
                 return f"Successfully created Issue #{data.get('number')}: {data.get('html_url')}"
             return _github_failure(r, f"Error: Failed to create issue (status {r.status_code}): {r.text}")
-    except RefusedBeforeEffect:
-        raise
     except Exception as e:
-        return f"Error: creating issue: {e}"
+        return _github_failure(e, f"Error: creating issue: {e}")
 
 
 async def github_comment_issue(number: int, body: str) -> str:
@@ -1178,8 +1054,6 @@ async def github_comment_issue(number: int, body: str) -> str:
                     json={"body": body},
                 )
             return f"Successfully posted comment on #{number}: {data.get('html_url')}"
-        except RefusedBeforeEffect:
-            raise
         except Exception as e:
             return _github_failure(e, f"Error: posting comment: {e}")
 
@@ -1197,10 +1071,8 @@ async def github_comment_issue(number: int, body: str) -> str:
                 data = r.json()
                 return f"Successfully posted comment on #{number}: {data.get('html_url')}"
             return _github_failure(r, f"Error: Failed to post comment (status {r.status_code}): {r.text}")
-    except RefusedBeforeEffect:
-        raise
     except Exception as e:
-        return f"Error: posting comment: {e}"
+        return _github_failure(e, f"Error: posting comment: {e}")
 
 
 async def github_list_issues(repo: str | None = None, state: str = "open") -> str:

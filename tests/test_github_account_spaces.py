@@ -185,7 +185,7 @@ def _a_refused_push(matrix: Matrix, monkeypatch, who: str) -> tuple[list[str], l
         if "push" in argv:
             header = dict(kwargs.get("env") or {}).get("GIT_CONFIG_VALUE_0", "").rsplit(" ", 1)[-1]
             pushes.append(base64.b64decode(header).decode().removeprefix("x-access-token:"))
-            return subprocess.CompletedProcess(argv, 1, "", "remote: Permission denied (403)")
+            return subprocess.CompletedProcess(argv, 1, "", "fatal: Authentication failed (403)")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     with world(matrix) as w:
@@ -206,7 +206,7 @@ def _a_refused_push(matrix: Matrix, monkeypatch, who: str) -> tuple[list[str], l
 def test_a_refused_push_is_never_tried_again_as_the_owners_app(matrix, monkeypatch) -> None:
     pushes, minted, answer, a_token = _a_refused_push(matrix, monkeypatch, "a")
     assert pushes == [a_token] and minted == [], (pushes, minted)
-    assert answer == "Error: remote: Permission denied (403)"
+    assert answer == "Error: fatal: Authentication failed (403)"
 
 
 def test_the_owners_refused_push_is_tried_again_with_a_fresh_app_token(matrix, monkeypatch) -> None:
