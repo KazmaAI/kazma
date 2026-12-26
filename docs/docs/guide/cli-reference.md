@@ -2,25 +2,25 @@
 id: cli-reference
 title: CLI Reference
 sidebar_label: CLI Reference
-description: Kazma CLI Reference — code-audited reference (unified docs, v0.11+)
+description: Kazma CLI Reference — the commands, their options and examples
 ---
 > This page is published at [kazma.ai/docs/cli-reference/](https://kazma.ai/docs/cli-reference/) ([Arabic](https://kazma.ai/ar/docs/cli-reference/)).
 
-> The complete `kazma`, `kazma-tui`, and `kazma-web` command surface, every flag, and working examples — all verified against `kazma-cli/` source.
+> The `kazma`, `kazma-tui`, and `kazma-web` commands, their options and examples.
 
 ---
 
 ## 1. Entry points
 
-Defined in `pyproject.toml:73-76`:
+Defined in `pyproject.toml` (`[project.scripts]`):
 
 | Command | Module | What it is |
 |---|---|---|
 | `kazma` | `kazma_cli.main:main` | The primary CLI (ask, acp, hub, gateway, swarm, project, docs, completion, update). |
 | `kazma-tui` | `kazma_tui.app:main` | The Textual TUI dashboard. |
-| `kazma-web` | `kazma_ui.app:main` | The FastAPI Web UI server (alias of `kazma serve`). |
+| `kazma-web` | `kazma_ui.app:main` | The FastAPI Web UI server, as `kazma serve` starts it, with the port given as `--port N`. |
 
-> **Framework note:** The top-level `kazma` command is **hand-rolled argv parsing** (an `if/elif` chain over `sys.argv[1:]` in `main.py:39-94`) — not Click. Only the `kazma hub` subtree uses Click (`kazma_core/hub/cli.py:104`). Global early option `--no-banner` is stripped before dispatch (`main.py:28-32`).
+> **Framework note:** The top-level `kazma` command is **hand-rolled argv parsing** (an `if/elif` chain over `sys.argv[1:]` in `kazma_cli/main.py`, `main`) — not Click. Only the `kazma hub` subtree uses Click (`kazma_core/hub/cli.py`); many other subcommands use `argparse`. Global early option `--no-banner` is stripped before dispatch.
 
 ---
 
@@ -53,7 +53,7 @@ kazma
 ├── restore postgres ...   # restore the database to a point in time, into a new folder
 ├── observer ...           # Kazma Watch, the outside observer (setup, pair, status, unpair)
 ├── maintenance ...        # an update window: begin, end
-├── uninstall              # take Kazma off this computer (data kept unless asked)
+├── uninstall              # take Kazma off this computer (2.16 says what is kept)
 ├── spaces migrate ...     # several people on one Kazma: what must hold first (--check)
 ├── account second-factor off --account <id>  # the way back to an account, on this machine only
 ├── report <what happened> # send a problem report (you see it first)
@@ -66,11 +66,11 @@ kazma
 
 ### 2.1 `kazma` (no args)
 
-Prints the startup banner, runs config checks, prints status, and a help hint (`main.py:35-37`). Honors `--no-banner`.
+Prints the startup banner, runs config checks, prints status, and a help hint (`main.py`, `_print_startup`). Honors `--no-banner`.
 
 ### 2.2 `kazma status`
 
-Probes `/api/gateway/status` and `/api/swarm/status` on the running server, prints Python/Kazma versions, config path, and key package versions (`main.py:352-439`).
+Probes `/api/gateway/status` and `/api/swarm/status` on the running server, prints Python/Kazma versions, config path, and key package versions (`main.py`, `_run_status`).
 
 ```bash
 kazma status
@@ -92,17 +92,24 @@ request upper bounds, not money spent. Live capacity refers to this CLI process;
 persisted job/accounting evidence belongs to the installation. The command exits
 with 1 on unavailable status or failed readiness and 0 when ready.
 
+`kazma acquisition status [--job ID] [--json] [--language en|ar]` reads cached
+local evidence. `kazma acquisition credits` explicitly refreshes Firecrawl
+account credits through the permitted remote route, then displays cached status.
+Settings and TUI expose the same explicit action. Unsupported charges remain unknown.
+`kazma acquisition purge-finished` deletes the records of finished crawls, with
+no question; `--include-interrupted` also deletes stopped crawls you could resume.
+
 ### 2.3 `kazma serve [port]`
 
-Launches the Web UI (`kazma_ui.app:create_app` under uvicorn). The port is the argument, else Kazma's own: `KAZMA_PORT` from the shell or the install's `.env`, else `9090` (`kazma_core/server_port.py`; `kazma setup port` shows and changes it). It binds `KAZMA_HOST`, `127.0.0.1` when unset, and refuses an address other than loopback without `KAZMA_SECRET` (`kazma_cli/main.py`, `_run_serve`).
+Launches the Web UI (`kazma_ui.app:create_app` under uvicorn). The port is the argument, else Kazma's own: `KAZMA_PORT` from the shell or the install's `.env`, else `9090` (`kazma_core/server_port.py`; `kazma setup port` shows and changes it). It binds `KAZMA_HOST`, `127.0.0.1` when unset (`kazma_cli/main.py`, `_run_serve`). When `KAZMA_SECRET` is not set, Kazma makes one.
 
 ```bash
 kazma serve            # 127.0.0.1:9090 (or the install's KAZMA_PORT)
 kazma serve 8080       # 127.0.0.1:8080
-KAZMA_HOST=0.0.0.0 KAZMA_SECRET=xxx kazma serve   # 0.0.0.0:9090 (approval endpoints protected)
+KAZMA_HOST=0.0.0.0 kazma serve   # every network interface; set a strong KAZMA_SECRET in .env first
 ```
 
-> **Security:** Never run `kazma serve` on `0.0.0.0` without `KAZMA_SECRET`. The HITL approval endpoint would otherwise be unauthenticated.
+> **Security:** Never open Kazma to a network (`0.0.0.0`) without a strong `KAZMA_SECRET`: it is what keeps everyone else out, the approval endpoints included. Without one `kazma serve` makes its own, so sign-in stays on, and by default it does not refuse a weak one. Set your own long random value: the security report fails one shorter than 20 characters.
 
 ### `kazma open` {#kazma-open}
 
@@ -113,11 +120,11 @@ installer's **Kazma** Start-menu shortcut runs it.
 
 ### 2.4 `kazma wizard`
 
-Runs the interactive skill-installation wizard (`kazma_core.cli.wizard.SkillInstallationWizard`, `main.py:117-123`).
+Runs the interactive skill-installation wizard (`kazma_core.cli.wizard.SkillInstallationWizard`).
 
 ### 2.5 `kazma docs`
 
-Builds or serves the Docusaurus docs site under `docs/` (`main.py:133-202`).
+Builds or serves the Docusaurus docs site under `docs/` (`main.py`, `_run_docs`).
 
 ```bash
 kazma docs build        # npm install && npm run build
@@ -133,8 +140,8 @@ Runs the LangGraph supervisor **in-process** (`kazma_core.cli.ask`). Does
 | Flag | Meaning |
 |------|---------|
 | `--workspace, -w PATH` | Workspace root (default: cwd) |
-| `--yolo` | Allow danger tools without HITL |
-| `--plan` | Enter plan mode (read-only until the model plans) |
+| `--yolo` | Allow danger tools without HITL. A tool that always asks (for example posting to X, the vault, access to a new path) is not covered by it and is refused in such a run |
+| `--plan` | Enter plan mode (read-only until you approve the plan, for at most 4 hours) |
 | `--json` | NDJSON events on stdout (`token` / `tool_*` / `hitl` / `done`) |
 | `--no-stream` | Wait for the full reply (with `--json`, a single object) |
 | `--thread ID` | Reuse a thread id |
@@ -142,7 +149,7 @@ Runs the LangGraph supervisor **in-process** (`kazma_core.cli.ask`). Does
 | `--space ID` | Select one of the admin’s own spaces when Spaces is enabled. Defaults to the personal space. Also applies to ACP. |
 | `--acp` | Agent Client Protocol stdio server (same as `kazma acp`) |
 
-On a TTY, danger tools prompt `y/N` (or `a` = allow for this session).
+On a TTY, danger tools prompt `y/N` (or `a` = allow that one tool for this chat).
 Piped stdin / `kazma ask -` fail closed unless `--yolo`.
 The exit code is 1 when the turn failed, for example a refused API key.
 
@@ -227,8 +234,8 @@ Answers "which model will this install use, and will it work?"
 (`kazma_cli/doctor.py`). It prints the active provider and model, the
 endpoint each request goes to, whether a usable key is there, and whether the
 model registry would switch to another provider. Exit code 1 when a check
-fails, 0 otherwise. It is read-only: it writes no settings. It opens no
-connection but one: where Kazma checks Cloudflare's signed pass
+fails, 0 otherwise. It is read-only: it writes no settings. Besides Kazma's
+own PostgreSQL database, when it uses one, it opens one connection: where Kazma checks Cloudflare's signed pass
 ([Spaces](spaces.md#check-cloudflares-signed-pass)), it reads the team's
 public keys to say whether they can be read.
 
@@ -272,7 +279,7 @@ folder the command creates nothing and reports that.
 | Section | What it calls |
 |---|---|
 | Health | `kazma doctor` (`kazma_cli/doctor.py`), including Windows' file check when that section has rows. A warning needs attention here. An info row stays `info`. `kazma doctor` itself exits 0 on a warning. |
-| Security report | The same runner as `GET /api/security/hardening` (`kazma_core/security/hardening.py`). The dependency check says when it asked OSV about the installed versions. A scan that did not run, including one that says "(not checked: ...)", is not a pass. Each check's recommendation is in the item. |
+| Security report | The same runner as `GET /api/security/hardening` (`kazma_core/security/hardening.py`). The dependency check says so when it asked OSV about the installed versions. A scan that did not run, including one that says "(not checked: ...)", is not a pass. Each check's recommendation is in the item. |
 | Latest backup | The restore drill (`kazma_core/backup/restore_drill.py`): whether the newest backup can be read back now, and the date it was taken. It does not write the live data. Unverified, including a missing `pg_restore`, is not a pass. |
 | Skill signatures | Each installed Agent Skill, including disabled ones. No skills installed is a finished check: nothing was counted as signed. A check that did not finish is `not_run`, not an unsigned skill. |
 | Release signature | `kazma update` checks the wheel and does not keep the bundle (`kazma_cli/release_signature.py`). Where no bundle is kept the section is `not_applicable`, and the reason is this install's kind (`kazma update`'s `detect_install_type`: a source checkout, a release install, or a wheel install). A release install is not called a source checkout. A bundle that is present is still checked, and that line says the check reads Sigstore's root of trust online. |
@@ -302,6 +309,7 @@ list shows the result of that check:
 | `verified` | Signed by this install's key and unchanged since. Loads. |
 | `unsigned` | Never signed. Loads, with a warning in the log. |
 | `refused` | Its content changed since it was signed, or another key signed it: `KAZMA_SECRET` changed, another Kazma install signed it (the user-level folder is shared), or someone re-signed it. Not loaded, and left out of the skill list the model sees. |
+| `unchecked` | The check did not finish. The skill still loads, with the unsigned warning. |
 
 | Subcommand | Description |
 |---|---|
@@ -317,21 +325,25 @@ kazma agent-skills sign ~/.agents/skills/my-skill ~/.agents/skills/other-skill
 ### 2.12 `kazma setup` {#kazma-setup}
 
 Installs what Kazma runs on, with the operating system's own package
-manager (winget, Homebrew, apt, dnf). Every subcommand shows its plan first
-and asks; `-y` skips the question, `--check` reports and changes nothing,
-`--dry-run` prints the commands and runs none. A second run repairs and never
-reinstalls.
+manager (winget, Homebrew, apt, dnf). A subcommand that installs or moves
+something shows its plan first and asks; `-y` skips the question, `--check`
+reports and changes nothing, `--dry-run` prints the commands and runs none.
+Three options do not follow this: `kazma setup engine --remove` ignores
+`--check` and `--dry-run`, `kazma setup postgres --upgrade` ignores `--check`
+(use `--dry-run`), and `kazma setup integrity --off` acts at once. A
+second run repairs and never reinstalls. `port`, `workspace` and `policy` save
+the value you give them at once, without a question.
 
 | Subcommand | Description |
 |---|---|
-| `kazma setup postgres` | PostgreSQL 18 as an OS service that starts at boot and restarts on failure, listening on this machine only, with the `kazma` database, the `kazma_app` role and WAL archiving. Writes `KAZMA_DATABASE_URL` into `.env` (never printed; `--no-env` leaves `.env` alone). `--port` picks the port (5432). `--move-from-container NAME` switches Kazma off a Docker container in the same run: it stops Kazma through its guard once no chat turn runs, copies the container's database in and compares every Kazma table's row count, writes `.env`, starts Kazma on the new database and stops the container (kept). Run again, it replaces an earlier copy only if Kazma never started on it. Needs an elevated shell on Windows, except a move onto a healthy service `.env` already names. |
-| `kazma setup install` | Kazma installed as **Express** (the default: the everyday parts, with private web search and the Neo4j memory graph on Kazma's container engine on Windows and Linux, where the computer can run containers), **Full** (every part) or **Custom** (a checklist; each part says what Kazma lacks without it), from one list of parts ([Quickstart](quickstart)). `--mode express\|full\|custom`, `--with` / `--without` PART (comma-separated), `--list` (every part), `--check` (changes nothing), `--dry-run` (the plan), `-y` (no questions), `--packages-only` (Kazma's Python packages for the mode, the rest shown as the plan), `--no-browser`, `--docker kazma\|desktop` (Windows: the engine for container parts, Kazma's own by default), `--port N` (Kazma's page port; a first install asks once, Enter keeps 9090, and an install made before keeps its port), `--workspace-folder FOLDER` (Kazma's projects folder, where it creates and clones your projects, outside Kazma's install; a first install asks once with what it is for in English and Arabic, Enter keeps `~/kazma-workspace`, and a folder chosen before is kept; [Your workspace](your-workspace)), `--memory-model standard\|light` (Kazma's memory model: Standard, `bge-m3`, the best at finding memories, or Light, for a PC with little RAM, which finds somewhat fewer, most of all in Arabic; a first install says what each costs and loses and which suits this PC, in English and Arabic, and asks once, Enter taking the suggestion; one that asks nothing keeps Standard; a model chosen before is kept; Settings → Memory → Model size changes it later), `--data-folder FOLDER` (Windows: a folder on another drive for the database, its backups and the engine's disk, so a reset of Windows keeps them; parts installed elsewhere are moved there as `kazma setup data-folder` moves them). It lists every problem it can see before doing anything (disk space, the network, an administrator terminal, whether Docker can run here), asks once, retries a failed step, and stops only what needs a part that failed. The choice and each part's outcome are recorded in `kazma-data/setup_record.json` (a second run continues where the first stopped); the output goes to `.kazma/install.log`. With the service installed it opens the browser on Kazma. `setup.ps1` and `setup.sh` run it. A part this computer cannot have (no virtualization, Docker already in another WSL distro) is said with what Kazma lacks and does not fail the install; `--without` is remembered by the next run. Exit codes: 0 done, 1 not everything installed (run it again), 2 nothing done (an administrator terminal is needed), 3 Windows must restart (WSL) before the rest (run it again after). |
+| `kazma setup postgres` | PostgreSQL 18 as an OS service that starts at boot and restarts on failure, listening on this machine only, with the `kazma` database, the `kazma_app` role and WAL archiving. Writes `KAZMA_DATABASE_URL` into `.env` (never printed; `--no-env` leaves `.env` alone). `--port` picks the port (5432). `--move-from-container NAME` switches Kazma off a Docker container in the same run: it stops Kazma through its guard once no chat turn runs, copies the container's database in and compares every Kazma table's row count, writes `.env`, starts Kazma on the new database and stops the container (kept). Run again, it replaces an earlier copy only if Kazma never started on it. `--upgrade` moves Kazma's database to the current PostgreSQL major and keeps the old server, stopped (`--dry-run` shows the plan; `--check` has no effect with it). Needs an elevated shell on Windows, except a move onto a healthy service `.env` already names. |
+| `kazma setup install` | Kazma installed as **Express** (the default: the everyday parts, with private web search and the Neo4j memory graph on Kazma's container engine on Windows and Linux, where the computer can run containers), **Full** (every part) or **Custom** (a checklist; each part says what Kazma lacks without it), from one list of parts ([Quickstart](quickstart)). `--mode express\|full\|custom`, `--with` / `--without` PART (comma-separated), `--list` (every part), `--check` (changes nothing), `--dry-run` (the plan), `-y` (no questions), `--packages-only` (Kazma's Python packages for the mode, the rest shown as the plan), `--no-browser`, `--docker kazma\|desktop` (Windows: the engine for container parts, Kazma's own by default), `--port N` (Kazma's page port; a first install asks once, Enter keeps 9090, and an install made before keeps its port), `--workspace-folder FOLDER` (Kazma's projects folder, where it creates and clones your projects, outside Kazma's install; a first install asks once with what it is for in English and Arabic, Enter keeps `~/kazma-workspace`, and a folder chosen before is kept; [Your workspace](your-workspace)), `--memory-model standard\|light` (Kazma's memory model: Standard, `bge-m3`, the best at finding memories, or Light, for a PC with little RAM, which finds somewhat fewer, most of all in Arabic; a first install says what each costs and loses and which suits this PC, in English and Arabic, and asks once, Enter taking the suggestion; one that asks nothing keeps Standard; a model chosen before is kept; Settings → Memory → Model size changes it later), `--data-folder FOLDER` (Windows: a folder on another drive for the database, its backups and the engine's disk, so a reset of Windows keeps them; parts installed elsewhere are moved there as `kazma setup data-folder` moves them). It lists every problem it can see before doing anything (disk space, the network, an administrator terminal, whether Docker can run here), asks once, retries a failed step, and stops only what needs a part that failed. The choice and each part's outcome are recorded in `kazma-data/setup_record.json` (a second run continues where the first stopped); the output goes to `.kazma/install.log`. With the service installed it opens the browser on Kazma. `setup.ps1` and `setup.sh` run it. A part this computer cannot have (no virtualization, Docker already in another WSL distro) is said with what Kazma lacks and does not fail the install; `--without` is remembered by the next run. Exit codes: 0 done, 1 not everything installed (run it again), 2 nothing done (an administrator terminal is needed, or a part, port or folder you named was refused), 3 Windows must restart (WSL) before the rest (run it again after). |
 | `kazma setup port` | Kazma's page port. With no argument, which port Kazma uses and where it is set; `kazma setup port N --check` says whether N can be Kazma's (not below 1024, not a port of Kazma's own services, not the guard's broker range 20000-29999, not a range Windows reserves, not taken by another program); `kazma setup port N` writes `KAZMA_PORT=N` into the install's `.env`, reloads Kazma through its guard once no chat turn runs (`--no-reload` leaves it for the next start), and names what still points at the old port: `KAZMA_PUBLIC_URL`, a Cloudflare tunnel's configuration, the redirect addresses of a sign-in (Gmail, Outlook, GitHub), bookmarks. |
-| `kazma setup engine` | Windows: Kazma's own container engine, Docker Engine in the `kazma-engine` WSL distro, started at boot by the `KazmaEngine` task with nobody signed in and reached as the `kazma-engine` Docker context. Checks each piece (WSL, the distro, Docker in it, Docker's CLI, the context, the task, the `KazmaEngineShutdown` service that stops it cleanly when Windows shuts down or restarts), installs or repairs only what is missing, and says first what would stop it. Every download is pinned by SHA-256. After WSL is turned on it asks for a Windows restart and continues on the next run. `--remove` removes it, with every container, image and volume in it; refused while another project's containers live there, unless `--force`. On an install whose containers are on Docker Desktop, setting the engine up keeps Kazma on Docker Desktop (it writes that choice down) until they are moved. `--move-from-desktop` moves them in the same run: only the containers Kazma uses (its private search, its memory graph; never another project's), with Kazma stopped through its guard once no chat turn runs. Each is stopped on Docker Desktop and kept, its volumes copied and checked file by file, made again on Kazma's engine and seen answering; then Kazma switches to its engine and is seen ready. If anything fails, everything is put back and Kazma stays on Docker Desktop. Kazma's database in a container is moved by `kazma setup postgres --move-from-container` first. Elsewhere it runs `kazma setup system` (Kazma's engine is the system's Docker service). |
+| `kazma setup engine` | Windows: Kazma's own container engine, Docker Engine in the `kazma-engine` WSL distro, started at boot by the `KazmaEngine` task with nobody signed in and reached as the `kazma-engine` Docker context. Checks each piece (WSL, the distro, Docker in it, Docker's CLI, the context, the task, the `KazmaEngineShutdown` service that stops it cleanly when Windows shuts down or restarts), installs or repairs only what is missing, and says first what would stop it. Every download is pinned by SHA-256. After WSL is turned on it asks for a Windows restart and continues on the next run. `--remove` removes it, with every container, image and volume in it, after one question (`-y` skips it; `--check` and `--dry-run` do not stop it); refused while another project's containers live there, unless `--force`. On an install whose containers are on Docker Desktop, setting the engine up keeps Kazma on Docker Desktop (it writes that choice down) until they are moved. `--move-from-desktop` moves them in the same run: only the containers Kazma uses (its private search, its memory graph; never another project's), with Kazma stopped through its guard once no chat turn runs. Each is stopped on Docker Desktop and kept, its volumes copied and checked file by file, made again on Kazma's engine and seen answering; then Kazma switches to its engine and is seen ready. If anything fails, everything is put back and Kazma stays on Docker Desktop. Kazma's database in a container is moved by `kazma setup postgres --move-from-container` first. Elsewhere it runs `kazma setup system` (Kazma's engine is the system's Docker service). |
 | `kazma setup workspace` | Kazma's projects folder: where it creates and clones your projects ([Your workspace](your-workspace)). With no folder, which one Kazma uses and from where, and whether its workspace is inside its install (exit 1, with the command that moves it); `kazma setup workspace FOLDER --check` says whether FOLDER can be one (never inside Kazma's install, never holding it, never its data folder); `kazma setup workspace FOLDER` keeps it (the setting `workspace.home`) and, when the workspace is inside the install, makes FOLDER the workspace (no file moved or deleted) and reloads Kazma through its guard once no chat turn runs so its MCP servers follow (`--no-reload` leaves it for the next start). |
 | `kazma setup data-folder` | Windows: where Kazma's database, its WAL archive and base backups, and its container engine's disk live -- a folder on another drive, so a reset of Windows keeps them (they live on C: otherwise). With no folder, where each part is now. With one (`D:` alone means `D:\Kazma`), it refuses before anything changes a folder on Windows' own drive, a drive that is not a fixed disk (removable, network, optical, `subst`), a share, a folder inside Kazma's install or data folder, or one without the room; then records the choice (every later run, a repair and an upgrade keep it) and moves what is installed elsewhere, with Kazma stopped through its guard once no chat turn runs: the database's service disabled and stopped, its data, archive and base backups copied and compared file by file, the service pointed at the copy and seen running from it with Kazma signed in (the old folders kept, unused); the engine's disk hashed, moved by WSL (`wsl --manage --move`, WSL 2.5 or later) and hashed again. A part that fails is put back as it was; a run that died is put back by the next one. After a reset, `setup.cmd` (`kazma setup install`) finds the database and the engine's disk there again and attaches them instead of starting empty. `--check`, `--dry-run`, `-y`. Needs an administrator terminal when something moves. |
 | `kazma setup policy` | The install's two execution policies: `--workspace-root FOLDER` (repeat it for more; replaces the saved list) is `security.workspace_roots`, the existing absolute folders every workspace must be inside; `--container-required on\|off` is `security.execution.container_required`, code and documents only in containers (kept on while `KAZMA_CLOUD_PROFILE` is). Each value passes the same check as every write of it; both are saved together or not at all (exit 2: a value refused, nothing saved). With no option it shows both. No Settings save writes a `security.*` key, so this is where they are changed. |
-| `kazma setup integrity` | Windows, a trial the owner approved: Kazma's tools (`python_exec` on this machine, test runs, `shell_exec`, npm, ruff, tool hooks, an MCP server started from a workspace) run at Windows' Low integrity level, so Windows itself refuses them every write to Kazma's install, its data and its Python, whatever their code does. It labels Low (`icacls <folder> /setintegritylevel (OI)(CI)low`) only your projects folder (`kazma setup workspace`) and the tool home; a workspace outside the projects folder is shown with its space and left unlabelled, and a shell folder (Documents, AppData, Startup ...), a hidden folder of your home, a folder on PATH, a git checkout of Kazma, a junction or anything holding Kazma's own folders is refused. It labels no-read-up Kazma's data folder, its secret files (`.env`, tokens) and the container engine's client keys, so a Low tool cannot read them. On another drive whose folders give you Modify only, it first gives your account the right to label a folder you own (WRITE_OWNER). Every change is recorded with what was there before. `--on` then runs a probe and turns tools at Low on (the switch `security.tool_integrity` and this machine's marker together); `--off` turns it off; `--check` reports the switch, the marker, the labels and the probe; `--undo` turns it off and puts back exactly what setup changed (labels, and the rights it gave). With it on, a tool whose folder is not labelled refuses to start, as does every tool when the switch reads off on a machine set up for it; it never runs at Kazma's own level instead. `--dry-run`, `-y`. |
+| `kazma setup integrity` | Windows, a trial the owner approved: Kazma's tools (`python_exec` on this machine, test runs, `shell_exec`, npm, ruff, tool hooks, an MCP server started from a workspace) run at Windows' Low integrity level, so Windows itself refuses them every write to Kazma's install, its data and its Python, whatever their code does. It labels Low (`icacls <folder> /setintegritylevel (OI)(CI)low`) only your projects folder (`kazma setup workspace`) and the tool home; a workspace outside the projects folder is shown with its space and left unlabelled, and a shell folder (Documents, AppData, Startup ...), a hidden folder of your home, a folder on PATH, a git checkout of Kazma, a junction or anything holding Kazma's own folders is refused. It labels no-read-up Kazma's data folder, its secret files (`.env`, tokens) and the container engine's client keys, so a Low tool cannot read them. On another drive whose folders give you Modify only, it first gives your account the right to label a folder you own (WRITE_OWNER). Every change is recorded with what was there before. `--on` then runs a probe and turns tools at Low on (the switch `security.tool_integrity` and this machine's marker together); `--off` turns it off at once, without a question, even with `--dry-run` or `--check`; `--check` alone reports the switch, the marker, the labels and the probe; `--undo` turns it off and puts back exactly what setup changed (labels, and the rights it gave). With it on, a tool whose folder is not labelled refuses to start, as does every tool when the switch reads off on a machine set up for it; it never runs at Kazma's own level instead. `--dry-run`, `-y`. |
 | `kazma setup system` | On Windows the Visual C++ runtime first (PyTorch and ONNX Runtime load it), then Tesseract with Arabic and English, LibreOffice, ClamAV with a daily signature refresh, the Arabic fonts, Node.js and Docker (on Linux also started at boot, with your account in the `docker` group): checks each, installs only what is missing. ClamAV counts as installed only when it can scan: on Windows and macOS setup makes its `freshclam.conf` from the sample (without the `Example` line freshclam refuses), creates the signature database folder, downloads the signatures once and checks they are there. ClamAV's daemon is set up so an upload's scan takes milliseconds instead of loading the signatures each time: on Windows `clamd.conf` from the sample (127.0.0.1:3310) and the `clamd` service, started with Windows; on Linux the distribution's daemon package and its service (`clamav-daemon`, Fedora's `clamd@scan`); then setup waits until it answers. `--check` says "ok" only when `clamscan --version` dates the signatures within 7 days, the daily refresh's last run succeeded and (Windows, Linux) clamd answers, and otherwise names what is wrong and the fix. Steps that write into `C:\Program Files` (ClamAV's configuration and signatures, the fonts for all users) need an elevated terminal (Run as administrator); setup says so before it starts. A step that fails is tried three times, 15 seconds apart; one that still fails holds back only its own later steps, and the end names what was not done. |
 
 ```bash
@@ -396,7 +408,8 @@ Imports a ChatGPT or Claude export into Kazma's memory
 ([Bring your history](memory-and-rag#bring-your-history)). It says what the
 export holds (conversations, turns, from when to when) and imports on a yes
 (`-y` answers for you; `--dry-run` only says). Run again, it skips what is
-there.
+there. Summaries of the imported weeks are written over the next hours; those are
+model calls.
 
 ```bash
 kazma import ~/Downloads/chatgpt-export.zip
@@ -424,13 +437,13 @@ you type `uninstall` (or pass `-y`).
 
 | Option | What it does |
 |---|---|
-| (none) | Stops Kazma through its guard, removes the service that starts it at boot, ClamAV's daily signature task setup made, the containers setup made (their data kept), Kazma's own container engine (refused while another project's containers live in it) and Kazma's Python environment. Your data and Kazma's home are **kept**. |
-| `--remove-data` | Also moves the data folder (memory, chats, settings, the vault, backups), Kazma's home and the containers' data aside, to `Kazma-uninstalled-<date>` in your home folder. Nothing is deleted. |
-| `--remove-data --purge` | Deletes them for good instead (you type `delete` to confirm). |
+| (none) | Stops Kazma through its guard, removes the service that starts it at boot, ClamAV's daily signature task setup made, the containers setup made, Kazma's own container engine (refused while another project's containers live in it) and Kazma's Python environment. Your data folder, Kazma's home and the PostgreSQL that setup installed as a service are **kept**. On Windows, removing Kazma's own engine **deletes** everything in it, also where the plan says that a container's data is kept: every image and every volume, such as the Neo4j memory graph and a database you run in a `kazma-db` container there. The facts of the memory graph stay in the data folder (Neo4j holds a copy). Back up a database in that engine first. Containers elsewhere keep their data. |
+| `--remove-data` | Also moves the data folder (memory, chats, settings, the vault, backups) and Kazma's home aside, to `Kazma-uninstalled-<date>` in your home folder. Two things are **deleted**: the containers' data, with no copy, and Kazma's database on the PostgreSQL that setup installed. The database is first backed up into the data folder (`kazma-database-<date>.dump`, which `pg_restore` reads), then dropped with its role; if the backup fails it is not dropped. |
+| `--remove-data --purge` | Deletes the data folder and Kazma's home for good instead of moving them, and the database's backup with them. You type `delete` to confirm; `-y` skips this question too. |
 | `--dry-run` | Shows the plan and changes nothing. |
 
-Always kept, and named with the command that removes each: PostgreSQL (it may
-hold Kazma's database, and other programs may use it), the programs setup
+Always kept, and named with how to remove each: the PostgreSQL server (other
+programs may use it; only `--remove-data` drops Kazma's database on it), the programs setup
 installed (Tesseract, LibreOffice, ClamAV, Node.js, the Visual C++ runtime),
 the fonts installed for all users, and the source folder of a git install.
 
@@ -458,6 +471,8 @@ switches Spaces on.
 | `kazma spaces migrate --dry-run` | Lists what the move would change. Changes nothing. |
 | `kazma spaces migrate [--yes]` | Shows the changes and asks, then makes them: a secret held in copies that disagree gets its newest copy's value (no copy is deleted), every space gets its key, and the owner's API token for the deploy check is made and kept in Kazma's home, readable by you only. The vault is copied first; a second run changes nothing. It does not turn Spaces on. |
 | `kazma spaces migrate --switch-on` | The same, then turns Spaces on, only when every precondition holds. Otherwise it says which do not. |
+| `kazma spaces keys` | Lists each space's key and how many secrets it seals, never a value. |
+| `kazma spaces keys change SPACE [--yes]` (or `--all`) | Asks, then seals the space's secrets again with a new key and destroys its old keys. Reload Kazma afterwards. |
 
 ### 2.20 `kazma account` {#kazma-account}
 
@@ -471,7 +486,7 @@ What only the machine Kazma runs on may do to an account.
 
 A signed receipt of one run, from the records Kazma already keeps. The run id is `kind:native` (a chat turn is `chat_turn:<thread id>`). A run is one turn. Effects, approvals and commitment checks are that turn's rows, and only when this process's turn journal carries the turn id. A separate `kazma receipt` usually has no journal, so those sections say **not recorded** / **غير مسجّل** rather than listing the whole chat. A count of zero is not a record: when the ledger is switched off, the file is missing, or the rows were kept for their retention and then removed, the section says not recorded and says why. It does not say "0 calls".
 
-The command only reads. Every store is read `mode=ro`, while Kazma may be writing it: the read takes SQLite's locks and sees rows committed into the write-ahead log, so a writer that commits during the read never tears it. The database file itself never changes. The read runs no schema step, and it cannot insert, create a table, or checkpoint. A store in WAL mode with no `-wal` beside it (no connection holds it open) can be left an empty `-wal` and a `-shm`; the next writer takes them over, and nothing is written into them. A file that would need a migration says it is not readable. On a read-only data folder, such a store cannot get its `-shm` and is reported as not readable.
+The command only reads Kazma's records. The one thing it can write is its signing key, once, into the vault (below). Every store is read `mode=ro`, while Kazma may be writing it: the read takes SQLite's locks and sees rows committed into the write-ahead log, so a writer that commits during the read never tears it. Reading never changes the database file itself. The read runs no schema step, and it cannot insert, create a table, or checkpoint. A store in WAL mode with no `-wal` beside it (no connection holds it open) can be left an empty `-wal` and a `-shm`; the next writer takes them over, and nothing is written into them. A file that would need a migration says it is not readable. On a read-only data folder, such a store cannot get its `-shm` and is reported as not readable.
 
 The receipt is in English and Arabic. `--json` and `--html` are two other renderings of the same record; each is signed over its own bytes. The signed body carries `key_id` (the public key) and `issued_at` (when it was signed). The HTML page has no scripts. The page is English (`lang="en"`); the Arabic section is `lang="ar"` and `dir="rtl"`, and every preformatted block is `dir="ltr"`. Secret values are masked by their name, by their shape (including a password in a URL and an Arabic credential label), and by any value this install's vault can open. A commitment's result and its evidence are a short digest (how many characters, and a hash), never the tool's output. The model-instruction fence is not added: this file is for a person.
 
@@ -529,7 +544,7 @@ vault file, reading only: run it on a copy of a vault before a deploy.
 
 ## 3. `kazma completion`
 
-Shell tab-completion generation and install (`main.py:224-286`, `completions.py`).
+Shell tab-completion generation and install (`completions.py`).
 
 | Subcommand | Description |
 |---|---|
@@ -546,7 +561,7 @@ Global flags (for completion data): `--model`, `--provider`, `--yolo`, `--verbos
 
 ## 4. `kazma project`
 
-`.kazma/` per-project config (`main.py:289-328`, `project.py`). **Kazma does not
+`.kazma/` per-project config (`project.py`). **Kazma does not
 read these files yet:** `init` creates them and `show` / `validate` check them,
 and no agent session uses them. Loading project rules into the agent is
 [issue #20](https://github.com/KazmaAI/kazma/issues/20). (Until 2026-09-28 the
@@ -635,7 +650,7 @@ kazma swarm pipeline --workers researcher,refiner,builder,validator "Build a CLI
 |---|---|
 | `kazma swarm history [--type --status --page --page-size]` | `GET /api/swarm/tasks` (paginated). |
 | `kazma swarm task &lt;id>` | `GET /api/swarm/tasks/\{id\}`. |
-| `kazma swarm metrics [--worker W]` | `GET /api/swarm/workers/\{W\}/metrics` (or `/metrics/all`). |
+| `kazma swarm metrics [--worker W]` | `GET /api/swarm/workers/\{W\}/metrics` (or `GET /api/swarm/workers/metrics/all`). |
 | `kazma swarm start` / `kazma swarm stop` | `POST /api/swarm/start` / `/stop`. |
 | `kazma swarm approve &lt;task_id>` | `POST /api/swarm/tasks/\{id\}/approve` (HITL checkpoint). |
 | `kazma swarm reject &lt;task_id>` | `POST /api/swarm/tasks/\{id\}/reject`. |
@@ -651,7 +666,7 @@ manual `git pull` on production/git installs. Full guide:
 
 | Flag | Purpose |
 |------|---------|
-| `--check` / `-c` | Dry-run: show available update |
+| `--check` / `-c` | Dry-run: show available update. Do not combine it with `--reinstall`: `--check` is then ignored, and the packages are installed after the question (at once with `-y`) |
 | `--force` / `-f` | Force sync even if already latest; on a release-wheel install, reinstall the latest release |
 | `--yes` / `-y` | Skip confirmation |
 | `--reinstall` / `-r` | Packages/extras only (repair wiped venv): a checkout reinstalls from itself; a release-wheel install reinstalls its own release (tag `v<version>`), SHA-256 checked |
@@ -671,6 +686,11 @@ Auto-detects install type:
   verified). Kazma is not on PyPI; `kazma update` never
   installs `kazma` from there. See
   [SUPPLY_CHAIN.md](https://github.com/KazmaAI/kazma/blob/main/docs/SUPPLY_CHAIN.md).
+- **release install** (made by the Windows installer) → downloads the newest
+  release's source archive, checked the same way, replaces the files the
+  release ships and keeps the old ones as a backup. Your `.env`, data and
+  added files are not touched. See
+  [release install](../ops/kazma-update#release-install).
 - **git / monorepo** → preflight (main-only) → named stash → hard-reset
   `origin/main` → restore stash → reinstall extras → postflight (HEAD +
   `kazma_cli` import). Never hard-resets a feature branch in place.
@@ -714,7 +734,11 @@ kazma migrate import BUNDLE [--workspace PATH] [--reset-vault-key] [--dry-run]
 | `verify` | Validate bundle structure, sha256 hashes, manifest, vault-key fingerprint |
 | `import` | Restore into this machine: staging → path-rewrite → backup → atomic swap |
 
-**Postgres sources**: set `KAZMA_DB_CONTAINER` so `pg_dump` is discovered via `docker exec`. See [Migration → Postgres](../ops/migration#postgres-migration).
+**The bundle holds your secrets.** It carries the vault and its key (`KAZMA_VAULT_KEY`): whoever has the file can read every secret Kazma keeps. Without `--out` it is written to `kazma-bundles` in your home folder. Move it yourself, and delete it after the import.
+
+**Import stops Kazma.** The bundle is checked first, then a running Kazma is stopped through its guard while it is restored, and started again. If no guard supervises it, the import refuses: stop Kazma yourself first.
+
+**Postgres sources**: `pg_dump` is taken from `PATH`, else from the PostgreSQL that `kazma setup postgres` installed, else from the database's container through `docker exec` (`KAZMA_DB_CONTAINER` names it; `kazma-db` when unset). See [Migration → Postgres](../ops/migration#postgres-migration).
 
 **Vault-key mismatch**: if the bundle's vault key differs from the target's, import aborts. Pass `--reset-vault-key` to overwrite (the existing target `vault.db` is backed up first).
 
@@ -722,7 +746,7 @@ kazma migrate import BUNDLE [--workspace PATH] [--reset-vault-key] [--dry-run]
 
 ## 9. `kazma hub` — skill hub (Click group)
 
-The only Click-based subtree (`kazma_core/hub/cli.py:104`). Group options: `--registry-path` (env `KAZMA_HUB_DB`, default `~/.kazma/hub/registry.db`), `--hub-url` (env `KAZMA_HUB_URL`, default `https://hub.kazma.ai`).
+The only Click-based subtree (`kazma_core/hub/cli.py`). Group options: `--registry-path` (env `KAZMA_HUB_DB`, default `hub/registry.db` in Kazma's home: `KAZMA_USER_HOME`, else `.kazma` in the install's folder), `--hub-url` (env `KAZMA_HUB_URL`, default `https://hub.kazma.ai`).
 
 | Subcommand | Description |
 |---|---|
@@ -739,7 +763,7 @@ The only Click-based subtree (`kazma_core/hub/cli.py:104`). Group options: `--re
 | `kazma hub certified [--json]` | List certified skills. |
 | `kazma hub stats [--json]` | Registry stats. |
 | `kazma hub check-certification &lt;path> [--json]` | Check a skill against certification criteria. |
-| `kazma hub sign &lt;path> [--secret]` | **HMAC-SHA256 sign** the entry-point `.py` into the manifest. Requires `KAZMA_SECRET`. See [Skills, MCP & Tools](skills-mcp-and-tools#cryptographic-signing). |
+| `kazma hub sign &lt;path> [--secret]` | **HMAC-SHA256 sign** the entry-point `.py` into the manifest. Signs with `--secret`, else this install's `KAZMA_SECRET`. See [Skills, MCP & Tools](skills-mcp-and-tools#cryptographic-signing). |
 
 ```bash
 # Sign a skill (writes checksum + signature into skill_manifest.yaml)
@@ -753,7 +777,7 @@ kazma hub search "oil pricing" --capabilities mcp
 
 ## 10. `kazma-tui`
 
-Launches the Textual TUI (`kazma_tui.app:main` → `KazmaTUI().run()`). Tabs: Dashboard, Chat, Files, Traces, Swarm, Settings. Initializes `ModelRegistry`/`SwarmEngine` singletons if launched standalone. Includes a HITL approval modal (`widgets/hitl_modal.py`).
+Launches the Textual TUI (`kazma_tui.app:main` → `KazmaTUI().run()`). Tabs: Dashboard, Memory, Chat, Files, Traces, Swarm, Settings, Documents. It reads the swarm from the running server, so start Kazma first. Includes a HITL approval modal (`widgets/hitl_modal.py`).
 
 ```bash
 kazma-tui
@@ -785,11 +809,11 @@ same commands as Telegram's "/" menu.
 | `/sessions` · `/session <#>` · `/new` | List, take over or start a season (shared with the Web UI). |
 | `/reset` · `/compact` | Clear the conversation, or compact its context now. |
 | `/undo` · `/edit <text>` | Remove the last reply, or replace it with corrected text. |
-| `/replay list \| <iter> \| compare <a> <b> \| clear` · `/fork <iter>` | Time travel: snapshots, rewind in place, compare, clear, branch. |
+| `/replay list \| <step> \| compare <a> <b> \| clear` · `/fork <step>` | Time travel: saved steps, rewind in place, compare, clear, branch. A step is the id `/replay list` shows. |
 | `/steer <text>` · `/steer! <text>` · `/abort` (`/stop`) | Add to, interrupt or abandon the running task. |
 | `/long` · `/mission` · `/unrestricted` | The next task's budget: Long, Long (mission is the same), or Unrestricted. `/long off` returns to Standard. `/yolo` is the approval bypass for its own hour. The YOLO half of `/long yolo` and `/unrestricted` lasts the task's active time, and the reply says how long. |
 | `/plan` | Plan mode: inspect and propose, execute on approval. |
-| `/hitl approve \| deny \| approve_task` | Answer a pending approval from the chat. |
+| `/hitl approve <id> \| deny \| approve_task <id>` | Answer a pending approval from the chat. An approval must carry the id from the card's reply line; one without it is refused. |
 | `/model` (`/models`) | Show and switch the model (a picker on Telegram). |
 | `/status` | Each chat app's connection, the queue, messages in progress. |
 | `/memory` · `/memory off \| on` | Facts held and whether this chat is remembered; keep it out of memory, or let it back in. |
@@ -799,7 +823,7 @@ same commands as Telegram's "/" menu.
 | `/research` · `/swarm` · `/ide` · `/kb` · `/documents` · `/skill` | Research, swarm dispatch, workspace, Knowledge Library, documents, Agent Skills. |
 
 Slack's client runs `/`-commands itself, so on Slack approvals are answered
-with `hitl approve` or `hitl deny`, without the `/`. See
+with `hitl approve <id>` (the line the card shows) or `hitl deny`, without the `/`. See
 [Gateways & Platforms](gateways-and-platforms).
 
 ---
@@ -810,7 +834,8 @@ with `hitl approve` or `hitl deny`, without the `/`. See
 |---|---|
 | `0` | Success. |
 | `1` | General failure / server unreachable (swarm & gateway commands print `Server not running. Start with: kazma serve` and exit `1` when the WebUI server is not running — start it first with `kazma serve`). |
-| `2` | Argument/usage error (Click, `kazma hub` subtree only). |
+| `2` | Argument/usage error. In some commands also: nothing was done, because something was refused (`kazma setup`: a value, or no administrator terminal) or because you answered no (`kazma uninstall`, `kazma report`, `kazma import`). A no to `kazma setup` exits `1`. |
+| `3` | `kazma setup install`: Windows must restart first. `kazma update` on a git install: your local changes conflict and are kept in the stash. |
 
 > Swarm and gateway commands are REST clients: they exit non-zero whenever the WebUI server is not running. Always start the server (`kazma serve`) before invoking them.
 
@@ -818,11 +843,4 @@ with `hitl approve` or `hitl deny`, without the `/`. See
 
 ## Documentation Audit Notes
 
-- **`--help` text prints "Kazma CLI v0.2.0"** (`main.py:75`) while `pyproject.toml` is `0.3.0`. Known drift.
-- **`kazma hub` is the only Click subtree.** All other commands are hand-rolled argv parsing — flag ordering and `--help` behavior may be less uniform than a pure-Click CLI.
-- **`/undo` and `/edit` are stubs** (`slash_commands.py:257, 267`) — present in the menu but explicitly "not yet implemented."
-
-`kazma acquisition status [--job ID] [--json] [--language en|ar]` reads cached
-local evidence. `kazma acquisition credits` explicitly refreshes Firecrawl
-account credits through the permitted remote route, then displays cached status.
-Settings and TUI expose the same explicit action. Unsupported charges remain unknown.
+- **`kazma hub` is the only Click subtree.** The others parse their arguments by hand or with `argparse` — flag ordering and `--help` behavior may be less uniform than a pure-Click CLI.

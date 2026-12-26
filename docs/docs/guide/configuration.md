@@ -2,17 +2,17 @@
 id: configuration
 title: Configuration
 sidebar_label: Configuration
-description: Kazma Configuration — code-audited reference (unified docs, v0.9+)
+description: Kazma Configuration, the reference for settings, keys and environment variables
 ---
 > This page is published at [kazma.ai/docs/configuration/](https://kazma.ai/docs/configuration/) ([Arabic](https://kazma.ai/ar/docs/configuration/)).
 
-> **The exhaustive reference.** Every key in `kazma.yaml`, every environment variable, the ConfigStore override model, the provider/model registry, and the security config files — all traceable to source.
+> **The settings reference.** The keys of `kazma.yaml` and the settings store, the most used environment variables (all of them: [Environment variables](../reference/environment-variables)), the ConfigStore override model, the provider/model registry, and the security config files.
 
 ---
 
 ## 1. Configuration sources & precedence
 
-Kazma resolves configuration from three layers. For the generic `ConfigStore.get(key)`, the order is:
+Kazma resolves configuration from the layers in the table below. For the generic `ConfigStore.get(key)`, the order is:
 
 ```mermaid
 flowchart LR
@@ -31,26 +31,26 @@ flowchart LR
 
 ### Override precedence (detailed) {#override-precedence}
 
-- `ConfigStore.get(key)` (`config_store.py:471-516`): checks the in-process `_cache` first (with a `_MISSING` sentinel for known-absent keys), then an exact DB row, then a DB **child-key re-merge** via `_collect_prefixed` (rows whose key starts with `key.` are de-dotted into a nested dict), then a YAML dotted-key lookup.
-- `ConfigStore.set(key, value)` writes one row and **clears the cache** for that key (`config_store.py:518-536`).
-- `ConfigStore.batch_set(items)` is the **atomic** multi-key write — single `BEGIN`/`COMMIT`, rollback on any failure (`config_store.py:538-568`). Always prefer it for multi-key updates.
-- `ConfigStore.transaction()` is a `@contextmanager` yielding the raw connection for caller-driven multi-op transactions (`config_store.py:572`).
+- `ConfigStore.get(key)` (`config_store.py`): checks the in-process `_cache` first (with a `_MISSING` sentinel for known-absent keys), then an exact DB row, then a DB **child-key re-merge** via `_collect_prefixed` (rows whose key starts with `key.` are de-dotted into a nested dict), then a YAML dotted-key lookup.
+- `ConfigStore.set(key, value)` writes one row and **clears the cache** for that key.
+- `ConfigStore.batch_set(items)` is the **atomic** multi-key write — single `BEGIN`/`COMMIT`, rollback on any failure. Always prefer it for multi-key updates.
+- `ConfigStore.transaction()` is a `@contextmanager` yielding the raw SQLite connection for caller-driven multi-op transactions. It raises when the settings are in PostgreSQL; use `batch_set` there.
 - `reconcile_from_yaml()` seeds missing DB keys from shipped YAML merged with `kazma.local.yaml`, using the same precedence as fallback reads. Local provider/model choices remain stored when startup aligns the active workspace. A local-only file can seed settings even without shipped YAML. Existing saved settings continue to win; later YAML edits do not replace them.
 - Declared one-time migrations in `config_defaults.RETIRED_DEFAULTS` update pre-existing copies of retired shipped defaults before new keys are seeded. They use the shipped baseline, not local overrides. A fresh local choice that equals an old default is preserved. Retirement is deferred when no valid shipped mapping is available.
-- `export_yaml()` / `import_yaml()` round-trip every DB row merged into YAML; `kazma migrate` carries settings this way (`config_store.py:632, 650`). The Settings page's backup is a different file, below.
-- `reset_all()` deletes all DB rows → reverts to YAML defaults (`config_store.py:732`). No page offers it: it would also delete keys and sign-in.
+- `export_yaml()` / `import_yaml()` round-trip every DB row merged into YAML; `kazma migrate` carries settings this way. The Settings page's backup is a different file, below.
+- `reset_all()` deletes all DB rows → reverts to YAML defaults. No page offers it: it would also delete keys and sign-in.
 
-> **Singleton rule:** Always use `get_config_store()`, never construct `ConfigStore()` directly for shared settings. If SQLite or PostgreSQL initialization fails, production boot stops; no writable memory fallback is used. See [Settings durability and outage recovery](#settings-durability-and-outage-recovery).
+> **Singleton rule:** Always use `get_config_store()`, never construct `ConfigStore()` directly for shared settings. If SQLite or PostgreSQL initialization fails, Kazma does not start normally, and no writable memory fallback is used. See [Settings durability and outage recovery](#settings-durability-and-outage-recovery).
 
 ### Backing up and restoring settings {#settings-backup}
 
-**Settings → System → Download settings backup** saves a YAML file named with today's date; **Settings → Import/Export → Export** gives the same file as YAML or JSON. It holds:
+**Settings → System → Download settings backup** saves a YAML file named with today's date; **Settings → Import/Export → Export Configuration** gives the same file as YAML or JSON. It holds:
 
 - every setting this install stores, one line each (`agent.language: ar`), not kazma.yaml's defaults, so a restore never pins an old default;
 - keys only by name, as references to this install's vault (`vault://cfg:providers.list.deepseek.api_key`), never the keys themselves. A key kept in plain text (no vault) and a password inside a URL are written as `****`;
 - nothing of Kazma's own state (approval grants, a chat's long-task record, boot stamps) and no credential (the sign-in secret, the password, signed-in browsers, who may use the install).
 
-**Restore settings backup…** (and **Import/Export → Import**, which can restore chosen sections) first shows what will change, and writes only after you confirm:
+**Restore settings backup…** (and **Import/Export → Import Configuration**, which can restore chosen sections) first shows what will change, and writes only after you confirm:
 
 | What the backup holds | What a restore does |
 |---|---|
@@ -102,16 +102,18 @@ settings key, written with the session sweep), never in the session itself.
 
 ## 2. `kazma.yaml` — complete reference
 
-The full default file (`kazma.yaml`) with every key, type, and default, section by section.
+The keys of the default file (`kazma.yaml`) with type and default, section by section. A few small ones are only in the file itself.
 
 ### `agent`
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `agent.name` | string | `kazma` | Bot display name. |
-| `agent.version` | string | `0.2.0` | **Note:** diverges from `pyproject.toml` (`0.3.0`). Not auto-synced. |
-| `agent.language` | string | `ar` | UI/agent language. `ar` → RTL + Arabic; `en` → English. |
-| `agent.rtl` | bool | `true` | Master RTL switch. |
+| `agent.version` | string | the release's version | The same as in `pyproject.toml`. `kazma --help` prints the installed version. |
+| `agent.language` | string | `en` | UI/agent language. `ar` → RTL + Arabic; `en` → English. |
+| `agent.rtl` | bool | `false` | Does not turn the pages: their direction follows the language (`ar` is right to left). |
+| `agent.task_runtime.enabled` | bool | `true` | The task runtime: task plan, step budgets, plan card. `false` gives plain turns. |
+| `agent.hooks.enabled` / `.pre_tool` / `.post_tool` | bool / list / list | `true` / `[]` / `[]` | Your own commands, run on this machine before and after a tool call. One before the call can deny it or rewrite its arguments; none can approve it. `KAZMA_TOOL_HOOKS=0` switches them off. |
 
 #### `agent.topic_drift` — embedding topic-shift detection
 
@@ -137,11 +139,11 @@ Configurable via Settings UI (**Settings → Agent → Non-Stop & Self-Healing**
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `agent.nonstop.enabled` | bool | `false` | Master switch for non-stop execution & watchdog. |
-| `agent.nonstop.watchdog.stall_threshold_seconds` | int | `60` | Watchdog stall detection threshold in seconds. |
-| `agent.nonstop.tool_timeout_seconds` | int | `120` | Per-tool execution timeout (`asyncio.wait_for`). |
+| `agent.nonstop.watchdog.stall_threshold_seconds` | float | `180.0` | Watchdog stall detection threshold in seconds. |
+| `agent.tool_timeout_seconds` (not under `nonstop`) | float | `120` | Per-tool execution timeout. Unset, `KAZMA_TOOL_TIMEOUT_SECONDS` is used. `0` or less switches it off. Some long tools get at least their own, longer time. |
 | `agent.nonstop.healing.max_recovery_attempts` | int | `3` | Max recovery & resume attempts before escalating. |
-| `agent.nonstop.healing.backoff_base_seconds` | float | `2.0` | Exponential backoff base for watchdog recovery. |
-| `agent.nonstop.healing.backoff_max_seconds` | float | `30.0` | Max backoff wait between recovery attempts. |
+| `agent.nonstop.healing.backoff_base_seconds` | float | `5.0` | Exponential backoff base for watchdog recovery. |
+| `agent.nonstop.healing.backoff_max_seconds` | float | `300.0` | Max backoff wait between recovery attempts. |
 | `agent.nonstop.failover.enabled` | bool | `false` | Enable model failover chain on primary LLM failure. |
 | `agent.nonstop.failover.chain` | list/str | `[]` | Ordered list or comma-separated string of failover model IDs. |
 | `agent.nonstop.failover.cooldown_seconds` | int | `300` | Cooldown period in seconds before retrying a failed model in chain. |
@@ -157,7 +159,7 @@ Configurable via Settings UI (**Settings → Agent → Non-Stop & Self-Healing**
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `llm.base_url` | string | `https://api.openai.com/v1` | OpenAI-compatible endpoint. `/v1` is auto-appended if missing (except Ollama :11434 and LiteLLM :4000). |
+| `llm.base_url` | string | `https://api.openai.com/v1` | OpenAI-compatible endpoint. `/v1` is auto-appended if the address has no version of its own (except Ollama :11434 and LiteLLM :4000). |
 | `llm.api_key` | string | `''` | Leave empty to load from env (`OPENAI_API_KEY` → `KAZMA_API_KEY` → `"not-needed"` for local). |
 | `llm.model` | string | `gpt-6.1-terra` | Model id of the `custom` profile: an install set up by environment variables alone. An install that already stored one keeps it. |
 | `llm.max_tokens` | int | `4096` | Completion token cap. |
@@ -175,11 +177,10 @@ Configurable via Settings UI (**Settings → Agent → Non-Stop & Self-Healing**
 | `mcp.servers` | list | see below | MCP server definitions. |
 | `mcp.servers[].name` | string | — | Server identifier. |
 | `mcp.servers[].transport` | string | `stdio` | `stdio`, `sse`, or `streamable_http` (alias `http`). SSE and streamable_http support an `auth` field (bearer/custom header); streamable_http also tracks `Mcp-Session-Id` for resumable sessions (MCP 2025-03-26 spec). |
-| `mcp.servers[].trust` | string | `trusted` | **Plain config string — not consumed by any trust-tier code.** |
+| `mcp.servers[].trust` | string | `approval_required` | `trusted` lets the server's tools run without the MCP gate's own approval card, except tools named like credentials. A chat still asks for every MCP tool not named in `KAZMA_MCP_SAFE_ALLOWLIST`. Under `KAZMA_PRODUCTION=1`, `trusted` counts only with `KAZMA_MCP_TRUSTED_IN_PROD=1`. |
 | `mcp.servers[].command` | list | — | argv for stdio spawn. |
-| `mcp.ide_server.enabled` | bool | `true` | Enable the in-process IDE/file MCP server. |
-| `mcp.ide_server.root` | string | `.` | Workspace root. |
-| `mcp.ide_server.max_file_size` | int | `1048576` | 1 MB file size cap. |
+
+The IDE server is a separate program, `python -m kazma_gateway.mcp_server`. It takes `--root` (default `.`) and `--max-file-size` (default `1048576` bytes), and `KAZMA_MCP_IDE_ENABLED=false` makes it refuse tool calls. Nothing reads `mcp.ide_server.*` keys.
 
 Shipped default server:
 
@@ -191,10 +192,6 @@ mcp:
       workspace_bound: true
       trust: approval_required
       command: [npx, -y, '@modelcontextprotocol/server-filesystem@2026.8.31', '${KAZMA_ACTIVE_WORKSPACE}']
-  ide_server:
-    enabled: true
-    root: .
-    max_file_size: 1048576
 ```
 
 ### `system_prompt`
@@ -207,7 +204,7 @@ Multi-line string. The default is Arabic-aware: "You are Kazma (كاظمه), an 
 |---|---|---|---|
 | `storage.engine` | string | `sqlite` | Checkpointer engine. |
 | `storage.path` | string | `kazma-data/checkpoints.db` | LangGraph checkpointer DB. |
-| `storage.vector_dim` | int | `1024` | Declared vector dimension (informational — should match `memory.embedding.dim`; default BGE-M3 is **1024**). |
+| `storage.vector_dim` | int | `384` | Informational: no store uses it. The dimension that counts is `memory.embedding.dim` (**1024** for the default BGE-M3). |
 
 ### `memory`
 
@@ -217,21 +214,21 @@ Multi-line string. The default is Arabic-aware: "You are Kazma (كاظمه), an 
 | `memory.per_turn_retrieval` | bool | `true` | Inject top-k memories on every user turn. |
 | `memory.auto_store` | bool | `true` | Heuristic durable / turn writes after each reply. |
 | `memory.auto_store_mode` | str | `both` | `durable` \| `turns` \| `both`. |
-| `memory.max_context_tokens` | int | `1000000` | The context window: compaction fires at 80 %, the history trim at 95 %. Which window applies, first match wins: `models.context_window.<model>` (one model's own window), Settings → Agent → Context Window (`context.max_context_tokens`), this key, then 1,000,000; the window chosen is capped at the model's own when it is known (Settings → Providers & Connectors → Models → Model details: `models.details`, yours, or the provider's model list; providers stage 3). `agent.trim.token_budget` (settings store) sets the trim budget instead (kept between 4,000 and 95 % of the window). A chat that still outgrows it keeps your earlier requests and Kazma's plain replies, newest first (up to 16, each cut to 1,500 characters), so the conversation's thread survives the trim. |
+| `memory.max_context_tokens` | int | `1000000` | The context window: compaction fires at 80 %, the history trim at 95 %. Which window applies, first match wins: `models.context_window.<model>` (one model's own window), Settings → Agent → Context Window (`context.max_context_tokens`), this key, then 1,000,000; the last three are capped at the model's own window when it is known, the model's own entry is taken as you set it (Settings → Providers & Connectors → Models → Model details: `models.details`, yours, or the provider's model list; providers stage 3). `agent.trim.token_budget` (settings store) sets the trim budget instead (kept between 4,000 and 95 % of the window). A chat that still outgrows it keeps your earlier requests and Kazma's plain replies, newest first (up to 16, each cut to 1,500 characters), so the conversation's thread survives the trim. |
 | `memory.retrieval_top_k` | int | `5` | Top-K for per-turn RAG and compaction. |
 | `memory.provenance` | bool | `true` | Tag memories with source metadata. |
 | `memory.consolidation.enabled` | bool | `true` | Post-turn librarian (facts + graph triples). |
 | `memory.consolidation.use_llm` | bool | `true` | LLM extract; heuristic fallback if fail/off. |
 | `memory.consolidation.every_n_turns` | int | `1` | Run the model pass every N turns. If `memory.v2.extraction_every_n_turns` also limits calls, the turn must satisfy both intervals. |
-| `memory.consolidation.skip_llm_in_demo` | bool | `true` | No LLM under `KAZMA_DEMO_MODE`. |
-| `memory.embedding.provider` | str | `local` | `local` or remote OpenAI-compatible embed API. |
+| `memory.consolidation.skip_llm_in_demo` | bool | `true` | No effect. Under `KAZMA_DEMO_MODE` memory never uses the model, whatever this says. |
+| `memory.embedding.provider` | str | `local` | `local`, or `openai-compatible` for a remote embed API (`openai`, `nim`, `remote` and `voyage` are accepted too). |
 | `memory.embedding.model` | str | `BAAI/bge-m3` | Embedding model id (multilingual, 1024-dim). |
 | `memory.embedding.revision` | str | unset | Hugging Face revision of the local model named beside it in `kazma.yaml`; it never reaches a model chosen in Settings or by `KAZMA_EMBED_MODEL`. Unset, the two models Kazma ships (`BAAI/bge-m3`, and the Light profile's `ibm-granite/granite-embedding-97m-multilingual-r2`) load at Kazma's pinned commits and any other model follows its main branch. |
 | `memory.embedding.dim` | int | `1024` | Must match the embedder. |
-| `memory.embedding.base_url` | str | unset | `/embeddings` endpoint for remote providers. |
+| `memory.embedding.base_url` | str | `https://integrate.api.nvidia.com/v1` | `/embeddings` endpoint, used only by a remote provider. Set your own before you switch the provider: the text of your memories is sent there. |
 | `memory.embedding.api_key_env` | str | `KAZMA_EMBED_API_KEY` | Env var holding the remote API key. |
 
-The embedder is also configurable from the Web UI: **Settings → Embedder**
+The embedder is also configurable from the Web UI: **Settings → Memory**
 (save there takes effect after a server restart, and includes a one-click
 background "Rebuild embeddings" action + the vector-space composition of
 your memory DB). The ConfigStore override (`embedding.*`) takes precedence
@@ -266,7 +263,7 @@ that asks nothing keeps Standard).
 | `gateway.rate_limits.slack` | int | `30` | The same for Slack. Shipped as `1` until 2026-10-01, which allowed one Slack message a minute; an install still holding `1` moves to `30` at its next start. |
 | `gateway.suggestions.enabled` | bool | `true` | Telegram, Discord and Slack: after a turn in which the agent used no tool, up to two "💡" hints when your message looks like a job for a tool (a link to read, something to search). `false` sends none. Read at startup. |
 | `voice.enabled` | bool | `false` | Voice (STT inbound + TTS outbound) across **all platforms** (Telegram, Discord, Slack) + Web. Also settable at runtime via Settings → Voice. |
-| `voice.stt_provider` | string | `openai` | Speech-to-text **name**: `openai`, `groq`, `cohere`, `nvidia`, or `faster-whisper`. API keys come from Settings → Providers, not this block. Whisper is not a chat model. |
+| `voice.stt_provider` | string | `openai` | Speech-to-text **name**: `openai`, `groq`, `cohere`, `nvidia`, or `faster-whisper`. API keys come from Settings → Providers & Connectors, not this block. Whisper is not a chat model. |
 | `voice.stt_language` | string | `auto` | STT language (`auto`, `ar`, `en`, …). Settings uses the same `form-select` as the other Voice fields. |
 | `voice.stt_model` | string | `default` | Transcription model id for the chosen STT provider (`default`: OpenAI's `gpt-transcribe`). |
 | `voice.tts_provider` | string | `edgetts` | Text-to-speech provider: `edgetts` (free, default), `openai`, `nvidia`, `kokoro` (local), `coqui` (local). |
@@ -282,27 +279,21 @@ Voice is one setting, `voice.*`, the one Settings → Voice writes and every sur
 | `safety.hitl.approval_timeout_seconds` | int | `300` | How long an approval card waits for an answer. The tool is then not run, and the model and the chat are told the approval expired. Also the swarm bus's request deadline. |
 | `safety.hitl.auto_deny_on_timeout` | bool | `true` | Auto-reject paused tasks on timeout. |
 
-Default `require_approval_for`:
+The shipped `require_approval_for` names 65 tools. Two of them, the rest is in `kazma.yaml`:
 
 ```yaml
 safety:
   hitl:
     enabled: true
     require_approval_for:
-      - file_write
-      - file_delete
+      - browser_click
+      # ... file, git, GitHub, email, X, vault, memory and install tools
       - shell_exec
-      - code_exec
-      - python_exec
-      - spawn_agent
-      - spawn_agents
-      - schedule_task
-      - cancel_scheduled
     approval_timeout_seconds: 300
     auto_deny_on_timeout: true
 ```
 
-> The **swarm bus** uses `_EXTENDED_DANGER`, a copy of the canonical list (`CANONICAL_DANGER_TOOLS`) with the same contents, not a broader one. The canonical list is always added to the list above (unless `KAZMA_HITL_CANONICAL_FLOOR=0`), so this file cannot narrow it. The **MCP** path classifies dynamically by name pattern. See [Security & Safety → danger-tool lists](security-and-safety#danger-tool-lists-three-of-them).
+> The **swarm bus** uses `_EXTENDED_DANGER`, a copy of the canonical list (`CANONICAL_DANGER_TOOLS`) with the same contents, not a broader one. The canonical list is always added to the list above (unless `KAZMA_HITL_CANONICAL_FLOOR=0`), so this file cannot narrow it. An **MCP** tool asks unless its name is in `KAZMA_MCP_SAFE_ALLOWLIST` (`mcp.servers[].trust` above says what a trusted server skips). See [Security & Safety → danger-tool lists](security-and-safety#danger-tool-lists-three-of-them).
 
 ### `notifications.lifecycle`
 
@@ -326,7 +317,7 @@ notifications:
     restart_window_seconds: 60
 ```
 
-Notifications route through the SwarmMessageBus (no parallel path). Set `connectors.<platform>.swarm_chat_id` to the chat ID where messages should land. Without it, the bus is `NullBusAdapter` and messages are dropped silently.
+They go to the alert routes below (`notifications.ops`). Kazma's own bots send to the chat in `connectors.telegram.swarm_chat_id`, `connectors.discord.swarm_channel_id` or `connectors.slack.swarm_channel_id`. With no destination set for any route, nothing is delivered, and only the log says so.
 
 ### `notifications.ops` — where Kazma's alerts go {#notifications-ops}
 
@@ -342,14 +333,14 @@ Problems and recoveries, the daily digest, the weekly report and the server stat
 | `notifications.ops.notices_to_chats` | bool | `true` | `false` keeps information and success notices off the chat apps: they reach the bell and the daily digest only. |
 | `guard.telegram.chat_id` | string | — | The chat the guard pages when Kazma itself is down, when Kazma's chat bot sends the alerts. |
 
-With a separate alerts bot, the Telegram route goes to its chat and Kazma's chat bot no longer sends it; the group route sends to the alerts group with it; and the guard pages with it, to its chat. It can be Kazma Watch's bot, so every alert arrives in one chat. Send the bot `/start` from your own account first, or add it to the group. Saving asks Telegram whether the token is a bot and whether it can see the chat: a token Telegram does not know is refused and nothing is saved; a chat the bot cannot see yet is saved, and the page says what to do. If the alerts bot refuses a message (a revoked token, say), Kazma's chat bot sends it instead, and **Send a test alert** says so. The guard reads its settings again at a page ten minutes later, so a change of bot reaches it without a restart.
+With a separate alerts bot, the Telegram route goes to its chat and Kazma's chat bot no longer sends it; the group route sends to the alerts group with it; and the guard pages with it, to its chat. It can be Kazma Watch's bot, so every alert arrives in one chat. Send the bot `/start` from your own account first, or add it to the group. Saving asks Telegram whether the token is a bot and whether it can see the chat: a token Telegram does not know is refused and nothing is saved; a chat the bot cannot see yet is saved, and the page says what to do. If the alerts bot refuses a message (a revoked token, say), Kazma's chat bot sends it instead, and **Send a test alert** says so. The guard reads its settings again at a page when ten minutes have passed since the last time, so a change of bot reaches it without a restart.
 
 ### `ui`
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `ui.rtl` | bool | `true` | UI RTL. |
-| `ui.title` | string | `Kazma Dashboard` | Page title. |
+| `ui.rtl` | bool | `true` | No effect: nothing reads it. The direction follows the language. |
+| `ui.title` | string | `Kazma Dashboard` | No effect: nothing reads it. |
 
 There is no `ui.host` or `ui.port`: nothing read them, and they were removed (`kazma_core/config_defaults.py`, `RETIRED_DEFAULTS`). Kazma listens on `KAZMA_PORT` (default `9090`, changed with `kazma setup port N`) and binds `KAZMA_HOST` (default `127.0.0.1`); see [Environment variables](../reference/environment-variables).
 
@@ -358,7 +349,7 @@ There is no `ui.host` or `ui.port`: nothing read them, and they were removed (`k
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `logging.level` | string | `INFO` | Log level. |
-| `logging.format` | string | `json` | `json` or plain. |
+| `logging.format` | string | `json` | `json` or `text`, for the log file. |
 | `logging.langfuse.enabled` | `auto` / bool | `auto` | `auto` = Langfuse when public+secret keys exist. `false` / `KAZMA_LANGFUSE=0` = off. |
 | `logging.langfuse.public_key` | string | `''` | |
 | `logging.langfuse.secret_key` | string | `''` | |
@@ -368,8 +359,8 @@ There is no `ui.host` or `ui.port`: nothing read them, and they were removed (`k
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `time_travel.enabled` | bool | `true` | Enable `/replay`. |
-| `time_travel.max_snapshots` | int | `50` | Snapshot cap (per thread). ConfigStore override `time_travel.max_snapshots` (Settings → Embedder → Time travel) takes precedence over this value; effective resolution is store > yaml > default. Applies at server startup. |
-| `time_travel.retention_days` | int | `30` | Prune snapshots older than this many days (1–3650). ConfigStore override `time_travel.retention_days` (Settings → Embedder → Time travel) is read LIVE by the daily maintenance loop — no restart needed. |
+| `time_travel.max_snapshots` | int | `50` | Snapshot cap (per thread). ConfigStore override `time_travel.max_snapshots` (Settings → Memory → Time travel) takes precedence over this value; effective resolution is store > yaml > default. Applies at server startup. |
+| `time_travel.retention_days` | int | `30` | Prune snapshots older than this many days (1–3650). ConfigStore override `time_travel.retention_days` (Settings → Memory → Time travel) is read LIVE by the daily maintenance loop — no restart needed. |
 | `time_travel.auto_maintain` | bool | `true` | Enable the daily snapshot prune + VACUUM loop. ConfigStore override `time_travel.auto_maintain` is read live, same as `retention_days`. |
 | `time_travel.db_path` | string | `kazma-data/snapshots.db` | Snapshot DB. |
 
@@ -378,10 +369,9 @@ There is no `ui.host` or `ui.port`: nothing read them, and they were removed (`k
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `swarm.enabled` | bool | `true` | Master swarm switch. |
-| `swarm.group_chat_id` | int | `0` | Real value read from `SWARM_CHAT_ID` env. |
-| `swarm.default_pattern` | str | `dispatch` | Fallback pattern: `dispatch` \| `pipeline` \| `consult` \| `fan_out` \| `broadcast`. |
-| `swarm.auto_route` | bool | `true` | Enable semantic auto-routing (`UnifiedRouter`) for `workers=["auto"]`. |
-| `swarm.max_concurrent_tasks` | int | `10` (1–100) | Max concurrent swarm tasks. |
+| `swarm.group_chat_id` | int | `0` | `SWARM_CHAT_ID` in the environment wins over it. |
+| `swarm.default_pattern`, `swarm.auto_route` | str, bool | not in the file | No effect: nothing that runs the swarm reads them. |
+| `swarm.max_concurrent_tasks` | int | `10` (at least 1) | Max concurrent swarm tasks. `KAZMA_SWARM_MAX_ACTIVE` wins over it. |
 | `swarm.max_concurrent` | int | `5` | Fan-out / broadcast / consult worker concurrency. |
 | `swarm.orchestrator.name` | string | `Kazma Orchestrator` | Orchestrator display name. |
 | `swarm.orchestrator.profile` | string | `default` | Orchestrator profile id. |
@@ -407,10 +397,18 @@ What a fired job may do: [Scheduled reminders and tasks](native-skills#scheduled
 
 ### `pipelines`
 
-Two predefined pipelines (lists of stages, each with `worker`, `depends_on`, `system_prompt`):
+Two predefined pipelines (lists of stages, each with `name`, `role`, `worker_name`, `depends_on`, `system_prompt`):
 
 - **`standard`** — 4 stages: `researcher` (worker `core`) → `refiner` (worker `bridge`) → `builder` (worker `core`) → `validator` (worker `bridge`).
 - **`quick`** — 2 stages: `researcher` (worker `core`) → `builder` (worker `core`).
+
+### `backups`
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `backups.pg.enabled` | bool | `true` | Database dumps when Kazma runs on PostgreSQL. The newest 3 are kept; `backups.pg.retention` is not applied today. |
+| `backups.offsite.enabled` / `.keep` | bool / int | `true` / `7` | Copy backups off this machine, and how many copies are kept (`0` keeps all). The switch alone copies nothing: it also needs a provider from Settings → Backup or `backups.offsite.rclone_remote`. |
+| `backups.extra_paths` | string | `research` | Folders and files of the install folder to back up too, separated by commas. Your value replaces the default; `kazma.yaml` is always included. |
 
 ### `documents.*` — Document Intelligence (ConfigStore / Settings UI)
 
@@ -431,7 +429,8 @@ via `get_document_config()`: each operation takes one snapshot of the
 A saved value that cannot be read as its type is not replaced by a default:
 document operations answer 503 `document_policy_unavailable` until it is
 corrected, and a settings store that cannot be read refuses document work
-too. Nothing checks the value when it is saved through these routes.
+too. On saving, these routes check only `documents.ocr.engine` (`auto`, `neural`
+or `tesseract`, else a 400) and the worker profile, no other `documents.*` value.
 
 | Key prefix | Purpose |
 |---|---|
@@ -439,14 +438,14 @@ too. Nothing checks the value when it is saved through these routes.
 | `documents.storage_root` | Where documents, uploads in progress and worker scratch live (restart to change) |
 | `documents.intake.*` | Max bytes/files, remote fetch limits, `lease_seconds` (300: how long an upload may go without renewing its reservation before another process may take it over) |
 | `documents.limits.*` | Pages, cells, archive members, compression, pixels, … |
-| `documents.security.*` | Malware scan mode (`auto`) and fail-closed (off, but on by default under `KAZMA_PRODUCTION=1`), fence, encrypted/external-resource policy, `remote_parse` (third-party salvage, default off), `local_salvage` (Docling inside the worker, default on) |
+| `documents.security.*` | Malware scan mode (`auto`) and fail-closed (off, but on by default under `KAZMA_PRODUCTION=1`), `remote_parse` (third-party salvage, default off), `local_salvage` (Docling inside the worker, default on) |
 | `documents.render.embed_html_fonts` | Inline the pinned font in HTML exports (default on) |
-| `documents.ocr.*` | Enable, languages, DPI, confidence, concurrency, timeouts, output limit; `tables` (default on): ruled tables on scanned pages are read cell by cell, at most 600 cells and 120 s a page; a table not read within those bounds keeps the page's own reading |
+| `documents.ocr.*` | Enable, `engine`, languages, DPI, confidence, timeout, output limit; `tables` (default on): ruled tables on scanned pages are read cell by cell, at most 600 cells and 120 s a page; a table not read within those bounds keeps the page's own reading |
 | `documents.workers.*` | Timeout, memory, concurrency, lease, heartbeat, retries, result size |
 | `documents.indexing.*` | Chunk tokens, overlap, preserve tables/pages |
 | `documents.retention.*` / `documents.gc.*` | Retention windows + GC schedule / bounds |
 | `documents.capacity.*` | Queue caps, rate/byte windows, storage free floor, `max_concurrent_uploads` (4 uploads received at once per process) |
-| `documents.quotas.*` | Per-tenant byte / daily page quotas |
+| `documents.quotas.tenant_bytes` | Storage per tenant in bytes (10 GiB). There is no page quota |
 
 Seven keys are bound to stores and workers built at start and take effect after
 a restart: `documents.storage_root`, `documents.quotas.tenant_bytes`, and
@@ -501,50 +500,51 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 | `SLACK_BOT_TOKEN` | Slack bot token. | empty |
 | `SLACK_APP_TOKEN` | Slack app token (Socket Mode). | empty |
 | `OPENAI_API_KEY` | OpenAI key (also generic LLM fallback #2). | empty |
-| `DEEPSEEK_API_KEY` | **Declared in `.env.example` but not read by code** — set the key via the provider list instead. | empty |
-| `ANTHROPIC_API_KEY` | **Declared in `.env.example` but not read by code.** | empty |
+| `<PROVIDER>_API_KEY` | A provider's key when none is saved for it in Settings: `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `XAI_API_KEY` and so on. On a new install it also switches that provider on. | not listed |
 | `GOOGLE_CLOUD_PROJECT` | GCP project for Vertex AI (if ADC lacks a default). | commented out |
 | `SWARM_CHAT_ID` | Swarm group chat id (feeds `swarm.group_chat_id`). | empty |
-| `KAZMA_SECRET` | HITL shared secret; binds `serve` to `0.0.0.0`; hub write-auth; `kazma hub sign`. | commented out |
-| `KAZMA_VECTOR_PATH` | Vector memory dir. | `~/.kazma/vector_memory` |
-| `KAZMA_VECTOR_COLLECTION` | ChromaDB collection name. | `agent_memory` |
+| `KAZMA_SECRET` | The sign-in and API secret, approvals included. Kazma makes one when none is set: set your own before you let other machines reach Kazma (`KAZMA_HOST`). It does not change the address itself. Also signs Hub skills (`kazma hub sign`). | commented out |
+| `KAZMA_VECTOR_PATH` | Vector memory dir. | `vector_memory` in the data folder (`kazma-data`) |
+| `KAZMA_VECTOR_COLLECTION` | No effect: no code reads it. | commented out |
 | `KAZMA_VECTOR_MODEL` | Embedding model (legacy alias — prefer `KAZMA_EMBED_MODEL`). | `BAAI/bge-m3` |
 
-### 3.2 Read in code, not in `.env.example`
+### 3.2 More variables the code reads {#32-read-in-code-not-in-envexample}
 
 | Variable | Purpose | Location |
 |---|---|---|
-| `KAZMA_AUTH_DISABLED` | If `true`/`1`/`yes`, `get_kazma_secret()` returns `""` (auth disabled). | `config_store.py:52` |
-| `KAZMA_DISCLOSURE_KEY` | Disclosure HMAC key; auto-generated if unset. | `config_store.py:95` |
-| `KAZMA_API_KEY` | LLM key fallback #3. | `llm_provider.py:142` |
-| `KAZMA_MAX_COST` | Cost breaker ceiling (default `$0.50`). | `cost_breaker.py:42` |
-| `KAZMA_HARD_MAX_COST` | Hard max cost ceiling for immediate trip (default 3x soft max, `$15.0`). | `cost_breaker.py:46` |
-| `KAZMA_SILENCE_WINDOW` | Cost breaker silence window (default `300`s). | `cost_breaker.py:44` |
+| `KAZMA_AUTH_DISABLED` | Leave it unset. It is meant to switch sign-in off on one machine, but at a normal start Kazma makes a `KAZMA_SECRET` when none is set, that secret wins, and sign-in stays on. Kazma refuses to start with it when other machines can reach it (`KAZMA_HOST`, a declared proxy) or once a second person has an account. With `KAZMA_PRODUCTION=1` the API answers 503. | `security/boot_guard.py` |
+| `KAZMA_DISCLOSURE_KEY` | Disclosure HMAC key; auto-generated if unset. | `config_store.py` |
+| `KAZMA_API_KEY` | LLM key fallback #3. | `llm_provider.py` |
+| `KAZMA_MAX_COST` | Cost breaker ceiling in USD (default `$5.00`). It stops the agent only when you have also been silent for the silence window. `0` switches the whole breaker off, the hard ceiling too. | `cost_breaker.py` |
+| `KAZMA_HARD_MAX_COST` | Hard ceiling that stops the agent at once (default `$15.00`). It does not follow `KAZMA_MAX_COST`: lower it too if you lower that one. | `cost_breaker.py` |
+| `KAZMA_SILENCE_WINDOW` | Cost breaker silence window (default `900` s, 15 minutes). | `cost_breaker.py` |
 | `KAZMA_SEMANTIC_CACHE` | Retired 2026-09-30 (the semantic response cache was removed, audit AUD-001); setting it only logs a warning. | `kazma_ui/app.py` |
-| `KAZMA_FETCH_MAX_BYTES` | Streamed response byte limit for `read_url` (default `5242880` / 5 MB). | `tools/read_url.py` |
+| `KAZMA_FETCH_MAX_BYTES` | Streamed response byte limit for `read_url` (default `5000000` / 5 MB). | `tools/read_url.py` |
 | `KAZMA_CRAWL_RESPECT_ROBOTS` | Default `1`: enforce bounded KazmaBot checks for automated crawl/KB/research saves. Explicit `0` is visible; failed checks refuse crawling. Only `0`/`1` are valid. | `web_acquire/robots.py` |
 | `KAZMA_BROWSER_CGROUP_ROOT` | Linux only: absolute writable delegated cgroup v2 root; defaults to the service's current cgroup. Requires memory/pids/CPU/group-kill controls. Rendering refuses missing controls; host delegation is operator-managed. | `web_acquire/browser_cgroup.py` |
 | `KAZMA_OTLP_ENDPOINT` | OTLP HTTP JSON trace collector endpoint. | `swarm/tracing.py` |
-| `KAZMA_TOOL_TIMEOUT_SECONDS` | Per-tool execution timeout in seconds (default `120`). | `agent/graph_builder.py` |
-| `KAZMA_HUB_DB` | Hub SQLite registry path. | `hub/cli.py:109` |
-| `KAZMA_HUB_URL` | Hub API base (default `https://hub.kazma.ai`). | `hub/cli.py:115` |
+| `KAZMA_TOOL_TIMEOUT_SECONDS` | Per-tool execution timeout in seconds (default `120`), when `agent.tool_timeout_seconds` is not set. | `agent/graph_helpers.py` |
+| `KAZMA_HUB_DB` | Hub SQLite registry path. | `hub/cli.py` |
+| `KAZMA_HUB_URL` | Hub API base (default `https://hub.kazma.ai`). | `hub/cli.py` |
 | `KAZMA_PORT` | The server's port (default `9090`): `serve.py` (what the guard runs), `kazma serve` and `kazma gateway`. | `serve.py`, `kazma_cli/gateway.py` |
-| `HF_HUB_DISABLE_SYMLINKS_WARNING` / `HF_HUB_DISABLE_TELEMETRY` | Silence HuggingFace telemetry (set by CLI). | `main.py:9-10` |
+| `HF_HUB_DISABLE_SYMLINKS_WARNING` / `HF_HUB_DISABLE_TELEMETRY` | Silence HuggingFace telemetry (set by CLI). | `main.py` |
 
-> **No dedicated per-provider env vars** for DeepSeek/Anthropic/xAI/Groq/Gemini are read by `kazma_core`. Key those providers through the ConfigStore provider list or `kazma.yaml`.
+> A key saved in Settings wins over the provider's environment variable. The variable's name is the provider's name in capitals, with `_` for everything that is not a letter or a digit, then `_API_KEY`. Google also reads `GEMINI_API_KEY`.
 
 ---
 
 ## 4. API keys {#api-keys}
 
-`LLMProvider._resolve_api_key()` (`llm_provider.py:136-146`) resolves in this order:
+A provider chosen in Settings uses the key saved for it, then `<PROVIDER>_API_KEY`, then, if it signs in with a Bearer key, `KAZMA_API_KEY`. When none of them is set, the client for OpenAI-compatible providers (`LLMProvider._resolve_api_key()` in `llm_provider.py`) resolves in this order:
 
 1. `self.config.api_key` (from `LLMConfig`)
 2. `os.getenv("OPENAI_API_KEY")`
 3. `os.getenv("KAZMA_API_KEY")`
-4. `"not-needed"` (for local LM Studio/Ollama)
+4. `"not-needed"` (only for a local server, such as LM Studio or Ollama)
 
-Provider-specific **dummy keys** for local servers (`url_utils.py:138-172`):
+**Save a key in Settings for every provider you switch on.** A saved key always comes first.
+
+Provider-specific **dummy keys** for local servers (`get_dummy_api_key` in `url_utils.py`):
 
 | Server | Dummy key |
 |---|---|
@@ -553,15 +553,15 @@ Provider-specific **dummy keys** for local servers (`url_utils.py:138-172`):
 | LiteLLM proxy (:4000) | `sk-litellm-dummy-key` |
 | other localhost | `not-needed` |
 
-**Google Vertex AI** uses Application Default Credentials only — no API key. `GeminiProvider._resolve_api_key()` returns `"adc-placeholder"` and the real bearer token is fetched per-call via `google.auth.default()` + `credentials.refresh()` (`google_llm.py:232-252`). Project resolution: explicit `project_id=` > `GOOGLE_CLOUD_PROJECT` > `google.auth.default()` > ADC `quota_project_id` > gcloud `config_default`.
+**Google** signs in one of three ways: with an API key through AI Studio (saved in Settings, or `GEMINI_API_KEY` / `GOOGLE_API_KEY`), with Application Default Credentials through Vertex AI, or with an API key through the separate **Google Agent Platform (API key)** preset. With Application Default Credentials no key is needed: `GeminiProvider` (`google_llm.py`) fetches a bearer token for each call. Project resolution: explicit `project_id=` > `GOOGLE_CLOUD_PROJECT` > `CLOUDSDK_CORE_PROJECT` > `google.auth.default()` > ADC `quota_project_id` > gcloud `config_default`.
 
-Keys are stored per-provider in ConfigStore `providers.list` (each entry has `api_key`, `base_url`, `models`, …). Masked placeholders (`***`) are rejected on upsert unless a real key already exists (`model_registry.py:646-652`); keys are masked in all read-backs (`_mask_profile`).
+Keys are stored per-provider in ConfigStore `providers.list` (each entry has `api_key`, `base_url`, `models`, …). Masked placeholders (`***`) are rejected on upsert unless a real key already exists; keys are masked in all read-backs (`_mask_profile`).
 
 ---
 
 ## 5. The Model Registry
 
-`ModelRegistry` (`model_registry.py:81`) is a process-wide singleton (module global `_registry`, thread-safe via `threading.RLock()`). Backward-compat alias: `UnifiedModelRegistry` (line 950).
+`ModelRegistry` (`model_registry.py`) is a process-wide singleton (module global `_registry`, thread-safe via `threading.RLock()`). Backward-compat alias: `UnifiedModelRegistry`.
 
 ### 5.1 Lifecycle
 
@@ -597,20 +597,19 @@ From `kazma-core/kazma_core/providers.py`. Most presets speak the OpenAI Chat Co
 | `lm-studio` | LM Studio (Local) | `http://localhost:1234/v1` | *(none)* | no |
 | `custom` | Custom Endpoint | *(blank)* | `Bearer` | no |
 
-Hardcoded `GEMINI_MODELS`, for Application Default Credentials (Vertex AI has no static `/models` endpoint, and no region serves a 3.x model): `gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-2.5-flash-lite`. An AI Studio key lists its own models; until it has, `AI_STUDIO_MODELS`.
+Settings' Add dialog offers more presets, among them `vertex_key` (Google Agent Platform, API key), `zai`, `moonshot`, `cerebras` and `vllm`; `PROVIDER_PRESETS` in `providers.py` is the whole list. Hardcoded `GEMINI_MODELS`, for Application Default Credentials (Vertex AI has no static `/models` endpoint, and no region serves a 3.x model): `gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-2.5-flash-lite`. An AI Studio key lists its own models; until it has, `AI_STUDIO_MODELS`.
 
-> **Default-enabled provider:** Only `google` is `enabled=True` out of the box (`model_registry_store.py:117`). All others must be configured before use. `custom` is excluded from preset seeding.
+> **Default-enabled provider:** None. On a new install a provider starts switched on only when its key is in the environment, and `google` also when a Google Cloud project is found on the machine (`default_provider_entries` in `model_registry_store.py`). All others must be configured before use. `custom` is excluded from preset seeding.
 
 ### 5.3 Model discovery
 
-`discover_models(provider_name)` (`model_registry.py:427`) hits `\{base_url\}\{models_endpoint\}` (default `/models`), parses the OpenAI `\{"data":[\{"id":...\}]\}` shape, with an **SSRF guard** (`kazma_core.security.ssrf.validate_url`). Results cached in `_discovered_models`.
+`discover_models(provider_name)` (`model_registry.py`) hits `\{base_url\}\{models_endpoint\}` (default `/models`), parses the OpenAI `\{"data":[\{"id":...\}]\}` shape, with an **SSRF guard** (`kazma_core.security.ssrf.check_model_server_url`). Google, Azure and Bedrock have their own way. Results cached in `_discovered_models`.
 
 ### 5.4 ConfigStore keys (registry)
 
 | Key | Purpose |
 |---|---|
-| `providers.list` | Stored provider array. |
-| `providers.health.*` | Per-provider health. |
+| `providers.list` | Stored provider array, each provider's health included. |
 | `models.saved.*` | Saved model profiles. |
 | `models.defaults.*` | Per-task defaults (`chat`, `code`, `research`, `fast`, `vision`, `general`). **Wins over** keyword `ModelRouter.classify` (e.g. `"code"` in a prompt cannot override `models.defaults.code`). Env `KAZMA_MODEL` still wins. |
 | `llm.model`, `llm.base_url`, `llm.api_key` | Legacy fallbacks. |
@@ -628,20 +627,20 @@ The retry/backoff helpers read overrides from ConfigStore (`retry.py`):
 | `retry.min_wait` | `2` (s) | Min backoff. |
 | `retry.max_wait` | `10` (s) | Max backoff. |
 
-> Retries fire **only** on network/timeout exceptions (`ConnectionError`, `TimeoutError`, `asyncio.TimeoutError`, httpx `TimeoutException`/`ConnectError`/`RemoteProtocolError`). **4xx errors are never retried** (`retry.py:107-109`). There is no 429 backoff.
+> A model call is retried when the failure can pass: a network or timeout error, a 429, or a 5xx answer. Other 4xx errors are not retried. A 429 is retried up to 3 times by the provider's client itself, which waits as long as `Retry-After` says (1 to 60 s, 30 s without it) and longer each time; the keys above do not change that. A 429 that says the account has no credit left is not retried.
 
 ---
 
 ## 7. Security config files
 
-### 7.1 `kazma-permissions.yaml` — library only (not runtime-enforced)
+### 7.1 `kazma-permissions.yaml` — off until you configure it {#71-kazma-permissionsyaml--library-only-not-runtime-enforced}
 
-> **Status:** `PermissionManager` + this YAML describe an **enterprise division
-> RBAC design** that is **not enforced** on the live tool execute path. Runtime
-> authorization is HITL + shell allowlist + MCP classification + optional
-> platform RBAC (`KAZMA_MULTI_USER`). See `docs/audits/UNWIRED_INVENTORY.md`.
+> **Status:** the shipped file changes nothing by itself, but both parts below are enforced on the live tool path once you use them, on top of approvals (HITL), the shell allowlist, MCP classification and platform RBAC (`KAZMA_MULTI_USER`). The file is read once: restart Kazma after a change.
 
-Example shape (for future wiring / offline policy docs only):
+- **`users:`** is an allowlist for Kazma's own tools; it does not cover the tools of MCP servers. As soon as any user in it has an `allowed` or `denied` entry, or with `KAZMA_PERMISSIONS_ENFORCE=1`, Kazma runs only those of its tools that `users.default.allowed` names. Put `"*"` there to allow all but the `denied` ones. With only a `denied` list, every one of them is refused. Set `KAZMA_PERMISSIONS_ENFORCE=1` when you rely on this list: without it, a file that Kazma cannot read switches the list off.
+- **`divisions:`** limits MCP servers when `KAZMA_DIVISION` (or the setting `agent.division`) names a division: a server in its `denied_mcp_servers`, or missing from its `allowed_mcp_servers`, is blocked. An empty `allowed_mcp_servers` allows every server, and a division that is not in the file limits nothing.
+
+`cross_division_rules` is read by nothing. The shipped file:
 
 ```yaml
 divisions:
@@ -674,11 +673,11 @@ active provider is re-read live on every fetch — no restart needed.
 
 | Key | Default | Purpose |
 |-----|---------|---------|
-| `proxy.provider` | `none` | `none` (direct) \| `anyip` |
-| `proxy.host` | `portal.anyip.io` | Proxy endpoint host |
-| `proxy.port` | `1080` | Proxy endpoint port |
+| `proxy.provider` | `none` | `none` (direct) \| `anyip` \| `brightdata` \| `oxylabs` |
+| `proxy.host` | the provider's (`portal.anyip.io`) | Proxy endpoint host |
+| `proxy.port` | the provider's (`1080` for anyip) | Proxy endpoint port |
 | `proxy.username` | _(empty)_ | anyip username (e.g. `user_YOURID`) |
-| `proxy.password` | _(empty, vault) | anyip password |
+| `proxy.password` | _(empty, vault)_ | anyip password |
 | `proxy.network` | `mixed` | `residential` \| `mobile` \| `mixed` |
 | `proxy.country` | _(empty)_ | Optional ISO country code (e.g. `US`) |
 | `proxy.session_sticky` | `false` | `true` = same IP across requests (logins); `false` = rotate per request |
@@ -690,8 +689,11 @@ See [Web research → Bulletproof scraping](web-research#bulletproof-scraping-pr
 ## Settings durability and outage recovery {#settings-durability-and-outage-recovery}
 
 Settings must be stored in the configured SQLite or PostgreSQL database.
-If initialization fails, Kazma stops before workers or automation start;
-it does not substitute a writable memory store. The managed guard remains
+If initialization fails, no workers or automation start, and Kazma does not
+substitute a writable memory store. If the database is still away a minute into
+the start and Kazma has its local copy of the settings, it starts read-only:
+chat messages are kept and answered later, the web refuses every change
+(`KAZMA_READ_ONLY_START=0` switches this off). The managed guard remains
 responsible for restarting the server once storage is available.
 
 An operational settings-write failure returns HTTP 503 with
@@ -735,7 +737,4 @@ variables; these alert controls do not grant hosted-service permission.
 
 ## Documentation Audit Notes
 
-- **Version drift:** `pyproject.toml` is `0.3.0`; `kazma.yaml` `agent.version` is `0.2.0`; the CLI `--help` text prints `v0.2.0`. These are independent and unsynchronized — a known wart.
 - **Memory flags** are read via `kazma_core.memory.config` (ConfigStore ← yaml). See [Memory & RAG](memory-and-rag) and `docs/plans/MEMORY_REMAINING.md`.
-- **`.env.example` lists `DEEPSEEK_API_KEY` / `ANTHROPIC_API_KEY`** but no code reads them — flagged to prevent user confusion.
-- **`mcp.servers[].trust`** is a plain YAML string with no enforcing consumer — not a cryptographic trust tier.
