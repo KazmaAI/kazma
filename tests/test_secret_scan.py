@@ -5,57 +5,56 @@ install, none of them a credential. Its keyword patterns flagged any quoted
 string after ``token =`` (an environment variable's name, a settings key,
 the known-bad default ``serve.py`` keeps in order to refuse it) and missed
 a token written in a known format without a keyword. Every value here is
-generated, so no test file carries a credential-shaped literal.
+built, so no test file carries a credential-shaped literal, and it is the
+same on every run, so no value is one that the scan rightly ignores.
 """
 
 from __future__ import annotations
 
 import base64
 import re
-import secrets
 import string
 from pathlib import Path
 
 import pytest
-from kazma_core.security.secret_scan import find_credentials
+from kazma_core.security.secret_scan import _PLACEHOLDER_WORDS, find_credentials
 
 _ALNUM = string.ascii_letters + string.digits
 
 
-def _random(n: int, chars: str = _ALNUM) -> str:
-    """A random value that unmistakably looks random: *n* distinct characters.
+def _mixed(n: int, chars: str = _ALNUM) -> str:
+    """*n* distinct characters that look random and are the same on every run.
 
-    Drawn with repeats, a 12-character password sometimes fell below the
-    detector's entropy floor (3.0 bits a character) -- a value the detector
-    rightly ignores -- and the test failed at random (CI, 2026-10-02).
-    Distinct characters give the most entropy a value of that length can have.
+    Distinct characters give the most entropy a value of that length can have
+    (the scan's floor is 3.0 bits a character). 23 has no divisor in common
+    with 62 or 36, so the steps reach every character once.
     """
-    assert n <= len(chars)
-    rng = secrets.SystemRandom()
-    while True:
-        value = "".join(rng.sample(chars, n))
-        if any(c.isdigit() for c in value) and any(c.isalpha() for c in value):
-            return value
+    assert n <= len(chars) in (62, 36)
+    return "".join(chars[(5 + 23 * i) % len(chars)] for i in range(n))
+
+
+def _hex(n: int) -> str:
+    """*n* bytes in hex: digits and letters, a digit first."""
+    return ("9f4e2b7d1c6a8053" * 4)[:2 * n]
 
 
 def _kinds(text: str, *, bare: bool = False) -> list[str]:
     return [f.kind for f in find_credentials(text, bare_values=bare)]
 
 
-_BODY = base64.b64encode(secrets.token_bytes(120)).decode()
+_BODY = base64.b64encode(bytes(range(120))).decode()
 
 FOUND = {
-    "quoted api key": (lambda: f'api_key = "{_random(32)}"', False, "credential"),
-    "quoted password": (lambda: f'DB_PASSWORD = "{_random(12)}"', False, "password"),
-    "json key": (lambda: f'{{"client_secret": "{_random(40)}"}}', False, "credential"),
-    "yaml value": (lambda: f"  api_key: {_random(32)}", True, "credential"),
-    "env line": (lambda: f"export SLACK_TOKEN={_random(30)}", True, "credential"),
-    "uuid key": (lambda: f'api_key = "{secrets.token_hex(4)}-{secrets.token_hex(2)}-{secrets.token_hex(2)}-'
-                         f'{secrets.token_hex(2)}-{secrets.token_hex(6)}"', False, "credential"),
-    "hex secret": (lambda: f'secret = "{secrets.token_hex(16)}"', False, "credential"),
-    "url password": (lambda: f'url = "postgresql://kazma:{_random(18)}@db:5432/kazma"', False, "password in a URL"),
-    "github token in a url": (lambda: f"https://x-access-token:ghp_{_random(36)}@github.com/o/r", False, "GitHub token"),
-    "aws key id": (lambda: "AKIA" + _random(16, string.ascii_uppercase + string.digits), False, "AWS access key id"),
+    "quoted api key": (lambda: f'api_key = "{_mixed(32)}"', False, "credential"),
+    "quoted password": (lambda: f'DB_PASSWORD = "{_mixed(12)}"', False, "password"),
+    "json key": (lambda: f'{{"client_secret": "{_mixed(40)}"}}', False, "credential"),
+    "yaml value": (lambda: f"  api_key: {_mixed(32)}", True, "credential"),
+    "env line": (lambda: f"export SLACK_TOKEN={_mixed(30)}", True, "credential"),
+    "uuid key": (lambda: f'api_key = "{_hex(4)}-{_hex(2)}-{_hex(2)}-{_hex(2)}-{_hex(6)}"', False, "credential"),
+    "hex secret": (lambda: f'secret = "{_hex(16)}"', False, "credential"),
+    "url password": (lambda: f'url = "postgresql://kazma:{_mixed(18)}@db:5432/kazma"', False, "password in a URL"),
+    "github token in a url": (lambda: f"https://x-access-token:ghp_{_mixed(36)}@github.com/o/r", False, "GitHub token"),
+    "aws key id": (lambda: "AKIA" + _mixed(16, string.ascii_uppercase + string.digits), False, "AWS access key id"),
     "pem block": (lambda: "-----BEGIN RSA PRIVATE KEY-----\n" + _BODY[:64] + "\n" + _BODY[64:128], False, "private key"),
     "pem in one string": (lambda: 'KEY = "-----BEGIN PRIVATE KEY-----' + chr(92) + "n" + _BODY[:64] + '"',
                           False, "private key"),
@@ -95,7 +94,7 @@ def test_a_stand_in_is_not_a_credential(name: str) -> None:
 
 
 def test_findings_name_the_line_and_never_the_value() -> None:
-    key = _random(32)
+    key = _mixed(32)
     text = f"# config\nname = 'kazma'\napi_key = \"{key}\"\n"
     findings = find_credentials(text)
     assert [(f.line, f.kind) for f in findings] == [(3, "credential")]
@@ -117,7 +116,7 @@ def test_password_encryption_names_a_method_and_a_real_password_is_still_found()
         for line in source.splitlines()
         if "password_encryption" in line and "scram-sha-256" in line
     )
-    real = _random(16)
+    real = _mixed(16)
     text = "\n".join([
         method,
         "password_encryption = 'md5'",
@@ -152,8 +151,18 @@ def test_assignment_name_variants(bare):
     names.update(prefix + sep + "key" for prefix in ("api", "private", "access", "auth")
                  for sep in ("", "_", "-", "."))
     passwords = {"password", "passwd", "pwd"}
-    value = _random(32)
+    value = _mixed(32)
     for name in names | passwords | {"passw"}:
         text = f"{name}={value}" if bare else f'{name}="{value}"'
         expected = "password" if name in passwords else "credential"
         assert _kinds(text, bare=bare) == ([] if name == "passw" else [expected]), name
+
+
+def test_the_built_values_are_no_stand_ins() -> None:
+    """Each length and set of characters the cases use, without the scan's own answer."""
+    values = [_mixed(n) for n in (12, 16, 18, 30, 32, 36, 40)]
+    values += [_mixed(16, string.ascii_uppercase + string.digits), _hex(16)]
+    for value in values:
+        assert not any(word in value.lower() for word in _PLACEHOLDER_WORDS), value
+        assert any(c.isdigit() for c in value) and any(c.isalpha() for c in value), value
+        assert len(set(value)) >= min(len(value), 16), value
