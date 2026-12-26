@@ -1932,6 +1932,25 @@ def test_a_process_that_ends_itself_with_the_runners_code_is_not_the_runners(tmp
     assert (death["reason"], death["ended_by"], death["exit_code"]) == ("died", "itself", 124)
 
 
+def test_a_process_that_ended_before_the_first_poll_keeps_its_result(monkeypatch) -> None:
+    runner = _runner()
+
+    class Proc(_FakeProc):
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def communicate(self, timeout=None):
+            if self.returncode is None:
+                self.returncode = 1
+                raise subprocess.TimeoutExpired(["pytest"], timeout)
+            return "3 passed\n", "session failed"
+
+    monkeypatch.setattr(runner, "_start", lambda cmd, env: (Proc(), _FakeTree()))
+    assert runner.run_pytest(["x"], 5.0) == (1, "3 passed\nsession failed")
+
+
 @pytest.mark.parametrize(("code", "alive"), [(None, True), (3221225477, False)], ids=["still running", "ended by itself"])
 def test_the_runner_notes_whether_the_process_was_still_running_when_it_ended_it(monkeypatch, code, alive) -> None:
     """A crash whose child holds the output open runs out of time as well."""
@@ -1945,7 +1964,8 @@ def test_the_runner_notes_whether_the_process_was_still_running_when_it_ended_it
 
         def communicate(self, timeout=None):
             waits.append(timeout)
-            if len(waits) == 1:
+            if not killed:
+                assert timeout is not None
                 raise subprocess.TimeoutExpired(self.args, timeout)
             return "", ""
 
@@ -1956,6 +1976,8 @@ def test_the_runner_notes_whether_the_process_was_still_running_when_it_ended_it
     monkeypatch.setattr(runner, "_start", lambda cmd, env: (Proc(), Tree()))
     ended, _ = runner.run_pytest(["x"], 5.0)
     assert ended == 124 and isinstance(ended, runner.OutOfTime) and ended.alive is alive and killed
+    expected = [5.0, runner._DRAIN_S] if alive else [5.0, runner._LOOK_S, runner._DRAIN_S]
+    assert waits == expected
     r = _stand_in(runner, 0, _fake_files(1), done=[], running="tests/test_fake_00.py::test_x")
     r["results"].in_teardown, r["code"] = True, ended
     suite = runner.Suite(1, None, None)
