@@ -32,6 +32,7 @@
   var currentId = null;
   var pollTimer = null;
   var liveSource = null;
+  var liveSeq = 0;
   var liveSessionId = null;
   var liveVersionId = null;
   var liveUpdatedAt = 0;
@@ -55,7 +56,9 @@
   // A later visit can have new elements with the same IDs.
   var left = false;
   function $(id) { return left ? null : document.getElementById(id); }
-  function hasDetail() {
+  var detailSeq = 0;
+  function hasDetail(seq) {
+    if (seq !== detailSeq) return false;
     return $('research-list') && $('research-detail') && $('research-detail-title') &&
       $('research-detail-meta') && $('research-detail-output');
   }
@@ -220,7 +223,7 @@
       this.load();
       // Skip the poll while the tab is hidden (matches memory_console.js).
       pollTimer = setInterval(function() {
-        if (!document.hidden) window.KazmaResearch.load();
+        if (!document.hidden) page.load();
       }, 15000);
       _bindDelegatedEvents();
       _registerSoftNavTeardown();
@@ -237,6 +240,9 @@
 
     destroy: function () {
       left = true;
+      ++liveSeq;
+      ++detailSeq;
+      currentId = null;
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       closeLiveStream();
       if (_delegatedListeners) { _delegatedListeners.abort(); _delegatedListeners = null; }
@@ -244,6 +250,7 @@
     },
 
     switchTab: function (name) {
+      if (left) return;
       ['list', 'archived', 'compare', 'about'].forEach(function (t) {
         var p = $('panel-' + t);
         if (p) p.style.display = 'none';
@@ -262,7 +269,7 @@
         toast(i18n('research.ui.no_running_session', 'No running session'), 'info');
         return;
       }
-      var id = liveSessionId;
+      var id = liveSessionId, seq = liveSeq;
       fetch('/api/research/sessions/' + encodeURIComponent(id) + '/cancel', {
         method: 'POST',
         credentials: 'same-origin',
@@ -273,18 +280,27 @@
             toast(data.error, 'error');
             return;
           }
+          if (seq !== liveSeq) {
+            if (data.session) {
+              var status = data.session.status;
+              toast(status === 'cancelling' ? i18n('research.ui.cancelling') :
+                status === 'cancelled' ? i18n('research.cancelled') : stateLabel(status), 'info');
+            }
+            return;
+          }
           if (data.session) applyLiveSession(data.session);
           if (data.session && data.session.status === 'cancelling') {
             toast(i18n('research.ui.cancelling', 'Cancelling; waiting for cleanup…'), 'info');
           } else if (data.session && ['done', 'error', 'cancelled'].indexOf(data.session.status) !== -1) {
             closeLiveStream();
           }
-          window.KazmaResearch.load();
+          page.load();
         })
         .catch(function () { toast(i18n('research.ui.cancel_failed', 'Cancel failed'), 'error'); });
     },
 
     resumeSession: function (id) {
+      var seq = ++liveSeq;
       id = String(id || '').replace(/^session:/, '');
       fetch('/api/research/sessions/' + encodeURIComponent(id) + '/resume', {
         method: 'POST', credentials: 'same-origin',
@@ -293,16 +309,17 @@
           toast(data.error || i18n('research.ui.resume_failed'), 'error');
           return;
         }
-        if (left) return;
+        if (left || seq !== liveSeq) return;
         liveSessionId = data.session.id;
         showLivePanel();
         applyLiveSession(data.session);
         openLiveStream(liveSessionId);
-        window.KazmaResearch.load();
+        page.load();
       }).catch(function () { toast(i18n('research.ui.resume_failed'), 'error'); });
     },
 
     startDeep: function () {
+      if (left) return;
       var topicEl = $('research-topic');
       var topic = topicEl ? (topicEl.value || '').trim() : '';
       if (!topic) {
@@ -314,6 +331,7 @@
       var srcEl = $('research-max-sources');
       var depth = depthEl ? depthEl.value : 'deep';
       var maxSources = srcEl ? parseInt(srcEl.value, 10) || 8 : 8;
+      var seq = ++liveSeq;
       var btn = $('research-start-btn');
       var startLabel = (window.KAZMA_I18N && window.KAZMA_I18N.research_start_btn) || 'Start';
       if (btn) {
@@ -324,7 +342,7 @@
       showLivePanel({
         status: 'pending',
         stage: 'queued',
-        message: i18n('research_start_running'),
+        message: i18n('research.start_running'),
         sources: 0,
         log: [],
       });
@@ -340,31 +358,29 @@
       })
         .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, data: d }; }); })
         .then(function (res) {
-          var here = !left && btn === $('research-start-btn');
-          if (here && btn) {
+          if (btn && btn === $('research-start-btn')) {
             btn.disabled = false;
             btn.textContent = startLabel;
           }
           if (!res.ok || !res.data || res.data.error) {
             toast((res.data && res.data.error) || i18n('research.ui.could_not_start_research', 'Could not start research'), 'error');
-            if (here) hideLivePanel();
+            if (seq === liveSeq) hideLivePanel();
             return;
           }
-          if (!here) return;
+          toast(i18n('research.start_running'), 'info');
+          if (seq !== liveSeq) return;
           var sess = res.data.session || {};
           liveSessionId = sess.id;
           applyLiveSession(sess);
           openLiveStream(sess.id);
-          toast(i18n('research_start_running'), 'info');
         })
         .catch(function () {
-          var here = !left && btn === $('research-start-btn');
-          if (here && btn) {
+          if (btn && btn === $('research-start-btn')) {
             btn.disabled = false;
             btn.textContent = startLabel;
           }
           toast(i18n('research.ui.could_not_start_research', 'Could not start research'), 'error');
-          if (here) hideLivePanel();
+          if (seq === liveSeq) hideLivePanel();
         });
     },
 
@@ -382,7 +398,7 @@
         readResults(OLDER_URLS.research, 'sessions'),
         readResults(OLDER_URLS.search, 'sessions'),
       ]).then(function (triple) {
-        if (left || seq !== loadSeq) return;  // a newer refresh has been asked for
+        if (seq !== loadSeq) return;  // a newer refresh has been asked for
         listIncomplete = triple.some(function (p) { return p.error; });
         warning('research-load-error', listIncomplete, 'research.ui.results_unavailable');
         var data = triple[0] || {};
@@ -461,7 +477,6 @@
         readResults('/api/research/tasks?page=1&page_size=50&archived=true', 'tasks'),
         readResults(OLDER_URLS.archived, 'sessions'),
       ]).then(function (results) {
-        if (left) return;
         archivedIncomplete = results.some(function (p) { return p.error; });
         warning('research-archived-load-error', archivedIncomplete, 'research.ui.results_unavailable');
         var tasks = results[0].tasks || [];
@@ -470,7 +485,6 @@
         archivedTasks = tasks.concat(sessions);
         renderArchivedList(archivedTasks);
       }).catch(function () {
-        if (left) return;
         archivedIncomplete = true;
         warning('research-archived-load-error', true, 'research.ui.results_unavailable');
       });
@@ -491,7 +505,8 @@
     },
 
     viewAcquisitionJob: function (id) {
-      if (!hasDetail()) return;
+      var seq = ++detailSeq;
+      if (!hasDetail(seq)) return;
       currentId = null;
       if ($('research-detail-actions')) $('research-detail-actions').style.display = 'none';
       $('research-list').style.display = 'none';
@@ -503,7 +518,7 @@
       fetch('/api/research/acquisition?job_id=' + encodeURIComponent(id) + '&language=' + (window.KAZMA_LANG === 'ar' ? 'ar' : 'en'), { credentials: 'same-origin' })
         .then(function (r) { if (!r.ok) throw new Error('Unavailable'); return r.json(); })
         .then(function (data) {
-          if (output !== $('research-detail-output')) return;
+          if (!hasDetail(seq)) return;
           output.textContent = data.text || i18n('research.ui.status_unavailable');
           output.style.whiteSpace = 'pre-wrap';
           if (data.report_url && data.report_url.indexOf('/api/research/papers/file?path=') === 0) {
@@ -513,16 +528,24 @@
             output.appendChild(document.createElement('br')); output.appendChild(link);
           }
         })
-        .catch(function () { if (output === $('research-detail-output')) output.textContent = i18n('research.ui.status_unavailable'); });
+        .catch(function () { if (hasDetail(seq)) output.textContent = i18n('research.ui.status_unavailable'); });
       ['detail-archive-btn', 'detail-restore-btn', 'detail-delete-btn'].forEach(function (name) {
         var button = $(name); if (button) button.style.display = 'none';
       });
     },
 
     viewDetail: function (id) {
-      if (!hasDetail()) return;
-      currentId = id;
-      if ($('research-detail-actions')) $('research-detail-actions').style.display = 'flex';
+      var seq = ++detailSeq;
+      if (!hasDetail(seq)) return;
+      currentId = null;
+      $('research-detail-title').textContent = '';
+      $('research-detail-meta').textContent = '';
+      var actions = $('research-detail-actions');
+      if (actions) actions.style.display = 'none';
+      function showActions() {
+        currentId = id;
+        if (actions) actions.style.display = 'flex';
+      }
       $('research-detail-output').style.whiteSpace = '';
       $('research-detail-output').textContent = i18n('research.ui.loading', 'Loading…');
       $('research-list').style.display = 'none';
@@ -535,7 +558,7 @@
         fetch('/api/research/sessions/' + encodeURIComponent(sid), { credentials: 'same-origin' })
           .then(function (r) { return r.ok ? r.json() : null; })
           .then(function (data) {
-            if (!hasDetail()) return;
+            if (!hasDetail(seq)) return;
             if (!data || !data.session) {
               $('research-detail-output').textContent = i18n('research.ui.status_unavailable');
               toast(i18n('research.ui.session_not_found', 'Session not found'), 'error');
@@ -543,6 +566,7 @@
             }
             var s = data.session;
             $('research-detail-title').textContent = (s.topic || i18n('research.ui.deep_research', 'Deep research')).slice(0, 100);
+            showActions();
             var searchResults = (s.meta && s.meta.results != null) ? s.meta.results : null;
             $('research-detail-meta').innerHTML = sessionDepth(s) === 'chat'
               ? '<span>' + esc(i18n('research.ui.detail_web_search', 'Web search from chat')) + '</span>' +
@@ -562,7 +586,7 @@
               })
                 .then(function (r) { return r.ok ? r.text() : Promise.reject(); })
                 .then(function (md) {
-                  if (el !== $('research-detail-output')) return;
+                  if (!hasDetail(seq)) return;
                   if (window.KazmaStream && KazmaStream.markdown) {
                     el.innerHTML = KazmaStream.markdown(md);
                   } else {
@@ -571,7 +595,7 @@
                   if (window.KazmaBidi) KazmaBidi.apply(el, md);
                 })
                 .catch(function () {
-                  if (el !== $('research-detail-output')) return;
+                  if (!hasDetail(seq)) return;
                   if (window.KazmaStream && KazmaStream.markdown) {
                     el.innerHTML = KazmaStream.markdown(body);
                   } else {
@@ -595,19 +619,21 @@
             if (archBtn) archBtn.style.display = s.archived ? 'none' : '';
             if (restBtn) restBtn.style.display = s.archived ? '' : 'none';
             if (s.status === 'interrupted') {
+              ++liveSeq;
               liveSessionId = s.id;
               closeLiveStream();
               showLivePanel(s);
             }
             // Re-attach live stream if still running
             if (s.status === 'running' || s.status === 'pending' || s.status === 'cancelling') {
+              ++liveSeq;
               liveSessionId = s.id;
               showLivePanel(s);
               openLiveStream(s.id);
             }
           })
           .catch(function () {
-            if (!hasDetail()) return;
+            if (!hasDetail(seq)) return;
             $('research-detail-output').textContent = i18n('research.ui.status_unavailable');
             toast(i18n('research.ui.could_not_load_session', 'Could not load session'), 'error');
           });
@@ -625,6 +651,7 @@
           return;
         }
         $('research-detail-title').textContent = (paper.prompt || i18n('research.ui.paper', 'Paper')).slice(0, 100);
+        showActions();
         var final = paper.final || null;
         $('research-detail-meta').innerHTML = paperDetailMeta(paper);
         var el = $('research-detail-output');
@@ -636,7 +663,7 @@
         })
           .then(function (r) { return r.ok ? r.text() : Promise.reject(r.status); })
           .then(function (md) {
-            if (el !== $('research-detail-output')) return;
+            if (!hasDetail(seq)) return;
             if (window.KazmaStream && KazmaStream.markdown) {
               el.innerHTML = KazmaStream.markdown(md);
             } else {
@@ -649,7 +676,7 @@
             if (restBtn) restBtn.style.display = 'none';
           })
           .catch(function () {
-            if (el !== $('research-detail-output')) return;
+            if (!hasDetail(seq)) return;
             el.textContent = i18n('research.ui.could_not_load_report_file', 'Could not load report file.');
             toast(i18n('research.ui.could_not_load_paper', 'Could not load paper'), 'error');
           });
@@ -659,11 +686,12 @@
       fetch(researchDeleteUrl(id), { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (data) {
-          if (!hasDetail()) return;
+          if (!hasDetail(seq)) return;
           if (!data || data.error) { $('research-detail-output').textContent = i18n('research.ui.status_unavailable'); toast(i18n('research.ui.could_not_load', 'Could not load'), 'error'); return; }
           var t = data.task;
           $('research-detail').style.display = 'block';
           $('research-detail-title').textContent = (t.prompt || i18n('research.ui.research', 'Research')).slice(0, 80);
+          showActions();
           if (window.KazmaBidi) KazmaBidi.apply($('research-detail-title'), t.prompt || '');
           // Labels from the catalog; the worker names are data (escaped).
           $('research-detail-meta').innerHTML =
@@ -687,7 +715,7 @@
           var restBtn = $('detail-restore-btn');
           if (archBtn) archBtn.style.display = isArchived ? 'none' : '';
           if (restBtn) restBtn.style.display = isArchived ? '' : 'none';
-        }).catch(function () { if (hasDetail()) $('research-detail-output').textContent = i18n('research.ui.status_unavailable'); });
+        }).catch(function () { if (hasDetail(seq)) $('research-detail-output').textContent = i18n('research.ui.status_unavailable'); });
     },
 
     exportCurrent: function (fmt) {
@@ -744,17 +772,17 @@
     },
 
     backToList: function () {
+      ++detailSeq;
+      currentId = null;
       if (!$('research-detail') || !$('research-list')) return;
       $('research-detail').style.display = 'none';
       $('research-list').style.display = 'flex';
-      currentId = null;
     },
 
     delAndBack: async function () {
-      if (!$('research-detail-title')) return;
-      if (!currentId) return;
+      var id = currentId, seq = detailSeq;
+      if (!id || !hasDetail(seq)) return;
       if (!await confirmDelete($('research-detail-title').textContent)) return;
-      var id = currentId;
       fetch(researchDeleteUrl(id), {
         method: 'DELETE',
         credentials: 'same-origin',
@@ -763,8 +791,8 @@
         .then(function (data) {
           if (data.error) { toast(i18n('research.ui.delete_failed', 'Delete failed: ') + data.error, 'error'); return; }
           toast(i18n('research.ui.deleted', 'Deleted'), 'success');
-          if (currentId === id) window.KazmaResearch.backToList();
-          window.KazmaResearch.load();
+          if (seq === detailSeq) page.backToList();
+          page.load();
         })
         .catch(function () { toast(i18n('research.ui.delete_failed_2', 'Delete failed'), 'error'); });
     },
@@ -779,7 +807,7 @@
         .then(function (data) {
           if (data.error) { toast(i18n('research.ui.delete_failed', 'Delete failed: ') + data.error, 'error'); return; }
           toast(i18n('research.ui.deleted', 'Deleted'), 'success');
-          window.KazmaResearch.load();
+          page.load();
         })
         .catch(function () { toast(i18n('research.ui.delete_failed_2', 'Delete failed'), 'error'); });
     },
@@ -794,7 +822,7 @@
         .then(function (data) {
           if (data.error) { toast(i18n('research.ui.delete_failed', 'Delete failed: ') + data.error, 'error'); return; }
           toast(i18n('research.ui.deleted', 'Deleted'), 'success');
-          window.KazmaResearch.loadArchived();
+          page.loadArchived();
         })
         .catch(function () { toast(i18n('research.ui.delete_failed_2', 'Delete failed'), 'error'); });
     },
@@ -807,11 +835,11 @@
         .then(function (r) { return r.json(); })
         .then(function (data) {
           if (data.error) { toast(i18n('research.ui.archive_failed', 'Archive failed: ') + data.error, 'error'); return; }
-          toast(i18n('research_archived_msg'), 'success');
-          window.KazmaResearch.load();
+          toast(i18n('research.archived_msg'), 'success');
+          page.load();
           // If the archived panel is visible, refresh it too.
           if ($('panel-archived') && $('panel-archived').style.display !== 'none') {
-            window.KazmaResearch.loadArchived();
+            page.loadArchived();
           }
         })
         .catch(function () { toast(i18n('research.ui.archive_failed_2', 'Archive failed'), 'error'); });
@@ -825,15 +853,15 @@
         .then(function (r) { return r.json(); })
         .then(function (data) {
           if (data.error) { toast(i18n('research.ui.restore_failed', 'Restore failed: ') + data.error, 'error'); return; }
-          toast(i18n('research_restored_msg'), 'success');
-          window.KazmaResearch.loadArchived();
+          toast(i18n('research.restored_msg'), 'success');
+          page.loadArchived();
         })
         .catch(function () { toast(i18n('research.ui.restore_failed_2', 'Restore failed'), 'error'); });
     },
 
     archiveCurrent: function () {
       if (!currentId) return;
-      var id = currentId;
+      var id = currentId, seq = detailSeq;
       fetch(researchArchiveUrl(id, 'archive'), {
         method: 'POST',
         credentials: 'same-origin',
@@ -841,16 +869,16 @@
         .then(function (r) { return r.json(); })
         .then(function (data) {
           if (data.error) { toast(i18n('research.ui.archive_failed', 'Archive failed: ') + data.error, 'error'); return; }
-          toast(i18n('research_archived_msg'), 'success');
-          window.KazmaResearch.backToList();
-          window.KazmaResearch.load();
+          toast(i18n('research.archived_msg'), 'success');
+          if (seq === detailSeq) page.backToList();
+          page.load();
         })
         .catch(function () { toast(i18n('research.ui.archive_failed_2', 'Archive failed'), 'error'); });
     },
 
     restoreCurrent: function () {
       if (!currentId) return;
-      var id = currentId;
+      var id = currentId, seq = detailSeq;
       fetch(researchArchiveUrl(id, 'unarchive'), {
         method: 'POST',
         credentials: 'same-origin',
@@ -858,9 +886,9 @@
         .then(function (r) { return r.json(); })
         .then(function (data) {
           if (data.error) { toast(i18n('research.ui.restore_failed', 'Restore failed: ') + data.error, 'error'); return; }
-          toast(i18n('research_restored_msg'), 'success');
-          window.KazmaResearch.backToList();
-          window.KazmaResearch.load();
+          toast(i18n('research.restored_msg'), 'success');
+          if (seq === detailSeq) page.backToList();
+          page.load();
         })
         .catch(function () { toast(i18n('research.ui.restore_failed_2', 'Restore failed'), 'error'); });
     },
@@ -914,6 +942,9 @@
         });
     },
   };
+
+  // Late actions refresh only the visit that requested them.
+  var page = window.KazmaResearch;
 
   function showLivePanel(s) {
     var panel = $('research-live');
@@ -989,15 +1020,15 @@
         actions.innerHTML = html;
       }
       if (s.status === 'partial' || s.status === 'interrupted') toast(stateLabel(s.status), 'info');
-      if (s.status === 'done') toast(i18n('research_start_done'), 'success');
+      if (s.status === 'done') toast(i18n('research.start_done'), 'success');
       if (s.status === 'error') {
         toast(
-          i18n('research_start_error', 'Research failed') +
+          i18n('research.start_error', 'Research failed') +
             (s.error ? ': ' + String(s.error).slice(0, 120) : ''),
           'error',
         );
       }
-      if (s.status === 'cancelled') toast(i18n('research_cancelled', 'Cancelled'), 'info');
+      if (s.status === 'cancelled') toast(i18n('research.cancelled', 'Cancelled'), 'info');
     }
   }
 
@@ -1016,13 +1047,15 @@
     closeLiveStream();
     if (!sessionId || typeof EventSource === 'undefined') return;
     var url = '/api/research/sessions/' + encodeURIComponent(sessionId) + '/stream';
+    var seq = liveSeq;
     liveSource = new EventSource(url);
+    var source = liveSource;
     if (typeof window !== 'undefined') {
       window.__kazmaEventSources = window.__kazmaEventSources || [];
       window.__kazmaEventSources.push(liveSource);
     }
     function onPayload(raw) {
-      if (left) return;
+      if (source !== liveSource) return;
       var data;
       try { data = JSON.parse(raw.data); } catch (e) { return; }
       if (!data) return;
@@ -1038,11 +1071,11 @@
           fetch('/api/research/sessions/' + encodeURIComponent(sessionId), { credentials: 'same-origin' })
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (res) {
-              if (res && res.session) applyLiveSession(res.session);
+              if (seq === liveSeq && res && res.session) applyLiveSession(res.session);
             });
         }
         closeLiveStream();
-        window.KazmaResearch.load();
+        page.load();
         return;
       }
       if (data.type === 'heartbeat') return;
@@ -1066,7 +1099,7 @@
       });
       if (data.status === 'done' || data.status === 'error' || data.status === 'cancelled') {
         closeLiveStream();
-        window.KazmaResearch.load();
+        page.load();
       }
     }
     liveSource.addEventListener('snapshot', onPayload);
@@ -1077,8 +1110,9 @@
       if (ev && ev.data) onPayload(ev);
       // Network drop: EventSource auto-reconnects; leave open unless terminal
     });
-    liveSource.addEventListener('heartbeat', function () { warning('research-live-connection', false); });
+    liveSource.addEventListener('heartbeat', function () { if (source === liveSource) warning('research-live-connection', false); });
     liveSource.onerror = function (ev) {
+      if (source !== liveSource) return;
       if (ev && ev.data) return; // A named domain error is handled above.
       if (!liveSessionId) closeLiveStream();
       else warning('research-live-connection', true, 'research.ui.connection_interrupted');

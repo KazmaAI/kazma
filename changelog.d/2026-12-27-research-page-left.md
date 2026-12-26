@@ -1,5 +1,5 @@
-## Leaving the Research page while it loads (2026-12-27)
+## Research keeps the selected run in view (2026-12-27)
 
-**Research** · You can leave the Research page while its results load, and it stays correct when you come back.
+**Research** · You can switch runs or leave and return while results load. Late replies leave your current view intact.
 
-Answers that belong to an earlier visit draw nothing on the page. If deleting, archiving, restoring or starting a research run fails after you left, Kazma still tells you.
+Run actions appear when the title is ready. Delete applies only to the run named in the confirmation. Kazma still tells you the outcome of starting, cancelling, deleting, archiving or restoring a run after you leave.
