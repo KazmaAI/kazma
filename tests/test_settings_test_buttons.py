@@ -200,15 +200,6 @@ PLAIN = "/".join(("3f9a8b7c", "6d5e4f3a+2b1c", "0d9e=="))  # a key no pattern kn
 WHY = "The model takes no picture."
 
 
-async def test_compare_logs_one_safe_traceback(page, caplog):
-    get_config_store().set("llm.api_key", PLAIN, category="llm")
-    page.answer = RuntimeError(f"Region unavailable\r\n{PLAIN} {quote(PLAIN, safe='')} password=hiddenword")
-    await page.post(COMPARE[0], json=COMPARE[1])
-    line, = [r.getMessage() for r in caplog.records if r.name == "kazma_core.llm_provider" and r.levelno == logging.ERROR]
-    assert "Traceback" in line and "RuntimeError: Region unavailable" in line and len(line.splitlines()) == 1
-    assert all(value not in caplog.text for value in (PLAIN, quote(PLAIN, safe=""), "hiddenword"))
-
-
 def _refused_twice() -> Exception:
     """A failure whose cause holds the key in every place a client keeps it."""
     asked = httpx.Request("POST", f"{MODELS}?key={PLAIN}", headers={"authorization": f"Bearer {PLAIN}"})

@@ -2289,7 +2289,7 @@ class SettingsRouterBuilder:
                     content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
                     return {"success": True, "response": content, "model": data.get("model", req.model)}
             except Exception as exc:
-                why = failure_sentence(exc, key=req.api_key or "", address=req.base_url)
+                why = await asyncio.to_thread(failure_sentence, exc, key=req.api_key or "", address=req.base_url)
                 logger.debug("Provider test failed: %s", why)  # never the exception: it can hold the key
                 return {"success": False, "error": why}
 

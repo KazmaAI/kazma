@@ -617,7 +617,7 @@ def failure_sentence(exc: BaseException, *, key: str, address: str, first_key: s
             words = f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}{parts.path}"
     elif sentence.endswith("(HTTP 403)"):  # as often the country or the organisation as the key
         sentence = "The provider refused the request (HTTP 403)"
-    words = redact_provider_keys(words, key, first_key)
+    words = " ".join(redact_provider_keys(words, key, first_key).split())
     return f"{sentence}: {validation_error(ValueError(words))}" if words else f"{sentence}."
 
 
@@ -632,7 +632,7 @@ def _provider_words(exc: BaseException, code: str) -> str:
         said = said[0]
     for name in ("error", "message", "detail"):
         said = (said.get(name) or said) if isinstance(said, dict) else said
-    return " ".join(str(said or "")[:20_000].split())
+    return str(said or "")
 
 
 async def check_model(

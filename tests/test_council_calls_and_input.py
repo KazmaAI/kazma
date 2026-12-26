@@ -148,6 +148,7 @@ def test_every_other_work_keeps_its_cut_answer_retry(work):
 
 def test_only_declared_work_sends_once():
     assert {w for w in BOUNDS if BOUNDS[w].send_once} == _SEND_ONCE
+    assert {w for w in BOUNDS if not BOUNDS[w].retry_429} == {"compare"}
 
 
 def test_a_council_bound_does_not_reach_a_concurrent_call_on_the_same_client():

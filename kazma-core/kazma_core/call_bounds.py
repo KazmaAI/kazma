@@ -82,6 +82,7 @@ class CallBound:
     #: worst case before sending: a council's seat takes the cut answer as
     #: its turn, and its engine's own next attempt reserves again.
     send_once: bool = False
+    retry_429: bool = True
 
 
 #: The work each ``ledgered_chat`` caller names, and its bound. A new kind of
@@ -111,9 +112,7 @@ BOUNDS: dict[str, CallBound] = {
     # passes the client's own 60 s.
     "council_seat": CallBound("council_seat", BACKGROUND_S, send_once=True),
     "council_close": CallBound("council_close", BACKGROUND_S, send_once=True),
-    # Settings' Compare (``SettingsManager.compare_models``): the owner waits
-    # and set the answer's limit, so a cut answer is shown as it is.
-    "compare": CallBound("compare", None, send_once=True),
+    "compare": CallBound("compare", None, send_once=True, retry_429=False),
 }
 
 

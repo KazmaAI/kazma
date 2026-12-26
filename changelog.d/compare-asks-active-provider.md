@@ -1,7 +1,5 @@
-## Compare works with every provider (2026-12-26)
+## Compare models at their own providers (2026-12-26)
 
-**Web UI** · Comparing models asks each model at its own provider, in that provider's form.
+**Web UI** · Compare uses each provider's chat client, asks for a provider when the choice is ambiguous, and shows rate limits without waiting to retry.
 
-Compare keeps cut answers without asking for a longer one. It names switched-off providers and asks you to specify a provider when the choice is ambiguous.
-
-For Gemini on Vertex AI, the model list comes from Kazma's built-in list.
+Gemini on Vertex AI uses Kazma's built-in model list.

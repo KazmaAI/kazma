@@ -671,14 +671,9 @@ class ModelRegistry:
         # Per-turn pin (SSE/WS body.model) is an implicit override — same
         # as passing model= — so we never persist it onto the active profile.
         if model is None:
-            try:
-                from kazma_core.runtime.turn_model import current_turn_model
+            from kazma_core.runtime.turn_model import current_turn_model
 
-                pinned = current_turn_model()
-                if pinned:
-                    model = pinned
-            except Exception:
-                pass
+            model = current_turn_model()
         if model is None:
             # Work for a person that chose no model runs on one they may use
             # (Spaces S2-03): their default, else the install's when they may
@@ -896,8 +891,11 @@ class ModelRegistry:
                 or self.probe_model_for(provider_name)
                 or default_model_for_row(entry, provider_name)
             )
-        base_url, api_key = self.resolve_provider_credentials(provider_name)
-        config = self._client_config(provider_name, base_url, api_key, effective_model, entry)
+        return self._row_build_client(entry, effective_model, *self.resolve_provider_credentials(provider_name))
+
+    def _row_build_client(self, entry: dict[str, Any], model: str, url: str, key: str) -> LLMProvider:
+        provider_name = entry["name"]
+        config = self._client_config(provider_name, url, key, model, entry)
         return self._track(build_client(provider_name, config, entry), provider_name)
 
     def _client_config(
@@ -994,14 +992,9 @@ class ModelRegistry:
         """Chat providers listing this model, including disabled rows so Compare can explain a refusal."""
         from kazma_core.models.modality import row_is_speech
 
-        owners = []
-        for row in rows:
-            discovered = self._discovered_models.get(row.get("name", ""), [])
-            if row_is_speech(row, discovered):
-                continue
-            if model in discovered or model in self._normalize_models(row.get("models", [])):
-                owners.append(row)
-        return owners
+        return [row for row in rows
+                if not row_is_speech(row, found := self._discovered_models.get(row.get("name", ""), []))
+                and (model in found or model in self._normalize_models(row.get("models", [])))]
 
     def split_model_ref(
         self, ref: str, rows: list[dict[str, Any]] | None = None,
@@ -1483,12 +1476,10 @@ class ModelRegistry:
                 if isinstance(v, list)
             }
 
-        self._legacy_profile = False
         # Legacy fallback: if no active provider, check llm.* keys
         if not self._active_provider:
             legacy_url = str(self._config_store.get("llm.base_url", "") or "")
             if legacy_url:
-                self._legacy_profile = True
                 self._active_provider = "custom"
                 if not self._active_model:
                     self._active_model = str(self._config_store.get("llm.model", "") or "")
@@ -1500,7 +1491,6 @@ class ModelRegistry:
         env_provider = os.getenv("KAZMA_PROVIDER", "").strip()
         env_model = os.getenv("KAZMA_MODEL", "").strip()
         if env_provider:
-            self._legacy_profile = False
             self._active_provider = env_provider
         if env_model:
             self._active_model = env_model

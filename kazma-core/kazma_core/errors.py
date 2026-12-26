@@ -279,13 +279,24 @@ _REDACT = _Redactor()
 
 def redact_provider_keys(words: str, key: str, first_key: str = "") -> str:
     """Mask literal and URL-quoted keys, preserving longer words around short keys."""
-    forms = {key.strip(), first_key.strip()}
-    forms.update(quote(value, safe="") for value in tuple(forms))
+    from kazma_core.runtime.live_llm import header_key
+
+    forms = {value for k in (key, first_key) for value in ((k or "").strip(), header_key(k)) if len(value) >= 2}
+    forms |= {v for k in forms for v in (quote(k, safe=""), k.replace("/", r"\/"))}
+    end = _MAX_VERBOSE_CHARS
+    words = words[:end + max(map(len, forms), default=0)]
+    def canonical(value: str) -> str:
+        return re.sub(r"%[0-9a-fA-F]{2}", lambda m: m[0].upper(), value)
+    words, forms = canonical(words), {canonical(form) for form in forms}
+    for form in forms:
+        at = words.find(form, max(0, end - len(form) + 1))
+        if 0 <= at < end:
+            end = at
+    words = words[:end]
     for form in sorted(forms, key=len, reverse=True):
         if len(form) >= 8:
             words = words.replace(form, "<redacted>")
-        elif len(form) >= 2:
-            # Unicode letters and numbers are neighbours. An underscore is a separator.
+        else:  # A letter or digit beside a short key makes it part of a word.
             words = re.sub(rf"(?<![^\W_]){re.escape(form)}(?![^\W_])", "<redacted>", words)
     return words
 
