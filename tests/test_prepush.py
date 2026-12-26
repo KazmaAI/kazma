@@ -997,7 +997,7 @@ def _record(path: Path, outcomes: dict[str, str], *, dies_in_teardown: bool = Fa
     try:
         for test, how in outcomes.items():
             stream.pytest_runtest_protocol(SimpleNamespace(nodeid=test, config=SimpleNamespace(getoption=lambda *_: None),
-                                                           get_closest_marker=lambda name: None))
+                                                           get_closest_marker=lambda name: None, iter_markers=list))
             phases = ("setup", "teardown") if of == "setup" else ("setup", "call", "teardown")
             for when in phases[:-1] if dies_in_teardown else phases:
                 outcome = how if when == of else "passed"

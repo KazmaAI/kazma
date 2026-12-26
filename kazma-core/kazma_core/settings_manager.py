@@ -21,6 +21,7 @@ from typing import Any
 from kazma_core.errors import described_error, redact_secrets
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.safety.install_edits import INSTALL_EDITS_KEY as _INSTALL_EDITS_KEY
+from kazma_core.settings_validation import switch_is_on
 from kazma_core.token_counter import DEFAULT_CONTEXT_WINDOW
 
 logger = logging.getLogger(__name__)
@@ -74,6 +75,20 @@ DEFAULT_SHORTCUTS: dict[str, str] = {
 #: The logging settings Kazma reads (``logging_config``): the page saves
 #: these and nothing else.
 _LOGGING_FIELDS = ("level", "format", "retention_days")
+
+
+def _between(value: Any, low: float, high: float, refusal: str) -> float:
+    """A form's *value* as a number from *low* to *high*, else ValueError with
+    *refusal*: an emptied box, a word, a switch or NaN is no number either."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):  # 10**400 is over every limit
+        number = float("nan")
+    if isinstance(value, bool) or not low <= number <= high:
+        raise ValueError(refusal)
+    return number
+
+
 #: The safety and proxy fields the Settings page saves. Their writers took any
 #: key from the request and wrote ``safety.<key>`` / ``proxy.<key>``: a request
 #: could write a key nothing reads, or one the page never offers.
@@ -570,27 +585,28 @@ class SettingsManager:
 
         Persists to ConfigStore. The level applies now (``logging_config.
         apply_level``); rotation/retention changes require a server restart
-        (handlers are set at boot).
+        (handlers are set at boot). A wrong value: ValueError, nothing saved.
         """
         allowed_levels = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+        items: list[tuple[str, Any, str]] = []
+        kept = self.get_logging_settings()
         for key, value in data.items():
             if key not in _LOGGING_FIELDS:
                 continue  # a field logging_config does not read
-            if key == "level" and isinstance(value, str):
-                value = value.strip().upper()
+            if value == kept[key]:
+                continue  # not changed: a "warn" saved before the check stopped the whole form
+            if key == "level":
+                value = str(value).strip().upper()
                 if value not in allowed_levels:
-                    continue
+                    raise ValueError("The log level is DEBUG, INFO, WARNING, ERROR or CRITICAL.")
             elif key == "retention_days":
-                try:
-                    n = int(value)
-                except (TypeError, ValueError):
-                    continue
-                if n < 1:
-                    continue  # reject invalid; keep existing value
-                value = n
-            elif key == "format" and isinstance(value, str):
-                value = "json" if value.strip().lower() == "json" else "text"
-            self._cs.set(f"logging.{key}", value, category="logging")
+                value = int(_between(value, 1, 36500, "The log's days must be a number, 1 or more (at most 36500)."))
+            elif key == "format":
+                value = str(value).strip().lower()
+                if value not in ("text", "json"):
+                    raise ValueError("The log's format is text or json.")
+            items.append((f"logging.{key}", value, "logging"))
+        self._cs.batch_set(items)
 
         # The level applies now, everywhere boot set it: Kazma's loggers, the
         # root and its file and console handlers (FA-114: the root alone was
@@ -760,24 +776,19 @@ class SettingsManager:
             raise ValueError("Snapshots per thread is required.")
         try:
             max_snapshots = int(raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):  # Infinity
             raise ValueError("Snapshots per thread must be an integer.")
         if max_snapshots < 1:
             raise ValueError("Snapshots per thread must be at least 1.")
         if max_snapshots > 1000:
             raise ValueError("Snapshots per thread must be at most 1000.")
-        self._cs.set("time_travel.max_snapshots", max_snapshots, category="time_travel")
-
+        items: list[tuple[str, Any, str]] = [("time_travel.max_snapshots", max_snapshots, "time_travel")]
         if data.get("retention_days") is not None:
-            try:
-                retention_days = int(data["retention_days"])
-            except (TypeError, ValueError):
-                raise ValueError("Retention days must be an integer.")
-            if retention_days < 1 or retention_days > 3650:
-                raise ValueError("Retention days must be between 1 and 3650.")
-            self._cs.set("time_travel.retention_days", retention_days, category="time_travel")
+            days = _between(data["retention_days"], 1, 3650, "Retention days must be between 1 and 3650.")
+            items.append(("time_travel.retention_days", int(days), "time_travel"))
         if data.get("auto_maintain") is not None:
-            self._cs.set("time_travel.auto_maintain", bool(data["auto_maintain"]), category="time_travel")
+            items.append(("time_travel.auto_maintain", switch_is_on(data["auto_maintain"]), "time_travel"))
+        self._cs.batch_set(items)
 
     def get_context_settings(self) -> dict[str, Any]:
         """Get context window settings."""
@@ -832,34 +843,28 @@ class SettingsManager:
         """
         items: list[tuple[str, Any, str]] = []
         if "enabled" in data:
-            items.append(("agent.nonstop.enabled", bool(data["enabled"]), "agent"))
+            items.append(("agent.nonstop.enabled", switch_is_on(data["enabled"]), "agent"))
         if "stall_threshold_seconds" in data:
-            v = float(data["stall_threshold_seconds"])
-            if v < 10 or v > 3600:
-                raise ValueError("Stall threshold must be between 10 and 3600 seconds.")
+            v = _between(data["stall_threshold_seconds"], 10, 3600,
+                         "Stall threshold must be between 10 and 3600 seconds.")
             items.append(("agent.nonstop.watchdog.stall_threshold_seconds", v, "agent"))
         if "tool_timeout_seconds" in data:
-            v = float(data["tool_timeout_seconds"])
-            if v != 0 and (v < 5 or v > 3600):
-                raise ValueError("Tool timeout must be 0 (disabled) or between 5 and 3600 seconds.")
+            refusal = "Tool timeout must be 0 (disabled) or between 5 and 3600 seconds."
+            v = _between(data["tool_timeout_seconds"], 0, 3600, refusal)
+            if 0 < v < 5:
+                raise ValueError(refusal)
             items.append(("agent.tool_timeout_seconds", v, "agent"))
         if "max_recovery_attempts" in data:
-            v = int(data["max_recovery_attempts"])
-            if v < 0 or v > 10:
-                raise ValueError("Max recovery attempts must be between 0 and 10.")
+            v = int(_between(data["max_recovery_attempts"], 0, 10, "Max recovery attempts must be between 0 and 10."))
             items.append(("agent.nonstop.healing.max_recovery_attempts", v, "agent"))
         if "backoff_base_seconds" in data:
-            v = float(data["backoff_base_seconds"])
-            if v < 0.5 or v > 600:
-                raise ValueError("Backoff base must be between 0.5 and 600 seconds.")
+            v = _between(data["backoff_base_seconds"], 0.5, 600, "Backoff base must be between 0.5 and 600 seconds.")
             items.append(("agent.nonstop.healing.backoff_base_seconds", v, "agent"))
         if "backoff_max_seconds" in data:
-            v = float(data["backoff_max_seconds"])
-            if v < 1 or v > 3600:
-                raise ValueError("Backoff max must be between 1 and 3600 seconds.")
+            v = _between(data["backoff_max_seconds"], 1, 3600, "Backoff max must be between 1 and 3600 seconds.")
             items.append(("agent.nonstop.healing.backoff_max_seconds", v, "agent"))
         if "failover_enabled" in data:
-            items.append(("agent.nonstop.failover.enabled", bool(data["failover_enabled"]), "agent"))
+            items.append(("agent.nonstop.failover.enabled", switch_is_on(data["failover_enabled"]), "agent"))
         if "failover_chain" in data:
             chain = data["failover_chain"]
             if isinstance(chain, str):
@@ -881,12 +886,11 @@ class SettingsManager:
                 )
             items.append(("agent.nonstop.failover.chain", ",".join(str(m) for m in chain), "agent"))
         if "failover_cooldown_seconds" in data:
-            v = float(data["failover_cooldown_seconds"])
-            if v < 10 or v > 86400:
-                raise ValueError("Failover cooldown must be between 10 and 86400 seconds.")
+            v = _between(data["failover_cooldown_seconds"], 10, 86400,
+                         "Failover cooldown must be between 10 and 86400 seconds.")
             items.append(("agent.nonstop.failover.cooldown_seconds", v, "agent"))
         if "ledger_enabled" in data:
-            items.append(("agent.nonstop.ledger.enabled", bool(data["ledger_enabled"]), "agent"))
+            items.append(("agent.nonstop.ledger.enabled", switch_is_on(data["ledger_enabled"]), "agent"))
         if items:
             self._cs.batch_set(items)
 
@@ -900,7 +904,9 @@ class SettingsManager:
         """
         items: list[tuple[str, Any, str]] = []
         if "max_context_tokens" in data:
-            items.append(("context.max_context_tokens", data["max_context_tokens"], "context"))
+            v = _between(data["max_context_tokens"], 1024, 100_000_000,
+                         "The context size must be a number of tokens, 1024 or more (at most 100000000).")
+            items.append(("context.max_context_tokens", int(v), "context"))
         if items:
             self._cs.batch_set(items)
 

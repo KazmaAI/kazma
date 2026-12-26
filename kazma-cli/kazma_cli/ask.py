@@ -155,7 +155,8 @@ def run(argv: list[str]) -> int:
             sys.stdout.write("\n")
             sys.stdout.flush()
         elif result.text:
-            print(result.text)
+            if result.ok or not opts.stream:  # a live failure is on stderr already
+                print(result.text)
         elif result.error:
             print(result.error, file=sys.stderr)
     return 0 if result.ok else 1
@@ -216,6 +217,8 @@ def _run_repl(opts: Any) -> int:
             print("\nInterrupted.", file=sys.stderr)
             continue
         if not opts.json_out:
+            if not opts.stream:
+                sys.stdout.write(result.text)
             sys.stdout.write("\n")
             sys.stdout.flush()
             if result.error and not result.text:

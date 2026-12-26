@@ -32,6 +32,7 @@ import httpx
 
 from kazma_core.background import spawn_background
 from kazma_gateway.adapters.discord_receive import DiscordReceiveLog
+from kazma_gateway.adapters.discord_send import sanitize_outbound
 from kazma_gateway.receive_log import logged_text
 from kazma_gateway.sender_rule import LINK_CODE, SenderGate
 from kazma_gateway.gateway import (
@@ -898,7 +899,7 @@ class DiscordAdapter(SenderGate, BaseAdapter):
         try:
             resp = await self._plan_client().post(
                 f"/channels/{target}/messages",
-                json=outbound_flags.discord({"content": text[:2000]}),
+                json=outbound_flags.discord({"content": sanitize_outbound(text)[:2000]}),
             )
         except (httpx.HTTPError, OSError, ValueError):
             logger.warning("[discord] plan send failed", exc_info=True)
@@ -920,7 +921,7 @@ class DiscordAdapter(SenderGate, BaseAdapter):
         try:
             resp = await self._plan_client().patch(
                 f"/channels/{target}/messages/{message_id}",
-                json=outbound_flags.discord({"content": text[:2000]}),
+                json=outbound_flags.discord({"content": sanitize_outbound(text)[:2000]}),
             )
         except (httpx.HTTPError, OSError, ValueError):
             logger.warning("[discord] plan edit failed", exc_info=True)
