@@ -10,7 +10,14 @@ import uuid
 
 from kazma_core.security.ssrf_mail import CheckedIMAP4_SSL, CheckedSMTP, CheckedSMTP_SSL
 
-from kazma_skills.native.email_manager.imap_mailbox import MailboxRefused, list_mails, read_mail
+from kazma_skills.native.email_manager.imap_mailbox import (
+    MailboxRefused,
+    change_mail,
+    delete_mail,
+    keep_draft,
+    list_mails,
+    read_mail,
+)
 from kazma_skills.native.email_manager.models import (
     CategorizeRequest,
     EmailMessage,
@@ -53,6 +60,8 @@ class ImapSmtpBackend:
         self.smtp_starttls = smtp_starttls
 
     def _imap(self) -> imaplib.IMAP4_SSL:
+        if not (self.address + self.password).isprintable():  # a line break would begin a command of its own
+            raise MailboxRefused("The mail address or its password holds a character neither can have")
         # A bounded wait, like the POP and SMTP connections: a server that
         # never answers must not hold a worker thread for the OS's default.
         # The checked address of the host (2026-12): a member's account
@@ -128,81 +137,14 @@ class ImapSmtpBackend:
         msg["Message-ID"] = f"<{uuid.uuid4().hex}@{self.address.split('@')[-1]}>"
 
         if req.action == "draft":
-            # Best-effort APPEND to Drafts
-            M = self._imap()
-            try:
-                for draft_folder in ("[Gmail]/Drafts", "Drafts", "INBOX"):
-                    try:
-                        M.append(
-                            draft_folder,
-                            "\\Draft",
-                            None,
-                            msg.as_bytes(),
-                        )
-                        return SendResult(
-                            ok=True,
-                            message_id=msg["Message-ID"] or "",
-                            detail=f"Draft appended to {draft_folder}",
-                            draft=True,
-                        )
-                    except Exception:
-                        continue
-                return SendResult(ok=False, detail="Could not save draft folder")
-            finally:
-                try:
-                    M.logout()
-                except Exception:
-                    pass
+            folder = await keep_draft(self._imap, msg.as_bytes())
+            return SendResult(ok=bool(folder), message_id=msg["Message-ID"] or "", draft=True,
+                              detail=f"Draft appended to {folder}" if folder else "The server would not keep the draft")
 
         return await send_by_smtp(self, msg, req.to, plain=CheckedSMTP, secure=CheckedSMTP_SSL)
 
     async def delete(self, message_id: str, permanent: bool = False) -> None:
-        M = self._imap()
-        try:
-            M.select("INBOX")
-            if permanent:
-                M.uid("store", message_id, "+FLAGS", "(\\Deleted)")
-                M.expunge()
-            else:
-                # Gmail: move to trash via label if possible
-                try:
-                    M.uid("store", message_id, "+X-GM-LABELS", "(\\Trash)")
-                    M.uid("store", message_id, "+FLAGS", "(\\Deleted)")
-                except Exception:
-                    M.uid("store", message_id, "+FLAGS", "(\\Deleted)")
-                    M.expunge()
-        finally:
-            try:
-                M.logout()
-            except Exception:
-                pass
+        await delete_mail(self._imap, message_id, permanent=permanent)
 
     async def categorize(self, req: CategorizeRequest) -> None:
-        M = self._imap()
-        try:
-            M.select("INBOX")
-            mid = req.message_id
-            if req.mark_read is True:
-                M.uid("store", mid, "+FLAGS", "(\\Seen)")
-            elif req.mark_read is False:
-                M.uid("store", mid, "-FLAGS", "(\\Seen)")
-            if req.star is True:
-                M.uid("store", mid, "+FLAGS", "(\\Flagged)")
-            elif req.star is False:
-                M.uid("store", mid, "-FLAGS", "(\\Flagged)")
-            # Gmail labels best-effort
-            for lab in req.add_labels or []:
-                try:
-                    M.uid("store", mid, "+X-GM-LABELS", f"({lab})")
-                except Exception:
-                    logger.debug("label add failed: %s", lab)
-            for lab in req.remove_labels or []:
-                try:
-                    M.uid("store", mid, "-X-GM-LABELS", f"({lab})")
-                except Exception:
-                    pass
-        finally:
-            try:
-                M.logout()
-            except Exception:
-                pass
+        await change_mail(self._imap, req)

@@ -12,6 +12,7 @@ from kazma_skills.native.email_manager.analyze import analyze_email_text, failur
 from kazma_skills.native.email_manager.models import (
     CategorizeRequest,
     ListQuery,
+    ProviderRefused,
     SendRequest,
 )
 from kazma_skills.native.email_manager.router import (
@@ -281,7 +282,8 @@ async def email_send(
             logger.warning("[email] a mail was not sent: %s", type(exc).__name__)
             raise RefusedBeforeEffect(f"Error: the email was not sent: {validation_error(exc)}") from exc
         # "Error:" marks an unknown end, which the effect journal never repeats.
-        return described_error("Error: the email may have been sent: no clear answer came back. Look in the "
+        what = "draft may have been saved" if action_n == "draft" else "email may have been sent"
+        return described_error(f"Error: the {what}: no clear answer came back. Look in the "
                                "mailbox (Sent or Drafts) before sending it again", exc)
 
 
@@ -300,14 +302,17 @@ async def email_delete(
         await backend.delete(str(message_id).strip(), permanent=bool(permanent))
         action = "Permanently deleted" if permanent else "Moved to Trash"
         return f"{banner}\n{action}: `{message_id}`"
-    except KeyError as exc:
-        return f"Error: {exc}"
+    except (KeyError, ProviderRefused) as exc:  # the mail is not there, or the provider said no
+        raise RefusedBeforeEffect(f"Error: the mail was not deleted: {exc}") from exc
     except EmailNotConnectedError as exc:
         # Raised while choosing the account, before anything was read or sent.
         raise RefusedBeforeEffect(f"Error: {exc.hint}") from exc
     except Exception as exc:
+        from kazma_core.errors import described_error
+
         logger.exception("email_delete failed")
-        return f"Error deleting email: {exc}"
+        return described_error("Error: the mail may have been deleted: no clear answer came back. Look in the "
+                               "mailbox before deleting it again", exc)
 
 
 async def email_categorize(
@@ -337,14 +342,16 @@ async def email_categorize(
             )
         )
         return f"{banner}\nUpdated categories for `{message_id}`."
-    except KeyError as exc:
-        return f"Error: {exc}"
+    except (KeyError, ProviderRefused) as exc:  # the mail is not there, or the provider said no
+        raise RefusedBeforeEffect(f"Error: the mail was not changed: {exc}") from exc
     except EmailNotConnectedError as exc:
         # Raised while choosing the account, before anything was read or sent.
         raise RefusedBeforeEffect(f"Error: {exc.hint}") from exc
     except Exception as exc:
+        from kazma_core.errors import described_error
+
         logger.exception("email_categorize failed")
-        return f"Error categorizing email: {exc}"
+        return described_error("Error: the mail may have been changed only in part", exc)
 
 
 async def email_analyze(

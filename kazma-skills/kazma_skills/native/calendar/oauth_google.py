@@ -18,7 +18,7 @@ from kazma_skills.native.calendar.credentials import (
     scopes_include_google_calendar,
     turn_calendar_on,
 )
-from kazma_skills.native.email_manager.oauth_common import authorize_redirect
+from kazma_skills.native.email_manager.oauth_common import authorize_redirect, failure_said
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.security.oauth_attempts import begin
 
@@ -146,6 +146,7 @@ def start_google_calendar_oauth(request_base: str | None = None) -> dict[str, An
     }
 
 
+@failure_said("Google")
 async def finish_google_calendar_oauth(code: str, attempt: dict[str, Any]) -> dict[str, Any]:
     """Exchange code; store only if Calendar API probe succeeds. *attempt* is
     the one the callback took with the browser's binding cookie
