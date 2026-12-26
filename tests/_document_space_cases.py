@@ -35,6 +35,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from tests._tool_answer import answer as tool_answer
 from kazma_core.documents.ingestion import set_ingestion_service
 from kazma_core.documents.sniff import SniffResult
 from kazma_core.spaces import scope
@@ -579,7 +580,7 @@ def _tool_operation(name: str, **kwargs: Any):
         with world(matrix) as w, matrix.as_a():
             call = getattr(tools, name)
             before = w.engine_calls()
-            other = w.run(call(w.b.document_id, **kwargs))
+            other = w.run(tool_answer(call(w.b.document_id, **kwargs)))
             assert other.startswith("Error"), other
             w.nothing_of_b(other)
             assert w.engine_calls() == before, "B's document reached an engine"
@@ -599,7 +600,7 @@ case("tool:document_redact", ITEM)(_tool_operation("document_redact", terms=["se
 def tool_document_cancel(matrix: Matrix) -> None:
     tools = _tools()
     with world(matrix) as w, matrix.as_a():
-        other = w.run(tools.document_cancel(w.b.job_id))
+        other = w.run(tool_answer(tools.document_cancel(w.b.job_id)))
         w.nothing_of_b(other)
         w.b_is_untouched()  # B's job is still as seeded
         # A job of A's still running can be cancelled (a ready one cannot).
@@ -738,14 +739,14 @@ def tool_document_index(matrix: Matrix) -> None:
     tools = _tools()
     with knowledge_world(matrix) as k, matrix.as_a():
         w = k.w
-        other = w.run(tools.document_index(w.b.document_id, k.lib_a))
-        into_b = w.run(tools.document_index(w.a.document_id, k.lib_b))
+        other = w.run(tool_answer(tools.document_index(w.b.document_id, k.lib_a)))
+        into_b = w.run(tool_answer(tools.document_index(w.a.document_id, k.lib_b)))
         for reply in (other, into_b):
             assert reply.startswith("Error"), reply
             w.nothing_of_b(reply)
         k.b_library_is_untouched()
         assert not any(w.mark_b in text for text in k.texts(k.lib_a))
-        assert w.run(tools.document_index(w.a.document_id, k.lib_a)).startswith("Indexed")
+        assert w.run(tool_answer(tools.document_index(w.a.document_id, k.lib_a))).startswith("Indexed")
         assert any(w.mark_a in text for text in k.texts(k.lib_a))
         w.b_is_untouched()
 
