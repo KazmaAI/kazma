@@ -174,6 +174,12 @@ def test_no_approve_arrives_when_the_end_of_the_command_was_refused(chat, apps, 
     assert [b for body in bodies for b in arrive.buttons(app, body)] == []
 
 
+def test_half_a_character_does_not_stop_a_long_message():
+    """A model or a file can give one; counting the message's length raised an error out of the send."""
+    page = "half \ud83d here " * 30
+    assert "".join(markdown_parts(page, 100)).split() == page.split()
+
+
 @pytest.mark.parametrize("blank", ["\n", "\n\n\n"])
 def test_a_split_never_begins_with_an_empty_block(chat, blank):
     """An empty block takes the next opening fence for its end on Discord: the command after a file that ends in empty
