@@ -47,9 +47,9 @@ def _stream_route():
 async def _events(cid: str, request: _Request) -> list[str]:
     """The name of every event up to the stream's own end, in order. The limit
     is only for a stream that never ends."""
-    response = await _stream_route().endpoint(council_id=cid, request=request, after=0)
     out = []
     async with asyncio.timeout(30):
+        response = await _stream_route().endpoint(council_id=cid, request=request, after=0)
         async for frame in response.body_iterator:
             out.append(frame if isinstance(frame, str) else frame.decode())
     return [line.partition(":")[2].strip() for line in "".join(out).splitlines() if line.startswith("event:")]
@@ -65,7 +65,7 @@ def _council(cid: str, token: str) -> None:
 @pytest.fixture
 def council():
     """A council that runs, and the write that ends it."""
-    cid, token = "cstream" + uuid.uuid4().hex[:8], store.new_driver_token()
+    cid, token = "cstream" + uuid.uuid4().hex, store.new_driver_token()
     _council(cid, token)
     yield cid, lambda: store.finish_council(cid, "done", "closed", token=token)
     store.forget_token(token)
