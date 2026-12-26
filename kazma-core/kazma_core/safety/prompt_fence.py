@@ -496,7 +496,7 @@ _FENCE_END = "\n--- END OBSERVATION ---\n</kazma:data>"
 #: bounded, so a search over any run stays linear (the regex sweep).
 _CUT_MARK_RE: re.Pattern[str] = re.compile(
     r"(?:…|\.\.\.)?+[ \t]{0,3}+[\[(](?:\.\.\.)?+(?:(?:[a-z]{1,12}+ )?truncated\b|cut (?:at|by)\b"
-    r"|\d{1,12}+ chars hidden\b|Tool output truncated\b)")
+    r"|\d{1,12}+ chars? hidden\b|Tool output truncated\b)")
 #: How far a mark's closing bracket may stand from its start: every writer's
 #: mark is one short line.
 _MARK_MAX = 300

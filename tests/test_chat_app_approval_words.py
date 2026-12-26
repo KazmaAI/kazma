@@ -353,7 +353,7 @@ def test_whatsapps_option_list_is_worded_in_the_cards_language():
     from kazma_gateway.approval_words import button_labels
 
     options = [{"id": str(n), "label": f"#{n}"} for n in range(5)]
-    markup = WhatsAppAdapter.build_semantic_markup("req-1", "", options, **button_labels("ar"))
+    markup = WhatsAppAdapter.build_semantic_markup("req-1", options, **button_labels("ar"))
     assert (markup["prompt"], markup["list_button"]) == (t("gateway.hitl.choose_option", "ar"), "الخيارات")
 
 

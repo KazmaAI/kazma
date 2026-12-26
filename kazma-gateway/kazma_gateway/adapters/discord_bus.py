@@ -171,7 +171,7 @@ class DiscordBusAdapter(BusAdapter):
         }.get(report.status, "📋")
         output = fence_safe(report.output or "")[:1500]  # cut last: the block's end always fits
         text = (
-            f"{status_emoji} **{report.worker_name}** ({report.worker_role})\n"
+            f"{status_emoji} **{escape_markup(report.worker_name)}** ({escape_markup(report.worker_role)})\n"
             f"Status: `{report.status}` · {report.duration_ms:.0f}ms\n"
             "```\n"
         )
@@ -232,8 +232,8 @@ class DiscordBusAdapter(BusAdapter):
             timeout = _APPROVAL_TIMEOUT
         text = (
             "⚠️ **APPROVAL REQUIRED**\n"
-            f"**Worker:** {approval.worker_name}\n"
-            f"**Task:** {approval.task_description[:300]}\n"
+            f"**Worker:** {escape_markup(approval.worker_name)}\n"
+            f"**Task:** {escape_markup(approval.task_description[:300])}\n"
         )
         if approval.web_link:
             # Before the arguments block: the 2,000-character cut never reaches it.

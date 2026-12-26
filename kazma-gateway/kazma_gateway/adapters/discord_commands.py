@@ -185,7 +185,7 @@ async def send(adapter: Any, outbound: OutboundMessage) -> bool:
             payload = {"content": chunk, "allowed_mentions": {"parse": []}}
             if entry.sent:
                 payload["flags"] = 64
-            if chunk_index == 0 and outbound.context_metadata.get("components"):
+            if chunk_index == len(chunks) - 1 and outbound.context_metadata.get("components"):  # with the last part
                 payload["components"] = outbound.context_metadata["components"]
             from kazma_gateway import outbound_flags
 

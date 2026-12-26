@@ -618,6 +618,8 @@ def dropped_for_its_person(target_id: str) -> bool:
 #: ``context_metadata``: whose work it is, ``[space, account]``. Kept with
 #: the reply in the outbox, so a later try asks again.
 TURN_OF_KEY = "kazma_turn_of"
+#: Marks a text already drawn for its app (``adapters.markup.card_message``): nothing rewrites its words.
+DRAWN_KEY = "kazma_drawn"
 
 
 def _with_its_person(outbound: OutboundMessage) -> OutboundMessage:
@@ -1073,7 +1075,7 @@ class GatewayManager:
         if left or dropped_for_its_person(outbound.target_id):
             return SendResult.refused("the chat is no longer linked")
         # No chat app shows a markdown table: rows as lines (chat_tables).
-        if outbound.text and "|" in outbound.text:
+        if outbound.text and "|" in outbound.text and not (outbound.context_metadata or {}).get(DRAWN_KEY):
             from kazma_gateway.chat_tables import tables_to_lines
 
             as_lines = tables_to_lines(outbound.text)

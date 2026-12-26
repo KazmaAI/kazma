@@ -181,7 +181,7 @@ class SlackBusAdapter(BusAdapter):
         }.get(report.status, "📋")
         output = fence_safe(escape_markup((report.output or "")[:2500]))
         text = (
-            f"{status_emoji} *{report.worker_name}* ({report.worker_role})\n"
+            f"{status_emoji} *{escape_markup(report.worker_name)}* ({escape_markup(report.worker_role)})\n"
             f"Status: `{report.status}` · {report.duration_ms:.0f}ms\n"
             f"```\n{output}{block_end(len(report.output or '') - 2500)}"
         )
@@ -277,8 +277,8 @@ class SlackBusAdapter(BusAdapter):
             timeout = _APPROVAL_TIMEOUT
         text = (
             "⚠️ *APPROVAL REQUIRED*\n"
-            f"*Worker:* {approval.worker_name}\n"
-            f"*Task:* {approval.task_description[:300]}\n"
+            f"*Worker:* {escape_markup(approval.worker_name)}\n"
+            f"*Task:* {escape_markup(approval.task_description[:300])}\n"
         )
         if approval.web_link:
             # Before the arguments block: the section's cut never reaches it.
