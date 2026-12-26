@@ -1,7 +1,11 @@
 """Exercise native failure answers through the registry's string classifier."""
 from __future__ import annotations
 
+import asyncio
 import inspect
+import logging
+import secrets
+import sqlite3
 import shutil
 import subprocess
 import sys
@@ -10,6 +14,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect
+from kazma_core.security.process_budget import OutputLimitExceeded
 from kazma_core.agent.tool_registry import LocalToolRegistry
 from kazma_core.safety import install_guard_boot
 from kazma_core.security import low_integrity
@@ -53,7 +59,9 @@ def command_result(tmp_path, tool, exit_code):
     (code.format_code, ("sample",), 1, "Formatting failed"),
     (code.lint_code, ("sample",), 2, "Linter failed"),
     (code.format_code, ("sample",), 2, "Formatting failed"),
-    *((code.run_unit_tests, ("sample",), n, "Test results") for n in (2, 3, 4, 5)),
+    *((code.run_unit_tests, ("sample",), n, "Test results") for n in (2, 3, 4, 5, 7, 3221225477)),
+    (code.run_unit_tests, ("sample",), "limit", "Test run stopped"),
+    (code.run_unit_tests, ("sample",), "missing", "Test results"),
     (code.run_unit_tests, ("sample",), 0, None),
     (code.lint_code, ("sample",), 1, None),
     (code.run_unit_tests, ("sample",), 1, None),
@@ -76,6 +84,10 @@ async def test_failure_answer(monkeypatch, tmp_path, tool, args, exit_code, mess
     runner = AsyncMock(side_effect=failure) if exit_code is None else AsyncMock(
         return_value=command_result
     )
+    if exit_code == "limit":
+        runner.side_effect = OutputLimitExceeded("budget")
+    if exit_code == "missing":
+        runner.return_value = subprocess.CompletedProcess([], 1, "", "python: No module named pytest")
     monkeypatch.setattr(code, "run_off_loop", runner)
 
     cleanup = Mock(wraps=install_guard_boot.remove_guard_folder)
@@ -87,6 +99,10 @@ async def test_failure_answer(monkeypatch, tmp_path, tool, args, exit_code, mess
     result = await registry.execute(tool.__name__, arguments)
     if tool is code.run_unit_tests:
         cleanup.assert_called_once()
+    if exit_code == "limit":
+        assert result.get("effect_uncertain") and result["is_error"], result
+        assert "output" in result["content"] and "smaller path" in result["content"]
+        return
     assert not result.get("effect_uncertain"), result
     assert "dummy" not in result["content"]
     if message is None:
@@ -101,3 +117,72 @@ async def test_failure_answer(monkeypatch, tmp_path, tool, args, exit_code, mess
             assert result.get("refused"), result
         if tool is code.format_code:
             assert "some files may already be formatted" in result["content"]
+
+
+def _call(tool, **args):
+    registry = LocalToolRegistry(include_builtins=False)
+    registry.register_function(tool.__name__, tool)
+    return asyncio.run(registry.execute(tool.__name__, args))
+
+
+@pytest.mark.parametrize("tool", [vault.vault_retrieve, vault.vault_delete])
+def test_locked(monkeypatch, tool):
+    handle = Mock()
+    handle.retrieve.side_effect = handle.delete.side_effect = sqlite3.OperationalError("private")
+    monkeypatch.setattr(vault._vault, "get_vault", lambda: handle)
+    result = _call(tool, name="sample")
+    assert result["is_error"] and not result.get("effect_uncertain"), result
+    assert result["content"].startswith("Error: ")
+    assert "OperationalError" in result["content"] and "private" not in result["content"]
+
+
+def test_wrong_key(tmp_path, monkeypatch):
+    path = str(tmp_path / "sample.db")
+    monkeypatch.setenv("KAZMA_VAULT_KEY", secrets.token_hex(32))
+    first = vault._vault.SecretVault(path)
+    try:
+        first.store("sample", "private")
+    finally:
+        first.close()
+    monkeypatch.setenv("KAZMA_VAULT_KEY", secrets.token_hex(32))
+    second = vault._vault.SecretVault(path)
+    monkeypatch.setattr(vault._vault, "get_vault", lambda: second)
+    try:
+        assert "No secret found" in _call(vault.vault_retrieve, name="missing")["content"]
+        read = _call(vault.vault_retrieve, name="sample")
+        write = _call(vault.vault_store, name="sample", value="private")
+        for result in (read, write):
+            assert result["is_error"] and not result.get("effect_uncertain"), result
+            assert "private" not in result["content"]
+        assert "exists" in read["content"] and "Do not store" in read["content"]
+        assert "does not match" in write["content"]
+    finally:
+        second.close()
+
+
+@pytest.mark.parametrize("error", [KnownEffectError, RefusedBeforeEffect])
+@pytest.mark.parametrize("length", [10, 220])
+def test_log_preview(caplog, error, length):
+    message = "Error: " + "x" * length + "\nAPI_TOKEN=example"
+
+    async def format_code():
+        raise error(message)
+
+    with caplog.at_level(logging.INFO, logger="kazma_core.agent.tool_registry"):
+        assert _call(format_code)["content"] == message
+    assert any(record.getMessage().endswith(message.splitlines()[0][:200]) for record in caplog.records)
+    assert "API_TOKEN" not in caplog.text
+
+
+def test_store_key_message(monkeypatch):
+    handle = Mock()
+    handle.store.side_effect = vault._vault.VaultKeyMismatch("private")
+    monkeypatch.setattr(vault._vault, "get_vault", lambda: handle)
+    result = _call(vault.vault_store, name="sample", value="private")
+    assert "does not match" in result["content"] and "private" not in result["content"]
+
+
+def test_safety_refusal(monkeypatch):
+    monkeypatch.setattr(code, "resolve_in_scope", AsyncMock(return_value=(None, "Safety: denied")))
+    result = _call(code.format_code, path="sample")
+    assert result["content"] == "Error: Safety: denied"

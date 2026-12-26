@@ -10,15 +10,20 @@ import subprocess
 import tempfile
 
 from kazma_core.agent.tool_scope import resolve_in_scope
+from kazma_core.security.process_budget import OutputLimitExceeded
 from kazma_core.tools.file_write import _get_workspace
 
 # `subprocess` stays imported for TimeoutExpired / PIPE; every RUN goes
 # through run_off_loop so a 60s pytest does not freeze the whole server
 # (audit 2026-09-16 F-4).
 from kazma_skills.native._subprocess import run_off_loop
-from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect
+from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect, effect_unknown
 
 logger = logging.getLogger(__name__)
+
+
+def _scope_error(reason: str) -> str:
+    return f"Error: {reason}" if reason.startswith("Safety:") else reason
 
 
 async def lint_code(path: str) -> str:
@@ -32,7 +37,7 @@ async def lint_code(path: str) -> str:
     """
     p, scope_err = await resolve_in_scope(path, "searches")
     if scope_err:
-        return scope_err
+        return _scope_error(scope_err)
 
     if not p.exists():
         return f"Error: Path not found: {path}"
@@ -83,7 +88,7 @@ async def format_code(path: str) -> str:
     """
     p, scope_err = await resolve_in_scope(path, "writes")
     if scope_err:
-        raise RefusedBeforeEffect(scope_err)
+        raise RefusedBeforeEffect(_scope_error(scope_err))
 
     if not p.exists():
         raise RefusedBeforeEffect(f"Error: Path not found: {path}")
@@ -125,7 +130,7 @@ async def run_unit_tests(test_path: str) -> str:
     """
     p, scope_err = await resolve_in_scope(test_path, "searches")
     if scope_err:
-        raise RefusedBeforeEffect(scope_err)
+        raise RefusedBeforeEffect(_scope_error(scope_err))
 
     if not p.exists():
         raise RefusedBeforeEffect(f"Error: Test path not found: {test_path}")
@@ -145,7 +150,7 @@ async def run_unit_tests(test_path: str) -> str:
     collected = await asyncio.to_thread(collected_install_refusal, p, door="run_unit_tests",
                                         tool="run_unit_tests")
     if collected:
-        raise RefusedBeforeEffect(collected)
+        raise RefusedBeforeEffect(_scope_error(collected))
 
     # A test run leaves nothing in the project: pytest's temporary folders
     # go to a fresh folder outside it, removed after, and no cache is
@@ -177,11 +182,14 @@ async def run_unit_tests(test_path: str) -> str:
         if len(combined) > 12000:
             combined = combined[:6000] + "\n\n[... TRUNCATED MIDDLE CONTENT ...]\n\n" + combined[-6000:]
         report = f"Test results (Exit code {res.returncode}):\n{combined}"
-        if res.returncode in (2, 3, 4, 5):
+        missing = res.returncode == 1 and err.endswith(": No module named pytest") and not output
+        if res.returncode not in (0, 1) or missing:
             raise KnownEffectError(f"Error: {report}")
-        return report if res.returncode in (0, 1) else f"Error: {report}"
+        return report
     except RefusedBeforeEffect:
         raise
+    except OutputLimitExceeded:
+        return effect_unknown("Error: Test run stopped for excessive output. Use a smaller path or reduce output.")
     except subprocess.TimeoutExpired:
         return "Error: Test suite execution timed out (limit: 60s)."
     except Exception as e:

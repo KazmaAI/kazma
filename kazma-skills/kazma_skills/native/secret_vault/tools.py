@@ -14,14 +14,14 @@ Security model:
     every tool refuses those names before it touches the vault, and the list
     leaves them out. They belong to Settings.
 
-The vault is disabled if ``KAZMA_VAULT_KEY`` is not set; all tools return
-a graceful error string in that case.
+The vault is disabled if ``KAZMA_VAULT_KEY`` is not set; each tool reports an error.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 
 # The module, not the function: a name bound at import keeps whatever
 # ``get_vault`` was when this file was first imported, so a replacement
@@ -72,6 +72,8 @@ async def vault_store(
         with connecting():
             sid = await asyncio.to_thread(vault.store, name, value, category=category, metadata=meta)
         return f"Secret '{name}' stored securely (id={sid}, category={category})."
+    except _vault.VaultKeyMismatch:
+        raise KnownEffectError("Error: The vault key does not match the stored secrets.") from None
     except Exception as exc:
         # The kind only: the exception's own text can carry the value.
         raise KnownEffectError(f"Error: storing secret failed ({type(exc).__name__}).") from None
@@ -98,19 +100,36 @@ async def vault_retrieve(name: str) -> str:
     vault = _vault.get_vault()
     if vault is None:
         raise RefusedBeforeEffect("Error: Secret vault is disabled. Set KAZMA_VAULT_KEY to enable.")
-    # `retrieve_scoped`, not `vault.retrieve`. A bare retrieve resolves the
-    # tenant from the ContextVar and falls back tenant -> global, which is
-    # right when a tenant is installed and wrong when one is not: a
-    # context-less caller then sees ONLY global rows, and 34 of the 67 rows on
-    # the live install sit under tenant 'default'. This tool is reachable from
-    # paths that do not bind a tenant (swarm worker, headless run), and there
-    # the miss reports "No secret found with name 'x'" for a secret that is
-    # sitting in the vault — indistinguishable from never having stored it.
-    # That exact confusion shipped three times elsewhere before the shared
-    # resolver existed; this was the last tool still not using it.
-    from kazma_core.security.vault import retrieve_scoped
+    from cryptography.exceptions import InvalidTag
 
-    value = await asyncio.to_thread(retrieve_scoped, name, vault)  # a vault read (audit 2026-10-26 AUD-111)
+    # retrieve_scoped owns the scope order and treats exceptions as misses.
+    # Preserve the first failure and never fall through to a different copy.
+    lookup = vault.retrieve
+
+    class Read:
+        error = ""
+
+        def retrieve(self, key, tenant):
+            if self.error:
+                return None
+            # The resolver suppresses unexpected exceptions too.
+            self.error = "Error: Could not read the secret."
+            try:
+                value = lookup(key, tenant)
+            except (InvalidTag, _vault.SpaceKeyMissing, _vault.VaultKeyMismatch):
+                self.error = ("Error: The secret exists but cannot be opened with the present key. "
+                              "Do not store it again.")
+            except (sqlite3.Error, OSError, RuntimeError) as exc:
+                self.error = f"Error: Reading the secret failed ({type(exc).__name__})."
+            else:
+                self.error = ""
+                return value
+            return None
+
+    read = Read()
+    value = await asyncio.to_thread(_vault.retrieve_scoped, name, read)
+    if read.error:
+        raise RefusedBeforeEffect(read.error)
     if value is None:
         return f"No secret found with name '{name}'."
     # Return the value with a warning that it's sensitive. The HITL gate
@@ -151,7 +170,10 @@ async def vault_delete(name: str) -> str:
     vault = _vault.get_vault()
     if vault is None:
         raise RefusedBeforeEffect("Error: Secret vault is disabled. Set KAZMA_VAULT_KEY to enable.")
-    deleted = await asyncio.to_thread(vault.delete, name)
+    try:
+        deleted = await asyncio.to_thread(vault.delete, name)
+    except sqlite3.OperationalError as exc:
+        raise KnownEffectError(f"Error: Deleting the secret failed ({type(exc).__name__}).") from None
     if deleted:
         return f"Secret '{name}' deleted."
     return f"No secret found with name '{name}'."

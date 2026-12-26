@@ -1,7 +1,7 @@
-## Failed skill calls appear as failures in chat (2026-12-26)
+## Tool reports and vault errors in chat (2026-12-26)
 
-**Chat** · Kazma now marks web, date conversion, code and vault tool errors as failures.
+**Chat** · Kazma reports web, date conversion, code and vault errors.
 
-Kazma can continue after a formatting error, a pytest collection error or a
-failed vault write. Vault errors omit the secret value.
-Lint findings and failed assertions still appear as reports.
+Kazma can read completed pytest reports. A run stopped for excessive output
+or time has uncertain effects. Vault retrieval distinguishes a missing
+secret from one the current key cannot open. Vault errors omit secret values.
