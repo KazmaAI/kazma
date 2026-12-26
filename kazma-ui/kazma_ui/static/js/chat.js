@@ -1152,7 +1152,8 @@
       // Registry answered authoritatively and the thread is idle → stamp
       // fossil live-button cards resolved (see _reconcileHitlCardsWithGates).
       if (!generating && !liveHitl) _reconcileHitlCardsWithGates();
-      _rerenderHitlDocs();
+      if (reason === 'reconcile') _rerenderHitlDocs(status.gate_views || []);
+      else _rerenderHitlDocs();
 
       // Server idle (no live gate) after /abort or restart: do not keep the
       // composer locked on a fossil pending part. The next prompt is a turn.
@@ -6482,29 +6483,20 @@
     return out;
   }
 
-  /**
-   * Re-paint every turn that holds a gate the registry currently lists as
-   * pending.
-   *
-   * After /status lands, re-paint turns whose views became pending so a
-   * frozen card (data-hitl-shown) can rebuild with live buttons.
-   *
-   * Only covering pending rows are touched. Historical awaiting cards
-   * with no registry row stay frozen: that is the ghost-card defence, and
-   * re-rendering them would mint live buttons for gates that have already
-   * settled (the 2026-09-03 flash, on every old turn, while a current
-   * pause is live).
-   */
-  function _rerenderHitlDocs() {
+  // Polls repaint changed views only. Document updates repaint every covered card.
+  function _rerenderHitlDocs(poll) {
     var TD = window.KazmaTurnDocument;
     if (!TD || typeof TD.hitlPartsOf !== 'function') return;
-    var pendingIds = {};
-    var list = _serverGateViews || [];
-    var i;
+    var pendingIds = Object.create(null);
+    var last = _rerenderHitlDocs.last || {}, next = _rerenderHitlDocs.last = Object.create(null);
+    var list = poll || _serverGateViews || [], i;
     for (i = 0; i < list.length; i++) {
-      if (!_viewIsPending(list[i])) continue;
       var gid = String((list[i] || {}).gate_id || (list[i] || {}).interrupt_id || '');
-      if (gid) pendingIds[gid] = true;
+      if (!gid) continue;
+      next[gid] = JSON.stringify(list[i]);
+      if (poll && last[gid] === next[gid]) continue;
+      pendingIds[gid] = true;
+      if (list[i].interrupt_id) pendingIds[list[i].interrupt_id] = true;
     }
     var id, doc, gates, g, iid, touch;
     for (id in _docs) {
@@ -7480,6 +7472,12 @@
           pauseForApproval(data);
           _rerenderHitlDocs();
           return;
+        }
+        if (res.status >= 400 && !(acceptedView && ['approved', 'denied'].includes(acceptedView.state))
+            && !res.body.running && res.body.hitl_state !== 'inflight' && res.body.hitl_state !== 'approved') {
+          var failure = window.kazmaT('chat.approval_failed', 'Approval failed');
+          if (typeof window.showToast === 'function') window.showToast(failure, 'error', 8000);
+          else setCardState('error', failure);
         }
         if (res.status === 409) {
           var running409 = !!(res.body && (res.body.running
