@@ -1,0 +1,145 @@
+"""Approval pauses only the owning dispatch's work budget."""
+
+from __future__ import annotations
+
+import asyncio
+from time import perf_counter
+
+import pytest
+
+from kazma_core.swarm import SwarmConfig, SwarmTask, TaskType, durable
+from kazma_core.swarm.engine import _STOP_GRACE_S, WATCHDOG_MARGIN_S, SwarmEngine
+from kazma_core.swarm.reliability import TimeoutGuard
+from kazma_core.swarm.wait_clock import bind_deadline, waiting_for_card
+
+
+@pytest.mark.asyncio
+async def test_dispatch_outlasts_its_limit_on_a_card(monkeypatch):
+    engine = SwarmEngine(SwarmConfig(enabled=True, workers=[]))
+    task = SwarmTask(prompt="test", type=TaskType.DISPATCH, workers=["a"], timeout=0.15)
+
+    async def worker():
+        async with asyncio.timeout(0.1) as timer:
+            with bind_deadline(timer), waiting_for_card():
+                await asyncio.sleep(0.25)
+        return {"status": "success", "output": "answer"}
+
+    async def dispatch(task, started, span):
+        result = await TimeoutGuard(0.12).execute(worker)
+        return engine._finalize_task(task, worker_results=[], status=result["status"],
+                                     aggregated_output=result.get("output"), duration_seconds=perf_counter() - started)
+
+    monkeypatch.setattr(engine, "_dispatch_inner", dispatch)
+    result = await engine._run_admitted(task, perf_counter(), None)
+    assert result.status == "success"
+    assert result.aggregated_output == "answer"
+    assert 0.23 <= result.metadata["approval_wait_seconds"] <= result.duration_seconds
+
+
+@pytest.mark.asyncio
+async def test_watchdog_charges_only_work(monkeypatch):
+    from kazma_core.swarm import engine as module
+    from kazma_core.swarm.task import TaskStatus
+
+    engine = SwarmEngine(SwarmConfig(enabled=True, workers=[]))
+    task = SwarmTask(prompt="test", timeout=10)
+    task.status = TaskStatus.RUNNING
+    task.started_at = "2026-12-26T00:00:00+00:00"
+    engine._active_tasks[task.id] = task
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+    monkeypatch.setattr(module, "_steady_clock", lambda: now)
+    engine._steady_starts[task.id] = (task.started_at, now)
+    reaped = []
+
+    async def dispatch(task, started, span):
+        nonlocal now
+        with waiting_for_card():
+            now += 100
+            reaped.append(engine.reap_stale_tasks())
+        now += 10 + WATCHDOG_MARGIN_S
+        reaped.append(engine.reap_stale_tasks())
+        now += 1
+        reaped.append(engine.reap_stale_tasks())
+        return task.result
+
+    monkeypatch.setattr(engine, "_dispatch_inner", dispatch)
+    result = await engine._run_admitted(task, perf_counter(), None)
+    assert reaped == [0, 0, 1]
+    assert result.status == "timeout"
+    assert result.metadata["approval_wait_seconds"] == 100
+
+
+@pytest.mark.asyncio
+async def test_work_after_card_still_times_out():
+    async def worker():
+        with waiting_for_card():
+            await asyncio.sleep(0.08)
+        await asyncio.sleep(0.12)
+        return {"status": "success"}
+
+    assert (await TimeoutGuard(0.05).execute(worker))["status"] == "timeout"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [0, 350])
+async def test_temporal_stops_at_work_limit(monkeypatch, wait):
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    task = SwarmTask(prompt="test", timeout=10)
+    limits = durable.activity_timeouts(task)
+
+    work = 10 + WATCHDOG_MARGIN_S + _STOP_GRACE_S + durable.BACKSTOP_AFTER_S
+    loop = asyncio.get_running_loop()
+    start = now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+    engine = SimpleNamespace(_interrupts={}, approval_wait_seconds=lambda _: min(wait, now - start))
+    entry = SimpleNamespace(task=task, engine=engine, body=MagicMock())
+    entry.body.done.return_value = False
+    monkeypatch.setitem(sys.modules, "temporalio", SimpleNamespace(activity=MagicMock()))
+    sleeps = []
+
+    async def advance(seconds):
+        nonlocal now
+        sleeps.append(seconds)
+        assert len(sleeps) <= 3
+        now += seconds + (wait if len(sleeps) == 1 else 0)
+
+    monkeypatch.setattr(durable, "HEARTBEAT_EVERY_S", work * 0.75)
+    monkeypatch.setattr(asyncio, "sleep", advance)
+    assert limits["start_to_close"] >= work + wait
+    await durable._heartbeat(entry, start)
+    assert sleeps == [work * 0.75, work * 0.25]
+    assert now - start == work + wait
+    entry.body.cancel.assert_called_once()
+    assert engine._interrupts[task.id][0] == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_child_and_nested_cards_do_not_double_credit(monkeypatch):
+    loop = asyncio.get_running_loop()
+    now = loop.time()
+    monkeypatch.setattr(loop, "time", lambda: now)
+
+    async def child():
+        nonlocal now
+        with waiting_for_card():
+            now += 1
+
+    async with asyncio.timeout(10) as timer:
+        with bind_deadline(timer) as clock:
+            deadline = timer.when()
+            await asyncio.gather(child())
+            assert timer.when() == deadline
+            assert clock.seconds() == 0
+            with waiting_for_card():
+                now += 2
+                with waiting_for_card():
+                    now += 3
+            with waiting_for_card():
+                now += 4
+            assert timer.when() == deadline + 9
+            assert clock.seconds() == 9

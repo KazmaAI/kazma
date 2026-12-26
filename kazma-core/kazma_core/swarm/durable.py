@@ -240,17 +240,28 @@ def _workflow_id_for(task: Any) -> str:
 def activity_timeouts(task: Any) -> dict[str, float]:
     """Temporal's limits for a run of *task*, in seconds, from the engine's
     own budget (``engine.task_budget``): the run's time limit sits after the
-    watchdog's stop and its grace, so the engine ends the run first."""
+    watchdog's stop and its grace, so the engine ends the run first.
+
+    Temporal fixes wall deadlines at submission, before any cards exist.
+    For dispatch, enforce the original work cutoff in the activity heartbeat
+    and use the existing finite ceiling for the server's wall deadlines.
+    """
     from kazma_core.swarm.engine import _STOP_GRACE_S, WATCHDOG_MARGIN_S, task_budget
+    from kazma_core.swarm.task import TaskType
 
     budget = task_budget(task)
+    limits = {}
     if budget is None:
         start_to_close = NO_DEADLINE_LIMIT_S
     else:
         timeout, steps = budget
         start_to_close = timeout * steps + WATCHDOG_MARGIN_S + _STOP_GRACE_S + BACKSTOP_AFTER_S
+        if getattr(task, "type", None) == TaskType.DISPATCH:
+            limits["work"] = start_to_close
+            start_to_close = max(start_to_close, NO_DEADLINE_LIMIT_S)
     schedule_to_close = SCHEDULE_TO_START_S + start_to_close
     return {
+        **limits,
         "start_to_close": start_to_close,
         "schedule_to_start": SCHEDULE_TO_START_S,
         "schedule_to_close": schedule_to_close,
@@ -612,10 +623,11 @@ async def run_activity_payload(payload: dict[str, Any]) -> dict[str, Any]:
         raise ApplicationError(f"Not run: {reason}.", type=NOT_RUN, non_retryable=True)
     entry.state = "running"
     loop = asyncio.get_running_loop()
+    started = loop.time()
     body = loop.create_task(_run_body(entry), name=f"swarm-durable:{task_id}", context=entry.context.copy())
     entry.body = body
     body.add_done_callback(lambda finished, e=entry: _body_done(e, finished))
-    beat = loop.create_task(_heartbeat(entry), name=f"swarm-durable-heartbeat:{task_id}")
+    beat = loop.create_task(_heartbeat(entry, started), name=f"swarm-durable-heartbeat:{task_id}")
     try:
         try:
             result = await asyncio.shield(body)
@@ -655,18 +667,33 @@ def _body_done(entry: _DurableRun, body: asyncio.Task[Any]) -> None:
     entry.done.set()
 
 
-async def _heartbeat(entry: _DurableRun) -> None:
+async def _heartbeat(entry: _DurableRun, started: float) -> None:
     """Heartbeat with what the run has changed so far (Temporal's history
     shows it; the engine's record is the run's own)."""
     from temporalio import activity
 
+    now = asyncio.get_running_loop().time
+    work = activity_timeouts(entry.task).get("work")
     while True:
+        delay = HEARTBEAT_EVERY_S
+        if work is not None:
+            waited = entry.engine.approval_wait_seconds(entry.task.id)
+            remaining = work - (now() - started - waited)
+            if remaining <= 0:
+                # Stop heartbeating too, so Temporal still ends the activity
+                # if the body ignores cancellation.
+                if entry.body is not None and not entry.body.done():
+                    entry.engine._interrupts.setdefault(
+                        entry.task.id, ("timeout", "Temporal activity exceeded its work limit.", "deadline"))
+                    entry.body.cancel()
+                return
+            delay = min(delay, remaining)
         tracker = entry.engine._effects.get(entry.task.id) if hasattr(entry.engine, "_effects") else None
         activity.heartbeat({
             "invoked": bool(getattr(tracker, "invoked", False)),
             "tools": list(getattr(tracker, "tools", None) or [])[:8],
         })
-        await asyncio.sleep(HEARTBEAT_EVERY_S)
+        await asyncio.sleep(delay)
 
 
 def _note_temporal_stop(entry: _DurableRun) -> bool:
