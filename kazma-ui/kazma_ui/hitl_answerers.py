@@ -196,7 +196,16 @@ def clearable_thread(thread_id: str, item: dict[str, Any] | None = None, *,
 
 
 def worker_refusal(gate_id: str, tenant_id: str) -> str | None:
-    """A worker waits on its shared request, whose asker can differ from the chat's."""
+    from kazma_core.db.pg_helpers import store_errors
+
+    try:
+        return _worker_refusal(gate_id, tenant_id)
+    except store_errors():
+        logger.warning("[HITL] worker request unavailable")
+        return "identity_unavailable"
+
+
+def _worker_refusal(gate_id: str, tenant_id: str) -> str | None:
     from kazma_core.spaces.identity import IdentityUnavailable
     from kazma_core.spaces.scope import spaces_enforced
     from kazma_core.swarm import shared_approvals
@@ -219,7 +228,7 @@ def worker_refusal(gate_id: str, tenant_id: str) -> str | None:
     return shared_approvals.departed_refusal(gate_id)
 
 
-def bell_items(language: str = "en") -> list[dict[str, Any]]:
+def bell_items(language: str = "en", *, request: Any = None) -> list[dict[str, Any]]:
     """The cards waiting for the person looking, in the notification bell's
     shape (``/api/alerts/recent``, Spaces S2-05): the pending cards of the
     space bound to the page that they may answer, linking to the chat or worker request.
@@ -240,14 +249,23 @@ def bell_items(language: str = "en") -> list[dict[str, Any]]:
     except (sqlite3.Error, OSError):
         logger.warning("[HITL] the waiting cards could not be read for the bell", exc_info=True)
         return []
+    from kazma_core.db.pg_helpers import store_errors
+    from kazma_ui.auth import admin_decision
+    from kazma_ui.i18n import t
+
+    may_answer_workers = None
     ar = language == "ar"
     out: list[dict[str, Any]] = []
     for row in rows:
         worker = row.mechanism == "swarm_bus"
         if worker:
-            from kazma_ui.i18n import t
-
-            if worker_refusal(row.gate_id, row.tenant_id):
+            if may_answer_workers is None:
+                try:
+                    may_answer_workers = request is not None and admin_decision(request) == "ok"
+                except store_errors():
+                    logger.warning("[HITL] worker approval role unavailable")
+                    may_answer_workers = False
+            if not may_answer_workers or worker_refusal(row.gate_id, row.tenant_id):
                 continue
             link = f"link:/swarm?approval={row.gate_id}"
         elif refusal_for_card(row.thread_id, row.gate_id, row.payload(), caller=bound.asker, row=row)[0]:

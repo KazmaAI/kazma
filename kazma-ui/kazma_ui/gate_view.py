@@ -9,8 +9,9 @@ gate that is already known not-interactive (historical Approved/Denied).
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Any, Mapping, Sequence, TypedDict
+from typing import Any, Mapping, NotRequired, Sequence, TypedDict
 
 from kazma_ui.turn_document import hitl_parts_of
 
@@ -56,6 +57,7 @@ class GateView(TypedDict):
     state: str
     interactive: bool
     slot: str
+    payload: NotRequired[dict[str, Any]]
 
 
 def interrupt_id_of(part: Mapping[str, Any] | None) -> str:
@@ -149,9 +151,36 @@ def _view(
     }
 
 
+def worker_outcome(row: Any, outcome: str | None) -> Any:
+    """Project the shared decision without modifying the worker's gate."""
+    from dataclasses import replace
+
+    if getattr(row, "mechanism", "") != "swarm_bus" or _row_state(row) not in ("pending", "claimed"):
+        return row
+    return replace(row, state="settled", decision=outcome) if outcome in ("approved", "denied") else row
+
+
+def _stored_worker(row: Any) -> Any:
+    if getattr(row, "mechanism", "") != "swarm_bus" or _row_state(row) != "pending":
+        return row
+    from kazma_core.db.pg_helpers import store_errors
+    from kazma_core.swarm import shared_approvals
+
+    try:
+        return worker_outcome(row, (shared_approvals.get(row.gate_id) or {}).get("status"))
+    except store_errors():
+        logger.warning("[gate_view] worker decision unavailable")
+        return row
+
+
 def _view_from_row(row: Any, *, part: Mapping[str, Any] | None = None) -> GateView:
     iid = interrupt_id_of(part) if part else ""
     gid = _row_id(row)
+    worker = getattr(row, "mechanism", "") == "swarm_bus"
+    if worker and _row_state(row) in ("pending", "claimed"):
+        from kazma_core.swarm.shared_approvals import recorded_answer
+
+        row = worker_outcome(row, recorded_answer(gid))
     st = _row_state(row)
     tool = _part_tool(part) if part else ""
     kind = _part_kind(part) if part else ""
@@ -165,10 +194,16 @@ def _view_from_row(row: Any, *, part: Mapping[str, Any] | None = None) -> GateVi
             interactive=True,
             slot="pending",
         )
+        if worker:
+            from kazma_ui.hitl_gate_bridge import gate_row_to_pending_item_fields
+
+            item = gate_row_to_pending_item_fields(row)
+            out["payload"] = dict(item, args=item["arguments"], tool=item["tool_name"])
+            return out
         try:
             pl = row.payload() if hasattr(row, "payload") else None
             if isinstance(pl, dict) and pl:
-                out["payload"] = pl  # type: ignore[typeddict-unknown-key]
+                out["payload"] = pl
                 if not out["tool"]:
                     out["tool"] = str(pl.get("tool") or pl.get("tool_name") or "")
         except Exception:
@@ -424,7 +459,7 @@ def attach_view_to_hitl_frame(frame: dict[str, Any], thread_id: str) -> dict[str
             "tool": str(src.get("tool") or ""),
             "payload": src,
         }
-        rows = list(display_gates(thread_id) or [])
+        rows = [_stored_worker(r) for r in display_gates(thread_id) or []]
         rows_for_this = rows
         if str(part_state).lower() in _DECISION_FRAME_STATES and iid:
             rows_for_this = [
@@ -500,7 +535,7 @@ def live_snapshot(thread_id: str) -> tuple[list[Any], bool]:
 
         if not registry_on():
             return [], False
-        return list(display_gates(thread_id)), True
+        return [_stored_worker(r) for r in display_gates(thread_id)], True
     except Exception:
         logger.debug("[gate_view] live snapshot failed", exc_info=True)
         return [], False
@@ -515,7 +550,10 @@ async def live_snapshot_async(thread_id: str) -> tuple[list[Any], bool]:
 
         if not registry_on():
             return [], False
-        return list(await display_gates_async(thread_id)), True
+        rows = list(await display_gates_async(thread_id))
+        if any(getattr(row, "mechanism", "") == "swarm_bus" for row in rows):
+            return await asyncio.to_thread(lambda: [_stored_worker(row) for row in rows]), True
+        return rows, True
     except Exception:
         logger.debug("[gate_view] live snapshot failed", exc_info=True)
         return [], False

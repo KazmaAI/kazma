@@ -79,6 +79,12 @@ _POLL_S = 1.0
 #: Same-process waiters: one event per request, on the loop that waits.
 _waiters: dict[str, tuple[asyncio.Event, asyncio.AbstractEventLoop]] = {}
 _lock = threading.RLock()
+_answers: dict[str, str] = {}
+
+
+def recorded_answer(approval_id: str) -> str:
+    """In-process status readers can see a decision until the worker closes it."""
+    return _answers.get(approval_id, "")
 
 
 def _key(approval_id: str) -> str:
@@ -225,6 +231,8 @@ def _transition(approval_id: str, mutate) -> tuple[dict[str, Any] | None, bool]:
             row = _apply(store.get(_key(approval_id)))
             if changed[0]:
                 store.set(_key(approval_id), row, category="swarm")
+        if changed[0] and row and row.get("status") in ("approved", "denied"):
+            _answers[approval_id] = row["status"]
     return (dict(row) if isinstance(row, dict) else None), changed[0]
 
 
@@ -368,6 +376,7 @@ def close(approval_id: str) -> None:
     """Delete the row: its owner has read the outcome. A later callback for
     this id finds nothing and changes nothing."""
     with _lock:
+        _answers.pop(approval_id, None)
         _waiters.pop(approval_id, None)
     try:
         _store().delete(_key(approval_id))

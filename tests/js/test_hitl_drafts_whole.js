@@ -300,3 +300,12 @@ for (const [what, [name, args, last]] of Object.entries(PATCHES)) {
     }
   });
 }
+
+test("a worker view offers its call once", () => {
+  const ctx = vm.createContext({ window: { kazmaCardFields: () => ({}) } });
+  vm.runInContext(slice(read("chat.js"), "function _payloadFromGate(", "/**\n   * Re-paint every turn"), ctx);
+  const html = chatCard(ctx._payloadFromView({ gate_id: "w", tool: "file_write", payload: {
+    thread_id: "job", args: { path: "one.txt" }, always_ask: true, yolo_allowed: false } }));
+  assert.match(html, /one\.txt/);
+  assert.doesNotMatch(html, /hitl-approve-(tool|yolo)/);
+});

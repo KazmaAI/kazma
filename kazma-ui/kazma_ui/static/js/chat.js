@@ -7481,6 +7481,12 @@
           _rerenderHitlDocs();
           return;
         }
+        if (res.status >= 400 && !(acceptedView && ['approved', 'denied'].includes(acceptedView.state))
+            && !res.body.running && res.body.hitl_state !== 'inflight' && res.body.hitl_state !== 'approved') {
+          var failure = window.kazmaT('chat.approval_failed', 'Approval failed');
+          if (typeof window.showToast === 'function') window.showToast(failure, 'error', 8000);
+          else setCardState('error', failure);
+        }
         if (res.status === 409) {
           var running409 = !!(res.body && (res.body.running
             || res.body.hitl_state === 'inflight'
