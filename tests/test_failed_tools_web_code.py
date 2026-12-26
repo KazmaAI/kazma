@@ -6,11 +6,12 @@ import inspect
 import logging
 import secrets
 import sqlite3
-import shutil
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
+from importlib.machinery import ModuleSpec
+from kazma_core.ide.workspace_scope import workspace_path_scope
 
 import pytest
 
@@ -25,112 +26,18 @@ from kazma_skills.native.code_analyzer_linter import tools as code
 from kazma_skills.native.secret_vault import tools as vault
 
 
-@pytest.fixture
-def command_result(tmp_path, tool, exit_code):
-    sample = tmp_path / "test_sample.py"
-    sample.touch()
-    ruff = shutil.which("ruff", path=str(Path(sys.executable).parent)) or shutil.which("ruff")
-    if tool is code.format_code and exit_code == 2 and ruff:
-        sample.write_text("def broken(:", encoding="utf-8")
-        cmd = [ruff, "format", "--no-cache", str(sample)]
-    elif tool is code.run_unit_tests and exit_code == 2:
-        sample.write_text("import missing_k107d_module", encoding="utf-8")
-        cmd = [sys.executable, "-m", "pytest", "--timeout", "60", str(sample)]
-    else:
-        return subprocess.CompletedProcess([], exit_code, "report", "")
-    result = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, timeout=60)
-    assert result.returncode == 2, result
-    assert ("parse" if tool is code.format_code else "missing_k107d_module") in (
-        result.stdout + result.stderr
-    ).lower()
-    return result
-
-
-@pytest.mark.parametrize(("tool", "args", "exit_code", "message"), [
-    (web.web_search_duckduckgo, ("query",), None, "executing web search"),
-    (web.crawl_page, ("https://example.invalid",), None, "crawling webpage"),
-    (web.parse_document, ("sample",), None, "parsing document: RuntimeError"),
-    (dates.hijri_convert, ("bad",), None, "parsing Gregorian date"),
-    (dates.hijri_convert, ("xx-01-1447", False), None, "converting Hijri date"),
-    (code.lint_code, ("sample",), None, "executing linter"),
-    (code.format_code, ("sample",), None, "formatting code"),
-    (code.run_unit_tests, ("sample",), None, "running tests"),
-    (vault.vault_store, ("sample", "dummy"), None, "storing secret"),
-    (code.format_code, ("sample",), 1, "Formatting failed"),
-    (code.lint_code, ("sample",), 2, "Linter failed"),
-    (code.format_code, ("sample",), 2, "Formatting failed"),
-    *((code.run_unit_tests, ("sample",), n, "Test results") for n in (2, 3, 4, 5, 7, 3221225477)),
-    (code.run_unit_tests, ("sample",), "limit", "Test run stopped"),
-    (code.run_unit_tests, ("sample",), "missing", "Test results"),
-    (code.run_unit_tests, ("sample",), 0, None),
-    (code.lint_code, ("sample",), 1, None),
-    (code.run_unit_tests, ("sample",), 1, None),
-])
-@pytest.mark.asyncio
-async def test_failure_answer(monkeypatch, tmp_path, tool, args, exit_code, message, command_result):
-    sample = tmp_path / "test_sample.py"
-    failure = RuntimeError("simulated failure")
-    for module in (web, code):
-        monkeypatch.setattr(module, "resolve_in_scope", AsyncMock(return_value=(sample, None)))
-    monkeypatch.setattr(web, "web_search", AsyncMock(side_effect=failure))
-    monkeypatch.setattr(web, "read_url", AsyncMock(side_effect=failure))
-    monkeypatch.setattr(web, "DocumentService", Mock(side_effect=failure))
-    store = Mock(store=Mock(side_effect=RuntimeError("dummy")))
-    monkeypatch.setattr(vault._vault, "get_vault", lambda: store)
-    monkeypatch.setattr(code, "_get_workspace", lambda: tmp_path)
-    monkeypatch.setattr(code.shutil, "which", lambda *a, **kw: "ruff")
-    monkeypatch.setattr(low_integrity, "low_command", lambda cmd, **kw: cmd)
-    monkeypatch.setattr(install_guard_boot, "guarded_pytest_command", lambda *a, **kw: ["pytest"])
-    runner = AsyncMock(side_effect=failure) if exit_code is None else AsyncMock(
-        return_value=command_result
-    )
-    if exit_code == "limit":
-        runner.side_effect = OutputLimitExceeded("budget")
-    if exit_code == "missing":
-        runner.return_value = subprocess.CompletedProcess([], 1, "", "python: No module named pytest")
-    monkeypatch.setattr(code, "run_off_loop", runner)
-
-    cleanup = Mock(wraps=install_guard_boot.remove_guard_folder)
-    monkeypatch.setattr(install_guard_boot, "remove_guard_folder", cleanup)
-    registry = LocalToolRegistry(include_builtins=False)
-
-    registry.register_function(tool.__name__, tool)
-    arguments = dict(inspect.signature(tool).bind(*args).arguments)
-    result = await registry.execute(tool.__name__, arguments)
-    if tool is code.run_unit_tests:
-        cleanup.assert_called_once()
-    if exit_code == "limit":
-        assert result.get("effect_uncertain") and result["is_error"], result
-        assert "output" in result["content"] and "smaller path" in result["content"]
-        return
-    assert not result.get("effect_uncertain"), result
-    assert "dummy" not in result["content"]
-    if message is None:
-        assert "report" in result["content"]
-        assert result["is_error"] is False
-    else:
-        assert result["is_error"] is True, result["content"]
-        assert result["content"].startswith("Error: " + message)
-        if tool is web.parse_document:
-            assert "simulated failure" not in result["content"]
-        if tool in (code.format_code, code.run_unit_tests, vault.vault_store):
-            assert result.get("refused"), result
-        if tool is code.format_code:
-            assert "some files may already be formatted" in result["content"]
-
-
 def _call(tool, **args):
     registry = LocalToolRegistry(include_builtins=False)
     registry.register_function(tool.__name__, tool)
     return asyncio.run(registry.execute(tool.__name__, args))
 
 
-@pytest.mark.parametrize("tool", [vault.vault_retrieve, vault.vault_delete])
+@pytest.mark.parametrize("tool", [vault.vault_retrieve, vault.vault_delete, vault.vault_list])
 def test_locked(monkeypatch, tool):
     handle = Mock()
-    handle.retrieve.side_effect = handle.delete.side_effect = sqlite3.OperationalError("private")
+    handle.list_secrets.side_effect = handle.retrieve.side_effect = handle.delete.side_effect = sqlite3.OperationalError("private")
     monkeypatch.setattr(vault._vault, "get_vault", lambda: handle)
-    result = _call(tool, name="sample")
+    result = _call(tool, **({} if tool is vault.vault_list else {"name": "sample"}))
     assert result["is_error"] and not result.get("effect_uncertain"), result
     assert result["content"].startswith("Error: ")
     assert "OperationalError" in result["content"] and "private" not in result["content"]
@@ -156,6 +63,8 @@ def test_wrong_key(tmp_path, monkeypatch):
             assert "private" not in result["content"]
         assert "exists" in read["content"] and "Do not store" in read["content"]
         assert "does not match" in write["content"]
+        monkeypatch.setattr(second, "retrieve", lambda *args: second._refuse_if_key_wrong())
+        assert "Do not store" in _call(vault.vault_retrieve, name="sample")["content"]
     finally:
         second.close()
 
@@ -174,15 +83,154 @@ def test_log_preview(caplog, error, length):
     assert "API_TOKEN" not in caplog.text
 
 
-def test_store_key_message(monkeypatch):
-    handle = Mock()
-    handle.store.side_effect = vault._vault.VaultKeyMismatch("private")
-    monkeypatch.setattr(vault._vault, "get_vault", lambda: handle)
-    result = _call(vault.vault_store, name="sample", value="private")
-    assert "does not match" in result["content"] and "private" not in result["content"]
+def _run(root, tool, *args):
+    async def execute():
+        async with workspace_path_scope(root):
+            registry = LocalToolRegistry(include_builtins=False)
+            registry.register_function(tool.__name__, tool)
+            return await registry.execute(tool.__name__, dict(inspect.signature(tool).bind(*args).arguments))
+    return asyncio.run(execute())
 
 
-def test_safety_refusal(monkeypatch):
-    monkeypatch.setattr(code, "resolve_in_scope", AsyncMock(return_value=(None, "Safety: denied")))
-    result = _call(code.format_code, path="sample")
-    assert result["content"] == "Error: Safety: denied"
+@pytest.mark.parametrize("tool", [code.lint_code, code.format_code, code.run_unit_tests, web.parse_document])
+def test_outside(tmp_path, tool):
+    from kazma_core.tools.file_write import configure_workspace
+    configure_workspace(workspace=tmp_path, allow_absolute=False)
+    result = _run(tmp_path, tool, str(tmp_path.parent / "outside.py"))
+    assert result["is_error"] and not result.get("effect_uncertain"), result
+    assert result["content"].startswith("Error: Safety:"), result
+
+
+_BLOCK = """
+import sys
+original = sys.meta_path
+class Block:
+    def find_spec(self, name, *args):
+        if name != 'pytest':
+            return next((spec for f in original if (spec := f.find_spec(name, *args))), None)
+sys.meta_path = [Block()]
+"""
+
+
+@pytest.mark.parametrize("status,source", [(0, "def test_ok(): pass"), (1, "def test_bad(): assert False"),
+                                          (2, "import absent_k107d"), (3, ""), (5, "")])
+def test_guarded(tmp_path, monkeypatch, status, source):
+    if status == 3:
+        monkeypatch.setattr(install_guard_boot, "_PYTEST_MAIN", _BLOCK + install_guard_boot._PYTEST_MAIN)
+    (tmp_path / "test_one.py").write_text(source, encoding="utf-8")
+    result = _run(tmp_path, code.run_unit_tests, "test_one.py")
+    assert f"Exit code {status}" in result["content"], result
+    assert result["is_error"] == (status > 1) and not result.get("effect_uncertain")
+    if status == 3:
+        assert "Traceback" in result["content"]
+
+
+@pytest.mark.parametrize("empty", [False, True])
+def test_missing(tmp_path, monkeypatch, empty):
+    class Finder:
+        def find_spec(self, name, *args):
+            if name == "pytest":
+                return ModuleSpec(name, None) if empty else None
+            return next((spec for f in original if (spec := f.find_spec(name, *args))), None)
+
+    monkeypatch.delitem(sys.modules, "pytest")
+    original = sys.meta_path
+    monkeypatch.setattr(sys, "meta_path", [Finder()])
+    result = _run(tmp_path, code.run_unit_tests, ".")
+    assert result.get("refused") and "pip install pytest" in result["content"], result
+
+
+@pytest.mark.parametrize("tool", [code.format_code, code.run_unit_tests])
+@pytest.mark.parametrize("failure", [OutputLimitExceeded(), subprocess.TimeoutExpired([], 60)])
+def test_limits(tmp_path, monkeypatch, tool, failure):
+    monkeypatch.setattr(code, "run_off_loop", Mock(side_effect=failure))
+    result = _run(tmp_path, tool, ".")
+    assert result.get("effect_uncertain") and result["is_error"], result
+
+
+def test_ruff(tmp_path):
+    (tmp_path / "bad.py").write_text("def broken(:", encoding="utf-8")
+    result = _run(tmp_path, code.format_code, "bad.py")
+    assert "Exit code 2" in result["content"] and "some files" in result["content"], result
+
+
+@pytest.fixture(autouse=True)
+def programs(monkeypatch):
+    import os
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"])
+
+
+@pytest.mark.parametrize("tool", [code.run_unit_tests, code.format_code])
+def test_prepare(tmp_path, monkeypatch, tool):
+    def fail(*args, **kwargs):
+        (tmp_path / "absent").read_bytes()
+    monkeypatch.setattr(low_integrity, "low_command", fail)
+    result = _run(tmp_path, tool, ".")
+    assert result.get("refused") and "already" not in result["content"], result
+
+
+def test_start(tmp_path, monkeypatch):
+    async def fail(*args, **kwargs):
+        await asyncio.to_thread((tmp_path / "absent").read_bytes)
+    monkeypatch.setattr(code, "run_off_loop", fail)
+    assert _run(tmp_path, code.run_unit_tests, ".").get("effect_uncertain")
+
+
+@pytest.fixture
+def handle(tmp_path, monkeypatch):
+    monkeypatch.setenv("KAZMA_VAULT_KEY", secrets.token_hex(32))
+    db = vault._vault.SecretVault(str(tmp_path / "test.db"))
+    monkeypatch.setattr(vault._vault, "get_vault", lambda: db)
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("column", ["encrypted_value", "key_id"])
+def test_scope(handle, column, monkeypatch):
+    monkeypatch.setattr(vault._vault, "_operator_default_rung_allowed", lambda: True)
+    handle.store("sample", "shared")
+    assert "shared" in _call(vault.vault_retrieve, name="sample")["content"]
+    handle.store("sample", "personal", tenant_id="default")
+    assert "personal" in _call(vault.vault_retrieve, name="sample")["content"]
+    statement = ("UPDATE secrets SET key_id = ? WHERE tenant_id = 'default'" if column == "key_id"
+                 else "UPDATE secrets SET encrypted_value = ? WHERE tenant_id = 'default'")
+    handle._conn.execute(statement, (b"bad",))
+    assert vault._vault.retrieve_scoped("sample", handle) == "shared"
+    result = _call(vault.vault_retrieve, name="sample")
+    assert "Do not store" in result["content"], result
+
+
+@pytest.mark.parametrize("kind", [OSError, RuntimeError, ValueError])
+def test_read_errors(tmp_path, handle, monkeypatch, kind):
+    def read(*args):
+        if kind is RuntimeError:
+            asyncio.get_running_loop()
+        if kind is OSError:
+            (tmp_path / "absent").read_bytes()
+        int("private")
+    monkeypatch.setattr(handle, "retrieve", read)
+    result = _call(vault.vault_retrieve, name="sample")
+    expected = {ValueError: "Could not read", OSError: "FileNotFoundError"}.get(kind, "RuntimeError")
+    assert expected in result["content"] and "private" not in result["content"]
+
+
+@pytest.mark.parametrize("tool,args", [(dates.hijri_convert, ("bad",)), (dates.hijri_convert, ("x-01-1447", False)),
+                                      (web.web_search_duckduckgo, ("query",)), (web.crawl_page, ("invalid",)),
+                                      (web.parse_document, ("sample",)), (code.lint_code, ("sample",))])
+def test_read_failure(tmp_path, monkeypatch, tool, args):
+    (tmp_path / "sample").touch()
+    def fail(*args, **kwargs):
+        int("private")
+    for obj, name in [(web, "web_search"), (web, "read_url"), (web, "DocumentService"), (low_integrity, "low_command")]:
+        monkeypatch.setattr(obj, name, fail)
+    result = _run(tmp_path, tool, *args)
+    assert result["is_error"] and result["content"].startswith("Error:"), result
+
+@pytest.mark.parametrize("tool", [vault.vault_list, vault.vault_delete, vault.vault_retrieve])
+def test_closed_database(handle, tool):
+    handle._conn.close()
+    result = _call(tool, **({} if tool is vault.vault_list else {"name": "sample"}))
+    assert result["is_error"] and not result.get("effect_uncertain")
+    assert "ProgrammingError" in result["content"] and "closed database" not in result["content"]

@@ -102,34 +102,15 @@ async def vault_retrieve(name: str) -> str:
         raise RefusedBeforeEffect("Error: Secret vault is disabled. Set KAZMA_VAULT_KEY to enable.")
     from cryptography.exceptions import InvalidTag
 
-    # retrieve_scoped owns the scope order and treats exceptions as misses.
-    # Preserve the first failure and never fall through to a different copy.
-    lookup = vault.retrieve
-
-    class Read:
-        error = ""
-
-        def retrieve(self, key, tenant):
-            if self.error:
-                return None
-            # The resolver suppresses unexpected exceptions too.
-            self.error = "Error: Could not read the secret."
-            try:
-                value = lookup(key, tenant)
-            except (InvalidTag, _vault.SpaceKeyMissing, _vault.VaultKeyMismatch):
-                self.error = ("Error: The secret exists but cannot be opened with the present key. "
-                              "Do not store it again.")
-            except (sqlite3.Error, OSError, RuntimeError) as exc:
-                self.error = f"Error: Reading the secret failed ({type(exc).__name__})."
-            else:
-                self.error = ""
-                return value
-            return None
-
-    read = Read()
-    value = await asyncio.to_thread(_vault.retrieve_scoped, name, read)
-    if read.error:
-        raise RefusedBeforeEffect(read.error)
+    try:
+        value = await asyncio.to_thread(_vault.retrieve_scoped, name, vault, strict=True)
+    except (InvalidTag, _vault.SpaceKeyMissing, _vault.VaultKeyMismatch):
+        raise RefusedBeforeEffect("Error: The secret exists but cannot be opened with the present key. "
+                                  "Do not store it again.") from None
+    except (sqlite3.Error, OSError, RuntimeError) as exc:
+        raise RefusedBeforeEffect(f"Error: Reading the secret failed ({type(exc).__name__}).") from None
+    except Exception:
+        raise RefusedBeforeEffect("Error: Could not read the secret.") from None
     if value is None:
         return f"No secret found with name '{name}'."
     # Return the value with a warning that it's sensitive. The HITL gate
@@ -147,7 +128,10 @@ async def vault_list() -> str:
     vault = _vault.get_vault()
     if vault is None:
         return "Error: Secret vault is disabled. Set KAZMA_VAULT_KEY to enable."
-    rows = await asyncio.to_thread(vault.list_secrets)
+    try:
+        rows = await asyncio.to_thread(vault.list_secrets)
+    except (sqlite3.Error, OSError, RuntimeError, _vault.VaultKeyMismatch) as exc:
+        return f"Error: Listing secrets failed ({type(exc).__name__})."
     # Kazma's own rows are Settings', never the agent's: not listed.
     items = [row for row in rows if not _vault.is_kazma_owned_secret(row.get("name", ""))]
     if not items:
@@ -172,7 +156,7 @@ async def vault_delete(name: str) -> str:
         raise RefusedBeforeEffect("Error: Secret vault is disabled. Set KAZMA_VAULT_KEY to enable.")
     try:
         deleted = await asyncio.to_thread(vault.delete, name)
-    except sqlite3.OperationalError as exc:
+    except (sqlite3.Error, OSError, RuntimeError, _vault.VaultKeyMismatch) as exc:
         raise KnownEffectError(f"Error: Deleting the secret failed ({type(exc).__name__}).") from None
     if deleted:
         return f"Secret '{name}' deleted."

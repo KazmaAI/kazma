@@ -56,7 +56,12 @@ import os as _os
 import sys as _sys
 
 _sys.path.insert(0, _os.getcwd())  # as ``python -m pytest``: the project's modules import
-import pytest as _pytest
+try:
+    import pytest as _pytest
+except Exception:
+    import traceback
+    traceback.print_exc()
+    raise SystemExit(3)
 
 raise SystemExit(_pytest.main(_sys.argv[1:]))
 '''

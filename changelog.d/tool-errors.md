@@ -2,6 +2,6 @@
 
 **Chat** · Kazma reports web, date conversion, code and vault errors.
 
-Kazma can read completed pytest reports. A run stopped for excessive output
-or time has uncertain effects. Vault retrieval distinguishes a missing
-secret from one the current key cannot open. Vault errors omit secret values.
+Kazma checks for pytest before starting a run and reports import failures.
+A run stopped for excessive output or time has uncertain effects.
+Vault retrieval distinguishes a missing secret from one the current key cannot open. Vault errors omit secret values.

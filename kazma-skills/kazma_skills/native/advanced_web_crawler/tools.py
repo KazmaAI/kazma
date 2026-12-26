@@ -76,7 +76,7 @@ async def parse_document(
     """
     p, scope_err = await resolve_in_scope(path, "reads")
     if scope_err:
-        return scope_err
+        return f"Error: {scope_err}" if scope_err.startswith("Safety:") else scope_err
 
     if not p.exists():
         return f"Error: Document not found: {path}"
