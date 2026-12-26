@@ -11,6 +11,7 @@ import base64
 import http.server
 import json
 import os
+import sqlite3
 import threading
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -241,3 +242,106 @@ def test_only_the_admin_changes_them(owner, nas) -> None:
     assert theirs.post(f"{OFFSITE}/test", json=nas.form).status_code == 403
     assert nas.seen == [] and owner.get(OFFSITE).json()["provider"] == ""
     assert {form: _kept(owner, form) for form in SAVED} == before
+
+
+def test_a_closed_vault_is_said_and_nothing_is_saved(owner, nas, monkeypatch) -> None:
+    monkeypatch.setattr("kazma_core.security.vault.get_vault", lambda *_a, **_k: None)
+    answer = owner.put(OFFSITE, json=nas.form)
+    assert answer.status_code == 400 and "vault is closed" in answer.text, answer.text
+    assert owner.get(OFFSITE).json()["provider"] == ""
+
+
+@pytest.mark.parametrize("form,last", [(NONSTOP, "agent.nonstop.ledger.enabled"), (LOGGING, "logging.retention_days"),
+                                       (TRAVEL, "time_travel.auto_maintain")])
+def test_a_form_the_disk_refuses_in_the_middle_is_not_half_saved(owner, form, last) -> None:
+    before = _kept(owner, form)
+    with _full(get_config_store()._get_conn(), "settings", f"NEW.key = '{last}'"):
+        assert owner.put(form, json=SAVED[form]).status_code >= 500
+    assert _kept(owner, form) == before, "the first half of the form was kept"
+
+
+def test_an_old_password_that_cannot_be_read_is_not_lost(owner, nas, monkeypatch) -> None:
+    """Read as "none", it was removed when the settings beside the new one were refused."""
+    assert owner.put(OFFSITE, json=nas.form).json() == {"status": "ok"}
+    before, new = _pairs(), {**nas.form, "webdav_url": "another", "webdav_password": "another"}
+
+    def _locked(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch, _full(get_config_store()._get_conn(), "settings"):
+        patch.setattr(type(get_vault()), "retrieve", _locked)
+        assert owner.put(OFFSITE, json=new).status_code >= 400
+    assert _pairs() == before
+
+
+def test_an_unknown_place_changes_no_password_that_worked(owner, nas) -> None:
+    assert owner.put(OFFSITE, json=nas.form).json() == {"status": "ok"}
+    before = _pairs()
+    assert owner.put(OFFSITE, json={**nas.form, "provider": "dropbox", "webdav_password": "another"}).status_code == 400
+    assert _pairs() == before
+
+
+@pytest.mark.parametrize("other,refused,ends", [("a", "A", "AB"), ("a", "A", "BA"), ("a", "AB", "AB"), ("b", "A", "AB"),
+                                                ("b", "A", "BA"), ("b", "AB", "AB"), ("b", "", "BA")])
+def test_two_saves_at_once_keep_the_address_and_the_password_of_one(owner, nas, monkeypatch, other, refused, ends) -> None:
+    """Save pressed twice, the first one refused: it put the old password back beside the address of the second."""
+    typed, store = {"A": "a", "B": other}, type(get_config_store())
+    here, go, over = ({press: threading.Event() for press in "AB"} for _ in range(3))
+    arrivals, write, answers = iter("AB"), store.batch_set, {}
+
+    def save(word: str) -> int:
+        page = TestClient(owner.app, base_url="http://127.0.0.1", raise_server_exceptions=False, headers=owner.headers)
+        return page.put(OFFSITE, json={**nas.form, "webdav_url": word, "webdav_password": word}).status_code
+
+    def slow(self, items, **kwargs):
+        if press := next(arrivals, None):
+            here[press].set()
+            go[press].wait(1)
+            if press in refused:
+                raise OSError("the database is away")
+        return write(self, items, **kwargs)
+
+    def press_save(press: str) -> None:
+        answers[press] = save(typed[press])
+        over[press].set()
+
+    assert save("old") == 200
+    monkeypatch.setattr(store, "batch_set", slow)
+    presses = [threading.Thread(target=press_save, args=press) for press in "AB"]
+    for press, thread in zip("AB", presses, strict=True):
+        thread.start()
+        here[press].wait(1)
+    for press in ends:
+        go[press].set()
+        over[press].wait(2)
+    for thread in presses:
+        thread.join(20)
+    kept = _pairs()
+    assert kept["backups.offsite.webdav.url"] == kept["backups.offsite.webdav.password"], answers
+    said_saved = {typed[press] for press, status in answers.items() if status == 200} or {"old"}
+    assert kept["backups.offsite.webdav.url"] in said_saved, answers
+
+
+def test_every_box_of_the_offsite_form_reaches_its_own_setting(owner) -> None:
+    """A name kept as the folder is seen at the next copy only, when it fails."""
+    boxes = {f"backups.offsite.{name}": name.replace(".", "_") for name in (
+        "webdav.url", "webdav.username", "webdav.password", "ftp.host", "ftp.port", "ftp.username", "ftp.password",
+        "ftp.path", "s3.access_key", "s3.secret_key", "s3.bucket", "s3.endpoint", "s3.region", "rclone_remote")}
+    typed = {box: f"my {box}" for box in boxes.values()}
+    assert owner.put(OFFSITE, json={"provider": "ftp", "enabled": True, "keep": 4, **typed}).json() == {"status": "ok"}
+    with tenant_scope(None):
+        assert {key: get_config_store().get(key) or cloud_sync._read_vault(key) for key in boxes} == {
+            key: typed[box] for key, box in boxes.items()}
+    shown = owner.get(OFFSITE).json()
+    assert (shown["provider"], shown["enabled"], shown["keep"]) == ("ftp", True, 4)
+    assert owner.put(OFFSITE, json={"provider": "ftp", "enabled": "false"}).json() == {"status": "ok"}
+    shown = owner.get(OFFSITE).json()
+    assert (shown["enabled"], shown["keep"]) == (False, 4), "the word false switched the copy on, or the number went"
+
+
+@pytest.mark.parametrize("field", SAVED[LOGGING])
+def test_one_changed_value_of_the_log_is_kept(owner, field) -> None:
+    form = {**_kept(owner, LOGGING), field: SAVED[LOGGING][field]}
+    assert form != _kept(owner, LOGGING), "nothing would be proven"
+    assert owner.put(LOGGING, json=form).json() == {"status": "ok"}
+    assert _kept(owner, LOGGING) == form
