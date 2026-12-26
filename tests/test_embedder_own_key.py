@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from kazma_core.memory import embedder, health
+from kazma_core.provider_endpoints import ENDPOINTS
 
 OPENAI = "https://api.openai.com/v1"
 NVIDIA = "https://integrate.api.nvidia.com/v1"
@@ -67,12 +68,78 @@ def test_one_key_builds_the_selected_embedder(settings, monkeypatch, provider, u
     assert (remote._base_url, remote._api_key) == (url, "demo-only")
 
 
-@pytest.mark.parametrize("provider", [*embedder.HOSTED_PRESETS, "local"])
+@pytest.mark.parametrize("provider", embedder.HOSTED_PRESETS)
 def test_embedding_key_takes_priority(provider):
     cfg = embedder.apply_hosted_fleet_defaults(
         {"provider": provider}, environ={**KEYS, "KAZMA_EMBED_API_KEY": "demo-embed", "KAZMA_EMBED_FLEET": "1"},
     )
     assert cfg["api_key"] == "demo-embed"
+
+
+def _check_remote(url, key):
+    cfg = embedder._read_embedding_config()
+    assert (cfg["base_url"], cfg["api_key"]) == (url, key)
+    plan = embedder._plan_embedder(cfg)
+    assert (plan["kind"], plan["base_url"], plan["api_key"]) == ("remote", url, key)
+
+
+@pytest.mark.parametrize("provider, variable, named", [
+    ("openai", "OPENAI_API_KEY", True), ("voyage", "KAZMA_EMBED_API_KEY", False),
+    ("openai", "OPENAI_API_KEY", False),
+])
+def test_yaml_preset_uses_its_address(settings, monkeypatch, health_row, provider, variable, named):
+    settings.clear()
+    block = {"provider": provider, "base_url": NVIDIA, "model": embedder.DEFAULT_MODEL}
+    if named:
+        block["api_key_env"] = variable
+    monkeypatch.setattr("kazma_core.config_loader.install_yaml_section", lambda *_: block)
+    monkeypatch.setenv(variable, "demo-only")
+    _check_remote(embedder.HOSTED_PRESETS[provider]["base_url"], "demo-only")
+    assert health_row()["status"] == "ok"
+
+
+def test_preset_health_names_its_key(settings, monkeypatch, health_row):
+    settings.clear()
+    monkeypatch.setattr("kazma_core.config_loader.install_yaml_section",
+                        lambda *_: {"provider": "openai", "base_url": NVIDIA})
+    detail = health_row()["detail"]
+    assert "OPENAI_API_KEY" in detail and "NVIDIA_API_KEY" not in detail
+
+
+def test_preset_over_saved_example_and_explicit_address(settings, monkeypatch):
+    settings["base_url"] = NVIDIA
+    monkeypatch.setenv("KAZMA_EMBED_PROVIDER", "openai")
+    monkeypatch.setenv("KAZMA_EMBED_API_KEY", "demo-only")
+    _check_remote(OPENAI, "demo-only")
+    monkeypatch.setenv("KAZMA_EMBED_BASE_URL", NVIDIA)
+    _check_remote(NVIDIA, "demo-only")
+
+
+def test_maker_qualified_model_keeps_its_address(settings, monkeypatch):
+    settings.clear()
+    monkeypatch.setattr("kazma_core.config_loader.install_yaml_section",
+                        lambda *_: {"provider": "local", "base_url": NVIDIA})
+    monkeypatch.setenv("KAZMA_EMBED_PROVIDER", "openai")
+    monkeypatch.setenv("KAZMA_EMBED_MODEL", "nvidia/demo")
+    monkeypatch.setenv("NVIDIA_API_KEY", "demo-nvidia")
+    _check_remote(NVIDIA, "demo-nvidia")
+
+
+@pytest.mark.parametrize("region, url", ENDPOINTS["openai"])
+def test_openai_regions_use_openai_key(settings, monkeypatch, region, url):
+    settings["base_url"] = url
+    monkeypatch.setenv("OPENAI_API_KEY", "demo-openai")
+    _check_remote(url, "demo-openai")
+
+
+def test_fleet_prefers_the_preset_key(settings, monkeypatch):
+    settings.clear()
+    monkeypatch.setenv("KAZMA_EMBED_FLEET", "1")
+    monkeypatch.setenv("OPENAI_API_KEY", "demo-openai")
+    monkeypatch.setenv("KAZMA_EMBED_API_KEY", "demo-embed")
+    _check_remote(OPENAI, "demo-openai")
+    monkeypatch.delenv("OPENAI_API_KEY")
+    _check_remote(OPENAI, "demo-embed")
 
 
 def test_named_preset_respects_the_configured_address(settings, monkeypatch):

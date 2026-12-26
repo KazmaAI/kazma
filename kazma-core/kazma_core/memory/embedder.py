@@ -45,6 +45,7 @@ from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
+from kazma_core.provider_endpoints import ENDPOINTS
 from kazma_core.providers import get_base_url
 
 __all__ = [
@@ -199,7 +200,7 @@ HOSTED_PRESETS: dict[str, dict[str, Any]] = {
         "provider": "openai-compatible",
         "model": "text-embedding-3-small",
         "dim": 1536,
-        "base_url": "https://api.openai.com/v1",
+        "base_url": ENDPOINTS["openai"][0][1],
         "key_envs": ("OPENAI_API_KEY",),
     },
     "voyage": {
@@ -214,7 +215,8 @@ HOSTED_PRESETS: dict[str, dict[str, Any]] = {
 _REMOTE_PROVIDERS = ("openai-compatible", "nim", "remote", *HOSTED_PRESETS)
 _NVIDIA_URL = get_base_url("nvidia")
 _KEYS_BY_HOST = {
-    **{urlsplit(p["base_url"]).netloc: p["key_envs"] for p in HOSTED_PRESETS.values()},
+    **{urlsplit(url).netloc: HOSTED_PRESETS["openai"]["key_envs"] for _, url in ENDPOINTS["openai"]},
+    urlsplit(HOSTED_PRESETS["voyage"]["base_url"]).netloc: HOSTED_PRESETS["voyage"]["key_envs"],
     urlsplit(_NVIDIA_URL).netloc: ("NVIDIA_API_KEY", "NGC_API_KEY"),
 }
 
@@ -288,7 +290,7 @@ def apply_hosted_fleet_defaults(
         return out
 
     for name, preset in HOSTED_PRESETS.items():
-        key = _embedding_key(preset["base_url"], environ=environ)
+        key = _embedding_key(preset["base_url"], preset["key_envs"][0], environ=environ)
         if not key:
             continue
         out["provider"] = "openai-compatible"
@@ -766,12 +768,12 @@ def _read_embedding_config() -> dict[str, Any]:
         dim = int(os.environ.get("KAZMA_EMBED_DIM", "") or dim)
     except (ValueError, TypeError):
         dim = DEFAULT_DIM
-    base_url = os.environ.get("KAZMA_EMBED_BASE_URL", "") or store.get("base_url", "")
+    base_url = os.environ.get("KAZMA_EMBED_BASE_URL", "")
     if not base_url:
-        base_url = yaml_cfg.get("base_url", "")
-        # A named preset supplies its own address over the shipped local example.
-        if (provider in HOSTED_PRESETS and yaml_cfg.get("provider") == DEFAULT_PROVIDER
-                and base_url == _NVIDIA_URL):
+        base_url = cfg.get("base_url", "")
+        # A maker-qualified model keeps its server. The shipped local model also has a slash.
+        if (provider in HOSTED_PRESETS and base_url == _NVIDIA_URL
+                and (model == DEFAULT_MODEL or "/" not in str(model))):
             base_url = ""
     api_key_env = cfg.get("api_key_env", _EMBED_KEY_ENV)
     if api_key_env and not embedding_key_env_allowed(str(api_key_env)):
