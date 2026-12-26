@@ -86,7 +86,7 @@ def fence_safe(text: str) -> str:
     """*text* that cannot end a chat card's code block (a zero-width space breaks
     every run of three backticks). Past a closed block text is live markup: a
     Discord ``||spoiler||`` hides what the person is asked to approve. One breaks
-    ``<@id>`` too: the senders would write "@user" for it, not whom it names."""
+    ``<@id>`` too: an id in a call pings nobody and is read as it stands."""
     return re.sub("``(?=`)|<(?=@)", "\\g<0>\u200b", text)
 
 
