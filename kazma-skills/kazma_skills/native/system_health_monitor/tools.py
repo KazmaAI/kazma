@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 import psutil
 
+from kazma_core.agent.tool_refusal import RefusedBeforeEffect
 from kazma_core.errors import described_error
 from kazma_core.tools.file_write import _get_workspace
 
@@ -55,6 +56,8 @@ async def get_system_stats() -> str:
             "✅ *System diagnostics check passed.*",
         ]
         return "\n".join(stats)
+    except RefusedBeforeEffect:
+        raise
     except Exception as e:
         return described_error("Error: Could not fetch system statistics", e)
 
