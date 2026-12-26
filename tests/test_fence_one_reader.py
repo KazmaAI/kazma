@@ -83,7 +83,7 @@ MARKS = (
     "\n\n[body truncated to 4000 chars]",
     "\n\n[Tool output truncated from 9000 chars — deterministic trim]",
 )
-_MARK = re.compile(r"\s*(?:…|\.\.\.)?\s*([\[(])(?:\.\.\.)?(?:(?:[a-z]+ )?truncated|cut at|cut by|\d+ chars hidden"
+_MARK = re.compile(r"\s*(?:…|\.\.\.)?\s*([\[(])(?:\.\.\.)?(?:(?:[a-z]+ )?truncated|cut at|cut by|\d+ chars? hidden"
                    r"|Tool output truncated)")
 
 
