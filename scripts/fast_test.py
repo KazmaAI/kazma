@@ -751,7 +751,7 @@ def _end_for_time(proc: subprocess.Popen, tree: _Tree, record: Path | None) -> t
         # The process ended between looks. Only a pipe still held open
         # past a bounded read makes this a timeout.
         try:
-            out, err = proc.communicate(timeout=_LOOK_S)
+            out, err = proc.communicate(timeout=_HOLD_S)
             return proc.returncode, (out or "") + (err or "")
         except subprocess.TimeoutExpired:
             held, stopped = None, OutOfTime(alive=False)

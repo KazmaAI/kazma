@@ -1863,7 +1863,7 @@ def test_a_writes_spend_stop_is_hard_for_calls_in_flight(lme, tmp_path):
                 pytest.fail("Second call was not refused while the first reservation was held")
         finally:
             gate.set()
-            reply = await first
+            reply = await asyncio.wait_for(first, timeout=10)
         return reply
 
     first = asyncio.run(two())
