@@ -8,8 +8,9 @@ can be, and what it cannot know is safe to remove is kept and said:
   ClamAV's daily signature task setup made (``KazmaFreshclam``, Windows; the
   macOS job); the containers setup made from this install's compose files
   (their volumes kept); Kazma's own container engine (Windows: its tasks, its
-  shutdown service, its WSL distro, its Docker command-line tools; refused
-  while another project's containers live in it); Kazma's Python environment
+  shutdown service, its WSL distro, its Docker command-line tools; kept by
+  default unless its volume list is known empty, and refused while another
+  project's containers live in it); Kazma's Python environment
   (``.venv``; on Windows after this command ends, as Python is running from it).
 * **Kept unless asked** (``--remove-data``) -- the data folder (memory, chats,
   settings, the vault, backups), Kazma's home (``.kazma``: the install log,
@@ -67,6 +68,7 @@ class Item:
     path: str = ""
     admin: bool = False
     ok_codes: tuple[int, ...] = (0,)
+    keep_volumes: bool = False
 
 
 @dataclass
@@ -256,17 +258,23 @@ def _container_items(machine: Machine, *, remove_data: bool) -> list[Item]:
     return items
 
 
-def _engine_items(machine: Machine, owner: str | None) -> list[Item]:
+def _engine_items(machine: Machine, owner: str | None, *, remove_data: bool) -> list[Item]:
     if machine.os_name != "windows":
         return []
     if owner not in (None, "") and machine.root is not None and not _same_folder(owner, machine.root):
         return [Item("Kazma's container engine", "keep", f"left alone: it is used by the Kazma in the folder {owner!r}")]
     from kazma_core.container_engine import RECORD_KEY
+    from kazma_core.container_engine_setup import volume_keep_reason
 
     if not machine.record.get(RECORD_KEY):
         return []
+    if not remove_data and (reason := volume_keep_reason(machine.run)):
+        return [Item("Kazma's container engine", "keep", reason +
+                     ". To delete the engine and its data, run kazma setup engine --remove before uninstalling")]
+    warning = "deletes every container, image and volume in the engine. " if remove_data else ""
     return [Item("Kazma's container engine (its WSL distro, tasks, shutdown service and Docker tools)",
-                 "remove", "refused while another project's containers live in it", action="engine", admin=True)]
+                 "remove", warning + "refused while another project's containers live in it", action="engine", admin=True,
+                 keep_volumes=not remove_data)]
 
 
 def _environment_items(machine: Machine) -> list[Item]:
@@ -391,7 +399,7 @@ def build_plan(machine: Machine, *, remove_data: bool = False, purge: bool = Fal
     """Every line of the uninstall, in the order it runs."""
     owner = _service_folder(machine)
     return [*_service_items(machine, owner), *_container_items(machine, remove_data=remove_data),
-            *_engine_items(machine, owner), *_environment_items(machine),
+            *_engine_items(machine, owner, remove_data=remove_data), *_environment_items(machine),
             # The database's backup lands in the data folder, which moves (or goes) after it.
             *_database_items(machine, remove_data=remove_data),
             *_data_items(machine, remove_data=remove_data, purge=purge), *_kept_items(machine)]
@@ -429,6 +437,9 @@ def _do(item: Item, machine: Machine, target: Path) -> tuple[bool, str]:
     if item.action == "engine":
         from kazma_core import container_engine_setup
 
+        # A volume may have appeared while the plan waited for confirmation.
+        if item.keep_volumes and (reason := container_engine_setup.volume_keep_reason(machine.run)):
+            return False, f"{reason}. To delete it with its data: wsl --unregister {container_engine_setup.DISTRO}"
         return container_engine_setup.remove(machine.run)
     if item.action == "shutdown_service":
         from kazma_core import container_engine_setup
