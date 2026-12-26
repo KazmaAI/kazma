@@ -17,6 +17,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.content import Content
+from textual.events import Key
 from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Input, RichLog, Static, TextArea
 
@@ -120,6 +121,7 @@ class EditorScreen(Screen[None]):
         Binding("ctrl+r", "run_file", "Run File"),
         Binding("ctrl+t", "git_status", "Git Status"),
         # priority: in the text ^D deleted a letter where the button says "Git diff".
+        # Not ^W: in the text it deletes a word, and a swarm costs money.
         Binding("ctrl+d", "git_diff", "Git Diff", priority=True),
         Binding("ctrl+g", "show_diff", "Diff vs Saved"),
         Binding("ctrl+f", "grep", "Grep"),
@@ -135,6 +137,7 @@ class EditorScreen(Screen[None]):
         self._on_disk: str | None = None  # read_file's ``mark`` of what this text was made from
         #: The question on the screen now (a word key, or a changed file's mark) and the text it is about.
         self._asked: tuple[str, ...] = ()
+        self._locked = "editor.not_open"  # why the box takes no text (a word key)
         self._saving = asyncio.Lock()
 
     def compose(self) -> ComposeResult:
@@ -181,12 +184,16 @@ class EditorScreen(Screen[None]):
         text_area = self.query_one("#editor-text", TextArea)
         text_area.load_text(result.get("content", ""))
         self._original = text_area.text
-        text_area.read_only = False
+        # Textual gives every line end back as one kind, and ends a line at \f or U+2028 too.
+        text_area.read_only = text_area.text != result.get("content", "")
 
         lang = result.get("lang", "plaintext")
         if lang in text_area.available_languages:
             text_area.language = lang
         self._set_status(f"Loaded {count_noun(result.get('lines') or 0, 'line')} · lang={lang}")
+        if text_area.read_only:
+            self._locked = "editor.line_marks"
+            self._set_status(word(self._locked), _WARN)
 
     # ── Actions ──────────────────────────────────────────────────────────
 
@@ -202,7 +209,7 @@ class EditorScreen(Screen[None]):
 
         text_area = self.query_one("#editor-text", TextArea)
         if text_area.read_only:
-            self._set_status(word("editor.not_open"))
+            self._set_status(word(self._locked), _WARN)
             return
         text = text_area.text
         self._set_status("Saving…")
@@ -212,7 +219,10 @@ class EditorScreen(Screen[None]):
                 return
             result = await service.write_file(self.rel_path, text, over=over)
             if not result.get("ok"):
-                self._failed(result.get("error", "save failed"), result.get("error", "save failed"))
+                error = result.get("error", "save failed")
+                if key := result.get("error_key"):  # the service does not know the terminal's language
+                    error = word(key, path=self.rel_path)
+                self._failed(error, error)
                 await self._may_replace(service, text, asked)  # it may have changed while the owner was asked
                 return
             self._on_disk = (await service.read_file(self.rel_path)).get("mark")
@@ -370,7 +380,12 @@ class EditorScreen(Screen[None]):
         if self._asked and getattr(event, "key", "") != "ctrl+s":  # ^S answers "changed on disk"
             self._set_status("Ready")
 
-    on_text_area_changed = on_text_area_selection_changed = on_key = _take_the_question_back
+    on_text_area_changed = on_text_area_selection_changed = on_screen_suspend = _take_the_question_back
+
+    def on_key(self, event: Key) -> None:
+        self._take_the_question_back(event)
+        if event.is_printable and isinstance(self.focused, TextArea):
+            event.stop()  # only a locked box passes a letter on: `m` changed the tab behind the editor
 
     def action_run_cmd(self) -> None:
         async def _on_cmd(cmd: str) -> None:
