@@ -4883,7 +4883,7 @@
                         
                         <div class="form-group">
                             <label for="f-voice-form-stt-provider">{{ t('voice.stt_provider') }}</label>
-                            <select id="f-voice-form-stt-provider" class="form-select" x-model="voiceForm.stt_provider" @change="saveVoiceSettings(); loadSttModels()">
+                            <select id="f-voice-form-stt-provider" class="form-select" x-model="voiceForm.stt_provider" @change="onSttProviderChange()">
                                 <template x-for="provider in voiceProviders.stt" :key="provider">
                                     <option :value="provider" x-text="provider"></option>
                                 </template>
@@ -4926,9 +4926,8 @@
                             </p>
                         </div>
 
-                        {# The STT API key. `/api/voice/stt` has read `voice.stt_api_key`
-                           since it shipped, but nothing could set it — the one field you
-                           could not configure was the credential. Sent masked, and a save
+                        {# The speech key of the service chosen above, one for each
+                           service (`kazma_core/voice/stt_keys.py`). Sent masked, and a save
                            that echoes the mask leaves the stored secret untouched. #}
                         <div class="form-group">
                             <label for="f-voice-form-stt-api-key">{{ t('settings.stt_api_key') }}</label>
