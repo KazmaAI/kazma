@@ -1,12 +1,14 @@
 """Small changes only the owner makes: shortcuts, the crawl check, a model server, a tenant, a problem put off,
-a fault injected on purpose.
+the reports of a weak point, a fault injected on purpose.
 
-What can go wrong for the owner: somebody else changes them; the page says done and nothing was kept; an injected
-fault goes on after "stopped". No network, and nothing calls through the injector.
+What can go wrong for the owner: somebody else changes them; the page says done and nothing was kept; a report is
+taken for handled; an injected fault goes on after "stopped". No network, and nothing calls through the injector.
 """
 
 from __future__ import annotations
 
+import asyncio
+import sqlite3
 from collections import namedtuple
 from unittest.mock import AsyncMock
 
@@ -15,6 +17,7 @@ import pytest
 from kazma_core import chaos
 from kazma_core.config_store import get_config_store
 from kazma_core.observability import open_problems
+from kazma_core.paths import data_dir
 
 from tests._secured_app import secured_app, two_people
 
@@ -104,3 +107,51 @@ async def test_an_injected_fault_is_the_owners_and_stops_when_it_says_stopped(pa
     assert "the lock is gone" in caplog.text and "forged" not in caplog.text, "the address writes lines of the log"
     assert (await page.delete(f"/api/chaos/injections/{started['injection_id']}")).json()["status"] == "stopped"
     assert await active() == []
+
+
+@pytest.mark.parametrize(("name", "body", "status", "why"), [
+    ("crawl check", {"enabled": True, "url": "file:///etc/passwd", "marker": "x"}, 422, "url"),
+    ("crawl check", {"enabled": True, "url": "https://example.com", "marker": " "}, 422, "marker"),
+    ("crawl check", {"url": "https://example.com"}, 422, "Expected enabled"),
+    ("model server", {"address": "https://93.184.216.34/v1"}, 200, "not_own_network"),
+    ("model server", {"address": "http://169.254.169.254/latest"}, 200, "not_own_network"),
+    ("model server", {"address": "http://layla:pw@192.168.1.20:8000"}, 200, "bad_address"),
+    ("model server", {"address": "192.168.1.20:8000/other/v2"}, 200, "no_server"),
+    ("tenant", {"id": " Default "}, 400, "non-default id"),
+    ("tenant", {"name": "no id"}, 400, "id required"),
+])
+async def test_a_wrong_value_is_refused_in_words_and_changes_nothing(page, name, body, status, why) -> None:
+    change = CHANGES[name]
+    before = (await page.get(change.read)).json()
+    answer = await page.request(change.method, change.path, json=body)
+    assert answer.status_code == status and why in answer.text and '"ok":true' not in answer.text, answer.text
+    assert (await page.get(change.read)).json() == before
+
+
+async def test_a_report_of_a_weak_point_goes_step_by_step(page) -> None:
+    reports = "/api/security/disclosure"
+    form = {"title": "ثغرة في الدخول", "description": "Any password is taken.", "severity": "critical"}
+
+    async def status() -> list[str]:
+        return [row["status"] for row in (await page.get(reports)).json() if row["title"] == form["title"]]
+
+    one = f"{reports}/{(await page.post(reports, json=form)).json()['id']}"
+    early = (await page.post(f"{one}/status", json={"status": "patched"})).json()
+    assert early["status"] == "error" and "allowed: ['acknowledged', 'closed']" in early["error"]
+    assert "not found" in (await page.post(f"{reports}/VR-1/acknowledge")).json()["error"] and await status() == ["submitted"]
+
+    with sqlite3.connect(data_dir() / "disclosure.db") as kept:
+        kept.execute(f"CREATE TRIGGER full BEFORE INSERT ON status_history {FULL}")
+    assert (await page.post(f"{one}/acknowledge")).status_code == 500 and await status() == ["submitted"]
+    with sqlite3.connect(data_dir() / "disclosure.db") as kept:
+        kept.execute("DROP TRIGGER full")
+    assert (await page.post(f"{one}/acknowledge")).json()["acknowledged_at"] and await status() == ["acknowledged"]
+    assert (await page.post(f"{one}/status", json={"status": "investigating"})).json() == {"status": "ok"}
+    assert len((await page.get(f"{reports}?status=investigating")).json()) == 1 and await status() == ["investigating"]
+
+
+async def test_a_fault_stopped_twice_at_once_is_said_to_be_stopped_once(page) -> None:
+    name = (await page.get("/api/chaos/experiments")).json()[0]["name"]
+    one = (await page.post(f"/api/chaos/experiments/{name}/run")).json()["injection_id"]
+    both = await asyncio.gather(*(page.delete(f"/api/chaos/injections/{one}") for _ in range(2)))
+    assert sorted(answer.status_code for answer in both) == [200, 404]

@@ -6,6 +6,7 @@ only the owner's yes or no to a change is played by the test.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -189,13 +190,23 @@ async def test_the_preview_of_an_arabic_file_is_readable(folder, monkeypatch) ->
     assert FilesPanel._read_preview_text(folder / "رسالة.txt", 13) == (LETTER[:13], True)
 
 
-async def test_the_keys_on_the_buttons_do_what_the_buttons_say(folder, person) -> None:
+async def test_the_keys_on_the_buttons_do_what_the_buttons_say(folder, person, monkeypatch) -> None:
     """^D is named on a button, and in the text it deleted a letter."""
     file = folder / "key.txt"
     file.write_bytes(b"one two three\n")
     await person.open(folder, file.name)
     await person.press("ctrl+right", "ctrl+d")
     assert person.text == "one two three\n", "^D is \"Git diff\""
+    sent = AsyncMock(return_value={"ok": True, "task_id": "t1"})
+    monkeypatch.setattr(ide_service.IdeService, "send_to_swarm", sent)
+    await person.press("end", "ctrl+w", "ctrl+w", "ctrl+w")
+    assert person.text == "\n" and not sent.await_count, "in the text ^W deletes a word; a swarm costs money"
+    await person.pilot.click("#btn-diff")
+    await person.press("ctrl+w")
+    assert person.text == "\n" and sent.await_count == 1, "outside the text ^W is \"Swarm\""
+    person.app.screen.query_one("#btn-swarm").press()
+    await person.settle()
+    assert sent.await_count == 2, "and so is its button"
     await person.press("ctrl+f")
     assert isinstance(person.app.screen, PromptScreen), "^F is \"Grep\""
 
@@ -208,3 +219,156 @@ async def test_what_was_found_is_shown_as_it_is_written(folder, person) -> None:
     for wanted, line in (("rows", "rows = names[/all]"), ("keys", "keys: list[str] = []")):
         await person.press("ctrl+f", *wanted, "enter")
         assert line in person.output, person.output
+
+
+@pytest.mark.parametrize("held", [
+    *(f"a = 1\n{mark}\nb = 2\n" for mark in "\v\f\x1c\x1d\x1e\x85\u2028\u2029"),
+    "a\rb\nc\n", "a\r\nb\nc\n", "50%\r60%\r100%\ndone\n",
+], ids=ascii)
+async def test_a_save_changes_nothing_that_was_not_typed(folder, person, held) -> None:
+    """It said Saved, and a character or a line end nobody touched was another one."""
+    file = folder / "a.py"
+    file.write_bytes(held.encode())
+    await person.open(folder, file.name)
+    assert "mixed line ends" in person.said, "it is locked, and says why"
+    await person.press("x", "ctrl+s")
+    assert file.read_bytes() == held.encode() and "mixed line ends" in person.said, person.said
+
+
+async def test_a_locked_file_is_shown_and_says_why_it_takes_no_text(folder, answer, tmp_path, monkeypatch) -> None:
+    """Its letters went to the app: `m` changed the tab behind the editor."""
+    (tmp_path / "preferences.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("kazma_core.paths.preferences_path", lambda: tmp_path / "preferences.json")
+    (folder / "a.py").write_bytes(b"a = 1\n\x0c\nb = 2\n")
+    async with KazmaTUI().run_test(size=(120, 40)) as pilot:
+        person = _Person(pilot)
+        sent = AsyncMock(return_value={"ok": True, "task_id": "t1"})
+        monkeypatch.setattr(ide_service.IdeService, "send_to_swarm", sent)
+        await person.open(folder, "a.py")
+        assert "b = 2" in person.text and "form feed" in person.said
+        await person.press("m", "?", "ctrl+w")
+        assert person.editing and person.app.query_one("#main-tabs").active == "dashboard" and not sent.await_count
+        await person.press("ctrl+s")
+        assert "form feed" in person.said
+        await person.press("escape")
+        assert not person.editing
+
+
+async def test_a_file_another_program_holds_is_not_called_changed(folder, person, answer, monkeypatch) -> None:
+    file = folder / "note.txt"
+    file.write_bytes(b"old")
+    await person.open(folder, file.name)
+    with monkeypatch.context() as held:
+        held.setattr(Path, "read_bytes", Mock(side_effect=PermissionError("in use")))
+        await person.press("a", "ctrl+s")
+        assert "in use" in person.said, person.said
+        assert not answer.await_count, "the owner was asked for a save that cannot be right"
+    assert file.read_bytes() == b"old"
+    await person.press("ctrl+s")
+    assert file.read_bytes() == b"aold" and "Saved" in person.said, person.said
+
+
+async def test_the_refusal_of_an_old_encoding_is_in_the_terminals_language(folder, person) -> None:
+    (folder / "old.txt").write_bytes("قديم".encode("cp1256"))
+    person.app.theme_manager = Mock(language="ar")
+    await person.open(folder, "old.txt")
+    await person.press("ctrl+s")
+    assert "الملف old.txt ليس نصًا بترميز UTF-8" in person.said, person.said
+
+
+async def test_a_card_over_the_editor_ends_the_question_under_it(folder, person) -> None:
+    (folder / "note.txt").write_bytes(b"old")
+    await person.open(folder, "note.txt")
+    await person.press("a", "escape")
+    await person.app.push_screen(PromptScreen("Allow?"))
+    await person.app.pop_screen()
+    await person.press("escape")
+    assert person.editing and "Unsaved changes" in person.said
+
+
+async def test_text_typed_while_a_save_waits_for_the_owner_is_not_called_saved(folder, person, answer) -> None:
+    """The later save comes after the earlier one, whichever the owner answers first."""
+    file = folder / "note.txt"
+    file.write_bytes(b"old")
+    yes, asked = asyncio.Event(), []
+
+    async def slow(*_args, **_kwargs) -> bool:
+        asked.append(1)
+        if len(asked) == 1:
+            await yes.wait()
+        return True
+
+    answer.side_effect = slow
+    await person.open(folder, file.name)
+    await person.pilot.press("a", "ctrl+s")
+    while not asked:
+        await person.pilot.pause(0.02)
+    await person.pilot.press("b")
+    yes.set()
+    await person.settle()
+    assert file.read_bytes() == b"aold" and person.text == "abold"
+    await person.press("escape")
+    assert person.editing and "Unsaved changes" in person.said, "the b is in no file"
+
+    asked.clear()
+    yes.clear()
+    await person.pilot.press("ctrl+s")
+    while not asked:
+        await person.pilot.pause(0.02)
+    await person.pilot.press("c", "ctrl+s")
+    await person.pilot.pause(0.2)
+    yes.set()
+    await person.settle()
+    assert file.read_bytes() == b"abcold" and "Saved" in person.said, person.said
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n", "\r"], ids=ascii)
+async def test_a_second_save_asks_nothing_and_keeps_every_line_end(folder, person, end) -> None:
+    file = folder / "same.txt"
+    file.write_bytes(f"a{end}b{end}c{end}".encode())
+    await person.open(folder, file.name)
+    await person.press("x", "ctrl+s")
+    await person.press("y", "ctrl+s")
+    assert "Saved" in person.said and file.read_bytes() == f"xya{end}b{end}c{end}".encode(), person.said
+
+
+async def test_a_file_only_looked_at_closes_with_no_question(folder, person) -> None:
+    file = folder / "mixed.txt"
+    file.write_bytes(b"a\r\nb\nc\n")
+    await person.open(folder, file.name)
+    await person.press("escape")
+    assert not person.editing
+
+
+async def test_a_utf8_file_that_holds_the_replacement_letter_can_be_saved(folder, person) -> None:
+    file = folder / "about-unicode.txt"
+    file.write_bytes("the letter \ufffd\n".encode())
+    await person.open(folder, file.name)
+    await person.press("a", "ctrl+s")
+    assert file.read_bytes() == "athe letter \ufffd\n".encode() and "Saved" in person.said
+
+
+async def test_the_refusal_is_a_sentence_and_the_name_is_shown_whole(folder, person) -> None:
+    file = folder / "[red]old.txt"
+    file.write_bytes("قديم".encode("cp1256"))
+    await person.open(folder, file.name)
+    # render(): what is on the screen; .content is only what was handed over, square brackets and all.
+    assert "[red]old.txt" in str(person.app.screen.query_one(".editor-header", Static).render())
+    await person.press("ctrl+s")
+    shown = str(person.app.screen.query_one("#editor-status", Static).render())
+    assert "[red]old.txt is not UTF-8 text" in shown, shown
+
+
+async def test_a_save_that_breaks_leaves_the_text_unsaved(folder, person, monkeypatch) -> None:
+    (folder / "note.txt").write_bytes(b"old")
+    await person.open(folder, "note.txt")
+    monkeypatch.setattr(ide_service.IdeService, "write_file", AsyncMock(side_effect=OSError("[disk] gone")))
+    await person.press("a", "ctrl+s")
+    assert "[disk] gone" in person.said, person.said
+    await person.press("escape")
+    assert person.editing
+
+
+async def test_the_preview_of_an_old_encoding_opens(folder) -> None:
+    (folder / "old.txt").write_bytes("قديم one".encode("cp1256"))
+    assert FilesPanel._read_preview_text(folder / "old.txt", 100)[0].endswith(" one")
