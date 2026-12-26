@@ -175,6 +175,17 @@ NOTE_TEXT: dict[str, dict[str, str]] = {
         "en": "Forget everything that mentions \u201c{text}\u201d. Nothing would be forgotten now.",
         "ar": "نسيان كل ما يذكر \u201c{text}\u201d. لن يُنسى شيء الآن.",
     },
+    # A worker's post a chat card cannot show whole, and a call whose record on the web page lost text.
+    "read_on_web": {
+        "en": "A worker asks to publish a post too long for a chat card. Read all of it, then approve or deny it, "
+              "in the web UI:",
+        "ar": "يستأذن أحد العمال في نشر منشور أطول من بطاقة المحادثة. اقرأه كاملًا ثم وافق عليه أو ارفضه في "
+              "واجهة الويب:",
+    },
+    "text_missing": {
+        "en": "Part of this request's text is missing here, so it can only be denied.",
+        "ar": "جزء من نص هذا الطلب غير موجود هنا، فلا يمكن إلا رفضه.",
+    },
     "forget_not_shown": {
         "en": "Nothing was forgotten: this card's forms were not shown here. Answer it where every form it "
               "forgets is listed (the chat, a chat app, the terminal UI or kazma ask).",

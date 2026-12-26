@@ -319,7 +319,7 @@ def ensure_gate_schema() -> None:
 #: A row's arguments and payload are bounded AFTER they are masked: cut first,
 #: a JSON text no longer parses and its secret-named members are not found.
 _ARGS_MAX = 20_000
-_PAYLOAD_MAX = 40_000
+_PAYLOAD_MAX = 400_000  # past it the web card loses every call: room for a batch of whole drafts
 _MESSAGE_MAX = 2_000
 #: Rows redacted per transaction when an older build's rows are converted.
 _REDACT_BATCH = 500

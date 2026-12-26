@@ -304,7 +304,8 @@
       if (toolName === 'undefined' || toolName === 'null') toolName = 'unknown';
       var message = item.message != null ? String(item.message) : '';
       if (message === 'undefined' || message === 'null') message = '';
-      var rawArgs = item.arguments || item.args || {};
+      // Of several calls "arguments" holds the names alone: show each call.
+      var rawArgs = (item.tools || []).length > 1 ? { tools: item.tools } : item.arguments || item.args || {};
       var toolRaw = item.tool_name || item.tool || '';
       var argsHtml = _hitlPatchArgsHtml(toolRaw, rawArgs, item.login_lines);
       // What is left to say beside the details (KazmaBidi.cardText), and

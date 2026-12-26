@@ -1980,7 +1980,7 @@ async def tool_worker_node(
                             "proposal_id": _p.get("proposal_id"),
                             "kind": _p.get("kind"),
                             "items": [
-                                {"id": i.get("id"), "text": str(i.get("text") or "")[:600]}
+                                {"id": i.get("id"), "text": str(i.get("text") or "")}
                                 for i in (_p.get("items") or [])
                             ],
                         }

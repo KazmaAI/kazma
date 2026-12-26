@@ -193,9 +193,14 @@
   }
 
   // The call as the gate record keeps it, laid out to read; text that is not
-  // JSON is shown as it is.
+  // JSON (a record cut at its bound) is shown as it is, and can only be denied. An
+  // invisible character is shown as a mark (KazmaBidi.markHidden), and said.
   function approvalCall(raw) {
-    try { return JSON.stringify(JSON.parse(raw), null, 2); } catch (e) { return String(raw); }
+    var text = String(raw), whole = true;
+    try { text = JSON.stringify(JSON.parse(raw), null, 2); } catch (e) { whole = false; }
+    var marked = window.KazmaBidi.markHidden(text);
+    return { text: marked[0], whole: whole, said: (marked[1] ? ['chat.hitl_hidden_marks'] : [])
+      .concat(whole ? [] : ['chat.hitl_note_text_missing']) };
   }
 
   function renderApproval(view) {
@@ -220,18 +225,22 @@
     if (view.status === 'pending' && view.deadline_at && window.KazmaFormat) {
       html += '<div>' + esc(t('swarm.approval.deadline', { time: window.KazmaFormat.time(view.deadline_at) })) + '</div>';
     }
-    if (view.arguments === null || view.arguments === undefined) {
+    var call = view.arguments === null || view.arguments === undefined ? null : approvalCall(view.arguments);
+    if (!call) {
       html += '<p>' + esc(t('swarm.approval.no_arguments')) + '</p>';
     } else {
       html += '<div style="margin-top:10px;"><strong>' + esc(t('swarm.approval.arguments')) + '</strong></div>'
         + '<pre class="swarm-approval-call" translate="no" dir="ltr" style="white-space:pre-wrap;word-break:break-word;max-height:420px;overflow:auto;">'
-        + esc(approvalCall(view.arguments)) + '</pre>'
+        + esc(call.text) + '</pre>'
+        + call.said.map(function (key) { return '<p>' + esc(t(key)) + '</p>'; }).join('')
         + '<div>' + esc(t('swarm.approval.digest')) + ' <code translate="no" dir="ltr">'
         + esc(view.arguments_digest) + '</code></div>';
     }
     body.innerHTML = html;
     var pending = view.status === 'pending';
     if (actions) actions.style.display = pending ? 'flex' : 'none';
+    var approve = actions && actions.querySelector('[data-action="approval-approve"]');
+    if (approve) approve.style.display = call && !call.whole ? 'none' : '';
     if (!pending && approvalPoll) { clearInterval(approvalPoll); approvalPoll = null; }
   }
 
