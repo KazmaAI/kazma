@@ -6674,6 +6674,7 @@
         // Single-operator fallback: adopt the only pending entry ONLY when
         // this chat's own status says it is paused — otherwise a fresh chat
         // adopts another chat's pause and wears its state (2026-09-01).
+        var ours = !!hit;
         if (!hit && _serverPaused && pending.length) hit = pending[0];
         if (!hit) return;
         console.warn('[KazmaChat] Recovering missed approval card for thread=' + hit.thread_id);
@@ -6682,12 +6683,26 @@
           state: 'pending',
           tool: hit.tool_name || hit.tool || 'unknown',
           interrupt_id: hit.interrupt_id || '',
+          // A request of this chat that the registry lists (it names its mechanism) waits, and its card is
+          // drawn by this view. Without one the page held a card it did not show (2026-12-26).
+          view: ours && hit.mechanism && hit.interrupt_id ? {
+            gate_id: hit.gate_id || hit.interrupt_id,
+            interrupt_id: hit.interrupt_id,
+            tool: hit.tool_name || hit.tool || 'unknown',
+            kind: hit.kind || 'security',
+            state: 'pending',
+            interactive: true,
+            slot: 'pending',
+          } : undefined,
           payload: Object.assign({
             thread_id: hit.thread_id,
             kind: hit.kind || 'security',
             tool: hit.tool_name || hit.tool || 'unknown',
             args: hit.arguments || hit.args || {},
-            tools: hit.tools || [],  // of several calls the arguments hold their names alone
+            // The message that comes later is a repeat to the document, and adds nothing to this card.
+            tools: hit.tools || [],
+            items: hit.items || null,
+            approval_deadline: hit.approval_deadline || 0,
             message: hit.message || '',
             yolo_allowed: hit.yolo_allowed !== false,
             always_ask: hit.always_ask === true,
