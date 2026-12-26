@@ -535,20 +535,9 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 
 ## 4. API keys {#api-keys}
 
-When you choose a provider or model, including with `KAZMA_PROVIDER` at startup,
-Kazma uses the key saved for that provider first. Otherwise it reads the
-provider's environment variable. Uppercase the provider name, replace each
-non-alphanumeric character with `_` and append `_API_KEY`. For example,
-`deepseek` uses `DEEPSEEK_API_KEY` and a row named `Z.AI` uses `Z_AI_API_KEY`.
-The Agent Platform key preset (`vertex_key`) uses `VERTEX_API_KEY`.
-A renamed row also checks its preset's variable after its own when the HTTPS
-address matches the preset's host. `KAZMA_API_KEY` is the general fallback
-for Bearer authentication, including Google's preset.
-
-With just `OPENAI_API_KEY`, Kazma uses OpenAI. This key applies to OpenAI's
-own API addresses and the generic remote endpoint you choose in `llm.base_url`.
-That generic profile checks `llm.api_key`, `CUSTOM_API_KEY`, `OPENAI_API_KEY`
-and `KAZMA_API_KEY` in order. Local servers can run without a key.
+Saved rows use their saved key, then the uppercase row name with punctuation replaced by `_` and `_API_KEY` appended (`Z.AI` uses `Z_AI_API_KEY`). On the preset's HTTPS host, its variable comes next. Agent Platform uses `VERTEX_API_KEY`.
+A pinned Bearer preset without a row uses its own variable first. Otherwise it can use `llm.base_url` with `llm.api_key` or `KAZMA_API_KEY` if the address belongs to that provider or is outside the catalog.
+The generic remote profile checks `llm.api_key`, `CUSTOM_API_KEY`, `OPENAI_API_KEY` and `KAZMA_API_KEY` in order. Local servers can run without a key.
 
 Provider-specific **dummy keys** for local servers (`url_utils.py:138-172`):
 

@@ -342,7 +342,6 @@ Copy-Item .env.example .env
 ```
 
 ```dotenv
-# For OpenAI, set just this key
 OPENAI_API_KEY=...
 
 # For DeepSeek, use these two lines instead
@@ -356,10 +355,7 @@ OPENAI_API_KEY=...
 # KAZMA_SECRET=generate-a-long-random-string
 ```
 
-Kazma uses the provider's saved key first, then its own environment variable.
-`OPENAI_API_KEY` applies to OpenAI and the generic remote `llm.base_url` you set.
-`KAZMA_API_KEY` is the general Bearer fallback. Local servers can run without
-a key. See [Configuration → API keys](configuration#api-keys).
+For saved keys, provider variables and local servers, see [API keys](configuration#api-keys).
 
 ### Check `kazma.yaml`
 

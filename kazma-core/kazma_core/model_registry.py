@@ -36,7 +36,8 @@ from kazma_core.http_tls import shared_ssl_context
 from kazma_core.llm_provider import LLMConfig, LLMProvider
 from kazma_core.model_details import from_listing
 from kazma_core.provider_adapters import build_client
-from kazma_core.providers import PROVIDER_PRESETS, default_model_for, default_model_for_row, env_key_for, get_base_url
+from kazma_core.provider_endpoints import vendor_of
+from kazma_core.providers import GOOGLE_API_KEY_HEADER, PROVIDER_PRESETS, default_model_for, default_model_for_row, env_key_for, get_base_url
 from kazma_core.runtime.live_llm import coerce_api_key
 
 __all__ = ["ModelRegistry", "get_model_registry", "initialize_model_registry", "lookup_context_window", "peek_model_registry", "reset_model_registry"]
@@ -49,6 +50,7 @@ logger = logging.getLogger(__name__)
 # Recognized task kinds for per-task default-model overrides. Extended beyond
 # the legacy 4 to cover the swarm's TaskProfile kinds (research/vision/general/fast).
 _DEFAULT_TASKS = ("chat", "code", "summarize", "translate", "research", "vision", "general", "fast")
+_SHIPPED_MODELS = {"gpt-4o-mini", default_model_for("openai")}  # YAML reconciliation stores these without an owner choice.
 _PROFILE_FIELDS = ("base_url", "api_key", "model", "provider")
 #: Between a provider's name and what else keeps its cached client apart
 #: (``ModelRegistry._client_slot``). A provider name never holds it.
@@ -369,9 +371,11 @@ class ModelRegistry:
 
     @staticmethod
     def _pin_address(name: str, url: str) -> str:
-        from kazma_core.llm_provider import _is_openai_api
-
-        return url if url and (name.lower() == "openai" or not _is_openai_api(url)) else get_base_url(name.lower())
+        vendor = vendor_of("", "", url)
+        auth = PROVIDER_PRESETS.get(name.lower(), {}).get("auth")
+        if auth not in ("bearer", "none") or (vendor in PROVIDER_PRESETS and vendor != name.lower()):
+            return ""
+        return url if get_base_url(name.lower()) and not coerce_api_key(os.getenv(env_key_for(name))) else ""
 
     @staticmethod
     def _row_default(row: dict[str, Any] | None, name: str) -> str:
@@ -385,9 +389,13 @@ class ModelRegistry:
         preset = PROVIDER_PRESETS.get(provider_name.lower())
         if not entry and preset and provider_name.lower() != "custom" and provider_name == os.getenv("KAZMA_PROVIDER", "").strip():
             url = self._pin_address(provider_name, str(self._config_store.get("llm.base_url") or ""))
-            if url and url.rstrip("/") != preset["base_url"].rstrip("/"):
+            if url and preset["local"]:
+                return provider_name, url, "", model
+            if url and preset["auth"] == "bearer":
                 key = coerce_api_key(self._config_store.get("llm.api_key")) or coerce_api_key(os.getenv("KAZMA_API_KEY"))
                 return provider_name, url, key, model
+            if preset["auth"] not in ("bearer", GOOGLE_API_KEY_HEADER):
+                return provider_name, preset["base_url"], coerce_api_key(os.getenv(env_key_for(provider_name))), model
             entry = {"name": provider_name, "base_url": preset["base_url"]}
         if entry:
             url, key = self._row_credentials(entry)
@@ -422,7 +430,6 @@ class ModelRegistry:
             return call.base_url, call.api_key
         if not key:
             key = coerce_api_key(os.getenv(provider_key_env(name, base_url), ""))
-            from kazma_core.provider_endpoints import vendor_of
             preset_id = vendor_of(preset_id, name, base_url)
             preset = PROVIDER_PRESETS.get(preset_id, {})
             address = preset.get("base_url", "")
@@ -1196,7 +1203,7 @@ class ModelRegistry:
         preset_name = str(provider_entry.get("preset") or "").strip().lower() or clean_name.lower()
         own_preset = PROVIDER_PRESETS.get(preset_name) or {}
         if preset_name == "google":
-            if api_key:
+            if api_key and provider_entry.get("google_mode") != "vertex_ai":
                 try:
                     async with httpx.AsyncClient(timeout=10.0, verify=shared_ssl_context()) as client:
                         # Pass the key via header, not the URL query string —
@@ -1500,13 +1507,9 @@ class ModelRegistry:
                         keep = row and row == self._match_provider(saved, rows)
                     else:
                         url = legacy_url.rstrip("/")
-                        target = row.get("base_url") if row else self._pin_address(env_provider, url)
-                        read = getattr(self._config_store, "_db_get_raw", lambda key: None)
-                        chosen = self._active_model != default_model_for("openai") or read("llm.model") == self._active_model
-                        keep = chosen and (not url or url == str(target).rstrip("/") or (
-                            url == get_base_url("openai") and read("llm.base_url") != legacy_url
-                        ))
-                    if not keep and self._row_default(row, env_provider):
+                        target = row.get("base_url") if row else self._pin_address(env_provider, url) or get_base_url(env_provider.lower())
+                        keep = not url or url in (get_base_url("openai"), str(target).rstrip("/"))
+                    if (not saved and self._active_model in _SHIPPED_MODELS) or (not keep and self._row_default(row, env_provider)):
                         self._active_model = ""
                 except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError):
                     logger.debug("Keeping the saved model while provider settings are unavailable")

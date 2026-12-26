@@ -96,8 +96,15 @@ _lan = "http://192.168.1.20:8000/v1"
 
 @pytest.mark.parametrize("pin,model,expected,url,key,active,preset", [
     pytest.param("deepseek", "", "deepseek-flash", None, "", "", "", id="empty-store"),
-    pytest.param("deepseek", "", "deepseek-flash", _deep, "", "", "", id="shipped-model"),
-    pytest.param("deepseek", default_model_for("openai"), default_model_for("openai"), _deep, "", "", "", id="saved-model"),
+    *(pytest.param("deepseek", m, "deepseek-flash", _deep, "", "", "", id=f"shipped-{m}")
+      for m in ("", default_model_for("openai"), "gpt-4o-mini")),
+    *(pytest.param(p, None, (get_base_url(p), ""), _owner, k, "", "", id=f"native-{p}-{k}")
+      for p in ("vertex_key", "anthropic", "google") for k in ("saved", "general")),
+    *(pytest.param("cerebras", None, (get_base_url("cerebras"), k), u, k, "", "", id=f"catalog-{u}-{k}")
+      for u in (_deep, get_base_url("groq")) for k in ("own", "")),
+    *(pytest.param("moonshot", None, (_lan, k), _lan, k, "", "", id=f"private-{k}") for k in ("saved", "general", "")),
+    pytest.param("openai", None, (_owner, "saved"), _owner, "saved", "", "", id="openai-address"),
+    pytest.param("deepseek", "mine", "mine", "", "", "", "", id="empty-address"),
     pytest.param("deepseek", "mine", "deepseek-flash", "https://elsewhere.example", "", "", "", id="different-address"),
     pytest.param("deepseek", "deepseek-reasoner", "deepseek-reasoner", None, "", "", "", id="owner-model"),
     pytest.param("deepseek", "deepseek-reasoner", "deepseek-reasoner", _deep, "", "", "", id="without-variable"),
@@ -114,8 +121,7 @@ _lan = "http://192.168.1.20:8000/v1"
     pytest.param("custom", "mine", "mine", _owner, "", "", "", id="custom-variable"),
     *(pytest.param(p, "mine", "mine", _owner, "saved", "", "", id=p) for p in ("mycorp", "litellm", "gemini")),
     pytest.param("vllm", "local", None, _lan, "", "", "", id="private-server"),
-    pytest.param("moonshot", "mine", "mine", _owner, "saved", "", "", id="owner-key"),
-    pytest.param("moonshot", "mine", "mine", _owner, "", "", "", id="owner-address"),
+    *(pytest.param("moonshot", "mine", default_model_for("moonshot"), _owner, k, "", "", id=f"owner-{k}") for k in ("saved", "")),
     pytest.param("deepseek", "", "deepseek-flash", None, "", "", "custom", id="row-name"),
     pytest.param("work", "", "deepseek-flash", None, "", "", "deepseek", id="row-preset"),
     *(pytest.param(p, "", PROVIDER_PRESETS[p]["default_model"], get_base_url(p), "saved", "", "",
@@ -125,7 +131,8 @@ def test_pinned_start(tmp_path, monkeypatch, pin, model, expected, url, key, act
     from kazma_core.config_store import ConfigStore
 
     store = ConfigStore(db_path=str(tmp_path / "settings.db"))
-    if pin not in ("vllm", "moonshot", "DeepSeek") and active != "DeepSeek team":
+    store.reconcile_from_yaml()
+    if model is not None and pin not in ("vllm", "moonshot", "DeepSeek") and active != "DeepSeek team":
         monkeypatch.setattr(ModelRegistry, "_default_provider_entries", _defaults)
     if preset or active == "Xiaomi MiMo":
         store.set("providers.list", [{"name": active or pin, "preset": preset, "base_url": _deep}])
@@ -134,14 +141,16 @@ def test_pinned_start(tmp_path, monkeypatch, pin, model, expected, url, key, act
     elif model:
         store.set("llm.model", model)
     if url is not None:
-        store.batch_set([("llm.base_url", url, "llm"), ("llm.api_key", key, "llm")])
+        stored = "saved" if pin == "cerebras" or key == "saved" else ""
+        store.batch_set([("llm.base_url", url, "llm"), ("llm.api_key", stored, "llm")])
     if pin == "moonshot" and not key:
         with patch.dict(os.environ, CUSTOM_API_KEY="generic"):
             assert ModelRegistry(store).resolve_provider_credentials("deepseek") == (url, "generic")
     monkeypatch.setenv("KAZMA_PROVIDER", pin)
-    if not (model == "deepseek-reasoner" and url) and pin != "vllm":
+    monkeypatch.setenv("KAZMA_API_KEY", "general" if key == "general" else "")
+    if key == "own" or (model is not None and not (model == "deepseek-reasoner" and url) and pin != "vllm"):
         monkeypatch.setenv(env_key_for(pin), "own")
-    if url in (_owner, _lan):
+    if model is not None and url in (_owner, _lan):
         monkeypatch.setenv("OPENAI_API_KEY", "openai-only")
     reg = ModelRegistry(store)
     with patch.object(store, "_stored_raw", wraps=store._stored_raw) as raw:
@@ -150,6 +159,9 @@ def test_pinned_start(tmp_path, monkeypatch, pin, model, expected, url, key, act
         reg._deserialize()
         if active == "DeepSeek team":
             raw.assert_called_with("providers.list")
+    if model is None:
+        assert reg.resolve_provider_credentials(pin) == expected
+        return
     config = reg.get_client().config
     if pin == "Ollama":
         reg.serialize()
@@ -157,14 +169,13 @@ def test_pinned_start(tmp_path, monkeypatch, pin, model, expected, url, key, act
         restarted = ModelRegistry(store)
         restarted._deserialize()
         assert restarted.get_client().config.model == expected
-    if expected:
-        assert config.model == expected
+    if pin == "moonshot":
+        assert (config.base_url, config.api_key, config.model) == (get_base_url(pin), "own", expected)
+        return
+    assert not expected or config.model == expected
     if url in (_owner, _lan):
         assert config.base_url == url
-        if pin == "custom":
-            assert config.api_key == "own"
-        else:
-            assert config.api_key in ("", "not-needed") if not key else config.api_key == key
+        assert config.api_key in (("", "not-needed") if pin == "vllm" else (key or "own",))
 
 
 def test_web_startup_leaves_generic_credentials_to_the_registry():
@@ -212,3 +223,10 @@ def test_preset_key_follows_host(monkeypatch, name, preset):
     assert _registry(name, get_base_url(preset).replace("https:", "http:"), preset=preset).get_model("one").config.api_key == "general"
     monkeypatch.setenv(env_key_for(name), "row")
     assert reg.get_model("one").config.api_key == "row"
+
+
+async def test_vertex_discovery_is_builtin(monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "studio")
+    with patch("httpx.AsyncClient", side_effect=AssertionError) as http:
+        assert (await _registry("google", "", google_mode="vertex_ai").discover("google")).source == "built_in"
+        http.assert_not_called()
