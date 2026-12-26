@@ -25,6 +25,7 @@ os.environ["GIT_TERMINAL_PROMPT"] = "0"
 os.environ["GIT_ASKPASS"] = "echo"
 
 logger = logging.getLogger(__name__)
+_GIT_LANGUAGE = {"LC_ALL": "C"}
 
 #: One-shot latch for the ``git_push_pull`` deprecation warning. It is called
 #: per git sync, so an unconditional warning would be log spam and the signal
@@ -339,20 +340,36 @@ async def _refuse_in_install(cwd: Any, door: str) -> None:
     await asyncio.to_thread(refuse_reached_install, "git", cwd, door=door, tool=door)
 
 
-def _git_result(code: int, output: str, *, remote: bool = False) -> str:
+def _masked(text: str) -> str:
+    from kazma_core.errors import redact_secrets
+    from kazma_core.security.url_credentials import mask_url_userinfo
+
+    return redact_secrets(mask_url_userinfo(text))
+
+
+def _streams(result: Any, mask=_masked) -> str:
+    return "\n".join(mask(part.strip()) for part in (result.stdout, result.stderr) if part and part.strip())
+
+
+def _git_result(code: int, output: str, *, remote: bool = False, note: str = "") -> str:
     if not code:
         return output
     lower = output.lower()
-    if not 0 < code < 129 or not output or (remote and not any(word in lower for word in (
+    # A pre-push hook refusal has no porcelain destination or transport diagnostic.
+    hook = code == 1 and not lower.startswith("to ") and "error: failed to push some refs" in lower and not any(
+        x in lower for x in ("fatal:", "rpc failed", "disconnect", "http 5", "remote:", "send-pack", "connection", "error: 5"))
+    missing = "repository '" in lower and "' not found" in lower
+    if not 0 < code <= 128 or (remote and not hook and not missing and not any(word in lower for word in (
         "[rejected]", "[remote rejected]", "permission denied", "authentication failed",
         "repository not found", "does not appear to be a git repository", "could not read username",
         "returned error: 403", "returned error: 401", "src refspec", "access denied",
+        "not currently on a branch",
     ))):
         return effect_unknown("Error: " + output)
     if "conflict (" in lower or "automatic merge failed" in lower:
         output += ("\nThe merge is unfinished. Resolve conflicts, stage the files with git add and "
                    "run git merge --continue, or cancel with git merge --abort.")
-    raise KnownEffectError("Error: " + output)
+    raise KnownEffectError("Error: " + (output or f"git ended with exit code {code} and gave no reason") + note)
 
 
 async def git_commit(message: str, files: list[str] | None = None) -> str:
@@ -380,13 +397,14 @@ async def git_commit(message: str, files: list[str] | None = None) -> str:
         commit_env = await asyncio.to_thread(get_commit_env)  # settings and a token lookup (audit 2026-10-26 AUD-111)
         commit_env = await asyncio.to_thread(git_auth.git_command_env, commit_env, cwd)
 
+        commit_env.update(_GIT_LANGUAGE)
         # Stage files
         # "--": a file named like an option ("--pathspec-from-file=...") is
         # a path here, never an option.
         add_args = ["git", "add", "."] if not files else ["git", "add", "--", *files]
         added = await run_off_loop(add_args, cwd=cwd, capture_output=True, text=True, env=commit_env)
         if added.returncode:
-            return _git_result(added.returncode, added.stderr.strip() or added.stdout.strip())
+            return _git_result(added.returncode, _streams(added), note=" Files may remain staged.")
 
         # Commit. A person other than the admin's commit runs no hook
         # (S2-12 review, finding 1): --no-verify, besides the empty hooks folder.
@@ -397,12 +415,11 @@ async def git_commit(message: str, files: list[str] | None = None) -> str:
             text=True,
             env=commit_env,
         )
-        output = res.stdout.strip() or res.stderr.strip()
-        return _git_result(res.returncode, output)
+        return _git_result(res.returncode, _streams(res), note=" Files may remain staged.")
     except RefusedBeforeEffect:
         raise
     except Exception as e:
-        return f"Error: committing changes: {e}"
+        return f"Error: committing changes: {_masked(str(e))}"
 
 
 async def _git_token() -> str:
@@ -502,6 +519,7 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
     env = await asyncio.to_thread(
         git_auth.git_command_env, tool_child_env(git_auth.clone_auth_env(token)), cwd)
 
+    env.update(_GIT_LANGUAGE)
     target_branch = branch
     if action == "push":
         # Resolve active branch if not explicitly given
@@ -545,7 +563,9 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
     # checked (_merge_upstream).
     cmd.append(_git_verb(action))
     if action == "push":
-        cmd.extend(git_auth.no_verify(env))
+        cmd.extend(["--porcelain", *git_auth.no_verify(env)])
+    else:
+        cmd.extend(["--", remote])
 
     if action == "push":
         # Push the URL directly when resolved (extraheader auth applies to it).
@@ -591,12 +611,6 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
         )
 
     def _safe_output(text: str) -> str:
-        from kazma_core.errors import redact_secrets
-        from kazma_core.security.url_credentials import mask_url_userinfo
-
-        # Git may quote the remote's address (pushed by URL, above), a token
-        # in its user name and all (2026-12).
-        text = mask_url_userinfo(text)
         encoded = [
             value.rsplit(" ", 1)[-1] for key, value in env.items()
             if key.startswith("GIT_CONFIG_VALUE_") and value.startswith("AUTHORIZATION:")
@@ -604,29 +618,13 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
         for value in (token, *encoded):
             if value:
                 text = text.replace(value, "[REDACTED_TOKEN]")
-        return redact_secrets(text)
+        return _masked(text)
 
     async def _run() -> tuple[int, str]:
         r = await run_off_loop(
             cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=30
         )
-        # Capture BOTH streams — git often puts the real auth error on stderr
-        # while stdout holds the benign "Already up to date" / refspec summary.
-        stdout = _safe_output(r.stdout.strip())
-        stderr = _safe_output(r.stderr.strip())
-        out = "\n".join(part for part in (stdout, stderr) if part)
-        # Verbose diagnostic: log exit code + token prefix + tail so the NEXT
-        # failure shows exactly what git/GitHub returned (HTTP 401/403, etc.).
-        token_prefix = (token[:4] + "***") if token else "none"
-        logger.info(
-            "[git_push_pull] action=%s returncode=%d token=%s stdout_tail=%r stderr_tail=%r",
-            action,
-            r.returncode,
-            token_prefix,
-            stdout[-200:],
-            stderr[-200:],
-        )
-        return r.returncode, out
+        return r.returncode, _streams(r, _safe_output)
 
     async def _remote_has_commit(ref: str, sha: str) -> bool:
         """Verify the remote actually points at *sha* (don't trust local exit codes).
@@ -655,8 +653,10 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
             logger.warning("[git_push_pull] verify ls-remote failed: %s", _safe_output(str(exc)))
             return False
 
+    fetching = action == "pull"
     try:
         returncode, output = await _run()
+        fetching = False
 
         async def _refresh_and_retry(prev_output: str) -> str | None:
             """Mint a fresh App token, rebuild cmd, retry once -- in the
@@ -680,20 +680,6 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
             # Refresh the URL-scoped header in the same child environment.
             token = fresh
             git_auth.set_token_header(env, token)
-            new_cmd = ["git", "-c", "credential.helper="]
-            new_cmd.append(_git_verb(action))
-            if action == "push":
-                new_cmd.extend(git_auth.no_verify(env))
-            if action == "push":
-                push_target = remote_url if remote_url else remote
-                if not has_upstream and target_branch:
-                    new_cmd.extend(["--set-upstream", "--", remote, target_branch])
-                elif target_branch:
-                    new_cmd.extend(["--", push_target, target_branch])
-            # Rebuild cmd in place so _run() uses the fresh-token command, and
-            # _remote_has_commit() uses the refreshed environment too.
-            cmd[:] = new_cmd
-
             retry_code, retry_output = await _run()
             return _git_result(retry_code, retry_output, remote=True)
 
@@ -717,7 +703,7 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
                             pass
                     return retried
 
-            return _git_result(returncode, output, remote=True)
+            return _git_result(returncode, output, remote=action == "push", note=" Nothing merged." if action == "pull" else "")
 
         # ── Path 2: push reported success — VERIFY it actually landed ──
         # Some auth failures make `git push origin main` print a benign
@@ -796,9 +782,9 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
     except RefusedBeforeEffect:
         raise
     except Exception as e:
-        err_msg = str(e)
-        if token:
-            err_msg = err_msg.replace(token, "[REDACTED_TOKEN]")
+        err_msg = _safe_output(str(e) or type(e).__name__)
+        if fetching:
+            raise KnownEffectError(f"Error: git fetch failed: {err_msg}. Nothing merged.") from e
         return f"Error: running git {action}: {err_msg}"
 
 
@@ -888,13 +874,14 @@ async def _merge_upstream(cwd: str, fetch_output: str) -> str:
     from kazma_core.security.git_auth import git_command_env, no_verify
 
     env = await asyncio.to_thread(git_command_env, tool_child_env(), cwd)
+    env.update(_GIT_LANGUAGE)
     res = await run_off_loop(
         ["git", "merge", "--no-edit", *no_verify(env), "-m", message, sha],
         cwd=cwd, env=env, capture_output=True, text=True, timeout=30,
     )
-    merged = (res.stdout or "").strip() or (res.stderr or "").strip()
+    merged = _streams(res)
     output = "\n".join(part for part in (fetch_output, merged) if part)
-    return _git_result(res.returncode, output)
+    return _git_result(res.returncode, output, note=" Check git status and git reflog to see whether HEAD moved.")
 
 
 async def git_push(branch: str | None = None, remote: str = "origin") -> str:
@@ -987,14 +974,14 @@ async def git_checkout(branch: str, create: bool = False) -> str:
     from kazma_core.security.git_auth import git_command_env
 
     env = await asyncio.to_thread(git_command_env, tool_child_env(), cwd)
+    env.update(_GIT_LANGUAGE)
     try:
         res = await run_off_loop(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=10)
-        output = res.stdout.strip() or res.stderr.strip()
-        return _git_result(res.returncode, output)
+        return _git_result(res.returncode, _streams(res))
     except RefusedBeforeEffect:
         raise
     except Exception as e:
-        return f"Error: running git checkout: {e}"
+        return f"Error: running git checkout: {_masked(str(e))}"
 
 
 async def git_merge(source_branch: str) -> str:
@@ -1011,18 +998,28 @@ async def git_merge(source_branch: str) -> str:
     from kazma_core.security.git_auth import git_command_env, no_verify
 
     env = await asyncio.to_thread(git_command_env, tool_child_env(), cwd)
+    env.update(_GIT_LANGUAGE)
     argv = ["git", "merge", "--no-edit", *no_verify(env), "--", source_branch]
     try:
         res = await run_off_loop(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=15)
-        output = res.stdout.strip() or res.stderr.strip()
-        return _git_result(res.returncode, output)
+        return _git_result(res.returncode, _streams(res), note=" Check git status and git reflog to see whether HEAD moved.")
     except RefusedBeforeEffect:
         raise
     except Exception as e:
-        return f"Error: merging branch {source_branch}: {e}"
+        return f"Error: merging branch {source_branch}: {_masked(str(e))}"
 
 
-def _github_failure(status: int, message: str) -> str:
+def _github_failure(response: Any, message: str) -> str:
+    status = getattr(response, "status_code", 0)
+    if isinstance(status, int) and 300 <= status < 400:
+        location = getattr(response, "location", "") or getattr(response, "headers", {}).get("location", "")
+        try:
+            url = httpx.URL("https://api.github.com").join(location)
+            path = url.raw_path.partition(b"?")[0].decode("ascii")
+            address = " https://api.github.com" + path if location and url.host == "api.github.com" else ""
+        except (ValueError, httpx.InvalidURL):
+            address = ""
+        raise RefusedBeforeEffect("Error: The repository may have moved." + address)
     if isinstance(status, int) and 400 <= status < 500:
         raise RefusedBeforeEffect(message)
     return effect_unknown(message)
@@ -1048,7 +1045,7 @@ async def github_create_pr(title: str, body: str, head: str, base: str = "main")
         except RefusedBeforeEffect:
             raise
         except Exception as e:
-            return _github_failure(getattr(e, "status_code", 0), f"Error: creating Pull Request: {e}")
+            return _github_failure(e, f"Error: creating Pull Request: {e}")
 
     # Fallback: direct httpx with env-var token (headless deployment).
     token = _env_token()
@@ -1064,7 +1061,7 @@ async def github_create_pr(title: str, body: str, head: str, base: str = "main")
             )
             if r.status_code == 201:
                 return f"Successfully created Pull Request: {r.json().get('html_url')}"
-            return _github_failure(r.status_code, f"Error: Failed to create PR (status {r.status_code}): {r.text}")
+            return _github_failure(r, f"Error: Failed to create PR (status {r.status_code}): {r.text}")
     except RefusedBeforeEffect:
         raise
     except Exception as e:
@@ -1097,7 +1094,7 @@ async def github_merge_pr(number: int, commit_title: str | None = None, merge_me
         except RefusedBeforeEffect:
             raise
         except Exception as e:
-            return _github_failure(getattr(e, "status_code", 0), f"Error: merging PR #{number}: {e}")
+            return _github_failure(e, f"Error: merging PR #{number}: {e}")
 
     token = _env_token()
     if not token:
@@ -1114,7 +1111,7 @@ async def github_merge_pr(number: int, commit_title: str | None = None, merge_me
                 if not data.get("merged"):
                     raise RefusedBeforeEffect(f"Error: Failed to merge PR #{number}: {data.get('message', 'Unknown error')}")
                 return f"Successfully merged PR #{number}: {data.get('message', 'Merged')}"
-            return _github_failure(r.status_code, f"Error: Failed to merge PR #{number} (status {r.status_code}): {r.text}")
+            return _github_failure(r, f"Error: Failed to merge PR #{number} (status {r.status_code}): {r.text}")
     except RefusedBeforeEffect:
         raise
     except Exception as e:
@@ -1142,7 +1139,7 @@ async def github_create_issue(title: str, body: str, labels: list[str] | None = 
         except RefusedBeforeEffect:
             raise
         except Exception as e:
-            return _github_failure(getattr(e, "status_code", 0), f"Error: creating issue: {e}")
+            return _github_failure(e, f"Error: creating issue: {e}")
 
     token = _env_token()
     if not token:
@@ -1157,7 +1154,7 @@ async def github_create_issue(title: str, body: str, labels: list[str] | None = 
             if r.status_code == 201:
                 data = r.json()
                 return f"Successfully created Issue #{data.get('number')}: {data.get('html_url')}"
-            return _github_failure(r.status_code, f"Error: Failed to create issue (status {r.status_code}): {r.text}")
+            return _github_failure(r, f"Error: Failed to create issue (status {r.status_code}): {r.text}")
     except RefusedBeforeEffect:
         raise
     except Exception as e:
@@ -1184,7 +1181,7 @@ async def github_comment_issue(number: int, body: str) -> str:
         except RefusedBeforeEffect:
             raise
         except Exception as e:
-            return _github_failure(getattr(e, "status_code", 0), f"Error: posting comment: {e}")
+            return _github_failure(e, f"Error: posting comment: {e}")
 
     token = _env_token()
     if not token:
@@ -1199,7 +1196,7 @@ async def github_comment_issue(number: int, body: str) -> str:
             if r.status_code == 201:
                 data = r.json()
                 return f"Successfully posted comment on #{number}: {data.get('html_url')}"
-            return _github_failure(r.status_code, f"Error: Failed to post comment (status {r.status_code}): {r.text}")
+            return _github_failure(r, f"Error: Failed to post comment (status {r.status_code}): {r.text}")
     except RefusedBeforeEffect:
         raise
     except Exception as e:

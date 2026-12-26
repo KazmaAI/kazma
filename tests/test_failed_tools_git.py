@@ -83,7 +83,14 @@ def test_git_results(tmp_path, monkeypatch):
     run("add", "note")
     run("commit", "-m", "base")
     check(git.git_commit, "nothing to commit", message="empty")
-    check(git.git_commit, "pathspec", message="missing", files=["missing"])
+    assert "staged" in check(git.git_commit, "pathspec", message="missing", files=["note", "missing"])
+    hook = root / ".git/hooks/pre-commit"
+    hook.write_bytes(b"#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    file.write_text("staged")
+    assert "staged" in check(git.git_commit, "exit code 1", message="silent")
+    hook.unlink()
+    run("reset", "--hard")
     check(git.git_checkout, "absent", branch="absent")
     run("checkout", "-b", "other")
     file.write_text("other")
@@ -95,9 +102,22 @@ def test_git_results(tmp_path, monkeypatch):
     run("checkout", "main")
     file.write_text("local")
     check(git.git_checkout, "overwritten", branch="other")
-    run("commit", "-am", "local")
-    check(git.git_push, "rejected", branch="main")
     run("branch", "--set-upstream-to=origin/main", "main")
+    for tool, args in [(git.git_merge, {"source_branch": "other"}), (git.git_pull, {})]:
+        text = check(tool, "overwritten", **args)
+        assert text.count("Updating ") == 1 and "git status" in text
+    run("commit", "-am", "local")
+    run("checkout", "--detach")
+    check(git.git_push, "not currently on a branch")
+    run("checkout", "main")
+    hook = root / ".git/hooks/pre-push"
+    hook.write_bytes(b"#!/bin/sh\necho stopped >&2\nexit 1\n")
+    hook.chmod(0o755)
+    check(git.git_push, "stopped", branch="main")
+    hook.unlink()
+    run("remote", "add", "closed", "http://127.0.0.1:1/repo")
+    check(git.git_pull, "127.0.0.1", remote="closed")
+    check(git.git_push, "rejected", branch="main")
     assert "merge --abort" in check(git.git_pull, "CONFLICT")
     run("merge", "--abort")
     assert "merge --abort" in check(git.git_merge, "CONFLICT", source_branch="other")
@@ -106,27 +126,41 @@ def test_git_results(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("direct", [False, True])
-@pytest.mark.parametrize("code", [422, 404, 409, 408, 429, 502, 0])
+@pytest.mark.parametrize("code", [301, 302, 307, 308, 422, 404, 409, 408, 429, 502, 0])
 @pytest.mark.parametrize("tool,args", [
     (git.github_create_pr, dict(title="pr", body="body", head="topic")),
     (git.github_merge_pr, dict(number=1)), (git.github_create_issue, dict(title="issue", body="body")),
     (git.github_comment_issue, dict(number=1, body="body")),
 ])
 def test_github_result(monkeypatch, direct, code, tool, args):
-    from kazma_gateway.routers.github_client import GitHubError
+    from kazma_gateway.routers.github_client import GitHubClient
 
     client = AsyncMock()
     client.__aenter__.return_value = client
-    client.request.side_effect = GitHubError(code, "fixture") if code else TimeoutError("fixture")
-    client.post.return_value = client.put.return_value = Mock(status_code=code, text="fixture")
-    if not code:
-        client.post.side_effect = client.put.side_effect = TimeoutError("fixture")
     monkeypatch.setattr(git, "_resolve_owner_repo", AsyncMock(return_value=("demo", "repo")))
-    monkeypatch.setattr(git, "_get_shared_client", lambda: None if direct else client)
+    monkeypatch.setattr(git, "_get_shared_client", lambda: None if direct else GitHubClient("fake"))
     monkeypatch.setattr(git, "_in_the_owners_space", lambda: True)
     monkeypatch.setattr(git, "_env_token", lambda: "fake")
     monkeypatch.setattr(git.httpx, "AsyncClient", lambda **kw: client)
+    send = client.request if not direct else client.put if tool == git.github_merge_pr else client.post
+    if 300 <= code < 400:
+        for host in ("api.github.com", "outside.invalid"):
+            url = "https://" + host + "/repos/new"
+            send.return_value = git.httpx.Response(code, headers={"Location": url}, json={})
+            assert (url in check(tool, "moved", **args)) == (host == "api.github.com")
+        assert send.await_count == 2
+        if not direct:
+            reader = GitHubClient("fake")
+            reader._client = client
+            assert asyncio.run(reader.get("/repos/demo/repo")) == {}
+        return
+    send.return_value = git.httpx.Response(code, json={"message": "fixture"})
+    if not code:
+        send.side_effect = TimeoutError("fixture")
     check(tool, "fixture", code in (0, 502), **args)
+    if tool == git.github_merge_pr and code == 422:
+        send.return_value = git.httpx.Response(200, json={"merged": False, "message": "blocked"})
+        check(tool, "blocked", **args)
 
 
 @pytest.mark.parametrize("status", ["not found", "unknown"])
@@ -138,3 +172,48 @@ def test_receipt(monkeypatch, status):
     monkeypatch.setattr(git, "_act_one", AsyncMock(side_effect=[("already", None), (status, None), ("followed", None)]))
     text = check(git.github_follow, "bob: " + status, status == "unknown", users=["ada", "bob", "cy"])
     assert "ada: already" in text and "cy: followed" in text
+
+
+@pytest.mark.parametrize("code", [-9, 0, 1, 128, 129])
+def test_exit(code):
+    if code in (1, 128):
+        with pytest.raises(git.KnownEffectError):
+            git._git_result(code, "")
+    else:
+        assert git._git_result(code, "") == ("Error: " if code else "")
+
+
+@pytest.mark.parametrize("reason", ["[rejected]", "[remote rejected]", "permission denied", "authentication failed",
+    "repository not found", "does not appear to be a git repository", "could not read username",
+    "returned error: 403", "returned error: 401", "src refspec", "access denied", "repository 'demo' not found"])
+def test_refusal(reason):
+    with pytest.raises(git.KnownEffectError):
+        git._git_result(128, reason, remote=True)
+
+
+@pytest.mark.parametrize("first", ["auth", "rebase", "500", "lost", "timeout"])
+def test_push(monkeypatch, tmp_path, first):
+    monkeypatch.setattr(git, "_get_workspace", lambda: tmp_path)
+    monkeypatch.setattr(git, "_git_token", AsyncMock(return_value="fake"))
+    monkeypatch.setattr(git, "_owners_app_token", AsyncMock(return_value="fresh"))
+    monkeypatch.setattr(git, "_rebase_onto_remote", AsyncMock(return_value=None))
+    calls = []
+
+    def run(cmd, **kw):
+        if "push" not in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "https://demo:private-word@example.invalid/r", "")
+        calls.append(kw["env"].get("LC_ALL"))
+        if first == "timeout":
+            raise subprocess.TimeoutExpired(cmd, 1)
+        word = {"auth": "authentication failed", "rebase": "fetch first", "500": "HTTP 500", "lost": "RPC failed"}[first]
+        if first in ("lost", "500"):
+            word += "\nerror: failed to push some refs"
+        return subprocess.CompletedProcess(cmd, int(first != "rebase" or len(calls) > 1), "", word if len(calls) == 1 else "[rejected]")
+
+    monkeypatch.setattr(git, "run_off_loop", AsyncMock(side_effect=run))
+    retry = first in ("auth", "rebase")
+    text = check(git.git_push, "[rejected]" if retry else "Error:", not retry, branch="main")
+    assert "private-word" not in text and calls == ["C"] * (2 if retry else 1)
+    if first == "timeout":
+        monkeypatch.setattr(git, "run_off_loop", AsyncMock(side_effect=[subprocess.CompletedProcess([], 0, "local", ""), TimeoutError()]))
+        check(git.git_pull, "Nothing merged")

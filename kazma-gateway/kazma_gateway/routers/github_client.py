@@ -88,6 +88,7 @@ class GitHubError(Exception):
         rate_limit_reset: int | None = None,
     ) -> None:
         super().__init__(message)
+        self.location = ""
         self.status_code = status_code
         self.message = message
         self.rate_limited = rate_limited
@@ -379,6 +380,10 @@ class GitHubClient:
             resp = await client.request(method, path, params=params, json=json)
         except httpx.RequestError as exc:
             raise _transport_error("calling GitHub", exc) from exc
+        if method.upper() not in {"GET", "HEAD", "OPTIONS"} and 300 <= resp.status_code < 400:
+            error = GitHubError(resp.status_code, "The repository may have moved.")
+            error.location = resp.headers.get("location", "")
+            raise error
         self._raise_for_status(resp, method=method, path=path)
         if resp.status_code == 204 or not resp.content:
             return None
