@@ -96,6 +96,8 @@ async def file_write(path: str, content: str) -> str:
     """
     if not path or not path.strip():
         raise RefusedBeforeEffect("Error: No path provided.")
+    if not isinstance(content, str):
+        raise RefusedBeforeEffect("Error: content must be text; nothing was written.")
 
     # ── Safety check (workspace + path grants + allow_absolute) ───
     # Store reads: resolved and checked in a worker thread.

@@ -7,13 +7,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from kazma_ui.services import get_swarm_service
-from kazma_core.errors import validation_error
+from kazma_core.db.pg_helpers import store_errors
+from kazma_core.errors import safe_error, validation_error
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +77,57 @@ def _sync_external_manager_remove(swarm_manager: Any, name: str, engine: Any) ->
             swarm_manager.remove_worker(name)
     except Exception as exc:
         logger.debug("external manager remove failed: %s", exc)
+
+
+async def _not_saved(change: Callable[[Any], Any]) -> JSONResponse | None:
+    """Make *change* in the saved list of workers, a JSON file the next start
+    reads (off the event loop). None once it is written, else the answer that
+    says so: it was only logged, and the page said "ok" to a worker, an edit
+    or a removal that a restart undid."""
+    from kazma_core.swarm.registry import get_worker_registry
+
+    try:
+        await asyncio.to_thread(lambda: change(get_worker_registry()))
+    except store_errors() as exc:
+        broken = isinstance(exc, UnicodeError)  # half of a character, as a cut emoji leaves
+        why = "a text holds a broken character" if broken else safe_error(exc)
+        return JSONResponse(
+            {"status": "error", "message": f"This was not saved, so nothing was changed: {why}"},
+            status_code=400 if broken else 500,
+        )
+    return None
+
+
+def _entry_of(worker: Any, worker_type: str, system_prompt: str) -> Any:
+    """What the next start makes *worker* from. The tools it is limited to
+    were left out: after a restart it had every tool."""
+    from kazma_core.swarm.registry import WorkerEntry
+
+    limits = worker.capabilities
+    return WorkerEntry(
+        name=worker.name,
+        expertise=limits.expertise or [worker.role or "general"],
+        roles=[worker.role or "leaf"],
+        model=worker.model,
+        provider=worker.provider,
+        worker_type=worker_type,
+        system_prompt=system_prompt,
+        tools=limits.tools,
+    )
+
+
+def _refusal(fields: Any) -> JSONResponse | None:
+    """The answer to an edit, or to a new worker's capabilities, that no
+    worker can run on; None when it can."""
+    said = None if isinstance(fields, dict) else "capabilities must be an object"
+    for name in () if said else ("model", "provider", "role", "system_prompt"):
+        if not isinstance(fields.get(name, ""), str):
+            said = f"{name} must be text"
+    for name in () if said else ("expertise", "tools"):
+        words = fields.get(name, [])
+        if not isinstance(words, list) or not all(isinstance(word, str) for word in words):
+            said = f"{name} must be a list of words"
+    return JSONResponse({"status": "error", "message": said}, status_code=400) if said else None
 
 
 def register_workers_routes(
@@ -141,6 +194,8 @@ def register_workers_routes(
 
         role = (payload.get("role") or "").strip()
         capabilities_data = payload.get("capabilities") or {"role": role}
+        if refused := _refusal(capabilities_data):
+            return refused
         model = payload.get("model", "")
         provider = payload.get("provider", "")
         worker_type = payload.get("worker_type", "in_process")
@@ -165,23 +220,10 @@ def register_workers_routes(
             name, role, model, provider,
         )
 
-        # Sync to persistent WorkerRegistry
-        try:
-            from kazma_core.swarm.registry import WorkerEntry, get_worker_registry
-            entry = WorkerEntry(
-                name=name,
-                expertise=[role] if role else ["general"],
-                roles=["leaf"],
-                model=model,
-                provider=provider,
-                worker_type=worker_type,
-                system_prompt=payload.get("system_prompt", ""),
-            )
-            # The registry is a JSON file: written off the event loop.
-            await asyncio.to_thread(lambda: get_worker_registry().register(entry))
-            logger.info("[Swarm] WorkerRegistry synced (spawn): %s", name)
-        except Exception as exc:
-            logger.warning("[Swarm] WorkerRegistry sync failed (spawn): %s", exc)
+        entry = _entry_of(worker, worker_type, payload.get("system_prompt", ""))
+        if unsaved := await _not_saved(lambda registry: registry.register(entry)):
+            engine.remove_worker(name)
+            return unsaved
 
         return JSONResponse(
             {"status": "ok", "worker": _serialize_worker(worker)},
@@ -215,6 +257,8 @@ def register_workers_routes(
                 status_code=409,
             )
 
+        if refused := _refusal(payload.get("capabilities") or {}):
+            return refused
         # Use service or build config
         worker_config = await asyncio.to_thread(_build_worker_config, payload)  # reads the provider's row
         worker = engine.add_worker(worker_config) if hasattr(engine, 'add_worker') else None
@@ -222,26 +266,12 @@ def register_workers_routes(
             setattr(worker, "bot_token", payload.get("bot_token"))
             setattr(worker, "endpoint", payload.get("endpoint"))
             setattr(worker, "api_key", payload.get("api_key"))
-        _sync_external_manager_add(swarm_manager, worker_config, engine)
 
-        # Sync to persistent WorkerRegistry
-        try:
-            from kazma_core.swarm.registry import WorkerEntry, get_worker_registry
-            reg_caps = payload.get("capabilities") or {}
-            entry = WorkerEntry(
-                name=name,
-                expertise=(reg_caps.get("expertise") if reg_caps else None) or [payload.get("role", "leaf")],
-                roles=[payload.get("role", "leaf")] if payload.get("role") else ["leaf"],
-                model=getattr(worker, 'model', '') if worker else '',
-                provider=getattr(worker, 'provider', '') if worker else '',
-                worker_type=getattr(worker_config, 'type', 'in_process') if hasattr(worker_config, 'type') else "in_process",
-                system_prompt=payload.get("system_prompt", ""),
-            )
-            # The registry is a JSON file: written off the event loop.
-            await asyncio.to_thread(lambda: get_worker_registry().register(entry))
-            logger.info("[Swarm] WorkerRegistry synced: %s", name)
-        except Exception as exc:
-            logger.warning("[Swarm] WorkerRegistry sync failed: %s", exc)
+        entry = _entry_of(worker, worker_config.type, worker_config.system_prompt)
+        if unsaved := await _not_saved(lambda registry: registry.register(entry)):
+            engine.remove_worker(name)
+            return unsaved
+        _sync_external_manager_add(swarm_manager, worker_config, engine)
 
         logger.info("[Swarm] Worker added: %s (%s/%s)", name, getattr(worker, 'model', ''), getattr(worker, 'provider', ''))
         return JSONResponse({"status": "ok", "worker": _serialize_worker(worker)}, status_code=201)
@@ -251,23 +281,17 @@ def register_workers_routes(
         """Remove a worker from the shared engine registry."""
         svc = get_swarm_service()
         engine = svc._get_engine() if hasattr(svc, "_get_engine") else None
+        gone = JSONResponse({"status": "error", "message": f"Worker '{name}' not found"}, status_code=404)
         if engine is None or engine.get_worker(name) is None:
-            return JSONResponse(
-                {"status": "error", "message": f"Worker '{name}' not found"},
-                status_code=404,
-            )
+            return gone
 
+        if unsaved := await _not_saved(lambda registry: registry.delete(name)):
+            return unsaved
+        if engine.get_worker(name) is None:  # pressed twice: the other press removed it meanwhile
+            return gone
         if hasattr(engine, 'remove_worker'):
             engine.remove_worker(name)
         _sync_external_manager_remove(swarm_manager, name, engine)
-
-        # Sync to persistent WorkerRegistry
-        try:
-            from kazma_core.swarm.registry import get_worker_registry
-            await asyncio.to_thread(lambda: get_worker_registry().delete(name))
-            logger.info("[Swarm] WorkerRegistry removed: %s", name)
-        except Exception as exc:
-            logger.warning("[Swarm] WorkerRegistry sync failed: %s", exc)
 
         logger.info("[Swarm] Worker removed: %s", name)
         return JSONResponse({"status": "ok", "message": f"Worker '{name}' removed"})
@@ -277,40 +301,29 @@ def register_workers_routes(
         """Update worker configuration (model, provider, expertise, etc.)."""
         svc = get_swarm_service()
         engine = svc._get_engine()
-        if engine is None or engine.get_worker(name) is None:
+        worker = engine.get_worker(name) if engine is not None else None
+        if worker is None:
             return JSONResponse(
                 {"status": "error", "message": f"Worker '{name}' not found"},
                 status_code=404,
             )
 
-        # Update in-engine worker
-        worker = engine.get_worker(name)
-        if "model" in payload:
-            worker.model = payload["model"]
-        if "provider" in payload:
-            worker.provider = payload["provider"]
+        if refused := _refusal(payload):
+            return refused
+        changes = {key: payload[key] for key in ("model", "provider", "system_prompt", "expertise") if key in payload}
         if "role" in payload:
-            worker.role = payload["role"]
+            changes["roles"] = [payload["role"]]
+        if unsaved := await _not_saved(lambda registry: registry.update(name, **changes)):
+            return unsaved
 
-        # Sync to persistent WorkerRegistry
-        try:
-            from kazma_core.swarm.registry import get_worker_registry
-            update_kwargs = {}
-            if "model" in payload:
-                update_kwargs["model"] = payload["model"]
-            if "provider" in payload:
-                update_kwargs["provider"] = payload["provider"]
-            if "role" in payload:
-                update_kwargs["roles"] = [payload["role"]]
-            if "system_prompt" in payload:
-                update_kwargs["system_prompt"] = payload["system_prompt"]
-            if "expertise" in payload:
-                update_kwargs["expertise"] = payload["expertise"]
-            if update_kwargs:
-                await asyncio.to_thread(lambda: get_worker_registry().update(name, **update_kwargs))
-                logger.info("[Swarm] WorkerRegistry updated: %s", name)
-        except Exception as exc:
-            logger.warning("[Swarm] WorkerRegistry sync failed: %s", exc)
+        # The running worker: also what it is told it is and is chosen by
+        # (its capabilities), which kept the old role until a restart.
+        for key in ("model", "provider", "role", "system_prompt"):
+            if key in payload:
+                setattr(worker, key, payload[key])
+        for key in ("role", "expertise"):
+            if key in payload:
+                setattr(worker.capabilities, key, payload[key])
 
         logger.info("[Swarm] Worker updated: %s", name)
         return JSONResponse({"status": "ok", "worker": _serialize_worker(worker)})
@@ -512,15 +525,10 @@ def _build_worker_config(payload: dict[str, Any]) -> Any:
         "in_process",
     )
     # Build capabilities from the payload so workers are routable
-    caps_data = payload.get("capabilities") or {}
-    capabilities = None
-    if caps_data:
-        try:
-            from kazma_core.swarm.config import WorkerCapabilities
-            capabilities = WorkerCapabilities.from_dict(caps_data)
-        except Exception as exc:
-            logger.debug("WorkerCapabilities parse failed: %s", exc)
-            capabilities = None
+    from kazma_core.swarm.config import WorkerCapabilities
+
+    capabilities = WorkerCapabilities.from_dict(
+        payload.get("capabilities") or {"role": payload.get("role") or ""})
 
     _provider = str(payload.get("provider") or _DEFAULT_WORKER_PROVIDER)
 

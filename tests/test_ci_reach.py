@@ -1,6 +1,7 @@
 """scripts/ci_reach.py: the tests that skip themselves in the unit shards run in a job that has what they need."""
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +29,9 @@ _NEEDS = {
     "a fixture's helper": "def _driver():\n    return pytest.importorskip('psycopg')\n@pytest.fixture\ndef pool():\n    _driver()\n"
                           "def test_a(pool): pass\n",
     "a helper it calls": "def _driver():\n    return pytest.importorskip('psycopg')\ndef test_a():\n    _driver()\n",
+    "another file's fixture": "from tests.test_document_backup_digests import pg_store as store\ndef test_a(store): pass\n",
+    "a fixture on another file's": "from tests.test_document_backup_digests import pg_store\n@pytest.fixture\ndef mine(pg_store): pass\n"
+                                   "def test_a(mine): pass\n",
 }
 _NEEDS_NOT = {
     "only says the word": "def test_a():\n    # pytest.importorskip('psycopg')\n    assert 'psycopg'\n",
@@ -37,6 +41,7 @@ _NEEDS_NOT = {
     "needs Windows too": "@pytest.mark.skipif(os.name != 'nt', reason='x and y')\ndef test_a():\n    pytest.importorskip('psycopg')\n",
     "needs a server too": "DSN = os.environ.get('KAZMA_DATABASE_URL')\ndef test_a():\n    pytest.importorskip('psycopg')\n"
                           "    if not DSN:\n        pytest.skip('x')\n",
+    "another file's, not asked for": "from tests.test_document_backup_digests import pg_store\ndef test_a(): pass\n",
     "another test's helper": "def _driver():\n    return pytest.importorskip('psycopg')\ndef test_a(): pass\n",
 }
 
@@ -78,6 +83,15 @@ def test_a_test_that_needs_windows_is_found_however_it_says_so(way):
 @pytest.mark.parametrize("way", _ON_LINUX_TOO)
 def test_control_a_test_that_linux_runs_is_not(way):
     assert ci_reach.of_group("windows", _IN + _ON_LINUX_TOO[way], "tests/test_x.py") == []
+
+
+def test_a_daily_test_is_found_by_the_variable_its_job_sets_and_no_other():
+    """``neo4j`` reads its server's address through a name of the module's, as the real tests do."""
+    head = _IN + "URL = os.environ.get('KAZMA_TEST_NEO4J_URL', '').strip()\n@pytest.fixture\ndef real():\n    if not URL:\n        pytest.skip('x')\n"
+    more = "    if os.environ.get('KAZMA_TEST_OTHER') != '1':\n        pytest.skip('x')\n"
+    test = "def test_a(real): pass\n"
+    assert ci_reach.of_group("neo4j", head + test, "tests/test_x.py") == ["tests/test_x.py::test_a"]
+    assert ci_reach.of_group("neo4j", head + more + test, "tests/test_x.py") == []
 
 
 def _seen(**calls: str) -> SimpleNamespace:
@@ -124,3 +138,82 @@ def test_a_changed_test_of_a_group_takes_its_job_into_the_plan(monkeypatch, tmp_
     for way, source in (("runs", _NEEDS["in its body"]), ("does not", _NEEDS_NOT["another package"])):
         (tmp_path / "tests/test_x.py").write_text(_IN + source, encoding="utf-8")
         assert prepush.specialists(["tests/test_x.py"], ["tests/test_x.py"], inputs)["recovery-drills"] is (way == "runs")
+
+
+#: A test the unit shards skip, by what is known of it: its source, the marks it ran with, and whether another job runs it.
+_SKIPPED = {
+    "a group runs it": (_NEEDS["a fixture"], [], True),
+    "a job names its file": ("def test_a():\n    pytest.importorskip('nobody_has_it')\n", [], True),
+    "Postgres's jobs run it": ("def test_a(store): pass\n", ["postgres"], True),
+    "Postgres's jobs leave it out": ("def test_a(store):\n    if not os.environ.get('KAZMA_TEST_X'):\n        pytest.skip('x')\n", ["postgres"], False),
+    "it says why none does": ("def test_a():\n    pytest.importorskip('agentdojo')\n", [], True),
+    "its mark says why": ("def test_a(): pass\n", ["asyncio", "network"], True),
+    "its id says why": ("def test_a(): pass\n", ["id"], True),
+    "nothing runs it": ("def test_a():\n    pytest.importorskip('nobody_has_it')\n", ["asyncio"], False),
+    "no word of a skip": ("def test_a(case): pass\n", ["parametrize"], False),
+}
+
+
+@pytest.fixture
+def judged(monkeypatch, tmp_path):
+    """What the gate names of a run that skipped ``test_a``, or all of the file."""
+    monkeypatch.setattr(ci_reach, "REPO", tmp_path)
+    (tmp_path / "tests").mkdir()
+
+    def judge(source: str, marks: list[str], *, named: bool = False, whole: bool = False, ran: str = "") -> list[str]:
+        (tmp_path / "tests/test_x.py").write_text(_IN + source, encoding="utf-8")
+        monkeypatch.setattr(prepush, "_named_in_ci", lambda: {"job": {"tests/test_x.py"} if named else set(), "other": set()})
+        run = SimpleNamespace(calls={ran: "passed"} if ran else {}, skipped={} if whole else {"tests/test_x.py::test_a[1]": marks},
+                              left_out={"tests/test_x.py"} if whole else set())
+        return ci_reach.run_nowhere([None, run])
+    return judge
+
+
+@pytest.mark.parametrize("known", _SKIPPED)
+def test_a_skipped_test_that_no_job_runs_is_named(judged, known, monkeypatch):
+    source, marks, runs = _SKIPPED[known]
+    monkeypatch.setitem(ci_reach.BY_HAND, r"^tests/test_x\.py::test_a\[1\]" if marks == ["id"] else "$^", "x")
+    found = judged(source, marks, named=known == "a job names its file")
+    assert found == ([] if runs else ["tests/test_x.py::test_a[1]"])
+
+
+def test_a_file_skipped_whole_is_judged_by_its_tests(judged):
+    skips = "pytest.importorskip('{}')\ndef test_a(): pass\ndef test_b(): pass\n"
+    assert judged(skips.format("nobody_has_it"), [], whole=True) == ["tests/test_x.py::test_a", "tests/test_x.py::test_b"]
+    assert judged(skips.format("psycopg"), [], whole=True) == []
+
+
+def test_one_that_ran_in_another_process_of_the_run_is_not_skipped(judged):
+    nowhere = _SKIPPED["nothing runs it"][0]
+    assert judged(nowhere, [], ran="tests/test_x.py::test_a[1]") == []
+    assert judged(nowhere, [], ran="tests/test_x.py::test_a[2]") == ["tests/test_x.py::test_a[1]"]
+
+
+def test_the_gate_reads_what_the_runner_left(monkeypatch, tmp_path, capsys):
+    assert ci_reach.main(["nowhere", str(tmp_path)]) == 1, "no results are no pass"
+    (tmp_path / "one.jsonl").write_text('{"process": 1}\n{"skipped": "tests/test_x.py::test_a", "marks": []}\n', encoding="ascii", newline="\n")
+    monkeypatch.setattr(ci_reach, "run_nowhere", lambda results: [test for seen in results for test in seen.skipped])
+    assert ci_reach.main(["nowhere", str(tmp_path)]) == 1 and "::error::tests/test_x.py::test_a skipped here" in capsys.readouterr().out
+    monkeypatch.setattr(ci_reach, "run_nowhere", lambda results: [])
+    assert ci_reach.main(["nowhere", str(tmp_path)]) == 0
+
+
+def test_every_reason_of_by_hand_is_some_tests():
+    """A reason whose last test is gone, or runs by now, goes too."""
+    import fast_test
+
+    texts = {fast_test.name_of(f): f.read_text(encoding="utf-8", errors="replace") for f in fast_test.discover_test_files()}
+    said = {what for name, text in texts.items() if "skip" in text or "mark.network" in text or "mark.real_model" in text
+            for case in ci_reach.cases_in(text, name)
+            for what in (f"{case.id}[neural]", *(f"mark.{m}" for m in case.marks), *case.conditions)}
+    assert [need for need in ci_reach.BY_HAND if not any(re.search(need, what) for what in said)] == []
+
+
+def test_the_unit_shards_ask_the_gate():
+    steps = yaml.safe_load((REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["tests"]["steps"]
+    runs = [str(step.get("run") or "") for step in steps]
+    suite = next(n for n, run in enumerate(runs) if "scripts/fast_test.py" in run)
+    gate = next(n for n, run in enumerate(runs) if "ci_reach.py nowhere" in run)
+    folder = '"$RUNNER_TEMP/results"'
+    assert suite < gate and f"--results-dir {folder}" in runs[suite] and runs[gate].endswith(f"nowhere {folder}")
+    assert "if" not in steps[gate] and "continue-on-error" not in steps[gate]

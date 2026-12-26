@@ -239,6 +239,17 @@ def _screenshot_sync(full_page: bool) -> str:
     return str(dest)
 
 
+def _picture_sync() -> bytes:
+    """What the page shows now, for one look by a model (``computer_use``).
+
+    Nothing is written: a file per step kept every page it worked on in the
+    images folder and its backups, and used up for good the 256 files the
+    output allowance has, after which no screenshot could be taken."""
+    page = _ensure_page_sync()
+    with _state_lock:
+        return page.screenshot(full_page=False)
+
+
 def _mouse_click_sync(x: int, y: int) -> str:
     page = _ensure_page_sync()
     with _state_lock:
