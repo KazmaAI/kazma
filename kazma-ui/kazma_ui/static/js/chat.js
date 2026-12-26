@@ -6666,9 +6666,12 @@
         // cross-tenant abuse.
         var candidates = [_lastInterruptedThreadId, _serverThreadId || '', chatSessionId || ''];
         for (var c = 0; c < candidates.length && !hit; c++) {
-          for (var i = 0; i < pending.length; i++) {
+          // Oldest first: a chat waits at its last card. A worker's request, or an MCP server's, waits elsewhere.
+          for (var i = pending.length - 1; i >= 0; i--) {
             var p = pending[i] || {};
-            if (candidates[c] && String(p.thread_id || '') === candidates[c]) { hit = p; break; }
+            if (!candidates[c] || String(p.thread_id || '') !== candidates[c]) continue;
+            hit = hit || p;
+            if (p.mechanism === 'graph') { hit = p; break; }
           }
         }
         // Single-operator fallback: adopt the only pending entry ONLY when
@@ -9496,28 +9499,8 @@
     if (tool !== 'file_apply_patch' && tool !== 'file_apply_patch_set') return null;
     if (!args || typeof args !== 'object') return null;
     var patches = tool === 'file_apply_patch' ? [args] : args.patches;
-    if (!Array.isArray(patches) || !patches.length) return null;
-    // Whole, however long: what a person approves is what they read (2026-12-25).
-    var rest = (window.KazmaBidi && window.KazmaBidi.patchRest) || function () { return []; };
-    var out = [patches.length + ' file(s):'];
-    if (patches[0] !== args) out = out.concat(rest(args));
-    patches.forEach(function (item, i) {
-      if (!item || typeof item !== 'object') return;
-      out.push('\n' + (i + 1) + '. ' + (item.path || args.path || '?'));
-      out = out.concat(rest(item));
-      var patch = String(item.patch || '').trim();
-      if (patch) {
-        out = out.concat(patch.split('\n'));
-        return;
-      }
-      String(item.old_string || '').split('\n').forEach(function (ln) {
-        out.push('- ' + ln);
-      });
-      String(item.new_string || '').split('\n').forEach(function (ln) {
-        out.push('+ ' + ln);
-      });
-    });
-    return out.join('\n');
+    if (!Array.isArray(patches) || !patches.length || !window.KazmaBidi) return null;
+    return [patches.length + ' file(s):'].concat(window.KazmaBidi.patchLines(args, patches)).join('\n');
   }
 
   function receivedLoginLines(loginLines) {
@@ -9560,7 +9543,7 @@
       else if (/^(\+\+\+|---|@@|diff )/.test(ln)) cls = 'hitl-diff-meta';
       else if (ln.charAt(0) === '-') cls = 'hitl-diff-del';
       else if (ln.charAt(0) === '+') cls = 'hitl-diff-add';
-      return '<div class="' + cls + '">' + escapeHtml(ln || ' ') + '</div>';
+      return '<div class="' + cls + '"' + window.KazmaBidi.rowDir(ln) + '>' + escapeHtml(ln || ' ') + '</div>';
     }).join('');
     return hiddenMarksNote(marked[1]) +
       '<div class="hitl-diff" role="region" aria-label="Patch preview">' + lines + '</div>';

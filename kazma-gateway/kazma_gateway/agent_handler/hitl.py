@@ -512,6 +512,7 @@ def _format_patch_preview(tool: str, args: Any, lang: str = "en") -> str | None:
     out: list[str] = [say(lang, count("gateway.hitl.patch_files", len(patches))), *(rest(args) if patches[0] is not args else ())]
     for i, item in enumerate(patches, 1):
         if not isinstance(item, dict):
+            out.append(f"\n{i}. {item!r}")
             continue
         path = str(item.get("path") or args.get("path") or "?")
         out += [f"\n{i}. {path}", *rest(item)]

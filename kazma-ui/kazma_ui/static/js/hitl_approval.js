@@ -38,7 +38,7 @@
     } else if (tool === 'file_apply_patch_set' && args && Array.isArray(args.patches)) {
       patches = args.patches;
     }
-    if (!patches || !patches.length) {
+    if (!patches || !patches.length || !window.KazmaBidi) {
       var text;
       try {
         text = JSON.stringify(args || {}, null, 2);
@@ -53,26 +53,7 @@
     var header = window.kazmaCount
       ? window.kazmaCount('dashboard.hitl_patch_files', patches.length)
       : String(patches.length);
-    // Whole, however long: what a person approves is what they read (2026-12-25).
-    var rest = (window.KazmaBidi && window.KazmaBidi.patchRest) || function () { return []; };
-    var out = patches[0] === args ? [] : rest(args);
-    patches.forEach(function (item, i) {
-      if (!item || typeof item !== 'object') return;
-      out.push('\n' + (i + 1) + '. ' + (item.path || args.path || '?'));
-      out = out.concat(rest(item));
-      var patch = String(item.patch || '').trim();
-      if (patch) {
-        out = out.concat(patch.split('\n'));
-        return;
-      }
-      String(item.old_string || '').split('\n').forEach(function (ln) {
-        out.push('- ' + ln);
-      });
-      String(item.new_string || '').split('\n').forEach(function (ln) {
-        out.push('+ ' + ln);
-      });
-    });
-    var marked = cardMarks(out.join('\n'));
+    var marked = cardMarks(window.KazmaBidi.patchLines(args, patches).join('\n'));
     return hiddenMarksNote(marked[1]) + '<div class="hitl-diff" role="region" aria-label="' +
       escapeHtml(t('dashboard.hitl_patch_preview', 'Patch preview')) + '">' +
       '<div class="hitl-diff-file">' + escapeHtml(header) + '</div>' +
@@ -82,7 +63,7 @@
         else if (/^(\+\+\+|---|@@|diff )/.test(ln)) cls = 'hitl-diff-meta';
         else if (ln.charAt(0) === '-') cls = 'hitl-diff-del';
         else if (ln.charAt(0) === '+') cls = 'hitl-diff-add';
-        return '<div class="' + cls + '">' + escapeHtml(ln || ' ') + '</div>';
+        return '<div class="' + cls + '"' + window.KazmaBidi.rowDir(ln) + '>' + escapeHtml(ln || ' ') + '</div>';
       }).join('') + '</div>';
   }
 
@@ -268,18 +249,18 @@
     if (!list) return;
 
     if (!Array.isArray(pending)) pending = [];
-    // One card per GATE, not per thread. Two-id twins (native + hash)
-    // collapse on gate_id/alias. Two live gates on the same thread stay
-    // two cards (HITL_VIEW_MODEL D).
+    // One card per GATE, not per thread (HITL_VIEW_MODEL D). A question listed under its hash id too
+    // is one card, its real one. The same calls asked twice share that hash and are two questions:
+    // drawn as one, Approve answered the older and was refused (2026-12-26). So are two people's.
     var seenGid = {};
     pending = pending.filter(function (item) {
       var gid = String((item && (item.gate_id || item.interrupt_id)) || '');
-      var alias = String((item && item.alias_id) || '');
-      if (!gid && !alias) return true;
-      if ((gid && seenGid[gid]) || (alias && seenGid[alias])) return false;
-      if (gid) seenGid[gid] = true;
-      if (alias) seenGid[alias] = true;
-      return true;
+      if (!gid) return true;
+      var listed = seenGid[gid] || pending.some(function (other) {
+        return other && other !== item && other.alias_id === gid && (!other.asker || !item.asker || other.asker === item.asker);
+      });
+      seenGid[gid] = true;
+      return !listed;
     });
 
     // Nothing changed since the last poll: the cards stay, and the reader in them. A pressed card is

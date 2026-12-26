@@ -838,15 +838,15 @@ function ideApp() {
           if (ln.charAt(0) === '+' && ln.charAt(1) !== '+') cls = 'hitl-diff-add';
           else if (ln.charAt(0) === '-' && ln.charAt(1) !== '-') cls = 'hitl-diff-del';
           else if (ln.indexOf('@@') === 0 || ln.indexOf('diff ') === 0 || ln.indexOf('---') === 0 || ln.indexOf('+++') === 0) cls = 'hitl-diff-meta';
-          return '<div class="' + cls + '">' + esc(ln) + '</div>';
+          return '<div class="' + cls + '"' + window.KazmaBidi.rowDir(ln) + '>' + esc(ln) + '</div>';
         }).join('');
       }
       var lines = [];
       String((file && file.before) || '').split('\n').slice(0, 40).forEach(function (ln) {
-        lines.push('<div class="hitl-diff-del">- ' + esc(ln) + '</div>');
+        lines.push('<div class="hitl-diff-del"' + window.KazmaBidi.rowDir(ln) + '>- ' + esc(ln) + '</div>');
       });
       String((file && file.after) || '').split('\n').slice(0, 40).forEach(function (ln) {
-        lines.push('<div class="hitl-diff-add">+ ' + esc(ln) + '</div>');
+        lines.push('<div class="hitl-diff-add"' + window.KazmaBidi.rowDir(ln) + '>+ ' + esc(ln) + '</div>');
       });
       return lines.join('');
     },

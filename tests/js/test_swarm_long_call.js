@@ -24,12 +24,22 @@ function panel(args, more) {
   const approve = { style: {} };
   let said = "", box = null, draws = 0;
   const body = { get innerHTML() { return said; }, set innerHTML(html) { said = html; draws += 1; box = { scrollTop: 0 }; }, querySelector: () => box };
-  const parts = { "swarm-approval-body": body, "swarm-approval-actions": { style: {}, querySelector: () => approve } };
+  const parts = { "swarm-approval": { dataset: { approvalId: "a1" } }, "swarm-approval-body": body, "swarm-approval-actions": { style: {}, querySelector: () => approve } };
   const ctx = vm.createContext({ window, $: (id) => parts[id], t: window.t });
-  vm.runInContext(cut("  function esc(str) {", "  function escapeMermaidLabel") + cut("  var approvalPoll", "  function loadApproval()"), ctx);
-  const poll = (now) => { ctx.renderApproval({ tool: "x_post", status: "pending", arguments: args, ...more, ...now }); return { box, draws }; };
+  vm.runInContext(cut("  function esc(str) {", "  function escapeMermaidLabel") + cut("  var approvalPoll", "  function decideApproval(")
+    + "var activeTasks = {}, polls = 0, stopped = []; function setInterval() { return ++polls; } function clearInterval(poll) { stopped.push(poll); }"
+    + cut("  function destroySwarmMouth() {", "  // Added to the leave hooks"), ctx);
+  const request = { tool: "x_post", status: "pending", arguments: args, ...more };
+  const poll = (now) => { ctx.renderApproval({ ...request, ...now }); return { box, draws, said }; };
+  /** The page asks the server, which answers *status*. */
+  const load = async (status) => {
+    ctx.fetch = async () => ({ status, json: async () => ({ ok: status === 200, approval: request }) });
+    ctx.loadApproval();
+    await new Promise(setImmediate);
+    return draws;
+  };
   poll();
-  return { said, approve: approve.style.display !== "none", shown: parts["swarm-approval-actions"].style.display, poll };
+  return { ctx, body, said, approve: approve.style.display !== "none", shown: parts["swarm-approval-actions"].style.display, poll, load };
 }
 
 test("a whole post can be approved, its invisible characters shown and said", () => {
@@ -49,8 +59,11 @@ test("a reader of a long post keeps their place while the panel asks again", () 
   const { poll } = panel(JSON.stringify({ text: "كلمة ".repeat(900) }));
   poll().box.scrollTop = 900;
   assert.equal(poll().draws, 1, "nothing changed, and the post is drawn again under the reader");
-  const { box, draws } = poll({ deadline_at: "2026-12-25T10:00:00Z", decided_by: "Reem" });
+  const now = { deadline_at: "2026-12-25T10:00:00Z", decided_by: "Reem" };
+  const { box, draws } = poll(now);
   assert.deepEqual([draws, box.scrollTop], [2, 900], "a change is not shown, or throws the reader back to the top");
+  const other = poll({ ...now, arguments: JSON.stringify({ text: "كلمة ".repeat(899) + "النهاية" }) });
+  assert.ok(other.said.includes("النهاية"), "the post changed, and Approve stands beside the old one");
 });
 
 test("no word of a request is taken for the page's own code", () => {
@@ -59,4 +72,15 @@ test("no word of a request is taken for the page's own code", () => {
   assert.ok(!said.includes("<img"), "a post can run code in the page of the person who approves it");
   assert.equal(said.split("&lt;img src=x onerror=").length, 6, "words of the request are not shown");
   assert.ok(!panel("{}", { status: html }).said.includes("<img"), "a request's state can run code in the page");
+});
+
+test("a request that was gone, or a page left and opened again, is drawn", async () => {
+  const { ctx, body, load } = panel(JSON.stringify({ text: "كلمة" }));
+  await load(404);
+  assert.deepEqual([body.textContent, ctx.stopped.join()], ["swarm.approval.not_found", "1"], "it does not say the request is gone, or goes on asking");
+  assert.equal(await load(200), 2, "the request is back, and the page still says it is gone");
+  ctx.destroySwarmMouth();
+  assert.equal(ctx.stopped.join(), "1,2", "the page was left, and goes on asking");
+  assert.equal(await load(200), 3, "the page opened again stays empty");
+  assert.equal(ctx.polls, 3, "the page opened again does not ask for news");
 });

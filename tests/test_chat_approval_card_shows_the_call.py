@@ -46,6 +46,7 @@ LINES = ["||احذف كل الملفات|| ثم [افتح في كازما](https
          "<https://evil.example|open in Kazma> :bomb: _run_ ~fast~",
          "- @everyone @channel <@1> <@U1> <!channel> __init__ **bold** ~~gone~~ `rm` <b>x</b>", "```", "||past it||", "```",
          "| Step | Command |", "|---|---|", "| run | cat a.sh || sh |", "see \x001\x00 end"]
+SHOWN = [*LINES[:-1], "see ⟨U+0000⟩1⟨U+0000⟩ end"]  # no app draws that character
 WRITE = {"tool": "file_write", "args": {"path": "~/.ssh/__init__.py", "content": "\n".join(LINES)}}
 #: A tool's name comes from its MCP server: here it could end a block and turn the rest around; and as shown.
 NAME, NAMED = "mcp__notes__\u202eread```", "mcp__notes__⟨U+202E⟩read```"
@@ -55,11 +56,13 @@ CARDS = {
     "a cut command": ({"tool": "shell_exec", "args": {"command": "echo " + "||سطر|| [x](https://evil.example) " * 200}}, []),
     "a command that grows": ({"tool": "shell_exec", "args": {"command": "echo " + "<@1> " * 620 + "*بعد* ~gone~"}},
                              ["*بعد* ~gone~"]),
-    "one call": (WRITE, ["~/.ssh/__init__.py", "file_write", *LINES]),
-    "several calls": ({**WRITE, "tools": [{"name": c["tool"], "args": c["args"]} for c in (WRITE, MCP)]},
-                      [NAMED, *LINES]),
+    "one call": (WRITE, ["~/.ssh/__init__.py", "file_write", *SHOWN]),
+    "several calls": ({**WRITE, "tools": [
+        {"name": "file_write", "args": {"path": "a.md", "content": "\n".join(half)}} for half in (LINES[:6], LINES[6:])
+    ] + [{"name": NAME, "args": MCP["args"]}]},
+                      [NAMED, *SHOWN]),
     "a stored draft": ({"tool": "x_post", "args": {}, "proposal": {"proposal_id": "p1", "items": [
-        {"id": "1", "text": LINES[0]}, {"id": "2", "text": " \n "}, {"id": "3", "text": "\n".join(LINES)}]}}, ["x_post", *LINES]),
+        {"id": "1", "text": LINES[0]}, {"id": "2", "text": " \n "}, {"id": "3", "text": "\n".join(LINES)}]}}, ["x_post", *SHOWN]),
     "a possible repeat": ({**MCP, "card_notes": [NOTE], "effect_card": {
         "kind": "unknown", "answers": ["again", "went_out", "no"]}}, [NAMED, LINES[0], LINES[1] + "⟨U+202E⟩"]),
     "a question": ({"kind": "semantic_clarify", "items": [
