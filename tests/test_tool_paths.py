@@ -206,6 +206,19 @@ async def test_file_delete_refuses_the_workspace_root(places, tools, target):
     assert (ws / "notes.txt").exists()
 
 
+async def test_file_delete_takes_a_clone_whole(places, tools):
+    """Git marks its own files read-only: Windows refused the first one, and left part of the clone."""
+    ws, _cwd = places
+    packed = ws / "clone" / ".git" / "objects"
+    packed.mkdir(parents=True)
+    (packed / "a.pack").write_bytes(b"history")
+    (packed / "a.pack").chmod(0o444)
+    async with workspace_path_scope(ws):
+        out = await tools["file_delete"]("clone")
+    assert out == "Deleted: clone", out
+    assert not (ws / "clone").exists() and (ws / "notes.txt").exists()
+
+
 async def test_send_file(places, tools, monkeypatch):
     ws, _cwd = places
     import importlib

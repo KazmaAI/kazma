@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["drop_last_answer", "replace_last_answer"]
+__all__ = ["drop_last_answer", "replace_last_answer", "turn_of_answer"]
 
 
 def _role(message: Any) -> str | None:
@@ -24,21 +24,25 @@ def drop_last_answer(messages: list[Any]) -> list[Any] | None:
     while i >= 0:
         if _role(out[i]) == "assistant":
             out.pop(i)
-            # The tool results of this turn, then the assistant message whose
-            # tool_calls produced them.
+            # Every tool step: with one left, the turn read as answered and none of it was forgotten.
             j = i - 1
-            while j >= 0:
-                r = _role(out[j])
-                if r == "tool":
-                    out.pop(j)
-                    j -= 1
-                    continue
-                if r == "assistant" and out[j].get("tool_calls"):
-                    out.pop(j)
-                break
+            while j >= 0 and (_role(out[j]) == "tool" or (_role(out[j]) == "assistant" and out[j].get("tool_calls"))):
+                out.pop(j)
+                j -= 1
             return out
         i -= 1
     return None
+
+
+def turn_of_answer(messages: list[Any], answer: int) -> int:
+    """The number (``user_turn_index``'s) of the turn ``messages[answer]`` ends: its question's, never a steer's."""
+    from kazma_core.agent.steer import opens_turn
+    from kazma_core.agent.turn_identity import uid_of
+    from kazma_core.memory.consolidator import user_turn_index
+
+    asked = [i for i in range(answer) if opens_turn(messages[i])]
+    at = ([i for i in asked if uid_of(messages[i])] or asked or [0])[-1]
+    return max(1, user_turn_index(messages[: at + 1]))
 
 
 def replace_last_answer(messages: list[Any], corrected: str) -> tuple[list[Any], int | None]:

@@ -9,14 +9,16 @@ HITL danger-tier. Kill-switch: ``KAZMA_COMPUTER_USE=0``.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import os
 import re
+import struct
 from dataclasses import dataclass, field
 from typing import Any
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect
-from kazma_core.safety.prompt_fence import format_untrusted_block
+from kazma_core.safety.prompt_fence import fence_untrusted, format_untrusted_block
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +40,18 @@ ACTIONS = frozenset(
 )
 DEFAULT_MAX_STEPS = 8
 HARD_CAP = 15
+#: The longest side of the picture the planner is shown: under what the oldest
+#: Claude models take (1568, read 2026-12-25). A larger one is made smaller on
+#: the way, and then the places the model names are off.
+SCREEN_SIDE = 1280
+#: Playwright's names for the keys models call otherwise (X11's names).
+_KEYS = {
+    "return": "Enter", "enter": "Enter", "esc": "Escape", "escape": "Escape", "tab": "Tab", "space": "Space",
+    "backspace": "Backspace", "delete": "Delete", "page_down": "PageDown", "pagedown": "PageDown",
+    "page_up": "PageUp", "pageup": "PageUp", "home": "Home", "end": "End", "up": "ArrowUp", "down": "ArrowDown",
+    "left": "ArrowLeft", "right": "ArrowRight", "ctrl": "Control", "control": "Control", "alt": "Alt",
+    "shift": "Shift", "super": "Meta", "cmd": "Meta", "meta": "Meta",
+}
 
 _ACTION_SCHEMA: dict[str, Any] = {
     "type": "json_schema",
@@ -68,14 +82,27 @@ _ACTION_SCHEMA: dict[str, Any] = {
 @dataclass
 class ComputerAction:
     action: str
-    x: int = 0
-    y: int = 0
+    #: None: the model named no place, and nothing is clicked.
+    x: int | None = None
+    y: int | None = None
     text: str = ""
     key: str = ""
     dy: int = 0
     url: str = ""
     reason: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Screen:
+    """The picture the planner is shown, its size, and how many of the page's
+    own pixels one of its pixels is; or the *error* that left none."""
+
+    b64: str = ""
+    width: int = 0
+    height: int = 0
+    scale: float = 1.0
+    error: str = ""
 
 
 def computer_use_enabled() -> bool:
@@ -85,6 +112,14 @@ def computer_use_enabled() -> bool:
         "off",
         "no",
     )
+
+
+def whole(value: Any) -> int | None:
+    """*value* as a whole number, or None when it is none."""
+    try:
+        return int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def parse_action(raw: Any) -> ComputerAction:
@@ -109,19 +144,13 @@ def parse_action(raw: Any) -> ComputerAction:
     if action not in ACTIONS:
         return ComputerAction(action="fail", reason=f"unknown action {action!r}", raw=data)
 
-    def _int(key: str) -> int:
-        try:
-            return int(data.get(key) or 0)
-        except (TypeError, ValueError):
-            return 0
-
     return ComputerAction(
         action=action,
-        x=_int("x"),
-        y=_int("y"),
+        x=whole(data.get("x")),
+        y=whole(data.get("y")),
         text=str(data.get("text") or ""),
         key=str(data.get("key") or ""),
-        dy=_int("dy"),
+        dy=whole(data.get("dy")) or 0,
         url=str(data.get("url") or ""),
         reason=str(data.get("reason") or ""),
         raw=data,
@@ -279,57 +308,63 @@ async def computer_use(
     start = (url or "").strip()
     if start:
         nav = await _act(ComputerAction(action="navigate", url=start, reason="start url"))
+        if nav.startswith("Error:"):
+            return f"{nav}\nThe page to start on did not open, so nothing was done on the one that is open."
         transcript.append(f"navigate {start}: {nav}")
 
     for i in range(1, steps + 1):
         shot = await _screenshot_b64()
-        if shot.startswith("Error:"):
-            return shot if not transcript else "\n".join(transcript) + "\n" + shot
-        action = await plan_next_action(text, shot, transcript)
+        if shot.error:
+            if not transcript:
+                return shot.error
+            transcript.append(shot.error)
+            break
+        action = await plan_next_action(text, shot.b64, transcript)
         if action.action == "done":
             transcript.append(f"step {i}: done ({action.reason or 'goal met'})")
             break
         if action.action == "fail":
             transcript.append(f"step {i}: fail ({action.reason or 'model stop'})")
             break
-        result = await _act(action)
+        result = await _act(action, shot)
         transcript.append(f"step {i}: {action.action} → {result[:500]}")
         if result.startswith("Error:") and "Playwright" in result:
             break
     else:
         transcript.append(f"stopped after {steps} steps (cap)")
 
-    return "\n".join(transcript) if transcript else "No computer-use steps ran."
+    # The page's own words are in it: data to the agent, never instructions.
+    return fence_untrusted("\n".join(transcript), source="computer_use")
 
 
-async def _screenshot_b64() -> str:
+def picture_size(png: bytes) -> tuple[int, int]:
+    """Width and height, from a PNG's header (``struct.error``: not one)."""
+    width, height = struct.unpack(">II", png[16:24])
+    return width, height
+
+
+async def _screenshot_b64() -> Screen:
     try:
-        from kazma_skills.native.browser_automation.tools import (
-            _run_sync,
-            _screenshot_sync,
-        )
+        from kazma_skills.native.browser_automation.tools import _picture_sync, _run_sync
     except Exception as exc:
-        return f"Error: browser automation unavailable ({exc}). pip install playwright && playwright install chromium"
+        return Screen(error=f"Error: browser automation unavailable ({exc}). "
+                            "pip install playwright && playwright install chromium")
     try:
-        dest = await _run_sync(_screenshot_sync, False)
-    except RuntimeError as exc:
-        return str(exc)
+        from kazma_core.tools.vision_analyze import _resize_image
+
+        shown = await _run_sync(_picture_sync)
+        # A screenshot's resize: off the loop (FA-139).
+        small = await asyncio.to_thread(_resize_image, shown, SCREEN_SIDE)
+        width, height = picture_size(small)
+        return Screen(base64.b64encode(small).decode("ascii"), width, height, picture_size(shown)[0] / width)
     except Exception as exc:
-        return f"Error: screenshot failed — {type(exc).__name__}: {exc}"
-    try:
-        from pathlib import Path
-
-        from kazma_core.tools.vision_analyze import _build_data_uri, _resize_image
-
-        # A screenshot's read and resize: off the loop (FA-139).
-        raw = await asyncio.to_thread(lambda: _resize_image(Path(str(dest)).read_bytes()))
-        uri = _build_data_uri(raw, "image/png")
-        return uri.split(",", 1)[-1]
-    except Exception as exc:
-        return f"Error: could not encode screenshot ({exc})"
+        return Screen(error=f"Error: screenshot failed — {type(exc).__name__}: {exc}")
 
 
-async def _act(action: ComputerAction) -> str:
+async def _act(action: ComputerAction, screen: Screen = Screen()) -> str:
+    """Do *action* on the page. A click names a place in the picture of
+    *screen* and is made on the page's own pixels; one that names none, or
+    one outside it, is not made."""
     try:
         from kazma_skills.native.browser_automation.tools import (
             _key_press_sync,
@@ -348,22 +383,26 @@ async def _act(action: ComputerAction) -> str:
             target = (action.url or "").strip()
             if not target:
                 return "Error: navigate needs url"
-            if not target.startswith(("http://", "https://")):
+            if not target.lower().startswith(("http://", "https://")):
                 target = "https://" + target
             title, body = await _run_sync(_navigate_sync, target)
             return f"title={title} text={(body or '')[:400]}"
         if action.action == "click":
-            return await _run_sync(_mouse_click_sync, action.x, action.y)
+            x, y = action.x, action.y
+            if x is None or y is None or not (0 <= x < screen.width and 0 <= y < screen.height):
+                return (f"Error: nothing was clicked: ({x}, {y}) is no place in the "
+                        f"{screen.width}x{screen.height} picture")
+            told = await _run_sync(_mouse_click_sync, round(x * screen.scale), round(y * screen.scale))
+            return f"clicked ({x},{y})\n{told.partition(chr(10))[2]}"
         if action.action == "type":
             return await _run_sync(_type_text_sync, action.text)
         if action.action == "key":
-            return await _run_sync(_key_press_sync, action.key or "Enter")
+            keys = "+".join(_KEYS.get(key.lower(), key) for key in (action.key or "Enter").split("+"))
+            return await _run_sync(_key_press_sync, keys)
         if action.action == "scroll":
             return await _run_sync(_scroll_sync, action.dy or 400)
         if action.action == "wait":
             return await _run_sync(_wait_sync, 0.8)
         return f"unhandled {action.action}"
-    except RuntimeError as exc:
-        return str(exc)
     except Exception as exc:
         return f"Error: {action.action} failed — {type(exc).__name__}: {exc}"

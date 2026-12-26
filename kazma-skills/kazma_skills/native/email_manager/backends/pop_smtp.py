@@ -8,9 +8,7 @@ from __future__ import annotations
 import email
 import logging
 import poplib
-import ssl
 import uuid
-from email.message import EmailMessage as StdEmailMessage
 
 from kazma_core.security.ssrf_mail import CheckedPOP3_SSL, CheckedSMTP, CheckedSMTP_SSL
 
@@ -18,9 +16,11 @@ from kazma_skills.native.email_manager.models import (
     CategorizeRequest,
     EmailMessage,
     ListQuery,
+    ProviderRefused,
     SendRequest,
     SendResult,
 )
+from kazma_skills.native.email_manager.outgoing import compose, send_by_smtp
 
 logger = logging.getLogger(__name__)
 
@@ -168,35 +168,8 @@ class PopSmtpBackend:
                 pass
 
     async def send(self, req: SendRequest) -> SendResult:
-        to_list = req.to if isinstance(req.to, list) else [str(req.to)]
-        msg = StdEmailMessage()
-        msg["From"] = self.address
-        msg["To"] = ", ".join(to_list)
-        if req.cc:
-            msg["Cc"] = ", ".join(req.cc if isinstance(req.cc, list) else [req.cc])
-        subject = req.subject
-        body = req.body
-        if req.action == "reply" and req.message_id:
-            try:
-                orig = await self.get_message(req.message_id)
-                if not subject.lower().startswith("re:"):
-                    subject = f"Re: {orig.subject}"
-            except Exception:
-                pass
-        if req.action == "forward" and req.message_id:
-            try:
-                orig = await self.get_message(req.message_id)
-                if not subject.lower().startswith("fwd:"):
-                    subject = f"Fwd: {orig.subject}"
-                body = f"{req.body}\n\n---------- Forwarded message ----------\n{orig.body}"
-            except Exception:
-                pass
-        msg["Subject"] = subject
+        msg = await compose(req, self.address, self.get_message)
         msg["Message-ID"] = f"<{uuid.uuid4().hex}@{self.address.split('@')[-1]}>"
-        if req.body_format == "html":
-            msg.set_content(body, subtype="html")
-        else:
-            msg.set_content(body)
 
         if req.action == "draft":
             return SendResult(
@@ -205,44 +178,23 @@ class PopSmtpBackend:
                 draft=True,
             )
 
-        context = ssl.create_default_context()
-        if self.smtp_starttls:
-            with CheckedSMTP(self.smtp_host, int(self.smtp_port), timeout=30) as s:
-                s.ehlo()
-                s.starttls(context=context)
-                s.login(self.address, self.password)
-                s.send_message(msg)
-        else:
-            with CheckedSMTP_SSL(
-                self.smtp_host, int(self.smtp_port), context=context, timeout=30
-            ) as s:
-                s.login(self.address, self.password)
-                s.send_message(msg)
-        return SendResult(
-            ok=True,
-            message_id=str(msg["Message-ID"] or ""),
-            detail=f"Sent via SMTP to {', '.join(to_list)}",
-            draft=False,
-        )
+        return await send_by_smtp(self, msg, req.to, plain=CheckedSMTP, secure=CheckedSMTP_SSL)
 
     async def delete(self, message_id: str, permanent: bool = False) -> None:
-        # POP only supports permanent delete (DELE + QUIT)
+        """A mailbox read by POP has no Trash. The server erases at the QUIT,
+        so what fails before it changed nothing, and what fails there may have."""
+        if not permanent:
+            raise ProviderRefused("POP has no Trash: the mail can only be deleted for good")
         try:
             n = int(str(message_id).strip())
         except ValueError as exc:
             raise KeyError(f"Invalid POP message id: {message_id}") from exc
-        M = self._pop()
         try:
+            M = self._pop()
             M.dele(n)
-        finally:
-            try:
-                M.quit()
-            except Exception:
-                pass
+        except Exception as exc:
+            raise ProviderRefused(f"The mail server did not take the deletion: {exc}") from exc
+        M.quit()
 
     async def categorize(self, req: CategorizeRequest) -> None:
-        # POP has no flags/labels. No-op with log so tools don't crash.
-        logger.info(
-            "[email.pop] categorize not supported on POP (message_id=%s)",
-            req.message_id,
-        )
+        raise ProviderRefused("POP has no read marks, stars, labels or folders")

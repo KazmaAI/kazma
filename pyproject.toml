@@ -265,6 +265,9 @@ ci-light = [
     "numpy>=2.0.0",
     "prometheus-client>=0.26.0",
 ]
+# The once-a-day tests' meaning search (daily-tests.yml). Alone: the rag extra
+# brings Torch and its graphics libraries, which no test of theirs uses.
+daily = ["chromadb>=1.5.9"]
 # Kazma's build backend, so `pip install --no-deps --no-build-isolation -e .`
 # builds with a locked hatchling instead of one fetched unpinned.
 # hatchling builds an editable install through `editables`.

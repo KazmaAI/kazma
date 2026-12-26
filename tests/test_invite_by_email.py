@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sys
 import time
 import zipfile
 from typing import Any
@@ -304,7 +305,18 @@ def _refusals() -> list[tuple[BaseException, tuple[str, str]]]:
 
 @pytest.mark.parametrize(("raised", "outcome"), _refusals(), ids=lambda v: type(v).__name__ if isinstance(v, BaseException) else "")
 def test_how_a_failed_send_ended(raised: BaseException, outcome: tuple[str, str]) -> None:
-    assert invitation_mail._outcome_of(raised) == outcome
+    from kazma_skills.native.email_manager.outgoing import outcome_of
+
+    assert outcome_of(raised) == outcome
+
+
+def test_a_mail_that_never_left_says_why(app, admin, mailbox, monkeypatch) -> None:
+    import smtplib
+
+    mailbox.fails = smtplib.SMTPConnectError(-1, "no mail was handed over")
+    assert _invite(admin).json()["mail"] == {"state": "not_sent", "reason": "no_connection"}
+    monkeypatch.setitem(sys.modules, "kazma_skills.native.email_manager.router", None)  # no mail skill here
+    assert _invite(admin, email="b@example.com").json()["mail"] == {"state": "not_sent", "reason": "no_backend"}
 
 
 def test_a_send_nobody_knows_the_end_of_is_never_repeated_by_itself(app, admin, mailbox, told) -> None:
