@@ -681,6 +681,7 @@
       // refresh. activityToParts reads 'tool#<id>' back into
       // call_id, which is what partKey keys on.
       id: data.tool_call_id ? 'tool#' + data.tool_call_id : undefined,
+      turn_id: data.turn_id,
     });
   }
 
@@ -692,6 +693,7 @@
       detail: _toolDetailWithGist(_toolResultSummary(data.result), data.result),
       state: data.state === 'failed' ? 'failed' : 'done',
       id: data.tool_call_id ? 'tool#' + data.tool_call_id : undefined,
+      turn_id: data.turn_id,
     });
   }
 
@@ -1265,7 +1267,8 @@
         try { tryIngestPlanFromText(lastMsg.content); } catch (ePlan) { /* ignore */ }
         return;
       }
-      if (lastMsg && lastMsg.role === 'assistant' && (lastMsg.content || '').trim()) {
+      // A turn stopped before its first word has a row and no text.
+      if (lastMsg && lastMsg.role === 'assistant' && ((lastMsg.content || '').trim() || lastMsg.stopped)) {
         applyTurnEvent({
           type: 'hydrate',
           source: 'resync',
@@ -1284,7 +1287,7 @@
         // persisted reply (2026-09-08: replay showed "_No response received._"
         // while SessionStore already had the 1155-char answer).
         _forcePaintDoneContent(lastMsg.content);
-        return;
+        if ((lastMsg.content || '').trim()) return;
       }
 
       // Idle with nothing to deliver → release the wait honestly.
@@ -1754,6 +1757,13 @@
   var _stopRequested = false;
   /** A Stop the server has not answered yet (`_paintStop`). */
   var _stopUnanswered = false;
+  /** Counts the turns this page opened: tells an unnamed turn from the next. */
+  var _turnNo = 0;
+  /** The turns already on the page when the open one began. */
+  var _olderTurns = [];
+  function _isOlderTurn(id) {
+    return id !== _liveTurnId && _olderTurns.indexOf(id) !== -1;
+  }
   var _awaitingApproval = false;
   var _serverGenerating = false;
   var _serverPaused = false;
@@ -1794,6 +1804,7 @@
     clearInspection();
     restoreDetailsPreference();
     _docs = {};
+    _turnNo++;
     // The turn→bubble registry belongs to the transcript on screen. Leaving
     // it populated across a session switch would let a turn id from the old
     // session resolve to a node that is about to be thrown away.
@@ -2207,7 +2218,12 @@
     }
   }
 
-  function _resetTurnState() {
+  /** `quick`: a command opens no turn, so one still running is not older. */
+  function _resetTurnState(quick) {
+    _turnNo++;
+    _olderTurns = Object.keys(_docs).filter(function (id) {
+      return id !== 'live' && !(quick && _docs[id].status !== 'done');
+    });
     currentMsgEl = null;
     _liveTurnId = '';
     _turnPainted = false;
@@ -2464,6 +2480,9 @@
     var id = String(_liveTurnId || 'live');
     if (!TD || !_docs[id] || _docs[id].status === 'done') return function () {};
     var held = null;
+    var turn = _turnNo;
+    var TV = _turnView();
+    var bubble = null;
     function paint(which, type) {
       _docs[which] = TD.applyEvent(_docs[which], { type: type, turn_id: which });
       if (type === 'stopped') {
@@ -2483,14 +2502,27 @@
     }
     paint(id, 'stop_requested');
     held = _docs[id];
+    bubble = TV && TV.elFor(id);
     _stopUnanswered = true;
     return function (stopped, named) {
       _stopUnanswered = false;
       named = String(named || '');
-      // 'live' names whichever turn has no name yet: by now maybe the next one.
-      if (_docs[id] && (id !== 'live' || _docs[id] === held)) paint(id, stopped ? 'stopped' : 'stop_refused');
-      // The same turn under its own name, when a history read named it since.
-      if (stopped && named && named !== id && _docs[named]) paint(named, 'stopped');
+      var open = turn === _turnNo; // no newer message since the press
+      // A frame may have named the turn since. Any frame replaces its document,
+      // so the turn is known by its number: compared by document, the server's
+      // "stopped" was thrown away and "Stopping…" stayed (CI, 2026-12-25).
+      if (id === 'live' && open && !_docs.live) id = String(_liveTurnId || '');
+      // It ended by itself, goes on, or the answer was lost: listen to it again.
+      if (!stopped && open) _retiredTurnIds = _retiredTurnIds.filter(function (r) { return r !== id; });
+      if (_docs[id] && (id !== 'live' || open)) paint(id, stopped ? 'stopped' : 'stop_refused');
+      if (stopped && named && named !== id) {
+        // The next message took the unnamed place: this turn goes under its name.
+        if (!open && !_docs[named] && bubble) {
+          _docs[named] = _retagDoc(held, named);
+          TV.bind(named, bubble);
+        }
+        if (_docs[named]) paint(named, 'stopped');
+      }
       // What the server holds now: the released approvals, the stored row.
       _resyncDelivery(stopped ? 'stopped' : 'stop-refused');
     };
@@ -3484,7 +3516,7 @@
         console.error('[KazmaChat] beginTurn failed', eBegin);
       }
     } else {
-      _resetTurnState();
+      _resetTurnState(true);
     }
 
 
@@ -3602,6 +3634,7 @@
           // refresh. activityToParts reads 'tool#<id>' back into
           // call_id, which is what partKey keys on.
           id: data.tool_call_id ? 'tool#' + data.tool_call_id : undefined,
+          turn_id: data.turn_id,
         });
       },
 
@@ -3628,6 +3661,7 @@
           // refresh. activityToParts reads 'tool#<id>' back into
           // call_id, which is what partKey keys on.
           id: data.tool_call_id ? 'tool#' + data.tool_call_id : undefined,
+          turn_id: data.turn_id,
         });
         scrollToBottom();
       },
@@ -3689,6 +3723,7 @@
             title: title,
             detail: (data && data.message && status !== 'thinking') ? data.message : '',
             state: 'running',
+            turn_id: data.turn_id,
           });
         } else if (status === 'paused_for_approval' || status === 'idle') {
           // HITL / idle handled by other callbacks
@@ -3697,6 +3732,7 @@
             kind: 'status',
             title: String(data.message || status),
             state: 'running',
+            turn_id: data.turn_id,
           });
         }
       },
@@ -4145,7 +4181,10 @@
     if (!TD || typeof TD.memoryPartOf !== 'function') return;
     var part = TD.memoryPartOf(data || {});
     var row = part ? TD.activityOf([part])[0] : null;
-    if (row) logProgress(row);
+    if (row) {
+      row.turn_id = data.turn_id;
+      logProgress(row);
+    }
   }
 
   // Every label a literal ti()/tiCount() key, so the i18n bridge gate sees
@@ -5256,6 +5295,10 @@
    * Plan §14.4 — "never run two DOM writers"; invariant U03 — only the
    * renderer mutates. Removed in Phase 5, together with
    * `ensureProgressPanel`, whose only caller it was.
+   *
+   * A step made from a frame carries the frame's `turn_id`. Without it a turn
+   * that only used tools stayed unnamed: its frames went on painting after a
+   * Stop, and the last turn's late end could take its steps (2026-12-25).
    */
   function logProgress(step) {
     if (!step) return;
@@ -5274,7 +5317,7 @@
       type: 'progress',
       step: step,
       source: 'progress',
-      turn_id: _liveTurnId,
+      turn_id: step.turn_id || _liveTurnId,
     });
   }
 
@@ -11238,8 +11281,10 @@
       _docs[incoming] = _retagDoc(_docs.live, incoming);
       delete _docs.live;
     }
-    _liveTurnId = turnId;
     var prev = _docs[turnId] || TD.empty(turnId);
+    // An older turn's late frame (an end comes twice) paints its own block. It
+    // took the place of the message just sent, whose Stop then did nothing.
+    if (isHitl || !_isOlderTurn(turnId)) _liveTurnId = turnId;
     var next = TD.applyEvent(prev, ev);
     if (next === prev) return false;
     _docs[turnId] = next;
@@ -11421,6 +11466,7 @@
     diagnostics: dumpDiagnostics,
     applyTurnEvent: applyTurnEvent,
     isRetiredTurn: _isRetiredTurn,
+    isOlderTurn: _isOlderTurn,
     hasRetiredTurns: function() {
       return _retiredTurnIds.length > 0 || _supersededLive;
     },

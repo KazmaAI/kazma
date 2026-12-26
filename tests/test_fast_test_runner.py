@@ -2317,6 +2317,7 @@ def test_parts(subtests):
                            "deselected": 1}
     assert r["failed"] == [f"test_kinds.py::test_{n}" for n in
                            ("fails", "parts", "setup", "strict", "teardown", "words[one two]")]
+    assert len(results.skipped) == 2 and all(isinstance(marks, list) for marks in results.skipped.values())
     assert "in teardown" in results.failed["test_kinds.py::test_teardown"]
     assert results.finished("test_kinds.py") and results.running is None and results.busy_with() is None
 

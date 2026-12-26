@@ -8,12 +8,22 @@ to the vision-JSON loop in ``computer_use.plan_next_action``. Kill-switch:
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import os
+import struct
 from typing import Any
 
 from kazma_core.safety.prompt_fence import format_untrusted_block
-from kazma_core.tools.computer_use import STEPS_SOURCE, ComputerAction, parse_action, prior_steps
+from kazma_core.tools.computer_use import (
+    SCREEN_SIDE,
+    STEPS_SOURCE,
+    ComputerAction,
+    parse_action,
+    picture_size,
+    prior_steps,
+    whole,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -25,8 +35,6 @@ __all__ = [
 ]
 
 _ANTHROPIC_BETA = "computer-use-2025-01-24"
-_DISPLAY_W = 1280
-_DISPLAY_H = 800
 
 
 def cua_planner_enabled() -> bool:
@@ -114,6 +122,15 @@ def _fenced_steps(history: list[str]) -> str:
     return format_untrusted_block(prior_steps(history), source=STEPS_SOURCE)
 
 
+def _shown_size(screenshot_b64: str) -> tuple[int, int]:
+    """The size of the picture that is sent: the screen Claude is told of has
+    to be the one it sees, or every place it names is another one."""
+    try:
+        return picture_size(base64.b64decode(screenshot_b64[:32]))
+    except (ValueError, struct.error):
+        return SCREEN_SIDE, SCREEN_SIDE * 9 // 16
+
+
 async def _native_anthropic(
     goal: str,
     screenshot_b64: str,
@@ -121,6 +138,7 @@ async def _native_anthropic(
     *,
     http_post: Any | None = None,
 ) -> ComputerAction | None:
+    width, height = _shown_size(screenshot_b64)
     payload = {
         "model": "",
         "max_tokens": 1024,
@@ -128,8 +146,8 @@ async def _native_anthropic(
             {
                 "type": "computer_20250124",
                 "name": "computer",
-                "display_width_px": _DISPLAY_W,
-                "display_height_px": _DISPLAY_H,
+                "display_width_px": width,
+                "display_height_px": height,
             }
         ],
         "messages": [
@@ -228,8 +246,8 @@ async def _native_gemini(
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": sorted(ACTIONS)},
-                    "x": {"type": "integer"},
-                    "y": {"type": "integer"},
+                    "x": {"type": "integer", "description": "pixels from the screenshot's left edge"},
+                    "y": {"type": "integer", "description": "pixels from the screenshot's top edge"},
                     "text": {"type": "string"},
                     "key": {"type": "string"},
                     "dy": {"type": "integer"},
@@ -326,9 +344,10 @@ def _from_anthropic_cua(raw: Any) -> ComputerAction | None:
     action = str(data.get("action") or data.get("type") or "").strip().lower()
     if not action:
         return None
+    # What the page cannot be asked for (a right click, a hover, a drag) is
+    # planned again in Kazma's own words, never made a plain click.
     native = {
         "left_click": "click",
-        "right_click": "click",
         "double_click": "click",
         "triple_click": "click",
         "click": "click",
@@ -337,8 +356,6 @@ def _from_anthropic_cua(raw: Any) -> ComputerAction | None:
         "scroll": "scroll",
         "wait": "wait",
         "screenshot": "wait",
-        "mouse_move": "click",
-        "left_click_drag": "click",
         "navigate": "navigate",
         "done": "done",
         "fail": "fail",
@@ -347,18 +364,9 @@ def _from_anthropic_cua(raw: Any) -> ComputerAction | None:
     if mapped is None:
         return None
     coord = data.get("coordinate") or data.get("coordinates") or []
-    x, y = 0, 0
-    if isinstance(coord, (list, tuple)) and len(coord) >= 2:
-        try:
-            x, y = int(coord[0]), int(coord[1])
-        except (TypeError, ValueError):
-            x, y = 0, 0
-    else:
-        try:
-            x = int(data.get("x") or 0)
-            y = int(data.get("y") or 0)
-        except (TypeError, ValueError):
-            x, y = 0, 0
+    if not (isinstance(coord, (list, tuple)) and len(coord) >= 2):
+        coord = (data.get("x"), data.get("y"))
+    x, y = whole(coord[0]), whole(coord[1])
     return ComputerAction(
         action=mapped,
         x=x,
@@ -399,11 +407,7 @@ def _from_gemini(raw: Any) -> ComputerAction | None:
     mapped = native.get(name)
     if mapped is None:
         return None
-    try:
-        x = int(args.get("x") or args.get("x_pixel") or 0)
-        y = int(args.get("y") or args.get("y_pixel") or 0)
-    except (TypeError, ValueError):
-        x, y = 0, 0
+    x, y = (whole(args.get(side, args.get(f"{side}_pixel"))) for side in ("x", "y"))
     key = str(args.get("key") or "")
     if name == "go_back":
         key = key or "Alt+ArrowLeft"
@@ -413,7 +417,7 @@ def _from_gemini(raw: Any) -> ComputerAction | None:
         y=y,
         text=str(args.get("text") or ""),
         key=key,
-        dy=int(args.get("dy") or 0),
+        dy=whole(args.get("dy")) or 0,
         url=str(args.get("url") or args.get("uri") or ""),
         reason=str(args.get("reason") or name),
         raw=data,

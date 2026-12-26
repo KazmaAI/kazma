@@ -1128,6 +1128,7 @@ class TelegramAdapter(SenderGate, BaseAdapter):
             "tts_reply": True,
             "stt_provider": self._voice_provider,
             "stt_language": self._stt_language,
+            "stt_api_key": self._stt_api_key or "",
             "tts_provider": self._tts_provider,
             "tts_voice": self._tts_voice,
             "tts_output_format": self._tts_output_format,
@@ -1152,6 +1153,7 @@ class TelegramAdapter(SenderGate, BaseAdapter):
             for key, attr in (
                 ("voice.stt_provider", "stt_provider"),
                 ("voice.stt_language", "stt_language"),
+                ("voice.stt_api_key", "stt_api_key"),
                 ("voice.tts_provider", "tts_provider"),
                 ("voice.tts_voice", "tts_voice"),
                 ("voice.tts_output_format", "tts_output_format"),
@@ -1164,16 +1166,18 @@ class TelegramAdapter(SenderGate, BaseAdapter):
         return out
 
     async def transcribe_voice(self, audio_bytes: bytes) -> str | None:
-        """Transcribe audio bytes using the configured STT provider."""
-        from kazma_core.voice.stt import transcribe
+        """What *audio_bytes* say, by the configured STT provider; None when
+        nothing was said (``sanitize_transcript``: a provider's words for
+        silence are not the sender's)."""
+        from kazma_core.voice.stt import sanitize_transcript, transcribe
 
         cfg = await asyncio.to_thread(self._live_voice_settings)
-        return await transcribe(
+        return sanitize_transcript(await transcribe(
             audio_bytes,
             provider=str(cfg["stt_provider"]),
             language=str(cfg["stt_language"]),
-            api_key=self._stt_api_key,
-        )
+            api_key=str(cfg["stt_api_key"]) or None,
+        ))
 
     async def synthesize_reply(self, text: str) -> bytes | None:
         """Synthesize text to audio using the configured TTS provider."""
@@ -1265,9 +1269,8 @@ class TelegramAdapter(SenderGate, BaseAdapter):
             logger.warning("[telegram] Voice message has no file_id")
             return None
         audio_bytes = await self.download_voice_file(file_id)
-        if not audio_bytes:
-            return None
-        transcription = await self.transcribe_voice(audio_bytes)
+        # A note that could not be downloaded is told to its sender too.
+        transcription = await self.transcribe_voice(audio_bytes) if audio_bytes else None
         if not transcription:
             chat_id = message.get("chat", {}).get("id")
             if chat_id:
@@ -1729,12 +1732,10 @@ class TelegramAdapter(SenderGate, BaseAdapter):
         from kazma_gateway import outbound_flags
 
         try:
+            topic = {"message_thread_id": int(thread)} if thread.isdigit() else {}
             resp = await self._http.post(
                 "/sendMessage",
-                json=outbound_flags.telegram({
-                    "chat_id": chat_id, "text": text[:4000],
-                    **({"message_thread_id": int(thread)} if thread.isdigit() else {}),
-                }),
+                json=outbound_flags.telegram({"chat_id": chat_id, "text": text[:4000], **topic}),
             )
         except (httpx.HTTPError, OSError, ValueError):
             logger.warning("[telegram] plan send failed", exc_info=True)

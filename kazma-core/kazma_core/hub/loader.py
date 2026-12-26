@@ -90,7 +90,7 @@ class SkillLoader:
 
         # Load and validate manifest
         try:
-            with open(manifest_path) as f:
+            with open(manifest_path, encoding="utf-8") as f:
                 data = yaml.safe_load(f)
         except yaml.YAMLError as exc:
             raise SkillLoadError(f"Invalid YAML in manifest for {skill_name}: {exc}") from exc
@@ -147,7 +147,7 @@ class SkillLoader:
             manifest_path = child / "skill_manifest.yaml"
             # Quick validation: check YAML is parseable and has required fields
             try:
-                with open(manifest_path) as f:
+                with open(manifest_path, encoding="utf-8") as f:
                     data = yaml.safe_load(f)
                 if not isinstance(data, dict):
                     continue

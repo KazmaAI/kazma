@@ -57,12 +57,12 @@ __all__ = [
 
 #: Letters that are drawn as nothing (Hangul fillers); every format
 #: character (Unicode category Cf: zero-width, bidi controls, soft hyphen,
-#: tags) is marked too.
+#: tags) is marked too, and half a character (Cs): no app takes a text with one.
 _BLANK_LETTERS = frozenset({0x115F, 0x1160, 0x3164, 0xFFA0})
 
 
 def _hidden_char(ch: str) -> bool:
-    return unicodedata.category(ch) == "Cf" or ord(ch) in _BLANK_LETTERS
+    return unicodedata.category(ch) in ("Cf", "Cs") or ord(ch) in _BLANK_LETTERS
 
 
 def visible_marks(text: str) -> tuple[str, int]:
@@ -167,6 +167,11 @@ def redact_arguments(tool: str, args: Any) -> Any:
     return _walk(args, 0)
 
 
+def _as_json(value: Any) -> str:
+    """Readable JSON that a database takes too: half a character stays an escape (``\\ud83d``)."""
+    return json.dumps(value, ensure_ascii=False, default=str).encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def redacted_arguments_json(tool: str, tool_args: str | None) -> str | None:
     """The call's JSON arguments as a card may show them (None stays None).
 
@@ -178,7 +183,7 @@ def redacted_arguments_json(tool: str, tool_args: str | None) -> str | None:
         parsed = json.loads(tool_args) if tool_args else {}
     except ValueError:
         return redact_text(tool_args)
-    return json.dumps(redact_arguments(tool, parsed), ensure_ascii=False, default=str)
+    return _as_json(redact_arguments(tool, parsed))
 
 
 def arguments_digest(tool_args: str | None) -> str:
@@ -241,5 +246,5 @@ def redacted_gate_payload(payload_json: str | None) -> str:
     if not isinstance(parsed, dict):
         from kazma_core.security.url_credentials import mask_url_credentials_deep
 
-        return json.dumps(mask_url_credentials_deep(parsed), ensure_ascii=False, default=str)
-    return json.dumps(_redact_call(parsed, str(parsed.get("tool") or "")), ensure_ascii=False, default=str)
+        return _as_json(mask_url_credentials_deep(parsed))
+    return _as_json(_redact_call(parsed, str(parsed.get("tool") or "")))

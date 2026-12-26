@@ -123,6 +123,8 @@ the files of a release's source archive, with no `.git`, and a marker,
    after a git pull, and starts it again.
 5. If that install is refused or fails, puts the previous files back, and
    their packages with them. The newest backup is kept; older ones are removed.
+6. If the update is cut off (a crash, a power cut), the next `kazma update` says
+   so and completes it. The backups of both are kept.
 
 ## What it does (git install)
 
@@ -148,7 +150,7 @@ Resolve file locks, then use the printed reset and stash commands with their
 exact IDs. Repair packages with `python -m kazma_cli update --reinstall -y`.
 A verified checkout alone does not establish that installation finished.
 
-State while running: `kazma-data/update-state.json` (cleared on success).
+State while running: `kazma-data/update-state.json`. The next `kazma update` completes an update that was cut off.
 
 ## Commands
 

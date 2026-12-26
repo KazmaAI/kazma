@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
 from kazma_ui.models import MCPServerAddRequest, MCPServerTestRequest
-from kazma_core.errors import safe_error
+from kazma_core.errors import safe_error, validation_error
 
 if TYPE_CHECKING:
     from kazma_core.agent import KazmaAgent
@@ -245,8 +245,8 @@ def create_mcp_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRoute
                 www_authenticate=challenge or "",
             )
             return result
-        except MCPOAuthError as exc:
-            return {"status": "error", "error": safe_error(exc)}
+        except MCPOAuthError as exc:  # Kazma's own sentence, which says what to repair
+            return {"status": "error", "error": validation_error(exc)}
         except Exception as exc:
             logger.exception("[mcp_api] OAuth start failed for %s", name)
             # AUD-102: logged above with its traceback; never the raw text.

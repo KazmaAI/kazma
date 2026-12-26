@@ -22,6 +22,7 @@ from kazma_core.swarm.bus import (
     SwarmReport,
 )
 from kazma_core.http_tls import shared_ssl_context
+from kazma_gateway.adapters.whole_card import block_end, whole_card
 
 logger = logging.getLogger(__name__)
 
@@ -213,9 +214,10 @@ class TelegramBusAdapter(BusAdapter):
         lines.append("━━━━━━━━━━━━━━━━━━━━━")
 
         if report.output.strip():
-            # Truncate for mobile readability and escape codeblock specials (\ and `)
-            output = report.output[:400].replace("\\", "\\\\").replace("`", "\\`")
-            lines.append(f"```\n{output}\n```")
+            # Truncate for mobile readability (past the bus's own cut and its mark)
+            # and escape codeblock specials (\ and `)
+            output = report.output[:550].replace("\\", "\\\\").replace("`", "\\`")
+            lines.append(f"```\n{output}{block_end(len(report.output) - 550)}")
 
         return "\n".join(lines)
 
@@ -274,17 +276,16 @@ class TelegramBusAdapter(BusAdapter):
             callback_data = f"sys_install:{callback_id}"
         has_button = bool(callback_id) and status != "ACTIVE"
 
-        # Every part is outside text to the card (an error's words): escaped,
-        # so a "<urlopen error ...>" is shown and a link in it is not one.
+        # Every part is outside text to the card (an error's words): escaped, no link in it is one.
+        name, system, state = (whole_card("", part, "", 150, _escape_md) for part in (title, subsystem, status))
         text = (
-            f"🚨 *{_escape_md(title)}*\n"
+            f"🚨 *{name}*\n"
             "━━━━━━━━━━━━━━━━━━━━━\n"
-            f"*Subsystem:* {_escape_md(subsystem)}\n"
-            f"*Status:* {_escape_md(status)}\n"
-            f"*Reason:* {_safe_slice_md(_escape_md(reason), 3500)}\n"
+            f"*Subsystem:* {system}\n"
+            f"*Status:* {state}\n"
+            f"*Reason:* {whole_card('', reason, '', 3400, _escape_md)}\n"
             "━━━━━━━━━━━━━━━━━━━━━\n"
-            + ("Click below to trigger the remote installation safely\\."
-               if has_button else "")
+            + ("Click below to trigger the remote installation safely\\." if has_button else "")
         )
 
         payload: dict[str, Any] = {
@@ -346,10 +347,10 @@ class TelegramBusAdapter(BusAdapter):
             else:
                 shown = link.replace("`", "\\`")
                 text += f"*Full call:* `{shown}`\n"
+        foot = f"━━━━━━━━━━━━━━━━━━━━━\n\\(times out in {int(timeout)}s; the tool does not run unless approved\\)"
         if safe_output:
-            text += f"```\n{safe_output}\n```\n"
-        text += "━━━━━━━━━━━━━━━━━━━━━\n"
-        text += f"\\(times out in {int(timeout)}s; the tool does not run unless approved\\)"
+            text, foot = f"{text}```\n", f"\n```\n{foot}"
+        text = whole_card(text, safe_output, foot, 4096)
 
         # Inline keyboard
         from kazma_gateway.adapters.callback_store import encode_callback_data

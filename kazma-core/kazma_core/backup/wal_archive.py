@@ -767,6 +767,7 @@ def restore_to(target_time: str, new_data_dir: Path, archive_dir: Path, *, base:
         raise ValueError(f"{new_data_dir} is not empty: a restore goes into a new folder")
     base = base or _base_before(target_time, _base_backups(base_root))
     new_data_dir.mkdir(parents=True, exist_ok=True)
+    new_data_dir.chmod(0o700)  # Postgres starts on no data folder others can read (Linux, macOS)
     with tarfile.open(base / "base.tar.gz", "r:gz") as tar:
         tar.extractall(new_data_dir, filter="data")
     copy = (f'copy "{archive_dir}\\%f" "%p"' if os_name == "windows"
