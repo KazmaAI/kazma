@@ -62,6 +62,7 @@ sys.path.insert(0, str(_HERE))
 
 from soak_report import finished, utc_stamp  # noqa: E402
 from soak_report import write_report as _write_report  # noqa: E402
+from wt_pytest import temporal_server_dir  # noqa: E402
 
 _ROOT = _HERE.parent
 for _pkg in ("kazma-cli", "kazma-ui", "kazma-tui", "kazma-skills", "kazma-gateway", "kazma-core"):
@@ -734,7 +735,7 @@ async def case_temporal_lost_mid_run(workdir: Path, timing: Timing) -> Outcome:
         out.skipped = "temporalio is not installed (the durable extra)"
         return out
     try:
-        env = await WorkflowEnvironment.start_time_skipping()
+        env = await WorkflowEnvironment.start_time_skipping(download_dest_dir=temporal_server_dir())
     except Exception as exc:  # the test server is downloaded on first use
         out.skipped = f"Temporal's time-skipping test server could not start: {type(exc).__name__}: {exc}"
         return out
