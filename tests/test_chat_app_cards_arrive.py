@@ -301,7 +301,7 @@ def test_a_cut_report_says_how_much_is_left_out(apps, monkeypatch, platform, len
     asyncio.run(card.send_report(bus_mod.SwarmReport("w", "r", "success", words)))
     for post in apps.taken(platform):
         read = shown(platform, post["body"])
-        hidden = [int(n) for n in re.findall(r"… \[(\d+) chars hidden\]", read)]
+        hidden = [int(n) for n in re.findall(r"… \[(\d+) chars? hidden\]", read)]
         assert read.count("س") + sum(hidden) == length and len(hidden) == (length > 300), read[-80:]
     assert len(apps.taken(platform)) == 2
 
