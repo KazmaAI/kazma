@@ -663,7 +663,7 @@ manual `git pull` on production/git installs. Full guide:
 
 | Flag | Purpose |
 |------|---------|
-| `--check` / `-c` | Dry-run: show available update |
+| `--check` / `-c` / `--dry-run` | Show available updates without installing them |
 | `--force` / `-f` | Force sync even if already latest; on a release-wheel install, reinstall the latest release |
 | `--yes` / `-y` | Skip confirmation |
 | `--reinstall` / `-r` | Packages/extras only (repair wiped venv): a checkout reinstalls from itself; a release-wheel install reinstalls its own release (tag `v<version>`), SHA-256 checked |

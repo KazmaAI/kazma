@@ -558,7 +558,6 @@ def _setup_system(options, *, run=subprocess.run, which=None, ask=input, platfor
         for text in windows_trust.notes(windows_trust.check()):
             _say(f"  note {text}")
     if options.check:
-        record_system(states)
         if problems:
             _say("Install what is missing with: kazma setup system")
         return 1 if problems else 0
@@ -570,7 +569,8 @@ def _setup_system(options, *, run=subprocess.run, which=None, ask=input, platfor
             _say("Kazma knows no package manager here (winget, Homebrew, apt, dnf): install the missing ones by hand.")
         else:
             _say("Nothing setup can install fixes what is left: each line above says what is wrong.")
-        record_system(states)
+        if not options.dry_run:
+            record_system(states)
         return 0 if not problems else 2
     _say("The plan:")
     for i, step in enumerate(steps, 1):

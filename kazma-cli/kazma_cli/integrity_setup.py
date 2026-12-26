@@ -115,7 +115,8 @@ def run(options, *, ask: Callable[[str], str] = input, run_command=subprocess.ru
         from kazma_core.security import low_integrity_marker as lm
 
         marker = lm.read() or lm.Marker()
-        _say("Turning tools at Low off puts back what setup changed:")
+        _say("Would turn tools at Low off and put back what setup changed:" if preview else
+             "This turns tools at Low off and puts back what setup changed:")
         for change in marker.journal or [lm.Change("(nothing recorded)", "")]:
             _say(f"  {change.kind:10} {change.path}")
         if preview:

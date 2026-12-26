@@ -1,6 +1,8 @@
 """Exercise preview switches with fake machines and fail at the first effect."""
 from __future__ import annotations
 
+import argparse
+from pathlib import Path
 from functools import partial
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -37,7 +39,7 @@ def _integrity(monkeypatch, capsys, action, flag):
     monkeypatch.setattr(low_integrity_marker, "read", lambda: None)
     _forbid(monkeypatch, low_integrity_setup, "set_switch", "undo", "apply")
     assert setup.run(["integrity", action, flag, "-y"]) == 0
-    assert "off" in capsys.readouterr().out.lower()
+    assert "Would turn tools at Low" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("args", [["--check", "--reinstall"], ["-c", "-r", "-y"], ["--check", "--reinstall", "-y"]])
@@ -90,7 +92,18 @@ def test_engine_refusal(monkeypatch, capsys, flag, foreign):
 
 
 @pytest.fixture(autouse=True)
-def no_settings_writes(monkeypatch):
+def no_settings_writes(monkeypatch, request):
+    from kazma_core import atomic_files, env_files
+    from kazma_core.security import file_access
+
+    if "machine" in request.fixturenames:
+        request.getfixturevalue("machine")
+    if getattr(request.node, "callspec", None) and request.node.callspec.params.get("command") in ("install", "postgres"):
+        request.getfixturevalue("box" if request.node.callspec.params["command"] == "install" else "install")
+    _forbid(monkeypatch, env_files, "set_env_values")
+    _forbid(monkeypatch, atomic_files, "atomic_write_text")
+    _forbid(monkeypatch, file_access, "write_private")
+
     from kazma_core import config_store
 
     for store in (config_store.ConfigStore, config_store._InMemoryStore):
@@ -104,12 +117,96 @@ def test_effect_guard_rejects_a_write():
         ConfigStore.set(None, "example", True)
 
 
-@pytest.mark.parametrize("command,flag", [
-    *((command, flag) for command in ("integrity", "spaces", "engine", "data-folder", "system", "install", "postgres")
+CASES = [
+    *((command, flag) for command in ("update", "integrity", "spaces", "engine", "data-folder", "system", "install", "postgres")
       for flag in ("--check", "--dry-run")),
-    *((command, "--check") for command in ("update", "port", "workspace")),
+    *((command, "--check") for command in ("port", "workspace")),
     *((command, "--dry-run") for command in ("uninstall", "report", "import", "migrate")),
-])
+]
+
+
+def _inventory(monkeypatch, plant=False):
+    from kazma_cli import history_import, report, spaces, uninstall
+
+    found = set()
+    add = argparse._ActionsContainer.add_argument
+
+    def record(self, *args, **kwargs):
+        for flag in {"--check", "--dry-run"}.intersection(args):
+            found.add((self.prog, flag))
+        return add(self, *args, **kwargs)
+
+    monkeypatch.setattr(argparse._ActionsContainer, "add_argument", record)
+    if plant:
+        argparse.ArgumentParser(prog="kazma planted").add_argument("--dry-run")
+    for run in (setup.run, spaces.run, history_import.main, report.main, uninstall.main):
+        with pytest.raises(SystemExit) as stop:
+            run(["--help"])
+        assert stop.value.code == 0
+    names = {"spaces": "spaces migrate", "import": "import", "report": "report", "uninstall": "uninstall"}
+    assert found == {("kazma " + names.get(cmd, "setup " + cmd), flag)
+                     for cmd, flag in CASES if cmd not in ("update", "migrate")}
+
+
+def test_preview_inventory(monkeypatch):
+    _inventory(monkeypatch)
+    _check_files(Path(setup.__file__).parent)
+
+
+def _check_files(root):
+    assert {p.relative_to(root).as_posix() for p in root.rglob("*.py")
+            if any(flag in p.read_text(encoding="utf-8") for flag in ("--check", "--dry-run"))} == {
+        "main.py", "setup.py", "install.py", "integrity_setup.py", "port_setup.py", "workspace_setup.py",
+        "history_import.py", "report.py", "spaces.py", "uninstall.py", "update.py", "migrate.py"}
+
+
+def test_planted_command(monkeypatch):
+    with pytest.raises(AssertionError, match="planted"):
+        _inventory(monkeypatch, plant=True)
+
+
+def test_planted_file(tmp_path):
+    (tmp_path / "extra.py").write_text('flag = "--dry-run"', encoding="utf-8")
+    with pytest.raises(AssertionError, match="extra.py"):
+        _check_files(tmp_path)
+
+
+@pytest.mark.parametrize("writer", ["set_env_values", "atomic_write_text", "write_private"])
+def test_preview_write_control(tmp_path, writer):
+    from kazma_cli import port_setup
+    from kazma_core import atomic_files, env_files
+    from kazma_core.security import file_access
+
+    def planted(*args, **kwargs):
+        path = tmp_path / ".env"
+        if writer == "set_env_values":
+            env_files.set_env_values(path, {"EXAMPLE": "1"})
+        elif writer == "atomic_write_text":
+            atomic_files.atomic_write_text(path, "EXAMPLE=1")
+        else:
+            file_access.write_private(path, "EXAMPLE=1")
+
+    with pytest.raises(pytest.fail.Exception, match=writer):
+        port_setup.run(SimpleNamespace(port=9999, check=True), root=tmp_path, env_path=tmp_path / "port",
+                       problem=planted)
+
+
+def test_update_help(capsys):
+    update.run(["--help"])
+    assert "--dry-run" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("option", ["-cr", "--check=yes", "--unknown"])
+def test_unknown_update_option(monkeypatch, capsys, option):
+    _forbid(monkeypatch, update, "detect_install_type")
+    with pytest.raises(SystemExit) as stop:
+        update.run([option, "--reinstall", "-y"])
+    assert stop.value.code == 2
+    out = capsys.readouterr().out
+    assert option in out and "kazma update --help" in out
+
+
+@pytest.mark.parametrize("command,flag", CASES)
 def test_all_preview_commands(command, flag, monkeypatch, tmp_path, request, capsys):
     from kazma_cli import history_import, migrate, port_setup, report, spaces, uninstall, workspace_setup
     from kazma_cli import install as installer
@@ -121,9 +218,23 @@ def test_all_preview_commands(command, flag, monkeypatch, tmp_path, request, cap
 
     windows = pgs.Platform("windows", "winget")
     if command == "integrity":
-        _integrity(monkeypatch, capsys, "--off", flag)
+        from kazma_cli import integrity_setup
+        from kazma_core.security import low_integrity, low_integrity_setup
+
+        monkeypatch.setattr(low_integrity, "supported", lambda: True)
+        monkeypatch.setattr(low_integrity_setup, "plan", lambda: [])
+        monkeypatch.setattr(integrity_setup, "_report", lambda **kw: 0)
+        _forbid(monkeypatch, low_integrity_setup, "apply", "undo", "set_switch")
+        assert setup.run(["integrity", flag]) == 0
     elif command == "update":
-        _reinstall(monkeypatch, capsys, [flag, "--reinstall", "-y"])
+        monkeypatch.setattr(update, "detect_install_type", lambda: "git")
+        monkeypatch.setattr(update, "get_current_version", lambda: "1")
+        monkeypatch.setattr(update, "check_git_behind", lambda: (1, []))
+        monkeypatch.setattr(update, "get_git_commit", lambda ref: "abc")
+        monkeypatch.setattr(update, "_find_git_root", lambda: tmp_path)
+        _forbid(monkeypatch, update, "_refuse_or_note", "do_git_update")
+        update.run([flag])
+        assert "not installing" in capsys.readouterr().out
     elif command == "port":
         _forbid(monkeypatch, port_setup, "keep")
         path = tmp_path / "port"
@@ -187,11 +298,15 @@ def test_all_preview_commands(command, flag, monkeypatch, tmp_path, request, cap
         with monkeypatch.context() as patch:
             system = test_setup_system._Machine()
             system.soffice = False
-            test_setup_system._record(tmp_path, patch)
+            path = test_setup_system._record(tmp_path, patch)
             patch.setattr(setup, "_setup_system", partial(
                 setup._setup_system, run=system.run, which=system.which,
                 platform=test_setup_system.PLATFORMS["dnf"], finders=system.finders()))
             assert setup.run(["system", flag, "-y"]) == (1 if flag == "--check" else 0)
+            if flag == "--dry-run":
+                system.soffice = True
+                assert setup.run(["system", flag]) == 0
+            assert not path.exists()
             assert not any(a[:2] == ["sudo", "dnf"] for a in system.ran)
     elif command == "install":
         fake = request.getfixturevalue("box")
@@ -199,6 +314,8 @@ def test_all_preview_commands(command, flag, monkeypatch, tmp_path, request, cap
         monkeypatch.setattr(installer, "install", partial(installer.install, machine=test_install_modes._machine(fake)))
         assert setup.run(["install", "--mode", "full", flag, "-y"]) == (1 if flag == "--check" else 0)
         assert not test_install_modes._installs(fake)
+        assert not (fake.home / "install.log").exists()
+        assert not (fake.home / "setup_record.json").exists()
     elif command == "postgres":
         request.getfixturevalue("install")
         runner = test_setup_postgres._Runner(installed=False)

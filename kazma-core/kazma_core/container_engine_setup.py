@@ -1208,7 +1208,7 @@ def remove_shutdown_service(run: Runner = subprocess.run) -> tuple[bool, str]:
     return True, f"the {SHUTDOWN_SERVICE} service is removed"
 
 
-def removal_check(run: Runner, *, force: bool) -> tuple[bool, str]:
+def removal_check(run: Runner, *, force: bool = False) -> tuple[bool, str]:
     """Return whether the distro is known absent and any reason to refuse removal."""
     absent = False
     if not force:
