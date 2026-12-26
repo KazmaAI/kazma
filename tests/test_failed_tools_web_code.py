@@ -6,6 +6,7 @@ import inspect
 import logging
 import secrets
 import sqlite3
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -148,16 +149,19 @@ def test_limits(tmp_path, monkeypatch, tool, failure):
     assert result.get("effect_uncertain") and result["is_error"], result
 
 
-def test_ruff(tmp_path):
+def test_a_formatter_that_fails_is_known_and_says_what_it_did(tmp_path):
     (tmp_path / "bad.py").write_text("def broken(:", encoding="utf-8")
     result = _run(tmp_path, code.format_code, "bad.py")
     assert "Exit code 2" in result["content"] and "some files" in result["content"], result
+    assert result["is_error"] and not result.get("effect_uncertain"), result
 
 
 @pytest.fixture(autouse=True)
 def programs(monkeypatch):
-    import os
-    monkeypatch.setenv("PATH", str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"])
+    # No ruff is needed here: Python stands in for it. `python format ...`
+    # finds no file "format" and ends with exit code 2, as ruff does.
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, *args, **kw: sys.executable if name == "ruff" else which(name, *args, **kw))
 
 
 @pytest.mark.parametrize("tool", [code.run_unit_tests, code.format_code])
