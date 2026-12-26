@@ -250,15 +250,16 @@ def _container_items(machine: Machine, *, remove_data: bool, purge: bool = False
             argv += ["-p", svc.project]
         if svc.profile:
             argv += ["--profile", svc.profile]
-        argv = cs.docker_call(docker, [*argv, "rm", "--stop", "--force", svc.service])
+        save = remove_data and not purge and bool(state.volumes)
+        if save:
+            items.append(Item(f"Stop {svc.title}", "remove", action="container",
+                              argv=tuple(cs.docker_call(docker, [*argv, "stop", svc.service]))))
         items.append(Item(f"{svc.title} (its container{'' if remove_data else '; its data is kept'})",
-                          "remove", argv=tuple(argv), action="container" if remove_data and not purge else ""))
-        # Its data is its named volumes (compose's own rm never removes those):
-        # removed only when asked, after the container that holds them.
+                          "remove", "save its volumes in the data folder first" if save else "",
+                          save_volumes=save, volumes=state.volumes, image=state.image_id or state.running,
+                          argv=tuple(cs.docker_call(docker, [*argv, "rm", "--stop", "--force", svc.service]))))
         if remove_data and state.volumes:
             items.append(Item(f"{svc.title}'s data ({', '.join(state.volumes)})", "remove",
-                              "saved as tar archives in the data folder first" if not purge else "",
-                              save_volumes=not purge, volumes=state.volumes, image=state.image_id or state.running,
                               argv=tuple(cs.docker_call(docker, ["volume", "rm", *state.volumes]))))
     return items
 
@@ -429,7 +430,7 @@ def _remove_later(path: Path, machine: Machine) -> tuple[bool, str]:
     return True, "removed a few seconds after this command ends"
 
 
-def _do(item: Item, machine: Machine, target: Path) -> tuple[bool, str]:
+def _do(item: Item, machine: Machine, target: Path, *, engine_planned: bool = False) -> tuple[bool, str]:
     if item.admin and not machine.admin:
         return False, "needs an administrator terminal"
     if item.save_volumes:
@@ -440,7 +441,8 @@ def _do(item: Item, machine: Machine, target: Path) -> tuple[bool, str]:
         else:
             problem = volume_backup.save_container(machine.run, machine.data, item.volumes, item.image)
         if problem:
-            return False, f"{problem}. Data volumes and engine kept"
+            kept = "Unsaved volumes and engine kept" if engine_planned else "Unsaved volumes kept"
+            return False, f"{problem}. {kept}"
     if item.argv:
         try:
             done = machine.run(list(item.argv), capture_output=True, text=True, timeout=900,
@@ -490,14 +492,25 @@ def _run_plan(plan: list[Item], machine: Machine, say: Callable[[str], None] = p
     stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(machine.now()))
     target = machine.user_home / f"Kazma-uninstalled-{stamp}"
     failed = 0
+    engine = any(i.action == "engine" and i.save_volumes for i in plan)
+    if not machine.admin and any(i.save_volumes for i in plan) and any(i.admin for i in plan):
+        say("  NOT DONE: needs an administrator terminal. No changes made.")
+        return EXIT_NOT_DONE
+    if engine:
+        from kazma_core.container_engine_setup import removal_check
+
+        reason = removal_check(machine.run)[1]
+        if reason:
+            say(f"  NOT DONE: {reason}. No changes made.")
+            return EXIT_NOT_DONE
     for item in plan:
         if item.how == "keep":
             continue
-        ok, detail = _do(item, machine, target)
+        ok, detail = _do(item, machine, target, engine_planned=engine)
         say(f"  {'done' if ok else 'NOT DONE'}: {item.what}: {detail}")
-        if not ok and (item.save_volumes or item.action == "container"):
+        if not ok and (item.save_volumes or item.action == "container" or (engine and item.admin)):
             # The registered engine disk can itself be under the data folder.
-            say("  Stopped before moving the data folder. Remaining volumes and engine kept.")
+            say("  Stopped before moving the data folder.")
             return EXIT_NOT_DONE
         failed += 0 if ok else 1
     return EXIT_DONE if not failed else EXIT_NOT_DONE

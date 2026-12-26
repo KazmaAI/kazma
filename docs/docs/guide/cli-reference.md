@@ -441,6 +441,10 @@ With `--remove-data`, Kazma also saves detached volumes before removing its Wind
 If it cannot list or save a volume, it keeps the unsaved volume and the engine,
 leaves the data folder in place and exits with code 1. Earlier backups stay in that folder.
 
+A container that cannot stop or a Windows terminal without the required administrator
+rights also stops removal before the folders move. Fix the cause and run the command again.
+Kazma does not make a database backup of a database you run in your own container inside its engine.
+
 Even with `--remove-data`, Kazma refuses to remove the engine while it holds
 another project's containers or a container outside the setup services with
 a volume, such as `kazma-db`.

@@ -6,7 +6,7 @@ import os
 import re
 import subprocess
 import tarfile
-import tempfile
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -16,28 +16,34 @@ Runner = Callable[..., Any]
 
 def _archive(run: Runner, data: Path, name: str, argv: list[str]) -> None:
     data.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=data, prefix=f"volume-{name}-", suffix=".tar",
-                                     delete=False) as output:
-        path = Path(output.name)
-        try:
-            done = run(argv, stdout=output, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3600)
+    from kazma_core.errors import redact_secrets
+    from kazma_core.security.file_access import create_private
+
+    path = data / f"volume-{name}-{uuid.uuid4().hex}.tar"
+    private = create_private(path)
+    try:
+        if not private:
+            raise OSError("could not restrict archive access to its owner")
+        with path.open("wb") as output:
+            done = run(argv, stdout=output, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=3600)
             if done.returncode:
-                raise OSError(f"tar exited with {done.returncode}")
+                error = done.stderr or b""
+                text = error.decode("utf-8", "replace") if isinstance(error, bytes) else error
+                lines = redact_secrets(text).strip().splitlines()
+                raise OSError(lines[-1][:300] if lines else f"tar exited with {done.returncode}")
             output.flush()
             os.fsync(output.fileno())
-            output.close()
-            with tarfile.open(path, "r:") as archive:
-                for _ in archive:
-                    archive.members.clear()  # Keep memory bounded even for millions of files.
-                end = archive.offset
-            with path.open("rb") as saved:
-                saved.seek(end)
-                if not end or saved.read(1024) != bytes(1024):
-                    raise OSError("incomplete tar archive")
-        except (OSError, subprocess.SubprocessError, tarfile.TarError):
-            output.close()
-            path.unlink(missing_ok=True)
-            raise
+        with tarfile.open(path, "r:") as archive:
+            for _ in archive:
+                archive.members.clear()
+            end = archive.offset
+        with path.open("rb") as saved:
+            saved.seek(end)
+            if not end or saved.read(1024) != bytes(1024):
+                raise OSError("incomplete tar archive")
+    except (OSError, subprocess.SubprocessError, tarfile.TarError):
+        path.unlink(missing_ok=True)
+        raise
 
 
 def _valid(name: str) -> bool:
@@ -74,8 +80,10 @@ def save_engine(run: Runner, data: Path) -> str:
     for name in names:
         if not _valid(name):
             return "invalid volume name"
-        code, users = engine._docker(run, "ps", "-q", "--filter", f"volume={name}")
-        if code or users.strip():
+        code, users = engine._docker(run, "ps", "--format", "{{.Names}}", "--filter", f"volume={name}")
+        if users.strip() and not code:
+            return f"{name} is in use by {users.strip()}"
+        if code:
             return f"could not confirm that {name} is idle"
         # A plugin or bind mount may show an empty directory while detached.
         template = "{{if and (eq .Driver \"local\") (not .Options)}}{{.Mountpoint}}{{end}}"

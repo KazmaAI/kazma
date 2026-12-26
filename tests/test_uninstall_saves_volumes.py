@@ -21,9 +21,13 @@ def computer(tmp_path, monkeypatch):
     data.mkdir()
 
     def run(argv, **kw):
+        if "--pause" in argv:
+            events.append("guard")
         if "tar" in argv:
             name = "graph" if any("src=graph," in arg for arg in argv) else "detached"
             events.append("save " + name)
+            if name == "graph":
+                assert "readonly" in next(arg for arg in argv if "src=graph," in arg).split(",")
             if name in faults:
                 kw["stdout"].write(b"partial")
                 return subprocess.CompletedProcess(argv, 1)
@@ -32,11 +36,15 @@ def computer(tmp_path, monkeypatch):
                     info = tarfile.TarInfo(name)
                     info.size = 3
                     archive.addfile(info, io.BytesIO(b"abc"))
-            return subprocess.CompletedProcess(argv, 0)
+            if "cut" in faults:
+                kw["stdout"].truncate(1024)
+            return subprocess.CompletedProcess(argv, int("exit" in faults), stderr=b"first\npermission denied")
         if "volume" in argv and "rm" in argv:
             events.append("remove graph")
         if "compose" in argv:
-            events.append("remove container")
+            events.append("stop" if "stop" in argv else "remove container")
+            if "stop" in faults:
+                return subprocess.CompletedProcess(argv, 1, "", "stop failed")
         return subprocess.CompletedProcess(argv, int("/Query" in argv), "", "")
 
     def inventory(run, *args):
@@ -44,7 +52,15 @@ def computer(tmp_path, monkeypatch):
             if "changed" in faults and "save detached" in events:
                 return 0, "detached\nnew\n"
             return int("listing" in faults), "detached\n"
+        if args[0] == "ps":
+            if "--filter" in args:
+                return 0, "writer" if "busy" in faults and "{{.Names}}" in args else ""
+            return 0, "foreign-db" if "foreign" in faults else ""
         if "inspect" in args:
+            if "driver" in faults and '.Driver "local"' in args[-2]:
+                return 0, ""
+            if "mount" in faults:
+                return 0, "/elsewhere"
             return 0, "/var/lib/docker/volumes/detached/_data"
         return 0, ""
 
@@ -53,7 +69,7 @@ def computer(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, "remove", lambda run: (True, events.append("remove engine") or "removed"))
     monkeypatch.setattr(docker_cli, "docker_argv", lambda args: ["fake", *args])
     monkeypatch.setattr(cs, "_image_state", lambda svc, *a, **kw: cs.ImageState(
-        svc, "current" if svc.part == "graph_neo4j" else "absent", volumes=("graph",), image_id="sha256:abc"))
+        svc, "current" if svc.part == "graph_neo4j" and "remove container" not in events else "absent", volumes=("graph",), image_id="sha256:abc"))
     machine = un.Machine("windows", tmp_path, data, tmp_path / "home", tmp_path, run=run,
                          record={"container_engine": {"installed": True}})
     return machine, events, faults
@@ -65,7 +81,7 @@ def test_both_archives_move_with_data(computer, missing):
     if missing:
         machine.data.rmdir()
     assert un.main(["--remove-data", "-y"], machine=machine) == un.EXIT_DONE
-    assert events == ["remove container", "save graph", "remove graph", "save detached", "remove engine"]
+    assert events == ["guard", "stop", "save graph", "remove container", "remove graph", "save detached", "remove engine"]
     archives = list(machine.user_home.glob("Kazma-uninstalled-*/data/*.tar"))
     names = []
     for path in archives:
@@ -74,21 +90,72 @@ def test_both_archives_move_with_data(computer, missing):
     assert sorted(names) == ["detached", "graph"]
 
 
-@pytest.mark.parametrize("fault", ["graph", "empty", "detached", "listing", "changed"])
-def test_failure_keeps_volume_and_engine(computer, fault):
+@pytest.mark.parametrize("fault", ["graph", "empty", "detached", "listing", "changed", "busy", "driver", "mount",
+                                   "exit", "cut", "stop", "private"])
+def test_failure_keeps_volume_and_engine(computer, fault, monkeypatch):
+    from kazma_core.security import file_access
+
+    if fault == "private":
+        monkeypatch.setattr(file_access, "create_private", lambda path: False)
     machine, events, faults = computer
     faults.add(fault)
     said = []
     assert un.main(["--remove-data", "-y"], machine=machine, say=said.append) == un.EXIT_NOT_DONE
     assert "remove engine" not in events
-    if fault in ("graph", "empty"):
+    if fault == "busy":
+        assert "writer" in str(said)
+    if fault == "exit":
+        assert "permission denied" in str(said)
+    if fault == "private":
+        assert "save graph" not in events
+    if fault in ("graph", "empty", "cut", "exit", "stop", "private"):
+        assert "remove container" not in events
         assert "remove graph" not in events
-    assert any("NOT DONE" in line and "engine" in line and "kept" in line for line in said)
+    assert any("NOT DONE" in line for line in said) and machine.data.exists()
+    if fault != "stop":
+        assert any("engine kept" in line and "NOT DONE" in line for line in said)
     assert all(tarfile.is_tarfile(path) for path in machine.user_home.rglob("*.tar"))
 
 
 def test_purge_skips_archives(computer):
     machine, events, _ = computer
     assert un.main(["--remove-data", "--purge", "-y"], machine=machine) == un.EXIT_DONE
-    assert events == ["remove container", "remove graph", "remove engine"]
+    assert events == ["guard", "remove container", "remove graph", "remove engine"]
     assert not machine.data.exists()
+
+
+def test_retry(computer):
+    machine, events, faults = computer
+    machine.os_name = "linux"
+    faults.add("graph")
+    said = []
+    assert un.main(["--remove-data", "-y"], machine=machine, say=said.append) == 1
+    assert "engine kept" not in str(said)
+    faults.clear()
+    assert un.main(["--remove-data", "-y"], machine=machine) == 0
+    assert events.count("save graph") == 2 and events[-1] == "remove graph"
+    assert list(machine.user_home.glob("Kazma-uninstalled-*/data/volume-graph-*.tar"))
+
+
+def test_foreign(computer):
+    machine, events, faults = computer
+    faults.add("foreign")
+    said = []
+    assert un.main(["--remove-data", "-y"], machine=machine, say=said.append) == 1
+    assert not events and "foreign-db" in str(said)
+
+
+def test_partial_engine_removal(computer, monkeypatch):
+    machine, _, _ = computer
+    monkeypatch.setattr(engine, "remove", lambda run: (False, "unregister failed"))
+    said = []
+    assert un.main(["--remove-data", "-y"], machine=machine, say=said.append) == 1
+    assert "unregister failed" in str(said) and "engine kept" not in str(said)
+    assert machine.data.exists()
+
+
+def test_admin_before_stop(computer):
+    machine, events, _ = computer
+    machine.admin = False
+    assert un.main(["--remove-data", "-y"], machine=machine) == 1
+    assert not events and machine.data.exists()

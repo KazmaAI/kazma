@@ -1208,6 +1208,22 @@ def remove_shutdown_service(run: Runner = subprocess.run) -> tuple[bool, str]:
     return True, f"the {SHUTDOWN_SERVICE} service is removed"
 
 
+def removal_check(run: Runner) -> tuple[bool, str]:
+    """Whether the distro is absent and any reason to refuse removal."""
+    absent = False
+    foreign = _foreign_containers(run)
+    if foreign is None:
+        absent = _distro_present(run) is False
+        if not absent:
+            return False, ("the engine's containers or mounts could not be checked. "
+                           "kazma setup engine --remove --force deletes the engine and its data")
+    if foreign:
+        return False, ("these containers are not Kazma's setup services and live in the engine: "
+                       + ", ".join(foreign) + ". Move them first, or run kazma setup engine --remove --force "
+                       "(their data goes with it)")
+    return absent, ""
+
+
 def remove(run: Runner = subprocess.run, log: Callable[[str], None] | None = None,
            *, force: bool = False) -> tuple[bool, str]:
     """Remove Kazma's engine: its tasks, its shutdown service, its distro (every
@@ -1215,18 +1231,9 @@ def remove(run: Runner = subprocess.run, log: Callable[[str], None] | None = Non
     project's containers live in it, or while it cannot be asked, unless
     *force*."""
     say = log or (lambda _m: None)
-    absent = False
-    if not force:
-        foreign = _foreign_containers(run)
-        if foreign is None:
-            absent = _distro_present(run) is False
-            if not absent:
-                return False, ("the engine's containers or mounts could not be checked. "
-                               "kazma setup engine --remove --force deletes the engine and its data")
-        if foreign:
-            return False, ("these containers are not Kazma's setup services and live in the engine: "
-                           + ", ".join(foreign) + ". Move them first, or run kazma setup engine --remove --force "
-                           "(their data goes with it)")
+    absent, reason = (False, "") if force else removal_check(run)
+    if reason:
+        return False, reason
     _out(run, ["schtasks", "/End", "/TN", TASK_NAME])
     _out(run, ["schtasks", "/Delete", "/TN", TASK_NAME, "/F"])
     remove_shutdown_service(run)
