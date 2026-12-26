@@ -311,7 +311,7 @@ def redact_secrets(text: str) -> str:
 # Each quoted run stops at the next quote, each bare run at whitespace.
 # A slash inside a word or a URL is not the start of a server path.
 _TOOL_PATH = re.compile(
-    r"""(?<![\w\\/])(?P<quote>['"])?(?P<path>(?:[a-zA-Z]:[\\/]|/(?!/)|\\\\)"""
+    r"""(?<![\w\\/])(?P<quote>['"])?(?P<path>(?:[a-zA-Z]:[\\/]|/(?=[^\s'"\\/])|\\\\)"""
     r"""(?(quote)[^'"\r\n]*+|[^\s'"]*+))(?(quote)(?P=quote))"""
 )
 

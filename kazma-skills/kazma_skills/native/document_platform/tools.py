@@ -14,6 +14,7 @@ import logging
 from pathlib import Path
 from typing import Any
 from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect
+from kazma_core.documents.errors import DocumentParseError
 from kazma_core.documents.jobs import InvalidJobTransitionError
 from kazma_core.documents.knowledge import SEARCH_PARTIAL_NOTE
 from kazma_core.documents.models import InvalidIdError
@@ -31,7 +32,7 @@ def _refuse_bad_reference(exc: Exception) -> None:
     if isinstance(exc, InvalidIdError):
         raise RefusedBeforeEffect("Error: expected a valid UUID") from exc
     if isinstance(exc, DocumentAccessError):
-        raise RefusedBeforeEffect("Error: insufficient document permission") from exc
+        raise RefusedBeforeEffect("Error: no such document, or you lack permission for this action") from exc
 
 
 def _workspace() -> str:
@@ -464,7 +465,7 @@ async def _saved_copy(
 
     try:
         return await asyncio.to_thread(_copy)
-    except (DocumentIngestionError, OSError, KeyError, ValueError) as exc:
+    except (DocumentIngestionError, DocumentParseError, OSError, KeyError, ValueError) as exc:
         # The artifact stands; only the copy for sending failed.
         logger.warning(
             "[document_platform] artifact %s not copied for sending (%s)",

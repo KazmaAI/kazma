@@ -166,11 +166,11 @@ def _checked_sqlite_file(db_uri: str) -> tuple[str, str | None]:
         return resolved, denied
     scope_err = _workspace_scope_error(p, db_uri, "reads")
     if scope_err:
-        return resolved, f"Error: Database path denied by workspace access rules: {redact_secrets(db_uri)}"
+        return resolved, redact_secrets(scope_err)
     if not _is_path_allowed(resolved):
         return resolved, f"Error: Database access denied for this path: {redact_secrets(db_uri)}"
     if not p.exists():
-        return resolved, f"Error: Database file not found: {db_uri}"
+        return resolved, f"Error: Database file not found: {redact_secrets(db_uri)}"
     return resolved, None
 
 
