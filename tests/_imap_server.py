@@ -102,9 +102,10 @@ class _Talk(socketserver.StreamRequestHandler):
         for uid in self.uids(given):
             raw, flags = self.here[uid]
             text = raw.partition(b"\r\n\r\n")[0] + b"\r\n\r\n" if b"HEADER" in items else raw
-            # The flags come after the mail: a server is free to order them so.
-            self.tell(b"1 FETCH (UID %d RFC822 {%d}\r\n%s FLAGS (%s))" % (
-                uid, len(text), text, " ".join(sorted(flags)).encode()))
+            # A server is free to put the flags after the mail or before it.
+            said = b" FLAGS (%s)" % " ".join(sorted(flags)).encode()
+            before, after = (said, b"") if uid > 9 else (b"", said)
+            self.tell(b"1 FETCH (UID %d%s RFC822 {%d}\r\n%s%s)" % (uid, before, len(text), text, after))
         return "OK done"
 
     def list(self, *_: bytes) -> str:

@@ -1128,7 +1128,6 @@ class TelegramAdapter(SenderGate, BaseAdapter):
             "tts_reply": True,
             "stt_provider": self._voice_provider,
             "stt_language": self._stt_language,
-            "stt_api_key": self._stt_api_key or "",
             "tts_provider": self._tts_provider,
             "tts_voice": self._tts_voice,
             "tts_output_format": self._tts_output_format,
@@ -1153,7 +1152,6 @@ class TelegramAdapter(SenderGate, BaseAdapter):
             for key, attr in (
                 ("voice.stt_provider", "stt_provider"),
                 ("voice.stt_language", "stt_language"),
-                ("voice.stt_api_key", "stt_api_key"),
                 ("voice.tts_provider", "tts_provider"),
                 ("voice.tts_voice", "tts_voice"),
                 ("voice.tts_output_format", "tts_output_format"),
@@ -1176,7 +1174,7 @@ class TelegramAdapter(SenderGate, BaseAdapter):
             audio_bytes,
             provider=str(cfg["stt_provider"]),
             language=str(cfg["stt_language"]),
-            api_key=str(cfg["stt_api_key"]) or None,
+            api_key=self._stt_api_key,
         ))
 
     async def synthesize_reply(self, text: str) -> bytes | None:

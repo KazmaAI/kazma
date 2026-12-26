@@ -122,7 +122,7 @@
                 });
                 showToast(window.t ? window.t('settings.context_saved') : 'Context settings saved', 'success');
             } catch (e) {
-                showToast(window.t ? window.t('settings.save_failed') : 'Save failed', 'error');
+                showToast(_k('settings.agentjs.save_failed', 'Save failed: ') + e.message, 'error');
             }
             this.saving = false;
         },
@@ -484,7 +484,7 @@
                 });
                 showToast(_k('settings.agentjs.logging_settings_saved_restart_for', 'Logging settings saved (restart for rotation changes)'), 'success');
             } catch (e) {
-                showToast(_k('settings.agentjs.save_failed_2', 'Save failed'), 'error');
+                showToast(_k('settings.agentjs.save_failed', 'Save failed: ') + e.message, 'error');
             }
             this.saving = false;
         },

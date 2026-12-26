@@ -3495,6 +3495,10 @@ class ConfigStore(_ChangeNotices):
         self.scrub_nested_hitl_fossils()
         self.move_renamed_keys()
         self.fold_retired_model_prices()
+        from kazma_core.voice.stt_keys import OLD_KEY, note_old_key
+
+        if self._db_get_raw(OLD_KEY) not in (_MISSING, ""):
+            note_old_key(self)
         return seeded
 
     def move_renamed_keys(self) -> list[str]:
