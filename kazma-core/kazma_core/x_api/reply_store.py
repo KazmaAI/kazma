@@ -235,14 +235,25 @@ class ReplyRecord:
                 else self.parent_id).removeprefix("manual:")
 
     def danger_card(self) -> str:
+        """The alert that a person may be in danger. It must arrive: their words are cut as they are shown,
+        a hidden character being eight there, so every app takes the whole card (Discord: 2,000)."""
         from kazma_core.errors import redact_secrets
         from kazma_core.observability.alert_card import format_operator_card
+        from kazma_core.security.approval_args import as_written, visible_marks
         from kazma_core.x_api.governance import REASONS, REVIEW_ACTIONS
 
         words = self.summon_text if self.decision.get("danger_source") == "mention" else self.parent_text
-        return format_operator_card("X", "warning", REASONS["danger"],
-                                    f"{REVIEW_ACTIONS['open']} https://x.com/i/web/status/{self.danger_id}\n"
-                                    f"“{redact_secrets(words)[:900]}”")
+        card = format_operator_card("X", "warning", REASONS["danger"],
+                                    f"{REVIEW_ACTIONS['open']} https://x.com/i/web/status/{self.danger_id}")
+        quote, room = "", 1780 - len(card)
+        for char in redact_secrets(words):
+            shown = visible_marks(char)[0]
+            room -= len(shown.encode("utf-16-le")) // 2 + (char in "`<")  # fence_safe may add one to these
+            if room < 0:
+                quote += "…"
+                break
+            quote += shown
+        return f"{card}\n" + as_written(f"“{quote}”")
 
     @property
     def can_archive(self) -> bool:

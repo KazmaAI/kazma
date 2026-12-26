@@ -6,6 +6,7 @@ a ping, or hide what an approval is about. The real senders run; each platform i
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import random
@@ -83,7 +84,11 @@ class Apps:
     @staticmethod
     def _cannot_show(platform: str, body: dict) -> str:
         text = str(body.get("text") or body.get("content") or "")
-        if len(text.encode("utf-16-le")) // 2 > LONGEST[platform]:
+        if body.get("parse_mode") == "HTML":  # Telegram counts a text after it has read its marks
+            counted = html.unescape(re.sub(r"<[^>]+>", "", text))
+        else:
+            counted = text
+        if len(counted.encode("utf-16-le")) // 2 > LONGEST[platform]:
             return "Bad Request: message is too long"
         if body.get("parse_mode") == "MarkdownV2":  # outside code, links and marks in pairs, every mark is escaped
             bare = re.sub(r"```.*?```|`[^`]*`", "", re.sub(r"\\.", "", text, flags=re.S), flags=re.S)

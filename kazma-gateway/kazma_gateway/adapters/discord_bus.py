@@ -25,6 +25,7 @@ from kazma_gateway.adapters.whole_card import block_end, whole_card
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.security.approval_args import fence_safe
 from kazma_gateway.adapters.discord_send import escape_markup
+from kazma_gateway.adapters.markup import drawn
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +152,7 @@ class DiscordBusAdapter(BusAdapter):
 
         content = message.content or ""
         if is_operator_card(content):
-            text = content[:2000]
+            text = drawn("discord", content, links=True)
         else:
             icon = {"info": "ℹ️", "warning": "⚠️", "error": "🔴"}.get(message.level, "•")
             text = f"{icon} **{message.worker_name}**: {content[:1500]}"

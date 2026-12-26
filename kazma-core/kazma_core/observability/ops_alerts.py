@@ -534,13 +534,18 @@ def _send_telegram(token: str, chat: str, text: str) -> bool:
 
     import json
 
+    from kazma_core.security.approval_args import card_parts
     from kazma_core.x_api.review_card import notice_markup
 
-    buttons = notice_markup("telegram", text)
+    buttons, how = notice_markup("telegram", text), {"text": text[:4000]}
+    if len(card_parts(text)) > 1:  # it holds a draft, shown as it is
+        from kazma_gateway.adapters.markup import drawn
+
+        how = {"text": drawn("telegram", text, links=True), "parse_mode": "HTML"}
     body = urllib.parse.urlencode({
         **({"reply_markup": json.dumps(buttons, ensure_ascii=False)} if buttons else {}),
         "chat_id": chat,
-        "text": text[:4000],
+        **how,
         "disable_web_page_preview": "true",
     }).encode()
     req = urllib.request.Request(f"{TELEGRAM_API}/bot{token}/sendMessage", data=body, method="POST")

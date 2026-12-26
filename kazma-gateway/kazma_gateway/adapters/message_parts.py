@@ -20,21 +20,25 @@ def boundary(window: str) -> int:
 
 
 def markdown_parts(text: str, limit: int) -> list[str]:
-    """Keep Discord and Slack fences balanced, including the extra delimiters in the limit."""
-    if limit < 9:
-        raise ValueError("A message must have room for a fenced character")
+    """Keep Discord and Slack fences balanced, including the extra delimiters in the limit. A picture
+    character counts as two, the strictest count: a part past an app's limit is refused whole."""
+    from kazma_gateway.adapters.telegram_send import _telegram_units, telegram_cut
+
+    if limit < 10:
+        raise ValueError("A message must have room for a fenced picture character")
     chunks: list[str] = []
     start = 0
     prefix = ""
     while text and start < len(text):
         room = limit - len(prefix)
-        if len(text) - start <= room:
-            chunks.append(prefix + text[start:])
-            break
         window = text[start:start + room]
+        window = window[:telegram_cut(window, room)]
+        if start + len(window) == len(text):
+            chunks.append(prefix + window)
+            break
         cut = boundary(window)
-        if (prefix + window[:cut]).count("```") % 2 and cut + 4 > room:
-            cut = boundary(window[:room - 4])
+        if (prefix + window[:cut]).count("```") % 2 and _telegram_units(window[:cut]) + 4 > room:
+            cut = boundary(window[:telegram_cut(window, room - 4)])
         part = prefix + window[:cut]
         open_fence = part.count("```") % 2
         chunks.append(part + ("\n```" if open_fence else ""))
