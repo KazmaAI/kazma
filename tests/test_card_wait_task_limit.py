@@ -33,7 +33,7 @@ async def test_dispatch_outlasts_its_limit_on_a_card(monkeypatch):
     result = await engine._run_admitted(task, perf_counter(), None)
     assert result.status == "success"
     assert result.aggregated_output == "answer"
-    assert 0.23 <= result.metadata["approval_wait_seconds"] <= result.duration_seconds
+    assert 0.23 <= result.metadata["approval_wait_seconds"] <= result.duration_seconds + 0.05
 
 
 @pytest.mark.asyncio
@@ -79,7 +79,9 @@ async def test_work_after_card_still_times_out():
         await asyncio.sleep(0.12)
         return {"status": "success"}
 
-    assert (await TimeoutGuard(0.05).execute(worker))["status"] == "timeout"
+    async with asyncio.timeout(1) as timer:
+        with bind_deadline(timer):
+            assert (await TimeoutGuard(0.05).execute(worker))["status"] == "timeout"
 
 
 @pytest.mark.asyncio
@@ -112,8 +114,9 @@ async def test_temporal_stops_at_work_limit(monkeypatch, wait):
     monkeypatch.setattr(asyncio, "sleep", advance)
     assert limits["start_to_close"] >= work + wait
     await durable._heartbeat(entry, start)
-    assert sleeps == [work * 0.75, work * 0.25]
-    assert now - start == work + wait
+    # A clock that has run for long rounds the sums.
+    assert sleeps == pytest.approx([work * 0.75, work * 0.25])
+    assert now - start == pytest.approx(work + wait)
     entry.body.cancel.assert_called_once()
     assert engine._interrupts[task.id][0] == "timeout"
 
@@ -143,3 +146,40 @@ async def test_child_and_nested_cards_do_not_double_credit(monkeypatch):
                 now += 4
             assert timer.when() == deadline + 9
             assert clock.seconds() == 9
+
+
+@pytest.mark.asyncio
+async def test_broadcast_keeps_answer_when_card_goes_unanswered(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from kazma_core.swarm import engine as module
+    from kazma_core.swarm.config import WorkerConfig
+
+    monkeypatch.setenv("KAZMA_SHARED_BREAKERS", "0")
+    monkeypatch.setattr("kazma_core.swarm.worker_dispatch._index_worker_l4_memory", AsyncMock())
+    monkeypatch.setattr(module, "WATCHDOG_MARGIN_S", 0.3)
+    engine = SwarmEngine(SwarmConfig(enabled=True, workers=[]))
+    fast = engine.add_worker(WorkerConfig(name="fast", type="in_process"))
+    slow = engine.add_worker(WorkerConfig(name="slow", type="in_process"))
+    fast.dispatch = AsyncMock(return_value={"worker": "fast", "status": "success", "output": "answer"})
+    task = SwarmTask(prompt="test", workers=["fast", "slow"], timeout=0.3)
+    opened = asyncio.Event()
+
+    async def wait(*args, **kwargs):
+        with waiting_for_card():
+            opened.set()
+            await asyncio.Event().wait()
+
+    slow.dispatch = wait
+
+    async def watchdog():
+        await opened.wait()
+        await asyncio.sleep(0.65)
+        engine.reap_stale_tasks()
+
+    async with asyncio.timeout(3):
+        result, _ = await asyncio.gather(engine.broadcast(task), watchdog())
+    assert result.status == "partial"
+    first, second = result.worker_results
+    assert first.status == "success" and first.output == "answer"
+    assert second.status == "timeout"

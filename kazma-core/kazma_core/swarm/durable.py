@@ -19,8 +19,10 @@ Temporal's time-skipping test server 2026-10-15). The rules:
 * **One deadline owner: the engine.** The activity's body applies the
   engine's deadline (``_run_admitted``'s ``asyncio.timeout`` for a dispatch, the
   pattern's per-step timeouts) and the watchdog stops it at
-  ``task_budget`` + ``WATCHDOG_MARGIN_S``; Temporal's limits are taken from
-  that same budget and sit after the engine's own end of the run
+  ``task_budget`` + ``WATCHDOG_MARGIN_S``. For a single-worker dispatch the
+  heartbeat enforces the activity budget excluding approval waits. The server
+  allows 30 days for the activity, or longer if the budget exceeds that.
+  For other bounded tasks the server enforces the activity budget directly
   (``activity_timeouts``). A Temporal limit that does fire (the engine's
   machinery failed, or the heartbeat stopped) stops the work the same way a
   stop does and is recorded the same way: ``timeout`` / ``deadline`` for

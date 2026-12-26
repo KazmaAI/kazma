@@ -1,5 +1,5 @@
-## Approval waits pause a swarm task's clock (2026-12-26)
+## Approval waits pause the engine's dispatch timer (2026-12-26)
 
-**Swarm** · A single worker keeps its remaining time while you decide on a card.
+**Swarm** · The engine excludes approval waits from a single-worker dispatch's time budget.
 
-The task result reports the seconds spent waiting in `approval_wait_seconds`.
+The result reports `approval_wait_seconds`. The chat command `/swarm` has its own time limit.

@@ -31,13 +31,18 @@ class WaitClock:
 _active: ContextVar[WaitClock | None] = ContextVar("swarm_active_deadline", default=None)
 
 
+def current_clock() -> WaitClock | None:
+    """A child may inherit the context, but only the owner can pause deadlines."""
+    clock = _active.get()
+    return clock if clock is not None and clock.owner is asyncio.current_task() else None
+
+
 @contextmanager
 def bind_deadline(timer: asyncio.Timeout) -> Iterator[WaitClock]:
-    clock = _active.get()
-    # A child inherits context but must never move its parent's deadlines.
-    owner = asyncio.current_task()
-    assert owner is not None
-    if clock is None or clock.owner is not owner:
+    clock = current_clock()
+    if clock is None:
+        owner = asyncio.current_task()
+        assert owner is not None
         clock = WaitClock(owner)
     token = _active.set(clock)
     clock.timers.append(timer)
@@ -50,8 +55,8 @@ def bind_deadline(timer: asyncio.Timeout) -> Iterator[WaitClock]:
 
 @contextmanager
 def waiting_for_card() -> Iterator[None]:
-    clock = _active.get()
-    if clock is None or clock.owner is not asyncio.current_task() or clock.started is not None:
+    clock = current_clock()
+    if clock is None or clock.started is not None:
         yield
         return
     now = asyncio.get_running_loop().time

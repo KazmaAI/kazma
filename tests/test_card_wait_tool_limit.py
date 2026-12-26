@@ -41,7 +41,7 @@ async def test_worker_survives_a_long_card_once(monkeypatch, calls):
 
     async def answer(**kwargs):
         assert progress.count("worker_tool_call") == len(finished)
-        await asyncio.sleep(0.35)
+        await asyncio.sleep(1.6 if calls == 1 else 0.35)
         row.update(status="approved", tool="web_search", args_hash=shared_approvals.args_hash("web_search", "{}"))
 
     bus = MagicMock()
@@ -61,7 +61,19 @@ async def test_worker_survives_a_long_card_once(monkeypatch, calls):
     monkeypatch.setattr("kazma_core.agent.tool_registry.get_tool_registry", lambda: tools)
     instance = worker.InProcessWorker(name="test", role="tester",
                                       capabilities=WorkerCapabilities(role="tester", tools=["web_search"]))
-    await instance.dispatch("search")
+    if calls == 1:
+        from kazma_core.swarm import SwarmConfig, SwarmEngine, SwarmTask
+
+        monkeypatch.setenv("KAZMA_SHARED_BREAKERS", "0")
+        monkeypatch.setattr("kazma_core.swarm.worker_dispatch._index_worker_l4_memory", AsyncMock())
+        engine = SwarmEngine(SwarmConfig(enabled=True, workers=[]))
+        engine._workers[instance.name] = instance
+        async with asyncio.timeout(10):
+            result = await engine.dispatch(SwarmTask(prompt="search", workers=[instance.name], timeout=1.5))
+        assert result.status == "success" and result.aggregated_output == "done"
+        assert result.metadata["approval_wait_seconds"] > 1.5
+    else:
+        await instance.dispatch("search")
     assert tools.execute.await_count == calls
     assert bus.request_approval.await_count == calls
     assert finished == ["web_search"] * calls
