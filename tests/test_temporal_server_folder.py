@@ -17,18 +17,20 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _starts_without_folder(source: str) -> list[int]:
+    """The lines that name a start of the server without calling it with the folder."""
+    tree = ast.parse(source)
+    good = {
+        id(node.func)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        for word in node.keywords
+        if word.arg == "download_dest_dir"
+        and ast.unparse(word.value) in ("temporal_server_dir()", "wt_pytest.temporal_server_dir()")
+    }
     return [
         node.lineno
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr.startswith("start_time_skipping")
-        and not any(
-            word.arg == "download_dest_dir"
-            and isinstance(word.value, ast.Call)
-            and ast.unparse(word.value.func).endswith("temporal_server_dir")
-            for word in node.keywords
-        )
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and node.attr.startswith("start_time_skipping") and id(node) not in good
     ]
 
 
@@ -46,13 +48,19 @@ def test_every_start_names_the_folder() -> None:
 def test_a_start_without_the_folder_is_found() -> None:
     assert _starts_without_folder("E.start_time_skipping()") == [1]
     assert _starts_without_folder("E.start_time_skipping(download_dest_dir=tmp)") == [1]
+    assert _starts_without_folder("E.start_time_skipping(download_dest_dir=other_temporal_server_dir())") == [1]
+    assert _starts_without_folder("start = E.start_time_skipping\nstart()") == [1]
     assert _starts_without_folder("E.start_time_skipping(download_dest_dir=temporal_server_dir())") == []
 
 
 @pytest.mark.skipif(os.name != "nt", reason="only Windows Firewall remembers a program by its path")
-def test_two_runs_have_their_own_folders_and_one_server_folder() -> None:
-    with wt_pytest.isolated_env() as first, wt_pytest.isolated_env() as second:
-        assert first["TEMP"] != second["TEMP"]
-        folder = wt_pytest.temporal_server_dir()
-        assert folder and folder not in (first["TEMP"], second["TEMP"])
-        assert Path(first["TEMP"]).is_relative_to(folder) and Path(second["TEMP"]).is_relative_to(folder)
+def test_two_runs_have_their_own_folders_and_one_server_folder(monkeypatch) -> None:
+    servers, private = set(), set()
+    for _ in range(2):
+        with wt_pytest.isolated_env() as env, monkeypatch.context() as run:
+            for name in wt_pytest.temp_vars(ROOT):
+                run.setenv(name, env[name])
+            private.add(env["TEMP"])
+            servers.add(wt_pytest.temporal_server_dir())
+    assert len(private) == 2 and len(servers) == 1 and not servers & private
+    assert Path(servers.pop()).is_dir()
