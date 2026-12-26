@@ -163,6 +163,7 @@ OWNER_APP_FRESH = "owner-app-fresh-q7"
 def _a_refused_push(matrix: Matrix, monkeypatch, who: str) -> tuple[list[str], list[str], str, str]:
     """*who* pushes and GitHub refuses it: the token each push carried, the
     App tokens minted, what the tool answered, and A's own token."""
+    from tests._tool_answer import answer as tool_answer
     from tests._github_space_cases import _token_of
 
     import base64
@@ -195,7 +196,7 @@ def _a_refused_push(matrix: Matrix, monkeypatch, who: str) -> tuple[list[str], l
 
         async def push() -> str:
             with w.as_who(who):
-                return await tools.git_push(branch="main")
+                return await tool_answer(tools.git_push(branch="main"))
 
         answer = w.client.portal.call(push)
         a_token = _token_of(w.marks.a)
@@ -205,7 +206,7 @@ def _a_refused_push(matrix: Matrix, monkeypatch, who: str) -> tuple[list[str], l
 def test_a_refused_push_is_never_tried_again_as_the_owners_app(matrix, monkeypatch) -> None:
     pushes, minted, answer, a_token = _a_refused_push(matrix, monkeypatch, "a")
     assert pushes == [a_token] and minted == [], (pushes, minted)
-    assert "Auth failed" in answer
+    assert answer == "Error: remote: Permission denied (403)"
 
 
 def test_the_owners_refused_push_is_tried_again_with_a_fresh_app_token(matrix, monkeypatch) -> None:

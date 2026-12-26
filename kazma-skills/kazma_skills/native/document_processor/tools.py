@@ -212,7 +212,7 @@ async def pdf_merge(file_paths: list[str], output_name: str = "merged") -> str:
     for path in file_paths:
         source, error = await asyncio.to_thread(_resolve_input, path, "PDF merge reads")
         if error:
-            return error
+            raise RefusedBeforeEffect(error)
         assert source is not None
         sources.append(source)
     result = await DocumentService().pdf_merge(
@@ -254,7 +254,7 @@ async def pdf_split(
 
     source, error = await asyncio.to_thread(_resolve_input, file_path, "PDF split reads")
     if error:
-        return error
+        raise RefusedBeforeEffect(error)
     assert source is not None
     result = await DocumentService().pdf_split(
         source,
@@ -304,7 +304,7 @@ async def convert_document(
 
     source, error = await asyncio.to_thread(_resolve_input, file_path, "document conversion reads")
     if error:
-        return error
+        raise RefusedBeforeEffect(error)
     assert source is not None
     result = await DocumentService().convert(
         source,

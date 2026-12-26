@@ -5,6 +5,7 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from tests._tool_answer import answer as tool_answer
 from kazma_core.documents.models import DocumentResult
 from kazma_skills.native.document_processor import tools
 
@@ -50,7 +51,7 @@ async def test_convert_document_enforces_workspace_scope(tmp_path) -> None:
         "_workspace_scope_error",
         return_value="Safety: reads outside workspace are not allowed.",
     ):
-        result = await tools.convert_document(str(path), "html")
+        result = await tool_answer(tools.convert_document(str(path), "html"))
 
     assert result == "Error: Safety: reads outside workspace are not allowed."
 

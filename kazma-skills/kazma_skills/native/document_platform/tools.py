@@ -13,7 +13,7 @@ import asyncio
 import logging
 from pathlib import Path
 from typing import Any
-from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect
 from kazma_core.documents.knowledge import SEARCH_PARTIAL_NOTE
 
 logger = logging.getLogger(__name__)
@@ -103,13 +103,13 @@ async def document_import(path: str, title: str = "") -> str:
 
     resolved, error = await asyncio.to_thread(_resolve_workspace_file, path)
     if error:
-        return error if error.startswith("Error:") else "Error: " + error
+        raise RefusedBeforeEffect(error if error.startswith("Error:") else "Error: " + error)
     assert resolved is not None
     try:
         svc = await _ensure_service()
         scope = await _scope(svc)
         if isinstance(scope, str):
-            return scope
+            raise RefusedBeforeEffect(scope)
         tenant, workspace, actor = scope
 
         def _ingest() -> Any:
@@ -124,9 +124,8 @@ async def document_import(path: str, title: str = "") -> str:
                 )
 
         result = await asyncio.to_thread(_ingest)
-        state = await _wait_terminal(svc, tenant, str(result.job_id), actor)
+        state, reason = await _wait_terminal(svc, tenant, str(result.job_id), actor)
         reply = (
-            f"Document ingested.\n"
             f"  document_id: {result.document_id}\n"
             f"  job_id: {result.job_id}\n"
             f"  state: {state}"
@@ -142,8 +141,10 @@ async def document_import(path: str, title: str = "") -> str:
                 "document_status when they ask."
             )
         if state in _TERMINAL_STATES and state != "ready":
-            return "Error: " + reply
-        return reply
+            raise KnownEffectError("Error: Import did not finish.\n" + reply + reason)
+        return "Document ingested.\n" + reply
+    except RefusedBeforeEffect:
+        raise
     except Exception as exc:  # noqa: BLE001
         from kazma_core.documents.ingestion import DocumentIngestionError
 
@@ -233,12 +234,12 @@ async def document_index(document_id: str, library_id: str) -> str:
     """Publish a processed document's current version to a Knowledge library."""
 
     if not library_id.strip():
-        return "Error: library_id is required"
+        raise RefusedBeforeEffect("Error: library_id is required")
     try:
         svc = await _ensure_service()
         scope = await _scope(svc)
         if isinstance(scope, str):
-            return scope
+            raise RefusedBeforeEffect(scope)
         tenant, _ws, actor = scope
         result = await asyncio.to_thread(
             svc.index_document,
@@ -251,10 +252,14 @@ async def document_index(document_id: str, library_id: str) -> str:
             f"Indexed {result.get('chunk_count', 0)} chunk(s) into "
             f"'{result.get('library_id', library_id)}'."
         )
+    except RefusedBeforeEffect:
+        raise
     except Exception as exc:  # noqa: BLE001
         from kazma_core.documents.ingestion import DocumentIngestionError
 
         if isinstance(exc, DocumentIngestionError):
+            if exc.code in {"document_access_denied", "library_not_found", "not_ready"}:
+                raise RefusedBeforeEffect(exc.safe_message) from exc
             return f"Error: {exc.safe_message}"
         logger.warning("[document_platform] index failed: %s", type(exc).__name__)
         return f"Error: indexing document: {type(exc).__name__}"
@@ -292,16 +297,22 @@ async def document_cancel(job_id: str) -> str:
 
     if not job_id.strip():
         raise RefusedBeforeEffect("Error: job_id is required")
+    from kazma_core.documents.ingestion import JobNotFoundError
+
     try:
         svc = await _ensure_service()
         scope = await _scope(svc)
         if isinstance(scope, str):
-            return scope
+            raise RefusedBeforeEffect(scope)
         tenant, _ws, actor = scope
         status = await asyncio.to_thread(
             svc.cancel_job, tenant_id=tenant, job_id=job_id.strip(), actor_id=actor
         )
         return f"Cancellation requested. Current state: {status['state']}"
+    except JobNotFoundError as exc:
+        raise RefusedBeforeEffect("Error: job not found") from exc
+    except RefusedBeforeEffect:
+        raise
     except Exception as exc:  # noqa: BLE001
         logger.warning("[document_platform] cancel failed: %s", type(exc).__name__)
         return f"Error: cancelling job: {type(exc).__name__}"
@@ -320,12 +331,12 @@ async def document_convert(
 
 
     if not document_id.strip() or not target_format.strip():
-        return "Error: document_id and target_format are required"
+        raise RefusedBeforeEffect("Error: document_id and target_format are required")
     try:
         svc = await _ensure_service()
         scope = await _scope(svc)
         if isinstance(scope, str):
-            return scope
+            raise RefusedBeforeEffect(scope)
         tenant, workspace, actor = scope
         data = await svc.convert_document(
             tenant_id=tenant,
@@ -337,10 +348,14 @@ async def document_convert(
         )
         saved = await _saved_copy(svc, tenant, actor, data, output_name.strip())
         return _format_artifact("Converted", data, saved)
+    except RefusedBeforeEffect:
+        raise
     except Exception as exc:  # noqa: BLE001
         from kazma_core.documents.ingestion import DocumentIngestionError
 
         if isinstance(exc, DocumentIngestionError):
+            if exc.code in {"document_access_denied", "library_not_found", "not_ready"}:
+                raise RefusedBeforeEffect(exc.safe_message) from exc
             return f"Error: {exc.safe_message}"
         logger.warning("[document_platform] convert failed: %s", type(exc).__name__)
         return f"Error: converting document: {type(exc).__name__}"
@@ -363,7 +378,7 @@ async def document_redact(
         svc = await _ensure_service()
         scope = await _scope(svc)
         if isinstance(scope, str):
-            return scope
+            raise RefusedBeforeEffect(scope)
         tenant, workspace, actor = scope
         data = await svc.redact_document(
             tenant_id=tenant,
@@ -375,10 +390,14 @@ async def document_redact(
         )
         saved = await _saved_copy(svc, tenant, actor, data, output_name.strip())
         return _format_artifact("Redacted", data, saved)
+    except RefusedBeforeEffect:
+        raise
     except Exception as exc:  # noqa: BLE001
         from kazma_core.documents.ingestion import DocumentIngestionError
 
         if isinstance(exc, DocumentIngestionError):
+            if exc.code in {"document_access_denied", "library_not_found", "not_ready"}:
+                raise RefusedBeforeEffect(exc.safe_message) from exc
             return f"Error: {exc.safe_message}"
         logger.warning("[document_platform] redact failed: %s", type(exc).__name__)
         return f"Error: redacting document: {type(exc).__name__}"
@@ -454,7 +473,7 @@ def _format_artifact(
     return "\n".join(lines)
 
 
-async def _wait_terminal(svc, tenant: str, job_id: str, actor: str) -> str:
+async def _wait_terminal(svc, tenant: str, job_id: str, actor: str) -> tuple[str, str]:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _INGEST_WAIT_SECONDS
     state = "unknown"
@@ -466,9 +485,10 @@ async def _wait_terminal(svc, tenant: str, job_id: str, actor: str) -> str:
         if status is not None:
             state = status["state"]
             if state in terminal:
-                return state
+                reason = status.get("error_message") or status.get("error_code")
+                return state, f"\n  Reason: {reason}" if reason else ""
         await asyncio.sleep(0.2)
-    return state
+    return state, ""
 
 
 def _format_status(status: dict[str, Any]) -> str:
