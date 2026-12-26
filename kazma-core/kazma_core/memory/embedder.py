@@ -43,6 +43,10 @@ from array import array
 from collections import OrderedDict
 from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
+from urllib.parse import urlsplit
+
+from kazma_core.provider_endpoints import ENDPOINTS
+from kazma_core.providers import get_base_url
 
 __all__ = [
     "DEFAULT_DIM",
@@ -196,17 +200,57 @@ HOSTED_PRESETS: dict[str, dict[str, Any]] = {
         "provider": "openai-compatible",
         "model": "text-embedding-3-small",
         "dim": 1536,
-        "base_url": "https://api.openai.com/v1",
-        "key_envs": ("OPENAI_API_KEY", "KAZMA_EMBED_API_KEY"),
+        "base_url": ENDPOINTS["openai"][0][1],
+        "key_envs": ("OPENAI_API_KEY",),
     },
     "voyage": {
         "provider": "openai-compatible",
         "model": "voyage-3",
         "dim": 1024,
         "base_url": "https://api.voyageai.com/v1",
-        "key_envs": ("VOYAGE_API_KEY", "KAZMA_EMBED_API_KEY"),
+        "key_envs": ("VOYAGE_API_KEY",),
     },
 }
+
+_REMOTE_PROVIDERS = ("openai-compatible", "nim", "remote", *HOSTED_PRESETS)
+_NVIDIA_URL = get_base_url("nvidia")
+_NVIDIA_KEYS = ("NVIDIA_API_KEY", "NGC_API_KEY")
+#: How the models NVIDIA's embedding server hosts are named, as it writes them
+#: ("BAAI/bge-m3" is the local model, "baai/bge-m3" the hosted one).
+_NVIDIA_MODELS = ("nvidia/", "baai/", "snowflake/")
+_KEYS_BY_HOST = {
+    **{urlsplit(url).netloc: HOSTED_PRESETS["openai"]["key_envs"] for _, url in ENDPOINTS["openai"]},
+    urlsplit(HOSTED_PRESETS["voyage"]["base_url"]).netloc: HOSTED_PRESETS["voyage"]["key_envs"],
+    urlsplit(_NVIDIA_URL).netloc: _NVIDIA_KEYS,
+    "ai.api.nvidia.com": _NVIDIA_KEYS,
+}
+
+
+def _embedding_key_envs(base_url: str, configured: str) -> tuple[str, ...]:
+    """The owner's choice, the embedding key, then this HTTPS server's own variables."""
+    configured = configured.strip()
+    names = [configured] if embedding_key_env_allowed(configured) else []
+    names.append(_EMBED_KEY_ENV)
+    try:
+        url = urlsplit(base_url.strip())
+    except ValueError:
+        return ()
+    if url.scheme == "https":
+        names.extend(_KEYS_BY_HOST.get(url.netloc.lower().removesuffix(":443"), ()))
+    return tuple(dict.fromkeys(names))
+
+
+def _embedding_key(base_url: str, configured: str = "", *, environ: dict[str, str] | None = None) -> str:
+    for name in _embedding_key_envs(base_url, configured):
+        value = os.environ.get(name, "") if environ is None else environ.get(name, "")
+        if value.strip():
+            return value.strip()
+    return ""
+
+
+def _embedding_key_hint(base_url: str, configured: str) -> str:
+    names = _embedding_key_envs(base_url, configured)
+    return " or ".join(names) if names else "memory.embedding.base_url"
 
 
 def apply_hosted_fleet_defaults(
@@ -226,17 +270,20 @@ def apply_hosted_fleet_defaults(
     if provider in HOSTED_PRESETS:
         preset = HOSTED_PRESETS[provider]
         out["provider"] = "openai-compatible"
-        if not str(out.get("base_url") or "").strip():
+        own_address = not str(out.get("base_url") or "").strip()
+        if own_address:
             out["base_url"] = str(preset["base_url"])
-        if not str(out.get("model") or "").strip() or out.get("model") == DEFAULT_MODEL:
+        model = str(out.get("model") or "").strip()
+        # Neither provider names a model with a slash: that one is a local model.
+        if not model or model == DEFAULT_MODEL or (own_address and "/" in model):
             out["model"] = str(preset["model"])
             out["dim"] = int(preset["dim"])
+
+    if provider in _REMOTE_PROVIDERS:
         if not str(out.get("api_key") or "").strip():
-            for key_env in preset["key_envs"]:
-                val = str(env.get(key_env, "") or "").strip()
-                if val:
-                    out["api_key"] = val
-                    break
+            out["api_key"] = _embedding_key(
+                str(out.get("base_url") or ""), str(out.get("api_key_env") or ""), environ=environ,
+            )
         return out
 
     fleet = str(env.get("KAZMA_EMBED_FLEET", "")).strip().lower() in (
@@ -250,13 +297,8 @@ def apply_hosted_fleet_defaults(
             out["provider"] = DEFAULT_PROVIDER
         return out
 
-    for name in ("openai", "voyage"):
-        preset = HOSTED_PRESETS[name]
-        key = ""
-        for key_env in preset["key_envs"]:
-            key = str(env.get(key_env, "") or "").strip()
-            if key:
-                break
+    for name, preset in HOSTED_PRESETS.items():
+        key = _embedding_key(preset["base_url"], preset["key_envs"][0], environ=environ)
         if not key:
             continue
         out["provider"] = "openai-compatible"
@@ -734,10 +776,17 @@ def _read_embedding_config() -> dict[str, Any]:
         dim = int(os.environ.get("KAZMA_EMBED_DIM", "") or dim)
     except (ValueError, TypeError):
         dim = DEFAULT_DIM
-    base_url = os.environ.get("KAZMA_EMBED_BASE_URL", "") or cfg.get("base_url", "")
-    # api_key: read from the env var named in config (api_key_env), then
-    # common aliases (NVIDIA NIM / OpenAI). Never inline the key in yaml.
-    api_key_env = cfg.get("api_key_env", "KAZMA_EMBED_API_KEY")
+    base_url = os.environ.get("KAZMA_EMBED_BASE_URL", "")
+    api_key_env = cfg.get("api_key_env", _EMBED_KEY_ENV)
+    if not base_url:
+        base_url = cfg.get("base_url", "")
+        # A named preset has its own address: the shipped example gives way,
+        # and NVIDIA's key with it, unless the model is one NVIDIA hosts.
+        if (provider in HOSTED_PRESETS and str(base_url).strip().rstrip("/").lower() == _NVIDIA_URL
+                and not str(model).startswith(_NVIDIA_MODELS)):
+            base_url = ""
+            if str(api_key_env).strip() in _NVIDIA_KEYS:
+                api_key_env = ""
     if api_key_env and not embedding_key_env_allowed(str(api_key_env)):
         # Kazma's own variables (the vault key, the database URL...) are
         # never sent to an embedding endpoint (FA-126).
@@ -745,13 +794,6 @@ def _read_embedding_config() -> dict[str, Any]:
                        "it is not sent. Name the variable that holds the embedding key.",
                        api_key_env)
         api_key_env = ""
-    api_key = os.environ.get(str(api_key_env), "") if api_key_env else ""
-    if not api_key:
-        for _alias in ("KAZMA_EMBED_API_KEY", "NVIDIA_API_KEY", "NGC_API_KEY", "OPENAI_API_KEY"):
-            api_key = os.environ.get(_alias, "")
-            if api_key:
-                break
-
     return apply_hosted_fleet_defaults(
         {
             "provider": provider,
@@ -759,7 +801,7 @@ def _read_embedding_config() -> dict[str, Any]:
             "revision": revision,
             "dim": dim,
             "base_url": base_url,
-            "api_key": api_key,
+            "api_key": "",
             "api_key_env": api_key_env,
         }
     )
@@ -920,9 +962,6 @@ def get_embedder() -> Embedder | None:
         return _create_embedder()
 
 
-_REMOTE_PROVIDERS = ("openai-compatible", "openai", "nim", "remote", "voyage")
-
-
 def _plan_embedder(cfg: dict[str, Any]) -> dict[str, Any]:
     """What :func:`_create_embedder` builds for *cfg*, decided once: the kind
     (``remote`` / ``local``), the model and its size, the revision, and why a
@@ -942,13 +981,7 @@ def _plan_embedder(cfg: dict[str, Any]) -> dict[str, Any]:
     provider = cfg["provider"]
     why = ""
     if provider in _REMOTE_PROVIDERS:
-        # Allow common NVIDIA/OpenAI env aliases when api_key_env is unset.
         api_key = (cfg.get("api_key") or "").strip()
-        if not api_key:
-            for env_name in ("KAZMA_EMBED_API_KEY", "NVIDIA_API_KEY", "NGC_API_KEY", "OPENAI_API_KEY"):
-                api_key = os.environ.get(env_name, "").strip()
-                if api_key:
-                    break
         base_url = (cfg.get("base_url") or "").strip()
         if not base_url:
             why = "no_base_url"
@@ -996,9 +1029,9 @@ def _create_embedder() -> Embedder | None:
         logger.warning("[Embedder] provider=%s but base_url is empty — falling back to local %s",
                        plan["provider"], DEFAULT_MODEL)
     elif plan["why"] == "no_api_key":
-        logger.warning("[Embedder] provider=%s but api_key is empty (set %s or NVIDIA_API_KEY) — "
-                       "falling back to local %s", plan["provider"],
-                       cfg.get("api_key_env") or "KAZMA_EMBED_API_KEY", DEFAULT_MODEL)
+        hint = _embedding_key_hint(str(cfg["base_url"]), str(cfg.get("api_key_env") or ""))
+        logger.warning("[Embedder] provider=%s but api_key is empty (set %s) — "
+                       "falling back to local %s", plan["provider"], hint, DEFAULT_MODEL)
     elif plan["why"] == "unknown_provider":
         logger.warning("[Embedder] Unknown provider '%s' — falling back to local. "
                        "Valid: local, openai-compatible", plan["provider"])
