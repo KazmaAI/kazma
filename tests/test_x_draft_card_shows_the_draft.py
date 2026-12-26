@@ -20,6 +20,7 @@ import pytest
 
 from kazma_core.config_store import get_config_store
 from kazma_core.x_api.notifications import _drain_store
+from kazma_gateway.adapters.discord_send import chunk_message as discord_chunks
 from tests import test_chat_app_cards_arrive as arrive
 from tests._x_world import at, poll
 from tests.test_chat_approval_card_shows_the_call import APPS, apps, chat, read  # noqa: F401 -- the fixtures
@@ -136,3 +137,11 @@ def test_a_draft_sent_straight_to_telegram_is_read_as_it_would_be_posted(held, a
     assert asyncio.run(_drain_store(auto.store)) == 1
     assert len(sent) == 1 and json.loads(sent[0]["reply_markup"])["inline_keyboard"]
     _reads_the_draft("telegram", sent, rec, buttons=True)
+
+
+@pytest.mark.parametrize("text", ["```\n" + "🌊 موج " * 900 + "\n```\n" + "🌊" * 1500, "🌊" * 1001, "🌊" * 1000], ids=["both", "one over", "fits"])
+def test_a_text_full_of_pictures_is_split_as_the_strictest_count_asks(text):
+    parts = discord_chunks(text)
+    assert max(len(part.encode("utf-16-le")) // 2 for part in parts) <= 2000, "a part is refused whole"
+    assert "".join("".join(parts).replace("```", "").split()) == "".join(text.replace("```", "").split()), "words are lost"
+    assert all(part.count("```") % 2 == 0 for part in parts) and (len(parts) == 1) is (text == "🌊" * 1000)
