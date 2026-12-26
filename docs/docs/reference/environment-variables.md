@@ -559,7 +559,7 @@ whole.
 | `KAZMA_USER_HOME` | `<install>/.kazma` | Logs, guard state, the hub registry, the restic passphrase. A legacy `~/.kazma` is moved here once at startup. |
 | `KAZMA_SKILLS_HOME` | the user's home folder | The folder whose skill folders Kazma reads and installs Agent Skills to: `.agents/skills` (shared with other agentskills.io clients), `.claude/skills`, `.cursor/skills` and the legacy `.kazma/agent-skills`. Set it when Kazma runs as a service account that should read another user's skills; the test suite sets it so a test run never reads or changes the real ones. |
 | `KAZMA_PROJECT_ROOT` | found by walking up to `pyproject.toml` | Install root, used only when that walk finds nothing (the working directory is the last resort). `kazma mcp` pins it when set. |
-| `KAZMA_LOG_FILE` | `<.kazma>/kazma.log` | Application log file. The agent's `read_system_logs`, Settings → System → Logs and the weekly resilience report all read this file. |
+| `KAZMA_LOG_FILE` | `<.kazma>/kazma.log` | Application log file. The agent's `read_system_logs`, Settings → System → System Logs and the weekly resilience report all read this file. |
 | `KAZMA_BACKUPS_DIR` | `<data>/backups` | Postgres dumps (`pg/`), memory backups and document backups. It does not move the universal backups, the local restic repository or the Postgres WAL archive and its base copies: they stay under `<data>/backups`. |
 | `KAZMA_EXPORTS_DIR` | `<data>/exports` | JSONL / GraphML memory exports. |
 | `KAZMA_FTS5_PATH` | `<data>/memory.db` | Full-text memory store. |

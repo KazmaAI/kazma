@@ -263,7 +263,7 @@ that asks nothing keeps Standard).
 | `gateway.rate_limits.slack` | int | `30` | The same for Slack. Shipped as `1` until 2026-10-01, which allowed one Slack message a minute; an install still holding `1` moves to `30` at its next start. |
 | `gateway.suggestions.enabled` | bool | `true` | Telegram, Discord and Slack: after a turn in which the agent used no tool, up to two "💡" hints when your message looks like a job for a tool (a link to read, something to search). `false` sends none. Read at startup. |
 | `voice.enabled` | bool | `false` | Voice (STT inbound + TTS outbound) across **all platforms** (Telegram, Discord, Slack) + Web. Also settable at runtime via Settings → Voice. |
-| `voice.stt_provider` | string | `openai` | Speech-to-text **name**: `openai`, `groq`, `cohere`, `nvidia`, or `faster-whisper`. API keys come from Settings → Providers, not this block. Whisper is not a chat model. |
+| `voice.stt_provider` | string | `openai` | Speech-to-text **name**: `openai`, `groq`, `cohere`, `nvidia`, or `faster-whisper`. API keys come from Settings → Providers & Connectors, not this block. Whisper is not a chat model. |
 | `voice.stt_language` | string | `auto` | STT language (`auto`, `ar`, `en`, …). Settings uses the same `form-select` as the other Voice fields. |
 | `voice.stt_model` | string | `default` | Transcription model id for the chosen STT provider (`default`: OpenAI's `gpt-transcribe`). |
 | `voice.tts_provider` | string | `edgetts` | Text-to-speech provider: `edgetts` (free, default), `openai`, `nvidia`, `kokoro` (local), `coqui` (local). |
@@ -333,7 +333,7 @@ Problems and recoveries, the daily digest, the weekly report and the server stat
 | `notifications.ops.notices_to_chats` | bool | `true` | `false` keeps information and success notices off the chat apps: they reach the bell and the daily digest only. |
 | `guard.telegram.chat_id` | string | — | The chat the guard pages when Kazma itself is down, when Kazma's chat bot sends the alerts. |
 
-With a separate alerts bot, the Telegram route goes to its chat and Kazma's chat bot no longer sends it; the group route sends to the alerts group with it; and the guard pages with it, to its chat. It can be Kazma Watch's bot, so every alert arrives in one chat. Send the bot `/start` from your own account first, or add it to the group. Saving asks Telegram whether the token is a bot and whether it can see the chat: a token Telegram does not know is refused and nothing is saved; a chat the bot cannot see yet is saved, and the page says what to do. If the alerts bot refuses a message (a revoked token, say), Kazma's chat bot sends it instead, and **Send a test alert** says so. The guard reads its settings again at a page ten minutes later, so a change of bot reaches it without a restart.
+With a separate alerts bot, the Telegram route goes to its chat and Kazma's chat bot no longer sends it; the group route sends to the alerts group with it; and the guard pages with it, to its chat. It can be Kazma Watch's bot, so every alert arrives in one chat. Send the bot `/start` from your own account first, or add it to the group. Saving asks Telegram whether the token is a bot and whether it can see the chat: a token Telegram does not know is refused and nothing is saved; a chat the bot cannot see yet is saved, and the page says what to do. If the alerts bot refuses a message (a revoked token, say), Kazma's chat bot sends it instead, and **Send a test alert** says so. The guard reads its settings again at a page when ten minutes have passed since the last time, so a change of bot reaches it without a restart.
 
 ### `ui`
 
@@ -529,7 +529,7 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 | `KAZMA_PORT` | The server's port (default `9090`): `serve.py` (what the guard runs), `kazma serve` and `kazma gateway`. | `serve.py`, `kazma_cli/gateway.py` |
 | `HF_HUB_DISABLE_SYMLINKS_WARNING` / `HF_HUB_DISABLE_TELEMETRY` | Silence HuggingFace telemetry (set by CLI). | `main.py` |
 
-> A key saved in Settings wins over the provider's environment variable. The variable's name is the provider's name in capitals, with `_` for every other character, then `_API_KEY`. Google also reads `GEMINI_API_KEY`.
+> A key saved in Settings wins over the provider's environment variable. The variable's name is the provider's name in capitals, with `_` for everything that is not a letter or a digit, then `_API_KEY`. Google also reads `GEMINI_API_KEY`.
 
 ---
 

@@ -378,8 +378,8 @@ the code.
 
 | Component | Fail-closed behavior |
 |---|---|
-| `SafetyMiddleware.check_sync` | Blocks danger tools when no real bus + `allow_headless_danger=False`. |
-| `ToolRegistry.execute` | Any safety-check exception → "blocked — SafetyMiddleware unavailable". |
+| `SafetyMiddleware.check_sync` | Blocks danger tools: the sync path cannot wait for an answer (3.2). |
+| `LocalToolRegistry.execute` | Any safety-check exception → "blocked — SafetyMiddleware unavailable". |
 | `classify_mcp_tool` | `unknown` → requires approval. |
 | Agent Skills loader | A `SKILL.md` that does not match its checksum or signature → no load. One with no checksum loads with a warning (6.1). |
 | HITL approval endpoint | Another person's approval → 403; a thread that is not yours → 404; no `KAZMA_SECRET` → see warning below. |
