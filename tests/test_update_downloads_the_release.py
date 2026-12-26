@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from kazma_cli import release_signature, release_tree, update
 
@@ -31,19 +32,26 @@ class _GitHub(ThreadingHTTPServer):  # the newest release and its files, with wh
     def __init__(self, folder: Path) -> None:
         super().__init__(("127.0.0.1", 0), _Answer)
         self.folder, self.base = folder, f"http://127.0.0.1:{self.server_port}"
-        self.answer, self.files, self.cut, self.asked = (404, b""), {}, set(), []
+        self.answer, self.cut, self.asked = (404, b""), set(), []
+        self.routes: dict[str, tuple[int, bytes, str | None]] = {}
 
     def release(self, version: str = "0.21.1", *, files: dict[str, str] | None = None, archive: bytes = b"",
                 listed: str = "", bundle: bytes = b"", missing: str = "", cut: str = "") -> None:
         source, wheel = f"kazma-{version}.tar.gz", f"kazma-{version}-py3-none-any.whl"
         archive = archive or _archive(self.folder, version, files or NEW).read_bytes()
         sums = f"{listed or hashlib.sha256(archive).hexdigest()}  {source}\n"
-        self.files = {source: archive, wheel: b"", "SHA256SUMS": sums.encode()}
+        contents = {source: archive, wheel: b"", "SHA256SUMS": sums.encode()}
         if bundle:
-            self.files[f"{source}.sigstore.json"] = bundle
-        assets = [{"name": name, "browser_download_url": f"{self.base}/download/{name}"} for name in self.files]
+            contents[f"{source}.sigstore.json"] = bundle
+        assets = [{"name": name, "browser_download_url": f"{self.base}/download/{name}"} for name in contents]
         self.answer = (200, json.dumps({"tag_name": f"v{version}", "assets": assets}).encode())
-        self.files.pop(missing, None)
+        contents.pop(missing, None)
+        # Build both ends of each redirect here. No request text goes into a header.
+        self.routes.clear()
+        for name, body in contents.items():
+            stored = f"/stored/{name}"
+            self.routes[f"/download/{name}"] = (302, b"", stored)
+            self.routes[stored] = (200, body, None)
         self.cut = {cut}
 
 
@@ -53,12 +61,14 @@ class _Answer(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         name = self.path.rsplit("/", 1)[-1]
         self.server.asked.append(name)
-        stored = (200, self.server.files[name]) if name in self.server.files else (404, b"")
-        status, body = self.server.answer if name == "latest" else stored
-        if status == 200 and self.path.startswith("/download/"):
-            status, body = 302, b""  # GitHub sends every download on to another address
+        if self.path == "/latest":
+            status, body = self.server.answer
+            location = None
+        else:
+            status, body, location = self.server.routes.get(self.path, (404, b"", None))
         self.send_response(status)
-        self.send_header("Location", f"/stored/{name}")
+        if location:
+            self.send_header("Location", location)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if name in self.server.cut:
@@ -74,6 +84,19 @@ def github(tmp_path, monkeypatch):
         monkeypatch.setattr(update, "_RELEASE_DOWNLOAD_PREFIXES", (f"{server.base}/download/",))
         yield server
         server.shutdown()
+
+
+def test_only_a_listed_download_redirects_to_its_stored_asset(github):
+    github.release()
+    with httpx.Client(base_url=github.base, trust_env=False) as client:
+        download = client.get(f"/download/{ARCHIVE}")
+        assert download.status_code == 302 and download.headers["location"] == f"/stored/{ARCHIVE}"
+        for path in ("/latest", f"/stored/{ARCHIVE}"):
+            response = client.get(path)
+            assert response.status_code == 200 and "location" not in response.headers
+        for path in ("/download/unknown", f"/download/extra/{ARCHIVE}", "/download/latest", f"/other/{ARCHIVE}"):
+            response = client.get(path)
+            assert response.status_code == 404 and "location" not in response.headers
 
 
 def _files(folder: Path) -> dict[str, bytes]:
