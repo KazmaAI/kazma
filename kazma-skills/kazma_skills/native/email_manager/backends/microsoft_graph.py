@@ -259,13 +259,14 @@ class MicrosoftGraphBackend:
         }
         folder = (query.folder or "INBOX").strip()
         path = self._folder_path(folder)
-        if query.unread_only:
-            params["$filter"] = "isRead eq false"
+        wanted = ["isRead eq false"] if query.unread_only else []
         if query.query:
-            q = query.query.replace("'", "''")
-            filt = params.get("$filter", "")
-            search_f = f"contains(subject,'{q}')"
-            params["$filter"] = f"{filt} and {search_f}" if filt else search_f
+            said = query.query.replace("'", "''")
+            wanted.append(f"contains(subject,'{said}')")
+        if wanted:
+            # Graph refuses a filter that does not begin with what the listing
+            # is sorted by (InefficientFilter).
+            params["$filter"] = " and ".join(["receivedDateTime ge 1900-01-01T00:00:00Z", *wanted])
         data = await self._request("GET", path, params=params)
         items = data.get("value") or []
         out = []

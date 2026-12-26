@@ -12,7 +12,9 @@ import asyncio
 import io
 import json
 import os
+import shutil
 import tempfile
+import threading
 import zipfile
 from functools import partial
 from pathlib import Path
@@ -22,10 +24,14 @@ import pytest
 import yaml
 from click.testing import CliRunner
 
+from kazma_core.agent_skills import installer
+from kazma_core.agent_skills.checkup import check_skill
 from kazma_core.agent_skills.discovery import discover_skills
 from kazma_core.agent_skills.installer import install_from_any
 from kazma_core.agent_skills.tools import install_agent_skill, uninstall_agent_skill
+from kazma_core.hub import SkillLoader, SkillValidator
 from kazma_core.hub.cli import hub
+from kazma_core.security.hardening import SecurityHardeningRunner
 
 ROOT = "team-skills-abc123/"
 GOOD = "---\nname: coffee\ndescription: يحضّر القهوة\n---\nقهوة بالهيل\n"
@@ -50,6 +56,7 @@ def github(tmp_path, monkeypatch):
     temp.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(temp))
     monkeypatch.setenv("KAZMA_SKILLS_HOME", str(home))
+    monkeypatch.setattr("kazma_core.agent_skills.installer._MAX_ZIP_BYTES", 1 << 20)
 
     class GitHub:
         answer: object = 404
@@ -106,6 +113,7 @@ async def test_a_good_skill_is_installed_whole_and_a_bad_neighbour_is_said(githu
     (_zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/a.txt", "whole")).replace(b"PK\x03\x04", b"PK\x03\x05"),
      "Bad"),
     (b"<html>Sign in to GitHub</html>", "zip"),
+    (b"x" * ((1 << 20) + 1), "download cap"),
     (404, "Could not download"),
     (503, "503"),
     (httpx.ReadError("connection reset"), "connection reset"),
@@ -119,6 +127,11 @@ async def test_an_archive_kazma_refuses_changes_nothing(github, answer, why):
     assert "failed" in said and why in said, "the owner is not told why"
     assert github.installed() == before == {".agents/skills/coffee/SKILL.md": OLD}
     assert list(github.outside.iterdir()) == [], "the refused download was left behind"
+
+
+def test_a_download_is_stopped_at_100_mb():
+    """The other tests lower the cap, so that none of them sends 100 MB."""
+    assert installer._MAX_ZIP_BYTES == 100 << 20
 
 
 async def test_a_file_that_leaves_its_folder_lands_nowhere_else(github, tmp_path):
@@ -179,6 +192,8 @@ async def test_a_skill_another_program_holds_is_updated_or_kept(github, monkeypa
     assert found.parent == place or str(found.parent) in said, "the owner is not told where the skill is"
     assert [p.name for p in github.home.iterdir()] == ([found.parent.parent.name] if "back" in stuck else [name])
     assert (name in discover_skills()) == ("back" not in stuck)
+    if "back" in stuck:
+        assert (await install_from_any(str(github.home))).message == "No SKILL.md found", "the kept copy is a source"
 
 
 async def test_only_the_asked_branch_and_skill_come_in(github):
@@ -200,6 +215,36 @@ async def test_a_stopped_download_is_not_left_behind(github):
     assert list(github.outside.iterdir()) == [] and github.installed() == {}
 
 
+@pytest.mark.parametrize("where, step", [(zipfile.ZipFile, "extractall"), (shutil, "copytree")])
+async def test_a_stop_waits_for_the_thread_that_reads_the_download(github, monkeypatch, where, step):
+    """A thread goes on after a stop. The download was removed under it, so half a
+    skill could be signed as a whole one, and what it still wrote was left behind."""
+    working, go, ended, real, there = threading.Event(), threading.Event(), threading.Event(), getattr(where, step), []
+
+    def slowly(*args, **kw):
+        working.set()
+        go.wait(20)
+        there.append(any(github.outside.iterdir()))
+        try:
+            return real(*args, **kw)
+        finally:
+            ended.set()
+
+    monkeypatch.setattr(where, step, slowly)
+    github.answer = _zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/brew.py", "x"))
+    task = asyncio.ensure_future(install_agent_skill("team/skills"))
+    assert await asyncio.to_thread(working.wait, 20)
+    task.cancel()
+    await asyncio.wait({task}, timeout=0.5)
+    go.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await asyncio.to_thread(ended.wait, 20)
+    assert there and all(there), "the download was removed while it was read"
+    assert list(github.outside.iterdir()) == [], "the download was left behind"
+    assert {Path(name).name for name in github.installed()} in (set(), {"SKILL.md", "brew.py"}), "half a skill"
+
+
 async def test_a_skill_installed_from_its_own_folder_is_not_lost(github, tmp_path):
     """The folder was deleted before it was copied: the skill was gone."""
     await github.install(("skills/coffee/SKILL.md", GOOD))
@@ -210,6 +255,16 @@ async def test_a_skill_installed_from_its_own_folder_is_not_lost(github, tmp_pat
         (tmp_path / "local" / name / "SKILL.md").write_text(text, encoding="utf-8")
     said = (await install_from_any(str(tmp_path / "local"))).message
     assert "Installed 1" in said and "broken" in said, "the skill that was not installed is not named"
+
+
+async def test_a_folder_that_holds_the_skills_folder_is_not_a_skill(github):
+    """It was copied into itself until Python gave up: "maximum recursion depth exceeded"."""
+    around = github.home.parents[1]
+    github.home.mkdir(parents=True)
+    (around / "SKILL.md").write_text(GOOD, encoding="utf-8")
+    said = (await install_from_any(str(around))).to_user_message()
+    assert "failed" in said and "holds the skills folder" in said
+    assert list(github.home.iterdir()) == []
 
 
 async def test_what_an_install_left_behind_is_never_a_source(github):
@@ -229,6 +284,58 @@ async def test_an_uninstalled_skill_is_not_called_installed(github):
     said = await uninstall_agent_skill("coffee")
     assert github.installed() == {} and "Uninstalled coffee" in said and "Installed 1" not in said
     assert "No installed skill" in await uninstall_agent_skill("coffee")
+
+
+async def test_a_skill_that_can_not_be_removed_stays_whole(github, monkeypatch):
+    """A file open in another program stopped the delete half way: half a skill stayed."""
+    github.answer = _zip(("skills/coffee/SKILL.md", GOOD), ("skills/coffee/brew.py", "x"))
+    await install_agent_skill("team/skills")
+    before, deleted = github.installed(), []
+
+    def held(path, *args, real, **kw):
+        deleted.append(path)
+        if real.__name__ == "replace" or len(deleted) > 2:  # of three files, whatever their order
+            raise PermissionError(13, "open in another program", str(path))
+        return real(path, *args, **kw)
+
+    for name in ("unlink", "replace"):
+        monkeypatch.setattr(os, name, partial(held, real=getattr(os, name)))
+    monkeypatch.setattr("kazma_core.atomic_files._SHARED_READ_WAIT_S", 0)
+    with pytest.raises(PermissionError, match="open in another program"):
+        await uninstall_agent_skill("coffee")
+    assert github.installed() == before
+
+
+async def test_what_an_uninstall_left_behind_is_no_skill(github, monkeypatch, caplog):
+    """A virus scanner may still hold a file of the folder that was moved out."""
+    await github.install(("skills/coffee/SKILL.md", GOOD))
+    monkeypatch.setattr(shutil, "rmtree", lambda *_args, **_kw: None)
+    assert "Uninstalled coffee" in await uninstall_agent_skill("coffee")
+    (left,) = github.home.rglob("SKILL.md")
+    assert "coffee" not in discover_skills(), "the removed skill is still listed"
+    assert (await install_from_any(str(github.home))).message == "No SKILL.md found", "the removed skill is a source"
+    assert str(left.parent) in caplog.text, "nothing says what was left behind"
+
+
+async def test_a_skill_that_can_not_be_read_costs_only_itself(github, monkeypatch, caplog):
+    """One SKILL.md saved as Windows-1256 emptied the list of all skills, for the chat too."""
+    for name, encoding in {"coffee": "utf-8", "old": "cp1256", "locked": "utf-8"}.items():
+        (github.home / name).mkdir(parents=True)
+        (github.home / name / "SKILL.md").write_text(GOOD.replace("coffee", name), encoding=encoding)
+    real = Path.read_text
+
+    def read_text(path, *args, **kw):
+        if path.parent.name == "locked":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *args, **kw)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    found, report = discover_skills(), await SecurityHardeningRunner(github.outside).check_skill_manifest_validity()
+    assert "coffee" in found
+    for name in ("old", "locked"):
+        assert name not in found and str(github.home / name) in caplog.text, "nothing says which skill was left out"
+        assert str(github.home / name) in report.recommendation
+    assert "utf-8" in str(check_skill("old")["errors"])
 
 
 # the hub commands
@@ -261,6 +368,20 @@ def hub_says(tmp_path, monkeypatch):
         command = [str(folder) if part == "FOLDER" else part for part in command]
         return CliRunner().invoke(hub, ["--hub-url", "https://hub.example", *command]), asked
     return run
+
+
+async def test_a_manifest_in_an_old_windows_encoding_costs_only_its_own_skill(tmp_path, caplog):
+    for name, encoding in {"coffee": "utf-8", "old": "cp1256"}.items():
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "main.py").write_text("class Coffee: ...\n", encoding="utf-8")
+        text = yaml.dump({**MANIFEST, "name": name}, allow_unicode=True)
+        (tmp_path / name / "skill_manifest.yaml").write_text(text, encoding=encoding)
+    loader = SkillLoader(str(tmp_path))
+    for found in (loader.list_available, loader.load_all):
+        caplog.clear()
+        assert list(await found()) == ["coffee"]
+        assert str(tmp_path / "old") in caplog.text, "nothing says which skill was left out"
+    assert "Invalid YAML" in str((await SkillValidator().validate(tmp_path / "old")).errors)
 
 
 def test_a_skill_is_submitted_once_with_its_own_words(hub_says):

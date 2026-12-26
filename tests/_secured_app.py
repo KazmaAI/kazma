@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -27,6 +28,20 @@ def secured_app(monkeypatch: Any) -> Any:
     from kazma_ui.app import create_app
 
     return create_app()
+
+
+@asynccontextmanager
+async def two_people(app: Any) -> Any:
+    """``(owner, member)``: clients sending what a page sends, as the admin and as somebody who is not."""
+    import httpx
+    from kazma_core.security.web_sessions import SESSION_COOKIE, create_session
+
+    member = {SESSION_COOKIE: create_session(role="operator", actor="login", username="layla@example.com")}
+    sent = {"transport": httpx.ASGITransport(app=app, raise_app_exceptions=False), "base_url": "http://127.0.0.1"}
+    mark = {"x-requested-with": "XMLHttpRequest"}
+    async with (httpx.AsyncClient(**sent, headers={**mark, "x-kazma-secret": SECRET}) as owner,
+                httpx.AsyncClient(**sent, headers=mark, cookies=member) as other):
+        yield owner, other
 
 
 @dataclass

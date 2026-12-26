@@ -22,7 +22,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 
-__all__ = ["SWARM_ROUTE_ROLES", "RoleCheckedRoute"]
+__all__ = ["SWARM_ROUTE_ROLES", "RoleCheckedRoute", "swarm_route_refusal"]
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +93,31 @@ def role_for(method: str, path: str) -> str:
     return role
 
 
+async def swarm_route_refusal(request: Request, method: str, path: str) -> tuple[int, str, str] | None:
+    """Why the swarm route *path* does not serve this request: its status,
+    code and message; None when it does. Another page's door to the swarm (the
+    editor's, ``ide_effects``) asks it for the route it stands in for."""
+    # A single-operator surface (SW-S16, decision D1): tasks are not
+    # separated per user, so an install with platform users refuses.
+    from kazma_core.swarm.single_operator import swarm_refusal
+
+    refusal = await asyncio.to_thread(swarm_refusal)
+    if refusal:
+        if path != "/swarm":
+            return 409, "swarm_single_operator", refusal
+        request.state.swarm_refusal = refusal  # the page says it in the page's language
+    if role_for(method, path) == ADMIN:
+        from kazma_ui.auth import admin_decision
+
+        # The session and user stores: off the event loop.
+        decision = await asyncio.to_thread(admin_decision, request)
+        if decision == "unauthorized":
+            return 401, "unauthorized", "Unauthorized"
+        if decision != "ok":
+            return 403, "admin_required", "Admin role required"
+    return None
+
+
 class RoleCheckedRoute(APIRoute):
     """An APIRoute that asks :data:`SWARM_ROUTE_ROLES` before it runs."""
 
@@ -101,29 +126,10 @@ class RoleCheckedRoute(APIRoute):
         path = self.path
 
         async def checked(request: Request) -> Response:
-            # A single-operator surface (SW-S16, decision D1): tasks are not
-            # separated per user, so an install with platform users refuses.
-            from kazma_core.swarm.single_operator import swarm_refusal
-
-            refusal = await asyncio.to_thread(swarm_refusal)
-            if refusal:
-                if path == "/swarm":  # the page says it in the page's language
-                    request.state.swarm_refusal = refusal
-                else:
-                    return JSONResponse({"status": "error", "code": "swarm_single_operator",
-                                         "message": refusal}, status_code=409)
-            role = role_for(request.method, path)
-            if role == ADMIN:
-                from kazma_ui.auth import admin_decision
-
-                # The session and user stores: off the event loop.
-                decision = await asyncio.to_thread(admin_decision, request)
-                if decision == "unauthorized":
-                    return JSONResponse({"status": "error", "code": "unauthorized",
-                                         "message": "Unauthorized"}, status_code=401)
-                if decision != "ok":
-                    return JSONResponse({"status": "error", "code": "admin_required",
-                                         "message": "Admin role required"}, status_code=403)
+            refused = await swarm_route_refusal(request, request.method, path)
+            if refused is not None:
+                status, code, message = refused
+                return JSONResponse({"status": "error", "code": code, "message": message}, status_code=status)
             return await handler(request)
 
         return checked
