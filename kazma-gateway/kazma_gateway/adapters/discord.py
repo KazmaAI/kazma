@@ -32,6 +32,7 @@ import httpx
 
 from kazma_core.background import spawn_background
 from kazma_gateway.adapters.discord_receive import DiscordReceiveLog
+from kazma_gateway.adapters.discord_send import sanitize_outbound
 from kazma_gateway.receive_log import logged_text
 from kazma_gateway.sender_rule import LINK_CODE, SenderGate
 from kazma_gateway.gateway import (
@@ -894,12 +895,10 @@ class DiscordAdapter(SenderGate, BaseAdapter):
         if not target or not text:
             return ""
         from kazma_gateway import outbound_flags
-        from kazma_gateway.adapters.discord_send import sanitize_outbound
 
         try:
             resp = await self._plan_client().post(
                 f"/channels/{target}/messages",
-                # A step's title is the model's text: it pings nobody, as an answer's does not (send).
                 json=outbound_flags.discord({"content": sanitize_outbound(text)[:2000]}),
             )
         except (httpx.HTTPError, OSError, ValueError):
@@ -918,7 +917,6 @@ class DiscordAdapter(SenderGate, BaseAdapter):
         if not target or not message_id or not text:
             return False
         from kazma_gateway import outbound_flags
-        from kazma_gateway.adapters.discord_send import sanitize_outbound
 
         try:
             resp = await self._plan_client().patch(

@@ -20,8 +20,11 @@ from kazma_core.swarm.bus import (
     BusMessage,
     SwarmReport,
 )
+from kazma_gateway.adapters.slack_send import sanitize_outbound
+from kazma_gateway.adapters.whole_card import block_end, whole_card
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.security.approval_args import fence_safe
+from kazma_gateway.adapters.markup import drawn
 from kazma_gateway.adapters.slack_send import escape_markup
 
 logger = logging.getLogger(__name__)
@@ -34,13 +37,13 @@ def _card_body(text: str) -> str:
 
 
 def _approval_sections(text: str) -> list[dict[str, Any]]:
-    """An approval card's sections. The call's arguments, the card's code
-    block, are plain text, as on the chat card (``slack_approval_blocks``):
-    Slack draws ``<address|label>`` as a link inside a code block too."""
+    """An approval card's sections, the call's arguments as plain text (``slack_approval_blocks``
+    does too): Slack draws ``<address|label>`` as a link inside a code block as well."""
     head, fence, rest = text.partition("```\n")
     arguments, _end, foot = rest.partition("\n```")
-    parts = [("mrkdwn", head), ("plain_text", arguments if fence else ""), ("mrkdwn", foot.strip())]
-    return [{"type": "section", "text": {"type": kind, "text": part[:2900]}} for kind, part in parts if part]
+    parts = [({"type": "mrkdwn"}, head), ({"type": "plain_text", "emoji": False}, arguments if fence else ""),
+             ({"type": "mrkdwn"}, foot.strip())]
+    return [{"type": "section", "text": {**kind, "text": part[:2900]}} for kind, part in parts if part]
 
 
 __all__ = [
@@ -51,8 +54,6 @@ __all__ = [
 def _mention_safe(payload: dict[str, Any]) -> dict[str, Any]:
     """*payload* with every text it shows de-pinged (top-level text and
     every block's text objects)."""
-    from kazma_gateway.adapters.slack_send import sanitize_outbound
-
     def walk(value: Any, key: str = "") -> Any:
         if isinstance(value, str):
             return sanitize_outbound(value) if key == "text" else value
@@ -161,14 +162,14 @@ class SlackBusAdapter(BusAdapter):
 
         content = message.content or ""
         if is_operator_card(content):
-            text = content[:2900]
+            text = drawn("slack", content[:2900], links=True)
         else:
             icon = {"info": "ℹ️", "warning": "⚠️", "error": "🔴"}.get(message.level, "•")
             text = f"{icon} *{message.worker_name}*: {content[:2500]}"
         from kazma_core.x_api.review_card import notice_markup
 
         blocks = notice_markup("slack", content)
-        return await self._post_message({"text": text[:2900], "mrkdwn": True,
+        return await self._post_message({"text": text, "mrkdwn": True,
                                          **({"blocks": blocks} if blocks else {})}) is not None
 
     async def send_report(self, report: SwarmReport) -> None:
@@ -183,7 +184,7 @@ class SlackBusAdapter(BusAdapter):
         text = (
             f"{status_emoji} *{escape_markup(report.worker_name)}* ({escape_markup(report.worker_role)})\n"
             f"Status: `{report.status}` · {report.duration_ms:.0f}ms\n"
-            f"```\n{output}\n```"
+            f"```\n{output}{block_end(len(report.output or '') - 2500)}"
         )
         await self._post_message({"text": text, "mrkdwn": True})
 
@@ -205,19 +206,23 @@ class SlackBusAdapter(BusAdapter):
         if callback_data and not (callback_data.startswith("sys_install:") or callback_data.startswith("install_dependency:")):
             callback_data = f"sys_install:{callback_id}"
         has_button = bool(callback_id) and status != "ACTIVE"
+        title, subsystem, status = (whole_card("", part, "", 150) for part in (title, subsystem, status))
         # Every part is outside text to the card (an error's words). Slack
         # refuses the whole message over a section past 3,000 characters.
         title, subsystem, status = escape_markup(title), escape_markup(subsystem), escape_markup(status)
-        reason = escape_markup(reason)[:2500]
+        installs = "sys_install:" in callback_data
+        state = f"`{status}`" if installs else status
+        head = f"🚨 *{title}*\n━━━━━━━━━━━━━━━━━━━━━\n*Subsystem:* {subsystem}\n*Status:* {state}\n*Reason:* "
+        text = whole_card(head, escape_markup(reason), "", 2900, sanitize_outbound)
 
-        if callback_data and "sys_install:" in callback_data:
+        if installs:
             # Use interactive Block Kit layout containing warning accessory image and context section
             blocks = [
                 {
                     "type": "section",
                     "text": {
                         "type": "mrkdwn",
-                        "text": f"🚨 *{title}*\n━━━━━━━━━━━━━━━━━━━━━\n*Subsystem:* {subsystem}\n*Status:* `{status}`\n*Reason:* {reason}"
+                        "text": text
                     },
                     "accessory": {
                         "type": "image",
@@ -237,19 +242,10 @@ class SlackBusAdapter(BusAdapter):
                     ]
                 })
         else:
-            text = (
-                f"🚨 *{title}*\n"
-                f"━━━━━━━━━━━━━━━━━━━━━\n"
-                f"*Subsystem:* {subsystem}\n"
-                f"*Status:* {status}\n"
-                f"*Reason:* {reason}\n"
-                f"━━━━━━━━━━━━━━━━━━━━━\n"
-                + ("Click below to trigger the remote installation safely."
-                   if has_button else "")
-            )
-            blocks = [
-                {"type": "section", "text": {"type": "mrkdwn", "text": text[:2900]}}
-            ]
+            text += "\n━━━━━━━━━━━━━━━━━━━━━\n"
+            if has_button:
+                text += "Click below to trigger the remote installation safely."
+            blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
 
         # Include button actions ONLY if we have a callback_id and status is not ACTIVE
         if callback_id and status != "ACTIVE":
@@ -290,9 +286,11 @@ class SlackBusAdapter(BusAdapter):
             link = approval.web_link
             text += (f"*Full call:* <{link}|open in Kazma>\n" if link.startswith("http")
                      else f"*Full call:* `{link}`\n")
-        if approval.proposed_output:
-            text += f"```\n{fence_safe(approval.proposed_output)}\n```\n"
-        text += f"\n_(times out in {int(timeout)}s; the tool does not run unless approved)_"
+        call = fence_safe(approval.proposed_output or "")
+        foot = f"\n_(times out in {int(timeout)}s; the tool does not run unless approved)_"
+        if call:
+            text, foot = f"{text}```\n", f"\n```\n{foot}"
+        text = whole_card(text, call, foot, 2900, sanitize_outbound)
 
         # Block Kit: a section block + an actions block with two buttons.
         blocks = [
@@ -319,7 +317,7 @@ class SlackBusAdapter(BusAdapter):
             },
         ]
 
-        result = await self._post_message({"text": text[:2900], "blocks": blocks})
+        result = await self._post_message({"text": text, "blocks": blocks})
         msg_ts = str(result.get("ts", "")) if result else ""
         if not msg_ts:
             logger.warning("[SlackBus] Failed to deliver approval prompt for task %s", approval.task_id)

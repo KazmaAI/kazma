@@ -142,6 +142,7 @@ test("a text cut in the middle, and a name in Arabic, are left as they are", () 
 test("markHidden writes each hidden character as a mark and counts them", () => {
   const bidi = kazmaBidi();
   const mark = (s) => { const r = bidi.markHidden(s); return [r[0], r[1]]; };  // out of the page's realm
+  assert.deepEqual(mark("x\ud83dy 😀"), ["x⟨U+D83D⟩y 😀", 1], "half a character is drawn as a question mark");
   assert.deepEqual(mark(TRICK), ["rm -rf ~/⟨U+202E⟩txt.sh⟨U+202C⟩ notes", 2]);
   assert.deepEqual(mark("cat ~/.ss" + ZWSP + "h/id_rsa"), ["cat ~/.ss⟨U+200B⟩h/id_rsa", 1]);
   assert.deepEqual(mark("احذف" + RLM + " الملف"), ["احذف⟨U+200F⟩ الملف", 1]);

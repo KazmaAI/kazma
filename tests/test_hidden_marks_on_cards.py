@@ -44,6 +44,8 @@ def test_each_hidden_character_is_marked_and_counted() -> None:
     # Arabic text: its letters stay, a mark hidden in it is shown.
     shown, count = visible_marks(f"احذف{RLM} الملف{ALM}")
     assert shown == "احذف⟨U+200F⟩ الملف⟨U+061C⟩" and count == 2
+    # Half a character: no app takes a message that holds it, so no card was sent.
+    assert visible_marks("x\ud83dy") == ("x⟨U+D83D⟩y", 1)
 
 
 def test_a_line_break_no_card_draws_is_marked() -> None:
@@ -59,7 +61,7 @@ def test_a_line_break_no_card_draws_is_marked() -> None:
     assert visible_marks("a\r\n\tب\n") == ("a\r\n\tب\n", 0), "the line ends and tabs of an honest file"
 
 
-@pytest.mark.parametrize("text", ["ls -la ~/notes", "اكتب الملاحظات في الملف", "naïve café — 5 × 3"])
+@pytest.mark.parametrize("text", ["ls -la ~/notes", "اكتب الملاحظات في الملف", "naïve café — 5 × 3", "done 😀"])
 def test_control_plain_english_and_arabic_are_unchanged(text: str) -> None:
     from kazma_core.security.approval_args import visible_marks
 

@@ -20,17 +20,15 @@ from kazma_core.swarm.bus import (
     BusMessage,
     SwarmReport,
 )
+from kazma_gateway.adapters.discord_send import sanitize_outbound
+from kazma_gateway.adapters.whole_card import block_end, whole_card
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.security.approval_args import fence_safe
 from kazma_gateway.adapters.discord_send import escape_markup
+from kazma_gateway.adapters.markup import drawn
 
 logger = logging.getLogger(__name__)
 
-
-def _card_body(text: str) -> str:
-    """An approval card without its "APPROVAL REQUIRED" header and its
-    "times out" line: what a decided card keeps under its outcome."""
-    return text.split(chr(10), 1)[-1].rsplit(chr(10), 1)[0]
 
 __all__ = [
     "DiscordBusAdapter",
@@ -39,8 +37,6 @@ __all__ = [
 
 def _mention_safe(payload: dict[str, Any]) -> dict[str, Any]:
     """*payload* with every text it shows de-pinged and no mention parsed."""
-    from kazma_gateway.adapters.discord_send import sanitize_outbound
-
     def walk(value: Any, key: str = "") -> Any:
         if isinstance(value, str):
             return sanitize_outbound(value) if key in _SHOWN_TEXT else value
@@ -51,6 +47,8 @@ def _mention_safe(payload: dict[str, Any]) -> dict[str, Any]:
         return value
 
     safe = walk(payload)
+    if "content" in safe:  # measured last: Discord refuses the whole message
+        safe["content"] = whole_card("", safe["content"], "", 2000)
     safe["allowed_mentions"] = {"parse": []}
     return safe
 
@@ -154,7 +152,7 @@ class DiscordBusAdapter(BusAdapter):
 
         content = message.content or ""
         if is_operator_card(content):
-            text = content[:2000]
+            text = drawn("discord", content, links=True)
         else:
             icon = {"info": "ℹ️", "warning": "⚠️", "error": "🔴"}.get(message.level, "•")
             text = f"{icon} **{message.worker_name}**: {content[:1500]}"
@@ -176,9 +174,10 @@ class DiscordBusAdapter(BusAdapter):
         text = (
             f"{status_emoji} **{escape_markup(report.worker_name)}** ({escape_markup(report.worker_role)})\n"
             f"Status: `{report.status}` · {report.duration_ms:.0f}ms\n"
-            f"```\n{output}\n```"
+            "```\n"
         )
-        await self._post_message({"content": text[:2000]})
+        end = block_end(len(fence_safe(report.output or "")) - len(output))
+        await self._post_message({"content": whole_card(text, output, end, 2000, sanitize_outbound)})
 
     async def send_alert(
         self,
@@ -191,22 +190,18 @@ class DiscordBusAdapter(BusAdapter):
     ) -> None:
         """Deliver an alert card, with an install button only if one applies. As text,
         never an embed: under SUPPRESS_EMBEDS (every post, FA-128) Discord shows none."""
-        from kazma_gateway.adapters.discord_send import escape_markup
-
         callback_data = callback_id
         if callback_data and not (callback_data.startswith("sys_install:") or callback_data.startswith("install_dependency:")):
             callback_data = f"sys_install:{callback_id}"
 
-        text = (
-            f"{'✅' if status == 'ACTIVE' else '🚨'} **{escape_markup(title)}**\n"
-            f"**Subsystem:** {escape_markup(subsystem)}\n"
-            f"**Status:** {escape_markup(status)}\n"
-            f"**Reason:** {escape_markup(reason)[:1700]}"
-        )
+        icon = "✅" if status == "ACTIVE" else "🚨"
+        name, system, state = (whole_card("", part, "", 150, escape_markup) for part in (title, subsystem, status))
+        head = f"{icon} **{name}**\n**Subsystem:** {system}\n**Status:** {state}\n**Reason:** "
+        foot = ""
         if callback_id and status != "ACTIVE":
-            text += "\n\nClick below to trigger the remote installation safely."
-
-        payload: dict[str, Any] = {"content": text[:2000]}
+            foot = "\n\nClick below to trigger the remote installation safely."
+        payload: dict[str, Any] = {
+            "content": whole_card(head, escape_markup(reason), foot, 2000, sanitize_outbound)}
 
         if callback_id and status != "ACTIVE":
             payload["components"] = [
@@ -245,9 +240,10 @@ class DiscordBusAdapter(BusAdapter):
             # Before the arguments block: the 2,000-character cut never reaches it.
             link = approval.web_link
             text += f"**Full call:** <{link}>\n" if link.startswith("http") else f"**Full call:** `{link}`\n"
-        if approval.proposed_output:
-            text += f"```\n{fence_safe(approval.proposed_output)}\n```\n"
-        text += f"\n_(times out in {int(timeout)}s; the tool does not run unless approved)_"
+        call, end = fence_safe(approval.proposed_output or ""), ""
+        if call:
+            text, end = f"{text}```\n", "\n```\n"
+        foot = f"{end}\n_(times out in {int(timeout)}s; the tool does not run unless approved)_"
 
         # Discord components v2: a row with two buttons.
         components = [
@@ -270,7 +266,8 @@ class DiscordBusAdapter(BusAdapter):
             }
         ]
 
-        result = await self._post_message({"content": text[:2000], "components": components})
+        result = await self._post_message({
+            "content": whole_card(text, call, foot, 2000, sanitize_outbound), "components": components})
         msg_id = str(result.get("id", "")) if result else ""
         if not msg_id:
             logger.warning("[DiscordBus] Failed to deliver approval prompt for task %s", approval.task_id)
@@ -283,9 +280,9 @@ class DiscordBusAdapter(BusAdapter):
         self._pending_approvals.add(approval.task_id)
 
         async def _edit(row: dict) -> None:
+            head = f"**{shared_approvals.outcome_text(row)}**\n" + text.split("\n", 1)[1]  # in place of the title
             await self._patch_message(msg_id, {
-                "content": f"**{shared_approvals.outcome_text(row)}**\n{_card_body(text)}"[:2000],
-                "components": []})
+                "content": whole_card(head, call, end, 2000, sanitize_outbound), "components": []})
 
         try:
             return await shared_approvals.await_card(approval.task_id, _edit)

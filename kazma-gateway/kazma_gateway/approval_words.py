@@ -25,9 +25,10 @@ importing ``agent_handler`` from an adapter would load the whole handler.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from typing import Any
+
+from kazma_core.security.approval_args import as_written, card_parts, plain_card
 
 __all__ = [
     "BOTH",
@@ -53,21 +54,6 @@ BOTH = ""
 
 #: A value worded per language (``lambda lang: ...``) or the same in each.
 Value = Any
-
-
-def plain_card(text: str) -> str:
-    """A card's *text* without the marks of :func:`as_written`."""
-    return re.sub("[\u2061\u2062]", "", text)
-
-
-def as_written(words: str) -> str:
-    """*words* (a call's arguments, a draft) every app shows as they are, between two characters none draws."""
-    return f"\u2061{plain_card(words)}\u2062"
-
-
-def card_parts(text: str) -> list[str]:
-    """A card's *text*: Kazma's words, a call's own, Kazma's, and so on in turn."""
-    return [plain_card(part) for part in re.split("\u2061([^\u2061\u2062]*)\u2062", text)]
 
 
 def lang_of(card: Any) -> str:

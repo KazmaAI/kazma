@@ -24,6 +24,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -80,6 +81,8 @@ class _Pc:
         self.plan: list[tuple[float, int, object]] = []
         self.order = itertools.count()
         self.engine, self.engine_heals, self.shutting_down, self.boots = True, False, False, True
+        self.busy = self.no_lock = False  # tasklist answers too late; this disk cannot lock
+        self.holder, self.file = None, lambda: io  # who has the lock, until it ends or lets its file go
 
     def wall(self) -> float:
         return 1_800_000_000.0 + self.now
@@ -126,6 +129,8 @@ class _Pc:
     def program(self, cmd, **_kw) -> SimpleNamespace:
         cmd, out, code = [str(word) for word in cmd], "", 0
         if cmd[0] == "tasklist":
+            if self.busy:
+                raise subprocess.TimeoutExpired("tasklist", 15)
             pid = cmd[2].split()[-1]
             out = f'"python.exe","{pid}","Services","0","9 K"' if self.process(int(pid)) else "INFO: No tasks"
         elif cmd[0] == "netstat":
@@ -141,6 +146,15 @@ class _Pc:
             code = 0 if self.engine else 1
             out = {"version": "29.0", "inspect": "/kazma-searxng|running"}.get(cmd[2], "") if self.engine else ""
         return SimpleNamespace(returncode=code, stdout=out, stderr="")
+
+    def lock(self) -> io.BytesIO | None:
+        if self.no_lock:
+            raise OSError(38, "no locks here")
+        if self.holder and self.holder.returncode is None and not getattr(self.file(), "closed", self.file() is None):
+            return None
+        file = io.BytesIO()
+        self.holder, self.file = self.guards[self.me], weakref.ref(file)
+        return file
 
     def urlopen(self, request, timeout=None) -> _Answer:
         url = request.full_url
@@ -208,6 +222,7 @@ def pc(monkeypatch, tmp_path):
         "_legacy_home": lambda: tmp_path / "old-home",
         "_process_started_at": lambda pid: one.wall() - one.now + one.process(pid).born if one.process(pid) else None,
         "_process_start_stamp": lambda _pid: None,
+        "_take_guard_lock": one.lock,
         "_apply_docker_engine": {"kazma": "kazma-engine"}.get,
         "_docker_route_argv": lambda args: ["stand-in", "docker", *args],
         "_docker_route_entries": dict,
@@ -277,9 +292,11 @@ def test_a_kazma_that_stops_answering_is_replaced_and_one_slow_minute_is_not(pc)
 def test_a_crash_now_and_then_is_answered_in_seconds_however_many_came_before(pc):
     for when in range(1, 5):
         pc.at(1000 + when * 13 * MIN, lambda: pc.kazma[-1].end("crashed"))
-    pc.guard(until=1000 + HOUR)
+    pc.at(1000 + 66 * MIN, lambda: setattr(pc, "boots", False) or pc.kazma[-1].end("crashed"))
+    pc.guard(until=1000 + 70 * MIN)
     waits = [after.born - before.ended for before, after in zip(pc.kazma, pc.kazma[1:], strict=False)]
-    assert len(waits) == 4 and max(waits) < 30, f"seconds Kazma stayed down after each crash: {waits}"
+    assert max(waits[:5]) < 30, f"seconds Kazma stayed down after each crash: {waits}"
+    assert waits[5] >= 30 and waits[6] >= 60, f"a Kazma that cannot start any more is started without a pause: {waits}"
 
 
 @pytest.mark.parametrize("owner_acts", [False, True])
@@ -335,21 +352,111 @@ def test_a_second_guard_leaves_a_guarded_kazma_alone(pc):
     assert codes == [2] and len(pc.kazma) == 1, "two guards fought over one Kazma"
 
 
+@pytest.mark.parametrize("lock", ["it had the lock", "it is from before the lock", "this disk cannot lock"])
 @pytest.mark.parametrize("pid_reused", [False, True])
-def test_a_guard_that_was_ended_hard_is_replaced_at_once_by_the_next(pc, pid_reused):
+def test_a_guard_that_was_ended_hard_is_replaced_at_once_by_the_next(pc, tmp_path, pid_reused, lock):
     """The control: Task Scheduler ends a guard without a word, and its Kazma runs on with nobody watching."""
     pc.guards[500] = _Process(pc, 500)
     left = pc.spawn(["kazma-stand-in"])
     guard._record_child(left.pid)
-    guard._update_state(guard_pid=500, heartbeat=pc.wall())
+    guard._update_state(guard_pid=500, heartbeat=pc.wall(), guard_lock=500 if "had" in lock else None)
+    pc.no_lock = "cannot" in lock
     if not pid_reused:
         pc.guards[500].end("ended")
     pc.guard(until=1000 + 5 * MIN, pid=501)
     assert left.how == "killed" and len(pc.kazma) == 2, "nobody looked after the Kazma it left"
-    assert pc.kazma[1].born < 1000 + (MIN if pid_reused else 5)
+    assert pc.kazma[1].born < 1000 + (MIN if pid_reused and "had" not in lock else 5)
+    assert ("guard.no_lock" in (tmp_path / "guard.log").read_text(encoding="utf-8")) == pc.no_lock
+    assert guard._read_state()["guard_lock"] == (None if pc.no_lock else 501)
+
+
+def _a_guard_at_work(pc, until: float) -> _Process:
+    """Another guard (pid 500) and its Kazma: its heartbeat moves until it is ended at *until*."""
+    pc.guards[500] = pc.holder = _Process(pc, 500)
+    guard._record_child(pc.spawn(["kazma-stand-in"]).pid)
+    guard._update_state(guard_pid=500, heartbeat=pc.wall())
+    for beat in range(int((until - pc.now) / 10)):
+        pc.at(pc.now + 10 * beat + 1, lambda: guard._update_state(guard_pid=500, heartbeat=pc.wall()))
+    pc.at(until, lambda: pc.guards[500].end("ended"))
+    return pc.kazma[0]
+
+
+def test_a_refused_guard_takes_over_when_the_other_one_ends(pc, capsys):
+    left = _a_guard_at_work(pc, until=1000 + 6 * MIN)
+    assert pc.guard(until=1000 + HOUR, pid=501) == 2 and "waits_for_another" in capsys.readouterr().err
+    assert pc.now - 1000 > guard.GRACEFUL_STOP_S + guard.TERMINATE_GRACE_S, "it gave up on a guard that was ending"
+    while pc.guard(until=1000 + 20 * MIN, pid=502) == 2:
+        pc.sleep(5)
+    assert left.how == "killed" and len(pc.kazma) == 2, "nobody guards Kazma after the other guard ended"
+    assert pc.kazma[1].born < 1000 + 6 * MIN + 15, "it did not take over as soon as the other guard ended"
+
+
+@pytest.mark.parametrize("first", ["had its clock set back", "slept with the PC", "is asked for in vain", "hangs",
+                                   "has a disk that cannot lock", "is from before the lock"])
+def test_a_guard_that_lives_keeps_its_kazma(pc, first):
+    """Whatever a clock, a pid or a silent heartbeat says. The owner hears only of one that hangs, and once."""
+    left = _a_guard_at_work(pc, until=1000 + 6 * MIN)
+    pc.busy, pc.no_lock, pc.holder = "vain" in first, "disk" in first, None if "before" in first else pc.holder
+    pc.guards[500].born += 3 * HOUR * ("clock" in first)
+    if first == "hangs" or "slept" in first:
+        pc.plan.clear()
+    if "slept" in first:
+        pc.at(1000 + 25, lambda: setattr(pc, "now", 1000 + HOUR))
+        pc.at(1000 + HOUR + 80, lambda: guard._update_state(heartbeat=pc.wall()))
+    for _start in range(3 if first == "hangs" else 1):
+        assert pc.guard(until=pc.now + 2 * HOUR, pid=501) == 2 and not left.how, "a healthy Kazma was ended"
+    assert len(pc.pages) == pc.told("End process 500") == (first == "hangs"), pc.pages
+
+
+def test_a_guard_asked_to_stop_while_it_waits_ends_without_touching_kazma(pc):
+    left = _a_guard_at_work(pc, until=1000 + 6 * MIN)
+    assert pc.guard(until=1000 + 30, pid=501) == 0 and not left.how and len(pc.kazma) == 1 and pc.now < 1000 + 35
+
+
+@pytest.mark.parametrize("why", ["no network yet", "no credentials yet", "a late answer"])
+def test_a_refusal_is_told_once_an_hour_and_sooner_only_when_nobody_got_it(pc, monkeypatch, why):
+    pc.spawn(["kazma-stand-in"])
+    pc.sleep(2 * MIN)
+    real, early = pc.urlopen, lambda: pc.now < 1000 + 5 * MIN
+
+    def urlopen(request, timeout=None):
+        if why == "no network yet" and early() and "telegram" in request.full_url:
+            raise urllib.error.URLError(why)
+        answer = real(request, timeout)
+        if why == "a late answer" and "telegram" in request.full_url:
+            pc.sleep(timeout)
+            raise TimeoutError("The read operation timed out")
+        return answer
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    if why == "no credentials yet":
+        monkeypatch.setattr(guard.Notifier, "configured", property(lambda _self: not early()))
+    for starts, told in ((4, 1), (15, 2)):
+        for _start in range(starts):
+            assert pc.guard(until=pc.now + HOUR, pid=501) == 2
+            pc.sleep(4 * MIN)
+        assert pc.told("Kazma guard did not start") == told, pc.pages
+    pc.kazma[0].end("stopped", 0)
+    assert pc.guard(until=pc.now + 3 * MIN, pid=501) == 0 and len(pc.kazma) == 2, "no guard after that Kazma ended"
+    assert guard._read_state()["refused_paged"] is None, "the next refusal would not be told"
+
+
+@pytest.mark.parametrize("error_at", [15 * MIN, 10 * MIN + 40], ids=["while Kazma serves", "while it starts"])
+def test_an_error_of_the_guard_itself_does_not_keep_the_crash_count(pc, monkeypatch, error_at):
+    """Three crashes, an error in the guard's own code, forty minutes of service, a crash."""
+    real, fails = guard.probe, []
+    monkeypatch.setattr(guard, "probe", lambda *args: fails.pop() / 0 if fails else real(*args))
+    for when in (2, 5, 9):
+        pc.at(1000 + when * MIN, lambda: pc.kazma[-1].end("crashed"))
+    pc.at(1000 + error_at, lambda: fails.append(1))
+    pc.at(1000 + 55 * MIN, lambda: pc.kazma[-1].end("crashed"))
+    pc.guard(until=1000 + HOUR)
+    assert pc.told("error in its own code") == 1 and len(pc.kazma) == 5
+    assert pc.kazma[4].born - pc.kazma[3].ended < 30, "Kazma waited for crashes of an hour ago"
 
 
 @pytest.mark.parametrize("state", [
+    '{"guard_pid": 399, "heartbeat": NaN}', pytest.param(f'{{"guard_pid": 3999, "heartbeat": {10 ** 400}}}', id="huge"),
     "{half a", "[]", '{"child_pid": "?", "heartbeat": "never"}', '{"child_pid": 4000, "guard_pid": 3999}'])
 def test_a_state_file_it_cannot_use_never_keeps_kazma_down(pc, tmp_path, state):
     (tmp_path / "guard.state.json").write_text(state, encoding="utf-8")

@@ -35,16 +35,14 @@ def sanitize_outbound(text: str) -> str:
 
     - ``@everyone`` / ``@here`` → ``@​everyone`` / ``@​here`` (zero-width space
       breaks the ping; renders visibly to the user without notifying anyone).
-    - Raw ``<@user>`` / ``<@&role>`` / ``<#channel>`` snowflake mentions are
-      stripped to a harmless placeholder so agent output can't ping arbitrary
-      users/roles/channels.
+    - Raw ``<@user>`` / ``<@&role>`` mentions get one after the ``<``. Nothing is
+      taken out: an approval card must show every word of its command.
     """
     if not text:
         return text
     # Break @everyone/@here by inserting a zero-width space after the @.
     text = _EVERYONE_HERE_RE.sub("@\u200b", text)
-    # Strip raw snowflake-mention markup.
-    text = _DISCORD_MENTION_RE.sub("@user", text)
+    text = _DISCORD_MENTION_RE.sub(lambda ping: "<\u200b" + ping[0][1:], text)
     return text
 
 

@@ -358,11 +358,11 @@
 
   // Characters an approval card would not draw (a zero-width space, a soft
   // hyphen, a tag) or would draw in another order (a right-to-left
-  // override): every format character (Cf), the blank Hangul fillers, and
+  // override): every format character (Cf), half a character (Cs), the blank Hangul fillers, and
   // every control character and line break but the ones a page draws (a line
   // feed, a tab, the line end of a Windows file).
   // The server's twin is security/approval_args.visible_marks.
-  var HIDDEN_RE = /(?!\n|\t|\r\n)[\p{Cf}\p{Cc}\p{Zl}\p{Zp}\u115F\u1160\u3164\uFFA0]/gu;
+  var HIDDEN_RE = /(?!\n|\t|\r\n)[\p{Cf}\p{Cs}\p{Cc}\p{Zl}\p{Zp}\u115F\u1160\u3164\uFFA0]/gu;
 
   /**
    * *text* with each such character written as a visible mark, and how many
