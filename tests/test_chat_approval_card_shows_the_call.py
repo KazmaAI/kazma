@@ -57,7 +57,9 @@ CARDS = {
     "a command that grows": ({"tool": "shell_exec", "args": {"command": "echo " + "<@1> " * 620 + "*بعد* ~gone~"}},
                              ["*بعد* ~gone~"]),
     "one call": (WRITE, ["~/.ssh/__init__.py", "file_write", *SHOWN]),
-    "several calls": ({**WRITE, "tools": [{"name": c["tool"], "args": c["args"]} for c in (WRITE, MCP)]},
+    "several calls": ({**WRITE, "tools": [
+        {"name": "file_write", "args": {"path": "a.md", "content": "\n".join(half)}} for half in (LINES[:6], LINES[6:])
+    ] + [{"name": NAME, "args": MCP["args"]}]},
                       [NAMED, *SHOWN]),
     "a stored draft": ({"tool": "x_post", "args": {}, "proposal": {"proposal_id": "p1", "items": [
         {"id": "1", "text": LINES[0]}, {"id": "2", "text": " \n "}, {"id": "3", "text": "\n".join(LINES)}]}}, ["x_post", *SHOWN]),
