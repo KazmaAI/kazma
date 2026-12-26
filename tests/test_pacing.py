@@ -116,6 +116,7 @@ def test_a_word_its_hamza_sets_apart_is_no_courtesy(text, form):
 @pytest.mark.parametrize("form", ["NFC", "NFD"])
 @pytest.mark.parametrize(("text", "intent"), [
     ("أهلاً وسهلاً", Intent.GREETING), ("اهلا", Intent.GREETING), ("في أمان الله", Intent.FAREWELL),
+    ("يلا مع السلامة", Intent.FAREWELL), ("شلونكم", Intent.GREETING), ("كيفكم؟", Intent.GREETING),
     ("في امان الله", Intent.FAREWELL), ("إلى اللقاء", Intent.FAREWELL), ("الى اللقاء", Intent.FAREWELL),
 ])
 def test_a_courtesy_is_one_with_or_without_its_hamza(text, intent, form):
