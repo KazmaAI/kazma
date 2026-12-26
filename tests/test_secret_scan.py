@@ -17,7 +17,7 @@ import string
 from pathlib import Path
 
 import pytest
-from kazma_core.security.secret_scan import find_credentials
+from kazma_core.security.secret_scan import _PLACEHOLDER_WORDS, find_credentials
 
 _ALNUM = string.ascii_letters + string.digits
 
@@ -29,12 +29,25 @@ def _random(n: int, chars: str = _ALNUM) -> str:
     detector's entropy floor (3.0 bits a character) -- a value the detector
     rightly ignores -- and the test failed at random (CI, 2026-10-02).
     Distinct characters give the most entropy a value of that length can have.
+    A draw that holds one of ``_PLACEHOLDER_WORDS`` is drawn again: those words
+    are read from the scan, and a value that contains one is a stand-in.
     """
     assert n <= len(chars)
     rng = secrets.SystemRandom()
     while True:
         value = "".join(rng.sample(chars, n))
+        low = value.lower()
+        if any(word in low for word in _PLACEHOLDER_WORDS):
+            continue
         if any(c.isdigit() for c in value) and any(c.isalpha() for c in value):
+            return value
+
+
+def _token_hex(n: int) -> str:
+    """Hex that does not hold a stand-in word the scan already lists."""
+    while True:
+        value = secrets.token_hex(n)
+        if not any(word in value.lower() for word in _PLACEHOLDER_WORDS):
             return value
 
 
@@ -50,9 +63,9 @@ FOUND = {
     "json key": (lambda: f'{{"client_secret": "{_random(40)}"}}', False, "credential"),
     "yaml value": (lambda: f"  api_key: {_random(32)}", True, "credential"),
     "env line": (lambda: f"export SLACK_TOKEN={_random(30)}", True, "credential"),
-    "uuid key": (lambda: f'api_key = "{secrets.token_hex(4)}-{secrets.token_hex(2)}-{secrets.token_hex(2)}-'
-                         f'{secrets.token_hex(2)}-{secrets.token_hex(6)}"', False, "credential"),
-    "hex secret": (lambda: f'secret = "{secrets.token_hex(16)}"', False, "credential"),
+    "uuid key": (lambda: f'api_key = "{_token_hex(4)}-{_token_hex(2)}-{_token_hex(2)}-'
+                         f'{_token_hex(2)}-{_token_hex(6)}"', False, "credential"),
+    "hex secret": (lambda: f'secret = "{_token_hex(16)}"', False, "credential"),
     "url password": (lambda: f'url = "postgresql://kazma:{_random(18)}@db:5432/kazma"', False, "password in a URL"),
     "github token in a url": (lambda: f"https://x-access-token:ghp_{_random(36)}@github.com/o/r", False, "GitHub token"),
     "aws key id": (lambda: "AKIA" + _random(16, string.ascii_uppercase + string.digits), False, "AWS access key id"),
@@ -157,3 +170,33 @@ def test_assignment_name_variants(bare):
         text = f"{name}={value}" if bare else f'{name}="{value}"'
         expected = "password" if name in passwords else "credential"
         assert _kinds(text, bare=bare) == ([] if name == "passw" else [expected]), name
+
+
+def test_a_first_draw_that_holds_a_stand_in_word_is_drawn_again(monkeypatch) -> None:
+    """A planted first draw holds a stand-in word the scan already lists.
+
+    The next draw does not. The value the tests keep must be that later one:
+    the first would be a placeholder, and a real key would be missed.
+    """
+    word = min((item for item in _PLACEHOLDER_WORDS if item.isalpha()), key=len)
+    padding = "".join(
+        ch for ch in "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ" if ch not in word and ch.lower() not in word
+    )
+    bad = (word + padding)[:16]
+    good = "9Z8Y7X6W5V4U3T2S"
+    assert len(bad) == len(good) == 16 and word in bad.lower()
+    assert any(c.isdigit() for c in bad) and any(c.isalpha() for c in bad)
+    assert not any(item in good.lower() for item in _PLACEHOLDER_WORDS)
+    draws = {"n": 0}
+
+    def sample(self, population, k):
+        draws["n"] += 1
+        if draws["n"] > 3:
+            raise RuntimeError("kept drawing")
+        return list((bad if draws["n"] == 1 else good)[:k])
+
+    monkeypatch.setattr(secrets.SystemRandom, "sample", sample)
+    value = _random(16)
+    assert word not in value.lower(), value
+    assert draws["n"] >= 2
+    assert _kinds(f'api_key = "{value}"') == ["credential"]

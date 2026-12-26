@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 
+from kazma_core.bounded_cancel import cancel_and_wait
 from kazma_core.council import engine, store
 
 from tests._council_world import state_of
@@ -40,20 +41,37 @@ def _event(frame: str) -> str:
 
 
 async def _frames(response, seconds: float) -> list[str]:
+    """Read until *seconds* pass or the stream says it ended.
+
+    One read stays waiting. ``asyncio.wait`` only looks: a read slower than
+    half a second is left to finish. ``wait_for`` would cancel it, and that
+    cancel ends the stream.
+    """
     it = response.body_iterator
     out: list[str] = []
-    end = asyncio.get_running_loop().time() + seconds
-    while asyncio.get_running_loop().time() < end:
-        try:
-            frame = await asyncio.wait_for(it.__anext__(), timeout=0.5)
-        except (asyncio.TimeoutError, StopAsyncIteration):
-            if out and _event(out[-1]) == "event: ended":
+    loop = asyncio.get_running_loop()
+    end = loop.time() + seconds
+    waiting: asyncio.Task | None = None
+    try:
+        while loop.time() < end:
+            if waiting is None:
+                waiting = asyncio.create_task(it.__anext__())
+            done, _pending = await asyncio.wait({waiting}, timeout=0.5)
+            if not done:
+                continue
+            try:
+                frame = waiting.result()
+            except StopAsyncIteration:
+                waiting = None
                 break
-            continue
-        out.append(frame if isinstance(frame, str) else frame.decode())
-        if _event(out[-1]) == "event: ended":
-            break
-    await it.aclose()
+            waiting = None
+            text = frame if isinstance(frame, str) else frame.decode()
+            out.append(text)
+            if _event(text) == "event: ended":
+                break
+    finally:
+        await cancel_and_wait(waiting, what="the council stream's test read")
+        await it.aclose()
     return out
 
 
@@ -132,6 +150,42 @@ def test_a_change_whose_bell_never_rang_is_sent_at_the_next_heartbeat(monkeypatc
             await asyncio.to_thread(store.finish_council, "cstreamquiet", "done", "closed", token=token)
         asyncio.ensure_future(later())
         return await _frames(response, 2.5)
+
+    try:
+        frames = _run(go())
+    finally:
+        store.forget_token(token)
+    kinds = [_event(f) for f in frames]
+    assert "event: ended" in kinds, kinds
+
+
+def test_a_read_slower_than_half_a_second_still_sends_the_end(monkeypatch):
+    """The stream's first read takes longer than the reader's half-second look.
+
+    Cancelling that read ends the stream, so the end never arrives. Leaving
+    the read waiting does, and the end is still sent.
+    """
+    import kazma_ui.council_api as api
+
+    monkeypatch.setattr(api, "_HEARTBEAT_S", 0.2)
+    token = store.new_driver_token()
+    cid = "cstreamslow"
+    _council(cid, token)
+    real_read = engine.read
+    calls = {"n": 0}
+
+    async def read(council_id, *, after=0):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            await asyncio.sleep(0.7)
+        return await real_read(council_id, after=after)
+
+    monkeypatch.setattr(engine, "read", read)
+
+    async def go():
+        await asyncio.to_thread(store.finish_council, cid, "done", "closed", token=token)
+        response = await _stream_route().endpoint(council_id=cid, request=_Request(), after=0)
+        return await _frames(response, 3.0)
 
     try:
         frames = _run(go())
