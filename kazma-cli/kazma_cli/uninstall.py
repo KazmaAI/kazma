@@ -69,6 +69,9 @@ class Item:
     admin: bool = False
     ok_codes: tuple[int, ...] = (0,)
     keep_volumes: bool = False
+    save_volumes: bool = False
+    volumes: tuple[str, ...] = ()
+    image: str = ""
 
 
 @dataclass
@@ -227,7 +230,7 @@ def _service_items(machine: Machine, owner: str | None) -> list[Item]:
     return items
 
 
-def _container_items(machine: Machine, *, remove_data: bool) -> list[Item]:
+def _container_items(machine: Machine, *, remove_data: bool, purge: bool = False) -> list[Item]:
     from kazma_core import container_services as cs
     from kazma_core.docker_cli import docker_argv
 
@@ -249,16 +252,18 @@ def _container_items(machine: Machine, *, remove_data: bool) -> list[Item]:
             argv += ["--profile", svc.profile]
         argv = cs.docker_call(docker, [*argv, "rm", "--stop", "--force", svc.service])
         items.append(Item(f"{svc.title} (its container{'' if remove_data else '; its data is kept'})",
-                          "remove", argv=tuple(argv)))
+                          "remove", argv=tuple(argv), action="container" if remove_data and not purge else ""))
         # Its data is its named volumes (compose's own rm never removes those):
         # removed only when asked, after the container that holds them.
         if remove_data and state.volumes:
             items.append(Item(f"{svc.title}'s data ({', '.join(state.volumes)})", "remove",
+                              "saved as tar archives in the data folder first" if not purge else "",
+                              save_volumes=not purge, volumes=state.volumes, image=state.image_id or state.running,
                               argv=tuple(cs.docker_call(docker, ["volume", "rm", *state.volumes]))))
     return items
 
 
-def _engine_items(machine: Machine, owner: str | None, *, remove_data: bool) -> list[Item]:
+def _engine_items(machine: Machine, owner: str | None, *, remove_data: bool, purge: bool = False) -> list[Item]:
     if machine.os_name != "windows":
         return []
     if owner not in (None, "") and machine.root is not None and not _same_folder(owner, machine.root):
@@ -272,9 +277,11 @@ def _engine_items(machine: Machine, owner: str | None, *, remove_data: bool) -> 
         return [Item("Kazma's container engine", "keep", reason +
                      ". To delete the engine and its data, run kazma setup engine --remove before uninstalling")]
     warning = "deletes every container, image and volume in the engine. " if remove_data else ""
+    if remove_data and not purge:
+        warning = "saves remaining volumes in the data folder first, then " + warning
     return [Item("Kazma's container engine (its WSL distro, tasks, shutdown service and Docker tools)",
                  "remove", warning + "refused while another project's containers live in it", action="engine", admin=True,
-                 keep_volumes=not remove_data)]
+                 keep_volumes=not remove_data, save_volumes=remove_data and not purge)]
 
 
 def _environment_items(machine: Machine) -> list[Item]:
@@ -289,7 +296,7 @@ def _environment_items(machine: Machine) -> list[Item]:
                  action="remove_later" if later else "remove_tree", path=str(venv))]
 
 
-def _data_items(machine: Machine, *, remove_data: bool, purge: bool) -> list[Item]:
+def _data_items(machine: Machine, *, remove_data: bool, purge: bool, creates_data: bool = False) -> list[Item]:
     places = [(machine.data, "Kazma's data (memory, chats, settings, the vault, backups)"),
               (machine.home, "Kazma's home (the install log, keys)")]
     items: list[Item] = []
@@ -301,7 +308,7 @@ def _data_items(machine: Machine, *, remove_data: bool, purge: bool) -> list[Ite
             resolved = path.resolve()
         except OSError:
             resolved = path
-        if resolved in seen or not path.exists():
+        if resolved in seen or (not path.exists() and not (creates_data and path == machine.data)):
             continue
         seen.add(resolved)
         shown = f"{what}: {path} ({_size(path)})"
@@ -398,11 +405,13 @@ def _kept_items(machine: Machine) -> list[Item]:
 def build_plan(machine: Machine, *, remove_data: bool = False, purge: bool = False) -> list[Item]:
     """Every line of the uninstall, in the order it runs."""
     owner = _service_folder(machine)
-    return [*_service_items(machine, owner), *_container_items(machine, remove_data=remove_data),
-            *_engine_items(machine, owner, remove_data=remove_data), *_environment_items(machine),
+    plan = [*_service_items(machine, owner), *_container_items(machine, remove_data=remove_data, purge=purge),
+            *_engine_items(machine, owner, remove_data=remove_data, purge=purge), *_environment_items(machine),
             # The database's backup lands in the data folder, which moves (or goes) after it.
-            *_database_items(machine, remove_data=remove_data),
-            *_data_items(machine, remove_data=remove_data, purge=purge), *_kept_items(machine)]
+            *_database_items(machine, remove_data=remove_data)]
+    creates_data = any(i.save_volumes or i.action == "database" for i in plan)
+    return [*plan, *_data_items(machine, remove_data=remove_data, purge=purge, creates_data=creates_data),
+            *_kept_items(machine)]
 
 
 # ── running it ───────────────────────────────────────────────────────────
@@ -423,6 +432,15 @@ def _remove_later(path: Path, machine: Machine) -> tuple[bool, str]:
 def _do(item: Item, machine: Machine, target: Path) -> tuple[bool, str]:
     if item.admin and not machine.admin:
         return False, "needs an administrator terminal"
+    if item.save_volumes:
+        from kazma_core import volume_backup
+
+        if item.action == "engine":
+            problem = volume_backup.save_engine(machine.run, machine.data)
+        else:
+            problem = volume_backup.save_container(machine.run, machine.data, item.volumes, item.image)
+        if problem:
+            return False, f"{problem}. Data volumes and engine kept"
     if item.argv:
         try:
             done = machine.run(list(item.argv), capture_output=True, text=True, timeout=900,
@@ -451,6 +469,8 @@ def _do(item: Item, machine: Machine, target: Path) -> tuple[bool, str]:
         shutil.rmtree(path, ignore_errors=True)
         return not path.exists(), "deleted" if not path.exists() else f"{path} could not be fully deleted"
     if item.action == "move":
+        if not path.exists():
+            return True, "no folder to move"
         target.mkdir(parents=True, exist_ok=True)
         dest = target / path.name
         try:
@@ -475,6 +495,10 @@ def _run_plan(plan: list[Item], machine: Machine, say: Callable[[str], None] = p
             continue
         ok, detail = _do(item, machine, target)
         say(f"  {'done' if ok else 'NOT DONE'}: {item.what}: {detail}")
+        if not ok and (item.save_volumes or item.action == "container"):
+            # The registered engine disk can itself be under the data folder.
+            say("  Stopped before moving the data folder. Remaining volumes and engine kept.")
+            return EXIT_NOT_DONE
         failed += 0 if ok else 1
     return EXIT_DONE if not failed else EXIT_NOT_DONE
 

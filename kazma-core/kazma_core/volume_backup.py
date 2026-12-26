@@ -1,0 +1,95 @@
+"""Stream volume archives to private files before uninstall removes their sources."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import tarfile
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+Runner = Callable[..., Any]
+
+
+def _archive(run: Runner, data: Path, name: str, argv: list[str]) -> None:
+    data.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=data, prefix=f"volume-{name}-", suffix=".tar",
+                                     delete=False) as output:
+        path = Path(output.name)
+        try:
+            done = run(argv, stdout=output, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3600)
+            if done.returncode:
+                raise OSError(f"tar exited with {done.returncode}")
+            output.flush()
+            os.fsync(output.fileno())
+            output.close()
+            with tarfile.open(path, "r:") as archive:
+                for _ in archive:
+                    archive.members.clear()  # Keep memory bounded even for millions of files.
+                end = archive.offset
+            with path.open("rb") as saved:
+                saved.seek(end)
+                if not end or saved.read(1024) != bytes(1024):
+                    raise OSError("incomplete tar archive")
+        except (OSError, subprocess.SubprocessError, tarfile.TarError):
+            output.close()
+            path.unlink(missing_ok=True)
+            raise
+
+
+def _valid(name: str) -> bool:
+    return bool(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name))
+
+
+def save_container(run: Runner, data: Path, volumes: tuple[str, ...], image: str) -> str:
+    """Use the service's local image, without network access or writes to the volume."""
+    from kazma_core.docker_cli import docker_argv
+
+    for name in volumes:
+        if not _valid(name) or not image or image.startswith("-"):
+            return "invalid volume name or missing service image"
+        argv = docker_argv(["run", "--rm", "--pull=never", "--network", "none", "--user", "0:0",
+                            "--entrypoint", "tar", "--mount", f"type=volume,src={name},dst=/v,readonly,volume-nocopy",
+                            image, "-C", "/v", "-cf", "-", "."])
+        if not argv:
+            return "Docker is unavailable"
+        try:
+            _archive(run, data, name, argv)
+        except (OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
+            return f"could not save {name} ({exc})"
+    return ""
+
+
+def save_engine(run: Runner, data: Path) -> str:
+    """Detached volumes may have no image left. Use tar inside the managed distro."""
+    from kazma_core import container_engine_setup as engine
+
+    code, listing = engine._docker(run, "volume", "ls", "-q")
+    if code:
+        return "" if engine._distro_present(run) is False else "could not list the engine's volumes"
+    names = listing.split()
+    for name in names:
+        if not _valid(name):
+            return "invalid volume name"
+        code, users = engine._docker(run, "ps", "-q", "--filter", f"volume={name}")
+        if code or users.strip():
+            return f"could not confirm that {name} is idle"
+        # A plugin or bind mount may show an empty directory while detached.
+        template = "{{if and (eq .Driver \"local\") (not .Options)}}{{.Mountpoint}}{{end}}"
+        code, mount = engine._docker(run, "volume", "inspect", "--format", template, name)
+        source = f"/var/lib/docker/volumes/{name}/_data"
+        if code or mount.strip() != source:
+            return f"could not locate local volume {name}"
+        try:
+            _archive(run, data, name, ["wsl.exe", "-d", engine.DISTRO, "-u", "root", "--",
+                                       "tar", "-C", source, "-cf", "-", "."])
+        except (OSError, subprocess.SubprocessError, tarfile.TarError) as exc:
+            return f"could not save {name} ({exc})"
+    if names:
+        code, current = engine._docker(run, "volume", "ls", "-q")
+        if code or set(current.split()) != set(names):
+            return "the engine's volume list changed or could not be checked"
+    return ""
