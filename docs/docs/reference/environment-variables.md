@@ -231,7 +231,7 @@ For a row named `Z.AI`, use `Z_AI_API_KEY`. See [API keys](../guide/configuratio
 | `OPENAI_API_KEY` | unset | For OpenAI | Enough on its own for OpenAI. Also applies to the generic remote `llm.base_url` you choose and OpenAI image generation. |
 | `DEEPSEEK_API_KEY` | unset | For DeepSeek | Key for the `deepseek` provider. |
 | `KAZMA_API_KEY` | unset | Fallback | General key for providers using Bearer authentication. |
-| `KAZMA_PROVIDER` | unset | Optional boot | Selects the provider at startup with the same key priority as a model choice. |
+| `KAZMA_PROVIDER` | unset | Optional boot | Pins a provider at startup. A saved row or known preset uses its own credentials. An unknown name without a row uses the generic `llm` settings. |
 | `KAZMA_MODEL` | unset | Optional boot | Model id at startup. |
 | `ANTHROPIC_API_KEY` | unset | For Claude | Native Anthropic Messages API (`anthropic_llm.py`). |
 | `AZURE_OPENAI_ENDPOINT` / `AZURE_OPENAI_API_KEY` / `AZURE_OPENAI_DEPLOYMENT` / `AZURE_OPENAI_API_VERSION` | unset | For Azure | Azure OpenAI (`azure_llm.py`). |
