@@ -271,16 +271,24 @@ _LAUGH_OR_PAUSE_RE = re.compile(r"(?:ha){2,}+|(?:he){2,}+|lo+l|hm+|uh+|um+|ه{2,
 _WORD_RE = re.compile(r"\w+")
 
 
+#: The listed words that are written with a hamza, as they are written.
+_HAMZA_WORDS = frozenset({"أهلا", "أمان", "إلى", "إلي"})
+_HAMZA_RE = re.compile("[أإؤئ]")
+
+
 def _courtesy_phrase(text: str) -> str:
-    """*text* as one folded phrase, punctuation dropped.
+    """*text* as one folded phrase, punctuation dropped; "" when a hamza makes
+    one of its words another word: "بأي" (which one) is not "باي", and "هلأ"
+    (now) is not "هلا".
 
     A ready greeting or goodbye is this whole phrase. Letters inside another
     word ("باي" in "ايباي", "بايثون" or "بايرن") are not it."""
-    from kazma_core.documents.arabic import fold_for_search
+    from kazma_core.documents.arabic import fold_for_search, fold_keeping_word_ends
 
-    phrase = " ".join(_WORD_RE.findall(fold_for_search(text or "")))
-    # "بأي؟" asks "which one?": without its hamza it would read as "باي".
-    return "" if "أ" in (text or "") and phrase.startswith("باي") else phrase
+    words = _WORD_RE.findall(fold_keeping_word_ends(text or ""))
+    if any(_HAMZA_RE.search(word) and word not in _HAMZA_WORDS for word in words):
+        return ""
+    return fold_for_search(" ".join(words))
 
 
 def _without_and(folded: str) -> str:

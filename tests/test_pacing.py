@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import unicodedata
+
 import pytest
 from kazma_core.pacing import (
     ConversationPacing,
@@ -103,9 +105,21 @@ class TestWholeCourtesy:
             assert self.pacing.detect_intent(pattern) == Intent.GREETING, pattern
 
 
-@pytest.mark.parametrize("text", ["بأي؟", "بِأَيِّ؟", "بأي"])
-def test_which_one_is_not_a_goodbye(text):
-    assert ConversationPacing().detect_intent(text) != Intent.FAREWELL
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+@pytest.mark.parametrize("text", ["بأي؟", "بِأَيِّ؟", "بأي", "هلأ؟", "هلأ"])
+def test_a_word_its_hamza_sets_apart_is_no_courtesy(text, form):
+    """"بأي" asks "which one?" and "هلأ" is "now": neither is "باي" or "هلا"."""
+    intent = ConversationPacing().detect_intent(unicodedata.normalize(form, text))
+    assert intent not in (Intent.GREETING, Intent.FAREWELL)
+
+
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+@pytest.mark.parametrize(("text", "intent"), [
+    ("أهلاً وسهلاً", Intent.GREETING), ("اهلا", Intent.GREETING), ("في أمان الله", Intent.FAREWELL),
+    ("في امان الله", Intent.FAREWELL), ("إلى اللقاء", Intent.FAREWELL), ("الى اللقاء", Intent.FAREWELL),
+])
+def test_a_courtesy_is_one_with_or_without_its_hamza(text, intent, form):
+    assert ConversationPacing().detect_intent(unicodedata.normalize(form, text)) == intent
 
 
 def test_a_vowelled_greeting_gets_the_reply_of_that_greeting():
