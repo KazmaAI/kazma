@@ -30,6 +30,7 @@ import httpx
 from kazma_core.http_tls import shared_ssl_context
 from kazma_core.observability.log_words import words_for_log
 from kazma_core.runtime.live_llm import header_key
+from kazma_core.voice.stt_keys import saved_key
 
 __all__ = [
     "OPENAI_STT_MODEL",
@@ -210,7 +211,9 @@ async def transcribe(
 ) -> str | None:
     """Transcribe audio using the named provider.
 
-    Falls back to ``openai`` if the named provider is not registered.
+    Falls back to ``openai`` if the named provider is not registered. With no
+    *api_key*, the one saved for that provider is used (:mod:`stt_keys`),
+    and without one the provider finds its own.
 
     Returns ``""`` (empty string) when the provider ran and heard no
     speech. Returns ``None`` only on a provider failure (no key, HTTP
@@ -220,11 +223,19 @@ async def transcribe(
     p = get_stt_provider(provider)
     if p is None:
         logger.warning("[STT] Unknown provider '%s' — falling back to openai", provider)
-        p, api_key = get_stt_provider("openai"), None  # that provider's key, not OpenAI's
+        provider, api_key = "openai", None  # that provider's key, not OpenAI's
+        p = get_stt_provider(provider)
     if p is None:
         _note_error("No STT providers registered")
         logger.error("[STT] No providers registered")
         return None
+    if not api_key:
+        from kazma_core.safety.deployment_policy import policy_read_failures
+
+        try:
+            api_key = await asyncio.to_thread(saved_key, provider)
+        except policy_read_failures() as exc:
+            logger.warning("[STT] the saved speech key could not be read (%s); %s uses its own", type(exc).__name__, provider)
     return await p(audio_bytes, language=language, api_key=api_key, audio_format=audio_format)
 
 
@@ -242,7 +253,7 @@ async def transcribe_preferring(
     not ASR — that used to toast "add a key" on live voice). An empty
     successful transcript (no speech) is returned immediately so a later
     provider cannot hallucinate a word onto silence. *api_key* is the first
-    provider's: the others use their own. When all fail,
+    provider's: each other one uses its own. When all fail,
     :func:`get_last_error` says why the first did.
     """
     primary = (provider or "openai").strip().lower() or "openai"

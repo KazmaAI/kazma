@@ -116,7 +116,7 @@ grant, so the loop is smooth rather than a hard failure.
 | Run / run_file / shell | Danger | `shell_exec` / `python_exec` policy; Docker `force` blocks host shell unless `KAZMA_HOST_SHELL=1` |
 | Git status / diff / log | Safe | Read-only git is a workspace subprocess (not HITL `shell_exec`) |
 | Git commit / push / clean | Danger | Native git skill tools |
-| Send to swarm | — | Attaches env context for workers |
+| Send to swarm, coding skills | — | Runs a worker, which uses the model; for whom the Swarm page lets start work. Attaches env context |
 
 ## AI chat from IDE
 

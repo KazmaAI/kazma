@@ -125,7 +125,9 @@ async def test_file_write_new_file_takes_the_platform_default(ws):
 
     async with workspace_path_scope(ws):
         await file_write("fresh.txt", "a\nb\n")
+        await file_write("crlf.txt", "a\r\nb\r\n")
     assert (ws / "fresh.txt").read_bytes() == _bytes("a\nb\n", os.linesep)
+    assert (ws / "crlf.txt").read_bytes() == b"a\r\nb\r\n", "CRLF text got an empty line after every line"
 
 
 @STYLES
@@ -146,8 +148,10 @@ async def test_file_append_keeps_the_style(ws, nl):
     p.write_bytes(_bytes("one\n", nl))
     async with workspace_path_scope(ws):
         out = await cap.tools["file_append"]("log.txt", "two\nthree\n")
+        await cap.tools["file_append"]("fresh.txt", "one\r\ntwo\r\n")
     assert out.startswith("Appended"), out
     assert p.read_bytes() == _bytes("one\ntwo\nthree\n", nl)
+    assert (ws / "fresh.txt").read_bytes() == b"one\r\ntwo\r\n", "CRLF text got an empty line after every line"
 
 
 @STYLES

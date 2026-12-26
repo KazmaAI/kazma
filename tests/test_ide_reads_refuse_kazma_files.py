@@ -101,6 +101,7 @@ NOT_A_DOOR: dict[str, str] = {
     "run": "shell_exec through LocalToolRegistry.execute: an approval card, and the shell's own "
            "refusal of Kazma's files (tests/test_shell_exec_kazma_files.py)",
     "send_to_swarm": "a task for the swarm; each tool its workers call asks the predicate itself",
+    "send_skill_to_swarm": "send_to_swarm with a skill's instruction; the path goes through resolve",
     "restore_file_checkpoint": "the file_restore tool through LocalToolRegistry.execute: an approval "
                                "card, and FileCheckpointStore.plan takes only a held path "
                                "check_path_access allows for writing (Kazma's files never)",

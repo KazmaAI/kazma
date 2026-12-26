@@ -36,6 +36,7 @@ import asyncio
 import logging
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -242,9 +243,21 @@ async def run_canary(*, alert=None) -> dict[str, Any]:
 
 def _record(reason: str, started: float, url: str, alert, render: dict[str, str] | None = None) -> dict[str, Any]:
     from kazma_core.config_store import get_config_store
+    from kazma_core.errors import validation_error
     from kazma_core.observability.cadence import stamp_run
+    from kazma_core.security.url_credentials import mask_url_userinfo
+
+    parts = urlsplit(url)
+    url = mask_url_userinfo(parts._replace(query="", fragment="").geturl())
+
+    def shown(text: str) -> str:
+        """*text* for the page, the settings, the log and an alert: no key, no path, no query of the address."""
+        text = text.replace(f"?{parts.query}", "") if parts.query else text
+        return validation_error(ValueError(mask_url_userinfo(text)), max_chars=600) if text else ""
 
     before = state()
+    reason, before["reason"] = shown(reason), shown(str(before.get("reason") or ""))
+    render = {**render, "reason": shown(render["reason"])} if render else None
     now = time.time()
     outcome = dict(ok=not reason, ran_at=now, seconds=round(now - started, 1), url=url, reason=reason,
                    failing_since=None if not reason else before.get("failing_since") or now,

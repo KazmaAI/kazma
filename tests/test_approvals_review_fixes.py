@@ -207,6 +207,7 @@ def test_control_twins_merged_across_people(team, tmp_path, monkeypatch) -> None
     from kazma_core.safety import hitl_gates
 
     monkeypatch.setattr(hitl_gates, "_askers_differ", lambda *_a: False)
+    monkeypatch.setattr(hitl_gates, "_another_pause", lambda *_a: False)  # it now tells the two apart too
     row = _twins(team, tmp_path)
     assert row is None or row.asker == team.accounts["omar"], row
 

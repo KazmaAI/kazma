@@ -90,9 +90,9 @@ class SkillLoader:
 
         # Load and validate manifest
         try:
-            with open(manifest_path, encoding="utf-8") as f:
+            with open(manifest_path, "rb") as f:  # as bytes, so that a wrong encoding is a YAMLError too
                 data = yaml.safe_load(f)
-        except yaml.YAMLError as exc:
+        except (yaml.YAMLError, OSError) as exc:
             raise SkillLoadError(f"Invalid YAML in manifest for {skill_name}: {exc}") from exc
 
         if not isinstance(data, dict):
@@ -122,9 +122,8 @@ class SkillLoader:
             try:
                 instance = await self.load_skill(child.name)
                 loaded[child.name] = instance
-            except (SkillLoadError, SkillNotFoundError):
-                # Skip skills that fail to load
-                continue
+            except (SkillLoadError, SkillNotFoundError) as exc:
+                logger.warning("[SkillLoader] %s is left out: %s", child, exc)
         return loaded
 
     async def reload(self, skill_name: str) -> Any:
@@ -147,15 +146,15 @@ class SkillLoader:
             manifest_path = child / "skill_manifest.yaml"
             # Quick validation: check YAML is parseable and has required fields
             try:
-                with open(manifest_path, encoding="utf-8") as f:
+                with open(manifest_path, "rb") as f:
                     data = yaml.safe_load(f)
                 if not isinstance(data, dict):
                     continue
                 required = ("name", "version", "description", "author", "license")
                 if all(k in data for k in required):
                     available.append(child.name)
-            except (yaml.YAMLError, OSError):
-                continue
+            except (yaml.YAMLError, OSError) as exc:
+                logger.warning("[SkillLoader] %s is left out: %s", child, exc)
         return available
 
     # ------------------------------------------------------------------

@@ -88,20 +88,14 @@ def register_chaos_routes(app: FastAPI) -> None:
         """Stop a specific fault injection."""
         injector = get_injector()
         try:
-            await injector.remove_injection(injection_id)
-            return {"status": "stopped", "injection_id": injection_id}
-        except KeyError as e:
-            raise HTTPException(
-                status_code=404, detail=f"Injection not found: {injection_id}"
-            ) from e
+            removed = await injector.remove_injection(injection_id)
         except Exception as e:
-            logger.error(
-                "[Chaos] Failed to stop injection %s: %s",
-                injection_id,
-                e,
-                exc_info=True,
-            )
+            # Not the id: it is the address's, and could write lines of the log.
+            logger.error("[Chaos] Failed to stop an injection: %s: %s", type(e).__name__, e, exc_info=True)
             raise HTTPException(status_code=500, detail="Failed to stop injection") from e
+        if not removed:  # the one meant goes on failing calls
+            raise HTTPException(status_code=404, detail=f"Injection not found: {injection_id}")
+        return {"status": "stopped", "injection_id": injection_id}
 
     @app.delete("/api/chaos/injections")
     async def stop_all_injections() -> dict[str, str]:

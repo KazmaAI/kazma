@@ -276,8 +276,8 @@ def discover_skills(
     for scope, skill_md in skill_files(project_root=project_root, workspace_root=workspace_root):
         try:
             text = skill_md.read_text(encoding="utf-8")
-        except OSError as exc:
-            logger.debug("Cannot read %s: %s", skill_md, exc)
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning("SKILL.md cannot be read - skipping: %s (%s)", skill_md, exc)
             continue
 
         parsed = parse_skill_md(

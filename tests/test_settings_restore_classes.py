@@ -52,6 +52,9 @@ DYNAMIC_WRITES: dict[str, tuple[str, ...] | str] = {
     # space's account list, and the space's copies of the connection keys
     # they connected deleted (space_setting_key of _MOVED_SETTINGS keys).
     "kazma-core/kazma_core/spaces/connected_accounts.py::_forget_settings": ("email.accounts_by_space",),
+    # Settings -> Voice: the speech service, its address and that service's own key.
+    "kazma-core/kazma_core/voice/stt_keys.py::save_choice": ("voice.stt_provider", "voice.stt_base_url", "voice.stt."),
+    "kazma-core/kazma_core/voice/stt_keys.py::note_old_key": ("voice.stt.whose.",),
     # The one writer of the Spaces switch (S1-33), by its constant.
     "kazma-core/kazma_core/spaces/preconditions.py::switch_on": ("identity.enforced",),
     # `kazma setup policy`: the two execution policies, through
@@ -167,6 +170,7 @@ DYNAMIC_WRITES: dict[str, tuple[str, ...] | str] = {
     "kazma-ui/kazma_ui/providers.py::_purge": ("connectors.",),
     "kazma-ui/kazma_ui/routes_direct/settings.py::_save": ("memory.v2.", "knowledge."),
     "kazma-ui/kazma_ui/settings.py::api_save_document_settings": ("documents.",),
+    "kazma-ui/kazma_ui/settings.py::_apply_offsite_payload": ("backups.offsite.",),
     "kazma-ui/kazma_ui/settings.py::api_set_backup_folder": ("backups.folder.",),
     # The encrypted cloud copy's switch (Settings -> Backup), and the last
     # copies' outcomes it shows (runtime: never restored).
