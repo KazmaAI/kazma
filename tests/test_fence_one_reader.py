@@ -77,6 +77,7 @@ MARKS = (
     "\n\n… [synthesis truncated]",
     "... [cut by Time Travel: 99 more characters]",
     "… [99 chars hidden]",
+    "… [1 char hidden]",
     "\n... [cut at 4000 characters; pass path= or stat=]",
     "... (truncated)",
     "\n\n… (truncated — open the report / Research panel)",
@@ -321,7 +322,7 @@ def test_a_typed_tag_and_a_typed_mark_hide_no_word(row):
 
 # -- the truncation writers, read from the source ------------------------------
 
-_KEYWORD = re.compile(r"[\[(][^\])\n]{0,16}?(?:truncated|cut (?:at|by)|chars hidden)")
+_KEYWORD = re.compile(r"[\[(][^\])\n]{0,16}?(?:truncated|cut (?:at|by)|chars? hidden)")
 
 
 def _sources() -> dict[str, str]:
@@ -332,9 +333,15 @@ def _sources() -> dict[str, str]:
             and rel != "conftest.py"}
 
 
+def _field(value: ast.expr) -> str:
+    """A field of an f-string: "9", and "9 char" for ``count_noun(n, "char")``, which writes the noun."""
+    counted = isinstance(value, ast.Call) and getattr(value.func, "id", "") == "count_noun" and len(value.args) > 1
+    return f"9 {value.args[1].value}" if counted and isinstance(value.args[1], ast.Constant) else "9"
+
+
 def _literals(source: str) -> list[str]:
     """The string literals of *source* but its docstrings, an f-string's
-    fields as "9"."""
+    fields as :func:`_field` reads them."""
     tree = ast.parse(source)
     docs = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)
             and isinstance(node.value, ast.Constant)}
@@ -343,7 +350,8 @@ def _literals(source: str) -> list[str]:
         if id(node) in docs:
             continue
         if isinstance(node, ast.JoinedStr):
-            found.append("".join(part.value if isinstance(part, ast.Constant) else "9" for part in node.values))
+            found.append("".join(part.value if isinstance(part, ast.Constant) else _field(part.value)
+                                 for part in node.values))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             found.append(node.value)
     return found
@@ -376,6 +384,7 @@ def test_every_truncation_mark_in_the_source_is_read_as_one():
     assert {"kazma-core/kazma_core/agent/graph_helpers.py", "kazma-core/kazma_core/time_travel.py",
             "kazma-core/kazma_core/swarm/approval_card.py", "kazma-core/kazma_core/swarm/middleware.py",
             "kazma-skills/kazma_skills/native/email_manager/tools.py",
+            "kazma-gateway/kazma_gateway/adapters/whole_card.py",  # says its count by count_noun
             "kazma-core/kazma_core/agent/turn_input.py", "kazma-core/kazma_core/summarizer.py"} <= writers
 
 

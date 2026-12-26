@@ -44,7 +44,7 @@ def _telegram_units(text: str) -> int:
     A character outside the Basic Multilingual Plane -- most emoji -- is two;
     ``len()`` counts it once, and a reply with emoji came out over the limit
     and lost its second half."""
-    return len(text.encode("utf-16-le")) // 2
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2  # half a character counts too
 
 
 def telegram_cut(text: str, limit: int) -> int:
