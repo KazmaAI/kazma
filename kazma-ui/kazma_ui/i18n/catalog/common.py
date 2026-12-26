@@ -398,6 +398,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "{path} جزء من تثبيت كاظمه نفسها. لا تُقبل تغييراته إلا ببطاقة خاصة في المحادثة، فلا يغيّره المحرر. اطلب التغيير في محادثة. لم يتغيّر شيء.",
         "en": "{path} is part of Kazma's own install. Changes to it are approved only on their own card in a chat, so the editor does not change it. Ask for the change in a chat. Nothing was changed.",
     },
+    "ide.not_utf8": {
+        "ar": "الملف {path} ليس نصًا بترميز UTF-8، وبعض حروفه لا يظهر هنا. الحفظ يُتلف تلك الحروف، فلم يُحفظ شيء.",
+        "en": "{path} is not UTF-8 text, and some of its letters cannot be shown here. Saving would destroy them, so nothing was saved.",
+    },
     "ide.git_read_failed": {
         "ar": "لم يُكمل Git هذه القراءة (رمز الخروج {code}). التفاصيل في سجل كاظمه.",
         "en": "Git could not complete this read (exit code {code}). The details are in Kazma's log.",

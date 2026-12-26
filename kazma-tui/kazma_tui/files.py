@@ -136,7 +136,7 @@ class FilesPanel(VerticalScroll):
 
         if is_kazma_store(path, write=False):
             raise PermissionError(store_refusal(path, door="the preview"))
-        with path.open("r") as f:
+        with path.open(encoding="utf-8", errors="replace") as f:
             content = f.read(limit + 1)
         truncated = len(content) > limit
         return content[:limit], truncated

@@ -27,6 +27,7 @@ no parallel, un-gated write/exec path is ever created.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from pathlib import Path
 from typing import Any
@@ -355,7 +356,8 @@ class IdeService:
         applied: :meth:`resolve` for symlink-aware containment, and
         ``check_path_access`` for workspace scope and path grants. Writes still
         go through ``file_write`` and its HITL gate — only the read shape
-        changed.
+        changed. ``mark`` names what the file holds now, also when that is no
+        text or there is no file; it is None when nobody can tell.
         """
         return await asyncio.to_thread(self._read_file_sync, rel_path)
 
@@ -370,15 +372,17 @@ class IdeService:
                 "ok": False,
                 "error": f"File not found: {rel_path}",
                 "content": "",
+                "mark": "gone",
                 "lang": _lang_for_path(target),
                 "lines": 0,
             }
 
-        def _fail(message: str) -> dict[str, Any]:
+        def _fail(message: str, mark: str | None = None) -> dict[str, Any]:
             return {
                 "ok": False,
                 "error": message,
                 "content": "",
+                "mark": mark,
                 "lang": _lang_for_path(target),
                 "lines": 0,
             }
@@ -394,11 +398,12 @@ class IdeService:
             pass
 
         try:
-            size = target.stat().st_size
+            size = (stat := target.stat()).st_size
             if size > MAX_EDITOR_FILE_BYTES:
                 return _fail(
                     f"File is too large to open in the editor "
-                    f"({size // 1024} KB > {MAX_EDITOR_FILE_BYTES // 1024} KB)."
+                    f"({size // 1024} KB > {MAX_EDITOR_FILE_BYTES // 1024} KB).",
+                    f"{size} bytes, {stat.st_mtime_ns}",
                 )
             raw = target.read_bytes()
         except OSError as exc:
@@ -406,8 +411,9 @@ class IdeService:
 
         # A NUL byte in the first block is the usual binary tell. Showing a
         # decoded blob invites the user to "save" mojibake over a real binary.
+        mark = hashlib.sha256(raw).hexdigest()
         if b"\x00" in raw[:8192]:
-            return _fail(f"{rel_path} looks like a binary file; not opening it as text.")
+            return _fail(f"{rel_path} looks like a binary file; not opening it as text.", mark)
 
         # errors="replace" so one bad byte shows a glyph instead of failing the
         # whole open. Explicit encoding, never the platform locale.
@@ -417,22 +423,35 @@ class IdeService:
             "error": None,
             "path": rel_path,
             "content": content,
+            "mark": mark,
+            "whole": content.encode("utf-8") == raw,  # every byte is shown
             "lang": _lang_for_path(target),
             "lines": content.count("\n") + (1 if content and not content.endswith("\n") else 0),
         }
 
-    async def write_file(self, rel_path: str, content: str) -> dict[str, Any]:
+    async def write_file(self, rel_path: str, content: str, *, over: str | None = None) -> dict[str, Any]:
         """Write content to a workspace file.
 
         Delegates to ``file_write`` -> triggers the HITL danger-tool gate when
         safety is enabled and no approval has been granted. Returns the tool's
-        success/error message.
+        success/error message. With *over*, a ``mark`` of :meth:`read_file`,
+        only while the file still holds that: an approval may take minutes.
         """
         try:
             target = await self._aresolve(rel_path, write=True)
         except ValueError as exc:
             return {"ok": False, "error": str(exc), "path": rel_path}
-        res = await self._call_tool("file_write", {"path": str(target), "content": content})
+        # A file in an old Arabic encoding is read as a page of U+FFFD, and was
+        # saved as that.
+        if "\ufffd" in content and not (await self.read_file(rel_path)).get("whole", True):
+            return {"ok": False, "error": _said("ide.not_utf8", path=rel_path), "path": rel_path}
+        from kazma_core.tools.file_write import still_wanted
+
+        token = still_wanted.set((lambda: self._read_file_sync(rel_path).get("mark") == over) if over else None)
+        try:
+            res = await self._call_tool("file_write", {"path": str(target), "content": content})
+        finally:
+            still_wanted.reset(token)
         res["path"] = rel_path
         return res
 
