@@ -14,6 +14,9 @@ from kazma_core.provider_endpoints import ENDPOINTS
 from kazma_core.providers import PROVIDER_PRESETS, env_key_for, get_base_url
 
 
+_defaults = ModelRegistry._default_provider_entries
+
+
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch):
     for name in list(os.environ):
@@ -144,3 +147,74 @@ def test_native_preset_under_a_row_name_uses_its_own_auth(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "native")
     reg = _registry("studio", get_base_url("anthropic"), preset="anthropic")
     assert reg.get_client_by_provider("studio", "one").config.api_key == "native"
+
+
+def test_saved_local_model_survives_pinned_restarts(tmp_path, monkeypatch):
+    from kazma_core.config_store import ConfigStore
+
+    monkeypatch.setattr("kazma_core.model_registry_store.detect_gcp_project_id", lambda: "")
+    with patch.object(ModelRegistry, "_default_provider_entries", _defaults):
+        store = ConfigStore(db_path=str(tmp_path / "settings.db"), yaml_path=str(tmp_path / "none.yaml"))
+        ModelRegistry(store).set_active_provider("ollama", model="my-local")
+        monkeypatch.setenv("KAZMA_PROVIDER", "Ollama")
+        for _ in range(2):
+            reg = ModelRegistry(store)
+            reg._deserialize()
+            assert reg.get_client().config.model == "ollama/my-local"
+            reg.serialize()
+            assert store.get("registry.active_model") == "my-local"
+
+
+@pytest.mark.parametrize("pin", ["mycorp", "litellm", "gemini"])
+def test_generic_pin_uses_llm(monkeypatch, pin):
+    monkeypatch.setenv("KAZMA_PROVIDER", pin)
+    reg = _registry("elsewhere", "https://elsewhere.example")
+    reg._deserialize()
+    assert reg.get_client().config.api_key == "generic-saved"
+
+
+@pytest.mark.parametrize("name,expected", [("google", "general"), ("anthropic", ""), ("azure", "")])
+def test_general_key_follows_provider_auth(monkeypatch, name, expected):
+    monkeypatch.setenv("KAZMA_API_KEY", "general")
+    assert _registry(name, get_base_url(name)).resolve_provider_credentials(name)[1] == expected
+
+
+def test_generic_openai_hint():
+    with pytest.raises(LLMError, match="OPENAI_API_KEY"):
+        ModelRegistry({"llm.base_url": get_base_url("openai")}).get_client()._require_usable_key()
+
+
+@pytest.mark.parametrize("name,preset", [("OpenAI work", "openai"), ("Xiaomi MiMo", "deepseek")])
+def test_preset_key_follows_host(monkeypatch, name, preset):
+    monkeypatch.setenv(env_key_for(preset), "preset")
+    monkeypatch.setenv("KAZMA_API_KEY", "general")
+    reg = _registry(name, get_base_url(preset), preset=preset)
+    assert _registry(name, get_base_url(preset)).get_model("one").config.api_key == "preset"
+    assert reg.get_client_by_provider(name.split()[0], "one").config.api_key == "preset"
+    assert _registry(name, "https://moved.example", preset=preset).get_model("one").config.api_key == "general"
+    monkeypatch.setenv(env_key_for(name), "row")
+    assert reg.get_model("one").config.api_key == "row"
+
+
+async def test_vertex_discovery_is_builtin(monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "studio")
+    with patch("httpx.AsyncClient", side_effect=AssertionError) as http:
+        result = await _registry("google", "", google_mode="vertex_ai").discover("google")
+        http.assert_not_called()
+        assert result.source == "built_in"
+
+
+async def test_compare_uses_active_credentials(monkeypatch):
+    from kazma_core.settings_manager import SettingsManager
+
+    monkeypatch.setenv("KAZMA_PROVIDER", "deepseek")
+    url = get_base_url("deepseek")
+    manager = SettingsManager(_registry("deepseek", url, api_key="chosen").config_store)
+    with patch("httpx.AsyncClient") as http:
+        post = http.return_value.__aenter__.return_value.post
+        post.return_value.raise_for_status = lambda: None
+        post.return_value.json = lambda: {"choices": [{"message": {"content": "ok"}}]}
+        results = await manager.compare_models("sample", ["one"])
+        assert post.call_args.args == (url + "/chat/completions",)
+        assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer chosen"
+        assert results[0]["response"] == "ok"

@@ -1167,7 +1167,9 @@ class LLMProvider:
 
             name = getattr(self, "provider_name", "") or "openai"
             variable = provider_key_env(name, url) or "KAZMA_API_KEY"
-            if self.config.auth_header == GOOGLE_API_KEY_HEADER:
+            if _is_openai_api(url):
+                variable = "OPENAI_API_KEY"
+            elif self.config.auth_header == GOOGLE_API_KEY_HEADER:
                 variable = "VERTEX_API_KEY"
             message = refused_sentence("settings.provider_check.api_key_required")
             raise LLMError(

@@ -377,8 +377,8 @@ class ModelRegistry:
             return provider_name, url, key, model
 
         # An environment pin can select a catalog preset without adding a row.
-        if provider_name.lower() not in ("", "custom") and provider_name == os.getenv("KAZMA_PROVIDER", "").strip():
-            preset = PROVIDER_PRESETS.get(provider_name.lower(), {})
+        preset = PROVIDER_PRESETS.get(provider_name.lower(), {})
+        if preset.get("base_url") and provider_name == os.getenv("KAZMA_PROVIDER", "").strip():
             url, key = self._row_credentials({"name": provider_name, "base_url": preset.get("base_url", "")})
             return provider_name, url, key, model
 
@@ -419,7 +419,18 @@ class ModelRegistry:
             variable = provider_key_env(name, base_url)
             if variable:
                 key = coerce_api_key(os.getenv(variable, ""))
-            if not key and PROVIDER_PRESETS.get(preset_id, {}).get("auth", "bearer") == "bearer":
+            from kazma_core.provider_endpoints import vendor_of
+
+            preset_id = vendor_of(preset_id, name, base_url)
+            preset = PROVIDER_PRESETS.get(preset_id, {})
+            address = preset.get("base_url", "")
+            if not key and address and base_url.lower().startswith("https://") and (
+                LLMProvider._host_of(base_url) == LLMProvider._host_of(address)
+            ):
+                variable = provider_key_env(preset_id, base_url)
+                if variable:
+                    key = coerce_api_key(os.getenv(variable, ""))
+            if not key and preset.get("auth_header", "Bearer") == "Bearer":
                 key = coerce_api_key(os.getenv("KAZMA_API_KEY", ""))
         return base_url, key
 
@@ -1191,7 +1202,7 @@ class ModelRegistry:
         preset_name = str(provider_entry.get("preset") or "").strip().lower() or clean_name.lower()
         own_preset = PROVIDER_PRESETS.get(preset_name) or {}
         if preset_name == "google":
-            if api_key:
+            if api_key and provider_entry.get("google_mode") != "vertex_ai":
                 try:
                     async with httpx.AsyncClient(timeout=10.0, verify=shared_ssl_context()) as client:
                         # Pass the key via header, not the URL query string —
@@ -1484,8 +1495,10 @@ class ModelRegistry:
         env_provider = os.getenv("KAZMA_PROVIDER", "").strip()
         env_model = os.getenv("KAZMA_MODEL", "").strip()
         if env_provider:
+            if env_provider.casefold() != self._active_provider.casefold():
+                self._active_model = ""
             self._active_provider = env_provider
-        if env_provider or env_model:
+        if env_model:
             self._active_model = env_model
 
     def serialize(self) -> None:

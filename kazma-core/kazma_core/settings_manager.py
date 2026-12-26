@@ -279,11 +279,16 @@ class SettingsManager:
         max_tokens: int = 256,
     ) -> list[dict[str, Any]]:
         """Run the same prompt across multiple models and return results."""
+        import asyncio
+
         import httpx
         from kazma_core.provider_check import failure_sentence
 
-        base_url = self._cs.get("llm.base_url", "")
-        api_key = self._cs.get("llm.api_key", "")
+        def active_credentials() -> tuple[str, str]:
+            self._registry._deserialize()
+            return self._registry.resolve_provider_credentials(self._registry._active_provider)
+
+        base_url, api_key = await asyncio.to_thread(active_credentials)
 
         if not base_url:
             return [{"model": m, "error": "No base URL configured"} for m in models]

@@ -540,7 +540,10 @@ Kazma uses the key saved for that provider first. Otherwise it reads the
 provider's environment variable. Uppercase the provider name, replace each
 non-alphanumeric character with `_` and append `_API_KEY`. For example,
 `deepseek` uses `DEEPSEEK_API_KEY` and a row named `Z.AI` uses `Z_AI_API_KEY`.
-`KAZMA_API_KEY` is the general fallback for providers that use Bearer tokens.
+The Agent Platform key preset (`vertex_key`) uses `VERTEX_API_KEY`.
+A renamed row also checks its preset's variable after its own when the HTTPS
+address matches the preset's host. `KAZMA_API_KEY` is the general fallback
+for Bearer authentication, including Google's preset.
 
 With just `OPENAI_API_KEY`, Kazma uses OpenAI. This key applies to OpenAI's
 own API addresses and the generic remote endpoint you choose in `llm.base_url`.

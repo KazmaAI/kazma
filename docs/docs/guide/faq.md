@@ -161,9 +161,9 @@ Anthropic / Azure / Bedrock / Gemini stay native. Local Ollama / LM Studio
 stay direct unless `KAZMA_LITELLM_LOCAL=1`. Kill-switch: `KAZMA_LITELLM=0`.
 You can still point a single provider's `base_url` at the proxy instead.
 
-### Why doesn't `DEEPSEEK_API_KEY` / `ANTHROPIC_API_KEY` work?
+### When does Kazma use `DEEPSEEK_API_KEY` or `ANTHROPIC_API_KEY`? {#why-doesnt-deepseek_api_key--anthropic_api_key-work}
 
-They're in `.env.example` but **no code reads them**. Key those providers via the ConfigStore provider list or `kazma.yaml`. Only `OPENAI_API_KEY` and `KAZMA_API_KEY` are generic env-var fallbacks.
+DeepSeek and Anthropic each use their saved key first, then their own environment variable.
 
 ### How do I switch models safely?
 
