@@ -776,20 +776,23 @@ class InProcessWorker(SwarmWorker):
                                 }
                             else:
                                 try:
-                                    # Per-tool wall-clock timeout (audit:
+                                    # Per-tool active time limit (audit:
                                     # workers previously awaited tools with
                                     # no bound — a hung tool stalled the whole
                                     # swarm task until the engine reaper).
                                     import asyncio as _aio
 
                                     from kazma_core.agent.graph_helpers import _resolve_tool_timeout
+                                    from kazma_core.swarm.wait_clock import bind_deadline
 
                                     _t = await _aio.to_thread(_resolve_tool_timeout, tc.name)  # audit 2026-10-26 AUD-111
                                     if _t and _t > 0:
-                                        async with _aio.timeout(_t):
-                                            result = await execute_effect(tool_registry, effect_state,
-                                                                          {"id": tc.id, "name": tc.name},
-                                                                          tc.arguments)
+                                        async with _aio.timeout(_t) as timer:
+                                            with bind_deadline(timer):
+                                                result = await execute_effect(
+                                                    tool_registry, effect_state,
+                                                    {"id": tc.id, "name": tc.name}, tc.arguments,
+                                                )
                                     else:
                                         result = await execute_effect(tool_registry, effect_state,
                                                                       {"id": tc.id, "name": tc.name}, tc.arguments)
