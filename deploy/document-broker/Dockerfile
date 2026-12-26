@@ -11,7 +11,7 @@
 #   docker build -f deploy/document-broker/Dockerfile -t kazma-document-broker:local .
 FROM docker:29.10-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 AS cli
 
-FROM python:3.14-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
+FROM python:3.14-slim@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 COPY --from=cli /usr/local/bin/docker /usr/local/bin/docker
 COPY kazma-core/kazma_core/documents/worker_broker.py /opt/kazma-broker/worker_broker.py
 RUN python -m py_compile /opt/kazma-broker/worker_broker.py \
