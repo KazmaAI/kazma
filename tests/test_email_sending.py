@@ -111,14 +111,10 @@ async def test_a_draft_is_kept_and_not_sent(web, provider, where) -> None:
 
 
 async def test_a_reply_goes_to_the_people_the_card_named(web) -> None:
-    """Untold, Outlook answers whoever wrote the original: the card had said Mona."""
+    """Outlook's: ``test_outlook_reply.py``."""
     reply = {"to": "منى <mona@example.com>", "cc": "boss@example.com", "body": BODY, "action": "reply",
              "message_id": "AAMk/1="}
     people = {"mona@example.com": "منى", "Cc boss@example.com": ""}
-    await tools.email_send(**reply, provider="microsoft")
-    [(path, sent)] = web.posts()
-    assert path == "graph.microsoft.com/v1.0/me/messages/AAMk%2F1%3D/reply" and sent["comment"] == BODY
-    assert _people(sent["message"]) == people
     web.answers["GET /gmail"] = httpx.Response(200, json=ORIGINAL)
     await tools.email_send(**reply, provider="gmail")
     await tools.email_send(**reply, subject="Re:\nموعد", provider="gmail")

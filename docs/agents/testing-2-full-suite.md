@@ -33,4 +33,5 @@
 - The runner retries once. Only a whole pass clears; nothing clears a process ended in teardown by itself or its test's limit. Report `NOT CLEAN:` (`scripts/fast_test.py`).
 - Partition Tests into twelve shards with four chunks each and Playwright smoke into eight. Assign by committed durations or path hash. Browser files are found, never listed (`tests/test_ci_shards.py`).
 - Keep aggregate check names and upload timings. Fail on a skipped, cancelled or failed shard, and on a named run that passed nothing (`tests/test_ci_shards.py`, `tests/test_fast_test_runner.py`).
+- A test the unit shards skip runs in another job, or `BY_HAND` says why none runs it (`scripts/ci_reach.py nowhere`, `tests/test_ci_reach.py`).
 - The weekly refresh renews the durations table, as does `python scripts/refresh_repository.py --durations [RUN_ID]`. A gate fails above 10% unmeasured unit files (`tests/test_fast_test_runner.py`).

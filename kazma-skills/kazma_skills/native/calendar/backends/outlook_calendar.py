@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
+from urllib.parse import quote
+
 from kazma_core.http_tls import shared_ssl_context
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,24 @@ def _keep_refreshed_tokens(
     from kazma_skills.native.email_manager.refreshed_grants import keep_refreshed_microsoft_grant
 
     keep_refreshed_microsoft_grant(used_refresh, access, new_refresh, scope)
+
+
+def _when(moment: dict[str, Any], all_day: bool) -> str:
+    """Graph's time as the other calendars say it. Its zone stands beside the
+    time (UTC, unless asked otherwise): dropped, 12:00 was read as the
+    person's own noon. A whole day is midnight UTC whatever the zone: a date."""
+    text = str(moment.get("dateTime") or "")
+    day, _, clock = text.partition("T")
+    if all_day and clock.startswith("00:00"):
+        return day
+    return f"{text.split('.')[0]}Z" if clock and moment.get("timeZone") == "UTC" else text
+
+
+def _sides(times: dict[str, str]) -> dict[str, Any]:
+    """Start and end as Graph takes them: dates are midnights, marked a whole day."""
+    whole_day = all(len(at) == 10 for at in times.values())
+    return {"isAllDay": whole_day} | {
+        side: {"dateTime": f"{at}T00:00:00" if whole_day else at, "timeZone": "UTC"} for side, at in times.items()}
 
 
 class OutlookCalendarBackend:
@@ -170,9 +190,8 @@ class OutlookCalendarBackend:
         body = {
             "subject": summary,
             "body": {"contentType": "Text", "content": description},
-            "start": {"dateTime": start, "timeZone": "UTC"},
-            "end": {"dateTime": end, "timeZone": "UTC"},
             "location": {"displayName": location},
+            **_sides({"start": start, "end": end}),
         }
         return self._norm(await self._request("POST", f"{_GRAPH}/events", json=body))
 
@@ -186,12 +205,10 @@ class OutlookCalendarBackend:
             body["body"] = {"contentType": "Text", "content": fields["description"]}
         if "location" in fields:
             body["location"] = {"displayName": fields["location"]}
-        if "start" in fields:
-            body["start"] = {"dateTime": fields["start"], "timeZone": "UTC"}
-        if "end" in fields:
-            body["end"] = {"dateTime": fields["end"], "timeZone": "UTC"}
+        if times := {side: fields[side] for side in ("start", "end") if side in fields}:
+            body |= _sides(times)
         return self._norm(
-            await self._request("PATCH", f"{_GRAPH}/events/{event_id}", json=body)
+            await self._request("PATCH", f"{_GRAPH}/events/{quote(event_id, safe='')}", json=body)
         )
 
     async def delete_event(self, event_id: str) -> bool:
@@ -199,10 +216,10 @@ class OutlookCalendarBackend:
 
         await self._ensure_token()
         async with httpx.AsyncClient(timeout=30.0, verify=shared_ssl_context()) as c:
-            r = await c.delete(f"{_GRAPH}/events/{event_id}", headers=self._headers())
+            r = await c.delete(f"{_GRAPH}/events/{quote(event_id, safe='')}", headers=self._headers())
             if r.status_code == 401 and await self._do_refresh():
                 r = await c.delete(
-                    f"{_GRAPH}/events/{event_id}", headers=self._headers()
+                    f"{_GRAPH}/events/{quote(event_id, safe='')}", headers=self._headers()
                 )
             return r.status_code in (204, 200)
 
@@ -222,8 +239,7 @@ class OutlookCalendarBackend:
 
     @staticmethod
     def _norm(e: dict[str, Any]) -> dict[str, Any]:
-        start = ((e.get("start") or {}).get("dateTime")) or ""
-        end = ((e.get("end") or {}).get("dateTime")) or ""
+        start, end = (_when(e.get(side) or {}, bool(e.get("isAllDay"))) for side in ("start", "end"))
         loc = ((e.get("location") or {}).get("displayName")) or ""
         desc = ((e.get("body") or {}).get("content")) or ""
         return {

@@ -14,6 +14,7 @@ import os
 import secrets
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +27,10 @@ __all__ = [
     "handle_mcp_server_request",
     "jsonrpc_reply",
     "list_sampling_pending",
+    "not_here",
+    "request_address",
     "resolve_sampling_hitl",
+    "with_the_other_slash",
     "workspace_roots",
 ]
 
@@ -35,6 +39,31 @@ __all__ = [
 # existing Approve button (POST /api/approve/{thread_id}) resolves it.
 _sampling_pending: dict[str, dict[str, Any]] = {}
 _sampling_lock = asyncio.Lock()
+
+
+def request_address(url: str, path: str) -> str:
+    """*path* under the address the owner wrote, before its query. A client's
+    ``base_url`` put it after the query, and ended every address in a slash:
+    ``/mcp`` was asked at ``/mcp/``, the key of ``?apiKey=x`` became ``x/``."""
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(path=parts.path.rstrip("/") + path))
+
+
+def not_here(answer: Any) -> bool:
+    """Whether *answer* says nothing answers at this address: a redirect, 404 or 405."""
+    return answer.status_code in (301, 302, 307, 308, 404, 405)
+
+
+def with_the_other_slash(url: str, answer: Any) -> str:
+    """Where else to ask when *url* was :func:`not_here`, or "": with a last slash
+    (Kazma asked every address so until 2026-12-25, and a server that takes no other
+    must still connect), or without the one a redirect refuses. No other redirect is
+    followed: it would take the server's key to an address the owner did not write."""
+    here, there = urlsplit(url), urlsplit(answer.headers.get("location") or "")
+    path = here.path.rstrip("/")
+    if here.path.endswith("/") and there.path != path:
+        return ""
+    return urlunsplit(here._replace(path=path if here.path.endswith("/") else f"{path}/"))
 
 
 def client_initialize_params(protocol_version: str = "2024-11-05") -> dict[str, Any]:

@@ -30,6 +30,7 @@ The lines, one key each beside its details:
 * ``call``        a test whose call ran, the moment it ended: ``passed`` or
                   ``failed`` for what the call did, whatever its marks make of
                   it, or ``skipped`` when it skipped itself
+* ``skipped``     a test that was skipped, and the marks it carries
 * ``test``        a finished test (after its teardown): its other outcomes, seconds
 * ``over``        pytest came to the end of its session, and its exit status
 
@@ -112,6 +113,8 @@ class ResultStream:
         self._size: int | None = None
         self._last = ""
         self._phases: dict[str, dict] = {}
+        #: The marks of the test that runs.
+        self._marks: list[str] = []
         #: The ids chosen, per file that does not run whole.
         self._chosen: dict[str, list[str]] = {}
         #: Files and classes skipped or broken at collection: told as that.
@@ -192,6 +195,7 @@ class ResultStream:
         # Called before pytest's own, which runs the test: plugins given to
         # pytest.main are registered after the built-in ones, and the last
         # registered is asked first.
+        self._marks = sorted({mark.name for mark in item.iter_markers()})
         self._line(start=item.nodeid, limit=_own_limit(item), at=_now())
 
     def pytest_sessionfinish(self, exitstatus: int) -> None:
@@ -217,6 +221,8 @@ class ResultStream:
         elif report.skipped or (report.passed and report.when == "call"):
             test["outcomes"].append(report.outcome)
         if report.when == "teardown":
+            if "skipped" in test["outcomes"]:
+                self._line(skipped=report.nodeid, marks=self._marks)
             self._line(test=report.nodeid, **self._phases.pop(report.nodeid))
 
 
@@ -243,6 +249,9 @@ class Results:
     #: it run, and did it pass": an outcome's name does not say. A test marked
     #: ``xfail(run=False)`` is xfailed, and nothing of it ran.
     calls: dict[str, str] = field(default_factory=dict)
+    #: The tests that were skipped, with their marks, and the files and classes skipped whole.
+    skipped: dict[str, list[str]] = field(default_factory=dict)
+    left_out: set[str] = field(default_factory=set)
     #: Those of them that were chosen by name and exist nowhere.
     missing: list[str] = field(default_factory=list)
     #: The test that had started and not ended, its limit and when it started.
@@ -314,6 +323,10 @@ def _is_limit(value: object) -> bool:
     return value is None or _is_number(value)
 
 
+def _is_texts(value: object) -> bool:
+    return isinstance(value, list) and all(map(_is_text, value))
+
+
 def _is_outcome(value: object) -> bool:
     return _is_text(value) and value in ("passed", "failed", "error", "skipped", "xfailed", "xpassed")
 
@@ -346,6 +359,7 @@ _LINES: dict[str, dict[str, Callable[[object], bool]]] = {
     "failed": {"failed": _is_text, "outcome": _is_outcome, "when": _is_text, "error": _is_text},
     "setup": {"setup": _is_text, "outcome": _is_outcome},
     "call": {"call": _is_text, "outcome": _is_outcome},
+    "skipped": {"skipped": _is_text, "marks": _is_texts},
     "test": {"test": _is_text, "outcomes": _is_outcomes, "seconds": _is_number},
     "over": {"over": _is_count},
     "foreign": {"foreign": _is_found},
@@ -425,6 +439,7 @@ def _take(results: Results, entry: dict) -> None:
             results.has_failed(entry["broken"], "error", entry["error"], "collect")
         case "left_out":
             results.count(file_of(entry["left_out"]), "skipped")
+            results.left_out.add(entry["left_out"])
         case "deselected":
             for name, number_left in entry["deselected"].items():
                 results.count(name, "deselected", number_left)
@@ -443,6 +458,8 @@ def _take(results: Results, entry: dict) -> None:
         case "call":
             results.calls[entry["call"]] = entry["outcome"]
             results.in_teardown = entry["call"] == results.running
+        case "skipped":
+            results.skipped[entry["skipped"]] = entry["marks"]
         case "test":
             name = file_of(entry["test"])
             results.running, results.in_teardown = None, False

@@ -1387,7 +1387,10 @@
     if (!doc) doc = empty('');
     ev = ev || {};
     var key = eventKey(ev);
-    if (doc.seen && doc.seen[key]) return doc;
+    // A snapshot that ends the turn is no repeat of one read while it ran: a turn
+    // stopped before its first word has the same (empty) text in both.
+    var ends = ev.type === 'hydrate' && doc.status !== 'done' && !ev.open && !ev.pending;
+    if (doc.seen && doc.seen[key] && !ends) return doc;
     var next = {
       turnId: doc.turnId || String(ev.turn_id || ev.turnId || ''),
       seq: doc.seq || 0,

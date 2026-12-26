@@ -23,6 +23,7 @@ Lifecycle::
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import uuid
@@ -429,7 +430,7 @@ class AutoScaler:
             model=template.model,
             provider=template.provider,
             role=template.role,
-            capabilities=template.capabilities,
+            capabilities=copy.deepcopy(template.capabilities),  # its own: an edit changed them all
             system_prompt=template.system_prompt,
         )
 

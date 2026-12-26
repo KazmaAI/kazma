@@ -136,7 +136,7 @@ async def uninstall_agent_skill(name: str) -> str:
     if not skill_name:
         raise RefusedBeforeEffect("Error: skill name is required.")
     result = await asyncio.to_thread(uninstall_skill, skill_name)
-    return result.to_user_message()
+    return f"✅ {result.message}" if result.success else f"❌ {'; '.join(result.errors) or result.message}"
 
 
 async def search_agent_skills(query: str, limit: int = 8) -> str:

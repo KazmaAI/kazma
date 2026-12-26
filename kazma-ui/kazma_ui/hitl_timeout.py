@@ -209,7 +209,8 @@ async def _auto_deny(graph: Any, thread_id: str, timeout_s: float) -> None:
         from kazma_ui.hitl_decision import record_gate_decision
 
         # The id the card is keyed by: the checkpoint payload has none, and a
-        # timeout recorded without it became a second, stray row.
+        # timeout recorded without it became a second, stray row -- or was
+        # recorded on an older card of the chat (2026-12-25).
         recorded = True
         decided_at = drive_clock()
         _iid = await record_gate_decision(
@@ -218,7 +219,7 @@ async def _auto_deny(graph: Any, thread_id: str, timeout_s: float) -> None:
             actor=TIMEOUT_ACTOR,
             tool=str((_intr_payload or {}).get("tool") or ""),
             payload=dict(_intr_payload or {}),
-            interrupt_id=_iid,
+            interrupt_id=_iid or _intr_id,
             session_id=session_id,
             turn_id=turn_id,
             require_durable=True,
