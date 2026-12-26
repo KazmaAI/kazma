@@ -359,7 +359,8 @@ class GitHubClient:
         if resp.status_code < 400:
             # The client follows no address: a moved repository's answer holds
             # nothing of what was asked, and must not read as an empty one.
-            raise GitHubError(resp.status_code, f"{method} {path} → {resp.status_code}: The repository may have moved.",
+            raise GitHubError(resp.status_code, f"{method} {path} → {resp.status_code}: GitHub named another address. "
+                              "A repository in the request may have moved.",
                               location=resp.headers.get("Location", ""))
         rate_limited = self._is_rate_limited(resp)
         reset = self._rate_limit_reset(resp) if rate_limited else None
