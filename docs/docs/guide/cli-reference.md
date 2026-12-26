@@ -424,10 +424,19 @@ you type `uninstall` (or pass `-y`).
 
 | Option | What it does |
 |---|---|
-| (none) | Stops Kazma through its guard, removes the service that starts it at boot, ClamAV's daily signature task setup made, the containers setup made (their data kept), Kazma's own container engine (refused while another project's containers live in it) and Kazma's Python environment. Your data and Kazma's home are **kept**. |
-| `--remove-data` | Also moves the data folder (memory, chats, settings, the vault, backups), Kazma's home and the containers' data aside, to `Kazma-uninstalled-<date>` in your home folder. Nothing is deleted. |
-| `--remove-data --purge` | Deletes them for good instead (you type `delete` to confirm). |
+| (none) | Stops Kazma through its guard and removes the startup service, ClamAV's daily task, the containers setup made and Kazma's Python environment. Keeps your data, Kazma's home and the containers' volumes. |
+| `--remove-data` | Moves the data folder and Kazma's home to `Kazma-uninstalled-<date>` in your home folder. **Deletes container volumes** without copying them there. Removing the engine deletes every volume it holds. |
+| `--remove-data --purge` | Deletes the folders for good instead of moving them (type `delete` to confirm). |
 | `--dry-run` | Shows the plan and changes nothing. |
+
+On Windows, Kazma removes its container engine by default when it has no volumes.
+If the engine holds a data volume (even a detached one) or does not answer,
+the plan lists it under **Kept** and explains why. If WSL or the engine's
+distro is already gone, Kazma cleans up the remaining components.
+
+Even with `--remove-data`, Kazma refuses to remove the engine while it holds
+another project's containers or a container outside the setup services with
+a volume, such as `kazma-db`.
 
 Always kept, and named with the command that removes each: PostgreSQL (it may
 hold Kazma's database, and other programs may use it), the programs setup

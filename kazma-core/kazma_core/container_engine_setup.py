@@ -83,6 +83,7 @@ __all__ = [
     "run_action",
     "shutdown_service_current",
     "shutdown_service_step",
+    "volume_keep_reason",
 ]
 
 Runner = Callable[..., subprocess.CompletedProcess]
@@ -267,10 +268,18 @@ def _distros(run: Runner, *, running: bool = False) -> list[str] | None:
     not installed."""
     if not running and not _wsl_installed(run):
         return None
+    return _listed_distros(run, running=running) or []
+
+
+def _listed_distros(run: Runner, *, running: bool = False) -> list[str] | None:
+    """Keep a failed list distinct from WSL's explicit empty-list error for removal."""
     argv = ["wsl.exe", "-l", "-q"] + (["--running"] if running else [])
     code, text = _out(run, argv, env=_wsl_env())
     if code != 0:
-        return []
+        if text.strip().startswith(("WSL is not installed", "Windows Subsystem for Linux is not installed.",
+                                    "Windows Subsystem for Linux has no installed distributions.")):
+            return []
+        return None
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
@@ -1105,13 +1114,51 @@ def run_action(action: str, *, run: Runner = subprocess.run, log: Callable[[str]
 # ── removing ──────────────────────────────────────────────────────────────
 
 
+def _distro_absent(run: Runner) -> bool:
+    """A failed probe must never authorize unregistering a possibly live distro."""
+    names = _listed_distros(run)
+    return names is not None and all(name.casefold() != DISTRO.casefold() for name in names)
+
+
+def volume_keep_reason(run: Runner) -> str:
+    """An empty inventory or a missing distro rules out losing even detached volumes."""
+    code, text = _docker(run, "volume", "ls", "-q")
+    if code != 0:
+        return "" if _distro_absent(run) else "the engine does not answer, so its data volumes cannot be checked"
+    if text.strip():
+        return "removing the engine would delete its data volumes"
+    return ""
+
+
 def _foreign_containers(run: Runner = subprocess.run) -> list[str] | None:
-    """Containers on the engine that are not Kazma's (another project's data
-    lives in them): their names, or None when the engine cannot be asked."""
+    """Containers that block removal, or None when ownership cannot be checked."""
+    from kazma_core.container_services import SERVICES
+
     code, text = _docker(run, "ps", "-a", "--format", "{{.Names}}")
     if code != 0:
         return None
-    return sorted(n for n in text.split() if n and not n.startswith("kazma-"))
+    services = {svc.container for svc in SERVICES}
+    foreign = []
+    for name in text.split():
+        if name in services:
+            continue
+        if not name.startswith("kazma-"):
+            foreign.append(name)
+            continue
+        # A temporary helper can go, but a prefix alone cannot authorize
+        # deleting a volume (for example, a database in kazma-db).
+        code, raw = _docker(run, "inspect", "--format", "{{json .Mounts}}", name)
+        if code != 0:
+            return None
+        try:
+            mounts = json.loads(raw)
+        except ValueError:
+            return None
+        if not isinstance(mounts, list) or any(not isinstance(m, dict) or not m.get("Type") for m in mounts):
+            return None
+        if any(m["Type"] == "volume" for m in mounts):
+            foreign.append(name)
+    return sorted(foreign)
 
 
 def remove_shutdown_service(run: Runner = subprocess.run) -> tuple[bool, str]:
@@ -1136,19 +1183,23 @@ def remove(run: Runner = subprocess.run, log: Callable[[str], None] | None = Non
     project's containers live in it, or while it cannot be asked, unless
     *force*."""
     say = log or (lambda _m: None)
+    absent = False
     if not force:
         foreign = _foreign_containers(run)
-        if foreign is None and DISTRO in (_distros(run) or []):
-            return False, "the engine does not answer, so what lives in it cannot be checked (--force removes it)"
+        if foreign is None:
+            absent = _distro_absent(run)
+            if not absent:
+                return False, "the engine's containers or mounts could not be checked (--force removes it)"
         if foreign:
-            return False, ("these containers are not Kazma's and live in the engine: " + ", ".join(foreign)
-                           + ". Move them first, or remove with --force (their data goes with it)")
+            return False, ("these containers are not Kazma's setup services and live in the engine: "
+                           + ", ".join(foreign) + ". Move them first, or remove with --force (their data goes with it)")
     _out(run, ["schtasks", "/End", "/TN", TASK_NAME])
     _out(run, ["schtasks", "/Delete", "/TN", TASK_NAME, "/F"])
     remove_shutdown_service(run)
-    code, text = _out(run, ["wsl.exe", "--unregister", DISTRO], timeout=300, env=_wsl_env())
-    if code != 0 and DISTRO in (_distros(run) or []):
-        return False, f"wsl --unregister failed: {text.strip()[-300:]}"
+    if not absent:
+        code, text = _out(run, ["wsl.exe", "--unregister", DISTRO], timeout=300, env=_wsl_env())
+        if code != 0 and not _distro_absent(run):
+            return False, f"wsl --unregister failed: {text.strip()[-300:]}"
     from kazma_core.docker_cli import find_docker_cli
 
     cli = find_docker_cli()

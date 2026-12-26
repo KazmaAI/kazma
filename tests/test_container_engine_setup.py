@@ -46,6 +46,7 @@ class Machine:
         self.service_command: str | None = None
         self.engine_version = "29.9.3"
         self.containers = ["kazma-searxng"]
+        self.mounts: dict[str, list[dict[str, str]] | None] = {}
         #: The kazma-egress network as setup makes it (Spaces S4-05b), and
         #: what its inspection answers when it was made otherwise.
         self.egress = True
@@ -111,6 +112,9 @@ class Machine:
                 return (0, self.engine_version) if self.engine_version else (1, "cannot connect")
             if rest[:2] == ["ps", "-a"]:
                 return (0, "\n".join(self.containers)) if self.engine_version else (1, "cannot connect")
+            if rest[:3] == ["inspect", "--format", "{{json .Mounts}}"]:
+                mounts = self.mounts.get(rest[3], [])
+                return (0, json.dumps(mounts)) if mounts is not None else (1, "cannot inspect")
             if rest[:2] == ["network", "inspect"]:
                 if not self.egress:
                     return 1, "Error: No such network"
@@ -845,7 +849,41 @@ def test_removing_refuses_while_another_projects_containers_live_there(machine):
     machine.containers = ["kazma-searxng", "shipx-postgres"]
     ok, detail = ces.remove(machine)
     assert not ok and "shipx-postgres" in detail
+    assert "not Kazma's setup services" in detail
     assert ces.DISTRO in machine.distros and machine.task, "nothing was removed"
+
+
+@pytest.mark.parametrize("name", ["kazma-db", "kazma-neo4j-copy"])
+def test_removing_protects_unlisted_volume_containers(machine, name):
+    from kazma_core.container_services import SERVICES
+
+    machine.containers = [svc.container for svc in SERVICES] + [name]
+    machine.mounts[name] = [{"Type": "volume", "Name": "database"}]
+    ok, detail = ces.remove(machine)
+    assert not ok and name in detail and "--force" in detail
+    assert "not Kazma's setup services" in detail and "their data" in detail
+    assert ces.DISTRO in machine.distros and machine.task and machine.service == "RUNNING"
+    ok, detail = ces.remove(machine, force=True)
+    assert ok and ces.DISTRO not in machine.distros, detail
+
+
+def test_removing_allows_registered_volumes_and_a_bind_only_helper(machine):
+    from kazma_core.container_services import SERVICES
+
+    machine.containers = [svc.container for svc in SERVICES] + ["kazma-helper"]
+    machine.mounts = {svc.container: [{"Type": "volume", "Name": svc.part}] for svc in SERVICES}
+    machine.mounts["kazma-helper"] = [{"Type": "bind", "Source": "/files"}]
+    ok, detail = ces.remove(machine)
+    assert ok and ces.DISTRO not in machine.distros, detail
+
+
+def test_removing_refuses_unreadable_mounts(machine):
+    machine.containers = ["kazma-db"]
+    machine.mounts["kazma-db"] = None
+    ok, detail = ces.remove(machine)
+    assert not ok and "--force" in detail
+    assert "could not be checked" in detail
+    assert ces.DISTRO in machine.distros and machine.task
 
 
 def test_removing_refuses_when_the_engine_cannot_be_asked(machine):
@@ -853,6 +891,37 @@ def test_removing_refuses_when_the_engine_cannot_be_asked(machine):
     ok, detail = ces.remove(machine)
     assert not ok and "--force" in detail
     assert ces.DISTRO in machine.distros
+
+
+@pytest.mark.parametrize(("wsl", "distros"), [(False, []), (True, ["Ubuntu"]), (True, [])])
+def test_removing_cleans_up_after_the_distro_is_gone(machine, wsl, distros):
+    from kazma_core.container_engine import RECORD_KEY
+    from kazma_core.postgres_service import _record_path, read_record
+
+    machine.wsl, machine.distros, machine.engine_version = wsl, distros, ""
+    _record_path().write_text(json.dumps({RECORD_KEY: {"kind": "kazma"}}), encoding="utf-8")
+    ces.engine_client_dir().mkdir(exist_ok=True)
+    ok, detail = ces.remove(machine)
+    assert ok, detail
+    assert not machine.task and machine.service is None and not ces.engine_client_dir().exists()
+    assert any(a[1:] == ["context", "rm", "-f", ces.CONTEXT] for a in machine.ran)
+    assert RECORD_KEY not in read_record()
+    assert not any("--unregister" in a for a in machine.ran)
+
+
+def test_removing_refuses_when_the_distro_list_fails(machine):
+    machine.engine_version = ""
+    machine.answers[("wsl.exe", "-l", "-q")] = (1, "Access denied")
+    ok, detail = ces.remove(machine)
+    assert not ok and "--force" in detail
+    assert machine.task and machine.service == "RUNNING" and ces.DISTRO in machine.distros
+
+
+def test_failed_unregister_needs_proof_the_distro_is_gone(machine):
+    machine.answers[("wsl.exe", "--unregister")] = (1, "busy")
+    machine.answers[("wsl.exe", "-l", "-q")] = (1, "Access denied")
+    ok, detail = ces.remove(machine)
+    assert not ok and "busy" in detail and ces.bin_dir().exists()
 
 
 def test_removing_takes_only_kazmas_pieces(machine, monkeypatch, tmp_path):
