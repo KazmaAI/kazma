@@ -25,6 +25,7 @@ from typing import Any
 
 from kazma_core.safety.hitl import CANONICAL_DANGER_TOOLS
 from kazma_core.safety.unasked import note_ran_without_asking
+from kazma_core.swarm.wait_clock import waiting_for_card
 
 __all__ =["SafetyMiddleware", "SafetyViolationError", "get_safety", "set_safety"]
 
@@ -337,14 +338,15 @@ class SafetyMiddleware:
                     request_approval_via_registry,
                 )
 
-                if live_watcher() is not None:
-                    bridged = await request_approval_via_registry(
-                        tool_name=tool_name,
-                        tool_args=tool_args,
-                        thread_id=tid or task_id or "",
-                        timeout=timeout,
-                        origin="bus_bridge",
-                    )
+                if await asyncio.to_thread(live_watcher) is not None:
+                    with waiting_for_card():
+                        bridged = await request_approval_via_registry(
+                            tool_name=tool_name,
+                            tool_args=tool_args,
+                            thread_id=tid or task_id or "",
+                            timeout=timeout,
+                            origin="bus_bridge",
+                        )
                     if bridged:
                         self._approved_count += 1
                         logger.info("[Safety] A danger tool call was APPROVED via the gate registry (no bus)")
@@ -586,21 +588,24 @@ class SafetyMiddleware:
 
                 told = "\n".join(note_lines([{"code": "read_on_web"}], _lang))
                 if await bus.adapter.send(BusMessage(worker_name, "", f"{_noted}{told}\n{web_link(approval_id)}", "warning")):
-                    await shared_approvals.wait_for_outcome(approval_id)
+                    with waiting_for_card():
+                        await shared_approvals.wait_for_outcome(approval_id)
                 else:
                     logger.warning("[Safety] A post was refused: nobody could be told where to read and approve it")
             elif bus is None:
-                await shared_approvals.wait_for_outcome(approval_id)
+                with waiting_for_card():
+                    await shared_approvals.wait_for_outcome(approval_id)
             else:
-                await bus.request_approval(
-                    worker_name=worker_name,
-                    task_description=f"Tool: {tool_name}",
-                    proposed_output=f"{card.text}\n{_noted}request: {approval_id}",
-                    task_id=approval_id,
-                    timeout=timeout,
-                    # The whole call and the same decision on the Web dashboard.
-                    web_link=web_link(approval_id),
-                )
+                with waiting_for_card():
+                    await bus.request_approval(
+                        worker_name=worker_name,
+                        task_description=f"Tool: {tool_name}",
+                        proposed_output=f"{card.text}\n{_noted}request: {approval_id}",
+                        task_id=approval_id,
+                        timeout=timeout,
+                        # The whole call and the same decision on the Web dashboard.
+                        web_link=web_link(approval_id),
+                    )
         finally:
             # Read the outcome, record it, then close the request -- also when
             # this wait was cancelled (the task stopped while asking).
