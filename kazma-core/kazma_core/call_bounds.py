@@ -111,6 +111,9 @@ BOUNDS: dict[str, CallBound] = {
     # passes the client's own 60 s.
     "council_seat": CallBound("council_seat", BACKGROUND_S, send_once=True),
     "council_close": CallBound("council_close", BACKGROUND_S, send_once=True),
+    # Settings' Compare (``SettingsManager.compare_models``): the owner waits
+    # and set the answer's limit, so a cut answer is shown as it is.
+    "compare": CallBound("compare", None, send_once=True),
 }
 
 

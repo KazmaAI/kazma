@@ -278,30 +278,39 @@ class SettingsManager:
         temperature: float = 0.7,
         max_tokens: int = 256,
     ) -> list[dict[str, Any]]:
-        """Run the same prompt across several models, each through the client chat uses for it."""
+        """Run the same prompt across several models, each at its own provider and sent once."""
         import asyncio
 
+        from kazma_core.call_bounds import bound_call
         from kazma_core.provider_check import failure_sentence
 
-        def client_for(model: str) -> Any:
-            """The named provider, else the one that lists *model*, else the active one."""
+        def client_for(model: str) -> tuple[Any, str]:
+            """The client of the provider *model* names, else of the one that lists it, else of the
+            active one, and why that provider isn't asked. No other provider answers in its place."""
             registry = self._registry
             registry._deserialize()
             named, bare = registry.split_model_ref(model)
-            owner = named or (registry.find_provider_for_model(bare) or {}).get("name") or registry._active_provider
-            return registry.get_client_by_provider(owner, bare) or registry.get_client(model)
+            listed = named or (registry.find_provider_for_model(bare) or {}).get("name")
+            provider = str(listed or registry._active_provider or "")
+            if provider and registry.get_provider(provider) is not None:
+                client = registry.get_client_by_provider(provider, bare)
+                return client, "" if client is not None else f"{provider} is switched off in Settings."
+            client, outcome = registry._build_client(model)
+            return client, f"{outcome[1]} has no usable API key." if outcome[0] == "substituted" else ""
 
         results: list[dict[str, Any]] = []
         for model_name in models:
             start = time.monotonic()
-            key = address = ""
             client = None
             try:
-                client = await asyncio.to_thread(client_for, model_name)
-                key, address = str(client.config.api_key or ""), str(client.config.base_url or "")
-                answer = await asyncio.wait_for(client.chat(
-                    [{"role": "user", "content": prompt}], max_tokens=max_tokens, temperature=temperature,
-                ), 30.0)
+                client, refusal = await asyncio.to_thread(client_for, model_name)
+                if refusal:
+                    results.append({"model": model_name, "error": refusal, "latency_ms": 0})
+                    continue
+                with bound_call("compare"):
+                    answer = await asyncio.wait_for(client.chat(
+                        [{"role": "user", "content": prompt}], max_tokens=max_tokens, temperature=temperature,
+                    ), 30.0)
                 results.append({
                     "model": model_name,
                     "response": answer.content,
@@ -309,6 +318,9 @@ class SettingsManager:
                     "tokens": answer.usage,
                 })
             except Exception as exc:
+                # Read now: a provider with several keys may have moved on to its next one.
+                used = getattr(client, "config", None)
+                key, address = (str(getattr(used, name, "") or "") for name in ("api_key", "base_url"))
                 results.append({
                     "model": model_name,
                     "error": failure_sentence(exc, key=key, address=address),
@@ -316,7 +328,10 @@ class SettingsManager:
                 })
             finally:
                 if client is not None:
-                    await self._registry.release_client(client)
+                    try:
+                        await self._registry.release_client(client)
+                    except Exception:
+                        logger.warning("The connection to a compared model did not close", exc_info=True)
         return results
 
     # ══════════════════════════════════════════════════════════════════

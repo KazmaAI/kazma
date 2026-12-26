@@ -335,10 +335,12 @@ class ModelRegistry:
         with self._lock:
             if any(client is cached for cached in self._clients.values()):
                 return
-        await client.close()
-        with self._lock:
-            self._all_clients.discard(client)
-            self._client_providers.pop(client, None)
+        try:
+            await client.close()
+        finally:
+            with self._lock:
+                self._all_clients.discard(client)
+                self._client_providers.pop(client, None)
 
     async def close(self) -> None:
         """Close all cached LLM clients (call on app shutdown)."""
