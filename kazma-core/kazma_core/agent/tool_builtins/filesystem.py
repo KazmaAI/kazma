@@ -487,7 +487,8 @@ def register_filesystem_tools(registry: Any) -> None:
                 text = content if nl is None else in_newline_style(content, nl)
                 text.encode(encoding)
                 p.parent.mkdir(parents=True, exist_ok=True)
-                f = open(p, "a", encoding=encoding, newline=None if nl is None else "")
+                # CRLF ends of a new text stay as they are: text mode made them \r\r\n (file_write).
+                f = open(p, "a", encoding=encoding, newline=None if nl is None and "\r\n" not in content else "")
             except (OSError, ValueError, LookupError, TypeError) as exc:
                 raise RefusedBeforeEffect(f"Error: could not append to {path}: {exc}") from exc
             try:

@@ -27,9 +27,12 @@ no parallel, un-gated write/exec path is ever created.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from pathlib import Path
 from typing import Any
+
+from kazma_core.errors import described_error, validation_error
 
 #: Cap on what the web editor will open as text. CodeMirror bogs down long
 #: before this, and a multi-MB buffer in a browser tab helps nobody.
@@ -353,7 +356,8 @@ class IdeService:
         applied: :meth:`resolve` for symlink-aware containment, and
         ``check_path_access`` for workspace scope and path grants. Writes still
         go through ``file_write`` and its HITL gate — only the read shape
-        changed.
+        changed. ``mark`` names what the file holds now, also when that is no
+        text or there is no file; it is None when nobody can tell.
         """
         return await asyncio.to_thread(self._read_file_sync, rel_path)
 
@@ -368,15 +372,17 @@ class IdeService:
                 "ok": False,
                 "error": f"File not found: {rel_path}",
                 "content": "",
+                "mark": "gone",
                 "lang": _lang_for_path(target),
                 "lines": 0,
             }
 
-        def _fail(message: str) -> dict[str, Any]:
+        def _fail(message: str, mark: str | None = None) -> dict[str, Any]:
             return {
                 "ok": False,
                 "error": message,
                 "content": "",
+                "mark": mark,
                 "lang": _lang_for_path(target),
                 "lines": 0,
             }
@@ -392,11 +398,12 @@ class IdeService:
             pass
 
         try:
-            size = target.stat().st_size
+            size = (stat := target.stat()).st_size
             if size > MAX_EDITOR_FILE_BYTES:
                 return _fail(
                     f"File is too large to open in the editor "
-                    f"({size // 1024} KB > {MAX_EDITOR_FILE_BYTES // 1024} KB)."
+                    f"({size // 1024} KB > {MAX_EDITOR_FILE_BYTES // 1024} KB).",
+                    f"{size} bytes, {stat.st_mtime_ns}",
                 )
             raw = target.read_bytes()
         except OSError as exc:
@@ -404,8 +411,9 @@ class IdeService:
 
         # A NUL byte in the first block is the usual binary tell. Showing a
         # decoded blob invites the user to "save" mojibake over a real binary.
+        mark = hashlib.sha256(raw).hexdigest()
         if b"\x00" in raw[:8192]:
-            return _fail(f"{rel_path} looks like a binary file; not opening it as text.")
+            return _fail(f"{rel_path} looks like a binary file; not opening it as text.", mark)
 
         # errors="replace" so one bad byte shows a glyph instead of failing the
         # whole open. Explicit encoding, never the platform locale.
@@ -415,22 +423,35 @@ class IdeService:
             "error": None,
             "path": rel_path,
             "content": content,
+            "mark": mark,
+            "whole": content.encode("utf-8") == raw,  # every byte is shown
             "lang": _lang_for_path(target),
             "lines": content.count("\n") + (1 if content and not content.endswith("\n") else 0),
         }
 
-    async def write_file(self, rel_path: str, content: str) -> dict[str, Any]:
+    async def write_file(self, rel_path: str, content: str, *, over: str | None = None) -> dict[str, Any]:
         """Write content to a workspace file.
 
         Delegates to ``file_write`` -> triggers the HITL danger-tool gate when
         safety is enabled and no approval has been granted. Returns the tool's
-        success/error message.
+        success/error message. With *over*, a ``mark`` of :meth:`read_file`,
+        only while the file still holds that: an approval may take minutes.
         """
         try:
             target = await self._aresolve(rel_path, write=True)
         except ValueError as exc:
             return {"ok": False, "error": str(exc), "path": rel_path}
-        res = await self._call_tool("file_write", {"path": str(target), "content": content})
+        # A file in an old Arabic encoding is read as a page of U+FFFD, and was
+        # saved as that.
+        if "\ufffd" in content and not (await self.read_file(rel_path)).get("whole", True):
+            return {"ok": False, "error": _said("ide.not_utf8", path=rel_path), "path": rel_path}
+        from kazma_core.tools.file_write import still_wanted
+
+        token = still_wanted.set((lambda: self._read_file_sync(rel_path).get("mark") == over) if over else None)
+        try:
+            res = await self._call_tool("file_write", {"path": str(target), "content": content})
+        finally:
+            still_wanted.reset(token)
         res["path"] = rel_path
         return res
 
@@ -801,6 +822,26 @@ class IdeService:
             return None
         return _git_answer(parts, read.code, read.out, read.err)
 
+    async def send_skill_to_swarm(self, skill_name: str, path: str) -> dict[str, Any]:
+        """Have the swarm run a coding skill on *path*; the answer is
+        :meth:`send_to_swarm`'s. Every door comes through here, so a name that
+        no worker may open, or that would add lines to its instruction, is
+        refused before one is paid."""
+        def _instruction() -> str:
+            from kazma_skills.coding_skills import render_instruction
+
+            if path.splitlines() != [path]:
+                raise ValueError("A file name is one line.")
+            if not self.resolve(path).exists():
+                raise ValueError(f"There is no file '{path}' in the workspace.")
+            return render_instruction(skill_name, path)
+
+        try:
+            instruction = await asyncio.to_thread(_instruction)
+        except ValueError as exc:
+            return {"ok": False, "error": validation_error(exc), "task_id": None}
+        return await self.send_to_swarm(instruction)
+
     async def send_to_swarm(
         self,
         instruction: str,
@@ -827,7 +868,15 @@ class IdeService:
         (``InProcessWorker.dispatch``) surfaces them — this closes the gap
         where ``IdeService`` knew the root but dropped it at the swarm
         boundary.
+
+        Refused where the swarm takes no new work from this caller
+        (``single_operator.swarm_write_refusal``), whatever the door.
         """
+        from kazma_core.swarm.single_operator import swarm_write_refusal
+
+        refusal = await asyncio.to_thread(swarm_write_refusal)
+        if refusal:
+            return {"ok": False, "error": refusal, "task_id": None}
         try:
             from kazma_core.swarm.engine import get_swarm_engine
             from kazma_core.swarm.task import SwarmTask, TaskType
@@ -835,6 +884,8 @@ class IdeService:
             engine = get_swarm_engine()
         except Exception as exc:
             logger.debug("[IdeService] Swarm engine unavailable: %s", exc)
+            engine = None
+        if engine is None:
             return {
                 "ok": False,
                 "error": "Swarm engine is not available in this deployment.",
@@ -876,17 +927,22 @@ class IdeService:
         task = SwarmTask(
             prompt=instruction,
             type=task_type,
-            workers=list(workers or []),
+            # With none named the engine chooses: an empty list is refused.
+            workers=list(workers or (["auto"] if task_type is TaskType.DISPATCH else [])),
             context=full_context,
             timeout=300.0,
             metadata=meta,
             workspace_id=workspace_id,
         )
         try:
-            await engine.dispatch(task)
+            result = await engine.dispatch(task)
         except Exception as exc:
-            logger.warning("[IdeService] Swarm dispatch failed: %s", exc)
-            return {"ok": False, "error": f"Swarm dispatch failed: {exc}", "task_id": None}
+            return {"ok": False, "error": described_error("The swarm could not take the task", exc), "task_id": None}
+        # The dispatch waits for the work: its end is the answer, not "sent".
+        if getattr(result, "status", "") in ("failed", "timeout", "cancelled"):
+            # The worker's own words, for the page, the chat and the terminal: no key, no path.
+            why = validation_error(RuntimeError(result.error or result.status))
+            return {"ok": False, "error": f"The swarm task failed: {why}", "task_id": task.id}
         return {"ok": True, "error": None, "task_id": task.id}
 
 

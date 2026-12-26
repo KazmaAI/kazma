@@ -492,12 +492,10 @@ def _boot_env(*, workspace: str = "", model: str = "") -> None:
     except Exception:
         logger.debug("[ask] configure_workspace skipped", exc_info=True)
     if model:
-        try:
-            from kazma_core.model_registry import get_model_registry
+        # This run's only: it changed the model of every chat on the install.
+        from kazma_core.runtime.turn_model import pin_turn_model
 
-            get_model_registry().set_active_model(model)
-        except Exception:
-            logger.warning("[ask] set_active_model(%s) failed", model, exc_info=True)
+        pin_turn_model(model)
 
 
 def _emit(on_event: Callable[[dict[str, Any]], Any] | None, event: dict[str, Any]) -> None:
@@ -542,6 +540,10 @@ class _EmittingExecutor:
         return result
 
 
+class _TurnFailed(RuntimeError):
+    """The turn ended in a failure; the text is what the person is told."""
+
+
 def _token_text(ev: Any) -> str:
     if not isinstance(ev, dict):
         return ""
@@ -552,6 +554,30 @@ def _token_text(ev: Any) -> str:
     if isinstance(chunk, dict):
         return str(chunk.get("content") or "")
     return ""
+
+
+async def _still_to_say(prompt: str, live: list[str], step: int, answer: str) -> str:
+    """What the person has not seen of the final *answer* after *live* was shown
+    (its last step from *step* on): its end when that began it, all of it on a
+    new line when they differ. A change of layout alone is no difference. The
+    web chat replaces what it showed; a terminal cannot."""
+    from kazma_core.agent.answer_format import _HEADING, format_terminal_answer
+    from kazma_core.agent.plan_fence import rewrite_terminal_assistant_message
+
+    said = "".join(live[step:])
+    turn = [{"role": "user", "content": prompt}, {"role": "assistant", "content": said}]
+    laid_out = (await format_terminal_answer(rewrite_terminal_assistant_message(turn)))[-1]["content"]
+    whole = "".join(answer.split())
+    for text in (said, laid_out, _HEADING.sub("", laid_out)):
+        seen = "".join(text.split())
+        at = [i for i, char in enumerate(text) if not char.isspace()]
+        for start in (0, len(seen) - len(whole), seen.rfind(whole[:20])):  # or after a draft
+            if start > 0 and text[at[start] - 1].isalnum():
+                continue  # the end of a longer word, not the answer
+            if start >= 0 and seen[start:] and whole.startswith(seen[start:]):
+                last = [i for i, char in enumerate(answer) if not char.isspace()][len(seen) - start - 1]
+                return answer[last + 1:].removeprefix(said[len(said.rstrip()):])
+    return "\n\n" + answer if "".join(live).strip() else answer
 
 
 async def run_ask(
@@ -613,9 +639,14 @@ async def _run_ask_in_scope(
             thread_id=thread_id,
             yolo=opts.yolo,
             stream=opts.stream,
+            json_out=opts.json_out,
             on_event=on_event,
             hitl_decide=hitl_decide,
         )
+    except _TurnFailed as exc:
+        _emit(on_event, {"event": "error", "text": str(exc)})
+        return AskResult(ok=False, text=str(exc), thread_id=thread_id, error=str(exc),
+                         plan=opts.plan, yolo=opts.yolo)
     except Exception as exc:
         logger.error("[ask] invoke failed: %s", exc, exc_info=True)
         try:
@@ -647,6 +678,7 @@ async def _invoke_supervisor(
     thread_id: str,
     yolo: bool = False,
     stream: bool = True,
+    json_out: bool = False,
     on_event: Callable[[dict[str, Any]], Any] | None = None,
     hitl_decide: Callable[[dict[str, Any]], Any] | None = None,
 ) -> str:
@@ -662,8 +694,17 @@ async def _invoke_supervisor(
 
     agent = KazmaAgent(await asyncio.to_thread(load_config))  # kazma.yaml and settings (audit 2026-10-26 AUD-111)
     executor: Any = agent.tools
+    live: list[str] = []  # the text sent as it was written
+    step = 0  # where the running step begins in it: after a tool, or the person's decision
+
+    def _tell(ev: dict[str, Any]) -> None:
+        nonlocal step
+        if ev["event"] == "tool_start":
+            step = len(live)
+        _emit(on_event, ev)
+
     if on_event is not None:
-        executor = _EmittingExecutor(agent.tools, on_event)
+        executor = _EmittingExecutor(agent.tools, _tell)
 
     hitl = None
     checkpointer: Any = None
@@ -722,6 +763,7 @@ async def _invoke_supervisor(
                     return
                 piece = _token_text(item)
                 if piece:
+                    live.append(piece)
                     _emit(on_event, {"event": "token", "text": piece})
 
         drain_task = asyncio.create_task(_drain())
@@ -753,6 +795,7 @@ async def _invoke_supervisor(
     token = set_current_thread_id(thread_id)
     payload: Any = state
     last_text = ""
+    failure = ""
     try:
         hitl_rounds = 0
         while True:
@@ -776,6 +819,7 @@ async def _invoke_supervisor(
                     last_text = _turn.text
                 hitl_payload = _turn.interrupt_payload
                 result = _turn.state
+                failure = (_turn.text or _turn.error or "") if _turn.turn_failed or _turn.error else ""
             else:
                 result = {}
                 hitl_payload = None
@@ -830,6 +874,7 @@ async def _invoke_supervisor(
             if payload is None:
                 # Stale HITL card — nothing pending to resume.
                 break
+            step = step if json_out else len(live)  # a refused tool never starts
     finally:
         reset_plan_listener(_plan_tokens)
         reset_current_thread_id(token)
@@ -840,6 +885,16 @@ async def _invoke_supervisor(
                 pass
             await wait_then_cancel(drain_task, what="ask token drain", wait=2.0)
             unregister_delta_queue(thread_id)
+    if failure:
+        raise _TurnFailed(failure)
+    # A retry's answer, or a spare model's, is not streamed, and Kazma's own
+    # lines ("Not done: ...") come later: what was shown is not yet the answer.
+    if drain_task is not None and last_text:
+        rest = await _still_to_say(prompt, live, step, last_text)
+        if json_out:  # its `done` line has the whole answer
+            rest = "" if "".join(live[step:]).strip() else last_text
+        if rest:
+            _emit(on_event, {"event": "token", "text": rest})
     return last_text
 
 
@@ -1005,6 +1060,7 @@ class _JsonRpcStdio:
             line = await asyncio.to_thread(self._stdin.readline)
             if line == "":
                 self._eof = True
+                self.fail_pending()  # nobody is left to answer an approval
                 await self._inbox.put({"_eof": True})
                 return
             line = line.strip()
@@ -1049,6 +1105,8 @@ class _JsonRpcStdio:
         return msg
 
     async def call(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if self._eof:
+            return {"outcome": {"outcome": "cancelled"}}
         rid = self._next_id
         self._next_id += 1
         loop = asyncio.get_running_loop()

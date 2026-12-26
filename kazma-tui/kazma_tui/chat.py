@@ -500,7 +500,7 @@ class ChatPanel(Vertical):
         elif cmd == "/clear":
             self.app.action_clear_chat()
         elif cmd == "/quit":
-            self.app.exit()
+            self.app.call_later(self.app.action_quit)
         elif cmd in ("/model", "/models"):
             parts = text.split(None, 2)
             sub = parts[1].lower() if len(parts) > 1 else ""

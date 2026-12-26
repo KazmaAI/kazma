@@ -9,6 +9,9 @@ the page said "Skill uninstalled".
 
 from __future__ import annotations
 
+import asyncio
+import shutil
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -108,6 +111,19 @@ def test_a_builtin_skill_cannot_be_uninstalled(client):
     resp = client.post("/api/skills/uninstall", json={"skill_id": "native:browser_automation"})
     assert resp.status_code == 400
     assert "switch the skill off" in resp.json()["error"]
+
+
+def test_an_installed_skill_is_deleted_off_the_event_loop(client, monkeypatch, tmp_path):
+    """The delete, and the wait for a file another program holds, stopped every chat."""
+    monkeypatch.setenv("KAZMA_SKILLS_HOME", str(tmp_path))
+    skill = tmp_path / ".agents" / "skills" / "coffee"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: coffee\ndescription: d\n---\n", encoding="utf-8")
+    loops, real = [], shutil.rmtree
+    monkeypatch.setattr(shutil, "rmtree", lambda *args, **kw: (loops.append(asyncio._get_running_loop()), real(*args, **kw)))
+    resp = client.post("/api/skills/uninstall", json={"skill_id": "agent-skill:coffee"})
+    assert resp.json() == {"status": "ok"} and not skill.exists()
+    assert loops == [None]
 
 
 @pytest.mark.parametrize(("decision", "status"), [("unauthorized", 401), ("forbidden", 403)])
