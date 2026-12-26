@@ -165,7 +165,7 @@ def _checked_sqlite_file(db_uri: str) -> tuple[str, str | None]:
         return resolved, denied
     scope_err = _workspace_scope_error(p, db_uri, "reads")
     if scope_err:
-        return resolved, scope_err
+        return resolved, "Error: " + scope_err
     if not _is_path_allowed(resolved):
         return resolved, f"Error: Database access denied for path: {db_uri}"
     if not p.exists():
@@ -223,7 +223,7 @@ async def inspect_db_schema(db_uri: str) -> str:
         return _fence_result(text, source=f"db_schema:{db_uri}")
     except Exception as e:
         logger.error("Error inspecting database schema %s: %s", db_uri, e)
-        return f"Error inspecting database: {e}"
+        return f"Error: inspecting database: {e}"
 
 
 async def execute_db_query(
@@ -325,7 +325,7 @@ async def execute_db_query(
         return _fence_result(text, source=f"db_query:{db_uri}")
     except Exception as e:
         logger.error("SQL query execution failed: %s", e)
-        return f"SQL Error: Query execution failed. Check syntax and permissions. Detail: {e}"
+        return f"Error: SQL query execution failed. Check syntax and permissions. Detail: {e}"
 
 
 async def sqlite_query(

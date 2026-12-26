@@ -103,7 +103,7 @@ async def document_import(path: str, title: str = "") -> str:
 
     resolved, error = await asyncio.to_thread(_resolve_workspace_file, path)
     if error:
-        return error
+        return error if error.startswith("Error:") else "Error: " + error
     assert resolved is not None
     try:
         svc = await _ensure_service()
@@ -141,6 +141,8 @@ async def document_import(path: str, title: str = "") -> str:
                 "it in this turn: tell the user it is running, and check "
                 "document_status when they ask."
             )
+        if state in _TERMINAL_STATES and state != "ready":
+            return "Error: " + reply
         return reply
     except Exception as exc:  # noqa: BLE001
         from kazma_core.documents.ingestion import DocumentIngestionError
@@ -148,7 +150,7 @@ async def document_import(path: str, title: str = "") -> str:
         if isinstance(exc, DocumentIngestionError):
             return f"Error: {exc.safe_message}"
         logger.warning("[document_platform] import failed: %s", type(exc).__name__)
-        return f"Error importing document: {type(exc).__name__}"
+        return f"Error: importing document: {type(exc).__name__}"
 
 
 async def document_status(document_id: str = "", job_id: str = "", query: str = "", page: int = 1) -> str:
@@ -184,7 +186,7 @@ async def document_status(document_id: str = "", job_id: str = "", query: str = 
         return await asyncio.to_thread(_platform_overview, svc, tenant, actor, query=query, page=page)
     except Exception as exc:  # noqa: BLE001
         logger.warning("[document_platform] status failed: %s", type(exc).__name__)
-        return f"Error reading status: {type(exc).__name__}"
+        return f"Error: reading status: {type(exc).__name__}"
 
 
 async def document_read(
@@ -224,7 +226,7 @@ async def document_read(
         if isinstance(exc, DocumentIngestionError):
             return f"Error: {exc.safe_message}"
         logger.warning("[document_platform] read failed: %s", type(exc).__name__)
-        return f"Error reading document: {type(exc).__name__}"
+        return f"Error: reading document: {type(exc).__name__}"
 
 
 async def document_index(document_id: str, library_id: str) -> str:
@@ -255,7 +257,7 @@ async def document_index(document_id: str, library_id: str) -> str:
         if isinstance(exc, DocumentIngestionError):
             return f"Error: {exc.safe_message}"
         logger.warning("[document_platform] index failed: %s", type(exc).__name__)
-        return f"Error indexing document: {type(exc).__name__}"
+        return f"Error: indexing document: {type(exc).__name__}"
 
 
 async def document_search(library_id: str, query: str, top_k: int = 5) -> str:
@@ -282,7 +284,7 @@ async def document_search(library_id: str, query: str, top_k: int = 5) -> str:
         return (context or "No matching document chunks found.") + note
     except Exception as exc:  # noqa: BLE001
         logger.warning("[document_platform] search failed: %s", type(exc).__name__)
-        return f"Error searching documents: {type(exc).__name__}"
+        return f"Error: searching documents: {type(exc).__name__}"
 
 
 async def document_cancel(job_id: str) -> str:
@@ -302,7 +304,7 @@ async def document_cancel(job_id: str) -> str:
         return f"Cancellation requested. Current state: {status['state']}"
     except Exception as exc:  # noqa: BLE001
         logger.warning("[document_platform] cancel failed: %s", type(exc).__name__)
-        return f"Error cancelling job: {type(exc).__name__}"
+        return f"Error: cancelling job: {type(exc).__name__}"
 
 
 async def document_convert(
@@ -341,7 +343,7 @@ async def document_convert(
         if isinstance(exc, DocumentIngestionError):
             return f"Error: {exc.safe_message}"
         logger.warning("[document_platform] convert failed: %s", type(exc).__name__)
-        return f"Error converting document: {type(exc).__name__}"
+        return f"Error: converting document: {type(exc).__name__}"
 
 
 async def document_redact(
@@ -379,7 +381,7 @@ async def document_redact(
         if isinstance(exc, DocumentIngestionError):
             return f"Error: {exc.safe_message}"
         logger.warning("[document_platform] redact failed: %s", type(exc).__name__)
-        return f"Error redacting document: {type(exc).__name__}"
+        return f"Error: redacting document: {type(exc).__name__}"
 
 
 async def _saved_copy(
@@ -560,7 +562,7 @@ def _platform_overview(svc: Any, tenant: str, actor: str, *, query: str = "", pa
         rows = list(svc.list_documents(tenant_id=tenant, actor_id=actor) or [])
     except Exception as exc:  # noqa: BLE001
         logger.warning("[document_platform] list_documents failed: %s", type(exc).__name__)
-        return f"Error listing documents: {type(exc).__name__}"
+        return f"Error: listing documents: {type(exc).__name__}"
 
     lines = [
         "Document platform overview",

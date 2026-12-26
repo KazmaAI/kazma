@@ -79,7 +79,7 @@ def _resolve_input(path: str, op: str = "document reads") -> tuple[Path | None, 
     resolved = resolve_tool_path(path)
     scope_error = _workspace_scope_error(resolved, path, op)
     if scope_error:
-        return None, scope_error
+        return None, "Error: " + scope_error
     if not resolved.is_file():
         return None, f"Error: File not found: {path}"
     return resolved, None
@@ -155,7 +155,7 @@ async def read_document(
         return f"Error: {exc.safe_message}"
     except Exception as exc:
         logger.error("[document_processor] read failed (%s)", type(exc).__name__)
-        return f"Error reading document: {type(exc).__name__}"
+        return f"Error: reading document: {type(exc).__name__}"
 
 
 async def ocr_document(
@@ -202,7 +202,7 @@ async def ocr_document(
         return f"Error: {exc.safe_message}"
     except Exception as exc:
         logger.error("[document_processor] OCR failed (%s)", type(exc).__name__)
-        return f"Error during OCR: {type(exc).__name__}"
+        return f"Error: during OCR: {type(exc).__name__}"
 
 
 async def pdf_merge(file_paths: list[str], output_name: str = "merged") -> str:

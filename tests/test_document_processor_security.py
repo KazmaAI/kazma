@@ -21,7 +21,7 @@ async def test_read_document_enforces_workspace_scope(tmp_path) -> None:
     ):
         result = await tools.read_document(str(path))
 
-    assert result.startswith("Safety:")
+    assert result == "Error: Safety: reads outside workspace are not allowed."
     assert "secret" not in result
 
 
@@ -52,7 +52,7 @@ async def test_convert_document_enforces_workspace_scope(tmp_path) -> None:
     ):
         result = await tools.convert_document(str(path), "html")
 
-    assert result.startswith("Safety:")
+    assert result == "Error: Safety: reads outside workspace are not allowed."
 
 
 @pytest.mark.asyncio
