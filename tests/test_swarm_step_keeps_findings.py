@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -58,6 +59,7 @@ async def test_step_deadline(monkeypatch, handoff):
     (step,) = result.worker_results
     assert step.status == "timeout" and step.retry_safe is (not handoff)
     assert "latest finding" in step.output
+    assert ("[reader]" in step.output) is handoff  # a worker alone is named by the step
     assert ("نتيجة جزئية" if handoff else "Partial result") in step.output
     if handoff:
         assert "[reader]\nsource finding" in step.output and "[helper]\nlatest finding" in step.output and "file_write" in step.error
@@ -180,7 +182,7 @@ async def test_sequential_step(monkeypatch, path):
         if path == "target" and name == "a":
             return WorkerResult(name, task.id, "success", "go")
         progress = deadline_findings.get()
-        progress.texts["kept"] = None
+        progress.texts["kept"], progress.started = None, time.monotonic() - 2
         raise TimeoutError
 
     if path == "resume":
@@ -189,5 +191,5 @@ async def test_sequential_step(monkeypatch, path):
     else:
         result = await patterns.execute_conditional(task, dispatch_worker_by_name=dispatch)
     assert deadline_findings.get() is None
-    assert "kept" in result.worker_results[-1].output
+    assert "kept" in result.worker_results[-1].output and result.worker_results[-1].duration_seconds >= 2
     assert result.worker_results[-1].worker == ("a" if path == "router" else "b")

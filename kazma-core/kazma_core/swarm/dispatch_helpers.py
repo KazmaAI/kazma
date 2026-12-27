@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -258,4 +259,6 @@ def keep_findings(task: SwarmTask, result: WorkerResult, findings: DeadlineFindi
             result.output = f"{heading}\n\n{partial[0].output}"
         if findings.started or findings.tokens or findings.cost or partial:
             result.tokens_used, result.cost = findings.tokens, findings.cost
+        if findings.started and not result.duration_seconds:
+            result.duration_seconds = time.monotonic() - findings.started
     return result
