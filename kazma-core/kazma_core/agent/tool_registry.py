@@ -110,11 +110,7 @@ _PERMISSION_MANAGER: Any = None
 _PERMISSION_MANAGER_RESOLVED = False
 
 
-class _FailClosedPermissions:
-    """Used when enforce is on and the YAML cannot be loaded."""
-
-    def is_allowed(self, tool_name: str, user: str = "default") -> bool:
-        return False
+_permission_lock = threading.Lock()
 
 
 def reset_permission_manager_cache() -> None:
@@ -125,47 +121,23 @@ def reset_permission_manager_cache() -> None:
 
 
 def _get_permission_manager() -> Any:
-    """Return a PermissionManager when enforcement is active, else ``None``.
+    """Publish a complete decision only after a successful load."""
+    from kazma_core.permissions import (
+        PermissionManager,
+        permissions_enforce_requested,
+        should_enforce_permissions,
+    )
 
-    Active when ``kazma-permissions.yaml`` has a ``users:`` map **or**
-    ``KAZMA_PERMISSIONS_ENFORCE=1``. The shipped file is a divisions
-    template with no ``users`` key — that stays off. Load errors fail
-    closed only when enforcement was requested.
-    """
     global _PERMISSION_MANAGER, _PERMISSION_MANAGER_RESOLVED
-    if _PERMISSION_MANAGER_RESOLVED:
+    with _permission_lock:
+        if not _PERMISSION_MANAGER_RESOLVED:
+            pm = PermissionManager()
+            # Forced enforcement short-circuits the normal user lookup.
+            if permissions_enforce_requested():
+                pm.load_permissions(create=False)  # Validate before caching under KAZMA_PERMISSIONS_ENFORCE.
+            _PERMISSION_MANAGER = pm if should_enforce_permissions(pm) else None
+            _PERMISSION_MANAGER_RESOLVED = True
         return _PERMISSION_MANAGER
-    _PERMISSION_MANAGER_RESOLVED = True
-    try:
-        from kazma_core.permissions import (
-            PermissionManager,
-            permissions_enforce_requested,
-            should_enforce_permissions,
-        )
-
-        pm = PermissionManager()
-        if should_enforce_permissions(pm):
-            _PERMISSION_MANAGER = pm
-            logger.info(
-                "[ToolRegistry] permissions allowlist active for users: %s",
-                pm.users(),
-            )
-        elif permissions_enforce_requested():
-            _PERMISSION_MANAGER = _FailClosedPermissions()
-            logger.warning(
-                "[ToolRegistry] KAZMA_PERMISSIONS_ENFORCE=1 but YAML unusable "
-                "— denying all tools"
-            )
-    except Exception as exc:
-        from kazma_core.permissions import permissions_enforce_requested
-
-        logger.debug("[ToolRegistry] permissions manager unavailable: %s", exc)
-        if permissions_enforce_requested():
-            _PERMISSION_MANAGER = _FailClosedPermissions()
-            logger.warning(
-                "[ToolRegistry] permissions load failed under enforce — deny all"
-            )
-    return _PERMISSION_MANAGER
 
 
 # ── Procedural-outcome recorder: ONE worker, not a thread per tool call ──
@@ -699,14 +671,13 @@ class LocalToolRegistry:
         if not _read_only:
             max_attempts = 1
 
-        # ── YAML permission allowlist (audit M4, opt-in) ─────────────
-        # kazma-permissions.yaml users.<user>.{allowed,denied} was parsed but
-        # never enforced outside MCP. Enforced HERE, the single tool-exec
-        # chokepoint, but ONLY when the file actually defines a `users:` map —
-        # the shipped file is a divisions template (no users), and enforcing
-        # an empty allowlist would deny everything on default installs.
+        from kazma_core.permissions import PermissionFileError
+
         try:
-            pm = _get_permission_manager()
+            if _PERMISSION_MANAGER_RESOLVED:
+                pm = _PERMISSION_MANAGER
+            else:
+                pm = await asyncio.to_thread(_get_permission_manager)
             if pm is not None and not pm.is_allowed(tool_name, user="default"):
                 logger.warning(
                     "[ToolRegistry] '%s' denied by kazma-permissions.yaml allowlist",
@@ -721,22 +692,11 @@ class LocalToolRegistry:
                     "is_error": True,
                     "refused": True,
                 }
+        except PermissionFileError as exc:
+            return {"content": str(exc), "is_error": True, "refused": True}
         except Exception as exc:
-            from kazma_core.permissions import permissions_enforce_requested
-
-            if permissions_enforce_requested() or _get_permission_manager() is not None:
-                logger.warning(
-                    "[ToolRegistry] permissions check failed closed: %s", exc
-                )
-                return {
-                    "content": (
-                        f"Error: Tool '{tool_name}' blocked — permissions check "
-                        "failed closed (KAZMA_PERMISSIONS_ENFORCE or users: map)."
-                    ),
-                    "is_error": True,
-                    "refused": True,
-                }
-            logger.debug("[ToolRegistry] permissions check skipped: %s", exc)
+            logger.error("Tool permissions check failed: %s", type(exc).__name__)
+            return {"content": "Permissions check failed. Nothing ran.", "is_error": True, "refused": True}
 
         # ── Division sandbox / MCP allowlist (fail-open if unset) ──
         try:
