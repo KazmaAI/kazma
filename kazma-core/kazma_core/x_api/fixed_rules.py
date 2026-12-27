@@ -5,7 +5,7 @@ import re
 import unicodedata
 from typing import Any
 
-from kazma_core.x_api._text.extract_urls import extract_urls
+from kazma_core.x_api._text.extract_urls import extract_urls_with_indices
 from kazma_core.x_api.subject_policy import normalize_match
 
 _SWITCHES = {"no_links", "no_other_accounts"}
@@ -49,13 +49,15 @@ def _link(text, sites):
         host = re.split(r"[:/?#]", re.sub(r"^https?://", "", token), maxsplit=1)[0]
         return not any(host == site or host.endswith("." + site) for site in allowed)
 
-    links = extract_urls(text)
-    for token in links:
-        text = text if held(token) else text.replace(token, " ", 1)
-    # X misses punctuation boundaries and userinfo: check the separated names of what is left.
-    separated = re.sub(r"(\.[a-z]{2,63})-(?=\w)", r"\1 ", re.sub(r"[_;@]", " ", text))
-    links += extract_urls(separated) + re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text)
-    return next((token for token in links if held(token)), "")
+    # The finder misses names joined to signs, another script ("وbad.org") or hyphens: read the rest again without them.
+    for pattern, new in ((r"(?!)", ""), (r"[^\w.-]|_|(?<=[a-z0-9])(?=[^\W_a-z0-9])|(?<=[^\W_a-z0-9])(?=[a-z0-9])", " "),
+                         (r"(\.[a-z]{2,63})-+|(?<!\bxn)--+", r"\1 ")):
+        text = re.sub(pattern, new, text)
+        for link in reversed(extract_urls_with_indices(text)):
+            if held(link["url"]):
+                return link["url"]
+            text = text[:link["indices"][0]] + " " + text[link["indices"][1]:]
+    return next(filter(held, re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text)), "")
 
 
 def broken_rule(text, rules, *, recipient, own=""):

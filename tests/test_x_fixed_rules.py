@@ -40,21 +40,19 @@ async def test_fixed(auto, monkeypatch, rule, answer):  # noqa: F811
 @pytest.mark.parametrize("text", [
     "Node.js", "e.g.", *["https://example.com" + c for c in "؟؛»\"'"],
     "secrets أسرار", "@Sam @KazmaAI", "https://a.example.com/news", "example.com/news.org",
-    "www.al-ahli.com", "https://www.al-ahli.com/news", "example.com/read_me.md", "example.com/?utm=x.com", "example.com/@sam.name", "كامل", "له",
+    "www.al-ahli.com", "https://www.al-ahli.com/news", "example.com/read_me.md", "example.com/?utm=x.com", "example.com/@sam.name", "كامل", "له", "وexample.com", "example.comفي", "_www.al-ahli.com_", "وNode.js", "الإصدار1.2.3",
 ])
 def test_allowed(text):
-    rules = dict(no_links=True, no_other_accounts=True,
-                 words=["secret", "سر", "امل", "الله"], allowed_sites=["example.com", "al-ahli.com"])
+    rules = dict(no_links=True, no_other_accounts=True, words=["secret", "سر", "امل", "الله"], allowed_sites=["example.com", "al-ahli.com"])
     assert not broken_rule(text, rules, recipient="@sam", own="kazmaai")
 
 @pytest.mark.parametrize("text", [
     "_bad.org_", "bad.org-now", "bad.org.Thanks", "bad.org/https://example.com", "example.com:80@bad.org", "web.archive.org/web/2024/https://example.com/news",
-    "xn--bcher-kva.de", "ｂａｄ.org", "main.py", "README.md", "setup.sh",
+    "xn--bcher-kva.de", "ｂａｄ.org", "شوف وbad.org", "(وbad.org)", "بـbad.org", "bad.orgفي", "و163.com", "و1.1.1.1", "bad.org١", "וbad.org", "ݐbad.org", "bad.orgです", "!bad.org", "bad.org--2", "go--bad.org", "وbadexample.com example.com", "main.py", "README.md", "setup.sh",
     "وَالْأَمْــل", "فالأمل", "بالامل", "كالأمل", "للأمل", "وللأمل", "وبالسر", "وكالسر", "بضمان", "والله", "192.0.2.1", "badexample.com", "https://example.com.evil.org", "http://example.com@bad.org",
 ])
 def test_blocked(text):
-    rules = dict(no_links=True, words=["امل", "سر", "ضمان", "الله"], allowed_sites=["example.com"])
-    assert broken_rule(text, rules, recipient="sam")
+    assert broken_rule(text, dict(no_links=True, words=["امل", "سر", "ضمان", "الله"], allowed_sites=["example.com"]), recipient="sam")
 
 def test_the_record_names_the_rule(monkeypatch):
     seen = []
