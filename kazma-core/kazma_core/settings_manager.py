@@ -254,63 +254,6 @@ class SettingsManager:
                 return {}
         return usage if isinstance(usage, dict) else {}
 
-    async def compare_models(
-        self,
-        prompt: str,
-        models: list[str],
-        temperature: float = 0.7,
-        max_tokens: int = 256,
-    ) -> list[dict[str, Any]]:
-        """Run the same prompt across multiple models and return results."""
-        import httpx
-        from kazma_core.provider_check import failure_sentence
-
-        base_url = self._cs.get("llm.base_url", "")
-        api_key = self._cs.get("llm.api_key", "")
-
-        if not base_url:
-            return [{"model": m, "error": "No base URL configured"} for m in models]
-
-        results: list[dict[str, Any]] = []
-        headers: dict[str, str] = {"Content-Type": "application/json"}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-
-        for model_name in models:
-            start = time.monotonic()
-            try:
-                payload = {
-                    "model": model_name,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": temperature,
-                    "max_tokens": max_tokens,
-                }
-                async with httpx.AsyncClient(timeout=30.0, verify=shared_ssl_context()) as client:
-                    resp = await client.post(
-                        f"{base_url}/chat/completions",
-                        json=payload,
-                        headers=headers,
-                    )
-                    latency = int((time.monotonic() - start) * 1000)
-                    resp.raise_for_status()
-                    data = resp.json()
-                    content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-                    token_usage = data.get("usage", {})
-                    results.append({
-                        "model": model_name,
-                        "response": content,
-                        "latency_ms": latency,
-                        "tokens": token_usage,
-                    })
-            except Exception as exc:
-                latency = int((time.monotonic() - start) * 1000)
-                results.append({
-                    "model": model_name,
-                    "error": failure_sentence(exc, key=str(api_key or ""), address=base_url),
-                    "latency_ms": latency,
-                })
-        return results
-
     # ══════════════════════════════════════════════════════════════════
     # SAVED MODEL PROFILES
     # ══════════════════════════════════════════════════════════════════
