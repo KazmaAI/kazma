@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "ErrorInfo",
     "redact_secrets",
+    "tool_error_reason",
     "safe_error",
     "described_error",
     "validation_error",
@@ -305,6 +306,27 @@ def redact_secrets(text: str) -> str:
     from kazma_core.security.token_shapes import mask_tokens
 
     return mask_tokens(_mask_labels(text, _REDACT_SECRETS, _REDACTED), _REDACTED)
+
+
+# Each quoted run stops at the next quote, each bare run at whitespace.
+# A slash inside a word or a URL is not the start of a server path.
+_TOOL_PATH = re.compile(
+    r"""(?<![\w\\/])(?P<quote>['"])?(?P<path>(?:[a-zA-Z]:[\\/]|/(?=[^\s'"\\/])|\\\\)"""
+    r"""(?(quote)[^'"\r\n]*+|[^\s'"]*+))(?(quote)(?P=quote))"""
+)
+
+
+def tool_error_reason(message: str) -> str:
+    """Keep the diagnostic, hiding credentials and absolute directories."""
+    from kazma_core.security.url_credentials import mask_url_userinfo
+
+    def filename(match: re.Match[str]) -> str:
+        quote = match["quote"] or ""
+        name = match["path"].replace("\\", "/").rsplit("/", 1)[-1]
+        return quote + (name or "<path>") + quote
+
+    return _TOOL_PATH.sub(filename, redact_secrets(mask_url_userinfo(message)))
+
 
 _MAX_VERBOSE_CHARS = 300
 
