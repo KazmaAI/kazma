@@ -18,6 +18,7 @@ def isolated_git(tmp_path, monkeypatch):
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "global"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("LC_ALL", "POSIX")
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
 
 
 @pytest.mark.parametrize("case", ["status", "exit", "card", "http"])
@@ -108,6 +109,7 @@ def test_git_results(tmp_path, monkeypatch, caplog):
     hook.chmod(0o755)
     check(git.git_push, "fatal: connection", branch="main")
     hook.unlink()
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file:http")
     run("remote", "add", "closed", "http://127.0.0.1:1/repo")
     run("config", "branch.main.remote", "closed")  # a pull asks the remote its branch follows
     assert "Nothing merged" in check(git.git_pull, "127.0.0.1")
@@ -192,7 +194,7 @@ def test_refusal(known, words):
 def test_flags(flag, summary):
     assert git._push_known(1, f"{flag}\tmain:main\t[{summary}]", "not found") == (flag == "=" or "rejected" in summary)
 
-@pytest.mark.parametrize("first", ["auth", "rebase", "500", "lost", "remote", "timeout"])
+@pytest.mark.parametrize("first", ["auth", "rebase", "500", "lost", "remote", "separator", "timeout"])
 def test_push(monkeypatch, tmp_path, first, caplog):
     monkeypatch.setattr(git, "_get_workspace", lambda: tmp_path)
     monkeypatch.setattr(git, "_git_token", AsyncMock(return_value="fake"))
@@ -202,16 +204,19 @@ def test_push(monkeypatch, tmp_path, first, caplog):
     secrets = ["fake"]
     url = "https://demo:private-word@example.invalid/r"
     def run(cmd, **kw):
+        if "get-url" in cmd:
+            assert "--push" in cmd
         if "push" not in cmd:
             return subprocess.CompletedProcess(cmd, 0, url, "")
         assert "--porcelain" in cmd and url not in cmd
+        assert cmd[cmd.index("--") + 1] == "origin"
         secrets.append(kw["env"]["GIT_CONFIG_VALUE_0"].split()[-1])
         calls.append(kw["env"].get("LC_ALL"))
         if first == "timeout":
             raise subprocess.TimeoutExpired(cmd, 1)
         word = {
             "auth": "authentication failed", "rebase": "remote: non-fast-forward",
-            "500": "RPC failed; HTTP 500", "lost": "RPC failed", "remote": "remote: not found",
+            "500": "RPC failed; HTTP 500", "lost": "RPC failed", "remote": "remote: not found", "separator": "remote: hook\u2028error: RPC failed; HTTP 413",
         }[first]
         if first in ("lost", "500"):
             word += "\nAuthentication failed\nremote: Authentication failed\nerror: failed to push some refs"
@@ -267,7 +272,8 @@ def test_tracking_push(local_git):
 
 
 @pytest.mark.parametrize("mode", ["drop", "413", "initial", "closed", "scheme"])
-def test_push_transport(local_git, mode):
+def test_push_transport(local_git, mode, monkeypatch):
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "http:git:file:nosuchfixture")
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from threading import Thread
 
@@ -330,3 +336,83 @@ def test_partial_push():
     assert not git._push_known(1, "*\ta:b\t[new branch]", "RPC failed; HTTP 413")
     for detail in ("rpc failed", "unexpected disconnect", "hung up unexpectedly"):
         assert not git._push_known(1, refused, detail)
+
+
+@pytest.mark.parametrize("mode", ["mirror", "force", "force-new", "only", "only-new", "submodule", "submodule-branch", "blocked"])
+def test_push_settings(local_git, mode, monkeypatch):
+    run = local_git
+    run("config", "user.name", "Demo")
+    run("config", "user.email", "demo@example.invalid")
+    run("init", "--bare", "../backup")
+    if mode.startswith("only"):
+        run("config", "remote.backup.pushurl", "../backup")
+    else:
+        run("remote", "add", "backup", "../backup")
+    if mode.endswith("-new"):
+        run("branch", "--unset-upstream")
+    if mode == "mirror":
+        run("config", "remote.backup.mirror", "true")
+    if mode.startswith("force"):
+        run("commit", "--allow-empty", "-m", "remote")
+        run("push", "backup", "main")
+        tip = run("rev-parse", "HEAD")
+        run("checkout", "-B", "main", "HEAD^")
+        run("config", "remote.backup.push", "+refs/heads/*:refs/heads/*")
+        check(git.git_push, "[rejected]", remote="backup")
+        assert run("--git-dir=../backup", "rev-parse", "main") == tip
+        return
+    if mode == "blocked":
+        monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "none")
+        check(git.git_push, "transport 'file' not allowed", remote="backup")
+        return
+    if mode.startswith("submodule"):
+        if mode == "submodule-branch":
+            run("checkout", "-b", "feature", "--track", "team/main")
+        run("-c", "protocol.file.allow=always", "submodule", "add", "../bare", "mod")
+        run("-C", "mod", "-c", "user.name=Demo", "-c", "user.email=d@example.invalid",
+            "commit", "--allow-empty", "-m", "child")
+        if mode == "submodule-branch":
+            run("-C", "mod", "remote", "add", "backup", "../../bare")
+        run("commit", "-am", "parent")
+        run("config", "push.recurseSubmodules", "on-demand")
+        text = check(git.git_push, "push.recurseSubmodules", True, remote="backup")
+        assert "push its commits separately" in text
+        return
+    asyncio.run(git.git_push(remote="backup"))
+    assert run("--git-dir=../backup", "rev-parse", "main") == run("rev-parse", "HEAD")
+    assert run("config", "branch.main.remote").strip() == (b"backup" if mode.endswith("-new") else b"team")
+
+
+@pytest.mark.parametrize("mode", ["missing", "fork", "untracked", "named"])
+def test_pull_choice(local_git, mode):
+    local_git("remote", "add", "fork", "../bare")
+    if mode == "named":
+        local_git("branch", "--unset-upstream")
+        check(git.git_pull, "no tracking", remote="fork")
+        assert local_git("rev-parse", "fork/main") == local_git("rev-parse", "main")
+    elif mode == "untracked":
+        local_git("branch", "--unset-upstream")
+        text = check(git.git_pull, "Nothing fetched")
+        assert "team" in text and "fork" in text
+    else:
+        check(git.git_pull, "not a remote" if mode == "missing" else "team", remote=mode)
+
+
+def test_push_diagnostics():
+    known = git._push_known
+    size = "RPC failed; HTTP 413"
+    side = "send-pack: unexpected disconnect while reading sideband packet"
+    end = "fatal: the remote end hung up unexpectedly"
+    ref = "=\ta:b\t[up to date]"
+    assert known(1, "", size)
+    assert known(1, "", f"{size}\n{side}\n{end}")
+    assert not known(1, "", f"{size}\n{end}")
+    assert not known(128, ref, size)
+    assert not known(1, ref, "fatal: read error")
+    assert not known(1, "", f"{size}\nother\n{side}")
+    assert not known(1, "", f"{size}\n{side}\n{end}\n{end}")
+    assert not known(1, "", "hook: git: 'remote-bad' is not a git command")
+    assert known(128, "", "fatal: unable to look up missing (port 9418)")
+    assert known(128, "", "fatal: transport 'ext' not allowed")
+    for sep in ("\u2028", "\u0085"):
+        assert not known(1, "", "hook" + sep + size)
