@@ -15,11 +15,11 @@ fingerprint of everything the build reads
 
 Run it in the install folder with the install's Python. A build takes a few
 minutes the first time (the engines) and seconds after that (only the code
-layer changes). A broker serving an older image switches to the new one by
-itself within a minute; nothing needs a restart.
+layer changes). A broker that serves an older image because this code's was
+missing switches to the new one by itself within a minute.
 
-Exit codes: 0 done, 1 the build or a removal failed, 2 Docker or the checkout
-is missing.
+Exit codes: 0 done, 1 the build failed (for ``prune``: a removal failed), 2
+Docker or the checkout is missing.
 """
 
 from __future__ import annotations
@@ -101,6 +101,8 @@ def _built(docker, label: str = worker_image.SOURCE_LABEL) -> list[str]:
     """Every image this script built (with *label*), newest first, as ``repository:tag``."""
     result = _run(docker, "image", "ls", "--filter", f"label={label}",
                   "--format", "{{.Repository}}:{{.Tag}}")
+    if result.returncode != 0:
+        raise OSError(result.stderr.strip() or f"Docker exit {result.returncode}")
     return [line for line in result.stdout.split() if "<none>" not in line]
 
 
@@ -146,7 +148,10 @@ def cmd_build(args: argparse.Namespace) -> int:
     source, documents = _fingerprints()
     tag = worker_image.tag_for(source)
     existing = _image(docker, tag)
-    if existing and not args.force:
+    # An image without this checkout's mark is built again (seconds, from the
+    # cache): the checkout that made it would remove it once it moves on.
+    mark, _, ours = _checkout_label().partition("=")
+    if existing and existing["labels"].get(mark) == ours and not args.force:
         print(f"Already built for this code: {tag} ({existing['id'][:19]})")
         if not args.no_prune:
             _prune_older(docker, tag, deadline=deadline)
@@ -182,12 +187,17 @@ def cmd_status(args: argparse.Namespace) -> int:
     source, _documents = _fingerprints()
     tag = worker_image.tag_for(source)
     current = _image(docker, tag)
+    try:
+        built = _built(docker)
+    except OSError as exc:
+        built = []
+        print(f"Could not list the images: {exc}"[:200], file=sys.stderr)
     broker = _guard_broker()
     report = {
         "code": tag,
         "built": bool(current),
         "image_id": current["id"] if current else None,
-        "built_images": _built(docker),
+        "built_images": built,
         "broker": {key: broker.get(key) for key in (
             "state", "image", "image_requested", "image_fallback", "url", "log")} if broker else None,
     }
@@ -241,9 +251,9 @@ def _prune_cache(docker, deadline: float | None) -> int:
 def _prune_older(docker, tag: str, *, keep_older: int | None = None, deadline: float | None = None) -> int:
     """Remove the builds of other code, keeping this code's (*tag*), what the
     guard's broker serves or asks for, and the *keep_older* newest others. By
-    default that is the newest one that another checkout built (its guard may
-    serve it), or the newest of all where this checkout's guard has no record
-    of a served image. An image still in use (a job's container) is kept and
+    default that is one: the newest without this checkout's mark (another
+    install's guard may serve it), or the newest of all where this checkout's
+    guard has no record of a served image. An image still in use (a job's container) is kept and
     said. Returns the number of removals that failed.
 
     Every build used to stay: one per deploy, 34 of them (about 7.7 GB) on

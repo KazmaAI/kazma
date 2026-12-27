@@ -384,11 +384,12 @@ def test_the_build_script_tags_and_labels_the_build(tmp_path, monkeypatch):
 
     def image(docker, ref):
         if ref == tag and state["after"]:
-            return {"id": IMAGE_ID, "created": "now", "labels": {worker_image.SOURCE_LABEL: source}}
+            return {"id": IMAGE_ID, "created": "now", "labels": state["labels"]}
         return None
 
     def call_then_built(argv, cwd=None):
-        state["after"] = True
+        labels = dict(v.split("=", 1) for k, v in zip(argv, argv[1:]) if k == "--label")
+        state.update(after=True, labels=labels)
         return call(argv, cwd)
 
     monkeypatch.setattr(module, "docker_argv", lambda args, context=None: ["docker", *args])
@@ -443,7 +444,9 @@ def _image_script(monkeypatch, *, built_now: bool):
 
     def image(docker, ref):
         if ref == tag and state["after"]:
-            return {"id": IMAGE_ID, "created": "now", "labels": {worker_image.SOURCE_LABEL: source}}
+            mark, _, ours = module._checkout_label().partition("=")
+            return {"id": IMAGE_ID, "created": "now", "labels": {
+                worker_image.SOURCE_LABEL: source, mark: "theirs" if tag in module.foreign else ours}}
         return None
 
     def call(argv, cwd=None):
@@ -558,7 +561,7 @@ def test_cache_untouched(monkeypatch, capsys, engine, argv, code):
 def test_a_build_removes_the_older_builds(monkeypatch, capsys, built_now, argv, code):
     """Every build used to stay: one per deploy, 34 on the live engine
     (2026-11-14). A build now removes every other one, keeping this code's,
-    what the guard's broker serves (a revert finds its image) or asks for, and
+    what the guard's broker serves or asks for, and
     one a job's container still uses -- said, never a failed build."""
     module, tag, images, removed = _image_script(monkeypatch, built_now=built_now)
     assert module.main(argv) == code
@@ -597,6 +600,31 @@ def test_the_newest_build_of_another_checkout_stays(monkeypatch):
     module.foreign |= set(images[2:4])
     module.main(["build"])
     assert theirs in images and [ref[-1] for ref in removed] == ["1", "7", "2"]
+
+
+def test_an_image_of_another_checkout_is_built_again_with_our_mark(monkeypatch):
+    """Both run the same code: the other one would remove it once it moves on."""
+    module, tag, *_ = _image_script(monkeypatch, built_now=True)
+    builds = []
+    monkeypatch.setattr(module.subprocess, "call", lambda argv, cwd=None: builds.append(argv) or module.foreign.clear() or 0)
+    module.foreign.add(tag)
+    assert [module.main(["build"]), len(builds), module.main(["build"]), len(builds)] == [0, 1, 0, 1]
+
+
+def test_a_record_with_only_a_requested_image_keeps_the_newest_too(monkeypatch):
+    module, _tag, images, _removed = _image_script(monkeypatch, built_now=True)
+    monkeypatch.setattr(module, "_guard_broker", lambda: {"image_requested": "kazma-document-worker:src-0000000000000005"})
+    module.main(["prune"])
+    assert [ref[-1] for ref in images[1:]] == ["1", "3", "5"]
+
+
+def test_a_list_that_docker_refuses_is_said(monkeypatch, capsys):
+    module, *_ = _image_script(monkeypatch, built_now=True)
+    monkeypatch.undo()
+    monkeypatch.setattr(module, "_run", lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="engine is off"))
+    monkeypatch.setattr(module, "_prune_cache", lambda *a: 0)
+    assert module._prune_older(None, "x") == 1
+    assert "Could not list older builds: engine is off" in capsys.readouterr().err
 
 
 def test_a_build_says_which_checkout_made_it(monkeypatch):
