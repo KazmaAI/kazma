@@ -1858,15 +1858,16 @@ async def supervisor_node(
                     wait, uid = led.waiting_on, state.get("turn_uid")
                     if uid and wait.get("answered_turn") == uid:
                         return led, None
-                    if _apply_effect_uncertain_answer(led, last_user_content) or _advance_effect(led):
-                        if led.waiting_on:
+                    typed = _apply_effect_uncertain_answer(led, last_user_content)
+                    if typed or _advance_effect(led):
+                        if typed and led.waiting_on:
                             led.waiting_on["answered_turn"] = uid
                         if not _get_ledger_store().save(led):
                             logger.warning("[Supervisor] plan changed before the effect answer could be saved")
                             led = _get_ledger_store().active_for(_steer_tid)
                             if led is None:
                                 return None, []
-                        if led.waiting_on.get("kind") == "effect_uncertain":
+                        if typed and led.waiting_on.get("kind") == "effect_uncertain":
                             return led, None  # another action is still open
                         if len(wait.get("choices", {})) > 1:
                             not_an_answer = "Interrupted actions: " + ", ".join(

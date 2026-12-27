@@ -624,27 +624,22 @@ class TestRestart:
     async def test_restart_remembers_plan_answer_only(self, words):
         await _cut(Mock(execute=AsyncMock(side_effect=TimeoutError())), _turn("one", live=True), "a", _EMAIL)
         led = await self.restart()
-        assert led.task_state == "waiting"
-        decision = answer(led, words)
-        assert decision and self.store.save(led)
+        assert led.task_state == "waiting" and (decision := answer(led, words)) and self.store.save(led)
         assert journal.repeat_of(_turn("two"), _call("b", "email_send"), _EMAIL) is not None
         resumed = await self.restart()
         assert resumed.task_state == "running" and resumed.counters["future_field"]
-        assert answer(resumed, "mark done") is None
+        assert answer(resumed, "mark done") is None and not resumed.steps[1].evidence
         assert resumed.steps[1].status == ("pending" if decision == "retry" else "running")
-        assert not resumed.steps[1].evidence
 
     async def test_restart_asks_each_receipt_on_original_step(self, monkeypatch, caplog):
         fence = journal.Fence("one", "process", task="plan", step="s1")
         self.j.begin("mail", "a", "t", "email_send", fence=fence)
         self.j.begin("push", "b", "t", "git_push", fence=fence)
-        led = await self.restart()
-        first = led.waiting_on["ref"]
+        first = (await self.restart()).waiting_on["ref"]
         asked = await _drive_supervisor("t", "which mail was it?")
         assert asked["messages"][-1]["role"] == "assistant", "a message that is no answer still gets a reply"
         checked = await task_check_node({**asked, "thread_id": "t", "exit_cause": "model_done"})
-        said = [str(m["content"]) for m in checked.get("messages") or () if m["role"] != "system"]  # the tool list names it
-        assert not any(led.waiting_on["tool"] in text for text in said)
+        assert all("email_send" not in m["content"] and "git_push" not in m["content"] for m in checked["messages"] if m["role"] != "system")
         assert self.store.active_for("t").waiting_on["ref"] == first
         with monkeypatch.context() as patch:
             patch.setattr(tl.TaskLedgerStore, "save", lambda *a, **kw: False)
@@ -657,20 +652,33 @@ class TestRestart:
         led = self.store.active_for("t")
         assert led.task_state == "waiting" and led.waiting_on["step_id"] == "s1"
         reply = await task_check_node({**answered, "thread_id": "t"})
-        assert led.waiting_on["tool"] in reply["messages"][-1]["content"]
-        assert {first, led.waiting_on["ref"]} == {"mail", "push"}
+        assert led.waiting_on["tool"] in reply["messages"][-1]["content"] and {first, led.waiting_on["ref"]} == {"mail", "push"}
         led = await self.restart()
         assert answer(led, "done") and self.store.save(led)
         assert [s.status for s in (await self.restart()).steps] == ["done", "running", "pending"]
 
-    async def test_restart_after_card_send(self, monkeypatch):
+    @pytest.mark.parametrize("text", ["", "please send that mail again", "what is the weather in Kuwait?"])
+    async def test_restart_after_card_send(self, monkeypatch, text):
+        if text:
+            self.j.begin("push", "p", "t", "git_push")
         executor = Mock(execute=AsyncMock(side_effect=[TimeoutError(), {"content": "sent"}]))
         await _cut(executor, _turn("one"), "a", _EMAIL)
         _restart(monkeypatch)
-        state, call = _turn("two"), _call("b", "email_send")
+        assert not text or (await self.restart()).waiting_on["tool"] == "email_send"
+        state, call = _turn("two", said=text), _call("b", "email_send")
         card = journal.repeat_of(state, call, _EMAIL)
         assert journal.record_card_answer(state, call, card.receipts, "again")
         assert await journal.execute_effect(executor, state, call, _EMAIL) == {"content": "sent"}
+        if text:
+            history = []
+            for uid, words in [("two" if text.startswith("please") else "three", text), ("four", "and tomorrow?")]:
+                turn = await _drive_supervisor("t", words, uid)
+                checked = await task_check_node({"thread_id": "t", "messages": history + turn["messages"]})
+                q = question(self.store.active_for("t"), tool_name="git_push")
+                assert checked["messages"][-1]["content"] == ("Noted." if history else "Noted.\n\n" + q)
+                history = checked["messages"]
+            await _drive_supervisor("t", "done", "five")
+            assert "push" in self.store.active_for("t").counters["effect_answers"]
         assert (await self.restart()).task_state == "running"
 
     @pytest.mark.parametrize("cut", [True, False, "open", "uncertain", "earlier", "skip"])
@@ -683,15 +691,11 @@ class TestRestart:
                 assert self.j.record_answer("t", "", ["old"], "call", "skip", "owner")
         from contextlib import closing
         with closing(self.j._connect()) as conn, conn:
-            conn.executemany(
-                "INSERT INTO tool_effects (effect_id, request_hash, thread_id, tool, state, result_json, started_at) "
-                "VALUES (?, 'b', 't', 'write_file', 'completed', '{}', ?)",
-                [(str(i), time.time()) for i in range(201)],
-            )
+            state = "started" if cut == "open" else "completed"
+            conn.executemany("INSERT INTO tool_effects (effect_id,request_hash,thread_id,tool,state,result_json,started_at) "
+                             "VALUES (?, 'b', 't', 'write_file', ?, '{}', ?)", [(str(i), state, time.time()) for i in range(201)])
             if cut == "earlier":
                 conn.execute("UPDATE tool_effects SET started_at = 1")
-            if cut == "open":
-                conn.execute("UPDATE tool_effects SET state = 'started'")
         led = await self.restart()
         assert led.task_state == ("waiting" if cut and cut not in ("earlier", "skip") else "running")
         if led.task_state == "waiting":
@@ -699,8 +703,7 @@ class TestRestart:
 
     @pytest.mark.parametrize("step_id", ["removed", ""])
     def test_restart_answer_with_missing_or_legacy_step(self, step_id):
-        led = tl.TaskLedger(thread_id="t", task_id="plan", task_state="waiting")
-        led.steps = [tl.LedgerStep("Review", id="s2", status="running")]
+        led = tl.TaskLedger("t", task_id="plan", task_state="waiting", steps=[tl.LedgerStep("Review", id="s2", status="running")])
         led.waiting_on = {"kind": "effect_uncertain", "ref": "email_send", "tool": "email_send", "step_id": step_id}
         assert answer(led, "done") == "done" and led.steps[0].status == "running" and not led.counters.get("effect_answers")
 
@@ -735,12 +738,10 @@ class TestRestart:
         assert led.waiting_on["step_id"] == "s2"
         led.goal = goal
         first = question(led, tool_name="email_send")
-        assert answer(led, "done")
-        assert led.waiting_on["step_id"] == "s2"
+        assert answer(led, "done") and led.waiting_on["step_id"] == "s2"
         second = question(led, tool_name="email_send")
         assert second != first and word in second and "private" not in second
-        assert journal._when(led.waiting_on["another_at"]) in second
-        assert led.steps[0].status == "running"
+        assert journal._when(led.waiting_on["another_at"]) in second and led.steps[0].status == "running"
 
     @pytest.mark.parametrize("ref,step,word,status", [("file_write", "", "done", "running"), ("file_write", "s1", "done", "done"), ("a", "s1", "skip", "blocked")])
     async def test_repair_legacy_receipt(self, ref, step, word, status):
