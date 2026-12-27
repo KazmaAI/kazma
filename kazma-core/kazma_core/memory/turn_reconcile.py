@@ -71,7 +71,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from kazma_core.memory.chat_history import STORE_ERRORS, epoch_of
-from kazma_core.memory.config import memory_auto_store_enabled
+from kazma_core.memory.config import memory_auto_store_enabled, memory_rule
 from kazma_core.spaces.row_work import install_statements
 
 logger = logging.getLogger(__name__)
@@ -106,8 +106,8 @@ def _turns(messages: list[Any]) -> list[tuple[int, str, str, float | None, str |
 
 
 def _read_turns(messages: list[Any]) -> list[tuple[int, str, str, float | None, str | None, list[str], str,
-                                                    tuple[str, ...]]]:
-    """``(turn index, question, answer, when, author, outside, turn id, forms)`` of
+                                                    tuple[str, ...], list[dict[str, Any]]]]:
+    """``(turn index, question, answer, when, author, outside, turn id, forms, rows)`` of
     every turn with a question: the answer AFTER it
     (``consolidator.extract_turn_texts``), the index as
     ``consolidator.user_turn_index`` counts it, the account that asked as the
@@ -139,7 +139,7 @@ def _read_turns(messages: list[Any]) -> list[tuple[int, str, str, float | None, 
 
     rows = list(messages or [])
     msgs = [normalize_message(m) for m in rows]
-    out: list[tuple[int, str, str, float | None, str | None, list[str], str, tuple[str, ...]]] = []
+    out: list[tuple[int, str, str, float | None, str | None, list[str], str, tuple[str, ...], list[dict[str, Any]]]] = []
     index = 0
     last_question = ""
     when: float | None = None
@@ -165,13 +165,15 @@ def _read_turns(messages: list[Any]) -> list[tuple[int, str, str, float | None, 
         closes = end == len(msgs) or opens_turn(msgs[end])
         if not (number and closes and last_question):
             continue  # no question yet, mid-turn, or an attachment-only message
-        # The turn alone, its steers with it (linear); its question is its own row's.
-        _asked, answer = extract_turn_texts(msgs[start:end])
+        # The turn alone, its steers with it (linear); its question is its own row's, no answer is from before it.
+        own = [m for m in msgs[start:end] if m.get("role") != "assistant" or when is None
+               or (epoch_of(m.get("closed_at") or m.get("ts")) or when) >= when]
+        _asked, answer = extract_turn_texts(own)
         question = last_question
         if question and not question.startswith("/"):
             # Only this turn's messages (its user message on): its own stamp.
             out.append((number, question, answer, when, author, turn_sources(msgs[start:end]), uid,
-                        turn_forms(question, steers)))
+                        turn_forms(question, steers), own))
     return out
 
 
@@ -269,11 +271,10 @@ def _reconcile_session(
     *, held_by_space: dict[str, set[str]] | None = None,
 ) -> tuple[int, int]:
     """Write the session's missing settled turns. Returns (written, still
-    young or running). *copied*: the threads copied here from another space, and when."""
+    young). *copied*: the threads copied here from another space, and when."""
     from kazma_core.agent.task_liveness import task_is_driven
-    from kazma_core.agent.turn_identity import not_stored
-    from kazma_core.memory.chat_history import conversations_for
     from kazma_core.memory.dual_write import mirror_episode
+    from kazma_core.memory.memory_switch import kept_answer
 
     thread = row["thread_id"] or row["session_id"]
     keys = list(dict.fromkeys(k for k in (thread, row["session_id"]) if k))
@@ -286,11 +287,12 @@ def _reconcile_session(
         held_by_space = {}
     if tenant not in held_by_space:
         held_by_space[tenant] = _held_uids(conn, tenant, keys)
-    uids = held_by_space[tenant] | not_stored(row["messages"])
+    uids = held_by_space[tenant]
     held, stubs = _in_memory(conn, row["tenant_id"], keys, {t[6] for t in turns if t[6]})
     fallback = epoch_of(row["updated_at"]) or epoch_of(row["created_at"])
     copied_at = copied.get(thread)
     written = young = 0
+    off_periods = memory_rule()[1]
     from kazma_core.memory.consolidator import _stamped
     from kazma_core.memory.forget import TURN_UID, question_shas
     from kazma_core.memory.speakers import episode_metadata
@@ -298,7 +300,7 @@ def _reconcile_session(
     # How many times the chat asked each question: the writer refuses one the
     # ledger holds while memory holds that many of it (forget.refuses_write).
     asked = Counter(question_shas(t[1])[0] for t in turns if not t[6])
-    for index, question, answer, when, author, outside, uid, forms in turns:
+    for place, (index, question, answer, when, author, outside, uid, forms, rows) in enumerate(turns, 1):
         if copied_at is not None and (when is None or when < copied_at):
             continue  # said in the space it was copied from
         # A steered turn is held under any of its forms: its live copy holds
@@ -324,16 +326,14 @@ def _reconcile_session(
         if at >= settled_before or (index == turns[-1][0] and task_is_driven(thread)):
             young += 1  # the live pipeline's to write, or it still runs; checked again next pass
             continue
-        # Asked again right before the write (memory_switch): the mark, then the rule.
-        if uid and any(uid in not_stored(c["messages"]) for c in conversations_for(row["session_id"], strict=True)):
-            continue
-        if not memory_auto_store_enabled():
-            return written, young + 1
+        kept = kept_answer(off_periods, rows, answer, next((t[3] for t in turns[place:] if t[3] is not None), fallback))
+        if kept is None:
+            continue  # memory was off when it was said
         if mirror_episode(
             session_id=thread,
             turn_number=index,
             user_text=question,
-            assistant_text=answer,
+            assistant_text=kept,
             tenant_id=row["tenant_id"],
             tier="episodic",
             source="turn_reconcile",
@@ -453,7 +453,7 @@ def _extract_facts(
     from kazma_core.memory.outside_source import episode_sources
 
     for rowid, episode_id, session, turn, user, answer, tenant, at, said_by, meta in rows:
-        if time.monotonic() >= deadline or not memory_auto_store_enabled():
+        if time.monotonic() >= deadline:
             return report
         messages = [{"role": "user", "content": user or ""}]
         if answer:

@@ -662,11 +662,12 @@ def _carried_in_migration(key: str) -> bool:
     standing approvals, folder grants, long-task records, the acquisition
     journals, boot stamps -- and browser sessions never do.
     """
+    from kazma_core.memory.config import OFF_PERIODS_KEY
     from kazma_core.settings_restore import RUNTIME, classify
 
     if key.startswith(_NEVER_CARRIED):
         return False
-    return classify(key) != RUNTIME
+    return key == OFF_PERIODS_KEY or classify(key) != RUNTIME  # when memory was off goes with the chats
 
 
 def _restore_settings(staging: Path, bundle: Any, report: ImportReport,

@@ -402,6 +402,10 @@ def _x_owner_override(_value: Any) -> Any:
                           "by the administrator.")
 
 
+def _memory_off_periods(_value: Any) -> Any:
+    raise SettingRejected("Kazma itself records when memory was off; turn memory on or off instead.")
+
+
 def _strict_bool(value: Any) -> Any:
     if isinstance(value, bool):
         return value
@@ -731,7 +735,7 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
     from kazma_core.x_api.governance import CONTROL_KEY
     from kazma_core.documents.config import OCR_ENGINE_KEY
     from kazma_core.lifecycle_notifier import EVENTS_KEY
-    from kazma_core.memory.config import RELEARN_EMPTIED_FACTS_KEY, TENANT_MODE_KEY
+    from kazma_core.memory.config import OFF_PERIODS_KEY, RELEARN_EMPTIED_FACTS_KEY, TENANT_MODE_KEY
     from kazma_core.stores.knowledge_index import KB_SMART_SEARCH_KEY
     from kazma_core.stores.knowledge_ingest import KB_MAX_PAGES_KEY
     from kazma_core.memory.embedder import API_KEY_ENV_KEY
@@ -774,6 +778,7 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
         # Tools at Windows' Low integrity level (security.low_integrity).
         TOOL_INTEGRITY_KEY: (_strict_bool, "security"),
         TENANT_MODE_KEY: (_tenant_mode, "memory"),
+        OFF_PERIODS_KEY: (_memory_off_periods, "memory"),
         RELEARN_EMPTIED_FACTS_KEY: (_strict_bool, "memory"),
         TASK_RETENTION_KEY: (_task_retention, "swarm"),
         KB_MAX_PAGES_KEY: (_knowledge_pages, "knowledge"),

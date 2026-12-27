@@ -68,7 +68,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from kazma_core.exceptions import sanitize_error
-from kazma_core.memory.memory_switch import turn_accepted, turn_steered
+from kazma_core.memory.config import memory_rule
 
 from kazma_ui import reply_sink as _reply_sink
 from kazma_ui.rate_limit import rate_limit
@@ -1253,6 +1253,7 @@ def create_sse_chat_router(
                 await cancel_and_wait(_stale, what=f"stale turn of {thread_id[:12]}")
         from kazma_core.agent.task_ledger import steered_ack_text
 
+        await asyncio.to_thread(memory_rule)  # a switch since the last message is on record
         # Only the task's own person steers it, with or without a turn in
         # this process (2026-12): another member is told whose task it is,
         # nothing saved, and starts no turn that would answer or continue it.
@@ -1299,7 +1300,6 @@ def create_sse_chat_router(
             "role": "user", "content": display_text(user_message, _text_att) if _text_att else user_message,
             "ts": _ts,
         }, _turn_uid))
-        await asyncio.to_thread(turn_accepted, _user_row)
         # CRITICAL: persist immediately so restarts keep the sidebar transcript.
         # AUD-052: appended under the session's transaction, so a reply the
         # previous turn persisted meanwhile is not overwritten by this
@@ -2732,7 +2732,7 @@ def create_sse_chat_router(
         _steer_whose = await _hard_steer_whose(thread_id, text)
         if isinstance(_steer_whose, dict):
             return _steer_whose
-        await asyncio.to_thread(turn_steered, thread_id)
+        await asyncio.to_thread(memory_rule)
 
         async def record_steer() -> None:
             # Durable transcript so the user can see / edit the steer after refresh.

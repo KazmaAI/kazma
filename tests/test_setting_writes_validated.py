@@ -125,6 +125,7 @@ VALIDATED = {
     "guard.telegram.chat_id": "a chat the guard cannot page",
     "knowledge.max_pages": "a page count past the ceiling",
     "knowledge.smart_search": "a switch that is neither yes nor no",
+    "memory.off_periods": "times that memory was not off: turns said then would be left out, or stored",
     "memory.tenant_mode": "a mode memory does not have",
     "memory.v2.relearn_emptied_facts": "a switch that is neither yes nor no",
     "models.details": "a context window below the floor trims every turn to nothing",

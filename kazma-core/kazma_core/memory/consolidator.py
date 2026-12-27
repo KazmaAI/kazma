@@ -213,12 +213,6 @@ _remembered_lock = threading.Lock()
 _REMEMBERED_MAX = 4096
 
 
-def handed_over(turn_uid: str) -> bool:
-    """Whether this process has handed the turn *turn_uid* to memory."""
-    with _remembered_lock:
-        return any(uid == turn_uid for _session, _turn, uid in _remembered)
-
-
 def remember_turn(values: dict[str, Any] | None, *, thread_id: str = "") -> bool:
     """Hand a finished turn to long-term memory. True when it was scheduled.
 

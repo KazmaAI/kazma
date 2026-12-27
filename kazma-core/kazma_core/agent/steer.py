@@ -77,7 +77,7 @@ def push_soft_steer(thread_id: str, text: str) -> None:
 
     file_task.revoke(tid)
     buf = _soft_steer_buffers.setdefault(tid, [])
-    buf.append({"text": val[:8000], "ts": _now_iso()})
+    buf.append({"text": val[:8000], "ts": datetime.now(UTC).isoformat()})
     logger.info("[steer] soft queued thread=%s queue_len=%d", tid[:12], len(buf))
 
 
@@ -85,6 +85,12 @@ def drain_soft_steers(thread_id: str) -> list[dict[str, str]]:
     """Pop all queued soft steers for *thread_id* (FIFO)."""
     tid = thread_id or "_default"
     return list(_soft_steer_buffers.pop(tid, []) or [])
+
+
+def unread_steers(thread_id: str) -> list[dict[str, Any]]:
+    """The queued soft steers of *thread_id*, as chat rows of the turn that will read them, each with its time."""
+    return [{"role": "user", "content": soft_steer_note(s["text"]), "ts": s["ts"], "steer": True}
+            for s in list(_soft_steer_buffers.get(thread_id or "_default", ()))]
 
 
 # ── Hard steer ─────────────────────────────────────────────────────────

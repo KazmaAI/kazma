@@ -191,7 +191,7 @@ async def drive_turn(
     # A new turn is named here, whatever mouth it came through: its user
     # message keeps the id its surface gave it, or gets one.
     from kazma_core.agent.turn_identity import open_turn
-    from kazma_core.memory.memory_switch import turn_accepted
+    from kazma_core.memory.config import memory_rule
 
     from kazma_core.safety import file_task, task_grants
 
@@ -244,7 +244,7 @@ async def drive_turn(
 
                 if opened:
                     file_task.bind_driver(thread_id, document_nonce)
-                    await asyncio.to_thread(turn_accepted, graph_input["messages"][-1])
+                    await asyncio.to_thread(memory_rule)  # a switch since the last turn is on record
                 ws_ctx = turn_workspace(graph, graph_input, cfg) if wrap_workspace else nullcontext(graph_input)
                 async with ws_ctx as prepared:
                     if surface.streams and sink is not None and hasattr(graph, "astream_events"):

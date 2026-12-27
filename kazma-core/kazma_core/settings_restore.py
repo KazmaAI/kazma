@@ -185,6 +185,7 @@ KEY_RULES: tuple[KeyRule, ...] = (
             "an older one would make writes find nodes by key while some have none"),
     KeyRule("memory.v2.rehydrate", RUNTIME, "the recovery sweep's progress"),
     KeyRule("memory.v2.turn_reconcile", RUNTIME, "the turn reconcile's last report (its cursor is in memory_state.db)"),
+    KeyRule("memory.off_periods", RUNTIME, "when memory was off; an older one would let turns said since be stored"),
     KeyRule("observability.daily_digest.last_sent", RUNTIME, "when the daily digest was last sent"),
     KeyRule("observability.firing_ledger.last_run", RUNTIME, "when the weekly report last ran"),
     KeyRule("backup.restore_drill.", RUNTIME, "when the restore drill last ran"),

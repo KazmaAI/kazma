@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from typing import Any
 
 __all__ = [
@@ -420,24 +421,45 @@ def memory_per_turn_enabled(cfg: dict[str, Any] | None = None) -> bool:
     return bool(c.get("per_turn_retrieval", True))
 
 
-_last_rule: bool | None = None  # what memory_auto_store_enabled read last in this process
+#: When memory was off: ``[start, end]`` in seconds since the epoch, the last end None while it is off.
+OFF_PERIODS_KEY = "memory.off_periods"
+_last_rule: tuple[bool | None, list] = (None, [])  # what memory_rule read last in this process
 
 
-def memory_auto_store_enabled() -> bool | None:
-    """Whether memory may store what a chat says by itself, now: the one rule
-    (``memory/memory_switch.py``), read past the settings cache. While they
-    cannot be read: what this process read last, None for never. Blocking."""
+def memory_rule() -> tuple[bool | None, list]:
+    """Whether memory may store what a chat says by itself, now, and the periods in which it could not; past the
+    settings cache. Puts a change on record. Unreadable: as this process read it last, None for never. Blocking."""
     global _last_rule
     from kazma_core.config_store import get_config_store
     from kazma_core.db.pg_helpers import store_errors
+    from kazma_core.memory.chat_history import epoch_of
 
     try:
-        now, cfg = get_config_store().snapshot("memory"), {**DEFAULT_MEMORY_CFG, **_read_yaml_memory()}
+        store, cfg = get_config_store(), {**DEFAULT_MEMORY_CFG, **_read_yaml_memory()}
+        now = store.snapshot("memory")
         cfg = _coerce({**cfg, **{key: now.get(f"memory.{key}", cfg[key]) for key in ("enabled", "auto_store")}})
-        _last_rule = cfg["enabled"] and cfg["auto_store"]
+        _last_rule = on, periods = bool(cfg["enabled"] and cfg["auto_store"]), now.stored(OFF_PERIODS_KEY, [])
+        if on == bool(periods and periods[-1][1] is None):
+            rows = [store._stored_row(f"memory.{key}") for key in ("enabled", "auto_store") if on or not cfg[key]]
+            since = [epoch_of(row[1]) for row in rows if row]
+            _last_rule = on, store.atomic_update(OFF_PERIODS_KEY, lambda held: _changed(held or [], on, since), "memory")
     except store_errors():
-        logger.warning("[memory.config] the memory switches cannot be read; last known: %s", _last_rule, exc_info=True)
+        logger.warning("[memory.config] the memory switches cannot be read; last known: %s", _last_rule[0], exc_info=True)
     return _last_rule
+
+
+def _changed(periods: list, on: bool, since: list[float]) -> list:
+    """*periods* with the last one ended, or a new one begun, dated by the rows that say *on* (*since*), else now."""
+    start = periods[-1][0] if periods and periods[-1][1] is None else None
+    if on and start is not None:  # on since the later row was written
+        return [*periods[:-1], [start, max((at for at in since if at > start), default=time.time())]]
+    if not on and start is None:  # off since the earlier one was
+        return [*periods, [min(since, default=time.time()), None]]
+    return periods  # another process was first
+
+
+def memory_auto_store_enabled() -> bool | None:  # memory_rule, without its periods
+    return memory_rule()[0]
 
 
 def memory_auto_store_mode(cfg: dict[str, Any] | None = None) -> str:

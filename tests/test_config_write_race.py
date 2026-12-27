@@ -62,6 +62,7 @@ class TestConfigWritesRouteThroughConfigStore:
             assert result == "💾 Memory **OFF**."
             assert store.get("memory.enabled") is False
         finally:
+            store.delete("memory.enabled")  # on Postgres every test reads this one settings table
             store.close()
 
         assert opened_for_write == [], f"/config wrote directly to kazma.yaml: {opened_for_write}"
@@ -107,6 +108,7 @@ def isolated_store_for_slash(tmp_path, monkeypatch):
     store = _isolated_store(tmp_path)
     monkeypatch.setattr(slash_commands, "_get_config_store", lambda: store, raising=False)
     yield store
+    store.delete("memory.enabled")  # on Postgres every test reads this one settings table
     store.close()
 
 

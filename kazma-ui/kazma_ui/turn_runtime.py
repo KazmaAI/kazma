@@ -20,8 +20,6 @@ import threading
 from collections import OrderedDict
 from typing import Any
 
-from kazma_core.db.pg_helpers import store_errors
-
 __all__ = [
     "astream_events",
     "close_turn",
@@ -288,6 +286,7 @@ async def _remember_finished_turn(snap: Any, thread_id: str, session_id: str) ->
     turns here, so every conversation is remembered: until 2026-09-26 only
     the gateway handler did it, and no web chat turn reached memory from
     2026-08-08. A memory problem never stops the reply from being saved."""
+    from kazma_core.db.pg_helpers import store_errors
     try:
         from kazma_core.memory.consolidator import remember_turn
         from kazma_core.memory.memory_switch import may_store

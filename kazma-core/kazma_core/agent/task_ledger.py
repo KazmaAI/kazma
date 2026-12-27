@@ -1487,11 +1487,9 @@ def steer_running_task(thread_id: str, text: str, *, caller: str | None = None, 
             logger.warning("[task-ledger] steer could not be saved", exc_info=True)
             raise SteerNotTaken from exc
     if taken:
-        from kazma_core.memory.memory_switch import turn_steered
         from kazma_core.safety import file_task
 
         file_task.revoke(tid)
-        turn_steered(tid)
     if explicit and not taken:
         raise SteerNotTaken
     return taken
