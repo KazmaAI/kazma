@@ -91,7 +91,7 @@ class _Spending:
             from kazma_core.agent.turn_token_budget import _warn_once
             _warn_once("worker-task", "Worker task cost could not be checked")
             return 0, 0
-        ledger = ledger if ledger and task_is_driven(self.thread) else None  # its turn is gone: no limit of its own
+        gone = ledger and ledger.task_state == "running" and not task_is_driven(self.thread)  # its turn died
         with _task_lock:
             previous, spent = _task_costs.get(self.thread, ("", 0.0))
             if not ledger or not ledger.task_id or ledger.task_state in ("done", "stopped", "failed"):
@@ -100,7 +100,7 @@ class _Spending:
             if previous != ledger.task_id:
                 _task_costs[self.thread] = ledger.task_id, 0.0
                 spent = 0.0
-            cap = 0 if ledger.waits_for_information else float(ledger.budget.get("max_cost_usd") or 0)
+            cap = 0 if gone or ledger.waits_for_information else float(ledger.budget.get("max_cost_usd") or 0)
             self.task_id = ledger.task_id if cap > 0 else ""
             return spent + float(ledger.spend.get("cost_usd") or 0), cap
 

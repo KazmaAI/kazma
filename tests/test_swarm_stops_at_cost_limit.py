@@ -9,8 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from kazma_core import cost_breaker
-from kazma_core.agent import resilient_chat as rc
-from kazma_core.agent import turn_token_budget as budget
+from kazma_core.agent import resilient_chat as rc, turn_token_budget as budget
 from kazma_core.agent.nonstop import FailoverConfig, NonStopConfig
 from kazma_core.agent_runner import KazmaAgent
 from kazma_core.llm_provider import LLMError, LLMResponse, ToolCall
@@ -45,7 +44,7 @@ def run(monkeypatch):
 class TestWorker:
     @pytest.mark.parametrize("state", ["done", "stopped", "failed", "waiting", "off", "error", "no turn"])
     def test_task_states(self, run, monkeypatch, state, caplog):
-        ledger = SimpleNamespace(task_id="id", task_state=state, waits_for_information=state == "waiting",
+        ledger = SimpleNamespace(task_id="id", task_state="running" if state == "no turn" else state, waits_for_information=state == "waiting",
                                  spend={}, budget={"max_cost_usd": 1})
         store = Mock(**{"active_for.return_value": ledger})
         store.active_for.side_effect = OSError("private") if state == "error" else None
@@ -53,13 +52,14 @@ class TestWorker:
         monkeypatch.setattr("kazma_core.agent.task_ledger._store_pinned", True)
         monkeypatch.setattr("kazma_core.agent.task_runtime_config.task_runtime_enabled", lambda: state != "off")
         monkeypatch.setattr("kazma_core.agent.task_liveness._drives", {"a": int(state != "no turn")})
+        monkeypatch.setitem(worker._task_costs, "a", ("id", 5))
         check = worker._Spending("read", SimpleNamespace(metadata={"source_thread_id": "a"}))
         for _ in range(2):
             check._check()
             check.count(1)
         assert cost_breaker.worker_breaker().current_cost == 2
-        if state == "error":
-            assert caplog.text.count("task cost") == 1 and "private" not in caplog.text
+        assert ("a" in worker._task_costs) is (state in ("waiting", "error", "no turn"))  # it may go on
+        assert state != "error" or (caplog.text.count("task cost") == 1 and "private" not in caplog.text)
 
     def test_unattended(self, run, monkeypatch):
         assert KazmaAgent().cost_breaker is cost_breaker.worker_breaker()
@@ -77,11 +77,9 @@ class TestWorker:
     async def test_daily_stops_final_synthesis(self, run, monkeypatch):
         run.chat.side_effect = [reply("one", 1), reply("two", 2), reply("too late")]
         loop = threading.get_ident()
-
         def daily():
             assert threading.get_ident() != loop
             return {"over": rc._record.await_count >= 2, "spent": 2, "limit": 2}
-
         monkeypatch.setattr(budget, "daily_limit_check", daily)
         prior = worker.DeadlineFindings(asyncio.current_task(), tokens=2, cost=1)
         monkeypatch.setattr(worker, "deadline_findings", Mock(get=lambda: prior))
@@ -134,8 +132,7 @@ class TestWorker:
     async def test_disabled_and_unmeasured(self, run, monkeypatch):
         run.chat.side_effect = [reply("free", 1, 0), reply("unknown", 2, 0, False), reply("answer", cost=2)]
         result = await run.reader.dispatch("Read the report")
-        assert result["output"] == "answer"
-        assert cost_breaker.worker_breaker().current_cost == result["cost"] == 2
+        assert result["output"] == "answer" and cost_breaker.worker_breaker().current_cost == result["cost"] == 2
         assert [call.kwargs["priced"] for call in rc._record.await_args_list] == [True, False, True]
 
     async def test_a_chat_tasks_own_cost_limit_comes_first(self, run, monkeypatch, tmp_path):
@@ -157,6 +154,9 @@ class TestWorker:
         assert "new task" in result["output"] and "$30.00" in result["output"] and "one\n\ntwo" in result["output"]
         again = await run.reader.dispatch("اقرأ التقرير", context)
         assert "حد تكلفتها" in again["output"] and again["cost"] == 0
+        monkeypatch.setattr("kazma_core.agent.task_liveness._drives", {})
+        ledger.task_state = "waiting"  # its turn ended with a question: the same task goes on
+        assert store.save(ledger) and (await run.reader.dispatch("Read", context))["cost"] == 0
         ledger.complete()  # no task runs: the breaker counts again
         store.save(ledger)
         run.chat.side_effect = [reply("answer", cost=2)]
