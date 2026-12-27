@@ -21,6 +21,7 @@ from kazma_gateway.telegram_format import (
 from kazma_core.swarm.engine import SPACE_REFUSED, STORE_UNAVAILABLE
 from kazma_ui.rate_limit import rate_limit
 from kazma_ui.services import SWARM_CORE_MISSING, get_swarm_service
+from kazma_ui.json_body import switch_error
 
 logger = logging.getLogger(__name__)
 
@@ -485,6 +486,8 @@ def register_tasks_routes(
     @router.post("/api/swarm/dispatch", dependencies=[Depends(rate_limit("swarm_dispatch", 20))])
     async def swarm_dispatch(payload: dict[str, Any]) -> JSONResponse:
         """Dispatch a task to one or more workers."""
+        if message := switch_error(payload, "background"):
+            return JSONResponse({"status": "error", "error": message, "message": message}, status_code=400)
         from kazma_core.swarm.limits import payload_problem
 
         # Bounded inputs (Swarm audit SW-S14): 0, negative, NaN and huge
@@ -503,7 +506,7 @@ def register_tasks_routes(
         context = str(payload.get("context", ""))
         task_type = _coerce_task_type(payload, worker_names)
         timeout = _coerce_timeout(payload)
-        background = bool(payload.get("background", False))
+        background = payload.get("background", False)
 
         if task_type == getattr(TaskType, "PIPELINE", None) and not worker_names:
             return JSONResponse(

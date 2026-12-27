@@ -334,9 +334,12 @@ def test_every_box_of_the_offsite_form_reaches_its_own_setting(owner) -> None:
             key: typed[box] for key, box in boxes.items()}
     shown = owner.get(OFFSITE).json()
     assert (shown["provider"], shown["enabled"], shown["keep"]) == ("ftp", True, 4)
-    assert owner.put(OFFSITE, json={"provider": "ftp", "enabled": "false"}).json() == {"status": "ok"}
+    refused = owner.put(OFFSITE, json={"provider": "ftp", "enabled": "false"})
+    assert refused.status_code == 400 and "enabled" in refused.json()["error"]
+    assert owner.get(OFFSITE).json()["enabled"] is True
+    assert owner.put(OFFSITE, json={"provider": "ftp", "enabled": False}).json() == {"status": "ok"}
     shown = owner.get(OFFSITE).json()
-    assert (shown["enabled"], shown["keep"]) == (False, 4), "the word false switched the copy on, or the number went"
+    assert (shown["enabled"], shown["keep"]) == (False, 4), "false switched the copy on, or the number went"
 
 
 @pytest.mark.parametrize("field", SAVED[LOGGING])

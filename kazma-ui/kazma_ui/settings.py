@@ -35,7 +35,7 @@ from kazma_core.eventloop import run_coroutine_sync
 from kazma_core.security.config_mask import MASK, key_is_secret, mask_deep
 from kazma_core.settings_restore import MAX_BACKUP_BYTES, NotABackup, PlanChanged
 from kazma_core.settings_scope import install_writer_refusal
-from kazma_core.settings_validation import SettingRejected, switch_is_on, validate_setting
+from kazma_core.settings_validation import SettingRejected, validate_setting
 from kazma_core.swarm.task_store import (
     DEFAULT_TASK_RETENTION_DAYS,
     MAX_TASK_RETENTION_DAYS,
@@ -56,7 +56,7 @@ from kazma_ui.models import (
     VoiceSettingsUpdate,
 )
 from kazma_core.http_tls import shared_ssl_context
-from kazma_ui.json_body import InvalidJsonBody, invalid_json_response, read_json
+from kazma_ui.json_body import InvalidJsonBody, check_switches, invalid_json_response, read_json
 
 if TYPE_CHECKING:
     from kazma_core.agent import KazmaAgent
@@ -850,7 +850,6 @@ class SettingsRouterBuilder:
             provider = str(req.get("provider") or "").strip()
             enabled = req.get("enabled")
             if enabled is not None:
-                enabled = switch_is_on(enabled)
                 items.append(("backups.offsite.enabled", enabled, "backups"))
             try:
                 provider, _category = validate_setting("backups.offsite.provider", provider)
@@ -884,6 +883,8 @@ class SettingsRouterBuilder:
         @router.put("/api/settings/backup/offsite")
         def api_set_offsite_config(req: dict[str, Any]) -> dict[str, str]:
             """Configure the offsite backup provider."""
+            if (refused := check_switches(req, "enabled")) is not None:
+                return refused
             try:
                 _apply_offsite_payload(req)
             except SettingRejected as exc:
@@ -893,6 +894,8 @@ class SettingsRouterBuilder:
         @router.post("/api/settings/backup/offsite/test")
         async def api_test_offsite_remote(req: dict[str, Any]) -> dict[str, Any]:
             """Test the cloud provider connection."""
+            if (refused := check_switches(req, "enabled")) is not None:
+                return refused
             provider_name = str(req.get("provider") or "").strip()
             if not provider_name:
                 # Legacy: test rclone remote
@@ -1172,6 +1175,8 @@ class SettingsRouterBuilder:
         @router.put("/api/settings/agent/safety")
         def api_save_safety(req: dict[str, Any]) -> dict[str, str]:
             """Save safety/HITL settings."""
+            if (refused := check_switches(req, "hitl_enabled", "auto_deny_on_timeout", "soul_requires_confirm")):
+                return refused
             _get_sm().save_safety_settings(req)
             return {"status": "ok"}
 
@@ -1246,6 +1251,8 @@ class SettingsRouterBuilder:
         @router.put("/api/settings/proxy")
         def api_save_proxy(req: dict[str, Any]) -> dict[str, str]:
             """Save proxy provider config. Password auto-vault-encrypts."""
+            if (refused := check_switches(req, "session_sticky")):
+                return refused
             _get_sm().save_proxy_settings(req)
             return {"status": "ok"}
 
@@ -2023,6 +2030,8 @@ class SettingsRouterBuilder:
         @router.put("/api/settings/tools/{tool_name}/toggle")
         def api_toggle_tool(tool_name: str, req: dict[str, Any]) -> dict[str, str]:
             """Toggle a tool enabled/disabled."""
+            if (refused := check_switches(req, "enabled")) is not None:
+                return refused
             _get_sm().toggle_tool(tool_name, req.get("enabled", True))
             return {"status": "ok"}
 

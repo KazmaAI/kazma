@@ -120,7 +120,7 @@ def create_ide_router() -> APIRouter:
                 old_string=str(payload.get("old_string") or ""),
                 new_string=str(payload.get("new_string") or ""),
                 patch=str(payload.get("patch") or ""),
-                replace_all=bool(payload.get("replace_all")),
+                replace_all=payload.get("replace_all", False),
             )
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("[ide_api] apply_patch failed: %s", exc)

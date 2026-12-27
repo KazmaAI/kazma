@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
-from kazma_ui.json_body import read_json
+from kazma_ui.json_body import check_switches, read_json
 from kazma_ui.rate_limit import rate_limit
 from kazma_ui.sse_utils import sse_frame
 
@@ -240,8 +240,10 @@ def create_council_router(templates: Jinja2Templates) -> APIRouter:
     @router.post("/api/council/{council_id}/close", dependencies=mutating)
     async def close(council_id: str, request: Request) -> JSONResponse:
         body = await _body(request) or {}
+        if (refused := check_switches(body, "final_views")) is not None:
+            return refused
         try:
-            await engine.close(council_id, final_views=bool(body.get("final_views", True)))
+            await engine.close(council_id, final_views=body.get("final_views", True))
         except CouncilRefused as exc:
             return _refused(exc)
         return JSONResponse({"ok": True})
