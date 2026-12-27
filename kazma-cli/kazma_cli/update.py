@@ -195,7 +195,7 @@ def _shown_remote(url: str) -> str:
     address hidden (2026-12; ``url_credentials.mask_url_userinfo``)."""
     from kazma_core.security.url_credentials import mask_url_userinfo
 
-    return _repository(mask_url_userinfo(url)) or "(another form of address: git remote get-url origin shows it)"
+    return _repository(mask_url_userinfo(url)) or "(not a full HTTPS or SSH repository address)"
 
 
 def _source_name(name: str) -> str:
