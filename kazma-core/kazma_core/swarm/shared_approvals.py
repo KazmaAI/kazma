@@ -256,19 +256,21 @@ def open_request(
     platforms: int = 1,
     space: str = "",
     asker: str = "",
+    one_time: bool = False,
 ) -> dict[str, Any]:
     """Open the row for a new request. An id is opened once: a row already
     there (a reused id) raises, so no request ever inherits a decision.
     *space* is the space the asking worker runs in and *asker* the person it
     runs as (Spaces S1-15, always stamped): the Web page shows it only in
-    that space, and only that person answers it (decision N4)."""
+    that space, and only that person answers it (decision N4). *one_time*:
+    a later YOLO never answers it."""
     if not approval_id:
         raise ValueError("an approval request needs an id")
     row = {
         "status": "pending",
         "tool": tool,
         "args_hash": args_hash(tool, args),
-        "yolo_arguments": _yolo_arguments(tool, args),
+        "yolo_arguments": "" if one_time else _yolo_arguments(tool, args),
         "opened_at": time.time(),
         "deadline_at": float(deadline),
         "platforms": max(1, int(platforms or 1)),

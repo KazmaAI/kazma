@@ -518,7 +518,7 @@ def worker_may_use_yolo(row: Any, person: str | None = None) -> bool:
         return False
     if row.thread_id == "swarm" or not row.tool or row.args_cut:
         return False
-    if one_time_reason(row.tool, row.args_json, bool(row.payload().get("always_ask"))):
+    if one_time_reason(row.tool, row.args_json, False):
         return False
     request = bus.get(row.gate_id)
     if not request or request.get("tool") != row.tool or worker_refusal(row.gate_id, row.tenant_id):

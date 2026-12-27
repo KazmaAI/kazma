@@ -7252,8 +7252,9 @@
             // What the card takes, never why it asked (its reasons above):
             // "This tool always requires approval" stood on a card that asked
             // for this chat's memory, and on every card where YOLO is off.
+            : alwaysAsk && data.worker_tip ? escapeHtml(data.worker_tip)
             : alwaysAsk
-            ? data.worker_tip ? escapeHtml(data.worker_tip) : ti('hitl_tip_always', 'This card takes a <strong>one-time approval</strong> only: YOLO and session grants cannot skip it.')
+            ? ti('hitl_tip_always', 'This card takes a <strong>one-time approval</strong> only: YOLO and session grants cannot skip it.')
             : yoloOk
             ? ti('hitl_tip_yolo', 'Tip: <strong>Allow tool</strong> stops repeat prompts for this tool only. ' +
               '<strong>YOLO session</strong> skips every danger tool (native + MCP) until you <code>/yolo off</code> or TTL.')

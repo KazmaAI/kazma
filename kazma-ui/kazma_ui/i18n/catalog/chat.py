@@ -883,26 +883,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "A swarm worker is waiting. Approve this request once, or type /yolo to approve everything YOLO covers.",
         "ar": "عامل في السرب ينتظر موافقتك. وافق على هذا الطلب مرة واحدة، أو اكتب \u2068/yolo\u2069 للموافقة على كل ما يشمله YOLO.",
     },
-    "chat.yolo_answered.one": {
-        "ar": "تمت الموافقة على طلب واحد كان ينتظر.",
-        "en": "1 waiting request was approved.",
-    },
-    "chat.yolo_answered.two": {
-        "ar": "تمت الموافقة على طلبين كانا ينتظران.",
-        "en": "{n} waiting requests were approved.",
-    },
-    "chat.yolo_answered.few": {
-        "ar": "تمت الموافقة على {n} طلبات كانت تنتظر.",
-        "en": "{n} waiting requests were approved.",
-    },
-    "chat.yolo_answered.many": {
-        "ar": "تمت الموافقة على {n} طلبًا كان ينتظر.",
-        "en": "{n} waiting requests were approved.",
-    },
-    "chat.yolo_answered.other": {
-        "ar": "تمت الموافقة على {n} طلب كان ينتظر.",
-        "en": "{n} waiting requests were approved.",
-    },
+    "chat.yolo_answered.one": {"en": "1 waiting request was approved.", "ar": "تمت الموافقة على طلب واحد كان ينتظر."},
+    "chat.yolo_answered.two": {"en": "{n} waiting requests were approved.", "ar": "تمت الموافقة على طلبين كانا ينتظران."},
+    "chat.yolo_answered.few": {"en": "{n} waiting requests were approved.", "ar": "تمت الموافقة على {n} طلبات كانت تنتظر."},
+    "chat.yolo_answered.many": {"en": "{n} waiting requests were approved.", "ar": "تمت الموافقة على {n} طلبًا كان ينتظر."},
+    "chat.yolo_answered.other": {"en": "{n} waiting requests were approved.", "ar": "تمت الموافقة على {n} طلب كان ينتظر."},
     "chat.yolo_running": {
         "ar": "YOLO مفعّل — جارٍ التشغيل…",
         "en": "YOLO on — running…",

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -107,6 +107,7 @@ def test_missing_column(monkeypatch, caplog):
 def test_worker_rule(monkeypatch, case):
     from kazma_core.safety import hitl, hitl_gates as gates, yolo
     from kazma_core.swarm import shared_approvals as bus, single_operator
+    from kazma_ui.gate_view import worker_outcome
     from kazma_ui.hitl_gate_bridge import gate_row_to_pending_item
     from kazma_ui.sse_chat import _capacity as cap
 
@@ -127,6 +128,8 @@ def test_worker_rule(monkeypatch, case):
     if case == "ended":
         monkeypatch.setattr(hitl, "standing_approval", lambda *_: None)
     item = gate_row_to_pending_item(row)
+    if case == "web":  # the chat page's card says the same
+        assert worker_outcome(row).payload()["worker_tip"] == item["worker_tip"]
     assert item["always_ask"] and not item["yolo_allowed"]
     answers = []
     assert "YOLO ON" in cap._yolo_confirmation(case, "web", "/yolo", answers)
@@ -136,6 +139,19 @@ def test_worker_rule(monkeypatch, case):
         assert answers == [{"gate_id": "gate", "tool": tool}]
     elif case not in ("ended", "unreadable"):
         assert not item.get("worker_tip")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat, always", [("here", False), ("here", True), (None, False)])
+async def test_a_card_that_must_ask_never_takes_a_later_yolo(monkeypatch, chat, always):
+    from kazma_core.swarm import safety, shared_approvals as bus
+
+    asked = []
+    monkeypatch.setattr(bus, "wait_for_outcome", AsyncMock(side_effect=lambda gate: asked.append(bus.get(gate))))
+    monkeypatch.setattr(safety, "_kept_in_its_space", lambda: True)
+    monkeypatch.setattr("kazma_core.safety.hitl.get_current_thread_id", lambda: chat)
+    assert not await safety.SafetyMiddleware().check("file_write", '{"path": "a"}', "task", always_ask=always)
+    assert bool(asked[0]["yolo_arguments"]) == (chat is not None and not always)
 
 
 def test_http_role(monkeypatch):

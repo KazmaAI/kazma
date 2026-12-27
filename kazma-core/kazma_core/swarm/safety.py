@@ -325,7 +325,7 @@ class SafetyMiddleware:
             # Someone else's request (Spaces enforced): no card on the
             # owner's chat apps or dashboard; it is answered in its space.
             approved = await self._ask_the_bus(None, tool_name, tool_args, tid, task_id, worker_name,
-                                               timeout, card_notes=card_notes)
+                                               timeout, card_notes=card_notes, always_ask=always_ask)
             if approved:
                 self._approved_count += 1
                 logger.info("[Safety] A danger tool call was APPROVED in its space")
@@ -387,7 +387,7 @@ class SafetyMiddleware:
             return False
 
         approved = await self._ask_the_bus(bus, tool_name, tool_args, tid, task_id, worker_name, timeout,
-                                           card_notes=card_notes)
+                                           card_notes=card_notes, always_ask=always_ask)
 
         if approved:
             self._approved_count += 1
@@ -477,6 +477,7 @@ class SafetyMiddleware:
         timeout: float,
         *,
         card_notes: list[dict[str, Any]] | None = None,
+        always_ask: bool = False,
     ) -> bool:
         """Ask the operator on every configured platform; True only for an
         Approve given to THIS request (Swarm audit stage 1).
@@ -554,7 +555,7 @@ class SafetyMiddleware:
         await _aio.to_thread(
             shared_approvals.open_request, approval_id, tool=tool_name, args=tool_args,
             deadline=time.time() + timeout, platforms=platforms, space=_asking_space(),
-            asker=_asking_account(),
+            asker=_asking_account(), one_time=always_ask or not tid,
         )
         row: dict[str, Any] = {"status": "cancelled"}
         # The card's notes, in the task's language (safety.card_notes).
