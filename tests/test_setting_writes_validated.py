@@ -111,6 +111,8 @@ VALIDATED = {
     "connectors.x.jobs": "a shape other than the model's",
     "connectors.x.reply.confirmed_limits": "a posting limit nobody confirmed",
     "connectors.x.reply.filtered_stream": "the stream on: it stays off",
+    "connectors.x.reply.fixed_rules": "a malformed rule could release a prohibited automatic reply",
+    "connectors.x.reply.subjects": "a damaged card could drop its reply rules",
     "connectors.x.reply.max_replies_per_thread": "a thread with no limit",
     "connectors.x.reply.owner_override": "written only by its own switch, every generic write refused",
     "connectors.x.reply.summoner_ids": "every write: identities come only from received mentions",

@@ -237,6 +237,10 @@ REVIEW_ACTIONS = {
 
 
 _WORDS = {
+    "words": ("The reply contains a forbidden word.", "يحتوي الرد على كلمة ممنوعة."),
+    "no_links": ("The reply includes a link outside the allowed sites.", "يتضمن الرد رابطاً لموقع غير مسموح به."),
+    "no_other_accounts": ("The reply mentions another account.", "يشير الرد إلى حساب آخر."),
+    "invalid_rules": ("Check the saved reply rules.", "راجع قواعد الرد المحفوظة."),
     "declined": ("You chose not to reply.", "اخترت عدم الرد."),
     "draft_disabled": ("Drafts are off for this subject.", "كتابة المسودات متوقفة لهذا الموضوع."),
     "voice_mismatch": ("Review the reply language and length.", "راجع لغة الرد وطوله."),
@@ -408,6 +412,8 @@ def explain(status: str, reason: str, *, updated: float, now: float) -> list[dic
     limit = reason.partition("[limit=")[2].partition("]")[0]
     def label(code: str, index: int) -> str:
         suffix = f" ({limit})" if code == "thread_limit" and limit.isdecimal() else ""
+        if code in ("words", "no_links", "no_other_accounts"):
+            suffix = reason.partition(REASONS[code])[2].partition(" · ")[0]
         return _WORDS[code][index] + suffix
 
     return [{"code": code, "en": label(code, 0), "ar": label(code, 1), "at": updated, "next": next_time(code),
@@ -451,7 +457,7 @@ def record_hold(reason: str, stage: str, operation_id: str = "") -> str:
     from kazma_core.x_api.shadow import shadow_transport_blocked
 
     if not shadow_transport_blocked():
-        code = next((key for key, message in REASONS.items() if reason == message), "other")
+        code = next((key for key, message in REASONS.items() if reason == message or reason.startswith(message + " (")), "other")
         log_policy_hold(code, stage, operation_id or current_operation_id())
     return reason
 
