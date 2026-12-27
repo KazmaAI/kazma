@@ -570,7 +570,13 @@ async def _dispatch_swarm_from_chat(
         result = await _wait_for_dispatch(engine, swarm_task, wait_budget)
 
         # Format result for chat
-        if result and result.aggregated_output:
+        partial = (getattr(result, "status", "") == "timeout"
+                   and any(wr.output for wr in result.worker_results))
+        if partial:
+            from kazma_core.swarm.chat_delivery import partial_message
+
+            reply = partial_message(swarm_task, result)
+        elif result and result.aggregated_output:
             reply = result.aggregated_output
         elif result and result.worker_results:
             lines = []
@@ -586,7 +592,7 @@ async def _dispatch_swarm_from_chat(
             reply = "⚠️ No result returned from swarm."
 
         # Telegram gets rich quoted report formatting; other platforms use plain text.
-        if msg.platform == "telegram" and result is not None:
+        if msg.platform == "telegram" and result is not None and not partial:
             worker_rows = [wr.to_dict() for wr in getattr(result, "worker_results", [])]
             telegram_reply = format_swarm_task_result(
                 task_id=getattr(result, "task_id", "") or "",

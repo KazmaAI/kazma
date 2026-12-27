@@ -190,7 +190,8 @@ async def _scope_or_refusal(
 
 
 def _timeout_with_findings(result: dict[str, Any]) -> bool:
-    return result.get("status") == "timeout" and bool(deadline_findings.get())
+    progress = deadline_findings.get()
+    return result.get("status") == "timeout" and progress is not None and bool(progress.texts)
 
 
 def _normalized_timeout(timeout: Any) -> float | None:
