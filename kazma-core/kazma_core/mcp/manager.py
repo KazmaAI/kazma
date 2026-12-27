@@ -2220,7 +2220,7 @@ class AsyncMCPManager:
                 if oauth_token:
                     headers["Authorization"] = f"Bearer {oauth_token}"
             except Exception as exc:  # noqa: BLE001
-                logger.debug("[MCP] OAuth token lookup skipped for '%s': %s", name, exc)
+                logger.debug("[MCP] OAuth token lookup skipped for '%s' (%s)", name, type(exc).__name__)
 
         http = httpx.AsyncClient(
             base_url=url,

@@ -2799,6 +2799,7 @@ class ConfigStore(_ChangeNotices):
         if isinstance(to_store, _Veto):
             logger.debug("Setting skip (%s): %s (category=%s)", to_store.reason, key, category)
             return
+        dropped = self._dropped_mcp_servers(key, to_store)
         now = datetime.now(UTC).isoformat()
         with self._statement_lock(write=True):
             if self._use_postgres():
@@ -2837,6 +2838,7 @@ class ConfigStore(_ChangeNotices):
                     logger.debug("set() write failed, rolling back for key=%s", key)
                     conn.execute("ROLLBACK")
                     raise
+        self._forget_mcp_logins(dropped)
         logger.info("Setting updated")
 
     @_ONE_KEY_IF_WRITTEN
@@ -3148,6 +3150,11 @@ class ConfigStore(_ChangeNotices):
                     or not any(key == revision_key and type(value) is int and value == revision + 1
                                for key, value, _category in prepared)):
                 raise ValueError("A conditional batch must advance its nonnegative integer revision.")
+        dropped: set[str] = set()
+        for key in keys:
+            if key.endswith("mcp.servers"):
+                replacement = next((v for k, v, _ in reversed(prepared) if k == key), None)
+                dropped.update(self._dropped_mcp_servers(key, replacement))
         now = datetime.now(UTC).isoformat()
         with self._statement_lock(write=True):
             if self._use_postgres():
@@ -3223,6 +3230,7 @@ class ConfigStore(_ChangeNotices):
                 except Exception:
                     conn.execute("ROLLBACK")
                     raise
+        self._forget_mcp_logins(dropped)
         logger.debug("Batch set: %d keys updated atomically", len(prepared))  # routine: plan G1
         return len(prepared) + len(remove)
 
@@ -3332,6 +3340,26 @@ class ConfigStore(_ChangeNotices):
             cursor[parts[-1]] = json.loads(val) if isinstance(val, str) else val
         return merged or None
 
+    def _dropped_mcp_servers(self, key: str, replacement: Any) -> set[str]:
+        # Imports, general settings writes and restore undo can replace the
+        # list without going through either server page.
+        if not key.endswith("mcp.servers") or base_key(key) != "mcp.servers":
+            return set()
+        from kazma_core.mcp_servers_store import _normalize_list
+
+        def names(value: Any) -> set[str]:
+            return {str(item["name"]) for item in _normalize_list(value)}
+
+        return names(self._stored_raw(key)) - names(replacement)
+
+    def _forget_mcp_logins(self, dropped: set[str]) -> None:
+        if dropped:
+            from kazma_core.mcp.oauth import clear_oauth
+
+            for name in dropped:
+                if not clear_oauth(name, store=self):
+                    logger.warning("An MCP server was removed but its sign-in could not be cleared")
+
     @_ONE_KEY_IF_WRITTEN
     def delete(self, key: str) -> bool:
         """Delete a setting. Returns True if a row was deleted.
@@ -3343,6 +3371,7 @@ class ConfigStore(_ChangeNotices):
         # The row's pointer, to remove the vault copy a URL password was kept
         # under. A store that cannot be read raises here as the delete would.
         raw = None if is_sensitive_config_key(key) else self._stored_raw(key)
+        dropped = self._dropped_mcp_servers(key, None)
         deleted = False
         with self._statement_lock(write=True):
             if self._use_postgres():
@@ -3370,6 +3399,8 @@ class ConfigStore(_ChangeNotices):
                 except Exception:
                     conn.execute("ROLLBACK")
                     raise
+        if deleted:
+            self._forget_mcp_logins(dropped)
         names: list[str] = []
         if is_sensitive_config_key(key):
             names.append(_vault_entry_name(key))

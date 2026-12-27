@@ -65,6 +65,10 @@
                     return;
                 }
                 await this.loadMcpServers();
+                if (body.warning === 'oauth_clear_failed') {
+                    showToast(_k('settings.int.mcp_clear_failed', 'Server removed, but its saved sign-in could not be deleted.'), 'error');
+                    return;
+                }
                 showToast(_k('settings.int.server_removed', 'Server removed'), 'success');
             } catch (e) {
                 showToast(_k('settings.int.delete_failed', 'Delete failed: ') + e.message, 'error');

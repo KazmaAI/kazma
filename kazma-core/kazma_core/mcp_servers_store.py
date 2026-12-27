@@ -548,6 +548,17 @@ def upsert_mcp_server(
         servers[existing_idx] = merged
         server = merged
     else:
+        # A previous removal (including one on an older install) may have
+        # left credentials behind. Never attach them to a newly added server.
+        from kazma_core.mcp.oauth import clear_oauth, oauth_status
+
+        if oauth_status(name) != "none" and not clear_oauth(name):
+            from kazma_core.config_store import _said
+
+            raise ValueError(_said(
+                "settings.mcp_previous_login",
+                "The previous sign-in could not be cleared, so the server was not added.",
+            ))
         servers.append(server)
 
     removed = _removed_names()
@@ -563,7 +574,7 @@ def delete_mcp_server(
     *,
     config_raw: dict[str, Any] | None = None,
     yaml_path: str | Path | None = None,
-) -> None:
+) -> bool:
     """Remove *name* from the settings store + optional config.raw.
 
     kazma.yaml is not written: a server it lists is recorded in
@@ -584,8 +595,12 @@ def delete_mcp_server(
     )
     from kazma_core.mcp.secrets import forget
 
+    from kazma_core.mcp.oauth import clear_oauth
+
+    cleared = clear_oauth(name)
     for gone in (s for s in current if s.get("name") == name):
         forget(gone)
+    return cleared
 
 
 def set_mcp_server_enabled(

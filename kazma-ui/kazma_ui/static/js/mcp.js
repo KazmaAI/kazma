@@ -207,6 +207,10 @@ async function removeMcpServer(button) {
                 || _mcpT('mcp.ui.removal_unconfirmed', 'The server did not confirm the removal.'));
         }
         if (card) card.remove();
+        if (result.warning === 'oauth_clear_failed') {
+            notify(_mcpT('settings.int.mcp_clear_failed', 'Server removed, but its saved sign-in could not be deleted.'), 'error');
+            return;
+        }
         notify(_mcpT('mcp.server_removed', 'Server removed'), 'success');
     } catch (error) {
         var why = (error && error.message) || '';

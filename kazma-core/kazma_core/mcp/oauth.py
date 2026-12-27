@@ -31,7 +31,9 @@ import json
 import logging
 import os
 import secrets
+import threading
 import time
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlencode, urlparse, urlunparse
@@ -62,6 +64,12 @@ _HTTP_TIMEOUT_S = 20.0
 #: In-flight login sessions, keyed by MCP server name.
 _pending: dict[str, "OAuthPending"] = {}
 
+# Only worker threads hold this across settings I/O. Network calls stay outside.
+_writes = threading.RLock()
+_revision: dict[str, object] = {}
+_renewals: dict[str, Future] = {}
+_flights = threading.Lock()
+
 _CONFIG_PREFIX = "mcp.oauth"
 
 
@@ -91,6 +99,7 @@ class OAuthPending:
     done: asyncio.Event = field(default_factory=asyncio.Event)
     #: The login is over; ``stored`` says whether its token was kept.
     finished: asyncio.Event = field(default_factory=asyncio.Event)
+    loop: asyncio.AbstractEventLoop = field(default_factory=asyncio.get_running_loop)
     stored: bool = False
     code: str | None = None
     error: str | None = None
@@ -544,8 +553,9 @@ async def start_oauth_flow(
     authorization URL to open. Completion is awaited by the caller via
     :func:`await_login_completion`.
     """
-    if server_name in _pending and not _pending[server_name].done.is_set():
-        p = _pending[server_name]
+    revision = _revision.setdefault(server_name, object())
+    p = _pending.get(server_name)
+    if p and not p.done.is_set():
         return {"status": "ok", "authorization_url": p.authorization_url,
                 "already_pending": True}
 
@@ -638,41 +648,58 @@ async def start_oauth_flow(
         raise
     if pending.error:
         raise MCPOAuthError(pending.error)
-    _pending[server_name] = pending
 
+    def register() -> bool:
+        with _writes:
+            if revision is not _revision.get(server_name):
+                return False
+            _pending[server_name] = pending
+            return True
+
+    if not await asyncio.to_thread(register):
+        pending.finished.set()
+        raise MCPOAuthError("Sign-in cancelled")
+
+    def store_login(tokens: dict[str, Any]) -> None:
+        with _writes:
+            if _pending.get(server_name) is not pending:
+                return
+            _save_tokens(server_name, resource_url, pending.client_id, tokens)
+            stored = _load_tokens(server_name)
+            if not stored or stored.get("access_token") != tokens["access_token"]:
+                raise MCPOAuthError("the token could not be stored")
+            pending.stored = True
+
+    def finish() -> None:
+        with _writes:
+            if _pending.get(server_name) is pending:
+                del _pending[server_name]
+
+    async def _await_and_exchange() -> None:
+        try:
+            code = await _wait_for_code(pending)
+            if _pending.get(server_name) is pending:
+                tokens = await _exchange_code(pending, code)
+                await asyncio.to_thread(store_login, tokens)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MCP-OAuth] login for '%s' failed (%s)", server_name, type(exc).__name__)
+        finally:
+            await asyncio.to_thread(finish)
+            pending.finished.set()
+
+    spawn_background(_await_and_exchange(), name="mcp-oauth-exchange")
     if open_browser:
         try:
             import webbrowser
 
-            webbrowser.open(authorization_url)
-        except Exception as exc:  # noqa: BLE001
-            logger.debug("[MCP-OAuth] could not open browser: %s", exc)
-
-    async def _await_and_exchange() -> None:
-        try:
-            code = await _wait_for_code(server_name)
-            tokens = await _exchange_code(pending, code)
-            # The token is a settings write, vault-encrypted (audit 2026-10-26 AUD-111).
-            await asyncio.to_thread(_save_tokens, server_name, resource_url, pending.client_id, tokens)
-            stored = await asyncio.to_thread(_load_tokens, server_name)
-            if not stored or stored.get("access_token") != tokens["access_token"]:
-                raise MCPOAuthError("the token could not be stored")
-            pending.stored = True
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("[MCP-OAuth] login for '%s' failed: %s", server_name, exc)
-        finally:
-            _pending.pop(server_name, None)
-            pending.finished.set()
-
-    spawn_background(_await_and_exchange(), name="mcp-oauth-exchange")
+            await asyncio.to_thread(webbrowser.open, authorization_url)
+        except Exception:  # noqa: BLE001
+            logger.debug("[MCP-OAuth] could not open browser")
     return {"status": "ok", "authorization_url": authorization_url,
             "already_pending": False}
 
 
-async def _wait_for_code(server_name: str) -> str:
-    pending = _pending.get(server_name)
-    if pending is None:
-        raise MCPOAuthError("No pending OAuth login for this server")
+async def _wait_for_code(pending: OAuthPending) -> str:
     try:
         await asyncio.wait_for(pending.done.wait(), timeout=_LOGIN_TIMEOUT_S)
     except asyncio.TimeoutError as exc:
@@ -735,12 +762,10 @@ def _save_tokens(
     resource_url: str,
     client_id: str,
     tokens: dict[str, Any],
-) -> None:
-    try:
-        from kazma_core.config_store import get_config_store
-    except Exception:  # noqa: BLE001
-        logger.warning("[MCP-OAuth] ConfigStore unavailable; token not persisted")
-        return
+    expected: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    from kazma_core.config_store import get_config_store
+
     record = {
         "access_token": tokens.get("access_token", ""),
         "refresh_token": _token_in(tokens, "refresh_token"),
@@ -750,13 +775,34 @@ def _save_tokens(
         "expires_at": time.time() + _lifetime(tokens.get("expires_in")) - 60.0,
         "token_type": tokens.get("token_type", "Bearer"),
     }
+    key = _config_key(server_name)
+    saved = json.dumps(record)
+
+    class Changed(Exception):
+        """Abort without writing even a null row or a vault pointer."""
+
+    def replace(raw: Any) -> str:
+        from kazma_core.config_store import is_vault_ref
+
+        if is_vault_ref(raw):
+            raw = store._resolve_vault_value(key, raw, migrate=False)
+        if not raw or json.loads(raw) != expected:
+            raise Changed
+        return saved
+
     try:
-        # Key ends in *_token → vault-encrypted when KAZMA_VAULT_KEY is set.
-        get_config_store().set(_config_key(server_name), json.dumps(record))
-        logger.info("[MCP-OAuth] stored token for '%s'", server_name)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[MCP-OAuth] failed to persist token for '%s': %s",
-                       server_name, exc)
+        with _writes:
+            store = get_config_store()
+            if expected is None:
+                store.set(key, saved)
+            elif store.atomic_update(key, replace) != saved:
+                return None
+            return record
+    except Changed:
+        return None
+    except Exception:  # noqa: BLE001
+        logger.warning("[MCP-OAuth] failed to persist token for '%s'", server_name)
+        return None
 
 
 def _load_tokens(server_name: str) -> dict[str, Any] | None:
@@ -800,49 +846,98 @@ async def get_valid_token(server_name: str, *, resource_url: str | None = None) 
     """Return a usable access token for *server_name*, refreshing if needed.
     With *resource_url*, only one signed in to that very server: another put
     under the same name since is not given the old one's token."""
-    record = await asyncio.to_thread(_load_tokens, server_name)  # a settings read (audit 2026-10-26 AUD-111)
-    if not record or not record.get("access_token"):
-        return None
-    if resource_url is not None and not _same_resource(record.get("resource_url"), resource_url):
-        logger.info("[MCP-OAuth] '%s' has another address since its sign-in; its token is not sent", server_name)
-        return None
-    if time.time() < float(record.get("expires_at", 0)):
-        return record["access_token"]
+    async def current() -> dict[str, Any] | None:
+        record = await asyncio.to_thread(_load_tokens, server_name)
+        if not record or not record.get("access_token"):
+            return None
+        if resource_url is not None and not _same_resource(record.get("resource_url"), resource_url):
+            return None
+        return record
 
-    refresh_token = record.get("refresh_token")
-    if not refresh_token:
+    record = await current()
+    if not record or time.time() < float(record.get("expires_at", 0)):
+        return record and record["access_token"]
+    if not record.get("refresh_token"):
         return None
-    try:
-        refreshed = await _refresh(record)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[MCP-OAuth] refresh error for '%s': %s", server_name, exc)
-        return None
-    if not refreshed:
-        return None
-    await asyncio.to_thread(
-        _save_tokens,
-        server_name,
-        record["resource_url"],
-        record["client_id"],
-        {**record, **refreshed},
-    )
-    return refreshed["access_token"]
+
+    # A manager can run on another loop. Share completion, never a task
+    # bound to that loop. Recheck after election in case a flight just ended.
+    key = _config_key(server_name)
+    mine = Future()
+    with _flights:
+        flight = _renewals.setdefault(key, mine)
+    saved = None
+    if flight is mine:
+        try:
+            if await current() == record:
+                refreshed = await _refresh(record)
+                if refreshed:
+                    saved = await asyncio.to_thread(
+                        _save_tokens, server_name, record["resource_url"], record["client_id"],
+                        {**record, **refreshed}, record,
+                    )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MCP-OAuth] refresh failed (%s)", type(exc).__name__)
+        finally:
+            mine.set_result(saved)
+            with _flights:
+                del _renewals[key]
+    else:
+        saved = await asyncio.shield(asyncio.wrap_future(flight))
+    latest = await current()
+    if latest and (latest == saved or time.time() < float(latest.get("expires_at", 0))):
+        return latest["access_token"]
+    return None
 
 
-def clear_oauth(server_name: str) -> bool:
-    """Delete stored OAuth state for *server_name*."""
-    try:
-        from kazma_core.config_store import get_config_store
+def clear_oauth(server_name: str, *, store: Any = None) -> bool:
+    """End the browser attempt and forget both the row and its secret."""
+    with _writes:
+        _revision.pop(server_name, None)
+        pending = _pending.pop(server_name, None)
+        if pending:
+            pending.error = "Sign-in cancelled"
+            try:
+                pending.loop.call_soon_threadsafe(pending.done.set)
+            except RuntimeError:  # its loop has already closed
+                logger.debug("[MCP-OAuth] callback loop closed")
+        try:
+            from kazma_core.config_store import (
+                ConfigStore, _try_get_vault, _vault_entry_name, get_config_store, is_vault_ref,
+            )
 
-        get_config_store().delete(_config_key(server_name))
-        return True
-    except Exception:  # noqa: BLE001
-        return False
+            key = _config_key(server_name)
+            if store is None:
+                store = get_config_store()
+            vaulted = isinstance(store, ConfigStore) and is_vault_ref(store._stored_raw(key))
+            failed = False
+            try:
+                deleted = store.delete(key)
+            except Exception:
+                logger.warning("[MCP-OAuth] sign-in deletion failed")
+                failed = True
+                deleted = False
+            if not deleted and (vaulted or store.get(key) is not None):
+                # If deletion was refused, try to make the leftover entry unusable.
+                store.set(key, "{}")
+                return False
+            # ConfigStore.delete is best effort for the vault, even on success.
+            vault = _try_get_vault()
+            if vaulted and vault is None:
+                return False
+            name = _vault_entry_name(key)
+            if vault and any(item["name"] == name for item in vault.list_secrets()):
+                return vault.delete(name) and not failed
+            return not failed
+        except Exception:  # noqa: BLE001
+            logger.warning("[MCP-OAuth] could not clear the sign-in")
+            return False
 
 
 def oauth_status(server_name: str) -> str:
     """``"authenticated"`` | ``"pending"`` | ``"none"`` for the UI badge."""
-    if server_name in _pending and not _pending[server_name].done.is_set():
+    pending = _pending.get(server_name)
+    if pending and not pending.done.is_set():
         return "pending"
     record = _load_tokens(server_name)
     return "authenticated" if record and record.get("access_token") else "none"

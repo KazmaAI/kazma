@@ -248,8 +248,7 @@ def create_mcp_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRoute
         except MCPOAuthError as exc:  # Kazma's own sentence, which says what to repair
             return {"status": "error", "error": refusal_message(exc)}
         except Exception as exc:
-            logger.exception("[mcp_api] OAuth start failed for %s", name)
-            # AUD-102: logged above with its traceback; never the raw text.
+            logger.warning("[mcp_api] OAuth start failed for %s (%s)", name, type(exc).__name__)
             return {"status": "error", "error": f"OAuth login failed: {safe_error(exc, log=False)}"}
 
     @router.post("/api/mcp/servers/{name}/oauth/clear")
@@ -300,7 +299,7 @@ def create_mcp_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRoute
         stopped = await agent.stop_mcp_server(name)
         if stopped.get("status") != "ok":
             logger.warning("[mcp_api] %s removed but still running: %s", name, stopped.get("error"))
-        return {"status": "ok"}
+        return result
 
     @router.post("/api/mcp/servers/{name}/start")
     async def api_start_server(name: str) -> dict[str, Any]:
