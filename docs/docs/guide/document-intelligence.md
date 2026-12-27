@@ -1087,7 +1087,7 @@ every file matches the manifest, and never downloads anything.
 
 - Attach a PDF in chat → an excerpt of its text layer (fenced) when a parser
   is available. A scanned file is not OCR'd before the model sees the message:
-  the model is told it is scanned, how many pages, and which tools read it.
+  the model sees the scan count and page numbers, plus the tools to use or where to enable OCR.
 - Agent tools: `document_import` (workspace path), `document_read`, `document_index`, …
 - Gateway: `/documents list`, `/documents read <id>`, …
 

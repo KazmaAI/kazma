@@ -230,6 +230,26 @@ def _neural_input(source: Path, config: DocumentConfig, models: Path) -> bool:
     return isinstance(provider, NeuralOcrProvider)
 
 
+_OCR_WORDS = {
+    "en": {"off": "OCR is turned off in Settings → Documents.",
+           "one": "This is a scanned document: its one page has no text layer",
+           "all": "This is a scanned document: all {total} pages have no text layer",
+           "some": "Some pages are scanned: {n} of {total} pages have no text layer",
+           "unknown": "Pages without text: {n} of {total}",
+           "tools": "ocr_document reads a few pages per call. document_import reads the file in the background. Check document_status for progress."},
+    "ar": {"off": "التعرف الضوئي على النصوص معطل في الإعدادات ← المستندات.",
+           "all": "هذا مستند ممسوح ضوئيًا. عدد الصفحات بلا طبقة نصية {total}",
+           "some": "بعض الصفحات ممسوحة ضوئيًا. عدد الصفحات بلا طبقة نصية {n} من {total}",
+           "unknown": "صفحات بلا نص: {n} من {total}",
+           "tools": "يقرأ ocr_document بضع صفحات في كل مرة. يقرأ document_import الملف في الخلفية. تابع التقدم عبر document_status."},
+}
+
+
+def _ocr_words() -> dict[str, str]:
+    language = getattr(sys.modules.get("kazma_ui.i18n"), "current_language", lambda: "en")
+    return _OCR_WORDS.get(language(), _OCR_WORDS["en"])
+
+
 class DocumentService:
     """Validate, isolate, parse, and page document content."""
 
@@ -726,11 +746,21 @@ class DocumentService:
         )
 
     def ocr_off_note(self) -> str:
-        if self.config.ocr_enabled:
-            return ""
-        from kazma_ui.i18n import current_language, t
+        return "" if self.config.ocr_enabled else _ocr_words()["off"]
 
-        return t("documents.ocr_off", current_language())
+    def scan_note(self, document: DocumentIR, numbers: tuple[int, ...]) -> tuple[str, list[int]]:
+        selected = set(numbers)
+        pages = [p for p in document.pages if p.page_number in selected and not any(b.text.strip() for b in p.blocks)
+                 and (p.metadata.get("image_count") != 0 or p.metadata.get("extractor") == "pypdfium2")]
+        scans = [p.page_number for p in pages if p.metadata.get("image_count") or p.metadata.get("image_only")]
+        if not pages:
+            return "", []
+        words = _ocr_words()
+        key = "all" if len(pages) == len(document.pages) else "some"
+        key = "one" if len(document.pages) == 1 and "one" in words else key
+        which = words[key if len(scans) == len(pages) else "unknown"].format(n=len(pages), total=len(document.pages))
+        label = ", ".join(str(p.page_number) for p in pages)
+        return f"{which} ({label}). " + (self.ocr_off_note() or words["tools"]), scans
 
     def pages_needing_ocr(self, document: DocumentIR) -> tuple[int, ...]:
         """Pages whose text layer is too thin to read: OCR's own rule.
@@ -788,24 +818,24 @@ class DocumentService:
         whole document in one run and time out with nothing.
         """
 
-        source = self._validate_approved_path(path, approved_path)
+        source = await asyncio.to_thread(self._validate_approved_path, path, approved_path)
         started = time.monotonic()
         document = await run_cancellable(self._parse_isolated, source, allow_ocr=False)
         note = ""
-        if self.config.ocr_enabled and document.pages:
+        if document.pages:
             first = page if page is not None else (page_start or 1)
             last = page if page is not None else (page_end or len(document.pages))
-            scanned = tuple(n for n in self.pages_needing_ocr(document) if first <= n <= last)
-            if scanned:
+            scanned = tuple(n for n in await asyncio.to_thread(self.pages_needing_ocr, document) if first <= n <= last)
+            if scanned and self.config.ocr_enabled:
                 left = budget_seconds - (time.monotonic() - started)
                 result = await run_cancellable(
                     self.ocr_in_batches, source, force=True, language=language,
                     pages=scanned, budget_seconds=left,
                 )
                 document = result.document
-                note = ocr_continuation_note(
-                    read=result.read, remaining=result.remaining,
-                    total_pages=len(document.pages))
+                scanned = result.remaining
+            if scanned:
+                note = "\n" + (await asyncio.to_thread(self.scan_note, document, scanned))[0]
         return self.read_ir(
             document, page=page, page_start=page_start, page_end=page_end,
             block=block, offset=offset, max_chars=max_chars, fence=fence,
@@ -986,12 +1016,12 @@ class DocumentService:
 
         if note := self.ocr_off_note():
             document = self._parse_isolated(Path(source))
-            unread = self.pages_needing_ocr(document)
-            if not unread:
+            warning, unread = self.scan_note(document, self.pages_needing_ocr(document))
+            if not warning:
                 return document
             return replace(document, metadata={
-                **document.metadata, "warnings": [note, *(document.metadata.get("warnings") or ())],
-                "ocr": {"status": "unavailable", "reason": note, "failed_pages": list(unread)},
+                **document.metadata, "warnings": [warning, *(document.metadata.get("warnings") or ())],
+                "ocr": {"status": "disabled", "reason": note, "failed_pages": unread},
             })
         return self.ocr_in_batches(
             Path(source), force=force_ocr, language=ocr_language, pages=ocr_pages,

@@ -2441,6 +2441,7 @@ DECLARED: dict[str, str] = {
     M + "documents/fidelity.py": "the fidelity corpus's EN/AR/bilingual cases (tests/test_document_fidelity.py)",
     M + "documents/hostile_corpus.py": "a hostile Arabic file name in the hostile corpus",
     M + "documents/ocr/neural.py": "Arabic OCR reading rules; tests/test_document_ocr_reading_rules.py",
+    M + "documents/service.py": "Bilingual OCR messages tested by tests/test_document_ocr_memory.py::test_chat",
     M + "documents/operations.py": "Arabic script ranges in fuzzy content checks",
     M + "documents/parsers/pdf_rtl.py": "right-to-left PDF reading; tests/test_document_pdf_rtl.py and "
                                          "tests/test_document_pdf_number_stays_beside_its_words.py (FA-230)",

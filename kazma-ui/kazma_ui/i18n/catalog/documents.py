@@ -7,10 +7,6 @@ into ``TRANSLATIONS``.
 from __future__ import annotations
 
 TRANSLATIONS: dict[str, dict[str, str]] = {
-    "documents.ocr_off": {
-        "en": "OCR is turned off in Settings → Documents.",
-        "ar": "التعرف الضوئي على النصوص معطل في الإعدادات ← المستندات.",
-    },
     "documents.engine_image": {"en": "Images", "ar": "الصور"},
     "documents.engine_pdf": {"en": "PDF", "ar": "PDF"},
     "documents.engine_docx": {"en": "Word", "ar": "وورد"},
