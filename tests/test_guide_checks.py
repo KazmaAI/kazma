@@ -24,9 +24,14 @@ failing at 2fb0491fa.
 from __future__ import annotations
 
 import contextvars
+import json
 import os
+import sqlite3
+import subprocess
 import sys
 import types
+from contextlib import closing
+from pathlib import Path
 
 import pytest
 
@@ -789,20 +794,78 @@ def test_every_check_answers_inside_the_diagnostic_on_a_whole_install(monkeypatc
 # Each case below failed at 82603adcf unless it says it is a control.
 
 
+_INVENTORY = """
+import hashlib, json, sys
+from pathlib import Path
+
+out = {}
+for root in map(Path, sys.argv[1:]):
+    for path in sorted(root.rglob("*")) if root.is_dir() else ():
+        if path.is_file():
+            try:
+                with path.open("rb") as f:
+                    head = f.read(20)
+                    digest = hashlib.sha256(head)
+                    for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                value = head + digest.digest() if head else b""
+            except OSError:
+                value = b"<unreadable>"
+            out[str(path)] = value.hex()
+print(json.dumps(out))
+"""
+
+
 def _install_files() -> dict[str, bytes]:
     """Every file of this test's install (its data folder and its home), by
     path: what a Help check must leave as it found it."""
     from kazma_core import paths
+    from kazma_core.security.child_env import tool_child_env
 
-    out: dict[str, bytes] = {}
-    for root in {paths.data_dir(), paths.user_home()}:
-        for path in sorted(root.rglob("*")) if root.is_dir() else ():
-            if path.is_file():
-                try:
-                    out[str(path)] = path.read_bytes()
-                except OSError:
-                    out[str(path)] = b"<unreadable>"
-    return out
+    # In a child: closing a plain descriptor here would drop the locks SQLite
+    # holds on a database this process has open (Linux and Mac).
+    # The inventory itself runs outside the check under observation.
+    roots = {paths.data_dir(), paths.user_home()}
+    token = _WATCHED.set(None)
+    try:
+        result = subprocess.run([sys.executable, "-I", "-c", _INVENTORY, *roots],
+                                env=tool_child_env(), stdout=subprocess.PIPE, timeout=60, check=True)
+    finally:
+        _WATCHED.reset(token)
+    return {path: bytes.fromhex(value) for path, value in json.loads(result.stdout).items()}
+
+
+def _the_log_stays(folder: Path, inventory) -> bool:
+    """Whether a database this process has open keeps its log when *inventory*
+    read the folder and then another program opened and closed the database."""
+    db = folder / "held.db"
+    reader = "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute('SELECT i FROM t').fetchall(); c.close()"
+    with closing(sqlite3.connect(db)) as held:
+        held.execute("PRAGMA journal_mode=WAL")
+        held.execute("CREATE TABLE t (i INTEGER)")
+        held.commit()
+        inventory()
+        subprocess.run([sys.executable, "-I", "-c", reader, str(db)], timeout=60, check=True)
+        return (folder / "held.db-wal").exists()
+
+
+def test_the_inventory_leaves_an_open_database_its_locks(monkeypatch, tmp_path) -> None:
+    """A later test on the same worker failed with "disk I/O error" in CI
+    (2026-12-27): the inventory had read Kazma's open databases as plain files."""
+    from kazma_core import paths
+
+    monkeypatch.setattr(paths, "data_dir", lambda **kw: tmp_path)
+    monkeypatch.setattr(paths, "user_home", lambda: tmp_path)
+    assert _the_log_stays(tmp_path, lambda: _install_files()[str(tmp_path / "held.db")])
+
+
+def test_a_plain_read_here_takes_the_locks_away(tmp_path) -> None:
+    """Negative control: the inventory as it was. Windows keeps such locks."""
+    def in_this_process():
+        for path in tmp_path.iterdir():
+            path.read_bytes()
+
+    assert _the_log_stays(tmp_path, in_this_process) is (os.name == "nt")
 
 
 def _wal_database(content: bytes | None) -> bool:
