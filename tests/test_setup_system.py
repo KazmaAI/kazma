@@ -1019,7 +1019,7 @@ def test_busy_download(system, failure, tries, tmp_path, monkeypatch, capsys):
             return io.BytesIO(b"wrong")
         if failure == "recover" and len(calls) == 5:
             return io.BytesIO(data)
-        raise HTTPError(url, 503 if failure == "recover" else failure, "test", {}, None)
+        raise HTTPError(url, 503 if failure == "recover" else failure, "Backend.max_conn reached", {}, None)
 
     monkeypatch.setattr(http_tls, "open_download", opener)
     if system:
@@ -1038,13 +1038,13 @@ def test_busy_download(system, failure, tries, tmp_path, monkeypatch, capsys):
     assert sum(waits) < 600 and not list(tmp_path.glob("*.partial"))
     if ok:
         assert (tmp_path / "ara.traineddata").read_bytes() == data
-        assert "busy" in out and "75 s (attempt 5 of 6)" in out
+        assert "Backend.max_conn reached" in out and "busy" in out and "75 s (attempt 5 of 6)" in out
     else:
         assert f"FAILED after {tries} attempts" in out
 
 
-@pytest.mark.parametrize("status, header, delay", [(408, "7", 7), (429, "600", 15), (500, "soon", 15),
-    (502, "-1", 15), (503, "Thu, 01 Jan 1970 00:00:09 GMT", 9), (504, "120", 120)])
+@pytest.mark.parametrize("status, header, delay", [(503, "0", 15), (503, "1", 15), (408, "7", 15), (429, "600", 15), (500, "soon", 15),
+    (502, "-1", 15), (503, "Thu, 01 Jan 1970 00:01:09 GMT", 69), (504, "120", 120)])
 def test_download_hint(status, header, delay, monkeypatch, tmp_path):
     from urllib.error import HTTPError
 
@@ -1092,8 +1092,117 @@ def test_download_child(argv, tmp_path):
     waits = []
 
     def run(args, **kwargs):
-        return subprocess.CompletedProcess(args, 1, "", "trace\nOSError: Download server busy (HTTP 503), retry after 7 s")
+        return subprocess.CompletedProcess(args, 1, "", "trace\nOSError: Download server busy (HTTP 503), retry after 27 s\nexit warning")
 
     item = install.PlannedStep("models", Step("test", argv), 3)
     install._attempt(item, install.Machine(run=run, sleep=waits.append), tmp_path, print, None)
-    assert waits == ([15, 15] if argv[0] == "uv" else [7] * 5)
+    assert waits == ([15, 15] if argv[0] == "uv" else [27, 30, 45, 75, 105])
+
+
+@pytest.mark.parametrize("case", ["503", "404", "url", "timeout", "short", "status", "remote", "disk"])
+def test_download_errors(case):
+    from http.client import IncompleteRead
+    from urllib.error import HTTPError, URLError
+
+    import httpx
+
+    from kazma_core.http_tls import SetupDownload
+
+    disk = OSError(28, "full")
+    disk.__context__ = TimeoutError()
+    wrapped = RuntimeError()
+    wrapped.__cause__ = httpx.HTTPStatusError("busy", request=httpx.Request("GET", "https://example.invalid"),
+                                             response=httpx.Response(503))
+    error = {"503": HTTPError("", 503, "backend", {}, None), "404": HTTPError("", 404, "missing", {}, None),
+             "url": URLError(ConnectionRefusedError("actively refused")), "timeout": TimeoutError("timed out"),
+             "short": IncompleteRead(b""), "status": wrapped, "remote": httpx.RemoteProtocolError("cut"), "disk": disk}[case]
+    with pytest.raises(OSError) as caught, SetupDownload():
+        raise error
+    if case in ("404", "disk"):
+        assert caught.value is error
+    else:
+        assert "Download server busy" in str(caught.value)
+        assert {"url": "actively refused", "timeout": "timed out", "503": "backend"}.get(case, "") in str(caught.value)
+
+
+@pytest.mark.parametrize("part", ["engine", "ocr", "fallback", "tessdata"])
+def test_short_download(part, tmp_path, monkeypatch):
+    import os
+    import runpy
+    from pathlib import Path
+
+    from kazma_core import container_engine_setup as engine
+
+    url, digest = "https://example.invalid", hashlib.sha256(b"x").hexdigest()
+    response = io.BytesIO(b"x")
+    response.headers = {"Content-Length": "2"}
+    folder = tmp_path / "models"
+    folder.mkdir()
+    if part == "engine":
+        with pytest.raises(OSError, match="busy"):
+            engine._fetch(engine.Download(url, 2, digest, "test"), folder, opener=lambda *a, **kw: response)
+    elif part == "tessdata":
+        old, live = folder / "ara.traineddata.partial", folder / "ara.traineddata.live.partial"
+        old.touch()
+        os.utime(old, (1, 1))
+        live.write_bytes(b"live")
+
+        def read(size):
+            assert len(list(folder.glob("ara.traineddata.*.partial"))) == 2
+            return b""
+
+        response.read = read
+        with pytest.raises(OSError, match="busy"):
+            sd.fetch_tessdata("ara", folder, opener=lambda *a, **kw: response)
+        assert list(folder.iterdir()) == [live] and live.read_bytes() == b"live"
+        return
+    else:
+        download = runpy.run_path(str(Path(__file__).parents[1] / "scripts/ocr_models.py"))["_download"]
+        monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: response)
+        if part == "fallback":
+            monkeypatch.setitem(sys.modules, "kazma_core.http_tls", None)
+            assert download(url, folder / "test", sha256=digest, size=1).read_bytes() == b"x"
+            return
+        with pytest.raises(OSError, match="busy"):
+            download(url, folder / "test", sha256=digest, size=2)
+    assert not list(folder.iterdir())
+
+
+def test_memory_download_command(monkeypatch):
+    import traceback
+
+    from kazma_cli import install
+    from kazma_core.memory import embedder
+
+    def fail(model):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(embedder, "download_local_model", fail)
+    with pytest.raises(OSError) as caught:
+        exec(install._memory_model_step("python", "fake").argv[-1], {})  # noqa: S102
+    assert traceback.format_exception_only(caught.value)[-1].startswith("OSError: Download server busy")
+
+
+def test_busy_wsl_download(tmp_path, monkeypatch):
+    from kazma_cli import setup
+    from kazma_core import container_engine_setup as engine
+    from kazma_core.postgres_service import Step
+
+    waits = []
+    monkeypatch.setattr(engine, "_distros", lambda run: None)
+    monkeypatch.setattr(engine, "_engine_dir", lambda: tmp_path)
+    monkeypatch.setattr(setup.time, "sleep", waits.append)
+
+    def fail(*args, **kwargs):
+        raise TimeoutError("timed out")
+
+    assert not setup._run_engine_steps([Step("WSL", action="engine:wsl")], opener=fail, command="test",
+                                       run=lambda *a, **kw: pytest.fail("DISM before download"))
+    assert waits == [15, 30, 45, 75, 105]
+
+
+def test_encoded_download():
+    from kazma_core.http_tls import SetupDownload
+
+    with SetupDownload() as download:
+        download.check_length(SimpleNamespace(headers={"Content-Encoding": "gzip", "Content-Length": "30"}), 6)

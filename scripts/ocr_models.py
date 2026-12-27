@@ -96,13 +96,15 @@ def _download(url: str, target: Path, *, sha256: str, size: int) -> Path:
         from contextlib import nullcontext as SetupDownload
 
     try:
-        with SetupDownload(), urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT) as response, partial.open("wb") as handle:  # nosec B310 - https only, pinned URL and SHA-256
+        with SetupDownload() as download, urllib.request.urlopen(url, timeout=_DOWNLOAD_TIMEOUT) as response, partial.open("wb") as handle:  # nosec B310 - https only, pinned URL and SHA-256
             received = 0
             while chunk := response.read(1 << 20):
                 received += len(chunk)
                 if received > _MAX_DOWNLOAD:
                     raise SystemExit(f"{url} is larger than {_MAX_DOWNLOAD} bytes")
                 handle.write(chunk)
+            if download is not None:
+                download.check_length(response, received)
         if partial.stat().st_size != size or _sha256(partial) != sha256:
             raise SystemExit(f"{url} does not match its pinned size and SHA-256; nothing was installed")
         os.replace(partial, target)

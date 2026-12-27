@@ -100,6 +100,12 @@ class SetupDownload:
     def __enter__(self):
         return self
 
+    def check_length(self, response, received):
+        headers = getattr(response, "headers", None) or {}
+        size = str(headers.get("Content-Length", ""))
+        if not headers.get("Content-Encoding") and size.isdecimal() and len(size) < 20 and received < int(size):
+            raise IncompleteRead(b"", int(size) - received)
+
     def __exit__(self, exc_type, exc, tb):
         error, seen = exc, set()
         while isinstance(error, Exception) and id(error) not in seen:
@@ -112,8 +118,11 @@ class SetupDownload:
                 headers = getattr(response if response is not None else error, "headers", None) or {}
                 delay = _retry_seconds(headers.get("Retry-After", ""))
                 hint = f", retry after {delay} s" if delay is not None else ""
-                raise OSError(f"Download server busy (HTTP {code}){hint}") from exc
-            if isinstance(error, (ConnectionError, TimeoutError, IncompleteRead)):
-                raise OSError("Download server busy or unreachable") from exc
+                message = getattr(error, "msg", None) or getattr(response, "reason_phrase", "")
+                raise OSError(f"Download server busy (HTTP {code} {str(message)[:160]!r}){hint}") from exc
+            if isinstance(error, (ConnectionError, TimeoutError, IncompleteRead)) or type(error).__name__ == "RemoteProtocolError":
+                raise OSError(f"Download server busy or unreachable ({str(error)[:160]!r})") from exc
+            if isinstance(error, OSError) and error.errno is not None:
+                break
             reason = getattr(error, "reason", None)
             error = reason if isinstance(reason, Exception) else error.__cause__ or error.__context__

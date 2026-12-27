@@ -413,7 +413,8 @@ def _retry_step(step, run_once, attempts, say, sleep):
         if ok or getattr(step, "optional", False):
             break
         child = any("download_local_model" in arg or arg.endswith("ocr_models.py") for arg in getattr(step, "argv", ()))
-        failure = detail.splitlines()[-1] if detail else ""
+        failure = next((line for line in reversed(detail.splitlines()[-6:])
+                        if line.startswith("OSError: Download server busy")), "") if child else detail
         busy = (detail.startswith("Download server busy") if getattr(step, "action", "") else
                 child and failure.startswith("OSError: Download server busy"))
         limit = len(waits) + 1 if busy else attempts
@@ -422,9 +423,11 @@ def _retry_step(step, run_once, attempts, say, sleep):
         wait = _SYSTEM_RETRY_WAIT_S
         reason = detail.split(":", 1)[0]
         if busy:
-            hint = failure.partition("retry after ")[2].removesuffix(" s")
-            wait = int(hint) if hint.isdecimal() and len(hint) <= 3 and int(hint) <= 120 else waits[attempt - 1]
-            reason = "download server busy or unreachable"
+            reason, _, hint = failure.partition(", retry after ")
+            hint = hint.removesuffix(" s")
+            wait = waits[attempt - 1]
+            if hint.isdecimal() and len(hint) <= 3 and int(hint) <= 120:
+                wait = max(wait, int(hint))
         say(f"   failed ({reason}); trying again in {wait:.0f} s (attempt {attempt + 1} of {limit})")
         sleep(wait)
     return ok, detail, attempt
