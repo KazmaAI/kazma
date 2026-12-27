@@ -24,7 +24,7 @@ import time
 import traceback
 import uuid
 import weakref
-from contextlib import contextmanager
+from contextlib import aclosing, contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -1023,7 +1023,8 @@ class LLMProvider:
             from kazma_core.provider_keys import key_failure
 
             exc._key_failure = key_failure(exc)
-            exc.__cause__ = self._safe_cause(exc.__cause__)
+            clean = self._safe_cause(exc.__cause__)
+            exc.__cause__ = clean if isinstance(clean, BaseException) else None
             exc.__context__ = None
             raise
         finally:
@@ -1031,15 +1032,19 @@ class LLMProvider:
 
     def _safe_cause(self, cause: BaseException | None) -> BaseException | None:
         """Keep transport evidence for never_connected without exporting the request."""
+        if isinstance(cause, LLMError):
+            cause = cause.__cause__
         if isinstance(cause, httpx.HTTPStatusError) and cause.response is not None:
             status = cause.response.status_code
-            reply = httpx.Response(status, text=self._log_text(_body_text(cause.response), None))
+            reply = httpx.Response(status, content=self._log_text(_body_text(cause.response), 4000).encode(errors="replace"))
             return httpx.HTTPStatusError(f"HTTP {status}", request=httpx.Request("POST", "/"), response=reply)
         if isinstance(cause, httpx.TransportError):
             cause.args = (self._log_text(cause),)
             cause.__cause__ = cause.__context__ = None
             return cause
-        return httpx.ConnectError(self._log_text(cause)) if never_connected(cause) else None
+        if never_connected(cause):
+            return httpx.ConnectError(self._log_text(cause))
+        return type(cause)(self._log_text(cause)) if isinstance(cause, (TimeoutError, ConnectionError)) else None
 
     def _trace(self) -> str:
         exc = sys.exc_info()[1]
@@ -1048,7 +1053,7 @@ class LLMProvider:
             seen.add(id(exc))
             frames = traceback.extract_tb(exc.__traceback__, limit=-8)
             where = " ".join(f"{os.path.basename(f.filename)}:{f.lineno}" for f in frames)
-            lines.append(f"{type(exc).__name__}: {self._log_text(exc, None)} at {self._log_text(where, None)}")
+            lines.append(f"{type(exc).__name__}: {self._log_text(exc, 4000)} at {self._log_text(where, 4000)}")
             exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
         return " caused by ".join(lines)
 
@@ -1664,7 +1669,7 @@ class LLMProvider:
                         # Still 429, continue retrying
                     except httpx.HTTPStatusError as retry_err:
                         if retry_err.response is not None and retry_err.response.status_code != 429:
-                            self._raise_refused(retry_err.response.status_code, _body_text(retry_err.response))
+                            self._raise_refused(retry_err)
                         # Still rate-limited, continue retrying
                         continue
                 else:
@@ -1762,7 +1767,7 @@ class LLMProvider:
                     resp.raise_for_status()
                     data = self._json_answer(resp)
                 except httpx.HTTPStatusError as retry_err:
-                    self._raise_refused(retry_err.response.status_code, _body_text(retry_err.response))
+                    self._raise_refused(retry_err)
                 duration_ms = (time.monotonic() - start) * 1000
                 response = self._parse_response(data, duration_ms)
                 return response
@@ -1790,7 +1795,7 @@ class LLMProvider:
                     resp.raise_for_status()
                     data = self._json_answer(resp)
                 except httpx.HTTPStatusError as retry_err:
-                    self._raise_refused(retry_err.response.status_code, _body_text(retry_err.response))
+                    self._raise_refused(retry_err)
                 duration_ms = (time.monotonic() - start) * 1000
                 response = self._parse_response(data, duration_ms)
                 return response
@@ -1814,7 +1819,7 @@ class LLMProvider:
                     resp.raise_for_status()
                     data = self._json_answer(resp)
                 except httpx.HTTPStatusError as retry_err:
-                    self._raise_refused(retry_err.response.status_code, _body_text(retry_err.response))
+                    self._raise_refused(retry_err)
                 return self._parse_response(data, (time.monotonic() - start) * 1000)
 
             # Try fallback model if configured
@@ -2244,29 +2249,34 @@ class LLMProvider:
             ):
                 yield own_key_delta(delta)
             return
+        with self._call_key():
+            async with aclosing(self._stream_attempts(messages, tools, max_tokens, temperature, model, response_format, reasoning)) as stream:
+                async for delta in stream:
+                    yield delta
+
+    async def _stream_attempts(self, messages, tools, max_tokens, temperature, model, response_format, reasoning):
         from kazma_core.provider_keys import MAX_SWITCHES
 
-        with self._call_key():
-            thought = False  # thinking text was yielded by an earlier attempt
-            for attempt in range(MAX_SWITCHES + 1):
-                streamed, quiet = False, thought
-                try:
-                    async for delta in self._chat_stream_once(
-                        messages, tools, max_tokens, temperature, model, response_format, reasoning,
-                    ):
-                        if getattr(delta, "content", None):
-                            streamed = True
-                        if getattr(delta, "thinking", None):
-                            # A key's retry thinks again: what the page was sent
-                            # before stays, the retry's thinking is not sent twice.
-                            thought = True
-                            if quiet:
-                                continue
-                        yield delta
-                    return
-                except LLMError as exc:
-                    if streamed or attempt >= MAX_SWITCHES or not await self._switch_key_after(exc):
-                        raise
+        thought = False  # thinking text was yielded by an earlier attempt
+        for attempt in range(MAX_SWITCHES + 1):
+            streamed, quiet = False, thought
+            try:
+                async for delta in self._chat_stream_once(
+                    messages, tools, max_tokens, temperature, model, response_format, reasoning,
+                ):
+                    if getattr(delta, "content", None):
+                        streamed = True
+                    if getattr(delta, "thinking", None):
+                        # A key's retry thinks again: what the page was sent
+                        # before stays, the retry's thinking is not sent twice.
+                        thought = True
+                        if quiet:
+                            continue
+                    yield delta
+                return
+            except LLMError as exc:
+                if streamed or attempt >= MAX_SWITCHES or not await self._switch_key_after(exc):
+                    raise
 
     async def _chat_stream_once(
         self,
@@ -2695,10 +2705,11 @@ class LLMProvider:
         already fixed is never retried. A refusal on the retry for any other
         reason raises as the first would have."""
         applied: set[str] = set()
+        last = None
         while True:
             fix = _refused_parameter(status_code, detail)
             if fix is None or fix in applied:
-                return None if not applied else self._raise_refused(status_code, detail)
+                return self._raise_refused(last) if last else None
             applied.add(fix)
             model = str(payload.get("model") or self.config.model or "")
             _remember_param_fix(str(self.config.base_url or ""), model, fix)
@@ -2711,6 +2722,7 @@ class LLMProvider:
                 resp = await client.post("/chat/completions", json=payload)
                 resp.raise_for_status()
             except httpx.HTTPStatusError as again:
+                last = again
                 status_code = again.response.status_code
                 detail = _body_text(again.response)
                 continue
@@ -2721,14 +2733,15 @@ class LLMProvider:
             data = self._json_answer(resp)
             return self._parse_response(data, (time.monotonic() - start) * 1000)
 
-    def _raise_refused(self, status_code: int, detail: str) -> LLMResponse:
+    def _raise_refused(self, failure: httpx.HTTPStatusError) -> LLMResponse:
+        status_code, detail = failure.response.status_code, _body_text(failure.response)
         # A request asked again without a refused field may be refused by the
         # content filter this time (found by the widened gate, the review of
         # d3ae5b2c8, N5).
         raise content_refusal(self._describe_endpoint(), status_code, detail, context=True, client=self) or LLMError(
             f"LLM call failed (HTTP {status_code}): {self._log_text(detail)}",
             transient=_http_status_is_transient(status_code),
-        )
+        ) from failure
 
     def _call_cost(self, usage: dict[str, Any]) -> tuple[float, bool]:
         """(dollars, known) for a call's *usage* (kazma_core.model_prices):
@@ -2882,7 +2895,7 @@ _NOT_JSON = object()
 def _body_text(resp: httpx.Response) -> str:
     try:
         return resp.text
-    except LookupError:  # a charset Python does not know: describe the bytes
+    except (LookupError, UnicodeError):
         return resp.content.decode("utf-8", errors="replace")
     except httpx.StreamError:  # the body was never read
         return ""

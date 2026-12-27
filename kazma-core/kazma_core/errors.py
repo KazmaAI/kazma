@@ -286,7 +286,7 @@ def redact_provider_keys(words: str, key: str = "", first_key: str = "", *extra:
     from kazma_core.runtime.live_llm import _PLACEHOLDERS, header_key
 
     forms = {value for k in (key, first_key, *extra) for value in ((k or "").strip(), header_key(k))
-             if value.lower() not in _PLACEHOLDERS and value.lower() not in _LOCAL_NAME_MARKERS}
+             if value.lower() not in _PLACEHOLDERS.union(_LOCAL_NAME_MARKERS, ("empty", "test", "local", "localhost", "1"))}
     forms |= {v for k in forms for v in (quote(k), quote(k, safe=""), repr(k)[1:-1], k.replace("/", r"\/"))}
     end = len(words) if limit is None else limit
     words = words[:end + max(map(len, forms), default=0)]

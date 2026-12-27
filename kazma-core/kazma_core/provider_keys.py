@@ -104,22 +104,16 @@ def current_key(store: Any, provider: str, primary: str, row: dict[str, Any] | N
 def key_failure(exc: BaseException) -> tuple[str, float]:
     """``(why, retry_after)`` when *exc* failed for its key, else ``("", 0)``.
     ``why`` is ``refused``, ``no_credit`` or ``rate_limited``."""
+    from httpx import Response
+    from kazma_core.llm_provider import _body_text
     from kazma_core.retry import _extract_http_status_code
-
-    import httpx
-
     decision = getattr(exc, "_key_failure", None)
     if decision is not None:
         return decision
     cause = exc.__cause__
-    body = getattr(cause, "detail", "")
     response = getattr(cause, "response", None)
-    if isinstance(response, httpx.Response):
-        try:
-            body = response.text
-        except (httpx.StreamError, LookupError, UnicodeError):
-            body = ""
-    text = (str(exc or "") + " " + str(body)).lower()
+    body = _body_text(response) if isinstance(response, Response) else getattr(cause, "detail", "")
+    text = (str(exc or "") + " " + str(body)[:300]).lower()
     if getattr(exc, "kind", "") == "rate_limit_exhausted":
         return "rate_limited", float(getattr(exc, "waited_s", 0) or 0)
     if "has no credit left" in text or "insufficient_quota" in text or "insufficient balance" in text:
