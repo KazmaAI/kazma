@@ -168,10 +168,11 @@ from any other entry before admission. A full swarm answers `429
 swarm_at_capacity` with `Retry-After`. A stored result keeps each large worker
 output once, referenced from its other places.
 
-A worker reads up to 16,000 characters of a page or file at a time, 8,000 of a
-`web_search` result and 2,000 of any other tool's answer (16,000 under
-`/unrestricted`). When the answers it holds reach 60,000 characters, the oldest
-ones shrink to a short beginning; the newest two stay whole.
+Workers normally read 16,000 characters per page, up to 8,000 for either web search even under
+`/unrestricted`, and 2,000 for other tools (16,000 unrestricted).
+To stay below 60,000 characters, workers shorten older results first, keeping the latest two.
+In a batch of more than about three full pages, earlier pages may first appear as previews with
+rereading instructions. When previews fill the budget, the oldest replies and calls leave together.
 
 ### 1.0f What a fault leaves (chaos runs)
 

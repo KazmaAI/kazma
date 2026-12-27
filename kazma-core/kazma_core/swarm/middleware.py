@@ -9,7 +9,9 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
-from kazma_core.safety.prompt_fence import fence_spans
+from kazma_core.safety.outside_text_fetch import SEARCH_TOOLS
+from kazma_core.safety.prompt_fence import fence_spans, whole_fences
+from kazma_core.safety.side_effects import is_read_only
 
 __all__ = ["MAX_TOKENS", "ToolHistory", "ToolOutput", "TruncationMiddleware"]
 
@@ -30,7 +32,7 @@ class ToolOutput:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
-_WINDOW = re.compile(r"\[chars (\d{1,16}):\d+ of \d+[^\n]{0,160}\]\n\n")
+_WINDOW = re.compile(r"\[chars (\d{1,16}):(\d{1,16}) of \d+[^\n]{0,160}\]\n\n")
 _CHUNK = re.compile(r"\[chunk \d+/\d+ chars (\d{1,16}):\d+ of \d+[^\n]{0,80}\]\n\n")
 _PAGE = 16_000
 _HISTORY = 60_000
@@ -41,8 +43,9 @@ def _bounds(text: str) -> tuple[int, int, str]:
     spans = fence_spans(text)
     if spans:
         _, end, start, stop = spans[0]
-        if start <= 4000 and len(text) - end <= 256:
-            return start, stop, text[stop:end]
+        if start <= 4000:
+            _, mark, note = (text[end:] if len(spans) == 1 else "").partition("\n\nOCR read")
+            return start, stop, text[stop:end] + mark + note
     return 0, len(text), ""
 
 
@@ -50,11 +53,8 @@ def _posts(text: str, offset: int, end: int, tail: str) -> str:
     # Posts, not characters. Trim complete rows before the ledger's
     # continuation field, which otherwise points past omitted posts.
     try:
-        data = json.loads(text)
-        posts = data["recent_posts"]
-        kept = []
-        used = 0
-        for post in posts:
+        kept, used = [], 0
+        for post in json.loads(text)["recent_posts"]:
             used += len(json.dumps(post, ensure_ascii=False)) + 2
             if used > _PAGE - 200:
                 break
@@ -89,10 +89,10 @@ def _continue_page(name: str, text: str, start: int, end: int, tail: str, offset
     return text[:end] + tail + f"\n[truncated; {hint}]"
 
 
-def _cut(name: str, text: str, limit: int, paged: bool, offset: int) -> str:
+def _cut(name: str, text: str, limit: int, paged: bool, offset: int, tools: set[str]) -> str:
     start, stop, tail = _bounds(text)
     chunk = _CHUNK.match(text) if name == "read_research_chunk" else None
-    header = _WINDOW.match(text, start) if paged or name in ("read_url", "crawl_page") else None
+    header = _WINDOW.match(text, start) if name in ("read_url", "crawl_page") else None
     if paged or chunk or header:
         if chunk:
             start = max(start, chunk.end())
@@ -100,7 +100,7 @@ def _cut(name: str, text: str, limit: int, paged: bool, offset: int) -> str:
             start = header.end()
             offset = int(header[1])
         end = start + _PAGE
-        if stop <= end:
+        if stop <= end or (header and 0 <= int(header[2]) - offset <= _PAGE):
             return text
         if header:
             # Replace the whole stale range, remaining count and next offset.
@@ -113,13 +113,20 @@ def _cut(name: str, text: str, limit: int, paged: bool, offset: int) -> str:
             index, skip = divmod(position, 500)
             return (text[chunk.end():end] + tail + f"\n[truncated; resume at character {position} "
                     f"with chunk_size=500, chunk_index={index}; skip {skip} characters]")
+        if name == "file_read" and whole_fences(text, source="document"):
+            hint = "file_read cannot read the rest of this document"
+            if "read_document" in tools:
+                hint = f"continue with read_document on the same path at offset={_PAGE}"
+            elif "file_search" in tools:
+                hint += "; file_search is available"
+            return text[:end] + tail + f"\n[truncated; {hint}]"
         if name == "x_status":
             return _posts(text, offset, end, tail)
         return _continue_page(name, text, start, end, tail, offset)
 
     if len(text) <= limit:
         return text
-    if name == "web_search":
+    if name in SEARCH_TOOLS:
         hint = "\n[truncated; narrow the search query]"
         limit -= len(hint) + len(tail)
     else:
@@ -133,9 +140,10 @@ class TruncationMiddleware:
     def __init__(self, max_tokens: int = MAX_TOKENS) -> None:
         self.max_tokens = max_tokens
 
-    def process(self, tool_name: str, output: str, *, paged: bool = False, offset: int = 0) -> ToolOutput:
-        limit = 8000 if tool_name == "web_search" else self.max_tokens
-        shown = _cut(tool_name, output, limit, paged, offset)
+    def process(self, tool_name: str, output: str, *, paged: bool = False, offset: int = 0,
+                tools: set[str] | None = None) -> ToolOutput:
+        limit = 8000 if tool_name in SEARCH_TOOLS else self.max_tokens
+        shown = _cut(tool_name, output, limit, paged, offset, tools or set())
         return ToolOutput(tool_name, True, shown, shown != output, len(output))
 
 
@@ -160,12 +168,15 @@ class ToolHistory:
             header = _WINDOW.match(text, start)
             end = (header.end() if header else start) + 500
             name = old_key.partition(":")[0]
-            head = (text[:end] + tail + f"\n[To read again, repeat {name} with the same arguments "
-                    f"as call {old['tool_call_id']} for the cached result.]")
+            read = is_read_only(name)
+            hint = (f"To read again, repeat {name} with the same arguments as call {old['tool_call_id']} for the cached result."
+                    if read else "shortened; this action already ran, do not run it again")
+            head = text[:end] + tail + f"\n[{hint}]"
             if len(head) < len(text):
                 self.size -= len(text) - len(head)
                 old["content"] = head
-                self.reread.add(old_key)
+                if read and all(k != old_key for _, _, k in self.full):
+                    self.reread.add(old_key)
 
         # Even heads can fill the budget on a 400-round run. Retire the
         # oldest call and reply together, preserving the provider protocol.

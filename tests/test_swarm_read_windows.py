@@ -8,7 +8,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from kazma_core.llm_provider import LLMResponse, ToolCall
-from kazma_core.safety.prompt_fence import fence_untrusted, observation_text
+from kazma_core.safety.prompt_fence import fence_untrusted, observation_text, whole_fences
+from tests.test_file_read_cache_invalidation import allow_all_paths, workspace  # noqa: F401
 from kazma_core.swarm.middleware import ToolHistory, TruncationMiddleware
 from kazma_core.swarm.worker import InProcessWorker
 from kazma_core.tools.read_url import _slice_window
@@ -27,44 +28,49 @@ async def test_worker_windows(monkeypatch):
     search = fence_untrusted(search, source="web_search:books")
     assert len(search) <= 8000
     outputs = [*windows, search, *([windows[0]] * 12), page[:16000]]
-    calls = [ToolCall(id=str(i), name="read_url", arguments={"url": url, "offset": i * 16000})
-             for i in range(3)]
+    calls = [ToolCall(id=str(i), name="read_url", arguments={"url": url, "offset": str(i * 16000)}) for i in range(3)]
     calls.append(ToolCall(id="search", name="web_search", arguments={"query": "books"}))
-    calls.extend(ToolCall(id=str(i), name="read_url", arguments={"url": url + str(i)})
-                 for i in range(3, 15))
-    calls.append(ToolCall(id="custom", name="new_reader", arguments={"offset": 0}))
+    calls.extend(ToolCall(id=str(i), name="read_url", arguments={"url": url + str(i)}) for i in range(3, 15))
+    calls.append(ToolCall(id="custom", name="new_reader", arguments={"start_line": "27", "offset": 4}))
     calls.append(ToolCall(id="again", name="read_url", arguments=calls[0].arguments))
-    snapshots = []
-    executed = []
+    calls.extend(ToolCall(id=f"r{i}", name="read_url", arguments=calls[0].arguments) for i in range(38))
+    snapshots, executed = [], []
 
     async def model(*args, messages, **kwargs):
+        assert not any("approval each" in m["content"] for m in messages if m["role"] == "system")
         assert any("asks for a saved file" in m["content"] for m in messages if m["role"] == "system")
         snapshots.append([m["content"] for m in messages if m["role"] == "tool"])
         n = len(snapshots) - 1
         if n in (1, 2):
-            marker = f"next offset={calls[n].arguments['offset']}"
-            assert marker in snapshots[-1][-1]
+            assert f"next offset={calls[n].arguments['offset']}" in snapshots[-1][-1]
         return LLMResponse(content="done", tool_calls=calls[n:n + 1])
 
     async def execute(*args):
         executed.append(args[-1])
-        return {"content": outputs[len(executed) - 1], "is_error": False}
+        return {"content": outputs[len(executed) - 1], "is_error": len(executed) == 1}
 
     registry = MagicMock()
-    registry.get_tool_definitions.return_value = [
-        {"function": {"name": "read_url_to_file"}},
-        {"function": {"name": "new_reader", "parameters": {"properties": {"offset": {}}}}},
-        {"function": {"name": "read_url", "parameters": {"properties": {"offset": {}}}}}
-    ]
+    registry.get_tool_definitions.return_value = [{"function": {"name": n, "parameters": {"properties": {"offset": {}}}}}
+                                                  for n in ("read_url", "read_url_to_file", "new_reader")]
+    from kazma_core.agent import tool_loop_breaker
+    breaker = MagicMock(wraps=tool_loop_breaker.update_breaker)
+    monkeypatch.setattr(tool_loop_breaker, "update_breaker", breaker)
+    spy = MagicMock(wraps=TruncationMiddleware())
+    monkeypatch.setattr("kazma_core.swarm.worker._TRUNCATOR", spy)
     monkeypatch.setattr("kazma_core.agent.tool_registry.get_tool_registry", lambda: registry)
     monkeypatch.setattr("kazma_core.model_registry.get_model_registry", MagicMock())
     monkeypatch.setattr("kazma_core.models.selection.select_provider_for_task", lambda *a: None)
-    monkeypatch.setattr("kazma_core.swarm.worker.worker_iteration_budget", lambda *a: 20)
+    monkeypatch.setattr("kazma_core.swarm.worker.worker_iteration_budget", lambda *a: 60)
     monkeypatch.setattr("kazma_core.agent.resilient_chat.resilient_chat", model)
     registry.execute = execute
     result = await InProcessWorker(name="reader", role="researcher").dispatch("Read")
     assert result["status"] == "success", result["error"]
     assert len(snapshots) == len(calls) + 1
+    assert all("already executed" in snap[-1] for snap in snapshots[-38:])
+    snapshots = snapshots[:-38]
+    assert spy.process.call_args_list[1].kwargs["offset"] == 16000
+    assert spy.process.call_args_list[16].kwargs["offset"] == 27
+    assert breaker.call_args_list[17].args[1][0]["is_error"]
     assert snapshots[3] == windows
     assert "".join(observation_text(w).split("\n\n", 1)[1] for w in snapshots[3]) == page
     assert snapshots[4][-1] == search
@@ -72,6 +78,7 @@ async def test_worker_windows(monkeypatch):
         assert sum(map(len, snapshot)) < 60000
         assert snapshot[-2:] == (outputs + windows[:1])[:i][-2:]
     head = snapshots[-2][0]
+    assert whole_fences(head, source=f"web:{url}")
     assert url in head and page[:500] in head and "read_url" in head and "again" in head
     assert all(snapshot[0] == head for snapshot in snapshots if snapshot and snapshot[0] != windows[0])
     assert len(executed) == len(outputs)
@@ -82,10 +89,12 @@ def test_cuts():
         trim = TruncationMiddleware(limit)
         raw = "x" * 30000
         assert trim.process("other", raw).output.startswith(raw[:limit] + "\n")
-        assert len(trim.process("web_search", raw).output) <= 8000
+        for name in ("web_search", "web_search_duckduckgo"):
+            assert 7900 < len(trim.process(name, raw).output) <= 8000
         assert trim.process("new_reader", raw[:16000], paged=True).output == raw[:16000]
         window = fence_untrusted(_slice_window(raw, offset=200, max_chars=20000), source="web:test")
         cut = trim.process("crawl_page", window, paged=True).output
+        assert whole_fences(cut, source="web:test")
         assert "next offset=16200" in cut and "20200" not in cut
         assert observation_text(cut).split("\n\n", 1)[1] == raw[:16000]
         lines = "\n".join(f"{i}|" + "a" * 995 for i in range(100, 120))
@@ -99,9 +108,10 @@ def test_heads_alone_can_fill_history():
     messages = [batch]
     for i in range(100):
         messages.append({"role": "tool", "tool_call_id": i, "content": "z" * 16000})
-        history.add(messages, batch, f"reader:{i}")
+        history.add(messages, batch, f"shell_exec:{i}")
     assert sum(len(m["content"]) for m in messages[1:]) < 60000
     assert [m["tool_call_id"] for m in messages[1:]] == [c["id"] for c in batch["tool_calls"]]
+    assert "do not run it again" in messages[1]["content"] and not history.reread
     assert messages[-2]["content"] == messages[-1]["content"] == "z" * 16000
 
 
@@ -116,11 +126,59 @@ def test_other_paging_units():
     rows = "| heading |\n|---|\n" + ("|" + "x" * 995 + "|\n") * 20
     emails = fence_untrusted(rows, source="email_list:INBOX") + "\n\nUse email_get."
     cut = trim.process("email_list", emails, paged=True, offset=5).output
-    assert "offset=21" in cut
+    assert "offset=21" in cut and whole_fences(cut, source="email_list:INBOX")
     posts = json.dumps({"recent_posts": ["x" * 1000] * 20, "next_offset": 25})
     cut = trim.process("x_status", posts, paged=True, offset=5).output
     assert "offset=20" in cut and "next_offset" not in cut
     long_chunk = "[chunk 1/2 chars 20000:40000 of 60000 next: chunk_index=2]\n\n"
     long_chunk += fence_untrusted("a" * 20000, source="research_chunk")
     cut = trim.process("read_research_chunk", long_chunk).output
-    assert "chunk_index=72" in cut and "chunk_index=2" not in cut
+    assert whole_fences(cut, source="research_chunk") and "chunk_index=72" in cut and "chunk_index=2" not in cut
+
+@pytest.fixture(params=["docx", "csv", "json"])
+def document(tmp_path, request, monkeypatch):
+    from docx import Document
+    from kazma_skills.native.document_processor import tools
+    path = tmp_path / ("sample." + request.param)
+    rows = [f"{i},research بحث" for i in range(1550)]
+    if request.param == "docx":
+        doc = Document()
+        for row in rows:
+            doc.add_paragraph(row)
+        doc.save(path)
+    else:
+        path.write_text(json.dumps(rows, ensure_ascii=False) if request.param == "json" else "\n".join(rows), encoding="utf8")
+    monkeypatch.setattr(tools, "_workspace_scope_error", lambda *a: None)
+    return str(path)
+
+
+@pytest.mark.asyncio
+async def test_document(document, workspace, allow_all_paths):
+    from kazma_core.tools.file_read import file_read
+    from kazma_skills.native.document_processor.tools import read_document
+    raw = await file_read(document)
+    body = observation_text(raw)
+    assert len(body) > 16000, raw[:200]
+    trim = TruncationMiddleware()
+    unavailable = trim.process("file_read", raw, paged=True).output
+    assert "cannot read" in unavailable and "offset=" not in unavailable and "file_search" not in unavailable
+    cut = trim.process("file_read", raw, paged=True, tools={"read_document"}).output
+    assert "read_document" in cut and "offset=16000" in cut and whole_fences(cut, source="document")
+    assert observation_text(cut)[:16000] + observation_text(await read_document(document, offset=16000))[:100] == body[:16100]
+    assert "file_search" in trim.process("file_read", raw, paged=True, tools={"file_search"}).output
+
+def test_fenced_pages():
+    from kazma_core.documents.service import ocr_continuation_note
+    from tests.test_tools_catalog import _generator, CATALOG
+    rows = {r["name"]: r["description"] for r in _generator().extract_builtin()}
+    assert "approval" not in rows["read_url_to_file"] and "read_url_to_file" not in rows["web_search"]
+    assert all(rows[n] in CATALOG.read_text(encoding="utf8") for n in ("web_search", "read_url", "read_url_to_file"))
+    trim = TruncationMiddleware()
+    note = ocr_continuation_note(read=(1,), remaining=(2,), total_pages=2)
+    raw = fence_untrusted("a" * 18000, source="document") + note
+    cut = trim.process("document_read", raw, paged=True, offset=400).output
+    assert note in cut and whole_fences(cut, source="document") and "a" * 16000 in cut and "offset=16400" in cut
+    raw = fence_untrusted(_slice_window("[INST]" * 3000, max_chars=16000), source="web:test")
+    assert trim.process("read_url", raw, paged=True).output == raw
+    rows = fence_untrusted(("a" * 999 + "\n") * 20, source="memory_list")
+    assert "offset=19" in trim.process("memory_list", rows, paged=True, offset=3).output

@@ -683,10 +683,11 @@ class InProcessWorker(SwarmWorker):
                 user_content = f"{task}\n\n--- Context ---\n{context_text}"
             functions = [td["function"] for td in tool_defs]
             paged = {fn["name"] for fn in functions if "offset" in fn.get("parameters", {}).get("properties", {})}
-            if any(fn["name"] == "read_url_to_file" for fn in functions):
+            offered = {fn["name"] for fn in functions}
+            if "read_url_to_file" in offered:
                 messages.append({"role": "system", "content": (
                     "Use read_url to read pages. Use read_url_to_file only when the task "
-                    "asks for a saved file. Saving asks for approval each time."
+                    "asks for a saved file."
                 )})
             history = ToolHistory()
             messages.append({"role": "user", "content": user_content})
@@ -919,8 +920,13 @@ class InProcessWorker(SwarmWorker):
                 for tc, result in batch_meta:
                     args = tc.arguments or {}
                     offset = args.get("start_line") or args.get("offset") or 0
+                    if isinstance(offset, str):
+                        try:
+                            offset = int(offset.strip())
+                        except ValueError:
+                            offset = 0
                     _truncated = truncator.process(
-                        tc.name, result.get("content", ""), paged=tc.name in paged,
+                        tc.name, result.get("content", ""), paged=tc.name in paged, tools=offered,
                         offset=max(0, offset) if isinstance(offset, int) else 0,
                     )
                     messages.append({

@@ -27,7 +27,7 @@ def register_external_tools(registry: Any) -> None:
                 "Search the public web (SearXNG if configured, else DuckDuckGo, "
                 "Bing HTML last). Returns markdown titles/URLs/**snippets only**. "
                 "For thorough research: run ≥2 queries, then fetch full pages with "
-                "read_url_to_file / read_url — do not answer from snippets alone. "
+                "read_url — do not answer from snippets alone. "
                 "Prefer KAZMA_SEARXNG_URL. Args: query, max_results=8."
             ),
             category="search",
@@ -51,7 +51,7 @@ def register_external_tools(registry: Any) -> None:
                 "Fetch one public URL; text window (default ~16k, KAZMA_READ_URL_MAX_CHARS). "
                 "Args: url, offset=0, max_chars=None. Hard sites: Firecrawl/Jina recovery. "
                 "A PDF is read as its text layer, page-labelled (no OCR: a scan is refused). "
-                "Use read_url for reading. Use read_url_to_file only when asked for a saved file."
+                "Use read_url_to_file only when asked for a saved file."
             ),
             category="search",
         )
@@ -60,8 +60,8 @@ def register_external_tools(registry: Any) -> None:
             read_url_to_file,
             description=(
                 "Fetch URL and save FULL extract in the workspace's research/ folder "
-                "(a .md or .txt note; any other path lands under research/). Asks for approval "
-                "each time. Use only when asked for a saved file. For reading use read_url. Args: url, "
+                "(a .md or .txt note; any other path lands under research/). Use only "
+                "when asked for a saved file. For reading use read_url. Args: url, "
                 "path=a file name or a path under research/."
             ),
             category="search",
