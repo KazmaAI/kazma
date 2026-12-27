@@ -145,7 +145,7 @@ def test_alert_restore_command_fails_on_fatal_exit_one(tmp_path, monkeypatch, ca
     dump = tmp_path / "pg_shared_1700000000.dump"
     dump.write_bytes(b"CORRUPT")
     monkeypatch.setattr("dotenv.load_dotenv", lambda: None)
-    monkeypatch.setattr("kazma_core.db.pg_backup.latest_pg_backup", lambda: dump)
+    monkeypatch.setattr("kazma_core.db.pg_backup.latest_pg_backup", lambda **_: dump)
     monkeypatch.setattr("kazma_core.db.pg_backup.pg_backup_dir", lambda: tmp_path)
     monkeypatch.setattr(sys, "path", sys.path.copy())
     for args in (["--latest"], ["--file", dump.name]):
@@ -162,7 +162,7 @@ def test_restore_refuses_an_unverified_target_before_running_the_tool(tmp_path, 
     dump = tmp_path / "pg_shared_1700000000.dump"
     dump.write_bytes(b"PGDMP")
     monkeypatch.setattr("dotenv.load_dotenv", lambda: None)
-    monkeypatch.setattr("kazma_core.db.pg_backup.latest_pg_backup", lambda: dump)
+    monkeypatch.setattr("kazma_core.db.pg_backup.latest_pg_backup", lambda **_: dump)
     monkeypatch.setattr("kazma_core.db.availability.kazma_database", lambda dsn, *, by_identity: False)
     monkeypatch.setattr(sys, "path", sys.path.copy())
     monkeypatch.setattr(sys, "argv", ["pg_backup.py", "restore", "--latest"])
