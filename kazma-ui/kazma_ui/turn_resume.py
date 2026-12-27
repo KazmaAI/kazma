@@ -549,7 +549,9 @@ async def _reattach_and_continue(
                     # the child kept running (the 3a-3f review).
                     while True:
                         try:
-                            result = await wait_for_child_run_impl(kind, cid, timeout_s=600.0)
+                            result = await wait_for_child_run_impl(
+                                kind, cid, timeout_s=600.0, reattaching=True
+                            )
                         except (RuntimeError, ValueError, OSError, LookupError):
                             logger.warning(
                                 "[turn_resume] re-attach wait failed for %s:%s on thread=%s",

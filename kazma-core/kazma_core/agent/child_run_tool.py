@@ -47,7 +47,6 @@ _RESEARCH_TERMINAL = frozenset({"done", "partial", "error", "cancelled", "interr
 _CRAWL_TERMINAL = frozenset(
     {"completed", "partial", "done", "failed", "error", "cancelled", "interrupted", "stopped"}
 )
-_SWARM_ACTIVE = frozenset({"running", "pending"})
 
 _active_waiters: set[tuple[str, str]] = set()
 _active_waiters_lock = threading.Lock()
@@ -138,6 +137,7 @@ def _query_swarm(child_id: str) -> tuple[bool, str, bool, dict[str, Any]]:
     """Return ``(found, state, is_terminal, details)`` for a swarm task."""
     from kazma_core.swarm import get_swarm_engine
     from kazma_core.swarm.single_operator import swarm_refusal, task_of_this_space
+    from kazma_core.swarm.task import _fence_result, is_terminal
 
     refusal = swarm_refusal()
     if refusal:
@@ -149,12 +149,8 @@ def _query_swarm(child_id: str) -> tuple[bool, str, bool, dict[str, Any]]:
     if found is None or not task_of_this_space(found):
         return False, "not_found", True, {}
     state = str(getattr(found, "status", "pending")).lower().replace("taskstatus.", "")
-    is_term = state not in _SWARM_ACTIVE
-    result = getattr(found, "result", None)
-    details: dict[str, Any] = {
-        "error": str(getattr(result, "error", "") or "")[:500] if result else "",
-        "output": str(getattr(result, "output", "") or "")[:4000] if result else "",
-    }
+    is_term = is_terminal(state)
+    details = _fence_result(found) if is_term else {}
     return True, state, is_term, details
 
 
@@ -258,6 +254,8 @@ async def wait_for_child_run_impl(
     kind: str,
     id: str,
     timeout_s: float = 60.0,
+    *,
+    reattaching: bool = False,
 ) -> str:
     """Core implementation of ``wait_for_child_run(kind, id, timeout_s)``."""
     if not await asyncio.to_thread(task_runtime_config.task_runtime_enabled):
@@ -324,6 +322,8 @@ async def wait_for_child_run_impl(
                         ensure_ascii=False,
                     )
 
+            if norm_kind == "swarm" and state == "paused" and not reattaching:
+                return f"Swarm {child_id} is paused for human approval. End this turn and await the decision."
             if now >= deadline:
                 return (
                     f"{STILL_RUNNING_PREFIX} {norm_kind} {child_id} is still {state}. "
@@ -355,9 +355,11 @@ async def wait_for_child_run_impl(
         if norm_kind == "swarm":
             from kazma_core.swarm.chat_delivery import note_result_handed
 
-            note_result_handed(child_id)
+            answer = json.dumps(dict(kind=norm_kind, id=child_id, state=state, **details), ensure_ascii=False)
+            if details.get("summary") and not reattaching:
+                note_result_handed(child_id)
+            return answer
 
-        # Fence untrusted text from research/swarm outputs before returning to the model.
         from kazma_core.safety.prompt_fence import fence_untrusted
 
         payload: dict[str, Any] = {

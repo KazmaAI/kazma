@@ -1056,8 +1056,10 @@ def register_system_tools(registry: Any) -> None:
             # Another space's task reads as an unknown one (Spaces S1-15).
             return found if found is not None and task_of_this_space(found) else None
 
+        from kazma_core.swarm.task import TaskStatus, is_terminal, _fence_result
+
         def unfinished(found: Any) -> bool:
-            return str(found.status).lower().replace("taskstatus.", "") in ("running", "pending")
+            return not is_terminal(found.status) and found.status != TaskStatus.PAUSED
 
         # Wait for the task here, not in the model's loop: a call that
         # returned at once had the model poll three times in two seconds,
@@ -1077,7 +1079,9 @@ def register_system_tools(registry: Any) -> None:
             return f"Task {task_id} not found."
 
         status_str = str(task.status).lower().replace("taskstatus.", "")
-        if status_str in ("running", "pending"):
+        if status_str == TaskStatus.PAUSED:
+            return f"Task {task_id} is paused for human approval. End this turn and await the decision."
+        if unfinished(task):
             elapsed_str = ""
             started_iso = getattr(task, "started_at", None)
             if started_iso:
@@ -1099,39 +1103,28 @@ def register_system_tools(registry: Any) -> None:
                 f"a task started from a chat sends its result there when it finishes."
             )
 
-        # A worker's text is what it read and wrote -- web pages, files, other
-        # tools: the model reads it as data, never as instructions (Swarm
-        # audit SW-S10: it came back unfenced). Our own scaffolding stays out.
-        from kazma_core.safety.prompt_fence import fence_untrusted
+        def format_answer() -> tuple[str, bool]:
+            fields = _fence_result(task)
+            summary = fields.get("summary", "")
+            if fields.get("error"):
+                failed = task.result and task.result.error
+                head = f"Task {task_id} failed" if failed else f"Task {task_id} status: {status_str}"
+                answer = f"{head}:\n{fields['error']}" + ("\n" + summary if summary else "")
+            else:
+                answer = (
+                    f"Task {task_id} completed.\n"
+                    f"Cost: ${task.result.total_cost:.4f}\n"
+                    f"Duration: {task.result.duration_seconds:.1f}s\n\n"
+                    + summary
+                )
+            return answer, bool(summary)
 
-        worker_name = (task.workers[0] if task.workers else "swarm")
-        result = task.result
-        if result is not None:
-            # The chat's turn has the result: it is not sent to the chat
-            # again (``swarm.chat_delivery``).
+        answer, handed = await _asyncio.to_thread(format_answer)
+        if handed:
             from kazma_core.swarm.chat_delivery import note_result_handed
 
             note_result_handed(task_id)
-        if result and result.error:
-            return (f"Task {task_id} failed:\n"
-                    + fence_untrusted(result.error, source=f"swarm_worker:{worker_name}"))
-        if result:
-            output = (
-                result.aggregated_output
-                or result.synthesized_output
-                or ""
-            )
-            if not output and result.worker_results:
-                output = result.worker_results[0].output
-            cost = getattr(result, "total_cost", 0.0)
-            duration = getattr(result, "duration_seconds", 0.0)
-            return (
-                f"Task {task_id} completed.\n"
-                f"Cost: ${cost:.4f}\n"
-                f"Duration: {duration:.1f}s\n\n"
-                + fence_untrusted(output or "", source=f"swarm_worker:{worker_name}")
-            )
-        return f"Task {task_id} status: {status_str} (no result yet)."
+        return answer
 
     # ── Code execution tool ───────────────────────────────────
     from kazma_core.tools.code_exec import PYTHON_EXEC_DESCRIPTION

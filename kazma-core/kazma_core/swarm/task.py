@@ -287,6 +287,38 @@ class TaskResult(_JsonSerializable):
         return cls.from_dict(json.loads(payload))
 
 
+def _fence_result(task: SwarmTask) -> dict[str, str]:
+    """Fenced fields for both swarm readers. Only a summary counts as delivered."""
+    from kazma_core.errors import redact_secrets
+    from kazma_core.safety.prompt_fence import fence_spans, fence_untrusted
+
+    result = task.result
+    source = f"swarm_worker:{task.workers[0] if task.workers else 'swarm'}"
+    fields = {}
+    output = ""
+    error = ""
+    if result:
+        error = redact_secrets(result.error or "")
+        output = next((v for v in (result.aggregated_output, result.synthesized_output)
+                       if v and v.strip()), "")
+        if not output:
+            output = "\n\n".join("[{}] {}".format(w.worker, w.output)
+                                  for w in result.worker_results if w.output and w.output.strip())
+    if not output or task.status != TaskStatus.COMPLETED:
+        error = error or f"Task {task.status}" + (" without output." if not output else ".")
+    # Below the 32,000 characters any tool answer may have, so that cut never falls in the fence.
+    for key, text, limit in (("error", error, 500), ("summary", output, 24_000)):
+        if text:
+            fields[key] = fence_untrusted(text[:limit], source=source)
+            if len(text) > limit:
+                fields[key] += "\n[truncated: open this task in the Swarm panel for the full text.]"
+    if output and not fence_spans(fields["summary"]):
+        fields["error"] = (fields.get("error", "") + "\n" + fields.pop("summary")).strip()
+    elif output and error:
+        fields["summary"] = "Partial result:\n" + fields["summary"]
+    return fields
+
+
 # ── Research comparison ─────────────────────────────────────────────
 
 
