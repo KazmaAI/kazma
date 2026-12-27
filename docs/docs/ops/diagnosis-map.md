@@ -63,7 +63,7 @@ TUI / CLI              active_thread.*          agent_runner             MCP + n
 | Symptom | Check first | Then | Related element |
 |---------|-------------|------|-----------------|
 | Web UI stuck on **Stop** / Enter dead | `chat.js` turn machine + `agentStore` `idle`/`stream_end` | Prefer WS vs SSE path; missing end event | §2 Chat transports |
-| YOLO “on” but still asks approval | `thread_id` ContextVar vs session_id | Web turns run over HTTP/SSE; WebSocket observes events and recovery | §2, §4 HITL A |
+| YOLO “on” but still asks approval | `thread_id` ContextVar vs session_id | Web turns run over HTTP/SSE; the WebSocket only shows events and helps a page catch up | §2, §4 HITL A |
 | Danger tools run with **no** prompt | Which **graph** is live (`_graph_holder` recompiled?) | `hitl_config` omitted at a build site | §3 Graph build |
 | Approve button does nothing | Resume **thread_id** matches interrupt; registry **claim** 409? | Checkpointer present; `Command(resume=…)`; `hitl_gates.db` row state | §4 HITL A, gate registry |
 | Ghost / pre-stamped **Approved** card / second question only on dashboard | `resolve_gate_views` + `gate_views`; `pending` is the only interactive state | Join `/messages` + `/status` before paint; never infer Approved from a missing row | §4 HITL view, gate registry |
@@ -419,7 +419,7 @@ Deleting “a session” may need **both** SessionManager **and** checkpoint thr
 
 | Injected content | Sites | Fence / guard |
 |------------------|-------|---------------|
-| Env / workspace block | agent init, SSE per-turn, swarm worker, IDE swarm send | honesty about host |
+| Env / workspace block | supervisor (a turn that arrives without it), SSE and voice per turn, swarm worker, IDE swarm send | honesty about host |
 | Soul / self-improvement | agent_runner, sse_chat, gateway graph | `format_untrusted_block` + `is_override_delta`; kill-switch `KAZMA_SELF_IMPROVEMENT=0` |
 | Knowledge context | shared supervisor path, subject to Knowledge settings and access permissions | untrusted fence |
 
@@ -506,7 +506,7 @@ When you **merge** two paths into one, add a test that would have failed under t
 | `file_write._get_workspace` | IdeService, env_context, workspace_scope |
 | `CANONICAL_DANGER_TOOLS` | kazma.yaml, Settings default, swarm alias, MCP patterns |
 | `ConfigStore` safety keys | `get_hitl_config`, SettingsManager flat keys |
-| `build_env_context` | agent_runner, SSE, worker dispatch |
+| `build_env_context` | `graph_supervisor.py`, SSE, voice, swarm worker, IDE service |
 | Soul / self_improvement | all inject sites + prompt_fence |
 | Swarm bus adapter | FanOut shared decision vs Null + dashboard bridge, IDE approval UX |
 | `read_url` recovery | knowledge_ingest, crawl, web_research |

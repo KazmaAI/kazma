@@ -211,7 +211,7 @@ MCP tools are discovered at runtime. `classify_mcp_tool()` (`mcp/manager.py:448â
 | **`safe`** | Recognized read operations with no danger classification |
 | **`unknown`** | Names that match neither category |
 
-The gate at `UnifiedToolExecutor.execute()` (`manager.py:725-727`) treats **both `danger` and `unknown` as requiring approval** â€” i.e. unknown defaults to danger (fail-safe).
+The gate in `UnifiedToolExecutor.execute()` does not go by this label: an MCP tool asks for approval by default, one with a read-shaped name included.
 
 ### 5.3 Configuring an MCP server
 

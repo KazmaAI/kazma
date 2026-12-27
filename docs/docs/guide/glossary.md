@@ -13,7 +13,7 @@ description: Kazma Glossary — code-audited reference (unified docs, v0.9+)
 ## A
 
 **Adapter (platform)**
-A class that translates a platform's native events (Telegram updates, Discord gateway events, Slack socket events) into Kazma's `IncomingMessage` and renders `OutboundMessage` back. All extend `BaseAdapter` (`kazma-gateway/.../gateway.py:239`). Distinct from **bus adapter**.
+A class that translates a platform's native events (Telegram updates, Discord gateway events, Slack socket events) into Kazma's `IncomingMessage` and renders `OutboundMessage` back. All extend `BaseAdapter` (`kazma-gateway/.../gateway.py`). Distinct from **bus adapter**.
 
 **Adapter (bus)**
 A separate adapter for swarm human approvals. `TelegramBusAdapter`, `DiscordBusAdapter` and `SlackBusAdapter` subclass `BusAdapter` (`kazma_core/swarm/bus.py`). `kazma_gateway/chat_adapters.py` selects one available sender directly, combines multiple senders with `FanOutBusAdapter`, or uses `NullBusAdapter` when none is available. The first valid decision settles a shared approval.
@@ -44,10 +44,10 @@ The shared context passed between pipeline stages; each stage sees prior stages'
 The shared scratchpad object passed between pipeline/fan-out/consult workers; each stage reads prior outputs and writes its own.
 
 **Bounded concurrency**
-`BoundedConcurrency` (`reliability.py:872`) — an `asyncio.Semaphore` wrapper limiting parallel dispatches (default 5).
+`BoundedConcurrency` (`reliability.py`) — an `asyncio.Semaphore` wrapper limiting parallel dispatches (default 5).
 
 **Breaker (circuit)**
-`CircuitBreaker` (`reliability.py:238`) — three-state (CLOSED/OPEN/HALF_OPEN) failure isolator. The half-open state allows exactly one probe (`_probe_in_flight`).
+`CircuitBreaker` (`reliability.py`) — three-state (CLOSED/OPEN/HALF_OPEN) failure isolator. The half-open state allows exactly one probe (`_probe_in_flight`).
 
 **Bus (message)**
 The singleton (`get_message_bus()`, `bus.py:428`) that routes swarm HITL approval requests to the active platform bus adapter.
@@ -135,7 +135,7 @@ A HITL gate that is inactive because `hitl_config` was not passed at graph build
 A swarm pattern: parallel execution across workers with bounded concurrency, then aggregation.
 
 **Fallback chain**
-Sequential worker fallbacks after primary failure (`reliability.py:734`).
+Sequential worker fallbacks after primary failure (`reliability.py`).
 
 ---
 
@@ -188,7 +188,7 @@ The process-wide singleton (`model_registry.py:199`) managing providers, models,
 ## O
 
 **OutputValidator**
-`reliability.py:488` — validates worker output against a Pydantic model, JSON Schema, or simple type dict.
+`reliability.py` — validates worker output against a Pydantic model, JSON Schema, or simple type dict.
 
 ---
 
@@ -217,17 +217,17 @@ Reciprocal Rank Fusion — a rank-blending algorithm. The V1 `UnifiedMemoryAdapt
 `swarm/reliability_registry.py` — a config holder for per-worker breakers, retries, timeouts, validators, concurrency. The state machines live in `reliability.py`.
 
 **RetryPolicy**
-`reliability.py:66` — exponential backoff (default 3 retries, 1–60 s). Does not retry 4xx.
+`reliability.py` — exponential backoff (default 3 retries, 1–60 s). Does not retry 4xx.
 
 ---
 
 ## S
 
 **SafetyMiddleware**
-`SafetyMiddleware` (`swarm/safety.py:139`) handles swarm tool approvals. Its synchronous `check_sync()` path declines danger tools by default because it cannot wait for an interactive decision.
+`SafetyMiddleware` (`swarm/safety.py`) handles swarm tool approvals. Its synchronous `check_sync()` path declines danger tools by default because it cannot wait for an interactive decision.
 
 **SessionStore**
-The platform ID ↔ thread_id mapping (`gateway.py:185`). SQLite or in-memory. Never holds graph state.
+The platform ID ↔ thread_id mapping (`gateway.py`). SQLite or in-memory. Never holds graph state.
 
 **Skill**
 A manifest + Python module registering one or more tools. Kazma's own are loaded at start from `kazma-skills/kazma_skills/native/` by `NativeSkillLoader`; the Hub lists skills but cannot install them. Not to be confused with an Agent Skill (a `SKILL.md` of instructions).
@@ -258,7 +258,7 @@ A SQLite extension for vector search. In V2 it backs `memory/vector_engine.py` (
 The enum of swarm patterns: `DISPATCH`, `BROADCAST`, `PIPELINE`, `FAN_OUT`, `CONSULT`, `CONDITIONAL`.
 
 **TimeoutGuard**
-`reliability.py:397` — per-task timeout (default 300 s) with `fail`/`retry`/`skip` behavior.
+`reliability.py` — per-task timeout (default 300 s) with `fail`/`retry`/`skip` behavior.
 
 **Tool hooks**
 PreToolUse / PostToolUse callbacks (`agent/tool_hooks.py`). Deny or rewrite before a tool runs, or append a note after. Not a HITL substitute — they cannot auto-approve danger tools. Kill-switch: `KAZMA_TOOL_HOOKS=0`.

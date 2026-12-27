@@ -78,8 +78,9 @@ run in a context with no authority at all (`detached_context`).
 
 - **Roles** (`kazma_ui/swarm_panel/route_roles.py`). Every `/api/swarm/*` route
   is in `SWARM_ROUTE_ROLES`, enforced by the routers' `RoleCheckedRoute`:
-  read access depends on the route's role and space requirements;
-  installation-wide operations require the appropriate administrator role.
+  reading (`GET`) needs a signed-in user. With Spaces enforced, a task is read
+  only in its space, and the install's worker totals, breakers and output
+  target only by the administrator.
   Anything that runs, changes or routes
   swarm work (dispatch, approve, reject, cancel, retry, workers and their
   system prompts, templates, the output target, breaker resets, start/stop)
@@ -821,13 +822,8 @@ so the swarm works with zero pre-registered workers.
 - **`reliability_registry.py` is config-only.** The half-open `_probe_in_flight` logic and the generations live on the `CircuitBreaker` dataclass in `reliability.py`. Anyone modifying breaker semantics must edit `reliability.py`, not the registry.
 - **No line numbers here.** This page names files and symbols; line numbers drifted (the approve and reject routes moved by about 90 lines) and are not kept.
 - **Symbol `_MAX_VISITS` vs `MAX_VISITS`:** the engine docstring uses the underscored form, but the exported constant is `MAX_VISITS`. Same value (2).
-<<<<<<< ours
 - **The registry holds only the workers you add and your changes to workers from `kazma.yaml`.** To let the file count again for a worker you edited or removed, stop Kazma and take that worker's row out of `swarm_registry.json`. The registry ships empty; the production worker definitions are the templates in `swarm_templates.json`, from which the autoscaler spawns workers on demand.
-- **Prometheus exists on the app** (`GET /metrics`). Swarm `MetricsCollector` is a separate SQLite snapshot — not a second Prom registry.
-=======
-- **The registry holds only the workers you add.** It ships empty; the production worker definitions are the templates in `swarm_templates.json`, from which the autoscaler spawns workers on demand.
 - **Prometheus exists on the app** (`GET /metrics`). Swarm `MetricsCollector` keeps in-memory metrics and can persist them through the configured task store — not a second Prom registry.
->>>>>>> theirs
 - **Soul is ConfigStore / WorkerRegistry**, never `agent_evolution.json` and never a markdown `SOUL.md`.
 - Binding HITL rules: AGENTS.md §7 (one shared decision per bus request), §30 (registry), collision H-8/H-9/H-12/T-2.
 - **Swarm audit 2026-10-13** (`docs/audits/AUDIT_SWARM_2026-10-13.md`, tracker `docs/plans/SWARM_INDUSTRIAL_HARDENING_GOAL.md`): the approval boundary, run ownership, effect evidence, the live page and stream, roles, fences and signals above are its Stages 1–5.

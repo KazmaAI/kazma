@@ -81,8 +81,8 @@ Kazma is a **multi-platform autonomous agent framework**: one **LangGraph superv
 ┌──────────────────────────────────────────────────────────────────────────────┐
 │ SWARM ENGINE                                                                 │
 │  dispatch / broadcast / pipeline / fanout / consult                          │
-│  handoff_guards (depth 5, visits 2) · ReliabilityRegistry (breakers/retry)  │
-│  FanOutBus shared HITL decision · NullBus + dashboard bridge                   │
+│  handoff_guards (depth 5, visits 2) · ReliabilityRegistry (breakers/retry)   │
+│  FanOutBus shared HITL decision · NullBus + dashboard bridge                 │
 │  TaskStore (SQLite|Postgres) · SSE bridge · checkpoint_manager               │
 └───────────────────────────────┬──────────────────────────────────────────────┘
                                 │
