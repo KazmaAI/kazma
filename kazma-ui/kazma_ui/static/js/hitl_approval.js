@@ -639,10 +639,14 @@
       // Answered: every other surface showing this card waiting (the bell,
       // the chat, another tab) hears it now, not at its next poll (2026-12).
       announceAnswered(threadId, gateId, interruptId);
+      if (body.yolo_workers) {
+        body.yolo_workers.forEach(function(id) { announceAnswered(threadId, id, id); });
+      }
       if (statusEl) {
         statusEl.textContent = approve
           ? t('dashboard.hitl_approved', 'Approved — running')
           : t('dashboard.hitl_denied', 'Denied');
+        if (body.yolo_note) statusEl.textContent += ' · ' + body.yolo_note;
         statusEl.className = 'hitl-approval-status hitl-status-' + (approve ? 'ok' : 'denied');
         statusEl.style.display = 'inline-block';
       }

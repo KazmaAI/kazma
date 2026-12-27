@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import sqlite3
 import threading
@@ -228,6 +229,26 @@ def _transition(approval_id: str, mutate) -> tuple[dict[str, Any] | None, bool]:
     return (dict(row) if isinstance(row, dict) else None), changed[0]
 
 
+def _yolo_arguments(tool: str, raw: str | None) -> str:
+    """Bind the complete, unmasked call while its task context still exists."""
+    from kazma_core.agent.task_ledger import is_git_write_command
+    from kazma_core.safety.outside_text_fetch import registry_memory_taint
+    from kazma_core.security.approval_args import redacted_arguments_json
+
+    try:
+        args = json.loads(raw or "")
+        if not isinstance(args, dict) or registry_memory_taint(tool, args):
+            return ""
+        if tool in ("exec", "shell_exec", "run_command") and is_git_write_command(str(raw)):
+            return ""
+        shown = redacted_arguments_json(tool, raw)
+        if shown and json.loads(shown) == args:
+            return args_hash(tool, shown)
+    except (ValueError, TypeError, RuntimeError, LookupError, OSError) as exc:
+        logger.warning("Worker YOLO eligibility unavailable (%s)", type(exc).__name__)
+    return ""
+
+
 def open_request(
     approval_id: str,
     *,
@@ -249,6 +270,7 @@ def open_request(
         "status": "pending",
         "tool": tool,
         "args_hash": args_hash(tool, args),
+        "yolo_arguments": _yolo_arguments(tool, args),
         "opened_at": time.time(),
         "deadline_at": float(deadline),
         "platforms": max(1, int(platforms or 1)),
@@ -275,7 +297,8 @@ def open_request(
     return row
 
 
-def resolve(approval_id: str, approved: bool, *, actor: str = "", platform: str = "") -> bool:
+def resolve(approval_id: str, approved: bool, *, actor: str = "", platform: str = "",
+            yolo_arguments: str | None = None) -> bool:
     """A human's decision from a platform callback. Decides a PENDING row
     only, once: an id nobody opened, a closed one or a decided one is left
     as it is (False). True when this call decided it."""
@@ -284,6 +307,11 @@ def resolve(approval_id: str, approved: bool, *, actor: str = "", platform: str 
 
     def _decide(row: dict[str, Any]) -> dict[str, Any] | None:
         if row.get("status") != "pending":
+            return None
+        if yolo_arguments is not None and (
+            not yolo_arguments or row.get("yolo_arguments") != yolo_arguments
+            or not time.time() < float(row["deadline_at"])
+        ):
             return None
         row.update(status="approved" if approved else "denied", actor=str(actor or ""),
                    platform=str(platform or ""), decided_at=time.time())
