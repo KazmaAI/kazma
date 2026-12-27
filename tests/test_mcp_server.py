@@ -540,3 +540,19 @@ class TestServerLifecycle:
         output = stdout.getvalue().strip()
         data = json.loads(output)
         assert len(data["result"]["tools"]) == 7
+
+
+def test_gateway_preserves_letters(tmp_path, danger_ok):
+    server = MCPServer(root=tmp_path)
+    p = tmp_path / "old.txt"
+    p.write_bytes(b"old\xff")
+
+    def call(name, **args):
+        line = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                           "params": {"name": name, "arguments": {"path": p.name, **args}}})
+        return json.loads(server.handle_request(line))["result"]["content"][0]["text"]
+
+    text = call("read_file")
+    assert "\ufffd" in text
+    assert "UTF-8" in call("write_file", content=text, _secret=_TEST_SECRET)
+    assert p.read_bytes() == b"old\xff"

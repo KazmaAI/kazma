@@ -90,6 +90,7 @@ def _stream_window(
     cur_line = 0
     pending = ""  # carryover partial line between chunks
     scanned = 0
+    nul = False
     reached_eof = False
 
     with p.open("rb") as fh:
@@ -101,6 +102,7 @@ def _stream_window(
             if not chunk:
                 reached_eof = True
                 break
+            nul |= b"\0" in chunk
             scanned += len(chunk)
             text = _decode(decoder, chunk)
             if not text:
@@ -121,7 +123,7 @@ def _stream_window(
                 if start_line <= cur_line and len(out) < want:
                     out.append(tail[:-1] if tail.endswith("\r") else tail)
 
-    return out, reached_eof, cur_line, decoder.errors == "replace"
+    return out, reached_eof, cur_line, nul or decoder.errors == "replace"
 
 
 def _friendly_error(exc: Exception, path: str) -> str:
@@ -358,7 +360,7 @@ async def file_read(path: str, offset: int = 0, limit: int = 500) -> str:
                 return (
                     [f"{i}|{line}" for i, line in enumerate(selected, start=start + 1)],
                     False,
-                    decoder.errors == "replace",
+                    "\0" in text or decoder.errors == "replace",
                 )
             selected, reached_eof, seen_lines, lossy = _stream_window(
                 p, offset_n, limit_n, budget
@@ -414,7 +416,7 @@ async def file_read(path: str, offset: int = 0, limit: int = 500) -> str:
         )
 
     if lossy:
-        result = "[File is not UTF-8. Some letters cannot be shown. Do not write this text back.]\n" + result
+        result = "[File is not UTF-8 plain text. Some letters cannot be shown. Do not write this text back.]\n" + result
 
     # Cap total chars (unchanged contract)
     if len(result) > MAX_CHARS:

@@ -20,7 +20,7 @@ from kazma_core.workspace.binding import (
     configure_workspace,
     resolve_active_root,
 )
-from kazma_core.tools.text_newlines import existing_newline, in_newline_style, write_new_text
+from kazma_core.tools.text_newlines import existing_newline, in_newline_style, save_refusal, write_new_text
 from kazma_core.workspace.path_policy import check_path_access, denied_message, resolve_and_check
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect, effect_unknown
 
@@ -131,26 +131,8 @@ async def file_write(path: str, content: str) -> str:
             raise PermissionError(
                 "destination became a symlink after the access check — refusing to write"
             )
-        if "\ufffd" in content:
-            reason = ""
-            try:
-                with p.open("rb") as source:
-                    raw = source.read(MAX_FILE_WRITE_BYTES + 1)
-                if len(raw) > MAX_FILE_WRITE_BYTES:
-                    reason = "exceeds 8 MB, so its UTF-8 encoding could not be checked"
-                else:
-                    raw.decode("utf-8")
-            except FileNotFoundError:
-                pass  # No previous letters to lose.
-            except UnicodeDecodeError:
-                reason = "is saved in an encoding other than UTF-8"
-            except OSError:
-                reason = "could not be checked for valid UTF-8"
-            if reason:
-                raise RefusedBeforeEffect(
-                    f"Error: {path} {reason}. Saving could destroy letters, so nothing was changed. "
-                    "Convert the file to UTF-8 first or write under another name."
-                )
+        if "\ufffd" in content and (reason := save_refusal(p, path)):
+            raise RefusedBeforeEffect(reason)
         # Overwriting keeps the file's own line endings (text mode turned an
         # LF file into CRLF on Windows); a new file takes the platform's.
         nl = existing_newline(p)
