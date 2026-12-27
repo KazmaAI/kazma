@@ -1,5 +1,6 @@
 ## Error messages and logs hide more private details (2026-12-27)
 
-**Security** · Error messages hide every private file path, and logs hide webhook addresses.
+**Security** · Error messages hide private file paths, including network paths and quoted paths with spaces.
 
-A path in an error message is hidden wherever the folder lies, also a network path and a quoted path with spaces. API routes, web addresses and chat commands stay readable. Of a Slack, Discord or Teams webhook address only the host is kept, because the rest is its password.
+An unquoted Windows path with spaces can still show the part after the first space.
+Logs keep only the host of Slack, Discord and Teams webhook addresses and hide signature values in other URLs.

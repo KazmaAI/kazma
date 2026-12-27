@@ -31,13 +31,21 @@ __all__ = ["MASK", "TOKEN_SHAPES", "has_token", "mask_tokens"]
 MASK = "****"
 
 _B64 = r"[A-Za-z0-9_\-]"
-_HOOK_TAIL = r"""[^\s'"<>]++"""
+_HTTP = r"https?:\\?/\\?/"
+# JSON may escape a slash. Shell separators and closing punctuation end the URL.
+_HOOK_TAIL = r"(?:[-a-z0-9._~%/?&=+:@!*]|\\/)++"
 
 #: Groups in _KEEP_GROUPS preserve an authorization scheme or webhook host.
 TOKEN_SHAPES: tuple[tuple[str, str], ...] = (
-    ("slack_hook", r"(?i:(?P<keep_slack>https://hooks\.slack(?:-gov)?\.com(?::443)?)/(?:services|workflows|triggers|actions|commands)/)" + _HOOK_TAIL),
-    ("discord_hook", r"(?i:(?P<keep_discord>https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com)/api/(?:v\d++/)?webhooks/\d++/)" + _HOOK_TAIL),
-    ("teams_hook", r"(?i:(?P<keep_teams>https://[\w-]++\.webhook\.office\.com)/webhookb2/)" + _HOOK_TAIL),
+    ("slack_hook", r"(?i:(?P<keep_slack>" + _HTTP + r"hooks\.slack(?:-gov)?\.com(?::443)?)"
+                   r"\\?/(?:services|workflows|triggers|actions|commands)\\?/" + _HOOK_TAIL + ")"),
+    ("discord_hook", r"(?i:(?P<keep_discord>" + _HTTP + r"(?:(?:canary|ptb|www)\.)?discord(?:app)?\.com(?::443)?)"
+                     r"\\?/api\\?/(?:v\d++\\?/)?webhooks\\?/\d++\\?/" + _HOOK_TAIL + ")"),
+    ("teams_hook", r"(?i:(?P<keep_teams>" + _HTTP + r"(?:[\w-]++\.webhook|outlook)\.office\.com)"
+                   r"\\?/webhook(?:b2)?\\?/" + _HOOK_TAIL + ")"),
+    ("workflow", r"(?i:(?P<keep_flow>" + _HTTP + r"[\w.-]+?\.(?:logic\.azure|api\.powerplatform)\.com)"
+                 r"(?=\\?/|\?)" + _HOOK_TAIL + ")"),
+    ("signature", r"(?i:(?P<keep_sig>[?&]sig=)(?:[-a-z0-9._~%/?=+:@!*]|\\/)++)"),
     # An Authorization header's credential: Bearer/Basic/Token, 16+ with a
     # digit or 24+ ("basic configuration" is prose); Discord's "Bot" carries
     # its dotted token.
@@ -63,7 +71,7 @@ TOKEN_SHAPES: tuple[tuple[str, str], ...] = (
 )
 
 _COMPILED = re.compile("|".join(f"(?P<{name}>{pattern})" for name, pattern in TOKEN_SHAPES))
-_KEEP_GROUPS = ("keep", "keep_bot", "keep_slack", "keep_discord", "keep_teams")
+_KEEP_GROUPS = ("keep", "keep_bot", "keep_slack", "keep_discord", "keep_teams", "keep_flow", "keep_sig")
 
 
 def _replace(match: re.Match[str], mask: str) -> str:

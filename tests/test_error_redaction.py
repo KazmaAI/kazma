@@ -33,6 +33,48 @@ def test_private_paths(path, monkeypatch):
     assert tool_error_reason(path).strip("'\"") == "file.txt"
 
 
+@pytest.mark.parametrize("path", [
+    "file:///home/private", "sqlite:////home/private", "sqlite+aiosqlite:///db/private",
+    "//home/private", "-I/OPT/private", "في/Users/private", "/api/../home/private",
+    "/api/../custom/private", "/api/etc/private", "/.hidden/private", "/~/private",
+    r'''"C:\\Users\\O'Neil\\private.txt"''', """'/tmp/a"b/private'""",
+])
+def test_repair_private_path(path):
+    assert "private" not in validation_error(ValueError(path))
+
+
+@pytest.mark.parametrize("words", [
+    "https://example.com/home/name http://example.com/var/x", "/ or /)",
+    "/v1/chat /v1beta/models /v2/messages /openai/models /health/live /settings/hub",
+    '"/swarm status" \x60/swarm\x60 /swarm، /swarm؛ /swarm؟',
+    *(f"{mark}/swarm{mark}" for mark in "\u200e\u200f\u2066\u2067\u2068\u2069"),
+])
+def test_repair_readable(words):
+    assert validation_error(ValueError(words)) == words
+
+
+@pytest.mark.parametrize("lang", ["en", "ar"])
+def test_repair_projects_refusal(lang):
+    from kazma_core.errors import refusal_message
+    from kazma_core.workspace.projects_folder import ProjectsFolderRefused, problem_words
+
+    exc = ProjectsFolderRefused("relative")
+    exc.message = exc.message.replace(problem_words("relative"), problem_words("relative", lang))
+    assert refusal_message(exc) == exc.message
+
+
+def test_repair_provider_sentence():
+    import httpx
+    from kazma_core.provider_check import failure_sentence
+
+    words = "Invalid URL (POST /v1/v1/chat/completions)"
+    response = httpx.Response(404, json={"error": {"message": words}})
+    exc = httpx.HTTPStatusError("missing", request=httpx.Request("POST", "https://example.org"), response=response)
+    assert failure_sentence(exc, key="", address="") == (
+        "The provider has no such model, or the address is wrong (HTTP 404): " + words
+    )
+
+
 def test_validation_instructions_survive():
     words = ("chat_id must be an integer, use either a/b or c/d, 24/7 and/or 27/12/2026. "
              "See https://example.com/a/b or /api/chat/stream and try /swarm.")

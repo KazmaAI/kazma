@@ -70,12 +70,19 @@ _CODES: tuple[tuple[type[BaseException], str], ...] = (
 )
 
 _REDACTED = "<redacted>"
-# A slash inside a word or URL doesn't start a path. Quoted paths may
-# contain spaces. Each possessive run ends at a quote or line boundary.
+# Consume web URLs first. Known roots also occur glued to words and flags.
+_KNOWN_ROOT = r"(?i:/(?:home|users|root|etc|var|opt)/)"
+_PRIVATE_ROOT = re.compile(_KNOWN_ROOT)
 _REDACT_PATHS = re.compile(
-    r"""(?<![\w\\/])(?P<quote>['"])?(?P<path>(?:[a-zA-Z]:[\\/]|/(?=[^\s'"\\/])|\\\\)"""
-    r"""(?(quote)[^'"\r\n]*+|[^\s'"]*+))(?(quote)(?P=quote))"""
+    r"""(?P<web>(?i:https?://)[^\s'"]++)|"""
+    r"""(?P<quote>(?P<single>')|")?(?P<path>"""
+    r"""(?:\b(?i:file|sqlite(?:\+aiosqlite)?):|\b[A-Za-z]:[\\/]|"""
+    + _KNOWN_ROOT +
+    r"""|(?<![\w\\/])(?:/(?=[^\W_]|[.~])|\\\\))"""
+    r"""(?(quote)(?(single)[^'\r\n]*+|[^"\r\n]*+)|[^\s'"]*+))(?(quote)(?P=quote))"""
 )
+_CLOSING = ".,!?:;)،؛؟\x60\u200e\u200f\u2066\u2067\u2068\u2069"
+_ROUTE = re.compile(r"/(?:api/|health/|openai/|v[0-9]++(?:beta)?(?:/|$)|settings/\w++$)")
 #: How a value is told from an ordinary word. One rule, used by
 #: :func:`redact_secrets` and by :func:`redact_prose_secrets` (the log writer
 #: reads it through ``mask_urls_in_text``). A colon, an equals sign, or a
@@ -269,12 +276,16 @@ class _Redactor:
 
     def sub(self, replacement: str, text: str) -> str:
         def hide_path(match: re.Match[str]) -> str:
-            # Validation and refusal messages give instructions. Keep API
-            # routes and single slash commands (/swarm), not arbitrary trees.
+            if match["web"]:
+                return match[0]
             path = match["path"]
-            if path.startswith("/api/") or (
-                path.startswith("/") and path[1:].rstrip(".,!?:;)").isidentifier()
-            ):
+            if not path.startswith("/") or _PRIVATE_ROOT.search(path):
+                return replacement
+            # Provider diagnostics name routes, and quoted commands can include arguments.
+            if ".." in path.replace("\\", "/").split("/"):
+                return replacement
+            clean = path.rstrip(_CLOSING)
+            if _ROUTE.match(clean) or ("/" not in clean[1:] and clean[1:].partition(" ")[0].isidentifier()):
                 return match[0]
             return replacement
 
@@ -350,6 +361,8 @@ def tool_error_reason(message: str) -> str:
     from kazma_core.security.url_credentials import mask_url_userinfo
 
     def filename(match: re.Match[str]) -> str:
+        if match["web"]:
+            return match[0]
         quote = match["quote"] or ""
         name = match["path"].replace("\\", "/").rsplit("/", 1)[-1]
         return quote + (name or "<path>") + quote
