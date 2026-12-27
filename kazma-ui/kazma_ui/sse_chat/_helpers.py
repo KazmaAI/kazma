@@ -181,6 +181,8 @@ def _this_turn_assistant_text(messages: list[Any] | None, *, notice: bool = Fals
             elif not is_steer_note(text) and not is_graph_nudge(text):
                 kept = []
             start = i + 1
+        elif (m.get if isinstance(m, dict) else vars(m).get)("tool_calls"):
+            kept = []  # the tool closed that answer as a part of its own
     last = _last_assistant_text(items[start:])
     return "\n\n".join(filter(None, [*kept, last])) if last and not notice else last
 
