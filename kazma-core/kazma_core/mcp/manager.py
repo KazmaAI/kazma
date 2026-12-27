@@ -427,6 +427,7 @@ def _gate_mcp_path_access(
         }
 
     thread_id = get_current_thread_id() or ""
+    target = None
     for p in paths:
         result = check_path_access(p, mode, thread_id=thread_id)
         if not result.allowed:
@@ -442,6 +443,31 @@ def _gate_mcp_path_access(
                 "is_error": True,
                 "outcome": "hard",
             }
+        if isinstance(arguments.get("path"), str) and p == _path_value(arguments["path"]):
+            target = p, result
+    if target and mode == "write" and not {"binary", "image", "media"} & set(raw_tool_name.lower().split("_")):
+        from kazma_core.tools.text_newlines import save_refusal
+
+        edit = isinstance(arguments.get("edits"), list) or any(
+            old in arguments and new in arguments
+            for old, new in (("oldText", "newText"), ("old_string", "new_string"), ("old_text", "new_text"))
+        )
+        if raw_tool_name == "edit_file" and arguments.get("dryRun") is True:
+            return None
+        def has_loss(value: Any) -> bool:
+            # The complete argument tree already passed the depth and size bounds.
+            if isinstance(value, dict):
+                return any(has_loss(v) for k, v in value.items() if not _is_path_key(k))
+            if isinstance(value, (list, tuple)):
+                return any(map(has_loss, value))
+            return isinstance(value, str) and "\ufffd" in value
+
+        lossy = has_loss(arguments)
+        if edit or lossy:
+            name, access = target
+            path = Path(access.resolved)
+            if path.is_file() and (reason := save_refusal(path, name)):
+                return {"content": reason, "is_error": True, "refused": True, "outcome": "refused"}
     return None
 
 
@@ -2631,6 +2657,8 @@ class UnifiedToolExecutor:
 
                 note_effect_invocation(tool_name)
                 _mcp_result = await self._mcp.execute_mcp_tool(server_name, tool_name, arguments)
+                if _mcp_result.get("refused"):
+                    return _mcp_result
                 _was_error = bool(_mcp_result.get("is_error"))
                 try:
                     from kazma_core.agent.tool_hooks import apply_post_tool_hooks
