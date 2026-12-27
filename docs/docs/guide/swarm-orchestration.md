@@ -168,6 +168,11 @@ from any other entry before admission. A full swarm answers `429
 swarm_at_capacity` with `Retry-After`. A stored result keeps each large worker
 output once, referenced from its other places.
 
+A worker reads up to 16,000 characters of a page or file at a time, 8,000 of a
+`web_search` result and 2,000 of any other tool's answer (16,000 under
+`/unrestricted`). When the answers it holds reach 60,000 characters, the oldest
+ones shrink to a short beginning; the newest two stay whole.
+
 ### 1.0f What a fault leaves (chaos runs)
 
 `scripts/swarm_chaos.py` injects one fault at a time into a real engine with

@@ -29,7 +29,7 @@ from kazma_core.swarm.handoff import (
     handoff_policy_refusal,
     handoff_tool_definition,
 )
-from kazma_core.swarm.middleware import TruncationMiddleware
+from kazma_core.swarm.middleware import ToolHistory, TruncationMiddleware
 from kazma_core.swarm.task import WorkerCapabilities, WorkerResult
 
 __all__ = ["InProcessWorker", "SwarmWorker"]
@@ -69,9 +69,7 @@ _TRUNCATOR = TruncationMiddleware()
 #: out of the 40 Research rounds in six minutes (live 2026-11-14). The task's
 #: time limit still bounds it.
 UNRESTRICTED_WORKER_ROUNDS = 400
-#: How much of each tool result such a worker reads (the default is
-#: ``middleware.MAX_TOKENS``): at 2,000 characters it read every page and
-#: file in pieces, again and again.
+#: Unrestricted allowance for tools without a paging or search limit.
 UNRESTRICTED_TOOL_RESULT_CHARS = 16000
 
 
@@ -683,11 +681,19 @@ class InProcessWorker(SwarmWorker):
             user_content = task
             if context_text:
                 user_content = f"{task}\n\n--- Context ---\n{context_text}"
+            functions = [td["function"] for td in tool_defs]
+            paged = {fn["name"] for fn in functions if "offset" in fn.get("parameters", {}).get("properties", {})}
+            if any(fn["name"] == "read_url_to_file" for fn in functions):
+                messages.append({"role": "system", "content": (
+                    "Use read_url to read pages. Use read_url_to_file only when the task "
+                    "asks for a saved file. Saving asks for approval each time."
+                )})
+            history = ToolHistory()
             messages.append({"role": "user", "content": user_content})
 
             # ── ReAct loop ────────────────────────────────────────────
             final_output = ""
-            executed_tools: dict[str, str] = {}  # Track "tool_name:sorted_json_args" -> result_content
+            executed_tools: dict[str, tuple[str, bool]] = {}
             _circuit_breaker_tripped = False
             _consecutive_tool_failures = 0
             # Refused before anything ran: counted on their own allowance
@@ -788,8 +794,12 @@ class InProcessWorker(SwarmWorker):
                         tc_key = f"{tc.name}:{tc_args_str}"
 
                         # 1. Loop-Prevention Intercept
-                        if tc_key in executed_tools:
-                            prev_res = executed_tools[tc_key]
+                        if tc_key in executed_tools and tc_key in history.reread:
+                            history.reread.remove(tc_key)
+                            cached, failed = executed_tools[tc_key]
+                            result = {"content": cached, "is_error": failed}
+                        elif tc_key in executed_tools:
+                            prev_res, _ = executed_tools[tc_key]
                             logger.warning(
                                 "[InProcessWorker:%s] Loop detected! Tool '%s' called with identical args.",
                                 self.name, tc.name
@@ -836,7 +846,7 @@ class InProcessWorker(SwarmWorker):
                                     else:
                                         result = await execute_effect(tool_registry, effect_state,
                                                                       {"id": tc.id, "name": tc.name}, tc.arguments)
-                                    executed_tools[tc_key] = result.get("content", "")
+                                    executed_tools[tc_key] = (result.get("content", ""), bool(result.get("is_error")))
                                 except EffectUncertain as exc:
                                     raise exc.for_call(tc.name, tc.arguments)
                                 except TimeoutError:
@@ -907,20 +917,18 @@ class InProcessWorker(SwarmWorker):
                     ]
 
                 for tc, result in batch_meta:
-                    # Audit AC6: centrally truncate tool results before they
-                    # enter the worker's ReAct loop. TruncationMiddleware caps
-                    # at MAX_TOKENS chars so an unbounded tool output (file
-                    # read, web crawl) can't overflow the worker context or
-                    # cause a re-compact loop. The supervisor path already
-                    # truncates via truncate_tool_result; this brings the swarm
-                    # worker to parity.
-                    _raw = result.get("content", "")
-                    _truncated = truncator.process(tc.name, _raw)
+                    args = tc.arguments or {}
+                    offset = args.get("start_line") or args.get("offset") or 0
+                    _truncated = truncator.process(
+                        tc.name, result.get("content", ""), paged=tc.name in paged,
+                        offset=max(0, offset) if isinstance(offset, int) else 0,
+                    )
                     messages.append({
                         "role": "tool",
                         "tool_call_id": tc.id,
                         "content": _truncated.output,
                     })
+                    history.add(messages, assistant_msg, f"{tc.name}:{_json.dumps(tc.arguments, sort_keys=True)}")
 
             else:
                 # Iteration limit exhausted — make one final LLM call WITHOUT
