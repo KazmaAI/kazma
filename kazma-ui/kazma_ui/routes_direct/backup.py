@@ -116,7 +116,13 @@ def register_backup_routes(self: Any) -> None:
         """List all universal backups (newest first)."""
         from kazma_core.backup.universal import list_universal_backups
 
-        return {"backups": list_universal_backups()}
+        from kazma_ui.settings import offsite_message
+
+        backups = list_universal_backups()
+        for row in backups:
+            if row.get("cloud_error"):
+                row["cloud_error"] = offsite_message(row["cloud_error"])
+        return {"backups": backups}
     @self.app.delete("/api/backup/{dir_name}")
     def _backup_delete(dir_name: str, request: Request) -> Any:
         """Delete a universal backup by its directory name (timestamp)."""

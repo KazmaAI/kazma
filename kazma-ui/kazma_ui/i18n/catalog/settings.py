@@ -5705,6 +5705,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "السحابة",
         "en": "Cloud",
     },
+    "settings.bk.unknown_provider": {"ar": "مزوّد غير معروف: {name}", "en": "Unknown provider: {name}"},
+    "settings.bk.missing_rclone": {"ar": "تعذّر العثور على rclone في مسار البرامج", "en": "rclone not found on PATH"},
+    "settings.bk.webdav_address": {"ar": "عنوان WebDAV مفقود أو غير صالح", "en": "WebDAV address missing or not usable"},
+    "settings.bk.ftp_address": {"ar": "عنوان خادم FTP مفقود أو غير صالح", "en": "FTP host missing or not usable"},
+    "settings.bk.invalid_port": {"ar": "رقم منفذ FTP غير صالح", "en": "Invalid FTP port"},
+    "settings.bk.s3_incomplete": {"ar": "تحقّق من اسم حاوية S3 وعنوان الخدمة والمفاتيح", "en": "S3 bucket, endpoint or key not usable"},
     "settings.bk.not_synced": {
         "ar": "لم تُنسخ إلى السحابة",
         "en": "Not synced to cloud",

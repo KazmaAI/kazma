@@ -561,6 +561,17 @@ def _backups_kept(value: Any) -> int:
     return number
 
 
+def _offsite_provider(value: Any) -> str:
+    from kazma_core.backup.cloud_sync import get_sync_provider, provider_label
+
+    if isinstance(value, str):
+        name = value.strip()
+        if not name or get_sync_provider(name):
+            return name
+        raise SettingRejected(f"Unknown provider: {provider_label(name)}")
+    raise SettingRejected("Unknown provider")
+
+
 def _offsite_keep(value: Any) -> int:
     """``backups.offsite.keep``: a whole number, 0 keeps every offsite copy.
 
@@ -816,6 +827,7 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
         MODEL_DETAILS_KEY: (_model_details, "models"),
         "backups.retention": (_backups_kept, "backups"),
         "backups.pg.retention": (_backups_kept, "backups"),
+        "backups.offsite.provider": (_offsite_provider, "backups"),
         OFFSITE_KEEP_KEY: (_offsite_keep, "backups"),
         # The backup folder on this computer (backup.folder_copy).
         FOLDER_ENABLED_KEY: (_strict_bool, "backups"),
@@ -945,7 +957,7 @@ def validate_setting(key: str, value: Any) -> tuple[Any, str | None]:
         if name == DOCUMENT_WORKER_ISOLATION_KEY:
             return normalize_document_worker_isolation(value), "security"
         # A parent mapping save or backup restore must enforce the same rules.
-        if name in ("security", "security.execution", "knowledge") and isinstance(value, dict):
+        if name in ("security", "security.execution", "knowledge", "backups", "backups.offsite") and isinstance(value, dict):
             return {child: validate_setting(name + "." + child, item)[0]
                     for child, item in value.items()}, name.split(".")[0]
         if name == "memory" and isinstance(value, dict) and "tenant_mode" in value:
