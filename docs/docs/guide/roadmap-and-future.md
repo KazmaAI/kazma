@@ -95,7 +95,7 @@ Items are marked:
 | Vault-backed ConfigStore secrets | ✅ | Sensitive keys → AES vault when `KAZMA_VAULT_KEY` set (2026-07 audit remediations). |
 | `/undo` / `/edit` checkpoint mutation | ✅ | Live graph path via `aget_state` / `aupdate_state`. |
 | Remote secret login page | ✅ | `/login` + `POST /api/auth/login`. |
-| Cryptographic "trust tiers" | 🔴 | Only the hub's boolean `certified` flag and an MCP server's `trust: trusted` (skips its approval card). |
+| Cryptographic "trust tiers" | 🔴 | The Hub records certification with its `certified` flag. MCP server trust is governed by the installation’s production policy, the active space and the tool’s credential requirements. |
 
 ---
 
@@ -123,7 +123,7 @@ Items are marked:
 
 | Capability | Status | Notes |
 |---|---|---|
-| Provider presets (20: OpenAI-compatible, native, local, custom) | ✅ | `providers.py` — incl. Mistral/Together/Cohere/Fireworks/Perplexity/AI21/Groq/xAI/OpenRouter/NVIDIA. |
+| Provider presets (36: OpenAI-compatible, native, local, custom) | ✅ | `providers.py` — incl. Mistral/Together/Cohere/Fireworks/Perplexity/AI21/Groq/xAI/OpenRouter/NVIDIA. |
 | Native non-OpenAI providers | ✅ | `AnthropicProvider` (`/messages`), `AzureProvider` (`api-key`+`api-version`), `BedrockProvider` (SigV4 + Converse), `GeminiProvider` (ADC). See [LLM Providers](../reference/llm-providers). |
 | Google Vertex AI (ADC) | ✅ | `google_llm.py`. |
 | Local servers (Ollama/LM Studio) | ✅ | Dummy-key handling. |
@@ -160,7 +160,7 @@ Other open items:
 1. **429 backoff** — done 2026-08-25 (generic + Anthropic; see leftover GOAL).
 2. **OpenTelemetry** — resolved: GenAI spans ship, opt-in ([ops guide](../ops/opentelemetry)).
 3. **Vectors** — memory's meaning search is exact and local (sqlite-vec, or NumPy), measured at about 1 ms per 1,000 memories. pgvector is used when the Postgres server has the extension (picked automatically) and Qdrant is a Settings choice; neither is needed. The Knowledge Library's vectors live in Chroma and are rebuilt from its chunks.
-4. **IDE chrome** — **CodeMirror 5 `fromTextArea` + `file_apply_patch` / `file_apply_patch_set`** (Hands 0.11). Monaco was tried and reverted (hang / empty tabs). **Codebase index** (ripgrep + symbols) shipped 2026-08-25. `/api/ide/lsp` still exists; the Web editor is syntax-only. **`kazma ask` + ACP stdio** (live tokens, TTY HITL, `session/request_permission`, structured diffs, `session/cancel`).
+4. **IDE chrome** — **CodeMirror 5 `fromTextArea` + `file_apply_patch` / `file_apply_patch_set`** (Hands 0.11). Monaco was tried and reverted (hang / empty tabs). **Codebase index** (ripgrep + symbols) shipped 2026-08-25. `/api/ide/lsp` powers completion, diagnostics and definition in the Web editor when language services are enabled. **`kazma ask` + ACP stdio** (live tokens, TTY HITL, `session/request_permission`, structured diffs, `session/cancel`).
 5. **E2B + Temporal** — **opt-in adapters** (industry stack part 8). Untrusted `python_exec` via Firecracker; durable swarm steps via Temporal. Planner and HITL stay Kazma.
 
 ---
