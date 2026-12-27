@@ -39,13 +39,14 @@ def _hitl_decide_tty(payload: dict[str, Any], *, stdin_consumed: bool) -> dict[s
     if forget_fingerprints(payload) and not shown:
         print("[HITL] denied: too many forms to show here; narrow the request.", file=sys.stderr)
         return {"approved": False}
+    one_time = bool(payload.get("always_ask"))
     if stdin_consumed or not sys.stdin.isatty():
         print(
-            "[HITL] denied (no TTY). Pass --yolo to allow danger tools.",
+            "[HITL] denied (no TTY). " + ("This asks every time: run it in a terminal." if one_time else
+                                          "Pass --yolo to allow danger tools."),
             file=sys.stderr,
         )
         return {"approved": False}
-    one_time = bool(payload.get("always_ask"))
     choices = "[y/N]" if one_time else f"[y/N/a=allow {tool} for this chat]"
     try:
         print(f"Allow this once? {choices} ", end="", file=sys.stderr, flush=True)

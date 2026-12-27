@@ -662,24 +662,9 @@ def mark_proposals_posted(
 
 
 def _tc_is_git_write(tc: "PendingToolCall") -> bool:
-    """A git WRITE (commit/push/reset/checkout --/…) must always require an
-    approval card — even under YOLO. Blast-radius rule from the 2026-08-27
-    incident: a misread intent ("proceed with next") must cost a
-    confirmation dialog, never a repo mutation. Read-only git (status/log/
-    diff) is exempt. Also honored by the swarm/IDE registry path via the
-    same kazma_core.agent.task_ledger.is_git_write_command predicate."""
-    try:
-        if str(tc.get("name", "")) not in ("exec", "shell_exec", "run_command"):
-            return False
-        args = tc.get("arguments") or {}
-        cmd = str(args.get("command") or args.get("cmd") or "")
-        if not cmd:
-            return False
-        from kazma_core.agent.task_ledger import is_git_write_command
+    from kazma_core.safety.side_effects import git_write_call
 
-        return is_git_write_command(cmd)
-    except Exception:
-        return False
+    return git_write_call(tc.get("name", ""), tc.get("arguments"))
 
 
 def _reasons(tc: PendingToolCall, *, repeat: Any = None, unread: bool = False, fetch_host: str = "",
@@ -1892,6 +1877,8 @@ async def tool_worker_node(
         if danger_tools and not (_hitl_active or _yolo_window or _answer is not None):
             # A repeat card is shown whatever the gate says (it can pause:
             # _repeat is empty where it cannot).
+            from kazma_core.safety.hitl import GIT_CHANGES
+
             for tc in danger_tools:
                 if str(tc.get("id") or "") in _repeat or str(tc.get("id") or "") in _unread:
                     continue
@@ -1899,6 +1886,11 @@ async def tool_worker_node(
                     tool_call_id=str(tc.get("id") or ""),
                     name=tc["name"],
                     content=(
+                        ("Kazma always asks before a Git change, and approvals are off in Settings. "
+                         "Turn them on there or commit yourself." if hitl_config else
+                         "Kazma always asks before a Git change, and nobody can answer here. "
+                         "Run it in the chat or commit yourself.")
+                        if tc["name"] in GIT_CHANGES or _tc_is_git_write(tc) else
                         _TAINTED_NO_GATE.format(tool=tc["name"])
                         if str(tc.get("id") or "") in _tainted else
                         f"Tool '{tc['name']}' always requires explicit human "

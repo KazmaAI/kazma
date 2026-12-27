@@ -156,7 +156,7 @@ def ask_help_text() -> str:
         "\n"
         "Options:\n"
         "  --workspace, -w PATH  Workspace root (default: cwd)\n"
-        "  --yolo                Allow danger tools without HITL (headless)\n"
+        "  --yolo                Skip prompts. Git changes are refused in ask and acp\n"
         "  --plan                Enter plan mode (read-only until the model plans)\n"
         "  --json                NDJSON events on stdout (token/tool/done)\n"
         "  --no-stream           Wait for the full reply (no live tokens)\n"
