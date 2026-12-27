@@ -620,7 +620,7 @@ existed with nothing calling it, so history was never pruned.
 - **`WorkerPhonebook`** (`swarm/phonebook.py`) — `summon(name)` builds an `InProcessWorker` from a WorkerRegistry entry (legacy TelegramWorker subprocess path removed); it runs nothing itself. `SwarmEngine.dispatch_by_name` registers a summoned worker the engine does not hold, adds the V2 `recall.search` hits (strategies + this worker's learnings, **prompt-fenced**, off the event loop: `phonebook.memory_context`) and dispatches through `dispatch()`, with admission, the RUNNING row and cancellation like any task.
 - **`worker_factory._IN_PROCESS_TYPES`** = `\{"in_process", "telegram_bot"\}` — both resolve to `InProcessWorker`.
 
-> **No predefined role/preset catalog.** Roles are free-form strings. The registry starts empty (nothing ships in it): it holds the workers added from the Swarm page or the API. A worker with an empty `system_prompt` counts as a generalist (`WorkerEntry.is_generalist`) whatever its expertise tags.
+> **No predefined role/preset catalog.** Roles are free-form strings. The registry starts empty (nothing ships in it): it holds the workers added from the Swarm page or the API, and the page's edits and removals of workers from `kazma.yaml`. A worker with an empty `system_prompt` counts as a generalist (`WorkerEntry.is_generalist`) whatever its expertise tags.
 
 ---
 

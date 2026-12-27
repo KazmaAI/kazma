@@ -124,6 +124,10 @@ _REGISTRY_SINGLETON: WorkerRegistry | None = None
 _REGISTRY_SINGLETON_LOCK = threading.Lock()
 
 
+#: The mark of a kazma.yaml worker that was removed on the page.
+_REMOVED = "removed_yaml_worker"
+
+
 # ── Data model ────────────────────────────────────────────────────────────
 
 
@@ -214,6 +218,7 @@ class WorkerRegistry:
         self._path = Path(path) if path is not None else default_registry_path()
         self._entries: dict[str, WorkerEntry] = {}
         self._removed: set[str] = set()
+        self._unread: list[Any] = []  # rows this version can't read, kept in the file
         self._yaml_names: set[str] = set()
         self._lock = threading.Lock()
         if path is None and _DEFAULT_PATH is None:
@@ -232,6 +237,7 @@ class WorkerRegistry:
         with self._lock:
             self._entries.clear()
             self._removed.clear()
+            self._unread.clear()
             if not self._path.exists():
                 logger.info("[WorkerRegistry] No registry file at %s — starting empty", self._path)
                 self._save_unlocked()
@@ -242,11 +248,19 @@ class WorkerRegistry:
                     logger.warning("[WorkerRegistry] Invalid format — expected JSON array")
                     return
                 for item in raw:
-                    if "removed_yaml_worker" in item:
-                        self._removed.add(item["removed_yaml_worker"])
-                        continue
-                    entry = WorkerEntry.from_dict(item)
-                    self._entries[entry.name] = entry
+                    try:
+                        entry = WorkerEntry.from_dict(item)
+                    except (AttributeError, TypeError, ValueError):
+                        entry = WorkerEntry("")
+                    if not entry.name.strip():
+                        self._unread.append(item)
+                    elif entry.metadata.get(_REMOVED):
+                        self._removed.add(entry.name)
+                    else:
+                        self._entries[entry.name] = entry
+                if self._unread:
+                    logger.warning("[WorkerRegistry] %d unreadable row(s) left out, still in %s",
+                                   len(self._unread), self._path)
                 logger.info("[WorkerRegistry] Loaded %d workers from %s", len(self._entries), self._path)
             except (json.JSONDecodeError, OSError) as exc:
                 logger.warning("[WorkerRegistry] Failed to load: %s — starting empty", exc)
@@ -268,7 +282,9 @@ class WorkerRegistry:
         if removed:
             hidden.add(removed)
         rows = [e.to_dict() for e in entries.values()]
-        rows.extend({"removed_yaml_worker": name} for name in sorted(hidden))
+        # A named, switched-off row: an older version keeps it as it is.
+        rows.extend(WorkerEntry(name, enabled=False, metadata={_REMOVED: True}).to_dict() for name in sorted(hidden))
+        rows.extend(self._unread)
         _write_atomic(self._path, rows)
         self._removed = hidden
         self._entries = entries
@@ -281,6 +297,9 @@ class WorkerRegistry:
             # Remember hidden names too. Re-adding then deleting one on the
             # page before the next restart must still hide the file's copy.
             self._yaml_names = {w.name for w in workers}
+            if hidden := self._yaml_names & self._removed:
+                logger.info("[WorkerRegistry] Removed on the Swarm page, so not started from kazma.yaml: %s",
+                            ", ".join(sorted(hidden)))
             workers[:] = [w for w in workers if w.name not in self._removed]
             for index, worker in enumerate(workers):
                 entry = self._entries.get(worker.name)
@@ -310,7 +329,7 @@ class WorkerRegistry:
         system_prompt, enabled, metadata, tools. Use initial for a first YAML edit.
         """
         with self._lock:
-            entry = self._entries.get(name, initial)
+            entry = self._entries.get(name, None if name in self._removed else initial)
             if entry is None:
                 logger.warning("[WorkerRegistry] Update failed — no worker named '%s'", name)
                 return None

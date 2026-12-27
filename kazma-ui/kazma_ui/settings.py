@@ -937,7 +937,10 @@ class SettingsRouterBuilder:
                 return {"status": "error", "error": refusal_message(exc)}
             current = api_get_backup_retention()
             if current.get("overridden"):
-                return {"status": "error", **current}
+                from kazma_ui.i18n import current_language, t
+
+                why = t("settings.set_by_environment", current_language(), name="KAZMA_BACKUP_RETENTION")
+                return {"status": "error", "error": why, **current}
             _gcs().set("backups.retention", value, category="backups")
             return {"status": "ok"}
 

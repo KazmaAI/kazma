@@ -1083,9 +1083,13 @@ class KazmaAppBuilder:
             swarm_cfg_path = self.config_path or "kazma.yaml"
             swarm_cfg = SwarmConfig.from_yaml(swarm_cfg_path)
             if swarm_cfg is not None and swarm_cfg.enabled:
-                from kazma_core.swarm.registry import get_worker_registry
+                from kazma_core.swarm.registry import default_registry_path, get_worker_registry
 
-                get_worker_registry().apply_to_yaml(swarm_cfg.workers)
+                try:
+                    get_worker_registry().apply_to_yaml(swarm_cfg.workers)
+                except (AttributeError, OSError, TypeError, ValueError) as exc:
+                    logger.warning("[Swarm] The page's edits and removals are left out, %s can't be read: %s",
+                                   default_registry_path(), exc)
                 self.swarm_manager = SwarmManager(swarm_cfg, task_store=swarm_task_store)
                 logger.info(
                     "[Swarm] SwarmManager initialized from %s — %d worker(s)",

@@ -315,8 +315,9 @@ def register_workers_routes(
         if "role" in payload:
             changes["roles"] = [payload["role"]]
         yaml_worker = engine.config.get_worker(name)
-        initial = _entry_of(worker, yaml_worker.type if yaml_worker else "in_process", worker.system_prompt)
+        initial = None  # a worker started for one task isn't kept by an edit
         if yaml_worker:
+            initial = _entry_of(worker, yaml_worker.type, worker.system_prompt)
             initial.roles = [worker.role or worker.capabilities.role]
             initial.expertise = list(worker.capabilities.expertise)
         if unsaved := await _not_saved(lambda registry: registry.update(name, initial=initial, **changes)):

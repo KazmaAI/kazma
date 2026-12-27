@@ -1257,9 +1257,18 @@ _retention_warned = False
 _retention_lock = threading.Lock()
 
 
-def retention_setting() -> tuple[int, bool]:
-    """Effective number of local copies and whether the environment sets it."""
+def _warn_retention(env: str, why: str, kept: int) -> None:
     global _retention_warned
+    with _retention_lock:
+        if not _retention_warned:
+            logger.warning("%s %s, using %d backup(s)",
+                           "KAZMA_BACKUP_RETENTION" if env else "backups.retention", why, kept)
+            _retention_warned = True
+
+
+def retention_setting(unreadable: int = _DEFAULT_RETENTION) -> tuple[int, bool]:
+    """Effective number of local copies and whether the environment sets it;
+    *unreadable* when the settings can't be read now."""
     env = (os.environ.get("KAZMA_BACKUP_RETENTION") or "").strip()
     try:
         if env:
@@ -1269,21 +1278,21 @@ def retention_setting() -> tuple[int, bool]:
 
             stored = get_config_store().get("backups.retention")
             value = _DEFAULT_RETENTION if stored is None else int(stored)
-    except Exception:
-        logger.debug("[universal-backup] retention read failed", exc_info=True)
+    except (TypeError, ValueError):
+        _warn_retention(env, "is not a whole number", _DEFAULT_RETENTION)
         return _DEFAULT_RETENTION, bool(env)
+    except Exception:
+        logger.warning("[universal-backup] retention read failed", exc_info=True)
+        return unreadable, bool(env)
     if value < 1:
-        with _retention_lock:
-            if not _retention_warned:
-                source = "KAZMA_BACKUP_RETENTION" if env else "backups.retention"
-                logger.warning("%s is below the minimum, using 1 backup", source)
-                _retention_warned = True
+        _warn_retention(env, "is below the minimum", 1)
         value = 1
     return value, bool(env)
 
 
 def _read_retention() -> int:
-    return retention_setting()[0]
+    # Settings that can't be read now delete no backup: the next run does.
+    return retention_setting(unreadable=3650)[0]
 
 
 # Offsite failure is a slow-moving condition, not an incident: it stays

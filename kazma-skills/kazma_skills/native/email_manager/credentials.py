@@ -404,6 +404,7 @@ def status_summary() -> dict[str, Any]:
         "accounts": aliases,
         "ms_client_id_set": bool(ms_cid),
         "ms_tenant_id": account_env("EMAIL_MS_TENANT_ID", "common") or "common",
+        "ms_tenant_fixed": bool(_env("EMAIL_MS_TENANT_ID")),
         "presets": {
             "gmail": {"imap": "imap.gmail.com", "pop": "pop.gmail.com", "smtp": "smtp.gmail.com"},
             "microsoft": {
