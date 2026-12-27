@@ -257,7 +257,7 @@ def test_upgrade(case, words, monkeypatch, tmp_path, capsys):
         if case == "job" and "idle" in events:
             return 0, "kazma-code-a Up"
         if case == "oldhealth":
-            return 0, "search Up (unhealthy)"
+            return 0, "search Up" + ("", " (unhealthy)", " (health: starting)")[min(count, 3) - 1]
         if (case == "gone" and count > 2) or (case == "changed" and count == 2):
             return 0, ""
         job = "\nkazma-docjob-x Up" if case == "newer" and "idle" not in events else ""
@@ -291,6 +291,8 @@ def test_upgrade(case, words, monkeypatch, tmp_path, capsys):
         assert "lock -w 60 9" in log and "still be running" in out
     if case == "lostwsl":
         assert events.count("recover") == 2 and "versions" in events and log.index("mark unhold") < log.index("mark hold docker-ce")
+    if case in ("failed", "nohold", "stale", "gone"):
+        assert ("not everything is back" if case == "gone" else "containers are back. To finish") in out
     if case == "failed":
         assert log.index("mark unhold") < log.index("--no-download") < log.index("mark hold")
     if case == "decline":

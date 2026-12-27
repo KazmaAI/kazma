@@ -830,7 +830,7 @@ def _returned(run: Runner, say: Callable[[str], None], before: dict[str, str], r
     while True:
         now = _containers(run)
         ready = {n for n, status in (now or {}).items() if n in before and status and
-                 "starting" not in status and ("unhealthy" not in status or "unhealthy" in before[n])}
+                 ("unhealthy" in before[n] or "starting" not in status and "unhealthy" not in status)}
         missing = before.keys() - ready
         if now is not None and not missing and previous == ready:
             break
@@ -843,7 +843,7 @@ def _returned(run: Runner, say: Callable[[str], None], before: dict[str, str], r
         previous = ready if now is not None else None
         time.sleep(3)
     for n in ready:
-        if "unhealthy" in now[n]:
+        if "unhealthy" in before[n] and "(healthy)" not in now[n]:
             say(f"{n} was already unhealthy. Check its logs.")
     ok = True
     for name, was, current in (("Egress rules", rules, egress_rules_in_effect(run)),
@@ -891,6 +891,7 @@ def _upgrade(run, say, confirm, refusal, plan, force):
             if current is None or before.keys() != {n for n in current if not n.startswith(jobs)}:
                 say("Running containers changed or Docker stopped answering. Nothing was changed. Check and retry.")
                 return 1
+            before = {n: current[n] for n in before}
             say("Installing Docker packages.")
             try:
                 code, report = _packages(run, "install", token, *plan[1:])
@@ -910,9 +911,12 @@ def _upgrade(run, say, confirm, refusal, plan, force):
         finally:
             if _packages(run, "discard", token)[0]:
                 say("Could not clear the download cache. Check WSL and engine maintenance.")
-        if _returned(run, say, before, rules, helpers) and updated:
+        back = _returned(run, say, before, rules, helpers)
+        if back and updated:
             say("Docker updated and answering. All five packages held and previously running containers back.")
             return 0
+        say("Docker was updated, but not everything is back. See the lines above." if updated else
+            "The containers are back. " * back + "To finish an update named above, run kazma setup engine --upgrade.")
     except KeyboardInterrupt:
         say(("Docker was updated, the containers were not checked. Run kazma setup engine --check." if updated else
              "Interrupted. Check package state with kazma setup engine --upgrade --check."))
