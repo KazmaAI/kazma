@@ -339,9 +339,11 @@ MCP and Postgres). `--when-idle` first waits until no chat turn is running;
 exit code 3 means one still was at `--idle-timeout` (default 900 s) and
 nothing was touched. `--status` says whether a guard is running (from its
 heartbeat) and whether the server answers `/health/ready`. If no guard answers,
-`--reload` asks Windows to start `KazmaAgent` or systemd to restart the user
-unit. It waits for a starting guard or a moving heartbeat. While the guard
-holds the lock the shell never stops the server. If the guard stays silent,
+`--reload` asks Windows or launchd to start the guard, or systemd to restart
+the user unit, which also stops Kazma. After an accepted start the shell
+never stops the server. A newly acquired lock allows up to 990 seconds by
+default for startup. A silent guard holding the lock throughout is normally
+reported as hung after about 140 to 170 seconds. If the guard stays silent,
 check `--status`. Let a stopping guard finish. If it has hung, end only that
 guard and retry the command, or restart the PC. Without a working task or
 unit, a guard without a lock cannot protect the server from a fallback stop.

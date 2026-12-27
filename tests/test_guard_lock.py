@@ -86,6 +86,18 @@ def test_old_number_cannot_name_an_unrelated_program(tmp_path, monkeypatch):
     assert "1234" not in guard._guard_recovery()
 
 
+def test_full_disk_keeps_lock_and_partial_pid_is_ignored(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("KAZMA_GUARD_STATE", str(tmp_path / "guard.state.json"))
+    path = guard._state_path().with_suffix(".lock")
+    with path.open("a+b") as stream:
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "open", lambda *a, **kw: stream)
+            patch.setattr(stream, "write", lambda data: os.write(stream.fileno(), data[:-1]))
+            assert guard._take_guard_lock() is stream
+        assert "short write" in capsys.readouterr().err and guard._take_guard_lock() is None
+        assert str(os.getpid()) not in guard._guard_recovery()
+
+
 def test_only_the_holder_records_its_pid(tmp_path, monkeypatch):
     monkeypatch.setenv("KAZMA_GUARD_STATE", str(tmp_path / "guard.state.json"))
     path = guard._state_path().with_suffix(".lock")
