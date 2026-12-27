@@ -125,7 +125,7 @@ def _writes_a_file(fn: ast.AST) -> bool:
                 # Path.open("w"); a call with no literal mode is a read
                 return True
         elif isinstance(func, ast.Name):
-            if func.id in ("atomic_write_text", "atomic_write_bytes"):
+            if func.id in ("atomic_write_text", "atomic_write_bytes", "copy_asset"):
                 return True
             if func.id == "open" and _writing_mode(node):
                 return True

@@ -16,21 +16,53 @@ from __future__ import annotations
 import errno
 import os
 import sqlite3
+import stat
+import time
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import quote
 
-__all__ = ["snapshot_copy", "snapshot_into", "snapshot_to_new_file"]
+__all__ = ["is_database", "snapshot_copy", "snapshot_into", "snapshot_to_new_file"]
+
+
+def is_database(path: Path, *, damaged: bool = False) -> bool:
+    """A plain close can drop SQLite's POSIX locks even through a hard link.
+    Let SQLite identify the file without creating sidecars or reading live data.
+    ``damaged``: the answer for a database SQLite knows but can't read, such as half a copy."""
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size < 100:
+            return False
+        uri = path.resolve().as_uri() + "?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            return conn.execute("PRAGMA schema_version").fetchone() is not None
+    except sqlite3.DatabaseError as exc:
+        return damaged and getattr(exc, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_CORRUPT
+    except (OSError, sqlite3.Error):
+        return False
 
 
 def _open_source(src: str | Path, timeout_s: float, read_only: bool) -> sqlite3.Connection:
     """The source connection of a copy. A source that is a link leading
     nowhere (its disk is away) is refused: SQLite made a new, empty database
-    where it leads, and the copy of that was a success."""
+    where it leads, and the copy of that was a success. On Windows the name
+    itself is opened: SQLite keeps the log beside the link there, and an
+    address without ``//`` takes a network share and a ``\\\\?\\`` path too."""
     if Path(src).is_symlink() and not Path(src).exists():
         raise FileNotFoundError(errno.ENOENT, "the link leads nowhere", str(src))
-    if read_only:
-        return sqlite3.connect(Path(src).resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout_s)
-    return sqlite3.connect(str(src), timeout=timeout_s)
+    uri = "file:" + quote(os.path.abspath(src), safe=":\\") if os.name == "nt" else Path(src).resolve().as_uri()
+    return sqlite3.connect(uri + ("?mode=ro" if read_only else "?mode=rw"), uri=True, timeout=timeout_s)
+
+
+def _busy_limit(timeout_s: float) -> Callable[[int, int, int], None]:
+    deadline = time.monotonic() + timeout_s
+
+    def check(status: int, remaining: int, total: int) -> None:
+        if (status & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() >= deadline:
+            raise sqlite3.OperationalError(f"database locked for {timeout_s:g}s")
+
+    return check
 
 
 def snapshot_copy(
@@ -44,10 +76,16 @@ def snapshot_copy(
     or removed. The source is opened first, so a refused source leaves no
     *dest* file behind.
     """
-    with closing(_open_source(src, timeout_s, read_only)) as s, \
-            closing(sqlite3.connect(str(dest), timeout=timeout_s)) as d:
-        s.backup(d)  # pages=-1: the whole database, one read transaction
-        d.commit()
+    with closing(_open_source(src, min(timeout_s, 0.05), read_only)) as s:
+        new = not Path(dest).exists()
+        try:
+            with closing(sqlite3.connect(str(dest), timeout=min(timeout_s, 0.05))) as d:
+                s.backup(d, progress=_busy_limit(timeout_s), sleep=0.05)
+                d.commit()
+        except sqlite3.Error:
+            for left in ("", "-journal") if new else ():  # a full disk leaves a cut copy
+                Path(f"{dest}{left}").unlink(missing_ok=True)
+            raise
 
 
 def snapshot_to_new_file(
@@ -81,5 +119,5 @@ def snapshot_into(
     benchmark seeds each question's). *read_only* defaults to True: such a
     caller only reads *src*. Raises on failure; *dest* stays open.
     """
-    with closing(_open_source(src, timeout_s, read_only)) as s:
-        s.backup(dest)  # pages=-1: the whole database, one read transaction
+    with closing(_open_source(src, min(timeout_s, 0.05), read_only)) as s:
+        s.backup(dest, progress=_busy_limit(timeout_s), sleep=0.05)

@@ -42,6 +42,8 @@ PACKAGES = ("kazma-core", "kazma-gateway", "kazma-ui", "kazma-cli", "kazma-tui",
 #: A ``mode=ro`` or ``immutable=1`` URI written by hand, each with why the
 #: opener is not right there.
 DECLARED = {
+    "kazma-core/kazma_core/db/sqlite_snapshot.py::is_database":
+        "file identification only, never trust the schema version or create sidecars beside an asset",
     "kazma-core/kazma_core/db/sqlite_session.py::connect_read_only":
         "the opener itself",
     "kazma-core/kazma_core/db/sqlite_snapshot.py::_open_source":
