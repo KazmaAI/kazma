@@ -1889,8 +1889,10 @@ async def tool_worker_node(
                     tool_call_id=str(tc.get("id") or ""),
                     name=tc["name"],
                     content=(
-                        "Kazma always asks before a Git change, and nobody can answer here. "
-                        "Run it in the chat or commit yourself."
+                        ("Kazma always asks before a Git change, and approvals are off in Settings. "
+                         "Turn them on there or commit yourself." if hitl_config else
+                         "Kazma always asks before a Git change, and nobody can answer here. "
+                         "Run it in the chat or commit yourself.")
                         if tc["name"] in GIT_CHANGES or _tc_is_git_write(tc) else
                         _TAINTED_NO_GATE.format(tool=tc["name"])
                         if str(tc.get("id") or "") in _tainted else

@@ -257,9 +257,9 @@ Consequences worth knowing:
 
 These can never be skipped — not by YOLO, not by a grant, not by
 `hitl.enabled: false` (X's automation rules require a human per outbound post;
-a GitHub follow, a vault change and a forget by text ask every time too):
+a Git change, a GitHub follow, a vault change and a forget by text ask every time too):
 
-`github_follow`, `github_unfollow`, `memory_forget_mentions`, `request_path_access`, `vault_delete`, `vault_retrieve`, `vault_store`, `x_api_act`, `x_cancel_scheduled_post`, `x_delete_post`, `x_post`, `x_schedule_post`
+`git_checkout`, `git_commit`, `git_merge`, `git_pull`, `git_push`, `github_follow`, `github_unfollow`, `memory_forget_mentions`, `request_path_access`, `vault_delete`, `vault_retrieve`, `vault_store`, `x_api_act`, `x_cancel_scheduled_post`, `x_delete_post`, `x_post`, `x_schedule_post`
 
 The vault tools also refuse Kazma's own secrets (settings secrets named `cfg:...`, mail and calendar sign-ins) and leave them out of `vault_list`: those belong to Settings.
 

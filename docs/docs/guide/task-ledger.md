@@ -79,7 +79,7 @@ Two hard limits so even a genuine misunderstanding stays cheap:
 - **Git changes ask every time.** Both the chat graph and the swarm or IDE
   ask for one approval per change, even under YOLO or a task or tool grant.
   This includes commits, pushes, pulls, merges, checkouts, aliases and unknown
-  Git commands. With approvals off, Kazma refuses Git changes through both Git tools and shell commands.
+  Git commands. With approvals off, the chat refuses Git changes and the swarm still asks.
   Known reads such as `git status` follow the usual tool rules.
 - **YOLO windows are 1 hour by default** (was 4). Override with
   `KAZMA_YOLO_TTL_SECONDS` (`0`/`off` = no expiry) if you truly need

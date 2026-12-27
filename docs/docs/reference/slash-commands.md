@@ -408,7 +408,7 @@ the behavior that matters in chat:
 Skips the approval card for danger tools **in this chat only**, for an hour
 (`KAZMA_YOLO_TTL_SECONDS`) or until `/yolo off`; turning it on and off is
 logged. X posts and Git changes still ask. Neither YOLO nor a task or tool
-grant skips a Git change, alias or unknown Git command. With approvals off, Kazma refuses Git changes through both Git tools and shell commands.
+grant skips a Git change, alias or unknown Git command. With approvals off, the chat refuses Git changes and the swarm still asks.
 Known reads such as
 `git status` follow the usual tool rules. The exec denylist still
 refuses catastrophic commands. It does not raise the tool-round budget —
@@ -445,7 +445,7 @@ Answers a paused danger-tool approval from the chat, as its buttons do.
 |:---|:---|
 | `/hitl approve [thread_id]` | Approve (also `yes`, `y`, `allow`) |
 | `/hitl deny [thread_id]` | Deny |
-| `/hitl approve_task [thread_id]` | Approve every danger tool of this task, until your next message (at most 10 minutes; the limit is fixed). Not for an X card (`x_post`, `x_schedule_post`, `x_delete_post`, `x_cancel_scheduled_post`): those take a one-time approval only, and `approve_task` approves nothing. |
+| `/hitl approve_task [thread_id]` | Approve every danger tool of this task, until your next message (at most 10 minutes; the limit is fixed). Not for a Git change or an X card (`x_post`, `x_schedule_post`, `x_delete_post`, `x_cancel_scheduled_post`): those take a one-time approval only, and `approve_task` approves nothing. |
 | `/hitl opt <thread_id> <option>` | Choose an option on a clarify / confirm card |
 
 The thread defaults to this chat's. Only the person who started the paused

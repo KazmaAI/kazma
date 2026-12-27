@@ -20,7 +20,7 @@ ASK = tuple(x+" git push" for x in (
     "xargs -n 1", "find . -exec", "find . -execdir", "then", "do", "else", "!", "{", "&",
     "if", "while", "exec", "command", "call", "start", 'start "" /b', "if not exist x", 'if "a"=="b"')) + (
     "git tag\nv1", "git branch\nnew", "git log\n--output=x", "git tag (v1)", "git tag \x60v1\x60", "echo \x60git push\x60",
-    "bash -ec 'git push'", "eval 'git push'", "iex 'git push'", "& {git push}", "@git push", "git status\0",
+    "bash -ec 'git push'", "bash --norc -c 'git push'", "eval 'git push'", "iex 'git push'", "& {git push}", "@git push", "git status\0",
     "sh -c "*8+"echo ok", "git --help log", "git log --help", "git show --textconv", "git log --exec=x",
     "git log --show-signature", "git diff --recurse-submodules", "git remote -v x", "git reflog bad",
     "git config --list x", "git worktree show", "git symbolic-ref HEAD new",
@@ -119,10 +119,17 @@ def test_shell_limits(monkeypatch):
         assert se.git_write_call("shell_exec", "echo hi")
 
 
-def test_git_without_operator():
+def test_git_without_operator(capsys, monkeypatch):
+    from kazma_cli.ask import _hitl_decide_tty
     from kazma_core.cli.ask import ask_help_text
+    assert not _hitl_decide_tty({"tool": "git_push", "always_ask": True}, stdin_consumed=True)["approved"]
+    assert "--yolo" not in capsys.readouterr().err
     state = {"thread_id": "git-test", "messages": [], "tool_calls_done": [], "tool_results": {},
              "tool_calls_pending": [{"name": "git_commit", "arguments": {}, "id": "c1"}]}
     result = asyncio.run(tool_worker_node(state, tool_executor=AsyncMock(), tracer=AsyncMock(), hitl_config=None))
     assert "nobody can answer here" in str(result["tool_calls_done"])
+    state["tool_calls_pending"][0]["id"] = "c2"
+    monkeypatch.setattr(hitl, "get_hitl_config", lambda *_: {"enabled": False})
+    result = asyncio.run(tool_worker_node(state, tool_executor=AsyncMock(), tracer=AsyncMock(), hitl_config={"enabled": False}))
+    assert "approvals are off in Settings" in str(result["tool_calls_done"])
     assert "Git changes" in ask_help_text()

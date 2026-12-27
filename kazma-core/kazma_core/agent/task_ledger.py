@@ -1843,7 +1843,7 @@ def _git_in_line(command: str, depth: int) -> bool:
             if program in {"cmd", "powershell", "pwsh", "sh", "bash", "zsh", "dash", "eval", "iex"}:
                 for j in range(i, len(words)):
                     opt = words[j].lower()
-                    if opt in {"/c", "/k", "-command"} or opt.startswith("-") and opt.endswith("c"):
+                    if opt in {"/c", "/k", "-command"} or re.fullmatch(r"-\w*c", opt):
                         i = j + 1
                         break
                 else:
