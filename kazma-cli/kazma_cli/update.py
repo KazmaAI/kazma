@@ -168,12 +168,7 @@ _STASH_MSG_PREFIX = "kazma-update-"
 EDITS_NOT_RESTORED = "edits_not_restored"
 
 # ── Supply-chain safety for the operator upgrade path ────────────────────
-# ``kazma update`` hard-resets to ``origin/main`` and then executes the
-# freshly-pulled installer (``_reinstall_via_subprocess``). To prevent an
-# attacker who can push to / redirect ``origin`` from achieving arbitrary code
-# execution on every operator who upgrades, refuse to update unless ``origin``
-# points at the canonical Kazma repo. Legitimate forks opt in via the
-# ``KAZMA_UPDATE_REMOTE_ALLOWLIST`` env var (comma-separated substrings).
+# The updater installs code from the selected host and repository.
 _CANONICAL_REMOTE_MARKERS = ("github.com/kazmaai/kazma", "github.com/mubder/kazma")
 
 
@@ -185,11 +180,11 @@ def _resolve_server_port() -> int:
 
 
 def _origin_remote_url(cwd: str) -> str:
-    """Return the lowercased ``origin`` remote URL, or '' if unreadable."""
+    """Return the effective ``origin`` remote URL, or '' if unreadable."""
     try:
         r = _run_cmd(["git", "remote", "get-url", "origin"], cwd=cwd)
         if r.returncode == 0:
-            return (r.stdout or "").strip().lower()
+            return (r.stdout or "").removesuffix("\n")
     except Exception:  # noqa: BLE001
         pass
     return ""
@@ -200,22 +195,74 @@ def _shown_remote(url: str) -> str:
     address hidden (2026-12; ``url_credentials.mask_url_userinfo``)."""
     from kazma_core.security.url_credentials import mask_url_userinfo
 
-    return mask_url_userinfo(url)
+    return _repository(mask_url_userinfo(url)) or "(another form of address: git remote get-url origin shows it)"
+
+
+def _source_name(name: str) -> str:
+    """Validate a complete host/owner/repository name."""
+    if not name.isascii() or name.count("/") != 2:
+        return ""
+    host, owner, repo = name.lower().split("/")
+    if any(not label or label.startswith("-") or label.endswith("-")
+           or not label.replace("-", "").isalnum() for label in host.split(".")):
+        return ""
+    if any(part in ("", ".", "..") or not re.fullmatch(r"[a-z0-9_.-]+", part)
+           for part in (owner, repo)):
+        return ""
+    return f"{host}/{owner}/{repo}"
+
+
+def _repository(url: str) -> str:
+    """Read a Git HTTPS, SSH or scp-style address."""
+    if not url.isascii() or any(c in "%\\?#" or not "!" <= c <= "~" for c in url):
+        return ""
+    scheme, sep, rest = url.partition("://")
+    if not sep:
+        if not url.startswith("git@"):
+            return ""
+        host, _, path = url[4:].partition(":")
+        if "/" in host:
+            return ""
+    else:
+        authority, _, path = rest.partition("/")
+        user, at, server = authority.rpartition("@")
+        if at and (not user or "@" in user):
+            return ""
+        host, colon, port = server.partition(":")
+        if scheme.lower() == "https":
+            if colon and port != "443":
+                return ""
+        elif scheme.lower() == "ssh" and user == "git":
+            if server.lower() == "ssh.github.com:443":
+                host = "github.com"
+            elif colon and port != "22":
+                return ""
+        else:
+            return ""
+    return _source_name(host + "/" + path.lower().removesuffix("/").removesuffix(".git"))
 
 
 def _origin_is_trusted(cwd: str) -> tuple[bool, str]:
-    """True when ``origin`` points at a canonical/trusted Kazma repo."""
+    """Compare Git's effective origin with the configured sources."""
     url = _origin_remote_url(cwd)
     if not url:
         return False, ""
     allow = os.environ.get("KAZMA_UPDATE_REMOTE_ALLOWLIST", "")
-    markers = (
-        tuple(m.strip().lower() for m in allow.split(",") if m.strip())
-        or _CANONICAL_REMOTE_MARKERS
-    )
-    if any(m in url for m in markers):
-        return True, url
-    return False, url
+    entries = [item.strip() for item in allow.split(",")] if allow.strip() else _CANONICAL_REMOTE_MARKERS
+    if url.startswith(("/", "./", "../", "file:///")) or re.match(r"[a-zA-Z]:[\\/]", url):
+        return url in entries, url
+    source = _repository(url)
+    return bool(source) and any(source == _source_name(item) for item in entries), url
+
+
+_SOURCE_HINT = (
+    "For a trusted fork, use host/owner/repository for each comma-separated entry.\n"
+    "  [dim]KAZMA_UPDATE_REMOTE_ALLOWLIST=github.com/youruser/yourfork kazma update[/dim]"
+)
+
+
+class _UntrustedOrigin(Exception):
+    """The configured update sources do not include origin."""
 
 
 def _target_commit_signed(cwd: str, ref: str) -> bool:
@@ -696,6 +743,9 @@ def check_git_behind() -> tuple[int, list[str]]:
         return 0, []
 
     cwd = str(git_root)
+
+    if not _origin_is_trusted(cwd)[0]:
+        raise _UntrustedOrigin
 
     # A failed fetch makes even a successful log comparison stale.
     for command in (["git", "fetch", "origin"], ["git", "log", f"HEAD..{_UPDATE_REMOTE_REF}", "--oneline"]):
@@ -2410,21 +2460,14 @@ def do_git_update(
     except Exception:
         pass
 
-    # Supply-chain gate (audit): refuse to pull+exec from a non-canonical
-    # origin. kazma update hard-resets to origin/main and runs the freshly-
-    # pulled installer, so an attacker who can redirect `origin` would gain
-    # code execution on every operator who upgrades. Forks opt in via
-    # KAZMA_UPDATE_REMOTE_ALLOWLIST.
     trusted, origin_url = _origin_is_trusted(cwd)
     if not trusted:
         console.print(
-            "[red]Refusing update: origin remote is not the canonical Kazma repo.[/red]\n"
+            "[red]Refusing update: untrusted origin.[/red]\n"
             f"  origin = {_shown_remote(origin_url) or '(unreadable)'}\n"
             "kazma update pulls and runs the installer from origin/main — an "
             "untrusted origin could execute arbitrary code.\n\n"
-            "[yellow]If this is a legitimate fork, allow it with:[/yellow]\n"
-            "  [dim]KAZMA_UPDATE_REMOTE_ALLOWLIST=github.com/youruser/yourfork "
-            "kazma update[/dim]"
+            + _SOURCE_HINT
         )
         return False
 
@@ -2462,10 +2505,10 @@ def do_git_update(
         console.print("[cyan]Fetching origin…[/cyan]")
         fetch = _run_cmd(["git", "fetch", "origin"], cwd=cwd)
         if fetch.returncode != 0:
-            console.print(
-                f"[red]git fetch failed:[/red]\n"
-                f"{(fetch.stderr or fetch.stdout or '').strip()}"
-            )
+            from kazma_core.security.url_credentials import mask_url_userinfo
+
+            console.print("[red]git fetch failed:[/red]")
+            console.print(mask_url_userinfo((fetch.stderr or fetch.stdout or "").strip()), markup=False)
             return _nothing_changed(cwd, stash_oid)
 
         ahead = _commits_ahead_of_origin(cwd)
@@ -2813,6 +2856,9 @@ def _run_git_check_and_update(
     """Check git for updates and optionally sync main + reinstall."""
     try:
         commits_behind, log_lines = check_git_behind()
+    except _UntrustedOrigin:
+        console.print("[red]Refusing update: untrusted origin.[/red]\n" + _SOURCE_HINT)
+        sys.exit(1)
     except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
         from kazma_ui.i18n import current_language, t
 
