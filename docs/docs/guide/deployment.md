@@ -177,13 +177,12 @@ kazma serve                 # 127.0.0.1:9090
 For a public-facing host behind a reverse proxy:
 
 ```bash
-# ONLY with KAZMA_SECRET set does `kazma serve` bind 0.0.0.0
-KAZMA_SECRET=$(openssl rand -hex 32) \
+# Set a strong KAZMA_SECRET in the installation's .env first.
 KAZMA_TRUSTED_PROXIES=127.0.0.1 \
 kazma serve
 ```
 
-> **Never expose `0.0.0.0` without `KAZMA_SECRET`.** The HITL approval endpoint would otherwise be unauthenticated. Put Kazma behind nginx/Caddy/Traefik with TLS and let the proxy hold the public socket.
+> Keep Kazma on loopback behind a same-host proxy with TLS. To bind directly to `0.0.0.0`, set `KAZMA_HOST` explicitly. The launcher requires `KAZMA_SECRET` for that address.
 
 > **`KAZMA_TRUSTED_PROXIES` is required whenever a reverse proxy is in front of Kazma.** Set it to the address the proxy connects *from* — `127.0.0.1` for a same-host nginx/Caddy, or the container/bridge IP in Docker.
 >

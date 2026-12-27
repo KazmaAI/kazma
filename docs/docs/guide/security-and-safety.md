@@ -163,13 +163,12 @@ reads this row: it reads the checkpoint.
 
 ### Auth: `KAZMA_SECRET` vs opaque sessions
 
-First-run output does not print the generated secret. A local operator can open
-the loopback UI; configure a strong `KAZMA_SECRET` in the installation's `.env`
-for a stable machine credential.
+A browser on this computer normally signs in automatically. If prompted, use
+`KAZMA_SECRET` in the installation's `.env` file.
 
 **Never rely on cookie-based `KAZMA_SECRET` for multi-user safety.** A `kazma-secret=<KAZMA_SECRET>` cookie is the raw shared secret: theft = admin until rotation; no revocation table; no per-user identity.
 
-**Use** opaque server-side sessions (`kazma-session` random ID → hashed row + expiry). Keep `KAZMA_SECRET` for machine-to-machine header auth. If unset, `get_kazma_secret()` may return `""` and approval endpoints become **unauthenticated** — always set it off localhost.
+**Use** opaque server-side sessions (`kazma-session` random ID → hashed row + expiry). Keep `KAZMA_SECRET` for machine-to-machine header auth. The server generates a missing local secret at startup.
 
 Behind a reverse proxy, **peer address is not a credential**. Set `KAZMA_TRUSTED_PROXIES`. Honour `X-Forwarded-*` only from those addresses. An undeclared proxy latches `undeclared_proxy_detected()` and **revokes peer trust** for the process (AGENTS.md §26A). Rate limit / login throttle must use `auth.client_address(request)`, never `request.client.host`.
 
@@ -347,7 +346,7 @@ the code.
 
 ### 6.3 HITL endpoint secret
 
-`POST /api/approve/{thread_id}` is protected by session / `KAZMA_SECRET` (`secrets.compare_digest`). `get_kazma_secret()` resolves env → `KAZMA_AUTH_DISABLED` → pytest skip → DB `security.secret` → auto-generate. Off localhost, always set `KAZMA_SECRET`. `KAZMA_AUTH_DISABLED` is for one machine: the boot guard refuses it on a non-loopback bind or behind a declared proxy (`KAZMA_TRUSTED_PROXIES`: a tunnel on the same machine makes a loopback bind public), and while it is set a request that came through a proxy is answered 503. A request from this machine is answered 421 when its `Host` is not a name of this machine: `localhost`, an IP address, this machine's own name (with or without its domain, never with `.local` or `.lan`: the network can answer those for another machine), a name ending in `.localhost`, the host of `KAZMA_PUBLIC_URL` / `KAZMA_CORS_ORIGINS`, or a name listed in `KAZMA_AUTOLOGIN_HOSTS`. A page on another site that makes its own name point at 127.0.0.1 (DNS rebinding) is refused that way; a name without a dot is accepted only when it is one of those, since the network's search suffix or another machine on the LAN can answer for any such name.
+`POST /api/approve/{thread_id}` requires a session or credential. A configured or generated `KAZMA_SECRET` takes priority over `KAZMA_AUTH_DISABLED`. The boot guard refuses that switch on a network bind or behind a declared proxy. With the switch and a secret, an unauthenticated request to a protected API through a proxy or with a foreign `Host` receives 401. In open mode, a request from this machine is answered 421 when its `Host` is not a name of this machine: `localhost`, an IP address, this machine's own name (with or without its domain, never with `.local` or `.lan`: the network can answer those for another machine), a name ending in `.localhost`, the host of `KAZMA_PUBLIC_URL` / `KAZMA_CORS_ORIGINS`, or a name listed in `KAZMA_AUTOLOGIN_HOSTS`. A page on another site that makes its own name point at 127.0.0.1 (DNS rebinding) is refused that way; a name without a dot is accepted only when it is one of those, since the network's search suffix or another machine on the LAN can answer for any such name.
 
 ---
 
@@ -361,10 +360,10 @@ the code.
 | `SkillLoader` | Tampered/missing signature → `SkillLoadError`, no load. |
 | Hub write API | No `KAZMA_SECRET` → all writes rejected. |
 | Delegation receive | Missing/invalid signature → reject. |
-| HITL approval endpoint | Cross-user approval → 403; no `KAZMA_SECRET` → see warning below. |
+| HITL approval endpoint | Cross-user approval → 403. |
 | Kazma's own install | Every tool that writes, deletes, moves or runs refuses the install's code (what its repository tracks at the top level, `.git`, `.venv`, run caches, each package's folder), before acting and before any card; a program that walks up (git, uv, pytest, ruff, npm) is judged by what it reaches. Reading stays open; the owner's files in the install folder, the data dir and `.kazma` are not code. **Settings → Safety → Let Kazma change its own install** (off by default, admin only) lets a change through only for a call approved on its own card in a chat; YOLO, a grant, approvals off, or the IDE, the swarm board and `kazma mcp` never do. |
 
-> **⚠ Production warning:** if `KAZMA_SECRET` is **unset**, `get_kazma_secret()` may return `""` and approval endpoints become **unauthenticated**. Always set `KAZMA_SECRET` for any non-localhost deployment. (`kazma serve` only binds `0.0.0.0` when `KAZMA_SECRET` is set — this is by design.)
+> Set `KAZMA_SECRET` before starting `kazma serve` on a non-loopback address. The launcher refuses that bind without it.
 
 ---
 

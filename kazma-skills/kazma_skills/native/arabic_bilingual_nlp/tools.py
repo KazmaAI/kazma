@@ -236,19 +236,21 @@ async def hijri_convert(date_str: str, to_hijri: bool = True) -> str:
             _CYCLE_DAYS = 10631
             _LEAP_YEARS = {2, 5, 7, 10, 13, 16, 18, 21, 24, 26, 29}
 
-            # Calculate total days since Epoch
-            h_years_passed = h_year - 1
-            cycles, remaining_years = divmod(h_years_passed, 30)
-            total_days = cycles * _CYCLE_DAYS
+            if h_year < 1:
+                return "Error: Hijri year must be at least 1."
+            if not 1 <= h_month <= 12:
+                return "Error: Hijri month must be between 1 and 12."
 
+            cycles, remaining_years = divmod(h_year - 1, 30)
+            # The table can be a day off the official calendar, where any
+            # month may have 30 days: day 30 is never refused.
+            if not 1 <= h_day <= 30:
+                return "Error: Hijri day must be between 1 and 30."
+
+            total_days = cycles * _CYCLE_DAYS
             for y in range(remaining_years):
                 total_days += 355 if y in _LEAP_YEARS else 354
-
-            is_leap = remaining_years in _LEAP_YEARS
-            for m in range(1, h_month):
-                month_len = (30 if is_leap else 29) if m == 12 else (30 if m % 2 != 0 else 29)
-                total_days += month_len
-
+            total_days += sum(((30, 29) * 6)[:h_month - 1])
             total_days += h_day - 1
 
             # Convert to Gregorian date
