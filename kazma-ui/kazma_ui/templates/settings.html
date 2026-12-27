@@ -4617,7 +4617,7 @@
                         </div>
                         <div class="form-group" style="margin-bottom:12px;">
                             <label for="f-email-ms-tenant-id">{{ t('settings.email_ms_tenant') }}</label>
-                            <input id="f-email-ms-tenant-id" type="text" class="form-input" x-model="emailMs.tenant_id" :disabled="emailStatus.ms_tenant_fixed" translate="no" placeholder="common">
+                            <input id="f-email-ms-tenant-id" type="text" class="form-input" x-model="emailMs.tenant_id" :disabled="!!emailStatus.ms_tenant_fixed" translate="no" placeholder="common">
                             <p class="form-help" x-show="emailStatus.ms_tenant_fixed" x-cloak>{{ t('settings.set_by_environment', name='EMAIL_MS_TENANT_ID') }}</p>
                             <p class="form-help" style="margin-top:4px;">{{ t('settings.email_ms_redirect_help') }}</p>
                         </div>

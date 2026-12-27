@@ -9,8 +9,6 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from kazma_core.swarm import SwarmConfig, get_swarm_engine, registry
-from kazma_core.swarm.config import WorkerConfig
 from tests._secured_app import SECRET, VAULT_KEY, secured_app
 
 
@@ -47,95 +45,28 @@ def test_microsoft_restart(tmp_path, monkeypatch):
                 with scope.bind_scope(*person):  # one app registration for every space
                     assert oauth_ms._tenant() == "org"
 
-        with monkeypatch.context() as patch:
-            patch.setenv("EMAIL_MS_ACCESS_TOKEN", "")
-            patch.setenv("EMAIL_MS_REFRESH_TOKEN", "fake-refresh")
-            captured = []
-            _install_mock_transport(patch, lambda _: httpx.Response(200, json={"access_token": "fake"}), captured)
-            assert asyncio.run(cloud_sync.OneDriveSync()._get_access_token()) == "fake"
-            assert captured[0].url.path.startswith("/org/")
+        for organization in ("org", "operator"):  # OneDrive reads the same one, the variable first
+            with monkeypatch.context() as patch:
+                if organization == "operator":
+                    patch.setenv(key, organization)
+                patch.setenv("EMAIL_MS_ACCESS_TOKEN", "")
+                patch.setenv("EMAIL_MS_REFRESH_TOKEN", "fake-refresh")
+                captured = []
+                _install_mock_transport(patch, lambda request: httpx.Response(
+                    401 if request.url.host.startswith("graph") else 200, json={"access_token": "fake"}), captured)
+                assert asyncio.run(cloud_sync.OneDriveSync()._get_access_token()) == "fake"
+                assert captured[-1].url.path.startswith(f"/{organization}/")
 
         monkeypatch.setenv(key, "operator")
         assert status_summary()["ms_tenant_fixed"]  # the page's field is closed, and says why
-        answer = json.loads(ms_set_client(MsClientBody(client_id="sample-app", tenant_id="new")).body)
+        answer = json.loads(ms_set_client(MsClientBody(client_id="sample-app", tenant_id="operator")).body)
         assert answer["tenant_id"] == oauth_ms._tenant() == "operator"
         assert json.loads(ms_disconnect().body)["ok"]
         monkeypatch.delenv(key)
-        assert oauth_ms_browser._tenant() == "new"  # it stays with the app's id
+        assert oauth_ms_browser._tenant() == "org"  # what was typed before the variable is kept
         assert not status_summary()["ms_tenant_fixed"]
     finally:
         store.close()
-
-
-@pytest.mark.parametrize("action", ["edit", "remove", "tools"])
-def test_yaml_restart(tmp_path, monkeypatch, action):
-    path = tmp_path / "kazma.yaml"
-    saved = tmp_path / "workers.json"
-    read = SwarmConfig.from_yaml
-    monkeypatch.setattr(SwarmConfig, "from_yaml", staticmethod(lambda _: read(path)))
-
-    def restart(model, last):
-        workers = [{"name": name, "type": "in_process", "model": model, "provider": "openai",
-                    "capabilities": {"role": "writer", "tools": ["file_read"]}}
-                   for name in ("chosen", "untouched", last)]
-        path.write_text(json.dumps({"swarm": {"enabled": True, "workers": workers}}), encoding="utf-8")
-        monkeypatch.setattr(registry, "_REGISTRY_SINGLETON", registry.WorkerRegistry(saved))
-        return _owner(monkeypatch)
-
-    owner = restart("first", "old")
-    url = "/api/swarm/workers/chosen"
-    change = {"tools": ["file_write"]} if action == "tools" else {
-        "model": "edited", "provider": "anthropic", "system_prompt": "Be brief", "role": "editor", "expertise": ["news"]}
-    answer = owner.delete(url) if action == "remove" else owner.put(url, json=change)
-    assert answer.json()["status"] == "ok", answer.text
-    if action == "tools":
-        assert get_swarm_engine().get_worker("chosen").capabilities.tools == ["file_write"]
-    if action == "remove":  # added again and removed again, it stays removed
-        entries = registry.get_worker_registry()
-        assert entries.update("chosen", initial=registry.WorkerEntry("chosen"), model="late") is None
-        entries.register(registry.WorkerEntry("chosen"))
-        assert entries.delete("chosen")
-        row = json.loads(saved.read_text(encoding="utf-8"))[-1]
-        assert (row["name"], row["enabled"]) == ("chosen", False)  # an older version keeps such a row
-        assert registry.WorkerEntry.from_dict(row).to_dict() == row
-    restart("second", "renamed")
-    get = get_swarm_engine().get_worker
-    assert get("untouched").model == "second" and get("renamed") and not get("old")
-    if action == "remove":
-        assert get("chosen") is None
-    elif action == "edit":
-        assert get("chosen").model == "edited"
-        chosen = get("chosen")
-        assert chosen.capabilities.tools == ["file_read"] and chosen.capabilities.expertise == ["news"]
-        assert (chosen.provider, chosen.system_prompt, chosen.role) == ("anthropic", "Be brief", "editor")
-    else:
-        assert get("chosen").capabilities.tools == ["file_write"]
-
-
-@pytest.mark.parametrize("content", ["[5, {}, {\"name\": \"odd\", \"tools\": 5}, {\"name\": \"good\"}]", "كاتب"])
-def test_a_broken_worker_file(tmp_path, monkeypatch, caplog, content):
-    """The workers of kazma.yaml run, and no row of the file is lost."""
-    path, saved = tmp_path / "kazma.yaml", tmp_path / "workers.json"
-    read = SwarmConfig.from_yaml
-    monkeypatch.setattr(SwarmConfig, "from_yaml", staticmethod(lambda _: read(path)))
-    path.write_text(json.dumps({"swarm": {"enabled": True, "workers": [
-        {"name": "chosen", "type": "in_process", "model": "first"}]}}), encoding="utf-8")
-    saved.write_bytes(content.encode("cp1256"))
-    monkeypatch.setattr(registry, "_REGISTRY_SINGLETON", None)
-    monkeypatch.setattr(registry, "default_registry_path", lambda: saved)
-    monkeypatch.setattr(registry, "_DEFAULT_PATH", saved)
-    owner = _owner(monkeypatch)
-    assert get_swarm_engine().get_worker("chosen").model == "first"
-    assert any("workers.json" in m for m in caplog.messages)
-    if content.startswith("["):
-        assert get_swarm_engine().get_worker("good")
-        assert owner.put("/api/swarm/workers/chosen", json={"model": "edited"}).json()["status"] == "ok"
-        assert json.loads(saved.read_text(encoding="utf-8"))[-3:] == json.loads(content)[:3]
-        get_swarm_engine().add_worker(WorkerConfig(name="for-one-task", type="in_process"))
-        assert owner.put("/api/swarm/workers/for-one-task", json={"model": "x"}).json()["status"] == "ok"
-        assert registry.get_worker_registry().get("for-one-task") is None
-    else:
-        assert saved.read_bytes() == content.encode("cp1256")
 
 
 def test_retention_override(monkeypatch):
@@ -152,7 +83,7 @@ def test_retention_override(monkeypatch):
     page = (ui / "templates/settings.html").read_text(encoding="utf-8")
     assert page.count(':disabled="backupRetentionOverridden"') == 2
     assert "name='KAZMA_BACKUP_RETENTION'" in page and "name='EMAIL_MS_TENANT_ID'" in page
-    assert ':disabled="emailStatus.ms_tenant_fixed"' in page
+    assert ':disabled="!!emailStatus.ms_tenant_fixed"' in page
     script = (ui / "static/js/settings_ops.js").read_text(encoding="utf-8")
     assert "this.backupRetentionOverridden = !!d.overridden" in script
 

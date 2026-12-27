@@ -124,10 +124,6 @@ _REGISTRY_SINGLETON: WorkerRegistry | None = None
 _REGISTRY_SINGLETON_LOCK = threading.Lock()
 
 
-#: The mark of a kazma.yaml worker that was removed on the page.
-_REMOVED = "removed_yaml_worker"
-
-
 # ── Data model ────────────────────────────────────────────────────────────
 
 
@@ -217,9 +213,6 @@ class WorkerRegistry:
     def __init__(self, path: str | Path | None = None) -> None:
         self._path = Path(path) if path is not None else default_registry_path()
         self._entries: dict[str, WorkerEntry] = {}
-        self._removed: set[str] = set()
-        self._unread: list[Any] = []  # rows this version can't read, kept in the file
-        self._yaml_names: set[str] = set()
         self._lock = threading.Lock()
         if path is None and _DEFAULT_PATH is None:
             _adopt_legacy_registry(self._path)
@@ -236,8 +229,6 @@ class WorkerRegistry:
         """Load workers from the JSON file."""
         with self._lock:
             self._entries.clear()
-            self._removed.clear()
-            self._unread.clear()
             if not self._path.exists():
                 logger.info("[WorkerRegistry] No registry file at %s — starting empty", self._path)
                 self._save_unlocked()
@@ -248,19 +239,8 @@ class WorkerRegistry:
                     logger.warning("[WorkerRegistry] Invalid format — expected JSON array")
                     return
                 for item in raw:
-                    try:
-                        entry = WorkerEntry.from_dict(item)
-                    except (AttributeError, TypeError, ValueError):
-                        entry = WorkerEntry("")
-                    if not entry.name.strip():
-                        self._unread.append(item)
-                    elif entry.metadata.get(_REMOVED):
-                        self._removed.add(entry.name)
-                    else:
-                        self._entries[entry.name] = entry
-                if self._unread:
-                    logger.warning("[WorkerRegistry] %d unreadable row(s) left out, still in %s",
-                                   len(self._unread), self._path)
+                    entry = WorkerEntry.from_dict(item)
+                    self._entries[entry.name] = entry
                 logger.info("[WorkerRegistry] Loaded %d workers from %s", len(self._entries), self._path)
             except (json.JSONDecodeError, OSError) as exc:
                 logger.warning("[WorkerRegistry] Failed to load: %s — starting empty", exc)
@@ -268,50 +248,20 @@ class WorkerRegistry:
     def _save_unlocked(self) -> None:
         """Persist workers (caller must hold lock), atomically: a crash
         mid-write used to leave a truncated file that loaded as empty."""
-        self._commit(self._entries)
+        _write_atomic(self._path, [e.to_dict() for e in self._entries.values()])
 
     def _save(self) -> None:
         """Persist all workers to the JSON file."""
         with self._lock:
             self._save_unlocked()
 
-    def _commit(self, entries: dict[str, WorkerEntry], *, removed: str = "") -> None:
+    def _commit(self, entries: dict[str, WorkerEntry]) -> None:
         """Save *entries*, then use them (caller must hold lock): a change that
         could not be written is not made in memory either."""
-        hidden = self._removed.difference(entries)
-        if removed:
-            hidden.add(removed)
-        rows = [e.to_dict() for e in entries.values()]
-        # A named, switched-off row: an older version keeps it as it is.
-        rows.extend(WorkerEntry(name, enabled=False, metadata={_REMOVED: True}).to_dict() for name in sorted(hidden))
-        rows.extend(self._unread)
-        _write_atomic(self._path, rows)
-        self._removed = hidden
+        _write_atomic(self._path, [e.to_dict() for e in entries.values()])
         self._entries = entries
 
     # ── CRUD ────────────────────────────────────────────────────────────
-
-    def apply_to_yaml(self, workers: list[Any]) -> None:
-        """Apply page decisions before the engine builds its YAML workers."""
-        with self._lock:
-            # Remember hidden names too. Re-adding then deleting one on the
-            # page before the next restart must still hide the file's copy.
-            self._yaml_names = {w.name for w in workers}
-            if hidden := self._yaml_names & self._removed:
-                logger.info("[WorkerRegistry] Removed on the Swarm page, so not started from kazma.yaml: %s",
-                            ", ".join(sorted(hidden)))
-            workers[:] = [w for w in workers if w.name not in self._removed]
-            for index, worker in enumerate(workers):
-                entry = self._entries.get(worker.name)
-                if entry is None:
-                    continue
-                role = entry.roles[0] if entry.roles else ""
-                workers[index] = replace(
-                    worker, model=entry.model, provider=entry.provider,
-                    system_prompt=entry.system_prompt, role=role,
-                    capabilities=replace(worker.capabilities, role=role, tools=entry.tools,
-                                         expertise=entry.expertise),
-                )
 
     def register(self, entry: WorkerEntry) -> WorkerEntry:
         """Register a new worker (or overwrite existing by name)."""
@@ -322,19 +272,19 @@ class WorkerRegistry:
         logger.info("[WorkerRegistry] Registered worker: %s (expertise=%s)", entry.name, entry.expertise)
         return entry
 
-    def update(self, name: str, *, initial: WorkerEntry | None = None, **kwargs: Any) -> WorkerEntry | None:
+    def update(self, name: str, **kwargs: Any) -> WorkerEntry | None:
         """Update fields of an existing worker by name.
 
         Accepted kwargs: expertise, roles, model, provider, worker_type,
-        system_prompt, enabled, metadata, tools. Use initial for a first YAML edit.
+        system_prompt, enabled, metadata.
         """
         with self._lock:
-            entry = self._entries.get(name, None if name in self._removed else initial)
+            entry = self._entries.get(name)
             if entry is None:
                 logger.warning("[WorkerRegistry] Update failed — no worker named '%s'", name)
                 return None
             accepted = {"expertise", "roles", "model", "provider",
-                        "worker_type", "system_prompt", "enabled", "metadata", "tools"}
+                        "worker_type", "system_prompt", "enabled", "metadata"}
             entry = replace(entry, **{k: v for k, v in kwargs.items() if k in accepted})
             self._commit({**self._entries, name: entry})
         logger.info("[WorkerRegistry] Updated worker: %s", name)
@@ -343,11 +293,9 @@ class WorkerRegistry:
     def delete(self, name: str) -> bool:
         """Remove a worker by name. Returns True if deleted."""
         with self._lock:
-            from_yaml = name in self._yaml_names and name not in self._removed
-            if not from_yaml and name not in self._entries:
+            if name not in self._entries:
                 return False
-            self._commit({n: e for n, e in self._entries.items() if n != name},
-                         removed=name if from_yaml else "")
+            self._commit({n: e for n, e in self._entries.items() if n != name})
         logger.info("[WorkerRegistry] Deleted worker: %s", name)
         return True
 

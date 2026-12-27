@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from typing import Any
 from urllib.parse import quote
 
@@ -471,7 +472,8 @@ def ms_set_client(body: MsClientBody) -> JSONResponse:
             vault_store("email.microsoft.client_secret", secret, category="email")
             set_account_env("EMAIL_MS_CLIENT_SECRET", secret)
         set_account_env("EMAIL_MS_CLIENT_ID", cid)
-        vault_store("email.microsoft.tenant_id", tenant, category="email")
+        if not (os.environ.get("EMAIL_MS_TENANT_ID") or "").strip():  # the closed field sends the operator's value
+            vault_store("email.microsoft.tenant_id", tenant, category="email")
         return JSONResponse(
             {
                 "ok": True,
