@@ -565,7 +565,7 @@ def register_system_routes(self: Any) -> None:
             "virtualenv": "Environments for pre-commit, held at a release without known advisories",
             "brotli": "Font compression under WeasyPrint, held at a release without known advisories",
             "soupsieve": "CSS selectors under Docling, held at a release without known advisories",
-            "e2b": "E2B's client, held at a release whose own packages have no known advisories",
+            "e2b": "E2B's client, held at a release that works without wcmatch, which had a known advisory",
             "dnspython": "DNS under the MongoDB driver, held at a release without known advisories",
         }
 
