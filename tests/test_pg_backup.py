@@ -295,7 +295,7 @@ def test_live_retention(_pg_env, monkeypatch, caplog, env, expected):
 def test_dump_directory(tmp_path, monkeypatch, override):
     from kazma_core.backup import restore_drill, universal
 
-    monkeypatch.setattr("kazma_core.paths.data_dir", lambda: tmp_path)
+    monkeypatch.setattr("kazma_core.paths.data_dir", lambda **_: tmp_path)
     monkeypatch.setattr(universal, "_data_dir", lambda: tmp_path)
     monkeypatch.setattr(pg_backup, "pg_backup_enabled", lambda: True)
     monkeypatch.delenv("KAZMA_BACKUPS_DIR", raising=False)
