@@ -11,6 +11,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass, field
+from threading import Lock
 
 # No load_dotenv() here. It ran at import time, and kazma_core/__init__ imports
 # this module, so it loaded a package-relative .env into every process —
@@ -121,6 +122,7 @@ class CostCircuitBreaker:
     current_cost: float = 0.0
     last_user_interaction: float = field(default_factory=time.time)
     _halted: bool = field(default=False, init=False, repr=False)
+    _at_interaction: float = field(default=0, init=False, repr=False)
 
     def record_cost(self, amount: float) -> None:
         """Record LLM API cost.
@@ -157,8 +159,16 @@ class CostCircuitBreaker:
             logger.info("User interaction while halted — resetting cost breaker")
             self._halted = False
             self.current_cost = 0.0
+        self._at_interaction = self.current_cost
 
-    def should_halt(self) -> bool:
+    def hard_limit_reached(self) -> bool:
+        return 0 < self.hard_max_cost <= self.current_cost
+
+    def worker_should_halt(self) -> bool:
+        # Chat can latch a halt from spending before the last interaction.
+        return self.should_halt(worker=True)
+
+    def should_halt(self, *, worker: bool = False) -> bool:
         """Return True if cost exceeded AND no user interaction for silence window.
 
         The breaker trips only when BOTH conditions are met:
@@ -177,13 +187,13 @@ class CostCircuitBreaker:
         if self.max_cost <= 0:
             return False
 
-        if self._halted:
+        if self._halted and not worker:
             return True
 
         # Hard ceiling: absolute runaway protection — trips immediately,
         # regardless of how recent the last user interaction was. This bounds
         # unattended burn (the soft path waits out the silence window first).
-        if 0 < self.hard_max_cost <= self.current_cost:
+        if self.hard_limit_reached():
             self._halted = True
             logger.warning(
                 "Circuit breaker HARD-TRIPPED: $%.4f >= hard ceiling $%.2f",
@@ -192,7 +202,7 @@ class CostCircuitBreaker:
             )
             return True
 
-        if self.current_cost < self.max_cost:
+        if self.current_cost - (self._at_interaction if worker else 0) < self.max_cost:
             return False
 
         silence_duration = time.time() - self.last_user_interaction
@@ -212,7 +222,7 @@ class CostCircuitBreaker:
 
         Call this at session start or when the user explicitly resets.
         """
-        self.current_cost = 0.0
+        self.current_cost = self._at_interaction = 0.0
         self.last_user_interaction = time.time()
         self._halted = False
         logger.info("Circuit breaker reset")
@@ -273,3 +283,28 @@ def create_cost_breaker(
     if silence_window is not None:
         kwargs["silence_window_seconds"] = silence_window
     return CostCircuitBreaker(**kwargs)
+
+
+def note_person_acted() -> None:
+    """A person started, retried or approved work: swarm workers may spend again."""
+    worker_breaker().record_user_interaction()
+
+
+# One per server: a swarm started without a chat (/swarm) needs it too.
+_runner_breaker: CostCircuitBreaker | None = None
+_runner_lock = Lock()
+
+
+def register_runner_breaker(breaker: CostCircuitBreaker) -> None:
+    global _runner_breaker
+    with _runner_lock:
+        _runner_breaker = breaker
+
+
+def worker_breaker() -> CostCircuitBreaker:
+    """Standalone swarms also share one budget. May read settings."""
+    global _runner_breaker
+    with _runner_lock:
+        if _runner_breaker is None:
+            _runner_breaker = create_cost_breaker()
+        return _runner_breaker

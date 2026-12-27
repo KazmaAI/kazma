@@ -24,7 +24,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from kazma_core.authority import ContextAuthority, create_authority
 from kazma_core.config_schema import TracingConfig
 from kazma_core.config_store import apply_sqlite_pragmas_async
-from kazma_core.cost_breaker import create_cost_breaker
+from kazma_core.cost_breaker import create_cost_breaker, register_runner_breaker
 from kazma_core.llm_provider import LLMProvider
 from kazma_core.mcp.manager import UnifiedToolExecutor
 from kazma_core.state import AgentState
@@ -403,6 +403,7 @@ class KazmaAgent:
 
         # Cost Circuit Breaker
         self.cost_breaker = create_cost_breaker()
+        register_runner_breaker(self.cost_breaker)
 
         # Tracer
         tracing_cfg = self.config.raw.get("logging", {})
