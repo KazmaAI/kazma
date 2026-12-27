@@ -34,6 +34,8 @@ import threading
 from collections import OrderedDict
 from typing import Any
 
+from kazma_core import language_lock
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -100,6 +102,73 @@ def _output_of(result: Any) -> str:
     return str(output or "")
 
 
+# Chat-app delivery also runs without the web UI installed.
+_PARTIAL_MESSAGES = {
+    "timeout": {
+        "en": "Swarm task {task} — Partial result. The task reached its time limit.",
+        "ar": "مهمة السرب {task} — نتيجة جزئية. انتهت المهلة المحددة للمهمة.",
+    },
+    "partial": {
+        "en": "Swarm task {task} — Partial result.",
+        "ar": "مهمة السرب {task} — نتيجة جزئية.",
+    },
+    "wait": {
+        "en": "It waited {duration} for approvals.",
+        "ar": "مدة انتظار الموافقات: {duration}.",
+    },
+    "tools": {
+        "en": "Its tools may already have changed things. Check before running it again.",
+        "ar": "قد تكون أدواتها غيّرت بعض الأمور بالفعل. تحقّق قبل إعادة تشغيلها.",
+    },
+    "attachment": {
+        "en": "All findings are attached.",
+        "ar": "كل النتائج الجزئية في الملف المرفق.",
+    },
+}
+
+
+def _wait_words(seconds: float) -> tuple[str, str]:
+    from kazma_core.agent.capacity_commands import _yolo_window_words
+    from kazma_core.english_count import count_noun
+
+    if seconds < 90:
+        n = round(seconds)
+        arabic = {1: "ثانية واحدة", 2: "ثانيتان"}.get(n, f"{n} ثوانٍ" if n <= 10 else f"{n} ثانية")
+        return count_noun(n, "second"), arabic
+    minutes = int(seconds / 60 + 0.5)
+    if seconds < 7200:
+        # The grant formatter switches exact multiples of 3600 to hours.
+        return _yolo_window_words(minutes * 60 + 1)
+    hours, rest = divmod(minutes, 60)
+    en, ar = _yolo_window_words(hours * 3600)
+    if rest:
+        more_en, more_ar = _yolo_window_words(rest * 60)
+        return f"{en} and {more_en}", f"{ar} و{more_ar}"
+    return en, ar
+
+
+def partial_message(task: Any, result: Any, *, attach: bool = False) -> str:
+    """Use the same warning for automatic delivery and a direct /swarm reply."""
+    output = _output_of(result)
+    metadata = getattr(result, "metadata", None) or {}
+    waited = float(metadata.get("approval_wait_seconds") or 0)
+    parts = [result.status]
+    if waited >= 1:
+        parts.append("wait")
+    if metadata.get("invoked_tools") or metadata.get("execution_outcome") == "unknown":
+        parts.append("tools")
+    if attach:
+        parts.append("attachment")
+        output = output[:600].rstrip() + "…"
+    en, ar = _wait_words(waited) if waited >= 1 else ("", "")
+    head = language_lock.in_their_language(
+        getattr(task, "prompt", ""),
+        " ".join(_PARTIAL_MESSAGES[key]["en"] for key in parts).format(task=task.id, duration=en),
+        " ".join(_PARTIAL_MESSAGES[key]["ar"] for key in parts).format(task=task.id, duration=ar),
+    )
+    return f"{head}\n\n{output}"
+
+
 def _delivery_message(task: Any, result: Any) -> tuple[str, dict[str, Any] | None]:
     """The text to send for *task*'s ending, and the file to attach (or None)."""
     status = str(getattr(result, "status", "") or "")
@@ -109,8 +178,9 @@ def _delivery_message(task: Any, result: Any) -> tuple[str, dict[str, Any] | Non
     head = f"Swarm task {task.id}"
     if status == "success" and output:
         head += f" finished ({minutes:.0f} min)."
-    elif status in ("partial",) and output:
-        head += f" finished with part of the work done ({minutes:.0f} min)."
+    elif status in ("partial", "timeout") and output:
+        if len(output) <= INLINE_MAX_CHARS:
+            return partial_message(task, result), None
     elif status == "cancelled":
         head += " was cancelled."
     else:
@@ -128,6 +198,8 @@ def _delivery_message(task: Any, result: Any) -> tuple[str, dict[str, Any] | Non
         "data": output.encode("utf-8"),
     }
     preview = output[:600].rstrip()
+    if status in ("partial", "timeout"):
+        return partial_message(task, result, attach=True), attachment
     return (f"{head} The full result ({len(output):,} characters) is in the attached file.\n\n"
             f"{preview}…"), attachment
 

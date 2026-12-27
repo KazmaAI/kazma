@@ -13,6 +13,7 @@ import logging
 import time
 import uuid
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -29,11 +30,35 @@ from kazma_core.swarm.handoff import (
     handoff_tool_definition,
 )
 from kazma_core.swarm.middleware import TruncationMiddleware
-from kazma_core.swarm.task import WorkerCapabilities
+from kazma_core.swarm.task import WorkerCapabilities, WorkerResult
 
 __all__ = ["InProcessWorker", "SwarmWorker"]
 
 logger = logging.getLogger(__name__)
+
+@dataclass
+class DeadlineFindings:
+    """One dispatch, including replies from earlier attempts."""
+    owner: asyncio.Task
+    texts: dict[str, None] = field(default_factory=dict)
+    tokens: int = 0
+    cost: float = 0.0
+    worker: str = ""
+    task_id: str = ""
+    started: float = 0.0
+
+    def results(self) -> list[WorkerResult]:
+        if not self.texts:
+            return []
+        return [WorkerResult(
+            worker=self.worker, task_id=self.task_id, status="timeout", output="\n\n".join(self.texts),
+            tokens_used=self.tokens, cost=self.cost, duration_seconds=time.monotonic() - self.started,
+        )]
+
+
+deadline_findings: ContextVar[DeadlineFindings | None] = ContextVar(
+    "swarm_deadline_findings", default=None,
+)
 
 # Module-level tool-output truncator for the worker ReAct loop (Audit AC6).
 _TRUNCATOR = TruncationMiddleware()
@@ -441,6 +466,25 @@ class InProcessWorker(SwarmWorker):
         total_cost = 0.0
         last_content = ""
         dispatch_started = time.monotonic()
+
+        def account(reply: Any) -> None:
+            nonlocal total_tokens, total_cost
+            from kazma_core.token_usage import token_counts
+
+            counts = token_counts(getattr(reply, "usage", {}) or {})
+            tokens = counts.prompt + counts.completion
+            cost = getattr(reply, "cost_usd", 0.0) or 0.0
+            total_tokens += tokens
+            total_cost += cost
+            progress = deadline_findings.get()
+            if progress is not None and progress.owner is asyncio.current_task():
+                progress.worker, progress.task_id = self.name, task_id
+                progress.started = progress.started or dispatch_started
+                progress.tokens += tokens
+                progress.cost += cost
+                if reply.content and reply.content.strip():
+                    progress.texts[reply.content] = None
+
         try:
             from kazma_core.model_registry import get_model_registry
             registry = get_model_registry()
@@ -678,11 +722,7 @@ class InProcessWorker(SwarmWorker):
                 # over-counting if summed alongside them).
                 # The one reading (token_counts): Gemini's thinking is beside
                 # its completion and billed as output.
-                from kazma_core.token_usage import token_counts
-
-                counts = token_counts(getattr(response, "usage", {}) or {})
-                total_tokens += counts.prompt + counts.completion
-                total_cost += getattr(response, "cost_usd", 0.0) or 0.0
+                account(response)
 
                 # No tool calls → final response
                 if not response.tool_calls:
@@ -691,7 +731,7 @@ class InProcessWorker(SwarmWorker):
 
                 # Track any content the model produced alongside tool calls
                 # so partial progress isn't lost on a later-iteration failure.
-                if response.content:
+                if response.content and response.content.strip():
                     last_content = response.content
 
                 logger.info(
@@ -914,12 +954,7 @@ class InProcessWorker(SwarmWorker):
                         reasoning="off",
                     )
                     final_output = _final_resp.content or last_content or "Max tool-use iterations reached without a final answer."
-                    _final_usage = getattr(_final_resp, "usage", {}) or {}
-                    from kazma_core.token_usage import token_counts
-
-                    _final_counts = token_counts(_final_usage)
-                    total_tokens += _final_counts.prompt + _final_counts.completion
-                    total_cost += getattr(_final_resp, "cost_usd", 0.0) or 0.0
+                    account(_final_resp)
                 except Exception as exc:
                     logger.warning(
                         "[InProcessWorker:%s] final answer at the iteration limit failed (%s); "

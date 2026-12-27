@@ -389,7 +389,12 @@ async def send_file_message(
     """
     # The workspace lookup and the file read ran on the event loop until
     # 2026-10-02 -- up to 50 MB read on the loop that serves every chat.
-    attachment = await asyncio.to_thread(_file_attachment, file_path)
+    try:
+        attachment = await asyncio.to_thread(_file_attachment, file_path)
+    except (OSError, ValueError, RuntimeError) as exc:
+        from kazma_core.errors import described_error
+
+        return SendResult(described_error("Error: could not prepare attachment", exc))
     if isinstance(attachment, str):
         return attachment
     return await send_message(target_id, text, backend=backend, attachments=[attachment])

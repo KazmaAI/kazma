@@ -11,9 +11,11 @@ def test_check_fails_visibly(monkeypatch, tmp_path, fail):
     from kazma_cli import update as u
 
     monkeypatch.setattr(u, "_find_git_root", lambda: tmp_path)
-    monkeypatch.setattr(
-        u, "_run_cmd", lambda cmd, **kw: CompletedProcess(cmd, 128 if cmd[1] == fail else 0, "", "offline")
-    )
+    def git(cmd, **kw):
+        origin = "https://github.com/KazmaAI/kazma.git\n" if cmd[1] == "remote" else ""
+        return CompletedProcess(cmd, 128 if cmd[1] == fail else 0, origin, "offline")
+
+    monkeypatch.setattr(u, "_run_cmd", git)
     monkeypatch.setattr(u, "get_git_commit", lambda ref: "1234567")
     monkeypatch.setattr(u, "needs_extras_repair", lambda cwd: False)
     out = Mock()

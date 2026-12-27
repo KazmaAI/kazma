@@ -561,7 +561,7 @@ def remote_writable(repo: str, *, force: bool = False) -> tuple[bool, str]:
     ok, detail = False, ""
     name = f".kazma-write-probe-{int(now)}"
     try:
-        env = dict(os.environ)
+        env = rclone_policy.remote_env()
         env.setdefault("RCLONE_RETRIES", "1")
         env.setdefault("RCLONE_LOW_LEVEL_RETRIES", "1")
         proc = subprocess.run(
@@ -680,8 +680,8 @@ def child_env(repo: str, password: str) -> dict[str, str]:
     whole environment (AGENTS.md section 26 I). Raises
     ``CloudCredentialsMissing`` when that key or secret is not there.
 
-    Any other repository as before: the server's environment, which may
-    carry an ``s3:`` remote's ``AWS_*`` keys or an rclone remote's settings.
+    Other repositories get a cleaned environment that can carry
+    an ``s3:`` remote's ``AWS_*`` keys or an rclone remote's settings.
     """
     from kazma_core.backup.encrypted_cloud import restic_env
 
@@ -690,7 +690,9 @@ def child_env(repo: str, password: str) -> dict[str, str]:
         from kazma_core.security.child_env import tool_child_env
 
         return tool_child_env({**cloud, "RESTIC_REPOSITORY": repo, "RESTIC_PASSWORD": password})
-    env = dict(os.environ)
+    from kazma_core.backup import rclone_policy
+
+    env = rclone_policy.remote_env(repo)
     env["RESTIC_REPOSITORY"] = repo
     env["RESTIC_PASSWORD"] = password
     # Bound the rclone child restic spawns. Without this a permanently

@@ -22,6 +22,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 from kazma_core.atomic_files import atomic_write_text
+from kazma_core.backup import rclone_policy
 
 logger = logging.getLogger(__name__)
 
@@ -313,7 +314,7 @@ async def _rclone_list_copies(base_remote: str) -> dict[str, Any]:
             subprocess.run,
             [rclone, "lsf", "--dirs-only", "--", base_remote],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=_RCLONE_PRUNE_CALL_S,
+            env=rclone_policy.remote_env(), timeout=_RCLONE_PRUNE_CALL_S,
         )
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"rclone lsf timed out after {_RCLONE_PRUNE_CALL_S}s"}
@@ -339,7 +340,7 @@ async def _rclone_delete_copy(base_remote: str, name: str) -> dict[str, Any]:
             subprocess.run,
             [rclone, "purge", "--drive-use-trash=false", "--", target],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=_RCLONE_PRUNE_CALL_S,
+            env=rclone_policy.remote_env(), timeout=_RCLONE_PRUNE_CALL_S,
         )
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"rclone purge timed out after {_RCLONE_PRUNE_CALL_S}s"}
@@ -691,8 +692,6 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
             }
         import subprocess
 
-        from kazma_core.backup import rclone_policy
-
         try:
             base_remote = rclone_policy.validate_remote(cfg["rclone_remote"])
         except rclone_policy.RemoteRefused as exc:
@@ -706,6 +705,7 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
                 [rclone, "copy", "--transfers", "4",
                  *_offsite_rclone_excludes(dest),
                  "--", str(dest), remote],
+                env=rclone_policy.remote_env(),
                 capture_output=True,
                 text=True, encoding="utf-8", errors="replace",
                 timeout=1800,

@@ -99,10 +99,10 @@ Launches the Web UI (`kazma_ui.app:create_app` under uvicorn). The port is the a
 ```bash
 kazma serve            # 127.0.0.1:9090 (or the install's KAZMA_PORT)
 kazma serve 8080       # 127.0.0.1:8080
-KAZMA_HOST=0.0.0.0 KAZMA_SECRET=xxx kazma serve   # 0.0.0.0:9090 (approval endpoints protected)
+KAZMA_HOST=0.0.0.0 kazma serve   # Set KAZMA_SECRET in the installation's .env first
 ```
 
-> **Security:** Never run `kazma serve` on `0.0.0.0` without `KAZMA_SECRET`. The HITL approval endpoint would otherwise be unauthenticated.
+> **Security:** On localhost, if prompted, use the generated `KAZMA_SECRET` in the installation’s `.env` file to sign in. Keep the value out of shell history.
 
 ### `kazma open` {#kazma-open}
 
@@ -340,12 +340,20 @@ kazma setup install --mode full --dry-run
 kazma setup postgres --check
 kazma setup system -y
 kazma setup engine --check
+kazma setup engine --upgrade --check
 kazma setup port
 kazma setup port 9191 --check
 kazma setup engine --move-from-desktop --dry-run
 kazma setup data-folder
 kazma setup data-folder D:\Kazma --dry-run
 ```
+
+On Windows, `kazma setup engine --upgrade --check` compares installed versions
+with Docker's signed releases for Docker Engine, its CLI, containerd, Buildx
+and Compose. It shows whether each package is held against unattended upgrades
+and suggests repairs for missing holds or incomplete installations. It never
+installs updates. Only the check is available. It connects directly, without a
+proxy from the engine's own apt settings.
 
 ### 2.13 `kazma restore` {#kazma-restore}
 

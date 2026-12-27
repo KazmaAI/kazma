@@ -890,7 +890,7 @@ class SettingsRouterBuilder:
                 try:
                     proc = await _aio.to_thread(
                         _sp.run, [rclone, "lsd", "--max-depth", "1", "--", remote],
-                        capture_output=True, text=True, timeout=15,
+                        env=rclone_policy.remote_env(), capture_output=True, text=True, timeout=15,
                     )
                     if proc.returncode == 0:
                         return {"ok": True, "message": "Connection successful"}
