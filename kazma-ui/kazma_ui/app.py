@@ -1121,12 +1121,14 @@ class KazmaAppBuilder:
             # Load persisted workers from WorkerRegistry (swarm_registry.json)
             try:
                 from kazma_core.swarm.config import WorkerConfig as _WC
-                from kazma_core.swarm.registry import get_worker_registry
+                from kazma_core.swarm.registry import get_worker_registry, worker_refusal
                 from kazma_core.swarm.task import WorkerCapabilities as _Caps
 
                 _reg = get_worker_registry()
                 _yaml_count = len(self.swarm_manager.worker_names)
                 for entry in _reg.list_all():
+                    if worker_refusal(entry):
+                        continue
                     if self.swarm_manager.engine.get_worker(entry.name) is None if hasattr(self.swarm_manager.engine, "get_worker") else entry.name not in getattr(self.swarm_manager.engine, "_workers", {}):
                         self.swarm_manager.engine.add_worker(
                             _WC(
@@ -1150,7 +1152,7 @@ class KazmaAppBuilder:
                         _total - _yaml_count,
                     )
             except Exception as e:
-                logger.warning("[Swarm] Failed to load persisted workers: %s", e)
+                logger.warning("[Swarm] Failed to load persisted workers: %s", type(e).__name__)
 
             try:
                 self.swarm_manager.engine.restore_paused_tasks()

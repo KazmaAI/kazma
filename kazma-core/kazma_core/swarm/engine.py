@@ -13,6 +13,7 @@ from time import perf_counter
 from typing import Any
 
 from kazma_core.swarm.aggregator import ResultAggregator
+from kazma_core.swarm.registry import saved_workers, worker_refusal
 from kazma_core.swarm.blackboard import BlackboardStore, SwarmDispatchContext
 from kazma_core.swarm.checkpoint import HITLCheckpoint, HITLCheckpointHandler
 from kazma_core.swarm.checkpoint_manager import CheckpointManager
@@ -458,7 +459,7 @@ class SwarmEngine:
         # Direct registry read — the previous "prefer phonebook" branch read
         # ``_phonebook._entries``, an attribute WorkerPhonebook never had, so
         # every call took the exception-per-call fallback.
-        return list(getattr(self, "_workers", {}).values())
+        return [w for w in self._workers.values() if not worker_refusal(w.name, engine=self)]
 
     def set_sse_bus(self, bus: Any) -> None:
         """Register an SSEEventBus for task/worker lifecycle events.
@@ -493,7 +494,7 @@ class SwarmEngine:
     @property
     def worker_names(self) -> list[str]:
         """Return registered worker names in sorted order."""
-        return sorted(self._workers.keys())
+        return sorted(w.name for w in self.list_workers())
 
     async def spawn_worker(
         self,
@@ -1188,6 +1189,7 @@ class SwarmEngine:
         async with self._task_clock(task):
             token = deadline_findings.set(DeadlineFindings(asyncio.current_task()) if task.type == TaskType.DISPATCH else None)
             try:
+                await asyncio.to_thread(saved_workers)
                 if task.type == TaskType.BROADCAST:
                     return await self._broadcast_task(task)
                 if task.type == TaskType.DISPATCH:
@@ -1519,7 +1521,7 @@ class SwarmEngine:
     async def start_all(self) -> None:
         """Start all registered workers."""
         results = await asyncio.gather(
-            *(worker.start() for worker in self._workers.values()),
+            *(worker.start() for worker in self.list_workers()),
             return_exceptions=True,
         )
         failed = sum(1 for r in results if isinstance(r, Exception))
@@ -1547,7 +1549,7 @@ class SwarmEngine:
         Returns False if the worker is not found.
         """
         worker = self._workers.get(name)
-        if worker is None:
+        if worker is None or worker_refusal(name, engine=self):
             logger.warning("[SwarmEngine] start_worker: '%s' not found", name)
             return False
         if getattr(worker, "_running", False):
@@ -1646,6 +1648,8 @@ class SwarmEngine:
         """One name resolution for every pattern and for a handoff (Swarm
         audit SW-E12): a registered worker, else an instance spawned from the
         template of that name, as "auto" does."""
+        if worker_refusal(worker_name, engine=self):
+            return None
         worker = self.get_worker(worker_name)
         if worker is None:
             scaler = self.get_autoscaler()
@@ -1673,7 +1677,7 @@ class SwarmEngine:
                 task_id="",
                 status="error",
                 output="",
-                error=f"Worker '{worker_name}' not found.",
+                error=worker_refusal(worker_name, prompt, self) or f"Worker '{worker_name}' not found.",
             )]
         return await self._dispatch_worker(
             worker,
@@ -1706,7 +1710,7 @@ class SwarmEngine:
                 task_id="",
                 status="error",
                 output="",
-                error=f"Worker '{worker_name}' not found.",
+                error=worker_refusal(worker_name, prompt, self) or f"Worker '{worker_name}' not found.",
             )
         results = await self._dispatch_worker(
             worker,
@@ -1773,13 +1777,14 @@ class SwarmEngine:
 
         async def _dispatch_fallback(name: str) -> WorkerResult:
             fallback_worker = self.get_worker(name)
-            if fallback_worker is None:
+            refused = worker_refusal(name, prompt, self)
+            if refused or fallback_worker is None:
                 return WorkerResult(
                     worker=name,
                     task_id=task_id,
                     status="error",
                     output="",
-                    error=f"Worker '{name}' not found.",
+                    error=refused or f"Worker '{name}' not found.",
                 )
             results = await self._dispatch_worker(
                 fallback_worker,
@@ -2032,14 +2037,14 @@ class SwarmEngine:
         for worker in list(self._workers.values()):
             if getattr(worker, "auto_spawned", False) is True:
                 continue  # offered as its template, below
-            if worker.name in seen:
+            if worker.name in seen or worker_refusal(worker.name, engine=self):
                 continue
             seen.add(worker.name)
             role = worker.role or getattr(worker.capabilities, "role", "") or ""
             targets.append(HandoffTarget(worker.name, str(role)))
         scaler = self.get_autoscaler()
         for template in (scaler.list_templates() if scaler is not None else []):
-            if template.name in seen:
+            if template.name in seen or worker_refusal(template.name, engine=self):
                 continue
             seen.add(template.name)
             targets.append(HandoffTarget(template.name, str(template.role or "")))
@@ -2527,7 +2532,7 @@ class SwarmEngine:
         """Build worker info dicts for the capability router, with what
         semantic routing describes a worker by (SW-E10): its system prompt,
         and an autoscaler instance's template."""
-        infos = _build_available_workers_list_impl(self._workers)
+        infos = _build_available_workers_list_impl({w.name: w for w in self.list_workers()})
         for info in infos:
             worker = self._workers.get(info["name"])
             info.setdefault("system_prompt", str(getattr(worker, "system_prompt", "") or ""))
@@ -3039,8 +3044,11 @@ class SwarmEngine:
         hold is summoned from the WorkerRegistry and registered first."""
         from kazma_core.swarm.phonebook import memory_context
 
-        if self.get_worker(worker_name) is None:
-            summoned = self._phonebook.summon(worker_name)
+        book = await asyncio.to_thread(saved_workers)
+        if refused := worker_refusal(worker_name, task, self):
+            return {"worker": worker_name, "task_id": "", "status": "failed", "output": "", "error": refused}
+        if book is not None and self.get_worker(worker_name) is None:
+            summoned = await asyncio.to_thread(self._phonebook.summon, worker_name)
             if summoned is not None:
                 self._workers.setdefault(worker_name, summoned)
         prompt = await memory_context(worker_name, task)
