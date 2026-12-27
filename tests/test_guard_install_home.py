@@ -32,7 +32,7 @@ def test_guard_file_uses_install_not_user_home(tmp_path: Path) -> None:
 
     dest = guard._guard_file("guard.state.json")
     assert dest == install_home / "guard.state.json"
-    assert dest.read_text(encoding="utf-8") == '{"child_pid": 1}'
+    assert not dest.exists()
     dest.write_text('{"child_pid": 2}', encoding="utf-8")
     assert (legacy_home / "guard.state.json").read_text(encoding="utf-8") == '{"child_pid": 1}'
 
