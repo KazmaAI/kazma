@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import threading
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import sync_playwright
 
 from tests.e2e._unified_turn_harness import Script, unified_turn_server
+from tests.e2e._waits import expect
 
 
 def test_yolo_reaches_another_device(monkeypatch):
