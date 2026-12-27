@@ -385,7 +385,7 @@ def test_a_turn_keeps_no_thinking_of_a_model_with_no_opening_tag(monkeypatch, tm
     monkeypatch.setattr(DurablePresentation, "commit", lambda self, text, **kw: drafts.append(text) or save(self, text, **kw))
     done, row = _turn(monkeypatch, tmp_path, _Thinks(), f"retract-{retracts}")
     assert done["content"] == row["content"] == ANSWER and "First the date" not in json.dumps(row)
-    assert any("First the date" in text for text in drafts) is not retracts, drafts
+    assert ("First the date" in drafts[-2]) is not retracts, drafts
 
 
 # ── The review of d3ae5b2c8, N6: a retraction and a full queue ──────────
