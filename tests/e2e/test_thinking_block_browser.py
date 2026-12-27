@@ -298,16 +298,12 @@ def test_the_end_does_not_move_the_answer(harness: Harness, size: str, earlier: 
         after = seen()
         assert (before["shown"], before["below"] <= 2, after["shown"]) == (CALLS[lang], True, ["", "", ""]), (before, after)
         assert abs(after["words"] - before["words"]) <= 2, (before, after)
-        click = "() => window.steady.toggles().pop().click()"
-        opened = [page.evaluate(click) or seen(), seen(480), seen()]
-        lower = page.evaluate(click) or seen(480)
-        assert [one["top"] for one in (*opened, lower)] == [after["top"]] * 4, (after, opened, lower)
-        assert lower["room"] <= max(0, after["room"] - 300), (after, lower)
-        for up in (40, 900) if earlier else ():
-            top = seen()["top"] - up
-            page.evaluate("(top) => { window.steady.chat.scrollTop = top; }", top)
-            assert [seen(height)["top"] for height in (800, 400, 800)] == [top] * 3, up
-        page.evaluate("() => { const s = window.steady; s.next('late'); s.tool(0); }")
-        at_rest(page)
-        page.evaluate("() => window.steady.send('done', { content: 'A new line.\\n\\n'.repeat(60) })")
+        lower, click = seen(700), "() => window.steady.toggles().pop().click()"
+        assert (lower["top"], round(lower["room"])) == (after["top"], round(max(0, after["room"] - 100))), (after, lower)
+        assert (seen(), page.evaluate(click), seen())[2]["top"] == after["top"]
+        for move in (0, 600, -640, -900) if earlier else (0, 600):  # in the open thought; after it closed, further up
+            page.evaluate("(by) => { const s = window.steady; if (by === -640) s.toggles().pop().click(); s.chat.scrollTop += by; }", move)
+            assert max(places := [seen(height)["words"] for height in (800, 480, 800)]) - min(places) <= 1, (move, places)
+        page.evaluate("() => { const s = window.steady; s.next('late'); s.tool(0); }") or seen()
+        page.evaluate("() => { window.steady.send('done', { content: 'A new line.\\n\\n'.repeat(60) }); }")
         assert seen()["below"] <= 2, "an answer that comes only with the end is followed, as ever"

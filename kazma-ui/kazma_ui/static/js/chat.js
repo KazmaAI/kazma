@@ -9533,11 +9533,15 @@
     if (window.ResizeObserver) new ResizeObserver(_viewResized).observe(messagesEl);
   }
 
-  /** A lower view (a turned phone, the keyboard) takes from _paintTurnEnd's room; no reader is moved. */
+  /** A lower view (a turned phone, the keyboard) takes from _paintTurnEnd's room: away from the end only what is scrolled past. */
   function _viewResized() {
-    var lost = _viewHeight - messagesEl.clientHeight, first = messagesEl.firstElementChild;
+    var lost = _viewHeight - messagesEl.clientHeight, top = messagesEl.scrollTop, first = messagesEl.firstElementChild;
+    var room = first ? parseFloat(first.style.marginTop) || 0 : 0, atEnd = messagesEl.scrollHeight - top - _viewHeight <= 80;
     _viewHeight = messagesEl.clientHeight;
-    if (lost > 0 && first && first.style.marginTop) first.style.marginTop = Math.max(0, parseFloat(first.style.marginTop) - lost) + 'px';
+    var taken = Math.min(lost, room, atEnd ? lost : top);
+    if (!(taken > 0)) return;
+    first.style.marginTop = room - taken + 'px';
+    messagesEl.scrollTop = _lastScrollTop = Math.max(0, top - taken);
   }
 
   function scrollToBottom() {
