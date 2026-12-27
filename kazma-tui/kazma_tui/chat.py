@@ -373,7 +373,8 @@ class ChatPanel(Vertical):
         self._thread_id = self._thread_id or self._session_id
         turn = Turn(self._session_id)
         self._turn = turn
-        self._messages.append({"role": "user", "content": prompt})
+        pending = {"role": "user", "content": prompt}
+        self._messages.append(pending)
         preview = self.query_one("#chat-draft", Static)
         self.show_progress(True)
 
@@ -393,9 +394,11 @@ class ChatPanel(Vertical):
                                        "turn_id": turn.turn_id, "lifecycle": "closed"})
                 self.write("assistant", self._last_response)
             elif turn.state == "unsent":
+                self._messages[:] = [row for row in self._messages if row is not pending]
                 box = self.query_one("#chat-input", Input)
                 since = box.value  # typed while this one was on its way
-                self.write("error", word(turn.why) + " " + word("turn.back_in_front" if since else "turn.back"))
+                reason = turn.reason or word(turn.why)
+                self.write("error", reason + " " + word("turn.back_in_front" if since else "turn.back"))
                 back = (typed or prompt) + (" " if since else "")
                 cursor = box.cursor_position + len(back)
                 box.value = back + since
@@ -405,7 +408,7 @@ class ChatPanel(Vertical):
                     self.write("system", word("turn.partial") + " · " + turn.draft)
                 self.write("system", handoff("turn.wait" if turn.state == "wait" else "turn.recover"))
                 if turn.state in ("failed", "empty"):
-                    self.write("error", word("turn." + turn.state))
+                    self.write("error", turn.reason or word("turn." + turn.state))
         except Exception as exc:
             logger.warning("Terminal turn unavailable (%s)", type(exc).__name__)
             self.write("error", handoff("turn.recover"))

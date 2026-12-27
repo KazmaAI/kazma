@@ -38,7 +38,9 @@ code to one another).
   capacity           action, reply, long_active, yolo_active, plan_active
                      (/long, /plan, /yolo)
   error              content (the request or the turn failed), code
-                     ("chat_deleted": the chat was deleted or moved)
+                     ("chat_deleted": the chat was deleted or moved),
+                     taken=false only for a refusal before saving or starting a turn.
+                     Absence says nothing about acceptance.
   done               content, tokens, cost, cost_known, duration_ms, tokens_per_second,
                      interrupted, empty, model, turn_id, session_tokens, session_cost,
                      gate_views (tokens_per_second: null when no call reported
@@ -111,11 +113,18 @@ def chat_gone_text() -> str:
     return t("chat.chat_gone", current_language())
 
 
-def _chat_gone_response() -> StreamingResponse:
+def _refusal_frame(data: dict[str, Any], *, attaching: bool = False) -> str:
+    """Only before storage or execution. An attach cannot speak for the original send."""
+    if attaching:
+        return _sse_frame("error", data)
+    return _sse_frame("error", {**data, "taken": False})
+
+
+def _chat_gone_response(*, attaching: bool = False) -> StreamingResponse:
     """The stream's answer to a message for a deleted chat: nothing was saved
     or run, and the page offers the words again in a new chat (its ``code``)."""
     return StreamingResponse(
-        iter([_sse_frame("error", {"content": chat_gone_text(), "code": "chat_deleted"})]),
+        iter([_refusal_frame({"content": chat_gone_text(), "code": "chat_deleted"}, attaching=attaching)]),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -675,6 +684,7 @@ def create_sse_chat_router(
             return invalid_json_response()
 
         user_message = (body.get("message") or "").strip()
+        _attach_raw = body.get("last_event_id", body.get("last_seq"))
         # Application-level prompt cap: uvicorn/ws frame limits bound the
         # transport, but an authenticated client could still hand a giant
         # body to the graph (memory pressure, checkpoint bloat). 512 KB is
@@ -682,9 +692,9 @@ def create_sse_chat_router(
         if len(user_message) > 512_000:
             return StreamingResponse(
                 iter([
-                    _sse_frame("error", {
+                    _refusal_frame({
                         "content": "Message too large (over 512,000 characters). Split it into parts.",
-                    })
+                    }, attaching=_attach_raw is not None)
                 ]),
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
@@ -707,7 +717,6 @@ def create_sse_chat_router(
         # A request carrying one is an ATTACH, not a new prompt — it must
         # pass the empty-message gate and never start a second graph run.
         _attach_seq: int | None = None
-        _attach_raw = body.get("last_event_id", body.get("last_seq"))
         if _attach_raw is not None:
             try:
                 _attach_seq = int(_attach_raw)
@@ -715,7 +724,7 @@ def create_sse_chat_router(
                 _attach_seq = None
         if not user_message and not raw_attachments and _text_att is None and _attach_seq is None:
             return StreamingResponse(
-                iter([_sse_frame("error", {"content": "Empty message"})]),
+                iter([_refusal_frame({"content": "Empty message"}, attaching=_attach_raw is not None)]),
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
@@ -726,7 +735,7 @@ def create_sse_chat_router(
         except PermissionError:
             return JSONResponse({"error": "Session unavailable"}, status_code=404)
         except ChatDeleted:
-            return _chat_gone_response()
+            return _chat_gone_response(attaching=_attach_raw is not None)
         workspace_id = str(body.get("workspace_id") or "").strip()
         _ws_token = None
         _model_token = None
@@ -802,7 +811,7 @@ def create_sse_chat_router(
                 _refused = "⛔ " + _refused
                 if is_yolo_command(raw_msg) and await asyncio.to_thread(yolo_turn_open, thread_id):
                     return StreamingResponse(
-                        iter([_sse_frame("error", {"content": _refused})]),
+                        iter([_refusal_frame({"content": _refused})]),
                         media_type="text/event-stream",
                     )
                 await asyncio.to_thread(_persist_instant_turn, session, thread_id, raw_msg, _refused)
@@ -934,7 +943,7 @@ def create_sse_chat_router(
             _clear_refused = await _turn_control(thread_id, _get_graph(), "reset", raw_msg)
             if _clear_refused is not None:
                 return StreamingResponse(
-                    iter([_sse_frame("error", {"content": _clear_refused["message"]})]),
+                    iter([_refusal_frame({"content": _clear_refused["message"]})]),
                     media_type="text/event-stream",
                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
                 )
@@ -1093,7 +1102,7 @@ def create_sse_chat_router(
                 from kazma_ui.i18n import t as _t_model
 
                 return StreamingResponse(
-                    iter([_sse_frame("error", {
+                    iter([_refusal_frame({
                         "content": _t_model("chat.model_not_allowed", current_language(), model=_named_model),
                     })]),
                     media_type="text/event-stream",
@@ -1118,7 +1127,7 @@ def create_sse_chat_router(
         _waiting_on = await _card_waits_on_someone_else(thread_id, _get_graph())
         if _waiting_on is not None:
             return StreamingResponse(
-                iter([_sse_frame("error", {"content": _waiting_text(user_message, _waiting_on)})]),
+                iter([_refusal_frame({"content": _waiting_text(user_message, _waiting_on)})]),
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
@@ -1130,7 +1139,7 @@ def create_sse_chat_router(
         _answering = await _turn_control(thread_id, _get_graph(), "message", user_message)
         if _answering is not None:
             return StreamingResponse(
-                iter([_sse_frame("error", {"content": _answering["message"]})]),
+                iter([_refusal_frame({"content": _answering["message"]})]),
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
@@ -1215,7 +1224,7 @@ def create_sse_chat_router(
                 "and click Save before chatting."
             )
             return StreamingResponse(
-                iter([_sse_frame("error", {"content": _help_msg})]),
+                iter([_refusal_frame({"content": _help_msg})]),
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
@@ -1230,7 +1239,7 @@ def create_sse_chat_router(
             cost_breaker.record_user_interaction()
         if cost_breaker and cost_breaker.should_halt():
             return StreamingResponse(
-                iter([_sse_frame("error", {"content": "Session budget exceeded. Please restart."})]),
+                iter([_refusal_frame({"content": "Session budget exceeded. Please restart."})]),
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
@@ -1260,7 +1269,7 @@ def create_sse_chat_router(
         _steered = await _steer_chat_task(thread_id, user_message, "message")
         if isinstance(_steered, dict):
             return StreamingResponse(
-                iter([_sse_frame("error", {"content": _steered["message"]})]),
+                iter([_refusal_frame({"content": _steered["message"]})]),
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )

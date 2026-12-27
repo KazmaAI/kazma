@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import httpx
 
+from kazma_core.errors import redact_secrets
 from kazma_tui.client import TerminalClient, Unavailable
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,7 @@ class Turn:
     gate: str = ""
     #: Why an "unsent" message was not sent (a word key).
     why: str = "turn.unsent"
+    reason: str = ""
 
     def apply(self, kind: str, data: dict[str, Any]) -> None:
         if kind == "resumed":
@@ -78,6 +80,8 @@ class Turn:
         if kind == "token":
             self.draft += content
         elif kind == "error":
+            clean = "".join(c if c.isprintable() else " " for c in redact_secrets(content))
+            self.reason = clean.strip()[:600]
             self.state = "failed"
         elif kind in ("approval_required", "hitl") and not data.get("replay"):
             self.state = "wait" if data.get("state", "pending") == "pending" else "open"
@@ -106,8 +110,15 @@ class Turn:
                         b"config_store_unavailable" not in await response.aread()):
                     self.state, self.why = "unsent", f"turn.refused_{response.status_code}"
                 return
+            first_send = "message" in body
             async for kind, data in frames(response):
                 self.apply(kind, data)
+                # A refusal on reattach says nothing about the original send.
+                if (first_send and kind == "error" and data.get("taken") is False
+                        and not (self.turn_id or self.cursor or data.get("replay"))):
+                    self.state, self.why = "unsent", "turn.refused"
+                    return
+                first_send = False
                 if self.state in ("failed", "recover") or (
                     kind == "turn_complete" and self.state in ("closed", "empty")
                 ):
