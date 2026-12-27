@@ -21,6 +21,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
+import time
+from contextlib import nullcontext
 from unittest import mock
 
 import pytest
@@ -29,10 +32,8 @@ pytest.importorskip("playwright.sync_api")
 
 from tests.e2e._unified_turn_harness import Script, Step, unified_turn_server  # noqa: E402
 
-#: Every model call waits this long: the turn is still RUNNING when the page
-#: comes back, as the live one was.
-DELAY_S = 6.0
 STALE = 5000
+POLL_MS = 50
 
 LIVE_APPROVE = "() => document.querySelectorAll('.hitl-approval-card .hitl-approve:not([disabled])').length > 0"
 
@@ -53,13 +54,14 @@ def _soft_nav(pg, href: str) -> None:
     pg.wait_for_function("(p) => location.pathname === p", arg=href, timeout=20000)
 
 
-def _slow_model():
+def _held_model(entered, release):
     from kazma_core.llm_provider import LLMProvider
 
     inner = LLMProvider.chat_stream
 
     async def slow(self, messages, *a, **kw):
-        await asyncio.sleep(DELAY_S)
+        entered.set()
+        await asyncio.to_thread(release.wait)
         async for delta in inner(self, messages, *a, **kw):
             yield delta
 
@@ -87,7 +89,8 @@ def test_a_turn_left_and_returned_to_stays_live(how, running, stale):
     approve_status: list[int] = []
     with unified_turn_server(script) as h, sync_playwright() as p:
         script.steps[0].args["path"] = os.path.join(h.workspace, "out.txt")
-        with (_slow_model() if running else mock.patch.dict({}, {})):
+        entered, release = threading.Event(), threading.Event()
+        with (_held_model(entered, release) if running else nullcontext()):
             browser = p.chromium.launch()
             try:
                 pg = browser.new_page()
@@ -107,10 +110,12 @@ def test_a_turn_left_and_returned_to_stays_live(how, running, stale):
                     # busy CI runner before any event, with no cursor to plant.
                     pg.wait_for_function(
                         "() => Object.keys(localStorage).some(k => k.startsWith('kazma.deliveryCursor.'))",
-                        timeout=int(DELAY_S * 1000))
+                        timeout=60000)
+                    assert entered.wait(60), "turn never reached the model"
                 else:
                     pg.wait_for_function(LIVE_APPROVE, timeout=60000)
 
+                left = len(console)
                 if how == "sidebar":
                     _soft_nav(pg, "/memory")
                     pg.wait_for_timeout(1500)
@@ -123,16 +128,26 @@ def test_a_turn_left_and_returned_to_stays_live(how, running, stale):
                     pg.reload(wait_until="domcontentloaded")
                 pg.locator("#chat-input").wait_for(state="visible", timeout=30000)
 
+                if running:
+                    deadline = time.monotonic() + 30
+                    while not any("Attaching journal" in line and f"from seq={STALE}" not in line
+                                  for line in console[left:]):
+                        if time.monotonic() >= deadline:
+                            pytest.fail(f"Returned page did not attach with a current cursor: {console[left:]}")
+                        pg.wait_for_timeout(POLL_MS)
+                    assert not script.calls, "model answered before return"
+                    release.set()
                 # The turn reaches its approval on the returned page, live.
-                pg.wait_for_function(LIVE_APPROVE, timeout=int((DELAY_S + 30) * 1000))
+                pg.wait_for_function(LIVE_APPROVE, timeout=60000)
                 pg.locator(".hitl-approval-card .hitl-approve:not([disabled])").last.click()
                 pg.wait_for_function("() => /All done here/.test(document.body.textContent)",
-                                     timeout=int((DELAY_S + 30) * 1000))
+                                     timeout=60000)
                 pg.wait_for_function(
                     "() => { const h = [...document.querySelectorAll('.message-assistant .turn-header')].pop();"
                     " return !!h && /Completed/.test(h.textContent); }",
                     timeout=30000)
             finally:
+                release.set()
                 browser.close()
 
     assert approve_status and approve_status[-1] == 200, approve_status

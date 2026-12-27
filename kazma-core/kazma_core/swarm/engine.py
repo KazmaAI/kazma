@@ -7,6 +7,7 @@ import contextlib
 import logging
 import threading
 import time
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from time import perf_counter
 from typing import Any
@@ -78,7 +79,7 @@ from kazma_core.metrics import record_swarm_failure, record_swarm_handoff
 from kazma_core.swarm.task_store import TaskStore
 from kazma_core.swarm.wait_clock import WaitClock, bind_deadline
 from kazma_core.swarm.tracing import TracingEmitter
-from kazma_core.swarm.worker import SwarmWorker
+from kazma_core.swarm.worker import DeadlineFindings, SwarmWorker, deadline_findings
 from kazma_core.swarm.worker_factory import create_worker as _create_worker_impl
 from kazma_core.swarm.worker_factory import register_worker as _register_worker
 from kazma_core.swarm.worker_factory import unregister_worker as _unregister_worker
@@ -694,12 +695,13 @@ class SwarmEngine:
         status, error, cause = self._interrupts.pop(
             task.id, ("cancelled", "Cancelled by user", "cancelled_by_user"))
         evidence, note = self._effect_evidence(task.id, cause)
+        findings = deadline_findings.get() if status == "timeout" else None
         if task_span is not None:
             self._tracing_emitter.end_span(task_span, status="cancelled" if status == "cancelled" else "error",
                                            status_msg=error)
         return self._finalize_task(
             task,
-            worker_results=[],
+            worker_results=findings.results() if findings else [],
             status=status,
             error=error + note,
             duration_seconds=perf_counter() - started,
@@ -1151,6 +1153,21 @@ class SwarmEngine:
                                            duration_seconds=perf_counter() - started)
         return await self._run_admitted(task, started, task_span)
 
+    @contextlib.asynccontextmanager
+    async def _task_clock(self, task: SwarmTask) -> AsyncIterator[None]:
+        """Keep approval time available through finalization, including interruptions."""
+        if task.type == TaskType.BROADCAST:
+            yield
+            return
+        async with asyncio.timeout(None) as timer:
+            with bind_deadline(timer) as clock:
+                self._card_waits[task.id] = clock
+                try:
+                    yield
+                finally:
+                    if self._card_waits.get(task.id) is clock:
+                        del self._card_waits[task.id]
+
     async def _run_admitted(self, task: SwarmTask, started: float, task_span: Any) -> TaskResult:
         """An admitted task's work under the engine's own deadline; every
         ending is recorded here.
@@ -1168,58 +1185,61 @@ class SwarmEngine:
         budget (2026-08-15 audit), so only a single-worker DISPATCH keeps the
         whole-task deadline; the watchdog covers the rest
         (``task_budget_s``). A broadcast keeps its workers' own timeouts."""
-        try:
-            if task.type == TaskType.BROADCAST:
-                return await self._broadcast_task(task)
-            if task.type == TaskType.DISPATCH:
-                # In the run's own task: on Python 3.11 ``asyncio.wait_for``
-                # ran the work in a task of its own, and a second stop of the
-                # run (a shutdown after a cancel) left it running after the
-                # run had ended (tests/test_work_deadlines_stay_in_the_task.py).
-                limit = float(task.timeout or 0)
-                async with asyncio.timeout(limit if limit > 0 else None) as timer:
-                    with bind_deadline(timer) as clock:
-                        self._card_waits[task.id] = clock
-                        return await self._dispatch_inner(task, started, task_span)
-            return await self._dispatch_inner(task, started, task_span)
-        except asyncio.TimeoutError:
-            logger.warning("[SwarmEngine] Task '%s' timed out after %.1fs", task.id, float(task.timeout or 0))
-            if task_span is not None:
-                self._tracing_emitter.end_span(
-                    task_span,
-                    status="error",
-                    status_msg=f"Task timed out after {float(task.timeout or 0):.1f}s",
+        async with self._task_clock(task):
+            token = deadline_findings.set(DeadlineFindings(asyncio.current_task()) if task.type == TaskType.DISPATCH else None)
+            try:
+                if task.type == TaskType.BROADCAST:
+                    return await self._broadcast_task(task)
+                if task.type == TaskType.DISPATCH:
+                    # In the run's own task: on Python 3.11 ``asyncio.wait_for``
+                    # ran the work in a task of its own, and a second stop of the
+                    # run (a shutdown after a cancel) left it running after the
+                    # run had ended (tests/test_work_deadlines_stay_in_the_task.py).
+                    limit = float(task.timeout or 0)
+                    async with asyncio.timeout(limit if limit > 0 else None) as timer:
+                        with bind_deadline(timer):
+                            return await self._dispatch_inner(task, started, task_span)
+                return await self._dispatch_inner(task, started, task_span)
+            except asyncio.TimeoutError:
+                logger.warning("[SwarmEngine] Task '%s' timed out after %.1fs", task.id, float(task.timeout or 0))
+                if task_span is not None:
+                    self._tracing_emitter.end_span(
+                        task_span,
+                        status="error",
+                        status_msg=f"Task timed out after {float(task.timeout or 0):.1f}s",
+                    )
+                evidence, note = self._effect_evidence(task.id, "deadline")
+                findings = deadline_findings.get()
+                return self._finalize_task(
+                    task,
+                    worker_results=findings.results() if findings else [],
+                    status="timeout",
+                    error=f"Task timed out after {float(task.timeout or 0):.1f}s." + note,
+                    duration_seconds=perf_counter() - started,
+                    metadata=evidence,
                 )
-            evidence, note = self._effect_evidence(task.id, "deadline")
-            return self._finalize_task(
-                task,
-                worker_results=[],
-                status="timeout",
-                error=f"Task timed out after {float(task.timeout or 0):.1f}s." + note,
-                duration_seconds=perf_counter() - started,
-                metadata=evidence,
-            )
-        except asyncio.CancelledError:
-            # Stopped by cancel_task(), the watchdog, a shutdown, a caller
-            # that gave up, or Temporal: the work has stopped, so its ending
-            # is recorded now (SW-E02), with the cause the stop named.
-            return self._interrupted(task, started, task_span)
-        except Exception as exc:
-            # Catch-all: any unhandled exception finalizes the task as
-            # failed and closes the tracing span so neither leaks.
-            logger.exception("[SwarmEngine] Unhandled error in dispatch for task '%s'", task.id)
-            if task_span is not None:
-                self._tracing_emitter.record_exception(task_span, exc)
-                self._tracing_emitter.end_span(task_span, status="error", status_msg=str(exc))
-            return self._finalize_task(
-                task,
-                worker_results=[],
-                status="failed",
-                error=str(exc),
-                duration_seconds=perf_counter() - started,
-            )
-        finally:
-            self._card_waits.pop(task.id, None)
+            except asyncio.CancelledError:
+                # Stopped by cancel_task(), the watchdog, a shutdown, a caller
+                # that gave up, or Temporal: the work has stopped, so its ending
+                # is recorded now (SW-E02), with the cause the stop named.
+                return self._interrupted(task, started, task_span)
+            except Exception as exc:
+                # Catch-all: any unhandled exception finalizes the task as
+                # failed and closes the tracing span so neither leaks.
+                logger.exception("[SwarmEngine] Unhandled error in dispatch for task '%s'", task.id)
+                if task_span is not None:
+                    self._tracing_emitter.record_exception(task_span, exc)
+                    self._tracing_emitter.end_span(task_span, status="error", status_msg=str(exc))
+                return self._finalize_task(
+                    task,
+                    worker_results=[],
+                    status="failed",
+                    error=str(exc),
+                    duration_seconds=perf_counter() - started,
+                )
+
+            finally:
+                deadline_findings.reset(token)
 
     def approval_wait_seconds(self, task_id: str) -> float:
         """Include the open card so a watchdog check during the wait is accurate."""
@@ -2523,6 +2543,7 @@ class SwarmEngine:
         self, *, task: SwarmTask, pattern_result: PatternExecution, started: float,
     ) -> TaskResult:
         """Handle a pipeline that paused at an HITL checkpoint."""
+        pattern_result.metadata["approval_wait_seconds"] = self.approval_wait_seconds(task.id)
         return self._checkpoint_mgr.handle_pipeline_checkpoint(
             task=task, pattern_result=pattern_result, started=started,
         )
@@ -2763,55 +2784,56 @@ class SwarmEngine:
     ) -> TaskResult:
         """The resumed pipeline, as the engine's own run of the task."""
         started = perf_counter()
-        try:
-            pattern_result = await resume_pipeline(
-                task,
-                starting_step=next_step,
-                worker_results=worker_results,
-                blackboard_data=blackboard_data,
-                dispatch_worker_by_name=self._dispatch_worker_by_name,
-                on_step=self._journal_step,
-            )
-        except PipelineConfigurationError as exc:
+        async with self._task_clock(task):
+            try:
+                pattern_result = await resume_pipeline(
+                    task,
+                    starting_step=next_step,
+                    worker_results=worker_results,
+                    blackboard_data=blackboard_data,
+                    dispatch_worker_by_name=self._dispatch_worker_by_name,
+                    on_step=self._journal_step,
+                )
+            except PipelineConfigurationError as exc:
+                return self._finalize_task(
+                    task,
+                    worker_results=worker_results,
+                    status="failed",
+                    error=str(exc),
+                    duration_seconds=perf_counter() - started,
+                )
+            except asyncio.CancelledError:
+                return self._interrupted(task, started)
+            except Exception as exc:
+                logger.exception("[SwarmEngine] resumed pipeline '%s' failed", task.id)
+                return self._finalize_task(
+                    task,
+                    worker_results=worker_results,
+                    status="failed",
+                    error=str(exc),
+                    duration_seconds=perf_counter() - started,
+                )
+
+            # If the resumed pipeline hit another checkpoint, handle it.
+            if pattern_result.status == "paused":
+                return self._handle_pipeline_checkpoint(
+                    task=task,
+                    pattern_result=pattern_result,
+                    started=started,
+                )
+
             return self._finalize_task(
                 task,
-                worker_results=worker_results,
-                status="failed",
-                error=str(exc),
+                worker_results=pattern_result.worker_results,
+                status=pattern_result.status,
+                aggregated_output=pattern_result.aggregated_output,
+                synthesized_output=pattern_result.synthesized_output,
+                error=pattern_result.error,
                 duration_seconds=perf_counter() - started,
+                metadata=pattern_result.metadata,
+                synthesis_tokens=pattern_result.synthesis_tokens,
+                synthesis_cost=pattern_result.synthesis_cost,
             )
-        except asyncio.CancelledError:
-            return self._interrupted(task, started)
-        except Exception as exc:
-            logger.exception("[SwarmEngine] resumed pipeline '%s' failed", task.id)
-            return self._finalize_task(
-                task,
-                worker_results=worker_results,
-                status="failed",
-                error=str(exc),
-                duration_seconds=perf_counter() - started,
-            )
-
-        # If the resumed pipeline hit another checkpoint, handle it.
-        if pattern_result.status == "paused":
-            return self._handle_pipeline_checkpoint(
-                task=task,
-                pattern_result=pattern_result,
-                started=started,
-            )
-
-        return self._finalize_task(
-            task,
-            worker_results=pattern_result.worker_results,
-            status=pattern_result.status,
-            aggregated_output=pattern_result.aggregated_output,
-            synthesized_output=pattern_result.synthesized_output,
-            error=pattern_result.error,
-            duration_seconds=perf_counter() - started,
-            metadata=pattern_result.metadata,
-            synthesis_tokens=pattern_result.synthesis_tokens,
-            synthesis_cost=pattern_result.synthesis_cost,
-        )
 
     async def reject_checkpoint(
         self,

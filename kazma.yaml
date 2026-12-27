@@ -312,7 +312,7 @@ pipelines:
 backups:
   pg:
     enabled: true
-    retention: 7
+    retention: 3
   offsite:
     enabled: true
     rclone_remote: ''

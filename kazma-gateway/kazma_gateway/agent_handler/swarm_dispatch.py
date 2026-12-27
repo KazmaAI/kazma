@@ -7,6 +7,7 @@ import logging
 import re
 from typing import Any
 
+from kazma_core.background import spawn_background
 from kazma_core.constants import (
     SWARM_DISPATCH_TIMEOUT_SECONDS,
     TELEGRAM_MIN_CHAT_ID,
@@ -442,6 +443,40 @@ def _output_target_is_origin(msg: IncomingMessage, override: dict[str, Any] | No
     return _target_is_origin_chat(cfg, msg)
 
 
+_RESULT_GRACE_S = 30.0
+_STOP_GRACE_S = 15.0
+
+
+async def _wait_for_dispatch(engine: Any, task: Any, budget: float) -> Any:
+    """Observe the whole run so the gateway can bound its cancellation on 3.11."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + budget
+    run = spawn_background(engine.dispatch(task), name=f"chat-swarm:{task.id}")
+    try:
+        remaining = budget
+        while True:
+            await asyncio.wait({run}, timeout=remaining)
+            if run.done():
+                return run.result()
+            waited = getattr(engine, "approval_wait_seconds", None)
+            remaining = deadline + (waited(task.id) if waited else 0.0) - loop.time()
+            if remaining <= 0:
+                # The clock disappears before dispatch finishes storing the answer.
+                if task.result is not None:
+                    await asyncio.wait({run}, timeout=_RESULT_GRACE_S)
+                    if run.done():
+                        return run.result()
+                raise TimeoutError
+    finally:
+        if not run.done():
+            # A second cancel interrupts the engine's own 10-second worker drain.
+            run.cancel()
+            await asyncio.wait({run}, timeout=_STOP_GRACE_S)
+            if not run.done():
+                logger.warning("Chat swarm dispatch %s still running %.0fs after cancellation",
+                               task.id, _STOP_GRACE_S)
+
+
 async def _dispatch_swarm_from_chat(
     msg: IncomingMessage,
     store: SessionStore,
@@ -524,18 +559,25 @@ async def _dispatch_swarm_from_chat(
     if pattern in _per_step_types:
         step_budget = max(len(workers) if workers else 1, 2)
         wait_budget = SWARM_DISPATCH_TIMEOUT_SECONDS * step_budget + 30.0
+    elif pattern == "broadcast":
+        # Allow the workers' own deadlines to fire before collecting partial answers.
+        wait_budget = SWARM_DISPATCH_TIMEOUT_SECONDS + 30.0
     else:
         wait_budget = float(SWARM_DISPATCH_TIMEOUT_SECONDS)
 
     # Dispatch synchronously (the engine handles concurrency internally)
     try:
-        result = await asyncio.wait_for(
-            engine.dispatch(swarm_task),
-            timeout=wait_budget
-        )
+        result = await _wait_for_dispatch(engine, swarm_task, wait_budget)
 
-        # Format result for chat
-        if result and result.aggregated_output:
+        # Format result for chat. When the time ran out: one worker's findings,
+        # or every step of several workers, never the last step as the answer.
+        timed_out = getattr(result, "status", "") == "timeout" and bool(result.worker_results)
+        partial = timed_out and len(result.worker_results) == 1 and bool(result.worker_results[0].output)
+        if partial:
+            from kazma_core.swarm.chat_delivery import partial_message
+
+            reply = partial_message(swarm_task, result)
+        elif result and result.aggregated_output and not timed_out:
             reply = result.aggregated_output
         elif result and result.worker_results:
             lines = []
@@ -551,7 +593,7 @@ async def _dispatch_swarm_from_chat(
             reply = "⚠️ No result returned from swarm."
 
         # Telegram gets rich quoted report formatting; other platforms use plain text.
-        if msg.platform == "telegram" and result is not None:
+        if msg.platform == "telegram" and result is not None and not partial:
             worker_rows = [wr.to_dict() for wr in getattr(result, "worker_results", [])]
             telegram_reply = format_swarm_task_result(
                 task_id=getattr(result, "task_id", "") or "",
@@ -594,7 +636,7 @@ async def _dispatch_swarm_from_chat(
         # a tool that changed something before the stop did change it.
         error_reply = (
             f"⚠️ Swarm task stopped after "
-            f"{count_noun(round(wait_budget), 'second') if wait_budget < 120 else count_noun(round(wait_budget / 60), 'minute')} "
+            f"{count_noun(round(wait_budget), 'second') if wait_budget < 120 or pattern == 'broadcast' else count_noun(round(wait_budget / 60), 'minute')} "
             "(gateway wait budget). Anything its workers had already done stays done: "
             "check the task in the Swarm page's Task History before running it again."
         )

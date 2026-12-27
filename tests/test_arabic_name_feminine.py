@@ -57,8 +57,6 @@ SPELLINGS_DECLARED: dict[tuple[str, str], str] = {
         "ARABIC_NAME_VARIANT: a spelling the reply boundary corrects to كاظمه",
     ("kazma-core/kazma_core/product_knowledge.py", "كازما"):
         "ARABIC_NAME_FORBIDDEN: a spelling the reply boundary corrects to كاظمه",
-    ("changelog.d/x-kazma-spellings.md", "كازما"):
-        "the changelog names that forbidden spelling",
     ("kazma-core/kazma_core/config_defaults.py", "(Arabic: كاظمه / كاظمة — never كازما)"):
         "a retired default prompt, held verbatim so a stored copy of it is replaced",
     ("kazma-core/kazma_core/config_defaults.py", "refer to yourself as كاظمه (or كاظمة) — never كازما."):

@@ -293,9 +293,11 @@
       if (!inputEl.getAttribute('dir')) inputEl.setAttribute('dir', 'auto');
       syncInputBidi();
     }
-    if (sendBtn) sendBtn.addEventListener('click', function() {
+    if (sendBtn) sendBtn.addEventListener('click', function(e) {
       var draft = (inputEl && inputEl.value || '').trim();
-      if (isSteerOrAbortCommand(draft)) {
+      if (!draft && e.detail > 1 && lastClickWasYolo) return;
+      lastClickWasYolo = isYoloCommand(draft);
+      if (isSteerOrAbortCommand(draft) || isYoloCommand(draft)) {
         sendMessage();
         return;
       }
@@ -1483,15 +1485,15 @@
     return chatSessionId;
   }
 
-  /** Stop vs Send: a steer/abort draft in the box must be submittable. */
+  /** Stop vs Send: a live command in the box must be submittable. */
   function syncSendButtonForDraft() {
     if (!sendBtn) return;
     var draft = (inputEl && inputEl.value || '').trim();
-    var canSendSteer = isSteerOrAbortCommand(draft);
-    if (_isGenerating && canSendSteer) {
+    var yolo = isYoloCommand(draft);
+    if (_isGenerating && (isSteerOrAbortCommand(draft) || yolo)) {
       sendBtn.disabled = false;
       sendBtn.classList.remove('stop-mode');
-      sendBtn.title = isAbortCommand(draft)
+      sendBtn.title = yolo ? ti('send_title', 'Send (Enter / Ctrl+Enter)') : isAbortCommand(draft)
         ? ti('abort_task_title', 'Abort the running task')
         : (steerBody(draft)
           ? ti('send_steer_title', 'Send steer (Enter)')
@@ -1638,11 +1640,11 @@
       hideSlashMenu();
       return;
     }
-    // While generating: /steer|/abort go to the live turn; any other draft
+    // While generating: steer, abort and YOLO leave the composer directly. Any other draft
     // stop-and-sends (Enter used to no-op, forcing a Stop click first).
     if (_isGenerating && e.key === 'Enter') {
       var draft = (inputEl && inputEl.value || '').trim();
-      if (!e.shiftKey && isSteerOrAbortCommand(draft)) {
+      if (!e.shiftKey && (isSteerOrAbortCommand(draft) || isYoloCommand(draft))) {
         e.preventDefault();
         hideSlashMenu();
         sendMessage();
@@ -3199,6 +3201,12 @@
     // A new chat's memory choice the server has not saved yet holds its
     // first turn; the draft stays as it is.
     if (_memoryChoiceHolds()) return;
+
+    if (sendLiveYolo(text)) {
+      hideSlashMenu();
+      _clearComposer();
+      return;
+    }
 
     // Track for the empty-turn Retry button (agent-stopped-talking layer 4).
     // Only set when there's real text — uploads-only turns can't be retried
@@ -9059,6 +9067,70 @@
     }
   }
 
+  var yoloPending = new Map();
+  var lastClickWasYolo = false;
+
+  function isYoloCommand(text) {
+    return ['/yolo', '/yolo on', '/yolo off', '/yolo status'].includes(text.toLowerCase());
+  }
+
+  function sendLiveYolo(text) {
+    var sid = chatSessionId;
+    if (!isYoloCommand(text) || !sid) return false;
+    if (yoloPending.has(sid)) {
+      if (!yoloPending.get(sid) || text.toLowerCase() !== '/yolo status') yoloPending.set(sid, text);
+      return true;
+    }
+    if (!(_isGenerating || _awaitingApproval || _serverPaused)) return false;
+    postYolo(sid, text);
+    return true;
+  }
+
+  function postYolo(sid, text) {
+    yoloPending.set(sid, null);
+    function showNotice(message, uncertain) {
+      var box = document.getElementById('yolo-notice');
+      if (!box || sid !== chatSessionId) return;
+      if (uncertain) box.warning = message;
+      box.textContent = !uncertain && box.warning ? box.warning + ' ' + message : message;
+      clearTimeout(box.timer);
+      box.timer = setTimeout(function() {
+        box.textContent = box.warning = '';
+      }, Math.max(10000, box.textContent.length * 80));
+    }
+    // Even an independent KS.sse paints capacity replies into the live
+    // answer. Consume this short response privately and read actual state.
+    fetch('/api/chat/stream', {
+      method: 'POST',
+      signal: AbortSignal.timeout(15000),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sid, message: text, live_yolo: true })
+    }).then(function(response) {
+      return response.ok ? response.text() : '';
+    }).then(function(reply) {
+      if (sid !== chatSessionId) return;
+      var notice;
+      var parser = KS.createSseParser(function(type, raw) {
+        if (type !== 'done' && type !== 'error') return;
+        notice = _plainFromMarkdown((JSON.parse(raw).content || '').replaceAll('\n', ' '));
+      });
+      parser.push(reply);
+      parser.end();
+      if (!notice) throw new Error();
+      showNotice(notice);
+    }).catch(function(error) {
+      if (sid !== chatSessionId) return;
+      showNotice(error.name === 'TimeoutError'
+        ? ti('yolo_timeout', 'No reply yet. The YOLO switch may still take effect.')
+        : ti('gate_failed_retry', 'Failed — retry'), error.name === 'TimeoutError');
+    }).finally(function() {
+      var next = yoloPending.get(sid);
+      yoloPending.delete(sid);
+      if (next) postYolo(sid, next);
+      if (sid === chatSessionId) refreshCapacity();
+    });
+  }
+
   function bindCapacityBar() {
     // The template (chat.html) is the SINGLE owner of the bar's
     // markup. This used to physically relocate #capacity-bar out of the
@@ -9081,18 +9153,20 @@
       }
       var btn = e.target.closest('[data-cap]');
       if (!btn || !inputEl) return;
-      if (_isGenerating) {
+      var cap = btn.getAttribute('data-cap') || '';
+      if (isYoloCommand(cap) && e.detail > 1) return;
+      if (_isGenerating && !isYoloCommand(cap)) {
         if (KS && KS.toast) KS.toast(ti('wait_or_abort', 'Please wait for generation to finish or abort first'), 'info', 2500);
         return;
       }
       // A new chat's memory choice not saved yet holds its first turn, and
       // the draft is not replaced by the mode's command.
       if (_memoryChoiceHolds()) return;
-      var cap = btn.getAttribute('data-cap') || '';
       if (btn.getAttribute('aria-pressed') === 'true' && btn.dataset.offCommand) {
         cap = btn.dataset.offCommand;
       }
       if (!_isInstantCapacitySlash(cap)) return;
+      if (sendLiveYolo(cap)) return;
       _showOutgoing(cap);
       _dispatchChat(cap, { commandOnly: true });
     });
@@ -9113,6 +9187,8 @@
   }
 
   function resetCapacity() {
+    var box = document.getElementById('yolo-notice');
+    if (box) box.textContent = box.warning = '';
     capacityVersion++;
     var bar = document.getElementById('capacity-bar');
     if (!bar) return;

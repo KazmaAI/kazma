@@ -101,6 +101,7 @@ VALIDATED = {
     "backups.folder.path": "a relative folder, or one inside the data folder it should outlive",
     "backups.offsite.keep": "a count below zero deletes every copy",
     "backups.retention": "0 was read as 1, and the next backup deleted every older one",
+    "backups.pg.retention": "0 was saved, and the dumps kept their three with only a line in the log",
     "backups.restic.password_offsite_ack": "an answer that is neither yes nor no",
     "checkpoints.retention_days": "not a whole number of days in range",
     "connectors.x.capabilities": "a write allowed before it was checked",

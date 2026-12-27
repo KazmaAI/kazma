@@ -2,6 +2,2219 @@
 
 **December 2026**
 
+## A renamed GitHub repository is no longer shown as empty (2026-12-27)
+
+**Developer** · Kazma says that a GitHub repository may have moved instead of showing an empty list.
+
+GitHub answers requests for a renamed or moved repository with a new address. Kazma's GitHub client treats that answer as an error for every kind of request and no longer reads it as a result. Set the workspace's remote to the new address to go on.
+
+## Research keeps the selected run in view (2026-12-27)
+
+**Research** · You can switch runs or leave and return while results load. Late replies leave your current view intact.
+
+Run actions appear when the title is ready. Delete applies only to the run named in the confirmation. Kazma still tells you the outcome of starting, cancelling, deleting, archiving or restoring a run after you leave.
+
+## `/swarm` in a chat keeps its time while a card waits (2026-12-27)
+
+**Swarm** · Waiting for an approval card no longer uses up the time of a `/swarm` task in the chat apps.
+
+A task whose workers used up their time still ends, and the message names the time that was allowed. A broadcast waits 30 seconds longer than its workers, so the answers that are ready arrive when one worker runs out of time. An answer that is just being stored at the limit is no longer lost.
+
+## Swarm steps keep their work time during approval (2026-12-27)
+
+**Swarm** · Waiting for an approval card pauses the step that requested it.
+
+This applies to new and resumed pipelines, conditional routes, fan-out and consultations. Workers that run beside it keep their own time limits.
+
+The task watchdog and Temporal work budget also exclude approval waits. Broadcast workers
+and approval cards keep their own time limits.
+
+## Failed sends, package installs and status checks are recorded as errors (2026-12-26)
+
+**Chat** · Kazma records failures from messaging, package installation, system health checks and X status.
+
+A rejected send can be corrected. When an installer exits with an error, the agent can continue with the exit code and a redacted excerpt of the output. If delivery is uncertain or an installer was interrupted, Kazma stops the turn to avoid repeating the action.
+
+## Memory retries setup when another connection changes the schema (2026-12-26)
+
+**Memory** · A concurrent SQLite schema change can now clear without interrupting a memory step.
+
+Primary and operations setup retry up to three times, waiting 10 milliseconds
+between attempts, only when SQLite reports “database schema has changed”.
+
+## Approval waits pause the engine's dispatch timer (2026-12-26)
+
+**Swarm** · The engine excludes approval waits from a single-worker dispatch's time budget.
+
+The result reports `approval_wait_seconds`. The chat command `/swarm` has its own time limit.
+
+## Git and GitHub tools report failed calls (2026-12-26)
+
+**Developer** · The tool registry now records failures from this skill as errors.
+
+Git reports rejected pushes, merge conflicts and staging problems. When a connection drops during a push, the agent stops to avoid repeating a write whose outcome is unknown.
+
+## Arabic replies keep their code blocks (2026-12-26)
+
+**Chat** · Correcting Kazma’s Arabic name now preserves the backticks around code blocks.
+Only the surrounding prose changes. The language label and code stay exactly as written.
+
+## A blank patch hides no edit (2026-12-26)
+
+**Security** · The chat page and the Dashboard show the text an edit replaces and the text it puts there, also when an empty-looking patch comes with them.
+
+An edit can come as a patch, or as an old text and a new one. A patch of one invisible character, or an empty value that is not text, was taken for a real patch by both pages: the card showed the file's name alone and offered Approve, while Kazma read the patch as empty and replaced the old text by the new. The pages now read a patch as Kazma does. A line break that no page draws is shown as a mark on both pages: a line that Kazma writes and runs could read as the end of a comment. The spaces at the start of a line are drawn too, and code in a patch reads from the left on an Arabic page, Arabic prose from the right on every page. The pages also name the file of an edit whose own path is empty, a value that is not text, a text given beside a real patch, and an entry that is no edit at all; the chat apps' cards name the last one too. The same calls asked twice are two cards on the Dashboard, where only the older one was drawn and its Approve was refused, and the chat page brings back the card its chat waits at now. A person's card is no longer missing because another person in the same chat was asked about the same calls. A card whose question is gone still refuses every answer; on the web it closes only when other calls wait by then, and stays until its time is over when none do.
+
+## Swarm tools keep their remaining time during approval (2026-12-26)
+
+**Swarm** · Waiting for an approval card no longer uses up a worker's tool time limit.
+
+After the answer, the tool keeps only the time it had left. The card still expires on its own deadline, and stopping the task still cancels the wait.
+
+## Updated images for private search, the memory graph and the document broker (2026-12-26)
+
+**Install** · Docker Compose now uses SearXNG `2026.12.20-a2522c85b` and a refreshed image digest for Neo4j `5.26.35`.
+
+The document broker now uses Docker CLI `29.10`. Both Postgres configurations stay on `18.7-alpine`.
+
+## A question about eBay is not a goodbye (2026-12-26)
+
+**Chat** · A ready greeting or goodbye is sent only when the whole message is that phrase.
+
+"زين الافضل مو موجود بامازون او اي باي؟", "كم سعره في إيباي", "ابي بايثون", "شلون الجو في بايرن", "سكر الجهاز الله يحفظك" and "هلا، شنو احسن جوال؟" reach the model. "باي", "باي باي", "مع السلامة" and "هلا والله" on their own still get the short reply.
+
+## Embedding keys follow the server address (2026-12-26)
+
+**Memory** · Embedding requests and memory health use the same key selection rule.
+
+For a configured server, Kazma checks the variable named in `memory.embedding.api_key_env` first, then `KAZMA_EMBED_API_KEY`, then the key for the OpenAI, NVIDIA or Voyage address. When fleet mode selects a server automatically, it prefers the server's own key over `KAZMA_EMBED_API_KEY`. If a configured server has no key, memory health and the log name the variables to set.
+
+With `openai` or `voyage` chosen, the address in the shipped example gives way to that provider's own, unless the model is one NVIDIA hosts.
+
+## Engine removal previews leave the engine and its data intact (2026-12-26)
+
+**Install** · `kazma setup engine --remove` now shows what it would remove with `--check` or `--dry-run`.
+
+On Windows, the preview lists the installed parts and reports when only leftovers would be removed.
+It exits successfully without asking for confirmation or removing anything, even with `-y --force`.
+Previewing an interrupted move from Docker Desktop also leaves recovery for the next run without preview flags.
+
+## Document and database tools report failed calls (2026-12-26)
+
+**Developer** · The tool registry records failures from these skills as errors.
+
+Database workspace refusals identify the policy. A conversion or redaction reports the stored artifact even when the space has no room for a copy. Document text such as “Error handling guide” still counts as a successful read.
+
+## MCP sign-in and backup settings keep their refusal messages (2026-12-26)
+
+**Security** · MCP sign-in and backup settings show the same guidance without reading exception text.
+
+The release download test server now redirects only to addresses it prepared for the release files.
+
+## Setup and update previews keep settings and installation records intact (2026-12-26)
+
+**Install** · Checking a reinstall or a PostgreSQL upgrade now stops before any changes, even with `-y`.
+
+Update accepts `--dry-run` as an alias for `--check` and refuses unknown options before starting.
+Integrity previews leave the switch and labels alone. Engine removal previews explain why removal would be refused.
+
+## Each model uses its provider's key (2026-12-26)
+
+**Chat** · Kazma uses the provider's saved key first, then its own environment variable.
+
+When updating, set `KAZMA_MODEL` to keep your previous model if `KAZMA_PROVIDER` would select the provider's default.
+
+## An approval the chat page asks for is drawn at once (2026-12-26)
+
+**Chat** · An approval card of this chat whose own message was lost or late appears when the page asks the server for it, with all that it asks.
+
+The page asks for a waiting approval when its own message was lost, and now and then a moment before that message comes. It kept the card but did not draw it, and loaded the chat again to repair that. It now draws the card, with every action it covers, a question's answers, a repeated action's own answers and the time left. A request that belongs to another chat gets no buttons here.
+
+## Answer worker requests in chat and on the Dashboard (2026-12-26)
+
+**Swarm** · Approve or deny a waiting worker’s tool call while the turn runs.
+
+The first answer decides the request. When Spaces is on, the notification bell opens that request on the Swarm page.
+
+## One copy of the Temporal test server (2026-12-26)
+
+**Developer** · On Windows, every test run starts the same copy of Temporal's test server.
+
+Windows Firewall remembers an answer by the program's path, so it asks once for each Temporal version.
+
+## Tool reports and vault errors in chat (2026-12-26)
+
+**Chat** · Kazma reports web, date conversion, code and vault errors.
+
+Kazma checks for pytest before starting a run and reports import failures.
+A run stopped for excessive output or time has uncertain effects.
+Vault retrieval distinguishes a missing secret from one the current key cannot open. Vault errors omit secret values.
+
+## Windows uninstall keeps container data by default (2026-12-26)
+
+**Install** · The uninstall plan explains why it keeps the engine when a data volume exists or the engine does not answer.
+
+To delete the engine and its data, run `kazma setup engine --remove` before
+uninstalling. A container outside the setup services, such as `kazma-db`, with
+a volume blocks that command unless you add `--force`. If Windows no longer
+has the engine's WSL distro registered, Kazma cleans up the remaining
+components. The `--remove-data` plan warns that removing the engine deletes
+every container, image and volume in it.
+
+## Uninstall saves container volumes before removing them (2026-12-26)
+
+**Install** · `kazma uninstall --remove-data` puts a tar archive of each volume in the data folder before moving it aside.
+
+This includes detached volumes on Kazma's Windows engine. If a backup fails,
+Kazma keeps the unsaved volume and the engine. `--purge` skips volume backups.
+
+## An Approve runs the calls its card shows (2026-12-25)
+
+**Security** · A card is known by every call it asks about, with all its details, and its Approve runs those calls or nothing.
+
+When a request waited for an answer about several calls and you wrote a second message that asked for other calls of the same kind, the Dashboard and the chat page went on showing the first calls, and Approve ran the second. Each question now has a card of its own. An answer to a card whose question is gone is refused, that card closes, and the calls that wait now are shown. A card that an older Kazma kept is asked again and never matched by a guess, and a denial for lack of an answer is recorded on the card it ended.
+
+## An editor or terminal gets Kazma's answer, or the reason there is none (2026-12-25)
+
+**Developer** · `kazma ask` and editors now show the whole answer, also after a "no" or when the model tried again.
+
+What was shown while the model wrote was taken for the answer: a second try's answer, the rest of one that broke off and
+Kazma's own lines ("Not done: ...", the files written) were missing. A failed turn now ends with exit code 1. `--model`
+holds for that run only; it changed the model of every chat. A closed editor counts as "no" at once.
+
+## Alert, approval and plan cards show in every chat app (2026-12-25)
+
+**Chat apps** · Discord alerts are no longer blank, and no card or worker's report carries a forged link or ping.
+
+An approval's text can no longer close its block and hide a part of itself, and a plan stays in its thread. A mention in a message to Slack or Discord is shown as it was written, without pinging, where "@user" stood before.
+
+## Long chat cards say what they left out and keep their end (2026-12-25)
+
+**Chat apps** · A long alert, approval or report card is no longer refused by Discord or Slack, or cut at its end.
+
+An approval always shows its time limit and its buttons, and a cut alert, approval or worker's report says how many characters it leaves out, on Telegram too. A call that holds half a character is now asked about, where it was refused with no card.
+
+## Chat approval cards show the call exactly as it is (2026-12-25)
+
+**Chat apps** · An approval card on Discord, Telegram, Slack or WhatsApp shows the tool, its arguments and the reason as they are written.
+
+A call's own words could hide a part of the card on Discord (`||...||`), pose as a Kazma link, or lose the marks of a tool's name such as `mcp__notes__read`. The arguments and stored drafts are now in a block no app reads marks in, the rest is escaped, and an invisible character in a tool's name or in the reason is shown as a mark. The card a resumed turn asks with, the answered card, a question, and the notice that an approval expired follow the same rule. A table in a call is no longer rewritten as lines, and a long call stays in its block when WhatsApp gets it in several messages. On Discord the buttons come with the last message of a long card, so Approve never arrives without the end of the command. A swarm worker's name, task and output no longer make links on Slack or Discord.
+
+## A chat command that ends in an error says so (2026-12-25)
+
+**Chat apps** · When an error stops a message in Telegram, Slack, Discord or WhatsApp, the person is told; it was silent.
+
+`/ide edit <file>` with no text shows how to use it; it asked to write the file empty. `/ide repo list` and
+`/ide repo clone` do what `/ide` says they do. `/x` and `/documents` work with a line break after them.
+
+## A guest cannot run an admin's chat command by spelling it differently (2026-12-25)
+
+**Security** · In a chat app, `/swarm-x`, `/ide!` or `/report@name` no longer runs a command only the admin may send.
+
+Spelled that way, a guest could send the swarm's results to another group, change the project folder, or delete a
+Knowledge library. A guest's `/skill install` is now refused at once; it started a model turn first.
+
+## An undone or edited answer in a chat app does not come back (2026-12-25)
+
+**Chat apps** · After `/undo` or `/edit`, the old answer leaves the stored chat, memory and the search of past chats.
+
+It came back with the next message, and memory kept it after two tool steps. While an approval waits, both now refuse.
+
+## My account names the chat app account you just linked (2026-12-25)
+
+**Chat apps** · My account says "Linked" only for the account your code linked, and an unlinked one stays gone.
+
+With two accounts of one chat app it announced the one linked first, so the new one could not be checked by its number, and an account linked earlier in another tab was announced while the code still waited. A slow answer could also bring an unlinked account back to the list, or hide the new one, until the page was opened again.
+
+## Keep the right backups in the encrypted cloud copy (2026-12-25)
+
+**Install** · The nightly removal of old cloud backups goes by the moment each was made, so a clock change no longer costs the newest one.
+
+A long list of old backups goes in several runs. On Windows more than about 500 could never be removed. A snapshot list that is not a list is a failure, not an empty bucket. The restore list picks the newer copy of one backup by the same moment.
+
+Tests run the removal with the real restic and read back what is left.
+
+## The nightly coverage run finishes (2026-12-25)
+
+**Developer** · The nightly coverage of the unit suite is measured in four parts.
+
+As one job it was cut off at its 150-minute limit every night since 26 November, with about 85% of the suite done, and its
+result was lost. Each part now runs a quarter of the suite, and Codecov joins them.
+
+## Tests with a real Chroma, Neo4j and Postgres upgrade run daily (2026-12-25)
+
+**Developer** · The 70 tests that need Chroma, a real Neo4j, web push or a real Postgres upgrade now run once a day.
+
+They skipped in every run, because no job had the package or the server. The new
+`Daily tests` workflow has them, and a test that does not run fails it. While it
+fails, one GitHub issue says so, and it closes itself when they pass again.
+
+## The Docker move from PostgreSQL 16 to 18 finishes again (2026-12-25)
+
+**Install** · `kazma setup postgres --upgrade` for the Docker database no longer stops with an error in its last step.
+
+After the copy was restored, the step that takes rights away from other database
+accounts started Docker in an old way and failed. The data in the old volume was
+never touched. The test of the whole move ran in no job; it now runs every day.
+
+## Browser tests no longer give Windows wrong sign-in tries (2026-12-25)
+
+**Developer** · Tests start the installed Microsoft Edge with a profile that never asks Windows about the password.
+
+A new, empty Edge profile asks Windows whether the account's password is empty. Windows counts that as a wrong sign-in try, and ten in ten minutes lock the account. Three tests did so on every run. A check now refuses any other way for a test or a script to start an installed Edge or Chrome. An installed Edge that does not start fails the test; before, the test was skipped.
+
+## The editor's work for the swarm reaches a worker (2026-12-25)
+
+**Developer** · "Send to swarm" and the coding skills of the editor now run a worker, which uses your model, and work that failed is said to have failed.
+
+The editor named no worker, so every task ended at once with "requires at least one worker", and the page, the chat
+command and the terminal said it was sent. The swarm now chooses the worker. The page's buttons keep the rules of the
+Swarm page, where only the admin starts work, and `/ide` in a chat keeps those of `/swarm`. A skill on a file that is outside the
+folder, is not there or has a line break in its name is refused before a worker runs. A failure is shown without keys and paths.
+
+## A failed test shows no key, and a failure is not called done (2026-12-25)
+
+**Security** · Testing or comparing models, testing a tool and the daily crawl check say what failed without repeating the key or the inside of the error.
+
+A provider's refusal could repeat the key, and a failed crawl check could send one in an alert, the checked address's own
+too. The provider's reason stays, such as a parameter the model does not take. On the Swarm page, "Reap idle" and clearing
+the output routing said done for any error. Stopping an injected fault that is not there answers 404.
+
+## A file change that failed is no longer called done (2026-12-25)
+
+**Web UI** · Deleting a file that another program holds open is shown as failed in the editor and in chats.
+
+The same holds for text that could not be added to a file, and for a file that could not be shared or sent.
+What is refused before anything was written (a folder, a read-only file, a character the encoding does not have, a
+content that is no text) does not stop the chat; a failure in the middle of the writing still does.
+
+## The agents' guide describes Kazma as it is today (2026-12-25)
+
+**Developer** · The guide's core says what Kazma is now, binds every agent to its approval rule, and names each register once.
+
+The opening still described Kazma without WhatsApp, approvals, memory, documents or Spaces. The approval rule named five
+agents and so missed the others. Six rows of "Declare what you add" repeated rows above them. The live-install rule
+opened with a dated hold that had ended. The index lists the guide's own blocks first and its pieces in number order.
+
+## A calendar event is made at the hour you said (2026-12-25)
+
+**Chat apps** · A time without a zone is your own clock's time (Settings, Time zone), in Google Calendar and Outlook alike; it was sent as UTC, so 15:00 in Kuwait became 18:00. A date without a time is a whole-day event.
+
+An end before its start, a word that is no time, and a change that names nothing are refused before anything is sent; the change was answered with "updated". A calendar or mail sign-in that is cut off, or a vault that cannot keep it, brings you back to Settings with the reason instead of an error page.
+
+## Computer use clicks what it saw, and keeps no pictures of your pages (2026-12-25)
+
+**Developer** · Claude's own computer tool was told of a screen of another size than the picture it got, so it clicked beside the button it meant; the two now agree.
+
+A click the model gives no place for is not made (it was made in the page's corner), and resting on a button no longer presses it. Each step kept a picture of the page for good and took one of the 256 files Kazma may write, so after 256 steps in all no page could be seen again: nothing is kept now. If the page to start on does not open, Kazma stops instead of working on the one that was open. The words of a page reach the agent as data, never as instructions.
+
+## Delete one project, and only that one (2026-12-25)
+
+**Web UI** · Deleting a workspace with its files now works for a cloned repository on Windows, and is refused when the folder also holds Kazma's install or data, the projects folder or another workspace.
+
+Git marks its own files read-only. Windows refused the first one, so the Workspace page and the `file_delete` tool left part of a clone behind. An API key revoked while another key was being made or revoked could come back; it now stays revoked. Tests cover the delete route and the revoke route from start to end.
+
+## The guard brings Kazma back quickly, whatever happened weeks ago (2026-12-25)
+
+**Install** · After a crash the guard starts Kazma within seconds again, however many crashes it saw in the past weeks.
+
+It counted every crash since its own start, so from the fifth one on Kazma stayed down five minutes each time. While Windows shuts down, the guard's check of the Docker engine rests, and a Kazma that ends is written to guard.log but no longer reported as a crash. A second guard that sees the first one at work now ends by itself; it used to end the running Kazma.
+
+## The guard starts the engine again after its disk was moved (2026-12-25)
+
+**Install** · If Kazma's Docker engine was already down when `kazma setup data-folder` began, the guard starts it after the move, or tells you.
+
+A pause file with the wrong content now holds Kazma until it is removed, as an unreadable one always did, and `--pause --ttl` refuses a time that has no end date, such as `inf`. A damaged document worker record in the guard's state file no longer ends the guard at every start. While Windows shuts down the guard no longer starts the document worker or the database service; if the shutdown is called off, it starts them again.
+
+## Arabic subjects and names in a mail keep their spaces (2026-12-25)
+
+**Chat** · A long Arabic subject or name in a mail Kazma sends arrives with every space between its words.
+
+Python before 3.13 dropped the space where it folded a long header, so two words arrived as one. The mails of Gmail, IMAP and POP accounts are read back in a test as the mail standard says, with each word of the subject first once.
+
+## Say who did not get a mail sent by a mail server (2026-12-25)
+
+**Chat** · When a mail server takes a mail for some people and refuses others, Kazma names those who did not get it.
+
+It said "Sent successfully" for all of them. A mail the server took before breaking off is reported as sent, not as an error that invites a second one, and a server slow to take a mail no longer stops the rest of Kazma. A server that broke off before it had the mail sent nothing, and Kazma says so; one whose answer to a whole mail is unclear may have it, so the mail is not sent again. IMAP and POP accounts share one copy of the sending code. New tests hold a whole conversation with a mail server on the test's own machine, over checked TLS.
+
+## Show a mail as it was written (2026-12-25)
+
+**Chat** · Arabic senders and subjects of an IMAP or POP mailbox are shown in words, and Outlook searches in the form Microsoft accepts.
+
+They were listed as `=?utf-8?B?...`. Mail folders with Arabic names can be opened, and mail is brought to a Trash folder with an Arabic name. The date a sender wrote reaches the model inside the data fence, like the rest of the mail, and without the fence a mail is not shown.
+
+## Say what happened to a mail, and send it to the people on the card (2026-12-25)
+
+**Chat** · A mail Gmail or Outlook refused is reported as not sent, and one that may have left is never sent again by itself.
+
+Both were recorded as successful steps. An Outlook reply passes on the people the approval card names (they were ignored), and an Outlook forward keeps its copies (Cc). A forward whose original cannot be read is refused; it went out empty. A name with a comma, or people parted by `;`, no longer costs someone the mail, and a person without one address stops it before it leaves. New tests run `email_send` through the tool registry and the effect journal and read every request that would leave.
+
+## List and read the mailbox as it is, and never change it (2026-12-25)
+
+**Chat** · Listing or reading mail over IMAP opens the mail you chose and can no longer change the mailbox.
+
+A line break in the search words or the folder could carry a command of its own and erase mail without asking. A mail listed in Sent opened the Inbox's mail of the same number. A search the server refused was "No messages found", and other failures were recorded as successful steps. Arabic search words failed, unread-only was dropped when searching, and a slow mail server stopped the rest of Kazma. New tests run the tools against an IMAP mailbox on the test's own machine.
+
+## An X post that may be out is never offered again as unsent (2026-12-25)
+
+**Web UI** · A scheduled X post that an older Kazma was sending when it stopped stays "outcome unknown" until you check it on X.
+
+While the X account was not yet verified, the next pass called it held and not sent, so releasing it could have published it twice. An older booking that was never sent is now called that: its notice said the outcome was unknown, and X Studio could not release it. The same holds when Kazma stops, or meets an error, in the middle of taking the booking over. Tests run the older scheduler's real functions with a stand-in for X.
+
+## A calendar event's id names that event and nothing else (2026-12-25)
+
+**Security** · Deleting or changing a calendar event can no longer reach another calendar or a mail through a crafted event id.
+
+The id went into Google's and Microsoft's address as it came. Tests run the real tools with stand-in answers and read every address asked for.
+
+## Delete only the mail named, and bring it to Trash (2026-12-25)
+
+**Chat** · Deleting a mail over IMAP takes that one mail, and "Moved to Trash" means it is there.
+
+Outside Gmail the mail was erased for good, together with every mail another program had marked as deleted. An id such as `1:*` erased the whole Inbox, and a mail listed in Sent erased the Inbox's mail of the same number. Without a Trash folder nothing is deleted unless you ask for a permanent deletion. A deletion, a star or a draft the server refused is told as refused, and one that was cut off as one that may have happened. A mailbox read by POP has no Trash: Kazma deletes there only for good, and only when you ask for that. A mail that could not be sent was recorded as a step done; it is an error now.
+
+## An Outlook reply reaches only the people on the card (2026-12-25)
+
+**Chat** · Kazma now reads back whom an Outlook reply would reach, and sends it only when that is exactly the people you approved.
+
+Microsoft does not say whether people named with a reply come instead of the original's writer or as well. The reply is prepared in Drafts, checked, then sent; one that is not sent is removed again. A reply that names nobody is refused on every mailbox.
+
+## Arabic replies are read by an Arabic voice everywhere (2026-12-25)
+
+**Chat apps** · With no voice chosen, a spoken reply on Telegram, Discord, Slack and live voice uses a voice of its own language, as the web's button did; Arabic was read by the English one. Live voice reads a whole reply with one voice: the numbers of an Arabic list were read by the English one.
+
+When the service that writes down your voice notes fails, the next one is asked with its own key, never the first one's, and the web says why the first failed. A silent recording is no longer handed on until some service makes words up. Cohere works with the language on automatic. A Telegram note that cannot be downloaded is answered, and Telegram uses the key saved in Settings, Voice.
+
+## Two guards no longer end each other's Kazma (2026-12-25)
+
+**Install** · Only one guard at a time looks after Kazma: a second one leaves it alone, waits, and takes over as soon as the first one ends.
+
+If the first one goes on, the second one gives up after at least two and a half minutes, ends with exit code 2 and is tried again by itself; `install_service.py --status` explains the code. If the first one hangs, you get a message that says which process to end. A guard that starts nothing tells you at most once an hour, not at every try. A guard's message about that, a crash, a stopped database or a wait for Docker is sent again when it certainly did not reach Telegram. After an error in the guard's own code, crashes from long ago no longer delay the next start.
+
+## The box of the speech key shows the chosen service (2026-12-25)
+
+**Web UI** · In Settings, Voice the key's box follows the speech service you choose.
+
+A typed key stayed in the box after it was saved, and was saved again for the next service you chose. The box now shows dots only for a service that has a saved key, and is empty for one that has none.
+
+## A saved speech key stays with its service (2026-12-25)
+
+**Security** · The key saved in Settings, Voice is sent only to the service it was typed for.
+
+When you chose another service, the saved key of the first one was sent to it with every recording. Each service now keeps its own key, and the NVIDIA key is kept for the address it was typed for. The key you saved before belongs to the service that is chosen when Kazma first starts after the update. If that is Faster Whisper, which takes no key, type the key again beside its service.
+
+## A stopped turn always says Stopped (2026-12-25)
+
+**Web UI** · A turn stopped while it used a tool, before its first word, no longer stays on "Stopping…" until a reload.
+
+A message sent right after an answer also keeps its own steps and its Stop.
+
+## A long approval is read to its end on the web page (2026-12-25)
+
+**Web UI** · A call that waits for you is shown whole, or it can only be denied.
+
+The Dashboard's approvals panel showed nothing of a call longer than 20,000 characters, and the chat page cut it there; both still offered Approve. They now show it to its end. When a request is too long for Kazma's record to keep whole, its card says so and offers Deny alone. A patch was cut at 80 lines, a replaced text at 40 and a set of patches at 20 files without a word: both pages now show all of it, and whether it changes every place or one. A chat app's card shows as much of a patch as it has room for and says how much is missing. The Dashboard's panel and the Swarm page no longer draw a waiting request again every five seconds, so you stay where you were reading. The Dashboard also shows the line breaks of a draft among several calls.
+
+## A post too long for a chat card is approved on the web page (2026-12-25)
+
+**Chat apps** · An approval card shows a saved post or draft to its last word, or it offers Deny alone and sends you to the web page.
+
+The card cut a draft after 600 characters and left out every draft past the eighth without a word, and Approve still published them. A post now follows the rule a command already had: when the card has no room for all of it, it says how much is missing, it cannot be approved from the chat app, and a typed approval is refused. A swarm worker's post that is too long for a card is answered in the web UI: the chat says so and gives the link. There an invisible character is written out, and a request whose record lost text can only be denied. The web page no longer shortens a draft to 240 characters or one of several calls to 120, and the Dashboard's approvals panel shows the calls of a card that asks about several, where it named only the tools.
+
+## MCP servers over HTTP connect at their own address (2026-12-25)
+
+**Developer** · An address without a last slash, or with a key in it, now reaches the server as written.
+
+A server that never ends its answer no longer keeps Kazma from starting. What a server says when a tool call fails reaches the model as data, without the key it was sent.
+
+## An MCP sign-in says how it ended (2026-12-25)
+
+**Security** · A sign-in to an MCP server can no longer be ended by another page, or its token sent to another server.
+
+The page the browser comes back to says whether the sign-in was stored, in English and Arabic. A sign-in
+whose server names no lifetime for its token, or renews it with an empty one, is kept, and the sign-in code no
+longer reaches the log. A person who is already signed in there is no longer sent back before Kazma listens.
+
+## A test that no CI job runs is refused (2026-12-25)
+
+**Developer** · The `Tests` check now fails when a test it skips runs in no other job and no reason is written down.
+
+A skipped test looked the same as a passing one, so about 350 tests ran nowhere
+for weeks. `scripts/ci_reach.py` reads what each unit shard skipped and looks for
+the job that runs it. A test that only a person can run needs its reason there.
+
+## One bad skill file costs only its own skill (2026-12-25)
+
+**Developer** · A skill saved in an old Windows encoding no longer hides every other skill from Kazma.
+
+The log and the security report name that skill, and checking it says what is wrong with its file. A stopped install
+waits until its download is no longer read, a folder that holds the skills folder itself is refused in clear words, and
+removing a skill never leaves half of it in its place.
+
+## Keep a database password out of the answer (2026-12-25)
+
+**Security** · A saved database address broken by its own password is refused before contact, and a driver's error never repeats a piece of it.
+
+A password holding `@` and `/` ended the address early. Part of it was then named in the chat as a wrong port, or looked up as the host. For PostgreSQL an `@` alone did that, and a stray `%` or a space put the password in the log.
+
+A table outside the allowed list is refused too when it shares its name with a subquery, stands in double brackets, or is a system view named like a quoted `WITH` part.
+
+Tests run the outside reads for PostgreSQL, MySQL and MongoDB up to their drivers. They cover writes, logins that may write, limits, encryption and the data fence.
+
+## Setup saves a key only under the provider it was typed for (2026-12-25)
+
+**Security** · Picking another provider while setup tests a model no longer saves your key under it, and a cloud key no longer goes to the local model server you looked at before.
+
+In Time Travel, Restore and Fork act on the chat and the step on the screen, Fork makes one chat however often it is clicked, and a refused restore says so.
+
+## Package installs see no keys and always end (2026-12-25)
+
+**Security** · Installing a package from Settings or a chat alert no longer hands Kazma's keys to the package's build scripts.
+
+The install programs ran with the server's whole environment, the vault key among it. A private index or proxy with a password must now be named in `KAZMA_CHILD_ENV_ALLOW`.
+An install that hangs is stopped after an hour, with every program it started, and says so. Before, the button did nothing more until Kazma restarted.
+An install that has nothing to do with memory no longer changes memory's status, and one that a restart broke off no longer keeps the Memory page's install button off.
+
+## Pull requests run fewer CI jobs (2026-12-25)
+
+**Developer** · A pull request runs all 55 jobs only when it changes what decides the run itself.
+
+A changed package initializer, shared test helper, removed Python file, product file no test names, or more than 150 paths now runs every unit test and only the browser and specialist jobs whose paths match. A helper is followed through the helpers that use it; one a `conftest.py` uses still runs every job. The local handoff runs the CI runner's own tests whole only when `scripts/` changes. The merge queue still runs every job. The shard times are refreshed from the last full run, and three user tests no longer leave users in the settings file all tests share.
+
+## A database restored on Linux or macOS starts (2026-12-25)
+
+**Install** · `kazma restore postgres` made a folder others could read, and Postgres refuses to start on one; it is private now.
+
+The rights are set before the backup is laid into the folder, as Postgres sets them itself. On Windows nothing changes.
+
+## Settings that were called saved and were not (2026-12-25)
+
+**Web UI** · A Settings form that is refused changes nothing, and says why.
+
+Backups: 0 to keep was saved as 1, and the next backup deleted every older one. Offsite copy: a password the vault did
+not take was called saved. Non-stop, context size, log, Time travel: an emptied box was an internal error or "saved".
+
+## The check before a push takes two minutes at most (2026-12-25)
+
+**Developer** · `python scripts/prepush.py` runs Ruff, the changelog entry check and the tests near the change, and CI judges the rest.
+
+The tests part takes the changed tests, the tests a path rule adds and the near tests while they fit its budget, then the functions that read a changed file and the short files' rule checks. It says what it left, and it is stopped after 90 seconds. Bandit and the README checks no longer run by default. The handoff report, the failure marks, the push hook and `scripts/collect_marks.py` are gone; `--quick` still runs the check, and an older clone's hook lets the push go and asks to be deleted. Linux and browser runs stay behind `--only`.
+
+## A sign-in that cannot start says why (2026-12-25)
+
+**Web UI** · The Sign in button of an MCP server names what is wrong instead of an internal error number.
+
+Kazma used a Google client, a Gmail app password or a Microsoft app that its vault had refused until the next start;
+it no longer does. When the vault takes the first value and refuses the second, the first one stays in it. The IMAP
+and POP form, and what a finished sign-in brings, are used before the vault has them, as before.
+
+## A skill is installed whole or not at all (2026-12-25)
+
+**Developer** · An update of a skill that fails half way now leaves the working skill in its place, or says where it is kept.
+
+A file held for a moment by a virus scanner no longer stops an update. A refused download leaves the disk, a
+source that climbs out of its repository installs nothing, and a skill that was left out is named. The hub
+commands send Arabic as written, never submit twice after a timeout, and say it when the hub answers something strange.
+
+## The Skills page's switch, Install and Uninstall say what happened (2026-12-25)
+
+**Web UI** · A skill switch the server refused goes back and says why, one install runs at a time, and Uninstall names the skill.
+
+A refused switch stayed off while the skill still ran, and Enter pressed twice installed twice. Uninstall is no longer offered on the skills that ship with Kazma, where it removed nothing. A slow search answer no longer replaces newer results, and a member no longer sees the Validate tab, whose button did nothing for them.
+
+## Swarm workers are kept as they were set (2026-12-25)
+
+**Swarm** · A worker keeps its tool limits, its new role and its edits after a restart.
+
+A worker limited to some tools had every tool from the next start on, and a new role or prompt waited for that start.
+A worker, an edit, a removal or a template that could not be written is now said and not made; it was called saved.
+
+The limits of a worker added before this update were never written: choose its tools again (remove it, and add it
+with its tools). A worker named in `kazma.yaml` is still taken from that file at each start, not from the page.
+
+## The terminal chat says when a message was not sent (2026-12-25)
+
+**Developer** · With Kazma not running, the terminal chat says the message was not sent and puts it back in the box.
+
+It told the person to look for the reply of a message that had never left. The box holds the message as it was typed, in
+front of anything typed since. The same when Kazma refuses a message before taking it, with the reason: a sign-in it does
+not accept, a message larger than 2 MB, or that it cannot take messages now.
+
+## The terminal editor keeps what was typed (2026-12-25)
+
+**Developer** · A save that was refused is no longer taken for a save, and a file is not emptied or spoiled by one.
+
+Closing or quitting with text that is not saved asks first. A file that changed on disk after it was opened, also while
+a save waits for approval, is replaced only on a second Save. One that is not UTF-8 text is not written over, on the web
+page either. Ctrl+D does what its button says, lines with square brackets are shown whole, and the preview reads Arabic.
+A new file with Windows line ends no longer gets an empty line after every line.
+
+## The terminal editor changes only what was typed (2026-12-25)
+
+**Developer** · A file the terminal editor cannot give back as it was opens to read, and is not changed.
+
+A form feed or U+2028 became a line end when such a file was saved, and mixed line ends became all the same. A file that
+another program holds is not called changed, the letters typed in a locked file stay in the editor, and the refusal of
+an old encoding is in the language of the terminal.
+
+## What changed (2026-12-25)
+
+**Developer** · Tests that need `psycopg` or `restic` now run in CI.
+
+Some 130 tests skip themselves where the database driver or the backup program is missing, which was every CI job that
+collected them. The recovery drills job has both. `scripts/ci_reach.py` finds these tests by their skip conditions and runs
+them there, and the job fails when one of them does not run. One of them failed at once: it relied on another test of its
+file having started the app before.
+
+## The terminal app saves its preferences whole (2026-12-25)
+
+**Chat** · A second terminal started while the first one saved no longer loses your theme and language.
+
+The terminal app wrote `preferences.json` in place, so the file was empty for a
+moment during every save. Another terminal that started in that moment took it
+for unreadable, began from the defaults and saved them over your choices. Both
+writers of the file, the settings and the tour, now write a new file beside it
+and rename it into place: a reader finds the old preferences or the new ones.
+
+## An update that breaks off says so and is finished later (2026-12-25)
+
+**Install** · An update cut off by a crash is completed by the next `kazma update`, and a broken download is explained.
+
+The next update said "Already up to date" over a half-installed Kazma; on a Windows install a broken download ended in a Python traceback.
+
+## The Windows-only tests run in CI (2026-12-25)
+
+**Developer** · The 127 tests that need Windows now run in CI, in a job of their own.
+
+They skip on every other system, and the jobs that collected them run Linux, so
+they ran in none. `scripts/ci_reach.py windows` finds them by their skip
+conditions. The job runs on a pull request that touches them or the code they
+cover, and always in the merge queue. One that does not run fails it, and
+`Tests` reads its result.
+
+Its first run found a fault: where Kazma runs as the PC's built-in administrator,
+it said that the owner's private files can be read by "another account (LA)".
+That is the owner's own account, and Kazma now knows it.
+
+## An X draft waiting for you reads exactly as it would be posted (2026-12-25)
+
+**Chat apps** · A reply that waits for "Post reply" is shown on Telegram, Slack, Discord and WhatsApp exactly as X would publish it.
+
+Words of a draft could be hidden on Discord (`||...||`), pose as a Kazma link, or lose the marks around a word. The card of `/x list`, `/x retry` and `/x roast`, and the cards sent to the operator's channels, now show the draft in a block no app reads marks in, and an invisible character is written out and named. The link to the post you answer stays a link. A quoted post on the card of a risky reply follows the same rule.
+
+## A browser shard where every test is skipped is red (2026-12-24)
+
+**Developer** · A Playwright shard that passed no test now fails and says so.
+
+It ended green when all of its tests were skipped, for example because the browser was missing. A whole run passes 645 browser tests and skips none, so a correct change never meets this.
+
+## A new command, moving table or queued task is always checked (2026-12-24)
+
+**Developer** · Every handoff now runs the checks of three registers it could leave out: chat commands, how a space's tables move, and where a queued task's space comes from.
+
+Each ran only while its whole file fitted the time kept for tests near the change.
+
+## The test durations come from a run that measured them all (2026-12-24)
+
+**Developer** · The weekly refresh takes the newest green CI run that still holds every shard's durations.
+
+It took the newest green run of a push, the merge queue or the schedule. A push the queue had already tested runs no shard, so the refresh could pick a run with no durations.
+
+A download that lacks a shard, holds an unreadable or empty one, or covers less than nine tenths of the files in the table is refused. The table and its `measured` line stay as they were. Before, old numbers were written back as that run's.
+
+Which shards make a complete set is the full plan's own answer, and a test holds the artifact names of `ci.yml` to it. The refresh can be started from any folder.
+
+## A pull request runs every test the handoff found by a file's name (2026-12-24)
+
+**Developer** · A test that reads a changed template, script or page through a shared helper now runs on the pull request too.
+
+The handoff already chose such a test. The pull request's plan, the Linux list and the coverage report left it out, so it could first fail in the merge queue.
+
+## The CI report advises a rerun only when every failed job is explained (2026-12-24)
+
+**Developer** · `python scripts/ci_delivery.py review NUMBER` no longer lets one lost runner excuse another job's failure.
+
+A rerun is advised only when each job that did not succeed is GitHub's own fault, a summary that failed only because of such a job, or a matrix job stopped because of one that had not failed by itself. A job that ran past its time limit is not such a one, although GitHub calls it cancelled: `cancelled_for_cause` names it. A job cancelled for any other reason, one that never started and an ending the report does not know all mean "repair". So does a failed summary when GitHub does not show the failed step that reads the other jobs.
+
+The new `unexplained` list names the jobs that need a look. A run that could not start now counts as a failed commit, and so does one that the next push cancelled after a job's step had already failed.
+
+`ran_again` now has one row for each file that ran again, with every attempt and all the runner recorded of it. The row names the test that came out worst, so one test that passed hides no other, and says how many tests of the file ran again and what had ended the process. A process's record of results that something else wrote into is named, and its copy is in the shard's artifact.
+
+## A changed result file runs the check of the page made from it (2026-12-24)
+
+**Developer** · The handoff and the pull request now run a test when only the script it loads names the changed file.
+
+A new score in the document, memory, setup guide or BEAM results chose no check of the benchmarks page, so a stale page was first found in the merge queue.
+
+## The handoff names tests that no CI job runs (2026-12-24)
+
+**Developer** · A changed test marked slow is no longer said to run in the Tests job, which leaves it out.
+
+The handoff asks pytest which tests of the changed files each job takes, so a mark given by an alias or a hook counts too. It prints "runs in no CI job: slow" with the test's name, or, for a file pytest cannot collect, that nothing here shows that any CI job runs it. Neither blocks: a green result simply says what it did not test.
+
+Each job's answer is one collection of the file, with that job's own settings, system and marker expression: a job runs a test only when the collection selects it and it carries no skip there. It makes no difference how a mark got there. A skip that hangs on the system, a `skipif` as well, is worked out for the job's own system, not this PC's. Where it also hangs on something of this machine, or on a value nobody can work out, the test is called unknown, and nothing is refused for it. What a test decides while it runs is not known here, and the line says that. A job is credited with a file only where one of its commands runs it, and with one test where it names one. A job whose command does not say which files it runs, with a variable or a folder, may run any: the test is then called unknown, with the job's name, and nothing is refused for it.
+
+## The document failure matrix no longer runs Windows short of ports (2026-12-24)
+
+**Developer** · A Postgres case of the matrix no longer fails because Windows found no free local port.
+
+Windows keeps the port of a closed connection for two minutes. The matrix left more than 5,000 waiting, and a connection was then refused now and again with `Address already in use`, in a different case each run. Connections made under the matrix now give their port back when they close. A case whose planned failure never came also says what stopped it.
+
+## The document failure matrix starts every run with the same connections (2026-12-24)
+
+**Developer** · A check the connection pool makes on its own time is no longer planned as a step of a document operation.
+
+With the second lock armed, each new space connection is checked in the pool's worker thread. A connection given back a moment late made the pool grow while the matrix recorded its steps, and the faults planned for that check never came. Each run now starts with a full pool. The check is failed in runs of its own that start with no connection, so every operation meets it each time.
+
+## The handoff takes only a git ref as its base (2026-12-24)
+
+**Developer** · `scripts/prepush.py --base` refuses a value git could read as an option, a range or an address, before git runs.
+
+The branch it asks the remote about is the one git itself says the base follows. A local branch named like a remote's is no longer taken for it.
+
+## The handoff no longer runs a second pytest whose failures were dropped (2026-12-24)
+
+**Developer** · `scripts/prepush.py` takes this machine's pace from the tests it is running.
+
+- To say how many minutes a handoff would take, it started a second pytest
+  on some of the run's own files, beside the run. That made a busy machine
+  busier, and a failure seen only there was thrown away.
+- The pace now comes from the results the run itself writes as its tests
+  end, against CI's seconds for the same files. It is said once, when a tenth
+  of the run is done and three files are under way or finished. The minutes
+  include what starting the test processes has cost by then.
+- When too little is done to say it honestly, nothing is said.
+- `scripts/fast_test.py --results-dir FOLDER` leaves each process's results in
+  a folder of your choice, readable while the run goes on.
+
+## The handoff claims no more than it saw (2026-12-24)
+
+**Developer** · `scripts/prepush.py` fails a changed test that ran nothing and that no CI job runs, and never says "ready for CI" while the push would be refused.
+
+- A changed test file of which every test was skipped counted as checked. The
+  part now fails and names the file, unless another CI job runs it or the
+  handoff already says it runs in none.
+- A test that only this system skips is not refused. The last lines say
+  "not checked", with the file, and which CI job can show that it passes. A file
+  no job is known to run is said once, and refused by neither part.
+- The Linux container is as the Tests job is. A changed test that runs nothing
+  in it must pass here instead.
+- The last line is the push hook's own answer. When the hook would refuse the
+  commit, the handoff says NOT READY with the hook's reason and ends with 1,
+  also when every part passed. A handoff over uncommitted changes is one case.
+- That answer is asked as git asks it: from origin/main, whatever `--base` the
+  handoff had, and for the remote pushed to, which the last line names. A remote
+  given by its address counts as the one of that name. `--verify-report REMOTE`
+  asks for another.
+- A `--quick` run in which no test could run here, such as one over a test that
+  needs a database, says NOTHING CHECKED. It is no pass, and it leaves no failure
+  behind. A browser part in which no test passed has failed, as in CI.
+- A run on edited files says before it starts that it does not answer a failure
+  of the commit, names what differs, runs again what had failed there, and ends
+  with NOT ANSWERED and 1.
+- A refused push names one thing to run. It used to add "Run
+  python scripts/prepush.py" after a reason that already said something else.
+- A line in a test process's results that is not the runner's no longer ends the
+  estimate of the time left with a traceback. The file and the line are named
+  once, and a test in a damaged record is never said to have passed.
+
+## The "CI is failing on main" issue says what GitHub's runs say (2026-12-24)
+
+**Developer** · The issue about main is worked out anew from every CI run of main's newest commit.
+
+It used to follow one notification at a time. A green push that skipped the deep jobs, because the merge queue had tested its commit, closed an issue that the nightly run had opened. A late notification could open it again.
+
+Now each job is as its newest run on that commit ended. Pushes, nightly runs and the merge queue's own run all count. A run that somebody cancelled takes back no earlier result, and counts only for a job in which a step had already failed. A job that ran past its time limit did fail, although GitHub calls it cancelled too, and the issue says so. So did a run that GitHub could not start, whose jobs stay queued. The issue is open while a job failed in its newest run, and names those jobs with links. It closes when every job has passed, each shard of a split job included (a summary that was red only over other jobs does not hold it open), so a fix that lands through the queue closes it at once. A run whose list from GitHub lacks a job never closes it.
+
+When main moves on, the older commit's failures stay in the issue until a run of the new commit has finished. When main moves while the answer is worked out, it is worked out again for the new commit. If GitHub's answer cannot be read, or does not show the end of the finished run yet, nothing changes and the run's summary says why.
+
+Notes written below the marked line of the issue are kept. Nothing written in the issue changes the answer.
+
+## A run of named tests that passed nothing is no longer green (2026-12-24)
+
+**Developer** · `scripts/fast_test.py --files-from` ends with exit 2 when no test ran, and every run names the files that ran nothing.
+
+- Tests that were all skipped, or all left out as slow, counted as a run. They
+  now end with "suite ran no tests". A test ran when its call passed or failed,
+  so a file of expected failures did run.
+- Each file of which no test's call passed or failed, one marked never to run
+  among them, is listed at the end as
+  `ran nothing: FILE (N skipped, M deselected)`. The file given to
+  `--durations-json` has the same list under `ran_nothing`. On GitHub a run of
+  named files puts them in one warning.
+- Of 2,566 test files, 29 run nothing in CI's Tests jobs: they need a database,
+  Windows, a browser or another service, and one is all slow. A pull request
+  that changes only such a file stays green: every shard of a pull request also
+  runs one short check that nothing can skip.
+
+## A test skipped on its second run is not "passed alone" (2026-12-24)
+
+**Developer** · The handoff says a failed test passed when run alone only when that run shows the test running and passing.
+
+- The second run ended without a failure when it skipped the test, and that was read as a pass. The browser part did the same for a whole file.
+- The second run now goes through `scripts/fast_test.py`, whose record names each test's outcome. Each case of a parametrized test answers for itself.
+- A test the runner itself already ran again keeps the runner's verdict. The
+  handoff no longer prints its own above it.
+- As before, a pass on the second run clears nothing: the part has failed.
+
+## The push check refuses what it cannot tell (2026-12-24)
+
+**Developer** · A worktree whose own part failed on a commit can no longer push it on another worktree's passing report, and nothing the check cannot decide goes through.
+
+- What the `pre-push` hook proves: a handoff passed for this very commit and base, in this worktree or another of the clone, and nothing this worktree ran on the same files is left failed or interrupted. A failed `--quick` run counts too, with all it ran.
+- What it does not prove: that no other worktree saw a failure. Another worktree's failed browser or Linux part stops the push from there, not from here. The checks on GitHub decide.
+- A failure is about the files it ran on. Another commit or branch in the same worktree is not held up by it, and one in a file git does not hold yet is not the commit's.
+- A failure ends when the same part passes here on the same files with nothing left out. The part repeats what failed there by itself, so the command a refusal names always answers it. A handoff that passes here ends those of the parts it always runs. A run ends only what had failed before it was planned: a quick run that fails while a handoff is under way still stops the push. Every run is on record before it starts any work, so one that is killed, or cannot write how it ended, stops the push as well. A mark or a report that cannot be read refuses, with what to do. A mark's name says which process left it, so one that cannot be read is never taken for a run that is over, and no other run removes it while that process may still work.
+- `--verify-report` gives the hook's answer, and also refuses uncommitted changes.
+- A commit the destination already has needs no handoff. What was fetched from a remote shows that only for the address it was fetched from: with another push address, a rewritten one, several, or one two remotes share, the push needs a passing handoff like any other. That also holds for a commit of main pushed to a fork.
+- Only a commit whose history never held the push check goes unchecked. Removing or renaming the check does not exempt a commit.
+- The hook tries the checkout's own Python and then each one on `PATH`, and takes the first that runs. It runs nothing from the current folder or `PYTHONPATH`. It refuses, and says what to do, when no Python runs or no checkout has the check.
+- Run `python scripts/prepush.py --install-hook` again where the hook is already installed.
+
+## A retry that ran nothing no longer clears a crash (2026-12-24)
+
+**Developer** · The test runner counts a test as recovered only when the retry really ran it and it passed.
+
+- A test that ended its process and was then skipped, or no longer collected,
+  was reported as "passed only when run again alone", and the run was
+  green. It is now "unresolved", named, and the run fails. The same holds for a
+  test that fails as expected on the retry (`xfail`): only a call of that test
+  that ran and passed clears its crash.
+- A process that ends in a test's teardown leaves the test "unresolved", also
+  when its setup had skipped it or failed, and no later pass clears it. pytest
+  tells what a teardown found only when all of it has ended, so a fixture that
+  failed just before was lost and the run was green. A teardown that had found
+  nothing looks the same and is red too. The test still runs again, and the
+  report says how it came out, or that no later run came to it.
+- A process that is out of its time is not ended inside a teardown that can still
+  end: the teardown gets as long as one test may take, what it finds is told, and
+  the process ends after it. So does the end of a session whose tests have all
+  ended. One that takes longer leaves its test "unresolved"
+  too. `test-recoveries.json` says what ended each process (`ended_by`).
+- A process whose record of results is damaged no longer ends the whole run with
+  a traceback. Every line that can be read counts, and what the record lacks runs
+  again. When the process also ended before pytest's own summary, a failure may be
+  lost, and the run fails. The report shows the line that is not the runner's, and
+  the file is kept as `damaged-*.jsonl` beside the report.
+- The totals keep each phase that failed in any attempt. A test whose call
+  failed first and whose teardown failed on the retry counts as both. One whose
+  call passed and whose teardown failed is 1 passed and 1 error, as pytest says,
+  whatever the retry makes of it. One that failed in its setup is 1 error, with
+  no failed call beside it.
+- Every attempt stays in `test-recoveries.json`. A crash, its repeat alone and
+  the run that settled it were one entry before.
+- Two crashes in two tests of one file are each answered. One was judged for both.
+- A process that ended with no test under way owes no test. The files it had not
+  finished run again, and a skip there is a skip.
+- A long line of `=` in a test's output is read once when the failures are
+  looked for, not once for each `=`. The same holds for repeated counts such as
+  `1 passed` and for long numbers when the tally is looked for.
+- A test name the console cannot encode no longer ends the run before its report.
+  Nor does one that no UTF-8 file can hold end it before the job's summary, and
+  a line break in a name starts no line of its own.
+- A file is named as the cause of a crash only when one of its tests was under
+  way, or it keeps dying by itself. A process that crashed
+  as it exited blamed the last file it had finished. Its cause is now said to
+  be unknown.
+- A crash that came in a test keeps that test's file as its cause when another
+  file later dies by itself.
+- When every file of a crashed process runs alone, the report says how each
+  came out.
+- `tests/test_x.py` can no longer be taken for `kazma-core/tests/test_x.py`.
+
+## A test that failed stays failed when its process dies after it (2026-12-24)
+
+**Developer** · The test runner writes a failure the moment it happens, so a crash in the test's teardown no longer hides it.
+
+- `scripts/fast_test.py` knew a test's outcome only once its teardown had
+  ended. A test that failed, and whose teardown then ended the process, was
+  run again alone. When it passed there, the whole run was green.
+- The failure is now in the process's own record at once. The retry still
+  happens and is still reported. The run stays failed, and the totals count
+  the test once, as failed.
+- `test-recoveries.json` and the closing lines name the tests that had failed
+  before the process ended.
+- A test that passes and only then loses its process, in its teardown, fails
+  the run as well: see "A retry that ran nothing no longer clears a crash".
+
+## The wall-clock check reads every test folder (2026-12-24)
+
+**Developer** · A test that holds elapsed time under a bound is now found in every folder pytest collects from, and when both clock readings were saved first.
+
+`tests/test_no_wall_clock_bound.py` read only `tests/`. It now takes its folders from `testpaths` in `pyproject.toml`, so a new folder is read with no change to the check, and a listed folder that holds no Python file fails it.
+
+`ended - started < 5` passed when the readings had been saved in names. A saved reading is now followed through a name, an attribute, a list, a dictionary, a loop or a helper of the file. One saved reading is enough: the other may be a fixture's, or what a stand-in wrote on itself.
+
+The same bound said another way is found too: `ended < started + 5`, a difference of two dates, an `if` that fails the test, and a start saved by the module in capitals. The limit that ends a waiting loop is not such a bound.
+
+The wider check read 78 more files and found ten such comparisons, in six files under `tests/`. All ten now show a state, a count or an exact moment. `tests/fixtures/existing_wall_clock_bounds.txt` got no new line.
+
+## The X read check follows the checkout (2026-12-24)
+
+**Developer** · The check for duplicate X read reservations now uses Git's list of tracked and new Python files.
+
+An ignored backup of the client could make the check report two extra callers. A regression test keeps the backup beside a tracked caller and a new, unstaged caller and checks that both real callers are found.
+
+## Cloudflare key-read tests count reads, not a race (2026-12-23)
+
+**Developer** · The Access pass tests wait for every key read that was begun, and hold the read instead of timing a request.
+
+A key read starts on its own thread, so a count taken at once could miss it (`assert 1 == 2` in CI on 22 December). The stand-in now answers how often it was asked only when every read begun has asked. "Nobody waits for Cloudflare" is shown by an answer that arrives while the read is still held; the old 1 s and 2 s stopwatch limits are gone.
+
+## Browser checks that can fail (2026-12-23)
+
+**Developer** · Every check of a browser test now runs and can fail.
+
+The voice button, the plan card's running step and the place of a finished answer were checked only when the page happened to show them. The tests now bring the page to that state first, and a gate refuses a check the page can skip.
+
+## Browser tests measure a page at rest (2026-12-23)
+
+**Developer** · A browser test reads the page by script only after what it just did is drawn.
+
+Layouts are measured once nothing moves, and what must not change is watched for a while. Fixed pauses in the menu, chat window, language and session tests are gone.
+
+## Browser tests wait for what the screen shows (2026-12-23)
+
+**Developer** · Every browser test waits for the state it asserts, and watches what must not appear for a short time.
+
+A page draws a moment after its data changes, so a check made at once passed on an idle machine and failed on a loaded one. A new gate refuses such a check, also when the value was stored in a name or returned by a helper first.
+
+## Browser tests ask the server until it agrees (2026-12-23)
+
+**Developer** · A wait for a saved setting now repeats its question until the answer is yes.
+
+Seventeen waits passed at their first question, also when the answer was no, because the browser tool takes any promise for a yes.
+
+## A badly written changelog entry stops at the commit (2026-12-23)
+
+**Developer** · A commit hook reads each pending changelog entry and names the line that is wrong.
+
+The hook, the check before a push and the pull request's check use one validator and give one answer, whether an entry is committed, staged or still being edited. The hook also refuses a change to an entry that is already on main.
+
+## Four checks no longer fail by chance on a busy computer (2026-12-23)
+
+**Developer** · Tests that failed or ran out of time only when the machine was busy now give the same answer every time.
+
+The pattern sweep named a linear pattern when the machine paused, because it counted the work on inputs too short for one match; a growth now counts only when a larger input shows it again, and no product pattern reads as growth. The Cloudflare key test stands its clock on a whole second: a sum of fractions fell short of the six-hour limit on about one start in twenty. The count of a long question's work is the one two runs agree on. Long loops of git commands and of stopped erases run in parts, each far below the 120 s limit.
+
+## A new browser test runs in CI without being listed (2026-12-23)
+
+**Developer** · Every `tests/e2e/test_*.py` joins the browser shards by being there.
+
+A new file also had to be typed into a list of 110 names in the workflow, and forgetting it failed six of a hundred runs. `scripts/ci_shards.py` now takes the folder, less the eleven files the unified turn job runs as steps of their own. The pull request planner asks the same function. Each file still runs in exactly one job and one shard, and a named file that does not exist is an error.
+
+## A cancelled CI run starts fewer jobs and still never passes (2026-12-23)
+
+**Developer** · A run replaced by a new push no longer starts its test selection.
+
+The three required summaries still run and fail, because GitHub counts a required check that was skipped as passed. The branch protection guide now also states the merge queue's limit of two builds at once.
+
+## A map from each change to the check it breaks (2026-12-23)
+
+**Developer** · The agent guide has a table that says which CI check a change trips and what to do first.
+
+The table is in `docs/agents/74-change-map.md`. Its rows come from 41 failed CI runs, each read against
+the check's own source, most frequent first. A short list of rules for CI jobs and tests follows it.
+The guide's name check finds a cited test that was renamed or removed, and now also a cited test file
+that no longer exists.
+
+## Database and browser jobs start within a minute again (2026-12-23)
+
+**Developer** · GitHub waits only for the four checks that end within a minute before it starts the deep tests.
+
+Compile, Lint, JavaScript syntax and the shipped wheel still withhold the deep tests when one is red. Fresh imports, the security scan, README metrics and SonarCloud now run beside them. Waiting for those four held every deep job back 282 to 400 seconds.
+
+A red or missing result of any of the eight still blocks a merge. The required `Tests` check now reads SonarCloud's result as well as README metrics.
+
+## A label no longer restarts a pull request's CI (2026-12-23)
+
+**Developer** · Adding or removing a label leaves the run in progress alone.
+
+Any label used to cancel the run in progress and start another. The plan now reads the pull request's current labels when it runs. To ask for every job, add `full-ci` and push, or choose *Re-run all jobs* on the finished run.
+
+## A test file that never ran can no longer pass (2026-12-23)
+
+**Developer** · Test files that failed to import or lost their process now fail the run.
+
+Four ends were read as a pass by `scripts/fast_test.py`: a file that could not be
+imported, a test that stopped pytest, a process killed with exit 137 or 143, and
+pytest's own internal error. A failure seen before its process died was also
+forgotten when the second run passed. Each is now a failure, and a planned file
+without any result fails the run whatever the reason.
+
+## Main no longer repeats the merge queue's test run (2026-12-23)
+
+**Developer** · A push to `main` skips the deep jobs when the merge queue already passed them on exactly that commit.
+
+Every merge through the queue ran the full plan twice on one commit: once in the queue, once on `main`. The plan now looks for one successful `merge_group` run of the same workflow, in this repository, on the same SHA, and names it in the step summary. An administrator's merge, a direct push, a rerun, an unclear answer or a failed lookup runs everything. So does the nightly run.
+
+## The CI report counts a red run that was cancelled by the next push (2026-12-23)
+
+**Developer** · `python scripts/ci_delivery.py review NUMBER` now sees failures that an early push used to hide.
+
+A run cancelled while a job was already red counts as a failed commit, so the stop after two failed repairs can no longer be passed by pushing early. In a sample of 43 cancelled runs, 17 had a failed job.
+
+The report also names jobs that failed because GitHub was unreachable or the runner was lost, where one rerun is the right answer, and lists tests that passed only on a second run inside a job.
+
+## A test run that needed a retry says so (2026-12-23)
+
+**Developer** · Every process that died and every test that passed only on its retry is named.
+
+`scripts/fast_test.py` ends such a run with "NOT CLEAN" and the list. On GitHub it
+also adds warnings and a block in the job's summary, and writes
+`test-recoveries.json`. The run is still green when the one retry passes, unless
+the process had ended in the test's teardown.
+
+## One slow test no longer costs a CI shard half an hour (2026-12-23)
+
+**Developer** · When a test process dies, its finished results stand and only the rest runs again.
+
+Each test's outcome is written the moment the test ends (`scripts/fast_test_results.py`).
+Before, one test over its 120-second limit lost the results of 54 other files:
+they all ran again after the last chunk, and a 500-second shard took 2,167 seconds.
+Now the unfinished files run at once beside the other chunks, and the slow test
+gets its one retry alone when no chunk is running. If it is too slow again, it
+fails by its own name.
+
+After a native crash, the finished files run once more if the suspected file
+does not crash alone, because one of them may have left the cause behind.
+
+A process's time budget is now three times what its files took on CI, and at
+least 900 seconds. It counted files before, and cut a slow runner off at 95%.
+
+## The test runner can run single tests of a file (2026-12-23)
+
+**Developer** · `fast_test.py --files-from` now takes pytest ids beside whole test files.
+
+The chosen tests of one file run in one process, so its module fixtures run once,
+and they are retried, isolated and reported as a file is. A chosen test that no
+longer exists fails by its name and stops no other test. A file that is also
+named whole runs whole.
+
+## Browser shards are balanced by the file that ran each test (2026-12-23)
+
+**Developer** · The time of a shared browser test counts for the file that ran it, not for the helper it is written in.
+
+One full run credited 477 seconds to fourteen helper modules. The table of durations drops names that are no test file, so the shards were balanced as if those tests took no time. The next refresh of the table corrects the balance.
+
+## The table that balances CI's shards is refreshed weekly (2026-12-23)
+
+**Developer** · The weekly refresh now takes every test file's duration from the newest full CI run.
+
+The table lacked 283 of 2,557 test files, one of them 406 seconds long. A test
+fails when more than 10% are missing or when it names a file that is gone, and
+says the command to run: `python scripts/refresh_repository.py --durations`, or
+`--drop-gone-durations` for a removed file.
+
+## Repository checks name the actual fault, once (2026-12-23)
+
+**Developer** · A failing rule check says what the change added, where, and the one fix.
+
+- The debt ratchet compares a change with its merge base and names the entries the change added. It used to print the last three by file name. A count that falls passes, and `python tests/_debt_scan.py --lower` lowers the stored limits in `tests/debt_limits.json`, which can never rise. The scan takes about 16 seconds instead of 112 on the same computer.
+- The space-scope check follows what a name holds by the syntax tree. A dict that shares a name with a scope variable no longer fails it, and it now also reads scopes given by a `with` block or an annotated parameter.
+- Each JavaScript test file has one runner, `tests/test_js_suites.py`. A second runner of the folder and fourteen Python tests that ran one file each are gone, so one fault is reported once. A file that never ends is named after 90 seconds, and a missing Node fails in CI.
+- The side menu's intended order has one copy for the tests, `tests/_menu_order.py`. A changed menu fails one test, which says what moved and where to record the decision.
+- Settings → Packages lists the core packages and each extra's packages as this build declares them in `pyproject.toml`. The page's own lists had fallen behind: Development lacked pytest-timeout, and Memory & RAG lacked PyTorch. An extra with a declared package missing now reads partial.
+- The list of validated settings holds the stored names and why each is checked. It says what to add for a new rule, and it fails when a rule goes or a stored name changes.
+- Tests that read a page script's text find a function by its name alone, through `tests/_js_source.py`. A new parameter no longer fails tests that are not about it. The locator agrees with Node's parser on all 1,680 functions of the page scripts, and a new cut by signature is refused.
+- Twenty-five rule checks now say which file and line broke the rule, and what to change. A new kind of chat-app button fails one test instead of two, and only where an adapter leaves it out. Each message was read once on a planted fault.
+- The check that every state of running work is mapped now reads the states of a council, a chat's task and the memory tidy-up where they are defined. It had compared those three mappings with themselves.
+
+## A skipped CI job can no longer skip the tests behind it (2026-12-23)
+
+**Developer** · Every deep CI job now states its whole condition instead of relying on GitHub's implied one.
+
+On 22 December a job skipped on pushes silently skipped every test on `main`. A deep job now runs exactly when the run is not cancelled, the plan succeeded and the plan asks for it. Tests trace all four events through success, failure, cancellation and a plan with no browser file to each required check.
+
+A pull request that needs no browser file no longer starts a browser runner. `Playwright smoke` passes only when the plan itself left the shards out.
+
+## A full test run in a worktree tests that worktree's code (2026-12-23)
+
+**Developer** · `scripts/fast_test.py` run in a linked worktree now imports the worktree's own packages.
+
+Run directly, it imported the packages installed from the main checkout. The
+handoff (`scripts/prepush.py`) and `scripts/wt_pytest.py` already did this.
+
+## A failed deploy is undone without a worktree (2026-12-23)
+
+**Install** · The deploy script's automatic revert works for merged pull requests and no longer competes with git's background maintenance.
+
+`git fetch` starts background maintenance, which could remove the revert's half-made worktree entry, so the revert did not happen (CI, 22 December). `git revert` also refuses a range that holds a merge commit, and every pull request arrives as one. The revert is now one three-way merge built from git's objects, with no worktree or checkout. It keeps what `main` gained since, and a conflict stops it. The deploy's git commands start no maintenance, and the owner's page carries git's own error when a revert stops. It needs git 2.50 or later, which the script checks before a deploy starts. The undoing is one commit on `main`, built again when `main` moves meanwhile, and no pre-push hook applies to it.
+
+## The document failure matrix no longer waits for the disk (2026-12-23)
+
+**Documents** · The test that fails every step of a document backup finishes well inside its limit on a busy runner.
+
+A matrix made about 66,000 disk flushes, and on a disk other programs were writing to they took 773 of 983 seconds. One test passed its 120 s limit in CI on 22 December and 54 other files had to run again. A flush is still a step that is counted and failed, but none reaches the disk: no cell cuts the machine's power, so nothing a cell reads depends on one. The long shares of the SQLite matrix run in parts whose cells add up to the whole, none far longer than the others. A backup made after a failure is recognised by its name, not by a time the machine's clock may set back.
+
+## A passed local check means the rule checks pass on GitHub too (2026-12-23)
+
+**Developer** · The check before a push runs every rule check GitHub runs, and a push without a passed one is refused.
+
+- `python scripts/prepush.py` runs every test function that reads the source, a register or a changed file, whether anyone has measured it or not, with the mandatory test files, Bandit and the README checks. GitHub runs the rest of those files. One runs at a time, and it says how many minutes it needs at the pace it measures.
+- `python scripts/prepush.py --quick` is the check for the edit loop. It runs beside anything and never clears a push.
+- A test that reads the checkout under any name, or through a helper, a fixture or a script, counts as a rule check. GitHub left such tests out of an affected plan too.
+- A changed product file that no test names, such as a word catalog, a prompt or a skill manifest, runs the full suite. A README or a licence does not.
+- Each run says which changed file added which check.
+- A `pre-push` hook refuses every branch of a push whose commit no handoff has passed. Install it once in each clone with `python scripts/prepush.py --install-hook`.
+
+## The metrics check says how long a refresh may wait (2026-12-23)
+
+**Developer** · The workflow comment and the guide now both match the 7 days the check allows.
+
+The owner moved the refresh to once a week on 15 December. The comment beside the command still said 4 days, and the guide
+said the job fails at once.
+
+## Tests no longer decide by the wall clock (2026-12-23)
+
+**Developer** · A test that holds elapsed time under a bound is refused unless its line says why, and most of the old ones now show what they mean.
+
+Such asserts failed on busy runners with the code right: 0.201 s against 0.2 s, 2.8 s against 2.0 s. "It did not wait" is now shown by what was still held when the answer came, "it is linear" by counted work or processor time, and "it is bounded" on an event loop whose clock moves by itself (`tests/_moved_time.py`). The ones that remain are listed in `tests/fixtures/existing_wall_clock_bounds.txt`, which only shrinks.
+
+The product-wide pattern sweep hands its child process the patterns instead of reading the product again, does not run declared patterns, and counts the child's processor time. The received-document test gives the document worker the product's own limit.
+
+A heartbeat's lateness (elapsed time less its own pause) is found too. The two tests that held one under a bound now let the event loop answer while the work it must not wait for is under way.
+
+## A backup or restore never uses another install's database container (2026-12-23)
+
+**Install** · Kazma checks that a Docker container runs its own database before it uses the PostgreSQL tools inside it.
+
+On a machine without `pg_dump`, Kazma runs the tools inside the container that `KAZMA_DB_CONTAINER` names, or `kazma-db`.
+Nothing checked that this container held the database in `KAZMA_DATABASE_URL`. With two installs on one machine, a backup
+could copy the other install's data, and a restore could replace it. Kazma now compares the two servers first and stops
+with a clear message when they differ. Set `KAZMA_DB_CONTAINER=-` to use no container at all.
+
+## Pull requests that run only the affected tests are planned again (2026-12-23)
+
+**Developer** · The step that selects a pull request's tests no longer needs an installed package.
+
+CI selects the affected tests before it installs anything. That step had come to import pytest, so the next pull request
+with a partial test plan would have failed before a single test ran. Every pull request since then had taken the full plan,
+which hid it. Scripts that a workflow runs before an install are now run in the tests on a Python with no packages.
+
+## An armed Postgres test process starts only on a prepared server (2026-12-23)
+
+**Developer** · The matrix's processes check that the server's space role exists before they arm their databases.
+
+The role belongs to the whole server. It was made once before the three processes started, and nothing but that order kept
+them from making it beside each other. Each process now reads the role from the server and refuses to start without it.
+
+## Postgres test processes no longer stop each other at random (2026-12-23)
+
+**Developer** · The processes that run side by side on one checkout no longer share pytest's cache folder.
+
+Each one created the folder under a temporary name. Another process that was listing files at that moment stopped with an
+internal error, and the job failed for no reason in the code.
+
+## The document failure matrix is held to a committed list of its tests (2026-12-23)
+
+**Developer** · A Postgres documents test that disappears from the matrix now fails the job.
+
+The three processes that share the matrix compared only their lists with each other, so a test that all three stopped
+collecting passed unnoticed. `scripts/postgres_suite_inventory.json` names the 55 tests. After a deliberate change, run
+`python scripts/postgres_suite.py --update-inventory` and commit the file.
+
+## Tests that share one Postgres server may not change it (2026-12-23)
+
+**Developer** · A check refuses a role, server setting, fixed database name or ended session in the document failure matrix.
+
+Three processes run the matrix on one server, each in its own database. The check reads the matrix and the test helpers it
+uses. New databases must take their name from `secrets`, because the matrix makes `uuid4` count in order, and a test may
+end only its own connection's session.
+
+## Linear-pattern tests count work instead of time (2026-12-23)
+
+**Developer** · The 59 hostile inputs of the regex tests are held by counted work, and the search for patterns runs once per test.
+
+Each claim searched every loaded module for patterns five times, which took a test to its 120 s limit in CI on 18 and 20 December. The search is now shared. Two old patterns with large bounds are compared with their replacements at the same small sizes, where they took 19 s each before. A coarse ceiling remains for work the count cannot see, on the thread's processor time.
+
+## Settings keeps the tab you press while it loads (2026-12-23)
+
+**Web UI** · A tab pressed before the page has finished loading stays open.
+
+When its settings had been read, the page opened the tab of its address and left the one just pressed.
+
+## Two installs that start at once on one older Postgres server both get their space rules (2026-12-23)
+
+**Spaces** · On PostgreSQL 15 and older, the second install no longer fails when both grant the space role together.
+
+A role and its members belong to the whole server. PostgreSQL 16 and newer make the second grant wait. Older servers refuse
+it, and that install started without its second lock. Kazma now reads the membership again and continues when it is there.
+
+## Two Kazma processes that start on one new Postgres database no longer trip over each other (2026-12-23)
+
+**Spaces** · The rules that keep each space's rows apart are now put in place by one process at a time.
+
+Both processes made the same database function, and one of them failed and started without the second lock. The function
+and its rights are now made under the lock that every schema change takes. A restore and a database copy take it as well.
+A process that cannot get its turn says so, and the next check puts the rules in place.
+
+## A stopped reply no longer shows a tool still running (2026-12-23)
+
+**Chat** · When you press Stop while a tool runs, its row now shows that it was cut off.
+
+The row kept spinning under "Stopped" until the page was reloaded. The plan card shows a cut tool the same way.
+
+## Tests cannot reach an install's Docker containers (2026-12-23)
+
+**Developer** · A test run may use only the containers it made or that you named for it.
+
+On a machine without `pg_dump`, a Postgres test asked the container `kazma-db` for it, which can be a live install's own
+database. Tests now start with no database container. Every Docker command a test runs is also checked, and one that names
+a container from before the run is refused and fails the test. To use your own container, set `KAZMA_DB_CONTAINER` together
+with `KAZMA_TEST_ALLOW_REAL_DB=1`.
+
+## Moving old memory over again keeps ended facts ended (2026-12-22)
+
+**Memory** · The recovery command for memory from before August 2026 no longer puts back, as current, a fact that had ended and was archived.
+
+Archiving an ended fact leaves its id free, so running the command a second time used to add the fact again. The command now checks the archive first.
+
+## A plan that needs a detail from you waits for it (2026-12-22)
+
+**Chat** · When the last step of a plan needs something only you can give, the plan now shows "Waiting" and stays open instead of ending as done.
+
+Send the detail or say "continue" and Kazma goes on with that step; "skip" leaves it out.
+
+## Fast checks run before database and browser jobs (2026-12-22)
+
+**Developer** · GitHub waits for the submission checks before allocating deep test runners.
+
+The required aggregate checks fail if a prerequisite fails or goes missing. A read-only report groups failures by commit and calls for an independent diagnosis after two failed repairs.
+
+## Run selected jobs on main and scheduled builds (2026-12-22)
+
+**Developer** · The Sonar job now runs on every CI event. Only its PR steps require pull request metadata.
+
+All eight early jobs must succeed before deeper tests start. A skipped prerequisite blocks selection and fails the required summaries.
+
+## Document failure tests get dedicated Postgres servers (2026-12-22)
+
+**Developer** · Both lock modes isolate document tests from server-wide role changes.
+
+The document workers balance the slowest cases using measured times. A missing, skipped or repeated case fails verification. All four jobs feed the existing Postgres check.
+
+## Pull requests wait less for the Postgres checks (2026-12-22)
+
+**Developer** · The long documents failure matrix runs in three processes beside the rest of the Postgres suite, each on a database of its own.
+
+The pre-push check now runs every short rule check, and the Markdown speed check no longer fails at random.
+
+## Forgetting reaches what the first memory system kept (2026-12-22)
+
+**Memory** · Forgetting a message now also removes the copies an install from before August 2026 still held of it, and moving old memory over again no longer brings forgotten names back.
+
+The first memory system stored one message up to three times. Kazma carried those copies over as memories of their own, so forgetting the message left them for recall to find. They now go with it, in English and Arabic, and the maintenance pass removes the copies of a message forgotten earlier when both its question and its time match. A copy that another remembered message repeats stays until that one is forgotten.
+
+The old files (`memory.db`, `knowledge_graph.db`) lose the same rows, so the recovery command that reads them has nothing forgotten to read, also when a restore puts an older copy of them back. What a forget cannot reach now names the old search vectors (`vector.db`).
+
+## Run tool hooks from the operator's folder (2026-12-22)
+
+**Spaces** · A hook command written with a relative path always starts the operator's own program.
+
+With Spaces on, hooks for another person's work start in the operator's workspace. Without Spaces nothing changes.
+
+## An export withholds an address with a password in it (2026-12-22)
+
+**Spaces** · A space's export writes a saved address that carries a password as a secret, even when the vault was not there to take it.
+
+The rest of the settings are written as before. A test saves such an address with no vault and reads the export.
+
+## A patch set runs a project's tests only where the test runner may (2026-12-22)
+
+**Spaces** · `file_apply_patch_set` asks the rule of `run_unit_tests` before it runs the tests beside the files it changed.
+
+In a member's space, a shared project for anyone but the admin, and work bound to no space, the change is applied and the answer says the tests were not run. An install without Spaces is unchanged. A gate declares what keeps a member from each program that runs a project's code.
+
+## Starting many sign-ins ends only your own (2026-12-22)
+
+**Spaces** · When too many account sign-ins are waiting, Kazma drops the oldest one of the person who started the most.
+
+This covers the mail, calendar, GitHub and X sign-ins and Microsoft's device codes. With one person the oldest goes first, as before.
+
+## An erased space takes its undo copies and code index with it (2026-12-22)
+
+**Spaces** · Undo copies of files edited in a space's folder are counted, exported and erased with the space, and its folder's code index is deleted.
+
+An index that cannot be deleted stops the erase with the space closed, and the erase can be run again. Undo copies and indexes of the owner's workspace and of a shared project folder stay.
+
+## A long plan keeps the proof of its finished steps (2026-12-22)
+
+**Chat** · A step finished more than 200 tool results ago still closes, so Kazma does not do it again or stop with the work done.
+
+A tool you declined that long ago is also remembered: the task ends as declined and does not ask for it again. The checkpoint keeps the tool and its time only, never its output.
+
+## "Not only Ali came" no longer makes memory forget Ali (2026-12-22)
+
+**Memory** · When you add to something Kazma remembers, in English or Arabic ("not only Ali came, Omar too", "مو بس علي جا"), the first fact now stays beside the new one. A second job, home or favourite is kept beside the first as well, and "علي ما جا" is now read as a denial of Ali.
+
+A question, a quotation or an undone denial ("I didn't forget Ali") changes nothing. Some less direct wordings are still misread, more often in Arabic.
+
+## Continue keeps a step that waits for you in an older plan (2026-12-22)
+
+**Chat** · In a plan saved by an earlier version, a step blocked because you had not given a detail is offered again by "continue".
+
+Its reason was mistaken for a refused approval, and the step was left out.
+
+## Replace orjson and update the docs site's HTML parser (2026-12-22)
+
+**Security** · Packages that ask for orjson now get meteorjson, which fixes three advisories no orjson release fixes.
+
+An update leaves an older orjson on disk unused. The security report counts it as reviewed only while meteorjson answers its import. The documentation site builds with parse5 8.1.1.
+
+## The print check on long PDFs is faster (2026-12-22)
+
+**Documents** · Preparing a long PDF for print takes about half the time.
+
+The ink comparison looked for the darkest pixel nearby with a filter that sorts 25 pixels for each one. It now does the same in two passes, with the same result. A 28-page worksheet took 11 seconds in that step and takes one.
+
+## The Pillow warning of 22 December is out of Kazma's reach (2026-12-22)
+
+**Security** · Kazma's security report lists GHSA-rr9w-vmjp-9cg9 as reviewed, with the reason.
+
+It is a crash in Pillow's ImageMath division, and no fixed release exists yet. Kazma never uses ImageMath, and a test fails if that changes.
+
+## Pre-push shows which tests GitHub will run (2026-12-22)
+
+**Developer** · Pre-push checks the changelog and reports local and GitHub test assignments before submission.
+
+Changed unit tests and required local checks run outside the additional test budget. A failed test stays visible after a successful retry. Run `python scripts/prepush.py --verify-report` to check the saved result against the current commit and base.
+
+## Common words no longer bury the answer (2026-12-22)
+
+**Memory** · A question full of everyday words now finds the memory about its subject, in English and Arabic.
+
+Recall skips words that say nothing of a question's subject, but its two lists did not match. "Before", "between" and "since" counted in English and not in Arabic; "not", "here" and "very" the other way round; and an Arabic everyday word written with "and" (وهو، وفي) always counted. Sixty memories made of such words could then take the place of the one asked about: over ten test questions it never came first, and now it does every time. The English word "after" still counts, because a locked Knowledge question needs it.
+
+A question about someone named علي now looks for the name. Kazma used to read it as على ("on"). No locked benchmark score fell; Knowledge now finds twice as many of the reworded Arabic questions by words alone (2 of 7, was 1).
+
+## A restore that lost its lock at the start is not repeated over a newer one (2026-12-22)
+
+**Documents** · Running the same replacement again refuses with exit code 4 when the first run lost the database before reading anything.
+
+Before, that run left no record, so repeating it with `--replace-document-tables` could replace a restore that had finished in between and was already in use. The replacement is now recorded before the first read, and only an empty target continues it without review.
+
+## Let two installs on one Postgres server set up at once (2026-12-22)
+
+**Spaces** · Two Kazma databases on one server can put the space rules in place at the same moment.
+
+The second one no longer fails because the first has just made the shared role.
+
+## A reply never states a number it was not given (2026-12-22)
+
+**Chat** · A number in the account's reply must stand in its notes or in what the post told it, in any currency and in either language.
+
+The judge saying "none", or quoting an unrelated sentence, no longer lets the account invent a price, an opening hour or a count. 85, ٨٥, "eighty five" and "خمسة وثمانين" are the same number. A year said as a year is not counted.
+
+Any answer to a question about a price or opening hours needs proof in the notes, whatever its words: "half a dinar", "ربع دينار" and "it costs nothing" too.
+
+A price or an hour may be said in other words when the judge quotes the sentence that holds it. A number the asker only asks about ("Is it 50 dollars?") proves nothing. "Free", "on the house" and a guarantee still have to stand as a sentence in the notes. "Based on taste" and "the cost of living" no longer refuse a reply.
+
+## A question about the shop stays about the shop (2026-12-22)
+
+**Chat apps** · Under a post that names another subject, "Do you have a store there?" is answered as a question to the account.
+
+"Do you have a store there?" under a post that names a card still asks about the account. "Do you have any tips?" there does not. The same split holds for لديكم فرع and لديك نصائح.
+
+A service dog, opening presents or a stock of patience is not a question about the shop. "Where do you open on Friday?" still is.
+
+## An answer about the account that its notes do not confirm waits for you (2026-12-22)
+
+**Chat** · With Automatic on, a reply from the account goes out by itself only when it stands in the account's notes. Otherwise it waits for approval and says why.
+
+A model judge decides whether a reply claims anything. When it was wrong, "Is the shop open today?" could be answered "At noon." An order such as "Green tea please" could be too. A kind word answered with a kind word, and "I don't have that information", still go out by themselves.
+
+## Require direct support for account claims in X replies (2026-12-21)
+
+**Chat** · An unrelated quotation or a claim-free verdict cannot establish a price, guarantee or origin. General answers can still use their own numbers.
+
+Require direct support for account claims in X replies.
+
+## Check advisory IDs inside technical details (2026-12-21)
+
+**Web UI** · The bilingual browser test verifies the no-fix message before opening the advisory identifier.
+
+Check advisory IDs inside technical details.
+
+## Keep the last warning on long approval cards (2026-12-21)
+
+**Web UI** · Chat shows the full server note in Arabic and English even on a narrow screen. The existing structured card still avoids repeating the call.
+
+Keep the last warning on long approval cards.
+
+## Include every matched subject in X drafting boundaries (2026-12-21)
+
+**Chat** · The writer receives each named restriction and one shared set of rules.
+
+Include every matched subject in X drafting boundaries.
+
+## Refresh the tool reference for PDF optimization (2026-12-21)
+
+**Documents** · The generated catalog includes the new print tool and the current execution guidance.
+
+Refresh the tool reference for PDF optimization.
+
+## Reserve automatic X disclosures across languages in one transaction (2026-12-21)
+
+**Chat** · The sixth automatic disclosure waits for approval even when two publications compete for the last place.
+
+Reserve automatic X disclosures across languages in one transaction.
+
+## Give the shared space Gender dropdown room for its selection (2026-12-21)
+
+**Spaces** · The member form reserves both dropdown widths and stacks controls when the panel narrows.
+
+Give the shared space Gender dropdown room for its selection.
+
+## Preserve the speaking identity of an X shop (2026-12-21)
+
+**Chat** · The writer cannot choose the fixed response for an unrelated question or turn a shop reply into a Kazma recommendation.
+
+Preserve the speaking identity of an X shop.
+
+## Check for fine marks lost during PDF optimization (2026-12-21)
+
+**Documents** · A bounded second rendering checks for strokes, stamps, vowels and scan details erased to white.
+
+Check for fine marks lost during PDF optimization.
+
+## Declare the X range refusal before settings writes (2026-12-21)
+
+**Developer** · Range validation now participates in the limit timing check.
+
+Declare the X range refusal before settings writes.
+
+## Match PDF navigation by destination and location (2026-12-21)
+
+**Documents** · Reordering link annotations preserves a copy while moved targets still fail verification.
+
+Match PDF navigation by destination and location.
+
+## Distinguish X draft mode from disabled replies (2026-12-21)
+
+**Chat** · Tests now require the specific reason in each mode with and without an override.
+
+Distinguish X draft mode from disabled replies.
+
+## Recognize more declarations of allegiance in X openings (2026-12-21)
+
+**Chat** · The opening check compares the named target against its English and Arabic aliases.
+
+Recognize more declarations of allegiance in X openings.
+
+## Require a parent for the fixed X disclosure (2026-12-21)
+
+**Chat** · Standalone publications now stop before the first reservation in either language.
+
+Require a parent for the fixed X disclosure.
+
+## Pass the PDF print warning to Arabic chat (2026-12-21)
+
+**Chat** · The approval card now uses the existing translation for omitted layers and attachments.
+
+Pass the PDF print warning to Arabic chat.
+
+## Distinguish internal X review statements from everyday instructions (2026-12-21)
+
+**Chat** · English and Arabic checks recognize review and policy claims while allowing descriptions of products, art and public signs.
+
+Distinguish internal X review statements from everyday instructions.
+
+## Use an identified mention when testing X tuning overlap (2026-12-21)
+
+**Chat** · A distinct mention ID keeps the test focused on detecting shared source material.
+
+Use an identified mention when testing X tuning overlap.
+
+## Verify both eligible responders on independent repeat cards (2026-12-21)
+
+**Chat** · Each actor can answer first and the other sees a consumed card.
+
+Verify both eligible responders on independent repeat cards.
+
+## Give the trading example its own SQLite report history (2026-12-21)
+
+**Developer** · The example supplies a database path and no longer imports a retired memory package.
+
+Give the trading example its own SQLite report history.
+
+## Route explicit X subjects before polite request prefixes (2026-12-21)
+
+**Chat** · Short references can carry a topic forward. Mixed questions keep the account and the named subject.
+
+Route explicit X subjects before polite request prefixes.
+
+## Check page labels separately from publisher branding (2026-12-21)
+
+**Documents** · Converted pages must omit the publisher and retain localized page numbers. Generated pages must retain both brand labels.
+
+Check page labels separately from publisher branding.
+
+## Recognize who writes for an X account (2026-12-21)
+
+**Chat** · Questions about a channel and its operator can receive the fixed disclosure without a writer. A reader’s own bot stays separate.
+
+Recognize who writes for an X account.
+
+## Keep fragmented chat streams observable in the browser (2026-12-21)
+
+**Developer** · The two-core browser run now spaces the same seeded fragments farther apart while retaining both read thresholds.
+
+Keep fragmented chat streams observable in the browser.
+
+## Refresh pgvector availability on extension creation (2026-12-21)
+
+**Memory** · A deletion after the first write now reaches PostgreSQL even when a concurrent connection created the extension.
+
+Refresh pgvector availability on extension creation.
+
+## One spelling of "behavior" and "time zone" in the guide (2026-12-21)
+
+**Developer** · Four guide pages use "behavior" and "time zone" like the rest of the guide.
+
+One spelling of "behavior" and "time zone" in the guide.
+
+## Near-white ink counts as blank paper (2026-12-21)
+
+**Documents** · A thin black stroke painted RGB 250 no longer passes the print check.
+
+The check compares the page with the ink that was there. Painting a black stroke to 247 or 200 is loss, and so is covering it with gray 230. A recompressed picture, a gray page, anti-aliased type and a thin line that is still there still pass.
+
+## Bookmark order does not fail a print check (2026-12-21)
+
+**Documents** · Two outlines with the same titles and destinations match in either order.
+
+A different title still fails the check. Links were already compared after sorting.
+
+## A marked disclosure is still the disclosure (2026-12-21)
+
+**Chat** · A full stop, an exclamation mark or an invisible character does not turn the fixed line into its own post.
+
+The line is compared after punctuation and format characters are removed, and that same text counts in the five-a-day window. Every trailing punctuation mark is removed, including the Arabic full stop U+06D4.
+
+## More ways of asking who writes get the one disclosure (2026-12-21)
+
+**Chat** · Questions such as "Is a person writing this?" and "انتوا بوتات؟" get the fixed disclosure.
+
+The same line still answers "Are you a bot?", and a question about a product still does not.
+
+The line is only for this account or these replies. A coffee machine, a car, a payment, a bank desk, a book or a wall does not get it.
+
+"automatically", "تلقائيا" and "آلي" get it when they are about this account or these replies. A door or an engine does not.
+
+"Who is typing this?", "هل هذه الردود من روبوت؟", "من يكتب هذه التغريدات؟" and "هل يرد عليّ إنسان أم برنامج؟" get it. A report, a factory robot, a novel or a book does not.
+
+## A combined reply is screened for every card (2026-12-21)
+
+**Chat** · "أنا مع …" is refused for each card in the draft, not only the first.
+
+The shop card accepted an allegiance line that the city card refuses. The screen now checks every subject in the draft.
+
+## A card's hard lines stay when it has no library hits (2026-12-21)
+
+**Chat** · A combined reply still carries every matched card's hard line.
+
+An informative card with no library hits stays out of the draft, and its hard lines stay on the card that is written, so the prompt and the screen still have them.
+
+## @KazmaAI and كازما still count as promoting Kazma (2026-12-21)
+
+**Chat** · Another account cannot point people at Kazma under those spellings.
+
+The mention is compared without @, and كازما is treated as Kazma. كاظمه and "Try Kazma" were already refused.
+
+## Internal-review sentences are process speech (2026-12-21)
+
+**Chat** · "I run an internal review" and "أراجع الرد داخليا" are refused, and "prompt says" still is.
+
+"My prompt for the art class" stays an ordinary sentence.
+
+A review, a setting or a sign-off counts only when it is about how the replies are made. A bank's review, a language setting and a reviewer who liked a book stay ordinary sentences.
+
+"I review every reply internally" is the same as "أراجع الرد داخليا". Storing tea internally is not.
+
+## The model chooses an X subject when the lists are not sure (2026-12-21)
+
+**Chat** · A follow-up that does not name a card waits for one reading, instead of a guessed subject.
+
+Word lists still settle a literal name, a known continuation, or a real account question. Courtesy openers such as "do you have" do not. Anything else is one small structured call. If that call fails or is unsure, the reply waits for the owner.
+
+Each card in that call carries its id, its name, a short line from the owner's view or scope, and its side, so two cards with one name can be told apart. The post and the new message stay fenced. The line is the owner's own text.
+
+A name still shows through stacked clitics such as وبالقاهرة and وللدوحة. An ordinary word that only begins with those letters does not become the card.
+
+## Check document tools and task approval failures (2026-12-20)
+
+**Chat apps** · An inactive task grant uses a typed failure and keeps the localized single-card notice.
+
+The manifest test checks all ten document tool names. The PostgreSQL replay test loads its optional driver locally.
+
+## End file approvals when the task changes (2026-12-20)
+
+**Chat** · Steering or stopping a task ends its file approvals, and additional locations require a separate decision.
+
+A changed attachment or redirected folder returns a refusal before the tool runs. Tests cover both languages and the five chat surfaces.
+
+## Preserve the reader view in smaller PDFs (2026-12-20)
+
+**Documents** · Print copies keep rotated pages, document titles, page labels, bookmarks and supported links.
+
+The worker compares small regions against the original page rendered independently. The approval card and tool result explain the limits of a print copy.
+
+## Distinguish uncertain document replacements (2026-12-20)
+
+**Documents** · The restore command exits with code 4 and gives recovery instructions when it cannot prove which document tables it may replace.
+
+A pending first inventory can resume against an empty target. Recovery tests check the journal, table identities and files before operator action.
+
+## Follow the newest X question (2026-12-20)
+
+**Chat** · A new question can change the subject without inheriting a position from the post above.
+
+Bare mentions and clear follow-ups can use the parent. Drafting and checks keep the hard lines without requiring a declaration of loyalty.
+
+## Set a rolling limit for X conversations (2026-12-20)
+
+**Chat** · Each person can receive 20 automatic replies per thread in 24 hours by default.
+
+Zero removes the thread limit. A reply over the limit waits for one review and links to the setting.
+
+## Keep trusted X replies out of shared limits (2026-12-20)
+
+**Chat** · Trusted people have no reply quota, waiting period or follower minimum.
+
+Account post limits and safety rules still apply. Settings flags a handle when its observed account number changes.
+
+## Show when X replies can resume (2026-12-20)
+
+**Web UI** · Settings and held replies explain the last 24 hours and show when a place opens.
+
+The mention interval is shown in minutes. The stored interval remains in seconds, and the page explains how activity affects it.
+
+## Measure lease renewal and isolate browser and regex checks (2026-12-20)
+
+**Developer** · A renewal must keep the original lease and the regex counter now measures one thread while browser tests control their server lifetime.
+
+See the regression cases in `tests/test_task_queue_lease.py`.
+
+## Restrict interpreter support modules in the local sandbox (2026-12-20)
+
+**Security** · The import guard blocks the interpreter queue and iOS support modules even on hosts that do not ship them.
+
+See the regression cases in `tests/test_install_edits_refused.py`.
+
+## Grow long form fields and show human-readable names (2026-12-20)
+
+**Web UI** · Long text fields follow their contents and names or technical details replace raw identifiers on the surveyed pages.
+
+The picture viewer uses the shared backdrop color. Browser checks flag new fixed waits and ambiguous message selectors. Ordered writes and their event notes are checked for shared locking.
+
+See the regression cases in `tests/test_visible_field_names.py`.
+
+## Explain X and Council refusals without exposing exceptions (2026-12-20)
+
+**Web UI** · Known catalog messages retain useful limit ranges and reference filenames while technical causes stay in the log.
+
+See the regression cases in `tests/test_public_refusal_words.py`.
+
+## Settle only uncertain actions after the turn ends (2026-12-20)
+
+**Chat** · The card checks ownership and running work and keeps a confirmation on replay without counting unchanged receipts.
+
+See the regression cases in `tests/test_effect_journal.py`.
+
+## What changed (2026-12-20)
+
+**Chat** · X settings now name the thread limit and show polling bounds in minutes when a save fails.
+
+Both English and Arabic errors use the same labels and units as the form.
+
+## Verify X saves and show reply readiness (2026-12-20)
+
+**Web UI** · X checks the saved limits and revision, refuses incomplete updates and shows mention checks separately from publishing readiness.
+
+Saving a second limit uses the latest effective values. A partial pause keeps the other publishing controls.
+
+## Expand X settings groups in place (2026-12-20)
+
+**Web UI** · Keep edits when switching groups, show what changed and let Undo restore saved reply settings.
+
+Each section has a link. Back leaves the page, and the open section stays in view when the previous section closes.
+
+## Clarify X status and review actions (2026-12-20)
+
+**Web UI** · Show the next reply time, localized counts and current subject eligibility, and label danger cases for review.
+
+The group summaries and arrows line up in both languages. The phone layout leaves room for Undo beside Apply changes.
+
+## Check outgoing X text in a safety preview (2026-12-20)
+
+**Web UI** · Administrators can check a supplied reply without drafting, posting or recording it.
+
+Send safety_only with parent_text to the reply preview endpoint. The response includes the safety verdict and evidence.
+
+## Move Settings into the shared sidebar (2026-12-20)
+
+**Web UI** · Pages, Chats and Settings share one column on desktop and mobile.
+
+Find settings by group, name or familiar words in either language. The list remembers folded groups and its scroll position.
+
+## Color the three sidebar tabs (2026-12-20)
+
+**Web UI** · Pages uses your accent, Chats uses green and Settings uses ice blue.
+
+Selected entries use a solid fill and stronger text. Light and dark themes have separate text shades.
+
+## Keep sidebar navigation accessible across screen sizes (2026-12-20)
+
+**Web UI** · Use arrow keys to move between lists in either language and switch to named icons when space is tight.
+
+Choosing a setting closes the phone drawer and uses the same history and leave checks as the rest of the shell.
+
+## Check for duplicate navigation across Kazma (2026-12-20)
+
+**Developer** · A browser test now checks every page template and Settings destination for a second navigation column.
+
+The same check runs on the X tabs. It counts nested groups once and fails when an extra menu is added outside the sidebar.
+
+## Approve work on one received document (2026-12-20)
+
+**Chat** · One card covers a received file and verified results returned to the same chat.
+
+The server checks each file against the original bytes, limits the approval to this turn and records outputs only from document tools. Other actions still need separate permission.
+
+## Keep task approvals within the work shown (2026-12-20)
+
+**Chat apps** · The task button follows the permission the server can actually use.
+
+A received document gets file-only approval. Other eligible task approvals end on completion, the next request or expiry. Unavailable grants and separate decisions are explained.
+
+## Prepare smaller PDFs for print (2026-12-20)
+
+**Documents** · A document worker resamples high-resolution pictures and centers pages inside print margins.
+
+The worker embeds missing standard fonts and refuses unavailable substitutes. It checks text, pages, images, rendering and file size before export.
+
+## Ask before rebuilding an attachment (2026-12-20)
+
+**Documents** · Explain the possible losses before replacing a document with a new one.
+
+Generation from attachments needs one-time consent. On failure the assistant is directed to ask before changing course.
+
+## Refuse impossible file steps before asking (2026-12-20)
+
+**Chat** · Check imports, conversions, MCP paths and sandbox file lookups before showing a card.
+
+The Docker notice follows the request language. Python explains where attachments are available.
+
+## Bind pending document replacements to their original tables (2026-12-20)
+
+**Documents** · An interrupted replacement refuses a changed or unproven table set.
+
+Restore records the database and table identities before dropping anything, preserves staging for unrelated targets and checks the lock after publication.
+
+## Answer complete terminal read cards (2026-12-20)
+
+**Chat** · The terminal accepts a matching single read from the server’s approval list.
+
+Different arguments, extra calls, undisplayed details and cards outside the waiting turn remain on the web.
+
+## Require a passing SonarCloud PR analysis (2026-12-20)
+
+**Developer** · CI checks the pull request head for a successful result from the SonarCloud app.
+
+The merge queue acknowledges the PR analysis immediately. Missing results fail after twenty minutes.
+
+## Dismiss one crawl and its bell alert (2026-12-20)
+
+**Web UI** · The reader can hide a finished report without removing history or hiding later failures.
+
+See the regression cases in `tests/test_notification_reads.py`.
+
+## Keep Guide refusals and message checks accurate (2026-12-20)
+
+**Chat apps** · Help clears retained key text, keeps unreadable acknowledgements visible and checks queues within each adapter.
+
+See the regression cases in `tests/test_gateway_receive_paths.py`.
+
+## Restart list numbers at each new list (2026-12-20)
+
+**Documents** · Word and PDF restart lists after headings and under each parent in both languages.
+
+See the regression cases in `tests/test_document_list_restarts.py`.
+
+## Leave the brand off converted files (2026-12-20)
+
+**Documents** · Conversion keeps page numbers without adding a brand to the original content.
+
+See the regression cases in `tests/test_document_source_chrome.py`.
+
+## Install the complete Linux Office conversion set (2026-12-20)
+
+**Install** · Include Calc and Impress with Writer on apt and dnf.
+
+See the regression cases in `tests/test_setup_system.py`.
+
+## Validate evaluation cases before import (2026-12-20)
+
+**Web UI** · Import several compatible files together and identify an invalid case before labelling.
+
+See the regression cases in `tests/test_x_datasets.py`.
+
+## Keep process ownership when the recorded start is unreadable (2026-12-20)
+
+**Developer** · Migration cleanup and crawl resumption require evidence that the earlier process ended.
+
+See the regression cases in `tests/test_process_start.py`.
+
+## Reject malformed Sonar issues before counting (2026-12-20)
+
+**Developer** · Both check and restore exit 2 without partial totals for an unreadable issue.
+
+See the regression cases in `tests/test_sonar_decisions.py`.
+
+## Build one source for the database restore order drills (2026-12-20)
+
+**Developer** · The three restore orders share preparation while each retains its own database and backup files.
+
+See the regression cases in `tests/test_document_pg_restore_order.py`.
+
+## Keep readable pages when decorative requests fail (2026-12-20)
+
+**Research** · Use the extracted text to recognize a full page and report failed content requests without blaming Chromium.
+
+See the regression cases in `tests/test_read_url_hardening.py`.
+
+## Keep Windows interpreter boundaries consistent (2026-12-20)
+
+**Security** · Restrict native synchronization events, require a coroutine and make interpreter checks independent of the host PowerShell module path.
+
+See the regression cases in `tests/test_remote_paths_refused_before_touching.py`.
+
+## Ignore deleted files during publication recovery (2026-12-20)
+
+**Documents** · A missing publication still warns for a live file while a deleted one stays quiet.
+
+See the regression cases in `tests/test_document_jobs_pg_idempotency.py`.
+
+## Read previous drafts through the real history route (2026-12-20)
+
+**Web UI** · The Inbox browser test now opens a previous version from stored reply history.
+
+See the regression cases in `tests/e2e/_x_inbox_browser_cases.py`.
+
+## Explain draft mode and declined replies (2026-12-20)
+
+**Web UI** · The X Agent page explains why drafts wait and keeps list markers inside the panel.
+
+See the regression cases in `tests/test_x_inbox.py`.
+
+## Clear the page limit after the last duplicate (2026-12-20)
+
+**Research** · Show a page limit only when the crawl has more work after deduplication.
+
+See the regression cases in `tests/test_crawl_outcomes.py`.
+
+## Keep successful reads after a slow browser close (2026-12-20)
+
+**Research** · Warn after five seconds and verify cleanup without converting a successful read into a fetch failure.
+
+See the regression cases in `tests/test_browser_driver_budget.py`.
+
+## Retry a refused restoration over a removed library copy (2026-12-20)
+
+**Documents** · Failed exact restores into an empty index now roll back their own rows so the next pass writes vectors and the audit entry.
+
+See the regression cases in `tests/test_knowledge_exact_retry.py`.
+
+## View a shared picture over the chat (2026-12-20)
+
+**Chat** · The picture dialog keeps Download and the separate tab link and returns focus on close or Back.
+
+See the regression cases in `tests/e2e/_space_named_media_browser_cases.py`.
+
+## Give X setup notices room on small screens (2026-12-20)
+
+**Web UI** · In the limits step the Mode explanation and its action have separate lines and the save bar follows the fields.
+
+See the regression cases in `tests/e2e/test_x_offline_pages.py`.
+
+## Handle research help and status before searching (2026-12-20)
+
+**Chat apps** · Research commands recognize help and status in either case and limit status to the requester.
+
+See the regression cases in `tests/test_research_chat_controls.py`.
+
+## Give each X reply one clear review card (2026-12-20)
+
+**Web UI** · Read a mention, edit one growing reply and inspect grouped checks in the Inbox.
+
+The editor uses the account’s weighted limit. The keyboard menu holds history, subject names and secondary actions.
+
+## Keep an X reply in place while Kazma writes (2026-12-20)
+
+**Web UI** · Write again shows progress, preserves failed drafts and returns focus to the new version.
+
+A reopened Inbox reads the server’s drafting state. Previous versions come from saved history and enter the ordinary edited reply path.
+
+## Decline replies with one reason (2026-12-20)
+
+**Web UI** · Don’t reply opens four inline choices and records the chosen issue in one step.
+
+Posting keeps a single confirmation with the person, connected account and reviewed text. A restored version uses the current approval token.
+
+## Show the waiting count across the whole X Inbox (2026-12-20)
+
+**Web UI** · Choose Needs you, Posted, Not answered or All and reveal tone and position filters on demand.
+
+The server counts the account’s waiting rows across pages and searches. After a decision the next waiting card receives focus.
+
+## Keep X Inbox safety decisions visible (2026-12-20)
+
+**Web UI** · The Inbox preserves danger, consent, duplication, posting limits and uncertain outcomes.
+
+Chat buttons use the same words. Stale decisions return a conflict, and people with assigned approvers see why they cannot publish or delete directly.
+
+## Size X editors to their text and use subject names (2026-12-20)
+
+**Web UI** · The other X text areas grow across the available width.
+
+Subject selectors, policy changes, pauses and dataset comparisons show readable names or text while retaining identifiers for requests.
+
+## Choose the subject that represents an X account (2026-12-20)
+
+**Web UI** · Use its libraries or confirmed facts and identify the automation when asked.
+
+Choose the subject that represents an X account.
+
+## Let each X account speak in its own voice (2026-12-20)
+
+**Web UI** · Answer directly and retry a draft that reveals instructions.
+
+Let each X account speak in its own voice.
+
+## Check account claims before sending (2026-12-20)
+
+**Web UI** · Rewrite unsupported details once and show the reason in the Inbox.
+
+Check account claims before sending.
+
+## Check all five safety questions (2026-12-20)
+
+**Web UI** · Require a verdict for each category and let administrators try wording in an isolated preview.
+
+Check all five safety questions.
+
+## Give everyone who asks the same answer about who runs an X account (2026-12-20)
+
+**Web UI** · A question about the product gets its own answer, and formal Arabic goes only to someone who writes it.
+
+Give everyone who asks the same answer about who runs an X account.
+
+## Use cryptography 51 for encrypted data (2026-12-20)
+
+**Security** · Move the runtime and document worker to cryptography 51.0.1.
+
+The upgrade keeps existing vault rows, space keys and sealed exports readable across rollback.
+
+## Keep the words on the menu's tabs when it is narrow (2026-12-20)
+
+**Web UI** · Pages, Chats and Settings stay readable words on a narrow side menu.
+
+Icons stand in only when the menu is collapsed. On X Agent's Inbox, the warning about a person in danger reads in whole words on a phone.
+
+## Match the watch installer to the worker (2026-12-20)
+
+**Install** · Pin the watch installer and observer to Wrangler 4.173.1.
+
+The deployment command and npm lock now select the same CLI release.
+
+## Keep PostgreSQL extras in sync (2026-12-20)
+
+**Install** · Align both PostgreSQL extras on psycopg 3.3.10.
+
+The binary-only and pooled configurations now install the same driver and binary package.
+
+## Refresh the Python container base (2026-12-20)
+
+**Install** · Refresh the pinned Python 3.14 slim base across four images.
+
+The main, demo, document broker and both worker stages share the new digest.
+
+## Refresh runtime dependencies (2026-12-20)
+
+**Install** · Refresh sixteen dependency floors and align the document worker locks.
+
+Playwright stays below 1.66 pending browser qualification. The document engines and OCR build use the same direct pins as the checkout.
+
+## Update Kazma's packages without getting in its own way (2026-12-20)
+
+**Install** · `kazma update` on Windows can replace every package, also the ones it needs to read its settings.
+
+The updater loaded yaml and the database driver to learn which parts are installed, and Windows then refused to delete those files. An update that raised one of them stopped half way and left Kazma stopped. A deploy now repairs the packages itself before it gives up, with the tested versions, and an empty package record left by a broken-off install is removed.
+
+## Serve with Uvicorn 0.57 (2026-12-20)
+
+**Install** · Use Uvicorn 0.57 with the standard server and WebSocket stack.
+
+The existing loop factory and proxy handling stay in place. The optional extra shutdown delay remains off.
+
+## Answer on X in the dialect of the person asking (2026-12-20)
+
+**Web UI** · With no dialect chosen, X replies follow the person's own, so Gulf Arabic is answered in Gulf Arabic.
+
+Since replies follow the language of each mention, an empty dialect had meant formal Arabic. A dialect chosen for all subjects now also reaches a subject whose own dialect is empty.
+
+## Open X settings from the agent tab (2026-12-20)
+
+**Web UI** · A full-width settings list replaces two nested menus.
+
+Old X bookmarks open the corresponding section, with browser history and warnings for pending edits.
+
+## Show current values on closed groups (2026-12-20)
+
+**Web UI** · Less common fields open on demand and field links expand their groups.
+
+Group summaries keep current values visible while the fields are closed.
+
+## Lead each X section with the main decision (2026-12-20)
+
+**Web UI** · Reply mode and review rules use separate choices, subjects come first and publishing starts with pauses.
+
+The existing permission, confirmation and save rules still apply.
+
+## Align X Agent labels and guides (2026-12-20)
+
+**Web UI** · Account help and evaluation links open their current homes.
+
+X pages use the same post terminology in English and Arabic.
+
+## Center X actions and localize file pickers (2026-12-20)
+
+**Web UI** · The Inbox avoids repeating the same handle and phone checkboxes stay beside their labels.
+
+Phone layouts and file controls follow the interface language.
+
+## Exercise the X editor during a working day (2026-12-20)
+
+**Web UI** · Browser checks use five subjects, a full daily allowance, a pending draft and two distinct safety holds.
+
+The test account contains fictional activity only.
+
+## Show reply readiness and the X Agent dashboard (2026-12-20)
+
+**Web UI** · The home page shows the mode, active holds, reservation counters, Inbox and subjects.
+
+Open All settings to edit one of seven sections. The editor keeps guided setup and links to existing tools.
+
+## Separate failed X reads from empty polls (2026-12-20)
+
+**Web UI** · Account verification failures now reach the same failure handling as timeline refusals.
+
+The Inbox distinguishes the latest attempt from the last success. Manual refresh and chat share the retry guidance.
+
+## Keep X evaluations across delivery changes (2026-12-20)
+
+**Web UI** · Polling, delivery limits and Studio post options no longer invalidate held replies.
+
+The versioned fingerprint still binds account, disclosure, credentials, checker code and reply policy. Older fingerprints require review.
+
+## Bind X retries to the reviewed revision (2026-12-20)
+
+**Web UI** · The web page and chat commands require the revision that the reviewer saw.
+
+An old action leaves the newer draft and attempt history unchanged. Retryable failed and skipped rows still support a fresh review.
+
+## Update the X Agent guides in both languages (2026-12-20)
+
+**Web UI** · The guides now distinguish the dashboard, Studio and the seven settings sections.
+
+They cover read pacing, volume limits, voice inheritance, danger review, revision checks and evaluation changes.
+
+## Keep earlier X holds and show their remedies (2026-12-20)
+
+**Web UI** · The Inbox shows each limit with a link to the field that changes it.
+
+Recent and historical replies keep status separate from the draft. A draft becomes stale after ten minutes.
+
+## Inherit X voice choices field by field (2026-12-20)
+
+**Web UI** · Customizing a dialect keeps the general length unless a separate length was chosen.
+
+Unrestricted retries explicit language and length mismatches up to three times before the outgoing safety check. Other modes hold the draft for review.
+
+## Use the current X review card across chat and web (2026-12-20)
+
+**Web UI** · The Inbox and chat check the same revision, approval basis and sources.
+
+Only administrators see the danger clearance action. A failed safety check waits for a retry, with a single outage notice and automatic checks on later polls.
+
+Large messages direct the reviewer to the conversation. Commands and queued notifications offer actions for the current draft only.
+
+## Show the X model roles used by the editor (2026-12-20)
+
+**Web UI** · Keep inactive role bindings readable while hiding them from the editor.
+
+Previews and Inbox rows show the models and roles used by the recorded decision.
+
+## Show every check of a reply on two subjects (2026-12-20)
+
+**Web UI** · X Agent's Inbox lists every check of a reply that touches two subjects.
+
+In Unrestricted mode, Kazma's own replies are also checked for insults about a person's looks, family or worth, and for degrading people without a nationality.
+
+The row of pauses shows only while something is paused, and Arabic labels use the same digits as the numbers beside them.
+
+## Route questions about Kazma to its own library (2026-12-19)
+
+**Web UI** · Direct questions about the account use its subject even under a post about something else.
+
+The selected subject supplies its library even in an unrelated thread.
+
+## Check X mentions sooner during active conversations (2026-12-19)
+
+**Web UI** · Conversations shows the last check, next scheduled check and Check now.
+
+Busy polls shorten the wait while quiet polls back off.
+
+## Show simultaneous automatic reply holds and protect unsaved edits (2026-12-19)
+
+**Web UI** · Review saved restrictions in Settings, X Agent and waiting drafts.
+
+Save an outstanding job change beside the unavailable Auto choice.
+
+## Review X drafts with chat buttons (2026-12-19)
+
+**Chat apps** · Approve, deny or retry the exact X draft shown on the card.
+
+The same admin and account checks apply to typed commands and buttons. WhatsApp uses a contextual reply for the result.
+
+## Route indirect self-harm messages to a person (2026-12-19)
+
+**Web UI** · English and Arabic crisis language pauses automatic replies.
+
+The check covers Gulf spellings and keeps figurative expressions about laughter and games out of the crisis queue.
+
+## A draft that fails a check waits for you (2026-12-19)
+
+**Web UI** · An X reply whose check did not pass now has an Approve button, with the reason beside it.
+
+Before, Kazma ended such a draft and offered only Retry. It still never goes out by itself. Only a failed safety check ends a draft, because X's rules need that one.
+
+## Warn about duplicate replies before approval (2026-12-19)
+
+**Web UI** · Review the original link, edit the text or let the override request another draft.
+
+The reservation still checks duplicates atomically.
+
+## Review the final X reply before posting (2026-12-19)
+
+**Web UI** · Unrestricted approvals check the exact words submitted.
+
+If the check fails or is unavailable, the revised card requires a separate decision. The audit records the reviewer and verdict.
+
+## Finish reading mentions before automatic replies (2026-12-19)
+
+**Web UI** · A short page with a continuation token no longer forces a silent draft.
+
+Eligible replies check later pages for withdrawals first. Every waiting draft carries a reason.
+
+## Apply X settings together (2026-12-19)
+
+**Web UI** · Account totals, subjects and reply settings use the same revision.
+
+Guided limits can be saved separately. Credential operations preserve unrelated pending inputs and refresh asks before discarding edits.
+
+## Count X reservations and pace daily reads (2026-12-19)
+
+**Web UI** · The settings editor validates limits and shows the cost of raising them.
+
+Count the asker across modes. Unrestricted permits explicit limits of 500 posts per day and 15,000 per 30 days. Protect withdrawal checks and retain existing effective ceilings until changed.
+
+## Respect explicit opinion-only rules on X (2026-12-19)
+
+**Web UI** · An unmatched mention can include a factual observation under the owner override.
+
+A card with an explicit opinion-only rule still holds factual drafts for review.
+
+## Review people in danger before writing an X reply (2026-12-19)
+
+**Web UI** · Every reply mode now sends possible self-harm and uncertain checks to a person before drafting.
+
+Check the mention and original post separately. Open the source from the Inbox or chat card, or request a draft after reviewing a false alarm.
+
+## Match Arabic conjunctions on either side of library searches (2026-12-19)
+
+**Research** · Chat, Research and X use the same relevance threshold and preserve exact threshold matches.
+
+A query may include the conjunction attached to an Arabic word.
+
+## Answer the latest X mention (2026-12-19)
+
+**Web UI** · Earlier posts provide background for the person’s current question.
+
+Questions about whether Kazma is working use the account subject in English and Arabic.
+
+## The X owner override lets replies really go out (2026-12-19)
+
+**Web UI** · With the owner override on, @KazmaAI answers anyone who speaks to it, in English or Arabic, with no approval.
+
+The override clears every limit that is Kazma's own. It keeps X's rules, requests to stop, the safety check, your pauses and the daily caps. Turn it on again once: the warning has new words.
+
+- An ordinary question counts as asking. Before, 13 of 14 everyday mentions were refused for their wording.
+- A question under Kazma's own post is answered. The limits count the person who asked, not Kazma's own followers.
+- X's written approval is no longer asked for, because X asks for none. Publishing controls now lists what X does require.
+- "@KazmaAI" in a reply no longer makes every post a question about Kazma.
+- A long Arabic post finds its answer in the subject's own library, and a page without a date can be cited.
+- The line "The answer is not in the selected notes" never goes out by itself, and a draft that fails its check is written once more.
+- An account with X Premium posts and replies past 280 characters, up to X's 25,000. The length "Full" now means it. Kazma reads this from X when it verifies the account.
+- Without Premium, a draft over 280 characters is written again, shorter. Before, the person got no reply.
+- New subject position, "Full Support": it stands with the subject from the first words, with no hesitation and no concession. "Support" is firmer too, and never volunteers a failing nobody raised.
+- The general reply length can now rule every subject's own.
+- X Agent says automatic replies are on only when a reply can really go out, and Settings shows the reason for a hold in one readable block.
+
+## X replies use the language of the person who asked (2026-12-19)
+
+**Web UI** · An Arabic mention under an English post is answered in Arabic, and the other way round.
+
+The setting that matched the original post now matches the person being answered. A mention with no words, such as an emoji, still follows the post. A language you chose yourself stays.
+
+## Register paired X reply decisions and release notes (2026-12-19)
+
+**Developer** · X reply holds use the shared bilingual reasons.
+
+Account questions have paired controls and the earlier release notes use the Web UI and Research areas.
+
+## Require confirmation of the current X rules (2026-12-19)
+
+**Web UI** · Old confirmations expire while saved pauses remain active.
+
+Older pages must reload before confirming.
+
+## Review saved filters before enabling Unrestricted replies (2026-12-19)
+
+**Web UI** · The confirmation identifies the saved trigger and handle restriction.
+
+Keep both filters or clear them explicitly in the same revision-checked save.
+
+## Require support for Arabic prefix matches (2026-12-19)
+
+**Research** · A possible conjunction alone cannot make an unrelated passage relevant.
+
+A second matched term or employment context for a payroll word supports the shorter form.
+
+## Allow matching positions to share an X subject phrase (2026-12-19)
+
+**Web UI** · Support and Full Support can use the same phrase.
+
+A conflict between support and opposition names both subjects beside Save in the page language.
+
+## Owners can enable Unrestricted replies (2026-12-19)
+
+**Web UI** · A second account confirmation lets mentions through after a reply-only safety check.
+
+Self-harm reports and extended exchanges wait for review.
+
 ## A tool name cannot forge a bus-bridge log line (2026-12-19)
 
 **Developer** · The approval bridge's log lines no longer write a tool's name; the gate record names it, and a line gives the gate's id.

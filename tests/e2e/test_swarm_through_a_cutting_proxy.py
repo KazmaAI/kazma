@@ -6,8 +6,8 @@ held its dispatch POST until the task ended, held its Approve POST until the
 whole remaining pipeline ended, reported any approve answer as success, and
 on every stream reconnect got the whole history again with no ids.
 
-Here the real app runs behind :class:`CuttingProxy`: a ``/api/swarm`` reply
-not started within ``CUT_S`` is answered 524 (the request is abandoned, as a
+Here the real app runs behind :class:`CuttingProxy`: a page dispatch or approve reply
+not started within ``SUBMIT_S`` is answered 524 (the request is abandoned, as a
 proxy does), a stream is ended ``CUT_S`` after it starts, and every stream
 body is cut into small pieces. A worker takes several times ``CUT_S``. In
 English and Arabic the page must: dispatch in the background and show the
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import threading
 import time
 from typing import Any
 
@@ -32,6 +33,10 @@ from tests.e2e._unified_turn_harness import unified_turn_server  # noqa: E402
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
 
 CUT_S = 2.0
+#: A page's dispatch or approve answers within this, on a busy computer too.
+#: The worker is held until the page has its answer, so one that waited for
+#: the work never comes in time.
+SUBMIT_S = 15.0
 SLOW_S = 5.0
 
 
@@ -43,13 +48,24 @@ class CuttingProxy:
         self.rng = random.Random(20261014)
         self.cut_streams = 0
         self.timed_out = 0
+        self.stream_error = ""
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         path = str(scope.get("path", ""))
         if scope.get("type") != "http" or not path.startswith("/api/swarm"):
             await self.app(scope, receive, send)
             return
-        started = asyncio.Event()
+        # Only the page's two work submissions have a response deadline.
+        # The setup POST deliberately runs a pipeline in the foreground.
+        submission = (
+            scope["method"] == "POST"
+            and (path == "/api/swarm/dispatch" or path.endswith("/approve"))
+            and (b"x-fixture-setup", b"1") not in scope["headers"]
+        )
+        if not submission and not path.endswith("/stream"):
+            await self.app(scope, receive, send)
+            return
+        started = asyncio.get_running_loop().create_future()
         ended = asyncio.Event()
         state = {"start": 0.0, "dead": False}
 
@@ -57,7 +73,7 @@ class CuttingProxy:
             if state["dead"]:
                 return
             if message.get("type") == "http.response.start":
-                started.set()
+                started.set_result(None)
                 state["start"] = time.monotonic()
                 await send(message)
                 return
@@ -80,20 +96,27 @@ class CuttingProxy:
                 ended.set()
 
         run = asyncio.ensure_future(self.app(scope, receive, _send))
-        try:
-            await asyncio.wait_for(started.wait(), CUT_S)
-        except TimeoutError:
+        await asyncio.wait({started, run}, timeout=SUBMIT_S, return_when=asyncio.FIRST_COMPLETED)
+        if not started.done():
             state["dead"] = True
-            self.timed_out += 1
-            run.cancel()
-            await send({"type": "http.response.start", "status": 524,
+            if run.done():
+                status = 502
+                reason = "application ended before response start"
+                if not run.cancelled() and (error := run.exception()) is not None:
+                    reason += f": {error}"
+            else:
+                status = 524
+                reason = "timed out waiting for response start"
+                self.timed_out += 1
+                run.cancel()
+            if not submission:
+                self.stream_error = f"{path}: {reason}"
+            await send({"type": "http.response.start", "status": status,
                         "headers": [(b"content-type", b"text/html")]})
-            await send({"type": "http.response.body", "body": b"<html>A timeout occurred</html>"})
+            await send({"type": "http.response.body", "body": reason.encode()})
             return
         if path.endswith("/stream"):
-            done, _ = await asyncio.wait({run, asyncio.ensure_future(ended.wait())},
-                                         timeout=max(0.0, CUT_S - (time.monotonic() - state["start"])),
-                                         return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({run}, timeout=max(0.0, CUT_S - (time.monotonic() - state["start"])))
             if not ended.is_set() and not run.done():
                 state["dead"] = True
                 self.cut_streams += 1
@@ -103,7 +126,23 @@ class CuttingProxy:
         await run
 
 
-def _workers(engine: Any) -> None:
+async def test_stream_ending_before_headers():
+    async def empty(scope, receive, send):
+        return
+
+    replies = []
+
+    async def collect(message):
+        replies.append(message)
+
+    proxy = CuttingProxy(empty)
+    scope = {"type": "http", "method": "GET", "path": "/api/swarm/tasks/example/stream"}
+    await asyncio.wait_for(proxy(scope, None, collect), 1)
+    assert replies[0]["status"] == 502
+    assert "ended before response start" in proxy.stream_error
+
+
+def _workers(engine: Any, release: threading.Event) -> None:
     from kazma_core.swarm.config import WorkerConfig
 
     for name in ("fast", "slow"):
@@ -115,6 +154,7 @@ def _workers(engine: Any) -> None:
 
     async def slow(task, context=None):
         await asyncio.sleep(SLOW_S)
+        assert await asyncio.to_thread(release.wait, 30), "page never received the reply"
         return {"worker": "slow", "task_id": "", "status": "success", "output": "slow done", "error": None}
 
     engine.get_worker("fast").dispatch = fast
@@ -130,7 +170,8 @@ def test_the_swarm_page_survives_a_cutting_proxy(language: str) -> None:
     with unified_turn_server(asgi_wrapper=CuttingProxy) as h:
         engine = get_swarm_engine()
         assert engine is not None
-        _workers(engine)
+        release = threading.Event()
+        _workers(engine, release)
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             context = browser.new_context()
@@ -153,7 +194,15 @@ def test_the_swarm_page_survives_a_cutting_proxy(language: str) -> None:
                 page.wait_for_selector('#worker-checkboxes input[value="slow"]', state="attached", timeout=15000)
                 page.check('#worker-checkboxes input[value="slow"]')
                 page.fill("#dispatch-task", "outlive the proxy")
-                page.click("#btn-dispatch")
+                # Hold the result through a real cut and the page's reconnect.
+                with page.expect_response(lambda r: "/stream" in r.url and
+                                          (h.app.cut_streams > 0 or bool(h.app.stream_error))):
+                    with page.expect_response(h.base + "/api/swarm/dispatch") as dispatch:
+                        page.click("#btn-dispatch")
+                    assert dispatch.value.status == 200, "dispatch waited for the worker"
+                    assert dispatch.value.json()["result_status"] == "running"
+                assert not h.app.stream_error, h.app.stream_error
+                release.set()
                 page.wait_for_function(
                     "() => [...document.querySelectorAll('[id^=status-]')].some("
                     "el => el.className.includes('badge-success'))",
@@ -177,7 +226,7 @@ def test_the_swarm_page_survives_a_cutting_proxy(language: str) -> None:
                 paused = httpx.post(h.base + "/api/swarm/dispatch", json={
                     "workers": ["fast", "slow"], "task": "approve through the proxy",
                     "pattern": "pipeline", "timeout": 60, "metadata": {"hitl_checkpoints": [1]}},
-                    timeout=30).json()
+                    headers={"X-Fixture-Setup": "1"}, timeout=30).json()
                 assert paused["result_status"] == "paused", paused
                 task_id = paused["task_id"]
                 page.evaluate("""(id) => {
@@ -185,7 +234,13 @@ def test_the_swarm_page_survives_a_cutting_proxy(language: str) -> None:
                     b.dataset.action = 'approve'; b.dataset.taskId = id; b.id = 'probe-approve';
                     document.body.appendChild(b);
                 }""", task_id)
-                page.locator("#probe-approve").dispatch_event("click")
+                release.clear()
+                page.evaluate("() => { window.__toasts = []; }")
+                with page.expect_response(f"{h.base}/api/swarm/tasks/{task_id}/approve") as approve:
+                    page.locator("#probe-approve").dispatch_event("click")
+                assert approve.value.status == 202, "approval waited for the worker"
+                approve.value.finished()
+                release.set()
                 page.wait_for_function("() => window.__toasts.length > 0", timeout=10000)
                 kinds = [t for t, _m in page.evaluate("() => window.__toasts")]
                 assert "error" not in kinds and "success" in kinds, page.evaluate("() => window.__toasts")
@@ -200,8 +255,10 @@ def test_the_swarm_page_survives_a_cutting_proxy(language: str) -> None:
                 # The old page held its dispatch and approve requests until
                 # the work ended: the proxy would have answered them 524.
                 assert h.app.timed_out == 0, "a page request outlived the proxy's cut"
+                assert not h.app.stream_error, h.app.stream_error
                 assert not errors, errors
             finally:
+                release.set()
                 context.close()
                 browser.close()
 

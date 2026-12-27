@@ -37,7 +37,7 @@ from typing import Any
 
 import httpx
 
-from kazma_core.llm_provider import LLMConfig, LLMProvider
+from kazma_core.llm_provider import LLMConfig, LLMProvider, provider_text
 from kazma_core.providers import GEMINI_MODELS
 from kazma_core.call_bounds import bound_request
 from kazma_core.http_tls import shared_ssl_context
@@ -111,14 +111,12 @@ class GoogleGeminiClient:
             vertexai.init(project=project_id, location=location)
         except Exception as exc:
             raise GeminiAPIError(
-                f"Failed to initialise Vertex AI (check ADC / gcloud auth): {exc}"
+                f"Failed to initialise Vertex AI (check ADC / gcloud auth): {provider_text(exc)}"
             ) from exc
 
         logger.info(
             "GoogleGeminiClient ready | project=%s location=%s model=%s",
-            project_id,
-            location,
-            default_model,
+            provider_text(project_id), provider_text(location), provider_text(default_model),
         )
 
     # ── Public API ───────────────────────────────────────────────────
@@ -153,7 +151,7 @@ class GoogleGeminiClient:
         gen_model = GenerativeModel(model_name)
         config = GenerationConfig(temperature=temperature)
 
-        logger.debug("Calling %s (temp=%.2f, prompt_len=%d)", model_name, temperature, len(prompt))
+        logger.debug("Calling %s (temp=%.2f, prompt_len=%d)", provider_text(model_name), temperature, len(prompt))
 
         try:
             response = gen_model.generate_content(
@@ -162,8 +160,8 @@ class GoogleGeminiClient:
                 system_instruction=system_instruction,
             )
         except Exception as exc:
-            logger.exception("Gemini API call failed | model=%s", model_name)
-            raise GeminiAPIError(f"Gemini generation failed: {exc}") from exc
+            logger.error("Gemini API call failed | model=%s | %s", provider_text(model_name), provider_text(exc))
+            raise GeminiAPIError(f"Gemini generation failed: {provider_text(exc)}") from exc
 
         return self._extract_text(response)
 
@@ -262,9 +260,9 @@ class GeminiProvider(LLMProvider):
         logger.info(
             "GeminiProvider ready | mode=%s project=%s location=%s endpoint=%s",
             "AI Studio" if self._use_ai_studio else "Vertex AI",
-            self._gcp_project if not self._use_ai_studio else "N/A",
-            location if not self._use_ai_studio else "N/A",
-            config.base_url,
+            self._log_text(self._gcp_project) if not self._use_ai_studio else "N/A",
+            self._log_text(location) if not self._use_ai_studio else "N/A",
+            self._log_text(config.base_url),
         )
 
     # ── Overrides ─────────────────────────────────────────────────
@@ -319,8 +317,9 @@ class GeminiProvider(LLMProvider):
                 # off the event loop (the server serves every SSE/WS stream
                 # on it).
                 token = await asyncio.to_thread(_refresh)
+                self._adc_token = token
             except Exception as exc:
-                logger.exception("Failed to obtain ADC credentials")
+                logger.error("Failed to obtain ADC credentials: %s", self._log_text(exc))
                 raise RuntimeError(
                     "ADC authentication failed. To use Vertex AI, run: gcloud auth application-default login. "
                     "Alternatively, to use Google AI Studio, set the GEMINI_API_KEY environment variable."
@@ -377,7 +376,7 @@ class GeminiProvider(LLMProvider):
                 self._gcp_project = project
                 return project
         except Exception as exc:
-            logger.debug("google.auth.default() failed: %s", exc)
+            logger.debug("google.auth.default() failed: %s", self._log_text(exc))
         # Fallback 1: read quota_project_id from ADC credentials file
         try:
             adc_path = Path.home() / ".config" / "gcloud" / "application_default_credentials.json"
@@ -388,10 +387,10 @@ class GeminiProvider(LLMProvider):
                 quota_project = data.get("quota_project_id") or data.get("project_id") or ""
                 if quota_project:
                     self._gcp_project = quota_project
-                    logger.info("Resolved GCP project from ADC credentials: %s", quota_project)
+                    logger.info("Resolved GCP project from ADC credentials: %s", self._log_text(quota_project))
                     return quota_project
         except Exception as exc:
-            logger.debug("ADC credentials file read failed: %s", exc)
+            logger.debug("ADC credentials file read failed: %s", self._log_text(exc))
         # Fallback 2: read project from gcloud config_default file
         try:
             config_path = Path.home() / ".config" / "gcloud" / "configurations" / "config_default"
@@ -405,10 +404,10 @@ class GeminiProvider(LLMProvider):
                         project = project.strip()
                         if project:
                             self._gcp_project = project
-                            logger.info("Resolved GCP project from gcloud config: %s", project)
+                            logger.info("Resolved GCP project from gcloud config: %s", self._log_text(project))
                             return project
         except Exception as exc:
-            logger.debug("gcloud config_default read failed: %s", exc)
+            logger.debug("gcloud config_default read failed: %s", self._log_text(exc))
         # Fallback 3: query gcloud CLI directly for active project
         try:
             import subprocess
@@ -423,10 +422,10 @@ class GeminiProvider(LLMProvider):
                 gcloud_project = res.stdout.strip()
                 if gcloud_project and gcloud_project != "(unset)":
                     self._gcp_project = gcloud_project
-                    logger.info("Resolved GCP project from gcloud CLI: %s", gcloud_project)
+                    logger.info("Resolved GCP project from gcloud CLI: %s", self._log_text(gcloud_project))
                     return gcloud_project
         except Exception as exc:
-            logger.debug("gcloud CLI project query failed: %s", exc)
+            logger.debug("gcloud CLI project query failed: %s", self._log_text(exc))
         raise ValueError(
             "GCP project ID not set.  Pass project_id=, set GOOGLE_CLOUD_PROJECT, "
             "or run: gcloud auth application-default login --project=<your-project>"

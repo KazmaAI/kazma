@@ -360,9 +360,9 @@ They are **not** synced. Don't rely on any single one for "the Kazma version."
 
 `models.router: kazma` is a **label**. Kazma never `import litellm`. To use a LiteLLM **proxy** for OpenAI-compatible providers, set `KAZMA_LITELLM_URL` (or `llm.gateway.url`). Native Anthropic/Azure/Bedrock/Gemini and local Ollama/LM Studio stay direct. `KAZMA_LITELLM=0` disables it. You can also point one provider's `base_url` at `http://host:4000/v1`.
 
-### 8.3 `.env.example` lists unused env vars
+### 8.3 Checking DeepSeek and Anthropic keys {#83-envexample-lists-unused-env-vars}
 
-`DEEPSEEK_API_KEY` and `ANTHROPIC_API_KEY` appear in `.env.example` but **no code reads them**. Key those providers via the ConfigStore provider list instead. Don't waste time wondering why setting them has no effect.
+Check the saved key in Settings first. If it is blank, check `DEEPSEEK_API_KEY` for DeepSeek or `ANTHROPIC_API_KEY` for Anthropic.
 
 ### 8.4 `mcp.servers[].trust: trusted` skips approvals
 

@@ -158,8 +158,8 @@ Configurable via Settings UI (**Settings → Agent → Non-Stop & Self-Healing**
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `llm.base_url` | string | `https://api.openai.com/v1` | OpenAI-compatible endpoint. `/v1` is auto-appended if missing (except Ollama :11434 and LiteLLM :4000). |
-| `llm.api_key` | string | `''` | Leave empty to load from env (`OPENAI_API_KEY` → `KAZMA_API_KEY` → `"not-needed"` for local). |
-| `llm.model` | string | `gpt-6.1-terra` | Model id of the `custom` profile: an install set up by environment variables alone. An install that already stored one keeps it. |
+| `llm.api_key` | string | `''` | Key for the generic `llm.base_url`. See [API keys](#api-keys) for environment defaults. |
+| `llm.model` | string | `gpt-6.1-terra` | Model or deployment name for the generic profile and providers without a default model. |
 | `llm.max_tokens` | int | `4096` | Completion token cap. |
 | `llm.temperature` | float | `0.7` | Sampling temperature. |
 | `llm.timeout` | float | `60.0` | Per-request timeout (seconds). |
@@ -500,9 +500,9 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 | `DISCORD_BOT_TOKEN` | Discord adapter token. | empty |
 | `SLACK_BOT_TOKEN` | Slack bot token. | empty |
 | `SLACK_APP_TOKEN` | Slack app token (Socket Mode). | empty |
-| `OPENAI_API_KEY` | OpenAI key (also generic LLM fallback #2). | empty |
-| `DEEPSEEK_API_KEY` | **Declared in `.env.example` but not read by code** — set the key via the provider list instead. | empty |
-| `ANTHROPIC_API_KEY` | **Declared in `.env.example` but not read by code.** | empty |
+| `OPENAI_API_KEY` | OpenAI or the generic `llm.base_url` you configure. | empty |
+| `DEEPSEEK_API_KEY` | Key for the `deepseek` provider. | empty |
+| `ANTHROPIC_API_KEY` | Key for the `anthropic` provider. | empty |
 | `GOOGLE_CLOUD_PROJECT` | GCP project for Vertex AI (if ADC lacks a default). | commented out |
 | `SWARM_CHAT_ID` | Swarm group chat id (feeds `swarm.group_chat_id`). | empty |
 | `KAZMA_SECRET` | Owner sign-in, API authentication, approvals and skill signing. Required off loopback. `KAZMA_HOST` selects the address. | generated on loopback |
@@ -516,7 +516,7 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 |---|---|---|
 | `KAZMA_AUTH_DISABLED` | A configured or generated `KAZMA_SECRET` takes priority. Refused off loopback or behind a declared proxy. | `config_store.py`, `security/boot_guard.py` |
 | `KAZMA_DISCLOSURE_KEY` | Disclosure HMAC key; auto-generated if unset. | `config_store.py:95` |
-| `KAZMA_API_KEY` | LLM key fallback #3. | `llm_provider.py:142` |
+| `KAZMA_API_KEY` | General fallback for Bearer authentication. | `model_registry.py`, `llm_provider.py` |
 | `KAZMA_MAX_COST` | Cost breaker ceiling (default `$0.50`). | `cost_breaker.py:42` |
 | `KAZMA_HARD_MAX_COST` | Hard max cost ceiling for immediate trip (default 3x soft max, `$15.0`). | `cost_breaker.py:46` |
 | `KAZMA_SILENCE_WINDOW` | Cost breaker silence window (default `300`s). | `cost_breaker.py:44` |
@@ -531,18 +531,13 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 | `KAZMA_PORT` | The server's port (default `9090`): `serve.py` (what the guard runs), `kazma serve` and `kazma gateway`. | `serve.py`, `kazma_cli/gateway.py` |
 | `HF_HUB_DISABLE_SYMLINKS_WARNING` / `HF_HUB_DISABLE_TELEMETRY` | Silence HuggingFace telemetry (set by CLI). | `main.py:9-10` |
 
-> **No dedicated per-provider env vars** for DeepSeek/Anthropic/xAI/Groq/Gemini are read by `kazma_core`. Key those providers through the ConfigStore provider list or `kazma.yaml`.
-
 ---
 
 ## 4. API keys {#api-keys}
 
-`LLMProvider._resolve_api_key()` (`llm_provider.py:136-146`) resolves in this order:
-
-1. `self.config.api_key` (from `LLMConfig`)
-2. `os.getenv("OPENAI_API_KEY")`
-3. `os.getenv("KAZMA_API_KEY")`
-4. `"not-needed"` (for local LM Studio/Ollama)
+Saved rows use their saved key, then the uppercase row name with punctuation replaced by `_` and `_API_KEY` appended (`Z.AI` uses `Z_AI_API_KEY`). On the preset's HTTPS host, its variable comes next. Agent Platform uses `VERTEX_API_KEY`. For saved Bearer rows, `KAZMA_API_KEY` comes last.
+With `KAZMA_PROVIDER` and a key variable, Kazma uses the provider's default model unless a saved selection applies, and `KAZMA_MODEL` chooses another. Self-hosted servers can use `llm.api_key` with `llm.base_url`.
+The generic remote profile checks `llm.api_key`, `CUSTOM_API_KEY`, `OPENAI_API_KEY` and `KAZMA_API_KEY` in order. Local servers can run without a key.
 
 Provider-specific **dummy keys** for local servers (`url_utils.py:138-172`):
 
@@ -634,14 +629,19 @@ The retry/backoff helpers read overrides from ConfigStore (`retry.py`):
 
 ## 7. Security config files
 
-### 7.1 `kazma-permissions.yaml` — library only (not runtime-enforced)
+### 7.1 `kazma-permissions.yaml`
 
-> **Status:** `PermissionManager` + this YAML describe an **enterprise division
-> RBAC design** that is **not enforced** on the live tool execute path. Runtime
-> authorization is HITL + shell allowlist + MCP classification + optional
-> platform RBAC (`KAZMA_MULTI_USER`). See `docs/audits/UNWIRED_INVENTORY.md`.
+Local tools use `users.default` when any user has a nonempty `allowed` or
+`denied` list, or when `KAZMA_PERMISSIONS_ENFORCE=1`. Use lists of tool names.
+An explicit denial overrides `allowed: ["*"]`. By default a missing or empty
+file and the shipped example below leave user checks off. An empty key means nothing is set.
+With only `denied`, every local tool is refused; add `allowed: ["*"]` to allow the rest.
 
-Example shape (for future wiring / offline policy docs only):
+With a division configured, its MCP server lists apply to MCP calls.
+If Kazma cannot read the file, it refuses affected calls and logs the error.
+Invalid user rules block local tools. Invalid division rules block MCP calls
+in that division. Fix the file and try again. Failed reads retry on the next
+call. Successful reads stay cached.
 
 ```yaml
 divisions:
@@ -737,5 +737,4 @@ variables; these alert controls do not grant hosted-service permission.
 
 - **Version drift:** `pyproject.toml` is `0.3.0`; `kazma.yaml` `agent.version` is `0.2.0`; the CLI `--help` text prints `v0.2.0`. These are independent and unsynchronized — a known wart.
 - **Memory flags** are read via `kazma_core.memory.config` (ConfigStore ← yaml). See [Memory & RAG](memory-and-rag) and `docs/plans/MEMORY_REMAINING.md`.
-- **`.env.example` lists `DEEPSEEK_API_KEY` / `ANTHROPIC_API_KEY`** but no code reads them — flagged to prevent user confusion.
 - **`mcp.servers[].trust`** is a plain YAML string with no enforcing consumer — not a cryptographic trust tier.

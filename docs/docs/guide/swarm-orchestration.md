@@ -254,10 +254,11 @@ engine's own run:
   in-process run (`SwarmEngine._run_admitted`, or `_resume`): the same
   deadline, the same watchdog and the same endings, `interrupted_by` and
   `execution_outcome` included. The activity budget includes the watchdog's
-  margin, its stop grace and 60 s more. For a single-worker dispatch, the
-  heartbeat enforces this budget excluding approval waits. The server allows
-  30 days for the activity, or longer if the budget exceeds that. For other
-  bounded tasks the server enforces the budget directly. When a limit expires
+  margin, its stop grace and 60 s more. For single-worker dispatches,
+  pipelines, conditional routes, fan-out and consultations, the heartbeat
+  enforces this budget excluding approval waits. The server allows 30 days
+  for the activity, or longer if the budget exceeds that. For broadcasts,
+  the server enforces the budget directly. When a limit expires
   or Temporal cancels or terminates a run, Kazma stops the work and records
   `timeout` / `deadline`, `failed` / `worker_lost` (the heartbeat stopped),
   or `cancelled` / `temporal_cancel`.

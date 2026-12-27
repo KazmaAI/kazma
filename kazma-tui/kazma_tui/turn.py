@@ -51,6 +51,7 @@ class Turn:
     thread: str = ""
     draft: str = ""
     answer: str = ""
+    error: str = ""
     state: str = "open"
     tokens: int = 0
     gate: str = ""
@@ -78,6 +79,7 @@ class Turn:
         if kind == "token":
             self.draft += content
         elif kind == "error":
+            self.error = content.strip()[:1000]
             self.state = "failed"
         elif kind in ("approval_required", "hitl") and not data.get("replay"):
             self.state = "wait" if data.get("state", "pending") == "pending" else "open"
@@ -91,7 +93,7 @@ class Turn:
             elif data.get("interrupted"):
                 if self.state != "wait":
                     self.state = "partial"
-            elif "content" in data or kind == "capacity":
+            elif "content" in data or data.get("reply"):
                 self.answer = content or str(data.get("reply") or "")
                 self.state = "closed" if self.answer else "empty"
                 self.tokens = int(data.get("session_tokens") or 0)
