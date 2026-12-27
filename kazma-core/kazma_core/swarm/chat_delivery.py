@@ -228,7 +228,7 @@ def partial_message(task: Any, result: Any, *, output: str = "", attach: bool = 
     output = output or stopped_findings(result, getattr(task, "prompt", ""))
     metadata = getattr(result, "metadata", None) or {}
     waited = float(metadata.get("approval_wait_seconds") or 0)
-    parts = [result.status if result.status in ("timeout", "cancelled") else "partial"]
+    parts = [result.status if result.status in _PARTIAL_MESSAGES else "partial"]
     if waited >= 1:
         parts.append("wait")
     if metadata.get("invoked_tools") or metadata.get("execution_outcome") == "unknown":
