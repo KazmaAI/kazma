@@ -6,10 +6,11 @@ import os
 from kazma_core.security.child_env import tool_child_env
 
 
-_AZURE = ("AZURE_ACCOUNT_", "AZURE_STORAGE_", "AZURE_CLIENT_", "AZURE_TENANT_ID", "AZURE_USERNAME", "AZURE_PASSWORD")
+_AZURE = ("AZURE_ACCOUNT_", "AZURE_STORAGE_", "AZURE_CLIENT_", "AZURE_TENANT_ID", "AZURE_USERNAME", "AZURE_PASSWORD",
+          "AZURE_FORCE_CLI_CREDENTIAL")
 _GOOGLE = ("GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_ACCESS_TOKEN")
 #: What a remote may sign in with, by the kind of repository. The names of the model
-#: providers (``AZURE_OPENAI_*``, ``GOOGLE_API_KEY``) are none of them.
+#: providers (``AZURE_OPENAI_*``, ``GOOGLE_API_KEY``) are none of them, but Bedrock uses ``AWS_*`` too.
 _SIGN_IN = {
     "s3": ("AWS_",), "b2": ("B2_",), "azure": _AZURE, "gs": _GOOGLE, "swift": ("OS_", "ST_"), "rest": ("RESTIC_REST_",),
     "rclone": ("RCLONE_", "AWS_", "B2_", "OS_", "ST_", *_AZURE, *_GOOGLE),

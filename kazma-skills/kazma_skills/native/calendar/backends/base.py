@@ -106,14 +106,13 @@ def asked_times(times: dict[str, Any], zone: tzinfo, *, window: bool = False) ->
         except (ValueError, OverflowError):
             raise ValueError(f"{name} {text!r} is not an ISO 8601 time, for example 2027-01-05T15:00") from None
         # A day still begins where the clocks skip its midnight (Cairo): at its first moment.
-        if len(text) != 10 and not moment.tzinfo and instant.astimezone(zone).replace(tzinfo=None) != moment:
+        # A search moves no meeting, so its bound may fall in a skipped hour.
+        if not window and len(text) != 10 and not moment.tzinfo and instant.astimezone(zone).replace(tzinfo=None) != moment:
             raise ValueError(f"{name} {text!r} does not exist in {zone}: the clocks skip that hour. "
                              "Give another time, for example 2027-01-05T15:00")
         asked[name] = instant
         if whole_day:
             result[name] = moment.date().isoformat()
-        elif window and moment.tzinfo:
-            result[name] = text
         else:
             result[name] = instant.isoformat().replace("+00:00", "Z")
     if len(asked) == 2 and (asked["end"] < asked["start"]

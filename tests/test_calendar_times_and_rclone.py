@@ -41,10 +41,13 @@ def requests(request, monkeypatch):
     ("Asia/Kuwait", "2027-01-05", "2027-01-05", "2027-01-04T21:00:00Z", "2027-01-05T21:00:00Z"),
     ("Asia/Kuwait", "2027-01-05", "", "2027-01-04T21:00:00Z", "2027-01-11T21:00:00Z"),
     ("Asia/Kuwait", "2099-01-05T09:00", "", "2099-01-05T06:00:00Z", "2099-01-12T06:00:00Z"),
-    ("Asia/Kuwait", "2099-01-05T09:00Z", "", "2099-01-05T09:00Z", "2099-01-12T09:00:00+00:00"),
+    ("Asia/Kuwait", "2099-01-05T09:00Z", "", "2099-01-05T09:00:00Z", "2099-01-12T09:00:00Z"),
+    # An end Kazma works out may fall in an hour the clocks skip.
+    ("Europe/London", "2027-03-21T01:30", "", "2027-03-21T01:30:00Z", "2027-03-28T01:30:00Z"),
+    ("Africa/Cairo", "2027-04-23T00:00:00", "", "2027-04-22T22:00:00Z", "2027-04-29T22:00:00Z"),
     # Cairo's clocks skip midnight: the day begins at 01:00, one hour shorter.
     ("Africa/Cairo", "2027-04-30", "2027-04-30", "2027-04-29T22:00:00Z", "2027-04-30T21:00:00Z"),
-    ("Asia/Kuwait", "2027-01-05T09:00:00+05:00", "2027-01-05T15:00", "2027-01-05T09:00:00+05:00", "2027-01-05T12:00:00Z"),
+    ("Asia/Kuwait", "2027-01-05T09:00:00+05:00", "2027-01-05T15:00", "2027-01-05T04:00:00Z", "2027-01-05T12:00:00Z"),
 ])
 async def test_list_bounds(requests, monkeypatch, zone, lo, hi, start, end):
     monkeypatch.setattr(tools, "operator_zone", lambda: ZoneInfo(zone))
@@ -58,8 +61,9 @@ async def test_free_slots_local_even_near_midnight(requests, monkeypatch):
     assert requests == [("2027-01-05T09:00:00+03:00", "2027-01-05T17:00:00+03:00")]
 
 
-@pytest.mark.parametrize("value", ["invalid", "2027-03-28T01:30"])
-@pytest.mark.parametrize("operation", ["list", "slots", "create", "update"])
+@pytest.mark.parametrize("value,operation", [
+    ("invalid", "list"), *((value, operation) for value in ("invalid", "2027-03-28T01:30")
+                           for operation in ("slots", "create", "update"))])
 async def test_refuse_before_http(requests, value, operation):
     end = "2027-03-28T02:30"
     with pytest.raises(RefusedBeforeEffect, match="2027-01-05T15:00"):
@@ -82,7 +86,7 @@ async def test_a_skipped_hour_is_named(requests):
 
 
 SIGN_IN = {
-    "s3:https://x": {"AWS_SECRET_ACCESS_KEY"}, "b2:x": {"B2_ACCOUNT_KEY"}, "azure:x:/": {"AZURE_ACCOUNT_KEY"},
+    "s3:https://x": {"AWS_SECRET_ACCESS_KEY"}, "b2:x": {"B2_ACCOUNT_KEY"}, "azure:x:/": {"AZURE_ACCOUNT_KEY", "AZURE_FORCE_CLI_CREDENTIAL"},
     "gs:x:/": {"GOOGLE_APPLICATION_CREDENTIALS"}, "swift:x:/": {"OS_PASSWORD", "ST_KEY"},
     "rest:https://x": {"RESTIC_REST_PASSWORD"}, "sftp:x:/r": set(), "local": set(),
 }
