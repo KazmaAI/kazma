@@ -42,7 +42,9 @@ def last_check(store=None):
     state = {} if store.get(MODE, "all") == "off" else store.get(_STATE) or {}
     items = [dict(name=name, current=installed(), latest=latest) for name, _, installed, newer, _ in _PARTS
              if (latest := state.get(name, {}).get("latest")) and newer(installed(), latest)]
-    return {"items": items, "checked": state.get("checked", ""), "failed": state.get("failed")}
+    checked = state.get("checked")
+    return {"items": items, "failed": state.get("failed"),
+            "checked": datetime.fromtimestamp(checked, UTC).strftime("%Y-%m-%d %H:%M UTC") if checked else ""}
 
 
 def update_sweep(*, now=None):
@@ -67,7 +69,7 @@ def update_sweep(*, now=None):
             prior = state.get(name, {})
             if prior.get("next") != before.get(name, {}).get("next"):
                 continue  # Another process completed this check.
-            state["checked"] = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d %H:%M UTC")
+            state["checked"] = int(now)
             state["failed"] = bool(result.get("error"))
             if state["failed"]:
                 state[name] = dict(prior, next=now + 3600)

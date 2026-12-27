@@ -89,6 +89,8 @@ def test_no_answer(machine, bad, caplog):
     watch.update_sweep(now=DAY)
     assert not alert.called and watch.last_check()["failed"] and not caplog.records
     assert watch.last_check()["items"][0]["latest"] == "1.9.1" and "UTC" in watch.last_check()["checked"]
+    # A number, as every saved time: two runs are compared without their times (test_pg_sweeps_armed).
+    assert isinstance(watch.config_store.get_config_store().get(watch._STATE)["checked"], int)
     watch.update_sweep(now=DAY + 600)
     assert stream.call_count == 1
     watch.update_sweep(now=DAY + 3601)
