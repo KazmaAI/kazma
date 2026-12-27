@@ -13,6 +13,7 @@ import logging
 import time
 import uuid
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -29,11 +30,17 @@ from kazma_core.swarm.handoff import (
     handoff_tool_definition,
 )
 from kazma_core.swarm.middleware import TruncationMiddleware
-from kazma_core.swarm.task import WorkerCapabilities
+from kazma_core.swarm.task import WorkerCapabilities, WorkerResult
 
 __all__ = ["InProcessWorker", "SwarmWorker"]
 
 logger = logging.getLogger(__name__)
+
+# Only a single dispatch binds this. Rebinding in a child task cannot
+# overwrite the caller's findings, even when both use the same worker.
+deadline_findings: ContextVar[tuple[WorkerResult, ...] | None] = ContextVar(
+    "swarm_deadline_findings", default=None,
+)
 
 # Module-level tool-output truncator for the worker ReAct loop (Audit AC6).
 _TRUNCATOR = TruncationMiddleware()
@@ -691,7 +698,7 @@ class InProcessWorker(SwarmWorker):
 
                 # Track any content the model produced alongside tool calls
                 # so partial progress isn't lost on a later-iteration failure.
-                if response.content:
+                if response.content and response.content.strip():
                     last_content = response.content
 
                 logger.info(
@@ -938,6 +945,14 @@ class InProcessWorker(SwarmWorker):
                 "cost": total_cost,
                 "duration_seconds": time.monotonic() - dispatch_started,
             }
+        except asyncio.CancelledError:
+            if last_content and deadline_findings.get() is not None:
+                deadline_findings.set((WorkerResult(
+                    worker=self.name, task_id=task_id, status="timeout", output=last_content,
+                    tokens_used=total_tokens, cost=total_cost,
+                    duration_seconds=time.monotonic() - dispatch_started,
+                ),))
+            raise
         except HandoffRequest:
             raise  # the engine hands the task on (worker_dispatch catches it)
         except EffectUncertain as exc:

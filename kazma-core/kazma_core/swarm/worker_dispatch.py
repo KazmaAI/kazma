@@ -17,7 +17,7 @@ from kazma_core.swarm.blackboard import SwarmDispatchContext
 from kazma_core.swarm.handoff import HandoffOffer, HandoffRequest, handoff_offer
 from kazma_core.swarm.reliability import CircuitBreakerOpenError
 from kazma_core.swarm.task import WorkerResult
-from kazma_core.swarm.worker import SwarmWorker
+from kazma_core.swarm.worker import SwarmWorker, deadline_findings
 
 __all__ = ["dispatch_worker"]
 
@@ -187,6 +187,10 @@ async def _scope_or_refusal(
         engine._tracing_emitter.end_span(dispatch_span, status="error", status_msg=refusal)
     _end_claim(engine, worker)
     return [WorkerResult(worker=worker.name, task_id="", status="error", output="", error=refusal)]
+
+
+def _timeout_with_findings(result: dict[str, Any]) -> bool:
+    return result.get("status") == "timeout" and bool(deadline_findings.get())
 
 
 def _normalized_timeout(timeout: Any) -> float | None:
@@ -429,6 +433,11 @@ async def dispatch_worker(
                     "retryable": _is_retryable_exception(exc),
                 }
 
+            # The worker deadline can fire before the enclosing task timer.
+            # Stop retries here and let the engine record the same ending.
+            if _timeout_with_findings(raw_result):
+                raw_result["retryable"] = False
+
             # Validate output on success.
             if raw_result.get("status") == "success" and output_validator is not None:
                 validation_error = output_validator.validate(
@@ -453,6 +462,8 @@ async def dispatch_worker(
         raw_result = await retry_policy.execute_with_retry(
             _attempt, worker_name=worker.name
         )
+        if _timeout_with_findings(raw_result):
+            raise TimeoutError(raw_result.get("error"))
 
         # Handle handoff if one was captured during _attempt.
         if captured_handoff.get("request") is not None:

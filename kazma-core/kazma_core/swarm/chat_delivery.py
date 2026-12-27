@@ -34,6 +34,8 @@ import threading
 from collections import OrderedDict
 from typing import Any
 
+from kazma_core import language_lock
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -100,6 +102,31 @@ def _output_of(result: Any) -> str:
     return str(output or "")
 
 
+# Chat-app delivery also runs without the web UI installed.
+_PARTIAL_MESSAGES = {
+    "timeout": {
+        "en": "Swarm task {task} — Partial result. The task reached its time limit.",
+        "ar": "مهمة السرب {task} — نتيجة جزئية. انتهت المهلة المحددة للمهمة.",
+    },
+    "partial": {
+        "en": "Swarm task {task} — Partial result.",
+        "ar": "مهمة السرب {task} — نتيجة جزئية.",
+    },
+    "wait": {
+        "en": "It waited {seconds:.0f} seconds for approvals.",
+        "ar": "مدة انتظار الموافقات: {seconds:.0f} ثانية.",
+    },
+    "tools": {
+        "en": "Check what its tools did before you start it again.",
+        "ar": "تحقق مما فعلته أدواتها قبل أن تبدأها من جديد.",
+    },
+    "attachment": {
+        "en": "All findings are attached.",
+        "ar": "كل النتائج الجزئية في الملف المرفق.",
+    },
+}
+
+
 def _delivery_message(task: Any, result: Any) -> tuple[str, dict[str, Any] | None]:
     """The text to send for *task*'s ending, and the file to attach (or None)."""
     status = str(getattr(result, "status", "") or "")
@@ -109,8 +136,20 @@ def _delivery_message(task: Any, result: Any) -> tuple[str, dict[str, Any] | Non
     head = f"Swarm task {task.id}"
     if status == "success" and output:
         head += f" finished ({minutes:.0f} min)."
-    elif status in ("partial",) and output:
-        head += f" finished with part of the work done ({minutes:.0f} min)."
+    elif status in ("partial", "timeout") and output:
+        prompt = getattr(task, "prompt", "")
+        metadata = getattr(result, "metadata", None) or {}
+        waited = float(metadata.get("approval_wait_seconds") or 0)
+        parts = [status, "wait"] if waited >= 1 else [status]
+        if metadata.get("invoked_tools"):
+            parts.append("tools")
+        if len(output) > INLINE_MAX_CHARS:
+            parts.append("attachment")
+        head = language_lock.in_their_language(
+            prompt,
+            " ".join(_PARTIAL_MESSAGES[key]["en"] for key in parts),
+            " ".join(_PARTIAL_MESSAGES[key]["ar"] for key in parts),
+        ).format(task=task.id, seconds=waited)
     elif status == "cancelled":
         head += " was cancelled."
     else:
@@ -128,6 +167,8 @@ def _delivery_message(task: Any, result: Any) -> tuple[str, dict[str, Any] | Non
         "data": output.encode("utf-8"),
     }
     preview = output[:600].rstrip()
+    if status in ("partial", "timeout"):
+        return f"{head}\n\n{preview}…", attachment
     return (f"{head} The full result ({len(output):,} characters) is in the attached file.\n\n"
             f"{preview}…"), attachment
 
