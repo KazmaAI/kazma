@@ -50,6 +50,8 @@ def bind_deadline(timer: asyncio.Timeout) -> Iterator[WaitClock]:
     token = _active.set(clock)
     clock.timers.append(timer)
     try:
+        if clock.started is not None:
+            _pause_timer(clock, timer, clock.owner.get_loop().time())
         yield clock
     finally:
         clock.timers.pop()
@@ -71,6 +73,13 @@ async def step_deadline(limit: float | None, task_clock: WaitClock | None = None
                     clock.parent = None
 
 
+def _pause_timer(clock: WaitClock, timer: asyncio.Timeout, now: float) -> None:
+    deadline = timer.when()
+    if deadline is not None and deadline > now and not timer.expired():
+        timer.reschedule(None)
+        clock.paused.append((timer, deadline - now))
+
+
 def _pause(clock: WaitClock, now: float) -> None:
     # Parallel steps can finish in any order. Only the first stops the task.
     clock.waiting += 1
@@ -78,10 +87,7 @@ def _pause(clock: WaitClock, now: float) -> None:
         return
     clock.started = now
     for timer in clock.timers:
-        deadline = timer.when()
-        if deadline is not None and deadline > now and not timer.expired():
-            timer.reschedule(None)
-            clock.paused.append((timer, deadline))
+        _pause_timer(clock, timer, now)
     if clock.parent is not None:
         _pause(clock.parent, now)
 
@@ -94,9 +100,9 @@ def _resume(clock: WaitClock, now: float) -> None:
     elapsed = now - clock.started
     clock.started = None
     clock.total += elapsed
-    for timer, deadline in clock.paused:
+    for timer, remaining in clock.paused:
         if timer in clock.timers:
-            timer.reschedule(deadline + elapsed)
+            timer.reschedule(now + remaining)
     clock.paused.clear()
     if clock.parent is not None:
         _resume(clock.parent, now)

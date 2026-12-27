@@ -247,10 +247,10 @@ def activity_timeouts(task: Any) -> dict[str, float]:
     watchdog's stop and its grace, so the engine ends the run first.
 
     Temporal fixes wall deadlines at submission, before any cards exist.
-    For dispatch, enforce the original work cutoff in the activity heartbeat
+    For dispatch and pattern tasks, enforce the original work cutoff in the activity heartbeat
     and use the existing finite ceiling for the server's wall deadlines.
     """
-    from kazma_core.swarm.engine import _STOP_GRACE_S, WATCHDOG_MARGIN_S, task_budget
+    from kazma_core.swarm.engine import _PER_STEP_PATTERN_TYPES, _STOP_GRACE_S, WATCHDOG_MARGIN_S, task_budget
     from kazma_core.swarm.task import TaskType
 
     budget = task_budget(task)
@@ -260,7 +260,7 @@ def activity_timeouts(task: Any) -> dict[str, float]:
     else:
         timeout, steps = budget
         start_to_close = timeout * steps + WATCHDOG_MARGIN_S + _STOP_GRACE_S + BACKSTOP_AFTER_S
-        if getattr(task, "type", None) == TaskType.DISPATCH:
+        if getattr(task, "type", None) in (TaskType.DISPATCH, *_PER_STEP_PATTERN_TYPES):
             limits["work"] = start_to_close
             start_to_close = max(start_to_close, NO_DEADLINE_LIMIT_S)
     schedule_to_close = SCHEDULE_TO_START_S + start_to_close

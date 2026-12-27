@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack, nullcontext
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
 
-from kazma_core.swarm import SwarmTask, consultation, patterns
+from kazma_core.swarm import SwarmConfig, SwarmTask, TaskType, consultation, durable, patterns
+from kazma_core.swarm import engine as module
 from kazma_core.swarm.task import WorkerResult
-from kazma_core.swarm.wait_clock import bind_deadline, current_clock, waiting_for_card
+from kazma_core.swarm.wait_clock import bind_deadline, current_clock, step_deadline, waiting_for_card
 
 
 @pytest_asyncio.fixture
@@ -114,3 +116,77 @@ async def test_step_unwinds_during_card(time_at, error):
     assert current_clock() is None
     assert clocks[0] is not None
     assert clocks[0].started is None and not clocks[0].timers
+
+
+@pytest.mark.asyncio
+async def test_step_in_clock_owner(time_at):
+    async with asyncio.timeout(20) as outer:
+        with bind_deadline(outer) as clock:
+            async with step_deadline(10, clock):
+                timer = clock.timers[-1]
+                with waiting_for_card():
+                    time_at[0] += 30
+                assert timer.when() == 1040
+            assert outer.when() == 1050
+
+
+@pytest.mark.asyncio
+async def test_deadline_joining_open_wait(time_at):
+    async with asyncio.timeout(20) as outer:
+        async with AsyncExitStack() as stack:
+            clock = stack.enter_context(bind_deadline(outer))
+            with waiting_for_card():
+                time_at[0] += 30
+                await stack.enter_async_context(step_deadline(10))
+                timer = clock.timers[-1]
+                assert timer.when() is None
+                time_at[0] += 5
+            assert timer.when() == 1045 and outer.when() == 1055
+
+
+@pytest.mark.parametrize("kind", ["pipeline", "conditional", "fan_out", "consult"])
+def test_pattern_activity_preserves_work_budget(kind):
+    task = SwarmTask(prompt="test", workers=["a", "b"], type=TaskType(kind), timeout=10)
+    limits = durable.activity_timeouts(task)
+    steps = 3 if kind == "pipeline" else 2
+    assert limits["work"] == steps * 10 + module.WATCHDOG_MARGIN_S + module._STOP_GRACE_S + durable.BACKSTOP_AFTER_S
+    assert limits["start_to_close"] == durable.NO_DEADLINE_LIMIT_S
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["pipeline", "conditional", "fan_out", "consult", "resume", "busy"])
+async def test_engine_watchdog_counts_work(time_at, monkeypatch, kind):
+    monkeypatch.setattr(module, "_steady_clock", lambda: time_at[0])
+    monkeypatch.setattr(patterns, "_refine", AsyncMock(return_value=("ok", 0, 0, {})))
+    monkeypatch.setattr("kazma_core.swarm.memory.pipeline_logger._pipeline_logger", MagicMock())
+    engine = module.SwarmEngine(SwarmConfig(enabled=True, workers=[]))
+    engine._result_aggregator.aggregate = AsyncMock(return_value=MagicMock(metadata={}))
+    engine._result_aggregator.synthesize_with_usage = AsyncMock(return_value=MagicMock(record=None))
+    task_type = TaskType.PIPELINE if kind in ("resume", "busy") else TaskType(kind)
+    task = SwarmTask(prompt="test", workers=["first", "second"], type=task_type, timeout=10,
+                     metadata={"routes": {"go": "second"}, "hitl_checkpoints": [1] if kind == "resume" else []})
+    reaped = []
+
+    async def dispatch(name, *args, **kwargs):
+        if name == "first":
+            return WorkerResult(name, task.id, "success", "go")
+        with nullcontext() if kind == "busy" else waiting_for_card():
+            time_at[0] += 100
+            reaped.append(engine.reap_stale_tasks())
+            await asyncio.sleep(0)
+        return WorkerResult(name, task.id, "success", "done")
+
+    monkeypatch.setattr(engine, "_dispatch_worker_by_name", dispatch)
+    result = await engine.dispatch(task)
+    if kind == "resume":
+        assert result.status == "paused" and not engine._card_waits
+        assert result.metadata["approval_wait_seconds"] == 0
+        result = await engine.approve_checkpoint(task.id)
+    assert not engine._card_waits
+    if kind == "busy":
+        assert reaped == [1] and result.status == "timeout"
+        assert result.metadata["approval_wait_seconds"] == 0
+    else:
+        assert reaped == [0] and result.status == "success"
+        assert [r.output for r in result.worker_results] == ["go", "done"]
+        assert result.metadata["approval_wait_seconds"] == 100
