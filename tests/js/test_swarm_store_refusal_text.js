@@ -46,6 +46,7 @@ assert(/metadata\.code === 'task_store_unavailable'/.test(shown) && /metadata\.c
 console.log("swarm store refusal worded from the catalog, foreground and background");
 assert.match(context.dispatchRefusalText({code:"workers_switched_off", off:["quiet"]}), /swarm.workers_switched_off.*quiet/);
 assert.match(source.slice(source.indexOf("var dispatchedCount"), source.indexOf("// Connect SSE")), /dispatchRefusalText/);
-assert.strictEqual(context.dispatchRefusalText({code:"pipeline_missing", message:"Register first"}), "Register first");
+assert.match(source.slice(source.indexOf("  function runPlayground("), source.indexOf("connectPlaygroundSSE(data.task_id)")),
+             /if \(data\.off\) addTerminalLine\('', esc\(dispatchRefusalText\(data\)\)\);/);
 for (const tab of ["dispatchVisualPipeline", "runPlayground"])
   assert.match(source.split("  function " + tab + "(")[1].split("\n  }")[0], /dispatchRefusalText\(data/);

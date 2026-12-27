@@ -1102,10 +1102,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Switched off ({names}) — stop Kazma, set enabled to true in swarm_registry.json, then start Kazma again.",
         "ar": "عامل السرب معطّل ({names})، أوقف كاظمه واضبط enabled على true في swarm_registry.json ثم شغّل كاظمه من جديد.",
     },
-    "swarm.pipeline_missing": {
-        "en": "Pipeline not started. Register the missing workers ({names}) or replace them.",
-        "ar": "لم يبدأ مسار العمل. سجّل العمال المفقودين ({names}) أو استبدلهم.",
-    },
     "swarm.workers_not_registered": {
         "ar": "لا أحد من العمال المحددين مسجَّل ({names})، فلم تُسجَّل المهمة ولم تُشغَّل. اختر «تلقائي» أو أضف العامل في سجل العمال.",
         "en": "None of the chosen workers is registered ({names}), so the task was not recorded or run. Choose Auto, or add the worker in the Worker Registry.",

@@ -202,15 +202,15 @@ def test_partial_page(saved, client):
     engine.add_worker(WorkerConfig("awake", "in_process")).dispatch = AsyncMock(return_value=_ok("awake"))
     data = client.post("/api/swarm/dispatch", json={"workers": ["awake", "quiet"], "task": "اكتب"}).json()
     assert data["dispatched"] == ["awake"] and data["message"] == OFF and data["off"] == ["quiet"]
+    from kazma_ui.i18n import t
+    assert "معطّل" in t("swarm.workers_switched_off", "ar", names="quiet")
     engine.add_worker(WorkerConfig("quiet", "in_process"))._running = True
     assert get_swarm_service().is_started()
     assert client.post("/api/swarm/start").json()["worker_count"] == 1
 
-@pytest.mark.parametrize("off", [True, False])
-def test_pipeline_positions(saved, client, off):
+def test_pipeline_positions(saved, client):
     engine = get_swarm_service().resolve_engine()
-    if off:
-        saved.register(registry.WorkerEntry("first", enabled=False))
+    saved.register(registry.WorkerEntry("first", enabled=False))
     for name in ("gate", "last"):
         engine.add_worker(WorkerConfig(name, "in_process"))
     engine.dispatch = AsyncMock(side_effect=AssertionError("pipeline ran"))

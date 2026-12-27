@@ -3034,6 +3034,7 @@
       .then(function(r) { return r.json(); })
       .then(function(data) {
         if (data.status === 'ok' || data.status === 'warning') {
+          if (data.off) addTerminalLine('', esc(dispatchRefusalText(data)));
           if (data.task_id) {
             currentPlaygroundTaskId = data.task_id;
             connectPlaygroundSSE(data.task_id);
