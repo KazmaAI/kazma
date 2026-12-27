@@ -787,12 +787,26 @@ def register_filesystem_tools(registry: Any) -> None:
         # model which files exist there.
         from kazma_core.safety.file_task import input_path
 
-        from kazma_core.errors import ErrorInfo, described_error, validation_error
+        from kazma_core.errors import ErrorInfo, described_error
 
         verified = await asyncio.to_thread(input_path, file_path, send=True)
         p, scope_err = (verified, None) if verified else await resolve_in_scope(file_path, "file sends")
         if scope_err:
             raise RefusedBeforeEffect(scope_err)
+
+        def _said_plainly(sentence: str, exc: Exception) -> ErrorInfo:
+            """With the system's own words for the error number, or the exception's text
+            when it is only words: any other text can hold a path, an address or a
+            key, and a person may read it."""
+            info = described_error(sentence, exc)
+            number = getattr(exc, "errno", None)
+            if isinstance(number, int) and number > 0:
+                why = os.strerror(number)
+            elif re.fullmatch(r"[^\W\d_]+(?: [^\W\d_]+){1,30}", str(exc)):
+                why = str(exc)
+            else:
+                return info
+            return ErrorInfo(f"{info} {why}.", code=info.code, ref=info.ref)
 
         def checked_size() -> int:
             if not p.exists():
@@ -807,7 +821,7 @@ def register_filesystem_tools(registry: Any) -> None:
         try:
             size = await asyncio.to_thread(checked_size)
         except OSError as exc:
-            raise RefusedBeforeEffect(described_error("Error: could not inspect file", exc)) from exc
+            raise RefusedBeforeEffect(_said_plainly("Error: could not inspect file", exc)) from exc
 
         # A web conversation gets the file in the chat itself. Its delivery
         # target is the operator's Telegram (where reminders booked there
@@ -828,7 +842,7 @@ def register_filesystem_tools(registry: Any) -> None:
                 # disk limit -- share_file's ValueError): nothing was shared.
                 raise RefusedBeforeEffect(f"Error sharing file: {exc}") from exc
             except OSError as exc:
-                raise RefusedBeforeEffect(f"Error: could not share the file: {validation_error(exc)}") from exc
+                raise RefusedBeforeEffect(_said_plainly("Error: could not share the file", exc)) from exc
             return (
                 f"File shared in this chat: {shared.name} ({max(1, shared.size // 1024)} KB). "
                 "The user sees it only where your answer shows it: include this "
@@ -878,6 +892,4 @@ def register_filesystem_tools(registry: Any) -> None:
         except RefusedBeforeEffect:
             raise
         except Exception as exc:
-            # The reason, without addresses, paths and keys: a person may read it.
-            info = described_error("Error: could not confirm that the file was sent", exc)
-            return effect_unknown(ErrorInfo(f"{info} {validation_error(exc)}", code=info.code, ref=info.ref))
+            return effect_unknown(_said_plainly("Error: could not confirm that the file was sent", exc))

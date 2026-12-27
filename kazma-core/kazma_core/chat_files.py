@@ -17,6 +17,7 @@ download link.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import logging
@@ -136,9 +137,16 @@ def share_file(path: Path, *, thread_id: str) -> SharedFile:
     file_id = f"att_{uuid.uuid4().hex}"
     root = _shared_dir()
     root.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(src, root / file_id)
     shared = SharedFile(id=file_id, name=src.name, mime=mime, size=size, thread_id=thread_id)
-    _write_record(root, shared, thread_id=thread_id, created_at=time.time())
+    try:
+        shutil.copyfile(src, root / file_id)
+        _write_record(root, shared, thread_id=thread_id, created_at=time.time())
+    except OSError:
+        # Without its record nobody can open a copy, and nothing would remove it.
+        for part in (root / file_id, root / f"{file_id}.json"):
+            with contextlib.suppress(OSError):
+                part.unlink(missing_ok=True)
+        raise
     return shared
 
 

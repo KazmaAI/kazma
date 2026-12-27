@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import os
+import shutil
 from datetime import date, timedelta
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from kazma_core import chaos
+from kazma_core import chaos, chat_files
 from kazma_core.agent.tool_builtins.filesystem import register_filesystem_tools
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect
 from kazma_core.agent.tool_registry import LocalToolRegistry
@@ -69,24 +72,43 @@ async def test_unconfirmed_file(file_tool, monkeypatch, partial):
     send.assert_awaited_once()
 
 
-async def test_dispatch_exception(file_tool, monkeypatch):
+#: As Windows and a web client write them: the usual masks know neither.
+_PRIVATE = [PermissionError(errno.EACCES, "denied", r"C:\Users\someone\private notes\pay.xlsx"),
+            OSError(errno.ENOSPC, r"\\nas01\private\notes at 10.0.0.7"),
+            OSError(r"read only at C:\private\notes"), TimeoutError("https://hooks.invalid/private/k3y9?sig=private")]
+
+
+@pytest.mark.parametrize("error", _PRIVATE)
+async def test_dispatch_exception(file_tool, monkeypatch, error):
     from kazma_core.agent.effect_journal import tool_safe_reason
 
-    send = AsyncMock(side_effect=TimeoutError("lost receipt from https://bot.invalid/send?token=hidden"))
+    send = AsyncMock(side_effect=error)
     monkeypatch.setattr(sm, "send_file_message", send)
     answer = await file_tool("notes.txt")
-    assert "could not confirm" in answer and "lost receipt" in answer and "hidden" not in answer
+    assert "could not confirm" in answer and (not error.errno or os.strerror(error.errno) in answer)
     assert tool_safe_reason({"content": answer})  # the person reads it too
+    assert not any(part in answer for part in ("private", "someone", "nas01", "10.0", "hooks", "k3y9"))
     send.assert_awaited_once()
 
 
-async def test_a_file_the_web_chat_cannot_copy(file_tool, monkeypatch):
+@pytest.mark.parametrize("fails", ["copyfile", "_write_record"])
+async def test_a_file_the_web_chat_cannot_copy(file_tool, monkeypatch, tmp_path, fails):
+    shared = tmp_path / "shared"
+    copy = shutil.copyfile
+
+    def half(src, target, **_):
+        copy(src, target)
+        raise _PRIVATE[1]
+
     monkeypatch.setattr(sm, "get_current_platform", lambda: "web")
-    monkeypatch.setattr("kazma_core.chat_files.web_chat_thread", lambda: "web-1")
-    monkeypatch.setattr("kazma_core.chat_files.share_file", Mock(side_effect=OSError("no space at G:/private/notes")))
-    with pytest.raises(RefusedBeforeEffect, match="could not share the file: no space") as refused:
+    monkeypatch.setattr(chat_files, "web_chat_thread", lambda: "web-1")
+    monkeypatch.setattr(chat_files, "_shared_dir", lambda: shared)
+    monkeypatch.setattr(*((chat_files.shutil, fails, half) if fails == "copyfile"
+                          else (chat_files, fails, Mock(side_effect=_PRIVATE[1]))))
+    with pytest.raises(RefusedBeforeEffect, match="could not share the file") as refused:
         await file_tool("notes.txt")
-    assert "private" not in str(refused.value)
+    assert type(refused.value) is RefusedBeforeEffect and "nas01" not in str(refused.value)
+    assert os.strerror(errno.ENOSPC) in str(refused.value) and not list(shared.iterdir())
 
 
 @pytest.mark.parametrize("value, reason", [
