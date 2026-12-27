@@ -262,9 +262,7 @@ class WorkerRegistry:
                     logger.warning("[WorkerRegistry] %d unreadable row(s) left out, still in %s",
                                    len(self._unread), self._path)
                 logger.info("[WorkerRegistry] Loaded %d workers from %s", len(self._entries), self._path)
-            except FileNotFoundError:
-                if retry:
-                    raise
+            except FileNotFoundError:  # on a retry too: somebody took the damaged file away
                 self._save_unlocked()
             except (ValueError, OSError, RecursionError) as exc:
                 logger.warning("[WorkerRegistry] Failed to load %s: %s", self._path, exc)
@@ -371,7 +369,9 @@ class WorkerRegistry:
         """Update fields of an existing worker by name.
 
         Accepted kwargs: expertise, roles, model, provider, worker_type,
-        system_prompt, enabled, metadata, tools. Use initial for a first YAML edit.
+        system_prompt, enabled, metadata, tools. *initial* is the running worker
+        of kazma.yaml: a person's edit, which counts from now on. Without it (a
+        learned lesson) the file stays in charge of its worker.
         """
         with self._lock:
             self._prepare()
@@ -381,11 +381,12 @@ class WorkerRegistry:
                 return None
             accepted = {"expertise", "roles", "model", "provider",
                         "worker_type", "system_prompt", "enabled", "metadata", "tools"}
+            edited = name in self._yaml_names and (initial is not None or bool(entry.metadata.get(_EDITED)))
             entry = replace(entry, **{k: v for k, v in kwargs.items() if k in accepted})
-            if name in self._yaml_names:
+            if edited:
                 entry = replace(entry, metadata={**entry.metadata, _EDITED: True})
             self._commit({**self._entries, name: entry})
-        logger.info("[WorkerRegistry] Updated worker: %s", name)
+        logger.info("[WorkerRegistry] Updated worker: %s (%s)", name, ", ".join(sorted(accepted & kwargs.keys())))
         return entry
 
     def delete(self, name: str) -> bool:

@@ -320,8 +320,14 @@ def register_workers_routes(
             initial = _entry_of(worker, yaml_worker.type, worker.system_prompt)
             initial.roles = [worker.role or worker.capabilities.role]
             initial.expertise = list(worker.capabilities.expertise)
-        if unsaved := await _not_saved(lambda registry: registry.update(name, initial=initial, **changes)):
+        saved: list[Any] = []
+        if unsaved := await _not_saved(lambda registry: saved.append(registry.update(name, initial=initial, **changes))):
             return unsaved
+        if yaml_worker and saved[0] is None:  # its list couldn't be read at the start, so it ran again
+            return JSONResponse(
+                {"status": "error", "message": f"Worker '{name}' was removed earlier, so nothing was changed"},
+                status_code=404,
+            )
 
         # The running worker: also what it is told it is and is chosen by
         # (its capabilities), which kept the old role until a restart.

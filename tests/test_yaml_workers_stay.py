@@ -144,6 +144,65 @@ def test_locked_at_start(tmp_path, monkeypatch):
             raise PermissionError("locked")
         patch.setattr(type(path), "open", locked)
         reg = registry.WorkerRegistry(path)
+        with pytest.raises(PermissionError):  # still locked: the healthy file isn't written over
+            reg.register(registry.WorkerEntry("added"))
+    assert [row["name"] for row in json.loads(path.read_text(encoding="utf-8"))] == ["kept"]
     reg.register(registry.WorkerEntry("added"))
     assert registry.WorkerRegistry(path).get("kept").system_prompt == "brief"
     assert not list(tmp_path.glob("workers.json.unread-*"))
+
+
+def test_a_lesson_leaves_the_file_in_charge(tmp_path):
+    """Kazma's own lesson isn't an edit of the page; it keeps an edit that was made there."""
+    path = tmp_path / "workers.json"
+    path.write_text('[{"name":"chosen","model":"old"}]', encoding="utf-8")
+
+    def start(model):
+        workers = [WorkerConfig(type="in_process", name="chosen", model=model)]
+        reg = registry.WorkerRegistry(path)
+        reg.apply_to_yaml(workers)
+        return reg, workers[0]
+
+    reg, _ = start("file")
+    assert reg.update("chosen", system_prompt="Learned").system_prompt == "Learned"
+    reg, worker = start("newer")
+    assert worker.model == "newer"
+    reg.update("chosen", initial=reg.get("chosen"), model="page")
+    reg.update("chosen", system_prompt="Learned")
+    assert (start("last")[1].model, start("last")[1].system_prompt) == ("page", "Learned")
+
+
+def test_a_removed_worker_stays_removed_when_another_changes(tmp_path):
+    path = tmp_path / "workers.json"
+    names = ("gone", "other")
+    reg = registry.WorkerRegistry(path)
+    reg.apply_to_yaml([WorkerConfig(type="in_process", name=name) for name in names])
+    assert reg.delete("gone")
+    reg.update("other", initial=registry.WorkerEntry("other"), model="edited")
+    workers = [WorkerConfig(type="in_process", name=name) for name in names]
+    registry.WorkerRegistry(path).apply_to_yaml(workers)
+    assert [w.name for w in workers] == ["other"]
+
+
+def test_a_damaged_file_that_was_taken_away_is_an_empty_list(tmp_path):
+    path = tmp_path / "workers.json"
+    path.write_bytes(b"{")
+    reg = registry.WorkerRegistry(path)
+    path.unlink()
+    reg.register(registry.WorkerEntry("added"))
+    assert registry.WorkerRegistry(path).get("added")
+
+
+def test_an_edit_of_a_removed_worker_is_not_ok(tmp_path, monkeypatch):
+    """The list was locked at the start, so the removed worker ran again."""
+    path, saved = tmp_path / "kazma.yaml", tmp_path / "workers.json"
+    read = SwarmConfig.from_yaml
+    monkeypatch.setattr(SwarmConfig, "from_yaml", staticmethod(lambda _: read(path)))
+    path.write_text(json.dumps({"swarm": {"enabled": True, "workers": [
+        {"name": "chosen", "type": "in_process", "model": "first"}]}}), encoding="utf-8")
+    reg = registry.WorkerRegistry(saved)
+    monkeypatch.setattr(registry, "_REGISTRY_SINGLETON", reg)
+    owner = _owner(monkeypatch)
+    reg.delete("chosen")
+    assert owner.put("/api/swarm/workers/chosen", json={"model": "x"}).status_code == 404
+    assert get_swarm_engine().get_worker("chosen").model == "first"
