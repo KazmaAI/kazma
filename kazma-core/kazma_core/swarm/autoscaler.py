@@ -373,6 +373,10 @@ class AutoScaler:
     def _take(self, template: WorkerTemplate, detail: dict[str, Any] | None) -> Any | None:
         """An idle instance of *template*, else a new one within its bound;
         claimed until its dispatch begins. Caller holds ``_lock``."""
+        from kazma_core.swarm.registry import worker_refusal
+
+        if worker_refusal(template.name):
+            return None
         worker = self._idle_instance(template.name)
         reused = worker is not None
         if worker is None:

@@ -14,6 +14,8 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
 from kazma_ui.services import get_swarm_service
+from kazma_ui.i18n import current_language
+from kazma_core.swarm.registry import worker_refusal
 from kazma_core.db.pg_helpers import store_errors
 from kazma_core.errors import safe_error, validation_error
 
@@ -186,6 +188,8 @@ def register_workers_routes(
                 status_code=503,
             )
 
+        if reason := worker_refusal(name, engine=engine, lang=current_language()):
+            return JSONResponse({"status": "error", "message": reason}, status_code=409)
         if engine.get_worker(name) is not None:
             return JSONResponse(
                 {"status": "error", "message": f"Worker '{name}' already exists"},
@@ -251,6 +255,8 @@ def register_workers_routes(
                 status_code=503,
             )
 
+        if reason := worker_refusal(name, engine=engine, lang=current_language()):
+            return JSONResponse({"status": "error", "message": reason}, status_code=409)
         if engine.get_worker(name) is not None:
             return JSONResponse(
                 {"status": "error", "message": f"Worker '{name}' already exists"},
@@ -409,6 +415,8 @@ def register_workers_routes(
         """Start a single worker by name."""
         svc = get_swarm_service()
         engine = svc._get_engine()
+        if engine is not None and (reason := worker_refusal(name, engine=engine, lang=current_language())):
+            return JSONResponse({"status": "error", "message": reason}, status_code=409)
         if engine is None or engine.get_worker(name) is None:
             return JSONResponse(
                 {"status": "error", "message": f"Worker '{name}' not found"},

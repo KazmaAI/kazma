@@ -183,6 +183,19 @@ async def _try_swarm_command(
 
     # ── Known subcommands (only for /swarm prefix) ──────────────
     if is_slash:
+        from kazma_core.swarm.registry import get_worker_registry, worker_refusal
+        from kazma_core.swarm.single_operator import swarm_refusal
+
+        await asyncio.to_thread(get_worker_registry)
+        name, prompt = parts[1], task_body
+        if sub in ("run", "dispatch") and task_body.strip():
+            name, prompt = (task_body.split(None, 1) + [""])[:2]
+        if sub not in ("status", "list", "broadcast", "pipeline", "consult", "fanout"):
+            if refused := worker_refusal(name, prompt, engine):
+                refused = await asyncio.to_thread(swarm_refusal) or refused
+                await _send_swarm_reply(msg, store, manager, thread_id, refused)
+                return True
+
         # /swarm status
         if sub == "status":
             try:

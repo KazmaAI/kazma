@@ -577,7 +577,11 @@ def register_tasks_routes(
                 status_code=503,
             )
 
-        dispatched = [name for name in worker_names if engine.get_worker(name) is not None]
+        from kazma_core.swarm.registry import worker_refusal
+
+        off = {n: reason for n in worker_names if (reason := worker_refusal(n, task, engine))}
+        dispatched = [n for n in worker_names if n not in off and engine.get_worker(n) is not None]
+        reason_off = " ".join(off.values())
         missing = [name for name in worker_names if name not in dispatched]
         # workers=["auto"] is a first-class engine route (CapabilityRouter +
         # autoscaler). It is not a registered worker name — pass it through.
@@ -593,7 +597,7 @@ def register_tasks_routes(
                 {
                     "status": "error",
                     "code": "workers_not_registered",
-                    "message": (
+                    "message": reason_off or (
                         "None of the specified workers are registered: "
                         f"{', '.join(missing)}. Nothing was recorded or run."
                     ),
@@ -654,7 +658,7 @@ def register_tasks_routes(
             return JSONResponse(
                 {
                     "status": "ok",
-                    "message": f"Task delegated to SwarmManager for {len(dispatched)} worker(s)",
+                    "message": reason_off or f"Task delegated to SwarmManager for {len(dispatched)} worker(s)",
                     "dispatched": dispatched,
                     "missing": missing,
                     "task": task,
@@ -693,7 +697,7 @@ def register_tasks_routes(
                 )
                 return JSONResponse({
                     "status": "ok",
-                    "message": f"Task dispatched (background) to {len(dispatched)} worker(s)",
+                    "message": reason_off or f"Task dispatched (background) to {len(dispatched)} worker(s)",
                     "task_id": swarm_task.id,
                     "result_status": "running",
                     "dispatched": dispatched,
@@ -710,7 +714,7 @@ def register_tasks_routes(
                 )
                 return JSONResponse({
                     "status": "ok",
-                    "message": f"Task dispatched (background) to {len(dispatched)} worker(s)",
+                    "message": reason_off or f"Task dispatched (background) to {len(dispatched)} worker(s)",
                     "task_id": swarm_task.id,
                     "result_status": "running",
                     "dispatched": dispatched,
@@ -738,7 +742,7 @@ def register_tasks_routes(
         return JSONResponse(
             {
                 "status": "ok",
-                "message": f"Task dispatched to {len(dispatched)} worker(s)",
+                "message": reason_off or f"Task dispatched to {len(dispatched)} worker(s)",
                 "dispatched": dispatched,
                 "missing": missing,
                 "task": task,

@@ -425,6 +425,29 @@ class WorkerRegistry:
         return name in self._entries
 
 
+def worker_refusal(name: str | WorkerEntry, prompt: str = "", engine: Any = None, *, lang: str = "") -> str | None:
+    """Check the live install-wide registry snapshot. YAML workers take precedence."""
+    from kazma_core.language_lock import in_their_language
+
+    book = _REGISTRY_SINGLETON
+    if isinstance(name, WorkerEntry):
+        entry, name = name, name.name
+    else:
+        if hasattr(engine, "get_worker") and (worker := engine.get_worker(name)) is not None:
+            name = getattr(worker, "template_name", "") or name
+        entry = book.get(name) if book is not None else None
+    if entry is None or entry.enabled:
+        return None
+    config = getattr(engine, "config", None)
+    if hasattr(config, "get_worker") and config.get_worker(name) is not None:
+        return None
+    words = {
+        "en": f"Worker '{name}' is switched off — set enabled to true in {_FILE}.",
+        "ar": f"عامل السرب «{name}» متوقف، ولتشغيله اضبط enabled على true في {_FILE}.",
+    }
+    return words.get(lang) or in_their_language(prompt, words["en"], words["ar"])
+
+
 def get_worker_registry(path: str | Path | None = None) -> WorkerRegistry:
     """Return the shared WorkerRegistry singleton.
 

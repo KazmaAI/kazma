@@ -46,7 +46,7 @@ async def broadcast_task(engine: "SwarmEngine", task: SwarmTask) -> TaskResult:
     blackboard = BlackboardStore()
     dispatch_context = engine._build_dispatch_context(task, blackboard=blackboard)
 
-    target_names = list(task.workers) if task.workers else list(engine._workers.keys())
+    target_names = list(task.workers) if task.workers else list(engine.worker_names)
     if not target_names:
         engine._tracing_emitter.end_span(task_span, status="ok")
         return engine._finalize_task(
