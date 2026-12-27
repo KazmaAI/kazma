@@ -135,6 +135,7 @@ def test_chat_switches_before_store(monkeypatch):
     app.include_router(memory_api.router)
     url = "/api/memory/v2/chats/demo/memory"
     with TestClient(app) as client:
+        assert client.put(url, json=[]).status_code == 400
         for field in ("remember", "forget_past"):
             for value in BAD_SWITCHES:
                 r = client.put(url, json={"remember": False, field: value})
@@ -177,7 +178,8 @@ def test_switch_routes(monkeypatch):
     monkeypatch.setattr(memory_api, "_conn", store.connection)
     monkeypatch.setattr(memory_api, "_entity_owner", lambda *a: "tenant")
     monkeypatch.setattr(memory_api, "_protection", lambda *a: "")
-    monkeypatch.setattr(memory_api, "_purge_empty_entities_sync", lambda: {})
+    store.purge.return_value = {}
+    monkeypatch.setattr(memory_api, "_purge_empty_entities_sync", store.purge)
     monkeypatch.setattr(memory_api, "_archive_invalidated_sync", lambda: {})
     monkeypatch.setattr(memory_api, "hygiene_preview", lambda: {})
     monkeypatch.setattr(memory_api, "_invalidate_owned", lambda ids: 0)
@@ -185,20 +187,24 @@ def test_switch_routes(monkeypatch):
     monkeypatch.setattr(federated_search, "federated_search", lambda q, **kw: kw)
     monkeypatch.setattr("kazma_core.tenant_isolation.require_tenant_id", lambda: "tenant")
     monkeypatch.setattr(eval_golden, "run_golden_eval", lambda **kw: kw)
-    monkeypatch.setattr(engine, "close", AsyncMock())
-    monkeypatch.setattr(research_session, "start_deep_research", AsyncMock(
-        return_value=SimpleNamespace(to_dict=lambda: {})))
+    store.close = AsyncMock()
+    monkeypatch.setattr(engine, "close", store.close)
+    store.start = AsyncMock(return_value=SimpleNamespace(to_dict=dict))
+    monkeypatch.setattr(research_session, "start_deep_research", store.start)
     monkeypatch.setattr(auth, "admin_decision", lambda r: "ok")
-    monkeypatch.setattr(platform_rbac, "_update_users", lambda fn: fn([{"username": "demo"}]))
+    store.update_users.side_effect = lambda fn: fn([{"username": "demo"}])
+    monkeypatch.setattr(platform_rbac, "_update_users", store.update_users)
     monkeypatch.setattr(web_sessions, "revoke_user_sessions", lambda **kw: 0)
     monkeypatch.setattr(services.SwarmService, "get_config_store", lambda self: store)
-    monkeypatch.setattr(sign_in_api, "_admin_refused", lambda r: JSONResponse({"stop": True}))
-    monkeypatch.setattr(outside_watch, "leave_observer", lambda **kw: {"ok": True, **kw})
+    store.admin_refused.side_effect = lambda r: JSONResponse({"stop": True})
+    monkeypatch.setattr(sign_in_api, "_admin_refused", store.admin_refused)
+    store.leave_observer.side_effect = lambda **kw: {"ok": True, **kw}
+    monkeypatch.setattr(outside_watch, "leave_observer", store.leave_observer)
     monkeypatch.setattr(a2a_api, "_enabled", lambda: True)
     monkeypatch.setattr(a2a_api, "_STORE", SimpleNamespace(running=lambda: a2a_api.MAX_RUNNING))
     monkeypatch.setattr("kazma_core.workspace.binding.resolve_active_root", lambda: ROOT)
-    receipt = AsyncMock(return_value={"body": {"stop": True}, "status_code": 200})
-    monkeypatch.setattr(effect_journal, "execute_operation", receipt)
+    store.receipt = AsyncMock(return_value={"body": {"stop": True}, "status_code": 200})
+    monkeypatch.setattr(effect_journal, "execute_operation", store.receipt)
 
     app = FastAPI()
     app.include_router(ide_api.create_ide_router())
@@ -218,6 +224,8 @@ def test_switch_routes(monkeypatch):
                 app.add_api_route(route.path, route.endpoint, methods=list(route.methods))
 
     with TestClient(app) as client:
+        extras = {"chat_stream": {"message": "x" * 512001}, "_memory_v2_federated_search": {"query": "demo"},
+                  "start_research_session": {"topic": "demo"}, "set_output_target": {"chat_id": 1}}
         for name, (method, path, fields) in SWITCH_ROUTES.items():
             for field in fields.split():
                 for value in (*BAD_SWITCHES, True, False, ...):
@@ -228,25 +236,26 @@ def test_switch_routes(monkeypatch):
                                     "parts": [{"kind": "text", "text": "hello"}]}}}
                     elif name == "apply_patch_set":
                         body = {"patches": [{"path": "first"}, body]}
-                    elif name == "chat_stream":
-                        body["message"] = "x" * 512001
-                    elif name == "_memory_v2_federated_search":
-                        body["query"] = "demo"
-                    elif name == "start_research_session":
-                        body["topic"] = "demo"
-                    elif name == "set_output_target":
-                        body["chat_id"] = 1
-                    elif name == "_settings_memory_merge_kb_put" and value is not ...:
+                    elif value is not ... and name in ("_settings_memory_merge_kb_put", "hygiene_run"):
                         body = dict.fromkeys(fields.split(), True) | body
-                    receipt.reset_mock()
+                    body.update(extras.get(name, {}))
                     store.reset_mock()
                     r = client.request(method, "/api/" + path, json=body)
+                    if name == "a2a" and value is None:
+                        assert r.json()["error"]["code"] == -32010
+                        body["params"]["configuration"] = None
+                        assert client.post("/api/a2a", json=body).json()["error"]["code"] == -32010
+                        body["params"]["configuration"] = []
+                        assert "configuration" in client.post("/api/a2a", json=body).json()["error"]["message"]
+                        continue
                     if value is not ... and not isinstance(value, bool):
                         # JSON-RPC says it in the answer, as for its other errors.
                         assert r.status_code == (200 if name == "a2a" else 400), (name, value, r.text)
                         assert "error" in r.json() and field in r.text and "busy" not in r.text
                         assert "private-input" not in r.text
-                        assert not store.mock_calls and not receipt.called
+                        if path.startswith("swarm/"):
+                            assert r.json()["message"] == r.json()["error"]
+                        assert not store.mock_calls
                         continue
                     if name == "swarm_dispatch":
                         assert r.json()["message"] == "No workers specified"
@@ -313,12 +322,16 @@ def _coerced_switches(source):
             arg = node.args[0]
             if isinstance(arg, ast.BoolOp):
                 arg = arg.values[0]
-            if isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute) and arg.func.attr == "get":
-                if isinstance(arg.func.value, ast.Name) and arg.func.value.id in bodies:
-                    yield node.lineno, ast.unparse(arg)
+            access = arg if isinstance(arg, ast.Subscript) else None
+            if isinstance(arg, ast.Call) and getattr(arg.func, "attr", "") == "get":
+                access = arg.func
+            if isinstance(access, (ast.Subscript, ast.Attribute)) and getattr(access.value, "id", None) in bodies:
+                yield node.lineno, ast.unparse(arg)
 
 
 def test_no_coerced_request_switch():
+    """Find bool(name.get(...)) and bool(name[key]) on candidate body names in kazma_ui."""
+    assert list(_coerced_switches("bool(body['x'])")) == [(1, "body['x']")]
     planted = "async def route(request):\n    data = await read_json(request)\n    return bool(data.get('on'))"
     assert list(_coerced_switches(planted)) == [(3, "data.get('on')")]
     internal = {("x_reply_api.py", "payload.get('can_draft')"),  # saved settings response
@@ -343,19 +356,25 @@ def test_settings_enabled_switches(monkeypatch):
     app = FastAPI()
     app.include_router(builder.build())
     with TestClient(app) as client:
-        for method, path in (("PUT", "tools/demo/toggle"), ("PUT", "backup/offsite"),
-                             ("POST", "backup/offsite/test")):
+        for path, field in (("tools/demo/toggle", "enabled"), ("backup/offsite", "enabled"),
+                            ("backup/offsite/test", "enabled"), ("proxy", "session_sticky"),
+                            *(("agent/safety", key) for key in ("hitl_enabled", "auto_deny_on_timeout", "soul_requires_confirm"))):
+            saved = {field: True}
+            store.save_proxy_settings.side_effect = store.save_safety_settings.side_effect = saved.update
+            send = client.post if path.endswith("/test") else client.put
             for value in (*BAD_SWITCHES, True, False, ...):
                 store.reset_mock()
-                body = {} if value is ... else {"enabled": value}
-                r = client.request(method, "/api/settings/" + path, json=body)
+                body = {} if value is ... else {field: value}
+                r = send("/api/settings/" + path, json=body)
                 if value is not ... and not isinstance(value, bool):
-                    assert r.status_code == 400 and "enabled" in r.text, (path, value, r.text)
-                    assert "private-input" not in r.text and not store.mock_calls
-                else:
-                    assert r.status_code == 200
-                    if path.startswith("tools"):
-                        store.toggle_tool.assert_called_once_with("demo", body.get("enabled", True))
-                    elif method == "PUT":
-                        saved = {k: v for k, v, _ in store.batch_set.call_args.args[0]}
-                        assert saved.get("backups.offsite.enabled", ...) is value
+                    assert r.status_code == 400 and field in r.text and "private-input" not in r.text
+                    assert not store.mock_calls and saved[field] is True
+                    continue
+                assert r.status_code == 200
+                if path.startswith("tools"):
+                    store.toggle_tool.assert_called_once_with("demo", body.get("enabled", True))
+                elif path == "backup/offsite":
+                    items = {k: v for k, v, _ in store.batch_set.call_args.args[0]}
+                    assert items.get("backups.offsite.enabled", ...) is value
+                elif field != "enabled":
+                    assert saved[field] is body.get(field, False)

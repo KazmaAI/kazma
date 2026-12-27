@@ -266,6 +266,10 @@ def create_a2a_router(agent_getter: Callable[[], Any]) -> APIRouter:
             if method == "message/send":
                 text, context, _continues = read_send_params(params)
                 configuration = {} if params.get("configuration") is None else params["configuration"]
+                if not isinstance(configuration, dict):
+                    raise A2AError("invalid_params", "configuration must be a JSON object")
+                if configuration.get("blocking") is None:
+                    configuration = {}
                 if message := switch_error(configuration, "blocking"):
                     raise A2AError("invalid_params", message)
                 if _STORE.running() >= MAX_RUNNING:

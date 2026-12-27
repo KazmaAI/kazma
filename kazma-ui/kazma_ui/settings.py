@@ -1145,6 +1145,8 @@ class SettingsRouterBuilder:
         @router.put("/api/settings/agent/safety")
         def api_save_safety(req: dict[str, Any]) -> dict[str, str]:
             """Save safety/HITL settings."""
+            if (refused := check_switches(req, "hitl_enabled", "auto_deny_on_timeout", "soul_requires_confirm")):
+                return refused
             _get_sm().save_safety_settings(req)
             return {"status": "ok"}
 
@@ -1219,6 +1221,8 @@ class SettingsRouterBuilder:
         @router.put("/api/settings/proxy")
         def api_save_proxy(req: dict[str, Any]) -> dict[str, str]:
             """Save proxy provider config. Password auto-vault-encrypts."""
+            if (refused := check_switches(req, "session_sticky")):
+                return refused
             _get_sm().save_proxy_settings(req)
             return {"status": "ok"}
 
