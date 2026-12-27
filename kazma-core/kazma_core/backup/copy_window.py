@@ -188,11 +188,10 @@ def universal_copying(generation: int, now: float | None = None) -> str:
 def _newest_local_dump() -> int:
     """The epoch of the newest Postgres dump here (``pg_shared_<epoch>.dump``),
     or 0."""
-    from kazma_core.db.pg_backup import latest_pg_backup
+    from kazma_core.db.pg_backup import valid_pg_backups
 
-    dump = latest_pg_backup()
-    epoch = dump.stem.removeprefix("pg_shared_") if dump else ""
-    return int(epoch) if epoch.isdecimal() else 0
+    epochs = [dump.stem.removeprefix("pg_shared_") for dump in valid_pg_backups()]
+    return max((int(epoch) for epoch in epochs if epoch.isdecimal()), default=0)
 
 
 def pg_dump_copying(cloud_newest: int = 0, now: float | None = None) -> str:

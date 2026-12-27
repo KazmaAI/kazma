@@ -1557,6 +1557,10 @@ def _a_persons_outputs(resolved: Path, root: Path) -> bool:
 _HOME_SKILL_FOLDERS = ("agent-skills", "skills")
 
 
+def _is_a_database(resolved: Path, name: str) -> bool:
+    return name.endswith(_DB_SUFFIXES) or bool(_DB_COPY_NAME.search(name)) or _has_sqlite_header(resolved)
+
+
 def _in_kazmas_folders(resolved: Path, name: str, write: bool) -> bool:
     """The location rule (2026-12): every file under the data dir and Kazma's
     home is Kazma's, except a person's own folders there. Under the data dir:
@@ -1575,11 +1579,7 @@ def _in_kazmas_folders(resolved: Path, name: str, write: bool) -> bool:
         if _a_persons_files(resolved, root):
             return False
         if _a_persons_outputs(resolved, root):
-            return (
-                name.endswith(_DB_SUFFIXES)
-                or bool(_DB_COPY_NAME.search(name))
-                or _has_sqlite_header(resolved)
-            )
+            return _is_a_database(resolved, name)
         # Kazma's configuration stays readable, never writable (section 62).
         return write or not is_kazma_config_file(resolved)
     try:
@@ -1851,12 +1851,15 @@ def is_kazma_config_file(path: str | Path) -> bool:
         return False
 
 
-_MOVED_FOLDERS = ("KAZMA_VECTOR_PATH", "KAZMA_BACKUPS_DIR", "KAZMA_EXPORTS_DIR")
+#: Kazma's throughout, wherever their variable puts them.
+_MOVED_FOLDERS = ("KAZMA_VECTOR_PATH", "KAZMA_BACKUPS_DIR")
+#: What a person asked for: theirs, except a database (``_a_persons_outputs``).
+_MOVED_OUTPUTS = ("KAZMA_EXPORTS_DIR",)
 
 
-def _moved_folders() -> list[Path]:
+def _moved_folders(variables: tuple[str, ...] = _MOVED_FOLDERS) -> list[Path]:
     """The same override paths as paths.py, without creating any directories."""
-    return [Path(value).expanduser().resolve() for key in _MOVED_FOLDERS
+    return [Path(value).expanduser().resolve() for key in variables
             if (value := os.environ.get(key))]
 
 
@@ -1866,7 +1869,7 @@ def _in_the_copy_repository(path: str | Path) -> bool:
     setting is read before every file tool."""
     from kazma_core.backup.folder_copy import REPO_FOLDER
 
-    return REPO_FOLDER in re.split(r"[\\/]", os.path.normcase(str(path)))
+    return REPO_FOLDER in re.split(r"[\\/]", str(path).lower())
 
 
 def _kazma_folders() -> list[Path]:
@@ -1938,7 +1941,7 @@ def kazma_owned_paths() -> list[Path]:
     add(os.environ.get("KAZMA_USER_HOME"))
     for getter in _STORE_FILE_GETTERS:
         add(getattr(_paths, getter)())
-    for variable in (*_MOVED_FOLDERS, "KAZMA_RESEARCH_DIR"):
+    for variable in (*_MOVED_FOLDERS, *_MOVED_OUTPUTS, "KAZMA_RESEARCH_DIR"):
         add(os.environ.get(variable))
     from kazma_core.documents.config import get_document_storage_root
 
@@ -2221,6 +2224,8 @@ def _is_store_here(resolved: Path, write: bool) -> bool:
     if resolved in moved or (name and resolved.with_name(resolved.name[:len(name)]) in moved):
         return True
     if _in_the_copy_repository(resolved) or any(_under(resolved, folder) for folder in _moved_folders()):
+        return True
+    if any(_under(resolved, folder) for folder in _moved_folders(_MOVED_OUTPUTS)) and _is_a_database(resolved, name):
         return True
     try:
         return _in_kazmas_folders(resolved, name, write)
@@ -2672,7 +2677,7 @@ def kazma_paths_among(root: str | Path, rel_paths: Iterable[str]) -> list[str]:
         env_file = os.path.normcase(str(Path(named).expanduser().resolve())) if named else ""
     except (OSError, RuntimeError, ValueError):
         env_file = ""
-    moved = [os.path.normcase(str(folder)) for folder in _moved_folders()]
+    moved = [os.path.normcase(str(folder)) for folder in _moved_folders(_MOVED_FOLDERS + _MOVED_OUTPUTS)]
     linked: dict[str, bool] = {}
 
     def under_a_link(rel: str) -> bool:

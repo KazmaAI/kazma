@@ -25,7 +25,7 @@ the undocumented count is on a ratchet that may only go down.
 | `KAZMA_AUTH_DISABLED` | (none) | `kazma_core.config_store`, `kazma_core.security.boot_guard`, `kazma_core.security.hardening` +1 | yes |
 | `KAZMA_AUTOLOGIN_HOSTS` | (none) | `kazma_ui.auth` | yes |
 | `KAZMA_AUTO_STORE_BELIEFS` | (none) | `kazma_core.memory.belief_extractor` | yes |
-| `KAZMA_BACKUPS_DIR` | (none) | `kazma_core.paths` | yes |
+| `KAZMA_BACKUPS_DIR` | (none) | `kazma_core.paths`, `kazma_core.store_registry` | yes |
 | `KAZMA_BACKUP_RETENTION` | (none) | `kazma_core.backup.universal` | yes |
 | `KAZMA_BASE_URL` | (none) | `kazma_core.ide.env_context`, `kazma_core.runtime.local_api` | yes |
 | `KAZMA_BOT_EMAIL` | `""` | `kazma_core.git_identity` | yes |
@@ -94,7 +94,7 @@ the undocumented count is on a ratchet that may only go down.
 | `KAZMA_EMBED_PROVIDER` | `""` | `kazma_core.memory.embedder`, `kazma_core.memory.embedding_profiles`, `kazma_core.memory.health` | yes |
 | `KAZMA_EMBED_REVISION` | `""` | `kazma_core.memory.embedder` | yes |
 | `KAZMA_ENV_FILE` | (none) | `kazma_core.env_files`, `kazma_core.store_registry` | yes |
-| `KAZMA_EXPORTS_DIR` | (none) | `kazma_core.paths` | yes |
+| `KAZMA_EXPORTS_DIR` | (none) | `kazma_core.paths`, `kazma_core.store_registry` | yes |
 | `KAZMA_FETCH_BACKEND` | (none) | `kazma_core.tools.read_url` | yes |
 | `KAZMA_FETCH_DEADLINE_SECONDS` | `"90"` | `kazma_core.tools.read_url` | yes |
 | `KAZMA_FETCH_MAX_BYTES` | `"5000000"` | `kazma_core.tools.read_url` | yes |

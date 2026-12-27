@@ -202,6 +202,7 @@ consequence:
 | `PRAGMA integrity_check` on every SQLite file in a scratch copy | corruption in the copied pages |
 | zero tables is a **failure** | an empty file, which passes `integrity_check` happily |
 | `pg_restore --list` on the Postgres archive | a truncated or unreadable dump header |
+| `postgres:damaged` — a dump newer than the one a restore would take is damaged or can't be read | newer backups that no restore can use |
 
 **What the weekly pass adds**, reading the bytes rather than the headers:
 

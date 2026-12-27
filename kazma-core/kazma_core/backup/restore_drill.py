@@ -1233,7 +1233,8 @@ def _latest_pg_dump(damaged: list[Path] | None = None) -> Path | None:
 
 def _report_damage(res: DrillResult, damaged: list[Path], dump: Path | None) -> None:
     if damaged:
-        detail = f"Newer dumps are damaged (checking {dump.name})" if dump else "All dumps are damaged"
+        detail = (f"Newer dumps are damaged or can't be read (checking {dump.name})" if dump
+                  else "All dumps are damaged or can't be read")
         res.add("postgres:damaged", False, detail + ": " + ", ".join(p.name for p in damaged))
 
 
