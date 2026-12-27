@@ -356,12 +356,10 @@ and suggests repairs for missing holds or incomplete installations. It never
 installs updates. Both commands connect directly, without a proxy from the
 engine's own apt settings.
 
-Run `kazma setup engine --upgrade` during maintenance. After confirmation it
-downloads only newer versions, waits for idle work and installs from that
-download. Docker restarts unless only Buildx or Compose changes. Allow about
-a minute without databases and search. Check the named containers if they
-do not return. `--yes` accepts the prompt. `--force` allows interrupting work.
-After an interruption, run the check again and follow any repair commands.
+Run `kazma setup engine --upgrade` at a quiet time, outside a maintenance pause.
+After downloading, it waits up to 30 seconds for work to finish. If still busy,
+it stops without installing. Docker restarts unless only Buildx or Compose
+changes. `--yes` accepts the prompt. `--force` allows interrupting work.
 
 ### 2.13 `kazma restore` {#kazma-restore}
 

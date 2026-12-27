@@ -671,7 +671,7 @@ def _other_engine() -> str:
 
 
 def _upgrade_refusal(activity: bool, force: bool) -> str:
-    from kazma_cli.update import _find_git_root, _is_server_running, _load_guard, _resolve_server_port
+    from kazma_cli.update import _find_git_root, _load_guard
     from kazma_core import engine_move
 
     if activity and (reason := _other_engine()):
@@ -684,9 +684,9 @@ def _upgrade_refusal(activity: bool, force: bool) -> str:
     if activity and not force:
         idle = (guard._wait_until_idle(guard.health_url(of_running_guard=True), 30, lambda *a, **kw: None,
                                        poll_s=2, action="upgrading Docker") if guard
-                else not _is_server_running(_resolve_server_port()))
+                else not _kazma_to_hold(None, ""))
         if not idle:
-            return "Kazma is busy or activity is unknown. Wait for work to finish or use --force."
+            return "Kazma is busy or activity is unknown. Nothing was changed. Retry at a quiet time or use --force."
     return ""
 
 
@@ -716,12 +716,13 @@ def _setup_engine(options, *, run=subprocess.run, ask=input, platform=None, open
             _say(reason)
             return 0 if options.check else 2
         if options.dry_run:
-            _say("Would check installed versions, holds and Docker releases for Docker, CLI, containerd, Buildx and Compose.")
+            _say("Would check versions and holds." if options.check else
+                 "Would download and install updates. Docker restarts with every container unless only plugins change.")
             return 0
         if options.check:
             return ces.check_engine_versions(run, _say)
         return ces.check_engine_versions(
-            run, _say, refusal=lambda activity: _upgrade_refusal(activity, options.force),
+            run, _say, force=options.force, refusal=lambda activity: _upgrade_refusal(activity, options.force),
             confirm=lambda: options.yes or _ask(ask, "Upgrade now? [y/N] ").strip().lower() in ("y", "yes"),
         )
     if getattr(options, "move_from_desktop", False):

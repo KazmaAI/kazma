@@ -2,8 +2,7 @@
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive
 packages=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin)
 hold() { apt-mark hold "${packages[@]}" </dev/null >/dev/null; }
-restore=0
-keep=0
+restore=0 keep=0
 case $1 in
   download|install|recover|discard)
     [[ $2 =~ ^[0-9a-f]{32}$ ]]
@@ -21,7 +20,7 @@ cleanup() {
   status=$?
   trap '' INT TERM HUP
   if (( restore )); then hold || { status=1; keep=1; }; fi
-  if (( ! keep )); then rm -rf "$tmp"; fi
+  (( keep )) || rm -rf "$tmp"
   exit "$status"
 }
 trap cleanup EXIT
@@ -49,9 +48,7 @@ repairs=()
 installs=()
 unheld=()
 i=0
-expected=()
-targets=()
-restart=0
+expected=() targets=() restart=0
 for p in "${packages[@]}"; do
   latest=$(apt-cache "${opts[@]}" madison "$p" </dev/null | awk 'NR==1 {
     if ($5 != "https://download.docker.com/linux/ubuntu" || $6 != "noble/stable") {
@@ -66,8 +63,7 @@ for p in "${packages[@]}"; do
   case "${state%%=*}" in
     "hold ok installed"|"install ok installed")
       if dpkg --compare-versions "$latest" gt "$version"; then
-        result=UPDATE_AVAILABLE
-        version_after=$latest
+        result=UPDATE_AVAILABLE version_after=$latest
         targets+=("$p=$latest")
         if (( i < 3 )); then restart=1; fi
       elif ! dpkg --compare-versions "$latest" le "$version"; then
@@ -107,6 +103,7 @@ simulate() {
   "${apt[@]}" -s "${targets[@]}" </dev/null |
     awk -v targets="${targets[*]}" '
       BEGIN { n=split(targets,t," "); for(i=1;i<=n;i++){split(t[i],a,"="); want[a[1]]=a[2]} }
+      /^Inst / && !($2 in want) { print "Additional package:", $2 > "/dev/stderr" }
       /^Inst / { if (!($2 in want) || $4 != "(" want[$2] || seen[$2]++) bad=1; count++ }
       /^Conf / && !($2 in want) { bad=1 }
       /^(Remv|Purg) / { bad=1 }
@@ -115,19 +112,15 @@ simulate() {
 simulate || { echo "Unsupported package changes. Nothing was changed. Wait for a compatible Docker release." >&2; exit 1; }
 if [[ $1 == download ]]; then
   "${apt[@]}" -y --download-only --allow-change-held-packages "${targets[@]}" </dev/null >/dev/null
-  keep=1
-  echo DOWNLOADED
-  exit
+  keep=1; echo DOWNLOADED; exit
 fi
 [[ $1 == install ]]
 # Parse the whole transaction before unholding, even if the pipe closes mid-script.
 install_download() {
-  touch "$tmp/unheld"
-  restore=1
+  touch "$tmp/unheld"; restore=1
   apt-mark unhold "${targets[@]%%=*}" </dev/null >/dev/null
   "${apt[@]}" -y --no-download "${targets[@]}" </dev/null >/dev/null
-  hold
-  held=$(apt-mark showhold </dev/null)
+  hold; held=$(apt-mark showhold </dev/null)
   for p in "${packages[@]}"; do grep -Fxq "$p" <<<"$held"; done
   restore=0
   for t in "${expected[@]}"; do

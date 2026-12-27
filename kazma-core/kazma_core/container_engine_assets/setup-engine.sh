@@ -48,11 +48,8 @@ kazma_trust_docker_key() {
 }
 
 exec 9</etc/apt
-if [[ $BIP == recover ]]; then
-  flock -w 60 9 || { echo "Engine maintenance is running. Check again later." >&2; exit 75; }
-else
-  flock -w 5 9 || { echo "Engine maintenance is running. Try again shortly." >&2; exit 1; }
-fi
+if [[ $BIP == recover ]]; then flock -w 60 9 || { echo "Engine maintenance is running." >&2; exit 75; }
+else flock -w 5 9 || { echo "Engine maintenance is running. Try again shortly." >&2; exit 1; }; fi
 # End of shared Docker checks
 
 # Drives at /c, /g (compose's COMPOSE_CONVERT_WINDOWS_PATHS writes /c/...),
