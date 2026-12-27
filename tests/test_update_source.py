@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from subprocess import CompletedProcess
+from types import SimpleNamespace
 
 import pytest
 
@@ -68,3 +69,85 @@ def test_check_refuses_before_fetch(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "host/owner/repository" in output
     assert "sample" not in output
+    assert "KAZMA_UPDATE_REMOTE_ALLOWLIST=other.test/org/repo" in output
+
+
+@pytest.mark.parametrize("entry", [
+    "github.com/org/fork.git/", "github.com/org/fork/", "https://github.com/org/fork.git",
+    "ssh://git@github.com/org/fork", "git@github.com:org/fork.git",
+])
+def test_entry_forms(monkeypatch, entry):
+    assert _origin(monkeypatch, "https://github.com/Org/Fork.git", entry)
+
+
+@pytest.mark.parametrize("url", [
+    "https://git.example:8443/org/Fork.git", "ssh://git@git.example:2222/org/Fork.git",
+    "https://git.example/group/sub/Fork.git", "./Fork", "../Fork", "/srv/Fork", "D:/My mirrors/Fork",
+])
+def test_exact_sources(monkeypatch, url):
+    assert _origin(monkeypatch, url, url)
+    assert not _origin(monkeypatch, url, url.lower())
+    assert not _origin(monkeypatch, url + "2", url)
+
+
+@pytest.mark.parametrize("url", [
+    "http://git.example/o/r", "git://git.example/o/r", "ext::example",
+    "https://user@git.example:8443/o/r", "ssh://git:sample@git.example:2222/o/r",
+    "file:///a\\b", "https://git.example/o/../r", "https://git.example:bad/o/r",
+    *["https://git.example:8443/o/r" + c + "x" for c in " \t\n\\%?#"],
+])
+def test_address_requirements(monkeypatch, url):
+    assert not _origin(monkeypatch, url, url)
+
+
+@pytest.mark.parametrize("url", [
+    "https://github.com:8443", "ssh://git@github.com:2222", "ssh://other@github.com",
+    "https://one@two@github.com", *["https://a" + c + "@github.com" for c in "?#\\"],
+])
+def test_standard_authority(monkeypatch, url):
+    assert not _origin(monkeypatch, url + "/KazmaAI/kazma")
+
+
+@pytest.mark.parametrize("name", [
+    "bad..host/o/r", "-host/o/r", "bad_host/o/r", "host/../r", "host/o/..", "host/o/!", "host//r",
+])
+def test_repository_names(monkeypatch, name):
+    assert not _origin(monkeypatch, "https://" + name, name)
+
+
+def test_readable_sources(monkeypatch):
+    assert not _origin(monkeypatch, "ext::example", "yourfork")
+    assert not _origin(monkeypatch, "sam@github.com:KazmaAI/kazma", "https://github.com/KazmaAI/kazma")
+
+
+@pytest.mark.parametrize(("url", "hint"), [
+    ("", "no readable origin"), ("https://sample@code.example/a/b", "KAZMA_UPDATE_REMOTE_ALLOWLIST=code.example/a/b"),
+    ("/srv/mirror", "KAZMA_UPDATE_REMOTE_ALLOWLIST=/srv/mirror"),
+    ("https://code.example:8443/a/b", "KAZMA_UPDATE_REMOTE_ALLOWLIST=https://code.example:8443/a/b"),
+    ("http://github.com/KazmaAI/kazma.git", "git remote set-url origin https://github.com/KazmaAI/kazma.git"),
+    ("https://sample@github.com/KazmaAI/kazma", "git fetch failed"),
+])
+def test_install_source(monkeypatch, capsys, url, hint):
+    calls = []
+
+    def run(cmd, cwd):
+        calls.append(cmd[1])
+        return CompletedProcess(cmd, 0 if cmd[1] == "remote" else 1, url + "\n", "offline " + url)
+
+    monkeypatch.setenv("KAZMA_UPDATE_REMOTE_ALLOWLIST", "")
+    monkeypatch.setattr(update, "_run_cmd", run)
+    monkeypatch.setattr(update, "_find_git_root", lambda: "checkout")
+    monkeypatch.setattr(update, "_launcher_refusal", lambda command: None)
+    monkeypatch.setattr(update, "_ServerHold", lambda command: SimpleNamespace(preview=lambda: (True, "")))
+    monkeypatch.setattr(update, "_read_update_state", lambda cwd: {})
+    monkeypatch.setattr(update, "_preflight_git", lambda *a, **kw: (True, "main"))
+    monkeypatch.setattr(update, "_checkout_head", lambda cwd: "abc")
+    monkeypatch.setattr(update, "_write_update_state", lambda *a, **kw: None)
+    monkeypatch.setattr(update, "_git_status_porcelain", lambda cwd: "")
+    monkeypatch.setattr(update, "_nothing_changed", lambda *a: False)
+    assert update.do_git_update() is False
+    assert calls == (["remote", "fetch"] if hint == "git fetch failed" else ["remote"])
+    output = capsys.readouterr().out
+    assert hint in output and "sample" not in output
+    if url:
+        assert url.replace("sample@", "").split("://")[-1] in output
