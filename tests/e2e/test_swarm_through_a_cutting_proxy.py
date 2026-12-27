@@ -48,6 +48,7 @@ class CuttingProxy:
         self.rng = random.Random(20261014)
         self.cut_streams = 0
         self.timed_out = 0
+        self.stream_error = ""
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         path = str(scope.get("path", ""))
@@ -64,7 +65,7 @@ class CuttingProxy:
         if not submission and not path.endswith("/stream"):
             await self.app(scope, receive, send)
             return
-        started = asyncio.Event()
+        started = asyncio.get_running_loop().create_future()
         ended = asyncio.Event()
         state = {"start": 0.0, "dead": False}
 
@@ -72,7 +73,7 @@ class CuttingProxy:
             if state["dead"]:
                 return
             if message.get("type") == "http.response.start":
-                started.set()
+                started.set_result(None)
                 state["start"] = time.monotonic()
                 await send(message)
                 return
@@ -95,15 +96,24 @@ class CuttingProxy:
                 ended.set()
 
         run = asyncio.ensure_future(self.app(scope, receive, _send))
-        try:
-            await asyncio.wait_for(started.wait(), SUBMIT_S if submission else None)
-        except TimeoutError:
+        await asyncio.wait({started, run}, timeout=SUBMIT_S, return_when=asyncio.FIRST_COMPLETED)
+        if not started.done():
             state["dead"] = True
-            self.timed_out += 1
-            run.cancel()
-            await send({"type": "http.response.start", "status": 524,
+            if run.done():
+                status = 502
+                reason = "application ended before response start"
+                if not run.cancelled() and (error := run.exception()) is not None:
+                    reason += f": {error}"
+            else:
+                status = 524
+                reason = "timed out waiting for response start"
+                self.timed_out += 1
+                run.cancel()
+            if not submission:
+                self.stream_error = f"{path}: {reason}"
+            await send({"type": "http.response.start", "status": status,
                         "headers": [(b"content-type", b"text/html")]})
-            await send({"type": "http.response.body", "body": b"<html>A timeout occurred</html>"})
+            await send({"type": "http.response.body", "body": reason.encode()})
             return
         if path.endswith("/stream"):
             await asyncio.wait({run}, timeout=max(0.0, CUT_S - (time.monotonic() - state["start"])))
@@ -114,6 +124,22 @@ class CuttingProxy:
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
                 return
         await run
+
+
+async def test_stream_ending_before_headers():
+    async def empty(scope, receive, send):
+        return
+
+    replies = []
+
+    async def collect(message):
+        replies.append(message)
+
+    proxy = CuttingProxy(empty)
+    scope = {"type": "http", "method": "GET", "path": "/api/swarm/tasks/example/stream"}
+    await asyncio.wait_for(proxy(scope, None, collect), 1)
+    assert replies[0]["status"] == 502
+    assert "ended before response start" in proxy.stream_error
 
 
 def _workers(engine: Any, release: threading.Event) -> None:
@@ -169,11 +195,13 @@ def test_the_swarm_page_survives_a_cutting_proxy(language: str) -> None:
                 page.check('#worker-checkboxes input[value="slow"]')
                 page.fill("#dispatch-task", "outlive the proxy")
                 # Hold the result through a real cut and the page's reconnect.
-                with page.expect_response(lambda r: h.app.cut_streams > 0 and "/stream" in r.url):
+                with page.expect_response(lambda r: "/stream" in r.url and
+                                          (h.app.cut_streams > 0 or bool(h.app.stream_error))):
                     with page.expect_response(h.base + "/api/swarm/dispatch") as dispatch:
                         page.click("#btn-dispatch")
                     assert dispatch.value.status == 200, "dispatch waited for the worker"
                     assert dispatch.value.json()["result_status"] == "running"
+                assert not h.app.stream_error, h.app.stream_error
                 release.set()
                 page.wait_for_function(
                     "() => [...document.querySelectorAll('[id^=status-]')].some("
@@ -227,6 +255,7 @@ def test_the_swarm_page_survives_a_cutting_proxy(language: str) -> None:
                 # The old page held its dispatch and approve requests until
                 # the work ended: the proxy would have answered them 524.
                 assert h.app.timed_out == 0, "a page request outlived the proxy's cut"
+                assert not h.app.stream_error, h.app.stream_error
                 assert not errors, errors
             finally:
                 release.set()

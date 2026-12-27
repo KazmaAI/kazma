@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+import time
 from contextlib import nullcontext
 from unittest import mock
 
@@ -32,6 +33,7 @@ pytest.importorskip("playwright.sync_api")
 from tests.e2e._unified_turn_harness import Script, Step, unified_turn_server  # noqa: E402
 
 STALE = 5000
+POLL_MS = 50
 
 LIVE_APPROVE = "() => document.querySelectorAll('.hitl-approval-card .hitl-approve:not([disabled])').length > 0"
 
@@ -113,6 +115,7 @@ def test_a_turn_left_and_returned_to_stays_live(how, running, stale):
                 else:
                     pg.wait_for_function(LIVE_APPROVE, timeout=60000)
 
+                left = len(console)
                 if how == "sidebar":
                     _soft_nav(pg, "/memory")
                     pg.wait_for_timeout(1500)
@@ -126,6 +129,12 @@ def test_a_turn_left_and_returned_to_stays_live(how, running, stale):
                 pg.locator("#chat-input").wait_for(state="visible", timeout=30000)
 
                 if running:
+                    deadline = time.monotonic() + 30
+                    while not any("Attaching journal" in line and f"from seq={STALE}" not in line
+                                  for line in console[left:]):
+                        if time.monotonic() >= deadline:
+                            pytest.fail(f"Returned page did not attach with a current cursor: {console[left:]}")
+                        pg.wait_for_timeout(POLL_MS)
                     assert not script.calls, "model answered before return"
                     release.set()
                 # The turn reaches its approval on the returned page, live.

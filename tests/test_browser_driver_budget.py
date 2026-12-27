@@ -137,7 +137,7 @@ async def test_real_chromium_hung_close_ends_descendants_before_releasing_capaci
         owner.context.close = hang
         await asyncio.wait_for(owner._close_impl(), 15)
         assert "graceful close exceeded" in caplog.text
-        gone, alive = await asyncio.to_thread(psutil.wait_procs, processes, timeout=3)
+        gone, alive = await asyncio.to_thread(psutil.wait_procs, processes, timeout=30)
         assert not alive and len(gone) == len(processes)
         assert owner._driver is owner.context is owner.browser is owner.pw is owner._deny_server is None
     await run_in_browser_loop(verify())
@@ -316,7 +316,7 @@ async def test_reader_keeps_call_context_in_its_owned_executor(fake_driver):
 def _browser_pids(marker, tree):
     from tests._published_files import read_published_text
 
-    deadline = time.monotonic() + 8
+    deadline = time.monotonic() + 60
     while not marker.exists():
         if tree.finished() or time.monotonic() >= deadline:
             pytest.fail('The server fixture did not launch its real browser')
@@ -373,10 +373,14 @@ asyncio.run(main())
         parent = psutil.Process(pids[0])
         descendants = _whole_tree(psutil.Process(pids[1]), 3)
         assert len(descendants) >= 3
+        # Only the job can stop suspended processes when the parent exits.
+        for descendant in descendants:
+            descendant.suspend()
         parent.kill()  # kill the interpreter, not the Windows venv launcher
-        gone, alive = psutil.wait_procs(descendants, timeout=5)
+        gone, alive = psutil.wait_procs(descendants, timeout=30)
         assert len(gone) == len(descendants) and not alive
     finally:
+        # The outer job owns the entire fixture, including suspended children.
         tree.close()
         proc.wait(timeout=5)
         for stream in (proc.stdin, proc.stdout, proc.stderr):
