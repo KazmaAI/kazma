@@ -279,8 +279,7 @@
     if (kind === 'memory') return 'memory';
     // One plan card per turn. A later task_plan frame replaces it.
     if (kind === 'plan') return 'plan';
-    // One per running stretch of the turn (a turn that pauses for approval
-    // thinks again after it): the model's thinking text, shown apart from
+    // One per model call, after a tool or an approval: its thinking text, apart from
     // the answer when the owner asks (agent.show_thinking). Mirrors
     // turn_document.py::_part_key.
     if (kind === 'thinking') return 'thinking:' + String(part.segment || '');
@@ -391,6 +390,20 @@
     return found;
   }
 
+  /** Mirrors turn_document.py:_is_cut_from. */
+  function isCutFrom(newT, oldT) {
+    var pieces = newT.split('[\u2026]');
+    var at = 0;
+    oldT = oldT.trim();
+    for (var i = 0; i < pieces.length; i++) {
+      var piece = pieces[i].trim();
+      at = oldT.indexOf(piece, at);
+      if (at < 0 || (!i && at)) return false;
+      at += piece.length;
+    }
+    return true;
+  }
+
   /**
    * Merge two records of the SAME stretch's thinking text. It only grows
    * while the stretch runs, and the page may hold more of it than the last
@@ -406,7 +419,7 @@
     var oldT = String((existing && existing.text) || '');
     var newT = String(incoming.text || '');
     var text = newT;
-    if (!newT || (oldT.indexOf(newT) === 0 && oldT.length > newT.length)) text = oldT;
+    if (oldT.length > newT.length && isCutFrom(newT, oldT)) text = oldT;
     var out = { type: 'thinking', segment: String(incoming.segment || ''), text: text };
     // The closed duration survives a later checkpoint that only grew the text.
     var secs = Number(incoming.seconds);

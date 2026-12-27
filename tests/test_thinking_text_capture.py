@@ -575,17 +575,20 @@ def test_the_thinking_rule_keeps_real_thinking():
     assert thinking_text(["a", ""], ANSWER, ANSWER) == "a"
 
 
-def test_two_model_calls_think_in_two_paragraphs(tmp_path, monkeypatch):
-    """M2: a tool between two model calls: their thinking is two paragraphs,
-    on the page and in the stored turn."""
+def test_two_model_calls_think_in_two_blocks(tmp_path, monkeypatch):
+    """A tool between two model calls: each call's thinking is a block of its
+    own, on the page and in the stored turn, where it was thought (one block
+    held both until 2026-12-27, and the page closed and reopened it)."""
     frames, row = _turn(tmp_path, monkeypatch, shown=True,
                         calls=("deepseek reasoning_content", "openrouter reasoning"))
-    sent = "".join(f["content"] for f in _frames_of(frames, "thinking"))
-    want = THINKING["deepseek reasoning_content"] + "\n\n" + THINKING["openrouter reasoning"]
-    assert sent == want, sent
-    from kazma_ui.turn_document import _thinking_of as thinking_of
-
-    assert thinking_of(row.get("parts") or []) == want
+    want = [THINKING["deepseek reasoning_content"], THINKING["openrouter reasoning"]]
+    sent: dict[str, str] = {}
+    for frame in _frames_of(frames, "thinking"):
+        sent[frame["segment"]] = sent.get(frame["segment"], "") + frame["content"]
+    assert list(sent.values()) == want, sent
+    parts = row.get("parts") or []
+    assert [(p["segment"], p["text"]) for p in parts if p["type"] == "thinking"] == list(sent.items())
+    assert [p["type"] for p in parts] == ["thinking", "text", "tool", "thinking", "text"], parts
 
 
 def test_a_crashed_turn_keeps_its_thinking(tmp_path, monkeypatch):

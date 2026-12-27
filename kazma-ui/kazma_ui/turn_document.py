@@ -604,8 +604,7 @@ def _part_key(part: dict[str, Any]) -> tuple[Any, ...]:
         # One plan card per turn. A later frame replaces it.
         return ("plan",)
     if kind == "thinking":
-        # One per running stretch of the turn (a turn that pauses for
-        # approval thinks again after it): the model's thinking text
+        # One per model call, after a tool or an approval: its thinking text
         # (``agent/show_thinking.py``). Mirrors turn_document.js:partKey.
         return ("thinking", str(part.get("segment") or ""))
     if kind == "hitl":
@@ -734,6 +733,43 @@ def _closed_seconds(part: dict[str, Any] | None) -> int | None:
     return n if n > 0 else None
 
 
+#: The most thinking text a turn keeps (§56: nothing a turn stores grows
+#: without bound), and what stands where some was left out. A model can think
+#: for many minutes; the page shows all of it live, a reload shows this much.
+THINKING_KEEP_CHARS = 16_000
+THINKING_CUT = "\n\n[…]\n\n"
+
+
+def bounded_turn_thinking(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*parts* with one limit for the thinking of all the turn's calls and
+    runs: the oldest text goes first, and its block says so."""
+    mark = THINKING_CUT.lstrip()
+    left, out = THINKING_KEEP_CHARS + len(THINKING_CUT), []
+    for part in reversed(parts):
+        text = str(part.get("text") or "") if part.get("type") == "thinking" else ""
+        if len(text) > left:
+            part = {**part, "text": mark + text.removeprefix(mark)[-left:] if left else mark.strip()}
+        left = max(0, left - len(text))
+        out.append(part)
+    return out[::-1]
+
+
+def _is_cut_from(new: str, old: str) -> bool:
+    """Whether *new* is the beginning of *old*, or *old* with some of its text
+    left out (:data:`THINKING_CUT`)."""
+    first, *rest = (piece.strip() for piece in new.split(THINKING_CUT.strip()))
+    old = old.strip()
+    if not old.startswith(first):
+        return False
+    at = len(first)
+    for piece in rest:
+        at = old.find(piece, at)
+        if at < 0:
+            return False
+        at += len(piece)
+    return True
+
+
 def _merge_thinking_part(
     existing: dict[str, Any] | None,
     incoming: dict[str, Any] | None,
@@ -742,7 +778,8 @@ def _merge_thinking_part(
 
     It only grows while the stretch runs, and the page may hold more of it
     than the last checkpoint stored (or the other way round): the longer
-    record of the same text wins, and otherwise the later one. Mirrors
+    record of the same text wins, also over one cut to the turn's limit, and
+    otherwise the later one. Mirrors
     ``turn_document.js:mergeThinkingPart``; shared cases in
     ``tests/fixtures/unified_turn/merge/thinking_merge.json``.
     """
@@ -751,7 +788,7 @@ def _merge_thinking_part(
     old = str((existing or {}).get("text") or "") if isinstance(existing, dict) else ""
     new = str(incoming.get("text") or "")
     text = new
-    if not new or (old.startswith(new) and len(old) > len(new)):
+    if len(old) > len(new) and _is_cut_from(new, old):
         text = old
     out: dict[str, Any] = {
         "type": "thinking",

@@ -9505,6 +9505,9 @@
   // Where the view was last known to be: after a scroll event, and after the
   // page's own jump to the end, whose event comes a frame later.
   var _lastScrollTop = 0;
+  // The chat's height when a turn's end was painted (_paintTurnEnd): until
+  // something is added there is nothing new to follow.
+  var _heightAtEnd = 0;
 
   function _jumpToEnd() {
     messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -9538,7 +9541,7 @@
     _scrollRafPending = true;
     requestAnimationFrame(function() {
       _scrollRafPending = false;
-      if (messagesEl && _userPinnedToBottom) _jumpToEnd();
+      if (messagesEl && _userPinnedToBottom && messagesEl.scrollHeight !== _heightAtEnd) _jumpToEnd();
     });
   }
 
@@ -9546,6 +9549,9 @@
   function scrollToBottomForce() {
     _userPinnedToBottom = true;
     if (!messagesEl) return;
+    // The room and the rest that _paintTurnEnd left end here.
+    if (messagesEl.firstElementChild) messagesEl.firstElementChild.style.marginTop = '';
+    _heightAtEnd = 0;
     if (_scrollRafPending) return;
     _scrollRafPending = true;
     requestAnimationFrame(function() {
@@ -10735,17 +10741,16 @@
       var p = parts[i];
       if (!p) continue;
       if (p.type === 'thinking' && String(p.segment || '') === segment) { seen = true; continue; }
-      if (seen && (p.type === 'text' || p.type === 'tool' || p.type === 'hitl')) return false;
+      if (seen && (p.type === 'text' || p.type === 'tool' || p.type === 'hitl' || p.type === 'thinking')) return false;
     }
     return seen;
   }
 
-  function _lastThinkLine(text) {
-    var lines = String(text || '').split('\n');
-    for (var i = lines.length - 1; i >= 0; i--) {
-      if (lines[i].trim()) return lines[i].trim();
-    }
-    return '';
+  function _foldThinking(el, open) {
+    el.classList.toggle('is-open', open);
+    el.querySelector('.turn-flow-think-body').hidden = !open;
+    el.querySelector('.turn-flow-think-toggle').setAttribute('aria-expanded', open ? 'true' : 'false');
+    el.querySelector('.turn-flow-think-chev').textContent = open ? '\u25BE' : '\u25B8';
   }
 
   function _buildFlowThinking() {
@@ -10766,17 +10771,17 @@
     el.appendChild(btn);
     el.appendChild(body);
     btn.addEventListener('click', function () {
-      if (el.classList.contains('is-live')) return;
-      var open = !el.classList.contains('is-open');
-      el.classList.toggle('is-open', open);
-      body.hidden = !open;
-      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-      var chev = el.querySelector('.turn-flow-think-chev');
-      if (chev) chev.textContent = open ? '\u25BE' : '\u25B8';
+      // The reader's own choice: no event opens or closes this block again.
+      el._kzOpen = !el.classList.contains('is-open');
+      el.classList.toggle('is-whole', !!el._kzEnded);
+      _foldThinking(el, el._kzOpen);
+      body.scrollTop = body.scrollHeight;
     });
     return el;
   }
 
+  /** Open and whole while the turn runs or waits for an approval, closed once
+   *  it has ended (owner, 2026-12-27), unless the reader clicked. */
   function _paintFlowThinking(el, part, doc) {
     var text = String((part && part.text) || '').trim();
     var live = _thinkingIsLive(doc, part);
@@ -10802,19 +10807,45 @@
     var titleEl = el.querySelector('.turn-flow-think-title');
     if (titleEl && titleEl.textContent !== title) titleEl.textContent = title;
     var body = el.querySelector('.turn-flow-think-body');
-    var shown = live ? _lastThinkLine(text) : text;
-    if (body && body.textContent !== shown) body.textContent = shown;
-    var open = live || el.classList.contains('is-open');
-    if (body) body.hidden = !open;
-    var btn = el.querySelector('.turn-flow-think-toggle');
-    if (btn && btn.getAttribute('aria-expanded') !== String(open)) {
-      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (body && body.textContent !== text) {
+      // Follows the newest line, unless the reader scrolled up in the block.
+      var atEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+      body.textContent = text;
+      if (atEnd) body.scrollTop = body.scrollHeight;
     }
-    var chev = el.querySelector('.turn-flow-think-chev');
-    var chevText = open ? '\u25BE' : '\u25B8';
-    if (chev && chev.textContent !== chevText) chev.textContent = chevText;
-    var cls = 'turn-flow-think' + (live ? ' is-live' : '') + (el.classList.contains('is-open') ? ' is-open' : '');
-    if (el.className !== cls) el.className = cls;
+    el._kzEnded = _turnEnded(doc);
+    el.classList.toggle('is-live', live);
+    var open = el._kzOpen == null ? !el._kzEnded : el._kzOpen;
+    if (open !== el.classList.contains('is-open')) _foldThinking(el, open);
+  }
+
+  /** Paints the end of a turn with the answer's words kept where they are on
+   *  the screen, while the thinking above them closes and the header gets
+   *  lower. What a short chat cannot scroll becomes room above its first
+   *  message, until the next message is sent (scrollToBottomForce). */
+  function _paintTurnEnd(turnId, paint) {
+    var bubble = messagesEl && _bubbleForTurn(turnId, false);
+    var texts = bubble ? bubble.querySelectorAll('.message-content > .message-text, .message-content > .turn-narration') : [];
+    var answer = texts[texts.length - 1];
+    if (!answer) return paint();
+    var place = function() {
+      var words = document.createRange();
+      words.selectNodeContents(answer);
+      return words.getBoundingClientRect();
+    };
+    var was = place();
+    var view = messagesEl.getBoundingClientRect();
+    paint();
+    if (!answer.isConnected || was.bottom <= view.top || was.top >= view.bottom) return;
+    // A reader at the end reads the last line, one who scrolled up the first.
+    var line = _userPinnedToBottom && was.bottom <= view.bottom ? 'bottom' : 'top';
+    messagesEl.scrollTop -= was[line] - place()[line];
+    var left = was[line] - place()[line];
+    var first = messagesEl.firstElementChild;
+    if (left >= 1) first.style.marginTop = (parseFloat(getComputedStyle(first).marginTop) || 0) + left + 'px';
+    _lastScrollTop = messagesEl.scrollTop;
+    // Only the answer's frame is still below. More is new text, to be followed.
+    if (messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 24) _heightAtEnd = messagesEl.scrollHeight;
   }
 
   function _buildMemoryRow() {
@@ -11378,7 +11409,9 @@
     var next = TD.applyEvent(prev, ev);
     if (next === prev) return false;
     _docs[turnId] = next;
-    renderTurn(next, { source: ev.source || ev.type || '' });
+    var paint = function() { renderTurn(next, { source: ev.source || ev.type || '' }); };
+    if (_turnEnded(next) && !_turnEnded(prev)) _paintTurnEnd(turnId, paint);
+    else paint();
     return true;
   }
 
