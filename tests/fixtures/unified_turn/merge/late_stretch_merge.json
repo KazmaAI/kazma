@@ -2,6 +2,25 @@
  "_doc": "A turn's parts written in the order they really arrive, merged one write after another, in BOTH languages (turn_document.py:merge_parts and turn_document.js:mergeParts). Live 2026-12-16: a run resumed after an approval saves the finished answer before its own steps arrive; the answer took the next step's number, that step's words were lost and the answer was printed twice. `texts` is every text part in order; `order` is every part's type in order.",
  "cases": [
   {
+   "name": "silent approval then early final and partial narration before the second tool",
+   "reloadBetweenWrites": true,
+   "writes": [
+    [{"type":"hitl","interrupt_id":"g1","tool":"file_write","state":"approved"},
+     {"type":"tool","name":"file_write","call_id":"a","state":"done"}],
+    [{"type":"text","text":"The note is written and checked."}],
+    [{"type":"text","stretch":0,"text":"Now I will look at the"}],
+    [{"type":"text","stretch":0,"text":"Now I will look at the folder."},
+     {"type":"tool","name":"file_list","call_id":"b","state":"running"}],
+    [{"type":"text","stretch":0,"text":"Now I will look at the folder."},
+     {"type":"tool","name":"file_list","call_id":"b","state":"done"},
+     {"type":"text","stretch":1,"text":"The note is written and checked."}],
+    [{"type":"reasoning","text":"Now I will look at the folder.\n\nThe note is written and checked."},
+     {"type":"text","text":"The note is written and checked."}]
+   ],
+   "texts": ["Now I will look at the folder.", "The note is written and checked."],
+   "order": ["hitl","tool","text","tool","text"]
+  },
+  {
    "name": "the answer written before the run's own steps goes on to the end",
    "writes": [
     [

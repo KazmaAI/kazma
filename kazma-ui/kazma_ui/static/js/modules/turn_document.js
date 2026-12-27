@@ -733,6 +733,12 @@
       }
       if (part.type === 'reasoning' && reasoningAlreadyShown(part, out)) return;
       seen[key] = 1;
+      // A late tool closes the narration just before a provisional final.
+      if (part.type === 'tool' && out.length >= 2 && out[out.length - 1].placed
+          && stretchOf(out[out.length - 2]) != null) {
+        out.splice(out.length - 1, 0, part);
+        return;
+      }
       out.push(part);
     }
     var i;
@@ -793,7 +799,8 @@
     var doubled = use && cur.indexOf(use) === 0 && cur.slice(-use.length) === use
       && cur.length > use.length && cur.slice(0, cur.length - use.length).trim() === use;
     var sameStretch = use.indexOf(cur) === 0 || cur.indexOf(use) === 0;
-    if (!doubled && !sameStretch && stretches.length > 1) {
+    // After a silent approval even stretch zero can be a step.
+    if (!doubled && !sameStretch && (stretches.length > 1 || turnIsStepped({ parts: out }))) {
       var more = 0;
       for (i = 0; i < out.length; i++) {
         var gotMore = stretchOf(out[i]);
@@ -1390,7 +1397,9 @@
     // A snapshot that ends the turn is no repeat of one read while it ran: a turn
     // stopped before its first word has the same (empty) text in both.
     var ends = ev.type === 'hydrate' && doc.status !== 'done' && !ev.open && !ev.pending;
-    if (doc.seen && doc.seen[key] && !ends) return doc;
+    // A newer row can fill in steps without changing the answer in the key.
+    var newer = ev.type === 'hydrate' && Number(ev.rev) > Number(doc.rev || 0);
+    if (doc.seen && doc.seen[key] && !ends && !newer) return doc;
     var next = {
       turnId: doc.turnId || String(ev.turn_id || ev.turnId || ''),
       seq: doc.seq || 0,

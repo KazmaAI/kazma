@@ -37,6 +37,23 @@ for (const c of fixture.cases) {
   let parts = [];
   for (const write of c.writes) parts = TD.mergeParts(parts, write);
   ok(c.name, same(texts(parts), c.texts) && same(parts.map((p) => p.type), c.order), JSON.stringify(parts));
+  // Reload between writes, then receive the complete row twice. The
+  // answer column can stay identical while the steps catch up.
+  if (c.reloadBetweenWrites) {
+    let saved = [];
+    const rows = c.writes.map((write, i) => {
+      saved = TD.mergeParts(saved, write);
+      return { type: "hydrate", role: "assistant", turn_id: "late", rev: i + 1,
+        parts: saved, content: TD.textOf(saved) };
+    });
+    const final = rows[rows.length - 1];
+    for (const row of rows) {
+      const loaded = TD.fromMessage(row);
+      const replay = TD.applyEvent(TD.applyEvent(loaded, final), final);
+      ok("reload at revision " + row.rev, same(texts(replay.parts), c.texts)
+        && same(replay.parts.map((p) => p.type), c.order), JSON.stringify(replay.parts));
+    }
+  }
 }
 
 // The live end: the stream after a tool starts with a blank line, and the

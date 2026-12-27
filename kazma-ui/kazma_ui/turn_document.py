@@ -936,6 +936,12 @@ def _merge_ordered(
         if part.get("type") == "reasoning" and _reasoning_already_shown(part, out):
             return
         seen.add(key)
+        # The tool closes the narration immediately before a provisional
+        # final. Keep an answer already separated by a gate in its place.
+        if (part.get("type") == "tool" and len(out) >= 2 and out[-1].get("placed")
+                and _stretch_of(out[-2]) is not None):
+            out.insert(-1, dict(part))
+            return
         out.append(dict(part))
 
     for part in existing:
@@ -996,7 +1002,9 @@ def _merge_ordered(
         nxt = use
     elif use.startswith(current) or current.startswith(use):
         nxt = _longer_text(current, use)
-    elif len(stretches) > 1:
+    elif len(stretches) > 1 or any(p.get("type") == "tool" for p in out):
+        # After a silent approval even stretch zero can be a step. Its
+        # first checkpoint can arrive before the tool that closes it.
         # A different sentence on a stepped turn is the next stretch.
         # Replacing the last narration with it hid that narration.
         out.append({"type": "text", "text": use, "stretch": next_stretch(out), "placed": True})
