@@ -1302,6 +1302,14 @@ _LOOP_STALL_HELPERS = frozenset({
     # cannot tell -- and tests/test_loops_from_sync_code.py refuses an async
     # body that calls them.
     "arm_at_start",
+    # The speech services' key, address, model and voices (2026-12-27): the
+    # settings and the vault. Six provider calls read their key on the loop.
+    "_get_provider_api_key_from_db", "_get_provider_base_url_from_db",
+    "_get_configured_stt_model", "_openai_stt_model", "_nvidia_asr_base_url",
+    "list_nvidia_stt_models", "tts_provider_instead", "_voices_by_script",
+    # And the saved provider rows (2026-12-27): the model lists of Ollama, Groq
+    # and one chosen service read them on the loop.
+    "saved_key", "get_provider",
 })
 
 
@@ -2147,7 +2155,7 @@ def test_loop_stall_gate_catches_the_old_ledger_write():
 _SYNC_STORE_METHODS = frozenset({
     "get", "set", "set_if_absent", "batch_set", "atomic_update", "delete",
     "get_category", "get_all", "transaction", "export_yaml", "import_yaml",
-    "reconcile_from_yaml", "reset_all",
+    "reconcile_from_yaml", "reset_all", "snapshot",
 })
 
 
