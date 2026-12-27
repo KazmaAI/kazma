@@ -671,6 +671,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "الاحتفاظ بالنسخ",
         "en": "Keep backups",
     },
+    "settings.backup_retention_env": {
+        "en": "The environment variable KAZMA_BACKUP_RETENTION sets the number shown above.",
+        "ar": "يحدّد متغيّر البيئة KAZMA_BACKUP_RETENTION العدد المعروض أعلاه.",
+    },
     "settings.backup_retention_hint": {
         "ar": "عدد النسخ المحلية المطلوب الاحتفاظ بها. بعد كل تشغيل تُحذف النسخ الأقدم من هذا العدد نهائياً. للنسخ السحابية عددها الخاص أدناه.",
         "en": "How many local backups to keep. After every run, backups older than this are permanently deleted. Cloud copies have their own number, below.",

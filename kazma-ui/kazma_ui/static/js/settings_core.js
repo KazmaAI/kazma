@@ -465,6 +465,7 @@
         backupList: [],
         backupListLoaded: false,
         backupRetention: 7,
+        backupRetentionOverridden: false,
         offsiteKeep: 7,
         _backupPollId: null,
         // The backup folder on this computer (backup.folder_copy).

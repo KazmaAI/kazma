@@ -192,6 +192,8 @@ def account_env(variable: str, default: str = "") -> str:
     reads its own copy in the vault (``env_secret_name``): the process
     environment -- ``.env`` and what the owner's connects set -- is never
     its."""
+    if variable == "EMAIL_MS_TENANT_ID":
+        return _env(variable) or vault_retrieve("email.microsoft.tenant_id") or default
     if variable in _INSTALL_VARIABLES:
         return _env(variable, default)
     from kazma_core.spaces.connected_accounts import env_secret_name

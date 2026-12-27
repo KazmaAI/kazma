@@ -310,10 +310,16 @@ def register_workers_routes(
 
         if refused := _refusal(payload):
             return refused
-        changes = {key: payload[key] for key in ("model", "provider", "system_prompt", "expertise") if key in payload}
+        fields = ("model", "provider", "system_prompt", "expertise", "tools")
+        changes = {key: payload[key] for key in fields if key in payload}
         if "role" in payload:
             changes["roles"] = [payload["role"]]
-        if unsaved := await _not_saved(lambda registry: registry.update(name, **changes)):
+        yaml_worker = engine.config.get_worker(name)
+        initial = _entry_of(worker, yaml_worker.type if yaml_worker else "in_process", worker.system_prompt)
+        if yaml_worker:
+            initial.roles = [worker.role or worker.capabilities.role]
+            initial.expertise = list(worker.capabilities.expertise)
+        if unsaved := await _not_saved(lambda registry: registry.update(name, initial=initial, **changes)):
             return unsaved
 
         # The running worker: also what it is told it is and is chosen by
@@ -321,7 +327,7 @@ def register_workers_routes(
         for key in ("model", "provider", "role", "system_prompt"):
             if key in payload:
                 setattr(worker, key, payload[key])
-        for key in ("role", "expertise"):
+        for key in ("role", "expertise", "tools"):
             if key in payload:
                 setattr(worker.capabilities, key, payload[key])
 
