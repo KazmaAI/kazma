@@ -352,16 +352,36 @@ def _streams(result: Any, mask=_masked) -> str:
 
 
 def _push_known(code: int, stdout: str, err: str) -> bool:
+    # A later destination can lose its reply after an earlier one printed refs.
+    # A 413 refuses the pack, but Git also reports that request's lost sideband.
+    text = err.lower()
+    too_large = False
+    sideband = "send-pack: unexpected disconnect while reading sideband packet"
+    hangup = "fatal: the remote end hung up unexpectedly"
+    expected = ""
+    for line in text.splitlines():
+        if line.startswith(("error: rpc failed; http 413", "rpc failed; http 413")):
+            too_large = True
+            expected = sideband
+        elif expected and line == expected:
+            expected = hangup if expected == sideband else ""
+        elif any(word in line for word in ("rpc failed", "unexpected disconnect", "hung up unexpectedly")):
+            return False
+        else:
+            expected = ""
+
     refs = [line.split("\t", 2) for line in stdout.splitlines() if line[1:2] == "\t" and line.count("\t") >= 2]
     if refs:
         return all(flag == "=" or flag == "!" and reason.startswith(("[rejected]", "[remote rejected]"))
                    for flag, _, reason in refs)
-    text = err.lower()
-    if any(w in text for w in ("rpc failed", "unexpected disconnect", "send-pack:", "unpack-objects", "bad line length")):
+    if too_large:
+        return True
+    if any(w in text for w in ("send-pack:", "unpack-objects", "bad line length")):
         return False
-    if "hung up unexpectedly" in text and "upon initial contact" not in text:
-        return False
+    if any(line.startswith("git: 'remote-") and "' is not a git command" in line for line in text.splitlines()):
+        return True
     return (code == 1 and "failed to push some refs" in text) or any(w in text for w in (
+        "hung up upon initial contact", "fatal: unable to connect to ",
         "unable to access '", "could not read from remote repository", "authentication failed", "could not read username",
         "could not read password", "not found", "not currently on a branch", "src refspec"))
 
@@ -547,10 +567,15 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
         except Exception:
             has_upstream = False
 
-    # Retrieve the remote URL (used to push the URL directly so the auth
-    # http.extraheader applies to exactly this target — see auth note below).
+    # Fetch without a name follows the current branch, even without origin.
+    # Keep push destinations out of argv and let Git use every push URL.
+    lookup = ["git", "config", "--get", f"remote.{remote}.url"]
+    if action == "pull" and remote == "origin":
+        lookup = ["git", "remote"]
+    elif action == "push" and has_upstream:
+        lookup = ["git", "remote", "get-url", "--push", "--all", remote]
     try:
-        remote_res = await run_off_loop(["git", "config", "--get", f"remote.{remote}.url"], cwd=cwd, env=env, capture_output=True, text=True, timeout=5)
+        remote_res = await run_off_loop(lookup, cwd=cwd, env=env, capture_output=True, text=True, timeout=5)
         remote_url = remote_res.stdout.strip()
     except Exception:
         remote_url = ""
@@ -575,15 +600,10 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
         cmd.extend(["--porcelain", *git_auth.no_verify(env)])
 
     if action == "push":
-        # Push the URL directly when resolved (extraheader auth applies to it).
-        push_target = remote_url if remote_url else remote
-        if not has_upstream and target_branch:
-            # --set-upstream needs the named remote, not a URL; use remote name
-            # (extraheader still authenticates the underlying request).
-            # "--": what follows is a remote and a refspec, never an option.
-            cmd.extend(["--set-upstream", "--", remote, target_branch])
-        elif target_branch:
-            cmd.extend(["--", push_target, target_branch])
+        if target_branch:
+            if not has_upstream:
+                cmd.append("--set-upstream")
+            cmd.extend(["--", remote, target_branch])
 
     # The server's environment without its secrets (above): a push or pull
     # runs the repository's hooks, which have no business with the vault key.
@@ -648,17 +668,6 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
         if returncode:
             return output
 
-        # Self-healing: if push rejected because remote is ahead, auto-rebase and retry push!
-        if action == "push" and ("fetch first" in output or "non-fast-forward" in output or "remote contains work" in output):
-            logger.info("[git_push_pull] Push rejected (remote ahead) — auto-rebasing and retrying push")
-
-            not_rebased = await _rebase_onto_remote(cwd, token, remote, target_branch or "main")
-            if not_rebased is not None:
-                return effect_unknown("Error: " + output + not_rebased)
-
-            # Retry push
-            return (await _run())[1]
-
         if action == "pull":
             fetching = False
             return await _merge_upstream(cwd, output)
@@ -668,43 +677,6 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
     except Exception as e:
         err_msg = _safe_output(str(e) or type(e).__name__)
         return _git_result(1 if fetching else -1, f"running git {action}: {err_msg}", note=" Nothing merged." if fetching else "")
-
-
-async def _rebase_onto_remote(cwd: str, token: str, remote: str, branch: str) -> str | None:
-    """Rebase the local branch onto *remote*'s *branch*, for a push the
-    remote refused as behind; None once rebased, else why not (to add to
-    the push's answer).
-
-    Fetched first, and rebased onto exactly the commit whose files were
-    checked: a rebase writes the remote's files and replays the local
-    commits (a branch tracking kazma.local.yaml must not land in an
-    install-folder workspace, ``safety.git_tree_writes``). It ran
-    ``git pull --rebase`` unchecked until 2026-11-16.
-    """
-    from kazma_core.safety.git_tree_writes import switch_refusal
-    from kazma_core.security import git_auth
-    from kazma_core.security.child_env import tool_child_env
-
-    remote = _checked_ref(remote, "remote")
-    branch = _checked_ref(branch, "branch")
-    # As the push's own: no secrets, the token as a header, no helper; the
-    # space's own environment (S2-12 review, findings 1 and 2).
-    env = await asyncio.to_thread(
-        git_auth.git_command_env, tool_child_env(git_auth.clone_auth_env(token)), cwd)
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GIT_CONFIG_GLOBAL"] = os.devnull
-    env["GIT_CONFIG_SYSTEM"] = os.devnull
-    fetch_cmd = ["git", "-c", "credential.helper=", "fetch", "--", remote, branch]
-    await run_off_loop(fetch_cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
-    fetched = await _fetched_commit(cwd)
-    if not fetched:
-        return ""
-    refused = await asyncio.to_thread(switch_refusal, cwd, fetched, tool="git_push", rebase=True)
-    if refused:
-        return "\n[Kazma] Did not rebase onto the remote: " + refused
-    await run_off_loop(["git", "rebase", *git_auth.no_verify(env), fetched],
-                       cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
-    return None
 
 
 def _git_verb(action: str) -> str:

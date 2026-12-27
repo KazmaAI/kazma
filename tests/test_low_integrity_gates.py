@@ -96,8 +96,6 @@ WORKSPACE_DECLARED: dict[tuple[str, str], str] = {
     (_S + "environment_bootstrapper/tools.py", "install_python_packages"):
         "Kazma's own environment, written at Kazma's level: run in the system's temporary "
         "folder with uv --no-config / pip --isolated, so nothing of the workspace reaches it",
-    (_S + "git_github_manager/tools.py", "_rebase_onto_remote"):
-        "git with the environment its caller built with git_command_env",
     (_S + "git_github_manager/tools.py", "_fetched_commit"):
         "git with the environment its caller built with git_command_env",
     (_S + "git_github_manager/tools.py", "_merge_upstream"):
