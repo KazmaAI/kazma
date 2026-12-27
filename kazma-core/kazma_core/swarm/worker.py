@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from kazma_core.cost_breaker import worker_breaker
 from kazma_core.swarm.blackboard import SwarmDispatchContext
 from kazma_core.swarm.handoff import (
     HANDOFF_TOOL_NAME,
@@ -62,6 +63,61 @@ deadline_findings: ContextVar[DeadlineFindings | None] = ContextVar(
 
 # Module-level tool-output truncator for the worker ReAct loop (Audit AC6).
 _TRUNCATOR = TruncationMiddleware()
+
+
+class _SpendingStopped(Exception):
+    """A spending limit ended this worker; nothing is wrong with its provider."""
+
+
+class _Spending:
+    """One worker's calls under the limits of the chat: asked before each one
+    (retries and backups too), and each answer counted once in the breaker.
+    The daily limit counts them from the ledger."""
+
+    def __init__(self, task: str, context: Any) -> None:
+        self.task, self.spent, self.own_cap = task, 0.0, False
+        self.thread = str((getattr(context, "metadata", None) or {}).get("source_thread_id") or "")
+
+    def _task_cap(self) -> tuple[float, float]:
+        """What the chat's own running task spent, and its cost limit (0: none)."""
+        from kazma_core.agent.task_ledger import get_ledger_store
+        from kazma_core.agent.task_runtime_config import task_runtime_enabled
+
+        ledger = get_ledger_store().active_for(self.thread) if self.thread and task_runtime_enabled() else None
+        if ledger is None or not ledger.task_id or ledger.waits_for_information:
+            return 0.0, 0.0
+        return (float((ledger.spend or {}).get("cost_usd") or 0.0),
+                float((ledger.budget or {}).get("max_cost_usd") or 0.0))
+
+    def _check(self) -> None:
+        from kazma_core.agent.turn_token_budget import daily_limit_check, daily_refusal_text
+        from kazma_core.language_lock import in_their_language
+
+        daily = daily_limit_check()
+        if daily.get("over"):
+            raise _SpendingStopped(daily_refusal_text(
+                self.task, float(daily.get("spent") or 0), float(daily.get("limit") or 0)))
+        used, cap = self._task_cap()
+        self.own_cap = cap > 0  # the breaker leaves such a task's calls out, in the chat too
+        if self.own_cap:
+            if used + self.spent < cap:
+                return
+            en = f"⚠️ This task's cost limit of ${cap:,.2f} is reached, so this worker stopped."
+            ar = f"⚠️ بلغت هذه المهمة حد تكلفتها ({cap:,.2f}$)، فتوقف هذا العامل."
+        elif worker_breaker().should_halt():
+            en = "⚠️ Kazma's spending limit is reached, so this worker stopped. Send Kazma a message, then ask again."
+            ar = "⚠️ بلغت كاظمه حد الإنفاق، فتوقف هذا العامل. أرسل إليها رسالة ثم اطلب المهمة من جديد."
+        else:
+            return
+        raise _SpendingStopped(in_their_language(self.task, en, ar))
+
+    async def ask(self) -> None:
+        await asyncio.to_thread(self._check)  # settings, ledger and task reads
+
+    def count(self, cost: float) -> None:
+        self.spent += cost
+        if not self.own_cap:
+            worker_breaker().record_cost(cost)
 
 
 #: A worker's tool rounds when its task came from a chat under
@@ -466,6 +522,10 @@ class InProcessWorker(SwarmWorker):
         total_cost = 0.0
         last_content = ""
         dispatch_started = time.monotonic()
+        progress = deadline_findings.get()
+        if progress is None or progress.owner is not asyncio.current_task():
+            progress = DeadlineFindings(asyncio.current_task())
+        spending = _Spending(task, context)
 
         def account(reply: Any) -> None:
             nonlocal total_tokens, total_cost
@@ -476,14 +536,13 @@ class InProcessWorker(SwarmWorker):
             cost = getattr(reply, "cost_usd", 0.0) or 0.0
             total_tokens += tokens
             total_cost += cost
-            progress = deadline_findings.get()
-            if progress is not None and progress.owner is asyncio.current_task():
-                progress.worker, progress.task_id = self.name, task_id
-                progress.started = progress.started or dispatch_started
-                progress.tokens += tokens
-                progress.cost += cost
-                if reply.content and reply.content.strip():
-                    progress.texts[reply.content] = None
+            spending.count(cost)
+            progress.worker, progress.task_id = self.name, task_id
+            progress.started = progress.started or dispatch_started
+            progress.tokens += tokens
+            progress.cost += cost
+            if reply.content and reply.content.strip():
+                progress.texts[reply.content] = None
 
         try:
             from kazma_core.model_registry import get_model_registry
@@ -703,6 +762,7 @@ class InProcessWorker(SwarmWorker):
 
                 response = await resilient_chat(
                     provider,
+                    before_call=spending.ask,
                     messages=messages,
                     tools=tool_defs if tool_defs else None,
                     model=self.model or None,
@@ -939,6 +999,7 @@ class InProcessWorker(SwarmWorker):
                     # AUD-119).
                     _final_resp = await resilient_chat(
                         provider,
+                        before_call=spending.ask,
                         messages=_final_msgs,
                         tools=None,
                         model=self.model or None,
@@ -955,6 +1016,8 @@ class InProcessWorker(SwarmWorker):
                     )
                     final_output = _final_resp.content or last_content or "Max tool-use iterations reached without a final answer."
                     account(_final_resp)
+                except _SpendingStopped:
+                    raise
                 except Exception as exc:
                     logger.warning(
                         "[InProcessWorker:%s] final answer at the iteration limit failed (%s); "
@@ -971,6 +1034,14 @@ class InProcessWorker(SwarmWorker):
                 "error": None,
                 "tokens_used": total_tokens,
                 "cost": total_cost,
+                "duration_seconds": time.monotonic() - dispatch_started,
+            }
+        except _SpendingStopped as stop:
+            return {
+                "worker": self.name, "task_id": task_id, "status": "partial",
+                "output": "\n\n".join([str(stop), *progress.texts]),
+                "error": str(stop), "retry_safe": False,
+                "tokens_used": progress.tokens, "cost": progress.cost,
                 "duration_seconds": time.monotonic() - dispatch_started,
             }
         except HandoffRequest:

@@ -11,6 +11,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass, field
+from threading import Lock
 
 # No load_dotenv() here. It ran at import time, and kazma_core/__init__ imports
 # this module, so it loaded a package-relative .env into every process —
@@ -273,3 +274,24 @@ def create_cost_breaker(
     if silence_window is not None:
         kwargs["silence_window_seconds"] = silence_window
     return CostCircuitBreaker(**kwargs)
+
+
+# A server has one runner. Detached swarm tasks need its breaker even
+# when they did not inherit a chat context (for example, /swarm).
+_runner_breaker: CostCircuitBreaker | None = None
+_runner_lock = Lock()
+
+
+def register_runner_breaker(breaker: CostCircuitBreaker) -> None:
+    global _runner_breaker
+    with _runner_lock:
+        _runner_breaker = breaker
+
+
+def worker_breaker() -> CostCircuitBreaker:
+    """Standalone swarms also share one budget. May read settings."""
+    global _runner_breaker
+    with _runner_lock:
+        if _runner_breaker is None:
+            _runner_breaker = create_cost_breaker()
+        return _runner_breaker
