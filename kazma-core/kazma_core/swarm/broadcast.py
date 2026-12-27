@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 from kazma_core.swarm.blackboard import BlackboardStore
 from kazma_core.swarm.dispatch_helpers import (
     aggregate_outputs,
+    keep_findings,
+    step_findings,
     overall_status,
     resolve_max_concurrent,
 )
@@ -66,13 +68,15 @@ async def broadcast_task(engine: "SwarmEngine", task: SwarmTask) -> TaskResult:
 
     async def _dispatch_with_concurrency(name: str) -> WorkerResult:
         async with concurrency:
-            return await engine._dispatch_worker_by_name(
-                name,
-                task.prompt,
-                dispatch_context,
-                timeout=task.timeout,
-                validation_schema=task.validation_schema,
-            )
+            with step_findings() as findings:
+                result = await engine._dispatch_worker_by_name(
+                    name,
+                    task.prompt,
+                    dispatch_context,
+                    timeout=task.timeout,
+                    validation_schema=task.validation_schema,
+                )
+            return keep_findings(task, result, findings)
 
     # Wrap the gather in try/except so a failure finalizes the task (removing
     # it from _active_tasks) instead of leaking it as RUNNING forever.
