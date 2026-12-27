@@ -829,7 +829,7 @@ def create_research_router() -> APIRouter:
         )
 
         # Build sections: summary + one per worker.
-        sections: list[dict[str, str]] = [{"heading": "Research Summary", "body": output}]
+        sections: list[dict[str, str]] = [{"heading": "Partial result" if result.status in ("partial", "timeout") else "Research Summary", "body": output}]
         for wr in result.worker_results:
             w = wr if isinstance(wr, dict) else wr.to_dict() if hasattr(wr, "to_dict") else {}
             worker_name = w.get("worker", "worker")
