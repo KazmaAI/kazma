@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import faulthandler
 import os
-import secrets
 import sys
 import traceback
 
@@ -80,11 +79,7 @@ def _bootstrap_bind_and_secret() -> str:
                 file=sys.stderr,
             )
             sys.exit(1)
-        generated = secrets.token_urlsafe(32)
-        os.environ["KAZMA_SECRET"] = generated
-        print("\n  [SECURITY] Generated KAZMA_SECRET for this process (not persisted):")
-        print(f"    {generated}")
-        print("  Pin it with:  export KAZMA_SECRET='…'  (or put it in .env)\n")
+        print("  To sign in locally, use KAZMA_SECRET from the install's .env file.")
 
     # The secret check above asks "is there a secret?"; kazma_ui.auth asks
     # "is this labelled production?". Neither asks "are you exposed?", so an

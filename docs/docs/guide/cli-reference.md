@@ -99,10 +99,10 @@ Launches the Web UI (`kazma_ui.app:create_app` under uvicorn). The port is the a
 ```bash
 kazma serve            # 127.0.0.1:9090 (or the install's KAZMA_PORT)
 kazma serve 8080       # 127.0.0.1:8080
-KAZMA_HOST=0.0.0.0 KAZMA_SECRET=xxx kazma serve   # 0.0.0.0:9090 (approval endpoints protected)
+KAZMA_HOST=0.0.0.0 kazma serve   # Set KAZMA_SECRET in the installation's .env first
 ```
 
-> **Security:** Never run `kazma serve` on `0.0.0.0` without `KAZMA_SECRET`. The HITL approval endpoint would otherwise be unauthenticated.
+> **Security:** On localhost, use the generated `KAZMA_SECRET` in the installation’s `.env` file to sign in. Keep the value out of shell history.
 
 ### `kazma open` {#kazma-open}
 

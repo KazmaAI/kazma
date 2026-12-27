@@ -505,7 +505,7 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 | `ANTHROPIC_API_KEY` | **Declared in `.env.example` but not read by code.** | empty |
 | `GOOGLE_CLOUD_PROJECT` | GCP project for Vertex AI (if ADC lacks a default). | commented out |
 | `SWARM_CHAT_ID` | Swarm group chat id (feeds `swarm.group_chat_id`). | empty |
-| `KAZMA_SECRET` | HITL shared secret; binds `serve` to `0.0.0.0`; hub write-auth; `kazma hub sign`. | commented out |
+| `KAZMA_SECRET` | Required for non-loopback binds. Set the address separately with `KAZMA_HOST`. | generated on loopback |
 | `KAZMA_VECTOR_PATH` | Vector memory dir. | `~/.kazma/vector_memory` |
 | `KAZMA_VECTOR_COLLECTION` | ChromaDB collection name. | `agent_memory` |
 | `KAZMA_VECTOR_MODEL` | Embedding model (legacy alias — prefer `KAZMA_EMBED_MODEL`). | `BAAI/bge-m3` |
@@ -514,7 +514,7 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 
 | Variable | Purpose | Location |
 |---|---|---|
-| `KAZMA_AUTH_DISABLED` | If `true`/`1`/`yes`, `get_kazma_secret()` returns `""` (auth disabled). | `config_store.py:52` |
+| `KAZMA_AUTH_DISABLED` | A configured or generated `KAZMA_SECRET` takes priority. Refused off loopback or behind a declared proxy. | unset |
 | `KAZMA_DISCLOSURE_KEY` | Disclosure HMAC key; auto-generated if unset. | `config_store.py:95` |
 | `KAZMA_API_KEY` | LLM key fallback #3. | `llm_provider.py:142` |
 | `KAZMA_MAX_COST` | Cost breaker ceiling (default `$0.50`). | `cost_breaker.py:42` |

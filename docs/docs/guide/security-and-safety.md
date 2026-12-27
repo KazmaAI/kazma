@@ -163,9 +163,8 @@ reads this row: it reads the checkpoint.
 
 ### Auth: `KAZMA_SECRET` vs opaque sessions
 
-First-run output does not print the generated secret. A local operator can open
-the loopback UI; configure a strong `KAZMA_SECRET` in the installation's `.env`
-for a stable machine credential.
+On first local start, open the local URL and sign in with the value of
+`KAZMA_SECRET` in the installation's `.env` file.
 
 **Never rely on cookie-based `KAZMA_SECRET` for multi-user safety.** A `kazma-secret=<KAZMA_SECRET>` cookie is the raw shared secret: theft = admin until rotation; no revocation table; no per-user identity.
 
@@ -359,10 +358,10 @@ the code.
 | `SkillLoader` | Tampered/missing signature → `SkillLoadError`, no load. |
 | Hub write API | No `KAZMA_SECRET` → all writes rejected. |
 | Delegation receive | Missing/invalid signature → reject. |
-| HITL approval endpoint | Cross-user approval → 403; no `KAZMA_SECRET` → see warning below. |
+| HITL approval endpoint | Cross-user approval → 403. |
 | Kazma's own install | Every tool that writes, deletes, moves or runs refuses the install's code (what its repository tracks at the top level, `.git`, `.venv`, run caches, each package's folder), before acting and before any card; a program that walks up (git, uv, pytest, ruff, npm) is judged by what it reaches. Reading stays open; the owner's files in the install folder, the data dir and `.kazma` are not code. **Settings → Safety → Let Kazma change its own install** (off by default, admin only) lets a change through only for a call approved on its own card in a chat; YOLO, a grant, approvals off, or the IDE, the swarm board and `kazma mcp` never do. |
 
-> **⚠ Production warning:** if `KAZMA_SECRET` is **unset**, `get_kazma_secret()` may return `""` and approval endpoints become **unauthenticated**. Always set `KAZMA_SECRET` for any non-localhost deployment. (`kazma serve` only binds `0.0.0.0` when `KAZMA_SECRET` is set — this is by design.)
+> Set `KAZMA_SECRET` before starting `kazma serve` on a non-loopback address. The launcher refuses that bind without it.
 
 ---
 

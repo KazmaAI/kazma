@@ -494,15 +494,25 @@ class SecurityHardeningRunner:
                 name="check_rbac_enforcement",
                 passed=False,
                 severity="critical",
-                message=f"Sign-in is switched off ({switch}) while Kazma is reachable through {reached}",
+                message=f"Kazma refuses {switch} when reachable through {reached}",
                 recommendation=f"Unset {switch}: Kazma refuses to start this way, and the next restart will fail.",
             )
-        if warning:
+        demo = env_flag("KAZMA_DEMO_MODE")
+        disabled = env_flag("KAZMA_AUTH_DISABLED")
+        if env_flag("KAZMA_PRODUCTION") and (disabled or demo):
             return HardeningCheck(
                 name="check_rbac_enforcement",
                 passed=False,
                 severity="high",
-                message=f"KAZMA_DEMO_MODE: sign-in is off, and Kazma is reachable through {reached}",
+                message="Production rejects these sign-in switches with HTTP 503",
+                recommendation="Unset KAZMA_AUTH_DISABLED and KAZMA_DEMO_MODE.",
+            )
+        if warning or demo:
+            return HardeningCheck(
+                name="check_rbac_enforcement",
+                passed=False,
+                severity="high",
+                message=f"KAZMA_DEMO_MODE allows demo visitors without sign-in ({reached or 'local'})",
                 recommendation="Demo mode is for a throwaway instance with no real data, keys or vault.",
             )
         secret = os.environ.get("KAZMA_SECRET", "").strip()
@@ -517,8 +527,11 @@ class SecurityHardeningRunner:
                     "limits each address, not every address at once."
                 ),
             )
-        if env_flag("KAZMA_AUTH_DISABLED"):
-            message = "Sign-in is off (KAZMA_AUTH_DISABLED); Kazma is reachable from this machine only"
+        if disabled:
+            if secret:
+                message = "Sign-in is on: KAZMA_SECRET takes priority over KAZMA_AUTH_DISABLED"
+            else:
+                message = "Sign-in is off (KAZMA_AUTH_DISABLED); Kazma is reachable from this machine only"
         elif reached:
             message = f"Every API request from another machine needs a credential (reached through {reached})"
         else:
