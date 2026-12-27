@@ -1109,8 +1109,20 @@ def register_system_tools(registry: Any) -> None:
         if result is not None:
             # The chat's turn has the result: it is not sent to the chat
             # again (``swarm.chat_delivery``).
-            from kazma_core.swarm.chat_delivery import note_result_handed
+            from kazma_core.swarm.chat_delivery import note_result_handed, stopped_findings
 
+            findings = stopped_findings(result)
+            if findings:
+                reason = result.error or ""
+                if reason and reason not in findings:
+                    findings = f"{reason}\n\n{findings}"
+                prefix = "failed:" if reason else "completed."
+                answer = (
+                    f"Task {task_id} {prefix}\nPartial result ({result.status}).\n"
+                    + fence_untrusted(findings, source=f"swarm_worker:{worker_name}")
+                )
+                note_result_handed(task_id)
+                return answer
             note_result_handed(task_id)
         if result and result.error:
             return (f"Task {task_id} failed:\n"

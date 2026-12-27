@@ -569,15 +569,12 @@ async def _dispatch_swarm_from_chat(
     try:
         result = await _wait_for_dispatch(engine, swarm_task, wait_budget)
 
-        # Format result for chat. When the time ran out: one worker's findings,
-        # or every step of several workers, never the last step as the answer.
-        timed_out = getattr(result, "status", "") == "timeout" and bool(result.worker_results)
-        partial = timed_out and len(result.worker_results) == 1 and bool(result.worker_results[0].output)
-        if partial:
-            from kazma_core.swarm.chat_delivery import partial_message
+        from kazma_core.swarm.chat_delivery import partial_message, stopped_findings
 
-            reply = partial_message(swarm_task, result)
-        elif result and result.aggregated_output and not timed_out:
+        partial = stopped_findings(result)
+        if partial:
+            reply = partial_message(swarm_task, result, output=partial)
+        elif result and result.aggregated_output:
             reply = result.aggregated_output
         elif result and result.worker_results:
             lines = []

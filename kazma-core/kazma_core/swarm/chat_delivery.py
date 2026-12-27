@@ -43,6 +43,8 @@ __all__ = [
     "HANDOVER_GRACE_S",
     "INLINE_MAX_CHARS",
     "chat_target",
+    "partial_message",
+    "stopped_findings",
     "deliver_finished_task",
     "note_result_handed",
 ]
@@ -102,6 +104,20 @@ def _output_of(result: Any) -> str:
     return str(output or "")
 
 
+def stopped_findings(result: Any) -> str:
+    """A pipeline aggregate can be just the last successful step."""
+    if getattr(result, "status", "") not in ("failed", "error", "partial", "timeout", "cancelled"):
+        return ""
+    reason = (getattr(result, "error", "") or "").strip()
+    report = getattr(result, "aggregated_output", None) or getattr(result, "synthesized_output", None) or ""
+    rows = [row.output for row in getattr(result, "worker_results", ()) or () if row.output]
+    # Keep step order when the aggregate repeats one of the steps.
+    if report not in rows:
+        rows = [report, *(text for text in rows if text not in report)]
+    findings = dict.fromkeys(text for text in rows if text.strip() and text.strip() != reason)
+    return "\n\n".join(findings)
+
+
 # Chat-app delivery also runs without the web UI installed.
 _PARTIAL_MESSAGES = {
     "timeout": {
@@ -112,6 +128,15 @@ _PARTIAL_MESSAGES = {
         "en": "Swarm task {task} — Partial result.",
         "ar": "مهمة السرب {task} — نتيجة جزئية.",
     },
+    "cancelled": {
+        "en": "Swarm task {task} — Partial result. The task was cancelled.",
+        "ar": "مهمة السرب {task} — نتيجة جزئية. أُلغيت المهمة.",
+    },
+    "empty": {
+        "en": "Swarm task {task} ended without a result ({status}).",
+        "ar": "انتهت مهمة السرب {task} دون نتيجة.",
+    },
+    "reason": {"en": "Why: ", "ar": "السبب: "},
     "wait": {
         "en": "It waited {duration} for approvals.",
         "ar": "مدة انتظار الموافقات: {duration}.",
@@ -147,12 +172,13 @@ def _wait_words(seconds: float) -> tuple[str, str]:
     return en, ar
 
 
-def partial_message(task: Any, result: Any, *, attach: bool = False) -> str:
+def partial_message(task: Any, result: Any, *, output: str = "", attach: bool = False) -> str:
     """Use the same warning for automatic delivery and a direct /swarm reply."""
-    output = _output_of(result)
+    output = output or stopped_findings(result)
+    reason = (getattr(result, "error", "") or "").strip()
     metadata = getattr(result, "metadata", None) or {}
     waited = float(metadata.get("approval_wait_seconds") or 0)
-    parts = [result.status]
+    parts = [result.status if result.status in ("timeout", "cancelled") else "partial"]
     if waited >= 1:
         parts.append("wait")
     if metadata.get("invoked_tools") or metadata.get("execution_outcome") == "unknown":
@@ -166,30 +192,34 @@ def partial_message(task: Any, result: Any, *, attach: bool = False) -> str:
         " ".join(_PARTIAL_MESSAGES[key]["en"] for key in parts).format(task=task.id, duration=en),
         " ".join(_PARTIAL_MESSAGES[key]["ar"] for key in parts).format(task=task.id, duration=ar),
     )
+    if reason and reason not in output:
+        head += "\n" + _reason_line(task, reason)
     return f"{head}\n\n{output}"
+
+
+def _reason_line(task: Any, error: str) -> str:
+    return language_lock.in_their_language(
+        getattr(task, "prompt", ""), _PARTIAL_MESSAGES["reason"]["en"], _PARTIAL_MESSAGES["reason"]["ar"]
+    ) + error[:600]
 
 
 def _delivery_message(task: Any, result: Any) -> tuple[str, dict[str, Any] | None]:
     """The text to send for *task*'s ending, and the file to attach (or None)."""
     status = str(getattr(result, "status", "") or "")
     error = str(getattr(result, "error", "") or "")
-    output = _output_of(result)
-    minutes = float(getattr(result, "duration_seconds", 0.0) or 0.0) / 60
-    head = f"Swarm task {task.id}"
-    if status == "success" and output:
-        head += f" finished ({minutes:.0f} min)."
-    elif status in ("partial", "timeout") and output:
-        if len(output) <= INLINE_MAX_CHARS:
-            return partial_message(task, result), None
-    elif status == "cancelled":
-        head += " was cancelled."
-    else:
-        head += f" ended without a result ({status or 'failed'})."
-        if error:
-            head += f"\nWhy: {error[:600]}"
+    output = _output_of(result) if status == "success" else stopped_findings(result)
     if not output:
+        head = language_lock.in_their_language(
+            getattr(task, "prompt", ""), _PARTIAL_MESSAGES["empty"]["en"], _PARTIAL_MESSAGES["empty"]["ar"]
+        ).format(task=task.id, status=status or "failed")
+        if error:
+            head += f"\n{_reason_line(task, error)}"
         return head, None
+    minutes = float(getattr(result, "duration_seconds", 0.0) or 0.0) / 60
+    head = f"Swarm task {task.id} finished ({minutes:.0f} min)."
     if len(output) <= INLINE_MAX_CHARS:
+        if status != "success":
+            return partial_message(task, result, output=output), None
         return f"{head}\n\n{output}", None
     attachment = {
         "kind": "file",
@@ -198,8 +228,8 @@ def _delivery_message(task: Any, result: Any) -> tuple[str, dict[str, Any] | Non
         "data": output.encode("utf-8"),
     }
     preview = output[:600].rstrip()
-    if status in ("partial", "timeout"):
-        return partial_message(task, result, attach=True), attachment
+    if status != "success":
+        return partial_message(task, result, output=output, attach=True), attachment
     return (f"{head} The full result ({len(output):,} characters) is in the attached file.\n\n"
             f"{preview}…"), attachment
 
