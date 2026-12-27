@@ -1527,14 +1527,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "PostgreSQL \u2068{latest}\u2069 is available. The server runs \u2068{current}\u2069.",
         "ar": "صدر الإصدار \u2068{latest}\u2069 من PostgreSQL، ويعمل الخادم بالإصدار \u2068{current}\u2069."},
     "settings.pg_ended": {
-        "en": "Support for PostgreSQL \u2068{major}\u2069 has ended. Plan a migration with whoever runs the server.",
-        "ar": "انتهى دعم الإصدار \u2068{major}\u2069 من PostgreSQL. خطّط للانتقال بالتعاون مع مسؤول الخادم."},
+        "en": "Support for PostgreSQL \u2068{major}\u2069 has ended. Plan the move to a newer major version.",
+        "ar": "انتهى دعم الإصدار \u2068{major}\u2069 من PostgreSQL. خطّط للانتقال إلى إصدار رئيسي أحدث."},
     "settings.pg_service": {
-        "en": "Update the PostgreSQL service installed by kazma setup postgres using the system’s PostgreSQL packages.",
-        "ar": "حدّث خدمة PostgreSQL التي ثبّتها الأمر kazma setup postgres باستخدام حزم PostgreSQL الخاصة بالنظام."},
+        "en": "Update the PostgreSQL that kazma setup postgres installed with the same package manager: winget on Windows, Homebrew on a Mac, apt or dnf on Linux.",
+        "ar": "حدّث PostgreSQL الذي ثبّته الأمر kazma setup postgres بمدير الحزم نفسه: winget في ويندوز، أو Homebrew في ماك، أو apt أو dnf في لينكس."},
     "settings.pg_compose": {
-        "en": "Update the pinned database image in Kazma’s Compose file and recreate the database container.",
-        "ar": "حدّث مرجع صورة قاعدة البيانات في ملف Compose الخاص بكاظمه ثم أعد إنشاء حاوية قاعدة البيانات."},
+        "en": "The database runs in a container. Give it the newer PostgreSQL image (in the Compose file, if it was started with one) and create the container again.",
+        "ar": "تعمل قاعدة البيانات في حاوية. حدّد لها صورة PostgreSQL الأحدث (في ملف Compose إن شُغّلت به) ثم أنشئ الحاوية من جديد."},
     "settings.pg_external": {
         "en": "Ask whoever runs the PostgreSQL server to update it.",
         "ar": "اطلب من مسؤول خادم PostgreSQL تحديثه."},

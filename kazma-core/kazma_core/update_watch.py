@@ -42,10 +42,11 @@ def _message(current, latest):
 
 @install_statements("The server version is shared by every space")
 def _postgres():
+    from kazma_core.db.availability import is_away
     from kazma_core.db.backend import is_postgres
     from kazma_core.db.postgres_pool import get_postgres_pool
 
-    if not is_postgres():
+    if not is_postgres() or is_away():
         return None
     try:
         import psycopg
@@ -106,7 +107,7 @@ def _database():
         latest = f"{major}.{minor}"
         return dict(current_version=current, latest_version=latest,
                     update_available=_pg_newer(current, latest), ended=not row["supported"])
-    except (httpx.HTTPError, OSError, RuntimeError, KeyError, ValueError, TypeError):
+    except (httpx.HTTPError, ImportError, OSError, RuntimeError, KeyError, ValueError, TypeError):
         logger.debug("PostgreSQL release list unavailable")
         return None
 
@@ -118,8 +119,8 @@ def _pg_action(major):
     address = get_database_url() or ""
     port = guard_dependencies._loopback_port(address)
     if port:
-        record = postgres_service.read_record()
-        if record.get("port") == port and str(record.get("major")) == major:
+        record = postgres_service.read_record().get("postgres")
+        if isinstance(record, dict) and record.get("port") == port and str(record.get("major")) == major:
             return "settings.pg_service"
         path = guard_dependencies._record_path()
         if path and any("database" in row.get("for", []) and port in row.get("ports", [])
@@ -149,6 +150,12 @@ _PARTS = (
 )
 
 
+def _saved(state):
+    """The saved state, without what isn't in the shape this file writes."""
+    state = state if isinstance(state, dict) else {}
+    return {k: v for k, v in state.items() if isinstance(v, dict) or k not in ("Kazma", "PostgreSQL")}
+
+
 def _date(checked):
     if type(checked) is int:
         try:
@@ -160,7 +167,7 @@ def _date(checked):
 
 def last_check(store=None):
     store = store or config_store.get_config_store()
-    state = {} if store.get(MODE, "all") == "off" else store.get(_STATE) or {}
+    state = {} if store.get(MODE, "all") == "off" else _saved(store.get(_STATE))
     items = []
     for name, _, installed, newer, _ in _PARTS:
         part = state.get(name, {})
@@ -183,7 +190,7 @@ def update_sweep(*, now=None):
     if store.get(MODE, "all") == "off":
         return
     now = time.time() if now is None else now
-    before = store.get(_STATE) or {}
+    before = _saved(store.get(_STATE))
     # A deadline more than a day away came from a wrong clock.
     results = {name: check() for name, check, *_ in _PARTS
                if (name != "PostgreSQL" or is_postgres())
@@ -193,7 +200,7 @@ def update_sweep(*, now=None):
     pending = {}
 
     def merge(saved):
-        state = dict(saved or {})
+        state = _saved(saved)
         for name, result in results.items():
             prior = state.get(name, {})
             if prior.get("next") != before.get(name, {}).get("next"):
@@ -217,7 +224,7 @@ def update_sweep(*, now=None):
         return state
 
     def handed_over(saved):
-        state = dict(saved or {})
+        state = _saved(saved)
         for (name, field), value in pending.items():
             if state.get(name, {}).get(field) == value:
                 key = "told" if field == "latest" else "told_end"

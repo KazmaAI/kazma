@@ -4052,7 +4052,7 @@
             {% endif %}
             {% if update_check.checked %}
             <div>{{ t('shell.brand') }} · {% if update_check.failed %}{{ t('settings.update_check_failed') }}{% else %}
-                {% if not update_check['items'] %}{{ t('settings.running_latest') }} · {% endif %}{{ t('settings.update_checked') }}{% endif %} <bdi>{{ update_check.checked }}</bdi></div>
+                {% if not update_check['items'] | selectattr('name', 'equalto', 'Kazma') | list %}{{ t('settings.running_latest') }} · {% endif %}{{ t('settings.update_checked') }}{% endif %} <bdi>{{ update_check.checked }}</bdi></div>
             {% endif %}
             </div>
             {% endif %}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import subprocess
@@ -11,11 +12,13 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+from jinja2 import Environment
 
 from kazma_cli.release_signature import release_version
 from kazma_core import update_watch as watch, version
 from kazma_core.config_store import _InMemoryStore
 from kazma_core.observability import ops_alerts
+from kazma_core.observability.alert_catalog import entry_for
 from kazma_core.settings_manager import SettingsManager
 from kazma_gateway.adapters.markup import drawn
 
@@ -175,6 +178,12 @@ def test_page(machine, monkeypatch):
     for sheet, rule in (("kazma.css", "\n.notif-item-reason {"), ("kazma.v5.css", "\n.problems-detail,")):
         assert "white-space: pre-line" in (UI / "static/css" / sheet).read_text("utf8").split(rule)[1].split("}")[0]
     html = (UI / "templates/settings.html").read_text("utf8")
+    part = html[html.index("{% for item in update_check['items'] %}"):html.index('<div x-show="updateInfo" class="card-nested"')]
+    part = part[:part.rindex("</div>\n            {% endif %}")]
+    for name in ("Kazma", "PostgreSQL"):
+        seen = Environment().from_string(part).render(t=lambda key, **kw: key, update_check=dict(
+            items=[dict(name=name, current="1", latest="2")], checked="now", pg_checked="", failed=False))
+        assert ("settings.running_latest" in seen) == (name == "PostgreSQL")
     assert "savedUpdateMode !== 'off'" in html and "update_check.checked" in html and "item.latest" in html
 
 
@@ -194,10 +203,10 @@ def test_bad_date(machine, checked):
 
 
 @pytest.fixture
-def pg(machine, monkeypatch):
+def pg(machine, monkeypatch, tmp_path):
     from unittest.mock import MagicMock
     from kazma_core.db import backend, postgres_pool
-    from kazma_core import postgres_service
+    from kazma_core import guard_dependencies, postgres_service as service
 
     pool = MagicMock()
     conn = pool.connection.return_value.__enter__.return_value
@@ -205,7 +214,9 @@ def pg(machine, monkeypatch):
     monkeypatch.setattr(backend, "is_postgres", lambda: True)
     monkeypatch.setattr(postgres_pool, "get_postgres_pool", lambda: pool)
     monkeypatch.setattr(backend, "get_database_url", lambda: "postgresql://localhost:5432/example")
-    monkeypatch.setattr(postgres_service, "read_record", lambda: dict(port=5432, major=18))
+    monkeypatch.setattr(service, "_record_path", lambda: tmp_path / "setup.json")
+    monkeypatch.setenv(guard_dependencies.RECORD_FILE_ENV, str(tmp_path / "guard.json"))
+    service.write_record(service.PostgresRecord("windows", "winget", "pg", 5432, "", 18))
     return conn
 
 
@@ -222,6 +233,7 @@ def test_pg_together(machine, pg):
     alert.assert_called_once()
     message = alert.call_args.args[2]
     assert "Kazma" in message and "kazma setup postgres" in message
+    assert entry_for("install.updates").title == alert.call_args.args[1] == "An update is available"
     for v in ("18.9", "18.10"):
         assert message.count(f"\u2068{v}\u2069") == 2
     assert len(watch.last_check()["items"]) == 2
@@ -273,7 +285,31 @@ def test_away(machine, pg, caplog):
     assert "PostgreSQL" not in machine[1].call_args.args[2] and not caplog.records
 
 
-@pytest.mark.parametrize("host,how", [("db", "Compose"), ("remote.invalid", "Ask whoever")])
+def test_known_outage(machine, pg, monkeypatch):
+    machine[0].set(watch._STATE, {"PostgreSQL": {"latest": "18.10"}})
+    monkeypatch.setattr("kazma_core.db.availability.is_away", lambda: True)
+    assert not watch.last_check()["items"] and not pg.execute.called
+
+
+@pytest.mark.parametrize("state", [{"PostgreSQL": None}, {"Kazma": "1.10.0"}, "text"])
+def test_damaged_state(machine, pg, state):
+    machine[0].set(watch._STATE, state)
+    assert watch.last_check()["items"] == []
+    machine[2].side_effect = [response(), ImportError("socksio")]
+    watch.update_sweep(now=DAY)
+    assert machine[1].call_count == 1 and machine[0].get(watch._STATE)["PostgreSQL"]["next"] == DAY + 3600
+
+
+@pytest.mark.parametrize("setup,guard,how", [
+    (dict(port=5433, major=18), 5432, "in a container"), (dict(port=5432, major=17), 0, "Ask whoever"),
+    ("text", 5433, "Ask whoever"), (None, 5432, "in a container")])
+def test_pg_records(machine, pg, tmp_path, setup, guard, how):
+    (tmp_path / "setup.json").write_text(json.dumps({"postgres": setup}))
+    (tmp_path / "guard.json").write_text(json.dumps({"containers": [{"for": ["database"], "ports": [guard]}]}))
+    assert how in watch._pg_message("18.9", "18.10")
+
+
+@pytest.mark.parametrize("host,how", [("db", "in a container"), ("db.invalid", "Ask whoever")])
 def test_pg_action(machine, pg, monkeypatch, host, how):
     monkeypatch.setattr("kazma_core.db.backend.get_database_url", lambda: f"postgresql://{host}:5432/kazma")
     store, alert, stream = machine
