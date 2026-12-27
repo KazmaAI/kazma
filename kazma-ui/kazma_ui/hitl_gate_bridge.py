@@ -84,16 +84,19 @@ async def gate_not_pending(thread_id: str, gate_id: str, *,
             row = await gate_for_async(gate_id)
         except (sqlite3.Error, OSError, ValueError, RuntimeError):
             return "unavailable"
+    from kazma_core.safety.card_notes import text_missing
+
     if row is None:
-        return "missing" if live is not None else ""
+        if live is not None and gate_id != live[0]:
+            return "missing"
+        # The very pause the chat waits on, whose row was never written: the claim writes it.
+        return "text_missing" if live is not None and approved and text_missing(live[1]) else ""
     if str(getattr(row, "thread_id", "") or "") not in ("", thread_id):
         # Someone else's gate id on this thread. Refusing by state would
         # be an accident; refuse by ownership and say so.
         return "foreign"
     state = str(getattr(row, "state", "") or "")
     if state == "pending" and live is not None:
-        from kazma_core.safety.card_notes import text_missing
-
         if not _matches(row, thread_id, *live):
             return "different"
         if approved and (row.text_missing() or text_missing(live[1])):
@@ -240,8 +243,9 @@ async def gate_claimed(
     strict: bool = False,
     named_gate: str = "",
 ) -> str:
-    """A request naming a registry card needs that row through the claim.
-    A gateway checkpoint id can precede registration of its own verified pause.
+    """Record the human decision on the pause the caller verified.
+    Its row may not be written yet (a crash between the pause and the write): it is written here.
+    *named_gate* is the card the answer named: by any other id than the pause's own, its row must still be there.
     """
     if not registry_on():
         if strict:
@@ -258,12 +262,10 @@ async def gate_claimed(
         )
 
         gid = str(interrupt_id or "").strip()
-        if named_gate and named_gate != gid:
+        if named_gate not in ("", gid) and await gate_for_async(named_gate) is None:
             raise TransitionConflict(named_gate, "pending", None)
         row = await gate_for_async(gid) if gid else None
         if row is None:
-            if named_gate:
-                raise TransitionConflict(gid, "pending", None)
             # Reconcile-on-approve: legacy verified a real pending interrupt.
             src = dict(payload or {})
             alias = _alias_for(thread_id, src, tool)

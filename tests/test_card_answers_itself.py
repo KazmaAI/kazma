@@ -44,6 +44,26 @@ def test_named_card_must_be_read(team, monkeypatch, locked, lang):
         assert not world.resumed and world.gates.gate_for(world.gate).state == "pending"
 
 
+@pytest.mark.parametrize("known_by", ["no row", "its calls"])
+def test_the_waiting_card_without_its_own_row_is_answered(team, known_by):
+    from kazma_ui.hitl_gate_bridge import _alias_for
+
+    with chat_paused(team) as world:
+        name = world.gate if known_by == "no row" else _alias_for(world.thread, world.card)
+        conn = world.gates._connect()
+        try:
+            with conn:
+                if known_by == "no row":
+                    conn.execute("DELETE FROM hitl_gates WHERE gate_id = ?", (world.gate,))
+                else:
+                    conn.execute("UPDATE hitl_gates SET gate_id = ?, alias_id = '' WHERE gate_id = ?",
+                                 (name, world.gate))
+        finally:
+            conn.close()
+        assert _answer(world, team, name).status_code == 200
+        assert world.resumed and world.gates.gate_for(name).decision == "approve"
+
+
 def _replace_payload(world, payload):
     conn = world.gates._connect()
     try:
