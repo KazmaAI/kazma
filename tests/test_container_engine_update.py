@@ -1,148 +1,181 @@
-"""Engine maintenance with a fake WSL machine only."""
+"""The engine version check uses fake WSL and fake package tools."""
 from __future__ import annotations
 
-from subprocess import CompletedProcess
+import subprocess
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
 
-from kazma_cli import setup
+from kazma_cli import setup, update
+from kazma_core import container_engine, docker_cli, engine_move
 from kazma_core import container_engine_setup as ces
+from tests.test_engine_clean_shutdown import _bash
 
 
-def test_check_versions(monkeypatch, capsys):
+def test_upgrade_alone(monkeypatch, capsys):
+    original = setup._setup_engine
+    monkeypatch.setattr(setup, "_setup_engine", lambda opts: original(opts, platform=SimpleNamespace(os="linux")))
+    assert setup.run(["engine", "--upgrade"]) == 2
+    assert "Only --upgrade --check is available" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as help_exit:
+        setup.run(["engine", "--help"])
+    assert help_exit.value.code == 0
+    assert "only --upgrade --check is available" in " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.parametrize("case,code,words", [
+    ("linux", 0, "system package manager"), ("macos", 0, "On macOS"),
+    ("desktop", 0, "Docker Desktop"), ("other", 0, "engine administrator"),
+    ("unrecorded", 0, "no recorded engine"), ("desktop-dry", 0, "Docker Desktop"),
+    ("dry", 0, "Would check"), ("remove", 2, "separately"), ("move-from-desktop", 2, "separately"),
+    ("paused", 0, "up to date and held"), ("moving", 0, "up to date and held"),
+    ("trailing", 1, "incomplete"), ("unknown", 1, "incomplete"), ("offline", 1, "unreachable"),
+])
+def test_engine_check(case, code, words, monkeypatch, capsys):
+    platform = SimpleNamespace(os=case if case in ("linux", "macos") else "windows")
+    monkeypatch.setattr(container_engine, "apply_engine_setting", lambda: None)
+    monkeypatch.setattr(container_engine, "_recorded_engine", lambda: "" if case == "unrecorded" else "kazma")
+    engine = case.split("-")[0] if case in ("desktop", "desktop-dry", "other") else "kazma"
+    monkeypatch.setattr(docker_cli, "engine_in_force", lambda: engine)
+    monkeypatch.setattr(engine_move, "Journal", lambda: SimpleNamespace(unfinished=lambda: case == "moving"))
+    monkeypatch.setattr(update, "_find_git_root", lambda: "fake")
+    monkeypatch.setattr(update, "_load_guard", lambda root: SimpleNamespace(read_pause=lambda: case == "paused"))
+    monkeypatch.setattr(update, "_is_server_running", lambda *a: pytest.fail("checked activity"))
     calls = []
 
-    def engine(options):
-        def run(argv, **kw):
-            calls.append(argv)
-            assert argv[:5] == ["wsl.exe", "-d", ces.DISTRO, "-u", "root"]
-            assert b"\r" not in kw["input"]
-            return CompletedProcess(argv, 0, b"Docker installed 1 newest 2\ncontainerd installed 3 newest 4\nUPDATE_AVAILABLE\n", b"")
-
-        return original(options, platform=SimpleNamespace(os="windows"), run=run)
-
-    original = setup._setup_engine
-    monkeypatch.setattr(setup, "_setup_engine", engine)
-    monkeypatch.setattr(setup, "_upgrade_refusal", lambda **kw: "", raising=True)
-    assert setup.run(["engine", "--upgrade", "--check"]) == 0
-    assert [a[-1] for a in calls] == ["versions"]
-    out = capsys.readouterr().out
-    assert "Docker installed 1 newest 2" in out and "containerd installed 3 newest 4" in out
-
-
-@pytest.mark.parametrize("case", ["success", "decline", "busy", "force", "missing", "down", "rules", "helpers",
-                                  "interrupt", "failed", "current", "offline"])
-def test_maintenance(case, monkeypatch, capsys):
-    from kazma_cli import update
-    from kazma_core import container_engine, docker_cli, engine_move
-
-    monkeypatch.setattr(container_engine, "apply_engine_setting", lambda: None)
-    monkeypatch.setattr(container_engine, "_recorded_engine", lambda: "kazma")
-    monkeypatch.setattr(docker_cli, "engine_in_force", lambda: "kazma")
-    monkeypatch.setattr(engine_move, "Journal", lambda: SimpleNamespace(unfinished=lambda: False))
-    guard = SimpleNamespace(read_pause=lambda: None, health_url=lambda **kw: "fake",
-                            _wait_until_idle=lambda *a, **kw: case not in ("busy", "force"))
-    monkeypatch.setattr(update, "_find_git_root", lambda: "fake")
-    monkeypatch.setattr(update, "_load_guard", lambda root: guard)
-    monkeypatch.setattr(ces, "egress_rules_in_effect", lambda run: case != "rules")
-    monkeypatch.setattr(ces, "_stop_helpers_current", lambda: case != "helpers")
-    modes = []
-
     def run(argv, **kw):
-        mode = argv[-1]
-        modes.append(mode)
-        assert argv[2] == ces.DISTRO and b"\r" not in kw["input"]
-        if mode == "versions":
-            if case == "offline":
-                return CompletedProcess(argv, 1, b"", b"unreachable")
-            output = b"CURRENT" if case == "current" else b"UPDATE_AVAILABLE"
-        elif mode == "hold":
-            output = b"PACKAGES_HELD"
-        else:
-            assert mode == "upgrade"
-            if case == "interrupt":
-                raise KeyboardInterrupt
-            if case == "failed":
-                return CompletedProcess(argv, 1, b"PACKAGES_HELD\n", b"failure")
-            output = b"PACKAGES_HELD\nUPGRADED"
-        return CompletedProcess(argv, 0, output, b"")
+        calls.append(argv)
+        assert argv == ["wsl.exe", "-d", docker_cli.KAZMA_DISTRO, "-u", "root", "--", "bash", "-s", "--", "versions"]
+        assert b"\r" not in kw["input"]
+        if case == "offline":
+            return subprocess.CompletedProcess(argv, 1, b"", b"unreachable")
+        tail = b"CURRENT\n" + (b"unexpected\n" if case == "trailing" else b"")
+        if case == "unknown":
+            tail = b"NOT_CURRENT"
+        return subprocess.CompletedProcess(argv, 0, b"row\n" * 5 + tail, b"")
 
-    def docker(*args, **kw):
-        if "upgrade" in modes and case in ("down", "missing"):
-            return (1, "") if case == "down" else (0, "search")
-        return 0, "search\ndb\ngraph"
-
-    monkeypatch.setattr(ces, "_docker", docker)
-    monkeypatch.setattr(ces, "time", SimpleNamespace(monotonic=iter([0, 121]).__next__))
-    options = SimpleNamespace(upgrade=True, check=False, dry_run=False, remove=False, force=case == "force",
-                              move_from_desktop=False, yes=case != "decline")
-    code = setup._setup_engine(options, run=run, platform=SimpleNamespace(os="windows"), ask=lambda _: "n")
+    monkeypatch.setattr(setup, "_setup_engine", partial(setup._setup_engine, run=run, platform=platform))
+    flags = ["--dry-run"] if case.endswith("dry") else []
+    if case in ("remove", "move-from-desktop"):
+        flags.append("--" + case)
+    assert setup.run(["engine", "--upgrade", "--check", *flags]) == code
     out = capsys.readouterr().out
-    assert (code == 0) == (case in ("success", "force", "decline", "current"))
-    assert ("upgrade" in modes) == (case not in ("decline", "busy", "current", "offline"))
-    assert ("hold" in modes) == (case == "interrupt")
-    if case in ("missing", "down"):
-        assert "db" in out and "graph" in out
-    if case == "decline":
-        assert "3 running" in out
-    assert ("up to date and answering" in out) == (case in ("success", "force"))
+    assert words in out
+    if case == "dry":
+        assert "holds" in out and "restart" not in out
+    assert len(calls) == int(case in ("moving", "paused", "offline", "trailing", "unknown"))
 
 
-@pytest.mark.parametrize("case", ["ok", "fail", "signal", "extra", "versions"])
-def test_package_scope_and_cleanup(case, tmp_path):
-    import subprocess
-
-    from tests.test_engine_clean_shutdown import _bash
-
-    marks = []
-
-    def fake(argv, **kw):
-        script = kw["input"].decode().replace("exec 9</etc/apt", "exec 9</dev/null")
-        fakes = r"""
-flock() { :; }
-kazma_key_fingerprints() { echo "$DOCKER_KEY_FINGERPRINT"; }
-dpkg-query() { if [[ $2 == *Status* ]]; then echo 'install ok installed=2'; else echo 1; fi; }
-dpkg() { :; }
-apt-cache() { echo 'name | 2 | repo'; }
+_STUBS = r"""
+chmod() { [[ $1 == 711 && $2 == "$tmp" ]] || exit 15; echo "chmod $1" >&2; }
+mkdir() { if [[ $1 == -m ]]; then shift 2; fi; command mkdir "$@"; }
+flock() { echo "lock $*" >&2; [[ $scenario != locked ]]; }
+gpg() {
+  [[ ${!#} == /etc/apt/keyrings/docker.asc ]] || exit 10
+  echo 'pub:'
+  if [[ $scenario == badkey ]]; then echo 'fpr:::::::::OTHER:'
+  else echo 'fpr:::::::::9DC858229FC7DD38854AE2D88D81803C0EBFCD88:'; fi
+}
+apt_input() { if read -r line; then echo "apt read script" >&2; exit 12; fi; }
 apt-get() {
-  if [[ $* == *' -s '* && $case == extra ]]; then echo 'Inst unrelated'; fi
-  if [[ $* == *--no-download* ]]; then
-    if [[ $case == fail ]]; then return 2; fi
-    if [[ $case == signal ]]; then kill -TERM $$; fi
-  fi
+  apt_input
+  echo "get $*" >&2
+  cat "$APT_CONFIG" "$tmp/docker.list" >&2
+}
+apt-cache() {
+  apt_input
+  echo "cache $*" >&2
+  [[ $scenario != empty ]] || return 0
+  echo 'pkg | 2 | repo'
+  echo 'pkg | 1 | repo'
 }
 apt-mark() {
-  if [[ $1 == showhold ]]; then printf '%s\n' "${packages[@]}"; else echo "$*" >&2; fi
+  apt_input
+  [[ $1 == showhold ]] || exit 13
+  echo docker-ce-cli; echo containerd.io; echo docker-buildx-plugin; echo docker-compose-plugin
+  if [[ $scenario != lost ]]; then echo docker-ce; fi
 }
-systemctl() { echo "$*" >&2; }
+dpkg-query() {
+  [[ $2 == '-f=${Status}=${Version}' ]] || exit 14
+  if [[ $3 == docker-ce ]]; then
+    case $scenario in
+      missing) return 1;;
+      half) echo "hold ok half-configured=2"; return;;
+      lost) echo "install ok installed=2"; return;;
+      newer) echo "hold ok installed=1"; return;;
+      ahead) echo "hold ok installed=3"; return;;
+    esac
+  fi
+  echo "hold ok installed=2"
+}
+dpkg() { [[ $1 == --compare-versions && $3 == gt && $2 -gt $4 ]]; }
 """
-        script = script.replace("export LC_ALL", "case=" + case + "\n" + fakes + "\nexport LC_ALL")
-        result = subprocess.run([_bash(), "-s", "--", argv[-1]], input=script.encode(), capture_output=True,
-                              cwd=tmp_path, timeout=15, check=False)
 
-        marks.extend(result.stderr.decode().splitlines())
+
+@pytest.mark.parametrize("case,code,words", [
+    ("same", 0, "up to date and held"), ("newer", 0, "Updates are available"), ("ahead", 0, "up to date and held"),
+    ("lost", 1, "apt-mark hold docker-ce"), ("half", 1, "dpkg --configure docker-ce"),
+    ("missing", 1, "apt-get install docker-ce"), ("empty", 1, "No Docker release"),
+    ("badkey", 1, "signing key"), ("locked", 1, "maintenance is running"),
+])
+def test_package_look(case, code, words, tmp_path):
+    tmp_path = tmp_path / "machine"
+    tmp_path.mkdir()
+    logs = []
+
+    def run(argv, **kw):
+        body = kw["input"].decode()
+        assert "exec 9</etc/apt" in body
+        script = f"scenario={case}\nexport TMPDIR=.\n" + _STUBS + body.replace("exec 9</etc/apt", "exec 9</dev/null")
+        result = subprocess.run([_bash(), "-s", "--", "versions"], input=script.encode(), capture_output=True,
+                                cwd=tmp_path, timeout=15, check=False)
+        logs.append(result.stderr.decode())
         return result
 
-    code, _ = ces._packages(fake, "versions" if case == "versions" else "upgrade")
-    assert (code == 0) == (case in ("ok", "versions"))
-    packages = "docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin"
-    expected = [] if case in ("versions", "extra") else ["unhold " + packages, "hold " + packages]
-    assert marks == expected + (["restart docker.service"] if case == "ok" else [])
-    assert "kazma setup engine --upgrade" in ces._asset("setup-engine.sh")
+    output = []
+    assert ces.check_engine_versions(run, output.append) == code, (output, logs)
+    assert words in output[-1], output
+    assert "network and setup" not in output[-1]
+    assert not list(tmp_path.iterdir())
+    log = logs[0]
+    assert "lock -w 5 9" in log
+    if case in ("locked", "badkey"):
+        assert "get " not in log
+        return
+    if case == "empty":
+        return
+    assert len(output) == (7 if code else 6)
+    for label, row in zip(("Docker", "Docker CLI", "containerd", "Buildx", "Compose"), output):
+        assert row.startswith(label + " installed ") and "newest 2" in row and "held" in row
+    if case in ("lost", "half", "missing"):
+        assert output[-1] == "wsl.exe -d kazma-engine -u root -- " + words
+        assert "up to date" not in " ".join(output)
+    if case == "newer":
+        assert "installed 1" in output[0]
+    if case == "lost":
+        assert "not held" in output[0]
+    if case == "same":
+        assert "chmod 711" in log
+        assert all("installed 2" in row for row in output[:5])
+        assert 'Dir::Etc::Parts "-"; Dir::Etc::main "-";' in log
+        source = "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable"
+        assert [line for line in log.splitlines() if line.startswith("deb ")] == [source]
+        calls = [line for line in log.splitlines() if line.startswith(("get ", "cache "))]
+        assert len(calls) == 6 and calls[0].endswith("update -q")
+        assert [call.split(" madison ")[1] for call in calls[1:]] == [
+            "docker-ce", "docker-ce-cli", "containerd.io", "docker-buildx-plugin", "docker-compose-plugin",
+        ]
+        for option in ("sourcelist=./", "sourceparts=-", "State::lists=./", "Cache=./",
+                       "https::AllowRedirect=false", "http::AllowRedirect=false", "APT::Update::Error-Mode=any"):
+            assert all(option in call for call in calls)
 
 
-@pytest.mark.parametrize("case", ["linux", "move", "desktop", "other", "pause"])
-def test_wrong_engine_or_maintenance(case, monkeypatch):
-    from kazma_cli import update
-    from kazma_core import container_engine, docker_cli, engine_move
-
-    monkeypatch.setattr(engine_move, "Journal", lambda: SimpleNamespace(unfinished=lambda: case == "move"))
-    monkeypatch.setattr(container_engine, "apply_engine_setting", lambda: None)
-    monkeypatch.setattr(container_engine, "_recorded_engine", lambda: "kazma")
-    monkeypatch.setattr(docker_cli, "engine_in_force", lambda: "kazma" if case == "pause" else case)
-    monkeypatch.setattr(update, "_find_git_root", lambda: "fake")
-    monkeypatch.setattr(update, "_load_guard", lambda root: SimpleNamespace(read_pause=lambda: True))
-    options = SimpleNamespace(upgrade=True, remove=False, dry_run=False, move_from_desktop=False, force=True)
-    platform = SimpleNamespace(os="linux" if case == "linux" else "windows")
-    assert setup._setup_engine(options, platform=platform, run=lambda *a, **kw: pytest.fail("ran WSL")) != 0
+def test_setup_and_look_share_lock():
+    script = ces._asset("setup-engine.sh")
+    assert script.index("exec 9</etc/apt") < script.index("flock -w 5 9 ||") < script.index("cat > /etc/wsl.conf")
+    assert "chmod 711 \"$tmp\"" in ces._asset("upgrade-engine.sh")
+    assert "kazma setup engine --upgrade --check" in script
+    look = ces._asset("upgrade-engine.sh")
+    assert all("</dev/null" in line for line in look.splitlines() if any(
+        cmd in line for cmd in ("apt-get ", "apt-mark ", "apt-cache ")) and "repairs+=" not in line)

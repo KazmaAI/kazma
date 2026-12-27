@@ -47,9 +47,9 @@ kazma_trust_docker_key() {
   rm -f "$tmp"
 }
 
-# End of shared Docker key functions
 exec 9</etc/apt
-flock -n 9 || { echo "Engine maintenance already running" >&2; exit 1; }
+flock -w 5 9 || { echo "Engine maintenance is running. Try again shortly." >&2; exit 1; }
+# End of shared Docker checks
 
 # Drives at /c, /g (compose's COMPOSE_CONVERT_WINDOWS_PATHS writes /c/...),
 # no Windows programs from inside, systemd for dockerd.
@@ -102,8 +102,8 @@ if ! command -v dockerd >/dev/null 2>&1; then
   apt-get update -q
   apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 fi
-# Docker restarts every container when it is upgraded: only `kazma setup engine --upgrade`
-# upgrades it, in a maintenance window, never an unattended upgrade.
+# Keep Docker out of unattended upgrades. `kazma setup engine --upgrade --check`
+# reports available releases and holds without installing anything.
 apt-mark hold docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin >/dev/null
 
 # Mutual TLS: a CA kept here (root only), a server certificate for
