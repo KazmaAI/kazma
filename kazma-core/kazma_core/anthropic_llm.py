@@ -79,6 +79,8 @@ class AnthropicProvider(LLMProvider):
 
     #: No reasoning switch: Anthropic's extended thinking is not sent, so a
     #: call's level (``call_bounds``) leaves the model's own default.
+    native_env = "ANTHROPIC_API_KEY"
+    native_header = "x-api-key"
     reasoning_switch = False
 
     def __init__(self, config: LLMConfig | None = None) -> None:
@@ -93,14 +95,14 @@ class AnthropicProvider(LLMProvider):
         # Recreate if closed externally too (mirror LLMProvider._get_client) —
         # a bare `is None` check reused a dead client after external close
         # (audit finding).
+        headers = self._native_headers()
         if self._http is None or getattr(self._http, "is_closed", False):
             self._http = httpx.AsyncClient(
                 base_url=_API_BASE,
                 headers={
-                    "x-api-key": self.config.api_key,
                     "anthropic-version": _ANTHROPIC_VERSION,
                     "Content-Type": "application/json",
-                    **self.config.extra_headers,
+                    **headers,
                 },
                 timeout=httpx.Timeout(self.config.timeout, connect=10.0),
                 verify=shared_ssl_context(),

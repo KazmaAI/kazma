@@ -1197,16 +1197,17 @@ def create_sse_chat_router(
         _cur_url = (
             getattr(llm_provider, "config", None) and getattr(llm_provider.config, "base_url", "")
         ) or _active_profile.get("base_url", "")
-        # Same one definition as the fallback trigger above. A masked "***" or
-        # a `vault://` pointer reaching a cloud endpoint is a 401 with a worse
-        # message than this one; refuse it here instead.
-        if not _key_is_usable(_cur_key) and _is_cloud_url(_cur_url):
-            _help_msg = (
-                "⚠️ No API key configured for "
-                f"{_cur_url}. "
-                "Please go to Settings > Models, enter your API key, "
-                "and click Save before chatting."
-            )
+        from kazma_core.llm_provider import LLMConfig, LLMError, require_usable_key
+        from kazma_core.retry import friendly_llm_error
+
+        try:
+            if _is_cloud_url(_cur_url):
+                config = getattr(llm_provider, "config", None)
+                if not isinstance(config, LLMConfig):
+                    config = LLMConfig(base_url=_cur_url, api_key=_cur_key)
+                require_usable_key(llm_provider, config, cloud=True)
+        except LLMError as exc:
+            _help_msg = friendly_llm_error(exc, user_text=user_message)
             return StreamingResponse(
                 iter([_sse_frame("error", {"content": _help_msg})]),
                 media_type="text/event-stream",

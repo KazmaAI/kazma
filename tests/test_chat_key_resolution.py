@@ -49,6 +49,8 @@ class _Config:
 class _Provider:
     """Stand-in for LLMProvider — only ``.config`` is read by the key check."""
 
+    provider_name = "deepseek"
+
     def __init__(self, api_key: str) -> None:
         self.config = _Config(base_url=CLOUD_URL, api_key=api_key)
 
@@ -110,7 +112,7 @@ def _key_error(
 ) -> str | None:
     resp = _client(registry, mounted_key, monkeypatch).post("/api/chat/stream", json=body)
     assert resp.status_code == 200
-    return "No API key configured" if "No API key configured" in resp.text else None
+    return "This model's provider has no API key." if "This model's provider has no API key." in resp.text else None
 
 
 @pytest.mark.parametrize(
@@ -160,7 +162,7 @@ def test_a_genuinely_missing_key_is_still_reported(
         _key_error(
             {"message": "say OK", "session_id": "t-nokey"}, registry, "", monkeypatch
         )
-        == "No API key configured"
+        == "This model's provider has no API key."
     )
 
 
@@ -177,7 +179,7 @@ def test_the_placeholder_key_still_counts_as_missing(
         _key_error(
             {"message": "say OK", "session_id": "t-placeholder"}, registry, "", monkeypatch
         )
-        == "No API key configured"
+        == "This model's provider has no API key."
     )
 
 
@@ -224,7 +226,7 @@ def test_a_local_provider_with_no_key_is_left_alone(
     # checked: the patch here is module-global, and the request legitimately
     # reaches the registry further downstream, so counting calls would assert
     # something this test does not mean.
-    assert "No API key configured" not in resp.text
+    assert "This model's provider has no API key." not in resp.text
 
 
 @pytest.mark.parametrize(
@@ -254,5 +256,17 @@ def test_an_unsendable_key_is_caught_not_sent(
             "",
             monkeypatch,
         )
-        == "No API key configured"
+        == "This model's provider has no API key."
     ), f"{label} was treated as a usable credential"
+
+
+@pytest.mark.parametrize(("prompt", "sentence"), [
+    ("How are you today?", "This model's provider has no API key."),
+    ("كيف حالك اليوم؟", "مزوّد هذا النموذج ليس له مفتاح API."),
+])
+def test_missing_key_is_the_only_frame(monkeypatch, prompt, sentence):
+    response = _client(_Registry(""), "", monkeypatch).post("/api/chat/stream", json={"message": prompt})
+    assert response.status_code == 200
+    assert response.text.count("data:") == 1
+    assert sentence in response.text and "DEEPSEEK_API_KEY" in response.text
+    assert CLOUD_URL not in response.text
