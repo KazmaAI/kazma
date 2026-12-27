@@ -1702,7 +1702,7 @@ async def _stream_langgraph_events(
                 _snap_next = getattr(snapshot, "next", None) or ()
                 try:
                     vals = getattr(snapshot, "values", None) or {}
-                    failed = failed or bool(vals.get("turn_failed"))
+                    failed = failed or _turn_runtime.ends_with_notice(vals)
                     _lm = vals.get("last_model") if isinstance(vals, dict) else None
                     if isinstance(_lm, str) and _lm.strip():
                         _answered_by = _lm.strip()

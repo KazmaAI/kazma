@@ -37,14 +37,11 @@ for (const c of fixture.cases) {
   let parts = [];
   for (const write of c.writes) parts = TD.mergeParts(parts, write);
   ok(c.name, same(texts(parts), c.texts) && same(parts.map((p) => p.type), c.order), JSON.stringify(parts));
-  // Reload between writes, then receive the complete row twice. The
-  // answer column can stay identical while the steps catch up.
   if (c.reloadBetweenWrites) {
     let saved = [];
     const rows = c.writes.map((write, i) => {
       saved = TD.mergeParts(saved, write);
-      return { type: "hydrate", role: "assistant", turn_id: "late", rev: i + 1,
-        parts: saved, content: TD.textOf(saved) };
+      return {type:"hydrate", role:"assistant", turn_id:"late", rev:i+1, parts:saved, content:TD.textOf(saved)};
     });
     const final = rows[rows.length - 1];
     for (const row of rows) {
@@ -94,8 +91,6 @@ ok("a refused stop leaves the turn as it was", phase(doc) === "working", phase(d
 const row = { role: "assistant", turn_id: "t4", content: "Half", rev: 3, parts: [{ type: "text", text: "Half", stretch: 0 }] };
 ok("a stored stopped turn reads stopped", phase(TD.fromMessage(Object.assign({ stopped: true }, row))) === "cancelled");
 ok("control: without the mark it read completed", phase(TD.fromMessage(row)) === "completed");
-
-
 for (const stopped of [false, true]) {
   const closed = TD.fromMessage({ role: "assistant", turn_id: "late", rev: 1, stopped, content: "Done." });
   const late = TD.applyEvent(closed, { type: "hydrate", rev: 2, open: true, content: "Done." });
@@ -108,7 +103,6 @@ const waiting = TD.fromMessage({ role: "assistant", open: true, rev: 1,
 const resumed = TD.applyEvent(waiting, { type: "hydrate", rev: 2, open: true,
   parts: [{ type: "hitl", tool: "file_write", interrupt_id: "g", state: "approved" }] });
 ok("approval resumes a paused turn", waiting.status === "paused" && resumed.status === "streaming");
-
 for (const draft of ["All finished.\n\nI checked everything.", "One file remains. All done."]) {
   const tool = { type: "tool", name: "file_list", call_id: "a", state: "done" };
   const answer = { type: "text", stretch: 0, text: "One file remains.", settled: true };
@@ -119,7 +113,6 @@ for (const draft of ["All finished.\n\nI checked everything.", "One file remains
   const read = TD.applyEvent(ended, { type: "hydrate", rev: 2, parts: [tool, answer], content: answer.text });
   ok("read after correction", same(texts(read.parts), [answer.text]), texts(read.parts));
 }
-
 for (const tool of [true, false]) {
   const words = "Still working. ".repeat(41).trim();
   const steps = tool ? [{type:"tool", name:"file_list", call_id:"a"}] : [];

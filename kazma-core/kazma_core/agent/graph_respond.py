@@ -245,12 +245,12 @@ async def _say_task(led: Any, messages: list[dict[str, Any]], user_txt: str) -> 
 
     if led.task_state == "stopped":
         summary = format_stopped_task_summary(led, user_text=user_txt)
-        if declined_tools(led):
+        if declined_tools(led) and messages and messages[-1].get("role") == "assistant" and messages[-1].get("content"):
             _add_line(messages, summary)
         elif messages and messages[-1].get("role") == "assistant":
-            messages[-1] = {**messages[-1], "content": summary}
+            messages[-1] = {**messages[-1], "content": summary, "task_notice": True}
         else:
-            messages.append({"role": "assistant", "content": summary})
+            messages.append({"role": "assistant", "content": summary, "task_notice": True})
     elif led.task_state == "done":
         unpriced_note = format_unpriced_calls_note(led, user_text=user_txt)
         if not unpriced_note:

@@ -371,6 +371,12 @@ def _note_finished_turn(snap: Any, thread_id: str) -> None:
         )
 
 
+def ends_with_notice(values: dict[str, Any]) -> bool:
+    last = (values.get("messages") or [None])[-1]
+    return bool(values.get("turn_failed") or values.get("turn_budget_stopped") or values.get("exit_cause") == "budget"
+                or (isinstance(last, dict) and last.get("task_notice")))
+
+
 async def close_turn(
     graph: Any = None,
     config: dict[str, Any] | None = None,
@@ -539,7 +545,7 @@ async def close_turn(
             return False
         from kazma_ui.turn_document import parts_from_stream
 
-        failed = bool((getattr(snap, "values", None) or {}).get("turn_failed"))
+        failed = ends_with_notice(getattr(snap, "values", None) or {})
         if asst and not (interrupted or cut or failed):
             streamed_text = ""
         parts = parts_from_stream(

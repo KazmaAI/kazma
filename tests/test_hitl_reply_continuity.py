@@ -217,47 +217,42 @@ def test_replaced_claim_is_not_saved_as_thoughts(store, before, monkeypatch):
 
 PARTIAL = "Still working. " * 41
 
-
-def _run_stream(store, monkeypatch, before="", tool=True, failure="", fallback=False, disconnect=None):
+def _run_stream(store, monkeypatch, before="", tool=True, failure="", fallback=False, disconnect=None, task=""):
     from contextlib import asynccontextmanager
     from kazma_core.agent import turn_budget
     from kazma_ui.sse_chat import _streaming as stream
-
-    closed = asyncio.Event()
-    closer = stream._persist_detached_reply
-
+    closed, closer = asyncio.Event(), stream._persist_detached_reply
     async def finish(*args, **kw):
         await closer(*args, **kw)
         closed.set()
-
     @asynccontextmanager
     async def budget(*args, **kw):
         yield turn_budget.TurnSegment(expired=failure == "timeout", text="Limit reached.")
-
     monkeypatch.setattr(stream, "_persist_detached_reply", finish)
     monkeypatch.setattr(turn_budget, "turn_segment_budget", budget)
     if fallback:
         async def missing(*args, **kw):
             return False
         monkeypatch.setattr(stream.DurablePresentation, "commit", missing)
-
     class Corrected(_Graph):
         async def aget_state(self, config):
             await asyncio.sleep(0.05)
             return self.snap
-
         async def astream_events(self, state, *args, **kwargs):
-            self.snap = _Snap("Limit reached." if failure else "One file remains.", paused=False)
-            if disconnect is not None:
-                self.snap = _Snap(disconnect, False)
+            final = task or ("Limit reached." if failure else "One file remains.")
+            self.snap = _Snap(final if disconnect is None else disconnect, False)
             self.snap.values.update(workspace_root=state.get("workspace_root", ""), turn_failed=bool(failure))
+            if task:
+                from kazma_core.agent.graph_respond import _say_task
+                led = SimpleNamespace(task_state="stopped", stop_reason="no_progress", steps=[], spend={})
+                await _say_task(led, self.snap.values["messages"], task)
             if before:
                 yield {"event": "on_chat_model_stream", "name": "llm", "data": {"chunk": {"content": before}}}
             if tool:
                 yield {"event": "on_tool_start", "name": "file_list", "run_id": "a", "data": {}}
                 yield {"event": "on_tool_end", "name": "file_list", "run_id": "a", "data": {"output": "ok"}}
             yield {"event": "on_chat_model_stream", "name": "llm",
-                   "data": {"chunk": {"content": PARTIAL if failure else "All finished.\n\nI checked everything."}}}
+                   "data": {"chunk": {"content": task or (PARTIAL if failure else "All finished.\n\nI checked everything.")}}}
             if failure in ("stop", "error"):
                 self.snap = _Snap("", False)
                 if failure == "error":
@@ -265,7 +260,6 @@ def _run_stream(store, monkeypatch, before="", tool=True, failure="", fallback=F
                 from kazma_ui.active_turns import cancel_turn
                 assert cancel_turn("thread-1") is not None
                 await asyncio.sleep(0)
-
     if failure == "stop":
         from kazma_ui import turn_runtime
         monkeypatch.setattr(turn_runtime, "astream_events", Corrected.astream_events)
@@ -285,6 +279,14 @@ def _run_stream(store, monkeypatch, before="", tool=True, failure="", fallback=F
         return frames
 
     return asyncio.run(run())
+
+
+@pytest.mark.parametrize("answer", ["It is **Tuesday**.", "اليوم **الثلاثاء**."])
+def test_task_summary_keeps_answer(store, monkeypatch, answer):
+    frames = _run_stream(store, monkeypatch, task=answer)
+    row = _assistant_rows(store)[0]
+    assert [p["text"] for p in row["parts"] if p["type"] == "text"] == [answer, row["content"]]
+    assert row["parts"][-1].get("notice") and any("event: done" in f for f in frames)
 
 
 @pytest.mark.parametrize("tool", [True, False])

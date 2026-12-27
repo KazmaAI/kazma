@@ -925,7 +925,7 @@ async def _check_live_task(
             notify_plan(ledger.thread_id)
             q_text = _read_only_question(user_text, write_steps)
             return {
-                "messages": messages + [{"role": "assistant", "content": q_text}],
+                "messages": messages + [{"role": "assistant", "content": q_text, "task_notice": True}],
                 "next_node": NodeName.RESPOND,
                 "task_check_nudge": False,
             }
