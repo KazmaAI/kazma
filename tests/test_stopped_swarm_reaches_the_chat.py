@@ -13,18 +13,21 @@ from kazma_core.safety.prompt_fence import fence_spans
 from kazma_core.swarm import chat_delivery as delivery
 from kazma_core.swarm.task import SwarmTask, TaskResult, WorkerResult
 
+RAW = r"denied C:\Users\Fake\vault.key https://example.invalid/?api_key=madeup42 /home/fake/private"
 ENDINGS = ("failed", "partial", "timeout", "cancelled")
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("prefixed", [False, True])
 @pytest.mark.parametrize("status", (*ENDINGS, "success", "partial_without_error"))
-async def test_handover(monkeypatch, status):
+async def test_handover(monkeypatch, status, prefixed):
     reason = None if status in ("success", "partial_without_error") else "lost connection"
     status = status.removesuffix("_without_error")
     task = SwarmTask(prompt="Read this", workers=["reader"])
     task.status = "completed" if status in ("success", "partial") else status
     output = "start" + "x" * 4100 + "end"
-    task.result = TaskResult(task.id, status, error=reason, aggregated_output=output)
+    error = RAW if prefixed and status == "failed" else reason
+    task.result = TaskResult(task.id, status, error=error, aggregated_output=(error + "\n" if error and prefixed else "") + output)
     engine = SimpleNamespace(get_active_task=lambda _: task)
     monkeypatch.setattr("kazma_core.swarm.get_swarm_engine", lambda: engine)
     monkeypatch.setattr("kazma_core.swarm.single_operator.swarm_refusal", lambda: None)
@@ -42,6 +45,9 @@ async def test_handover(monkeypatch, status):
     if reason:
         assert text.startswith(f"Task {task.id} failed:")
         assert "partial" in text[:start].lower()
+        if error == RAW:
+            assert not any(x in text for x in ("madeup42", "Users", "/home"))
+            reason = "denied"
         assert reason in text[left:right] and text.count(reason) == 1
     elif status == "partial":
         assert text.startswith(f"Task {task.id} completed.")
@@ -60,6 +66,9 @@ def test_delivery(status, long, prompt, label):
     text, file = delivery._delivery_message(task, result)
     assert label in text and "without a result" not in text
     assert text.count("offline") == text.count("page seven") == 1
+    assert ("Why: offline" if label.isascii() else "السبب: offline") in text
+    if status == "cancelled":
+        assert ("was cancelled" if label.isascii() else "أُلغيت") in text
     if long:
         assert finding in file["data"].decode()
         assert ("attached" if label.isascii() else "الملف المرفق") in text
@@ -72,6 +81,7 @@ def test_no_findings(prompt, words):
     task = SwarmTask(prompt=prompt)
     result = TaskResult(task.id, "failed", error="offline")
     text, file = delivery._delivery_message(task, result)
+    assert ("failed" if words.isascii() else "فشل") in text
     assert words in text and "offline" in text and file is None
 
 
@@ -103,6 +113,8 @@ async def test_command(monkeypatch, platform, pattern):
     text = send.await_args.args[4]
     assert text.count("offline") == text.count("page seven") == 1
     assert "Partial result" in text
+    if len(rows) > 1:
+        assert "✅ **a**: step one done" in text and "❌ **b**: page seven" in text
     assert text.count("step one done") == len(rows) - 1
     assert text == delivery._delivery_message(engine.dispatch.await_args.args[0], result)[0]
 
@@ -122,3 +134,52 @@ def test_pipeline_reason_in_last_step():
     result = TaskResult(task.id, "partial", worker_results=rows, aggregated_output="step one", error="offline")
     text, _ = delivery._delivery_message(task, result)
     assert text.count("offline") == text.count("page seven") == text.count("step one") == 1
+
+
+@pytest.mark.parametrize("report", ["1200", "[alice] 12\n\n[bob_2.x] yes", "12\n\nyes"])
+def test_steps(report):
+    rows = [WorkerResult(name, "id", state, body) for name, state, body in
+            [("alice", "success", "12"), ("bob_2.x", "success", "yes"), ("bob_2.x", "partial", "yes"),
+             ("@bad*\n<" + "x" * 900, "timeout", "last"), ("d", "error", "rent")]]
+    rows[0].duration_seconds, rows[0].tokens_used = 2.25, 37
+    result = TaskResult("id", "partial", rows, aggregated_output=report, error="rent")
+    text, _ = delivery._delivery_message(SwarmTask(prompt="Read"), result)
+    assert "2.25" in text and "37" in text
+    assert text.index("**alice**: 12") < text.index("**bob_2.x**: yes") < text.index("last")
+    assert text.count("yes") == text.count("**bob_2.x**") == 2 and text.count("rent") == 1
+    assert ("Summary" in text) == (report == "1200") and text.count("**alice**") == 1
+    assert text.count("12\n") == 1 and text.count("**bad") == 1
+    assert "@" not in text and "bad*" not in text and "<" not in text and len(text) < 500
+
+
+@pytest.mark.parametrize("reason", [RAW, "rent", "Worker 'bob' timed out after 300s.", "Task timed out.", ""])
+def test_reason(reason):
+    result = TaskResult("id", "timeout", error=reason, aggregated_output="rent is high")
+    text, _ = delivery._delivery_message(SwarmTask(prompt="اقرأ التقرير"), result)
+    assert "rent is high" in text and not any(x in text for x in ("madeup42", "Users", "/home", "timed out"))
+    if "bob" in reason:
+        assert "bob" in text and "5 دقائق" in text
+    elif reason in ("rent", RAW):
+        assert "السبب: " + reason.split()[0] in text
+    else:
+        assert "السبب:" not in text
+
+
+@pytest.mark.parametrize("n", [1, 5])
+def test_long_reason(n):
+    rows = [WorkerResult(str(i), "id", "error", "", error="offline") for i in range(n)]
+    result = TaskResult("id", "failed", rows, error="a " * 400, aggregated_output="finding")
+    text, _ = delivery._delivery_message(SwarmTask(prompt=""), result)
+    assert "Why: " + ("a " * 300).rstrip() + "…" in text
+    assert "Why: a" in text and "السبب: a" in text and "finding" in text
+    if n > 1:
+        assert "Failed workers: 5" in text
+
+
+@pytest.mark.parametrize("reason,word", [("Cancelled by user", "المستخدم"), ("Stopped: Kazma shut down.", "كاظمه")])
+def test_cancel_details(reason, word):
+    task = SwarmTask(prompt="اقرأ التقرير")
+    result = TaskResult("id", "cancelled", error=reason)
+    text, _ = delivery._delivery_message(task, result)
+    assert "أُلغيت" in text and word in text and reason not in text
+    assert "مهلة البوابة" in delivery.gateway_timeout(task.prompt, 300, False)

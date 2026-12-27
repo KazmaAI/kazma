@@ -35,6 +35,7 @@ from collections import OrderedDict
 from typing import Any
 
 from kazma_core import language_lock
+from kazma_core.errors import tool_error_reason
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,9 @@ __all__ = [
     "chat_target",
     "partial_message",
     "stopped_findings",
+    "STOPPED",
+    "gateway_timeout",
+    "worker_label",
     "deliver_finished_task",
     "note_result_handed",
 ]
@@ -104,18 +108,55 @@ def _output_of(result: Any) -> str:
     return str(output or "")
 
 
-def stopped_findings(result: Any) -> str:
-    """A pipeline aggregate can be just the last successful step."""
-    if getattr(result, "status", "") not in ("failed", "error", "partial", "timeout", "cancelled"):
+STOPPED = frozenset({"failed", "error", "partial", "timeout", "cancelled"})
+
+
+def worker_label(name: str) -> str:
+    """A worker's name for a chat message: no mention, link or line break in it."""
+    return "".join(c for c in name[:64] if c.isalnum() or c in " -_.").strip() or "?"
+
+
+def stopped_findings(result: Any, prompt: str = "Read") -> str:
+    """Keep step order, including repeated workers and equal answers."""
+    if getattr(result, "status", "") not in STOPPED:
         return ""
     reason = (getattr(result, "error", "") or "").strip()
-    report = getattr(result, "aggregated_output", None) or getattr(result, "synthesized_output", None) or ""
-    rows = [row.output for row in getattr(result, "worker_results", ()) or () if row.output]
-    # Keep step order when the aggregate repeats one of the steps.
-    if report not in rows:
-        rows = [report, *(text for text in rows if text not in report)]
-    findings = dict.fromkeys(text for text in rows if text.strip() and text.strip() != reason)
-    return "\n\n".join(findings)
+    workers = getattr(result, "worker_results", ()) or ()
+
+    def body(text: str, error: str = "") -> str:
+        for why in (reason, error):
+            if why and text.strip() == why:
+                return ""
+            if why and text.startswith((why + "\n", why + "\r\n")):
+                return text[len(why):].lstrip("\r\n")
+        return text if text.strip() else ""
+
+    rows = [(r, t) for r in workers
+            if (t := body(r.output or "", getattr(r, "error", "") or ""))]
+    report = body(getattr(result, "synthesized_output", None) or getattr(result, "aggregated_output", None) or "")
+    if not rows:
+        return report
+    copies = {t.strip() for _, t in rows}
+    for group in (rows, [(r, t) for r, t in rows if r.status == "success"]):
+        copies.add("\n\n".join(f"[{r.worker}] {t}" for r, t in group).strip())
+        copies.add("\n\n".join(t for _, t in group).strip())
+    parts = []
+    if report and report.strip() not in copies:
+        parts.append(language_lock.in_their_language(prompt, "Summary", "الملخص") + ": " + report)
+    for row, text in rows:
+        icon = {"success": "✅", "partial": "⚠️", "timeout": "⏱️", "cancelled": "🚫"}.get(row.status, "❌")
+        parts.append(f"{icon} **{worker_label(row.worker)}**: {text}" if len(rows) > 1 or parts else text)
+        if len(workers) > 1 and (row.duration_seconds or row.tokens_used):
+            parts[-1] += "\n" + language_lock.in_their_language(
+                prompt, f"{row.duration_seconds:.2f}s · Tokens: {row.tokens_used}",
+                f"{row.duration_seconds:.2f} ث · الرموز: {row.tokens_used}")
+    for row in workers:
+        if len(workers) > 1 and not row.output and (row.error or row.tokens_used or row.duration_seconds):
+            detail = language_lock.in_their_language(
+                prompt, f"No output · {row.duration_seconds:.2f}s · Tokens: {row.tokens_used}",
+                f"دون نص · {row.duration_seconds:.2f} ث · الرموز: {row.tokens_used}")
+            parts.append(f"❌ **{worker_label(row.worker)}**: {detail}")
+    return "\n\n".join(parts)
 
 
 # Chat-app delivery also runs without the web UI installed.
@@ -134,9 +175,13 @@ _PARTIAL_MESSAGES = {
     },
     "empty": {
         "en": "Swarm task {task} ended without a result ({status}).",
-        "ar": "انتهت مهمة السرب {task} دون نتيجة.",
+        "ar": "انتهت مهمة السرب {task} دون نتيجة ({state}).",
     },
     "reason": {"en": "Why: ", "ar": "السبب: "},
+    "gateway": {
+        "en": "Swarm task stopped after {duration} (gateway wait budget). Check Task History before retrying. Tools may have changed things.",
+        "ar": "توقفت مهمة السرب بعد {duration} لانتهاء مهلة البوابة. راجع سجل المهام قبل إعادة المحاولة. ربما غيّرت الأدوات بعض الأمور.",
+    },
     "wait": {
         "en": "It waited {duration} for approvals.",
         "ar": "مدة انتظار الموافقات: {duration}.",
@@ -174,8 +219,7 @@ def _wait_words(seconds: float) -> tuple[str, str]:
 
 def partial_message(task: Any, result: Any, *, output: str = "", attach: bool = False) -> str:
     """Use the same warning for automatic delivery and a direct /swarm reply."""
-    output = output or stopped_findings(result)
-    reason = (getattr(result, "error", "") or "").strip()
+    output = output or stopped_findings(result, getattr(task, "prompt", ""))
     metadata = getattr(result, "metadata", None) or {}
     waited = float(metadata.get("approval_wait_seconds") or 0)
     parts = [result.status if result.status in ("timeout", "cancelled") else "partial"]
@@ -192,29 +236,80 @@ def partial_message(task: Any, result: Any, *, output: str = "", attach: bool = 
         " ".join(_PARTIAL_MESSAGES[key]["en"] for key in parts).format(task=task.id, duration=en),
         " ".join(_PARTIAL_MESSAGES[key]["ar"] for key in parts).format(task=task.id, duration=ar),
     )
-    if reason and reason not in output:
-        head += "\n" + _reason_line(task, reason)
-    return f"{head}\n\n{output}"
+    return f"{head}{_reason_line(task, result)}\n\n{output}"
 
 
-def _reason_line(task: Any, error: str) -> str:
-    return language_lock.in_their_language(
-        getattr(task, "prompt", ""), _PARTIAL_MESSAGES["reason"]["en"], _PARTIAL_MESSAGES["reason"]["ar"]
-    ) + error[:600]
+def gateway_timeout(prompt: str, seconds: float, broadcast: bool) -> str:
+    en, ar = _wait_words(seconds)
+    if broadcast:
+        en = f"{round(seconds)} seconds"
+    words = _PARTIAL_MESSAGES["gateway"]
+    return language_lock.in_their_language(prompt, words["en"].format(duration=en), words["ar"].format(duration=ar))
+
+
+def _diagnostic(error: str) -> tuple[str, str]:
+    arabic = error.replace(" Tools that change things had already run (", " سبق تشغيل أدوات تُجري تغييرات (")
+    arabic = arabic.replace("inspect their effects before running it again.", "تحقق من آثارها قبل إعادة المحاولة.")
+    arabic = arabic.replace(" It had run tools that change things (", " شغّل أدوات تُجري تغييرات (")
+    arabic = arabic.replace("not retried", "لم تُعد المحاولة").replace("inspect their effects.", "تحقق من آثارها.")
+    if error.startswith("Cancelled by user"):
+        return error, arabic.replace("Cancelled by user", "ألغى المستخدم المهمة", 1)
+    if error.startswith("Stopped: Kazma shut down."):
+        return error, arabic.replace("Stopped: Kazma shut down.", "توقفت كاظمه.", 1)
+    who, marker, tail = error.partition(" timed out")
+    if marker and (who == "Task" or who.startswith(("Worker '", "Router worker '"))):
+        name = worker_label(who.partition("'")[2][:-1]) if who != "Task" else ""
+        en, ar = (f"Worker '{name}'", f"العامل {name}") if name else ("Task", "المهمة")
+        if tail.startswith(" after "):
+            number, sep, rest = tail[7:].partition("s")
+            if sep and number.count(".") <= 1 and len(number) < 12 and number.replace(".", "", 1).isdecimal():
+                arabic_tail = arabic.partition(" timed out after ")[2].replace("(reaped by watchdog)", "(أوقفها المراقب)")
+                duration, arabic = _wait_words(float(number))
+                extra = arabic_tail.partition("s")[2]
+                return f"{en} timed out after {duration}{rest}", f"انتهت مهلة {ar} بعد {arabic}{extra}"
+        if tail in ("", "."):
+            return f"{en} timed out{tail}", f"انتهت مهلة {ar}."
+    return error, arabic.replace("(reaped by watchdog)", "(أوقفها المراقب)")
+
+
+def _reason_line(task: Any, result: Any) -> str:
+    workers = getattr(result, "worker_results", ()) or ()
+    raw = getattr(result, "error", "") or ""
+    reasons = raw.split("; ") if raw else []
+    for row in workers:
+        if row.error and row.error != raw and row.error not in reasons:
+            reasons.append(row.error)
+    error = tool_error_reason("; ".join(reasons)).strip()
+    redundant = {"timeout": {"task timed out", "timeout", "timed out", "the task reached its time limit"},
+                 "cancelled": {"cancelled", "task cancelled", "task was cancelled", "the task was cancelled"}}
+    if not error or error.lower().rstrip(".") in redundant.get(result.status, set()):
+        return ""
+    count = sum(r.status in ("failed", "error", "timeout", "cancelled") for r in workers)
+    messages = [_diagnostic(piece) for piece in error.split("; ")]
+
+    def line(lang: str, index: int, label: str) -> str:
+        reason = "; ".join(pair[index] for pair in messages)
+        if len(reason) > 600:
+            reason = reason[:600].rstrip() + "…"
+        suffix = f" ({label}: {count})" if count > 1 else ""
+        return _PARTIAL_MESSAGES["reason"][lang] + reason + suffix
+
+    return "\n" + language_lock.in_their_language(
+        getattr(task, "prompt", ""), line("en", 0, "Failed workers"), line("ar", 1, "عدد العمال المتعثرين")
+    )
 
 
 def _delivery_message(task: Any, result: Any) -> tuple[str, dict[str, Any] | None]:
     """The text to send for *task*'s ending, and the file to attach (or None)."""
     status = str(getattr(result, "status", "") or "")
-    error = str(getattr(result, "error", "") or "")
-    output = _output_of(result) if status == "success" else stopped_findings(result)
+    output = _output_of(result) if status == "success" else stopped_findings(result, getattr(task, "prompt", ""))
     if not output:
+        state = {"timeout": "انتهت المهلة", "cancelled": "أُلغيت", "partial": "نتيجة جزئية",
+                 "success": "اكتملت"}.get(status, "فشل")
         head = language_lock.in_their_language(
             getattr(task, "prompt", ""), _PARTIAL_MESSAGES["empty"]["en"], _PARTIAL_MESSAGES["empty"]["ar"]
-        ).format(task=task.id, status=status or "failed")
-        if error:
-            head += f"\n{_reason_line(task, error)}"
-        return head, None
+        ).format(task=task.id, status=status or "failed", state=state)
+        return head + _reason_line(task, result), None
     minutes = float(getattr(result, "duration_seconds", 0.0) or 0.0) / 60
     head = f"Swarm task {task.id} finished ({minutes:.0f} min)."
     if len(output) <= INLINE_MAX_CHARS:
