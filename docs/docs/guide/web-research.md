@@ -197,7 +197,7 @@ The supervisor chooses tools; you do not need to name them unless you want contr
 
 | Tool | Role |
 |------|------|
-| `web_search` | Search (SearXNG → DuckDuckGo → Bing HTML → Wikipedia). Prefer `KAZMA_SEARXNG_URL`. |
+| `web_search` | Search (SearXNG → Tavily when allowed → Bing HTML → Wikipedia). Prefer `KAZMA_SEARXNG_URL`. |
 | `read_url` | One URL, **paged window** (`offset`, `max_chars`). Header shows total length + next offset. |
 | `read_url_to_file` | Full extract saved **inside the workspace** (default folder `KAZMA_RESEARCH_DIR`, usually `research/`). |
 | `crawl_page` | Native alias of `read_url` (advanced-web-crawler skill). |
@@ -287,13 +287,15 @@ recovery with their original scope; see the durable pipeline recovery section.
 
 ## Stronger search (SearXNG)
 
-`web_search` tries **SearXNG first**, then DuckDuckGo → Bing → Wikipedia.
-A backend that answers with nothing goes on to the next, and so does one whose
-results are mostly about something else: fewer than half of them hold a word of
-the query in their title, snippet or address. A search engine that blocks
-automated queries often answers that way rather than with nothing. Wikipedia is
-a full-text search of English Wikipedia articles, the last fallback when the
-other engines are rate-limited.
+`web_search` first asks SearXNG, which runs on your machine and sends the
+query to Google CSE, DuckDuckGo, Bing and Yahoo. SearXNG reads changes to
+`deploy/searxng/settings.yml` when its container restarts.
+
+Kazma puts matching pages first. If SearXNG returns nothing or fewer than
+half the displayed results contain a query word in the title, snippet or
+address, Kazma moves to the next service without retrying other addresses.
+The next services are Tavily when it is configured and allowed, then Bing's own
+page, and last a full-text search of English Wikipedia.
 
 | Setup | Command / env |
 |-------|----------------|

@@ -1,4 +1,6 @@
 """Actual isolated search entries under hostile HTTP, DNS and parser behavior."""
+from __future__ import annotations
+
 import asyncio
 import importlib
 import json
@@ -50,6 +52,39 @@ def child_http(tmp_path, monkeypatch):
         assert tree.closed and proc.returncode is not None
         assert not any(thread.is_alive() for thread in threads)
         assert all(stream.closed for stream in (proc.stdin, proc.stdout, proc.stderr))
+
+
+@pytest.mark.parametrize("count", [1, 4, 15])
+def test_searxng_candidates_before_cut(child_http, monkeypatch, count):
+    ws = importlib.import_module("kazma_core.tools.web_search")
+    base = "http://localhost:8088"
+    monkeypatch.setattr(ws, "_searxng_cache", {})
+    monkeypatch.setattr(ws, "_searxng_candidate_bases", lambda: [base])
+    query = "28240881A Ducati throttle body used for sale"
+    rows = [{"title": "Install Chrome"}, {"title": "Part", "content": "Ducati"},
+            {"title": "Browser help"}, {"title": "Stock", "url": "https://parts.example/28240881A"}]
+    rows += [{"title": str(i)} for i in range(30)]
+    child_http[0](f'  return httpx.Response(200,json={{"results":{rows!r}}})')
+    receipt = search_http.run_http_search("searxng", query, count, base=base, local=True)
+    assert len(receipt["results"]) == min(3 * count, 30)
+    monkeypatch.setattr(search_http, "run_http_search", lambda *a, **kw: receipt)
+    results, _ = ws._searxng_search(query, count)
+    expected = ["Part", "Stock", "Install Chrome", "Browser help"] + [str(i) for i in range(30)]
+    assert [row["title"] for row in results] == expected[:count]
+    assert not ws._answers_the_query(query, [{"title": "Install Chrome"}])
+
+
+def test_searxng_arabic_candidates_fit_output(child_http, monkeypatch):
+    ws = importlib.import_module("kazma_core.tools.web_search")
+    monkeypatch.setattr(ws, "_searxng_cache", {})
+    monkeypatch.setattr(ws, "_searxng_candidate_bases", lambda: ["http://localhost:8088"])
+    child_http[0]('  return httpx.Response(200,stream=httpx.ByteStream(json.dumps({"results":'
+                  '[{"title":"English page"}] + [{"title":"الكويت","content":"س"*8192}]*29},'
+                  'ensure_ascii=False).encode()))')
+    results, _ = ws._searxng_search("تاريخ الكويت", 15)
+    assert 1 < len(results) < 15
+    assert results[0]["title"] == "الكويت"
+    assert results[-1]["title"] == "English page"
 
 
 @pytest.mark.parametrize('backend,body,href', [

@@ -4,10 +4,45 @@ from __future__ import annotations
 
 import importlib
 import time
+from pathlib import Path
 
 import pytest
+import yaml
 
 ws = importlib.import_module("kazma_core.tools.web_search")
+
+
+def test_shipped_searxng_engines():
+    path = Path(__file__).resolve().parents[1] / "deploy/searxng/settings.yml"
+    settings = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert settings["use_default_settings"] is True
+    assert "json" in settings["search"]["formats"]
+    overrides = {e["name"]: e["disabled"] for e in settings.get("engines", [])}
+    assert overrides == {"bing": False, "yahoo": False}
+
+
+@pytest.mark.parametrize("query", ["Kuwait history", "تاريخ الكويت"])
+@pytest.mark.parametrize("first", ["ok", "timeout", "http"])
+def test_empty_goes_straight_to_next_service(monkeypatch, query, first):
+    bases = ["http://localhost:1", "http://localhost:2", "http://localhost:3"]
+    calls = []
+
+    def search(backend, q, count, *, base, local):
+        calls.append(base)
+        status = first if base == bases[0] else "ok"
+        return dict(status=status, reached=status != "timeout", results=[],
+                    detail="500" if status == "http" else "")
+
+    def fallback(q, count):
+        calls.append("tavily")
+        return [{"title": q}], "tavily:ok"
+
+    monkeypatch.setattr(ws, "_searxng_candidate_bases", lambda: bases)
+    monkeypatch.setattr("kazma_core.web_acquire.search_http.run_http_search", search)
+    monkeypatch.setattr(ws, "_tavily_search", fallback)
+    assert ws._run_search(query, 1)[2] == "tavily"
+    assert calls == bases[:1 if first == "ok" else 2] + ["tavily"]
+    assert "silent_since" in ws._searxng_cache
 
 
 @pytest.fixture(autouse=True)

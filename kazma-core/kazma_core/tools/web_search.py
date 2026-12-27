@@ -177,7 +177,14 @@ def _searxng_search(query: str, max_results: int) -> tuple[list[dict[str, str]] 
             if results:
                 _searxng_cache['note'] = note
                 _searxng_answered()
-                return results, note
+                from kazma_core.memory.query_terms import content_terms
+
+                terms = content_terms(query)
+                if terms:
+                    results = sorted(results, key=lambda row: not _matches_terms(row, terms))
+                return results[:max_results], note
+            last_note = note
+            break
         elif status == 'http':
             note = f"searxng:http_{receipt['detail']}@{base}"
         else:
@@ -291,6 +298,12 @@ def _wikipedia_search(query: str, max_results: int) -> tuple[list[dict[str, str]
     return _http_backend('wikipedia', query, max_results)
 
 
+def _matches_terms(row: dict[str, str], terms: list[str]) -> bool:
+    from kazma_core.memory.query_terms import mentions
+
+    return mentions(" ".join(str(row.get(key) or "") for key in ("title", "body", "href")), terms)
+
+
 def _answers_the_query(query: str, results: list[dict[str, str]]) -> bool:
     """Whether a backend's results are about the query at all.
 
@@ -302,15 +315,12 @@ def _answers_the_query(query: str, results: list[dict[str, str]]) -> bool:
     chain stopped at the first non-empty answer and research read them as
     its sources. A query with no content word is not judged.
     """
-    from kazma_core.memory.query_terms import content_terms, mentions
+    from kazma_core.memory.query_terms import content_terms
 
     terms = content_terms(query)
     if not terms or not results:
         return True
-    related = sum(
-        1 for row in results
-        if mentions(" ".join(str(row.get(key) or "") for key in ("title", "body", "href")), terms)
-    )
+    related = sum(_matches_terms(row, terms) for row in results)
     return related * 2 >= len(results)
 
 
