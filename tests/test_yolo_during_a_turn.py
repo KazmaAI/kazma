@@ -22,7 +22,7 @@ def test_terminal():
 
 @pytest.mark.parametrize("state", ["running", "waiting", "unreadable", "finished", "idle"])
 @pytest.mark.parametrize("command", ["/YOLO", "/yolo on", "/yolo off", "/yolo status", "refused"])
-async def test_route(monkeypatch, state, command):
+async def test_route(monkeypatch, caplog, state, command):
     from kazma_core.spaces import features, scope
     from kazma_ui import gate_view, sse_chat as chat
     from kazma_ui.sse_chat import _capacity as cap
@@ -38,15 +38,15 @@ async def test_route(monkeypatch, state, command):
     body = {"message": "/yolo" if refused else command, "session_id": "live", "live_yolo": state == "finished"}
     monkeypatch.setattr(chat, "read_json", AsyncMock(return_value=body))
     monkeypatch.setattr(cap.active_turns, "get_active_turn", lambda _: Mock(done=lambda: state != "running"))
-    monkeypatch.setattr(gate_view, "status_rows", Mock(return_value=([1] if state == "waiting" else [], []), side_effect=OSError if state == "unreadable" else None))
+    monkeypatch.setattr(gate_view, "status_rows", Mock(return_value=([1] if state == "waiting" else [], []), side_effect=OSError("diary") if state == "unreadable" else None))
     monkeypatch.setattr(scope, "spaces_enforced", lambda: True)
     monkeypatch.setattr(scope, "bound_asker", lambda: Mock())
     monkeypatch.setattr(features, "command_refusal", lambda *_: "Unavailable here" if refused else "")
-    monkeypatch.setattr(cap, "_yolo_confirmation", Mock(return_value="enabled"))
+    monkeypatch.setattr(cap, "_yolo_confirmation", Mock(side_effect=lambda *_: "late" if gate_view.status_rows.called else "enabled"))
     response = await endpoint(Mock())
     frames = [line async for line in response.body_iterator]
     assert persist.call_count == int(state in ("finished", "idle"))
-    assert cap._yolo_confirmation.called != refused
+    assert cap._yolo_confirmation.called != refused and "diary" not in caplog.text
     if state == "idle" or (refused and state == "finished"):
         assert [c.args[1] for c in journal.await_args_list] == ["token" if refused else "capacity", "done"]
     elif refused:

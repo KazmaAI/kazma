@@ -37,12 +37,14 @@ def _stream(gen: AsyncGenerator[str, None]) -> StreamingResponse:
 
 
 def yolo_turn_open(thread_id: str) -> bool:
+    from kazma_core.db.pg_helpers import store_errors
+
     from kazma_ui.gate_view import status_rows
 
     try:
         return active_turns.is_turn_running(thread_id) or bool(status_rows(thread_id)[0])
-    except Exception:  # /yolo off must work while the approvals can't be read
-        logger.warning("[Chat] approvals unreadable; the YOLO reply stays live", exc_info=True)
+    except store_errors() as exc:  # The error's own words can hold a card's text.
+        logger.warning("[Chat] approvals unreadable (%s); the YOLO reply stays live", type(exc).__name__)
         return True
 
 
@@ -133,15 +135,12 @@ def intercept_capacity_fast_path(
             return _stream(_plan_generator()), None
 
     if is_yolo_command(raw_msg):
-        # A second tab may not yet know about the pump. Conversely the
-        # pump may finish while the requesting tab's command is in flight.
-        running = yolo_turn_open(thread_id)
-        private = live_yolo or running
+        # Switch first: reading the approvals can wait for a locked store.
         confirmation = _yolo_confirmation(thread_id, session_id, raw_msg)
+        running = yolo_turn_open(thread_id)  # Another tab may not know of the turn yet.
+        private = live_yolo or running
         if not running:
-            _persist_instant_turn(
-                session, thread_id, raw_msg, confirmation, kind="capacity"
-            )
+            _persist_instant_turn(session, thread_id, raw_msg, confirmation, kind="capacity")
 
         async def _yolo_generator() -> AsyncGenerator[str, None]:
             if private:
