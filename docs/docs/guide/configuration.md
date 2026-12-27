@@ -160,8 +160,8 @@ Configurable via Settings UI (**Settings → Agent → Non-Stop & Self-Healing**
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `llm.base_url` | string | `https://api.openai.com/v1` | OpenAI-compatible endpoint. `/v1` is auto-appended if the address has no version of its own (except Ollama :11434 and LiteLLM :4000). |
-| `llm.api_key` | string | `''` | Leave empty to load from env (`OPENAI_API_KEY` → `KAZMA_API_KEY` → `"not-needed"` for local). |
-| `llm.model` | string | `gpt-6.1-terra` | Model id of the `custom` profile: an install set up by environment variables alone. An install that already stored one keeps it. |
+| `llm.api_key` | string | `''` | Key for the generic `llm.base_url`. See [API keys](#api-keys) for environment defaults. |
+| `llm.model` | string | `gpt-6.1-terra` | Model or deployment name for the generic profile and providers without a default model. |
 | `llm.max_tokens` | int | `4096` | Completion token cap. |
 | `llm.temperature` | float | `0.7` | Sampling temperature. |
 | `llm.timeout` | float | `60.0` | Per-request timeout (seconds). |
@@ -406,7 +406,8 @@ Two predefined pipelines (lists of stages, each with `name`, `role`, `worker_nam
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `backups.pg.enabled` | bool | `true` | Database dumps when Kazma runs on PostgreSQL. The newest 3 are kept; `backups.pg.retention` is not applied today. |
+| `backups.pg.enabled` | bool | `true` | Database dumps when Kazma runs on PostgreSQL. |
+| `backups.pg.retention` | int | `3` | How many valid dumps stay on this machine. `KAZMA_PG_BACKUP_RETENTION` wins over it. |
 | `backups.offsite.enabled` / `.keep` | bool / int | `true` / `7` | Copy backups off this machine, and how many copies are kept (`0` keeps all). The switch alone copies nothing: it also needs a provider from Settings → Backup or `backups.offsite.rclone_remote`. |
 | `backups.extra_paths` | string | `research` | Folders and files of the install folder to back up too, separated by commas. Your value replaces the default; `kazma.yaml` is always included. |
 
@@ -499,8 +500,10 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 | `DISCORD_BOT_TOKEN` | Discord adapter token. | empty |
 | `SLACK_BOT_TOKEN` | Slack bot token. | empty |
 | `SLACK_APP_TOKEN` | Slack app token (Socket Mode). | empty |
-| `OPENAI_API_KEY` | OpenAI key (also generic LLM fallback #2). | empty |
-| `<PROVIDER>_API_KEY` | A provider's key when none is saved for it in Settings: `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `GROQ_API_KEY`, `XAI_API_KEY` and so on. On a new install it also switches that provider on. | not listed |
+| `OPENAI_API_KEY` | OpenAI or the generic `llm.base_url` you configure. | empty |
+| `DEEPSEEK_API_KEY` | Key for the `deepseek` provider. | empty |
+| `ANTHROPIC_API_KEY` | Key for the `anthropic` provider. | empty |
+| `<PROVIDER>_API_KEY` | The same for every other provider: `GROQ_API_KEY`, `XAI_API_KEY` and so on. On a new install, a provider whose key is found here starts switched on. See [API keys](#api-keys). | not listed |
 | `GOOGLE_CLOUD_PROJECT` | GCP project for Vertex AI (if ADC lacks a default). | commented out |
 | `SWARM_CHAT_ID` | Swarm group chat id (feeds `swarm.group_chat_id`). | empty |
 | `KAZMA_SECRET` | The sign-in and API secret, approvals included. Kazma makes one when none is set: set your own before you let other machines reach Kazma (`KAZMA_HOST`). It does not change the address itself. Also signs Hub skills (`kazma hub sign`). | commented out |
@@ -514,7 +517,7 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 |---|---|---|
 | `KAZMA_AUTH_DISABLED` | Leave it unset. It is meant to switch sign-in off on one machine, but at a normal start Kazma makes a `KAZMA_SECRET` when none is set, that secret wins, and sign-in stays on. Kazma refuses to start with it when other machines can reach it (`KAZMA_HOST`, a declared proxy) or once a second person has an account. With `KAZMA_PRODUCTION=1` the API answers 503. | `security/boot_guard.py` |
 | `KAZMA_DISCLOSURE_KEY` | Disclosure HMAC key; auto-generated if unset. | `config_store.py` |
-| `KAZMA_API_KEY` | LLM key fallback #3. | `llm_provider.py` |
+| `KAZMA_API_KEY` | General fallback for Bearer authentication. | `model_registry.py`, `llm_provider.py` |
 | `KAZMA_MAX_COST` | Cost breaker ceiling in USD (default `$5.00`). It stops the agent only when you have also been silent for the silence window. `0` switches the whole breaker off, the hard ceiling too. | `cost_breaker.py` |
 | `KAZMA_HARD_MAX_COST` | Hard ceiling that stops the agent at once (default `$15.00`). It does not follow `KAZMA_MAX_COST`: lower it too if you lower that one. | `cost_breaker.py` |
 | `KAZMA_SILENCE_WINDOW` | Cost breaker silence window (default `900` s, 15 minutes). | `cost_breaker.py` |
@@ -529,20 +532,13 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 | `KAZMA_PORT` | The server's port (default `9090`): `serve.py` (what the guard runs), `kazma serve` and `kazma gateway`. | `serve.py`, `kazma_cli/gateway.py` |
 | `HF_HUB_DISABLE_SYMLINKS_WARNING` / `HF_HUB_DISABLE_TELEMETRY` | Silence HuggingFace telemetry (set by CLI). | `main.py` |
 
-> A key saved in Settings wins over the provider's environment variable. The variable's name is the provider's name in capitals, with `_` for everything that is not a letter or a digit, then `_API_KEY`. Google also reads `GEMINI_API_KEY`.
-
 ---
 
 ## 4. API keys {#api-keys}
 
-A provider chosen in Settings uses the key saved for it, then `<PROVIDER>_API_KEY`, then, if it signs in with a Bearer key, `KAZMA_API_KEY`. When none of them is set, the client for OpenAI-compatible providers (`LLMProvider._resolve_api_key()` in `llm_provider.py`) resolves in this order:
-
-1. `self.config.api_key` (from `LLMConfig`)
-2. `os.getenv("OPENAI_API_KEY")`
-3. `os.getenv("KAZMA_API_KEY")`
-4. `"not-needed"` (only for a local server, such as LM Studio or Ollama)
-
-**Save a key in Settings for every provider you switch on.** A saved key always comes first.
+Saved rows use their saved key, then the uppercase row name with punctuation replaced by `_` and `_API_KEY` appended (`Z.AI` uses `Z_AI_API_KEY`). On the preset's HTTPS host, its variable comes next. Agent Platform uses `VERTEX_API_KEY`. For saved Bearer rows, `KAZMA_API_KEY` comes last.
+With `KAZMA_PROVIDER` and a key variable, Kazma uses the provider's default model unless a saved selection applies, and `KAZMA_MODEL` chooses another. Self-hosted servers can use `llm.api_key` with `llm.base_url`.
+The generic remote profile checks `llm.api_key`, `CUSTOM_API_KEY`, `OPENAI_API_KEY` and `KAZMA_API_KEY` in order. Local servers can run without a key.
 
 Provider-specific **dummy keys** for local servers (`get_dummy_api_key` in `url_utils.py`):
 
@@ -633,12 +629,28 @@ The retry/backoff helpers read overrides from ConfigStore (`retry.py`):
 
 ## 7. Security config files
 
-### 7.1 `kazma-permissions.yaml` — off until you configure it {#71-kazma-permissionsyaml--library-only-not-runtime-enforced}
+### 7.1 `kazma-permissions.yaml`
 
-> **Status:** the shipped file changes nothing by itself, but both parts below are enforced on the live tool path once you use them, on top of approvals (HITL), the shell allowlist, MCP classification and platform RBAC (`KAZMA_MULTI_USER`). The file is read once: restart Kazma after a change.
+The shipped file changes nothing by itself. Both parts below come on top of
+approvals. Restart Kazma after a change: a file that was read once stays in memory.
 
-- **`users:`** is an allowlist for Kazma's own tools; it does not cover the tools of MCP servers. As soon as any user in it has an `allowed` or `denied` entry, or with `KAZMA_PERMISSIONS_ENFORCE=1`, Kazma runs only those of its tools that `users.default.allowed` names. Put `"*"` there to allow all but the `denied` ones. With only a `denied` list, every one of them is refused. Set `KAZMA_PERMISSIONS_ENFORCE=1` when you rely on this list: without it, a file that Kazma cannot read switches the list off.
-- **`divisions:`** limits MCP servers when `KAZMA_DIVISION` (or the setting `agent.division`) names a division: a server in its `denied_mcp_servers`, or missing from its `allowed_mcp_servers`, is blocked. An empty `allowed_mcp_servers` allows every server, and a division that is not in the file limits nothing.
+**`users:`** covers Kazma's own tools, not those of MCP servers. The list of
+`users.default` applies when any user has a nonempty `allowed` or `denied`
+list, or when `KAZMA_PERMISSIONS_ENFORCE=1`. Use lists of tool names. An
+explicit denial overrides `allowed: ["*"]`. With only `denied`, every local
+tool is refused; add `allowed: ["*"]` to allow the rest. An empty key means
+nothing is set. Without that variable, a missing or empty file leaves this
+check off.
+
+**`divisions:`** limits MCP servers when `KAZMA_DIVISION` (or the setting
+`agent.division`) names a division: a server in its `denied_mcp_servers`, or
+missing from its `allowed_mcp_servers`, is blocked. An empty
+`allowed_mcp_servers` allows every server that is not denied.
+
+If Kazma cannot read the file, it refuses the affected calls and logs the
+error. Invalid user rules block local tools; invalid division rules block MCP
+calls in that division. Fix the file and try again: a failed read is retried
+on the next call.
 
 `cross_division_rules` is read by nothing. The shipped file:
 

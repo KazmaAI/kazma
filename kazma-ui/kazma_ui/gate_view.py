@@ -9,8 +9,9 @@ gate that is already known not-interactive (historical Approved/Denied).
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import Any, Mapping, Sequence, TypedDict
+from typing import Any, Mapping, NotRequired, Sequence, TypedDict
 
 from kazma_ui.turn_document import hitl_parts_of
 
@@ -56,6 +57,7 @@ class GateView(TypedDict):
     state: str
     interactive: bool
     slot: str
+    payload: NotRequired[dict[str, Any]]
 
 
 def interrupt_id_of(part: Mapping[str, Any] | None) -> str:
@@ -149,6 +151,28 @@ def _view(
     }
 
 
+def worker_outcome(row: Any, outcome: str | None = None) -> Any:
+    from dataclasses import replace
+    if getattr(row, "mechanism", "") != "swarm_bus" or _row_state(row) not in ("pending", "claimed"):
+        return row
+    if outcome is None:
+        from kazma_core.db.pg_helpers import store_errors
+        from kazma_core.swarm import shared_approvals
+        try:
+            outcome = (shared_approvals.get(row.gate_id) or {}).get("status")
+        except store_errors():
+            logger.warning("[gate_view] worker decision unavailable")
+    return replace(row, state="settled", decision=outcome) if outcome in ("approved", "denied") else row
+
+
+def status_rows(thread_id: str) -> tuple[list[Any], list[Any]]:
+    from kazma_core.safety.hitl_gates import live_gates, recent_worker_gates
+    live = live_gates(thread_id)
+    views = {r.gate_id: worker_outcome(r) for r in live}
+    views.update((r.gate_id, r) for r in recent_worker_gates(thread_id))
+    return live, sorted(views.values(), key=lambda r: r.created_at)
+
+
 def _view_from_row(row: Any, *, part: Mapping[str, Any] | None = None) -> GateView:
     iid = interrupt_id_of(part) if part else ""
     gid = _row_id(row)
@@ -165,10 +189,15 @@ def _view_from_row(row: Any, *, part: Mapping[str, Any] | None = None) -> GateVi
             interactive=True,
             slot="pending",
         )
+        if getattr(row, "mechanism", "") == "swarm_bus":
+            from kazma_ui.hitl_gate_bridge import gate_row_to_pending_item_fields
+            item = gate_row_to_pending_item_fields(row)
+            out["payload"] = dict(item, args=item["arguments"], tool=item["tool_name"])
+            return out
         try:
             pl = row.payload() if hasattr(row, "payload") else None
             if isinstance(pl, dict) and pl:
-                out["payload"] = pl  # type: ignore[typeddict-unknown-key]
+                out["payload"] = pl
                 if not out["tool"]:
                     out["tool"] = str(pl.get("tool") or pl.get("tool_name") or "")
         except Exception:
@@ -187,14 +216,13 @@ def _view_from_row(row: Any, *, part: Mapping[str, Any] | None = None) -> GateVi
     outcome = st
     if st == "settled":
         decision = str(getattr(row, "decision", "") or "").strip().lower()
-        if decision in ("approve", "approved"):
+        if decision in ("approve", "approved", "yolo") or decision.startswith("option:"):
             outcome = "approved"
-        elif decision in ("deny", "denied", "aborted"):
+        elif decision in ("deny", "denied", "aborted", "cancelled"):
             outcome = "denied"
-        elif part is not None:
-            ps = _part_state(part)
-            if ps in _TERMINAL_PART_STATES:
-                outcome = ps
+        else:
+            ps = _part_state(part or {})
+            outcome = ps if ps in _TERMINAL_PART_STATES and ps != "inflight" else "error"
     return _view(
         gate_id=gid,
         interrupt_id=iid or gid,
@@ -424,7 +452,7 @@ def attach_view_to_hitl_frame(frame: dict[str, Any], thread_id: str) -> dict[str
             "tool": str(src.get("tool") or ""),
             "payload": src,
         }
-        rows = list(display_gates(thread_id) or [])
+        rows = [worker_outcome(r) for r in display_gates(thread_id) or []]
         rows_for_this = rows
         if str(part_state).lower() in _DECISION_FRAME_STATES and iid:
             rows_for_this = [
@@ -500,7 +528,7 @@ def live_snapshot(thread_id: str) -> tuple[list[Any], bool]:
 
         if not registry_on():
             return [], False
-        return list(display_gates(thread_id)), True
+        return [worker_outcome(r) for r in display_gates(thread_id)], True
     except Exception:
         logger.debug("[gate_view] live snapshot failed", exc_info=True)
         return [], False
@@ -515,7 +543,8 @@ async def live_snapshot_async(thread_id: str) -> tuple[list[Any], bool]:
 
         if not registry_on():
             return [], False
-        return list(await display_gates_async(thread_id)), True
+        rows = await display_gates_async(thread_id)
+        return await asyncio.to_thread(lambda: [worker_outcome(r) for r in rows]), True
     except Exception:
         logger.debug("[gate_view] live snapshot failed", exc_info=True)
         return [], False

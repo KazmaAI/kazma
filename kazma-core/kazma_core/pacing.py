@@ -12,6 +12,12 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from kazma_core.memory.episode_text import (
+    _FAREWELL_PATTERNS,
+    _GREETING_PHRASES as _GREETING_PATTERNS,
+    _courtesy_phrase,
+)
+
 __all__ = ["ConversationPacing", "ConversationTurn", "Intent", "PacingState", "TransitionDecision"]
 
 logger = logging.getLogger(__name__)
@@ -39,46 +45,8 @@ class TransitionDecision(Enum):
 
 
 # ── Kuwaiti greeting patterns ─────────────────────────────────────────
-
-_GREETING_PATTERNS: list[str] = [
-    "السلام عليكم",
-    "هلا والله",
-    "شلونك",
-    "كيف حالك",
-    "ها شلونك",
-    "هلا والله هلا",
-    "صباح الخير",
-    "مساء الخير",
-    "هلا فيك",
-    "أهلاً وسهلاً",
-    "أهلا وسهلا",
-    "كيفك",
-    "شخبارك",
-    "عساك طيب",
-    "الحمد لله",
-    "الله يسلمك",
-    "تمام الحمد لله",
-    # Bare welcome greetings (2026-08-15: previously undetected — مرحبا fell
-    # through to the LLM instead of the fast path).
-    "مرحبا",
-    "مرحب",
-    "مرحبتين",
-    "أهلا",
-    "اهلا",
-    "هلا",
-]
-
-_FAREWELL_PATTERNS: list[str] = [
-    "في أمان الله",
-    "الله يحفظك",
-    "مع السلامة",
-    "يله مع السلامة",
-    "باي",
-    "إلى اللقاء",
-    "الله معك",
-    "تصبحون على خير",
-    "يالله مع السلامة",
-]
+# Greetings and farewells are the one list in memory.episode_text. A ready
+# reply is sent only when the whole message is one of them.
 
 _TRANSACTION_PATTERNS: list[str] = [
     "أبي",
@@ -171,21 +139,20 @@ class ConversationPacing:
         Returns the most likely intent based on pattern matching.
         """
         text = text.strip()
+        phrase = _courtesy_phrase(text)
 
-        # Check for farewells first
-        for pattern in _FAREWELL_PATTERNS:
-            if pattern in text:
-                return Intent.FAREWELL
+        # The whole message is a goodbye. "باي" inside "ايباي" is not.
+        if phrase in _FAREWELL_PATTERNS:
+            return Intent.FAREWELL
 
         # Check for transaction intent
         for pattern in _TRANSACTION_PATTERNS:
             if pattern in text:
                 return Intent.TRANSACTION
 
-        # Check for greeting
-        for pattern in _GREETING_PATTERNS:
-            if pattern in text:
-                return Intent.GREETING
+        # The whole message is a greeting. "هلا" before a question is not.
+        if phrase in _GREETING_PATTERNS:
+            return Intent.GREETING
 
         # Check for inquiry (question marks or question words)
         question_markers = ["?", "؟", "شلون", "كيف", "وين", "ليش", "شنو", "هل"]
@@ -349,7 +316,7 @@ class ConversationPacing:
         if is_ramadan:
             return "رمضان كريم! عساك من عواده"
 
-        t = (text or "").strip()
+        t = _courtesy_phrase(text)
         # Ordered: most specific greeting first (السلام عليكم before هلا).
         replies_by_type: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
             (("السلام عليكم", "سلام عليكم"), ("وعليكم السلام ورحمة الله وبركاته", "وعليكم السلام")),

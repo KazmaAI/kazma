@@ -9,7 +9,7 @@
 #
 # Build from the repository root:
 #   docker build -f deploy/document-broker/Dockerfile -t kazma-document-broker:local .
-FROM docker:29.9-cli@sha256:5a7af0dcb0e46c803efe9b45371dd21cb500e5b4453250394ac6f06d49b6e6f1 AS cli
+FROM docker:29.10-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 AS cli
 
 FROM python:3.14-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
 COPY --from=cli /usr/local/bin/docker /usr/local/bin/docker

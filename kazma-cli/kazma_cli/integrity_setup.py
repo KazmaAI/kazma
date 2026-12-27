@@ -102,7 +102,11 @@ def run(options, *, ask: Callable[[str], str] = input, run_command=subprocess.ru
     if not li.supported():
         _say("Integrity levels are a Windows protection: nothing to do on this system.")
         return 0
+    preview = options.check or options.dry_run
     if options.off:
+        if preview:
+            _say("Would turn tools at Low integrity off and leave the labels in place.")
+            return 0
         setup.set_switch(False)
         _say("Tools at Low integrity are off: tools start at Kazma's own level again (the server reads "
              "it within 15 seconds). `kazma setup integrity --undo` puts the labels back.")
@@ -111,10 +115,11 @@ def run(options, *, ask: Callable[[str], str] = input, run_command=subprocess.ru
         from kazma_core.security import low_integrity_marker as lm
 
         marker = lm.read() or lm.Marker()
-        _say("This turns tools at Low off and puts back what setup changed:")
+        _say("Would turn tools at Low off and put back what setup changed:" if preview else
+             "This turns tools at Low off and puts back what setup changed:")
         for change in marker.journal or [lm.Change("(nothing recorded)", "")]:
             _say(f"  {change.kind:10} {change.path}")
-        if options.dry_run:
+        if preview:
             return 0
         if not _confirm("Go ahead?", yes=options.yes, ask=ask):
             _say("Nothing changed.")

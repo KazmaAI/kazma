@@ -786,6 +786,9 @@ def create_sse_chat_router(
         raw_msg = (body.get("message") or "").strip()
         from kazma_ui.i18n import current_language
         from kazma_ui.sse_chat._command_discovery import discovery_reply
+        from kazma_ui.sse_chat._capacity import intercept_capacity_fast_path, is_yolo_command, yolo_turn_open
+
+        live_yolo = is_yolo_command(raw_msg) and body.get("live_yolo") is True
 
         # A command of a feature that is off for the person refuses at once
         # (Spaces S2-11): only where Spaces is enforced and a person is bound.
@@ -797,6 +800,11 @@ def create_sse_chat_router(
             _refused = await asyncio.to_thread(command_refusal, raw_msg, current_language())
             if _refused:
                 _refused = "⛔ " + _refused
+                if is_yolo_command(raw_msg) and await asyncio.to_thread(yolo_turn_open, thread_id):
+                    return StreamingResponse(
+                        iter([_sse_frame("error", {"content": _refused})]),
+                        media_type="text/event-stream",
+                    )
                 await asyncio.to_thread(_persist_instant_turn, session, thread_id, raw_msg, _refused)
 
                 async def _refused_gen() -> AsyncGenerator[str, None]:
@@ -903,8 +911,6 @@ def create_sse_chat_router(
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
 
-        from kazma_ui.sse_chat._capacity import intercept_capacity_fast_path
-
         # /long, /plan and /yolo write the chat's settings and its instant
         # row: off the loop (audit 2026-10-26 AUD-111).
         _cap_resp, _cap_rewrite = await asyncio.to_thread(
@@ -913,6 +919,7 @@ def create_sse_chat_router(
             thread_id=thread_id,
             session_id=session_id,
             raw_msg=raw_msg,
+            live_yolo=live_yolo,
         )
         if _cap_resp is not None:
             return _cap_resp
@@ -1197,16 +1204,14 @@ def create_sse_chat_router(
         _cur_url = (
             getattr(llm_provider, "config", None) and getattr(llm_provider.config, "base_url", "")
         ) or _active_profile.get("base_url", "")
-        # Same one definition as the fallback trigger above. A masked "***" or
-        # a `vault://` pointer reaching a cloud endpoint is a 401 with a worse
-        # message than this one; refuse it here instead.
-        if not _key_is_usable(_cur_key) and _is_cloud_url(_cur_url):
-            _help_msg = (
-                "⚠️ No API key configured for "
-                f"{_cur_url}. "
-                "Please go to Settings > Models, enter your API key, "
-                "and click Save before chatting."
-            )
+        from kazma_core.llm_provider import LLMError, require_chat_key
+        from kazma_core.retry import friendly_llm_error
+
+        try:
+            if _is_cloud_url(_cur_url):
+                require_chat_key(llm_provider, _cur_url, _cur_key)
+        except LLMError as exc:
+            _help_msg = friendly_llm_error(exc, user_text=user_message)
             return StreamingResponse(
                 iter([_sse_frame("error", {"content": _help_msg})]),
                 media_type="text/event-stream",
@@ -1830,15 +1835,15 @@ def create_sse_chat_router(
         # only then may it treat the LIST (including an empty list) as
         # truth. A read failure must not look like "no live gates".
         gates_authoritative = False
-        live_row_objs: list[Any] = []
+        live_row_objs, view_rows = [], []
         if thread_id:
             try:
                 from kazma_ui.hitl_gate_bridge import registry_on
 
                 if registry_on():
-                    from kazma_core.safety.hitl_gates import live_gates_async
+                    from kazma_ui.gate_view import status_rows
 
-                    live_row_objs = list(await live_gates_async(thread_id))
+                    live_row_objs, view_rows = await asyncio.to_thread(status_rows, thread_id)
                     gates_authoritative = True
             except Exception:
                 live_row_objs = []
@@ -1862,7 +1867,7 @@ def create_sse_chat_router(
             gate_views = list(
                 resolve_gate_views(
                     parts_for_view,
-                    live_row_objs,
+                    view_rows,
                     authoritative=gates_authoritative,
                 )
             )

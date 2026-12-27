@@ -253,12 +253,15 @@ engine's own run:
 - **One deadline owner: the engine.** The activity runs the same body as an
   in-process run (`SwarmEngine._run_admitted`, or `_resume`): the same
   deadline, the same watchdog and the same endings, `interrupted_by` and
-  `execution_outcome` included. Temporal's limits are taken from the same
-  budget and sit after the engine's own end of the run (the watchdog's margin,
-  its stop grace and 60 s more). If one of them fires anyway, or a cancel or
-  terminate is made through Temporal, the run stops the work and records it as
-  the engine would: `timeout` / `deadline`, `failed` / `worker_lost` (the
-  heartbeat stopped), `cancelled` / `temporal_cancel`.
+  `execution_outcome` included. The activity budget includes the watchdog's
+  margin, its stop grace and 60 s more. For single-worker dispatches,
+  pipelines, conditional routes, fan-out and consultations, the heartbeat
+  enforces this budget excluding approval waits. The server allows 30 days
+  for the activity, or longer if the budget exceeds that. For broadcasts,
+  the server enforces the budget directly. When a limit expires
+  or Temporal cancels or terminates a run, Kazma stops the work and records
+  `timeout` / `deadline`, `failed` / `worker_lost` (the heartbeat stopped),
+  or `cancelled` / `temporal_cancel`.
 - **One retry owner: the engine.** Temporal never runs the activity again
   (`maximum_attempts=1`). A worker's own retries run inside it, only while no
   tool that changes things has run.

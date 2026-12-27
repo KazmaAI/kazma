@@ -7,6 +7,7 @@ a mail account that Kazma said it could not save replaces the one his mail works
 
 from __future__ import annotations
 
+import errno
 import http.server
 import json
 import threading
@@ -104,6 +105,22 @@ async def test_a_sign_in_that_cannot_start_says_why(page, taken, words) -> None:
     del _SignInServer.known[taken]
     answer = (await page.post(START)).json()
     assert answer["status"] == "error" and words in answer["error"], answer
+    assert page.opened == [] and await _shown(page) == "none"
+
+
+@pytest.mark.parametrize("number", [errno.EADDRINUSE, errno.EACCES])
+async def test_callback_failure_does_not_become_the_sign_in_sentence(page, monkeypatch, number) -> None:
+    """A listener failure is a diagnostic, even when its text looks harmless."""
+    async def unavailable(pending, port):
+        raise OSError(number, "internal listener diagnostic")
+
+    monkeypatch.delenv("KAZMA_VERBOSE_ERRORS", raising=False)
+    monkeypatch.setattr(oauth, "_run_callback_listener", unavailable)
+    answer = (await page.post(START)).json()
+    assert answer["status"] == "error"
+    assert answer["error"].startswith("Callback listener failed")
+    assert ("address already in use" in answer["error"]) == (number == errno.EADDRINUSE)
+    assert "internal listener diagnostic" not in answer["error"]
     assert page.opened == [] and await _shown(page) == "none"
 
 

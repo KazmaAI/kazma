@@ -24,6 +24,7 @@ import yaml
 
 from kazma_core import container_services as cs
 from kazma_core import install_components as ic
+from kazma_core.postgres_service import PG_MAJOR
 
 ROOT = Path(__file__).resolve().parents[1]
 _DEFAULT = re.compile(r"\$\{[A-Z0-9_]+:-([^}]*)\}")
@@ -141,6 +142,30 @@ def test_every_shipped_compose_image_is_pinned_by_digest():
     planted = {"old.yml": "services:\n  db:\n    image: postgres:16-alpine\n"
                           "  web:\n    image: nginx:1.27-alpine\n  graph:\n    image: neo4j:5\n"}
     assert len(unpinned_images(planted)) == 3
+
+
+def _postgres_majors(compose: dict) -> dict[str, str]:
+    majors = {}
+    for service, body in (compose.get("services") or {}).items():
+        image = str((body or {}).get("image") or "").partition("@")[0]
+        repository, _, tag = image.rsplit("/", 1)[-1].partition(":")
+        if repository == "postgres":
+            majors[service] = tag.partition("-")[0].partition(".")[0]
+    return majors
+
+
+def test_compose_postgres_matches_the_installers_major():
+    """A digest pin alone allows a major upgrade against an existing data volume."""
+    expected = str(PG_MAJOR)
+    planted = {"services": {"db": {"image": f"postgres:{PG_MAJOR + 1}.0-alpine@sha256:" + "a" * 64}}}
+    assert _postgres_majors(planted)["db"] != expected
+
+    majors = {path: _postgres_majors(_compose(path)) for path in _tracked_compose_files()}
+    for path in ("docker-compose.postgres.yml", "docker-compose.ha.yml"):
+        assert majors[path]["db"] == expected, path
+    for path, services in majors.items():
+        for service, major in services.items():
+            assert major == expected, f"{path}: {service}"
 
 
 #: What each service's image sends home unless told not to, and the setting

@@ -395,16 +395,14 @@ def _pg_dump_state() -> dict[str, Any]:
         logger.debug("[universal-backup] pg_backup_enabled check failed", exc_info=True)
 
     try:
-        pg_dir = _data_dir() / "backups" / "pg"
-        dumps = sorted(
-            (f for f in pg_dir.glob("pg_shared_*.dump") if f.is_file()),
-            key=lambda f: f.stat().st_mtime,
-        )
+        from kazma_core.db.pg_backup import valid_pg_backups
+
+        dumps = valid_pg_backups()
         if not dumps:
             state["error"] = "no Postgres dump exists yet"
             return state
 
-        newest = dumps[-1]
+        newest = dumps[0]
         stat = newest.stat()
         age_h = max(0.0, (time.time() - stat.st_mtime) / 3600.0)
         stale_h = _pg_dump_stale_hours()
@@ -1258,7 +1256,7 @@ def _prune(retention: int) -> int:
 def _read_retention() -> int:
     """Live-read the backup retention (env override → ``backups.retention``).
 
-    Mirrors pg_backup's reader: ``KAZMA_BACKUP_RETENTION`` wins, then the
+    ``KAZMA_BACKUP_RETENTION`` wins, then the
     ConfigStore key, then the default of 7. Clamped to >= 1, never raises.
     """
     try:

@@ -10,23 +10,6 @@ set -euo pipefail
 BIP="${1:-10.213.0.1/24}"
 POOL="${2:-10.213.128.0/17}"
 
-# Drives at /c, /g (compose's COMPOSE_CONVERT_WINDOWS_PATHS writes /c/...),
-# no Windows programs from inside, systemd for dockerd.
-cat > /etc/wsl.conf <<'EOF'
-[boot]
-systemd=true
-
-[automount]
-root=/
-
-[interop]
-enabled=false
-appendWindowsPath=false
-
-[user]
-default=root
-EOF
-
 # Docker's apt signing key is trusted only with the fingerprint Docker
 # publishes (docs.docker.com/engine/install/ubuntu). It was trusted on first
 # download, whatever it was; now a key with any other fingerprint -- or more
@@ -64,6 +47,27 @@ kazma_trust_docker_key() {
   rm -f "$tmp"
 }
 
+exec 9</etc/apt
+flock -w 5 9 || { echo "Engine maintenance is running. Try again shortly." >&2; exit 1; }
+# End of shared Docker checks
+
+# Drives at /c, /g (compose's COMPOSE_CONVERT_WINDOWS_PATHS writes /c/...),
+# no Windows programs from inside, systemd for dockerd.
+cat > /etc/wsl.conf <<'EOF'
+[boot]
+systemd=true
+
+[automount]
+root=/
+
+[interop]
+enabled=false
+appendWindowsPath=false
+
+[user]
+default=root
+EOF
+
 # Ubuntu's archive over HTTPS (2026-11-19). archive.ubuntu.com and
 # security.ubuntu.com are served through a CDN, and over plain HTTP the
 # network on the way (Kuwait, 2026-11-19) handed back a corrupted copy of one
@@ -98,8 +102,8 @@ if ! command -v dockerd >/dev/null 2>&1; then
   apt-get update -q
   apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 fi
-# Docker restarts every container when it is upgraded: only `kazma update`
-# upgrades it, in a maintenance window, never an unattended upgrade.
+# Keep Docker out of unattended upgrades. `kazma setup engine --upgrade --check`
+# reports available releases and holds without installing anything.
 apt-mark hold docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin >/dev/null
 
 # Mutual TLS: a CA kept here (root only), a server certificate for

@@ -293,9 +293,11 @@
       if (!inputEl.getAttribute('dir')) inputEl.setAttribute('dir', 'auto');
       syncInputBidi();
     }
-    if (sendBtn) sendBtn.addEventListener('click', function() {
+    if (sendBtn) sendBtn.addEventListener('click', function(e) {
       var draft = (inputEl && inputEl.value || '').trim();
-      if (isSteerOrAbortCommand(draft)) {
+      if (!draft && e.detail > 1 && lastClickWasYolo) return;
+      lastClickWasYolo = isYoloCommand(draft);
+      if (isSteerOrAbortCommand(draft) || isYoloCommand(draft)) {
         sendMessage();
         return;
       }
@@ -1152,7 +1154,8 @@
       // Registry answered authoritatively and the thread is idle → stamp
       // fossil live-button cards resolved (see _reconcileHitlCardsWithGates).
       if (!generating && !liveHitl) _reconcileHitlCardsWithGates();
-      _rerenderHitlDocs();
+      if (reason === 'reconcile') _rerenderHitlDocs(status.gate_views || []);
+      else _rerenderHitlDocs();
 
       // Server idle (no live gate) after /abort or restart: do not keep the
       // composer locked on a fossil pending part. The next prompt is a turn.
@@ -1482,15 +1485,15 @@
     return chatSessionId;
   }
 
-  /** Stop vs Send: a steer/abort draft in the box must be submittable. */
+  /** Stop vs Send: a live command in the box must be submittable. */
   function syncSendButtonForDraft() {
     if (!sendBtn) return;
     var draft = (inputEl && inputEl.value || '').trim();
-    var canSendSteer = isSteerOrAbortCommand(draft);
-    if (_isGenerating && canSendSteer) {
+    var yolo = isYoloCommand(draft);
+    if (_isGenerating && (isSteerOrAbortCommand(draft) || yolo)) {
       sendBtn.disabled = false;
       sendBtn.classList.remove('stop-mode');
-      sendBtn.title = isAbortCommand(draft)
+      sendBtn.title = yolo ? ti('send_title', 'Send (Enter / Ctrl+Enter)') : isAbortCommand(draft)
         ? ti('abort_task_title', 'Abort the running task')
         : (steerBody(draft)
           ? ti('send_steer_title', 'Send steer (Enter)')
@@ -1637,11 +1640,11 @@
       hideSlashMenu();
       return;
     }
-    // While generating: /steer|/abort go to the live turn; any other draft
+    // While generating: steer, abort and YOLO leave the composer directly. Any other draft
     // stop-and-sends (Enter used to no-op, forcing a Stop click first).
     if (_isGenerating && e.key === 'Enter') {
       var draft = (inputEl && inputEl.value || '').trim();
-      if (!e.shiftKey && isSteerOrAbortCommand(draft)) {
+      if (!e.shiftKey && (isSteerOrAbortCommand(draft) || isYoloCommand(draft))) {
         e.preventDefault();
         hideSlashMenu();
         sendMessage();
@@ -3198,6 +3201,12 @@
     // A new chat's memory choice the server has not saved yet holds its
     // first turn; the draft stays as it is.
     if (_memoryChoiceHolds()) return;
+
+    if (sendLiveYolo(text)) {
+      hideSlashMenu();
+      _clearComposer();
+      return;
+    }
 
     // Track for the empty-turn Retry button (agent-stopped-talking layer 4).
     // Only set when there's real text — uploads-only turns can't be retried
@@ -6482,29 +6491,20 @@
     return out;
   }
 
-  /**
-   * Re-paint every turn that holds a gate the registry currently lists as
-   * pending.
-   *
-   * After /status lands, re-paint turns whose views became pending so a
-   * frozen card (data-hitl-shown) can rebuild with live buttons.
-   *
-   * Only covering pending rows are touched. Historical awaiting cards
-   * with no registry row stay frozen: that is the ghost-card defence, and
-   * re-rendering them would mint live buttons for gates that have already
-   * settled (the 2026-09-03 flash, on every old turn, while a current
-   * pause is live).
-   */
-  function _rerenderHitlDocs() {
+  // Polls repaint changed views only. Document updates repaint every covered card.
+  function _rerenderHitlDocs(poll) {
     var TD = window.KazmaTurnDocument;
     if (!TD || typeof TD.hitlPartsOf !== 'function') return;
-    var pendingIds = {};
-    var list = _serverGateViews || [];
-    var i;
+    var pendingIds = Object.create(null);
+    var last = _rerenderHitlDocs.last || {}, next = _rerenderHitlDocs.last = Object.create(null);
+    var list = poll || _serverGateViews || [], i;
     for (i = 0; i < list.length; i++) {
-      if (!_viewIsPending(list[i])) continue;
       var gid = String((list[i] || {}).gate_id || (list[i] || {}).interrupt_id || '');
-      if (gid) pendingIds[gid] = true;
+      if (!gid) continue;
+      next[gid] = JSON.stringify(list[i]);
+      if (poll && last[gid] === next[gid]) continue;
+      pendingIds[gid] = true;
+      if (list[i].interrupt_id) pendingIds[list[i].interrupt_id] = true;
     }
     var id, doc, gates, g, iid, touch;
     for (id in _docs) {
@@ -7480,6 +7480,12 @@
           pauseForApproval(data);
           _rerenderHitlDocs();
           return;
+        }
+        if (res.status >= 400 && !(acceptedView && ['approved', 'denied'].includes(acceptedView.state))
+            && !res.body.running && res.body.hitl_state !== 'inflight' && res.body.hitl_state !== 'approved') {
+          var failure = window.kazmaT('chat.approval_failed', 'Approval failed');
+          if (typeof window.showToast === 'function') window.showToast(failure, 'error', 8000);
+          else setCardState('error', failure);
         }
         if (res.status === 409) {
           var running409 = !!(res.body && (res.body.running
@@ -9061,6 +9067,70 @@
     }
   }
 
+  var yoloPending = new Map();
+  var lastClickWasYolo = false;
+
+  function isYoloCommand(text) {
+    return ['/yolo', '/yolo on', '/yolo off', '/yolo status'].includes(text.toLowerCase());
+  }
+
+  function sendLiveYolo(text) {
+    var sid = chatSessionId;
+    if (!isYoloCommand(text) || !sid) return false;
+    if (yoloPending.has(sid)) {
+      if (!yoloPending.get(sid) || text.toLowerCase() !== '/yolo status') yoloPending.set(sid, text);
+      return true;
+    }
+    if (!(_isGenerating || _awaitingApproval || _serverPaused)) return false;
+    postYolo(sid, text);
+    return true;
+  }
+
+  function postYolo(sid, text) {
+    yoloPending.set(sid, null);
+    function showNotice(message, uncertain) {
+      var box = document.getElementById('yolo-notice');
+      if (!box || sid !== chatSessionId) return;
+      if (uncertain) box.warning = message;
+      box.textContent = !uncertain && box.warning ? box.warning + ' ' + message : message;
+      clearTimeout(box.timer);
+      box.timer = setTimeout(function() {
+        box.textContent = box.warning = '';
+      }, Math.max(10000, box.textContent.length * 80));
+    }
+    // Even an independent KS.sse paints capacity replies into the live
+    // answer. Consume this short response privately and read actual state.
+    fetch('/api/chat/stream', {
+      method: 'POST',
+      signal: AbortSignal.timeout(15000),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sid, message: text, live_yolo: true })
+    }).then(function(response) {
+      return response.ok ? response.text() : '';
+    }).then(function(reply) {
+      if (sid !== chatSessionId) return;
+      var notice;
+      var parser = KS.createSseParser(function(type, raw) {
+        if (type !== 'done' && type !== 'error') return;
+        notice = _plainFromMarkdown((JSON.parse(raw).content || '').replaceAll('\n', ' '));
+      });
+      parser.push(reply);
+      parser.end();
+      if (!notice) throw new Error();
+      showNotice(notice);
+    }).catch(function(error) {
+      if (sid !== chatSessionId) return;
+      showNotice(error.name === 'TimeoutError'
+        ? ti('yolo_timeout', 'No reply yet. The YOLO switch may still take effect.')
+        : ti('gate_failed_retry', 'Failed — retry'), error.name === 'TimeoutError');
+    }).finally(function() {
+      var next = yoloPending.get(sid);
+      yoloPending.delete(sid);
+      if (next) postYolo(sid, next);
+      if (sid === chatSessionId) refreshCapacity();
+    });
+  }
+
   function bindCapacityBar() {
     // The template (chat.html) is the SINGLE owner of the bar's
     // markup. This used to physically relocate #capacity-bar out of the
@@ -9083,18 +9153,20 @@
       }
       var btn = e.target.closest('[data-cap]');
       if (!btn || !inputEl) return;
-      if (_isGenerating) {
+      var cap = btn.getAttribute('data-cap') || '';
+      if (isYoloCommand(cap) && e.detail > 1) return;
+      if (_isGenerating && !isYoloCommand(cap)) {
         if (KS && KS.toast) KS.toast(ti('wait_or_abort', 'Please wait for generation to finish or abort first'), 'info', 2500);
         return;
       }
       // A new chat's memory choice not saved yet holds its first turn, and
       // the draft is not replaced by the mode's command.
       if (_memoryChoiceHolds()) return;
-      var cap = btn.getAttribute('data-cap') || '';
       if (btn.getAttribute('aria-pressed') === 'true' && btn.dataset.offCommand) {
         cap = btn.dataset.offCommand;
       }
       if (!_isInstantCapacitySlash(cap)) return;
+      if (sendLiveYolo(cap)) return;
       _showOutgoing(cap);
       _dispatchChat(cap, { commandOnly: true });
     });
@@ -9115,6 +9187,8 @@
   }
 
   function resetCapacity() {
+    var box = document.getElementById('yolo-notice');
+    if (box) box.textContent = box.warning = '';
     capacityVersion++;
     var bar = document.getElementById('capacity-bar');
     if (!bar) return;

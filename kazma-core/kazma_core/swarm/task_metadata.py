@@ -58,6 +58,7 @@ KAZMA_KEYS: dict[str, str] = {
     "execution_outcome": "whether a run that stopped had invoked tools",
     "effects_uncertain": "a result whose effects are unknown",
     "invoked_tools": "the tools an interrupted run had invoked",
+    "approval_wait_seconds": "how long a run waited for a person's approval",
     "interrupted_by": "what stopped a run",
     "result_status": "a stored result's status",
     "orphan_results": "an older run's result kept beside the current one",

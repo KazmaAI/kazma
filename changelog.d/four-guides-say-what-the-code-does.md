@@ -4,9 +4,9 @@
 
 Each statement was read against the code. The largest corrections:
 
-- **CLI:** what `kazma uninstall` deletes, which options of `kazma setup` and `kazma update` ignore `--check` or `--dry-run`, and what a bundle file holds.
+- **CLI:** what `kazma uninstall` keeps and deletes, what the exit codes mean, and what a bundle file holds.
 - **Configuration:** settings that have no effect are named as such, and the defaults, order of precedence and `kazma-permissions.yaml` are described as they work.
-- **Security:** what demo mode opens, which skills are checked when they load, how an approval is answered with and without Spaces, and which git commands `shell_exec` refuses.
+- **Security:** what demo mode opens, which skills are checked when they load, how an approval is answered with and without Spaces, and that `shell_exec` runs no git hook.
 - **Environment variables:** the cost limits, trusted MCP servers, backups, and running behind a proxy.
 
 No program code changed.

@@ -3251,6 +3251,16 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "تم الحفظ",
         "en": "Saved",
     },
+    "settings.provider_check.missing_key": {
+        "en": "This model's provider has no API key. Add it in Settings > Providers & Connectors, or set {variable}.",
+        "ar": "مزوّد هذا النموذج ليس له مفتاح API. أضفه في الإعدادات > المزودون والموصلات، أو اضبط المتغيّر {variable}.",
+    },
+    "settings.provider_check.rejected_key": {
+        "en": "The model request was rejected{target} due to an invalid or missing API key. "
+              "Go to Settings > Providers & Connectors and update the credentials for that provider.",
+        "ar": "رفض المزوّد طلب النموذج{target} لأن مفتاح API غير صالح أو مفقود. "
+              "حدّث المفتاح في الإعدادات > المزودون والموصلات.",
+    },
     "settings.provider_check.api_key_required": {
         "ar": "هذا المزوّد يحتاج إلى مفتاح API.",
         "en": "This provider needs an API key.",

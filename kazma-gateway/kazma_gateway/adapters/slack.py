@@ -596,7 +596,10 @@ class SlackAdapter(SenderGate, BaseAdapter):
                                 )
                         break  # success — move to next chunk
                     else:
-                        logger.error("[Slack] Send failed: %s", data.get("error", "unknown"))
+                        error = data.get("error", "unknown")
+                        if error in ("internal_error", "fatal_error", "request_timeout", "service_unavailable"):
+                            send_report.part_failed(RuntimeError(error))
+                        logger.error("[Slack] Send failed: %s", error)
                         return False
 
                 except httpx.HTTPStatusError as exc:

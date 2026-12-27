@@ -179,8 +179,7 @@ reads this row: it reads the checkpoint.
 
 ### Auth: `KAZMA_SECRET` vs opaque sessions
 
-`kazma serve` does not print the generated secret. `serve.py` prints the one it
-makes for that run, so treat its output as secret. A local operator can open
+`kazma serve` does not print the generated secret. A local operator can open
 the loopback UI; configure a strong `KAZMA_SECRET` in the installation's `.env`
 for a stable machine credential.
 
@@ -304,16 +303,12 @@ Default (`kazma.yaml` `safety.hitl.require_approval_for`, must match `CANONICAL_
 
 **Always-HITL (X ToU, folder access):** `ALWAYS_HITL_TOOLS` (`x_post`, `x_delete_post`, `x_schedule_post`, `x_schedule_repost`, `x_cancel_scheduled_post`, `x_api_act`, `github_follow`, `github_unfollow`, `request_path_access`, `vault_retrieve`, `vault_store`, `vault_delete`, and `memory_forget_mentions`, which forgets every memory holding some words) show their card even when YOLO or a standing grant would skip other danger tools; with approvals turned off in Settings they are refused, never run. Their card offers a one-time approval only (Approve once / Deny; on chat apps no "Approve for task"). An X write's card names the public action ("Publish to X — public, can't be undone", **Post now**); a folder request's card keeps the ordinary header and says it asks every time. A request for a folder inside Kazma's own folders (its data folder or its home, which hold its stores, backups and secrets) is refused before any card: no grant opens Kazma's files, and every file there but a person's own folders is refused to every tool. The approve route refuses a `tool` or `yolo` answer for one with 409 `one_time_only`, and the card stays pending. That is the **chat/agent** path. On the Web, X Agent (`/x`) and `/api/scheduled/x` treat the operator click as the approval (they call `publish_x_post` / `book_x_post` / `delete_x_post` directly — they do not invoke the chat tools). Official API only — see [X publisher](x-publisher).
 
-**Git-write always-gate (2026-08):** a `shell_exec` command that Kazma
-recognises as `git commit`, `merge`, `restore`, `rm`, `revert` or
-`cherry-pick` requires an approval card even under YOLO (`push`, `rebase`,
-`reset` and `clean` are refused by `shell_exec`, with no card), in a chat
-and on the swarm bus (a misread intent must cost a dialog, never a commit;
-2026-08-27 incident). Read-only git (`status`/`log`/`diff`) is exempt. **Do
-not read this as "YOLO cannot change a repository".** It is a guard against a
-misread intent. The git tools (`git_commit`, `git_push` and the rest) are
-ordinary danger tools, which YOLO approves. Leave YOLO off in a chat that works
-in a repository you care about. YOLO windows also default to **1 hour** (was 4) —
+**Git-write always-gate (2026-08):** `git commit`, `push`, `merge`,
+`rebase`, `reset`, `checkout --`, `restore`, `clean`, `rm` and friends
+require an approval card on **every** execution path — **YOLO cannot
+auto-approve repo mutations** (a misread intent must cost a dialog, never a
+commit; 2026-08-27 incident). Read-only git (`status`/`log`/`diff`) is
+exempt. YOLO windows also default to **1 hour** (was 4) —
 `KAZMA_YOLO_TTL_SECONDS` overrides. See [Task Ledger](task-ledger).
 An ended window is removed within 15 minutes whether or not its chat is
 opened again, and a flag from before windows had an end time counts as
@@ -354,7 +349,7 @@ Plus `_SENSITIVE_READS = ["sqlite_query", "file_search"]` — allowed but **logg
 Verified in [Skills, MCP & Tools → Cryptographic signing](skills-mcp-and-tools#cryptographic-signing). Summary:
 
 - `kazma hub sign` writes `checksum` (SHA-256) + `signature` (HMAC-SHA256 over checksum, keyed by `KAZMA_SECRET`) into `skill_manifest.yaml`.
-- Kazma does not check this signature when it loads a built-in skill: nothing that runs calls the hub's `SkillLoader`. What it checks at load is an Agent Skill's `SKILL.md`: a wrong checksum or signature is refused. **One with no `checksum` still loads**, with a warning in the log: a skill that loads is not proof that it was signed.
+- What Kazma checks when it loads a skill is an Agent Skill's `SKILL.md`: a wrong checksum or signature is refused. **One with no `checksum` still loads**, with a warning in the log: a skill that loads is not proof that it was signed.
 
 ### 6.2 No signed delegation between agents
 
@@ -428,7 +423,7 @@ An advisory that no release fixes yet, and that no review covers, is said as suc
 
 **Minimums are security floors.** `pyproject.toml` raises a package's minimum to the release that fixes an advisory, including packages Kazma runs on without importing them by name (urllib3, anyio, pyasn1, and per extra aiohttp, oauthlib, torch, transformers, setuptools, virtualenv). `kazma update` installs additively (`uv pip install -e`) and, in a checkout, holds the packages to the versions in `uv.lock`. When it cannot use the lock it says so and goes by the minimums alone, so a minimum is what rules an affected version out in every case. A deploy by `git pull` installs nothing, so at boot the server compares the installed packages with what this build declares (`kazma_core/install_requirements.py`: a checkout's own `pyproject.toml`, because the installed metadata goes stale with every pull). When the install is behind, it logs a WARNING naming each package and raises the ops alert `install.requirements_unmet`. `kazma update --reinstall -y` installs the missing minimums; on a guarded install it stops Kazma through the guard once no chat turn is running, and starts it again after a good install. After a failed one Kazma stays stopped, and the command prints how to repair it ([Kazma update → when the server says its packages are behind](../ops/kazma-update#when-the-server-says-its-packages-are-behind)). The report's dependency check shows the same list, and it works without OSV.
 
-`GET /api/security/deps` runs `scan_skill_manifests()` over the installed-skills folder. It reads only skills with a `manifest.yaml` or `manifest.yml`; one with a `skill_manifest.yaml` or a `SKILL.md` is not scanned, so an empty result says nothing about it. For each skill it reads, it reports:
+`GET /api/security/deps` runs `scan_skill_manifests()` over the installed-skills folder. For each skill with a `manifest.yaml` or `manifest.yml` it reports:
 
 - a credential written into the manifest (by the same `secret_scan`);
 - a `command:` that runs through a shell with `-c`, `/c` or `-Command`;

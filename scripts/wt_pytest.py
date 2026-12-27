@@ -51,6 +51,14 @@ def temp_root() -> Path:
     return root
 
 
+def temporal_server_dir() -> str | None:
+    """Where Temporal's test server program is kept.
+
+    Windows Firewall remembers an answer by the program's path, so on Windows
+    every run uses the one copy here, never one in its private folder."""
+    return str(temp_root()) if os.name == "nt" else None
+
+
 def temp_vars(path: Path) -> dict[str, str]:
     return dict.fromkeys(("TMP", "TEMP", "TMPDIR", "PYTEST_DEBUG_TEMPROOT"), str(path))
 

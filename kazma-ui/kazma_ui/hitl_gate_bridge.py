@@ -514,7 +514,7 @@ async def gate_claimed_for_thread(
     return ""
 
 
-def gate_row_to_pending_item(row: Any) -> dict[str, Any]:
+def gate_row_to_pending_item_fields(row: Any) -> dict[str, Any]:
     """Dashboard / timeout card shape from a pending registry row."""
     from kazma_core.safety.card_notes import card_fields
 
@@ -560,6 +560,15 @@ def gate_row_to_pending_item(row: Any) -> dict[str, Any]:
     if isinstance(payload.get("answered_by"), list):
         item["answered_by"] = list(payload["answered_by"])
         item["answered_by_names"] = list(payload.get("answered_by_names") or [])
+    if item["mechanism"] == "swarm_bus":
+        item.update(always_ask=True, yolo_allowed=False)
+    return item
+
+
+def gate_row_to_pending_item(row: Any) -> dict[str, Any]:
+    item = gate_row_to_pending_item_fields(row)
+    if item["mechanism"] == "swarm_bus":
+        return item
     # Countdown surface: an unattended card auto-denies at the watchdog
     # deadline — show it counting down instead of dropping silently.
     try:

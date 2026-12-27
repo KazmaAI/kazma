@@ -325,12 +325,12 @@ def test_a_stale_pg_dump_is_caught_up_even_when_the_boot_sweep_is_skipped(tmp_pa
 
     assert wb._pg_dump_is_stale() is True, "no dump at all"
     old = dumps / "pg_shared_1790281654.dump"
-    old.write_bytes(b"PGDMP")
+    old.write_bytes(b"PGDMP" + b"x" * 2048)
     stale = time.time() - 14 * 3600
     os.utime(old, (stale, stale))
     assert wb._pg_dump_is_stale() is True, "14 hours old"
     fresh = dumps / "pg_shared_1790330000.dump"
-    fresh.write_bytes(b"PGDMP")
+    fresh.write_bytes(b"PGDMP" + b"x" * 2048)
     assert wb._pg_dump_is_stale() is False
 
     monkeypatch.setattr(pg_backup, "pg_backup_enabled", lambda: False)

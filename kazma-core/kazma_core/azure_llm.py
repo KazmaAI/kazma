@@ -36,6 +36,8 @@ class AzureProvider(LLMProvider):
 
     #: No reasoning switch Kazma knows on Azure's deployments: a call's level
     #: (``call_bounds``) leaves the model's own default.
+    native_env = "AZURE_OPENAI_API_KEY"
+    native_header = "api-key"
     reasoning_switch = False
 
     def __init__(self, config: LLMConfig | None = None) -> None:
@@ -68,11 +70,12 @@ class AzureProvider(LLMProvider):
         self._http: httpx.AsyncClient | None = None
         logger.info(
             "AzureProvider initialized: endpoint=%s deployment=%s api_version=%s",
-            self._endpoint, self._deployment, self._api_version,
+            self._log_text(self._endpoint), self._log_text(self._deployment), self._log_text(self._api_version),
         )
 
     async def _get_client(self) -> httpx.AsyncClient:
         """Return an httpx client whose base_url points at the deployment."""
+        headers = self._native_headers()
         if self._http is None:
             if not self._endpoint:
                 # Fail loud with a clear, actionable error instead of
@@ -90,9 +93,8 @@ class AzureProvider(LLMProvider):
             self._http = httpx.AsyncClient(
                 base_url=base,
                 headers={
-                    "api-key": self.config.api_key,
                     "Content-Type": "application/json",
-                    **self.config.extra_headers,
+                    **headers,
                 },
                 timeout=httpx.Timeout(self.config.timeout, connect=10.0),
                 params={"api-version": self._api_version},

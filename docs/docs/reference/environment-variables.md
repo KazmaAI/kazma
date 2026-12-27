@@ -230,7 +230,8 @@ after.
 
 | Variable | Default | Prod required? | Purpose |
 |----------|---------|----------------|---------|
-| `OPENAI_API_KEY` | unset | One provider key | OpenAI-compatible key; also used for the `dall-e` image-gen backend (OpenAI GPT Image). |
+| `OPENAI_API_KEY` | unset | For OpenAI | Enough on its own for OpenAI. Also applies to the generic remote `llm.base_url` you choose and OpenAI image generation. |
+| `DEEPSEEK_API_KEY` | unset | For DeepSeek | Key for the `deepseek` provider. |
 | `KAZMA_API_KEY` | unset | Fallback | Generic API key fallback. |
 | `KAZMA_PROVIDER` | unset | Optional boot | Provider id at startup. |
 | `KAZMA_MODEL` | unset | Optional boot | Model id at startup. |
@@ -365,7 +366,7 @@ Optional package: Playwright via `pip install -e ".[web]"` then `playwright inst
 | `KAZMA_OIDC_SCOPES` | `openid profile email` | No | Scopes requested at login. |
 | `KAZMA_OIDC_ROLE_CLAIM` | `role` | No | `id_token` claim naming the user's role (`roles`, then `groups`, are read when it is missing or empty). `admin` / `operator` / `viewer` are used as-is; `owner`, `member`, `readonly` and similar are mapped. A list claim is read whole and the highest role it maps to wins. |
 | `KAZMA_OIDC_ALLOWED_EMAILS` | unset | Recommended with SSO | Comma-separated email addresses that may sign in. With any of the three allowlists set, an account none of them names is refused. With none set, every account the issuer authenticates may sign in (a warning in the log says so at the first SSO sign-in). An address the IdP marks `email_verified: false` never matches. |
-| `KAZMA_OIDC_ALLOWED_DOMAINS` | unset | Recommended with SSO | Comma-separated email domains (`example.com`) whose addresses may sign in. An address the IdP marks `email_verified: false` is refused; an IdP that does not send `email_verified` is taken at its word. |
+| `KAZMA_OIDC_ALLOWED_DOMAINS` | unset | Recommended with SSO | Comma-separated email domains (`example.com`) whose addresses may sign in. An address the IdP marks `email_verified: false` is refused. |
 | `KAZMA_OIDC_ALLOWED_GROUPS` | unset | Recommended with SSO | Comma-separated group or role names; an account carrying any of them in `groups`, `roles` or the role claim may sign in. |
 | `KAZMA_OIDC_ENDPOINT_HOSTS` | unset | No | Comma-separated hosts, besides the issuer's own, that your provider's sign-in, token, userinfo and key-set addresses may be on. Google's and Microsoft's are known already. An address on any other host is refused, and the log names the host. |
 | `KAZMA_OIDC_DEFAULT_ROLE` | `operator` | Keep `operator` or `viewer` | Role for a user whose token names no recognized role. Setting `admin` makes every such user an administrator. |
@@ -447,7 +448,7 @@ Opt-in hardening from the deep-structure audit
 | `KAZMA_GATEWAY_OPEN_TO_EVERYONE` | unset (private) | `1` lets a Telegram/Discord/Slack bot with an empty allowlist answer anyone who can reach it (the default before 2026-11-11). Unset, such a bot answers only its owner's own account Kazma already knows -- a private Telegram chat in `guard.telegram.chat_id` or `connectors.telegram.swarm_chat_id`, or a `platform:id` entry of `KAZMA_GATEWAY_ADMINS` -- and tells a refused sender in a direct message, once a day, that it is private and what their id is. Warned at every boot while on. |
 | `KAZMA_MCP_SCOPE_GUARD` | `1` (on) | Fail-close MCP tool calls when a per-task `workspace_scope` targets a different root than the process-bound MCP root (prevents silent wrong-repo operations). Set `0` only if the guard blocks a legitimate flow. |
 | `KAZMA_EMBED_ALLOW_DOWNLOAD` | unset (contextual) | Force-allow the local embedder to download its model from HuggingFace. Fallback embedders (unknown provider / broken remote config) never download — they check the local HF cache and degrade to no embeddings with an actionable warning instead of stalling on a ~2GB download. Deliberate `local` configs keep first-run download rights. |
-| `KAZMA_PERMISSIONS_ENFORCE` | unset | `1` enforces the per-user tool allowlists in `kazma-permissions.yaml` even before any `users:` entry exists, and denies every tool if the file cannot be read. Without it, enforcement starts once a user has an allow or deny list. |
+| `KAZMA_PERMISSIONS_ENFORCE` | unset | `1` enforces the per-user tool allowlists in `kazma-permissions.yaml` even before any `users:` entry exists: a missing or empty file then denies every local tool. Without it, enforcement starts once a user has an allow or deny list. A file that cannot be read denies them either way. |
 | `KAZMA_DIVISION` | unset (ConfigStore `agent.division`) | Runs this install as a division: MCP servers listed under `divisions.<name>.denied_mcp_servers` in `kazma-permissions.yaml` are blocked, and each blocked call files an access request. Unset = no division checks at all. |
 | `KAZMA_DIVISION_USER` | `default` | The user id division access requests are filed for. |
 | `KAZMA_SELF_IMPROVEMENT` | on | `0` stops the self-improvement engine on the chat and swarm paths: no new Soul deltas are learned or injected. Read live. |
@@ -514,7 +515,7 @@ build if the code reads one of these and it is missing from **both**
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `KAZMA_TURN_TIMEOUT_SECONDS` | the setting (no limit) | Wall-clock budget for one running stretch of a turn, in whole seconds, on every surface: the web chat, the chat apps, `kazma ask`, reminders and the agent runner (`kazma_core/agent/turn_budget.py`, since 2026-10-15; the web chat had none before, and the agent runner kept its own 600 s default). Wins over `agent.turn_timeout_seconds` (Settings → System); `0` is no limit, and a value that is not a whole number from 0 to 86400 is ignored, with one warning. A stretch runs from a new message, or the resume after an approval, until the turn answers or pauses: the wait for an approval is never counted. A turn past it is cancelled, ends with an honest `⚠️ Turn timed out` reply on every surface, and the `turn.timed_out` ops alert is sent. The limit does not apply while a tracked task of the chat is running or waiting; choosing `/long` alone does not lift it. |
-| `KAZMA_TOOL_TIMEOUT_SECONDS` | `120` | Wall-clock limit for one tool call; `0` or less disables it. ConfigStore `agent.tool_timeout_seconds` wins. Long-running tools (deep research, site crawls and ingests, bulk GitHub follows) get at least 15 or 25 minutes. |
+| `KAZMA_TOOL_TIMEOUT_SECONDS` | `120` | Time limit for one tool call. For swarm workers, time spent awaiting approval, including sending and updating the card, does not count. `0` or less disables the limit. ConfigStore `agent.tool_timeout_seconds` wins. Deep research, site crawls and ingests and bulk GitHub follows get at least 15 or 25 minutes. |
 | `KAZMA_TOOL_RESULT_FILE_MAX_CHARS` | `32000` | Cap for file tools (`file_read`, `file_search`, `codebase_search`, the filesystem MCP reads, …) — tighter than the research cap, so a file read cannot re-inflate a prompt that was just trimmed. |
 | `KAZMA_NO_TRUNCATE` | unset | `1` turns tool-result truncation off entirely; one large result can then fill the context window. |
 | `KAZMA_COMPACT_PRESERVE_TOOL_RESULTS` | `12` | Tool results kept when a conversation is compacted. Dropping them all made the agent repeat the same calls. |
@@ -580,7 +581,7 @@ whole.
 |----------|---------|---------|
 | `KAZMA_BACKUP_RETENTION` | `7` | Universal backups kept (at least 1). Wins over `backups.retention`. |
 | `KAZMA_PG_BACKUP_ENABLED` | on with Postgres | `0` stops the 6-hourly `pg_dump` of Kazma's Postgres tables, whatever `backups.pg.enabled` says. |
-| `KAZMA_PG_BACKUP_RETENTION` | `3` | Meant for the number of local Postgres dumps kept, but not applied today: the newest 3 are kept whatever this variable or `backups.pg.retention` says (restic keeps the history). |
+| `KAZMA_PG_BACKUP_RETENTION` | `3` | Number of valid local Postgres dumps to keep. Overrides `backups.pg.retention`. Invalid counts trigger a warning and keep three. Restic keeps the history. |
 | `KAZMA_RESTIC_PASSWORD` | `<.kazma>/restic.pass` | Passphrase of the restic repository; wins over that file. A missing passphrase is reported as an error — Kazma does not invent one, since a key kept only on the disk the backup protects is no key. Keep a copy off this machine. |
 | `KAZMA_CHECKPOINT_RETENTION_DAYS` | the setting (30) | Days a chat's step history (its LangGraph checkpoints) is kept in full after the chat's last message; wins over `checkpoints.retention_days` (Settings → System). Every chat keeps its newest 200 checkpoints and a chat idle that long its newest 10, on SQLite and Postgres (since 2026-09-27; Postgres was never pruned before); `0` keeps every checkpoint. A value that is not a whole number from 0 to 3650 is ignored, with one warning. |
 

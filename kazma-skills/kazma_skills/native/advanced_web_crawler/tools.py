@@ -30,7 +30,7 @@ async def web_search_duckduckgo(query: str, limit: int = 5) -> str:
         return await web_search(query, max_results=limit)
     except Exception as e:
         logger.error("Error executing web search: %s", e)
-        return f"Error executing web search: {e}"
+        return f"Error: executing web search: {e}"
 
 
 async def crawl_page(
@@ -54,7 +54,7 @@ async def crawl_page(
         return await read_url(url, offset=offset, max_chars=max_chars)
     except Exception as e:
         logger.error("Error crawling webpage: %s", e)
-        return f"Error crawling webpage: {e}"
+        return f"Error: crawling webpage: {e}"
 
 
 async def parse_document(
@@ -76,7 +76,7 @@ async def parse_document(
     """
     p, scope_err = await resolve_in_scope(path, "reads")
     if scope_err:
-        return scope_err
+        return f"Error: {scope_err}" if scope_err.startswith("Safety:") else scope_err
 
     if not p.exists():
         return f"Error: Document not found: {path}"
@@ -100,4 +100,4 @@ async def parse_document(
         return f"Error: {exc.safe_message}"
     except Exception as e:
         logger.error("Document service failed for %s (%s)", path, type(e).__name__)
-        return f"Error parsing document: {type(e).__name__}"
+        return f"Error: parsing document: {type(e).__name__}"

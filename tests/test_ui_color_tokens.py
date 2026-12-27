@@ -522,7 +522,8 @@ ON_OWN_TINT = (("--success", "--success-subtle"), ("--warning", "--warning-subtl
                  "--info-subtle", "--neutral-subtle"))
 INK_ON_FILL = (("--on-accent", "--accent"), ("--on-success", "--success"), ("--on-danger", "--danger"),
                ("--on-warning", "--warning"), ("--on-info", "--info"), ("--on-secondary", "--secondary"),
-               ("--text-inverse", "--accent"))
+               ("--text-inverse", "--accent"), ("--menu-on-chat", "--menu-chat"),
+               ("--menu-chat-ink", "--surface-chrome"))
 
 
 def contrast_problems(themes: dict[str, dict[str, str]], minimum: float = 4.5) -> list[str]:
@@ -549,6 +550,36 @@ def contrast_problems(themes: dict[str, dict[str, str]], minimum: float = 4.5) -
             if r < minimum:
                 problems.append(f"{name}: {ink} on {fill} {r:.2f}:1")
     return problems
+
+
+def test_chat_menu_blues(tables):
+    dark, light, _ = tables
+    tokens = ("--menu-chat", "--menu-on-chat", "--menu-chat-ink")
+    assert tuple(dark.get(t) for t in tokens) == ("#24406f", "#eef3fb", "#a9c7ff")
+    assert tuple(light.get(t) for t in tokens) == ("#dbe7fd", "#0c2350", "#1d4ed8")
+    rules = parse_css(_read(KAZMA_CSS))
+
+    def paint(selector, prop):
+        return next(r.get(prop) for r in reversed(rules) if selector in r.selectors and r.get(prop))
+
+    row = ".sidebar .chat-sidebar .session-item.active"
+    for selector in (row, ".sidebar .shell-views [data-view=chats][aria-selected=true]"):
+        assert paint(selector, "background") == "var(--menu-chat)"
+        assert paint(selector, "color") == "var(--menu-on-chat)"
+    assert paint(row, "border-color") == "var(--menu-chat-ink)"
+    for selector in (".sidebar .shell-views [data-view=chats]", ".sidebar .session-section-label",
+                     ".sidebar .sessions-heading", ".sidebar .session-item.pinned .session-title"):
+        assert paint(selector, "color") == "var(--menu-chat-ink)", selector
+    assert paint(".session-info .session-title mark", "color") == "var(--text-primary)"
+    # No bar on one side of the open chat: it moves the row, and the Arabic page had it twice.
+    sides = ("border-left", "border-right", "border-inline-start", "border-left-width", "border-right-width", "padding-left")
+    for sheet in (KAZMA_CSS, V5_CSS):
+        assert not [s for r in parse_css(_read(sheet)) if any(map(r.get, sides))
+                    for s in r.selectors if s.endswith(".session-item.active")]
+    assert "--menu-on-chat" in paint(f"{row} .session-platform-dot", "box-shadow")
+    archive = '[data-theme="light"] .sidebar .sessions-archive-btn'
+    assert paint(archive, "background") == "var(--surface-card)"
+    assert colour(light, "--surface-card") != colour(light, "--menu-chat")
 
 
 def test_text_status_and_ink_read_in_both_themes(tables):

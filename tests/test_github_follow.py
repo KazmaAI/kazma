@@ -21,6 +21,7 @@ import httpx
 import kazma_core.security.pinned_request as pinned
 import kazma_gateway.routers.github_client as github_client
 import pytest
+from tests._tool_answer import answer as tool_answer
 from kazma_core.agent.tool_refusal import RefusedBeforeEffect
 from kazma_core.safety.github_follow import (
     LACKS_FOLLOW,
@@ -448,7 +449,7 @@ async def test_the_receipt_says_what_happened_to_each_login(monkeypatch):
     assert ("PUT", "/user/following/bea") in seen
 
     seen.clear()
-    left = await tools.github_unfollow(["cara", "dot"])
+    left = await tool_answer(tools.github_unfollow(["cara", "dot"]))
     assert "- cara: not found" in left
     assert "- dot: unfollowed" in left
     assert ("DELETE", "/user/following/cara") not in seen
@@ -561,7 +562,7 @@ async def test_another_spaces_token_is_never_read(monkeypatch):
     seen.clear()
     monkeypatch.setattr(github_client, "get_github_token", lambda: OWN)
     with scope.bind_scope("space-a-read", "person-a"):
-        result = await tools.github_follow(["octocat"])
+        result = await tool_answer(tools.github_follow(["octocat"]))
     assert seen and seen[0] == "Bearer " + OWN
     assert OTHER not in result and OWN not in result
 
@@ -733,7 +734,7 @@ async def test_a_failed_read_blocks_and_sends_nothing(monkeypatch):
     _age_started("follow", "blinduser")
     github.calls.clear()
     github.following["blinduser"] = TimeoutError("unread")
-    second = await tools.github_follow(["blinduser"])
+    second = await tool_answer(tools.github_follow(["blinduser"]))
     assert "- blinduser: blocked" in second
     assert "could not be checked" in second
     assert "متوقف" in second
@@ -759,7 +760,7 @@ async def test_without_the_read_an_unknown_receipt_sends_nothing(monkeypatch):
         return None
 
     monkeypatch.setattr(tools, "_relation", no_read)
-    second = await tools.github_follow(["noreaduser"])
+    second = await tool_answer(tools.github_follow(["noreaduser"]))
     assert "- noreaduser: blocked" in second
     assert github.writes() == []
     assert not any(path.endswith("/noreaduser") for _verb, path in github.calls)
@@ -1006,7 +1007,7 @@ async def test_the_in_flight_bound_is_built_from_the_timeout_the_write_passes(mo
     given.clear()
     github.calls.clear()
     github.following["slowpipe"] = 404
-    second = await tools.github_follow(["slowpipe"])
+    second = await tool_answer(tools.github_follow(["slowpipe"]))
     assert "- slowpipe: blocked" in second
     assert github.writes() == []
     assert [path for verb, path, _t in given if path.endswith("/slowpipe")] == []
@@ -1025,7 +1026,7 @@ async def _overlapped_follow(monkeypatch, login: str) -> tuple[_GitHub, str, str
     _patch(monkeypatch, github, OWN)
     first_task = asyncio.create_task(tools.github_follow([login]))
     await asyncio.wait_for(github.write_started.wait(), timeout=5)
-    second = await tools.github_follow([login])
+    second = await tool_answer(tools.github_follow([login]))
     github.release_write.set()
     first = await first_task
     return github, first, second
@@ -1143,7 +1144,7 @@ class _Caller(threading.Thread):
 
     def run(self) -> None:
         try:
-            self.result = asyncio.run(self._make())
+            self.result = asyncio.run(tool_answer(self._make()))
         except BaseException as exc:  # noqa: BLE001 -- reported by the test
             self.error = exc
 
@@ -1386,7 +1387,7 @@ async def test_a_receipt_the_read_cannot_see_is_never_sent_twice(monkeypatch):
     github.calls.clear()
     github.write.clear()
     monkeypatch.setattr(follow, "_peek", lambda *_args, **_kwargs: None)
-    second = await tools.github_follow(["unseenrow"])
+    second = await tool_answer(tools.github_follow(["unseenrow"]))
     assert github.writes() == []
     assert "- unseenrow: followed" not in second
     assert _effects()[_effect_id("follow", "unseenrow")][0] == "started"
@@ -1633,7 +1634,7 @@ async def test_github_refusing_the_first_write_stops_the_batch(monkeypatch, answ
         return httpx.Response(answer, json={"message": "Resource not accessible by personal access token"})
 
     _patch(monkeypatch, fake, FINE)
-    result = await tools.github_follow(["ada", "bob", "cy"])
+    result = await tool_answer(tools.github_follow(["ada", "bob", "cy"]))
     puts = [line for line in seen if line.startswith("PUT ")]
     assert puts == ["PUT /user/following/ada"]
     assert "- ada: refused" in result
@@ -1681,7 +1682,7 @@ async def test_a_refused_read_stops_the_batch_before_any_write(monkeypatch):
         return httpx.Response(403)
 
     _patch(monkeypatch, fake, FINE)
-    result = await tools.github_unfollow(["ada", "bob"])
+    result = await tool_answer(tools.github_unfollow(["ada", "bob"]))
     assert not any(line.startswith(("PUT ", "DELETE ")) for line in seen)
     assert seen.count("GET /user/following/ada") == 1
     assert "GET /user/following/bob" not in seen

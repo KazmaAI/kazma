@@ -27,6 +27,8 @@ class Runner:
         #: Windows services registered (``sc.exe query`` answers them; a
         #: delete takes one off).
         self.services = list(services)
+        self.volumes: str | None = ""  # None means the engine did not answer.
+        self.wsl_list = (0, "kazma-engine")
         self.ran: list[list[str]] = []
 
     def __call__(self, argv: list[str], **_kw: Any) -> subprocess.CompletedProcess[Any]:
@@ -44,6 +46,11 @@ class Runner:
                 return subprocess.CompletedProcess(argv, 0 if there else 1, xml.encode("utf-16") if there else b"", b"")
             return subprocess.CompletedProcess(argv, 0 if there else 1, "", "")
         self.ran.append(argv)
+        if argv == ["wsl.exe", "-l", "-q"]:
+            return subprocess.CompletedProcess(argv, *self.wsl_list, "")
+        if argv[1:5] == ["--context", "kazma-engine", "volume", "ls"]:
+            assert argv[5:] == ["-q"]
+            return subprocess.CompletedProcess(argv, int(self.volumes is None), self.volumes or "", "wsl: warning")
         return subprocess.CompletedProcess(argv, 0, "ok", "")
 
 
@@ -263,16 +270,98 @@ def test_the_named_volumes_come_from_dockers_own_answer(tmp_path) -> None:
     assert state.state == "current" and state.volumes == ("kazma-graph_kazma-neo4j-data",)
 
 
-def test_kazmas_engine_is_removed_through_its_own_removal(tmp_path, monkeypatch) -> None:
+@pytest.fixture
+def engine_machine(tmp_path, monkeypatch):
+    from kazma_core import docker_cli
+
+    monkeypatch.setenv(docker_cli.ROUTE_ENV, "cli")
+    monkeypatch.setattr(docker_cli, "find_docker_cli", lambda: "docker")
+    return _machine(tmp_path, record={"container_engine": {"installed": True}})
+
+
+@pytest.mark.parametrize(("volumes", "reason"), [
+    ("detached-data\n", "data volume"),
+    (None, "does not answer"),
+])
+def test_uninstall_keeps_engine_unless_volumes_known_empty(engine_machine, volumes, reason, monkeypatch):
+    from kazma_core import container_engine_setup as ces
+
+    machine = engine_machine
+    machine.run.volumes = volumes
+    monkeypatch.setattr(ces, "remove", lambda *a, **kw: pytest.fail("engine removal attempted"))
+    plan = un.build_plan(machine)
+    (engine,) = [i for i in plan if "container engine" in i.what]
+    assert engine.how == "keep"
+    assert "kazma setup engine --remove" in engine.why and "before" in engine.why
+    said = []
+    un._show_plan(plan, said.append)
+    assert any("container engine" in line and reason in line
+               for line in said[said.index("Kept:") + 1:])
+    assert un._run_plan(plan, machine, say=said.append) == un.EXIT_DONE
+    (explicit,) = [i for i in un.build_plan(machine, remove_data=True) if i.action == "engine"]
+    assert not explicit.keep_volumes
+
+
+def test_remove_data_warns_about_engine_contents(engine_machine):
+    (item,) = [i for i in un.build_plan(engine_machine, remove_data=True) if i.action == "engine"]
+    assert "every container, image and volume" in item.why
+
+
+@pytest.mark.parametrize(("listing", "how"), [
+    ((1, "The Windows Subsystem for Linux is not installed"), "remove"),
+    ((1, "WSL ist nicht installiert"), "remove"),
+    ((1, "WSL is not installed"), "remove"),
+    ((0, "Ubuntu\n"), "remove"),
+    ((1, "Windows Subsystem for Linux has no installed distributions."), "remove"),
+    ((1, "Access denied"), "keep"),
+    ((0, "Ubuntu\nKazma-Engine\n"), "keep"),
+])
+def test_unreachable_engine_plan_requires_proof_of_absence(engine_machine, listing, how, monkeypatch):
+    from kazma_core import container_engine_setup as ces
+
+    registered = None if listing[1] == "Access denied" else False
+    monkeypatch.setattr(ces, "_registered_distro", lambda: registered, raising=False)
+    engine_machine.run.volumes = None
+    engine_machine.run.wsl_list = listing
+    (item,) = [i for i in un.build_plan(engine_machine) if "container engine" in i.what]
+    assert item.how == how
+    if how == "keep":
+        assert "does not answer" in item.why and not item.action
+    else:
+        assert item.action == "engine" and "does not answer" not in item.why
+
+
+def test_uninstall_rechecks_volumes_after_confirmation(engine_machine, monkeypatch):
+    from kazma_core import container_engine_setup as ces
+
+    monkeypatch.setattr(ces, "remove", lambda *a, **kw: pytest.fail("engine removal attempted"))
+    plan = un.build_plan(engine_machine)
+    assert any(i.action == "engine" for i in plan)
+    engine_machine.run.volumes = "new-volume"
+    said = []
+    assert un._run_plan(plan, engine_machine, say=said.append) == un.EXIT_NOT_DONE
+    assert any("data volume" in line and "wsl --unregister kazma-engine" in line for line in said)
+
+
+def test_kazmas_engine_is_removed_through_its_own_removal(engine_machine, monkeypatch) -> None:
     from kazma_core import container_engine_setup
 
     calls: list[Any] = []
     monkeypatch.setattr(container_engine_setup, "remove", lambda run, *a, **k: calls.append(run) or (False, "busy"))
-    machine = _machine(tmp_path, record={"container_engine": {"installed": True}})
+    machine = engine_machine
     plan = un.build_plan(machine)
     said: list[str] = []
     assert un._run_plan(plan, machine, say=said.append) == un.EXIT_NOT_DONE
-    assert calls and any("container engine" in s and "busy" in s for s in said)
+    assert calls == [machine.run] and any("container engine" in s and "busy" in s for s in said)
+    assert ["docker", "--context", "kazma-engine", "volume", "ls", "-q"] in machine.run.ran
+
+
+def test_uninstall_guide_explains_when_windows_keeps_the_engine():
+    guide = Path(__file__).parents[1] / "docs/docs/guide/cli-reference.md"
+    section = guide.read_text(encoding="utf-8").split("{#kazma-uninstall}")[1].split("###")[0]
+    assert "kazma setup engine --remove" in section and "before" in section
+    for phrase in ("Windows", "Kept", "data volume", "does not answer", "no volumes", "another project's containers"):
+        assert phrase in section
 
 
 def test_the_cli_names_the_command() -> None:
