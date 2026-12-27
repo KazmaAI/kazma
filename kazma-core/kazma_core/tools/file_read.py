@@ -53,9 +53,18 @@ def _fmt_budget(budget: int) -> str:
     return f"{s} MiB"
 
 
+def _decode(decoder: codecs.IncrementalDecoder, data: bytes, *, final: bool = False) -> str:
+    """Switch to replacement only on a real decoding error, never a literal U+FFFD."""
+    try:
+        return decoder.decode(data, final=final)
+    except UnicodeDecodeError:
+        decoder.errors = "replace"
+        return decoder.decode(data, final=final)
+
+
 def _stream_window(
     p: Path, offset: int, limit: int, budget: int
-) -> tuple[list[str], bool, int]:
+) -> tuple[list[str], bool, int, bool]:
     """Stream up to ``limit`` lines starting at 1-indexed ``offset``.
 
     Memory stays O(chunk): fixed-size binary chunks flow through an
@@ -71,10 +80,10 @@ def _stream_window(
     (a trailing ``\\r`` is stripped); exotic Unicode separators (U+2028,
     U+0085, ...) are NOT treated as breaks here.
 
-    Returns ``(window_lines, reached_eof, total_lines_seen)`` where
+    Returns ``(window_lines, reached_eof, total_lines_seen, lossy)`` where
     ``total_lines_seen`` is exact only when ``reached_eof`` is True.
     """
-    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    decoder = codecs.getincrementaldecoder("utf-8")()
     start_line = max(offset, 1)
     want = max(limit, 1)
     out: list[str] = []
@@ -93,7 +102,7 @@ def _stream_window(
                 reached_eof = True
                 break
             scanned += len(chunk)
-            text = decoder.decode(chunk)
+            text = _decode(decoder, chunk)
             if not text:
                 continue
             parts = (pending + text).split("\n")
@@ -106,13 +115,13 @@ def _stream_window(
                 break
 
         if reached_eof:
-            tail = pending + decoder.decode(b"", final=True)
+            tail = pending + _decode(decoder, b"", final=True)
             if tail:
                 cur_line += 1
                 if start_line <= cur_line and len(out) < want:
                     out.append(tail[:-1] if tail.endswith("\r") else tail)
 
-    return out, reached_eof, cur_line
+    return out, reached_eof, cur_line, decoder.errors == "replace"
 
 
 def _friendly_error(exc: Exception, path: str) -> str:
@@ -330,13 +339,14 @@ async def file_read(path: str, offset: int = 0, limit: int = 500) -> str:
         offset_n = int(offset or 0)
         budget = _max_read_budget()
 
-        def _read_sync() -> tuple[list[str], bool] | str:
+        def _read_sync() -> tuple[list[str], bool, bool] | str:
             if p.stat().st_size <= budget:
                 # H16: the old `p.read_text()` loaded the ENTIRE file before
                 # the MAX_CHARS cap — an OOM vector on multi-GB files. Only
                 # files that fit under the byte budget take this path, and the
                 # decode is lenient (invalid UTF-8 → U+FFFD instead of raising).
-                text = p.read_bytes().decode("utf-8", errors="replace")
+                decoder = codecs.getincrementaldecoder("utf-8")()
+                text = _decode(decoder, p.read_bytes(), final=True)
                 all_lines = text.splitlines()
                 start = max(offset_n, 1) - 1  # convert to 0-indexed
                 selected = all_lines[start : start + limit_n]
@@ -348,8 +358,9 @@ async def file_read(path: str, offset: int = 0, limit: int = 500) -> str:
                 return (
                     [f"{i}|{line}" for i, line in enumerate(selected, start=start + 1)],
                     False,
+                    decoder.errors == "replace",
                 )
-            selected, reached_eof, seen_lines = _stream_window(
+            selected, reached_eof, seen_lines, lossy = _stream_window(
                 p, offset_n, limit_n, budget
             )
             if not selected:
@@ -369,12 +380,13 @@ async def file_read(path: str, offset: int = 0, limit: int = 500) -> str:
                     for i, line in enumerate(selected, start=max(offset_n, 1))
                 ],
                 not reached_eof,
+                lossy,
             )
 
         synced = await asyncio.to_thread(_read_sync)
         if isinstance(synced, str):
             return synced
-        output_lines, truncated_read = synced
+        output_lines, truncated_read, lossy = synced
         # A file Kazma saved from the web (an extract's header, a digest of
         # one) holds the page's text: it reaches the model fenced, and the
         # turn has read outside text (safety.outside_text_fetch). Judged by
@@ -400,6 +412,9 @@ async def file_read(path: str, offset: int = 0, limit: int = 500) -> str:
             f"\n[truncated — file exceeds the {_fmt_budget(budget)} "
             "per-read budget; the shown window may end mid-file]"
         )
+
+    if lossy:
+        result = "[File is not UTF-8. Some letters cannot be shown. Do not write this text back.]\n" + result
 
     # Cap total chars (unchanged contract)
     if len(result) > MAX_CHARS:
