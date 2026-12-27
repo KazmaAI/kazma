@@ -12,7 +12,8 @@ import asyncio
 import json as _json
 import logging
 from typing import Any
-from kazma_core.agent.tool_refusal import RefusedBeforeEffect
+from kazma_core.agent.tool_refusal import RefusedBeforeEffect, effect_unknown
+from kazma_core.errors import described_error
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,13 @@ def _context() -> dict[str, Any]:
         source, actor = "chat", f"agent:{platform}:{thread[:24]}"
     return {"tenant": scheduled_tenant_filter(), "zone": zone, "zone_name": zone_name,
             "thread": thread, "actor": actor, "source": source}
+
+
+async def _job_context() -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(_context)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise RefusedBeforeEffect(described_error("Error: Could not load scheduling context", exc)) from None
 
 
 def _booking_refused(exc: Exception, code: str) -> RefusedBeforeEffect:
@@ -133,7 +141,7 @@ async def schedule_task(timing: str, prompt: str, kind: str = "reminder", tools:
             ),
         }))
     platform = delivery_target.split(":", 1)[0] if ":" in delivery_target else "telegram"
-    ctx = await asyncio.to_thread(_context)
+    ctx = await _job_context()
     # A task booked after this turn read outside text: its prompt is the
     # model's words, so the fired turn starts having read outside text, with
     # the hosts the real user named (safety.outside_text_fetch).
@@ -164,11 +172,10 @@ async def schedule_task(timing: str, prompt: str, kind: str = "reminder", tools:
         raise _booking_refused(e, e.code) from None
     except TimingError as e:
         raise _booking_refused(e, "invalid_timing") from None
-    except ValueError as e:
-        return _out({"ok": False, "code": "invalid_timing", "error": str(e)})
-    except Exception as e:  # noqa: BLE001 — the tool answers; the log has the traceback
-        logger.error("Error scheduling task: %s", e, exc_info=True)
-        return f"Error scheduling task: {e}"
+    except RefusedBeforeEffect:
+        raise
+    except Exception as e:
+        return effect_unknown(described_error("Error: scheduling task", e))
 
 
 async def list_scheduled() -> str:
@@ -187,13 +194,14 @@ async def list_scheduled() -> str:
     if scheduler is None:
         return "Error: Cron scheduler not initialized."
     try:
-        ctx = await asyncio.to_thread(_context)
+        ctx = await _job_context()
         jobs = await scheduler.list_jobs(tenant_id=ctx["tenant"], scoped=ctx["tenant"] is not None,
                                          zone=ctx["zone"], zone_name=ctx["zone_name"])
         return _out([_public(j) for j in jobs])
-    except Exception as e:  # noqa: BLE001
-        logger.error("Error listing scheduled tasks: %s", e, exc_info=True)
-        return f"Error listing scheduled tasks: {e}"
+    except RefusedBeforeEffect:
+        raise
+    except Exception as e:
+        return described_error("Error: listing scheduled tasks", e)
 
 
 async def cancel_scheduled(job_id: str) -> str:
@@ -216,12 +224,15 @@ async def cancel_scheduled(job_id: str) -> str:
     if scheduler is None:
         raise RefusedBeforeEffect("Error: Cron scheduler not initialized.")
     try:
-        ctx = await asyncio.to_thread(_context)
+        ctx = await _job_context()
         result = await scheduler.cancel(job_id, tenant_id=ctx["tenant"], actor=ctx["actor"], source=ctx["source"])
+        if result["status"] not in ("cancelled", "cancel_pending"):
+            raise RefusedBeforeEffect(f"Error: {_out(result)}")
         return _out(result)
-    except Exception as e:  # noqa: BLE001
-        logger.error("Error cancelling scheduled task: %s", e, exc_info=True)
-        return f"Error cancelling scheduled task: {e}"
+    except RefusedBeforeEffect:
+        raise
+    except Exception as e:
+        return effect_unknown(described_error("Error: cancelling scheduled task", e))
 
 
 async def edit_scheduled(job_id: str, timing: str = "", prompt: str = "") -> str:
@@ -254,7 +265,7 @@ async def edit_scheduled(job_id: str, timing: str = "", prompt: str = "") -> str
         raise RefusedBeforeEffect("Error: provide at least one of timing or prompt to edit.")
 
     try:
-        ctx = await asyncio.to_thread(_context)
+        ctx = await _job_context()
         # A prompt rewritten after this turn read outside text takes the
         # turn's state, as a booking does (safety.outside_text_fetch).
         from kazma_core.safety.outside_text_fetch import delegation_state
@@ -270,7 +281,10 @@ async def edit_scheduled(job_id: str, timing: str = "", prompt: str = "") -> str
             zone_name=ctx["zone_name"],
             outside_text=delegation_state(),
         )
+        if result["status"] not in ("rescheduled", "edit_pending"):
+            raise RefusedBeforeEffect(f"Error: {_out(result)}")
         return _out(result)
-    except Exception as e:  # noqa: BLE001
-        logger.error("Error editing scheduled task: %s", e, exc_info=True)
-        return f"Error editing scheduled task: {e}"
+    except RefusedBeforeEffect:
+        raise
+    except Exception as e:
+        return effect_unknown(described_error("Error: editing scheduled task", e))

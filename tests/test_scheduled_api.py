@@ -255,7 +255,7 @@ async def test_the_tools_keep_to_the_callers_tenant(real_cron, monkeypatch) -> N
     async def as_b(fn, *args, **kw):
         tok = set_current_tenant_id("tenant-b")
         try:
-            return await fn(*args, **kw)
+            return await answer(fn(*args, **kw))
         finally:
             reset_current_tenant_id(tok)
 
