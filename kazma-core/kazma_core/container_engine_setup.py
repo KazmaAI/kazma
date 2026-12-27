@@ -624,17 +624,21 @@ def _fetch(item: Download, folder: Path, *, opener: Callable[..., Any] | None = 
         return target
     partial = target.with_name(target.name + ".partial")
     hasher, got = hashlib.sha256(), 0
-    with opener(item.url, timeout=300) as response, open(partial, "wb") as out:  # noqa: S310 -- pinned https
-        while chunk := response.read(1 << 20):
-            got += len(chunk)
-            if item.size and got > item.size:
-                break
-            hasher.update(chunk)
-            out.write(chunk)
-    if (item.size and got != item.size) or hasher.hexdigest() != item.sha256:
+    from kazma_core.http_tls import SetupDownload
+
+    try:
+        with SetupDownload(), opener(item.url, timeout=300) as response, open(partial, "wb") as out:  # noqa: S310 -- pinned https
+            while chunk := response.read(1 << 20):
+                got += len(chunk)
+                if item.size and got > item.size:
+                    break
+                hasher.update(chunk)
+                out.write(chunk)
+        if (item.size and got != item.size) or hasher.hexdigest() != item.sha256:
+            raise ValueError(f"{item.name} did not match its pinned SHA-256; nothing was kept")
+        os.replace(partial, target)
+    finally:
         partial.unlink(missing_ok=True)
-        raise ValueError(f"{item.name} did not match its pinned SHA-256; nothing was kept")
-    os.replace(partial, target)
     return target
 
 

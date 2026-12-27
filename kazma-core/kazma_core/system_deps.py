@@ -1019,17 +1019,21 @@ def fetch_tessdata(lang: str, folder: Path, *, opener: Callable[..., Any] | None
     partial = target.with_suffix(".traineddata.partial")
     hasher = hashlib.sha256()
     got = 0
-    with opener(url, timeout=120) as response, open(partial, "wb") as out:  # noqa: S310 -- a pinned https URL
-        while chunk := response.read(1 << 16):
-            got += len(chunk)
-            if got > size:
-                break
-            hasher.update(chunk)
-            out.write(chunk)
-    if got != size or hasher.hexdigest() != digest:
+    from kazma_core.http_tls import SetupDownload
+
+    try:
+        with SetupDownload(), opener(url, timeout=120) as response, open(partial, "wb") as out:  # noqa: S310 -- a pinned https URL
+            while chunk := response.read(1 << 16):
+                got += len(chunk)
+                if got > size:
+                    break
+                hasher.update(chunk)
+                out.write(chunk)
+        if got != size or hasher.hexdigest() != digest:
+            raise ValueError(f"{lang}.traineddata did not match its pinned size and SHA-256; nothing was kept")
+        os.replace(partial, target)
+    finally:
         partial.unlink(missing_ok=True)
-        raise ValueError(f"{lang}.traineddata did not match its pinned size and SHA-256; nothing was kept")
-    os.replace(partial, target)
     return target
 
 

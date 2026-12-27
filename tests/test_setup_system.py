@@ -995,3 +995,105 @@ def test_linux_office_includes_all_document_formats():
 
     for manager in ("apt", "dnf"):
         assert {"libreoffice-writer", "libreoffice-calc", "libreoffice-impress"} <= set(PACKAGES[manager]["office"])
+
+
+@pytest.mark.parametrize("system", [True, False])
+@pytest.mark.parametrize("failure, tries", [("recover", 5), (503, 6), (404, 3), ("digest", 3)])
+def test_busy_download(system, failure, tries, tmp_path, monkeypatch, capsys):
+    from urllib.error import HTTPError
+
+    from kazma_cli import install, setup
+    from kazma_core import http_tls
+    from kazma_core.postgres_service import Step
+
+    data = b"model"
+    calls, waits = [], []
+    step = Step("Arabic", action="tessdata:ara", dep="ocr")
+    monkeypatch.setitem(sd.TESSDATA, "ara", ("https://example.invalid", 5, hashlib.sha256(data).hexdigest()))
+    monkeypatch.setattr(sd, "tessdata_folder", lambda which: tmp_path)
+
+    def opener(url, timeout):
+        calls.append(url)
+        assert len(calls) <= 6
+        if failure == "digest":
+            return io.BytesIO(b"wrong")
+        if failure == "recover" and len(calls) == 5:
+            return io.BytesIO(data)
+        raise HTTPError(url, 503 if failure == "recover" else failure, "test", {}, None)
+
+    monkeypatch.setattr(http_tls, "open_download", opener)
+    if system:
+        monkeypatch.setattr(sd, "check_all", lambda *a, **kw: [])
+        monkeypatch.setattr(sd, "install_plan", lambda *a: [step])
+        monkeypatch.setattr(sd, "record_system", lambda states: None)
+        ok = setup._setup_system(_options(yes=True), platform=PLATFORMS["apt"], sleep=waits.append) == 0
+    else:
+        machine = install.Machine(sleep=waits.append, env_path=tmp_path)
+        failed, _ = install._execute([install.PlannedStep("ocr", step, 3)], machine, PLATFORMS["apt"], print, None)
+        ok = not failed
+    out = capsys.readouterr().out
+    assert len(calls) == tries, out
+    assert ok == (failure == "recover")
+    assert waits == ([15, 15] if tries == 3 else [15, 30, 45, 75, 105][:tries - 1])
+    assert sum(waits) < 600 and not list(tmp_path.glob("*.partial"))
+    if ok:
+        assert (tmp_path / "ara.traineddata").read_bytes() == data
+        assert "busy" in out and "75 s (attempt 5 of 6)" in out
+    else:
+        assert f"FAILED after {tries} attempts" in out
+
+
+@pytest.mark.parametrize("status, header, delay", [(408, "7", 7), (429, "600", 15), (500, "soon", 15),
+    (502, "-1", 15), (503, "Thu, 01 Jan 1970 00:00:09 GMT", 9), (504, "120", 120)])
+def test_download_hint(status, header, delay, monkeypatch, tmp_path):
+    from urllib.error import HTTPError
+
+    from kazma_cli import install
+    from kazma_core import http_tls
+    from kazma_core.postgres_service import Step
+
+    monkeypatch.setattr(http_tls, "time", SimpleNamespace(time=lambda: 0))
+    monkeypatch.setattr(sd, "tessdata_folder", lambda which: tmp_path)
+
+    def opener(url, timeout):
+        raise HTTPError(url, status, "busy", {"Retry-After": header}, None)
+
+    def interrupt(seconds):
+        assert seconds == delay
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(http_tls, "open_download", opener)
+    item = install.PlannedStep("ocr", Step("Arabic", action="tessdata:ara"), 3)
+    with pytest.raises(KeyboardInterrupt):
+        install._attempt(item, install.Machine(sleep=interrupt), tmp_path, print, None)
+
+
+def test_cut_download(tmp_path, monkeypatch):
+    tmp_path = tmp_path / "models"
+    class Cut(io.BytesIO):
+        def read(self, size):
+            if self.tell():
+                raise ConnectionResetError
+            return super().read(1)
+
+    monkeypatch.setitem(sd.TESSDATA, "ara", ("https://example.invalid", 2, hashlib.sha256(b"ok").hexdigest()))
+    with pytest.raises(OSError, match="busy"):
+        sd.fetch_tessdata("ara", tmp_path, opener=lambda url, timeout: Cut(b"ok"))
+    assert not list(tmp_path.iterdir())
+    assert sd.fetch_tessdata("ara", tmp_path, opener=lambda url, timeout: io.BytesIO(b"ok")).read_bytes() == b"ok"
+
+
+@pytest.mark.parametrize("argv", [("python", "ocr_models.py"), ("python", "-c", "download_local_model()"),
+                                  ("uv", "sync")])
+def test_download_child(argv, tmp_path):
+    from kazma_cli import install
+    from kazma_core.postgres_service import Step
+
+    waits = []
+
+    def run(args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, "", "trace\nOSError: Download server busy (HTTP 503), retry after 7 s")
+
+    item = install.PlannedStep("models", Step("test", argv), 3)
+    install._attempt(item, install.Machine(run=run, sleep=waits.append), tmp_path, print, None)
+    assert waits == ([15, 15] if argv[0] == "uv" else [7] * 5)
