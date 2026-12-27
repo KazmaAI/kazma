@@ -28,7 +28,14 @@ def client():
     (429, {"Retry-After": "25"}, {}, "rate_limited"),
     (429, {}, {}, "rate_limited"),
     (500, {}, {}, "failed"),
+    (403, {"Retry-After": "25"}, {}, "rate_limited"),
+    (403, {}, {"message": "You have exceeded a secondary RATE LIMIT. fake-private"}, "rate_limited"),
+    (403, {}, {}, "failed"),
+    (429, {"Retry-After": "Sun, 27 Dec 2026 18:00:00 GMT", "X-RateLimit-Reset": "9"}, {}, "rate_limited"),
+    (429, {"X-RateLimit-Reset": "9999999999"}, {}, "rate_limited"),
     (401, {}, {}, "failed"),
+    (200, {}, {"items": [], "incomplete_results": True}, "failed"),
+    (200, {}, {"items": [{"name": "a"}]}, "failed"),
     (200, {}, None, "failed"),
     (200, {}, {}, "failed"),
     (0, {}, {}, "unreachable"),
@@ -43,7 +50,7 @@ def test_marketplace(client, monkeypatch, caplog, status, headers, body, error):
             raise httpx.ReadTimeout("fake-private")
         if body is None:
             return httpx.Response(status, text="fake-private")
-        if headers.get("X-RateLimit-Reset"):
+        if headers.get("X-RateLimit-Reset") == "reset":
             headers["X-RateLimit-Reset"] = str(int(time.time()) + 25)
         return httpx.Response(status, headers=headers, json=body or {"message": "fake-private"})
 
@@ -57,10 +64,8 @@ def test_marketplace(client, monkeypatch, caplog, status, headers, body, error):
         assert response.status_code == (429 if error == "rate_limited" else 502)
         assert response.json()["error"] == error
         assert tool.startswith("Error:") and (f"(HTTP {status})" if status >= 400 else " failed (") in tool
-        if headers:
-            assert 24 <= response.json()["retry_after"] <= 25
-        if status == 401:
-            assert "401" in caplog.text
+        assert response.json().get("retry_after", 0) in ((24, 25) if "25" in headers.values() or status == 403 and "X-RateLimit-Reset" in headers else (0,))
+        assert ("GITHUB_TOKEN" in caplog.text) == (status == 401)
     else:
         assert response.status_code == 200
         assert [r["name"] for r in response.json()] == [i["full_name"] for i in body["items"]]

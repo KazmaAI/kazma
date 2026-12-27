@@ -175,7 +175,7 @@ async def marketplace_items(q: str, lim: int) -> list[dict[str, Any]]:
     if not isinstance(items, list) or any(
         not isinstance(row, dict) or not row.get("full_name")
         or not isinstance(row.get("description") or "", str) for row in items
-    ):
+    ) or (not items and data.get("incomplete_results")):  # GitHub ran out of time: not "nothing found"
         raise ValueError("Invalid marketplace results")
     return items
 

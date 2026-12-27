@@ -311,10 +311,8 @@ def create_skills_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRo
     async def api_search_hub(request: Request, q: str = "") -> Any:
         """Search the Kazma Hub."""
         results = await _search_hub(q)
-        if isinstance(results, JSONResponse):
-            return results
         lang = _request_lang(request)
-        for r in results:
+        for r in results if isinstance(results, list) else ():
             if isinstance(r, dict):
                 r["description"] = _localize_skill_desc(
                     str(r.get("name") or ""),
@@ -348,13 +346,14 @@ def create_skills_router(agent: KazmaAgent, templates: Jinja2Templates) -> APIRo
             headers = exc.response.headers
             if status == 429 or (status == 403 and (
                 headers.get("X-RateLimit-Remaining") == "0" or "Retry-After" in headers
+                or "rate limit" in exc.response.text[:2000].lower()
             )):
                 import time
 
                 body: dict[str, Any] = {"error": "rate_limited"}
                 for key, offset in (("Retry-After", 0), ("X-RateLimit-Reset", int(time.time()))):
                     raw = headers.get(key, "")
-                    if len(raw) <= 10 and raw.isdecimal() and int(raw) > offset:
+                    if len(raw) <= 10 and raw.isdecimal() and 0 < int(raw) - offset <= 3600:
                         body["retry_after"] = int(raw) - offset
                         break
                 return JSONResponse(body, status_code=429)
