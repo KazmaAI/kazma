@@ -4040,11 +4040,18 @@
             </select>
             <div x-show="savedUpdateMode !== 'off'" x-cloak>
             {% for item in update_check['items'] %}
+            {% if item.ended %}
+            <div>{{ t('settings.pg_ended', major=item.ended) }}</div>
+            {% else %}
             <div>{{ t('shell.brand') if item.name == 'Kazma' else item.name }} <bdi>{{ item.current }}</bdi> ·
                 {{ t('settings.update_new') }} <bdi>{{ item.latest }}</bdi></div>
+            {% endif %}
             {% endfor %}
+            {% if update_check.pg_checked %}
+            <div>{{ t('settings.pg_checked') }} <bdi>{{ update_check.pg_checked }}</bdi></div>
+            {% endif %}
             {% if update_check.checked %}
-            <div>{% if update_check.failed %}{{ t('settings.update_check_failed') }}{% else %}
+            <div>{{ t('shell.brand') }} · {% if update_check.failed %}{{ t('settings.update_check_failed') }}{% else %}
                 {% if not update_check['items'] %}{{ t('settings.running_latest') }} · {% endif %}{{ t('settings.update_checked') }}{% endif %} <bdi>{{ update_check.checked }}</bdi></div>
             {% endif %}
             </div>

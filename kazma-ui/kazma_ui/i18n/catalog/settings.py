@@ -1523,6 +1523,22 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.update_image": {
         "en": "Kazma \u2068{latest}\u2069 is out. This container runs \u2068{current}\u2069. The link says what’s new.\nTo update, get the new release’s source, rebuild the image and recreate the container.",
         "ar": "صدر الإصدار \u2068{latest}\u2069 من كاظمه، والحاوية تعمل بالإصدار \u2068{current}\u2069. تجد الجديد فيه في الرابط.\nللتحديث، نزّل الشفرة المصدرية للإصدار الجديد ثم أعد بناء صورة الحاوية وأنشئ الحاوية من جديد."},
+    "settings.pg_release": {
+        "en": "PostgreSQL \u2068{latest}\u2069 is available. The server runs \u2068{current}\u2069.",
+        "ar": "صدر الإصدار \u2068{latest}\u2069 من PostgreSQL، ويعمل الخادم بالإصدار \u2068{current}\u2069."},
+    "settings.pg_ended": {
+        "en": "Support for PostgreSQL \u2068{major}\u2069 has ended. Plan a migration with whoever runs the server.",
+        "ar": "انتهى دعم الإصدار \u2068{major}\u2069 من PostgreSQL. خطّط للانتقال بالتعاون مع مسؤول الخادم."},
+    "settings.pg_service": {
+        "en": "Update the PostgreSQL service installed by kazma setup postgres using the system’s PostgreSQL packages.",
+        "ar": "حدّث خدمة PostgreSQL التي ثبّتها الأمر kazma setup postgres باستخدام حزم PostgreSQL الخاصة بالنظام."},
+    "settings.pg_compose": {
+        "en": "Update the pinned database image in Kazma’s Compose file and recreate the database container.",
+        "ar": "حدّث مرجع صورة قاعدة البيانات في ملف Compose الخاص بكاظمه ثم أعد إنشاء حاوية قاعدة البيانات."},
+    "settings.pg_external": {
+        "en": "Ask whoever runs the PostgreSQL server to update it.",
+        "ar": "اطلب من مسؤول خادم PostgreSQL تحديثه."},
+    "settings.pg_checked": {"en": "Last PostgreSQL check", "ar": "آخر تحقق من PostgreSQL"},
     "settings.update_new": {"en": "Available version", "ar": "الإصدار المتاح"},
     "settings.update_checked": {"en": "Last checked", "ar": "آخر تحقق"},
     "settings.check_updates": {
