@@ -82,7 +82,7 @@ _REDACT_PATHS = re.compile(
     r"""(?(quote)(?(single)[^'\r\n]*+|[^"\r\n]*+)|[^\s'"]*+))(?(quote)(?P=quote))"""
 )
 _CLOSING = ".,!?:;)،؛؟\x60\u200e\u200f\u2066\u2067\u2068\u2069"
-_ROUTE = re.compile(r"/(?:api/|health/|openai/|v[0-9]++(?:beta)?(?:/|$)|settings/\w++$)")
+_ROUTE = re.compile(r"/(?:api/|health/|openai/|v[0-9]++(?:beta)?(?:/|$)|(?:settings/\w++$))")
 #: How a value is told from an ordinary word. One rule, used by
 #: :func:`redact_secrets` and by :func:`redact_prose_secrets` (the log writer
 #: reads it through ``mask_urls_in_text``). A colon, an equals sign, or a
