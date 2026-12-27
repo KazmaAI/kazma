@@ -72,6 +72,7 @@ __all__ = [
     "TASK_NAME",
     "EngineCheck",
     "check",
+    "check_engine_versions",
     "egress_installed",
     "egress_network_ok",
     "egress_rules_in_effect",
@@ -782,6 +783,30 @@ def _action_distro(run: Runner, log: Callable[[str], None], opener: Any) -> tupl
         log("WSL's virtual machine service is not running yet: Windows must restart")
         return True, RESTART
     return False, f"wsl --import failed: {text.strip()[-300:]}"
+
+
+def check_engine_versions(run: Runner, say: Callable[[str], None]) -> int:
+    shared, marker, _ = _asset("setup-engine.sh").partition("# End of shared Docker checks")
+    if not marker:
+        say("Missing Docker key check. Repair the Kazma installation.")
+        return 1
+    code, report = _out(run, ["wsl.exe", "-d", DISTRO, "-u", "root", "--", "bash", "-s", "--", "versions"],
+                        stdin=shared + _asset("upgrade-engine.sh"), timeout=180, env=_wsl_env(), stdout_only=True)
+    if code:
+        say(f"Could not check Docker releases. {report.strip()[-400:] or f'WSL exited with code {code}.'}")
+        return 1
+    rows = report.splitlines()
+    if len(rows) >= 8 and rows[-1] == "REPAIR_NEEDED":
+        for row in rows[:-1]:
+            say(row)
+        return 1
+    if len(rows) != 6 or rows[-1] not in ("CURRENT", "UPDATE_AVAILABLE"):
+        say("Docker's package report was incomplete. Retry the check.")
+        return 1
+    for row in rows[:-1]:
+        say(row)
+    say("Everything is up to date and held." if rows[-1] == "CURRENT" else "Updates are available.")
+    return 0
 
 
 def _action_docker(run: Runner, log: Callable[[str], None], opener: Any) -> tuple[bool, str]:
