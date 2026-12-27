@@ -384,12 +384,11 @@ def test_the_build_script_tags_and_labels_the_build(tmp_path, monkeypatch):
 
     def image(docker, ref):
         if ref == tag and state["after"]:
-            return {"id": IMAGE_ID, "created": "now", "labels": state["labels"]}
+            return {"id": IMAGE_ID, "created": "now", "labels": {worker_image.SOURCE_LABEL: source}}
         return None
 
     def call_then_built(argv, cwd=None):
-        labels = dict(v.split("=", 1) for k, v in zip(argv, argv[1:]) if k == "--label")
-        state.update(after=True, labels=labels)
+        state["after"] = True
         return call(argv, cwd)
 
     monkeypatch.setattr(module, "docker_argv", lambda args, context=None: ["docker", *args])
@@ -444,9 +443,7 @@ def _image_script(monkeypatch, *, built_now: bool):
 
     def image(docker, ref):
         if ref == tag and state["after"]:
-            mark, _, ours = module._checkout_label().partition("=")
-            return {"id": IMAGE_ID, "created": "now", "labels": {
-                worker_image.SOURCE_LABEL: source, mark: "theirs" if tag in module.foreign else ours}}
+            return {"id": IMAGE_ID, "created": "now", "labels": {worker_image.SOURCE_LABEL: source}}
         return None
 
     def call(argv, cwd=None):
@@ -465,9 +462,7 @@ def _image_script(monkeypatch, *, built_now: bool):
 
     monkeypatch.setattr(module, "docker_argv", lambda args, context=None: ["docker", *args])
     monkeypatch.setattr(module, "_image", image)
-    module.foreign = set()  # what another checkout built
-    monkeypatch.setattr(module, "_built", lambda docker, label=None: [
-        ref for ref in images if label != module._checkout_label() or ref not in module.foreign])
+    monkeypatch.setattr(module, "_built", lambda docker: list(images))
     module._real_run = module._run
     monkeypatch.setattr(module, "_run", run)
     monkeypatch.setattr(module, "_guard_broker", lambda: {
@@ -592,25 +587,6 @@ def test_without_a_guards_record_the_newest_older_build_stays(monkeypatch, comma
     assert "kazma-document-worker:src-0000000000000001" in removed
 
 
-def test_the_newest_build_of_another_checkout_stays(monkeypatch):
-    """Two installs with their own guards share one engine: neither can read
-    what the other serves."""
-    module, _tag, images, removed = _image_script(monkeypatch, built_now=True)
-    images[2:2] = [theirs := "kazma-document-worker:src-0000000000000006", "kazma-document-worker:src-0000000000000007"]
-    module.foreign |= set(images[2:4])
-    module.main(["build"])
-    assert theirs in images and [ref[-1] for ref in removed] == ["1", "7", "2"]
-
-
-def test_an_image_of_another_checkout_is_built_again_with_our_mark(monkeypatch):
-    """Both run the same code: the other one would remove it once it moves on."""
-    module, tag, *_ = _image_script(monkeypatch, built_now=True)
-    builds = []
-    monkeypatch.setattr(module.subprocess, "call", lambda argv, cwd=None: builds.append(argv) or module.foreign.clear() or 0)
-    module.foreign.add(tag)
-    assert [module.main(["build"]), len(builds), module.main(["build"]), len(builds)] == [0, 1, 0, 1]
-
-
 def test_a_record_with_only_a_requested_image_keeps_the_newest_too(monkeypatch):
     module, _tag, images, _removed = _image_script(monkeypatch, built_now=True)
     monkeypatch.setattr(module, "_guard_broker", lambda: {"image_requested": "kazma-document-worker:src-0000000000000005"})
@@ -625,17 +601,6 @@ def test_a_list_that_docker_refuses_is_said(monkeypatch, capsys):
     monkeypatch.setattr(module, "_prune_cache", lambda *a: 0)
     assert module._prune_older(None, "x") == 1
     assert "Could not list older builds: engine is off" in capsys.readouterr().err
-
-
-def test_a_build_says_which_checkout_made_it(monkeypatch):
-    module, *_ = _image_script(monkeypatch, built_now=False)
-    seen = []
-    monkeypatch.setattr(module.subprocess, "call", lambda argv, cwd=None: seen.extend(argv) or 1)
-    module.main(["build"])
-    ours = module._checkout_label()
-    assert seen[seen.index(ours) - 1] == "--label" and seen.index(ours) < len(seen) - 1
-    monkeypatch.setattr(module, "REPO", REPO / "scripts")
-    assert module._checkout_label() != ours
 
 
 @pytest.mark.parametrize("command", ["build", "prune"])

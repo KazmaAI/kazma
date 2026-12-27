@@ -25,7 +25,6 @@ Docker or the checkout is missing.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import subprocess
@@ -91,15 +90,9 @@ def _image(docker, ref: str) -> dict | None:
     return {"id": str(data.get("Id") or ""), "created": str(data.get("Created") or ""), "labels": labels}
 
 
-def _checkout_label() -> str:
-    """Which checkout built an image: another install on this engine has its
-    own guard, whose record can't be read from here."""
-    return "io.kazma.document-worker-image.checkout=" + hashlib.sha256(str(REPO.resolve()).encode()).hexdigest()[:16]
-
-
-def _built(docker, label: str = worker_image.SOURCE_LABEL) -> list[str]:
-    """Every image this script built (with *label*), newest first, as ``repository:tag``."""
-    result = _run(docker, "image", "ls", "--filter", f"label={label}",
+def _built(docker) -> list[str]:
+    """Every image this script built, newest first, as ``repository:tag``."""
+    result = _run(docker, "image", "ls", "--filter", f"label={worker_image.SOURCE_LABEL}",
                   "--format", "{{.Repository}}:{{.Tag}}")
     if result.returncode != 0:
         raise OSError(result.stderr.strip() or f"Docker exit {result.returncode}")
@@ -148,10 +141,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     source, documents = _fingerprints()
     tag = worker_image.tag_for(source)
     existing = _image(docker, tag)
-    # An image without this checkout's mark is built again (seconds, from the
-    # cache): the checkout that made it would remove it once it moves on.
-    mark, _, ours = _checkout_label().partition("=")
-    if existing and existing["labels"].get(mark) == ours and not args.force:
+    if existing and not args.force:
         print(f"Already built for this code: {tag} ({existing['id'][:19]})")
         if not args.no_prune:
             _prune_older(docker, tag, deadline=deadline)
@@ -161,7 +151,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     # names them (G:\x -> /g/x, docker_cli.docker_command).
     build = ["build", "-f", str((REPO / DOCKERFILE).resolve()), "-t", tag,
              "--label", f"{worker_image.SOURCE_LABEL}={source}",
-             "--label", f"{worker_image.DOCUMENTS_LABEL}={documents}", "--label", _checkout_label()]
+             "--label", f"{worker_image.DOCUMENTS_LABEL}={documents}"]
     if args.no_cache:
         build.append("--no-cache")
     build.append(str(REPO.resolve()))
@@ -250,11 +240,12 @@ def _prune_cache(docker, deadline: float | None) -> int:
 
 def _prune_older(docker, tag: str, *, keep_older: int | None = None, deadline: float | None = None) -> int:
     """Remove the builds of other code, keeping this code's (*tag*), what the
-    guard's broker serves or asks for, and the *keep_older* newest others. By
-    default that is one: the newest without this checkout's mark (another
-    install's guard may serve it), or the newest of all where this checkout's
-    guard has no record of a served image. An image still in use (a job's container) is kept and
-    said. Returns the number of removals that failed.
+    guard's broker serves or asks for, and the *keep_older* newest others: by
+    default none, or one where the guard has no record of a served image (a
+    second checkout can't know what the install serves). Setup makes one
+    supervised install per computer, so no other guard is asked. An image still
+    in use (a job's container) is kept and said. Returns the number of removals
+    that failed.
 
     Every build used to stay: one per deploy, 34 of them (about 7.7 GB) on
     the live engine by 2026-11-14, and nothing ran ``prune``."""
@@ -263,12 +254,10 @@ def _prune_older(docker, tag: str, *, keep_older: int | None = None, deadline: f
     for key in ("image", "image_requested"):
         if broker.get(key):
             keep.add(str(broker[key]))
+    if keep_older is None:
+        keep_older = 0 if broker.get("image") else 1
     try:
-        older = [ref for ref in _built(docker) if ref not in keep]
-        if keep_older is None:
-            ours = _built(docker, _checkout_label()) if broker.get("image") else []
-            keep.update([ref for ref in older if ref not in ours][:1])
-        older = [ref for ref in older if ref not in keep][max(0, keep_older or 0):]
+        older = [ref for ref in _built(docker) if ref not in keep][max(0, keep_older):]
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"Could not list older builds: {_why(exc)}"[:200], file=sys.stderr)
         return 1 + _prune_cache(docker, deadline)
@@ -310,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
     status.set_defaults(func=cmd_status)
     prune = sub.add_parser("prune", help="remove older builds and week-old unused cache on Kazma's engine")
     prune.add_argument("--keep", type=int, default=None,
-                       help="older builds to keep besides (default: only the newest one this checkout can't judge)")
+                       help="older builds to keep besides (default 0, or 1 without a guard's record)")
     prune.set_defaults(func=cmd_prune)
     args = parser.parse_args(argv)
     return int(args.func(args))

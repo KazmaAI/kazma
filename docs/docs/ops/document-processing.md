@@ -460,9 +460,9 @@ on Windows):
 
    Each build then removes the builds of older code, except the ones the
    guard's broker serves or asks for and any a running document job still uses.
-   One more stays: the newest one that this install didn't build (or that is
-   from before images named their install), or the newest of all where the
-   guard has no record of a served image.
+   Where the guard has no record of a served image, the newest older one stays.
+   Setup makes one supervised Kazma per computer. If you run a second one by hand
+   on the same Docker engine, build in both with `--no-prune`.
    `--no-prune` keeps them all. `scripts\document_worker_image.py prune`
    removes them by hand, and `--keep N` leaves N instead. On Kazma’s own engine only, a successful build and `prune` also ask
    Docker to clear build cache unused for a week, unless `BUILDX_BUILDER` names
