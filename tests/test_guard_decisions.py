@@ -400,6 +400,9 @@ def test_a_guard_that_lives_keeps_its_kazma(pc, first):
     pc.guards[500].born += 3 * HOUR * ("clock" in first)
     if first == "hangs" or "slept" in first:
         pc.plan.clear()
+    if first == "hangs":
+        guard._state_path().with_suffix(".lock").write_bytes(b"500\n")
+        guard._update_state(guard_pid=499)  # state writes failed after the lock changed hands
     if "slept" in first:
         pc.at(1000 + 25, lambda: setattr(pc, "now", 1000 + HOUR))
         pc.at(1000 + HOUR + 80, lambda: guard._update_state(heartbeat=pc.wall()))

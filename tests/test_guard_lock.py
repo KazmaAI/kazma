@@ -71,6 +71,17 @@ def test_when_the_holder_is_killed_one_of_those_that_wait_begins(tmp_path, monke
         os.kill(int(_lines(kazma, 1)[0]), signal.SIGTERM)
 
 
+def test_only_the_holder_records_its_pid(tmp_path, monkeypatch):
+    monkeypatch.setenv("KAZMA_GUARD_STATE", str(tmp_path / "guard.state.json"))
+    path = guard._state_path().with_suffix(".lock")
+    path.write_bytes(b"99999999")
+    assert not guard._reload_blocked(lambda *a, **kw: pytest.fail("free lock"))
+    assert path.read_bytes() == b"99999999"
+    with guard._take_guard_lock():
+        assert guard._take_guard_lock() is None
+        assert path.read_bytes().strip() == str(os.getpid()).encode()
+
+
 def test_a_backup_can_copy_the_file_while_a_guard_runs(tmp_path):
     """Windows keeps every other program from a locked byte: a backup of the folder would fail at each run."""
     path = guard._state_path().with_suffix(".lock")

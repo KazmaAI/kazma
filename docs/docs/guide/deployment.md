@@ -341,7 +341,10 @@ nothing was touched. `--status` says whether a guard is running (from its
 heartbeat) and whether the server answers `/health/ready`. With no guard
 running, `--reload` starts the `KazmaAgent` task, and the new guard clears
 the old server with its own rights, so a reload never needs an elevated
-shell. A change to the guard itself needs the task restarted
+shell. If a silent guard still holds the lock, the command exits with code 1
+and leaves Kazma running on the old code. Let a guard that is stopping finish.
+If it has hung, end only that guard process or restart the PC, then retry the
+command. A change to the guard itself needs the task restarted
 (`schtasks /End /TN KazmaAgent`, then `schtasks /Run /TN KazmaAgent`).
 
 **The task.** `python scripts/service/install_service.py --install`

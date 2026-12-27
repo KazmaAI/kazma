@@ -599,6 +599,43 @@ class _Cli:
                             lambda url, log: self.calls.append("reap") or False)
 
 
+@pytest.mark.parametrize("fresh", [False, True])
+def test_locked_guard_without_ack_keeps_kazma_running(monkeypatch, capsys, tmp_path, fresh):
+    monkeypatch.setenv("KAZMA_GUARD_STATE", str(tmp_path / "guard.state.json"))
+    cli = _Cli(monkeypatch, guard_alive=fresh, ack=False, old_server_keeps_serving=True)
+    guard._update_state(guard_pid=99999999, heartbeat=0)
+    pause = guard.write_pause("repairs", 600)
+    with guard._take_guard_lock():
+        assert guard._cmd_reload() == 1
+        assert not cli.calls
+        assert cli.ack_timeouts == ([guard.GUARD_ACK_S] if fresh else [])
+        assert not guard.reload_requested()
+        assert guard.read_pause() == pause
+        out = capsys.readouterr().out
+        assert str(os.getpid()) in out and "99999999" not in out
+        assert "old code" in out and "kazma_guard.py --reload" in out
+
+
+def test_unknown_lock_holder_never_names_a_stale_pid(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("KAZMA_GUARD_STATE", str(tmp_path / "guard.state.json"))
+    cli = _Cli(monkeypatch, guard_alive=False, ack=False)
+    guard._update_state(guard_pid=99999999, heartbeat=0)
+    with guard._take_guard_lock() as held:
+        held.truncate(0)
+        assert guard._cmd_reload() == 1
+    out = capsys.readouterr().out
+    assert "99999999" not in out and "restart the PC" in out
+    assert not cli.calls
+
+
+def test_unreadable_lock_is_not_proof_of_an_absent_guard(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("KAZMA_GUARD_STATE", str(tmp_path / "guard.state.json"))
+    guard._state_path().with_suffix(".lock").mkdir()
+    cli = _Cli(monkeypatch, guard_alive=False, ack=False)
+    assert guard._cmd_reload() == 1
+    assert not cli.calls and "could not check" in capsys.readouterr().out
+
+
 def test_reload_leaves_the_stop_to_a_running_guard(monkeypatch):
     cli = _Cli(monkeypatch, guard_alive=True, ack=True)
     assert guard._cmd_reload() == 0
