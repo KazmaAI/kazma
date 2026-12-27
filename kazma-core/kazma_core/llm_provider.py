@@ -875,6 +875,71 @@ def own_key_delta(delta: Any) -> Any:
     return delta
 
 
+def _usable_key(provider: Any, config: LLMConfig, *, cloud: bool = False, native_env: str = "") -> str:
+    """Check the credentials that reach the wire. Chat supplies its own cloud classification."""
+    from urllib.parse import urlsplit
+
+    from kazma_core.providers import GOOGLE_API_KEY_HEADER
+    from kazma_core.runtime.live_llm import coerce_api_key, header_key, key_is_usable, url_is_cloud
+
+    if getattr(provider, "_use_ai_studio", None) is False:
+        # Vertex ADC obtains a fresh bearer token at request time.
+        return config.api_key
+    native = getattr(type(provider), "native_header", "")
+    native_env = native_env or getattr(type(provider), "native_env", "")
+    scheme = native or config.auth_header or "Bearer"
+    vertex = scheme == GOOGLE_API_KEY_HEADER
+    url = config.base_url or ""
+    if not (cloud or vertex or url_is_cloud(url)):  # an own gateway may need no key
+        return coerce_api_key(config.api_key)
+
+    key = header_key(config.api_key)
+    header = "authorization" if scheme == "Bearer" else scheme.lower()
+    extra = {field.lower(): value for field, value in config.extra_headers.items()}
+    if getattr(provider, "_use_ai_studio", False):
+        extra = {}  # AI Studio sends the configured token directly.
+    if header != "authorization" and header in extra:
+        key = header_key(extra[header])
+    credentials = []
+    if header == "authorization" or (native and "authorization" in extra):
+        auth = coerce_api_key(extra.get("authorization", config.api_key))
+        prefix, _, token = auth.replace("\t", " ").partition(" ")
+        bearer = prefix.lower() == "bearer"
+        credentials.append(header_key(token if bearer else auth))
+        if native and bearer and not key_is_usable(key) and header not in extra:
+            key = ""
+        elif native and not bearer and not key:
+            credentials.append("")
+    if header != "authorization" and (key or header in extra or not credentials):
+        credentials.append(key)
+    if all(key_is_usable(k) and k.lower() != "adc-placeholder" for k in credentials):
+        return key
+
+    name = getattr(provider, "provider_name", "")
+    variable = provider_key_env(name, url) if isinstance(name, str) and name else ""
+    if vertex:
+        variable = "VERTEX_API_KEY"
+    elif not variable:
+        variable = native_env or ("OPENAI_API_KEY" if _is_openai_api(url) else "KAZMA_API_KEY")
+    try:
+        where = f" for {provider_text(urlsplit(url).hostname or 'the provider', key)}"
+    except ValueError:
+        where = ""
+    raise LLMError(
+        f"LLM call failed (HTTP 401): no usable API key{where} ({variable})",
+        kind="auth", missing_key_env=variable,
+    )
+
+
+def require_chat_key(provider: Any, url: str, key: str) -> None:
+    """The web chat's check before a turn opens: the cloud client's own
+    settings, else the address and key of the active profile."""
+    config = getattr(provider, "config", None)
+    if not isinstance(config, LLMConfig):
+        config = LLMConfig(base_url=url, api_key=key)
+    _usable_key(provider, config, cloud=True)
+
+
 class LLMProvider:
     """OpenAI-compatible LLM client using httpx.
 
@@ -1212,23 +1277,15 @@ class LLMProvider:
             return False
         return host in ("localhost", "127.0.0.1", "0.0.0.0") or "lm-studio" in host or "lmstudio" in host
 
-    def _require_usable_key(self) -> str:
-        """Return the key to send, or raise a permanent auth error.
+    def _require_usable_key(self, native_env: str = "") -> str:
+        return _usable_key(self, self.config, native_env=native_env)
 
-        Cloud URLs must not leave this process with ``Bearer not-needed`` /
-        ``Bearer None`` / a vault pointer. Local servers still accept a dummy.
-        """
-        from kazma_core.runtime.live_llm import coerce_api_key, key_is_usable, url_is_cloud
+    def _native_headers(self) -> dict[str, str]:
+        from kazma_core.providers import add_row_headers
 
-        key = coerce_api_key(self.config.api_key)
-        url = self.config.base_url or ""
-        if url_is_cloud(url) and not key_is_usable(key):
-            raise LLMError(
-                f"LLM call failed (HTTP 401): no usable API key for {self._log_text(url)}",
-                transient=False,
-                kind="auth",
-            )
-        return key
+        key = self._require_usable_key()
+        headers = {self.native_header: key} if key else {}
+        return add_row_headers(headers, self.config.extra_headers, self.native_header)
 
     def _auth_marker(self, key: str) -> str:
         """The auth value baked into the HTTP client, from the one header function."""
@@ -1317,6 +1374,10 @@ class LLMProvider:
         This is the public alias for ``_get_client()`` so UI code does
         not need to access a private method.
         """
+        # Gemini uses its own transport for both ADC and AI Studio. Only
+        # AI Studio sends the configured key, including on cached clients.
+        if getattr(self, "_use_ai_studio", False):
+            self._require_usable_key("GOOGLE_API_KEY")
         return await self._get_client()
 
     async def _refuse_a_model_not_allowed(self, model: str | None) -> None:
@@ -1588,7 +1649,7 @@ class LLMProvider:
         # The egress and the provider's known models are settings reads: off
         # the loop on every model call (audit 2026-10-26 AUD-111).
         await self._sync_gateway_async()
-        client = await self._get_client()
+        client = await self.get_client()
 
         payload = await asyncio.to_thread(
             self._chat_payload,
@@ -1908,7 +1969,7 @@ class LLMProvider:
             if "Event loop is closed" in str(e):
                 logger.warning("LLMProvider: Event loop was closed. Re-creating HTTP client and retrying request.")
                 self._http = None
-                client = await self._get_client()
+                client = await self.get_client()
                 # This retry lives inside the except handler, so it is NOT
                 # covered by the outer try — wrap it so a failure raises a
                 # classified LLMError (not a raw httpx exception) the
@@ -2316,7 +2377,7 @@ class LLMProvider:
         # Best-effort: OpenAI/LiteLLM return usage on the last chunk.
         payload["stream_options"] = {"include_usage": True}
 
-        client = await self._get_client()
+        client = await self.get_client()
         start = time.monotonic()
 
         class _StreamHttpError(Exception):
@@ -2784,7 +2845,7 @@ class LLMProvider:
         self._via_gateway = False
         try:
             start = time.monotonic()
-            client = await self._get_client()
+            client = await self.get_client()
             resp = await client.post("/chat/completions", json=payload)
             resp.raise_for_status()
             data = self._json_answer(resp)
@@ -2985,9 +3046,10 @@ class LLMError(Exception):
 
     def __init__(
         self, *args: Any, transient: bool = False, kind: str = "",
-        attempts: int = 0, waited_s: float = 0.0, answer: str = "",
+        attempts: int = 0, waited_s: float = 0.0, answer: str = "", missing_key_env: str = "",
     ) -> None:
         super().__init__(*args)
+        self.missing_key_env = missing_key_env
         self.transient = bool(transient)
         self.kind = str(kind or "")
         #: For ``content_refused``: a backup of another vendor was asked too.

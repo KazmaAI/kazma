@@ -341,24 +341,48 @@ def _legacy_home() -> Path:
     return Path.home() / ".kazma"
 
 
-def _guard_file(name: str) -> Path:
-    """Always ``<install>/.kazma/<name>``. Copy once from a legacy home.
+# Shared records cannot prove which install wrote them. Only history
+# may seed a missing file. Unknown names stay local too.
+_LEGACY_HISTORY = {
+    "guard.log": True,
+    "guard.state.json": False,
+    "guard.state.lock": False,  # derived from the state path
+    "guard.paused": False,
+    "guard.reload": False,
+    "boot_status.json": False,
+}
 
-    The old guard wrote under ``~/.kazma``. Preferring that path forever
-    is why ``C:\\Users\\balfa\\.kazma`` kept growing after the product
-    home moved next to the repo. Copy missing files in, then write only
-    inside the install.
-    """
+
+def _guard_file(name: str) -> Path:
+    """Return the install's file, preserving any history already here."""
     dest_dir = _kazma_home()
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / name
-    legacy = _legacy_home() / name
-    if not dest.exists() and legacy.exists() and legacy.is_file():
+    if _LEGACY_HISTORY.get(name, False):
         try:
-            dest.write_bytes(legacy.read_bytes())
-        except OSError:
-            pass
+            if not dest.exists():
+                legacy = _legacy_home() / name
+                if legacy.is_file():
+                    history = _read_shared_text(legacy)
+                    with dest.open("x", encoding="utf-8") as target:
+                        target.write(history)
+        except (OSError, RuntimeError, UnicodeError):
+            return dest  # History is optional even when home cannot be resolved.
     return dest
+
+
+def _warn_legacy_pause(log) -> None:
+    try:
+        old = _legacy_home() / "guard.paused"
+        if not old.is_file():
+            return
+        active = _pause_path()
+        if active.exists() and active.samefile(old):
+            return
+    except (OSError, RuntimeError):
+        return
+    log("warn", "guard.legacy_pause_ignored",
+        note="Ignoring ~/.kazma/guard.paused. Use --pause here to keep this install paused.")
 
 
 def _take_guard_lock(*, probe: bool = False) -> BinaryIO | None:
@@ -6487,6 +6511,7 @@ class Guard:
             "info", "guard.start",
             cmd=" ".join(self.cmd), cwd=str(self.cwd), health=self.health_url,
         )
+        _warn_legacy_pause(self.log)
         self._raise_own_priority()
         # NOT resolved here. describe() reaches into the vault, which means
         # importing kazma_core -- measured at tens of seconds on a cold
