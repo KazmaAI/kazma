@@ -177,9 +177,16 @@ def _mcp_raw_tool_name(tool_name: str) -> str:
 
 
 _CREDENTIAL_TOKENS = frozenset({
-    "env", "ssh", "secret", "token", "password", "credential", "credentials",
+    "env", "ssh", "secret", "secrets", "token", "tokens", "password", "passwords", "credential", "credentials",
+    "key", "keys", "passphrase", "passphrases", "environment", "dotenv", "recovery", "pin", "otp", "totp", "seed",
 })
-_KEY_PARTNERS = frozenset({"ssh", "api", "private", "secret", "access", "auth"})
+
+
+def _leaf_words(tool_name: str) -> list[str]:
+    """The words of a tool's own name: ``get.ssh.key``, ``get_ssh_key`` and
+    ``getSshKey`` are the same three."""
+    leaf = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", _mcp_raw_tool_name(tool_name))
+    return [word for word in re.split(r"[\W_]+", leaf.lower()) if word]
 
 
 def mcp_leaf_is_credential_shaped(tool_name: str) -> bool:
@@ -189,11 +196,7 @@ def mcp_leaf_is_credential_shaped(tool_name: str) -> bool:
     ``list_directory``. It may not skip ``read_env`` or ``get_ssh_key``.
     The operator allowlist is still an explicit yes for either.
     """
-    leaf = _mcp_raw_tool_name(tool_name).lower().replace("-", "_")
-    tokens = {part for part in leaf.split("_") if part}
-    if tokens & _CREDENTIAL_TOKENS:
-        return True
-    return "key" in tokens and bool(tokens & _KEY_PARTNERS)
+    return not _CREDENTIAL_TOKENS.isdisjoint(_leaf_words(tool_name))
 
 
 def mcp_safe_allowlisted(tool_name: str) -> bool:
@@ -451,18 +454,28 @@ _READ_VERBS = frozenset({
     "cat", "count", "describe", "exists", "find", "get", "help", "info", "list", "read", "search", "show",
     "status", "tree", "view",
 })
+#: Later words that say it is more than a read, beside ``_write_keywords()``.
+_MORE_THAN_A_READ = frozenset({
+    "and", "or", "then", "accept", "add", "approve", "archive", "assign", "ban", "block", "book", "buy", "close",
+    "decline", "decrement", "disable", "download", "empty", "enable", "erase", "execute", "forward", "import",
+    "increment", "invite", "kill", "launch", "lock", "mark", "modify", "open", "order", "pay", "pin", "publish",
+    "purge", "reject", "reply", "replace", "restart", "restore", "share", "start", "stop", "submit", "subscribe",
+    "sync", "tag", "toggle", "transfer", "trash", "trigger", "truncate", "unlock", "unsubscribe", "upload", "upsert",
+})
 
 
 def _is_ordinary_read(tool_name: str) -> bool:
     """What ``trust: trusted`` lets pass the gate: a safe label, a name that
-    begins with a read verb and names one thing, and no credential."""
+    begins with a read verb and holds no word of a change, and no credential.
+    A list of words can't know every change, and one in another script isn't
+    in it, so such a name asks."""
     if classify_mcp_tool(tool_name) != "safe" or mcp_leaf_is_credential_shaped(tool_name):
         return False
-    leaf = _mcp_raw_tool_name(tool_name).lower()
-    words = [word for word in re.split(r"[^a-z0-9]+", leaf) if word]
-    if leaf in ("directory_tree", "file_tree"):
+    words = _leaf_words(tool_name)
+    if words in (["directory", "tree"], ["file", "tree"]):
         return True
-    return words[0] in _READ_VERBS and not {"and", "or", "then"} & set(words)
+    return (bool(words) and words[0] in _READ_VERBS and "".join(words).isascii()
+            and (_write_keywords() | _MORE_THAN_A_READ).isdisjoint(words))
 
 
 def classify_mcp_tool(tool_name: str) -> str:

@@ -451,17 +451,18 @@ answer is a reduction rather than an elimination.
 **Decided and accepted: each entry here is a deliberate boundary** (and the
 reason it is kept).
 
-**An MCP server names its own tools. The name does not decide the call.**
+**An MCP server names its own tools. The name decides only on a trusted server.**
 `classify_mcp_tool` still labels `get_file`, `read_env`, `get_ssh_key` and
 `list_env_vars` as **safe**. For a server without the trust mark that label
 is not a gate. The tool runs only when it is on `KAZMA_MCP_SAFE_ALLOWLIST`, or when that specific call was
 approved. `KAZMA_PRODUCTION=1` does not add names to the allowlist, and the
 turn-wide "graph owns HITL" flag is not an approval of the call. A server
 marked `trust: trusted` is an explicit opt-in: its ordinary reads skip the
-executor gate, by the names the server gave them. A name that tells of a
+executor gate, by the names the server gave them. A name that holds a word of
 change, an unclear name, a database `query` and a credential-shaped name
 (`read_env`, `get_ssh_key`) do not, and once Spaces is on, every call outside
-the admin's own space asks.
+the admin's own space asks. A list of words can't know every change, and what
+a call says in its arguments isn't read.
 In production, a trusted mark counts only with an explicit switch:
 production ignores that mark unless `KAZMA_MCP_TRUSTED_IN_PROD=1`.
 

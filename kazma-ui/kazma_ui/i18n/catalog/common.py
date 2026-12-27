@@ -641,8 +641,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Streamable HTTP",
     },
     "mcp.trust_approval": {
-        "ar": "يتطلب موافقة (HITL للأدوات الخطرة)",
-        "en": "Approval Required (HITL for danger tools)",
+        "ar": "يتطلب الموافقة (لكل أداة)",
+        "en": "Approval required (every tool)",
     },
     "mcp.trust_trusted": {
         "ar": "موثوق (التغييرات تطلب الموافقة)",
