@@ -28,6 +28,25 @@ def _fails(error):
     return run
 
 
+@pytest.mark.parametrize("name", ["store.db", "مخزن #1 %20&x"])
+def test_a_linked_database_is_copied_with_its_log(tmp_path, monkeypatch, name):
+    (tmp_path / "disk").mkdir()
+    link, target = tmp_path / name, tmp_path / "disk" / "other name"
+    sqlite3.connect(target).close()
+    link.symlink_to(target)
+    with closing(sqlite3.connect(link)) as conn:  # on Windows the log lies beside the link
+        conn.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t(x); INSERT INTO t VALUES (7)")
+        assert copy_asset(link, tmp_path / "copy")
+        snap.snapshot_copy(link, tmp_path / "ro", read_only=True)
+        snap.snapshot_copy(link, tmp_path / "rw")
+        monkeypatch.chdir(tmp_path / "disk")
+        snap.snapshot_copy(Path("..") / name, tmp_path / "relative")
+        snap.snapshot_copy(("\\\\?\\" if os.name == "nt" else "") + str(link), tmp_path / "long", read_only=True)
+    for copy in ("copy", "ro", "rw", "relative", "long"):
+        with closing(sqlite3.connect(tmp_path / copy)) as conn:
+            assert conn.execute("SELECT x FROM t").fetchall() == [(7,)]
+
+
 def test_raw_copy_is_another_programs_and_names_its_failure(tmp_path, monkeypatch):
     ran = []
     monkeypatch.setattr(data_files, "os", SimpleNamespace(name="posix"))
@@ -35,8 +54,9 @@ def test_raw_copy_is_another_programs_and_names_its_failure(tmp_path, monkeypatc
     for there, kind in ((True, OSError), (False, FileNotFoundError)):  # the callers skip a file that is gone, unsaid
         (tmp_path / "db").touch() if there else (tmp_path / "db").unlink()
         with pytest.raises(OSError, match="recovery copy") as said:
-            data_files._raw(tmp_path / "db", tmp_path / "out")
-        assert type(said.value) is kind
+            (tmp_path / "out").touch()  # a cut part
+            data_files._raw(tmp_path / "db-journal", tmp_path / "out", tmp_path / "db")
+        assert type(said.value) is kind and not (tmp_path / "out").exists()
     assert ran == ["/bin/cp"] * 2
 
 
@@ -50,7 +70,7 @@ def test_a_copy_that_fails_leaves_nothing(tmp_path, monkeypatch, why):
         if why == "linked":
             monkeypatch.setattr(os.path, "islink", lambda path: str(path).endswith("-wal"))
         if why == "full":
-            monkeypatch.setattr(data_files, "_raw", lambda src, dest: dest.touch() if src != db else _fails(OSError("no space left"))())
+            monkeypatch.setattr(data_files, "_raw", lambda src, dest, main: dest.touch() if src != db else _fails(OSError("no space left"))())
         with pytest.raises(OSError, match={"full": "space"}.get(why, why)):
             copy_asset(db, out / "db")
     assert not list(out.iterdir())
@@ -109,6 +129,9 @@ os._exit(0)"""
         shm = folder / "custom-shm"
         shm.write_bytes(b"coordination")
         assert not copy_asset(shm, out / shm.name)
+        db.write_bytes(b"damaged" * 99)  # no header: byte for byte, by the way that keeps the locks
+        monkeypatch.setattr(data_files, "_raw", lambda src, dest: dest.write_bytes(b"raw"))
+        assert copy_asset(db, dest) and dest.read_bytes() == b"raw"
     else:
         with closing(sqlite3.connect(db)) as c:
             c.execute("PRAGMA application_id=987")

@@ -29,19 +29,22 @@ __all__ = ["leads_out", "linked_files_at_top", "links_below", "named"]
 NAMED = 1000
 
 
-def _raw(src: Path, dest: Path) -> None:
+def _raw(src: Path, dest: Path, main: Path | None = None) -> None:
+    """Copy one file of the database *main* byte for byte, whole or not at all."""
     from kazma_core.security.child_env import tool_child_env
 
-    if os.name == "nt":
-        shutil.copy2(src, dest)
-        return
     try:
-        subprocess.run(["/bin/cp", "-p", src.absolute(), dest.absolute()], check=True, timeout=120,
-                       env=tool_child_env(), capture_output=True)
+        if os.name == "nt":
+            shutil.copy2(src, dest)
+        else:
+            subprocess.run(["/bin/cp", "-p", src.absolute(), dest.absolute()], check=True, timeout=120,
+                           env=tool_child_env(), capture_output=True)
     except (subprocess.SubprocessError, OSError) as exc:
-        said = (getattr(exc, "stderr", None) or type(exc).__name__.encode()).decode(errors="replace").strip()
-        # Callers skip a file that is gone. A missing /bin/cp must not read as one.
-        raise (OSError if src.exists() else FileNotFoundError)(f"Database recovery copy failed: {said[-160:]}") from exc
+        dest.unlink(missing_ok=True)
+        said = (getattr(exc, "stderr", None) or str(exc).encode()).decode(errors="replace").strip()
+        # Callers skip a database that is gone. A missing /bin/cp or journal must not read as one.
+        gone = not (main or src).exists()
+        raise (FileNotFoundError if gone else OSError)(f"Database recovery copy failed: {said[-160:]}") from exc
 
 
 def copy_asset(src: Path, dest: Path) -> bool:
@@ -69,7 +72,7 @@ def copy_asset(src: Path, dest: Path) -> bool:
                 stage = Path(folder)
                 for part, target in [*sides, (src, dest)]:
                     if target == dest or part.is_file():
-                        _raw(part, stage / target.name)
+                        _raw(part, stage / target.name, src)
                 for part in stage.iterdir():
                     os.replace(part, dest.with_name(part.name))
         return True

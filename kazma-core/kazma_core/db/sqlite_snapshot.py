@@ -21,6 +21,7 @@ import time
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import quote
 
 __all__ = ["is_database", "snapshot_copy", "snapshot_into", "snapshot_to_new_file"]
 
@@ -45,13 +46,13 @@ def is_database(path: Path, *, damaged: bool = False) -> bool:
 def _open_source(src: str | Path, timeout_s: float, read_only: bool) -> sqlite3.Connection:
     """The source connection of a copy. A source that is a link leading
     nowhere (its disk is away) is refused: SQLite made a new, empty database
-    where it leads, and the copy of that was a success."""
+    where it leads, and the copy of that was a success. On Windows the name
+    itself is opened: SQLite keeps the log beside the link there, and an
+    address without ``//`` takes a network share and a ``\\\\?\\`` path too."""
     if Path(src).is_symlink() and not Path(src).exists():
         raise FileNotFoundError(errno.ENOENT, "the link leads nowhere", str(src))
-    uri = Path(src).resolve().as_uri()
-    if read_only or uri.startswith("file:///"):  # SQLite takes no address of a network share
-        return sqlite3.connect(uri + ("?mode=ro" if read_only else "?mode=rw"), uri=True, timeout=timeout_s)
-    return sqlite3.connect(str(src), timeout=timeout_s)
+    uri = "file:" + quote(os.path.abspath(src), safe=":\\") if os.name == "nt" else Path(src).resolve().as_uri()
+    return sqlite3.connect(uri + ("?mode=ro" if read_only else "?mode=rw"), uri=True, timeout=timeout_s)
 
 
 def _busy_limit(timeout_s: float) -> Callable[[int, int, int], None]:
