@@ -340,12 +340,21 @@ kazma setup install --mode full --dry-run
 kazma setup postgres --check
 kazma setup system -y
 kazma setup engine --check
+kazma setup engine --upgrade --check
+kazma setup engine --upgrade
 kazma setup port
 kazma setup port 9191 --check
 kazma setup engine --move-from-desktop --dry-run
 kazma setup data-folder
 kazma setup data-folder D:\Kazma --dry-run
 ```
+
+On Windows, `kazma setup engine --upgrade --check` compares installed versions
+with Docker's signed releases. Omit `--check` to update Docker, its CLI,
+containerd, Buildx and Compose. Every container restarts. Kazma's databases
+and search are away for about a minute. Wait for active work to finish.
+`--force` allows interruption and `-y` skips confirmation. The command waits
+up to two minutes for running containers to return and names any missing ones.
 
 ### 2.13 `kazma restore` {#kazma-restore}
 

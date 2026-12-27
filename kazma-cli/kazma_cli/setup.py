@@ -327,9 +327,10 @@ def run(args: list[str]) -> int:
     engine.add_argument("-y", "--yes", action="store_true", help="do not ask before acting")
     engine.add_argument("--check", action="store_true", help="report only; change nothing")
     engine.add_argument("--dry-run", action="store_true", help="print the plan; run nothing")
+    engine.add_argument("--upgrade", action="store_true", help="update Docker in Kazma's engine (--check lists versions)")
     engine.add_argument("--remove", action="store_true",
                         help="remove it (refused while another project's containers live in it)")
-    engine.add_argument("--force", action="store_true", help="with --remove: remove it even then, with their data")
+    engine.add_argument("--force", action="store_true", help="with --remove: remove even other projects and data; with --upgrade: allow active work")
     engine.add_argument("--move-from-desktop", action="store_true",
                         help="move Kazma's containers from Docker Desktop to it (Windows): Kazma held while idle, "
                              "the old containers stopped and kept")
@@ -655,6 +656,30 @@ def _say_engine(found) -> None:
         _say(f"  {'NO' if key in found.missing else 'ok':4} {label}")
 
 
+def _upgrade_refusal(*, activity: bool, force: bool) -> str:
+    from kazma_cli.update import _find_git_root, _is_server_running, _load_guard, _resolve_server_port
+    from kazma_core import container_engine, docker_cli, engine_move
+
+    if engine_move.Journal().unfinished():
+        return "Finish the engine move before upgrading. Run kazma setup engine --move-from-desktop."
+    container_engine.apply_engine_setting()
+    if docker_cli.engine_in_force() != "kazma" or not container_engine._recorded_engine():
+        return ("Only Kazma's own engine can be upgraded here. Docker Desktop updates itself. "
+                "For other engines use their administrator or system package manager.")
+    guard = _load_guard(_find_git_root() or _checkout_root())
+    if guard and guard.read_pause():
+        return "Kazma is paused for maintenance. Finish that work before upgrading."
+    if activity and not force:
+        if guard:
+            idle = guard._wait_until_idle(guard.health_url(of_running_guard=True), 2, lambda *a, **kw: None,
+                                          poll_s=1, action="upgrading Docker")
+        else:
+            idle = not _is_server_running(_resolve_server_port())
+        if not idle:
+            return "Kazma is busy or activity is unknown. Wait for work to finish or use --force to interrupt it."
+    return ""
+
+
 def _setup_engine(options, *, run=subprocess.run, ask=input, platform=None, opener=None,
                   admin=None) -> int:
     """``kazma setup engine``: Kazma's own container engine (AGENTS.md section 63).
@@ -668,6 +693,25 @@ def _setup_engine(options, *, run=subprocess.run, ask=input, platform=None, open
     from kazma_core import postgres_service as pgs
 
     platform = platform or pgs.detect_platform()
+    if getattr(options, "upgrade", False):
+        if options.remove or options.move_from_desktop:
+            _say("Run --upgrade separately from removal or a move.")
+            return 2
+        if platform.os != "windows":
+            _say("Use your system package manager to update Docker, or Docker Desktop for its own engine.")
+            return 2
+        if options.dry_run:
+            _say("Would check Docker versions and restart all containers if an upgrade is needed.")
+            return 0
+        reason = _upgrade_refusal(activity=False, force=options.force)
+        if reason:
+            _say(reason)
+            return 1
+        return ces.upgrade_engine(
+            run, check=options.check, say=_say,
+            confirm=lambda: options.yes or _ask(ask, "Upgrade Docker now? [y/N] ").strip().lower() in ("y", "yes"),
+            refusal=lambda: _upgrade_refusal(activity=True, force=options.force),
+        )
     if getattr(options, "move_from_desktop", False):
         return _move_from_desktop(options, run=run, ask=ask, platform=platform, opener=opener, admin=admin)
     if platform.os != "windows":

@@ -83,6 +83,7 @@ __all__ = [
     "run_action",
     "shutdown_service_current",
     "shutdown_service_step",
+    "upgrade_engine",
     "volume_keep_reason",
 ]
 
@@ -782,6 +783,91 @@ def _action_distro(run: Runner, log: Callable[[str], None], opener: Any) -> tupl
         log("WSL's virtual machine service is not running yet: Windows must restart")
         return True, RESTART
     return False, f"wsl --import failed: {text.strip()[-300:]}"
+
+
+def _packages(run: Runner, mode: str) -> tuple[int, str]:
+    shared, marker, _ = _asset("setup-engine.sh").partition("# End of shared Docker key functions")
+    if not marker:
+        return 1, "Missing Docker key check"
+    return _out(run, ["wsl.exe", "-d", DISTRO, "-u", "root", "--", "bash", "-s", "--", mode],
+                stdin=shared + _asset("upgrade-engine.sh"), timeout=1800, env=_wsl_env(), stdout_only=True)
+
+
+def _running_containers(run: Runner) -> set[str] | None:
+    code, names = _docker(run, "ps", "--filter", "status=running", "--format", "{{.Names}}", timeout=10)
+    return None if code else set(names.split())
+
+
+def _verify_upgrade(run: Runner, before: set[str], say: Callable[[str], None]) -> bool:
+    deadline = time.monotonic() + 120
+    while True:
+        running = _running_containers(run)
+        missing = before - (running or set())
+        if running is not None and not missing:
+            break
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(2)
+    if running is None:
+        say("Docker did not answer. Check the kazma-engine WSL service.")
+    if missing:
+        say("Not confirmed running: " + ", ".join(sorted(missing)) + ". Check their logs and start them again.")
+    rules = egress_rules_in_effect(run)
+    helpers = _stop_helpers_current()
+    if not rules or not helpers:
+        say(f"Egress rules verified: {rules}. Shutdown helpers current: {helpers}. Repair with kazma setup engine.")
+    return running is not None and not missing and rules and helpers
+
+
+def upgrade_engine(run: Runner, *, check: bool, say: Callable[[str], None],
+                   confirm: Callable[[], bool], refusal: Callable[[], str]) -> int:
+    code, report = _packages(run, "versions")
+    lines = report.splitlines()
+    if code or not lines or lines[-1] not in ("CURRENT", "UPDATE_AVAILABLE"):
+        say(f"Could not check Docker releases. No upgrade started. Check network and setup: {report[-400:]}")
+        return 1
+    for line in lines[:-1]:
+        say(line)
+    if lines[-1] == "CURRENT":
+        say("All five packages are current.")
+        return 0
+    if check:
+        say("Run kazma setup engine --upgrade to install the updates.")
+        return 0
+    before = _running_containers(run)
+    if before is None:
+        say("Docker did not answer. Nothing changed. Run kazma setup engine --check.")
+        return 1
+    say(f"Every container in Kazma's engine restarts ({len(before)} running). "
+        "Kazma's databases and search are away for about a minute while Docker restarts.")
+    if not confirm():
+        say("Cancelled. Nothing changed.")
+        return 0
+    reason = refusal()
+    if reason:
+        say(reason)
+        return 1
+    if _running_containers(run) != before:
+        say("The running containers changed or Docker stopped answering. Nothing changed. Check and retry.")
+        return 1
+    try:
+        code, report = _packages(run, "upgrade")
+    except KeyboardInterrupt:
+        code, report = 1, "Interrupted"
+    results = report.splitlines()
+    ok = not code and ("UPGRADED" in results or "CURRENT" in results)
+    if not ok:
+        say(f"Upgrade incomplete. Packages may have changed. Check versions with --upgrade --check. {report[-400:]}")
+        if "PACKAGES_HELD" not in results:
+            code, report = _packages(run, "hold")
+            if code or "PACKAGES_HELD" not in report.splitlines():
+                say("Package holds unconfirmed. Check apt-mark showhold in kazma-engine and repair with kazma setup engine.")
+            else:
+                say("All five packages are held again.")
+    if not _verify_upgrade(run, before, say) or not ok:
+        return 1
+    say("Docker is up to date and answering. Every previously running container is running.")
+    return 0
 
 
 def _action_docker(run: Runner, log: Callable[[str], None], opener: Any) -> tuple[bool, str]:
