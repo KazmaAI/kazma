@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from kazma_core.security.boot_guard import check_exposure_posture, is_loopback
+from kazma_core.security.boot_guard import _SECRET_EXAMPLES, check_exposure_posture, is_loopback
 
 _ROOT = Path(__file__).resolve().parent.parent
 
@@ -442,3 +442,82 @@ def test_serve_py_refuses_the_reported_combination(launcher) -> None:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+
+
+@pytest.mark.parametrize("index", range(len(_SECRET_EXAMPLES)))
+@pytest.mark.parametrize("way", ["cli", "script", "factory", "web", "file"])
+def test_one_startup_check(index, way, launcher, first_start, monkeypatch, capsys, request):
+    import sys
+
+    from kazma_ui import app
+
+    value = _SECRET_EXAMPLES[index]
+    sample = value if index == 0 else f"  {value.upper()}  "
+    monkeypatch.setattr(sys, "argv", ["uvicorn", "--factory"])
+    monkeypatch.setattr("kazma_core.eventloop.set_windows_selector_policy", lambda: None)
+    monkeypatch.setattr("uvicorn.run", lambda *a, **kw: pytest.fail("server reached"))
+    monkeypatch.setattr("kazma_core.runtime_ownership.RuntimeOwnership.acquire",
+                        lambda self: pytest.fail("runtime reached"))
+    if way == "file":
+        monkeypatch.setattr(app.KazmaAppBuilder, "_load_env_files",
+                            lambda self: monkeypatch.setenv("KAZMA_SECRET", sample))
+    else:
+        monkeypatch.setenv("KAZMA_SECRET", sample)
+    start = {"script": launcher._bootstrap_bind_and_secret, "web": app.main,
+             "factory": app.create_app, "file": app.create_app}
+    if way == "cli":
+        run = request.getfixturevalue("cli")
+        start[way] = lambda: run(8000)
+    with pytest.raises(SystemExit) as stopped:
+        start[way]()
+    assert stopped.value.code == 1
+    out, err = capsys.readouterr()
+    message = out + err
+    assert message.count("KAZMA_SECRET") == 1
+    assert ".env" in message and "32" in message and "remove" in message.lower()
+    assert sample.strip().lower() not in message.lower()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("index", range(len(_SECRET_EXAMPLES)))
+async def test_startup_access_report(index, first_start, monkeypatch):
+    from kazma_core.security.hardening import SecurityHardeningRunner
+
+    monkeypatch.setenv("KAZMA_SECRET", _SECRET_EXAMPLES[index])
+    check = await SecurityHardeningRunner(_ROOT).check_rbac_enforcement()
+    assert not check.passed and check.severity == "high"
+    assert ".env" in check.recommendation and "32" in check.recommendation
+
+
+def test_launchers_share_startup_values():
+    def has_copy(source):
+        tree = ast.parse(source)
+        # Punctuation inside a formatted status message is not a standalone value.
+        fragments = {part for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for part in n.values}
+        return any(
+            isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and node not in fragments and node.value.strip().casefold() in _SECRET_EXAMPLES
+            for node in ast.walk(tree)
+        )
+
+    for name in ("serve.py", "kazma-cli/kazma_cli/main.py", "kazma-ui/kazma_ui/app.py"):
+        source = (_ROOT / name).read_text(encoding="utf-8")
+        assert not has_copy(source), name
+        assert has_copy(source + f"\nexample = {_SECRET_EXAMPLES[0]!r}")
+
+
+@pytest.mark.parametrize("generated", [True, False])
+def test_factory_accepts_startup_secret(generated, first_start, launcher, monkeypatch):
+    from kazma_ui import app
+
+    if generated:
+        app._ensure_generated_secrets()
+        assert len(first_start["KAZMA_SECRET"]) >= 32
+    else:
+        monkeypatch.setenv("KAZMA_SECRET", "Owner-Test-Only-1234567890-abcdef")
+    assert launcher._bootstrap_bind_and_secret() == "127.0.0.1"
+    built = object()
+    monkeypatch.setattr("kazma_core.runtime_ownership.RuntimeOwnership.acquire", lambda self: None)
+    monkeypatch.setattr(app.KazmaAppBuilder, "_bootstrap_services", lambda self: None)
+    monkeypatch.setattr(app.KazmaAppBuilder, "_build_surfaces", lambda self: built)
+    assert app.create_app() is built

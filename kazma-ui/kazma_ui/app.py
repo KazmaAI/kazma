@@ -29,7 +29,7 @@ from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from kazma_core.security.boot_guard import env_flag
+from kazma_core.security.boot_guard import env_flag, secret_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -254,6 +254,13 @@ class KazmaAppBuilder:
             logger.debug("[env] Failed to load .env: %s", e)
             # Logging has no file yet; _adopt_process_environment repeats it.
             self._env_load_error = f"{type(e).__name__}: {e}"[:300]
+        # The installation file can override the factory's process environment.
+        if refusal := secret_refusal():
+            import sys
+
+            print(refusal, file=sys.stderr)
+            raise SystemExit(1)
+
         from kazma_core.paths import data_dir
         from kazma_core.runtime_ownership import RuntimeOwnership
 
@@ -3410,7 +3417,7 @@ def create_app(config_path: str | None = None) -> FastAPI:
     # Docker image) skipped the exposure check serve.py and the CLI run: a
     # sign-in switch on a network bind served every /api route (security
     # audit 2026-11-10). A no-op unless such a switch is on.
-    refusal = factory_exposure_refusal()
+    refusal = secret_refusal() or factory_exposure_refusal()
     if not refusal:
         # Spaces S4-08: an install declared public (KAZMA_CLOUD_PROFILE)
         # refuses to start without what the environment must give it -- TLS,

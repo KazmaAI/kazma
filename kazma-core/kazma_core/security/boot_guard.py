@@ -32,6 +32,7 @@ __all__ = [
     "env_flag",
     "exposure",
     "is_loopback",
+    "secret_refusal",
     "open_switches_on",
     "check_exposure_posture",
     "note_launcher_checked",
@@ -45,6 +46,30 @@ LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "::1", "localhost"})
 #: generated one is 32 hex characters (128 bits). ``kazma_ui.auth`` warns at
 #: boot, and the security report fails its access check below it.
 WEAK_SECRET_CHARS = 20
+
+_SECRET_EXAMPLES = (
+    "kazma-local-dev-secret",
+    "your-strong-random-secret-here",
+    "generate-a-long-random-string",
+    "your-strong-secret-here",
+    "your-strong-secret",
+    "<strong random>",
+    "<strong-random>",
+    "...",
+    "…",
+)
+
+
+def secret_refusal() -> str:
+    """Return the start-up guidance for a configured example, otherwise nothing."""
+    if os.environ.get("KAZMA_SECRET", "").strip().casefold() not in _SECRET_EXAMPLES:
+        return ""
+    return (
+        "[SECURITY] KAZMA_SECRET matches a hardcoded default or example. "
+        "In the installation's .env, remove the line to let Kazma generate one "
+        "on local startup, or set at least 32 random characters. "
+        "Update the environment too if set there."
+    )
 
 
 #: The switches that decide how open Kazma is. Product code reads them only

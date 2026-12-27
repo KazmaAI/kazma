@@ -483,7 +483,17 @@ class SecurityHardeningRunner:
             check_exposure_posture,
             env_flag,
             exposure,
+            secret_refusal,
         )
+
+        if refusal := secret_refusal():
+            return HardeningCheck(
+                name="check_rbac_enforcement",
+                passed=False,
+                severity="high",
+                message="KAZMA_SECRET needs to be changed before startup",
+                recommendation=refusal,
+            )
 
         host = os.environ.get("KAZMA_HOST", "127.0.0.1").strip() or "127.0.0.1"
         reached = exposure(host)
