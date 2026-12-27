@@ -9078,7 +9078,7 @@
     var sid = chatSessionId;
     if (!isYoloCommand(text) || !sid) return false;
     if (yoloPending.has(sid)) {
-      yoloPending.set(sid, text);
+      if (!yoloPending.get(sid) || text.toLowerCase() !== '/yolo status') yoloPending.set(sid, text);
       return true;
     }
     if (!(_isGenerating || _awaitingApproval || _serverPaused)) return false;
@@ -9088,6 +9088,16 @@
 
   function postYolo(sid, text) {
     yoloPending.set(sid, null);
+    function showNotice(message, uncertain) {
+      var box = document.getElementById('yolo-notice');
+      if (!box || sid !== chatSessionId) return;
+      if (uncertain) box.warning = message;
+      box.textContent = !uncertain && box.warning ? box.warning + ' ' + message : message;
+      clearTimeout(box.timer);
+      box.timer = setTimeout(function() {
+        box.textContent = box.warning = '';
+      }, Math.max(10000, box.textContent.length * 80));
+    }
     // Even an independent KS.sse paints capacity replies into the live
     // answer. Consume this short response privately and read actual state.
     fetch('/api/chat/stream', {
@@ -9099,20 +9109,20 @@
       return response.ok ? response.text() : '';
     }).then(function(reply) {
       if (sid !== chatSessionId) return;
-      var notice, kind;
+      var notice;
       var parser = KS.createSseParser(function(type, raw) {
         if (type !== 'done' && type !== 'error') return;
-        notice = _plainFromMarkdown(JSON.parse(raw).content);
-        kind = type === 'error' ? 'error' : 'info';
+        notice = _plainFromMarkdown((JSON.parse(raw).content || '').replaceAll('\n', ' '));
       });
       parser.push(reply);
       parser.end();
       if (!notice) throw new Error();
-      // First-strong isolate keeps the server's language in either page direction.
-      KS.toast('\u2068' + notice + '\u2069', kind, Math.max(6000, notice.length * 80));
-    }).catch(function() {
+      showNotice(notice);
+    }).catch(function(error) {
       if (sid !== chatSessionId) return;
-      KS.toast(ti('gate_failed_retry', 'Failed — retry'), 'error', 3000);
+      showNotice(error.name === 'TimeoutError'
+        ? ti('yolo_timeout', 'No reply yet. The YOLO switch may still take effect.')
+        : ti('gate_failed_retry', 'Failed — retry'), error.name === 'TimeoutError');
     }).finally(function() {
       var next = yoloPending.get(sid);
       yoloPending.delete(sid);
@@ -9177,6 +9187,8 @@
   }
 
   function resetCapacity() {
+    var box = document.getElementById('yolo-notice');
+    if (box) box.textContent = box.warning = '';
     capacityVersion++;
     var bar = document.getElementById('capacity-bar');
     if (!bar) return;

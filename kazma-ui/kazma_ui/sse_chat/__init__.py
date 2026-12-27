@@ -786,11 +786,9 @@ def create_sse_chat_router(
         raw_msg = (body.get("message") or "").strip()
         from kazma_ui.i18n import current_language
         from kazma_ui.sse_chat._command_discovery import discovery_reply
-        from kazma_ui.sse_chat._capacity import intercept_capacity_fast_path, is_yolo_command
+        from kazma_ui.sse_chat._capacity import intercept_capacity_fast_path, is_yolo_command, yolo_turn_open
 
-        live_yolo = is_yolo_command(raw_msg) and (
-            body.get("live_yolo") is True or is_turn_running(thread_id)
-        )
+        live_yolo = is_yolo_command(raw_msg) and body.get("live_yolo") is True
 
         # A command of a feature that is off for the person refuses at once
         # (Spaces S2-11): only where Spaces is enforced and a person is bound.
@@ -802,7 +800,7 @@ def create_sse_chat_router(
             _refused = await asyncio.to_thread(command_refusal, raw_msg, current_language())
             if _refused:
                 _refused = "⛔ " + _refused
-                if live_yolo and is_turn_running(thread_id):
+                if is_yolo_command(raw_msg) and await asyncio.to_thread(yolo_turn_open, thread_id):
                     return StreamingResponse(
                         iter([_sse_frame("error", {"content": _refused})]),
                         media_type="text/event-stream",

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
@@ -12,80 +11,49 @@ import pytest
 from tests._js_source import js_function_body
 
 
-def test_yolo_does_not_finish_another_tabs_turn(monkeypatch):
-    from kazma_ui import active_turns
-    from kazma_ui.sse_chat import _capacity as cap
-
-    journal = AsyncMock(return_value="journal")
-    persist = Mock()
-    monkeypatch.setattr(cap, "_journal_fast_path", journal)
-    monkeypatch.setattr(cap, "_persist_instant_turn", persist)
-    monkeypatch.setattr(cap, "_yolo_confirmation", Mock(return_value="ack"))
-    monkeypatch.setattr(active_turns, "get_active_turn", lambda _: Mock(done=lambda: False))
-
-    async def read(response):
-        return [line async for line in response.body_iterator]
-
-    for command in ("/YOLO", "/yolo off", "/yolo on", "/yolo status"):
-        response, _ = cap.intercept_capacity_fast_path(
-            session=None, thread_id="live", session_id="tab", raw_msg=command
-        )
-        frames = asyncio.run(read(response))
-        journal.assert_awaited_once_with("live", "capacity", {"action": "yolo"})
-        journal.reset_mock()
-        persist.assert_not_called()
-        assert "ack" in frames[-1]
+def test_terminal():
+    from kazma_tui.turn import Turn
+    turn = Turn("live")
+    turn.apply("capacity", {"action": "yolo"})
+    assert turn.state == "open"
+    turn.apply("capacity", {"reply": "ok"})
+    assert turn.state == "closed"
 
 
-    # The pump finished between Enter and the server reading the request.
-    monkeypatch.setattr(active_turns, "get_active_turn", lambda _: None)
-    args = dict(session=None, thread_id="live", session_id="tab", raw_msg="/yolo")
-    response, _ = cap.intercept_capacity_fast_path(**args, live_yolo=True)
-    assert "event: done" in asyncio.run(read(response))[-1]
-    journal.assert_awaited_once_with("live", "capacity", {"action": "yolo"})
-    persist.assert_called_once()
-    journal.reset_mock()
-    persist.reset_mock()
-
-    # An ordinary idle command still owns an instant turn.
-    response, _ = cap.intercept_capacity_fast_path(**args)
-    asyncio.run(read(response))
-    assert [call.args[1] for call in journal.await_args_list] == ["capacity", "done"]
-    persist.assert_called_once()
-
-
-@pytest.mark.parametrize("refused,running", [("", True), ("Unavailable here", True), ("", False)])
-async def test_route(monkeypatch, refused, running):
+@pytest.mark.parametrize("state", ["running", "waiting", "finished", "idle"])
+@pytest.mark.parametrize("command", ["/YOLO", "/yolo on", "/yolo off", "/yolo status", "refused"])
+async def test_route(monkeypatch, state, command):
     from kazma_core.spaces import features, scope
-    from kazma_ui import sse_chat as chat
+    from kazma_ui import gate_view, sse_chat as chat
     from kazma_ui.sse_chat import _capacity as cap
 
-    store = Mock()
+    store, journal, persist = Mock(), AsyncMock(return_value="journal"), Mock()
     store.get.return_value.thread_id = "live"
     monkeypatch.setattr("kazma_ui.session_manager.get_session_manager", lambda: store)
-    monkeypatch.setattr(cap, "_persist_instant_turn", Mock())
-    router = chat.create_sse_chat_router(graph=None)
-    endpoint = next(r.endpoint for r in router.routes if r.path == "/api/chat/stream")
-    body = {"message": "/yolo", "session_id": "live", "live_yolo": not running}
+    for module in (chat, cap):
+        monkeypatch.setattr(module, "_persist_instant_turn", persist)
+        monkeypatch.setattr(module, "_journal_fast_path", journal)
+    endpoint = next(r.endpoint for r in chat.create_sse_chat_router().routes if r.path == "/api/chat/stream")
+    refused = command == "refused"
+    body = {"message": "/yolo" if refused else command, "session_id": "live", "live_yolo": state == "finished"}
     monkeypatch.setattr(chat, "read_json", AsyncMock(return_value=body))
-    monkeypatch.setattr(chat, "is_turn_running", lambda _: running)
-    monkeypatch.setattr(cap.active_turns, "is_turn_running", lambda _: running)
+    monkeypatch.setattr(cap.active_turns, "get_active_turn", lambda _: Mock(done=lambda: state != "running"))
+    monkeypatch.setattr(gate_view, "status_rows", lambda _: ([1] if state == "waiting" else [], []))
     monkeypatch.setattr(scope, "spaces_enforced", lambda: True)
     monkeypatch.setattr(scope, "bound_asker", lambda: Mock())
-    monkeypatch.setattr(features, "command_refusal", lambda *_: refused)
+    monkeypatch.setattr(features, "command_refusal", lambda *_: "Unavailable here" if refused else "")
     monkeypatch.setattr(cap, "_yolo_confirmation", Mock(return_value="enabled"))
-    journal = AsyncMock(return_value="unexpected")
-    monkeypatch.setattr(cap, "_journal_fast_path", journal)
-    monkeypatch.setattr(chat, "_journal_fast_path", journal)
     response = await endpoint(Mock())
     frames = [line async for line in response.body_iterator]
-    if refused:
-        assert "event: error" in frames[-1] and refused in frames[-1]
+    assert persist.call_count == int(state in ("finished", "idle"))
+    assert cap._yolo_confirmation.called != refused
+    if state == "idle" or (refused and state == "finished"):
+        assert [c.args[1] for c in journal.await_args_list] == ["token" if refused else "capacity", "done"]
+    elif refused:
+        assert "event: error" in frames[-1] and "Unavailable here" in frames[-1]
         journal.assert_not_awaited()
-        cap._yolo_confirmation.assert_not_called()
     else:
-        assert "enabled" in frames[-1]
-        assert cap._persist_instant_turn.called == (not running)
+        assert "event: done" in frames[-1] and "enabled" in frames[-1]
         journal.assert_awaited_once_with("live", "capacity", {"action": "yolo"})
 
 
@@ -106,7 +74,9 @@ const bar={getAttribute(){},setAttribute(){},addEventListener(k,f){click=f}};
 let pressed='true',capacityVersion=0,contextVersion=0,_contextRead;
 const notices=[], status={isConnected:true}, KS={createSseParser,toast(t){notices.push(t)}};
 function _plainFromMarkdown(t){return t.replaceAll('**','')}
-const document={getElementById:k=>k==='capacity-status'?status:bar};
+const notice={set textContent(t){notices.push(t)},get textContent(){return notices.at(-1)}};
+function setTimeout(){}
+const document={getElementById:k=>k==='capacity-status'?status:k==='yolo-notice'?notice:bar};
 const window={kazmaGetJson(){
   refreshes++;
   return Promise.resolve({ok:true,yolo_active:requests.at(-1).message==='/yolo'});
@@ -126,6 +96,7 @@ function _clearComposer(){inputEl.value=''}
 
 function fetch(url,opts){
   requests.push(JSON.parse(opts.body));
+  if(requests.length===4) return Promise.reject(new DOMException('', 'TimeoutError'));
   const type=requests.length===1?'error':'done';
   return Promise.resolve({ok:true,text:()=> 'event: '+type+'\ndata: {"content":"**'+type+'** reason"}\n\n'});
 }
@@ -161,7 +132,11 @@ setImmediate(()=>{
     click(event);
     enter('/yolo on');
     enter('/yolo off');
-    setImmediate(()=>assert.deepEqual(requests.slice(2).map(r=>r.message),['/yolo off','/yolo off']));
+    enter('/yolo status');
+    setImmediate(()=>{
+      assert.deepEqual(requests.slice(2).map(r=>r.message),['/yolo off','/yolo off']);
+      assert.equal(notices.at(-1),'yolo_timeout');
+    });
   });
 });
 """

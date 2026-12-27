@@ -34,6 +34,12 @@ def _stream(gen: AsyncGenerator[str, None]) -> StreamingResponse:
     )
 
 
+def yolo_turn_open(thread_id: str) -> bool:
+    from kazma_ui.gate_view import status_rows
+
+    return active_turns.is_turn_running(thread_id) or bool(status_rows(thread_id)[0])
+
+
 def is_yolo_command(raw_msg: str) -> bool:
     return raw_msg.lower() in ("/yolo", "/yolo on", "/yolo off", "/yolo status")
 
@@ -123,7 +129,7 @@ def intercept_capacity_fast_path(
     if is_yolo_command(raw_msg):
         # A second tab may not yet know about the pump. Conversely the
         # pump may finish while the requesting tab's command is in flight.
-        running = active_turns.is_turn_running(thread_id)
+        running = yolo_turn_open(thread_id)
         private = live_yolo or running
         confirmation = _yolo_confirmation(thread_id, session_id, raw_msg)
         if not running:
