@@ -11,8 +11,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from pathlib import Path
 from typing import Any
+
+from kazma_core.permissions import PermissionFileError, read_permission_file
 
 __all__ = [
     "aclose_division_runtime",
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 _rbac: Any = None
 _sandbox: Any = None
 _flow: Any = None
-_yaml_cache: dict[str, Any] | None = None
+_yaml_cache: dict[str, dict] = {}
 
 # Strong refs for best-effort close tasks scheduled from sync contexts.
 _RESET_TASKS: set = set()
@@ -65,12 +66,12 @@ async def aclose_division_runtime() -> None:
     shutdown after the event loop is gone (the CI POISON hang in
     tests/test_still_not_doing.py, deep-audit 2026-08-19 CI triage).
     """
-    global _rbac, _sandbox, _flow, _yaml_cache
+    global _rbac, _sandbox, _flow
     old = [_rbac, _sandbox, _flow]
     _rbac = None
     _sandbox = None
     _flow = None
-    _yaml_cache = None
+    _yaml_cache.clear()
     for comp in old:
         await _aclose_component(comp)
 
@@ -87,12 +88,12 @@ def reset_division_runtime() -> None:
 
     from kazma_core.eventloop import run_coroutine_sync
 
-    global _rbac, _sandbox, _flow, _yaml_cache
+    global _rbac, _sandbox, _flow
     old = [_rbac, _sandbox, _flow]
     _rbac = None
     _sandbox = None
     _flow = None
-    _yaml_cache = None
+    _yaml_cache.clear()
 
     async def _close_all() -> None:
         for comp in old:
@@ -150,23 +151,9 @@ def mcp_server_from_tool(tool_name: str) -> str:
     return ""
 
 
-def _permissions_yaml() -> dict[str, Any]:
-    global _yaml_cache
-    if _yaml_cache is not None:
-        return _yaml_cache
-    path = Path(__file__).resolve().parent.parent.parent / "kazma-permissions.yaml"
-    data: dict[str, Any] = {}
-    try:
-        import yaml
-
-        if path.is_file():
-            loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-            if isinstance(loaded, dict):
-                data = loaded
-    except Exception:
-        logger.debug("[division] yaml load failed", exc_info=True)
-    _yaml_cache = data
-    return data
+def _load_division(division: str) -> dict:
+    data = read_permission_file(division=division) or {}
+    return _yaml_cache.setdefault(division, data.get("divisions", {}).get(division, {}))
 
 
 def _get_rbac() -> Any:
@@ -217,18 +204,9 @@ def list_auth_requests() -> list[dict[str, Any]]:
     return out
 
 
-def _mcp_allowed(server: str, division: str) -> bool:
-    if not server:
-        return True
-    divs = (_permissions_yaml().get("divisions") or {})
-    spec = divs.get(division) or {}
-    denied = [str(x) for x in (spec.get("denied_mcp_servers") or [])]
-    allowed = [str(x) for x in (spec.get("allowed_mcp_servers") or [])]
-    if server in denied:
-        return False
-    if allowed and server not in allowed:
-        return False
-    return True
+def _mcp_allowed(server: str, spec: dict) -> bool:
+    allowed = spec.get("allowed_mcp_servers", [])
+    return server not in spec.get("denied_mcp_servers", []) and (not allowed or server in allowed)
 
 
 async def check_division_tool(tool_name: str) -> str | None:
@@ -251,7 +229,19 @@ async def check_division_tool(tool_name: str) -> str | None:
     except Exception:
         logger.debug("[division] membership ensure skipped", exc_info=True)
     server = mcp_server_from_tool(tool_name)
-    if server and not _mcp_allowed(server, division):
+    if not server:
+        return None
+    try:
+        spec = _yaml_cache.get(division)
+        if spec is None:
+            spec = await asyncio.to_thread(_load_division, division)
+        denied = not _mcp_allowed(server, spec)
+    except PermissionFileError as exc:
+        return str(exc)
+    except Exception as exc:
+        logger.error("Division permissions check failed: %s", type(exc).__name__)
+        return "Division permissions check failed. Nothing ran."
+    if denied:
         try:
             flow = get_authorization_flow()
             req = await flow.request_access(

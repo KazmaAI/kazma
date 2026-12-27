@@ -8,6 +8,7 @@ specified).
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -46,11 +47,82 @@ def should_enforce_permissions(pm: PermissionManager | None = None) -> bool:
     """
     if permissions_enforce_requested():
         return True
+    return _has_configured_users(pm if pm is not None else PermissionManager())
+
+
+class PermissionFileError(Exception):
+    """Safe to show to a caller. Never include YAML exception text."""
+
+
+_error_lock = threading.Lock()
+_reported: dict[tuple[str, Path], str] = {}
+
+
+class _WrongShape(ValueError):
+    """Its text is fixed: no key or value of the file."""
+
+
+def _mapping(parent: dict, key: str, what: str) -> dict:
+    if parent.get(key) is None:
+        parent[key] = {}
+    if not isinstance(parent[key], dict):
+        raise _WrongShape(f"{what} must be a map")
+    return parent[key]
+
+
+def _validate_rules(rules: Any, fields: tuple[str, str]) -> None:
+    for field in fields:
+        names = [] if rules.get(field) is None else rules[field]
+        if not isinstance(names, list) or any(isinstance(n, (list, dict)) for n in names):
+            raise _WrongShape(f"`{field}` must be a list of names")
+        rules[field] = [str(n) for n in names]
+
+
+def _refusal(exc: Exception, path: Path, section: str) -> PermissionFileError:
+    """Log this mistake once and say it without the file's contents."""
+    # An unclosed quote is reported where it opens.
+    quote = "quoted scalar" in (getattr(exc, "context", None) or "")
+    mark = getattr(exc, "context_mark" if quote else "problem_mark", None)
+    reason = f"YAML mistake at line {mark.line + 1}" if mark else type(exc).__name__
+    reason = str(exc) if isinstance(exc, _WrongShape) else reason
+    message = f"Kazma could not use kazma-permissions.yaml: {reason}. Fix the file, then try again."
+    with _error_lock:
+        if _reported.get((section, path)) != message:
+            _reported[section, path] = message
+            logger.error("%s", message)
+    return PermissionFileError(message)
+
+
+def read_permission_file(
+    path: Path | None = None, *, division: str | None = None
+) -> dict[str, Any] | None:
+    """Validate only the policy this caller can enforce."""
+    path = path or _DEFAULT_CONFIG
+    section = "file"
     try:
-        mgr = pm if pm is not None else PermissionManager()
-        return _has_configured_users(mgr)
-    except Exception:
-        return False
+        with path.open(encoding="utf-8") as stream:
+            data = yaml.safe_load(stream)
+        if data is None:
+            data = {}
+        if not isinstance(data, dict):
+            raise _WrongShape("the file must be a map")
+        if division is None:
+            section = "users"
+            users = _mapping(data, section, "`users`")
+            for name in users:
+                _validate_rules(_mapping(users, name, "each user"), ("allowed", "denied"))
+        else:
+            section = "divisions"
+            rules = _mapping(_mapping(data, section, "`divisions`"), division, "each division")
+            _validate_rules(rules, ("allowed_mcp_servers", "denied_mcp_servers"))
+    except Exception as exc:
+        if not isinstance(exc, FileNotFoundError) or path.is_symlink():
+            raise _refusal(exc, path, section) from None
+        data = None
+    with _error_lock:
+        for key in ("file", section):
+            _reported.pop((key, path), None)
+    return data
 
 
 def _has_configured_users(pm: PermissionManager) -> bool:
@@ -82,8 +154,8 @@ class PermissionManager:
             denied: []
 
     Args:
-        config_path: Path to the YAML permissions file.  If the file does
-            not exist it will be created with a safe default.
+        config_path: Path to the YAML permissions file.  A missing file
+            sets nothing; :meth:`load_permissions` creates it by default.
     """
 
     def __init__(self, config_path: str | Path | None = None) -> None:
@@ -92,24 +164,23 @@ class PermissionManager:
 
     # -- public API --------------------------------------------------------
 
-    def load_permissions(self) -> dict[str, Any]:
+    def load_permissions(self, *, create: bool = True) -> dict[str, Any]:
         """Load (or reload) the permissions from the YAML file.
 
         Returns:
             The full permissions dict with ``users`` key.
         """
-        if self.config_path.exists():
-            with open(self.config_path, encoding="utf-8") as fh:
-                self._data = yaml.safe_load(fh) or {}
-            logger.debug("Loaded permissions from %s", self.config_path)
-        else:
+        self._data = None
+        self._data = read_permission_file(self.config_path)
+        if self._data is None:
             self._data = {"users": {"default": {"allowed": [], "denied": []}}}
-            self._save()
-            logger.info("Created default permissions file at %s", self.config_path)
-
-        # Ensure structure
-        if "users" not in self._data:
-            self._data["users"] = {}
+            if create:
+                try:
+                    self.config_path.parent.mkdir(parents=True, exist_ok=True)
+                    with self.config_path.open("x", encoding="utf-8") as stream:
+                        yaml.safe_dump(self._data, stream)
+                except OSError:
+                    logger.warning("Could not create default kazma-permissions.yaml")
         return self._data
 
     def grant(self, tool_name: str, user: str = "default") -> None:
@@ -222,7 +293,7 @@ class PermissionManager:
 
     def _ensure_loaded(self) -> dict[str, Any]:
         if self._data is None:
-            self.load_permissions()
+            self.load_permissions(create=False)
         if self._data is None:  # load_permissions failed
             self._data = {}
         return self._data
