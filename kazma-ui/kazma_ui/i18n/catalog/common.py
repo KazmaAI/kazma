@@ -1085,6 +1085,18 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "جاري التثبيت…",
         "en": "Installing…",
     },
+    "skills.search_failed": {
+        "en": "Search failed. Please try again.",
+        "ar": "تعذّر البحث. حاول مرة أخرى.",
+    },
+    "skills.search_limit": {
+        "en": "GitHub allows only a few searches per minute. Try again shortly.",
+        "ar": "يسمح GitHub بعدد قليل من عمليات البحث في الدقيقة. حاول مجددًا بعد قليل.",
+    },
+    "skills.search_wait": {
+        "en": "GitHub allows only a few searches per minute. Try again in {seconds}s.",
+        "ar": "يسمح GitHub بعدد قليل من عمليات البحث في الدقيقة. حاول مجددًا بعد قليل. مدة الانتظار بالثواني: {seconds}.",
+    },
     "skills.marketplace_empty": {
         "ar": "لا توجد مهارات مطابقة. جرّب كلمات أعم.",
         "en": "No matching skills found. Try broader terms.",
