@@ -662,7 +662,7 @@ Which remotes `kazma update` trusts at all is `KAZMA_UPDATE_REMOTE_ALLOWLIST`, i
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `KAZMA_MAX_COST` | `5.00` | USD ceiling that halts the agent once the user has also been silent for `KAZMA_SILENCE_WINDOW`. It applies to spending charged to the general breaker; tracked tasks can have separate spending budgets. `0` or less switches the whole breaker off, the hard ceiling included. Wins over `safety.max_cost`. |
-| `KAZMA_HARD_MAX_COST` | `15.00` | USD ceiling that stops the agent at its next cost check, whatever the silence window (`KAZMA_MAX_COST` only trips after the user has been silent). It applies to spending charged to the general breaker, while the breaker is on and `KAZMA_MAX_COST` is above `0`. Wins over `safety.hard_max_cost`. |
+| `KAZMA_HARD_MAX_COST` | `15.00` | USD ceiling that, above `0`, stops the agent at its next cost check, whatever the silence window (`KAZMA_MAX_COST` only trips after the user has been silent). It applies to spending charged to the general breaker, while the breaker is on and `KAZMA_MAX_COST` is above `0`. Wins over `safety.hard_max_cost`. |
 | `KAZMA_TEST_BACKGROUND_SCHEDULERS` | unset | Test-only: `1` starts the memory worker's background schedulers under pytest, where they otherwise never run. |
 | `KAZMA_SILENCE_WINDOW` | `900` | Seconds without a user message before `KAZMA_MAX_COST` can halt the agent. It applies to spending charged to the general breaker, as that ceiling does. Wins over `safety.silence_window`. |
 | `KAZMA_CHAOS_ENABLED` | unset | Chaos routes (must stay off in prod). |
