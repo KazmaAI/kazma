@@ -429,7 +429,7 @@ def saved_workers() -> WorkerRegistry | None:
     try:
         return get_worker_registry()
     except (OSError, ValueError, TypeError, AttributeError) as exc:
-        logger.warning("Saved workers unavailable (%s)", type(exc).__name__)
+        logger.warning("swarm_registry.json unavailable (%s)", type(exc).__name__)
         return None
 
 
@@ -451,7 +451,7 @@ def worker_refusal(name: str | WorkerEntry, prompt: str = "", engine: Any = None
         return None
     words = {
         "en": f"Worker '{name}' is switched off — stop Kazma, set enabled to true in {_FILE}, then start Kazma again.",
-        "ar": f"عامل السرب «{name}» مغلق، أوقف كاظمه واضبط enabled على true في {_FILE} ثم شغّل كاظمه من جديد.",
+        "ar": f"عامل السرب «{name}» معطّل، أوقف كاظمه واضبط enabled على true في {_FILE} ثم شغّل كاظمه من جديد.",
     }
     return words.get(lang) or in_their_language(prompt, words["en"], words["ar"])
 

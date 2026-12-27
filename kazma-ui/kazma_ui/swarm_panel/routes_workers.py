@@ -379,7 +379,7 @@ def register_workers_routes(
                 {"status": "error", "message": "No workers registered — add workers first"},
                 status_code=400,
             )
-        if svc.is_started():
+        if svc.is_started(enabled_only=True):
             return JSONResponse({"status": "ok", "message": "Swarm already started"})
 
         await engine.start_all()

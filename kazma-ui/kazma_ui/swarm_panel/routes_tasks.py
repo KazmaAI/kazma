@@ -578,8 +578,7 @@ def register_tasks_routes(
             )
 
         from kazma_core.swarm.registry import worker_refusal
-
-        from kazma_ui.i18n import current_language
+        from kazma_ui.i18n import current_language, t
         off = {n: reason for n in worker_names if (reason := worker_refusal(n, task, engine, lang=current_language()))}
         notice = {"code": "workers_switched_off", "off": list(off)} if off else {}
         dispatched = [n for n in worker_names if n not in off and engine.get_worker(n) is not None]
@@ -590,6 +589,12 @@ def register_tasks_routes(
         if not dispatched and any(str(n).lower() == "auto" for n in worker_names):
             dispatched = ["auto"]
             missing = [n for n in worker_names if str(n).lower() != "auto"]
+        if task_type == TaskType.PIPELINE and missing:
+            unknown = ", ".join(n for n in missing if n not in off)
+            if unknown:
+                reason_off = (reason_off + " " + t("swarm.pipeline_missing", current_language(), names=unknown)).strip()
+                notice = {"code": "pipeline_missing", "off": list(off)}
+            dispatched = []  # Never renumber checkpoints or timeouts.
         if not dispatched:
             # All named workers were missing: nothing was recorded or run. It
             # answered 200 "warning", so a script, the CLI and the page each
@@ -646,7 +651,7 @@ def register_tasks_routes(
                 try:
                     result = await swarm_manager.dispatch(name, task, context)
                 except Exception:
-                    logger.exception("[Swarm] delegated dispatch failed for worker '%s'", name)
+                    logger.exception("[Swarm] Delegated worker dispatch failed")
                     result = {
                         "worker": name,
                         "task_id": "",

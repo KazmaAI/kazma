@@ -541,6 +541,8 @@ async def _dispatch_swarm_from_chat(
         "source_delivery_target": _build_target_id(msg.platform, ctx),
     }
 
+    from kazma_core.swarm.registry import worker_refusal
+    off = [reason for name in dict.fromkeys(workers or ()) if (reason := worker_refusal(name, task, engine))]
     swarm_task = SwarmTask(
         prompt=task,
         workers=workers,
@@ -582,11 +584,7 @@ async def _dispatch_swarm_from_chat(
 
             reply = partial_message(swarm_task, result)
         elif result and result.aggregated_output and not timed_out:
-            reply = result.aggregated_output
-            from kazma_core.swarm.registry import worker_refusal
-            for name in workers or ():
-                if refused := worker_refusal(name, task, engine):
-                    reply += "\n\n" + refused
+            reply = "\n\n".join([result.aggregated_output, *off])
         elif result and result.worker_results:
             lines = []
             for wr in result.worker_results:

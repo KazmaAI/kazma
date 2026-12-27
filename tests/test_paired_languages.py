@@ -1135,7 +1135,7 @@ def _worker_off(case: tuple[str, str]) -> bool:
 
 
 PAIRS: list[Pair] = [
-    Pair("worker_off", (M + "swarm/registry.py",), ("Read it", "switched off"), ("اقرأه", "مغلق"), _worker_off, True),
+    Pair("worker_off", (M + "swarm/registry.py",), ("Read it", "switched off"), ("اقرأه", "معطّل"), _worker_off, True),
     Pair("swarm_timeout", (M + "swarm/chat_delivery.py",),
          ("Read the report", "reached its time limit"), ("اقرأ التقرير", "انتهت المهلة"),
          _swarm_timeout, True),

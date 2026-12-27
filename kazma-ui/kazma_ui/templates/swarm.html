@@ -527,7 +527,7 @@
         <h3 class="card-title swarm-card-title"><span class="ki" data-icon="bot" aria-hidden="true"></span> {{ t('swarm.registered_workers') }}</h3>
         <div id="worker-cards-container" class="worker-list-body">
           {% for name in off %}
-          <div class="card"><bdi translate="no">{{ name }}</bdi> <span class="badge">{{ t('swarm.switched_off') }}</span>
+          <div class="card" id="worker-card-{{ name }}"><bdi translate="no">{{ name }}</bdi> <span class="badge">{{ t('swarm.switched_off') }}</span>
             <button class="btn btn-sm btn-danger" data-worker="{{ name }}" data-action="remove">{{ t('swarm.remove_worker') }}</button>
           </div>
           {% endfor %}
