@@ -531,11 +531,13 @@ def _mutate(change):
                 if before is not None and before[0] == row:
                     total += _job_bytes(row)
                     continue
+                if before is None and job_id in all_jobs:  # another install's
+                    raise AcquisitionError(FetchErrorCode.EXISTS, 'Crawl job already exists; resume an interrupted job explicitly.')
                 total += _check_job_bytes(row)
                 items.append((_job_key(job_id), row, _CATEGORY))
                 items.append((_rev_key(job_id), (before[1] + _FENCE) if before else 1, _CATEGORY))
-                if before is not None:
-                    read[_rev_key(job_id)] = before[1]
+                # A new row's id is unused: an evicted job's keys go first.
+                read[_rev_key(job_id)] = before[1] if before else 0
             if total > _MAX_BYTES and total > before_total:  # recovery and purges always pass
                 raise AcquisitionError(FetchErrorCode.LIMIT, f'Durable crawl registry reached its {_MAX_BYTES // 1024**2}MiB budget; no further work was dispatched.')
             gone = [job_id for job_id in mine if job_id not in jobs]

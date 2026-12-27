@@ -158,9 +158,9 @@ def test_with_the_registry_revision_alone_the_finished_crawl_was_lost(journal, m
     assert _a_start_beside_a_finishing_crawl(monkeypatch) == ("interrupted", 0, 1)
 
 
-def test_a_purge_keeps_a_crawl_that_was_resumed_meanwhile(journal, monkeypatch):
-    """The same for a row that is removed: a finished crawl that somebody
-    resumed after the purge had read it goes on."""
+def test_a_purge_keeps_a_row_that_moved_after_it_was_read(journal, monkeypatch):
+    """The same for a row that is removed. A made-up change of the row alone:
+    a real resume moves the registry's revision too, which always stopped it."""
     job, _urls = _crawl("first", 2)
     job.finish("completed")
     row, revision = crawl_jobs._read_job(journal, job.job_id)
@@ -171,6 +171,23 @@ def test_a_purge_keeps_a_crawl_that_was_resumed_meanwhile(journal, monkeypatch):
     _between_read_and_write(monkeypatch, lambda: journal.batch_set(items))
     assert crawl_jobs.purge_terminal() == 0
     assert crawl_jobs.inspect_jobs(job.job_id)["status"] == "running"
+
+
+def test_a_new_crawl_never_takes_an_id_that_is_in_use(journal, monkeypatch):
+    """Another install's crawl, and one whose keys its removal still deletes."""
+    monkeypatch.setattr(crawl_jobs, "_retry_pause", lambda attempt: None)
+    _crawl("first", 1, job_id="taken")
+    here = crawl_jobs._identity()
+    with monkeypatch.context() as elsewhere:
+        elsewhere.setattr(crawl_jobs, "_identity", lambda: ("another-install", here[1]))
+        with pytest.raises(AcquisitionError, match="already exists"):
+            _crawl("second", 1, job_id="taken")
+    assert crawl_jobs.inspect_jobs("taken")["library_id"] == "first"
+    crawl_jobs._mutate(lambda jobs: jobs["taken"].update(status="completed", owner=None))
+    monkeypatch.setattr(crawl_jobs, "_forget_job_keys", lambda store, job_id: None)
+    assert crawl_jobs.purge_terminal() == 1
+    with pytest.raises(AcquisitionError, match="busy"):
+        _crawl("second", 1, job_id="taken")
 
 
 @pytest.mark.postgres
@@ -200,5 +217,5 @@ def test_a_start_keeps_the_crawl_that_ended_meanwhile_on_postgres(tmp_path, monk
     try:
         assert _a_start_beside_a_finishing_crawl(monkeypatch) == ("completed", 5, 1)
     finally:
-        crawl_jobs.purge_terminal()
+        crawl_jobs._mutate(lambda jobs: jobs.clear())  # a running one too, when the start failed
         store.close()

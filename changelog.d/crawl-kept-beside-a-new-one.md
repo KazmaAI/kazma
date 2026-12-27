@@ -2,4 +2,4 @@
 
 **Research** · A crawl that ended at the moment another crawl started could be listed as interrupted, with its pages lost from the count.
 
-Starting, resuming or clearing crawls reads the whole list first. A crawl that ended just after that was written back from the old copy: "interrupted", with fewer pages. Now each crawl that such a change touches has to be as it was read; if it moved meanwhile, the list is read again. The settings store can check several revisions in one write for this, with SQLite and with Postgres.
+Starting or resuming a crawl reads the whole list first. A crawl that ended just after that was written back from the old copy: "interrupted", with fewer pages. Now each crawl that such a change touches has to be as it was read; if it moved meanwhile, the list is read again, up to eight times. The settings store can check several revisions in one write for this, with SQLite and with Postgres.

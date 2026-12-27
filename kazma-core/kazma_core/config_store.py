@@ -3183,7 +3183,8 @@ class ConfigStore(_ChangeNotices):
                                 _check_reviewed_rows(cur.fetchall(), reviewed)
                                 for key in remove:
                                     cur.execute("DELETE FROM kazma_settings WHERE key = %s", (key,))
-                            for revision_key, revision in revisions.items():
+                            for revision_key, revision in sorted(revisions.items()):
+                                # One order for every batch: two never wait for each other.
                                 # Materialize the initial revision so two first saves
                                 # also contend on the same row. The connection context
                                 # rolls this back together with the batch on conflict.
