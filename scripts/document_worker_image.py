@@ -142,7 +142,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     if existing and not args.force:
         print(f"Already built for this code: {tag} ({existing['id'][:19]})")
         if not args.no_prune:
-            _prune_older(docker, tag, keep_older=0, deadline=deadline)
+            _prune_older(docker, tag, deadline=deadline)
         return 0
     print(f"Building {tag} for the code in {REPO} ...", flush=True)
     # Absolute paths: through wsl.exe they are read as the engine's distro
@@ -166,7 +166,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     print("The guard's broker switches to it by itself within a minute when it serves an "
           "older one, or starts with it the next time it starts.")
     if not args.no_prune:
-        _prune_older(docker, tag, keep_older=0, deadline=deadline)
+        _prune_older(docker, tag, deadline=deadline)
     return 0
 
 
@@ -231,11 +231,12 @@ def _prune_cache(docker, deadline: float | None) -> int:
     return 1
 
 
-def _prune_older(docker, tag: str, *, keep_older: int, deadline: float | None = None) -> int:
+def _prune_older(docker, tag: str, *, keep_older: int | None = None, deadline: float | None = None) -> int:
     """Remove the builds of other code, keeping this code's (*tag*), what the
-    guard's broker serves or asks for, and the *keep_older* newest others
-    (none unless asked: each holds up to 2.3 GB, and the one a revert needs is
-    still served then). An image still in use (a job's container) is kept and
+    guard's broker serves or asks for (a revert finds the one it needs), and
+    the *keep_older* newest others: none by default, but one where no guard of
+    this checkout has a record, since the newest may be what another install on
+    this engine serves. An image still in use (a job's container) is kept and
     said. Returns the number of removals that failed.
 
     Every build used to stay: one per deploy, 34 of them (about 7.7 GB) on
@@ -245,6 +246,8 @@ def _prune_older(docker, tag: str, *, keep_older: int, deadline: float | None = 
     for key in ("image", "image_requested"):
         if broker.get(key):
             keep.add(str(broker[key]))
+    if keep_older is None:
+        keep_older = 0 if broker.get("image") else 1
     try:
         older = [ref for ref in _built(docker) if ref not in keep][max(0, keep_older):]
     except (OSError, subprocess.SubprocessError) as exc:
@@ -287,7 +290,8 @@ def main(argv: list[str] | None = None) -> int:
     status.add_argument("--json", action="store_true")
     status.set_defaults(func=cmd_status)
     prune = sub.add_parser("prune", help="remove older builds and week-old unused cache on Kazma's engine")
-    prune.add_argument("--keep", type=int, default=0, help="older builds to keep besides (default 0)")
+    prune.add_argument("--keep", type=int, default=None,
+                       help="older builds to keep besides (default 0; 1 where no guard runs a broker)")
     prune.set_defaults(func=cmd_prune)
     args = parser.parse_args(argv)
     return int(args.func(args))

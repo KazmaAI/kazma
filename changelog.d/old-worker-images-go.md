@@ -2,4 +2,4 @@
 
 **Install** · A new document worker image removes every older one that nothing uses.
 
-Kazma used to keep the newest older image as well, up to 2.3 GB. The image that Kazma still runs stays until the next build. `prune --keep N` leaves the N newest.
+Kazma used to keep the newest older image as well. The images that Kazma's own supervisor serves or asks for stay, and so does one that a running document job uses. Where no supervisor of this install runs, the newest older image stays too, because another install may use it.

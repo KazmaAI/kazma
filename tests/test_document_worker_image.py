@@ -465,7 +465,8 @@ def _image_script(monkeypatch, *, built_now: bool):
     monkeypatch.setattr(module, "_built", lambda docker: list(images))
     module._real_run = module._run
     monkeypatch.setattr(module, "_run", run)
-    monkeypatch.setattr(module, "_guard_broker", lambda: {"image": "kazma-document-worker:src-0000000000000004"})
+    monkeypatch.setattr(module, "_guard_broker", lambda: {
+        "image": "kazma-document-worker:src-0000000000000004", "image_requested": "kazma-document-worker:src-0000000000000005"})
     monkeypatch.setattr(module.subprocess, "call", call)
     return module, tag, images, removed
 
@@ -550,19 +551,19 @@ def test_cache_untouched(monkeypatch, capsys, engine, argv, code):
     assert "build cache" not in (out + err).lower()  # a path may hold the word
 
 
-@pytest.mark.parametrize("built_now", [False, True], ids=["a new build", "already built"])
-def test_a_build_removes_the_older_builds(monkeypatch, capsys, built_now):
+@pytest.mark.parametrize("built_now,argv,code", [(False, ["build"], 0), (True, ["build"], 0), (True, ["prune"], 1)],
+                         ids=["a new build", "already built", "prune"])
+def test_a_build_removes_the_older_builds(monkeypatch, capsys, built_now, argv, code):
     """Every build used to stay: one per deploy, 34 on the live engine
     (2026-11-14). A build now removes every other one, keeping this code's,
-    what the guard's broker serves (a revert finds its image) and one a job's
-    container still uses -- said, never a failed build."""
+    what the guard's broker serves (a revert finds its image) or asks for, and
+    one a job's container still uses -- said, never a failed build."""
     module, tag, images, removed = _image_script(monkeypatch, built_now=built_now)
-    assert module.main(["build"]) == 0
+    assert module.main(argv) == code
     assert removed == ["kazma-document-worker:src-0000000000000001",
-                       "kazma-document-worker:src-0000000000000002",
-                       "kazma-document-worker:src-0000000000000005"]
+                       "kazma-document-worker:src-0000000000000002"]
     assert images == [tag, "kazma-document-worker:src-0000000000000003",
-                      "kazma-document-worker:src-0000000000000004"]
+                      "kazma-document-worker:src-0000000000000004", "kazma-document-worker:src-0000000000000005"]
     assert "kept kazma-document-worker:src-0000000000000003: conflict" in capsys.readouterr().out
 
 
@@ -574,12 +575,16 @@ def test_control_a_build_without_the_prune_keeps_every_build(monkeypatch):
     assert removed == [] and images == before
 
 
-@pytest.mark.parametrize(("keep", "gone"), [([], True), (["--keep", "1"], False)])
-def test_prune_alone_says_a_kept_build_failed(monkeypatch, keep, gone):
-    """``prune`` run by hand still exits 1 when a removal was refused."""
-    module, _tag, _images, removed = _image_script(monkeypatch, built_now=True)
-    assert module.main(["prune", *keep]) == 1
-    assert ("kazma-document-worker:src-0000000000000001" in removed) is gone
+@pytest.mark.parametrize("command", ["build", "prune"])
+def test_without_a_guards_record_the_newest_older_build_stays(monkeypatch, command):
+    """A second checkout on the same engine can't know what the live install
+    serves, and a revert may need the build before: the newest one stays."""
+    module, tag, images, removed = _image_script(monkeypatch, built_now=True)
+    monkeypatch.setattr(module, "_guard_broker", dict)
+    module.main([command])
+    assert images[:2] == [tag, "kazma-document-worker:src-0000000000000001"] and len(removed) == 3
+    module.main(["prune", "--keep", "0"])
+    assert "kazma-document-worker:src-0000000000000001" in removed
 
 
 @pytest.mark.parametrize("command", ["build", "prune"])
