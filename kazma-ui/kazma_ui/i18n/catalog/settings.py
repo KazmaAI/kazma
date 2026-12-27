@@ -1518,13 +1518,12 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.update_all": {"en": "All updates", "ar": "كل التحديثات"},
     "settings.update_off": {"en": "Off", "ar": "متوقف"},
     "settings.update_command": {
-        "en": "To update Kazma from \u2068{current}\u2069 to \u2068{latest}\u2069, run \u2068{command}\u2069.",
-        "ar": "كاظمه تعمل بالإصدار \u2068{current}\u2069، ولتحديثها إلى \u2068{latest}\u2069 شغّل \u2068{command}\u2069."},
+        "en": "Kazma \u2068{latest}\u2069 is out. This computer runs \u2068{current}\u2069.\nWhat’s new: https://github.com/KazmaAI/kazma/releases/tag/v{latest}\nTo update, run this on Kazma’s computer:\nkazma update",
+        "ar": "صدر الإصدار \u2068{latest}\u2069 من كاظمه، والإصدار المثبّت هو \u2068{current}\u2069.\nالجديد فيه: https://github.com/KazmaAI/kazma/releases/tag/v{latest}\nللتحديث، شغّل هذا الأمر على الجهاز الذي تعمل عليه كاظمه:\nkazma update"},
     "settings.update_image": {
-        "en": "To update Kazma from \u2068{current}\u2069 to \u2068{latest}\u2069, rebuild the image and recreate the container.",
-        "ar": "كاظمه تعمل بالإصدار \u2068{current}\u2069، ولتحديثها إلى \u2068{latest}\u2069 أعد بناء صورة الحاوية ثم أعد إنشاء الحاوية."},
+        "en": "Kazma \u2068{latest}\u2069 is out. This container runs \u2068{current}\u2069.\nWhat’s new: https://github.com/KazmaAI/kazma/releases/tag/v{latest}\nTo update, get the new release’s source, rebuild the image and recreate the container.",
+        "ar": "صدر الإصدار \u2068{latest}\u2069 من كاظمه، والحاوية تعمل بالإصدار \u2068{current}\u2069.\nالجديد فيه: https://github.com/KazmaAI/kazma/releases/tag/v{latest}\nللتحديث، نزّل الشفرة المصدرية للإصدار الجديد ثم أعد بناء صورة الحاوية وأنشئ الحاوية من جديد."},
     "settings.update_new": {"en": "Available version", "ar": "الإصدار المتاح"},
-    "settings.update_current": {"en": "Everything is up to date", "ar": "كل البرامج محدّثة"},
     "settings.update_checked": {"en": "Last checked", "ar": "آخر تحقق"},
     "settings.check_updates": {
         "ar": "التحقق من التحديثات",

@@ -4,9 +4,9 @@ from __future__ import annotations
 import logging
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 
-from kazma_cli import update
-from kazma_core import config_store, paths, version
+from kazma_core import config_store, version
 from kazma_core.language_lock import operator_message
 from kazma_core.settings_manager import SettingsManager
 
@@ -17,24 +17,23 @@ _DAY = 86400
 
 
 def _message(current, latest):
-    # The image contains the source tree but neither git nor an installer marker.
-    if paths.installed_project_root() is not None and update._install_root() is None:
-        return operator_message("settings.update_image", current=current, latest=latest)
-    return operator_message("settings.update_command", current=current, latest=latest, command=update._update_command())
+    container = Path("/.dockerenv").is_file() or Path("/run/.containerenv").is_file()
+    return operator_message("settings.update_image" if container else "settings.update_command",
+                            current=current, latest=latest)
 
 
-_PARTS = (("Kazma", SettingsManager.check_updates, lambda: version.get_version(), update.is_newer, _message),)
+_PARTS = (("Kazma", SettingsManager.check_updates, lambda: version.get_version(), SettingsManager.newer, _message),)
 
 
 def last_check(store=None):
     store = store or config_store.get_config_store()
-    state = store.get(_STATE) if store.get(MODE, "all") != "off" else None
+    state = {} if store.get(MODE, "all") == "off" else store.get(_STATE) or {}
     items = []
     for name, _, installed, newer, _ in _PARTS:
-        part = (state or {}).get(name, {})
+        part = state.get(name, {})
         if part.get("latest") and newer(current := installed(), part["latest"]):
             items.append(dict(name=name, current=current, latest=part["latest"]))
-    return {"items": items, "checked": (state or {}).get("checked", "")}
+    return {"items": items, "checked": state.get("checked", ""), "failed": state.get("failed")}
 
 
 def update_sweep(*, now=None):
@@ -59,13 +58,13 @@ def update_sweep(*, now=None):
             prior = state.get(name, {})
             if prior.get("next") != before.get(name, {}).get("next"):
                 continue  # Another process completed this check.
-            if result.get("error"):
-                state.pop("checked", None)
+            state["checked"] = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d %H:%M UTC")
+            state["failed"] = bool(result.get("error"))
+            if state["failed"]:
                 state[name] = dict(prior, next=now + 3600)
                 continue
             latest = result["latest_version"]
             state[name] = dict(prior, latest=latest, next=now + _DAY)
-            state["checked"] = datetime.fromtimestamp(now, UTC).strftime("%Y-%m-%d %H:%M UTC")
             if result["update_available"] and prior.get("told") != latest:
                 pending[name] = latest
         return state

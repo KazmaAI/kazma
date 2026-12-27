@@ -1136,6 +1136,11 @@ class SettingsManager:
         return self._cs.reset_all()
 
     @staticmethod
+    def newer(current, latest):
+        from packaging.version import Version
+        return Version(Version(current).base_version) < Version(latest)
+
+    @staticmethod
     def check_updates() -> dict[str, Any]:
         """Is a newer Kazma release out? Asks GitHub, the one channel Kazma ships through.
 
@@ -1148,7 +1153,9 @@ class SettingsManager:
         ``kazma_core.__version__`` that does not exist, so it said "0.5.0".
         A check that cannot read GitHub says so in ``error``.
         """
-        from kazma_cli.update import is_newer, parse_version
+        import asyncio
+
+        from kazma_core.eventloop import run_coroutine_sync
         from kazma_core.version import get_version
 
         result: dict[str, Any] = {
@@ -1159,35 +1166,40 @@ class SettingsManager:
         try:
             import httpx
 
-            with httpx.stream(
-                "GET", _RELEASE_API,
+            client = httpx.AsyncClient(
                 timeout=10.0,
                 headers={"Accept": "application/vnd.github+json"},
                 follow_redirects=True,
                 verify=shared_ssl_context(),
-            ) as resp:
-                if resp.status_code != 200:
-                    return dict(result, error=f"GitHub answered {resp.status_code}")
-                body = bytearray()
-                for chunk in resp.iter_bytes():
-                    if len(body) + len(chunk) > 524288:
-                        return dict(result, error="GitHub release too large")
-                    body.extend(chunk)
+            )
+            async def download():
+                async with asyncio.timeout(10), client, client.stream("GET", _RELEASE_API) as resp:
+                    if resp.status_code != 200:
+                        return f"GitHub answered {resp.status_code}"
+                    body = bytearray()
+                    async for chunk in resp.aiter_bytes():
+                        if len(body) + len(chunk) > 524288:
+                            return "GitHub release too large"
+                        body.extend(chunk)
+                    return body
+            body = run_coroutine_sync(download())
+            if isinstance(body, str):
+                return dict(result, error=body)
         except Exception as exc:
             result["error"] = f"GitHub could not be reached ({type(exc).__name__})"
             return result
         try:
             data = json.loads(body)
             tag = data.get("tag_name") if isinstance(data, dict) else None
-            if not isinstance(tag, str) or not tag.startswith("v"):
+            # The form `kazma update` installs (kazma_cli.release_signature.release_version).
+            if not isinstance(tag, str) or not re.fullmatch(r"v(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}", tag):
                 raise ValueError
             latest = tag[1:]
-            parse_version(tag)
         except (ValueError, RecursionError):
             result["error"] = "GitHub listed no release"
             return result
         result["latest_version"] = latest
-        result["update_available"] = is_newer(result["current_version"], latest)
+        result["update_available"] = SettingsManager.newer(result["current_version"], latest)
         result["release_url"] = f"https://github.com/{_RELEASE_REPO}/releases/tag/{tag}"
         return result
 

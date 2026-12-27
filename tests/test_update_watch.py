@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import subprocess
-from contextlib import nullcontext
+import asyncio
 from pathlib import Path
 from unittest.mock import Mock
 
 import httpx
 import pytest
 
-from kazma_cli import update
-from kazma_core import paths, update_watch as watch, version
+from kazma_cli.release_signature import release_version
+from kazma_core import update_watch as watch, version
 from kazma_core.config_store import _InMemoryStore
 from kazma_core.observability import ops_alerts
 from kazma_core.settings_manager import SettingsManager
@@ -25,71 +25,91 @@ def machine(monkeypatch):
     monkeypatch.setattr(version, "get_version", lambda: "1.9.0")
     alert = Mock(return_value=True)
     monkeypatch.setattr(ops_alerts, "alert", alert)
-    stream = Mock(side_effect=lambda *a, **kw: response())
-    monkeypatch.setattr(httpx, "stream", stream)
+    stream = Mock(return_value=response())
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(stream), **kw))
     return store, alert, stream
 
 
 def response(tag="v1.10.0", status=200, size=0):
-    return nullcontext(httpx.Response(status, json={"tag_name": tag, "body": "x" * size}))
+    return httpx.Response(status, json={"tag_name": tag, "body": "x" * size})
 
 
-@pytest.mark.parametrize("kind", ["git", "wheel", "installer", "container"])
-def test_message(machine, monkeypatch, tmp_path, kind):
+@pytest.mark.parametrize("container", [False, True])
+def test_message(machine, monkeypatch, container):
     from kazma_core.memory import worker_bootstrap as wb
 
     assert ("update watch", wb._update_watch) in wb._MAINTENANCE_SWEEPS
     store, alert, stream = machine
-    root = None if kind == "wheel" else tmp_path
-    monkeypatch.setattr(paths, "installed_project_root", lambda: root)
-    monkeypatch.setattr(update, "_install_root", lambda: root if kind != "container" else None)
-    monkeypatch.setattr("sys.executable", str(tmp_path / "python.exe"))
+    monkeypatch.setattr(watch, "Path", lambda p: Mock(is_file=lambda: container))
     watch.update_sweep(now=DAY)
     assert alert.call_args.kwargs == {"severity": "info", "cooldown_s": 0}
-    ar, en = alert.call_args.args[2].splitlines()
+    lines = alert.call_args.args[2].splitlines()
+    ar, en = lines[0], lines[len(lines)//2]
     assert "كاظمه" in ar and "Kazma" in en and "→" not in ar + en
     for line in (ar, en):
-        assert line.index("\u20681.9.0\u2069") < line.index("\u20681.10.0\u2069")
-        if kind != "container":
-            assert ("python.exe" if root else str(tmp_path / "python.exe")) + " -m kazma_cli update" in line
-    if kind == "container":
-        assert "image" in en and "صورة" in ar and "kazma_cli" not in en + ar
+        assert line.index("\u20681.10.0\u2069") < line.index("\u20681.9.0\u2069")
+    page = "https://github.com/KazmaAI/kazma/releases/tag/v1.10.0"
+    assert lines[1].endswith(" " + page) and lines[len(lines)//2 + 1].endswith(" " + page)
+    if container:
+        assert "image" in lines[-1] and "صورة" in lines[2] and "kazma update" not in lines
+    else:
+        assert lines[len(lines)//2 - 1] == lines[-1] == "kazma update"
     watch.update_sweep(now=DAY + 4000)
     watch.update_sweep(now=10 * DAY)
     watch.update_sweep(now=DAY)
     assert stream.call_count == 3 and alert.call_count == 1
 
 
-@pytest.mark.parametrize("installed,behind", [("1.8.0", True), ("1.9.1", True), ("1.10.0", False),
+@pytest.mark.parametrize("installed,behind", [("1.9.0rc1", True), ("1.9.0.dev3", True), ("1.9.0.post1", True), ("1.9", True), ("1.8.0", True), ("1.9.1", True), ("1.10.0", False),
                                                ("1.11.0", False), ("1.10.0rc1", False), ("1.11.0.dev2", False)])
 def test_rc_matches_updater(machine, monkeypatch, installed, behind):
-    watch.update_sweep(now=DAY)
+    machine[0].set(watch._STATE, {"Kazma": {"latest": "1.10.0"}})
     monkeypatch.setattr(version, "get_version", lambda: installed)
-    assert SettingsManager.check_updates()["update_available"] is behind
     assert bool(watch.last_check()["items"]) is behind
+    watch.update_sweep(now=2 * DAY)
+    assert machine[1].called is behind
 
 
 @pytest.mark.parametrize("bad", [response(status=403), response("v999.0.bad"), response(size=524288), TimeoutError(), RecursionError()])
 def test_no_answer(machine, bad, caplog):
     store, alert, stream = machine
-    store.set(watch._STATE, {"checked": "yesterday"})
+    store.set(watch._STATE, {"Kazma": {"latest": "1.9.1"}})
     stream.side_effect = [bad, response()]
     watch.update_sweep(now=DAY)
-    assert not alert.called and not watch.last_check()["checked"] and not caplog.records
+    assert not alert.called and watch.last_check()["failed"] and not caplog.records
+    assert watch.last_check()["items"][0]["latest"] == "1.9.1" and "UTC" in watch.last_check()["checked"]
     watch.update_sweep(now=DAY + 600)
     assert stream.call_count == 1
     watch.update_sweep(now=DAY + 3601)
     assert alert.call_count == 1
 
 
+@pytest.mark.parametrize("tag", ["v1.10.0", "v0.0.1", "1.10.0", "v1.10", "v1.10.0.1", "v01.1.0", "v1.10.0rc1", "v1.10.0\n", "v1.10.0.", "v1..0", "v\u0661.0.0"])
+def test_the_updaters_versions(machine, tag):
+    machine[2].return_value = response(tag)
+    try:
+        good = tag.startswith("v") and bool(release_version(tag))
+    except ValueError:
+        good = False
+    assert ("error" not in SettingsManager.check_updates()) is good
+
+
 def test_redirect(machine):
-    def redirect(method, url, **kw):
-        assert kw["timeout"] == 10 and kw.get("trust_env", True)
-        return httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(
-            301, headers={"Location": "/new"}) if r.url.path != "/new" else
-            httpx.Response(200, json={"tag_name": "v1.10.0"}))).stream(method, url, follow_redirects=kw["follow_redirects"])
-    machine[2].side_effect = redirect
+    machine[2].side_effect = [httpx.Response(301, headers={"Location": "/new"}), response()]
     assert SettingsManager.check_updates()["update_available"]
+
+
+def test_deadline(machine):
+    async def slow(request):
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        loop.time = lambda: now + 11
+        for _ in range(3):
+            await asyncio.sleep(0)
+        return response()
+    machine[2].side_effect = slow
+    assert "TimeoutError" in SettingsManager.check_updates()["error"]
 
 
 @pytest.mark.parametrize("during", [True, False])
@@ -105,14 +125,14 @@ def test_off(machine, during):
     assert alert.call_count == int(not during)
     store.set(watch.MODE, "off")
     watch.update_sweep(now=2 * DAY)
-    assert stream.call_count == 1 and watch.last_check() == {"items": [], "checked": ""}
+    assert stream.call_count == 1 and not watch.last_check()["items"] and not watch.last_check()["checked"]
 
 
 @pytest.mark.parametrize("ack", [True, False])
 def test_overlap(machine, ack):
     store, alert, stream = machine
     def later(*a, **kw):
-        stream.side_effect = lambda *a, **kw: response()
+        stream.side_effect = None
         if ack:
             store.set(watch._STATE, {"Kazma": {"told": "1.10.0"}})
         else:
@@ -121,6 +141,7 @@ def test_overlap(machine, ack):
     stream.side_effect = later
     watch.update_sweep(now=DAY)
     assert alert.call_count == int(not ack)
+    assert store.get(watch._STATE)["Kazma"]["next"] == 2 * DAY + int(not ack)
 
 
 def test_handoff(machine):
@@ -137,13 +158,17 @@ def test_handoff(machine):
 def test_page(machine, monkeypatch):
     from kazma_ui import settings
     from kazma_ui.i18n import t
-    store, _, _ = machine
     watch.update_sweep(now=DAY)
-    monkeypatch.setattr(settings, "_settings_areas", lambda r: ["install"])
+    from kazma_core.security.platform_rbac import role_allows
+    monkeypatch.setattr("kazma_core.spaces.scope._enforced", True)
+    monkeypatch.setattr("kazma_ui.auth.admin_decision", lambda role: "ok" if role == "admin" else "forbidden")
     agent = Mock(get_llm_config=lambda: dict(base_url="", api_key="", model="", max_tokens=1, temperature=0, timeout=1))
-    builder = settings.SettingsRouterBuilder(agent, store, Mock(TemplateResponse=lambda r, p, ctx: ctx))
+    builder = settings.SettingsRouterBuilder(agent, machine[0], Mock(TemplateResponse=lambda r, p, ctx: ctx))
     builder._build_general_routes()
-    ctx = next(r.endpoint for r in builder.general_router.routes if r.path == "/settings")(None)
+    page = next(r.endpoint for r in builder.general_router.routes if r.path == "/settings")
+    for role in ("admin", "operator", "viewer"):
+        assert ("update_check" in page(role)) == role_allows(role, "/api/settings/single", "PUT") == (role == "admin")
+    ctx = page("admin")
     assert t("settings.update_off", "ar") == "متوقف"
     assert ctx["update_mode"] == "all" and ctx["update_check"]["items"][0]["latest"] == "1.10.0"
     html = (UI / "templates/settings.html").read_text("utf8")

@@ -608,16 +608,15 @@ def settings_github(monkeypatch):
     seen: list[str] = []
 
     def install(answer: Any) -> list[str]:
-        def fake_get(method, url: str, **_kw: Any) -> _Resp:
-            assert method == "GET"
-            seen.append(url)
+        def fake_get(request):
+            assert request.method == "GET"
+            seen.append(str(request.url))
             if isinstance(answer, Exception):
                 raise answer
-            import json
-            answer.content = json.dumps(answer._body).encode()
-            return answer
+            return httpx.Response(answer.status_code, json=answer._body)
 
-        monkeypatch.setattr(httpx, "stream", fake_get)
+        client = httpx.AsyncClient
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(fake_get), **kw))
         return seen
 
     return install
