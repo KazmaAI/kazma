@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import poplib
+import socket
+import ssl
 import threading
 import uuid
 import weakref
@@ -15,6 +17,7 @@ from collections import Counter
 from contextlib import suppress
 
 from kazma_core.errors import described_error
+from kazma_core.security.ssrf import MailHostRefused
 from kazma_core.security.ssrf_mail import CheckedPOP3_SSL, CheckedSMTP, CheckedSMTP_SSL
 
 from kazma_skills.native.email_manager.incoming import parse_mail
@@ -32,7 +35,7 @@ from kazma_skills.native.email_manager.outgoing import compose, send_by_smtp
 logger = logging.getLogger(__name__)
 
 
-_NO_UIDL = "The POP server refused UIDL, so only previews are available."
+_CHANGED = "POP connection interrupted or mailbox changed. Please list again."
 _DUPLICATE = "More than one mail has the same POP unique id. Cannot safely choose one."
 _locks = weakref.WeakValueDictionary()
 _guard = threading.Lock()
@@ -42,19 +45,12 @@ def _refused(exc: BaseException) -> bool:
     return isinstance(exc, poplib.error_proto) and isinstance(exc.args[0], bytes) and exc.args[0].startswith(b"-ERR")
 
 
-def _reason(exc: BaseException, action: str) -> str:
-    # Server replies can echo credentials. Report a safe category even in verbose logs.
-    reason = "POP connection interrupted"
-    if _refused(exc):
-        reason = f"The POP server refused {action}"
-    elif isinstance(exc, poplib.error_proto) and str(exc) == "line too long":
-        reason = "The POP server returned a line too long to read"
-    return described_error(reason, OSError(reason))
+class _LoginRefused(poplib.error_proto):
+    """A safe authentication failure for the account page and chat."""
 
 
 def _ids(server: poplib.POP3_SSL) -> dict[int, str] | None:
-    """Each mail's id by its number, or None when the server gives none that
-    can be trusted. The UIDL bytes are encoded: tables, cards and URLs show them."""
+    """Encode UIDLs for tables, cards and URLs."""
     try:
         _, rows, _ = server.uidl()
     except poplib.error_proto as exc:
@@ -74,22 +70,17 @@ def _ids(server: poplib.POP3_SSL) -> dict[int, str] | None:
     return ids
 
 
-def _checked_id(message_id: str) -> str:
+def _number(server: poplib.POP3_SSL, message_id: str) -> int:
     mid = str(message_id).strip()
     if mid.startswith("duplicate-"):
         raise KeyError(_DUPLICATE)
     if mid.startswith("preview-"):
         raise KeyError("This mail has no usable UIDL. Only a preview is available.")
-    prefix, _, payload = mid.rpartition("-")
-    if not payload or len(payload) % 2 or prefix != f"pop-{len(payload) // 2}":
+    if not mid.startswith("pop-"):
         raise KeyError("Old or invalid POP id. Please list again.")
-    return mid
-
-
-def _number(server: poplib.POP3_SSL, mid: str) -> int:
     ids = _ids(server)
     if ids is None:
-        raise KeyError(_NO_UIDL)
+        raise KeyError("The POP server refused UIDL. Only previews are available.")
     matches = [n for n, key in ids.items() if key == mid]
     if not matches:
         raise KeyError("This mail is no longer in the mailbox. Please list again.")
@@ -126,18 +117,37 @@ class PopSmtpBackend:
 
     def _pop(self) -> poplib.POP3_SSL:
         # The checked address of the host (2026-12), as the IMAP backend.
-        M = CheckedPOP3_SSL(self.pop_host, int(self.pop_port), timeout=45)
+        M = None
         try:
+            M = CheckedPOP3_SSL(self.pop_host, int(self.pop_port), timeout=45)
             M.user(self.address)
             M.pass_(self.password)
-        except (poplib.error_proto, OSError) as exc:
-            M.close()
-            raise KeyError(_reason(exc, "sign-in")) from None
-        return M
+            return M
+        except (poplib.error_proto, OSError, ValueError) as exc:
+            if M is not None:
+                M.close()
+            logger.warning("POP sign-in: %s", type(exc).__name__)
+            if M is not None and _refused(exc):
+                raise _LoginRefused(described_error("POP sign-in failed: invalid credentials", OSError())) from None
+            if isinstance(exc, poplib.error_proto):
+                raise KeyError(_CHANGED) from None
+            if isinstance(exc, OSError):
+                hints = {socket.gaierror: "Server name not found", TimeoutError: "Connection timed out",
+                         ssl.SSLError: "TLS failed", ssl.SSLCertVerificationError: "Certificate verification failed",
+                         ConnectionRefusedError: "Connection refused. Check the port"}
+                raise type(exc)(hints.get(type(exc), "POP connection interrupted")) from None
+            if isinstance(exc, MailHostRefused):
+                raise
+            raise KeyError("Invalid POP sign-in details") from None
 
-    def _locked(self, operation, arg):
-        with self._lock:
-            return operation(arg)
+    def _locked(self, operation, arg, stopped=None):
+        if not self._lock.acquire(timeout=30):  # Reads of one mailbox take turns.
+            raise KeyError("The mailbox is busy. Please try again.")
+        try:
+            if not stopped or not stopped.is_set():
+                return operation(arg)
+        finally:
+            self._lock.release()
 
     def _parse_msg(self, lines: list[bytes], mid: str) -> EmailMessage:
         return parse_mail(b"\r\n".join(lines), mid, "INBOX", self.name)
@@ -149,10 +159,9 @@ class PopSmtpBackend:
         # POP has no folders — always INBOX semantics
         limit = max(1, min(50, int(query.limit or 20)))
         offset = max(0, int(query.offset or 0))
-        M, complete = None, False
-        interrupted = None
+        retries = 0
+        M = self._pop()
         try:
-            M = self._pop()
             _count, _size = M.stat()
             ids = _ids(M) or {}
             duplicates = {key for key, count in Counter(ids.values()).items() if count > 1}
@@ -163,6 +172,9 @@ class PopSmtpBackend:
             out: list[EmailMessage] = []
             q = (query.query or "").strip().lower()
             for n in page:
+                if M is None:
+                    out.append(EmailMessage(f"preview-{n}", "Preview unreadable", ""))
+                    continue
                 try:
                     # TOP: headers + few body lines for snippet
                     _resp, lines, _octets = M.top(n, 20)
@@ -176,52 +188,54 @@ class PopSmtpBackend:
                             continue
                     out.append(m)
                 except Exception as exc:
-                    logger.debug("[email.pop] list msg %s: %s", n, type(exc).__name__)
+                    out.append(EmailMessage(f"preview-{n}", "Preview unreadable", ""))
                     if isinstance(exc, (poplib.error_proto, OSError)) and not _refused(exc):
-                        interrupted = exc
                         M.close()
                         M = None
-                        M = self._pop()
-                        if (_ids(M) != ids or M.stat()[0] != _count or len(ids) != _count
-                                or any(k.startswith("preview-") for k in ids.values())):
-                            raise KeyError("POP connection interrupted. The mailbox changed or could not be verified. "
-                                           "Please list again.") from None
-            if interrupted and not out:
-                raise KeyError(_reason(interrupted, "listing"))
-            complete = True
+                        if str(exc) != "line too long":
+                            raise KeyError(_CHANGED) from None
+                        if retries < 3 and n != page[-1]:
+                            retries += 1
+                            M = self._pop()
+                            if (_ids(M) or {}) != ids:
+                                raise KeyError(_CHANGED)
+            if M and M.stat() != (_count, _size):
+                raise KeyError(_CHANGED)
             return out
-        except (poplib.error_proto, OSError) as exc:
-            raise KeyError(_reason(exc, "listing")) from None
+        except (poplib.error_proto, OSError, ValueError, IndexError):
+            if M is None:
+                raise
+            M.close()
+            M = None
+            raise KeyError(_CHANGED) from None
         finally:
-            if M is not None:
+            if M:
                 with suppress(poplib.error_proto, OSError):
-                    M.quit() if complete else M.close()
+                    M.quit()
 
     async def get_message(self, message_id: str) -> EmailMessage:
-        return await asyncio.to_thread(self._locked, self._get, _checked_id(message_id))
+        return await asyncio.to_thread(self._locked, self._get, message_id)
 
     def _get(self, message_id: str) -> EmailMessage:
-        M, complete = None, False
+        M = self._pop()
+        complete = False
         try:
-            M = self._pop()
             n = _number(M, message_id)
             _resp, lines, _octets = M.retr(n)
             complete = True
             return self._parse_msg(lines, message_id)
         except (poplib.error_proto, OSError, ValueError) as exc:
-            raise KeyError(_reason(exc, "reading the mail")) from None
+            reason = "POP line too long to read" if str(exc) == "line too long" else "Could not read POP mail"
+            raise KeyError(described_error(reason, OSError())) from None
         finally:
-            if M is not None:
-                with suppress(poplib.error_proto, OSError):
-                    M.quit() if complete else M.close()
+            with suppress(poplib.error_proto, OSError):
+                M.quit() if complete else M.close()
 
     async def _original(self, mid: str) -> EmailMessage:
         try:
             return await self.get_message(mid)
-        except KeyError as exc:
-            raise NotSent(exc.args[0]) from exc
-        except Exception as exc:
-            raise NotSent("Could not read the original POP mail.") from exc
+        except (KeyError, _LoginRefused, OSError, ValueError) as exc:
+            raise NotSent(str(exc)) from None
 
     async def send(self, req: SendRequest) -> SendResult:
         msg = await compose(req, self.address, self._original)
@@ -241,7 +255,11 @@ class PopSmtpBackend:
         so what fails before it changed nothing, and what fails there may have."""
         if not permanent:
             raise ProviderRefused("POP has no Trash: the mail can only be deleted for good")
-        await asyncio.to_thread(self._locked, self._delete, _checked_id(message_id))
+        stopped = threading.Event()
+        try:
+            await asyncio.to_thread(self._locked, self._delete, message_id, stopped)
+        finally:
+            stopped.set()
 
     def _delete(self, message_id: str) -> None:
         M = None
@@ -252,15 +270,15 @@ class PopSmtpBackend:
             if M is not None:
                 with suppress(OSError):
                     M.close()  # Never commit a DELE whose answer was lost.
-            if isinstance(exc, KeyError):
-                raise
-            raise ProviderRefused(_reason(exc, "deletion")) from None
+            if isinstance(exc, KeyError) or (M is None and isinstance(exc, (_LoginRefused, OSError, ValueError))):
+                raise ProviderRefused(str(exc)) from None
+            raise ProviderRefused(described_error("POP deletion refused", OSError())) from None
         try:
             M.quit()
-        except (poplib.error_proto, OSError) as exc:
+        except (poplib.error_proto, OSError):
             with suppress(OSError):
                 M.close()
-            raise OSError(_reason(exc, "confirming the deletion")) from None
+            raise OSError("POP deletion unconfirmed") from None
 
     async def categorize(self, req: CategorizeRequest) -> None:
         raise ProviderRefused("POP has no read marks, stars, labels or folders")
