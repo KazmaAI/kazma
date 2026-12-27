@@ -82,7 +82,7 @@ def test_entry_forms(monkeypatch, entry):
 
 @pytest.mark.parametrize("url", [
     "https://git.example:8443/org/Fork.git", "ssh://git@git.example:2222/org/Fork.git",
-    "https://git.example/group/sub/Fork.git", "./Fork", "../Fork", "/srv/Fork", "D:/My mirrors/Fork",
+    "https://git.example/group/sub/Fork.git", "git@git.example:group/sub/Fork.git", "./Fork", "../Fork", "/srv/Fork", "D:/My mirrors/Fork",
 ])
 def test_exact_sources(monkeypatch, url):
     assert _origin(monkeypatch, url, url)
@@ -94,7 +94,7 @@ def test_exact_sources(monkeypatch, url):
     "http://git.example/o/r", "git://git.example/o/r", "ext::example",
     "https://user@git.example:8443/o/r", "ssh://git:sample@git.example:2222/o/r",
     "file:///a\\b", "https://git.example/o/../r", "https://git.example:bad/o/r",
-    *["https://git.example:8443/o/r" + c + "x" for c in " \t\n\\%?#"],
+    "git.example/group/sub/fork", *["https://git.example:8443/o/r" + c + "x" for c in " \t\n\\%?#\u00e9"],
 ])
 def test_address_requirements(monkeypatch, url):
     assert not _origin(monkeypatch, url, url)
@@ -115,7 +115,16 @@ def test_repository_names(monkeypatch, name):
     assert not _origin(monkeypatch, "https://" + name, name)
 
 
+@pytest.mark.parametrize("url", [
+    "https://u:hid/den@git.example/a/b", "ssh://u:hidden@git.example/a/b", "u:hidden@git.example:a/b",
+    "https://git.example/a/hidden\x1b[2J",
+])
+def test_hidden_parts(url):
+    assert "den" not in update._shown_remote(url)
+
+
 def test_readable_sources(monkeypatch):
+    assert not _origin(monkeypatch, "github.com/KazmaAI/kazma")  # a folder: a bare name counts only in the list
     assert not _origin(monkeypatch, "ext::example", "yourfork")
     assert not _origin(monkeypatch, "sam@github.com:KazmaAI/kazma", "https://github.com/KazmaAI/kazma")
 

@@ -200,10 +200,9 @@ def _shown_remote(url: str) -> str:
     if "@" in url and "://" not in url and not url.startswith("git@"):
         return "(private address)"
     scheme, sep, rest = url.partition("://")
-    authority, slash, path = rest.partition("/")
-    user, at, server = authority.rpartition("@")
+    user, at, server = rest.rpartition("@")  # a password may hold a slash
     if at and user != "git":
-        url = f"{scheme}{sep}****@{server}{slash}{path}"
+        url = f"{scheme}{sep}****@{server}"
     return mask_url_userinfo(url)
 
 
@@ -223,8 +222,6 @@ def _repository(url: str, *, entry: bool = False, exact: bool = False) -> str:
         return ""
     scheme, sep, rest = url.partition("://")
     if not sep:
-        if exact:
-            return ""
         if url.startswith("git@"):
             host, _, path = url[4:].partition(":")
         elif entry:
@@ -293,7 +290,8 @@ def _refuse_origin(origin_url: str) -> None:
     else:
         console.print("For the official repository, use:\n"
                       "git remote set-url origin https://github.com/KazmaAI/kazma.git", soft_wrap=True)
-    console.print("Use host/owner/repository for standard HTTPS or SSH sources. "
+    console.print("Use host/owner/repository for standard HTTPS or SSH sources, "
+                  "with no user name except git. "
                   "List local paths exactly, starting with /, ./, ../, a drive letter followed by a colon and slash "
                   "or backslash, or file:///.", markup=False)
 
