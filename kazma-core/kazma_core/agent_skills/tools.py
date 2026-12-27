@@ -139,17 +139,8 @@ async def uninstall_agent_skill(name: str) -> str:
     return f"✅ {result.message}" if result.success else f"❌ {'; '.join(result.errors) or result.message}"
 
 
-async def search_agent_skills(query: str, limit: int = 8) -> str:
-    """Search the open Agent Skills marketplace and return installable repos.
-
-    Uses GitHub's ``topic:agent-skills`` repository search (the de-facto
-    marketplace index — anthropics/skills, addyosmani/agent-skills, curated
-    lists). Uses GITHUB_TOKEN when available for higher rate limits.
-    """
-    q = (query or "").strip()
-    if not q:
-        return "Error: query required — e.g. search_agent_skills(query='release notes')"
-    lim = max(1, min(int(limit or 8), 20))
+async def marketplace_items(q: str, lim: int) -> list[dict[str, Any]]:
+    """Fetch the same repository index for the Skills page and tool."""
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "kazma"}
     # The environment's token is the owner's sign-in: the owner's space's only
     # (Spaces S1-17 part c); elsewhere the search goes out unauthenticated.
@@ -176,10 +167,38 @@ async def search_agent_skills(query: str, limit: int = 8) -> str:
             )
             resp.raise_for_status()
             data = resp.json()
-    except Exception as exc:
-        return f"Error: marketplace search failed — {type(exc).__name__}: {exc}"
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 401:
+            logger.warning("GitHub rejected GITHUB_TOKEN (401)")
+        raise
+    items = data["items"]
+    if not isinstance(items, list) or any(
+        not isinstance(row, dict) or not row.get("full_name")
+        or not isinstance(row.get("description") or "", str) for row in items
+    ):
+        raise ValueError("Invalid marketplace results")
+    return items
 
-    items = list(data.get("items") or [])
+
+async def search_agent_skills(query: str, limit: int = 8) -> str:
+    """Search the open Agent Skills marketplace and return installable repos.
+
+    Uses GitHub's ``topic:agent-skills`` repository search (the de-facto
+    marketplace index — anthropics/skills, addyosmani/agent-skills, curated
+    lists). Uses GITHUB_TOKEN when available for higher rate limits.
+    """
+    q = (query or "").strip()
+    if not q:
+        return "Error: query required — e.g. search_agent_skills(query='release notes')"
+    lim = max(1, min(int(limit or 8), 20))
+    try:
+        items = await marketplace_items(q, lim)
+    except Exception as exc:
+        # GitHub's own words could name the request; its number is enough.
+        said = f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+        logger.warning("Marketplace search failed (%s)", said)
+        return f"Error: marketplace search failed ({said}). Try again shortly."
+
     if not items:
         return (
             f"No matching skill repos found for {q!r}. "
