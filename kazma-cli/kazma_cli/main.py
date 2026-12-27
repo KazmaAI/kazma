@@ -371,22 +371,12 @@ def _run_serve(port: int) -> None:
         print(_posture_msg)
     if not _posture_ok:
         sys.exit(1)
-    note_launcher_checked(_posture_host)
-
-    try:
-        app = create_app()
-    except RuntimeWriterBusy as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        sys.exit(2)
-    import os as _os_cli
     import socket as _socket
 
-    # Default loopback for production safety (audit C2). Opt into LAN/webhooks:
-    #   KAZMA_HOST=0.0.0.0  + strong KAZMA_SECRET
-    host = (_os_cli.environ.get("KAZMA_HOST") or "127.0.0.1").strip() or "127.0.0.1"
+    host = _posture_host
     _KNOWN_BAD = "kazma-local-dev-secret"
     _LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
-    existing = (_os_cli.environ.get("KAZMA_SECRET") or "").strip()
+    existing = (_os_posture.environ.get("KAZMA_SECRET") or "").strip()
     if existing == _KNOWN_BAD:
         print(
             "\n  [SECURITY] KAZMA_SECRET is the old hardcoded default — "
@@ -398,17 +388,11 @@ def _run_serve(port: int) -> None:
         if not is_loopback:
             print(
                 "\n  [SECURITY] Non-loopback bind requires KAZMA_SECRET.\n"
+                "  An empty KAZMA_SECRET= in the install's .env overrides the shell value.\n"
                 "  Set a strong secret, or use: KAZMA_HOST=127.0.0.1\n"
                 "  For webhooks/LAN: KAZMA_HOST=0.0.0.0 and pin KAZMA_SECRET.\n"
             )
             sys.exit(1)
-        import secrets as _secrets
-
-        generated = _secrets.token_urlsafe(32)
-        _os_cli.environ["KAZMA_SECRET"] = generated
-        print("\n  [SECURITY] Generated a temporary secret for this loopback process.")
-        print("  Open the UI on this machine. For a stable login, set your own")
-        print("  strong KAZMA_SECRET in .env before starting Kazma.\n")
     elif not is_loopback:
         print(
             f"\n  [SECURITY] Binding {host} — ensure KAZMA_SECRET is strong "
@@ -417,7 +401,12 @@ def _run_serve(port: int) -> None:
             "(override: KAZMA_ALLOW_YOLO=1).\n"
         )
 
-    # The exposure check ran before create_app() above.
+    note_launcher_checked(host)
+    try:
+        app = create_app()
+    except RuntimeWriterBusy as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(2)
 
     # Print the browseable URL — 0.0.0.0 is a bind address, not browsable.
     browse_url = f"http://127.0.0.1:{port}"

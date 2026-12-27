@@ -836,8 +836,7 @@ curl http://127.0.0.1:9091/health
 **Fix:**
 
 ```bash
-# set a strong secret, then:
-export KAZMA_SECRET='…'          # PowerShell: $env:KAZMA_SECRET='…'
+# First set a strong KAZMA_SECRET in the installation's .env file.
 export KAZMA_HOST=0.0.0.0
 kazma serve 9090
 ```
