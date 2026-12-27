@@ -425,6 +425,7 @@ async def supervisor_node(
         if cost_breaker and hasattr(cost_breaker, "record_user_interaction"):
             cost_breaker.record_user_interaction()
 
+    from kazma_core.agent.task_check import answer_addition
     from kazma_core.llm_stream import emit_token_delta
 
     def finish_check(extra: str = "", **usage: Any) -> dict[str, Any]:
@@ -2096,7 +2097,7 @@ async def supervisor_node(
                             _llm_messages = await semantic_compact_messages(
                                 _llm_messages, llm=turn_llm
                             )
-                            messages = list(_llm_messages)
+                            messages = messages if checking_answer else list(_llm_messages)
                         except Exception:
                             logger.warning(
                                 "[Supervisor] overflow compact failed",
@@ -2204,6 +2205,8 @@ async def supervisor_node(
                     _served_by.append(fb_model)
                     _served_clients.append(client)
                     if refused:
+                        if checking_answer:  # a confirmation gets no line about the filter
+                            response.content = answer_addition(response.content or "", tail["content"])
                         # Said in the answer, not an alert: nothing is broken.
                         if response.content and not response.tool_calls and not already_told(messages):
                             line = refusal_line(person_text(messages), _primary_model_name(), fb_model)
@@ -2415,8 +2418,6 @@ async def supervisor_node(
     # partial acknowledgement. Restore the original answer before empty
     # recovery and before any consumer reads the terminal assistant message.
     if checking_answer:
-        from kazma_core.agent.task_check import answer_addition
-
         response.content = answer_addition(response.content or "", tail["content"])
         if not response.tool_calls:
             return finish_check(response.content, **intent_patch, last_model=response.model,
