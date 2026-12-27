@@ -739,9 +739,11 @@ def answer_check_prompt(user_text: str) -> dict[str, str]:
     return {"role": "user", "content": "[KAZMA_TASK_CHECK] " + instruction}
 
 
-def is_task_confirmation(text: str) -> bool:
+def _is_task_confirmation(text: str) -> bool:
     """Only a whole acknowledgement, allowing common wrappers and a full stop."""
-    return text.strip(" \t\r\n.!*_`'\"«»“”‘’۔").casefold() in {"done", "تم", "تمّ"}
+    letters = "".join(c for c in text.casefold() if c.isalpha())
+    return letters in {"done", "تم", "تمت", "yes", "نعم", "allpartswereansweredabove",
+                       "تمتالإجابةعلىجميعالأجزاءأعلاه", "تمتالإجابةعنجميعالأجزاءأعلاه"}
 
 
 def answer_addition(reply: str, answer: str) -> str:
@@ -753,10 +755,11 @@ def answer_addition(reply: str, answer: str) -> str:
     word = extra.split(None, 1)[0] if extra else ""
     rest = extra[len(word):]
     # "DONE. More" and "DONE" on its own line; "تم إرسال ..." is a sentence.
-    if is_task_confirmation(word) and (word[-1:] in ".!*" or rest.lstrip(" \t").startswith("\n")):
+    if _is_task_confirmation(word) and (word[-1:] in ".!*" or rest.lstrip(" \t").startswith("\n")):
         extra = rest.strip()
-    extra = extra.removeprefix(answer.strip()).strip()
-    if is_task_confirmation(extra) or extra in answer or is_unusable_assistant_content(extra):
+    extra = extra.removeprefix(answer.strip() + "\n").strip()
+    repeated = "\n" + extra + "\n" in "\n" + answer.strip() + "\n"
+    if _is_task_confirmation(extra) or repeated or is_unusable_assistant_content(extra):
         return ""
     return extra
 

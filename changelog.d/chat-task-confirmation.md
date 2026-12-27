@@ -1,5 +1,5 @@
 ## A complete answer stays alone (2026-12-27)
 
-**Chat** · When Kazma checks whether every part of a request was answered, a "yes" is no longer shown as a second text behind the answer.
+**Chat** · A failed follow-up check or a short confirmation such as “Done ✅” or “تم ✅” leaves the original answer in place.
 
-A part that was missing is added below the first answer. A request that says "Use no tools." or "لا تستخدم أدوات." as its first or last sentence skips the check.
+A part that is really missing is still added below the answer, with a tool when it needs one. An explicit instruction such as “Use no tools!” or “بدون أدوات.” at the end skips the check.

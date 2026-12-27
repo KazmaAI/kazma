@@ -21,10 +21,16 @@ _CLARIFICATION = re.compile(
 
 def asks_without_tools(prompt: str) -> bool:
     """Only an explicit opening or closing instruction in the supported wording."""
-    text = prompt.strip().strip(".").strip()
+    text = prompt.strip().rstrip(".!").strip()
+    def instruction(line: str) -> bool:
+        return bool(_NO_TOOLS.fullmatch(line) or line.lower() in {
+            "don't use any tools", "لا تستخدم أي أداة", "بدون أدوات",
+        })
+
     for separator in (".", "\n"):
-        if _NO_TOOLS.fullmatch(text.partition(separator)[0].strip()) or _NO_TOOLS.fullmatch(
-            text.rpartition(separator)[2].strip()
+        before, _, last = text.rpartition(separator)
+        if instruction(text.partition(separator)[0].strip()) or (
+            not before.rstrip().endswith(":") and instruction(last.strip())
         ):
             return True
     return False

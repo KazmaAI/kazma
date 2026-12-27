@@ -214,7 +214,7 @@ def is_unusable_assistant_content(text: str | None) -> bool:
         low,
     ) and len(s) < 400:
         # Short "Let me probe whether tools are exposed:" style stubs
-        if not re.search(r"\b(status:|summary:|result:|done|completed|found:)\b", low):
+        if not re.search(r"\b(status:|summary:|result:|done|completed|found:)\b|:\s*\d", low):
             return True
     return False
 
