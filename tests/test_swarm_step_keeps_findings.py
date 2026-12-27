@@ -165,7 +165,7 @@ async def test_worker_limit(monkeypatch, kind, ending):
             assert not step.output
         else:
             assert ("[reader]\nfirst" in step.output) is (ending == "exhausted")
-            assert "[backup]\nsecond" in step.output or step.worker == "backup"
+            assert ("[backup]\nsecond" in step.output) is (ending == "exhausted") and step.worker == "backup"
             assert "second" in step.output and "exhausted" in step.error
     count = 2 if ending in ("exhausted", "silent") else 1
     assert result.total_tokens == 7 * count and result.total_cost == pytest.approx(0.03 * count)
