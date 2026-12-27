@@ -32,7 +32,7 @@ async def test_worker_survives_a_long_card_once(monkeypatch, calls):
     monkeypatch.setattr("kazma_core.model_registry.get_model_registry", lambda: registry)
     monkeypatch.setattr("kazma_core.models.selection.select_provider_for_task", lambda *_: None)
     monkeypatch.setattr("kazma_core.agent.resilient_chat._record", AsyncMock())
-    monkeypatch.setattr("kazma_core.agent.graph_helpers._configured_tool_timeout", lambda: 0.25)
+    monkeypatch.setattr("kazma_core.agent.graph_helpers._configured_tool_timeout", lambda: 1.0)
     monkeypatch.setattr("kazma_core.safety.hitl_gates.gate_registry_enabled", lambda: False)
     monkeypatch.setattr(shared_approvals, "open_request", MagicMock())
     monkeypatch.setattr(shared_approvals, "close", MagicMock())
@@ -41,7 +41,7 @@ async def test_worker_survives_a_long_card_once(monkeypatch, calls):
 
     async def answer(**kwargs):
         assert progress.count("worker_tool_call") == len(finished)
-        await asyncio.sleep(1.6 if calls == 1 else 0.35)
+        await asyncio.sleep(1.6)
         row.update(status="approved", tool="web_search", args_hash=shared_approvals.args_hash("web_search", "{}"))
 
     bus = MagicMock()
@@ -72,6 +72,7 @@ async def test_worker_survives_a_long_card_once(monkeypatch, calls):
             result = await engine.dispatch(SwarmTask(prompt="search", workers=[instance.name], timeout=1.5))
         assert result.status == "success" and result.aggregated_output == "done"
         assert result.metadata["approval_wait_seconds"] > 1.5
+        assert not engine._card_waits
     else:
         await instance.dispatch("search")
     assert tools.execute.await_count == calls

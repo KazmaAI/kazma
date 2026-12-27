@@ -259,7 +259,9 @@ async def test_a_pipeline_runs_each_step_once_and_journals_them(temporal, tmp_pa
         assert row["task_metadata"]["step_journal"]["step"] == 3
         assert row["task_metadata"]["step_journal"]["state"] == "committed"
         # Three steps and the Refiner, past the watchdog and its grace.
-        assert durable.activity_timeouts(task)["start_to_close"] == 30 * 4 + 30 + 10 + durable.BACKSTOP_AFTER_S
+        limits = durable.activity_timeouts(task)
+        assert limits["work"] == 30 * 4 + 30 + 10 + durable.BACKSTOP_AFTER_S
+        assert limits["start_to_close"] == durable.NO_DEADLINE_LIMIT_S
     finally:
         store.close()
 
