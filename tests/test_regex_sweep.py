@@ -529,8 +529,8 @@ def hostile_inputs(pattern: str, flags: int) -> list[Recipe]:
     if sampled and sampled != head:
         out += [Recipe(sampled, c) for c in chars]
     if "\\b" in pattern:
-        # A word boundary opens at each letter of "a.a.a." and at none of "aaa":
-        # four patterns were quadratic on the first and passed on the second.
+        # "a.a.a." has a word boundary at each letter, "aaa" only at its ends:
+        # three patterns were quadratic on such a run and passed on the second.
         out += [Recipe("", word + c) for word in "a0" for c in chars if not (c.isalnum() or c == "_")]
     out += [Recipe(r.prefix, r.unit, LATE_TAIL) for r in list(out)]
     return out
@@ -989,7 +989,7 @@ def test_control_a_planted_quadratic_pattern_fails(tmp_path: Path):
         # Quadratic only behind an optional vocative, "no,يا <name>" (_NO_THEN at
         # de794c799, step 4's third review A): the sampled head builds it.
         "VOCATIVE = re.compile(r'^\\W*(?:no|nope),\\W*+(?:يا [^\\W\\d_]+\\W+)?(?P<v>[^.,\\n]{1,60}?)\\W*$')\n"
-        # Quadratic only where each letter opens a word, "a.a.a." (four patterns until 27 Dec 2026).
+        # Quadratic only where each letter opens a word, "a.a.a." (three patterns until 27 Dec 2026).
         "WORDS = re.compile(r'\\b[a-z.]+://')\n"
         "def strip(text):\n"
         "    return re.sub(r'\\s*->\\s*(\\S+)\\s*$', '', text)\n",
