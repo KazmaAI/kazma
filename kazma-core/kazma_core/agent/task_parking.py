@@ -126,10 +126,11 @@ def _format_effect_uncertain_question(ledger: TaskLedger, *, tool_name: str = ""
 
     from kazma_core.agent.unknown_outcome import check_line
 
+    from kazma_core.agent.effect_journal import _when
     def asked(lang: str) -> str:
         label = tool_name or effect_id or t("task.unknown_outcome.a_step", lang)
         at = getattr(ledger, "waiting_on", {}).get("another_at")
-        prefix = t("task.another_effect", lang, when=time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(at))) if at else ""
+        prefix = t("task.another_effect", lang, when=_when(at)) if at else ""
         return prefix + t("task.effect_uncertain", lang, label=label, check=check_line(tool_name, lang))
 
     return language_lock.in_their_language(ledger.goal or "", asked("en"), asked("ar"))
@@ -430,18 +431,19 @@ def _apply_effect_uncertain_answer(ledger: TaskLedger, user_text: str, *,
         return None
 
     target_step_id = str(ledger.waiting_on.get("step_id") or "").strip()
-    target_step = next((s for s in ledger.steps if target_step_id and s.id == target_step_id), None)
     effect_ref = str(ledger.waiting_on.get("ref") or "")
     tool_name = str(ledger.waiting_on.get("tool") or "")
-    if effect_ref == tool_name and "remaining" not in ledger.waiting_on:
-        # Legacy restart saved only a tool name. Never guess between several receipts.
+    legacy = effect_ref == tool_name and "remaining" not in ledger.waiting_on
+    if legacy or not target_step_id:
         from kazma_core.agent.effect_journal import _EffectJournal
         from kazma_core.paths import tool_effects_db
-
         rows = _EffectJournal(tool_effects_db(create=False)).inspect(
             ledger.thread_id, open_since=float(ledger.task_created_at or 0) - 1)
-        matches = [r["effect_id"] for r in rows if r["tool"] == tool_name]
-        effect_ref = matches[0] if len(matches) == 1 else ""
+        matches = [r for r in rows if (r["tool"] == tool_name if legacy else r["effect_id"] == effect_ref)]
+        match = matches[0] if len(matches) == 1 else {}
+        effect_ref = match.get("effect_id", "" if legacy else effect_ref)
+        target_step_id = target_step_id or match.get("step")
+    target_step = next((s for s in ledger.steps if target_step_id and s.id == target_step_id), None)
     if effect_ref:
         answers = ledger.counters.setdefault("effect_answers", [])
         if effect_ref not in answers:
@@ -475,7 +477,7 @@ def _advance_effect(ledger: TaskLedger, decision: str = "") -> bool:
     if remaining or not decision:
         rows = _EffectJournal(tool_effects_db(create=False)).inspect(ledger.thread_id, settled_only=True)
         settled = {r["effect_id"] for r in rows}
-        if not decision and wait["ref"] not in settled:
+        if not decision and wait.get("ref") not in settled:
             return False
         remaining = [r for r in remaining if r["ref"] not in settled]
     if remaining:

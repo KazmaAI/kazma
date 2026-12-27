@@ -1854,10 +1854,13 @@ async def supervisor_node(
                     # The person's message may answer the unknown-outcome question
                     # (retry / mark done / skip, EN and AR); anything else leaves the
                     # wait and is steering. It was never read (the 3a-3f review).
-                    from kazma_core.agent.task_parking import _apply_effect_uncertain_answer
-
-                    wait = led.waiting_on
-                    if _apply_effect_uncertain_answer(led, last_user_content) is not None:
+                    from kazma_core.agent.task_parking import _advance_effect, _apply_effect_uncertain_answer
+                    wait, uid = led.waiting_on, state.get("turn_uid")
+                    if uid and wait.get("answered_turn") == uid:
+                        return led, None
+                    if _apply_effect_uncertain_answer(led, last_user_content) or _advance_effect(led):
+                        if led.waiting_on:
+                            led.waiting_on["answered_turn"] = uid
                         if not _get_ledger_store().save(led):
                             logger.warning("[Supervisor] plan changed before the effect answer could be saved")
                             led = _get_ledger_store().active_for(_steer_tid)
@@ -1865,7 +1868,7 @@ async def supervisor_node(
                                 return None, []
                         if led.waiting_on.get("kind") == "effect_uncertain":
                             return led, None  # another action is still open
-                        if len(wait["choices"]) > 1:
+                        if len(wait.get("choices", {})) > 1:
                             not_an_answer = "Interrupted actions: " + ", ".join(
                                 f"{tool} ({ref}): {'retry' if act == 'retry' else 'do not repeat'}"
                                 for ref, (_, tool, act) in wait["choices"].items())
