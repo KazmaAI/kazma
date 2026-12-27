@@ -69,11 +69,11 @@ def file_refusal(name: str, args: dict[str, Any]) -> str | None:
         from kazma_core.tools.text_newlines import save_refusal
         from kazma_core.workspace.path_policy import check_path_access
 
-        raw = str(args.get("path") or "")
-        if raw and "\ufffd" in str(args.get("content") or ""):
+        raw, text = str(args.get("path") or ""), str(args.get("content") or "")
+        if raw and "\ufffd" in text:
             access = check_path_access(raw, "write")
             if access.allowed:
-                return save_refusal(Path(access.resolved), raw) or None
+                return save_refusal(Path(access.resolved), raw).removeprefix("Error: ") or None
         return None
     if name == "document_import":
         return workspace_file(str(args.get("path") or ""))[1]
