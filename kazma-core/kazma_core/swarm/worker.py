@@ -81,6 +81,7 @@ class _Spending:
 
     def _task_cap(self) -> tuple[float, float]:
         from kazma_core.agent.task_ledger import get_ledger_store
+        from kazma_core.agent.task_liveness import task_is_driven
         from kazma_core.agent.task_runtime_config import task_runtime_enabled
         from kazma_core.db.pg_helpers import store_errors
 
@@ -90,6 +91,7 @@ class _Spending:
             from kazma_core.agent.turn_token_budget import _warn_once
             _warn_once("worker-task", "Worker task cost could not be checked")
             return 0, 0
+        ledger = ledger if ledger and task_is_driven(self.thread) else None  # its turn is gone: no limit of its own
         with _task_lock:
             previous, spent = _task_costs.get(self.thread, ("", 0.0))
             if not ledger or not ledger.task_id or ledger.task_state in ("done", "stopped", "failed"):

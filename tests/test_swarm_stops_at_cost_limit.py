@@ -43,7 +43,7 @@ def run(monkeypatch):
 
 
 class TestWorker:
-    @pytest.mark.parametrize("state", ["done", "stopped", "failed", "waiting", "off", "error"])
+    @pytest.mark.parametrize("state", ["done", "stopped", "failed", "waiting", "off", "error", "no turn"])
     def test_task_states(self, run, monkeypatch, state, caplog):
         ledger = SimpleNamespace(task_id="id", task_state=state, waits_for_information=state == "waiting",
                                  spend={}, budget={"max_cost_usd": 1})
@@ -52,6 +52,7 @@ class TestWorker:
         monkeypatch.setattr("kazma_core.agent.task_ledger._store", store)
         monkeypatch.setattr("kazma_core.agent.task_ledger._store_pinned", True)
         monkeypatch.setattr("kazma_core.agent.task_runtime_config.task_runtime_enabled", lambda: state != "off")
+        monkeypatch.setattr("kazma_core.agent.task_liveness._drives", {"a": int(state != "no turn")})
         check = worker._Spending("read", SimpleNamespace(metadata={"source_thread_id": "a"}))
         for _ in range(2):
             check._check()
@@ -148,6 +149,7 @@ class TestWorker:
         assert store.save(ledger) and store.active_for("chat-1").task_id == "t"
         breaker = cost_breaker.worker_breaker()
         breaker.max_cost = 1
+        monkeypatch.setattr("kazma_core.agent.task_liveness._drives", {"chat-1": 1})
         context = SimpleNamespace(metadata={"source_thread_id": "chat-1"})
         run.chat.side_effect = [reply("one", 1, 2), reply("two", 2, 2), reply("too late")]
         result = await run.reader.dispatch("Read the report", context)
