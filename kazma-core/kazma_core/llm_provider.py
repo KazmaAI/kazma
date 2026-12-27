@@ -1028,7 +1028,7 @@ class LLMProvider:
         finally:
             del active[slot]
 
-    def _safe_cause(self, cause: BaseException | None) -> BaseException | None:
+    def _safe_cause(self, cause: BaseException | None):  # an exception or None; SonarCloud misreads the union
         """Keep transport evidence for never_connected without exporting the request."""
         if isinstance(cause, LLMError):
             cause = cause.__cause__
