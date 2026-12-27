@@ -28,7 +28,7 @@ added here first, then copied.
 | What Kazma does | `docs/FEATURES.md` | Every claim on the site's own pages must match it |
 | Known limits | `docs/KNOWN_GAPS.md` | Published as `security/known-gaps`; nothing on the site contradicts it |
 | What changed | `CHANGELOG.md` | The site's Changelog page (`changelog`, adapted): `scripts/build_changelog.py` in the website repository rebuilds it from every entry since release 0.21.0; its new entries are also what the site may announce |
-| Numbers | `scripts/generate_metrics.py` | `src/data/metrics.json` and `METRICS.md`, by a daily pull request ([Website metrics](website-metrics.md)). Never by hand |
+| Numbers | `scripts/generate_metrics.py` | `src/data/metrics.json` and `METRICS.md`, by a weekly pull request ([Website metrics](website-metrics.md)). Never by hand |
 
 ## Where things live (the website repository)
 
@@ -211,7 +211,7 @@ Short version: pull both repositories, then run
 and do what it lists, in English and Arabic; `npm run build`; record the
 sync with --mark-synced; the plan with --check must exit 0.
 
-Never edit by hand: src/data/metrics.json and src/data/METRICS.md (the daily
+Never edit by hand: src/data/metrics.json and src/data/METRICS.md (the weekly
 metrics pull request writes them) and src/data/docs-sync.json (only the plan
 script's --mark-synced writes it).
 ```

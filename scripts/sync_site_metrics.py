@@ -6,8 +6,8 @@ The website (``KazmaAI/KazmaAI``, private) builds its numbers from
 script copies both from a directory ``generate_metrics.py --out-dir`` wrote
 onto the branch ``chore/auto-refresh-metrics`` of the website repository, and
 makes sure ONE open pull request carries exactly that commit. Merging it
-deploys the site (Cloudflare Pages); nothing here merges, and nothing here
-writes to this repository.
+deploys the site (Cloudflare Pages). The website's CI does that when every check
+is green; nothing here merges, and nothing here writes to this repository.
 
 Why it checks its own work: from 2026-07-30 to 2026-09-27 the workflow before
 it force-pushed that branch on every framework push and logged "Updated
@@ -179,7 +179,7 @@ def _pr_body(data: dict) -> str:
             f"{t['collected']:,} tests collected, {data['git']['commits']:,} commits.",
             "",
             "Merging deploys kazma.ai. The Sync Metrics workflow in KazmaAI/kazma "
-            "replaces this branch on every refresh (daily, or when run by hand), "
+            "replaces this branch on every refresh (weekly, or when run by hand), "
             "so do not push to it.",
         ]
     )
