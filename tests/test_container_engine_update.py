@@ -30,7 +30,7 @@ def test_upgrade_alone(monkeypatch, capsys):
     ("unrecorded", 0, "no recorded engine"), ("desktop-dry", 0, "Docker Desktop"),
     ("dry", 0, "Would check"), ("remove", 2, "separately"), ("move-from-desktop", 2, "separately"),
     ("paused", 0, "up to date and held"), ("moving", 0, "up to date and held"),
-    ("trailing", 1, "incomplete"), ("unknown", 1, "incomplete"), ("offline", 1, "unreachable"),
+    ("trailing", 1, "incomplete"), ("short", 1, "incomplete"), ("unknown", 1, "incomplete"), ("offline", 1, "unreachable"),
 ])
 def test_engine_check(case, code, words, monkeypatch, capsys):
     platform = SimpleNamespace(os=case if case in ("linux", "macos") else "windows")
@@ -53,7 +53,7 @@ def test_engine_check(case, code, words, monkeypatch, capsys):
         tail = b"CURRENT\n" + (b"unexpected\n" if case == "trailing" else b"")
         if case == "unknown":
             tail = b"NOT_CURRENT"
-        return subprocess.CompletedProcess(argv, 0, b"row\n" * 5 + tail, b"")
+        return subprocess.CompletedProcess(argv, 0, b"row\n" * (4 if case == "short" else 5) + tail, b"")
 
     monkeypatch.setattr(setup, "_setup_engine", partial(setup._setup_engine, run=run, platform=platform))
     flags = ["--dry-run"] if case.endswith("dry") else []
@@ -64,7 +64,7 @@ def test_engine_check(case, code, words, monkeypatch, capsys):
     assert words in out
     if case == "dry":
         assert "holds" in out and "restart" not in out
-    assert len(calls) == int(case in ("moving", "paused", "offline", "trailing", "unknown"))
+    assert len(calls) == int(case in ("moving", "paused", "offline", "trailing", "short", "unknown"))
 
 
 _STUBS = r"""
@@ -81,13 +81,14 @@ apt_input() { if read -r line; then echo "apt read script" >&2; exit 12; fi; }
 apt-get() {
   apt_input
   echo "get $*" >&2
-  cat "$APT_CONFIG" "$tmp/docker.list" >&2
+  bash -c 'cat "$APT_CONFIG"' >&2  # only an exported name reaches the real apt
+  cat "$tmp/docker.list" >&2
 }
 apt-cache() {
   apt_input
   echo "cache $*" >&2
   [[ $scenario != empty ]] || return 0
-  echo 'pkg | 2 | repo'
+  if [[ $scenario == odd ]]; then echo 'pkg | odd | repo'; else echo 'pkg | 2 | repo'; fi
   echo 'pkg | 1 | repo'
 }
 apt-mark() {
@@ -98,8 +99,12 @@ apt-mark() {
 }
 dpkg-query() {
   [[ $2 == '-f=${Status}=${Version}' ]] || exit 14
+  if [[ $scenario == unpacked ]]; then echo "hold ok unpacked=2"; return; fi
   if [[ $3 == docker-ce ]]; then
     case $scenario in
+      cut) echo "hold ok half-installed=2"; return;;
+      files) echo "hold reinstreq installed=2"; return;;
+      removed) echo "deinstall ok config-files=2"; return;;
       missing) return 1;;
       half) echo "hold ok half-configured=2"; return;;
       lost) echo "install ok installed=2"; return;;
@@ -109,14 +114,19 @@ dpkg-query() {
   fi
   echo "hold ok installed=2"
 }
-dpkg() { [[ $1 == --compare-versions && $3 == gt && $2 -gt $4 ]]; }
+dpkg() {
+  [[ $1 == --compare-versions && $2 != odd ]] || return 2
+  if [[ $3 == gt ]]; then [[ $2 -gt $4 ]]; else [[ $3 == le && $2 -le $4 ]]; fi
+}
 """
 
 
 @pytest.mark.parametrize("case,code,words", [
     ("same", 0, "up to date and held"), ("newer", 0, "Updates are available"), ("ahead", 0, "up to date and held"),
-    ("lost", 1, "apt-mark hold docker-ce"), ("half", 1, "dpkg --configure docker-ce"),
-    ("missing", 1, "apt-get install docker-ce"), ("empty", 1, "No Docker release"),
+    ("lost", 1, "apt-mark hold docker-ce"), ("half", 1, "dpkg --configure -a"),
+    ("unpacked", 1, "dpkg --configure -a"), ("cut", 1, "apt-get install --reinstall docker-ce"),
+    ("files", 1, "apt-get install --reinstall docker-ce"), ("removed", 1, "apt-get install docker-ce"),
+    ("missing", 1, "apt-get install docker-ce"), ("odd", 1, "Cannot compare"), ("empty", 1, "No Docker release"),
     ("badkey", 1, "signing key"), ("locked", 1, "maintenance is running"),
 ])
 def test_package_look(case, code, words, tmp_path):
@@ -143,12 +153,16 @@ def test_package_look(case, code, words, tmp_path):
     if case in ("locked", "badkey"):
         assert "get " not in log
         return
-    if case == "empty":
+    if case in ("empty", "odd"):
         return
-    assert len(output) == (7 if code else 6)
+    repairs = [line.removeprefix("wsl.exe -d kazma-engine -u root -- ") for line in output[6:]]
+    first = ["dpkg --configure -a"] if case in ("half", "unpacked", "cut", "files") else []
+    if code:  # dpkg comes first, once
+        assert repairs == first + ([words] if words not in first else []) and "containers may restart" in output[5]
+    assert len(output) == 6 + len(repairs)
     for label, row in zip(("Docker", "Docker CLI", "containerd", "Buildx", "Compose"), output):
         assert row.startswith(label + " installed ") and "newest 2" in row and "held" in row
-    if case in ("lost", "half", "missing"):
+    if code:
         assert output[-1] == "wsl.exe -d kazma-engine -u root -- " + words
         assert "up to date" not in " ".join(output)
     if case == "newer":
@@ -178,4 +192,4 @@ def test_setup_and_look_share_lock():
     assert "kazma setup engine --upgrade --check" in script
     look = ces._asset("upgrade-engine.sh")
     assert all("</dev/null" in line for line in look.splitlines() if any(
-        cmd in line for cmd in ("apt-get ", "apt-mark ", "apt-cache ")) and "repairs+=" not in line)
+        cmd in line for cmd in ("apt-get ", "apt-mark ", "apt-cache ")) and "+=(" not in line)

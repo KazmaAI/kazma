@@ -352,7 +352,8 @@ On Windows, `kazma setup engine --upgrade --check` compares installed versions
 with Docker's signed releases for Docker Engine, its CLI, containerd, Buildx
 and Compose. It shows whether each package is held against unattended upgrades
 and suggests repairs for missing holds or incomplete installations. It never
-installs updates. Only the check is available.
+installs updates. Only the check is available. It connects directly, without a
+proxy from the engine's own apt settings.
 
 ### 2.13 `kazma restore` {#kazma-restore}
 

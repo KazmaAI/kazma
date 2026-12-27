@@ -23,6 +23,7 @@ holds=$(apt-mark showhold "${opts[@]}" </dev/null)
 labels=(Docker "Docker CLI" containerd Buildx Compose)
 result=CURRENT
 repairs=()
+installs=()
 unheld=()
 i=0
 for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; do
@@ -32,12 +33,17 @@ for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compo
   version=${state#*=}
   case "${state%%=*}" in
     "hold ok installed"|"install ok installed")
-      if dpkg --compare-versions "$latest" gt "$version"; then result=UPDATE_AVAILABLE; fi;;
+      if dpkg --compare-versions "$latest" gt "$version"; then result=UPDATE_AVAILABLE
+      elif ! dpkg --compare-versions "$latest" le "$version"; then
+        echo "Cannot compare $p version $latest" >&2; exit 1; fi;;
     ""|*" not-installed"|*" config-files")
       version="none (not installed)"
-      repairs+=("apt-get install $p");;
+      installs+=("apt-get install $p");;
     *) version="$version (${state%%=*})"
-       repairs+=("dpkg --configure $p");;
+      # dpkg finishes every package in its own order. One cut off while unpacking needs its files again.
+      repairs=("dpkg --configure -a")
+      if [[ $state == *" reinstreq "* || $state == *" half-installed="* ]]; then
+        installs+=("apt-get install --reinstall $p"); fi;;
   esac
   hold=held
   if ! grep -Fxq "$p" <<<"$holds"; then
@@ -47,9 +53,10 @@ for p in docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compo
   echo "${labels[i]} installed $version, newest $latest, $hold"
   i=$((i+1))
 done
+repairs+=("${installs[@]}")
 if (( ${#unheld[@]} )); then repairs+=("apt-mark hold ${unheld[*]}"); fi
 if (( ${#repairs[@]} )); then
-  echo "Repair during maintenance. Run these commands separately:"
+  echo "Repair during maintenance. Docker and its containers may restart. Run these commands separately:"
   printf 'wsl.exe -d kazma-engine -u root -- %s\n' "${repairs[@]}"
   echo REPAIR_NEEDED
 else

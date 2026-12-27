@@ -685,7 +685,7 @@ def _setup_engine(options, *, run=subprocess.run, ask=input, platform=None, open
         container_engine.apply_engine_setting()
         engine = docker_cli.engine_in_force()
         if engine != "kazma":
-            _say("Check for updates in Docker Desktop." if engine == "desktop"
+            _say("If you use Docker Desktop, check for updates there." if engine == "desktop"
                  else "Ask your engine administrator about Docker updates.")
             return 0
         if not container_engine._recorded_engine():
