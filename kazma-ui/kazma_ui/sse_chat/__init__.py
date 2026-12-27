@@ -802,7 +802,7 @@ def create_sse_chat_router(
             _refused = await asyncio.to_thread(command_refusal, raw_msg, current_language())
             if _refused:
                 _refused = "⛔ " + _refused
-                if live_yolo:
+                if live_yolo and is_turn_running(thread_id):
                     return StreamingResponse(
                         iter([_sse_frame("error", {"content": _refused})]),
                         media_type="text/event-stream",

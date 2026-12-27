@@ -3202,7 +3202,6 @@
     // first turn; the draft stays as it is.
     if (_memoryChoiceHolds()) return;
 
-    if (isYoloCommand(text) && yoloPending.has(chatSessionId)) return;
     if (sendLiveYolo(text)) {
       hideSlashMenu();
       _clearComposer();
@@ -9068,9 +9067,8 @@
     }
   }
 
-  var yoloPending = new Set();
+  var yoloPending = new Map();
   var lastClickWasYolo = false;
-  var capacityChannel;
 
   function isYoloCommand(text) {
     return ['/yolo', '/yolo on', '/yolo off', '/yolo status'].includes(text.toLowerCase());
@@ -9079,29 +9077,48 @@
   function sendLiveYolo(text) {
     var sid = chatSessionId;
     if (!isYoloCommand(text) || !sid) return false;
-    if (yoloPending.has(sid)) return true;
-    if (!_turnMayBeUndelivered()) return false;
-    yoloPending.add(sid);
+    if (yoloPending.has(sid)) {
+      yoloPending.set(sid, text);
+      return true;
+    }
+    if (!(_isGenerating || _awaitingApproval || _serverPaused)) return false;
+    postYolo(sid, text);
+    return true;
+  }
+
+  function postYolo(sid, text) {
+    yoloPending.set(sid, null);
     // Even an independent KS.sse paints capacity replies into the live
     // answer. Consume this short response privately and read actual state.
     fetch('/api/chat/stream', {
       method: 'POST',
+      signal: AbortSignal.timeout(15000),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ session_id: sid, message: text, live_yolo: true })
     }).then(function(response) {
       return response.ok ? response.text() : '';
     }).then(function(reply) {
-      if (!reply.includes('event: done')) throw new Error();
-      if (sid === chatSessionId) refreshCapacity(true);
+      if (sid !== chatSessionId) return;
+      var notice, kind;
+      var parser = KS.createSseParser(function(type, raw) {
+        if (type !== 'done' && type !== 'error') return;
+        notice = _plainFromMarkdown(JSON.parse(raw).content);
+        kind = type === 'error' ? 'error' : 'info';
+      });
+      parser.push(reply);
+      parser.end();
+      if (!notice) throw new Error();
+      // First-strong isolate keeps the server's language in either page direction.
+      KS.toast('\u2068' + notice + '\u2069', kind, Math.max(6000, notice.length * 80));
     }).catch(function() {
       if (sid !== chatSessionId) return;
       KS.toast(ti('gate_failed_retry', 'Failed — retry'), 'error', 3000);
-      refreshCapacity();
     }).finally(function() {
+      var next = yoloPending.get(sid);
       yoloPending.delete(sid);
-      if (capacityChannel) capacityChannel.postMessage(sid);
+      if (next) postYolo(sid, next);
+      if (sid === chatSessionId) refreshCapacity();
     });
-    return true;
   }
 
   function bindCapacityBar() {
@@ -9113,12 +9130,6 @@
     var bar = document.getElementById('capacity-bar');
     if (!bar || bar.getAttribute('data-bound')) return;
     bar.setAttribute('data-bound', '1');
-    if (window.BroadcastChannel) {
-      capacityChannel = new window.BroadcastChannel('kazma-chat-capacity');
-      capacityChannel.onmessage = function(event) {
-        if (event.data === chatSessionId) refreshCapacity();
-      };
-    }
     bar.addEventListener('click', function(e) {
       var readOnly = e.target.closest('[data-release-read-only]')
         ? bar.querySelector('#read-only-switch') : e.target.closest('#read-only-switch');
@@ -9181,7 +9192,7 @@
     paintActiveModes(bar);
   }
 
-  function refreshCapacity(announceYolo) {
+  function refreshCapacity() {
     var status = document.getElementById('capacity-status');
     var sid = chatSessionId;
     if (!sid || !status) return;
@@ -9198,9 +9209,6 @@
       // read says nothing about whether this page created the chat.
       if (!snap || !snap.ok) return unavailable();
       showCapacityFailure(status, false);
-      if (announceYolo === true) {
-        KS.toast(snap.yolo_active ? ti('yolo_active', 'YOLO on') : ti('hitl_on', 'HITL on'), 'info', 3000);
-      }
       if (context === contextVersion) {  // no newer read of the number alone
         _contextRead = snap.context || null;
         updateContextBadge();
@@ -11363,8 +11371,6 @@
   }
 
   function destroyChatMouth() {
-    if (capacityChannel) capacityChannel.close();
-    capacityChannel = null;
     clearInspection();
     invalidateSessionView();
     try { if (activeStream) activeStream.abort(); } catch (e) {}

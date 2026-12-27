@@ -123,14 +123,18 @@ def intercept_capacity_fast_path(
     if is_yolo_command(raw_msg):
         # A second tab may not yet know about the pump. Conversely the
         # pump may finish while the requesting tab's command is in flight.
-        private = live_yolo or active_turns.is_turn_running(thread_id)
+        running = active_turns.is_turn_running(thread_id)
+        private = live_yolo or running
         confirmation = _yolo_confirmation(thread_id, session_id, raw_msg)
-        if not private:
+        if not running:
             _persist_instant_turn(
                 session, thread_id, raw_msg, confirmation, kind="capacity"
             )
 
         async def _yolo_generator() -> AsyncGenerator[str, None]:
+            if private:
+                # Every attached page refreshes without painting an answer.
+                await _journal_fast_path(thread_id, "capacity", {"action": "yolo"})
             ack = {"action": "yolo", "reply": confirmation}
             done = {
                 "tokens": 0,
