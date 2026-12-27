@@ -298,7 +298,7 @@ def _group_help(platform: str, user_text: str | None) -> str:
         return _say(
             user_text,
             en + "To set up this group, a member of a shared space chooses /kazma here and types "
-            "space and the space's name in the command field. In a direct message, use /space to list your spaces.",
+            "the word space, then the space's name, in the command field. In a direct message, use /space to list your spaces.",
             ar + "لتفعيل هذه المجموعة، يختار عضو في مساحة مشتركة /kazma هنا ويكتب في خانة الأمر "
             "كلمة space ثم اسم المساحة. أرسل /space في رسالة خاصة لترى مساحاتك.",
         )

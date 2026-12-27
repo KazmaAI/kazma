@@ -134,12 +134,14 @@ class TestSlackAdapter:
         event = {"type": kind, "channel": "C1", "user": "U1", "ts": "1.0"}
         for text, rest in [("<@KAZMA>, /space Garden", "/space Garden"), ("<@KAZMA|kazma> /help", "/help"),
                            ("<@KAZMA>: /help", "/help"), ("<@KAZMA>، /space حديقة", "/space حديقة"),
-                           ("<@KAZMA>/help", "/help"), ("<@KAZMA>\u00a0hi", "hi"), ("<@KAZMA>", "<@KAZMA>")]:
+                           ("<@KAZMA>/help", "/help"), ("<@KAZMA>\u00a0hi", "hi"), ("<@KAZMA>", "<@KAZMA>"),
+                           ("<@KAZMA> :wave: hi", ":wave: hi")]:
             read = rest if known or kind == "app_mention" else text
             assert adapter._parse_event({**event, "text": text}).text == read
         if known:
             assert adapter._parse_event({**event, "text": "<@KAZMA2> hi"}).text == "<@KAZMA2> hi"
             picture = {**event, "text": "<@KAZMA>", "files": [{"mimetype": "image/png"}]}
+            assert adapter._parse_event({**picture, "text": None}).text == "[image]"
             assert adapter._parse_event(picture).text == "[image]"
 
     @pytest.mark.parametrize("kind", ["message", "app_mention"])

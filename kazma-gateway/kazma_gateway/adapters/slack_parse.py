@@ -26,10 +26,10 @@ def without_bot_mention(text: str, bot_user_id: str, *, addressed: bool = False)
 
     *addressed*: Slack says the message names us (``app_mention``), so its
     leading mention is ours also while our id is unknown."""
-    head, closed, rest = text.lstrip().partition(">")
+    head, closed, rest = (text or "").lstrip().partition(">")
     named = head.partition("|")[0]
     ours = named == f"<@{bot_user_id}" if bot_user_id else addressed and named.startswith("<@")
-    return rest.lstrip(" \t\r\n\u00a0,:;،؛") if closed and ours else text
+    return rest.lstrip(",:;،؛").lstrip() if closed and ours else text
 
 
 def parse_message_event(event: dict[str, Any] | None, *, bot_user_id: str = "") -> IncomingMessage | None:
