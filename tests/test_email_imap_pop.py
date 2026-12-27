@@ -169,6 +169,9 @@ async def test_pop_backend_list_send_delete() -> None:
     ]
 
     class FakePop:
+        def uidl(self):
+            return b"+OK", [b"1 unique"], 8
+
         def stat(self):
             return (1, 100)
 
@@ -202,9 +205,9 @@ async def test_pop_backend_list_send_delete() -> None:
         msgs = await b.list_messages(ListQuery(limit=10))
         assert len(msgs) == 1
         assert "Hello POP" in msgs[0].subject
-        full = await b.get_message("1")
+        full = await b.get_message(msgs[0].id)
         assert "Body" in full.body or full.subject
-        await b.delete("1", permanent=True)
+        await b.delete(msgs[0].id, permanent=True)
 
     # SMTP send
     # The backend sends through the checked SMTP client (2026-12).

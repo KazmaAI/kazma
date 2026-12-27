@@ -13,6 +13,7 @@ import os
 import poplib
 import re
 import smtplib
+import threading
 from email.header import Header
 from email.message import EmailMessage
 from typing import Any
@@ -235,9 +236,120 @@ async def test_a_mail_copied_to_trash_and_not_deleted_is_not_called_untouched(bo
     assert _subjects(box, "Trash") == ["Invoice 7"] and said.get("effect_uncertain") and not said.get("refused")
 
 
+@pytest.fixture
+def pop_box(monkeypatch):
+    for key in [k for k in os.environ if k.startswith("EMAIL_")]:
+        monkeypatch.delenv(key)
+    for module in ("credentials", "router"):
+        monkeypatch.setattr(f"kazma_skills.native.email_manager.{module}.vault_retrieve", lambda name: "")
+    for key, value in {"ADDRESS": "me@example.com", "PASSWORD": "fake", "POP_HOST": "pop.example.com"}.items():
+        monkeypatch.setenv(f"EMAIL_{key}", value)
+    mails = [(b"old", "Old"), (b'|/%<"' + b"x" * 65, "Chosen"), (b"3", "Neighbour")]
+    pop = MagicMock()
+    pop.stat.side_effect = lambda: (len(mails), 100)
+    pop.uidl.side_effect = lambda: (b"+OK", [str(i).encode() + b" " + row[0]
+                                             for i, row in enumerate(mails, 1)], 100)
+    pop.top.side_effect = pop.retr.side_effect = lambda n, *_: (
+        b"+OK", _mail(mails[n - 1][1], "a@example.com").split(b"\r\n"), 100)
+    pop.dele.side_effect = lambda n: mails.pop(n - 1)
+    monkeypatch.setattr("kazma_skills.native.email_manager.backends.pop_smtp.CheckedPOP3_SSL", lambda *a, **kw: pop)
+    return mails, pop
+
+
+async def test_pop_delete_after_renumbering(pop_box) -> None:
+    mails, pop = pop_box
+    mid = list(await _listed(provider="pop"))[1]
+    mails.pop(0)
+    await _call(tools.email_delete, provider="pop", message_id=mid, permanent=True)
+    assert [subject for _, subject in mails] == ["Neighbour"]
+    assert pop.uidl.call_count == 2
+
+
+async def test_pop_read_and_reply_after_renumbering(pop_box, monkeypatch) -> None:
+    mails, pop = pop_box
+    smtp = MagicMock()
+    monkeypatch.setattr("kazma_skills.native.email_manager.backends.pop_smtp.CheckedSMTP", smtp)
+    mid = list(await _listed(provider="pop"))[1]
+    assert mid == "pop-" + mails[1][0].hex()
+    mail = {"provider": "pop", "message_id": mid}
+    mails.pop(0)
+    assert "Chosen" in (await _call(tools.email_get, **mail))["content"]
+    reply = {**mail, "action": "reply", "to": "a@example.com", "body": "Yes"}
+    assert "Sent successfully" in (await _call(tools.email_send, **reply))["content"]
+    sent = smtp.return_value.__enter__.return_value.send_message
+    assert sent.call_args.args[0]["Subject"] == "Re: Chosen"
+    mails.pop(0)
+    for tool, args in [(tools.email_get, mail), (tools.email_send, reply),
+                       (tools.email_delete, {**mail, "permanent": True})]:
+        assert "no longer in the mailbox" in (await _call(tool, **args))["content"]
+    assert pop.retr.call_count == 2 and sent.call_count == 1
+    pop.dele.assert_not_called()
+
+
+async def test_pop_refuses_unsafe_ids(pop_box) -> None:
+    mails, pop = pop_box
+    mid = list(await _listed(provider="pop"))[1]
+    mails.append((mails[1][0], "Copy"))
+    ambiguous = list(await _listed(provider="pop"))
+    assert len(ambiguous) == 4
+    copy = mails.pop()
+    refused = await _call(tools.email_delete, provider="pop", message_id=ambiguous[0], permanent=True)
+    _nothing_happened(refused)
+    assert "same" in refused["content"]
+    mails.append(copy)
+    for key, reason in [("2", "list again"), (mid, "same"), (mid, "UIDL")]:
+        if reason == "UIDL":
+            pop.uidl.side_effect = poplib.error_proto(b"-ERR unsupported")
+            rows = await _listed(provider="pop")
+            assert len(rows) == len(mails)
+            assert "UIDL" in (await _call(tools.email_get, provider="pop", message_id=next(iter(rows))))["content"]
+        args = {"message_id": key, "provider": "pop"}
+        assert reason in (await _call(tools.email_get, **args))["content"]
+        result = await _call(tools.email_delete, permanent=True, **args)
+        _nothing_happened(result)
+        assert reason in result["content"]
+    pop.dele.assert_not_called()
+    pop.retr.assert_not_called()
+
+
+async def test_pop_account_trial_keeps_uidl_private(pop_box, monkeypatch) -> None:
+    from kazma_skills.native.email_manager import accounts
+    from kazma_ui import email_api
+
+    mails, pop = pop_box
+    mails.pop()
+    monkeypatch.setattr(accounts, "alias_problem", lambda *a, **kw: "")
+    monkeypatch.setattr(accounts, "add_password_account", lambda *a, **kw: {"alias": "work"})
+    monkeypatch.setattr(email_api, "_mail_hosts_refusal", lambda backend: None)
+    body = email_api._AccountAddBody(alias="work", type="pop", address="me@example.com",
+                                     password="fake", pop_host="pop.example.com")
+    response = await email_api.email_account_add(body)
+    assert json.loads(response.body)["ok"] and b"xxxxx" not in response.body
+    pop.uidl.assert_called_once_with()
+    pop.top.assert_called_once_with(2, 20)
+
+
+async def test_pop_waits_off_loop(pop_box) -> None:
+    _, pop = pop_box
+    loop = asyncio.get_running_loop()
+    released = []
+
+    def slow_login(_):
+        ready = threading.Event()
+        loop.call_soon_threadsafe(ready.set)
+        released.append(ready.wait(5))
+
+    pop.user.side_effect = slow_login
+    mid = next(iter(await _listed(provider="pop")))
+    await _call(tools.email_get, provider="pop", message_id=mid)
+    await _call(tools.email_delete, provider="pop", message_id=mid, permanent=True)
+    assert released == [True, True, True]
+
+
 async def test_pop_erases_only_when_asked_to(box, monkeypatch) -> None:
     """POP has no Trash: "Moved to Trash" was told of a mail erased for good, and a star of a mail that has none."""
-    pop, mail = MagicMock(), {"provider": "pop", "message_id": "3"}
+    pop, mail = MagicMock(), {"provider": "pop", "message_id": "pop-33"}
+    pop.uidl.return_value = b"+OK", [b"3 3"], 3
     monkeypatch.setenv("EMAIL_POP_HOST", "127.0.0.1")
     monkeypatch.setattr("kazma_skills.native.email_manager.backends.pop_smtp.PopSmtpBackend._pop", lambda self: pop)
     _nothing_happened(await _call(tools.email_delete, **mail))
