@@ -19,7 +19,7 @@ from kazma_core.swarm.worker import InProcessWorker, deadline_findings
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("handoff", [False, True])
+@pytest.mark.parametrize("handoff", [False, True, "silent"])
 async def test_step_deadline(monkeypatch, handoff):
     engine = SwarmEngine(SwarmConfig(enabled=True, workers=[]))
     for name in ("reader", "next", "helper"):
@@ -38,7 +38,7 @@ async def test_step_deadline(monkeypatch, handoff):
 
     replies = [reply("latest finding", "file_read")]
     if handoff:
-        replies.insert(0, reply("source finding", "handoff_to_worker", worker="helper", reason="Needs help"))
+        replies.insert(0, reply("" if handoff == "silent" else "source finding", "handoff_to_worker", worker="helper", reason="Needs help"))
     chat = AsyncMock(side_effect=replies)
     monkeypatch.setattr("kazma_core.agent.resilient_chat.resilient_chat", chat)
 
@@ -57,12 +57,13 @@ async def test_step_deadline(monkeypatch, handoff):
     tool.assert_awaited_once()
     assert chat.await_count == len(replies)
     (step,) = result.worker_results
-    assert step.status == "timeout" and step.retry_safe is (not handoff)
+    assert step.status == "timeout" and step.retry_safe is (not handoff) and step.worker == "reader"
     assert "latest finding" in step.output
-    assert ("[reader]" in step.output) is handoff  # a worker alone is named by the step
+    assert ("[reader]" in step.output) is (handoff is True)  # the step names its own worker, alone
     assert ("نتيجة جزئية" if handoff else "Partial result") in step.output
     if handoff:
-        assert "[reader]\nsource finding" in step.output and "[helper]\nlatest finding" in step.output and "file_write" in step.error
+        assert "[helper]\nlatest finding" in step.output and "file_write" in step.error
+        assert ("[reader]\nsource finding" in step.output) is (handoff is True)
     assert result.total_tokens == step.tokens_used == 7 * len(replies)
     assert result.total_cost == step.cost == pytest.approx(0.03 * len(replies))
     assert deadline_findings.get() is None
@@ -102,7 +103,7 @@ async def test_parallel_step_isolation(monkeypatch, kind):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind,ending", [
-    (k, e) for k in ("pipeline", "fan_out") for e in ("retry", "fallback", "exhausted", "blank")
+    (k, e) for k in ("pipeline", "fan_out") for e in ("retry", "fallback", "exhausted", "silent", "blank")
 ] + [("broadcast", "single"), ("consult", "single"), ("pipeline", "single")])
 async def test_worker_limit(monkeypatch, kind, ending):
     from kazma_core.swarm.reliability import RetryPolicy
@@ -112,7 +113,7 @@ async def test_worker_limit(monkeypatch, kind, ending):
         engine._workers[name] = InProcessWorker(name=name, provider="fake")
     if ending == "retry":
         engine.set_retry_policy("reader", RetryPolicy(max_retries=1, base_delay=0.01))
-    chain = ["backup"] if ending in ("fallback", "exhausted") else []
+    chain = ["backup"] if ending in ("fallback", "exhausted", "silent") else []
     task = SwarmTask(prompt="Read", workers=["reader"], type=TaskType(kind), timeout=1800, fallback_chain=chain)
     monkeypatch.setattr("kazma_core.model_registry.get_model_registry", Mock())
     monkeypatch.setattr("kazma_core.ide.env_context._build_env_context_sync", Mock(return_value=""))
@@ -124,9 +125,9 @@ async def test_worker_limit(monkeypatch, kind, ending):
         calls = [ToolCall(id="one", name="file_read", arguments={})] if read else []
         return SimpleNamespace(content=text, usage={"prompt_tokens": 7}, cost_usd=0.03, tool_calls=calls)
 
-    replies = [reply("" if ending == "blank" else "first")]
+    replies = [reply("" if ending in ("blank", "silent") else "first")]
     if ending not in ("blank", "single"):
-        replies.append(reply("second", ending == "exhausted"))
+        replies.append(reply("second", ending in ("exhausted", "silent")))
     chat = AsyncMock(side_effect=replies)
     monkeypatch.setattr("kazma_core.agent.resilient_chat.resilient_chat", chat)
 
@@ -163,9 +164,10 @@ async def test_worker_limit(monkeypatch, kind, ending):
         elif ending == "blank":
             assert not step.output
         else:
-            assert "[reader]\nfirst" in step.output and "[backup]\nsecond" in step.output
+            assert ("[reader]\nfirst" in step.output) is (ending == "exhausted")
+            assert "[backup]\nsecond" in step.output or step.worker == "backup"
             assert "second" in step.output and "exhausted" in step.error
-    count = 2 if ending == "exhausted" else 1
+    count = 2 if ending in ("exhausted", "silent") else 1
     assert result.total_tokens == 7 * count and result.total_cost == pytest.approx(0.03 * count)
 
 

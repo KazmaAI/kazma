@@ -48,11 +48,11 @@ class DeadlineFindings:
     started: float = 0.0
     step: bool = False
 
-    def results(self) -> list[WorkerResult]:
+    def results(self, shown: str = "") -> list[WorkerResult]:
         if not self.texts:
             return []
-        names = set(self.texts.values())
-        alone = f"[{names.pop()}]\n" if self.step and len(names) == 1 else ""  # the step already names it
+        # The step names its worker, so only that one's text, alone, needs no name.
+        alone = f"[{shown}]\n" if self.step and set(self.texts.values()) == {shown} else ""
         return [WorkerResult(
             worker=self.worker, task_id=self.task_id, status="timeout",
             output="\n\n".join(text.removeprefix(alone) for text in self.texts),

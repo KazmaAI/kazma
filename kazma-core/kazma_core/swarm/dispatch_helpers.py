@@ -252,7 +252,7 @@ def step_timeout_result(
 def keep_findings(task: SwarmTask, result: WorkerResult, findings: DeadlineFindings) -> WorkerResult:
     """Only enrich a terminal timeout, after retries and fallback have settled."""
     if result.status == "timeout":
-        partial = findings.results()
+        partial = findings.results(result.worker)
         if partial:
             heading = language_lock.in_their_language(
                 task.prompt, "Partial result, out of time:", "نتيجة جزئية، انتهى الوقت:")
