@@ -111,3 +111,251 @@ def test_a_malformed_sign_in_is_a_400_not_a_failed_sign_in(login):
 def test_an_empty_sign_in_still_reads_as_empty(login):
     r = login.post("/api/auth/login", content=b"")
     assert r.status_code == 401
+
+
+BAD_SWITCHES = ("false", "0", "off", "لا", "true", 0, 1, None, [1], [], {}, "private-input")
+
+
+def test_chat_switches_before_store(monkeypatch):
+    from unittest.mock import Mock
+
+    from kazma_core.memory import forget, speakers
+    from kazma_ui import memory_api, thread_ownership
+
+    store = Mock()
+    store.owner.return_value = store.allowed.return_value = True
+    store.remember.return_value = {"ok": True}
+    store.forget.return_value = {}
+    monkeypatch.setattr(thread_ownership, "caller_chat", store.owner)
+    monkeypatch.setattr(speakers, "may_keep_chat_out", store.allowed)
+    monkeypatch.setattr(forget, "set_chat_remembered", store.remember)
+    monkeypatch.setattr(forget, "forget_chat", store.forget)
+    monkeypatch.setattr(memory_api, "_memory_tenant_id", lambda: "tenant")
+    app = FastAPI()
+    app.include_router(memory_api.router)
+    url = "/api/memory/v2/chats/demo/memory"
+    with TestClient(app) as client:
+        for field in ("remember", "forget_past"):
+            for value in BAD_SWITCHES:
+                r = client.put(url, json={"remember": False, field: value})
+                assert r.status_code == 400, (field, value, r.text)
+                assert field in r.json()["error"] and "private-input" not in r.text
+                assert not store.mock_calls
+        assert not client.put(url, json={}).json()["ok"]
+        store.remember.assert_not_called()
+        for body in ({"remember": True}, {"remember": True, "forget_past": False},
+                     {"remember": False, "forget_past": True}):
+            assert client.put(url, json=body).json()["ok"]
+            assert store.remember.call_args.args[1] is body["remember"]
+            assert store.forget.called is body.get("forget_past", False)
+
+
+def test_switch_routes(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from fastapi import APIRouter
+    from fastapi.responses import JSONResponse
+    from kazma_core import config_store, settings_validation
+    from kazma_core.agent import effect_journal
+    from kazma_core.council import engine
+    from kazma_core.memory import eval_golden, federated_search
+    from kazma_core.observability import outside_watch
+    from kazma_core.security import platform_rbac, web_sessions
+    from kazma_core.tools import research_session
+    from kazma_ui import (
+        a2a_api, auth, council_api, ide_api, memory_api, memory_tidy_api, saas_api,
+        services, settings_alerts, sign_in_api, sse_chat,
+    )
+    from kazma_ui.research_panel.routes import create_research_router
+    from kazma_ui.routes_direct.memory import register_memory_routes
+    from kazma_ui.routes_direct.settings import register_settings_routes
+    from kazma_ui.swarm_panel import routes_general, routes_tasks
+
+    store = Mock()
+    monkeypatch.setattr(config_store, "get_config_store", lambda: store)
+    monkeypatch.setattr(settings_validation, "validate_setting", lambda k, v: (v, "knowledge"))
+    monkeypatch.setattr(memory_api, "_conn", store.connection)
+    monkeypatch.setattr(memory_api, "_entity_owner", lambda *a: "tenant")
+    monkeypatch.setattr(memory_api, "_protection", lambda *a: "")
+    monkeypatch.setattr(memory_api, "_purge_empty_entities_sync", lambda: {})
+    monkeypatch.setattr(memory_api, "_archive_invalidated_sync", lambda: {})
+    monkeypatch.setattr(memory_api, "hygiene_preview", lambda: {})
+    monkeypatch.setattr(memory_api, "_invalidate_owned", lambda ids: 0)
+    monkeypatch.setattr(memory_tidy_api, "_refusal", lambda: "test")
+    monkeypatch.setattr(federated_search, "federated_search", lambda q, **kw: kw)
+    monkeypatch.setattr("kazma_core.tenant_isolation.require_tenant_id", lambda: "tenant")
+    monkeypatch.setattr(eval_golden, "run_golden_eval", lambda **kw: kw)
+    monkeypatch.setattr(engine, "close", AsyncMock())
+    monkeypatch.setattr(research_session, "start_deep_research", AsyncMock(
+        return_value=SimpleNamespace(to_dict=lambda: {})))
+    monkeypatch.setattr(auth, "admin_decision", lambda r: "ok")
+    monkeypatch.setattr(platform_rbac, "_update_users", lambda fn: fn([{"username": "demo"}]))
+    monkeypatch.setattr(web_sessions, "revoke_user_sessions", lambda **kw: 0)
+    monkeypatch.setattr(services.SwarmService, "get_config_store", lambda self: store)
+    monkeypatch.setattr(sign_in_api, "_admin_refused", lambda r: JSONResponse({"stop": True}))
+    monkeypatch.setattr(outside_watch, "leave_observer", lambda **kw: {"ok": True, **kw})
+    monkeypatch.setattr(a2a_api, "_enabled", lambda: True)
+    monkeypatch.setattr(a2a_api, "_STORE", SimpleNamespace(running=lambda: a2a_api.MAX_RUNNING))
+    monkeypatch.setattr("kazma_core.workspace.binding.resolve_active_root", lambda: ROOT)
+    receipt = AsyncMock(return_value={"body": {"stop": True}, "status_code": 200})
+    monkeypatch.setattr(effect_journal, "execute_operation", receipt)
+
+    app = FastAPI()
+    app.include_router(ide_api.create_ide_router())
+    direct = APIRouter()
+    register_memory_routes(SimpleNamespace(app=direct))
+    register_settings_routes(SimpleNamespace(app=direct))
+    routes_general.register_general_routes(direct, None)
+    routes_tasks.register_tasks_routes(direct, None)
+    settings_alerts.register_alert_routes(direct, store)
+    # Exercise the handlers without rate-limit or login dependencies.
+    for router in (direct, memory_api.router, memory_tidy_api.router, create_research_router(),
+                   council_api.create_council_router(None), saas_api.create_saas_router(),
+                   sign_in_api.create_sign_in_router(), a2a_api.create_a2a_router(lambda: None),
+                   sse_chat.create_sse_chat_router(graph=None, checkpointer=None)):
+        for route in router.routes:
+            if route.name in SWITCH_ROUTES:
+                app.add_api_route(route.path, route.endpoint, methods=list(route.methods))
+
+    with TestClient(app) as client:
+        for name, (method, path, fields) in SWITCH_ROUTES.items():
+            for field in fields.split():
+                for value in (*BAD_SWITCHES, True, False, ...):
+                    body = {} if value is ... else {field: value}
+                    if name == "a2a":
+                        body = {"jsonrpc": "2.0", "id": 1, "method": "message/send",
+                                "params": {"configuration": body, "message": {
+                                    "parts": [{"kind": "text", "text": "hello"}]}}}
+                    elif name == "apply_patch_set":
+                        body = {"patches": [{"path": "first"}, body]}
+                    elif name == "chat_stream":
+                        body["message"] = "x" * 512001
+                    elif name == "_memory_v2_federated_search":
+                        body["query"] = "demo"
+                    elif name == "start_research_session":
+                        body["topic"] = "demo"
+                    elif name == "set_output_target":
+                        body["chat_id"] = 1
+                    elif name == "_settings_memory_merge_kb_put" and value is not ...:
+                        body = dict.fromkeys(fields.split(), True) | body
+                    receipt.reset_mock()
+                    store.reset_mock()
+                    r = client.request(method, "/api/" + path, json=body)
+                    if value is not ... and not isinstance(value, bool):
+                        # JSON-RPC says it in the answer, as for its other errors.
+                        assert r.status_code == (200 if name == "a2a" else 400), (name, value, r.text)
+                        assert "error" in r.json() and field in r.text and "busy" not in r.text
+                        assert "private-input" not in r.text
+                        assert not store.mock_calls and not receipt.called
+                        continue
+                    if name == "swarm_dispatch":
+                        assert r.json()["message"] == "No workers specified"
+                        continue
+                    assert r.status_code == 200, (name, value, r.text)
+                    if name == "patch_platform_user":
+                        assert r.json()["user"]["enabled"] is body.get("enabled", True)
+                    if name == "set_output_target":
+                        assert store.delete.called is body.get("clear", False)
+                        assert store.set.called is not body.get("clear", False)
+                        if store.set.called:
+                            assert store.set.call_args.args[1]["enabled"] is body.get("enabled", True)
+                    if name == "api_watch_unpair":
+                        assert r.json()["forget"] is body.get("forget", False)
+                    if name == "_settings_memory_merge_kb_put" and body:
+                        store.batch_set.assert_called_once()
+                        assert {k.split(".")[-1]: v for k, v, _ in store.batch_set.call_args.args[0]} == body
+                    if name == "close":
+                        assert engine.close.call_args.kwargs[field] is body.get(field, True)
+                    if name == "start_research_session":
+                        assert research_session.start_deep_research.call_args.kwargs[field] is body.get(field, False)
+                    if name == "hygiene_run":
+                        assert (field in r.json()["actions"]) is (value is True)
+                    if name in ("protect_entity", "set_major_entity", "_memory_v2_eval_golden",
+                                "_memory_v2_federated_search"):
+                        assert r.json()[field] is body.get(field, field in ("include_memory", "include_knowledge"))
+
+
+SWITCH_ROUTES = {
+    "protect_entity": ("POST", "memory/v2/entities/demo/protect", "protected"),
+    "set_major_entity": ("POST", "memory/v2/entities/demo/major", "major"),
+    "hygiene_run": ("POST", "memory/v2/hygiene/run", "purge_empty_entities invalidate_near_dup_noted archive_invalidated"),
+    "tidy_apply": ("POST", "memory/v2/tidy/apply", "irreversible_ok"),
+    "_memory_v2_federated_search": ("POST", "memory/v2/federated-search", "include_memory include_knowledge"),
+    "_memory_v2_eval_golden": ("POST", "memory/v2/eval/golden", "include_optional"),
+    "_settings_memory_merge_kb_put": ("PUT", "settings/memory/merge-kb", "merge_knowledge_into_chat explain_recall smart_search"),
+    "close": ("POST", "council/demo/close", "final_views"),
+    "apply_patch": ("POST", "ide/apply_patch", "replace_all"),
+    "apply_patch_set": ("POST", "ide/apply_patch_set", "replace_all"),
+    "start_research_session": ("POST", "research/sessions", "export_docx"),
+    "patch_platform_user": ("PATCH", "saas/users/demo", "enabled"),
+    "set_output_target": ("PUT", "swarm/output-target", "clear enabled"),
+    "swarm_dispatch": ("POST", "swarm/dispatch", "background"),
+    "a2a": ("POST", "a2a", "blocking"),
+    "set_access_check": ("POST", "people/access-check", "on"),
+    "reset_second_factor": ("POST", "people/demo/second-factor/reset", "chat_apps"),
+    "api_watch_unpair": ("POST", "settings/alerts/watch/unpair", "forget"),
+    "chat_stream": ("POST", "chat/stream", "read_only live_yolo"),
+}
+
+
+def _coerced_switches(source):
+    tree = ast.parse(source)
+    bodies = {"body", "payload"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Await):
+            call = node.value.value
+            if isinstance(call, ast.Call) and ast.unparse(call.func) in {"read_json", "_read_json", "_body", "_json_object"}:
+                bodies.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.decorator_list:
+            bodies.update(a.arg for a in node.args.args if a.annotation and ast.unparse(a.annotation).startswith("dict"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "bool" and node.args:
+            arg = node.args[0]
+            if isinstance(arg, ast.BoolOp):
+                arg = arg.values[0]
+            if isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute) and arg.func.attr == "get":
+                if isinstance(arg.func.value, ast.Name) and arg.func.value.id in bodies:
+                    yield node.lineno, ast.unparse(arg)
+
+
+def test_no_coerced_request_switch():
+    planted = "async def route(request):\n    data = await read_json(request)\n    return bool(data.get('on'))"
+    assert list(_coerced_switches(planted)) == [(3, "data.get('on')")]
+    internal = {("x_reply_api.py", "payload.get('can_draft')"),  # saved settings response
+                ("ide_effects.py", "body.get('effect_uncertain')"),  # response
+                ("_streaming.py", "payload.get('always_ask', False)"),  # gate event
+                ("hitl_gate_bridge.py", "payload.get('always_ask', False)")}  # gate event
+    found = [f"{file.relative_to(ROOT)}:{line} {expr}" for file in (ROOT / PACKAGES[0]).rglob("*.py")
+             for line, expr in _coerced_switches(file.read_text(encoding="utf-8"))
+             if (file.name, expr) not in internal]
+    assert not found, f"Use kazma_ui.json_body.check_switches before reading request switches: {found}"
+
+
+def test_settings_enabled_switches(monkeypatch):
+    from unittest.mock import Mock
+
+    from kazma_ui.settings import SettingsRouterBuilder
+
+    store = Mock()
+    monkeypatch.setattr("kazma_core.config_store.get_config_store", lambda: store)
+    builder = SettingsRouterBuilder(Mock(), store, Mock())
+    builder._sm = store
+    app = FastAPI()
+    app.include_router(builder.build())
+    with TestClient(app) as client:
+        for method, path in (("PUT", "tools/demo/toggle"), ("PUT", "backup/offsite"),
+                             ("POST", "backup/offsite/test")):
+            for value in (*BAD_SWITCHES, True, False, ...):
+                store.reset_mock()
+                body = {} if value is ... else {"enabled": value}
+                r = client.request(method, "/api/settings/" + path, json=body)
+                if value is not ... and not isinstance(value, bool):
+                    assert r.status_code == 400 and "enabled" in r.text, (path, value, r.text)
+                    assert "private-input" not in r.text and not store.mock_calls
+                else:
+                    assert r.status_code == 200
+                    if path.startswith("tools"):
+                        store.toggle_tool.assert_called_once_with("demo", body.get("enabled", True))
+                    elif method == "PUT":
+                        saved = {k: v for k, v, _ in store.batch_set.call_args.args[0]}
+                        assert saved.get("backups.offsite.enabled", ...) is value

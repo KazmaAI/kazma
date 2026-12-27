@@ -272,7 +272,7 @@ class SwarmService:
         target = {
             "platform": str(payload.get("platform") or "telegram"),
             "chat_id": chat_id,
-            "enabled": bool(payload.get("enabled", True)),
+            "enabled": payload.get("enabled", True),
             "bot_token": bot_token,
         }
         cs.set("swarm.output_target", target, category="swarm")

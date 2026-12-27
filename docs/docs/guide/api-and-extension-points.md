@@ -165,6 +165,8 @@ it on in **Settings → System → Agent-to-agent (A2A)**.
   conversation (`contextId`) keeps its last six turns, in the running
   process only. At most two requests run at once, each within five minutes,
   and 30 a minute per caller.
+  Send `configuration.blocking` as a JSON boolean (`true` or `false`) or leave it out for the
+  default, `true`; another value is answered with the error `-32602`.
 
 ```bash
 curl -s https://my.example.org/api/a2a \

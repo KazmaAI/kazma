@@ -85,7 +85,7 @@ from kazma_core.spaces.identity import IdentityUnavailable
 from kazma_core.spaces.scope import spaces_enforced
 
 from kazma_ui import auth, member_gate, space_binding
-from kazma_ui.json_body import InvalidJsonBody, invalid_json_response, read_json
+from kazma_ui.json_body import check_switches, InvalidJsonBody, invalid_json_response, read_json
 from kazma_ui.rate_limit import rate_limit
 
 __all__ = ["create_sign_in_router"]
@@ -519,6 +519,8 @@ def create_sign_in_router() -> APIRouter:
         body = await _body(request)
         if body is None:
             return invalid_json_response()
+        if (refused := check_switches(body, "chat_apps")) is not None:
+            return refused
         return await asyncio.to_thread(_reset, request, account_id, body)
 
     # ── People: invitations ──────────────────────────────────────────────
@@ -649,6 +651,8 @@ def create_sign_in_router() -> APIRouter:
         body = await _body(request)
         if body is None:
             return invalid_json_response()
+        if (refused := check_switches(body, "on")) is not None:
+            return refused
         return await asyncio.to_thread(_set_access_check, request, body)
 
     # ── Open: an invitation's page asks, then accepts ────────────────────

@@ -32,6 +32,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 from kazma_core.errors import safe_error
+from kazma_ui.json_body import check_switches
 
 logger = logging.getLogger(__name__)
 
@@ -438,6 +439,8 @@ async def tidy_apply(request: Request) -> dict[str, Any]:
 
     body = await _read_json(request)
     body = body if isinstance(body, dict) and body is not _INVALID_JSON else {}
+    if (refused := check_switches(body, "irreversible_ok")) is not None:
+        return refused
     ids = _ids(body) if "ids" in body else None
     if "ids" in body and ids is None:
         return {"ok": False, "error": "ids required", "code": "ids_required"}
