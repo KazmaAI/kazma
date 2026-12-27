@@ -88,6 +88,26 @@ def test_real_postgres_first_revision_has_one_winner(tmp_path):
             store.close()
 
 
+def test_a_revision_that_another_program_removed_is_a_conflict(monkeypatch):
+    """Postgres: the row was there for the insert and gone for the locking read."""
+    class Gone:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return None
+
+        connection = cursor = lambda self: self
+        execute = lambda self, *args: None  # noqa: E731
+        fetchone = lambda self: None  # noqa: E731
+
+    store = ConfigStore(db_path=":memory:")
+    monkeypatch.setattr(store, "_use_postgres", lambda: True)
+    monkeypatch.setattr(store, "_pg_pool", Gone)
+    with pytest.raises(ConfigRevisionConflict):
+        store.batch_set([("a.rev", 5, "test")], expected=("a.rev", 4))
+
+
 @pytest.mark.parametrize("backend", ["file", "memory"])
 def test_several_revisions_are_checked_together(tmp_path, backend):
     """Rows that are replaced together: one that moved meanwhile stops them all."""

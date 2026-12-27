@@ -217,5 +217,6 @@ def test_a_start_keeps_the_crawl_that_ended_meanwhile_on_postgres(tmp_path, monk
     try:
         assert _a_start_beside_a_finishing_crawl(monkeypatch) == ("completed", 5, 1)
     finally:
-        crawl_jobs._mutate(lambda jobs: jobs.clear())  # a running one too, when the start failed
+        crawl_jobs._mutate(lambda jobs: [jobs.pop(i) for i, job in list(jobs.items())
+                                         if job.get("library_id") in ("first", "second")])  # running ones too
         store.close()

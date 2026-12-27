@@ -3184,7 +3184,7 @@ class ConfigStore(_ChangeNotices):
                                 for key in remove:
                                     cur.execute("DELETE FROM kazma_settings WHERE key = %s", (key,))
                             for revision_key, revision in sorted(revisions.items()):
-                                # One order for every batch: two never wait for each other.
+                                # One order for every batch: two never lock them crosswise.
                                 # Materialize the initial revision so two first saves
                                 # also contend on the same row. The connection context
                                 # rolls this back together with the batch on conflict.
@@ -3194,7 +3194,8 @@ class ConfigStore(_ChangeNotices):
                                     (revision_key, "0", "general", now),
                                 )
                                 cur.execute("SELECT value FROM kazma_settings WHERE key = %s FOR UPDATE", (revision_key,))
-                                current = cur.fetchone()["value"]
+                                row = cur.fetchone()  # None: another program removed it since the insert
+                                current = row["value"] if row else None
                                 current = json.loads(current) if isinstance(current, str) else current
                                 if type(current) is not int or current != revision:
                                     raise ConfigRevisionConflict("Settings changed. Reload and review before saving.")
