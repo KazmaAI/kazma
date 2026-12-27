@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
+from kazma_core import language_lock
 from kazma_core.swarm.blackboard import BlackboardStore, SwarmDispatchContext
 from kazma_core.swarm.task import SwarmTask, WorkerResult
+from kazma_core.swarm.worker import DeadlineFindings, deadline_findings
 
 __all__ = ["NO_DEADLINE_SENTINEL", "WORKER_TYPE_ALIASES", "aggregate_outputs", "build_dispatch_context", "build_handoff_context", "build_result_metadata", "normalize_worker_type", "overall_status", "pattern_dispatch_context", "resolve_max_concurrent", "wait_timeout", "with_outside_text"]
 
@@ -209,12 +214,32 @@ def resolve_max_concurrent(task: SwarmTask, config_default: int = 5) -> int:
     return max(1, resolved)
 
 
-def step_timeout_result(task: Any, worker_name: str, effects: Any, *, label: str = "Worker") -> Any:
+@contextmanager
+def step_findings() -> Iterator[DeadlineFindings]:
+    """Keep one collector across handoffs, isolated from sibling steps."""
+    owner = asyncio.current_task()
+    assert owner is not None
+    findings = DeadlineFindings(owner)
+    token = deadline_findings.set(findings)
+    try:
+        yield findings
+    finally:
+        deadline_findings.reset(token)
+
+
+def step_timeout_result(
+    task: SwarmTask, worker_name: str, effects: Any, findings: DeadlineFindings, *, label: str = "Worker",
+) -> WorkerResult:
     """A pattern step that ran out of time. Safe to retry only when it had
     invoked no tool that changes things (Swarm audit SW-E04: it was always
     labelled safe, so a write that ran before the deadline could be repeated).
     *effects* is the step's ``DispatchEffects``."""
-    from kazma_core.swarm.task import WorkerResult
+    output = ""
+    if findings.texts:
+        # Which step is unfinished; the message to the chat has its own heading.
+        heading = language_lock.in_their_language(
+            task.prompt, f"[{worker_name}] Partial result, out of time:", f"[{worker_name}] نتيجة جزئية، انتهى الوقت:")
+        output = "\n\n".join((heading, *findings.texts))
 
     error = f"{label} '{worker_name}' timed out after {task.timeout:g}s."
     if effects.invoked:
@@ -224,7 +249,9 @@ def step_timeout_result(task: Any, worker_name: str, effects: Any, *, label: str
         worker=worker_name,
         task_id=task.id,
         status="timeout",
-        output="",
+        output=output,
+        tokens_used=findings.tokens,
+        cost=findings.cost,
         error=error,
         retry_safe=not effects.invoked,
     )

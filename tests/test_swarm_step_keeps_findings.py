@@ -1,0 +1,98 @@
+"""Interrupt a real pipeline step during a scripted tool call."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from kazma_core.agent.dispatch_effects import note_effect_invocation
+from kazma_core.llm_provider import ToolCall
+from kazma_core.swarm import SwarmConfig, SwarmTask
+from kazma_core.swarm.engine import SwarmEngine
+from kazma_core.swarm.task import TaskType
+from kazma_core.swarm.wait_clock import current_clock
+from kazma_core.swarm.worker import InProcessWorker, deadline_findings
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handoff", [False, True])
+async def test_step_deadline(monkeypatch, handoff):
+    engine = SwarmEngine(SwarmConfig(enabled=True, workers=[]))
+    for name in ("reader", "next", "helper"):
+        engine._workers[name] = InProcessWorker(name=name, provider="fake")
+    prompt = "اقرأ التقرير" if handoff else "Read"
+    task = SwarmTask(prompt=prompt, workers=["reader", "next"], type=TaskType.PIPELINE, timeout=30)
+    monkeypatch.setattr("kazma_core.model_registry.get_model_registry", Mock())
+    monkeypatch.setattr("kazma_core.ide.env_context._build_env_context_sync", Mock(return_value=""))
+    monkeypatch.setattr("kazma_core.swarm.worker.handoff_policy_refusal", lambda _: None)
+
+    monkeypatch.setattr("kazma_core.swarm.patterns._run_self_improvement", AsyncMock())
+
+    def reply(text, tool, **args):
+        return SimpleNamespace(content=text, usage={"prompt_tokens": 7}, cost_usd=0.03,
+                               tool_calls=[ToolCall(id="one", name=tool, arguments=args)])
+
+    replies = [reply("latest finding", "file_read")]
+    if handoff:
+        replies.insert(0, reply("source finding", "handoff_to_worker", worker="helper", reason="Needs help"))
+    chat = AsyncMock(side_effect=replies)
+    monkeypatch.setattr("kazma_core.agent.resilient_chat.resilient_chat", chat)
+
+    async def expire(*args):
+        if handoff:
+            note_effect_invocation("file_write")
+        # The approval clock precedes the step timer.
+        current_clock().timers[1].reschedule(asyncio.get_running_loop().time())
+        await asyncio.sleep(1)
+        raise AssertionError("step deadline did not fire")
+
+    tool = AsyncMock(side_effect=expire)
+    registry = SimpleNamespace(get_tool_definitions=lambda: [], execute=tool)
+    monkeypatch.setattr("kazma_core.agent.tool_registry.get_tool_registry", lambda: registry)
+    result = await engine.dispatch(task)
+    tool.assert_awaited_once()
+    assert chat.await_count == len(replies)
+    (step,) = result.worker_results
+    assert step.status == "timeout" and step.retry_safe is (not handoff)
+    assert "latest finding" in step.output
+    assert ("نتيجة جزئية" if handoff else "Partial result") in step.output
+    if handoff:
+        assert "source finding" in step.output and "file_write" in step.error
+    assert result.total_tokens == step.tokens_used == 7 * len(replies)
+    assert result.total_cost == step.cost == pytest.approx(0.03 * len(replies))
+    assert deadline_findings.get() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["fan_out", "consult"])
+async def test_parallel_step_isolation(monkeypatch, kind):
+    from kazma_core.swarm import consultation, patterns
+
+    task = SwarmTask(prompt="Read", workers=["first", "second"], type=TaskType(kind))
+    monkeypatch.setattr(patterns, "_run_self_improvement", AsyncMock())
+    aggregate = SimpleNamespace(metadata={}, aggregated_output=None, synthesized_output=None)
+
+    async def dispatch(name, *args, **kwargs):
+        progress = deadline_findings.get()
+        assert progress.owner is asyncio.current_task()
+        if name == "first":
+            progress.texts["first finding"] = None
+            progress.tokens += 4
+        else:
+            progress.tokens += 3
+        await asyncio.sleep(0)
+        raise TimeoutError
+
+    options = dict(dispatch_worker_by_name=dispatch, max_concurrent=2,
+                   aggregator=SimpleNamespace(aggregate=AsyncMock(return_value=aggregate)))
+    if kind == "fan_out":
+        result = await patterns.execute_fan_out(task, **options)
+    else:
+        result = await consultation.execute_consult(task, resolve_worker=lambda _: None, **options)
+    first, second = result.worker_results
+    assert first.status == second.status == "timeout"
+    assert "first finding" in first.output and first.tokens_used == 4
+    assert second.output == "" and second.tokens_used == 3
