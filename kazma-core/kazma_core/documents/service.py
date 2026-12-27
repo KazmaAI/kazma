@@ -30,7 +30,8 @@ from .errors import (
 from .knowledge import DocumentIndexResult, DocumentKnowledgeAdapter, DocumentSearchResult
 from .models import DocumentIR, DocumentResult
 from .mutation import get_mutation_registry
-from .ocr import OcrHealth, get_ocr_health
+from .ocr import OcrHealth, get_ocr_health, select_ocr_provider
+from .ocr.neural import NeuralOcrProvider
 from .ocr.neural_models import model_directory
 from .operations import DocumentOperations, OperationScope
 from .parsers.common import sha256_path
@@ -69,14 +70,15 @@ _WORKER_RESPONSE_KEYS = frozenset(
 
 
 #: Unix bounds a worker's address space (``setrlimit``), which counts every library and model it
-#: maps. Neural OCR uses about 800 of the 1,024 MB on Windows, whose Job Object counts memory in
-#: use; on Linux it did not load under the same number (first daily run, 2026-12-27).
+#: maps: on Linux neural OCR failed within 1,024 MB of it, and read within 2,048 (2026-12-27).
 _NEURAL_ADDRESS_ROOM = 1024 * 1024 * 1024
 
 
-def _worker_memory(config: DocumentConfig, models: Path, *, posix: bool = os.name != "nt") -> int:
-    """The parser worker's memory limit in bytes; more on Unix only where the neural engine may read."""
-    room = posix and config.ocr_engine != "tesseract" and models.is_dir()
+def _worker_memory(config: DocumentConfig, request: dict[str, Any], *, posix: bool = os.name != "nt") -> int:
+    """The parser worker's memory limit in bytes; more on Unix only for a parse that the neural engine may read."""
+    ocr = request["ocr"]  # asked as ``parser_worker.execute`` asks it
+    reads = request["operation"] == "parse" and (ocr["force"] or (config.ocr_enabled and not ocr["disable"]))
+    room = posix and reads and isinstance(select_ocr_provider(config, model_dir=Path(ocr["models"]))[0], NeuralOcrProvider)
     return config.worker_memory_mb * 1024 * 1024 + (_NEURAL_ADDRESS_ROOM if room else 0)
 
 
@@ -1642,7 +1644,7 @@ class DocumentService:
             timeout_seconds=config.worker_timeout_seconds,
             stdout_limit_bytes=4_096,
             stderr_limit_bytes=65_536,
-            memory_limit_bytes=_worker_memory(self.config, model_directory()),
+            memory_limit_bytes=_worker_memory(self.config, request),
             cpu_limit_seconds=config.worker_timeout_seconds,
                 cpu_cores=1 if os.name == "nt" else None,
                 process_limit=32 if os.name == "nt" else None,

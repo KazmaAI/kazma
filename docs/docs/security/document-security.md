@@ -143,9 +143,10 @@ dependencies or an unreadable structure cannot authorize a file.
   without these limits (and the CPU cap capped nothing). The configured
   wall-clock deadline remains the total runtime bound; this is not an
   aggregate CPU-seconds quota. Unix applies memory (address space) and
-  CPU-time limits with `setrlimit`, per process, not per tree; where the
-  neural OCR models are installed, the parser's address space may be
-  1,024 MiB larger than the setting, for the libraries and models it maps;
+  CPU-time limits with `setrlimit`, per process, not per tree; a parse
+  that the neural OCR engine may read (OCR on, its packages and verified
+  models installed, Tesseract not chosen) gets 1,024 MiB of address space
+  more than the setting, whether or not a page then needs OCR;
   process-count limiting is not yet implemented there.
 - Configurable timeout — process killed, not leaked.
 - Stdout/stderr bounded; output size limited.

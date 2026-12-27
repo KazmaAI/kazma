@@ -15,21 +15,13 @@ import json
 import sys
 
 
-#: What a fresh install may lack: only its owner can give it a model (``health.check_llm_provider``).
-_OWNERS = {"llm_provider"}
-
-
 def verdict(status: int, body: dict) -> str | None:
     """None when the install is fine, else why it is not."""
-    need = set(body.get("needs_setup") or ())
-    down = set(body.get("unavailable_capabilities") or ())
-    if status == 200:
-        return None if body.get("unavailable_capabilities") == [] else "HTTP 200, and not readiness's own answer"
-    if not need:
-        return f"not ready (HTTP {status}), and not for setup: {sorted(down) or body.get('status')}"
-    if not down | need <= _OWNERS:
-        return f"not ready for more than its owner's model: {sorted((down | need) - _OWNERS)}"
-    return None
+    need, down = body.get("needs_setup") or [], body.get("unavailable_capabilities")
+    owners = ["llm_provider"]  # all that a fresh install may lack: health.check_llm_provider
+    if (status, need, down) in ((200, [], []), (503, owners, owners)):
+        return None
+    return f"HTTP {status}, and not for setup of its owner's model alone: needs {need}, lacks {down}, {body.get('status')}"
 
 
 def main(argv: list[str]) -> int:

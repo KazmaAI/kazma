@@ -38,20 +38,20 @@ def _quiet(step: dict) -> bool:
 
 def _problems(jobs: dict) -> list[str]:
     """What would let a group of the daily tests go unrun and unsaid."""
-    found, first = [], True
-    steps = {match[1]: step for step in jobs["daily"]["steps"]
-             if (match := re.search(r"scripts/ci_reach\.py (\S+)", str(step.get("run"))))}
+    whole = jobs["daily"]["steps"]
+    steps = {match[1]: step for step in whole if (match := re.search(r"scripts/ci_reach\.py (\S+)", str(step.get("run"))))}
+    ahead = whole.index(next(iter(steps.values()))) + 1  # the groups after the first do not wait for it to pass
+    held = {"daily": [None] * ahead + ["${{ !cancelled() }}"] * (len(whole) - ahead), "image": [None] * 4 + ["failure()", "always()"]}
+    found = [f"the {name} job or a step of it runs under another condition" for name, conditions in held.items()
+             if {"if", "needs", "continue-on-error"} & jobs[name].keys() or [step.get("if") for step in jobs[name]["steps"]] != conditions]
     found += [f"{group} has no step" for group in ci_reach.DAILY.keys() - steps.keys()]
-    install = next(step["run"] for step in jobs["daily"]["steps"] if "uv sync " in str(step.get("run"))) + " "
+    install = next(step["run"] for step in whole if "uv sync " in str(step.get("run"))) + " "
     found += [f"{group}'s package is not installed" for group in ci_reach.DAILY if f"{INSTALLS[group]} " not in install]
     for group, step in steps.items():
         if _quiet(step):
             found.append(f"{group} can fail quietly")
-        if not first and step.get("if") != "${{ !cancelled() }}":
-            found.append(f"{group} waits for the groups before it to pass")
         if missing := {name for name in SETS.get(group, ()) if name not in {*step.get("env", {})} and f"{name}=" not in step["run"]}:
             found.append(f"{group} lacks {sorted(missing)}")
-        first = False
     return found + _unreported(jobs) + _image_problems(jobs["image"])
 
 
@@ -59,7 +59,7 @@ def _unreported(jobs: dict) -> list[str]:
     """What would let a job of the workflow fail, or be cut off, with no issue."""
     report = jobs["report"]
     found = [f"{job} is not reported" for job in jobs.keys() - {"report", *report["needs"]}]
-    if report["if"] != "always() && github.ref == 'refs/heads/main'":
+    if report["if"] != "always() && github.ref == 'refs/heads/main'" or "if" in report["steps"][0]:
         found.append("the report does not follow every run of main, and only main's")
     says = report["steps"][0]["env"]["RESULT"]
     return found + [f"a {end} job reads as success" for end in ("failure", "cancelled", "skipped")
@@ -68,19 +68,15 @@ def _unreported(jobs: dict) -> list[str]:
 
 def _image_problems(job: dict) -> list[str]:
     """The main image is built, started with no key, asked, and removed whatever happened."""
-    runs = [str(step.get("run") or "") for step in job["steps"]]
-    whole, last = "\n".join(runs), job["steps"][-1]
+    whole = "\n".join(str(step.get("run") or "") for step in job["steps"])
     order = [whole.find(part) for part in ("docker build -t kazma:daily .", "docker run -d --name kazma-daily ", "/health/live",
                                            "/health/ready", "python3 scripts/fresh_install_ready.py", "docker rm -f kazma-daily")]
     found = [] if order == sorted(order) and order[0] >= 0 else ["the image is not built, started, asked and removed in this order"]
-    if last.get("if") != "always()" or "docker rm -f kazma-daily" not in last["run"]:
-        found.append("the container can stay")
     if re.search(r"secrets\.|docker (?:push|login)| (?:-e|--env|--env-file) ", yaml.safe_dump(job, width=10**6)):
         found.append("the image is pushed, or started with something of ours")
     if "--max-time 10 --retry 200 --retry-delay 5 --retry-max-time 585 " not in whole or not job.get("timeout-minutes"):
         found.append("the wait has no limit")
-    found += [f"{step['name']} can fail quietly" for step in job["steps"] if _quiet(step)]
-    return found
+    return found + [f"{step['name']} can fail quietly" for step in job["steps"] if _quiet(step)]
 
 
 def test_every_group_has_a_step_that_can_fail():
@@ -113,9 +109,13 @@ def test_a_coverage_night_that_is_cut_off_is_seen():
     ("docker build -t kazma:daily .", "docker pull kazma:daily"),
     ("--retry-max-time 585 ", ""),
     ("--extra web ", ""),
-    ("--group scan ", ""),
     ('"$RUNNER_TEMP/ready.json"\n      - name: What', '"$RUNNER_TEMP/ready.json" || true\n      - name: What'),
     ("run: docker build -t kazma:daily .", "run: docker build -t kazma:daily . | tail"),
+    ("        run: docker build -t kazma:daily .", "        if: false\n        run: docker build -t kazma:daily ."),
+    ("        run: python scripts/ci_reach.py chromadb", "        if: false\n        run: python scripts/ci_reach.py chromadb"),
+    ("  daily:\n", "  daily:\n    if: false\n"),
+    ("  image:\n", "  image:\n    if: false\n"),
+    ("      - name: Keep the one issue", "      - if: false\n        name: Keep the one issue"),
 ])
 def test_control_a_group_left_out_or_quiet_is_found(old, new):
     text = WORKFLOW.read_text(encoding="utf-8")
@@ -133,11 +133,8 @@ def test_control_a_group_left_out_or_quiet_is_found(old, new):
     ("skipped", "7", ["issue edit 7"]),
 ])
 def test_one_issue_says_that_they_fail_and_closes_when_they_pass(tmp_path, workflow, result, known, does):
-    bash = find_bash()
-    if bash is None:
-        pytest.skip("no bash on this machine (CI has one)")
     step = _jobs(workflow.read_text(encoding="utf-8"))["report"]["steps"][0]
-    said = _report(bash, tmp_path / "asked", step["run"], result, known, step["env"]["TITLE"])
+    said = _report(tmp_path / "asked", step["run"], result, known, step["env"]["TITLE"])
     assert [line[:len(want)] for line, want in zip(said, does, strict=True)] == does
 
 
@@ -146,8 +143,9 @@ _LOOKUP = ("api repos/o/r/issues?state=open&creator=github-actions%5Bbot%5D&per_
            "--jq [.[] | select(.title == env.TITLE)][0].number // empty")
 
 
-def _report(bash: str, asked: Path, script: str, result: str, known: str, title: str) -> list[str]:
+def _report(asked: Path, script: str, result: str, known: str, title: str) -> list[str]:
     """What the report asks ``gh`` to do, where the right question finds the issue *known*."""
+    bash = find_bash() or pytest.skip("no bash on this machine (CI has one)")
     stub = 'gh() { if [ "$1" != api ]; then echo "$*" >> "$ASKED"; elif [ "$*" = "$LOOKUP" ]; then printf %s "$KNOWN"; fi; }\n'
     done = subprocess.run([bash, "-c", stub + script], capture_output=True, text=True, timeout=60,
                           env={"PATH": "/usr/bin:/bin", "KNOWN": known, "ASKED": asked.as_posix(), "RESULT": result,
@@ -159,9 +157,6 @@ def _report(bash: str, asked: Path, script: str, result: str, known: str, title:
 @pytest.mark.parametrize("old,new", [("state=open", "state=all"), ("&creator=github-actions%5Bbot%5D", ""),
                                      ("select(.title == env.TITLE)", "select(true)")])
 def test_control_another_question_finds_no_issue(tmp_path, old, new):
-    bash = find_bash()
-    if bash is None:
-        pytest.skip("no bash on this machine (CI has one)")
     script = _jobs()["report"]["steps"][0]["run"]
     assert old in script
-    assert _report(bash, tmp_path / "asked", script.replace(old, new), "failure", "7", "T")[0].startswith("issue create")
+    assert _report(tmp_path / "asked", script.replace(old, new), "failure", "7", "T")[0].startswith("issue create")

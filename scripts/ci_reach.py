@@ -258,14 +258,19 @@ def tests_of(group: str) -> list[str]:
 
 
 def not_run(tests: Iterable[str], results: Iterable, each_case: bool = False) -> list[str]:
-    """Those of *tests* of which no case ran to a pass or a failure, and with *each_case* each case that skipped."""
+    """Those of *tests* of which no case ran to a pass or a failure, and with *each_case* each case that did
+    not: it skipped, was never called (``xfail(run=False)``), or a mark left it out (``slow``)."""
     import fast_test_results
 
     results = [seen for seen in results if seen]
     ran = {name for seen in results for test, did in seen.calls.items() if did in ("passed", "failed")
            for name in fast_test_results.names_of(test)}
-    cases = {test for seen in results for test in seen.skipped} if each_case else set()
-    return [test for test in tests if test not in ran] + sorted(cases - ran - set(tests))
+    silent = [test for test in tests if test not in ran]
+    if not each_case:
+        return silent
+    cases = {test for seen in results for test in (*seen.skipped, *seen.ended)} - ran - set(tests)
+    return silent + sorted(cases) + [f"a case of {name} that its mark leaves out" for seen in results
+                                     for name, came in seen.outcomes.items() if came["deselected"]]
 
 
 class _Elsewhere:
@@ -351,7 +356,7 @@ def main(argv: list[str] | None = None) -> int:
         chosen.write_text("\n".join(tests) + "\n", encoding="utf-8")
         code = subprocess.call([sys.executable, "-P", str(REPO / "scripts" / "fast_test.py"), "--files-from", str(chosen),
                                 "--results-dir", str(results), *options], cwd=str(REPO))
-        # Once a day no case of a test may skip: the unit shards run its other cases, and those hid the one that needs this job.
+        # Once a day every case of a test runs: the unit shards run its other cases, and those hid the one that needs this job.
         silent = not_run(tests, [fast_test_results.read_results(f) for f in results.glob("*.jsonl")], group in DAILY)
     for test in silent:
         print(f"::error::{test} did not run: this job has {group} so that it does")

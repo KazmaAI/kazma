@@ -15,6 +15,7 @@ sys.path.insert(0, str(REPO / "scripts"))
 
 import ci_reach  # noqa: E402
 import prepush  # noqa: E402
+from fast_test_results import Results  # noqa: E402
 
 _IN = "import pytest\n"
 #: A test that needs psycopg, by the way it says so.
@@ -108,12 +109,8 @@ def test_a_daily_test_is_found_by_the_variable_its_job_sets_and_no_other():
 def test_a_daily_test_is_found_by_its_condition_or_its_id(group, name, source):
     file, _, test = name.partition("::")
     assert ci_reach.of_group(group, _IN + source, file) == [name]
-    assert ci_reach.of_group(group, _IN + f"def {test}(): pass  # skip playwright chromium temporal bandit _docker_with_image neural_models cv2\n", "tests/test_x.py") == []
-
-
-def test_another_engines_readiness_is_not_the_neural_ocrs():
-    source = "import neural_models\ndef test_a():\n    status = f()\n    if not status.ready:\n        pytest.skip('x')\n"
-    assert ci_reach.of_group("neural-ocr", _IN + source, "tests/test_x.py") == []
+    other = "  # playwright chromium temporal bandit _docker_with_image neural_models cv2\n    if not status.ready:\n        pytest.skip('x')\n"
+    assert ci_reach.of_group(group, _IN + f"def {test}():{other}", "tests/test_x.py") == [], "another engine's readiness"
 
 
 def _seen(**calls: str) -> SimpleNamespace:
@@ -132,20 +129,24 @@ def test_one_that_skips_in_its_own_job_is_named():
 def test_once_a_day_no_case_of_a_test_skips():
     """Eight cases of ``test_each_fault_ends_honestly`` ran everywhere and hid the three that need Temporal."""
     test = "tests/test_x.py::test_a"
-    first = SimpleNamespace(calls={f"{test}[1]": "passed", f"{test}[2]": "skipped"}, skipped={f"{test}[2]": []})
-    again = SimpleNamespace(calls={f"{test}[2]": "passed"}, skipped={})
+    first = Results(calls={f"{test}[1]": "passed", f"{test}[2]": "skipped"}, skipped={f"{test}[2]": []})
     assert ci_reach.not_run([test], [first], True) == [f"{test}[2]"]
-    assert ci_reach.not_run([test], [first, None, again], True) == [], "it ran in another process of the run"
-    assert ci_reach.not_run([test], [SimpleNamespace(calls={}, skipped={test: []})], True) == [test], "named once"
+    assert ci_reach.not_run([test], [first, None, Results(calls={f"{test}[2]": "passed"})], True) == [], "another process ran it"
+    assert ci_reach.not_run([test], [Results(skipped={test: []})], True) == [test], "named once"
 
 
 @pytest.mark.parametrize("group", ["temporal", "psycopg"])
-def test_a_skipped_case_fails_the_daily_groups_alone(monkeypatch, capsys, group):
+@pytest.mark.parametrize(("line", "named"), [
+    ({"skipped": "tests/test_x.py::test_a[2]", "marks": []}, "test_a[2]"),
+    ({"test": "tests/test_x.py::test_a[2]", "outcomes": ["xfailed"], "seconds": 0.0}, "test_a[2]"),  # xfail(run=False)
+    ({"deselected": {"tests/test_x.py": 1}}, "a case of tests/test_x.py that its mark leaves out"),  # slow
+])
+def test_a_case_without_an_outcome_fails_the_daily_groups_alone(monkeypatch, capsys, group, line, named):
     """The other jobs have cases that skip there: one that needs Windows too, or a server."""
     test = "tests/test_x.py::test_a"
 
     def run(command, **_):
-        lines = [{"process": 1}, {"call": f"{test}[1]", "outcome": "passed"}, {"skipped": f"{test}[2]", "marks": []}]
+        lines = [{"process": 1}, {"call": f"{test}[1]", "outcome": "passed"}, line]
         folder = Path(command[command.index("--results-dir") + 1])
         folder.mkdir()
         (folder / "one.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="ascii", newline="\n")
@@ -155,7 +156,7 @@ def test_a_skipped_case_fails_the_daily_groups_alone(monkeypatch, capsys, group)
     monkeypatch.setattr(ci_reach.subprocess, "call", run)
     daily = group in ci_reach.DAILY
     assert ci_reach.main([group]) == int(daily)
-    assert (f"{test}[2] did not run" in capsys.readouterr().out) == daily
+    assert (f"{named} did not run" in capsys.readouterr().out) == daily
 
 
 @pytest.mark.parametrize(("code", "silent", "expected"), [(0, [], 0), (0, ["tests/test_x.py::test_a"], 1), (3, [], 3)])
