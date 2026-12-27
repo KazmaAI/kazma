@@ -329,6 +329,9 @@ async def test_with_platform_users_every_tool_refuses(real_cron, monkeypatch) ->
     for out in (await answer(tools.schedule_task("1h", "x")), await answer(tools.list_scheduled()),
                 await answer(tools.cancel_scheduled("cron-x")),
                 await answer(tools.edit_scheduled("cron-x", prompt="y"))):
+        if out.startswith("Error:"):
+            title, out = out.split("\n", 1)
+            assert title.endswith("(scheduled_single_operator).")
         assert json.loads(out)["code"] == "scheduled_single_operator"
 
 
