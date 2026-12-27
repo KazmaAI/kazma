@@ -20,11 +20,13 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 import textwrap
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from kazma_core import docker_cli
 from kazma_core.documents import worker_broker as broker_module
 from kazma_core.documents import worker_image
 from kazma_core.documents.worker_broker import BrokerSettings, _Broker
@@ -363,6 +365,7 @@ def test_the_guard_s_stop_ends_the_broker_cleanly_on_windows(tmp_path, handled):
 
 
 def test_the_build_script_tags_and_labels_the_build(tmp_path, monkeypatch):
+    monkeypatch.setattr(docker_cli, "engine_in_force", lambda: "system")
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("_dwi", REPO / "scripts" / "document_worker_image.py")
@@ -424,6 +427,8 @@ def _image_script(monkeypatch, *, built_now: bool):
     broker serves, and every ``image rm`` it sends."""
     import importlib.util
 
+    monkeypatch.delenv("BUILDX_BUILDER", raising=False)
+    monkeypatch.setattr(docker_cli, "engine_in_force", lambda: "desktop")
     spec = importlib.util.spec_from_file_location("_dwi_prune", REPO / "scripts" / "document_worker_image.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -458,10 +463,91 @@ def _image_script(monkeypatch, *, built_now: bool):
     monkeypatch.setattr(module, "docker_argv", lambda args, context=None: ["docker", *args])
     monkeypatch.setattr(module, "_image", image)
     monkeypatch.setattr(module, "_built", lambda docker: list(images))
+    module._real_run = module._run
     monkeypatch.setattr(module, "_run", run)
     monkeypatch.setattr(module, "_guard_broker", lambda: {"image": "kazma-document-worker:src-0000000000000004"})
     monkeypatch.setattr(module.subprocess, "call", call)
     return module, tag, images, removed
+
+
+@pytest.mark.parametrize("argv,existing", [(["build"], False), (["build"], True), (["prune"], True)])
+def test_week_old_build_cache(monkeypatch, capsys, argv, existing):
+    module, _, images, _ = _image_script(monkeypatch, built_now=existing)
+    images.clear()
+    monkeypatch.setattr(docker_cli, "engine_in_force", lambda: "kazma")
+    calls = []
+
+    def run(docker, *args, timeout):
+        calls.append((args, timeout))
+        return SimpleNamespace(returncode=0, stdout="deleted records\nTotal reclaimed space: 28GB\n")
+
+    monkeypatch.setattr(module, "_run", run)
+    assert module.main(argv) == 0
+    assert calls == [(("builder", "prune", "--force", "--filter", "until=168h"), 300)]
+    out = capsys.readouterr().out
+    assert out.count("28GB") == 1 and "deleted records" not in out
+
+
+@pytest.mark.parametrize("elapsed,expected", [(3500, [70]), (3571, [])])
+def test_cache_respects_build_deadline(monkeypatch, capsys, elapsed, expected):
+    module, _, images, _ = _image_script(monkeypatch, built_now=True)
+    images.clear()
+    ticks = iter([0, elapsed])
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    monkeypatch.setattr(docker_cli, "engine_in_force", lambda: "kazma")
+    calls = []
+
+    def run(docker, *args, timeout):
+        calls.append(timeout)
+        return SimpleNamespace(returncode=0, stdout="Total:\t3GB\n")
+
+    monkeypatch.setattr(module, "_run", run)
+    assert module.main(["build"]) == 0
+    assert calls == expected
+    out, err = capsys.readouterr()
+    assert "3GB" in out if expected else "timed out" in err
+
+
+@pytest.mark.parametrize("command", ["build", "prune"])
+@pytest.mark.parametrize("result", ["refused", "timeout", "empty"])
+def test_cache_cleanup_result(monkeypatch, capsys, command, result):
+    module, _, images, _ = _image_script(monkeypatch, built_now=False)
+    images.clear()
+    monkeypatch.setattr(docker_cli, "engine_in_force", lambda: "kazma")
+
+    def run(docker, *args, timeout):
+        if result == "timeout":
+            raise subprocess.TimeoutExpired(args, timeout)
+        return SimpleNamespace(returncode=int(result == "refused"), stderr="denied\n" + "x" * 250,
+                               stdout="Total reclaimed space: 0B\n")
+
+    monkeypatch.setattr(module, "_run", run)
+    assert module.main([command]) == int(command == "prune" and result != "empty")
+    out, err = capsys.readouterr()
+    assert "0B" not in out
+    if result == "empty":
+        assert not err
+    else:
+        assert len(err.splitlines()) == 1 and len(err.strip()) <= 200
+        if result == "timeout":
+            assert "timed out after 300 s" in err and "Command" not in err
+        else:
+            assert "denied" in err
+
+
+@pytest.mark.parametrize("engine,argv,code", [
+    ("system", ["build"], 0), ("desktop", ["prune"], 0), ("other", ["build"], 0),
+    ("kazma", ["build", "--no-prune"], 0), ("kazma", ["status"], 0), ("kazma", ["build"], 1),
+])
+def test_cache_untouched(monkeypatch, capsys, engine, argv, code):
+    module, _, images, _ = _image_script(monkeypatch, built_now=False)
+    images.clear()  # the fake rejects any unexpected Docker command
+    monkeypatch.setattr(docker_cli, "engine_in_force", lambda: engine)
+    if code:
+        monkeypatch.setattr(module.subprocess, "call", lambda *a, **kw: 1)
+    assert module.main(argv) == code
+    out, err = capsys.readouterr()
+    assert "build cache" not in (out + err).lower()  # a path may hold the word
 
 
 @pytest.mark.parametrize("built_now", [False, True], ids=["a new build", "already built"])
@@ -494,3 +580,66 @@ def test_prune_alone_says_a_kept_build_failed(monkeypatch):
     module, _tag, _images, removed = _image_script(monkeypatch, built_now=True)
     assert module.main(["prune", "--keep", "0"]) == 1
     assert "kazma-document-worker:src-0000000000000001" in removed
+
+
+@pytest.mark.parametrize("command", ["build", "prune"])
+def test_image_timeout_still_allows_cache_cleanup(monkeypatch, capsys, command):
+    module, _, images, _ = _image_script(monkeypatch, built_now=True)
+    del images[3:]
+    monkeypatch.setattr(docker_cli, "engine_in_force", lambda: "kazma")
+
+    def run(docker, *args, timeout):
+        if args[:2] == ("image", "rm"):
+            raise subprocess.TimeoutExpired(args, timeout)
+        assert args[:2] == ("builder", "prune")
+        return SimpleNamespace(returncode=0, stdout="Total reclaimed space: 1GB")
+
+    monkeypatch.setattr(module, "_run", run)
+    assert module.main([command]) == int(command == "prune")
+    out, err = capsys.readouterr()
+    assert "1GB" in out and "timed out after 120 s" in err and "Command" not in err
+
+
+@pytest.mark.parametrize("case", ["switched", "gone", "builder"])
+def test_only_kazmas_own_engine_is_cleared(monkeypatch, capsys, case):
+    """The context may change after the check: the command still names Kazma's."""
+    module, _, _, _ = _image_script(monkeypatch, built_now=True)
+    sent = []
+    monkeypatch.setattr(module, "_run", module._real_run)
+    for owner, name in ((module, "run_bounded"), (module.subprocess, "run")):
+        monkeypatch.setattr(owner, name, lambda argv, **kw: sent.append(argv) or SimpleNamespace(
+            returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(module, "docker_argv", docker_cli.docker_argv)
+    monkeypatch.setattr(docker_cli, "engine_in_force", lambda: "kazma")
+    monkeypatch.setattr(docker_cli, "_on_windows", lambda: False)
+    monkeypatch.setattr(docker_cli, "_context_in_force", lambda: docker_cli.DESKTOP_CONTEXT)
+    monkeypatch.setattr(docker_cli, "find_docker_cli", lambda: None if case == "gone" else "docker")
+    if case == "builder":
+        monkeypatch.setenv("BUILDX_BUILDER", "other")
+    failed = module._prune_cache(module.docker_argv, None)
+    assert sent == ([["docker", "--context", docker_cli.KAZMA_CONTEXT, "builder", "prune", "--force",
+                      "--filter", "until=168h"]] if case == "switched" else [])
+    assert failed == int(case == "gone") and ("unavailable" in capsys.readouterr().err) == (case == "gone")
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_the_bounded_run_is_for_windows_only(monkeypatch, windows):
+    """Its memory limit elsewhere could stop Docker's client before a build."""
+    module, _, _, _ = _image_script(monkeypatch, built_now=True)
+    used = []
+    monkeypatch.setattr(module, "_ON_WINDOWS", windows)
+    monkeypatch.setattr(module, "run_bounded", lambda argv, **kw: used.append("bounded"))
+    monkeypatch.setattr(module.subprocess, "run", lambda argv, **kw: used.append("plain"))
+    module._real_run(lambda args: ["docker", *args], "version", timeout=5)
+    assert used == ["bounded" if windows else "plain"]
+
+
+def test_a_docker_that_hangs_behind_another_process_ends_in_time(monkeypatch, tmp_path):
+    """wsl.exe starts a second wsl.exe that holds the output: it isn't waited for."""
+    module, _, _, _ = _image_script(monkeypatch, built_now=True)
+    ended = tmp_path / "ended"
+    second = f"import pathlib, time; time.sleep(20); pathlib.Path({str(ended)!r}).touch()"
+    code = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {second!r}]).wait()"
+    with pytest.raises(subprocess.TimeoutExpired):
+        module._real_run(lambda args: [sys.executable, "-c", code], "version", timeout=1)
+    assert not ended.exists()
