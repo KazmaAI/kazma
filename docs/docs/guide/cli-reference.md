@@ -359,7 +359,8 @@ engine's own apt settings.
 Run `kazma setup engine --upgrade` at a quiet time, outside a maintenance pause.
 After downloading, it waits up to 30 seconds for work to finish. If still busy,
 it stops without installing. Docker restarts unless only Buildx or Compose
-changes. `--yes` accepts the prompt. `--force` interrupts work. If it is cut off, run it again.
+changes. `--yes` accepts the prompt. `--force` interrupts work.
+If the update is cut off, run the command again.
 
 ### 2.13 `kazma restore` {#kazma-restore}
 

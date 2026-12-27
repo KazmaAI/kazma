@@ -292,7 +292,8 @@ def test_upgrade(case, words, monkeypatch, tmp_path, capsys):
     if case == "lostwsl":
         assert events.count("recover") == 2 and "versions" in events and log.index("mark unhold") < log.index("mark hold docker-ce")
     if case in ("failed", "nohold", "stale", "gone"):
-        assert ("not everything is back" if case == "gone" else "containers are back. To finish") in out
+        closing = {"gone": "not everything is back", "nohold": "containers are back. The lines above name"}
+        assert closing.get(case, "containers are back. To finish") in out
     if case == "failed":
         assert log.index("mark unhold") < log.index("--no-download") < log.index("mark hold")
     if case == "decline":
