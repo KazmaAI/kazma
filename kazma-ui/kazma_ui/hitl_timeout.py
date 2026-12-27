@@ -47,8 +47,14 @@ logger = logging.getLogger(__name__)
 _SCAN_INTERVAL_SECONDS = 15.0
 
 _watchdog_task: asyncio.Task | None = None
-# thread_id → monotonic timestamp when the pending approval was first seen
-_first_seen: dict[str, float] = {}
+
+
+# A pause with no interrupt id has only its thread to distinguish it.
+def _timer_key(item: dict[str, Any]) -> tuple[str, str]:
+    return str(item.get("thread_id") or ""), str(item.get("interrupt_id") or "")
+
+
+_first_seen: dict[tuple[str, str] | str, float] = {}
 # Strong refs so auto-deny graph tasks are not GC'd mid-resume.
 _deny_tasks: set[asyncio.Task] = set()
 
@@ -93,7 +99,8 @@ async def _chat_app_route(graph: Any, config: dict[str, Any]) -> tuple[str, str]
     return platform, target
 
 
-async def _time_out(graph: Any, thread_id: str, timeout_s: float, task_action: str | None) -> None:
+async def _time_out(graph: Any, thread_id: str, timeout_s: float, task_action: str | None,
+                    expected_id: str = "") -> None:
     """End an approval that waited too long. A runtime task whose wait expired
     stops (``approval_expired``: ``stop_gen`` bumped, child runs cancelled,
     gates settled) and gets NO deny resume: the deny resume gave the model one
@@ -104,10 +111,10 @@ async def _time_out(graph: Any, thread_id: str, timeout_s: float, task_action: s
 
         await stop_task_and_children(thread_id, reason="approval_expired")
         return
-    await _auto_deny(graph, thread_id, timeout_s)
+    await _auto_deny(graph, thread_id, timeout_s, expected_id)
 
 
-async def _auto_deny(graph: Any, thread_id: str, timeout_s: float) -> None:
+async def _auto_deny(graph: Any, thread_id: str, timeout_s: float, expected_id: str = "") -> None:
     """Resume an expired interrupt with a deny decision."""
 
     config = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
@@ -117,6 +124,13 @@ async def _auto_deny(graph: Any, thread_id: str, timeout_s: float) -> None:
     from kazma_core.safety.commitment.resume import build_resume_command, pending_interrupt
 
     _intr_payload, _intr_id = await pending_interrupt(graph, config)
+    if expected_id and _intr_payload is not None:
+        from kazma_ui.hitl_gate_bridge import gate_names_interrupt
+
+        if expected_id != _intr_id and not await gate_names_interrupt(
+            thread_id, expected_id, _intr_id, _intr_payload
+        ):
+            return
     _resume_cmd = build_resume_command(
         _intr_payload, approved=False, scope="once",
         reason=(
@@ -687,7 +701,7 @@ async def _close_departed_cards(graph: Any, pending: list[dict[str, Any]]) -> li
     for item, whose in found:
         taken.add(id(item))
         tid = str(item.get("thread_id") or "")
-        _first_seen.pop(tid, None)
+        _first_seen.pop(_timer_key(item), None)
         mechanism = str(item.get("mechanism") or "graph")
         config = {"configurable": {"thread_id": tid, "checkpoint_ns": ""}}
         card = str(item.get("gate_id") or item.get("interrupt_id") or tid)
@@ -741,6 +755,7 @@ async def _watchdog_loop(
             # the live install's dumps (14 of 70, 2026-08-30 .. 09-23).
             cfg = await asyncio.to_thread(get_hitl_config)
             if not cfg.get("enabled"):
+                _first_seen.clear()
                 continue
 
             # Tell processes with no bus that a human is reachable here.
@@ -761,6 +776,8 @@ async def _watchdog_loop(
             auto_deny = bool(cfg.get("auto_deny_on_timeout", True))
             from kazma_core.spaces.scope import spaces_enforced
 
+            if timeout_s <= 0:
+                _first_seen.clear()
             if timeout_s <= 0 and not spaces_enforced():
                 continue  # timeout disabled, and no departed person's card to close
 
@@ -780,12 +797,13 @@ async def _watchdog_loop(
                 with install_statements("every space's waiting approvals, for their timeout"):
                     pending = await _get_pending_approvals(graph, checkpointer)
             now = time.monotonic()
-            current_ids = {str(p.get("thread_id")) for p in pending if p.get("thread_id")}
-
-            # Drop threads that resolved (approved/denied/expired) since last tick
-            for tid in list(_first_seen):
-                if tid not in current_ids:
-                    _first_seen.pop(tid, None)
+            current_ids = {_timer_key(p) for p in pending if p.get("thread_id")}
+            # Adopt any existing thread-only start once. New starts always use the pair.
+            for key in current_ids:
+                if key[0] in _first_seen:
+                    _first_seen.setdefault(key, _first_seen.pop(key[0]))
+            for key in set(_first_seen).difference(current_ids):
+                _first_seen.pop(key, None)
 
             # A card of someone who may no longer act in its space is closed
             # now, before any timeout or parking (2026-12) -- also with the
@@ -798,7 +816,8 @@ async def _watchdog_loop(
                 tid = str(item.get("thread_id") or "")
                 if not tid:
                     continue
-                first = _first_seen.setdefault(tid, now)
+                timer = _timer_key(item)
+                first = _first_seen.setdefault(timer, now)
                 age = now - first
                 if age < timeout_s:
                     continue
@@ -809,7 +828,7 @@ async def _watchdog_loop(
                 if _task_action == "parked":
                     continue
                 # Expired
-                _first_seen.pop(tid, None)
+                _first_seen.pop(timer, None)
                 if auto_deny:
                     # Registry = which is pending; checkpoint = how.
                     # A stale row must not resume a graph that is not paused.
@@ -848,7 +867,7 @@ async def _watchdog_loop(
                                 )
 
                                 for row in await live_gates_async(tid):
-                                    if row.state == "pending":
+                                    if row.state == "pending" and (not timer[1] or row.gate_id == timer[1]):
                                         try:
                                             await settle_gate_async(
                                                 row.gate_id, "orphaned"
@@ -869,7 +888,7 @@ async def _watchdog_loop(
                                 "[HITL-WD] orphan sweep skipped", exc_info=True
                             )
                         continue
-                    await _time_out(graph, tid, timeout_s, _task_action)
+                    await _time_out(graph, tid, timeout_s, _task_action, timer[1])
                 else:
                     logger.warning(
                         "[HITL-WD] Approval for thread=%s is %.0fs past the %.0fs "
@@ -879,7 +898,7 @@ async def _watchdog_loop(
                         timeout_s,
                     )
                     # Re-track so we log at most once per window
-                    _first_seen[tid] = now
+                    _first_seen[timer] = now
         except asyncio.CancelledError:
             raise
         except Exception:

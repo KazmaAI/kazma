@@ -210,6 +210,14 @@ class GateRow:
             return True
         return False
 
+    def text_missing(self) -> bool:
+        from kazma_core.safety.card_notes import text_missing
+
+        card = self.payload()
+        return text_missing(card) or (self.args_cut and not any(
+            isinstance(card.get(key), dict) and card[key] for key in ("args", "arguments")
+        ))
+
     def payload(self) -> dict[str, Any]:
         """The card as recorded. One that lost its end (``_PAYLOAD_MAX``) reads as a card that says so, which
         every page only lets a person deny (``card_notes`` "text_missing")."""
@@ -606,6 +614,14 @@ def register_gate(gate: GateRow, *, ttl_seconds: float | None = None) -> GateRow
     shown, digest, gate.payload_json, gate.message = _record_view(
         gate.tool, gate.args_json, gate.payload_json, gate.message,
     )
+    # Workers also accept plain text (swarm.approval_card.render_arguments).
+    # Preserve that complete value as an argument, with the original digest.
+    if gate.mechanism == "swarm_bus" and shown and len(shown) < _ARGS_MAX:
+        try:
+            json.loads(shown)
+        except ValueError:
+            if not shown.lstrip().startswith(("{", "[", '"')):
+                shown = json.dumps({"arguments": shown}, ensure_ascii=False)[:_ARGS_MAX]
     _stamp_whose(gate)
     gate.args_json, gate.args_digest = shown, (gate.args_digest or digest)
     created = False
@@ -831,6 +847,12 @@ def claim_gate(gate_id: str, decision: str, actor: str, *, allow_reclaim: bool =
     ensure_gate_schema()
     conn = _connect()
     try:
+        if decision == "approve":
+            # Keep a concurrent refresh from changing the card between this read and the CAS.
+            conn.execute("BEGIN IMMEDIATE")
+            pending = _get(conn, gate_id)
+            if pending and pending.state == "pending" and pending.text_missing():
+                raise TransitionConflict(gate_id, "complete card", pending.state)
         ok = _cas(
             conn, gate_id, "pending", "claimed",
             {"decision": decision, "actor": actor, "claimed_at": time.time()},
