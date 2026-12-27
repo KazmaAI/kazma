@@ -74,7 +74,9 @@ def drawn(platform: str, card: str, *, links: bool = False) -> str:
         "whatsapp": (lambda words: _coded(words, _whatsapp_code), fenced),
     }.get(platform, (str, str))
     if links:
-        outside = {"telegram": tg_escape, "slack": slack_send.escape_markup}.get(platform, str)
+        # Discord drops a lone backslash before a mark, and Windows folders are full of them.
+        outside = {"telegram": tg_escape, "slack": slack_send.escape_markup,
+                   "discord": lambda words: words.replace("\\", "\\\\")}.get(platform, str)
     return "".join(block(part) if i % 2 and part.strip() else outside(part)
                    for i, part in enumerate(card_parts(card)))
 

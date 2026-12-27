@@ -57,11 +57,11 @@ def test_latest_pg_dump_uses_a_name_that_exists():
         "pg_backup has no _dump_dir; importing it makes the Postgres check "
         "vanish behind an except"
     )
-    assert "import pg_backup_dir" in src
+    assert "import latest_pg_backup" in src
 
     from kazma_core.db import pg_backup
 
-    assert hasattr(pg_backup, "pg_backup_dir")
+    assert hasattr(pg_backup, "latest_pg_backup")
 
 
 def test_latest_pg_dump_picks_the_newest(tmp_path, monkeypatch):
@@ -81,7 +81,7 @@ def test_latest_pg_dump_picks_the_newest(tmp_path, monkeypatch):
 
 def test_no_pg_dump_on_a_postgres_install_is_a_failure(tmp_path, monkeypatch):
     """Absence must not pass by omission when Postgres IS the backend."""
-    monkeypatch.setattr(restore_drill, "_latest_pg_dump", lambda: None)
+    monkeypatch.setattr(restore_drill, "_latest_pg_dump", lambda damaged: None)
     monkeypatch.setattr(
         "kazma_core.db.pg_backup.pg_backup_enabled", lambda: True, raising=False
     )
@@ -101,7 +101,7 @@ def test_no_pg_dump_on_a_postgres_install_is_a_failure(tmp_path, monkeypatch):
 
 
 def test_no_pg_dump_on_sqlite_is_not_a_failure(tmp_path, monkeypatch):
-    monkeypatch.setattr(restore_drill, "_latest_pg_dump", lambda: None)
+    monkeypatch.setattr(restore_drill, "_latest_pg_dump", lambda damaged: None)
     monkeypatch.setattr(
         "kazma_core.db.pg_backup.pg_backup_enabled", lambda: False, raising=False
     )
@@ -123,7 +123,7 @@ def test_a_bare_directory_name_still_resolves(tmp_path, monkeypatch):
     (backup / "manifest.json").write_text('{"version": 1}', encoding="utf-8")
     (backup / ".env").write_text("X=1", encoding="utf-8")
 
-    monkeypatch.setattr(restore_drill, "_latest_pg_dump", lambda: None)
+    monkeypatch.setattr(restore_drill, "_latest_pg_dump", lambda damaged: None)
     monkeypatch.setattr(
         "kazma_core.db.pg_backup.pg_backup_enabled", lambda: False, raising=False
     )

@@ -620,7 +620,7 @@ existed with nothing calling it, so history was never pruned.
 - **`WorkerPhonebook`** (`swarm/phonebook.py`) — `summon(name)` builds an `InProcessWorker` from a WorkerRegistry entry (legacy TelegramWorker subprocess path removed); it runs nothing itself. `SwarmEngine.dispatch_by_name` registers a summoned worker the engine does not hold, adds the V2 `recall.search` hits (strategies + this worker's learnings, **prompt-fenced**, off the event loop: `phonebook.memory_context`) and dispatches through `dispatch()`, with admission, the RUNNING row and cancellation like any task.
 - **`worker_factory._IN_PROCESS_TYPES`** = `\{"in_process", "telegram_bot"\}` — both resolve to `InProcessWorker`.
 
-> **No predefined role/preset catalog.** Roles are free-form strings. The registry starts empty (nothing ships in it): it holds the workers added from the Swarm page or the API. A worker with an empty `system_prompt` counts as a generalist (`WorkerEntry.is_generalist`) whatever its expertise tags.
+> **No predefined role/preset catalog.** Roles are free-form strings. The registry starts empty (nothing ships in it): it holds the workers added from the Swarm page or the API, and the page's edits and removals of workers from `kazma.yaml`. A worker with an empty `system_prompt` counts as a generalist (`WorkerEntry.is_generalist`) whatever its expertise tags.
 
 ---
 
@@ -815,7 +815,7 @@ so the swarm works with zero pre-registered workers.
 - **`reliability_registry.py` is config-only.** The half-open `_probe_in_flight` logic and the generations live on the `CircuitBreaker` dataclass in `reliability.py`. Anyone modifying breaker semantics must edit `reliability.py`, not the registry.
 - **No line numbers here.** This page names files and symbols; line numbers drifted (the approve and reject routes moved by about 90 lines) and are not kept.
 - **Symbol `_MAX_VISITS` vs `MAX_VISITS`:** the engine docstring uses the underscored form, but the exported constant is `MAX_VISITS`. Same value (2).
-- **The registry holds only the workers you add.** It ships empty; the production worker definitions are the templates in `swarm_templates.json`, from which the autoscaler spawns workers on demand.
+- **The registry holds only the workers you add and your changes to workers from `kazma.yaml`.** To let the file count again for a worker you edited or removed, stop Kazma and take that worker's row out of `swarm_registry.json`. The registry ships empty; the production worker definitions are the templates in `swarm_templates.json`, from which the autoscaler spawns workers on demand.
 - **Prometheus exists on the app** (`GET /metrics`). Swarm `MetricsCollector` is a separate SQLite snapshot — not a second Prom registry.
 - **Soul is ConfigStore / WorkerRegistry**, never `agent_evolution.json` and never a markdown `SOUL.md`.
 - Binding HITL rules: AGENTS.md §7 (one shared decision per bus request), §30 (registry), collision H-8/H-9/H-12/T-2.

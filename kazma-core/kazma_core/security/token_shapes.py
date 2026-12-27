@@ -44,6 +44,8 @@ TOKEN_SHAPES: tuple[tuple[str, str], ...] = (
     ("discord_token", r"(?<![A-Za-z0-9_\-])[MNO]" + _B64 + r"{23,27}\." + _B64 + r"{6}\." + _B64 + r"{27,}+"),
     ("openai_stripe", r"\b(?:sk|rk)[\-_]" + _B64 + r"{8,}+"),
     ("slack", r"\bx(?:ox[abeoprs]|app)-[A-Za-z0-9\-]{8,}+"),
+    ("npm", r"(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36,}+(?:_[A-Za-z0-9]{36,}+)*+"),
+    ("pypi", r"\bpypi-AgE" + _B64 + r"{29,}+"),
     ("github", r"\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{8,}+"),
     ("gitlab", r"\bglpat-[A-Za-z0-9_\-]{16,}+"),
     ("huggingface", r"\bhf_[A-Za-z0-9]{20,}+"),

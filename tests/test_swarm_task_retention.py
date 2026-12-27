@@ -148,7 +148,7 @@ def test_the_maintenance_cadence_carries_the_retention_sweep():
         "WAL archive",
         "checkpoint retention",
         "supervisor watch", "install changes", "document worker broker", "guard dependencies",
-        "malware signatures",
+        "malware signatures", "update watch",
         "dependency advisories",
         "model failover drill",
         "provider health",

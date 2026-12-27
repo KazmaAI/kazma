@@ -1167,7 +1167,7 @@ html.col-resizing .main-content { transition: none; }
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
-.notif-item-reason { font-size: 0.86rem; color: var(--text-muted); overflow-wrap: anywhere; }
+.notif-item-reason { font-size: 0.86rem; color: var(--text-muted); overflow-wrap: anywhere; white-space: pre-line; }
 .notif-item-reason:empty { display: none; }
 /* Read: a problem stays, dimmed, until it is fixed (2026-11-08). */
 .notif-item.is-read { opacity: 0.6; }

@@ -31,21 +31,26 @@ class _EventFields(TypedDict, total=False):
     description: Annotated[str, "the event's notes"]
 
 
-async def _instants(times: dict[str, str]) -> dict[str, str]:
+async def _instants(times: dict[str, str], *, window: bool = False) -> dict[str, str]:
     """``asked_times`` on the operator's clock; what cannot be is refused
     before anything is sent."""
     try:
-        return asked_times(times, await asyncio.to_thread(operator_zone))
+        return asked_times(times, await asyncio.to_thread(operator_zone), window=window)
     except ValueError as exc:
         raise RefusedBeforeEffect(f"Error: {exc}.") from exc
 
 
 def _default_window(time_min: str = "", time_max: str = "") -> tuple[str, str]:
-    """Default to the next 7 days when bounds are omitted."""
-    now = datetime.now(timezone.utc)
-    lo = time_min or now.isoformat()
-    hi = time_max or (now + timedelta(days=7)).isoformat()
-    return lo, hi
+    """Default to 7 days from the start asked for, or from now."""
+    lo = (time_min or "").strip() or datetime.now(timezone.utc).isoformat()
+    if (time_max or "").strip():
+        return lo, time_max
+    try:
+        if len(lo) == 10:  # a date as the end covers that whole day
+            return lo, (datetime.fromisoformat(lo) + timedelta(days=6)).date().isoformat()
+        return lo, (datetime.fromisoformat(lo) + timedelta(days=7)).isoformat()
+    except (ValueError, OverflowError):
+        return lo, lo  # refused by ``asked_times``, which says why
 
 
 def _fmt(events: list) -> str:
@@ -76,11 +81,12 @@ async def list_events(
     )
 
     lo, hi = _default_window(time_min, time_max)
+    bounds = await _instants({"start": lo, "end": hi}, window=True)
     try:
         # account: a mail account's name or address picks its calendar.
         # The router reads settings and the vault: off the event loop.
         backend = await asyncio.to_thread(get_backend, provider, account or None)
-        events = await backend.list_events(lo, hi, max_results)
+        events = await backend.list_events(bounds["start"], bounds["end"], max_results)
     except CalendarNotConnectedError as exc:
         # Raised while choosing the account, before anything was read or sent.
         raise RefusedBeforeEffect(f"Error: {exc.hint}") from exc
@@ -109,7 +115,7 @@ async def create_event(
     if not summary or not summary.strip():
         raise RefusedBeforeEffect("Error: event summary is required.")
     if not start or not end:
-        raise RefusedBeforeEffect("Error: start and end (ISO 8601) are required.")
+        raise RefusedBeforeEffect("Error: give start and end as ISO 8601 times, for example 2027-01-05T15:00.")
     when = await _instants({"start": start, "end": end})
     from kazma_skills.native.calendar.router import (
         CalendarNotConnectedError,
@@ -198,8 +204,7 @@ async def find_free_slots(
 ) -> str:
     """Find free slots of ``duration_minutes`` on ``date`` (YYYY-MM-DD or ISO):
     its working day in the operator's zone (``backends.base.free_slots``)."""
-    if not date or not date.strip():
-        return "Error: date (YYYY-MM-DD) is required."
+    when = await _instants({"date": date})
     from kazma_skills.native.calendar.router import (
         CalendarNotConnectedError,
         get_backend,
@@ -209,7 +214,7 @@ async def find_free_slots(
         # account: a mail account's name or address picks its calendar.
         # The router reads settings and the vault: off the event loop.
         backend = await asyncio.to_thread(get_backend, provider, account or None)
-        slots = await backend.find_free_slots(date.strip(), duration_minutes)
+        slots = await backend.find_free_slots(when["date"], duration_minutes)
     except CalendarNotConnectedError as exc:
         # Raised while choosing the account, before anything was read or sent.
         raise RefusedBeforeEffect(f"Error: {exc.hint}") from exc
