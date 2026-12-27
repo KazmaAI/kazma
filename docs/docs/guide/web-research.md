@@ -320,14 +320,13 @@ Chromium where needed. Public websites still require network access. Search engi
 LLM synthesis and embeddings have separate provider settings. Some sites remain
 blocked; a visible failure is preferable to undisclosed hosted fallback.
 
-On HTTP 403, Kazma tries its browser once without repeating the plain
-request. If both readers are refused or the browser cannot run, model reads
-and research source saves remember the address for 30 minutes in this process.
-Two different refused addresses without a successful read in between pause
-local reads across that origin for 30 minutes. Cached pages remain available.
-A permitted hosted reader can still try a new address. Knowledge imports,
-crawls and resumed crawls follow their own rules. When a site asks Kazma
-to wait, the error names the site and gives the remaining wait when known.
+The plain request isn't repeated after HTTP 403. Kazma tries its browser.
+If both are refused or the browser cannot run, model reads and research saves
+remember the requested and final addresses for 30 minutes per space and process.
+Two refused paths on the final origin pause local reads there for 30 minutes.
+Queries and trailing slashes don't distinguish paths. A local success resets the
+count. Hosted recovery doesn't, and a save that disallows it leaves the try
+available. Cached pages, Knowledge imports and crawls keep their own rules.
 
 Hosted extraction requires both the remote mode and a named provider allowlist:
 
@@ -474,7 +473,7 @@ are required in addition to the settings below.
   | DuckDuckGo (`ddgs`) | Skipped visibly because its opaque origin fanout cannot enforce the shared origin policy |
   | Jina / Firecrawl **API** calls | **Direct** (third-party fetches the target; keep API keys off residential) |
   | LLM APIs | **Never** (`http_pool`) |
-  - **IP rotation** — a transient retry may use a different exit address. HTTP 403 never triggers rotation.
+  - **IP rotation** — a transient retry may use a different exit address. The plain request isn't repeated after HTTP 403.
   - **UA rotation** — curated pool in `proxy/client.py::USER_AGENT_POOL`.
   - **429 and transient 5xx retries with backoff** (three pauses with jitter) on the `read_url` httpx path.
 - **Scraping-scoped only.** The proxy never touches LLM API calls.
