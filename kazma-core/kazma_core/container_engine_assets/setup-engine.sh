@@ -48,7 +48,8 @@ kazma_trust_docker_key() {
 }
 
 exec 9</etc/apt
-flock -w 5 9 || { echo "Engine maintenance is running. Try again shortly." >&2; exit 1; }
+if [[ $BIP == recover ]]; then flock -w 60 9 || { echo "Engine maintenance is running." >&2; exit 75; }
+else flock -w 5 9 || { echo "Engine maintenance is running. Try again shortly." >&2; exit 1; }; fi
 # End of shared Docker checks
 
 # Drives at /c, /g (compose's COMPOSE_CONVERT_WINDOWS_PATHS writes /c/...),
@@ -92,19 +93,19 @@ kazma_https_sources() {
 
 export DEBIAN_FRONTEND=noninteractive
 kazma_https_sources /etc/apt
-apt-get update -q
-apt-get upgrade -y -q
-apt-get install -y -q ca-certificates curl gnupg openssl unattended-upgrades
+apt-get update -q </dev/null
+</dev/null apt-get upgrade -y -q
+apt-get install -y -q ca-certificates curl gnupg openssl unattended-upgrades </dev/null
 kazma_trust_docker_key /etc/apt/keyrings
 if ! command -v dockerd >/dev/null 2>&1; then
   echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable" \
     > /etc/apt/sources.list.d/docker.list
-  apt-get update -q
-  apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  apt-get update -q </dev/null
+  apt-get install -y -q docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin </dev/null
 fi
 # Keep Docker out of unattended upgrades. `kazma setup engine --upgrade --check`
-# reports available releases and holds without installing anything.
-apt-mark hold docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin >/dev/null
+# reports releases and holds. Run kazma setup engine --upgrade to install them.
+apt-mark hold docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin >/dev/null </dev/null
 
 # Mutual TLS: a CA kept here (root only), a server certificate for
 # 127.0.0.1, and a client certificate for Windows. Made once.

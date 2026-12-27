@@ -49,6 +49,7 @@ import os
 import shutil
 import subprocess
 import time
+import uuid
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -785,28 +786,141 @@ def _action_distro(run: Runner, log: Callable[[str], None], opener: Any) -> tupl
     return False, f"wsl --import failed: {text.strip()[-300:]}"
 
 
-def check_engine_versions(run: Runner, say: Callable[[str], None]) -> int:
+def _packages(run: Runner, mode: str, *args: str) -> tuple[int, str]:
     shared, marker, _ = _asset("setup-engine.sh").partition("# End of shared Docker checks")
     if not marker:
-        say("Missing Docker key check. Repair the Kazma installation.")
-        return 1
-    code, report = _out(run, ["wsl.exe", "-d", DISTRO, "-u", "root", "--", "bash", "-s", "--", "versions"],
-                        stdin=shared + _asset("upgrade-engine.sh"), timeout=180, env=_wsl_env(), stdout_only=True)
+        return 1, "Missing Docker key check. Repair the Kazma installation."
+    return _out(run, ["wsl.exe", "-d", DISTRO, "-u", "root", "--", "bash", "-s", "--", mode, *args],
+                stdin=shared + _asset("upgrade-engine.sh"), timeout=1800 if mode in ("download", "install") else 180,
+                env=_wsl_env(), stdout_only=True)
+
+
+def check_engine_versions(run: Runner, say: Callable[[str], None], *,
+                          confirm: Callable[[], bool] | None = None,
+                          refusal: Callable[[bool], str] | None = None, force=False) -> int:
+    code, report = _packages(run, "preview" if confirm else "versions")
     if code:
-        say(f"Could not check Docker releases. {report.strip()[-400:] or f'WSL exited with code {code}.'}")
+        say(f"Could not check Docker releases. Check WSL and retry. {report.strip()[-400:] or f'WSL exited with code {code}.'}")
         return 1
     rows = report.splitlines()
     if len(rows) >= 8 and rows[-1] == "REPAIR_NEEDED":
         for row in rows[:-1]:
             say(row)
         return 1
-    if len(rows) != 6 or rows[-1] not in ("CURRENT", "UPDATE_AVAILABLE"):
+    plan = confirm and refusal and rows and rows[-1].startswith(("PLAN 0 ", "PLAN 1 "))
+    if len(rows) != 6 or not plan and rows[-1] not in ("CURRENT", "UPDATE_AVAILABLE"):
         say("Docker's package report was incomplete. Retry the check.")
         return 1
     for row in rows[:-1]:
         say(row)
+    if plan:
+        return _upgrade(run, say, confirm, refusal, rows[-1].split()[1:], force)
     say("Everything is up to date and held." if rows[-1] == "CURRENT" else "Updates are available.")
     return 0
+
+
+def _containers(run: Runner) -> dict[str, str] | None:
+    code, report = _docker(run, "ps", "--filter", "status=running", "--format", "{{.Names}} {{.Status}}", timeout=10)
+    return None if code else dict(line.split(" ", 1) for line in report.splitlines() if " " in line)
+
+
+def _returned(run: Runner, say: Callable[[str], None], before: dict[str, str], rules: bool, helpers: bool) -> bool:
+    say("Checking containers and Docker.")
+    deadline, previous = time.monotonic() + 120, None
+    while True:
+        now = _containers(run)
+        ready = {n for n, status in (now or {}).items() if n in before and status and
+                 ("unhealthy" in before[n] or "starting" not in status and "unhealthy" not in status)}
+        missing = before.keys() - ready
+        if now is not None and not missing and previous == ready:
+            break
+        if time.monotonic() >= deadline:
+            if now is None:
+                say("Docker did not answer. Run kazma setup engine --check.")
+            if before:
+                say("Not stably running: " + ", ".join(sorted(missing or before)) + ". Check logs and start them again.")
+            return False
+        previous = ready if now is not None else None
+        time.sleep(3)
+    for n in ready:
+        if "unhealthy" in before[n] and "(healthy)" not in now[n]:
+            say(f"{n} was already unhealthy. Check its logs.")
+    ok = True
+    for name, was, current in (("Egress rules", rules, egress_rules_in_effect(run)),
+                               ("Stop helpers", helpers, _stop_helpers_current())):
+        if not current and not was and name == "Egress rules" and not _network_given():
+            say("Egress rules are not needed until someone's code is given the network.")
+        elif not current:
+            say(f"{name} {'lost' if was else 'already missing or outdated'}. Repair with kazma setup engine.")
+            ok = ok and not was
+    return ok
+
+
+def _upgrade(run, say, confirm, refusal, plan, force):
+    from kazma_core.tools.code_exec import JAIL_NAME_PREFIX
+
+    jobs = ("kazma-docjob-", JAIL_NAME_PREFIX)
+    reason = refusal(False)
+    if reason or (before := _containers(run)) is None:
+        say(reason or "Docker did not answer. Nothing was changed. Run kazma setup engine --check.")
+        return 1
+    say(f"{len(before)} running container{'s' if len(before) != 1 else ''}. " + (
+        "Docker restarts. Kazma's databases and search are away for about a minute."
+        if plan[0] == "1" else "Only plugins change. Docker and containers will not restart."))
+    if not confirm():
+        say("Nothing was done.")
+        return 1
+    token, updated = uuid.uuid4().hex, False
+    try:
+        try:
+            say("Downloading Docker packages.")
+            code, report = _packages(run, "download", token, *plan[1:])
+            if code or report.splitlines()[-1:] != ["DOWNLOADED"]:
+                say(report.strip()[-400:] if "Nothing was changed" in report else f"Nothing was changed. Check releases and retry. {report[-400:]}")
+                return 1
+            rules, helpers = egress_rules_in_effect(run), _stop_helpers_current()
+            say("Checking work (--force)." if force else "Waiting up to 30 seconds for Kazma to finish work.")
+            if reason := refusal(True):
+                say(reason)
+                return 1
+            current = _containers(run)
+            if current and not force and any(n.startswith(jobs) for n in current):
+                say("Kazma is busy with a job. Nothing was changed. Retry when it finishes.")
+                return 1
+            before = {n: v for n, v in before.items() if not n.startswith(jobs)}
+            if current is None or before.keys() != {n for n in current if not n.startswith(jobs)}:
+                say("Running containers changed or Docker stopped answering. Nothing was changed. Check and retry.")
+                return 1
+            before = {n: current[n] for n in before}
+            say("Installing Docker packages.")
+            try:
+                code, report = _packages(run, "install", token, *plan[1:])
+            except KeyboardInterrupt:
+                code, report = 1, "Interrupted"
+            updated = not code and report.splitlines()[-1:] == ["UPGRADED"]
+            if not updated:
+                say(f"Installation interrupted or incomplete. {report.strip()[-400:]}")
+                code, state = _packages(run, "recover", token)
+                if code and code != 75:  # WSL itself may have stopped. Only repeat the idempotent repair.
+                    code, state = _packages(run, "recover", token)
+                say(state.strip() or "WSL unavailable.")
+                if code:
+                    say("Installation may still be running. Retry kazma setup engine --upgrade --check when WSL answers.")
+                    return 1
+                check_engine_versions(run, say)
+        finally:
+            if _packages(run, "discard", token)[0]:
+                say("Could not clear the download cache. Check WSL and engine maintenance.")
+        back = _returned(run, say, before, rules, helpers)
+        if back and updated:
+            say("Docker updated and answering. All five packages held and previously running containers back.")
+            return 0
+        say("Docker was updated, but not everything is back. See the lines above." if updated else
+            "The containers are back. " * back + "To finish an update named above, run kazma setup engine --upgrade.")
+    except KeyboardInterrupt:
+        say(("Docker was updated, the containers were not checked. Run kazma setup engine --check." if updated else
+             "Interrupted. Check package state with kazma setup engine --upgrade --check."))
+    return 1
 
 
 def _action_docker(run: Runner, log: Callable[[str], None], opener: Any) -> tuple[bool, str]:
