@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from collections.abc import Awaitable
 from typing import Any
 
 from kazma_core.permissions import PermissionFileError, read_permission_file
@@ -33,6 +34,7 @@ _rbac: Any = None
 _sandbox: Any = None
 _flow: Any = None
 _yaml_cache: dict[str, dict] = {}
+_known_division: str | None = None  # the last one read from the settings
 
 # Strong refs for best-effort close tasks scheduled from sync contexts.
 _RESET_TASKS: set = set()
@@ -127,15 +129,22 @@ def division_enforcement_on() -> bool:
 
 
 def current_division_context() -> tuple[str, str] | None:
-    """``(user_id, division)`` or ``None`` when enforcement is off."""
+    """``(user_id, division)`` or ``None`` when enforcement is off.
+
+    While the settings can't be read, the last answer counts: an outage
+    neither drops a division nor stops the tools of an install without one."""
+    global _known_division
     div = (os.environ.get("KAZMA_DIVISION") or "").strip()
     if not div:
-        try:
-            from kazma_core.config_store import get_config_store
+        from kazma_core.config_store import get_config_store
 
-            div = str(get_config_store().get("agent.division") or "").strip()
-        except Exception:
-            div = ""
+        try:
+            _known_division = str(get_config_store().get("agent.division") or "").strip()
+        except Exception as exc:
+            if _known_division is None:
+                raise
+            logger.warning("[division] settings not readable (%s), the last known division counts", type(exc).__name__)
+        div = _known_division
     if not div:
         return None
     user = (os.environ.get("KAZMA_DIVISION_USER") or "default").strip() or "default"
@@ -209,10 +218,25 @@ def _mcp_allowed(server: str, spec: dict) -> bool:
     return server not in spec.get("denied_mcp_servers", []) and (not allowed or server in allowed)
 
 
-async def check_division_tool(tool_name: str) -> str | None:
+async def division_result(check: Awaitable[str | None]) -> str | None:
+    """Keep the same refusal at every dispatch boundary."""
+    try:
+        return await check
+    except Exception as exc:
+        logger.error("Division permissions check failed: %s", type(exc).__name__)
+        try:
+            if await asyncio.to_thread(current_division_context) is None:
+                return None
+        except Exception:
+            logger.error("Could not determine the current division")
+        return "Division permissions check failed. Nothing ran."
+
+
+async def check_division_tool(tool_name: str, *, server: str | None = None, ask: bool = True) -> str | None:
     """Return an error string to block the tool, or None to allow.
 
-    No division configured → None (fail-open).
+    No division configured → None (fail-open). *ask* False makes no
+    authorization request: a list over every server asks for nothing.
     """
     ctx = await asyncio.to_thread(current_division_context)  # a settings read (audit 2026-10-26 AUD-111)
     if ctx is None:
@@ -228,7 +252,8 @@ async def check_division_tool(tool_name: str) -> str | None:
             )
     except Exception:
         logger.debug("[division] membership ensure skipped", exc_info=True)
-    server = mcp_server_from_tool(tool_name)
+    if server is None:
+        server = mcp_server_from_tool(tool_name)
     if not server:
         return None
     try:
@@ -241,6 +266,8 @@ async def check_division_tool(tool_name: str) -> str | None:
     except Exception as exc:
         logger.error("Division permissions check failed: %s", type(exc).__name__)
         return "Division permissions check failed. Nothing ran."
+    if denied and not ask:
+        return f"[division] MCP server {server!r} denied for division {division!r}"
     if denied:
         try:
             flow = get_authorization_flow()
