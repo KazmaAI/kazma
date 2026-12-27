@@ -323,15 +323,22 @@ test("negative control: grouping by the raw line would split one fault in two", 
 
 import { cleanNote, INVISIBLE } from "../src/reports.js";
 
-// The fastest of several runs: a scheduler or GC pause only ever adds time,
-// so the minimum is the work itself. A median of 5 still read a busy CI
-// runner's pause as a quadratic jump (5.7 ms for 64 KB against 0.6 ms).
-function fastest(fn, runs = 7) {
-  let best = Infinity;
-  for (let i = 0; i < runs; i += 1) {
-    const t0 = process.hrtime.bigint();
-    fn();
-    best = Math.min(best, Number(process.hrtime.bigint() - t0));
+// The fastest run of each, in nanoseconds: a scheduler or GC pause only ever
+// adds time, so the least is the work itself. They take turns, so a machine
+// that gets busy slows both. Seven runs of one and then seven of the other
+// read a busy CI runner as a quadratic jump (0.4 ms and 5 ms, 2026-12-27).
+// More runs until *enough* says yes, for five seconds at most.
+function fastestOfEach(runs, enough) {
+  const best = runs.map(() => Infinity);
+  const since = (t0) => Number(process.hrtime.bigint() - t0);
+  const start = process.hrtime.bigint();
+  for (let turn = 0; turn < 10 || (turn < 60 && !enough(best)); turn += 1) {
+    for (const [i, run] of runs.entries()) {
+      const t0 = process.hrtime.bigint();
+      run();
+      best[i] = Math.min(best[i], since(t0));
+    }
+    if (since(start) > 5e9) break;
   }
   return best;
 }
@@ -359,20 +366,9 @@ test("cleaning a report's text grows with its length, not its square", () => {
     work(small)(); // warm up
     // Linear: about 4x for 4x the text; quadratic would be about 16x. The
     // floor only spares a machine so fast that both take under a millisecond.
-    // A machine that got busy between the two measurements showed 13x once.
-    // Quadratic work is over the limit in every round, a busy moment is not,
-    // and it never costs the fastest run half a second.
-    const rounds = [];
-    let linear = false;
-    let slow = false;
-    while (!linear && !slow && rounds.length < 4) {
-      const a = fastest(work(small));
-      const b = fastest(work(big));
-      linear = b < a * 9 || b < 1e6;
-      slow = b > 5e8;
-      rounds.push(`32 KB took ${a} ns, 128 KB took ${b} ns`);
-    }
-    assert.ok(linear, `${name}: ${rounds.join("; ")}`);
+    const linear = ([a, b]) => b < a * 9 || b < 1e6;
+    const [a, b] = fastestOfEach([work(small), work(big)], linear);
+    assert.ok(linear([a, b]), `${name}: 32 KB took ${a} ns, 128 KB took ${b} ns`);
   }
 });
 
