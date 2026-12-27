@@ -230,6 +230,13 @@ def test_the_public_demo_through_its_proxy_keeps_working(monkeypatch: pytest.Mon
         headers={"host": "demo.example.org", "x-forwarded-for": "203.0.113.9"}).status_code == 200
 
 
+@pytest.mark.parametrize("headers", [REBOUND, {"x-forwarded-for": "192.0.2.1"}])
+def test_started_secret_requires_credentials(monkeypatch, headers):
+    monkeypatch.setenv("KAZMA_AUTH_DISABLED", "1")
+    monkeypatch.setenv("KAZMA_SECRET", "s" * 32)
+    assert _client().get("/api/settings/probe", headers=headers).status_code == 401
+
+
 def test_a_secret_install_is_untouched(monkeypatch: pytest.MonkeyPatch) -> None:
     """Sign-in on: the credential is the gate, the Host check stays out."""
     monkeypatch.setenv("KAZMA_SECRET", "s" * 32)
