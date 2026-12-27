@@ -63,6 +63,8 @@ def pipeline_fingerprint(cfg: ReplyConfig) -> str:
         for module in ("stores/knowledge.py", "stores/knowledge_index.py", "memory/embedder.py", "memory/federated_search.py"):
             code[module] = hashlib.sha256((root / module).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
     policy = asdict(cfg)
+    for card in policy["subjects"]:
+        card.pop("fixed_rules", None)
     # New fields bind by default. Dispatch rechecks delivery limits against live reservations.
     for field in ("fixed_rules", "mode", "enabled", "max_replies_per_day", "max_replies_per_target_per_day",
                   "poll_interval_s", "max_replies_per_thread", "cooldown_per_thread_s", "drafting_references", "post_length"):

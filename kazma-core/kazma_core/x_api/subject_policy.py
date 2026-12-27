@@ -237,11 +237,9 @@ def revise_cards(previous: Any, cards: list[dict[str, Any]]) -> list[dict[str, A
     for card in cards:
         before = by_id.get(card["id"].casefold())
         updated = dict(card)
-        if before:
-            before.setdefault("fixed_rules", {})
         updated.setdefault("fixed_rules", (before or {}).get("fixed_rules", {}))
-        content = {key: value for key, value in updated.items() if key != "revision"}
-        old_content = {key: value for key, value in (before or {}).items() if key != "revision"}
+        content = {key: value for key, value in updated.items() if key not in ("revision", "fixed_rules")}
+        old_content = {key: value for key, value in (before or {}).items() if key not in ("revision", "fixed_rules")}
         updated["revision"] = (before["revision"] + int(content != old_content)) if before else 1
         revised.append(updated)
     return revised

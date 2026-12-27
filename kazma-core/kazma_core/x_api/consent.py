@@ -252,7 +252,7 @@ def fixed_hold(text, cfg, ids, recipient, own=None):
         if own is None:
             own = get_x_config().verified_username
         if hit := broken_rule(text, rules, recipient=recipient, own=own):
-            return REASONS[hit[0]]
+            return REASONS[hit[0]] + (f" ({hit[1]})" if hit[1] else "")
     return ""
 
 

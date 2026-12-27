@@ -1711,8 +1711,8 @@ PAIRS: list[Pair] = [
          "defend this", "دافع عن هذا", _summon_side, "support"),
     *[Pair(f"x_{group}_{name}", (M + "x_api/" + home,), en, ar, run, answer)
       for group, (run, home, rows) in _X_WORDS.items() for name, en, ar, answer in rows],
-    Pair("x_fixed_price", (M + "x_api/fixed_rules.py",), "5 KD", "٥ دنانير",
-         lambda text: broken_rule(text, {"no_prices": True}, recipient="sam")[0], "no_prices"),
+    Pair("x_fixed_words", (M + "x_api/fixed_rules.py",), "Secret", "وبالسر",
+         lambda text: broken_rule(text, {"words": ["secret", "سر"]}, recipient="sam")[0], "words"),
     Pair("x_thread_sentences", (M + "x_api/thread_split.py",),
          ("Where is the harbor and when does it open today? Who keeps the key of the gate at night?", "latin"),
          ("أين يقع الميناء ومتى يفتح أبوابه اليوم؟ من يحتفظ بمفتاح البوابة في الليل حتى الصباح؟", "arabic"),

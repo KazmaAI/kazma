@@ -2056,7 +2056,7 @@ async def _handle_summon_claimed(
         from kazma_core.x_api.consent import fixed_hold
 
         ids = [item.id for item in subjects]
-        violation = fixed_hold(draft, cfg, ids, summoner, ours)
+        violation = await asyncio.to_thread(fixed_hold, draft, cfg, ids, summoner, ours)
         if violation and not informative_miss and violation != REASONS["invalid_rules"]:
             writing["revision_note"] = violation
             try:
@@ -2064,13 +2064,11 @@ async def _handle_summon_claimed(
             except DraftFailed:
                 revised = ""
             if revised and not screen_draft(revised, screen_subject, maximum=maximum, subjects=subjects):
-                draft = revised
-                unjudged = False
-                rows = await _check_cards(beyond_the_line(draft), subjects, mood, context, grounding.sources)
-                checks, informative_miss = _drop_informative_evidence_fails(rows)
-                violation = fixed_hold(draft, cfg, ids, summoner, ours)
-                if contract_mismatch(draft, requested):
-                    mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["voice_mismatch"])
+                candidate = await _check_cards(beyond_the_line(revised), subjects, mood, context, grounding.sources)
+                verified, missed = _drop_informative_evidence_fails(candidate)
+                if not missed and not contract_mismatch(revised, requested) and all(c.verdict == "pass" for c in verified):
+                    if not await asyncio.to_thread(fixed_hold, revised, cfg, ids, summoner, ours):
+                        draft, rows, checks, unjudged, violation = revised, candidate, verified, False, ""
         if violation:
             mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, violation)
     check_data = tuple(check.to_dict() for check in checks)
