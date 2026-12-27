@@ -1475,7 +1475,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "chat.hitl_note_print_limits": {
         "en": "PDF print copies omit attachments, scripts, layers and special metadata. Forms, annotations and unsupported links stop the copy. Keep the original.",
-        "ar": "لا تحتفظ نسخة طباعة PDF بالمرفقات والبرامج النصية والطبقات والبيانات الوصفية الخاصة. توقف النماذج والتعليقات والروابط غير المدعومة إنشاء النسخة. احتفظ بالأصل.",
+        "ar": "لا تحتفظ نسخة طباعة PDF بالمرفقات والبرامج النصية والطبقات والبيانات الوصفية الخاصة. لا تُنشأ النسخة إذا كان في الملف نماذج أو تعليقات أو روابط غير مدعومة. احتفظ بالأصل.",
     },
     "chat.hitl_note_document_rebuild": {
         "en": "Rebuild a new document instead? It may lose pictures, layout, numbering, answer marks and original text. Approve only if you accept those losses.",
