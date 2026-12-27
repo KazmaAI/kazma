@@ -135,7 +135,25 @@ def test_a_page_update_writes_its_own_job_only(journal, monkeypatch):
     assert abs(beside - alone) < 256 and beside < 4096, (alone, beside)
 
 
-def test_four_concurrent_crawls_never_find_the_journal_busy(journal):
+def test_four_concurrent_crawls_never_find_the_journal_busy(journal, monkeypatch):
+    # Keep admission racing frontier writes. Once the pages start, make all
+    # four writers read their own revisions before any of them commits.
+    writers = threading.Barrier(4, timeout=30)
+    batch = journal.batch_set
+    conflicts = []
+
+    def concurrent_batch(items, *, expected=None):
+        if expected and expected[0] != crawl_jobs._REVISION and expected[1] >= 2:
+            writers.wait()
+        try:
+            return batch(items, expected=expected)
+        except config_store.ConfigRevisionConflict:
+            key, revision = expected
+            conflicts.append((key, revision, journal.get_category(crawl_jobs._CATEGORY).get(key)))
+            writers.abort()
+            raise
+
+    monkeypatch.setattr(journal, "batch_set", concurrent_batch)
     errors: list[BaseException] = []
 
     def crawl(i: int) -> None:
@@ -149,12 +167,14 @@ def test_four_concurrent_crawls_never_find_the_journal_busy(journal):
             job.finish("completed")
         except BaseException as exc:  # noqa: BLE001 - collected for the assertion
             errors.append(exc)
+            writers.abort()
 
     threads = [threading.Thread(target=crawl, args=(i,)) for i in range(4)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
+    assert not conflicts
     assert errors == []
     assert sorted(row["fetched"] for row in crawl_jobs._read()[1].values()) == [30, 30, 30, 30]
 

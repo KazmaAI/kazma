@@ -272,31 +272,75 @@ _BUSY = (
     "    while time.monotonic() < end:\n"
     "        hashlib.sha256(buf).digest()\n"
     "started = time.monotonic()\n"
+    "cpu = time.process_time()\n"
     "threads = [threading.Thread(target=spin) for _ in range(4)]\n"
     "[t.start() for t in threads]\n"
     "[t.join() for t in threads]\n"
-    "print(time.process_time() / (time.monotonic() - started))\n"
+    "print((time.process_time() - cpu) / (time.monotonic() - started))\n"
 )
 
 
-def _cores_used(tmp_path, monkeypatch) -> float:
+def _late_assignment(monkeypatch):
+    import psutil
     from kazma_core.documents import sandbox
 
     real_assign = sandbox._assign_windows_job
 
-    def slow_assign(*args, **kwargs):
-        # A late assignment is what let the first run of a process escape:
-        # made deterministic, the worker must still be inside the job.
-        time.sleep(0.5)
-        return real_assign(*args, **kwargs)
+    def assign(process, *args, **kwargs):
+        if sandbox._CREATE_SUSPENDED:
+            time.sleep(0.5)  # retain the late assignment for the protected worker
+        else:
+            # The venv launcher must have spawned the interpreter before
+            # assignment. It waits on the gate byte, so it cannot exit yet.
+            launcher = psutil.Process(process.pid)
+            deadline = time.monotonic() + 10
+            while not launcher.children():
+                if time.monotonic() >= deadline:
+                    pytest.fail("venv launcher did not start its interpreter")
+                time.sleep(0.01)
+        return real_assign(process, *args, **kwargs)
 
-    monkeypatch.setattr(sandbox, "_assign_windows_job", slow_assign)
+    monkeypatch.setattr(sandbox, "_assign_windows_job", assign)
+
+
+def _cores_used(tmp_path, monkeypatch, *, escaped=False, old_rate=False) -> float:
+    import ctypes
+    from kazma_core.documents import sandbox
+    from kazma_core.security.process_budget import job_cpu_rate
+
+    _late_assignment(monkeypatch)
+
+    class Accounting(ctypes.Structure):
+        # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+        _fields_ = [("times", ctypes.c_longlong * 4), ("faults", ctypes.c_ulong),
+                    ("total", ctypes.c_ulong), ("active", ctypes.c_ulong),
+                    ("terminated", ctypes.c_ulong)]
+
+    close = sandbox._WindowsJobHandle.close
+    observed = []
+
+    def inspect_job(job):
+        # Count even exited descendants. A late job contains the launcher
+        # alone. Check the kernel's actual hard cap independently of load.
+        query = ctypes.windll.kernel32.QueryInformationJobObject
+        handle = ctypes.c_void_p(job.handle)
+        accounting = Accounting()
+        cpu = (ctypes.c_ulong * 2)()
+        try:
+            assert query(handle, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None)
+            assert query(handle, 15, cpu, ctypes.sizeof(cpu), None)
+            observed.append((accounting.total == 1, *cpu))
+        finally:
+            close(job)
+
+    monkeypatch.setattr(sandbox._WindowsJobHandle, "close", inspect_job)
     result = run_isolated_subprocess(SandboxRequest(
         command=(sys.executable, "-I", "-c", _BUSY), work_dir=tmp_path, timeout_seconds=30,
         memory_limit_bytes=512 * 1024 * 1024, cpu_cores=1, process_limit=8,
     ))
     assert result.returncode == 0, result.stderr
     assert result.resource_limits_enforced
+    assert observed == [(escaped, 5, 10_000 if old_rate else job_cpu_rate(1))]
     return float(result.stdout.decode().strip())
 
 
@@ -318,7 +362,7 @@ def test_the_old_rate_does_not_cap_a_busy_worker(tmp_path, monkeypatch):
 
     _real_windows_with_cores()
     monkeypatch.setattr(process_budget, "job_cpu_rate", lambda cores, **_kwargs: 10_000)
-    assert _cores_used(tmp_path, monkeypatch) > 2.5
+    assert _cores_used(tmp_path, monkeypatch, old_rate=True) > 1
 
 
 def test_a_worker_not_started_suspended_escapes_a_late_job(tmp_path, monkeypatch):
@@ -328,7 +372,7 @@ def test_a_worker_not_started_suspended_escapes_a_late_job(tmp_path, monkeypatch
 
     _real_windows_with_cores()
     monkeypatch.setattr(sandbox, "_CREATE_SUSPENDED", 0)
-    assert _cores_used(tmp_path, monkeypatch) > 2.5
+    assert _cores_used(tmp_path, monkeypatch, escaped=True) > 1
 
 
 def test_job_cpu_rate_is_a_share_of_the_machine():
@@ -348,15 +392,7 @@ _HOG = "b = bytearray(768 * 1024 * 1024)\nprint(len(b))\n"
 
 
 def _hog_exit(tmp_path, monkeypatch) -> int:
-    from kazma_core.documents import sandbox
-
-    real_assign = sandbox._assign_windows_job
-
-    def slow_assign(*args, **kwargs):
-        time.sleep(0.5)
-        return real_assign(*args, **kwargs)
-
-    monkeypatch.setattr(sandbox, "_assign_windows_job", slow_assign)
+    _late_assignment(monkeypatch)
     result = run_isolated_subprocess(SandboxRequest(
         command=(sys.executable, "-I", "-c", _HOG), work_dir=tmp_path, timeout_seconds=30,
         memory_limit_bytes=256 * 1024 * 1024, cpu_cores=1, process_limit=8,

@@ -311,28 +311,53 @@ def _first(mem, task_type: str) -> None:
 def _slow_and_quick(mem):
     runs = {"slow": 0, "quick": 0}
 
+    now = time.time()
+    polled, started = asyncio.Event(), asyncio.Event()
+    mem.mp.setattr(tq, "time", SimpleNamespace(time=lambda: now))
+
     async def slow(payload):
+        nonlocal now
         runs["slow"] += 1
-        await asyncio.sleep(1.6)
+        # Only a row claimed alongside this one can now be stale.
+        now += tq._STUCK_THRESHOLD_SEC + 1
         return True
 
     async def quick(payload):
         runs["quick"] += 1
-        await asyncio.sleep(0.3)
+        started.set()
+        await polled.wait()  # no ack until the next claim has read the queue
         return True
 
-    mem.mp.setattr(tq, "_STUCK_THRESHOLD_SEC", 1.0)
+    async def main():
+        worker = tq._MemoryWorker(poll_interval=0.05, max_concurrency=1)
+        claim = worker._claim_batch
+        loop = asyncio.get_running_loop()
+
+        def observed(batch_size=8, lane=None):
+            rows = claim(batch_size, lane)
+            if lane != "memory" and runs["slow"]:
+                loop.call_soon_threadsafe(polled.set)
+            return rows
+
+        mem.mp.setattr(worker, "_claim_batch", observed)
+        worker.start()
+        try:
+            await asyncio.wait_for(asyncio.gather(started.wait(), polled.wait()), 10)
+        finally:
+            polled.set()
+            await worker.stop()  # drain every dispatch, including a duplicate
+
     mem.mp.setitem(tq._HANDLERS, "probe_slow", slow)
     mem.mp.setitem(tq._HANDLERS, "probe_quick", quick)
     assert tq.enqueue_task("probe_slow", {})
     assert tq.enqueue_task("probe_quick", {})
     _first(mem, "probe_slow")
+    asyncio.run(main())
     return runs
 
 
 def test_a_task_runs_exactly_once(mem):
     runs = _slow_and_quick(mem)
-    _run_worker(3.0, max_concurrency=1)
     assert runs == {"slow": 1, "quick": 1}
     assert {r["status"] for r in _rows(mem)} == {"completed"}
 
@@ -341,7 +366,6 @@ def test_the_batch_claim_ran_a_task_twice(mem):
     """Negative control: the old loop's batch claim."""
     mem.mp.setattr(tq._MemoryWorker, "_run", _old_run)
     runs = _slow_and_quick(mem)
-    _run_worker(3.0, max_concurrency=1)
     assert runs["quick"] == 2
 
 
