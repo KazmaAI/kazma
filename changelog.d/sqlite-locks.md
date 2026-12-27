@@ -1,5 +1,5 @@
-## Keep SQLite locks during file checks and copies (2026-12-27)
+## Backups read databases through SQLite (2026-12-27)
 
-**Install** · Backups, migration exports and space recovery now keep the running agent’s SQLite locks intact.
+**Install** · Backups and exports ask SQLite for a database that lies among other files, so its newest changes are in the copy, and a locked one no longer holds them up.
 
-Kazma reads checkpoint marks through SQLite and includes committed changes from the write-ahead log when copying databases found among other files.
+A copy waits at most 30 seconds for a lock and then names the file. A database that SQLite can't read is copied as it is, with the journal or log beside it. The check of Kazma's own stores and the repair of a Spaces move ask SQLite too.

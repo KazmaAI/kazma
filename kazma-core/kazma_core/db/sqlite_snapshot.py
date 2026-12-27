@@ -17,6 +17,8 @@ import errno
 import os
 import sqlite3
 import stat
+import time
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
@@ -51,6 +53,16 @@ def _open_source(src: str | Path, timeout_s: float, read_only: bool) -> sqlite3.
     return sqlite3.connect(str(src), timeout=timeout_s)
 
 
+def _busy_limit(timeout_s: float) -> Callable[[int, int, int], None]:
+    deadline = time.monotonic() + timeout_s
+
+    def check(status: int, remaining: int, total: int) -> None:
+        if (status & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() >= deadline:
+            raise sqlite3.OperationalError(f"database locked for {timeout_s:g}s")
+
+    return check
+
+
 def snapshot_copy(
     src: str | Path, dest: str | Path, *, timeout_s: float = 30.0, read_only: bool = False,
 ) -> None:
@@ -62,10 +74,16 @@ def snapshot_copy(
     or removed. The source is opened first, so a refused source leaves no
     *dest* file behind.
     """
-    with closing(_open_source(src, timeout_s, read_only)) as s, \
-            closing(sqlite3.connect(str(dest), timeout=timeout_s)) as d:
-        s.backup(d)  # pages=-1: the whole database, one read transaction
-        d.commit()
+    with closing(_open_source(src, min(timeout_s, 0.05), read_only)) as s:
+        new = not Path(dest).exists()
+        try:
+            with closing(sqlite3.connect(str(dest), timeout=min(timeout_s, 0.05))) as d:
+                s.backup(d, progress=_busy_limit(timeout_s), sleep=0.05)
+                d.commit()
+        except sqlite3.Error:
+            if new and Path(dest).exists() and not Path(dest).stat().st_size:
+                Path(dest).unlink()
+            raise
 
 
 def snapshot_to_new_file(
@@ -99,5 +117,5 @@ def snapshot_into(
     benchmark seeds each question's). *read_only* defaults to True: such a
     caller only reads *src*. Raises on failure; *dest* stays open.
     """
-    with closing(_open_source(src, timeout_s, read_only)) as s:
-        s.backup(dest)  # pages=-1: the whole database, one read transaction
+    with closing(_open_source(src, min(timeout_s, 0.05), read_only)) as s:
+        s.backup(dest, progress=_busy_limit(timeout_s), sleep=0.05)

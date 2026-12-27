@@ -7,17 +7,107 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
+import time
 from contextlib import closing
 from pathlib import Path
 
 import pytest
+
+from kazma_core.backup.data_files import copy_asset
+from kazma_core.db import sqlite_snapshot as snap
+from kazma_core.migration import exporter
+from kazma_core.security.child_env import tool_child_env
+from kazma_core.store_registry import _has_sqlite_header
+
+
+def test_busy(tmp_path):
+    db, out = tmp_path / "db", tmp_path / "out"
+    with closing(sqlite3.connect(db, check_same_thread=False)) as lock:
+        lock.executescript("CREATE TABLE t(x); BEGIN EXCLUSIVE")
+        release = threading.Timer(4, lock.rollback)
+        release.start()
+        try:
+            start = time.monotonic()
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                snap.snapshot_copy(db, out, timeout_s=1)
+            print("lock wait", time.monotonic() - start)
+            assert not out.exists()
+        finally:
+            release.cancel()
+            release.join()
+
+
+@pytest.mark.parametrize("case", ["journal", "readonly", "alias", "corrupt", "damaged", "idle", "root", "asset"])
+def test_assets(tmp_path, monkeypatch, case):
+    from kazma_core.backup import universal as u
+
+    folder = tmp_path / "data"
+    folder.mkdir()
+    db = folder / "custom"
+    out = tmp_path / "copy"
+    out.mkdir()
+    dest = out / db.name
+    with closing(sqlite3.connect(db)) as c:
+        c.executescript("CREATE TABLE t(x); INSERT INTO t VALUES (zeroblob(20000));")
+        if case != "journal":
+            c.execute("PRAGMA journal_mode=WAL")
+    if case == "journal":
+        code = """import sqlite3, sys, os
+c = sqlite3.connect(sys.argv[1])
+c.executemany("INSERT INTO t VALUES (?)", [(i,) for i in range(499)])
+c.commit()
+c.executescript("PRAGMA cache_size=2; BEGIN; UPDATE t SET x=zeroblob(10000);")
+os._exit(0)"""
+        subprocess.run([sys.executable, "-I", "-c", code, db], check=True, timeout=15, env=tool_child_env())
+        failures = []
+        exporter._copy_carried(folder, out, "data", failures, tmp_path, [])
+        assert not failures
+        with closing(sqlite3.connect(dest)) as restored:
+            assert restored.execute("SELECT count(*), sum(x) FROM t").fetchone() == (500, 124251)
+    elif case == "idle":
+        os.utime(db, (1000000000, 1000000000))
+        db.chmod(0o600)
+        assert copy_asset(db, dest)
+        assert list(folder.iterdir()) == [db]
+        assert (db.stat().st_mode, db.stat().st_mtime) == (dest.stat().st_mode, dest.stat().st_mtime)
+    elif case == "damaged":
+        db.write_bytes(db.read_bytes()[:9000])
+        shm = folder / "custom-shm"
+        shm.write_bytes(b"coordination")
+        assert not copy_asset(shm, out / shm.name)
+    else:
+        with closing(sqlite3.connect(db)) as c:
+            c.execute("PRAGMA application_id=987")
+            if case == "alias":
+                alias = folder / "alias"
+                alias.hardlink_to(db)
+                assert copy_asset(alias, dest) and dest.stat().st_size
+                def io_error(*a, **kw):
+                    raise sqlite3.OperationalError("disk I/O error")
+                monkeypatch.setattr(snap, "snapshot_copy", io_error)
+                assert copy_asset(alias, out / "again") and (out / "again").stat().st_size == db.stat().st_size
+                return
+            if case in ("root", "asset"):
+                monkeypatch.setattr(u, "_data_dir", lambda: folder / "data")
+                monkeypatch.setattr(u, "_ALWAYS_ROOT", ("custom",))
+                u._copy_root_artifacts(out) if case == "root" else u._copy_assets(folder, out)
+            else:
+                def failed(*a, **kw):
+                    raise sqlite3.OperationalError("attempt to write a readonly database")
+                if case == "readonly":
+                    monkeypatch.setattr(snap, "snapshot_copy", failed)
+                else:
+                    monkeypatch.setattr(snap, "is_database", lambda p, *, damaged=False: damaged)
+                assert copy_asset(db, dest)
+            with closing(sqlite3.connect(dest)) as restored:
+                assert restored.execute("PRAGMA application_id").fetchone() == (987,)
 
 
 @pytest.mark.parametrize("filename", ["live.db", "custom"])
 def test_no_plain_open(tmp_path, monkeypatch, filename):
     from kazma_core import paths, store_registry
     from kazma_core.backup import universal
-    from kazma_core.migration import exporter
     from kazma_core.spaces import space_move
 
     root = tmp_path / "data"
@@ -59,10 +149,7 @@ def test_no_plain_open(tmp_path, monkeypatch, filename):
 @pytest.mark.parametrize("reader", ["registry", "copy", "mark", "plain"])
 @pytest.mark.parametrize("alias", [False, True])
 def test_locks(tmp_path, reader, alias):
-    from kazma_core.backup.data_files import copy_asset
-    from kazma_core.security.child_env import tool_child_env
     from kazma_core.spaces.space_move import _mark_of
-    from kazma_core.store_registry import _has_sqlite_header
 
     db = tmp_path / "live.db"
     wal = tmp_path / "live.db-wal"
@@ -91,9 +178,6 @@ def test_locks(tmp_path, reader, alias):
 
 
 def test_probe(tmp_path, monkeypatch):
-    from kazma_core.backup.data_files import copy_asset
-    from kazma_core.store_registry import _has_sqlite_header
-
     path = tmp_path / "file"
     assert not _has_sqlite_header(tmp_path)
     assert not _has_sqlite_header(path)

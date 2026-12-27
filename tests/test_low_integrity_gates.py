@@ -83,6 +83,7 @@ HANDS_OFF: dict[tuple[str, str], str] = {
 
 #: Starts at Kazma's own level that touch a workspace and are safe, and why.
 WORKSPACE_DECLARED: dict[tuple[str, str], str] = {
+    (_C + "backup/data_files.py", "_raw"): "POSIX /bin/cp with absolute file operands only, no workspace program",
     ("kazma-cli/kazma_cli/workspace_setup.py", "run"):
         "the guard's reload; the projects folder is a setting it writes, never the reload's "
         "folder or argument",
