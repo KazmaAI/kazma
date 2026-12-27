@@ -171,6 +171,7 @@ async def test_every_interruption_records_the_tools_that_ran(store: TaskStore, k
     if cause == "deadline" and kind in _STEP_TYPES | {"broadcast"}:
         # The step / worker that ran out of time carries it: not retryable.
         step = [wr for wr in stored.result.worker_results if wr.worker == "w"][-1]
+        assert step.status == "timeout", step
         assert step.retry_safe is False and "file_write" in (step.error or ""), step
         assert meta_out.get("effects_uncertain") is True
     else:
