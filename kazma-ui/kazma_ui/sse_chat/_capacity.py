@@ -8,6 +8,7 @@ turn. ``/plan go`` rewrites the user text and falls through to the graph.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -20,6 +21,7 @@ from kazma_ui.sse_utils import sse_frame as _sse_frame
 
 __all__ = ["intercept_capacity_fast_path", "is_yolo_command"]
 
+logger = logging.getLogger(__name__)
 _SSE_HEADERS = {
     "Cache-Control": "no-cache",
     "X-Accel-Buffering": "no",
@@ -37,7 +39,11 @@ def _stream(gen: AsyncGenerator[str, None]) -> StreamingResponse:
 def yolo_turn_open(thread_id: str) -> bool:
     from kazma_ui.gate_view import status_rows
 
-    return active_turns.is_turn_running(thread_id) or bool(status_rows(thread_id)[0])
+    try:
+        return active_turns.is_turn_running(thread_id) or bool(status_rows(thread_id)[0])
+    except Exception:  # /yolo off must work while the approvals can't be read
+        logger.warning("[Chat] approvals unreadable; the YOLO reply stays live", exc_info=True)
+        return True
 
 
 def is_yolo_command(raw_msg: str) -> bool:

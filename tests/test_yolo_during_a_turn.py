@@ -20,7 +20,7 @@ def test_terminal():
     assert turn.state == "closed"
 
 
-@pytest.mark.parametrize("state", ["running", "waiting", "finished", "idle"])
+@pytest.mark.parametrize("state", ["running", "waiting", "unreadable", "finished", "idle"])
 @pytest.mark.parametrize("command", ["/YOLO", "/yolo on", "/yolo off", "/yolo status", "refused"])
 async def test_route(monkeypatch, state, command):
     from kazma_core.spaces import features, scope
@@ -38,7 +38,7 @@ async def test_route(monkeypatch, state, command):
     body = {"message": "/yolo" if refused else command, "session_id": "live", "live_yolo": state == "finished"}
     monkeypatch.setattr(chat, "read_json", AsyncMock(return_value=body))
     monkeypatch.setattr(cap.active_turns, "get_active_turn", lambda _: Mock(done=lambda: state != "running"))
-    monkeypatch.setattr(gate_view, "status_rows", lambda _: ([1] if state == "waiting" else [], []))
+    monkeypatch.setattr(gate_view, "status_rows", Mock(return_value=([1] if state == "waiting" else [], []), side_effect=OSError if state == "unreadable" else None))
     monkeypatch.setattr(scope, "spaces_enforced", lambda: True)
     monkeypatch.setattr(scope, "bound_asker", lambda: Mock())
     monkeypatch.setattr(features, "command_refusal", lambda *_: "Unavailable here" if refused else "")
