@@ -359,6 +359,8 @@ def _park_task_effect_uncertain(
     *,
     tool_name: str = "",
     step_id: str = "",
+    remaining: list[dict[str, Any]] | None = None,
+    open_ids: set[str] | None = None,
     unless: Any = None,
 ) -> tuple[TaskLedger | None, str]:
     """Park *thread_id*'s runtime task with ``waiting_on.kind == 'effect_uncertain'`` (§30 G).
@@ -376,12 +378,20 @@ def _park_task_effect_uncertain(
     # At boot the previous anchor predates downtime. Keep only work
     # already recorded by the last task check or segment close.
     led.spend["running_since"] = 0.0
+    # Bound the plan's answer history to receipts still open in the journal.
+    if open_ids is not None:
+        led.counters["effect_answers"] = [eid for eid in led.counters.get("effect_answers", []) if eid in open_ids]
+    current = next((s.id for s in led.steps if s.status == "running"), "")
     led.task_state = "waiting"
     led.waiting_on = {
         "kind": "effect_uncertain",
         "ref": str(effect_id or ""),
         "tool": str(tool_name or ""),
-        "step_id": str(step_id or ""),
+        "step_id": step_id or current,
+        "remaining": [
+            {"ref": r["effect_id"], "tool": r["tool"], "step_id": r.get("step") or current}
+            for r in remaining or ()
+        ],
     }
     led.touch()
     if not store.save(led, unless=unless):
@@ -425,7 +435,7 @@ def _apply_effect_uncertain_answer(ledger: TaskLedger, user_text: str, *,
             if s.id == target_step_id:
                 target_step = s
                 break
-    if target_step is None:
+    elif "remaining" not in ledger.waiting_on:  # Older waits did not bind a step at restart.
         for s in ledger.steps:
             if s.status == "running":
                 target_step = s
@@ -433,6 +443,11 @@ def _apply_effect_uncertain_answer(ledger: TaskLedger, user_text: str, *,
 
     effect_ref = str(ledger.waiting_on.get("ref") or "")
     tool_name = str(ledger.waiting_on.get("tool") or "")
+    if effect_ref and effect_ref != tool_name:  # Legacy restarts used the tool name as ref.
+        answers = ledger.counters.setdefault("effect_answers", [])
+        if effect_ref not in answers:
+            answers.append(effect_ref)
+    remaining = ledger.waiting_on.get("remaining") or []
     if target_step is not None:
         if decision == "done":
             target_step.status = "done"
@@ -441,19 +456,21 @@ def _apply_effect_uncertain_answer(ledger: TaskLedger, user_text: str, *,
                 "tool": tool_name or "human_confirmed",
                 "summary": "Marked done by user after uncertain effect.",
             }
-            for nxt in ledger.steps:
-                if nxt.status == "pending":
-                    nxt.status = "running"
-                    break
         elif decision == "skip":
             ledger.settle_step(target_step, "Skipped by user after uncertain effect.")
-            for nxt in ledger.steps:
-                if nxt.status == "pending":
-                    nxt.status = "running"
-                    break
         elif decision == "retry":
             target_step.status = "running"
 
+    if remaining:
+        ledger.waiting_on = {"kind": "effect_uncertain", **remaining[0], "remaining": remaining[1:]}
+        ledger.touch()
+        return decision
+
+    if target_step is not None and not any(s.status == "running" for s in ledger.steps):
+        for nxt in ledger.steps:
+            if nxt.status == "pending":
+                nxt.status = "running"
+                break
     ledger.task_state = "running"
     ledger.spend["running_since"] = time.time()
     ledger.waiting_on = {}

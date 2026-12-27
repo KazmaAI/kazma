@@ -1856,7 +1856,13 @@ async def supervisor_node(
                     from kazma_core.agent.task_parking import _apply_effect_uncertain_answer
 
                     if _apply_effect_uncertain_answer(led, last_user_content) is not None:
-                        _get_ledger_store().save(led)
+                        if not _get_ledger_store().save(led):
+                            logger.warning("[Supervisor] plan changed before the effect answer could be saved")
+                            led = _get_ledger_store().active_for(_steer_tid)
+                            if led is None:
+                                return None, []
+                        if led.waiting_on.get("kind") == "effect_uncertain":
+                            return led, None  # another action is still open
                 not_an_answer = ""
                 if led.waiting_on and led.waiting_on.get("kind") == "answer" and led.waiting_on.get("ref") == "read_only":
                     from kazma_core.agent.task_check import apply_read_only_answer
@@ -1876,6 +1882,9 @@ async def supervisor_node(
                 return led, drained
 
             _active_task_ledger, _durable_steers = await asyncio.to_thread(_load_and_drain_task)
+            if _durable_steers is None:
+                # Task check asks the next question before another model or tool call.
+                return {**breaker_reset, **intent_patch, "next_node": NodeName.RESPOND, "messages": messages}
             for _st in _durable_steers:
                 messages.append({"role": "user", "content": soft_steer_note(_st)})
             if _active_task_ledger is not None:

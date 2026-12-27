@@ -77,18 +77,11 @@ async def _cut_turn(saver, thread: str, *, created_at: str | None = None):
 
 
 @pytest.fixture
-def journal(monkeypatch):
-    rows: dict[str, list[dict]] = {}
+def journal(tmp_path, monkeypatch):
+    from kazma_core.agent.effect_journal import _EffectJournal
 
-    class _Journal:
-        def __init__(self, path):
-            pass
-
-        def inspect(self, thread_id, limit=200):
-            return rows.get(thread_id, [])
-
-    monkeypatch.setattr("kazma_core.agent.effect_journal._EffectJournal", _Journal)
-    return rows
+    monkeypatch.setenv("KAZMA_DATA_DIR", str(tmp_path))
+    return _EffectJournal(tmp_path / "tool_effects.db")
 
 
 def test_a_safe_cut_turn_is_found_and_continued_to_its_end(tmp_path, journal, monkeypatch):
@@ -162,8 +155,7 @@ def test_an_unknown_effect_waits_for_the_owner(tmp_path, journal):
     async def run():
         async with AsyncSqliteSaver.from_conn_string(str(tmp_path / "cp.db")) as saver:
             graph, _calls, _config = await _cut_turn(saver, "web-2")
-            journal["web-2"] = [{"tool": "file_write", "state": "started", "started_at": time.time(),
-                                 "result_uncertain": None}]
+            await asyncio.to_thread(journal.begin, "write", "hash", "web-2", "file_write")
             found = await turn_resume._find_cut_turns(saver, graph)
             assert found[0].unknown == ["file_write"] and not found[0].safe
 
@@ -171,8 +163,7 @@ def test_an_unknown_effect_waits_for_the_owner(tmp_path, journal):
             assert continued == 0
             assert "web-2" in turn_resume.cut_turns()
             # A completed receipt of the same turn is on record: safe.
-            journal["web-2"] = [{"tool": "file_write", "state": "completed", "started_at": time.time(),
-                                 "result_uncertain": None}]
+            await asyncio.to_thread(journal.finish, "write", {"content": "ok"})
             assert (await turn_resume._find_cut_turns(saver, graph))[0].safe
 
     asyncio.run(run())

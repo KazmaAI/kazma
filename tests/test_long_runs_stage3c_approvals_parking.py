@@ -474,10 +474,10 @@ class _QuietTracer:
         return None
 
 
-async def _drive_supervisor(thread_id: str, text: str) -> None:
+async def _drive_supervisor(thread_id: str, text: str) -> dict:
     from kazma_core.agent.graph_supervisor import supervisor_node
 
-    await supervisor_node(
+    return await supervisor_node(
         {
             "thread_id": thread_id,
             "messages": [{"role": "user", "content": text}],

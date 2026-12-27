@@ -596,3 +596,114 @@ async def test_settle_card_distinguishes_an_identity_outage(plan, monkeypatch):
     monkeypatch.setattr(journal, "_answer_refusal", lambda *args, **kw: "identity_unavailable")
     with pytest.raises(journal.RepeatUnread):
         journal.settle_card("t", space="", by="owner")
+
+
+@pytest.fixture
+def restart_plan(start_pass, monkeypatch):
+    from kazma_core.agent import task_parking
+    from kazma_ui import turn_resume
+
+    monkeypatch.setattr(turn_resume, "_left", {})
+    monkeypatch.setattr(task_parking, "notify_origin", AsyncMock())
+    store = tl.get_ledger_store()
+    led = store.active_for("t")
+    led.steps.extend([tl.LedgerStep("Review", id="s2"), tl.LedgerStep("Publish", id="s3")])
+    led.counters["future_field"] = True
+    assert store.save(led)
+    return start_pass.run
+
+
+@pytest.mark.parametrize("words", ["retry", "mark done", "skip", "كرر", "تم", "تجاوز"])
+async def test_restart_remembers_plan_answer_only(restart_plan, words):
+    from kazma_core.agent.task_parking import _apply_effect_uncertain_answer
+
+    await _cut(Mock(execute=AsyncMock(side_effect=TimeoutError())), _turn("one"), "a", _EMAIL)
+    led = await restart_plan()
+    assert led.task_state == "waiting"
+    decision = _apply_effect_uncertain_answer(led, words)
+    assert decision and tl.get_ledger_store().save(led)
+    assert journal.repeat_of(_turn("two"), _call("b", "email_send"), _EMAIL) is not None
+    resumed = await restart_plan()
+    assert resumed.task_state == "running"
+    assert resumed.counters["future_field"]
+    assert _apply_effect_uncertain_answer(resumed, "mark done") is None
+    assert resumed.steps[1].status == ("pending" if decision == "retry" else "running")
+    assert not resumed.steps[1].evidence
+
+
+async def test_restart_asks_each_receipt_on_original_step(restart_plan, tmp_path, monkeypatch):
+    from kazma_core.agent.task_parking import _apply_effect_uncertain_answer
+
+    receipts = journal._EffectJournal(tmp_path / "tool_effects.db")
+    receipts.begin("mail", "a", "t", "email_send")
+    receipts.begin("push", "b", "t", "git_push")
+    led = await restart_plan()
+    first = led.waiting_on["ref"]
+    from kazma_core.agent.task_check import task_check_node
+    from tests._no_models import keep_models_out
+    from tests.test_long_runs_stage3c_approvals_parking import _drive_supervisor
+
+    keep_models_out(monkeypatch)
+    asked = await _drive_supervisor("t", "which mail was it?")
+    assert asked["messages"][-1]["role"] == "assistant", "a message that is no answer still gets a reply"
+    checked = await task_check_node({**asked, "thread_id": "t", "exit_cause": "model_done"})
+    said = [str(m["content"]) for m in checked.get("messages") or () if m["role"] != "system"]  # the tool list names it
+    assert not any(led.waiting_on["tool"] in text for text in said)
+    assert tl.get_ledger_store().active_for("t").waiting_on["ref"] == first
+    answered = await _drive_supervisor("t", "done")
+    assert answered["messages"][-1]["role"] == "user", "the next question comes before any more work"
+    led = tl.get_ledger_store().active_for("t")
+    assert led.task_state == "waiting"
+    reply = await task_check_node({**answered, "thread_id": "t"})
+    assert led.waiting_on["tool"] in reply["messages"][-1]["content"]
+    assert {first, led.waiting_on["ref"]} == {"mail", "push"}
+    assert led.waiting_on["step_id"] == "s1"
+    led = await restart_plan()
+    assert _apply_effect_uncertain_answer(led, "done")
+    assert tl.get_ledger_store().save(led)
+    assert [s.status for s in (await restart_plan()).steps] == ["done", "running", "pending"]
+
+
+async def test_restart_after_card_send(restart_plan, monkeypatch):
+    executor = Mock(execute=AsyncMock(side_effect=[TimeoutError(), {"content": "sent"}]))
+    await _cut(executor, _turn("one"), "a", _EMAIL)
+    _restart(monkeypatch)
+    state, call = _turn("two"), _call("b", "email_send")
+    card = journal.repeat_of(state, call, _EMAIL)
+    assert journal.record_card_answer(state, call, card.receipts, "again")
+    assert await journal.execute_effect(executor, state, call, _EMAIL) == {"content": "sent"}
+    assert (await restart_plan()).task_state == "running"
+
+
+@pytest.mark.parametrize("cut", [True, False])
+async def test_restart_checks_beyond_recent_receipts(restart_plan, tmp_path, cut):
+    receipts = journal._EffectJournal(tmp_path / "tool_effects.db")
+    if cut:
+        receipts.begin("old", "a", "t", "email_send")
+    import time
+    from contextlib import closing
+
+    with closing(receipts._connect()) as conn, conn:
+        conn.executemany(
+            "INSERT INTO tool_effects (effect_id, request_hash, thread_id, tool, state, result_json, started_at) "
+            "VALUES (?, 'b', 't', 'write_file', 'completed', '{}', ?)",
+            [(str(i), time.time()) for i in range(201)],
+        )
+    led = await restart_plan()
+    assert led.task_state == ("waiting" if cut else "running")
+
+
+@pytest.mark.parametrize("step_id", ["removed", ""])
+def test_restart_answer_with_missing_or_legacy_step(step_id):
+    from kazma_core.agent.task_parking import _apply_effect_uncertain_answer
+
+    # Old waits without a step still apply to the running step. A named step
+    # that disappeared must never redirect its answer to the running one.
+    led = tl.TaskLedger(
+        thread_id="t", task_id="plan", task_state="waiting",
+        steps=[tl.LedgerStep("Review", id="s2", status="running")],
+        waiting_on={"kind": "effect_uncertain", "ref": "email_send", "tool": "email_send", "step_id": step_id},
+    )
+    assert _apply_effect_uncertain_answer(led, "done") == "done"
+    assert led.steps[0].status == ("running" if step_id else "done")
+    assert not led.counters.get("effect_answers")
