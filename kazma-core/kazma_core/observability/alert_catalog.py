@@ -68,12 +68,6 @@ __all__ = [
     "recovery_keys",
 ]
 
-UPDATE_WORDS = {
-    "Kazma": " / ".join(("Kazma", "كاظمه")),
-    "postgres_help": "database administrator / مسؤول قاعدة البيانات",
-    "eol": "support ended / انتهى الدعم",
-}
-
 SENDERS = ("ops", "lifecycle", "guard", "watch", "cloudflare")
 #: The senders on Kazma's machine: their open pages are the page receipts.
 INSIDE_SENDERS = ("ops", "guard")
@@ -383,8 +377,8 @@ CATALOG: tuple[_Entry, ...] = (
     # -- the install ------------------------------------------------------------------------------
     _ops("install.requirements_unmet", "warn", "Installed packages are older than this build requires",
          "الحزم المثبّتة أقدم مما يتطلبه هذا الإصدار", page=_PACKAGES),
-    _ops("install.updates", "info", "Software updates and support notices",
-         "تحديثات البرامج وإشعارات انتهاء الدعم", page=_SYSTEM),
+    _ops("install.updates", "info", "A new Kazma release is available",
+         "إصدار جديد من كاظمه متاح", page=_SYSTEM),
     _ops("security.advisories_new", "warn", "A dependency advisory affects this install",
          "تنبيه أمني لإحدى الاعتماديات يخص هذا التثبيت"),
     _ops("security.service_exposed", "warn", "A service of Kazma's is reachable beyond this machine",

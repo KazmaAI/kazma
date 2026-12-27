@@ -33,32 +33,6 @@ _RELEASE_REPO = "KazmaAI/kazma"
 _RELEASE_API = f"https://api.github.com/repos/{_RELEASE_REPO}/releases/latest"
 
 
-def fetch_release(url: str):
-    from kazma_core.eventloop import run_coroutine_sync
-    from kazma_core.security.pinned_request import pinned_request
-
-    return run_coroutine_sync(pinned_request("GET", url, timeout=10, max_bytes=524288),
-                              name="kazma-release")
-
-
-def _release_key(version: str) -> tuple[int, ...]:
-    """A version's numbers, pre-release and ``+local`` parts ignored.
-
-    ``0.11.0+g1a2b3c4`` -> ``(0, 11)``: trailing zeros go, so 0.11 == 0.11.0.
-    """
-    parts: list[int] = []
-    for part in version.split("+", 1)[0].split("."):
-        digits = ""
-        for ch in part:
-            if not ch.isdigit():
-                break
-            digits += ch
-        parts.append(int(digits) if digits else 0)
-    while parts and parts[-1] == 0:
-        parts.pop()
-    return tuple(parts)
-
-
 # ── Default shortcuts ─────────────────────────────────────────────────
 
 DEFAULT_SHORTCUTS: dict[str, str] = {
@@ -1162,7 +1136,7 @@ class SettingsManager:
         return self._cs.reset_all()
 
     @staticmethod
-    def check_updates(*, fetch=None) -> dict[str, Any]:
+    def check_updates() -> dict[str, Any]:
         """Is a newer Kazma release out? Asks GitHub, the one channel Kazma ships through.
 
         Never PyPI: no Kazma package is published there, so ``kazma`` is
@@ -1174,7 +1148,8 @@ class SettingsManager:
         ``kazma_core.__version__`` that does not exist, so it said "0.5.0".
         A check that cannot read GitHub says so in ``error``.
         """
-        from kazma_core.version import get_base_version, get_version
+        from kazma_cli.update import is_newer, parse_version
+        from kazma_core.version import get_version
 
         result: dict[str, Any] = {
             "current_version": get_version(),
@@ -1182,28 +1157,37 @@ class SettingsManager:
             "update_available": False,
         }
         try:
-            resp = (fetch or fetch_release)(_RELEASE_API)
+            import httpx
+
+            with httpx.stream(
+                "GET", _RELEASE_API,
+                timeout=10.0,
+                headers={"Accept": "application/vnd.github+json"},
+                follow_redirects=True,
+                verify=shared_ssl_context(),
+            ) as resp:
+                if resp.status_code != 200:
+                    return dict(result, error=f"GitHub answered {resp.status_code}")
+                body = bytearray()
+                for chunk in resp.iter_bytes():
+                    if len(body) + len(chunk) > 524288:
+                        return dict(result, error="GitHub release too large")
+                    body.extend(chunk)
         except Exception as exc:
             result["error"] = f"GitHub could not be reached ({type(exc).__name__})"
             return result
-        if resp.status_code != 200:
-            result["error"] = f"GitHub answered {resp.status_code}"
-            return result
         try:
-            data = resp.json()
-        except ValueError:
-            data = None
-        tag = data.get("tag_name") if isinstance(data, dict) else None
-        tag = tag.strip() if isinstance(tag, str) else ""
-        latest = tag[1:] if tag.startswith("v") else tag
-        from packaging.version import Version
-
-        # The updater accepts only stable vMAJOR.MINOR.PATCH tags.
-        if not re.fullmatch(r"v(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}", tag):
+            data = json.loads(body)
+            tag = data.get("tag_name") if isinstance(data, dict) else None
+            if not isinstance(tag, str) or not tag.startswith("v"):
+                raise ValueError
+            latest = tag[1:]
+            parse_version(tag)
+        except (ValueError, RecursionError):
             result["error"] = "GitHub listed no release"
             return result
         result["latest_version"] = latest
-        result["update_available"] = Version(latest) > Version(get_base_version())
+        result["update_available"] = is_newer(result["current_version"], latest)
         result["release_url"] = f"https://github.com/{_RELEASE_REPO}/releases/tag/{tag}"
         return result
 

@@ -1,139 +1,162 @@
 from __future__ import annotations
 
+import subprocess
+from contextlib import nullcontext
+from pathlib import Path
+from unittest.mock import Mock
+
 import httpx
 import pytest
 
+from kazma_cli import update
+from kazma_core import paths, update_watch as watch, version
+from kazma_core.config_store import _InMemoryStore
+from kazma_core.observability import ops_alerts
 from kazma_core.settings_manager import SettingsManager
 
-
-def test_bad_tag_is_no_answer():
-    response = httpx.Response(200, json={"tag_name": "v999.0.bad"})
-    info = SettingsManager.check_updates(fetch=lambda url: response)
-    assert "error" in info and not info["update_available"]
-
-
 DAY = 86400
-PG = {"major": "18", "latestMinor": "10", "supported": True, "eolDate": "2030-11-14"}
+UI = Path(__file__).parents[1] / "kazma-ui/kazma_ui"
 
 
 @pytest.fixture
 def machine(monkeypatch):
-    from kazma_core import update_watch as watch
-    from kazma_core.config_store import _InMemoryStore
-    from kazma_core.observability import ops_alerts
-
     store = _InMemoryStore(writable=True)
     monkeypatch.setattr(watch.config_store, "get_config_store", lambda: store)
-    monkeypatch.setattr(watch, "_postgres", lambda: "18.9")
-    alerts = []
-    monkeypatch.setattr(ops_alerts, "alert", lambda key, title, detail, **kw: alerts.append(detail))
-    return watch, store, alerts
+    monkeypatch.setattr(version, "get_version", lambda: "1.9.0")
+    alert = Mock(return_value=True)
+    monkeypatch.setattr(ops_alerts, "alert", alert)
+    stream = Mock(side_effect=lambda *a, **kw: response())
+    monkeypatch.setattr(httpx, "stream", stream)
+    return store, alert, stream
 
 
-def answer(url):
-    return httpx.Response(200, json=[dict(PG, major=19), PG] if url.endswith(".json")
-                          else {"tag_name": "v99.0.0"})
+def response(tag="v1.10.0", status=200, size=0):
+    return nullcontext(httpx.Response(status, json={"tag_name": tag, "body": "x" * size}))
 
 
-def test_daily_combined_and_clear(machine, monkeypatch):
+@pytest.mark.parametrize("kind", ["git", "wheel", "installer", "container"])
+def test_message(machine, monkeypatch, tmp_path, kind):
     from kazma_core.memory import worker_bootstrap as wb
 
-    watch, store, alerts = machine
     assert ("update watch", wb._update_watch) in wb._MAINTENANCE_SWEEPS
-    watch.update_sweep(now=DAY, fetch=answer)
-    assert len(alerts) == 1 and "kazma update" in alerts[0] and "18.10" in alerts[0]
-    assert "19." not in alerts[0]
-    watch.update_sweep(now=DAY + 4000, fetch=lambda url: pytest.fail(url))
-    watch.update_sweep(now=10 * DAY, fetch=answer)
-    assert len(alerts) == 1
-    monkeypatch.setattr(watch, "_postgres", lambda: "18.10")
-    watch.update_sweep(now=11 * DAY, fetch=lambda url: answer(url) if url.endswith(".json")
-                       else httpx.Response(200, json={"tag_name": "v0.0.1"}))
-    assert watch.last_check(store)["items"] == []
+    store, alert, stream = machine
+    root = None if kind == "wheel" else tmp_path
+    monkeypatch.setattr(paths, "installed_project_root", lambda: root)
+    monkeypatch.setattr(update, "_install_root", lambda: root if kind != "container" else None)
+    monkeypatch.setattr("sys.executable", str(tmp_path / "python.exe"))
+    watch.update_sweep(now=DAY)
+    assert alert.call_args.kwargs == {"severity": "info", "cooldown_s": 0}
+    ar, en = alert.call_args.args[2].splitlines()
+    assert "كاظمه" in ar and "Kazma" in en and "→" not in ar + en
+    for line in (ar, en):
+        assert line.index("\u20681.9.0\u2069") < line.index("\u20681.10.0\u2069")
+        if kind != "container":
+            assert ("python.exe" if root else str(tmp_path / "python.exe")) + " -m kazma_cli update" in line
+    if kind == "container":
+        assert "image" in en and "صورة" in ar and "kazma_cli" not in en + ar
+    watch.update_sweep(now=DAY + 4000)
+    watch.update_sweep(now=10 * DAY)
+    watch.update_sweep(now=DAY)
+    assert stream.call_count == 3 and alert.call_count == 1
 
 
-def test_off_asks_nobody(machine):
+@pytest.mark.parametrize("installed,behind", [("1.8.0", True), ("1.9.1", True), ("1.10.0", False),
+                                               ("1.11.0", False), ("1.10.0rc1", False), ("1.11.0.dev2", False)])
+def test_rc_matches_updater(machine, monkeypatch, installed, behind):
+    watch.update_sweep(now=DAY)
+    monkeypatch.setattr(version, "get_version", lambda: installed)
+    assert SettingsManager.check_updates()["update_available"] is behind
+    assert bool(watch.last_check()["items"]) is behind
+
+
+@pytest.mark.parametrize("bad", [response(status=403), response("v999.0.bad"), response(size=524288), TimeoutError(), RecursionError()])
+def test_no_answer(machine, bad, caplog):
+    store, alert, stream = machine
+    store.set(watch._STATE, {"checked": "yesterday"})
+    stream.side_effect = [bad, response()]
+    watch.update_sweep(now=DAY)
+    assert not alert.called and not watch.last_check()["checked"] and not caplog.records
+    watch.update_sweep(now=DAY + 600)
+    assert stream.call_count == 1
+    watch.update_sweep(now=DAY + 3601)
+    assert alert.call_count == 1
+
+
+def test_redirect(machine):
+    def redirect(method, url, **kw):
+        assert kw["timeout"] == 10 and kw.get("trust_env", True)
+        return httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(
+            301, headers={"Location": "/new"}) if r.url.path != "/new" else
+            httpx.Response(200, json={"tag_name": "v1.10.0"}))).stream(method, url, follow_redirects=kw["follow_redirects"])
+    machine[2].side_effect = redirect
+    assert SettingsManager.check_updates()["update_available"]
+
+
+@pytest.mark.parametrize("during", [True, False])
+def test_off(machine, during):
     from kazma_core.settings_validation import SettingRejected, validate_setting
 
-    watch, store, alerts = machine
+    store, alert, stream = machine
     with pytest.raises(SettingRejected):
         validate_setting(watch.MODE, "sometimes")
+    if during:
+        stream.side_effect = lambda *a, **kw: (store.set(watch.MODE, "off"), response())[1]
+    watch.update_sweep(now=DAY)
+    assert alert.call_count == int(not during)
     store.set(watch.MODE, "off")
-    watch.update_sweep(now=DAY, fetch=lambda url: pytest.fail(url))
-    assert not alerts and watch.last_check(store) == {"items": [], "checked": ""}
+    watch.update_sweep(now=2 * DAY)
+    assert stream.call_count == 1 and watch.last_check() == {"items": [], "checked": ""}
 
 
-def test_no_database_asks_only_for_kazma(machine, monkeypatch):
-    watch, store, alerts = machine
-    monkeypatch.setattr(watch, "_postgres", lambda: None)
-
-    def kazma_only(url):
-        assert url.startswith("https://api.github.com/")
-        return answer(url)
-
-    watch.update_sweep(now=DAY, fetch=kazma_only)
-    assert len(alerts) == 1 and "PostgreSQL" not in alerts[0] and "/ كاظمه" in alerts[0]
-
-
-def test_updated_kazma_leaves_the_page_and_a_wrong_clock_heals(machine, monkeypatch):
-    watch, store, alerts = machine
-    watch.update_sweep(now=1000 * DAY, fetch=answer)
-    watch.update_sweep(now=DAY, fetch=answer)
-    assert store.get(watch._STATE)["Kazma"]["next"] == 2 * DAY and len(alerts) == 1
-    assert [i["name"] for i in watch.last_check(store)["items"]] == ["Kazma", "PostgreSQL"]
-    monkeypatch.setattr(watch, "get_base_version", lambda: "99.0.0")
-    assert [i["name"] for i in watch.last_check(store)["items"]] == ["PostgreSQL"]
+@pytest.mark.parametrize("ack", [True, False])
+def test_overlap(machine, ack):
+    store, alert, stream = machine
+    def later(*a, **kw):
+        stream.side_effect = lambda *a, **kw: response()
+        if ack:
+            store.set(watch._STATE, {"Kazma": {"told": "1.10.0"}})
+        else:
+            watch.update_sweep(now=DAY + 1)
+        return response()
+    stream.side_effect = later
+    watch.update_sweep(now=DAY)
+    assert alert.call_count == int(not ack)
 
 
-@pytest.mark.parametrize("bad", [None, {}, [], [dict(PG, supported="false")], [dict(PG, major=19)],
-                                 [dict(PG, latestMinor=True)], [dict(PG, eolDate="bad")]])
-def test_no_answer_retries(machine, bad):
-    watch, store, alerts = machine
-
-    def down(url):
-        if url.endswith(".json"):
-            return httpx.Response(200, json=bad)
-        raise TimeoutError
-
-    watch.update_sweep(now=DAY, fetch=down)
-    assert not alerts and not watch.last_check(store)["checked"]
-    watch.update_sweep(now=DAY + 600, fetch=lambda url: pytest.fail(url))
-    watch.update_sweep(now=DAY + 3601, fetch=answer)
-    assert len(alerts) == 1
+def test_handoff(machine):
+    store, alert, _ = machine
+    def send(*a, **kw):
+        assert not store.get(watch._STATE)["Kazma"].get("told")
+        return alert.call_count == 2
+    alert.side_effect = send
+    for day in (1, 2, 3):
+        watch.update_sweep(now=day * DAY)
+    assert alert.call_count == 2
 
 
-def test_support_ended(machine):
-    watch, store, alerts = machine
-    watch.update_sweep(now=DAY, fetch=lambda url: httpx.Response(
-        200, json=[dict(PG, supported=False, eolDate="2025-11-01")]))
-    assert "support ended" in alerts[0] and "18.10" not in alerts[0]
+def test_page(machine, monkeypatch):
+    from kazma_ui import settings
+    from kazma_ui.i18n import t
+    store, _, _ = machine
+    watch.update_sweep(now=DAY)
+    monkeypatch.setattr(settings, "_settings_areas", lambda r: ["install"])
+    agent = Mock(get_llm_config=lambda: dict(base_url="", api_key="", model="", max_tokens=1, temperature=0, timeout=1))
+    builder = settings.SettingsRouterBuilder(agent, store, Mock(TemplateResponse=lambda r, p, ctx: ctx))
+    builder._build_general_routes()
+    ctx = next(r.endpoint for r in builder.general_router.routes if r.path == "/settings")(None)
+    assert t("settings.update_off", "ar") == "متوقف"
+    assert ctx["update_mode"] == "all" and ctx["update_check"]["items"][0]["latest"] == "1.10.0"
+    html = (UI / "templates/settings.html").read_text("utf8")
+    assert "savedUpdateMode !== 'off'" in html and "update_check.checked" in html and "item.latest" in html
 
 
-@pytest.mark.parametrize("base", ["1.10.0rc1", "1.10.0.dev2"])
-def test_development_build(monkeypatch, base):
-    from kazma_core import version
-
-    monkeypatch.setattr(version, "get_base_version", lambda: base)
-    info = SettingsManager.check_updates(fetch=lambda url: httpx.Response(200, json={"tag_name": "v1.9.9"}))
-    assert info["update_available"] is False and "error" not in info
-
-
-def test_page(machine):
-    from pathlib import Path
-
-    from jinja2 import Environment
-
-    watch, store, _ = machine
-    watch.update_sweep(now=DAY, fetch=answer)
-    html = (Path(__file__).parents[1] / "kazma-ui/kazma_ui/templates/settings.html").read_text("utf8")
-    start = html.index("{% if install_area and update_check")
-    block = Environment(autoescape=True).from_string(html[start:html.index('<div x-show="updateInfo"', start)])
-
-    def render(admin=True):
-        return block.render(install_area=admin, update_check=watch.last_check(store), update_mode="off",
-                            t=lambda key: key)
-
-    assert not render(False).strip()
-    assert 'value="off" selected' in render()
-    assert "18.9" in render() and "18.10" in render() and "UTC" in render()
-    assert "settings.update_current" not in render()
+def test_switch():
+    subprocess.run(["node", "-e", """
+    global.window=global; require('./static/js/settings_ops.js');
+    const app=KazmaSettingsMixins.ops(), msgs=[];
+    global.showToast=(msg,type)=>msgs.push(type);
+    (async()=>{app.updateMode='off'; global.kazmaSave=async()=>{throw Error('no')};
+    await app.saveUpdateMode(); require('assert').equal(app.updateMode,'all');
+    app.updateMode='off'; global.kazmaSave=async()=>{}; await app.saveUpdateMode();
+    require('assert').deepEqual([app.savedUpdateMode,...msgs],['off','error','success']);})();
+    """], cwd=UI, check=True, timeout=10)

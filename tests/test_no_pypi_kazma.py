@@ -603,19 +603,21 @@ def test_force_on_the_latest_version_reinstalls(github, monkeypatch):
 
 @pytest.fixture
 def settings_github(monkeypatch):
-    from kazma_core.security import pinned_request
+    import httpx
 
     seen: list[str] = []
 
     def install(answer: Any) -> list[str]:
-        async def fake_get(method: str, url: str, **_kw: Any) -> _Resp:
+        def fake_get(method, url: str, **_kw: Any) -> _Resp:
             assert method == "GET"
             seen.append(url)
             if isinstance(answer, Exception):
                 raise answer
+            import json
+            answer.content = json.dumps(answer._body).encode()
             return answer
 
-        monkeypatch.setattr(pinned_request, "pinned_request", fake_get)
+        monkeypatch.setattr(httpx, "stream", fake_get)
         return seen
 
     return install
@@ -668,11 +670,11 @@ def test_settings_says_when_github_is_unreachable(settings_github):
 
 
 def test_release_versions_compare_by_number():
-    from kazma_core.settings_manager import _release_key
+    from kazma_cli.update import is_newer
 
-    assert _release_key("0.11.0+g1a2b3c4") == _release_key("0.11") == (0, 11)
-    assert _release_key("0.12.0") > _release_key("0.11.9")
-    assert _release_key("1.0.0rc1") == _release_key("1.0.0")
+    assert not is_newer("0.11.0+g1a2b3c4", "0.11.0")
+    assert is_newer("0.11.9", "0.12.0")
+    assert not is_newer("1.0.0rc1", "1.0.0")
 
 
 # ── the swarm page: an import error, not a package ──────────────────────────

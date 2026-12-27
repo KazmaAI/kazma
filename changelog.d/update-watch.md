@@ -1,6 +1,5 @@
-## Daily alerts for Kazma and PostgreSQL updates (2026-12-27)
+## Daily alerts for new Kazma releases (2026-12-27)
 
-**Install** · Settings shows available updates and warns when PostgreSQL support ends.
+**Install** · Settings shows the last check and lets you turn daily alerts off.
 
-A daily check reads the public release lists. It installs nothing, sends
-nothing about the installation and can be switched off.
+Each new release gets one alert with instructions for updating this installation.

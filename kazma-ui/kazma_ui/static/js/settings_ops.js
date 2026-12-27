@@ -2236,6 +2236,7 @@
                     body: JSON.stringify({ key: 'notifications.update_watch', value: this.updateMode, category: 'notifications' }),
                 });
                 this.savedUpdateMode = this.updateMode;
+                showToast(_t('settings.hub.saved', 'Saved.'), 'success');
             } catch (e) {
                 this.updateMode = this.savedUpdateMode;
                 showToast(e.message || _t('settings.save_failed', 'Save failed'), 'error');

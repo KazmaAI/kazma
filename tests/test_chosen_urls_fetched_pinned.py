@@ -181,6 +181,7 @@ REDIRECTS: dict[str, str] = {
     "kazma-cli/kazma_cli/update.py::do_pip_update": "GitHub's release download redirects to its own object store; the file is checked against SHA256SUMS and its Sigstore signature before it is installed",
     "kazma-cli/kazma_cli/update.py::_download_source": "GitHub's release download redirects to its own object store; the source archive is checked against SHA256SUMS, GitHub's digest and its Sigstore signature before it is laid down",
     "kazma-core/kazma_core/agent_skills/installer.py::_download_github_zip": "api.github.com's zipball redirects to codeload.github.com; no credential is sent",
+    "kazma-core/kazma_core/settings_manager.py::SettingsManager.check_updates": "api.github.com's release API for Kazma's own repository; no credential is sent",
 }
 
 

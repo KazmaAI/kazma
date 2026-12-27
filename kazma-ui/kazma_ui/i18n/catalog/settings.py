@@ -1516,9 +1516,13 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "settings.update_mode": {"en": "Daily update alerts", "ar": "تنبيهات التحديث اليومية"},
     "settings.update_all": {"en": "All updates", "ar": "كل التحديثات"},
-    "settings.update_off": {"en": "Off", "ar": "إيقاف"},
-    "settings.update_kazma": {"en": "Kazma", "ar": "كاظمه"},
-    "settings.update_ended": {"en": "Support has ended", "ar": "انتهى الدعم"},
+    "settings.update_off": {"en": "Off", "ar": "متوقف"},
+    "settings.update_command": {
+        "en": "To update Kazma from \u2068{current}\u2069 to \u2068{latest}\u2069, run \u2068{command}\u2069.",
+        "ar": "كاظمه تعمل بالإصدار \u2068{current}\u2069، ولتحديثها إلى \u2068{latest}\u2069 شغّل \u2068{command}\u2069."},
+    "settings.update_image": {
+        "en": "To update Kazma from \u2068{current}\u2069 to \u2068{latest}\u2069, rebuild the image and recreate the container.",
+        "ar": "كاظمه تعمل بالإصدار \u2068{current}\u2069، ولتحديثها إلى \u2068{latest}\u2069 أعد بناء صورة الحاوية ثم أعد إنشاء الحاوية."},
     "settings.update_new": {"en": "Available version", "ar": "الإصدار المتاح"},
     "settings.update_current": {"en": "Everything is up to date", "ar": "كل البرامج محدّثة"},
     "settings.update_checked": {"en": "Last checked", "ar": "آخر تحقق"},
