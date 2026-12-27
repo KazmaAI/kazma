@@ -386,7 +386,7 @@ class WorkerRegistry:
             if edited:
                 entry = replace(entry, metadata={**entry.metadata, _EDITED: True})
             self._commit({**self._entries, name: entry})
-        logger.info("[WorkerRegistry] Updated worker: %s (%s)", name, ", ".join(sorted(accepted & kwargs.keys())))
+        logger.info("[WorkerRegistry] Updated worker: %s", name)
         return entry
 
     def delete(self, name: str) -> bool:
