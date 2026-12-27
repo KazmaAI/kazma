@@ -93,6 +93,16 @@ def test_a_relative_path_keeps_its_name_for_the_model():
     assert tool_error_reason(words) == words
 
 
+@pytest.mark.parametrize("words,said", [
+    ("No such file: b'/home/sara/private.db'", "No such file: b'private.db'"),
+    ("see https://h.io/a?file=/home/sara/f.txt", "see https://h.io/a?file=f.txt"),
+])
+def test_the_model_gets_the_name_of_a_private_file_only(words, said):
+    from kazma_core.errors import tool_error_reason
+
+    assert tool_error_reason(words) == said
+
+
 def test_validation_instructions_survive():
     words = ("chat_id must be an integer, use either a/b or c/d, 24/7 and/or 27/12/2026. "
              "See https://example.com/a/b or /api/chat/stream and try /swarm.")

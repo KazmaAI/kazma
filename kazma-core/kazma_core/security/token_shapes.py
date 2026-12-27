@@ -43,7 +43,7 @@ TOKEN_SHAPES: tuple[tuple[str, str], ...] = (
                      r"\\?/api\\?/(?:v\d++\\?/)?webhooks\\?/\d++\\?/" + _HOOK_TAIL + ")"),
     ("teams_hook", r"(?i:(?P<keep_teams>" + _HTTP + r"(?:[\w-]++\.webhook|outlook)\.office\.com(?::443)?)"
                    r"\\?/webhook(?:b2)?\\?/" + _HOOK_TAIL + ")"),
-    ("workflow", r"(?i:(?P<keep_flow>" + _HTTP + r"[\w.-]+?\.(?:logic\.azure|api\.powerplatform)\.com)"
+    ("workflow", r"(?i:(?P<keep_flow>" + _HTTP + r"[\w.-]+?\.(?:logic\.azure|api\.powerplatform)\.com(?::443)?)"
                  r"(?=\\?/|\?)" + _HOOK_TAIL + ")"),
     ("signature", r"(?i:(?P<keep_sig>(?:[?&]|\\u0026|%26)(?:amp;)*+sig(?:=|%3d))(?:[-a-z0-9._~%/?=+:@!*]|\\/)++)"),
     # An Authorization header's credential: Bearer/Basic/Token, 16+ with a

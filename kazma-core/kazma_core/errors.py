@@ -362,8 +362,10 @@ def tool_error_reason(message: str) -> str:
     from kazma_core.security.url_credentials import mask_url_userinfo
 
     def filename(match: re.Match[str]) -> str:
+        if match["web"]:
+            return _ROOT_IN_ADDRESS.sub(lambda root: root[0].replace("\\", "/").rsplit("/", 1)[-1] or "<path>", match[0])
         # A match glued to a word is the tail of a relative path (src/home/page.tsx).
-        if match["web"] or (match.start() and safe[match.start() - 1].isalnum()):
+        if not match["quote"] and match.start() and safe[match.start() - 1].isalnum():
             return match[0]
         quote = match["quote"] or ""
         name = match["path"].replace("\\", "/").rsplit("/", 1)[-1]

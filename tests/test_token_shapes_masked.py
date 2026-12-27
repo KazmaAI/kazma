@@ -92,6 +92,7 @@ _HOOKS = [
     ("outlook.office.com", "/webhook/example/"),
     ("outlook.office.com:443", "/webhook/other/"),
     ("prod.region.logic.azure.com", "/workflows/test?sig="),
+    ("prod.region.logic.azure.com:443", "/workflows/other?sig="),
     ("x.api.powerplatform.com", "/run?x=1&sig="),
     ("x.environment.api.powerplatform.com", "/other/"),
     *(("hooks.slack.com", f"/{kind}/T123/B456/") for kind in
