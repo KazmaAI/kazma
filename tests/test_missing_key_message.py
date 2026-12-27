@@ -122,6 +122,15 @@ async def test_an_own_azure_gateway_may_need_no_key(monkeypatch, url):
     assert (await client.get_client())["Ocp-Apim-Subscription-Key"] == "demo"
 
 
+def test_a_key_shaped_host_stays_out_of_the_error():
+    from kazma_core.llm_provider import require_usable_key
+
+    config = LLMConfig(base_url="https://sk-" + "a1b2" * 8 + ".gw.example.org/v1", api_key="")
+    with pytest.raises(LLMError) as caught:
+        require_usable_key(build_client("openai", config), config, cloud=True)
+    assert "a1b2" not in str(caught.value) and "example.org" in str(caught.value)
+
+
 def test_standalone_core_explains_the_missing_key(monkeypatch):
     import sys
 

@@ -922,7 +922,7 @@ def require_usable_key(provider: Any, config: LLMConfig, *, cloud: bool = False,
     elif not variable:
         variable = native_env or ("OPENAI_API_KEY" if _is_openai_api(url) else "KAZMA_API_KEY")
     try:
-        where = f" for {urlsplit(url).hostname or 'the provider'}"
+        where = f" for {provider_text(urlsplit(url).hostname or 'the provider', key)}"
     except ValueError:
         where = ""
     raise LLMError(
