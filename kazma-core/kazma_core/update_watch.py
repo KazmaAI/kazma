@@ -45,13 +45,10 @@ def _message(current, latest):
 def _postgres():
     from kazma_core.db.availability import is_away
     from kazma_core.db.backend import is_postgres
+    from kazma_core.db.pg_helpers import store_errors
     from kazma_core.db.postgres_pool import get_postgres_pool
 
     if not is_postgres() or is_away():
-        return None
-    try:
-        import psycopg
-    except ImportError:
         return None
     try:
         pool = get_postgres_pool()
@@ -62,7 +59,7 @@ def _postgres():
         if re.fullmatch(r"[1-9][0-9]{5}", str(value)):
             major, minor = divmod(int(value), 10000)
             return f"{major}.{minor}"
-    except (psycopg.Error, OSError, RuntimeError, KeyError, TypeError, ValueError):
+    except (*store_errors(), ImportError, KeyError):
         logger.debug("PostgreSQL version unavailable")
     return None
 

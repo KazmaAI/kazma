@@ -286,6 +286,14 @@ def test_away(machine, pg, caplog):
     assert "PostgreSQL" not in machine[1].call_args.args[2] and not caplog.records
 
 
+@pytest.mark.postgres
+def test_a_real_server_names_its_version():
+    from kazma_core.db.backend import is_postgres
+    if not is_postgres():
+        pytest.skip("Requires the isolated CI Postgres service, never an operator database.")
+    assert re.fullmatch(r"1[0-9][.][0-9]+", watch._postgres())
+
+
 def test_known_outage(machine, pg, monkeypatch):
     machine[0].set(watch._STATE, {"PostgreSQL": {"latest": "18.10"}})
     monkeypatch.setattr("kazma_core.db.availability.is_away", lambda: True)
