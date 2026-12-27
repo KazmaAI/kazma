@@ -1533,8 +1533,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Update the PostgreSQL that kazma setup postgres installed with the same package manager: winget on Windows, Homebrew on a Mac, apt or dnf on Linux.",
         "ar": "حدّث PostgreSQL الذي ثبّته الأمر kazma setup postgres بمدير الحزم نفسه: winget في ويندوز، أو Homebrew في ماك، أو apt أو dnf في لينكس."},
     "settings.pg_compose": {
-        "en": "The database runs in a container. Give it the newer PostgreSQL image (in the Compose file, if it was started with one) and create the container again.",
-        "ar": "تعمل قاعدة البيانات في حاوية. حدّد لها صورة PostgreSQL الأحدث (في ملف Compose إن شُغّلت به) ثم أنشئ الحاوية من جديد."},
+        "en": "The database runs in a container. Give it the newer version of the same image (in the Compose file, if it was started with one) and create the container again with the same data volume.",
+        "ar": "تعمل قاعدة البيانات في حاوية. حدّد لها الإصدار الأحدث من الصورة نفسها (في ملف Compose إن شُغّلت به) ثم أنشئ الحاوية من جديد مع وحدة تخزين البيانات نفسها."},
     "settings.pg_external": {
         "en": "Ask whoever runs the PostgreSQL server to update it.",
         "ar": "اطلب من مسؤول خادم PostgreSQL تحديثه."},

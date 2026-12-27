@@ -181,7 +181,7 @@ def test_page(machine, monkeypatch):
     part = html[html.index("{% for item in update_check['items'] %}"):html.index('<div x-show="updateInfo" class="card-nested"')]
     part = part[:part.rindex("</div>\n            {% endif %}")]
     for name in ("Kazma", "PostgreSQL"):
-        seen = Environment().from_string(part).render(t=lambda key, **kw: key, update_check=dict(
+        seen = Environment(autoescape=True).from_string(part).render(t=lambda key, **kw: key, update_check=dict(
             items=[dict(name=name, current="1", latest="2")], checked="now", pg_checked="", failed=False))
         assert ("settings.running_latest" in seen) == (name == "PostgreSQL")
     assert "savedUpdateMode !== 'off'" in html and "update_check.checked" in html and "item.latest" in html
@@ -233,6 +233,7 @@ def test_pg_together(machine, pg):
     alert.assert_called_once()
     message = alert.call_args.args[2]
     assert "Kazma" in message and "kazma setup postgres" in message
+    assert message.splitlines()[-1].endswith("kazma_cli update")  # "run the last line"
     assert entry_for("install.updates").title == alert.call_args.args[1] == "An update is available"
     for v in ("18.9", "18.10"):
         assert message.count(f"\u2068{v}\u2069") == 2
@@ -291,7 +292,10 @@ def test_known_outage(machine, pg, monkeypatch):
     assert not watch.last_check()["items"] and not pg.execute.called
 
 
-@pytest.mark.parametrize("state", [{"PostgreSQL": None}, {"Kazma": "1.10.0"}, "text"])
+@pytest.mark.parametrize("state", [
+    {"PostgreSQL": None}, {"Kazma": "1.10.0"}, "text", {"Kazma": {"latest": "bad"}},
+    {"PostgreSQL": {"next": "soon"}}, {"Kazma": {"next": None}},
+])
 def test_damaged_state(machine, pg, state):
     machine[0].set(watch._STATE, state)
     assert watch.last_check()["items"] == []

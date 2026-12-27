@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
+from packaging.version import InvalidVersion, Version
 
 from kazma_core import config_store, paths, version
 from kazma_core.install_requirements import _install_python
@@ -150,10 +151,19 @@ _PARTS = (
 )
 
 
+def _sound(part):
+    if not isinstance(part, dict) or type(part.get("next", 0)) not in (int, float):
+        return False
+    try:
+        return bool(Version(part.get("latest") or "0"))
+    except (InvalidVersion, TypeError):
+        return False
+
+
 def _saved(state):
     """The saved state, without what isn't in the shape this file writes."""
     state = state if isinstance(state, dict) else {}
-    return {k: v for k, v in state.items() if isinstance(v, dict) or k not in ("Kazma", "PostgreSQL")}
+    return {k: v for k, v in state.items() if k not in ("Kazma", "PostgreSQL") or _sound(v)}
 
 
 def _date(checked):
@@ -233,7 +243,8 @@ def update_sweep(*, now=None):
 
     store.atomic_update(_STATE, merge, category="system")
     if pending:
-        lines = [msg(results[n]["current_version"], pending[n, field]) for n, *_, msg in _PARTS
+        # Kazma's part comes last: it ends with the command to run.
+        lines = [msg(results[n]["current_version"], pending[n, field]) for n, *_, msg in reversed(_PARTS)
                  for field in ("ended", "latest") if (n, field) in pending]
         if ops_alerts.alert("install.updates", entry_for("install.updates").title, "\n".join(lines),
                             severity="info", cooldown_s=0, max_detail=1500):
