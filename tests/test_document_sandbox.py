@@ -296,6 +296,7 @@ def _late_assignment(monkeypatch):
             deadline = time.monotonic() + 10
             while not launcher.children():
                 if time.monotonic() >= deadline:
+                    process.kill()  # nobody else ends a worker that stays suspended
                     pytest.fail("venv launcher did not start its interpreter")
                 time.sleep(0.01)
         return real_assign(process, *args, **kwargs)
@@ -362,7 +363,7 @@ def test_the_old_rate_does_not_cap_a_busy_worker(tmp_path, monkeypatch):
 
     _real_windows_with_cores()
     monkeypatch.setattr(process_budget, "job_cpu_rate", lambda cores, **_kwargs: 10_000)
-    assert _cores_used(tmp_path, monkeypatch, old_rate=True) > 1
+    assert _cores_used(tmp_path, monkeypatch, old_rate=True) > 1.5
 
 
 def test_a_worker_not_started_suspended_escapes_a_late_job(tmp_path, monkeypatch):
@@ -372,7 +373,7 @@ def test_a_worker_not_started_suspended_escapes_a_late_job(tmp_path, monkeypatch
 
     _real_windows_with_cores()
     monkeypatch.setattr(sandbox, "_CREATE_SUSPENDED", 0)
-    assert _cores_used(tmp_path, monkeypatch, escaped=True) > 1
+    assert _cores_used(tmp_path, monkeypatch, escaped=True) > 1.5
 
 
 def test_job_cpu_rate_is_a_share_of_the_machine():

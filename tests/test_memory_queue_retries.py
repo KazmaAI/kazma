@@ -308,11 +308,11 @@ def _first(mem, task_type: str) -> None:
     mem.ops.commit()
 
 
-def _slow_and_quick(mem):
+def _slow_and_quick(mem, *, polls=0):
     runs = {"slow": 0, "quick": 0}
 
     now = time.time()
-    polled, started = asyncio.Event(), asyncio.Event()
+    polled, started, claims = asyncio.Event(), asyncio.Event(), asyncio.Semaphore(0)
     mem.mp.setattr(tq, "time", SimpleNamespace(time=lambda: now))
 
     async def slow(payload):
@@ -320,6 +320,8 @@ def _slow_and_quick(mem):
         runs["slow"] += 1
         # Only a row claimed alongside this one can now be stale.
         now += tq._STUCK_THRESHOLD_SEC + 1
+        for _ in range(polls):  # the loop goes on claiming while this one is past the limit
+            await asyncio.wait_for(claims.acquire(), 10)
         return True
 
     async def quick(payload):
@@ -335,8 +337,10 @@ def _slow_and_quick(mem):
 
         def observed(batch_size=8, lane=None):
             rows = claim(batch_size, lane)
-            if lane != "memory" and runs["slow"]:
-                loop.call_soon_threadsafe(polled.set)
+            if runs["slow"]:
+                loop.call_soon_threadsafe(claims.release)
+                if lane != "memory":
+                    loop.call_soon_threadsafe(polled.set)
             return rows
 
         mem.mp.setattr(worker, "_claim_batch", observed)
@@ -357,7 +361,7 @@ def _slow_and_quick(mem):
 
 
 def test_a_task_runs_exactly_once(mem):
-    runs = _slow_and_quick(mem)
+    runs = _slow_and_quick(mem, polls=3)
     assert runs == {"slow": 1, "quick": 1}
     assert {r["status"] for r in _rows(mem)} == {"completed"}
 
