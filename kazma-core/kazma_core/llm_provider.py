@@ -875,7 +875,7 @@ def own_key_delta(delta: Any) -> Any:
     return delta
 
 
-def require_usable_key(provider: Any, config: LLMConfig, *, cloud: bool = False, native_env: str = "") -> str:
+def _usable_key(provider: Any, config: LLMConfig, *, cloud: bool = False, native_env: str = "") -> str:
     """Check the credentials that reach the wire. Chat supplies its own cloud classification."""
     from urllib.parse import urlsplit
 
@@ -937,7 +937,7 @@ def require_chat_key(provider: Any, url: str, key: str) -> None:
     config = getattr(provider, "config", None)
     if not isinstance(config, LLMConfig):
         config = LLMConfig(base_url=url, api_key=key)
-    require_usable_key(provider, config, cloud=True)
+    _usable_key(provider, config, cloud=True)
 
 
 class LLMProvider:
@@ -1278,7 +1278,7 @@ class LLMProvider:
         return host in ("localhost", "127.0.0.1", "0.0.0.0") or "lm-studio" in host or "lmstudio" in host
 
     def _require_usable_key(self, native_env: str = "") -> str:
-        return require_usable_key(self, self.config, native_env=native_env)
+        return _usable_key(self, self.config, native_env=native_env)
 
     def _native_headers(self) -> dict[str, str]:
         from kazma_core.providers import add_row_headers
