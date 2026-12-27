@@ -2,4 +2,4 @@
 
 **Chat** · Kazma uses the provider's saved key first, then its own environment variable.
 
-When updating, set `KAZMA_MODEL` to keep your previous model if `KAZMA_PROVIDER` and a key variable would select the provider's default.
+When updating, set `KAZMA_MODEL` to keep your previous model if `KAZMA_PROVIDER` would select the provider's default.

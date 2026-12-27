@@ -119,11 +119,11 @@ _lan = "http://192.168.1.20:8000/v1"
                    id=f"server-{k}") for k in ("", "saved", "foreign", "row", "vertex", "azure", "own")),
     pytest.param("localai", "", get_base_url("localai"), (get_base_url("localai"), "saved"), {"key": "saved"}, id="shared"),
     pytest.param("cerebras", "", _owner, (get_base_url("cerebras"), ""), {"row": "team", "address": _owner, "key": "saved"}, id="other-row"),
-    pytest.param("cerebras", "", get_base_url("vllm"), (get_base_url("cerebras"), "general"), {"general": True}, id="catalog-local"),
+    *(pytest.param("vllm", "local", _lan, (_lan, k or "general"), {"general": True, "key": k}, id=f"server-general-{k}") for k in ("saved", "")),
     *(pytest.param(p, "", _owner, (get_base_url(p), ""), {"general": k, "key": "" if k else "saved"}, id=f"native-{p}-{k}")
       for p in ("vertex_key", "anthropic", "google") for k in (True, False)),
     *(pytest.param("cerebras", "mine", u, (get_base_url("cerebras"), k), {"key": "saved", "own": bool(k)}, id=f"catalog-{u}-{k}")
-      for u in (_deep, get_base_url("groq")) for k in ("own", "")),
+      for u in (_deep, get_base_url("vllm"), "https://eu.api.openai.com/v1") for k in ("own", "")),
     *(pytest.param("moonshot", "mine", u, (get_base_url("moonshot") if k else u, k or s), {k: True, "key": s}, id=f"{label}-{k}-{s}".rstrip("-"))
       for label, u in (("private", _lan), ("owner", _owner)) for k in ("own", "general", "") for s in ("saved", "")),
     *(pytest.param(p, "mine", _owner, (_owner, "saved"), {"key": "saved"}, id=p) for p in ("openai", "mycorp", "litellm", "gemini")),
