@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from importlib.machinery import ModuleSpec
 from kazma_core.ide.workspace_scope import workspace_path_scope
 
@@ -121,7 +121,8 @@ def test_guarded(tmp_path, monkeypatch, status, source):
     (tmp_path / "test_one.py").write_text(source, encoding="utf-8")
     result = _run(tmp_path, code.run_unit_tests, "test_one.py")
     assert f"Exit code {status}" in result["content"], result
-    assert result["is_error"] == (status > 1) and not result.get("effect_uncertain")
+    assert result["is_error"] == (status > 1)
+    assert bool(result.get("effect_uncertain")) == (status in (2, 3))
     if status == 3:
         assert "Traceback" in result["content"]
 
@@ -138,13 +139,17 @@ def test_missing(tmp_path, monkeypatch, empty):
     original = sys.meta_path
     monkeypatch.setattr(sys, "meta_path", [Finder()])
     result = _run(tmp_path, code.run_unit_tests, ".")
-    assert result.get("refused") and "pip install pytest" in result["content"], result
+    assert result.get("refused") and "kazma setup install --with tests" in result["content"], result
 
 
 @pytest.mark.parametrize("tool", [code.format_code, code.run_unit_tests])
 @pytest.mark.parametrize("failure", [OutputLimitExceeded(), subprocess.TimeoutExpired([], 60)])
 def test_limits(tmp_path, monkeypatch, tool, failure):
-    monkeypatch.setattr(code, "run_off_loop", Mock(side_effect=failure))
+    async def run(*args, on_started=None, **kwargs):
+        if on_started:
+            on_started(None, None, ())
+        raise failure
+    monkeypatch.setattr(code, "run_off_loop", run)
     result = _run(tmp_path, tool, ".")
     assert result.get("effect_uncertain") and result["is_error"], result
 
@@ -173,11 +178,48 @@ def test_prepare(tmp_path, monkeypatch, tool):
     assert result.get("refused") and "already" not in result["content"], result
 
 
-def test_start(tmp_path, monkeypatch):
+@pytest.mark.parametrize("tool", [code.format_code, code.run_unit_tests])
+@pytest.mark.parametrize("started", [False, True])
+def test_process_failure(tmp_path, monkeypatch, tool, started):
     async def fail(*args, **kwargs):
+        if started and kwargs.get("on_started"):
+            kwargs["on_started"](None, None, ())
         await asyncio.to_thread((tmp_path / "absent").read_bytes)
     monkeypatch.setattr(code, "run_off_loop", fail)
-    assert _run(tmp_path, code.run_unit_tests, ".").get("effect_uncertain")
+    result = _run(tmp_path, tool, ".")
+    assert result.get("effect_uncertain" if started else "refused"), result
+    assert started or "No such file" in result["content"]
+    monkeypatch.setattr(code, "run_off_loop", AsyncMock(side_effect=RefusedBeforeEffect("Error: too many programs")))
+    assert "too many programs" in _run(tmp_path, tool, ".")["content"]
+
+
+@pytest.mark.parametrize("source", ["", "def main(args): raise RuntimeError()", "raise SystemExit(1)"])
+def test_shadow(tmp_path, source):
+    (tmp_path / "pytest.py").write_text(source, encoding="utf-8")
+    result = _run(tmp_path, code.run_unit_tests, ".")
+    assert result["is_error"] and result.get("effect_uncertain"), result
+
+
+@pytest.mark.parametrize("opening", [True, False])
+@pytest.mark.parametrize("failure", [OSError, RuntimeError, type("DatabaseError", (Exception,), {})])
+@pytest.mark.parametrize("tool", [vault.vault_delete, vault.vault_store])
+def test_vault_write_failure(monkeypatch, opening, failure, tool):
+    if failure.__name__ == "DatabaseError":
+        monkeypatch.setitem(sys.modules, "psycopg", Mock(Error=failure))
+    handle = Mock()
+    get = Mock(return_value=handle)
+    writing = tool is vault.vault_store
+    action = handle.store if writing else handle.delete
+    (get if opening else action).side_effect = failure("private")
+    monkeypatch.setattr(vault._vault, "get_vault", get)
+    result = _call(tool, name="sample", **({"value": "private"} if writing else {}))
+    assert result.get("refused" if opening else "effect_uncertain"), result
+    assert failure.__name__ in result["content"] and "private" not in result["content"]
+    assert action.call_count == int(not opening)
+    if writing and not opening:
+        action.side_effect = LookupError("private")
+        result = _call(tool, name="sample", value="private")
+        assert result.get("effect_uncertain") and "private" not in result["content"]
 
 
 @pytest.fixture

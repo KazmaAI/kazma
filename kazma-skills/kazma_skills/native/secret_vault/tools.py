@@ -26,8 +26,9 @@ import sqlite3
 # The module, not the function: a name bound at import keeps whatever
 # ``get_vault`` was when this file was first imported, so a replacement
 # (tests, a reset vault) never reaches these tools.
+from kazma_core.db.pg_helpers import store_errors
 from kazma_core.security import vault as _vault
-from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect
+from kazma_core.agent.tool_refusal import KnownEffectError, RefusedBeforeEffect, effect_unknown
 from kazma_core.spaces.connected_accounts import connecting
 
 
@@ -39,6 +40,13 @@ def _refuse_kazma_owned(name: str) -> None:
             "or a mail or calendar sign-in). It belongs to Settings; the vault "
             "tools cannot read, change or delete it."
         )
+
+
+async def _open_vault() -> _vault.SecretVault | None:
+    try:
+        return await asyncio.to_thread(_vault.get_vault)
+    except store_errors() as exc:
+        raise RefusedBeforeEffect(f"Error: Opening the vault failed ({type(exc).__name__}).") from None
 
 
 async def vault_store(
@@ -59,7 +67,7 @@ async def vault_store(
         Success confirmation or error message.
     """
     _refuse_kazma_owned(name)
-    vault = _vault.get_vault()
+    vault = await _open_vault()
     if vault is None:
         raise RefusedBeforeEffect("Error: Secret vault is disabled. Set KAZMA_VAULT_KEY to enable.")
     try:
@@ -74,9 +82,13 @@ async def vault_store(
         return f"Secret '{name}' stored securely (id={sid}, category={category})."
     except _vault.VaultKeyMismatch:
         raise KnownEffectError("Error: The vault key does not match the stored secrets.") from None
+    except RefusedBeforeEffect:
+        raise
+    except sqlite3.Error as exc:
+        raise KnownEffectError(f"Error: storing secret failed ({type(exc).__name__}).") from None
     except Exception as exc:
         # The kind only: the exception's own text can carry the value.
-        raise KnownEffectError(f"Error: storing secret failed ({type(exc).__name__}).") from None
+        return effect_unknown(f"Error: Could not confirm storage ({type(exc).__name__}).")
 
 
 async def vault_retrieve(name: str) -> str:
@@ -97,7 +109,7 @@ async def vault_retrieve(name: str) -> str:
         The decrypted secret value, or an error/not-found message.
     """
     _refuse_kazma_owned(name)
-    vault = _vault.get_vault()
+    vault = await _open_vault()
     if vault is None:
         raise RefusedBeforeEffect("Error: Secret vault is disabled. Set KAZMA_VAULT_KEY to enable.")
     from cryptography.exceptions import InvalidTag
@@ -125,7 +137,7 @@ async def vault_list() -> str:
     Returns:
         JSON array of secret metadata, or an error message.
     """
-    vault = _vault.get_vault()
+    vault = await _open_vault()
     if vault is None:
         return "Error: Secret vault is disabled. Set KAZMA_VAULT_KEY to enable."
     try:
@@ -151,13 +163,18 @@ async def vault_delete(name: str) -> str:
         Success or error message.
     """
     _refuse_kazma_owned(name)
-    vault = _vault.get_vault()
+    vault = await _open_vault()
     if vault is None:
         raise RefusedBeforeEffect("Error: Secret vault is disabled. Set KAZMA_VAULT_KEY to enable.")
     try:
         deleted = await asyncio.to_thread(vault.delete, name)
-    except (sqlite3.Error, OSError, RuntimeError, _vault.VaultKeyMismatch) as exc:
+    except RefusedBeforeEffect:
+        raise
+    except sqlite3.Error as exc:
+        # Local single-statement failure. A remote connection loss can follow commit.
         raise KnownEffectError(f"Error: Deleting the secret failed ({type(exc).__name__}).") from None
+    except store_errors() as exc:
+        return effect_unknown(f"Error: Could not confirm deletion ({type(exc).__name__}).")
     if deleted:
         return f"Secret '{name}' deleted."
     return f"No secret found with name '{name}'."

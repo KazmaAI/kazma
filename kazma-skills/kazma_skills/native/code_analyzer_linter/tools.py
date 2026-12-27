@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 
 from kazma_core.agent.tool_scope import resolve_in_scope
 from kazma_core.security.process_budget import OutputLimitExceeded
@@ -78,6 +79,11 @@ async def lint_code(path: str) -> str:
         return f"Error: executing linter: {e}"
 
 
+def _why(exc: BaseException) -> str:
+    """The system's own words for a program that did not start, else the kind."""
+    return (isinstance(exc, OSError) and exc.strerror) or type(exc).__name__
+
+
 async def format_code(path: str) -> str:
     """Format source code files using ruff format to maintain styling guidelines.
 
@@ -110,21 +116,22 @@ async def format_code(path: str) -> str:
         cmd = await asyncio.to_thread(low_command, cmd, tool="ruff_format", cwd=str(workspace))
     except (OSError, RuntimeError, ValueError) as exc:
         raise RefusedBeforeEffect(f"Error: preparing formatter: {exc}") from exc
+    started = threading.Event()
     try:
-        res = await run_off_loop(cmd, cwd=str(workspace), capture_output=True, text=True, timeout=30)
-        output = res.stdout.strip() or res.stderr.strip()
-        if res.returncode == 0:
-            return f"Formatting successfully completed on: {path}\n{output}"
-        raise KnownEffectError(f"Error: Formatting failed (Exit code {res.returncode}).{note}\n{output}")
+        res = await run_off_loop(cmd, cwd=str(workspace), capture_output=True, text=True, timeout=30,
+                                 on_started=lambda *_: started.set())
     except RefusedBeforeEffect:
         raise
-    except (subprocess.TimeoutExpired, OutputLimitExceeded):
-        return effect_unknown(f"Error: Formatting stopped at a time or output limit.{note}")
-    except OSError as exc:
-        raise RefusedBeforeEffect(f"Error: starting formatter: {exc}") from exc
-    except (RuntimeError, ValueError, subprocess.SubprocessError) as e:
-        logger.error("Error formatting code on %s: %s", path, e)
-        raise KnownEffectError(f"Error: formatting code: {e}.{note}") from e
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        if not started.is_set():
+            raise RefusedBeforeEffect(f"Error: starting formatter: {_why(exc)}") from None
+        if isinstance(exc, (subprocess.TimeoutExpired, OutputLimitExceeded)):
+            return effect_unknown(f"Error: Formatting stopped at a time or output limit.{note}")
+        return effect_unknown(f"Error: formatting code: {type(exc).__name__}.{note}")
+    output = res.stdout.strip() or res.stderr.strip()
+    if res.returncode == 0:
+        return f"Formatting successfully completed on: {path}\n{output}"
+    raise KnownEffectError(f"Error: Formatting failed (Exit code {res.returncode}).{note}\n{output}")
 
 
 async def run_unit_tests(test_path: str) -> str:
@@ -164,11 +171,11 @@ async def run_unit_tests(test_path: str) -> str:
     try:
         spec = await asyncio.to_thread(importlib.util.find_spec, "pytest")
         if spec is None or spec.loader is None:
-            raise RefusedBeforeEffect(
-                "Error: pytest isn't installed, so run python -m pip install pytest in Kazma's environment."
-            )
-        # A test run leaves nothing in the project: pytest's temporary folders
-        # go to a fresh folder outside it, removed after, and no cache is written.
+            from kazma_core.install_components import annotate_extras
+
+            extra = {"name": "test"}
+            annotate_extras([extra], {})
+            raise RefusedBeforeEffect(f"Error: pytest isn't installed. Run {extra['install_cmd']}.")
         scratch = await asyncio.to_thread(tempfile.mkdtemp, prefix="kazma_tests_")
         # This interpreter's pytest, with the install guard in its process
         # (the tests are code the model may have written: a write into the
@@ -183,25 +190,30 @@ async def run_unit_tests(test_path: str) -> str:
     except Exception as exc:
         raise RefusedBeforeEffect(f"Error: preparing tests: {exc}") from exc
     else:
+        started = threading.Event()
         try:
-            # In the workspace, like shell_exec: relative imports and fixtures
-            # belong to the project being tested, not to the Kazma install.
-            res = await run_off_loop(cmd, cwd=str(workspace), capture_output=True, text=True, timeout=60)
-        except OutputLimitExceeded:
-            return effect_unknown("Error: Test run stopped for excessive output. Use a smaller path or reduce output.")
-        except subprocess.TimeoutExpired:
-            return effect_unknown("Error: Test suite execution timed out (limit: 60s).")
+            res = await run_off_loop(cmd, cwd=str(workspace), capture_output=True, text=True, timeout=60,
+                                     on_started=lambda *_: started.set())
+        except RefusedBeforeEffect:
+            raise
         except Exception as exc:
-            logger.error("Error running pytest on %s: %s", test_path, exc)
-            return effect_unknown(f"Error: running tests: {exc}")
+            if not started.is_set():
+                raise RefusedBeforeEffect(f"Error: starting pytest: {_why(exc)}") from None
+            if isinstance(exc, OutputLimitExceeded):
+                return effect_unknown("Error: Test run stopped for excessive output. Use a smaller path or reduce output.")
+            if isinstance(exc, subprocess.TimeoutExpired):
+                return effect_unknown("Error: Test suite execution timed out (limit: 60s).")
+            return effect_unknown(f"Error: running tests: {type(exc).__name__}")
         output = res.stdout.strip()
         err = res.stderr.strip()
         combined = f"{output}\n{err}".strip()
         if len(combined) > 12000:
             combined = combined[:6000] + "\n\n[... TRUNCATED MIDDLE CONTENT ...]\n\n" + combined[-6000:]
         report = f"Test results (Exit code {res.returncode}):\n{combined}"
-        if res.returncode not in (0, 1):
+        if res.returncode in (4, 5):  # usage error or no tests collected
             raise KnownEffectError(f"Error: {report}")
+        if res.returncode not in (0, 1):
+            return effect_unknown(f"Error: {report}")
         return report
     finally:
         if scratch is not None:

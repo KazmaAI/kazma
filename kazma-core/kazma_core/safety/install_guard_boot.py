@@ -58,12 +58,13 @@ import sys as _sys
 _sys.path.insert(0, _os.getcwd())  # as ``python -m pytest``: the project's modules import
 try:
     import pytest as _pytest
-except Exception:
+    _status = _pytest.main(_sys.argv[1:])
+except (Exception, SystemExit, KeyboardInterrupt):
     import traceback
     traceback.print_exc()
     raise SystemExit(3)
 
-raise SystemExit(_pytest.main(_sys.argv[1:]))
+raise SystemExit(_status)
 '''
 
 _NEXT_SITECUSTOMIZE = '''
