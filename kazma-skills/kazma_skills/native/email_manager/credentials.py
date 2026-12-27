@@ -184,6 +184,11 @@ def vault_delete(*names: str) -> None:
     _raw_delete(tuple(_vault_name(name) for name in names))
 
 
+def ms_tenant_fixed() -> bool:
+    """Whether the environment sets the Microsoft organization: the page's field is closed then."""
+    return bool(_env("EMAIL_MS_TENANT_ID"))
+
+
 def account_env(variable: str, default: str = "") -> str:
     """A mailbox's or calendar's environment value for the bound space.
 
@@ -404,7 +409,7 @@ def status_summary() -> dict[str, Any]:
         "accounts": aliases,
         "ms_client_id_set": bool(ms_cid),
         "ms_tenant_id": account_env("EMAIL_MS_TENANT_ID", "common") or "common",
-        "ms_tenant_fixed": bool(_env("EMAIL_MS_TENANT_ID")),
+        "ms_tenant_fixed": ms_tenant_fixed(),
         "presets": {
             "gmail": {"imap": "imap.gmail.com", "pop": "pop.gmail.com", "smtp": "smtp.gmail.com"},
             "microsoft": {

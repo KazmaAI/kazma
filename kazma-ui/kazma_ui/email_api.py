@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from typing import Any
 from urllib.parse import quote
 
@@ -464,7 +463,7 @@ def ms_set_client(body: MsClientBody) -> JSONResponse:
     if not cid:
         return JSONResponse({"ok": False, "error": "client_id required"}, status_code=400)
     try:
-        from kazma_skills.native.email_manager.credentials import account_env, vault_store
+        from kazma_skills.native.email_manager.credentials import account_env, ms_tenant_fixed, vault_store
 
         secret = body.client_secret.strip()
         vault_store("email.microsoft.client_id", cid, category="email")
@@ -472,7 +471,7 @@ def ms_set_client(body: MsClientBody) -> JSONResponse:
             vault_store("email.microsoft.client_secret", secret, category="email")
             set_account_env("EMAIL_MS_CLIENT_SECRET", secret)
         set_account_env("EMAIL_MS_CLIENT_ID", cid)
-        if not (os.environ.get("EMAIL_MS_TENANT_ID") or "").strip():  # the closed field sends the operator's value
+        if not ms_tenant_fixed():  # the closed field sends the operator's value
             vault_store("email.microsoft.tenant_id", tenant, category="email")
         return JSONResponse(
             {
