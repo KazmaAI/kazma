@@ -299,7 +299,8 @@ class BedrockProvider(LLMProvider):
                 ) from exc
             return self._parse(resp, model_id, start)
 
-        return await asyncio.to_thread(_run)
+        with self._call_key():
+            return await asyncio.to_thread(_run)
 
     def _converse_request(
         self,

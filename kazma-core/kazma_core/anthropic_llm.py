@@ -20,6 +20,7 @@ import logging
 import os
 import time
 from collections.abc import Mapping
+from contextlib import ExitStack
 from typing import Any
 
 import httpx
@@ -394,7 +395,7 @@ class AnthropicProvider(LLMProvider):
                             ) from retry_err
                         continue
                 raise LLMError(
-                    f"Anthropic rate-limited after 3 retries: {self._log_text(body)}",
+                    f"Anthropic rate-limited after 3 retries: {self._log_text(body, 400)}",
                     transient=True,
                     kind="rate_limit_exhausted",
                 ) from exc
@@ -432,13 +433,13 @@ class AnthropicProvider(LLMProvider):
                 )
                 raise LLMError(
                     f"Anthropic prompt exceeds context window (HTTP {status_code}): "
-                    f"{self._log_text(body)}",
+                    f"{self._log_text(body, 300)}",
                     transient=False,
                     kind="context_overflow",
                 ) from exc
             logger.error("[Anthropic] HTTP %d: %s", status_code, self._log_text(body))
             raise LLMError(
-                f"Anthropic API error (HTTP {status_code}): {self._log_text(body)}",
+                f"Anthropic API error (HTTP {status_code}): {self._log_text(body, 400)}",
                 transient=transient,
             ) from exc
         except (
@@ -532,7 +533,9 @@ class AnthropicProvider(LLMProvider):
         # response / turn_complete replace-paint.
         _emitted_any = False
 
+        lifetime = ExitStack()
         try:
+            lifetime.enter_context(self._call_key())
             async with client.stream("POST", "/messages", json=payload) as resp:
                 if resp.status_code >= 400:
                     body = ""
@@ -545,7 +548,7 @@ class AnthropicProvider(LLMProvider):
                     if refused is not None:
                         raise refused
                     raise LLMError(
-                        f"Anthropic stream error (HTTP {resp.status_code}): {self._log_text(body)}",
+                        f"Anthropic stream error (HTTP {resp.status_code}): {self._log_text(body, 400)}",
                         transient=transient,
                     )
                 event_name = ""
@@ -651,7 +654,7 @@ class AnthropicProvider(LLMProvider):
             raise LLMError(
                 f"Anthropic stream failed (network): {self._log_text(exc)}",
                 transient=True,
-            ) from exc
+            ) from self._safe_cause(exc)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[Anthropic] stream failed (%s) — falling back to chat()", self._log_text(exc))
             resp = await self.chat(
@@ -664,6 +667,8 @@ class AnthropicProvider(LLMProvider):
                 yield StreamDelta(content=resp.content)
             yield StreamDelta(response=resp)
             return
+        finally:
+            lifetime.close()
 
         finish = {
             "end_turn": "stop",

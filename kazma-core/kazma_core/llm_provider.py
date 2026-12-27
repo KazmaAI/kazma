@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import sys
 import threading
 import time
 import traceback
@@ -386,20 +387,14 @@ def _is_content_refusal(status_code: int, detail: Any, *, _depth: int = 0) -> bo
                 and _is_content_refusal(status_code, raw, _depth=_depth + 1))
 
 
-def provider_text(text: object, *credentials: str) -> str:
+def provider_text(text: object, *credentials: str, limit: int | None = 500, spaces: bool = False) -> str:
     """One bounded line for a provider diagnostic, even for an unprintable exception."""
     try:
         from kazma_core.errors import redact_provider_keys, redact_secrets
         from kazma_core.logging_config import _one_line
 
-        keys = tuple(dict.fromkeys(filter(None, credentials)))
-        words = redact_provider_keys(str(text), *(keys[:2] or ("",)))
-        for value in keys[2:]:
-            words = redact_provider_keys(words, value)
-        for value in keys:
-            if len(value.strip()) == 1:
-                words = re.sub(rf"(?<![^\W_]){re.escape(value.strip())}(?![^\W_])", "<redacted>", words)
-        return _one_line(redact_secrets(words))
+        words = redact_provider_keys(str(text), *credentials, limit=limit)
+        return _one_line(redact_secrets(" ".join(words.split()) if spaces else words))[:limit]
     except Exception:
         return "<redacted>"
 
@@ -785,8 +780,8 @@ async def _shared_ssl_context() -> Any:
             import ssl
 
             _SSL_CONTEXT = await asyncio.to_thread(ssl.create_default_context)
-        except Exception:  # pragma: no cover - defensive
-            logger.debug("[LLM] shared SSL context unavailable")
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.debug("[LLM] shared SSL context unavailable: %s", provider_text(exc))
             _SSL_CONTEXT = True
         return _SSL_CONTEXT
 
@@ -1021,17 +1016,47 @@ class LLMProvider:
         """Keep each overlapping call's starting key until its retries finish."""
         active = vars(self).setdefault("_call_keys", {})
         slot = object()
-        active[slot] = self.config.api_key
+        active[slot] = [self.config.api_key]
         try:
             yield
+        except LLMError as exc:
+            from kazma_core.provider_keys import key_failure
+
+            exc._key_failure = key_failure(exc)
+            exc.__cause__ = self._safe_cause(exc.__cause__)
+            exc.__context__ = None
+            raise
         finally:
             del active[slot]
 
-    def _log_text(self, text: object, limit: int | None = 500, *, key: str = "") -> str:
+    def _safe_cause(self, cause: BaseException | None) -> BaseException | None:
+        """Keep transport evidence for never_connected without exporting the request."""
+        if isinstance(cause, httpx.HTTPStatusError) and cause.response is not None:
+            status = cause.response.status_code
+            reply = httpx.Response(status, text=self._log_text(_body_text(cause.response), None))
+            return httpx.HTTPStatusError(f"HTTP {status}", request=httpx.Request("POST", "/"), response=reply)
+        if isinstance(cause, httpx.TransportError):
+            cause.args = (self._log_text(cause),)
+            cause.__cause__ = cause.__context__ = None
+            return cause
+        return httpx.ConnectError(self._log_text(cause)) if never_connected(cause) else None
+
+    def _trace(self) -> str:
+        exc = sys.exc_info()[1]
+        lines, seen = [], set()
+        while exc is not None and id(exc) not in seen:
+            seen.add(id(exc))
+            frames = traceback.extract_tb(exc.__traceback__, limit=-8)
+            where = " ".join(f"{os.path.basename(f.filename)}:{f.lineno}" for f in frames)
+            lines.append(f"{type(exc).__name__}: {self._log_text(exc, None)} at {self._log_text(where, None)}")
+            exc = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
+        return " caused by ".join(lines)
+
+    def _log_text(self, text: object, limit: int | None = 500, *, key: str = "", spaces: bool = False) -> str:
         """Remove secrets before escaping line breaks or cutting the message."""
         return provider_text(text, self.config.api_key, key, getattr(self, "_adc_token", ""),
-                             *getattr(self, "_call_keys", {}).copy().values(),
-                             *getattr(self, "_credentials", {}).values())[:limit]
+                             *(k for keys in getattr(self, "_call_keys", {}).copy().values() for k in keys),
+                             *getattr(self, "_credentials", {}).values(), limit=limit, spaces=spaces)
 
     def _describe_endpoint(self) -> str:
         """Host the request actually went to, for error messages.
@@ -1120,7 +1145,7 @@ class LLMProvider:
         if model in known:
             return model          # the prefixed id is the real one (Groq)
         if bare in known:
-            logger.info("[llm] sending the bare model id offered by the direct API")
+            logger.info("[llm] sending bare model %s to %s", provider_text(bare), provider_text(LLMProvider._host_of(base_url)))
             return bare
         return model
 
@@ -1454,12 +1479,12 @@ class LLMProvider:
             record_chat_response,
         )
 
-        with self._call_key(), genai_chat_span(
+        with genai_chat_span(
             system=_otel_system_for(self.config.base_url),
             model=str(model or self.config.model or "unknown"),
             max_tokens=max_tokens if max_tokens is not None else self.config.max_tokens,
             temperature=temperature if temperature is not None else self.config.temperature,
-        ) as _span:
+        ) as _span, self._call_key():
             response = await self._with_key_switches(
                 self._chat_inner,
                 messages,
@@ -1504,7 +1529,7 @@ class LLMProvider:
         try:
             new_key = await asyncio.to_thread(switch, failed, exc)
         except store_errors():  # no switch: the call's own failure stands
-            logger.warning("[LLMProvider] could not switch keys: %s", self._log_text(traceback.format_exc(limit=-1), None))
+            logger.warning("[LLMProvider] could not switch keys: %s", self._trace())
             return False
         if not new_key or new_key == failed:
             return False
@@ -1835,7 +1860,7 @@ class LLMProvider:
                 raise LLMError(
                     f"LLM call failed (HTTP {status_code}) for model "
                     f"{self._log_text(payload.get('model') or '<unset>')!r} at "
-                    f"{self._describe_endpoint()}: {self._log_text(detail)}",
+                    f"{self._describe_endpoint()}: {self._log_text(detail, 300)}",
                     transient=_http_status_is_transient(status_code),
                 ) from e
         except LLMError:
@@ -1910,10 +1935,10 @@ class LLMProvider:
                         transient=False,
                     ) from exc
             else:
-                logger.error("LLM call failed: %s", self._log_text(traceback.format_exc(limit=-1), None))
+                logger.error("LLM call failed: %s", self._trace())
                 raise LLMError(f"LLM call failed: {self._log_text(e)}") from e
         except Exception as e:
-            logger.error("LLM call failed: %s", self._log_text(traceback.format_exc(limit=-1), None))
+            logger.error("LLM call failed: %s", self._trace())
             raise LLMError(f"LLM call failed: {self._log_text(e)}") from e
 
         duration_ms = (time.monotonic() - start) * 1000
@@ -2285,7 +2310,7 @@ class LLMProvider:
 
         class _StreamHttpError(Exception):
             def __init__(self, status_code: int, detail: str, headers: Any = None) -> None:
-                super().__init__(detail)
+                super().__init__(f"HTTP {status_code}")
                 self.status_code = status_code
                 self.detail = detail
                 self.headers = headers
@@ -2385,7 +2410,7 @@ class LLMProvider:
                         yield StreamDelta(content=response.content)
                     yield StreamDelta(response=response)
                     return
-                raise _unusable_answer(self, _describe_body(self._log_text(text)))
+                raise _unusable_answer(self, _describe_body(self._log_text(text, spaces=True)))
             if not answered and not tool_acc:
                 raise _unusable_answer(
                     self, "a stream with no choices in it (no answer)"
@@ -2556,13 +2581,13 @@ class LLMProvider:
                     except LLMError:
                         raise
                     except Exception:
-                        logger.debug("LiteLLM stream direct fallback failed: %s", self._log_text(traceback.format_exc(limit=-1), None))
+                        logger.debug("LiteLLM stream direct fallback failed: %s", self._trace())
                 raise LLMError(
                     f"LLM stream failed (network): {self._log_text(e)}",
                     transient=True,
                 ) from e
             except Exception as e:
-                logger.error("[LLMProvider] stream failed: %s", self._log_text(traceback.format_exc(limit=-1), None))
+                logger.error("[LLMProvider] stream failed: %s", self._trace())
                 raise LLMError(f"LLM stream failed: {self._log_text(e)}", transient=False) from e
 
     def _json_answer(self, resp: httpx.Response) -> Any:
@@ -2574,7 +2599,7 @@ class LLMProvider:
             return resp.json()
         except ValueError as exc:  # json.JSONDecodeError, and a body not UTF-8
             raise _unusable_answer(
-                self, _describe_body(self._log_text(_body_text(resp)))
+                self, _describe_body(self._log_text(_body_text(resp), spaces=True))
             ) from exc
 
     def _parse_response(self, data: Any, duration_ms: float) -> LLMResponse:
@@ -2799,6 +2824,8 @@ class LLMProvider:
             self.config.model = normalize_model_name(model, self.config.base_url)
             changed = True
         if api_key is not None:
+            for keys in getattr(self, "_call_keys", {}).copy().values():
+                keys.append(api_key)
             self.config.api_key = api_key
             if not _egress_only:
                 self._direct_api_key = api_key
