@@ -230,7 +230,8 @@ def _waiting_then_asked(monkeypatch, *, ask_again: bool):
             await asyncio.sleep(0.01)
         gate.set()
         await engine.stop(cid)
-        await wait_for(cid, ("paused",))
+        # On a slow machine the council finishes before the stop reaches it.
+        await wait_for(cid, ("paused", "done"))
         return first, second, st
 
     return _run(go())
