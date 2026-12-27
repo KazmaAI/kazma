@@ -10,7 +10,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from kazma_core.swarm import SwarmConfig, SwarmEngine, single_operator
-from kazma_core.swarm.wait_clock import waiting_for_card
+from kazma_core.swarm.task import WorkerResult
+from kazma_core.swarm.wait_clock import bind_deadline, waiting_for_card
 from kazma_gateway.agent_handler import swarm_dispatch as chat
 
 pytestmark = pytest.mark.asyncio
@@ -49,9 +50,9 @@ async def advance(monkeypatch):
     return tick
 
 
-@pytest.mark.parametrize("pattern", ["dispatch", "pipeline", "fanout", "consult", "broadcast"])
+@pytest.mark.parametrize("pattern", ["dispatch", "pipeline", "fanout", "consult"])
 async def test_long_card(command, advance, monkeypatch, pattern):
-    budget = 300 if pattern in ("dispatch", "broadcast") else 630
+    budget = 300 if pattern == "dispatch" else 630
     if pattern == "dispatch":
         engine = SwarmEngine(SwarmConfig(enabled=True, workers=[]))
 
@@ -76,6 +77,84 @@ async def test_long_card(command, advance, monkeypatch, pattern):
 
         engine = SimpleNamespace(dispatch=dispatch, approval_wait_seconds=waits.__getitem__)
     assert await command(engine, pattern) == "answer"
+
+
+async def test_broadcast_keeps_finished_worker(command, advance, monkeypatch):
+    engine = SwarmEngine(SwarmConfig(enabled=True, workers=[]))
+    monkeypatch.setattr(engine, "_workers", {"a": object(), "b": object()})
+
+    async def dispatch(task):
+        return await engine._run_admitted(task, perf_counter(), None)
+
+    async def worker(name, prompt, context, **kwargs):
+        if name == "a":
+            return WorkerResult(name, "a", "success", "answer")
+        async with asyncio.timeout(300) as timer:
+            with bind_deadline(timer), waiting_for_card():
+                await advance(290)
+            await advance(10)
+        return WorkerResult(name, "b", "timeout", "")
+
+    monkeypatch.setattr(engine, "_dispatch", dispatch)
+    monkeypatch.setattr(engine, "_dispatch_worker_by_name", worker)
+    assert await command(engine, "broadcast") == "answer"
+
+
+async def test_broadcast_limit(command, advance):
+    async def dispatch(task):
+        await advance(330)
+        return ANSWER
+
+    reply = await command(SimpleNamespace(dispatch=dispatch), "broadcast")
+    assert "stopped after 330 seconds (gateway wait budget)" in reply
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+async def test_storing_answer(command, advance, stuck):
+    async def dispatch(task):
+        task.result = ANSWER
+        await advance(300)
+        await advance(29)
+        if stuck:
+            await advance(1)
+        return ANSWER
+
+    reply = await command(SimpleNamespace(dispatch=dispatch, approval_wait_seconds=lambda _: 0))
+    if stuck:
+        assert "stopped after 5 minutes" in reply
+    else:
+        assert reply == "answer"
+
+
+@pytest.mark.parametrize("stuck", [False, True])
+async def test_stop_waits_once(command, advance, caplog, stuck):
+    ended = asyncio.Event()
+    release = asyncio.Event()
+    runs = []
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+
+    async def dispatch(task):
+        runs.append(asyncio.current_task())
+        try:
+            await advance(300)
+        finally:
+            await advance(2)
+            if stuck:
+                await advance(12)
+                await advance(1)
+                await release.wait()
+            ended.set()
+
+    try:
+        assert "stopped after 5 minutes" in await command(SimpleNamespace(dispatch=dispatch))
+        assert ended.is_set() == (not stuck)
+        assert loop.time() - start == pytest.approx(315 if stuck else 302)
+        if stuck:
+            assert "still running" in caplog.text
+    finally:
+        release.set()
+        await asyncio.wait(runs, timeout=1)
 
 
 async def test_two_cards(command, advance):

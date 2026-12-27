@@ -2,4 +2,4 @@
 
 **Swarm** · Waiting for an approval card no longer uses up the time of a `/swarm` task in the chat apps.
 
-The task still ends when its workers have used up their time. The message then names the time that was allowed for the work.
+A task whose workers used up their time still ends, and the message names the time that was allowed. A broadcast waits 30 seconds longer than its workers, so the answers that are ready arrive when one worker runs out of time. An answer that is just being stored at the limit is no longer lost.
