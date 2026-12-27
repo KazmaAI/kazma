@@ -3767,6 +3767,8 @@
 
       onDone: function(data) {
         if (!_mine()) return;
+        if (data && data.capacity) _outboxClear();
+        if (data && data.yolo_workers) showYoloWorkers(data.yolo_workers);
         activeStream = null;
         _clearStatusStrip();
         diag('done', {
@@ -6473,6 +6475,7 @@
       tools: p.tools || [],
       message: p.message || g.message || '',
       yolo_allowed: p.yolo_allowed !== false,
+      worker_tip: p.worker_tip,
       always_ask: p.always_ask === true,
       interrupt_id: p.interrupt_id || g.gate_id || '',
       items: p.items || null,
@@ -6708,6 +6711,7 @@
             approval_deadline: hit.approval_deadline || 0,
             message: hit.message || '',
             yolo_allowed: hit.yolo_allowed !== false,
+            worker_tip: hit.worker_tip,
             always_ask: hit.always_ask === true,
             interrupt_id: hit.interrupt_id || '',
           }, window.kazmaCardFields(hit)),
@@ -7248,6 +7252,7 @@
             // What the card takes, never why it asked (its reasons above):
             // "This tool always requires approval" stood on a card that asked
             // for this chat's memory, and on every card where YOLO is off.
+            : alwaysAsk && data.worker_tip ? escapeHtml(data.worker_tip)
             : alwaysAsk
             ? ti('hitl_tip_always', 'This card takes a <strong>one-time approval</strong> only: YOLO and session grants cannot skip it.')
             : yoloOk
@@ -7545,8 +7550,10 @@
           interrupt_id: data.interrupt_id || '',
           gate_id: data.gate_id || '',
         });
+        if (res.body && res.body.yolo_workers) showYoloWorkers(res.body.yolo_workers);
         if (scope === 'yolo' && KS.toast) {
-          KS.toast(ti('yolo_session_on', 'YOLO on for this session \u2014 danger tools auto-approved'), 'warning', 4000);
+          KS.toast((ti('yolo_session_on', 'YOLO on for this session \u2014 danger tools auto-approved') + ' ' +
+            (res.body && res.body.yolo_note || '')).trim(), 'warning', 4000);
         }
         if (scope === 'tool' && KS.toast) {
           KS.toast(tiFmt('tool_allowed_session', 'Allowed {tool} for this session (~30m)', { tool: data.tool || 'tool' }), 'success', 3000);
@@ -9067,6 +9074,18 @@
     }
   }
 
+  var yoloDecisions = new Set();
+  function showYoloWorkers(ids) {
+    ids.forEach(function(worker) {
+      var id = worker.gate_id;
+      yoloDecisions.add(id);
+      var decision = { gate_id: id, interrupt_id: id, tool: worker.tool, state: 'approved', interactive: false };
+      _mergeGateView(decision);
+      _noteGateDecided(decision, 'approved');
+      _notifyHitlResolved(decision);
+    });
+  }
+
   var yoloPending = new Map();
   var lastClickWasYolo = false;
 
@@ -9112,7 +9131,9 @@
       var notice;
       var parser = KS.createSseParser(function(type, raw) {
         if (type !== 'done' && type !== 'error') return;
-        notice = _plainFromMarkdown((JSON.parse(raw).content || '').replaceAll('\n', ' '));
+        var frame = JSON.parse(raw);
+        if (frame.yolo_workers) showYoloWorkers(frame.yolo_workers);
+        notice = _plainFromMarkdown((frame.content || '').replaceAll('\n', ' '));
       });
       parser.push(reply);
       parser.end();
@@ -11142,6 +11163,7 @@
       var wasCol = card.classList.contains('hitl-collapsed');
       card.className = 'hitl-approval-card hitl-approved' + (wasCol ? ' hitl-collapsed' : '');
       var okLabel = show === 'inflight' ? ti('hitl_status_running', 'Applying decision…') : ti('hitl_status_approved', 'Approved');
+      if (yoloDecisions.has(_hitlInterruptIdOf(part))) okLabel += ' (YOLO)';
       if (actions) {
         actions.innerHTML = '<span class="hitl-status hitl-approved">' + escapeHtml(okLabel) + '</span>';
       }
