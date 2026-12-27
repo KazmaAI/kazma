@@ -82,6 +82,23 @@ def _tokens() -> dict[str, tuple[str, str]]:
 
 TOKENS = _tokens()
 
+_HOOKS = [
+    *(("hooks.slack.com", f"/{kind}/T123/B456/") for kind in
+      ("services", "workflows", "triggers", "actions", "commands")),
+    ("discord.com", "/api/webhooks/123/"),
+    ("ptb.discordapp.com", "/api/v10/webhooks/456/"),
+    ("canary.discord.com", "/api/webhooks/789/"),
+    ("example.webhook.office.com", "/webhookb2/example/IncomingWebhook/"),
+]
+for _host, _path in _HOOKS:
+    TOKENS[_host + _path] = (f"call this: https://{_host}{_path}{_PAD} please", _path + _PAD)
+
+
+@pytest.mark.parametrize("host,path", _HOOKS)
+def test_webhook_keeps_only_host(host, path):
+    text, _ = TOKENS[host + path]
+    assert token_shapes.mask_tokens(text) == f"call this: https://{host}**** please"
+
 
 @pytest.mark.parametrize("name", sorted(TOKENS))
 def test_each_shape_is_masked(name):

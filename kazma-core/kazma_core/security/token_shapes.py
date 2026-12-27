@@ -31,10 +31,13 @@ __all__ = ["MASK", "TOKEN_SHAPES", "has_token", "mask_tokens"]
 MASK = "****"
 
 _B64 = r"[A-Za-z0-9_\-]"
+_HOOK_TAIL = r"""[^\s'"<>]++"""
 
-#: (name, pattern). A pattern with a group named ``keep``/``keep_bot`` keeps
-#: that part (an Authorization scheme's word) and masks the rest.
+#: Groups in _KEEP_GROUPS preserve an authorization scheme or webhook host.
 TOKEN_SHAPES: tuple[tuple[str, str], ...] = (
+    ("slack_hook", r"(?i:(?P<keep_slack>https://hooks\.slack(?:-gov)?\.com(?::443)?)/(?:services|workflows|triggers|actions|commands)/)" + _HOOK_TAIL),
+    ("discord_hook", r"(?i:(?P<keep_discord>https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com)/api/(?:v\d++/)?webhooks/\d++/)" + _HOOK_TAIL),
+    ("teams_hook", r"(?i:(?P<keep_teams>https://[\w-]++\.webhook\.office\.com)/webhookb2/)" + _HOOK_TAIL),
     # An Authorization header's credential: Bearer/Basic/Token, 16+ with a
     # digit or 24+ ("basic configuration" is prose); Discord's "Bot" carries
     # its dotted token.
@@ -60,7 +63,7 @@ TOKEN_SHAPES: tuple[tuple[str, str], ...] = (
 )
 
 _COMPILED = re.compile("|".join(f"(?P<{name}>{pattern})" for name, pattern in TOKEN_SHAPES))
-_KEEP_GROUPS = ("keep", "keep_bot")
+_KEEP_GROUPS = ("keep", "keep_bot", "keep_slack", "keep_discord", "keep_teams")
 
 
 def _replace(match: re.Match[str], mask: str) -> str:

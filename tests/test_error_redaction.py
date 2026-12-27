@@ -16,6 +16,29 @@ import pytest
 from kazma_core.errors import _REDACT, validation_error
 
 
+@pytest.mark.parametrize("path", [
+    r"C:\\Users\\Private\\file.txt", r"'C:\Users\Some Private\file.txt'",
+    r"\\Private\share\file.txt", '"/tmp/Some Private/file.txt"',
+    *[f"/{root}/Private/file.txt" for root in ("srv", "mnt", "tmp", "data", "app", "usr", "run", "custom")],
+])
+def test_private_paths(path, monkeypatch):
+    from kazma_core.errors import described_error, redact_secrets, safe_error, tool_error_reason
+
+    monkeypatch.setenv("KAZMA_VERBOSE_ERRORS", "1")
+    exc = ValueError(f"cannot open {path} today")
+    assert validation_error(exc) == "cannot open <redacted> today"
+    assert "Private" not in safe_error(exc, log=False)
+    assert "Private" not in described_error("Open failed", exc)
+    assert redact_secrets(path) == path
+    assert tool_error_reason(path).strip("'\"") == "file.txt"
+
+
+def test_validation_instructions_survive():
+    words = ("chat_id must be an integer, use either a/b or c/d, 24/7 and/or 27/12/2026. "
+             "See https://example.com/a/b or /api/chat/stream and try /swarm.")
+    assert validation_error(ValueError(words)) == words
+
+
 @pytest.mark.parametrize("raw,gone,kept", [
     ("connect postgresql://kazma:s3cr3t@localhost:5433/kazma failed", "s3cr3t", "localhost:5433"),
     (r"cannot open C:\Users\balfa\kazma\kazma-data\x.db", r"C:\Users", "cannot open"),

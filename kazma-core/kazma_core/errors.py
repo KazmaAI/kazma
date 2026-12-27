@@ -70,14 +70,11 @@ _CODES: tuple[tuple[type[BaseException], str], ...] = (
 )
 
 _REDACTED = "<redacted>"
-#: Windows and POSIX paths. The trailing run is possessive, so a long path
-#: cannot be re-scanned. ``(?![\\/])`` keeps the ``s://`` of a URL.
+# A slash inside a word or URL doesn't start a path. Quoted paths may
+# contain spaces. Each possessive run ends at a quote or line boundary.
 _REDACT_PATHS = re.compile(
-    r"""(?ix)
-    \b[A-Za-z]:[\\/](?![\\/])[^\s'"]*+
-    | /(?:home|Users|root|etc|var|opt)/[^\s'"]*+
-    """,
-    re.IGNORECASE | re.VERBOSE,
+    r"""(?<![\w\\/])(?P<quote>['"])?(?P<path>(?:[a-zA-Z]:[\\/]|/(?=[^\s'"\\/])|\\\\)"""
+    r"""(?(quote)[^'"\r\n]*+|[^\s'"]*+))(?(quote)(?P=quote))"""
 )
 #: How a value is told from an ordinary word. One rule, used by
 #: :func:`redact_secrets` and by :func:`redact_prose_secrets` (the log writer
@@ -271,7 +268,17 @@ class _Redactor:
     token shape (``security.token_shapes``)."""
 
     def sub(self, replacement: str, text: str) -> str:
-        stripped = _REDACT_PATHS.sub(replacement, str(text))
+        def hide_path(match: re.Match[str]) -> str:
+            # Validation and refusal messages give instructions. Keep API
+            # routes and single slash commands (/swarm), not arbitrary trees.
+            path = match["path"]
+            if path.startswith("/api/") or (
+                path.startswith("/") and path[1:].rstrip(".,!?:;)").isidentifier()
+            ):
+                return match[0]
+            return replacement
+
+        stripped = _REDACT_PATHS.sub(hide_path, str(text))
         return _redact_secret_text(stripped, _REDACT_SECRETS, replacement)
 
 
@@ -338,14 +345,6 @@ def redact_secrets(text: str) -> str:
     return mask_tokens(_mask_labels(text, _REDACT_SECRETS, _REDACTED), _REDACTED)
 
 
-# Each quoted run stops at the next quote, each bare run at whitespace.
-# A slash inside a word or a URL is not the start of a server path.
-_TOOL_PATH = re.compile(
-    r"""(?<![\w\\/])(?P<quote>['"])?(?P<path>(?:[a-zA-Z]:[\\/]|/(?=[^\s'"\\/])|\\\\)"""
-    r"""(?(quote)[^'"\r\n]*+|[^\s'"]*+))(?(quote)(?P=quote))"""
-)
-
-
 def tool_error_reason(message: str) -> str:
     """Keep the diagnostic, hiding credentials and absolute directories."""
     from kazma_core.security.url_credentials import mask_url_userinfo
@@ -355,7 +354,7 @@ def tool_error_reason(message: str) -> str:
         name = match["path"].replace("\\", "/").rsplit("/", 1)[-1]
         return quote + (name or "<path>") + quote
 
-    return _TOOL_PATH.sub(filename, redact_secrets(mask_url_userinfo(message)))
+    return _REDACT_PATHS.sub(filename, redact_secrets(mask_url_userinfo(message)))
 
 
 def verbose_errors() -> bool:
