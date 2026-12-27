@@ -771,7 +771,9 @@ async def task_check_node(state: SupervisorState) -> dict[str, Any]:
 
     seen = {_TURN_TASKS: with_live(state, ledger.task_id)}
     last_role = next((m.get("role") for m in reversed(messages) if m.get("role") in ("user", "assistant")), "")
-    if last_role == "user" and ledger.waiting_on.get("kind") == "effect_uncertain":
+    if ledger.waiting_on.get("kind") == "effect_uncertain":
+        if last_role != "user":
+            return {**seen, "next_node": NodeName.RESPOND, "task_check_nudge": False}
         # An answer was read and another action is still open: no model spoke.
         from kazma_core.agent.task_parking import _format_effect_uncertain_question
 

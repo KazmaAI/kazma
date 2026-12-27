@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -26,6 +27,11 @@ import pytest
 from kazma_core.agent import effect_journal as journal
 from kazma_core.agent import task_ledger as tl
 
+from kazma_core.agent.task_check import task_check_node
+from kazma_core.agent.task_parking import _apply_effect_uncertain_answer as answer
+from kazma_core.agent.task_parking import _format_effect_uncertain_question as question
+from tests._no_models import keep_models_out
+from tests.test_long_runs_stage3c_approvals_parking import _drive_supervisor
 from tests.test_outside_actions_run_once import start_pass  # noqa: F401 - a fixture
 from tests.test_repeat_card_asks_for_the_same_work import (  # noqa: F401 - plan, swarm, the hold, cut_turn are fixtures
     _BRIEF,
@@ -615,34 +621,27 @@ def restart_plan(start_pass, monkeypatch):
 
 @pytest.mark.parametrize("words", ["retry", "mark done", "skip", "كرر", "تم", "تجاوز"])
 async def test_restart_remembers_plan_answer_only(restart_plan, words):
-    from kazma_core.agent.task_parking import _apply_effect_uncertain_answer
-
-    await _cut(Mock(execute=AsyncMock(side_effect=TimeoutError())), _turn("one"), "a", _EMAIL)
+    await _cut(Mock(execute=AsyncMock(side_effect=TimeoutError())), _turn("one", live=True), "a", _EMAIL)
     led = await restart_plan()
     assert led.task_state == "waiting"
-    decision = _apply_effect_uncertain_answer(led, words)
+    decision = answer(led, words)
     assert decision and tl.get_ledger_store().save(led)
     assert journal.repeat_of(_turn("two"), _call("b", "email_send"), _EMAIL) is not None
     resumed = await restart_plan()
     assert resumed.task_state == "running"
     assert resumed.counters["future_field"]
-    assert _apply_effect_uncertain_answer(resumed, "mark done") is None
+    assert answer(resumed, "mark done") is None
     assert resumed.steps[1].status == ("pending" if decision == "retry" else "running")
     assert not resumed.steps[1].evidence
 
 
-async def test_restart_asks_each_receipt_on_original_step(restart_plan, tmp_path, monkeypatch):
-    from kazma_core.agent.task_parking import _apply_effect_uncertain_answer
-
+async def test_restart_asks_each_receipt_on_original_step(restart_plan, tmp_path, monkeypatch, caplog):
     receipts = journal._EffectJournal(tmp_path / "tool_effects.db")
-    receipts.begin("mail", "a", "t", "email_send")
-    receipts.begin("push", "b", "t", "git_push")
+    fence = journal.Fence("one", "process", task="plan", step="s1")
+    receipts.begin("mail", "a", "t", "email_send", fence=fence)
+    receipts.begin("push", "b", "t", "git_push", fence=fence)
     led = await restart_plan()
     first = led.waiting_on["ref"]
-    from kazma_core.agent.task_check import task_check_node
-    from tests._no_models import keep_models_out
-    from tests.test_long_runs_stage3c_approvals_parking import _drive_supervisor
-
     keep_models_out(monkeypatch)
     asked = await _drive_supervisor("t", "which mail was it?")
     assert asked["messages"][-1]["role"] == "assistant", "a message that is no answer still gets a reply"
@@ -650,6 +649,12 @@ async def test_restart_asks_each_receipt_on_original_step(restart_plan, tmp_path
     said = [str(m["content"]) for m in checked.get("messages") or () if m["role"] != "system"]  # the tool list names it
     assert not any(led.waiting_on["tool"] in text for text in said)
     assert tl.get_ledger_store().active_for("t").waiting_on["ref"] == first
+    with monkeypatch.context() as patch:
+        patch.setattr(tl.TaskLedgerStore, "save", lambda *a, **kw: False)
+        failed = await _drive_supervisor("t", "done")
+        assert "before the effect answer could be saved" in caplog.text
+        assert failed["messages"][-1]["role"] == "user"
+        assert tl.get_ledger_store().active_for("t").waiting_on["ref"] == first
     answered = await _drive_supervisor("t", "done")
     assert answered["messages"][-1]["role"] == "user", "the next question comes before any more work"
     led = tl.get_ledger_store().active_for("t")
@@ -659,7 +664,7 @@ async def test_restart_asks_each_receipt_on_original_step(restart_plan, tmp_path
     assert {first, led.waiting_on["ref"]} == {"mail", "push"}
     assert led.waiting_on["step_id"] == "s1"
     led = await restart_plan()
-    assert _apply_effect_uncertain_answer(led, "done")
+    assert answer(led, "done")
     assert tl.get_ledger_store().save(led)
     assert [s.status for s in (await restart_plan()).steps] == ["done", "running", "pending"]
 
@@ -675,12 +680,19 @@ async def test_restart_after_card_send(restart_plan, monkeypatch):
     assert (await restart_plan()).task_state == "running"
 
 
-@pytest.mark.parametrize("cut", [True, False])
+@pytest.mark.parametrize("cut", [True, False, "open", "uncertain", "earlier", "skip"])
 async def test_restart_checks_beyond_recent_receipts(restart_plan, tmp_path, cut):
     receipts = journal._EffectJournal(tmp_path / "tool_effects.db")
+    store = tl.get_ledger_store()
+    led = store.active_for("t")
+    led.counters["effect_answers"] = ["obsolete"]
+    assert store.save(led)
     if cut:
-        receipts.begin("old", "a", "t", "email_send")
-    import time
+        receipts.begin("old", "a", "t", "email_send", outside=True)
+        if cut == "uncertain":
+            receipts.finish("old", {"effect_uncertain": True})
+        if cut == "skip":
+            assert receipts.record_answer("t", "", ["old"], "call", "skip", "owner")
     from contextlib import closing
 
     with closing(receipts._connect()) as conn, conn:
@@ -689,21 +701,129 @@ async def test_restart_checks_beyond_recent_receipts(restart_plan, tmp_path, cut
             "VALUES (?, 'b', 't', 'write_file', 'completed', '{}', ?)",
             [(str(i), time.time()) for i in range(201)],
         )
+        if cut == "earlier":
+            conn.execute("UPDATE tool_effects SET started_at = 1")
+        if cut == "open":
+            conn.execute("UPDATE tool_effects SET state = 'started'")
     led = await restart_plan()
-    assert led.task_state == ("waiting" if cut else "running")
+    if cut and cut not in ("earlier", "skip"):
+        assert led.task_state == "waiting" and not led.counters["effect_answers"]
+        assert len(led.waiting_on["remaining"]) == (201 if cut == "open" else 0)
+    else:
+        assert led.task_state == "running"
 
 
 @pytest.mark.parametrize("step_id", ["removed", ""])
 def test_restart_answer_with_missing_or_legacy_step(step_id):
-    from kazma_core.agent.task_parking import _apply_effect_uncertain_answer
-
-    # Old waits without a step still apply to the running step. A named step
-    # that disappeared must never redirect its answer to the running one.
+    # Neither a missing nor a removed step authorizes changing the running step.
     led = tl.TaskLedger(
         thread_id="t", task_id="plan", task_state="waiting",
         steps=[tl.LedgerStep("Review", id="s2", status="running")],
         waiting_on={"kind": "effect_uncertain", "ref": "email_send", "tool": "email_send", "step_id": step_id},
     )
-    assert _apply_effect_uncertain_answer(led, "done") == "done"
-    assert led.steps[0].status == ("running" if step_id else "done")
+    assert answer(led, "done") == "done"
+    assert led.steps[0].status == "running"
     assert not led.counters.get("effect_answers")
+
+
+@pytest.mark.parametrize("last", ["done", "skip"])
+async def test_repair_retry(restart_plan, tmp_path, last, monkeypatch):
+    keep_models_out(monkeypatch)
+    j = journal._EffectJournal(tmp_path / "tool_effects.db")
+    for name in ("email_send", "git_push"):
+        j.begin(name+"1", "a", "t", name, fence=journal.Fence("a", "b", step="s1"))
+    first = (await restart_plan()).waiting_on["tool"]
+    await _drive_supervisor("t", "retry")
+    second = (await restart_plan()).waiting_on["tool"]
+    reply = await _drive_supervisor("t", last)
+    assert (await restart_plan()).steps[0].status == "running"
+    assert any(first in str(m) and second in str(m) and "retry" in str(m) for m in reply["messages"] if m["role"] == "user")
+
+
+@pytest.mark.parametrize("last", [True, False])
+async def test_repair_questions(restart_plan, tmp_path, last):
+    j = journal._EffectJournal(tmp_path / "tool_effects.db")
+    for i in ("a", "b"):
+        j.begin(i, "private", "t", "email_send", fence=journal.Fence("a", "b", step="s1"))
+    led = await restart_plan()
+    if last:
+        led.steps = led.steps[:1]
+    assert answer(led, "done") and tl.get_ledger_store().save(led)
+    reply = await task_check_node({"thread_id": "t", "messages": [{"role": "assistant", "content": "side reply"}]})
+    assert reply["next_node"] == "respond"
+    led = await restart_plan()
+    assert led is not None and led.task_state == "waiting" and answer(led, "done")
+
+
+@pytest.mark.parametrize("goal,word", [("Send", "Another"), ("أرسل", "آخر")])
+async def test_repair_label(restart_plan, tmp_path, goal, word):
+    j = journal._EffectJournal(tmp_path / "tool_effects.db")
+    for i in ("a", "b"):
+        j.begin(i, "private", "t", "email_send", fence=journal.Fence("a", "b", step="s2"))
+    led = await restart_plan()
+    assert led.waiting_on["step_id"] == "s2"
+    led.goal = goal
+    first = question(led, tool_name="email_send")
+    assert answer(led, "done")
+    assert led.waiting_on["step_id"] == "s2"
+    second = question(led, tool_name="email_send")
+    assert second != first and word in second and "private" not in second
+    assert time.strftime("%H:%M", time.localtime(led.waiting_on["another_at"])) in second
+    assert led.steps[0].status == "running"
+
+
+async def test_repair_legacy_receipt(restart_plan, tmp_path):
+    journal._EffectJournal(tmp_path / "tool_effects.db").begin("a", "hash", "t", "file_write")
+    led = await restart_plan()
+    led.waiting_on = {"kind": "effect_uncertain", "ref": "file_write", "tool": "file_write"}
+    assert answer(led, "done") and tl.get_ledger_store().save(led)
+    assert (await restart_plan()).task_state == "running" and led.steps[0].status == "running"
+
+
+@pytest.mark.parametrize("choice", ["done", "skip", "retry"])
+async def test_repair_local(restart_plan, choice):
+    await _cut(Mock(execute=AsyncMock(side_effect=TimeoutError())), _turn("one", live=True), "a", {"path": "x"}, "file_write")
+    store = tl.get_ledger_store()
+    led = store.active_for("t")
+    led.steps[0].status, led.steps[0].evidence, led.steps[1].status = "done", {"call_id": "proof"}, "running"
+    assert store.save(led)
+    led = await restart_plan()
+    assert led.waiting_on["step_id"] == "s1" and answer(led, choice)
+    assert led.steps[0].status == ("running" if choice == "retry" else "done")
+    assert choice == "retry" or led.steps[0].evidence == {"call_id": "proof"}
+    assert led.steps[1].status == "running"
+
+
+def test_repair_unreadable_plan(restart_plan, monkeypatch):
+    monkeypatch.setattr(tl.get_ledger_store(), "_connect", Mock(side_effect=OSError("locked")))
+    assert journal._fence_of(_turn("one", live=True), "file_write", {}, outside=False).step == ""
+    with pytest.raises(OSError):
+        journal._fence_of(_turn("one", live=True), "email_send", {}, outside=True)
+
+
+@pytest.mark.parametrize("queued", [False, True])
+async def test_repair_card(restart_plan, tmp_path, queued):
+    j = journal._EffectJournal(tmp_path / "tool_effects.db")
+    j.begin("old", "a", "t", "email_send", outside=True)
+    if queued:
+        j.begin("later", "b", "t", "git_push")
+    led = await restart_plan()
+    assert j.record_answer("t", "", ["old"], "call", "skip", "owner")
+    if queued:
+        assert answer(led, "done") and tl.get_ledger_store().save(led)
+    assert (await restart_plan()).task_state == "running"
+
+
+async def test_repair_unreadable(restart_plan, monkeypatch, caplog):
+    from kazma_ui import turn_resume as tr
+
+    store = tl.get_ledger_store()
+    assert store.save(tl.TaskLedger(thread_id="other", task_id="other", task_state="running"))
+    def read(tid, since):
+        if tid == "other":
+            raise tr.NotReadableError("tool_effects")
+        return []
+    monkeypatch.setattr(tr, "_open_effects", read)
+    graph = SimpleNamespace(aget_state=AsyncMock(return_value=SimpleNamespace(values={"messages": ["x"]}, next=("supervisor",))))
+    assert await tr._resume_runtime_tasks(graph, already_seen=set()) == 1
+    assert store.active_for("other").task_state == "running" and "other" in caplog.text
