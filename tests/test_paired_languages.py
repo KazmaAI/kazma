@@ -1116,6 +1116,11 @@ def _help_lists_the_topics(rest: str) -> bool:
     return rest.strip().lower() in TOPIC_WORDS
 
 
+def _swarm_cost(case):
+    from kazma_core.swarm.worker import _Spending
+    return case[1] in _Spending.message(case[0], 5)
+
+
 def _swarm_timeout(case: tuple[str, str]) -> bool:
     from kazma_core.swarm.chat_delivery import _delivery_message
     from kazma_core.swarm.task import SwarmTask, TaskResult
@@ -1129,6 +1134,7 @@ def _swarm_timeout(case: tuple[str, str]) -> bool:
 
 
 PAIRS: list[Pair] = [
+    Pair("swarm_cost", (M + "swarm/worker.py",), ("Read", "Settings"), ("اقرأ التقرير", "الإعدادات"), _swarm_cost, True),
     Pair("swarm_timeout", (M + "swarm/chat_delivery.py",),
          ("Read the report", "reached its time limit"), ("اقرأ التقرير", "انتهت المهلة"),
          _swarm_timeout, True),

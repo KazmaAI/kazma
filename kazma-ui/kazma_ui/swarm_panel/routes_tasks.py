@@ -18,6 +18,7 @@ from kazma_gateway.telegram_format import (
     tg_heading,
     HEADING_RULE,
 )
+from kazma_core.cost_breaker import worker_breaker
 from kazma_core.swarm.engine import SPACE_REFUSED, STORE_UNAVAILABLE
 from kazma_ui.rate_limit import rate_limit
 from kazma_ui.services import SWARM_CORE_MISSING, get_swarm_service
@@ -369,6 +370,7 @@ def register_tasks_routes(
         # SW-S06: the broadcast route called engine.broadcast and skipped all
         # four). ``is_broadcast`` is the task's own type. A failure's safe
         # message is handed over like a result: to the owner's chat only.
+        (await asyncio.to_thread(worker_breaker)).record_user_interaction()
         result = await _reported(
             swarm_task, lambda: engine.dispatch(swarm_task),
             tell=lambda message: _hand_over(

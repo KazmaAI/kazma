@@ -517,6 +517,9 @@ async def dispatch_worker(
         # Update circuit breaker based on outcome -- and the shared copy, a
         # settings write -- in a thread (SW-E07).
         def _record_outcome(success: bool = worker_result.status == "success") -> None:
+            if worker_result.status == "partial":
+                breaker.release_probe()
+                return
             if success:
                 breaker.record_success(admission)
             else:

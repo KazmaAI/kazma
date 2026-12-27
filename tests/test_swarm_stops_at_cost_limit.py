@@ -23,8 +23,7 @@ def reply(text, index=0, cost=1.0):
 @pytest.fixture
 def run(monkeypatch):
     provider = Mock(chat=AsyncMock())
-    registry = Mock(generation=None)
-    registry.get_client_by_provider.return_value = provider
+    registry = Mock(generation=None, **{"get_client_by_provider.return_value": provider})
     monkeypatch.setattr("kazma_core.model_registry.get_model_registry", lambda: registry)
     monkeypatch.setattr("kazma_core.ide.env_context._build_env_context_sync", lambda *a, **kw: "")
     tools = SimpleNamespace(get_tool_definitions=lambda: [], execute=AsyncMock(return_value={"content": "ok"}))
@@ -35,10 +34,7 @@ def run(monkeypatch):
     monkeypatch.setattr(worker, "worker_iteration_budget", lambda: 2)
     monkeypatch.setattr(cost_breaker, "_cost_breaker_enabled_setting", lambda: True)
     monkeypatch.delenv("KAZMA_DISABLE_COST_BREAKER", raising=False)
-    monkeypatch.setattr(cost_breaker, "_runner_breaker", None)
-    cost_breaker.register_runner_breaker(cost_breaker.CostCircuitBreaker(
-        max_cost=0, hard_max_cost=1, silence_window_seconds=60,
-    ))
+    monkeypatch.setattr(cost_breaker, "_runner_breaker", cost_breaker.CostCircuitBreaker(0, 60, 1))
     monkeypatch.setattr("kazma_core.agent.nonstop.get_nonstop_config", NonStopConfig)
     monkeypatch.setattr(budget, "daily_limit_check", lambda: {"over": False})
     return worker.InProcessWorker(name="reader", provider="fake"), provider, registry
@@ -55,13 +51,18 @@ async def test_daily_stops_final_synthesis(run, monkeypatch):
         return {"over": rc._record.await_count >= 2, "spent": 2, "limit": 2}
 
     monkeypatch.setattr(budget, "daily_limit_check", daily)
-    result = await reader.dispatch("Read the report")
+    import asyncio
+    token = worker.deadline_findings.set(worker.DeadlineFindings(asyncio.current_task(), tokens=2, cost=1))
+    try:
+        result = await reader.dispatch("Read the report")
+    finally:
+        worker.deadline_findings.reset(token)
+    assert result["cost"] == 2 and result["tokens_used"] == 4
     assert provider.chat.await_count == 2
     assert rc._record.await_count == 2
-    assert result["retry_safe"] is False
+    assert result["retryable"] is False and result.get("retry_safe", True)
     assert "one\n\ntwo" in result["output"]
     assert "today" in result["output"].lower()
-    assert result["cost"] == 2 and result["tokens_used"] == 4
 
 
 @pytest.mark.asyncio
@@ -77,9 +78,16 @@ async def test_shared_breaker_keeps_findings_and_stays_halted(run, hard):
     provider.chat.side_effect = [reply("notes", 1), reply("too late")]
     result = await reader.dispatch("اقرأ التقرير")
     assert "حد الإنفاق" in result["output"] and "notes" in result["output"]
-    assert result["retry_safe"] is False
-    again = await reader.dispatch("Read the report")
+    assert result["retryable"] is False and result.get("retry_safe", True)
+    foreign = worker.DeadlineFindings(Mock(), texts={"private": None})
+    token = worker.deadline_findings.set(foreign)
+    try:
+        again = await reader.dispatch("Read the report")
+    finally:
+        worker.deadline_findings.reset(token)
+    assert "private" not in again["output"]
     assert "spending limit" in again["output"]
+    assert "$1.00" in again["output"] and "Settings" in again["output"]
     assert breaker.is_halted and breaker.last_user_interaction == before
     assert breaker.current_cost == 1 and provider.chat.await_count == 1
 
@@ -105,7 +113,7 @@ async def test_attempts_and_backups(run, monkeypatch, stop_at):
     if stop_at <= 4:
         assert not rc._cooldowns
     if stop_at <= 5:
-        assert "اليوم" in result["output"] and result["retry_safe"] is False
+        assert "اليوم" in result["output"] and result["retryable"] is False and result.get("retry_safe", True)
         rc._record.assert_not_awaited()
     else:
         assert result["output"] == "answer"
@@ -116,7 +124,6 @@ async def test_attempts_and_backups(run, monkeypatch, stop_at):
 @pytest.mark.asyncio
 async def test_disabled_and_unmeasured(run, monkeypatch):
     reader, provider, _ = run
-    provider.provider_name = "fake"
     monkeypatch.setattr(budget, "daily_limit_check", lambda: {"over": False, "measured": False})
     unknown = reply("unknown", 2, 0)
     unknown.cost_known = False
@@ -129,10 +136,8 @@ async def test_disabled_and_unmeasured(run, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_chat_tasks_own_cost_limit_comes_first(run, monkeypatch, tmp_path):
-    """The breaker leaves such a task's calls out in the chat: its workers' too."""
     reader, provider, _ = run
     from kazma_core.agent import task_ledger
-
     for name in ("_store", "_store_pinned", "_store_named"):
         monkeypatch.setattr(task_ledger, name, getattr(task_ledger, name))  # put back after this test
     store = task_ledger.reset_ledger_store(tmp_path / "tasks.db")
@@ -147,6 +152,8 @@ async def test_a_chat_tasks_own_cost_limit_comes_first(run, monkeypatch, tmp_pat
     result = await reader.dispatch("Read the report", context)
     assert provider.chat.await_count == 2 and breaker.current_cost == 0
     assert "$30.00" in result["output"] and "one\n\ntwo" in result["output"]
+    again = await reader.dispatch("اقرأ التقرير", context)
+    assert "حد تكلفتها" in again["output"] and again["cost"] == 0
     ledger.complete()  # no task runs: the breaker counts again
     store.save(ledger)
     provider.chat.side_effect = [reply("answer", cost=2)]
@@ -158,3 +165,55 @@ def test_the_running_agents_breaker_is_the_workers():
     from kazma_core.agent_runner import KazmaAgent
 
     assert KazmaAgent().cost_breaker is cost_breaker.worker_breaker()
+
+
+@pytest.mark.parametrize("state", ["done", "stopped", "failed", "waiting", "off", "error"])
+def test_task_states(run, monkeypatch, state, caplog):
+    ledger = SimpleNamespace(task_id="id", task_state=state, waits_for_information=state == "waiting",
+                             spend={}, budget={"max_cost_usd": 1})
+    store = Mock(**{"active_for.return_value": ledger})
+    if state == "error":
+        store.active_for.side_effect = OSError("private")
+    monkeypatch.setattr("kazma_core.agent.task_ledger._store", store)
+    monkeypatch.setattr("kazma_core.agent.task_ledger._store_pinned", True)
+    monkeypatch.setattr("kazma_core.agent.task_runtime_config.task_runtime_enabled", lambda: state != "off")
+    check = worker._Spending("read", SimpleNamespace(metadata={"source_thread_id": "a"}))
+    for _ in range(2):
+        check._check()
+        check.count(1)
+    assert cost_breaker.worker_breaker().current_cost == 2
+    if state == "error":
+        assert caplog.text.count("task cost") == 1 and "private" not in caplog.text
+
+
+def test_unattended(run, monkeypatch):
+    monkeypatch.setattr(cost_breaker, "_runner_breaker", None)
+    b = cost_breaker.worker_breaker()
+    assert b is cost_breaker.worker_breaker()
+    b.max_cost, b.hard_max_cost, b.silence_window_seconds = 1, 5, 0
+    b.record_cost(2)
+    b.record_user_interaction()
+    worker._Spending("read", "")._check()
+    assert b.should_halt()
+    b.reset()
+    b.record_cost(1)
+    assert b.worker_should_halt()
+
+
+@pytest.mark.asyncio
+async def test_stop_outcome(run, monkeypatch):
+    from kazma_core.swarm import SwarmConfig, SwarmTask, patterns, reliability
+    from kazma_core.swarm.engine import SwarmEngine
+    engine = SwarmEngine(SwarmConfig(enabled=True, workers=[]))
+    engine._workers["reader"] = run[0]
+    monkeypatch.setattr(budget, "daily_limit_check", lambda: {"over": True})
+    monkeypatch.setattr(reliability.CircuitBreaker, "record_failure", failure := Mock())
+    task = SwarmTask(prompt="Read", workers=["reader"])
+    result = await engine.dispatch(task)
+    si = Mock(analyze=AsyncMock(return_value={}))
+    monkeypatch.setattr("kazma_core.skills.self_improvement.self_improvement_enabled", lambda: True)
+    monkeypatch.setattr("kazma_core.skills.self_improvement.get_self_improvement", lambda: si)
+    await patterns._learn_from_workers(task, result.worker_results, "failed", space=None)
+    si.analyze.assert_not_awaited()
+    failure.assert_not_called()
+    assert result.worker_results[0].retry_safe and result.worker_results[0].status == "partial"

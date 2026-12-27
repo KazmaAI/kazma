@@ -1,5 +1,5 @@
-## A spending limit stops a running swarm too (2026-12-27)
+## Swarm workers keep their findings at a spending limit (2026-12-27)
 
-**Swarm** · Workers stop at the same cost limits as the chat and give back what they found.
+**Swarm** · A stopped worker returns its findings and names the limit in English or Arabic.
 
-Each worker asks the daily cost limit and the cost breaker before every model call, retries and backup models included. Its calls now count in the breaker. A chat task with its own cost limit keeps that limit, and its workers stop there. The answer names the limit, in the person's language. The limits and their defaults did not change.
+Workers check daily spending and the running chat task’s limit or Kazma’s cost breaker before each attempt, including retries and backups. Workers share the task’s spending within one process. The limits and defaults are unchanged.

@@ -16,6 +16,7 @@ from abc import ABC, abstractmethod
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from threading import Lock
 from typing import Any
 
 from kazma_core.cost_breaker import worker_breaker
@@ -69,25 +70,51 @@ class _SpendingStopped(Exception):
     """A spending limit ended this worker; nothing is wrong with its provider."""
 
 
+_task_lock = Lock()
+_task_costs: dict[str, tuple[str, float]] = {}
+
+
 class _Spending:
-    """One worker's calls under the limits of the chat: asked before each one
-    (retries and backups too), and each answer counted once in the breaker.
-    The daily limit counts them from the ledger."""
+    """Check each attempt. The daily limit counts replies through the ledger."""
 
     def __init__(self, task: str, context: Any) -> None:
-        self.task, self.spent, self.own_cap = task, 0.0, False
+        self.task, self.task_id, self.own_cap = task, "", False
         self.thread = str((getattr(context, "metadata", None) or {}).get("source_thread_id") or "")
 
     def _task_cap(self) -> tuple[float, float]:
         """What the chat's own running task spent, and its cost limit (0: none)."""
         from kazma_core.agent.task_ledger import get_ledger_store
         from kazma_core.agent.task_runtime_config import task_runtime_enabled
+        from kazma_core.agent.turn_token_budget import _warn_once
+        from kazma_core.db.pg_helpers import store_errors
 
-        ledger = get_ledger_store().active_for(self.thread) if self.thread and task_runtime_enabled() else None
-        if ledger is None or not ledger.task_id or ledger.waits_for_information:
-            return 0.0, 0.0
-        return (float((ledger.spend or {}).get("cost_usd") or 0.0),
-                float((ledger.budget or {}).get("max_cost_usd") or 0.0))
+        self.task_id = ""
+        try:
+            if not self.thread or not task_runtime_enabled():
+                return 0, 0
+            ledger = get_ledger_store().active_for(self.thread, strict=True)
+        except store_errors():
+            _warn_once("worker-task", "Worker task cost could not be checked")
+            return 0, 0
+        with _task_lock:
+            previous, spent = _task_costs.get(self.thread, ("", 0.0))
+            if not ledger or not ledger.task_id or ledger.task_state in ("done", "stopped", "failed"):
+                _task_costs.pop(self.thread, None)
+                return 0, 0
+            if previous != ledger.task_id:
+                _task_costs[self.thread] = ledger.task_id, 0.0
+                spent = 0.0
+            if ledger.waits_for_information:
+                return 0, 0
+            self.task_id = ledger.task_id
+            return spent + float(ledger.spend.get("cost_usd") or 0), float(ledger.budget.get("max_cost_usd") or 0)
+
+    @staticmethod
+    def message(task: str, cap: float) -> str:
+        from kazma_core.language_lock import in_their_language
+        return in_their_language(task,
+            f"⚠️ Kazma's spending limit of ${cap:,.2f} stopped this worker (Settings → System).",
+            f"⚠️ بلغت كاظمه حد الإنفاق ({cap:,.2f}$)، فتوقف هذا العامل (الإعدادات ← النظام).")
 
     def _check(self) -> None:
         from kazma_core.agent.turn_token_budget import daily_limit_check, daily_refusal_text
@@ -100,13 +127,13 @@ class _Spending:
         used, cap = self._task_cap()
         self.own_cap = cap > 0  # the breaker leaves such a task's calls out, in the chat too
         if self.own_cap:
-            if used + self.spent < cap:
+            if used < cap:
                 return
             en = f"⚠️ This task's cost limit of ${cap:,.2f} is reached, so this worker stopped."
             ar = f"⚠️ بلغت هذه المهمة حد تكلفتها ({cap:,.2f}$)، فتوقف هذا العامل."
-        elif worker_breaker().should_halt():
-            en = "⚠️ Kazma's spending limit is reached, so this worker stopped. Send Kazma a message, then ask again."
-            ar = "⚠️ بلغت كاظمه حد الإنفاق، فتوقف هذا العامل. أرسل إليها رسالة ثم اطلب المهمة من جديد."
+        elif (breaker := worker_breaker()).worker_should_halt():
+            cap = breaker.hard_max_cost if breaker.hard_limit_reached() else breaker.max_cost
+            raise _SpendingStopped(self.message(self.task, cap))
         else:
             return
         raise _SpendingStopped(in_their_language(self.task, en, ar))
@@ -115,9 +142,13 @@ class _Spending:
         await asyncio.to_thread(self._check)  # settings, ledger and task reads
 
     def count(self, cost: float) -> None:
-        self.spent += cost
         if not self.own_cap:
             worker_breaker().record_cost(cost)
+        else:
+            with _task_lock:
+                key, spent = _task_costs.get(self.thread, ("", 0.0))
+                if key == self.task_id:
+                    _task_costs[self.thread] = key, spent + cost
 
 
 #: A worker's tool rounds when its task came from a chat under
@@ -1040,8 +1071,8 @@ class InProcessWorker(SwarmWorker):
             return {
                 "worker": self.name, "task_id": task_id, "status": "partial",
                 "output": "\n\n".join([str(stop), *progress.texts]),
-                "error": str(stop), "retry_safe": False,
-                "tokens_used": progress.tokens, "cost": progress.cost,
+                "error": str(stop), "retryable": False,
+                "tokens_used": total_tokens, "cost": total_cost,
                 "duration_seconds": time.monotonic() - dispatch_started,
             }
         except HandoffRequest:

@@ -123,6 +123,8 @@ class CostCircuitBreaker:
     last_user_interaction: float = field(default_factory=time.time)
     _halted: bool = field(default=False, init=False, repr=False)
 
+    _at_interaction: float = field(default=0, init=False, repr=False)
+
     def record_cost(self, amount: float) -> None:
         """Record LLM API cost.
 
@@ -159,6 +161,14 @@ class CostCircuitBreaker:
             self._halted = False
             self.current_cost = 0.0
 
+        self._at_interaction = self.current_cost
+
+    def hard_limit_reached(self) -> bool:
+        return 0 < self.hard_max_cost <= self.current_cost
+
+    def worker_should_halt(self) -> bool:
+        return self._halt(self.current_cost - self._at_interaction)
+
     def should_halt(self) -> bool:
         """Return True if cost exceeded AND no user interaction for silence window.
 
@@ -168,6 +178,9 @@ class CostCircuitBreaker:
 
         If max_cost <= 0 or KAZMA_DISABLE_COST_BREAKER=1, the cost breaker is disabled.
         """
+        return self._halt(self.current_cost)
+
+    def _halt(self, soft_spend: float) -> bool:
         # Precedence: the env kill switch wins, then the settings flag the
         # TUI writes (``cost.breaker_enabled``). An unset flag keeps the
         # historical breaker on. ``max_cost <= 0`` remains an off switch.
@@ -184,7 +197,7 @@ class CostCircuitBreaker:
         # Hard ceiling: absolute runaway protection — trips immediately,
         # regardless of how recent the last user interaction was. This bounds
         # unattended burn (the soft path waits out the silence window first).
-        if 0 < self.hard_max_cost <= self.current_cost:
+        if self.hard_limit_reached():
             self._halted = True
             logger.warning(
                 "Circuit breaker HARD-TRIPPED: $%.4f >= hard ceiling $%.2f",
@@ -193,7 +206,7 @@ class CostCircuitBreaker:
             )
             return True
 
-        if self.current_cost < self.max_cost:
+        if soft_spend < self.max_cost:
             return False
 
         silence_duration = time.time() - self.last_user_interaction
@@ -213,7 +226,7 @@ class CostCircuitBreaker:
 
         Call this at session start or when the user explicitly resets.
         """
-        self.current_cost = 0.0
+        self.current_cost = self._at_interaction = 0.0
         self.last_user_interaction = time.time()
         self._halted = False
         logger.info("Circuit breaker reset")
