@@ -1256,7 +1256,7 @@ def _prune(retention: int) -> int:
 def _read_retention() -> int:
     """Live-read the backup retention (env override → ``backups.retention``).
 
-    Mirrors pg_backup's reader: ``KAZMA_BACKUP_RETENTION`` wins, then the
+    ``KAZMA_BACKUP_RETENTION`` wins, then the
     ConfigStore key, then the default of 7. Clamped to >= 1, never raises.
     """
     try:

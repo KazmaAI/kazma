@@ -2,4 +2,4 @@
 
 **Install** · Local Postgres backups keep the requested number of valid dumps and report the newest one in the configured backup folder.
 
-Invalid counts trigger a warning and keep three dumps. KAZMA_PG_BACKUP_RETENTION overrides backups.pg.retention.
+The default is three dumps. Invalid counts trigger a warning and keep three dumps. KAZMA_PG_BACKUP_RETENTION overrides backups.pg.retention.

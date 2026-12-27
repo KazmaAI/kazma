@@ -7,6 +7,7 @@ atomic+validated dump handling, retention pruning, and schema verification.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -326,6 +327,103 @@ def test_prune_protects_good_dumps(_pg_env, keep, expected):
     pg_backup.prune_pg_backups(retention=keep)
     assert [p for p in good if p.exists()] == good[-expected:]
     assert pg_backup.latest_pg_backup() == good[-1]
+
+
+def test_repair_shipped_retention():
+    from types import SimpleNamespace
+
+    from kazma_core.config_store import ConfigStore, _MISSING
+    from scripts.shipped_defaults import current_defaults
+
+    key = "backups.pg.retention"
+    shipped = current_defaults()
+    assert shipped[key] == 3
+    for value, expected in ((7, 3), (5, 5)):
+        rows = {key: value}
+        store = SimpleNamespace(
+            _db_get_raw=lambda name: rows.get(name, _MISSING),
+            batch_set=lambda writes: rows.update({k: v for k, v, _ in writes}),
+        )
+        ConfigStore.apply_retired_defaults(store, shipped)
+        assert rows[key] == expected
+        rows[key] = 7
+        assert ConfigStore.apply_retired_defaults(store, shipped) == []
+        assert rows[key] == 7
+
+
+@pytest.mark.parametrize(("future", "keep"), [(1, 1), (3, 1), (3, 3)])
+def test_repair_future(_pg_env, monkeypatch, future, keep):
+    from kazma_core.migration import pg_bridge
+
+    monkeypatch.setattr(pg_bridge, "dump_database", _fake_dump_database)
+    for i in range(future):
+        path = _pg_env / f"pg_shared_{i}.dump"
+        _fake_dump_database("", path)
+        os.utime(path, (2100000000, 2100000000))
+    new = pg_backup.perform_pg_backup(retention=keep)
+    assert new and new.exists()
+    assert len(list(_pg_env.glob("*.dump"))) == keep
+
+
+def test_repair_vanished(_pg_env, monkeypatch):
+    from kazma_core.migration import pg_bridge
+
+    monkeypatch.setattr(pg_bridge, "dump_database", _fake_dump_database)
+    gone = _pg_env / "pg_shared_0.dump"
+    check = pg_backup._is_valid_dump
+
+    def vanish(path):
+        valid = check(path)
+        if path == gone:
+            gone.unlink()
+        return valid
+
+    monkeypatch.setattr(pg_backup, "_is_valid_dump", vanish)
+    _fake_dump_database("", gone)
+    new = pg_backup.perform_pg_backup()
+    assert new and new.exists()
+    _fake_dump_database("", gone)
+    assert pg_backup.latest_pg_backup() == new
+
+
+@pytest.mark.parametrize("bad", [0, -2, "bad"])
+def test_repair_setting(bad, monkeypatch, caplog):
+    from kazma_core.settings_validation import SettingRejected, validate_setting
+
+    key = "backups.pg.retention"
+    monkeypatch.delenv("KAZMA_PG_BACKUP_RETENTION", raising=False)
+    monkeypatch.setattr("kazma_core.config_store.get_config_store", lambda: {key: bad})
+    assert pg_backup.get_pg_backup_config()["retention"] == 3
+    assert key in caplog.text
+    with pytest.raises(SettingRejected):
+        validate_setting(key, bad)
+
+
+def test_repair_unavailable(_pg_env, monkeypatch, caplog):
+    def unavailable():
+        raise OSError("offline")
+
+    monkeypatch.setattr("kazma_core.config_store.get_config_store", unavailable)
+    for i in range(5):
+        _fake_dump_database("", _pg_env / f"pg_shared_{i}.dump")
+    assert pg_backup.prune_pg_backups() == 0
+    assert len(list(_pg_env.glob("*.dump"))) == 5
+    assert "prun" in caplog.text
+
+
+def test_repair_damage(_pg_env, monkeypatch, caplog):
+    from kazma_core.backup import universal
+
+    monkeypatch.setattr(pg_backup, "pg_backup_enabled", lambda: True)
+    paths = [_pg_env / f"pg_shared_{i}.dump" for i in range(5)]
+    for path, age in zip(paths, (1, 2, 2, 3, 4), strict=True):
+        _fake_dump_database("", path, magic=b"PGDMP" if path in paths[1:4:2] else b"ERROR")
+        os.utime(path, (age, age))
+    state = universal._pg_dump_state()
+    assert state["generations"] == 2 and state["dump"] == paths[3].name
+    assert pg_backup.prune_pg_backups(retention=2) == 1
+    assert not paths[0].exists() and all(p.exists() for p in paths[1:])
+    assert "3 damaged" in caplog.text
 
 
 def test_prune_pg_backups_keeps_newest_n(

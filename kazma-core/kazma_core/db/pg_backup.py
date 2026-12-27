@@ -23,7 +23,7 @@ Config is live-read from the ConfigStore (mirrors ``get_hitl_config`` /
 ``get_lifecycle_config``) and never raises:
 
 - ``backups.pg.enabled`` (default True — self-disables when not on Postgres)
-- ``backups.pg.retention`` (default 3 most-recent dumps kept)
+- ``backups.pg.retention`` (3 local dumps unless you change it)
 
 Env kill-switch / tuning: ``KAZMA_PG_BACKUP_ENABLED=0``,
 ``KAZMA_PG_BACKUP_RETENTION=n``.
@@ -285,11 +285,12 @@ def get_pg_backup_config() -> dict[str, Any]:
     """Re-read the PG backup settings LIVE from the ConfigStore.
 
     Reads flat dotted keys ``backups.pg.enabled`` / ``backups.pg.retention``,
-    falls back to env overrides and safe defaults on any error. Never raises.
+    returning None for retention on read failure so cleanup deletes nothing.
     Toggling via ``PUT /api/settings/single`` takes effect on the next dump.
     """
     enabled = True
     raw_retention = None
+    readable = True
     try:
         from kazma_core.config_store import get_config_store
 
@@ -304,11 +305,14 @@ def get_pg_backup_config() -> dict[str, Any]:
                 enabled = bool(raw_enabled)
         raw_retention = cs.get("backups.pg.retention")
     except Exception:
-        logger.debug("[pg_backup] config read failed; using defaults", exc_info=True)
+        logger.warning("[pg_backup] Cannot read settings, skipping pruning")
+        readable = False
 
     env_kill = (os.environ.get("KAZMA_PG_BACKUP_ENABLED") or "").strip().lower()
     if env_kill in ("0", "false", "no", "off"):
         enabled = False
+    if not readable:
+        return {"enabled": enabled, "retention": None}
     env_ret = (os.environ.get("KAZMA_PG_BACKUP_RETENTION") or "").strip()
     retention = _DEFAULT_RETENTION
     if env_ret:
@@ -377,7 +381,7 @@ def perform_pg_backup(*, retention: int | None = None) -> Path | None:
             return None
         tmp.replace(dest)
         _record_failure(None)
-        pruned = prune_pg_backups(retention=retention)
+        pruned = prune_pg_backups(retention=retention, just_written=dest)
         size_mb = dest.stat().st_size / (1024 * 1024)
         logger.info(
             "[pg_backup] wrote %s (%.1f MB, %d table(s), pruned %d)",
@@ -407,37 +411,64 @@ def _is_valid_dump(path: Path) -> bool:
     """A dump must start with the pg_dump custom-format magic and be non-trivial."""
     try:
         with open(path, "rb") as f:
-            return f.read(len(_DUMP_MAGIC)) == _DUMP_MAGIC and path.stat().st_size > 1024
-    except Exception:
+            return f.read(len(_DUMP_MAGIC)) == _DUMP_MAGIC and os.fstat(f.fileno()).st_size > 1024
+    except FileNotFoundError:
         return False
+
+
+def _scan_dumps(folder: Path) -> tuple[list[tuple[int, Path]], list[tuple[int, Path]]]:
+    good, damaged = [], []
+    for path in folder.glob("pg_shared_*.dump"):
+        try:
+            if not path.is_file() or path.is_symlink():
+                continue
+            valid = _is_valid_dump(path)
+            stamp = path.stat().st_mtime_ns
+        except FileNotFoundError:
+            continue
+        except OSError:
+            logger.warning("[pg_backup] Cannot inspect a dump, leaving it alone")
+            continue
+        (good if valid else damaged).append((stamp, path))
+    good.sort(reverse=True)
+    if damaged:
+        logger.warning("[pg_backup] Found %d damaged Postgres dumps", len(damaged))
+    return good, damaged
 
 
 def valid_pg_backups() -> list[Path]:
     """Published dumps passing the writer's checks, newest first."""
-    return sorted(
-        (p for p in pg_backup_dir().glob("pg_shared_*.dump") if p.is_file() and _is_valid_dump(p)),
-        # Break ties on coarse filesystem clocks by epoch.
-        key=lambda p: (p.stat().st_mtime, p.name),
-        reverse=True,
-    )
+    good, _ = _scan_dumps(pg_backup_dir())
+    return [path for _, path in good]
 
 
-def prune_pg_backups(*, retention: int | None = None) -> int:
+def prune_pg_backups(*, retention: int | None = None, just_written: Path | None = None) -> int:
     """Delete oldest PG dumps beyond the retention cap (most-recent N kept).
 
     Matches ``pg_shared_*.dump`` in the PG backup dir. Returns the number of
     files deleted.
     """
-    keep = (get_pg_backup_config()["retention"] if retention is None
-            else _retention_count(retention, "retention"))
+    keep = get_pg_backup_config()["retention"]
+    if keep is None:
+        return 0
+    if retention is not None:
+        keep = _retention_count(retention, "retention")
+    folder = pg_backup_dir()
+    good, damaged = _scan_dumps(folder)
+    if just_written is not None:
+        good.sort(key=lambda item: item[1] != just_written)
+    expired = good[keep:]
+    if good:
+        oldest = min(stamp for stamp, _ in good[:keep])
+        expired.extend(item for item in damaged if item[0] < oldest)
     deleted = 0
-    for stale in valid_pg_backups()[keep:]:
+    for _, stale in expired:
         try:
             stale.unlink()
             deleted += 1
         except Exception:
             logger.debug("[pg_backup] could not prune %s", stale.name, exc_info=True)
-    deleted += _sweep_orphaned_tmp(pg_backup_dir())
+    deleted += _sweep_orphaned_tmp(folder)
     return deleted
 
 

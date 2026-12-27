@@ -555,7 +555,7 @@ whole.
 | `KAZMA_SKILLS_HOME` | the user's home folder | The folder whose skill folders Kazma reads and installs Agent Skills to: `.agents/skills` (shared with other agentskills.io clients), `.claude/skills`, `.cursor/skills` and the legacy `.kazma/agent-skills`. Set it when Kazma runs as a service account that should read another user's skills; the test suite sets it so a test run never reads or changes the real ones. |
 | `KAZMA_PROJECT_ROOT` | found by walking up to `pyproject.toml` | Install root, used only when that walk finds nothing (the working directory is the last resort). `kazma mcp` pins it when set. |
 | `KAZMA_LOG_FILE` | `<.kazma>/kazma.log` | Application log file. The agent's `read_system_logs`, Settings → System → Logs and the weekly resilience report all read this file. |
-| `KAZMA_BACKUPS_DIR` | `<data>/backups` | Native backup folder. Postgres dumps go in its `pg` subfolder. Universal manifests stay under `<data>/backups/universal`. |
+| `KAZMA_BACKUPS_DIR` | `<data>/backups` | Native backup folder. Postgres dumps go in its `pg` subfolder. Universal backups stay under `<data>/backups/universal`. |
 | `KAZMA_EXPORTS_DIR` | `<data>/exports` | JSONL / GraphML memory exports. |
 | `KAZMA_FTS5_PATH` | `<data>/memory.db` | Full-text memory store. |
 | `KAZMA_VECTOR_PATH` | `<data>/vector_memory` | ChromaDB vector memory. |
