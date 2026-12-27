@@ -2052,6 +2052,27 @@ async def _handle_summon_claimed(
         informative_miss = informative_miss or missed
         if contract_mismatch(draft, requested):
             mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["voice_mismatch"])
+    if mode == MODE_AUTO and not unrestricted:
+        from kazma_core.x_api.consent import fixed_hold
+
+        ids = [item.id for item in subjects]
+        violation = fixed_hold(draft, cfg, ids, summoner, ours)
+        if violation and not informative_miss and violation != REASONS["invalid_rules"]:
+            writing["revision_note"] = violation
+            try:
+                revised = await _fitting_draft(maximum, **writing)
+            except DraftFailed:
+                revised = ""
+            if revised and not screen_draft(revised, screen_subject, maximum=maximum, subjects=subjects):
+                draft = revised
+                unjudged = False
+                rows = await _check_cards(beyond_the_line(draft), subjects, mood, context, grounding.sources)
+                checks, informative_miss = _drop_informative_evidence_fails(rows)
+                violation = fixed_hold(draft, cfg, ids, summoner, ours)
+                if contract_mismatch(draft, requested):
+                    mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, REASONS["voice_mismatch"])
+        if violation:
+            mode, auto_hold = MODE_DRAFT, hold_together(auto_hold, violation)
     check_data = tuple(check.to_dict() for check in checks)
     if not unrestricted and not unjudged and len(subjects) > 1:
         # Capture ownership before the flattened checks lose their grouping.
@@ -2180,7 +2201,11 @@ async def _handle_summon_claimed(
     )
     if not ok:
         err = str(payload.get("error") or "publish failed")
-        if payload.get("outcome") == "not_sent" and err.startswith(REASONS["same_answer_limit"]):
+        from kazma_core.x_api.fixed_rules import FIXED_CODES
+
+        if payload.get("outcome") == "not_sent" and err.startswith(
+            tuple(REASONS[key] for key in (*FIXED_CODES, "same_answer_limit"))
+        ):
             await asyncio.to_thread(store.hold_unreserved, summon_id, err)
             held = await asyncio.to_thread(store.get, summon_id)
             return SummonResult(True, "awaiting_approval", draft=draft, subject_id=shown_id, parent_id=parent_id,

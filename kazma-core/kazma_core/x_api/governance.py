@@ -237,6 +237,12 @@ REVIEW_ACTIONS = {
 
 
 _WORDS = {
+    "words": ("The reply contains a forbidden word.", "يحتوي الرد على كلمة ممنوعة."),
+    "no_prices": ("The reply includes a price.", "يتضمن الرد سعراً."),
+    "no_links": ("The reply includes a link outside the allowed sites.", "يتضمن الرد رابطاً لموقع غير مسموح به."),
+    "no_contacts": ("The reply includes a phone number or email address.", "يتضمن الرد رقم هاتف أو بريداً إلكترونياً."),
+    "no_other_accounts": ("The reply mentions another account.", "يشير الرد إلى حساب آخر."),
+    "invalid_rules": ("Check the saved reply rules.", "راجع قواعد الرد المحفوظة."),
     "declined": ("You chose not to reply.", "اخترت عدم الرد."),
     "draft_disabled": ("Drafts are off for this subject.", "كتابة المسودات متوقفة لهذا الموضوع."),
     "voice_mismatch": ("Review the reply language and length.", "راجع لغة الرد وطوله."),

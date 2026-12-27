@@ -40,6 +40,26 @@ def base_key(key: str) -> str:
     return key
 
 
+def _x_fixed_rules(value: Any) -> dict:
+    from kazma_core.x_api.fixed_rules import normalize_fixed_rules
+
+    try:
+        return normalize_fixed_rules(value)
+    except ValueError as exc:
+        raise SettingRejected(str(exc)) from None
+
+
+def _x_subjects(value: Any) -> list:
+    from kazma_core.x_api.subject_policy import normalize_cards
+
+    cards, errors = normalize_cards(value)
+    if errors:
+        raise SettingRejected(str(errors[0]))
+    for card in cards:
+        _x_fixed_rules(card.get("fixed_rules", {}))
+    return cards
+
+
 def _x_thread_limit(value: Any) -> int:
     from kazma_core.x_api.owner_override import reply_limit
 
@@ -753,6 +773,8 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
     from kazma_core.swarm.task_store import TASK_RETENTION_KEY
 
     return {
+        "connectors.x.reply.fixed_rules": (_x_fixed_rules, "connectors"),
+        "connectors.x.reply.subjects": (_x_subjects, "connectors"),
         "connectors.x.reply.max_replies_per_thread": (_x_thread_limit, "connectors"),
         "connectors.x.reply.summoner_ids": (_x_observed_ids, "connectors"),
         "connectors.x.reply.confirmed_limits": (_x_limits, "connectors"),
