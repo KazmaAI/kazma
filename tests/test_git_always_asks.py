@@ -15,7 +15,15 @@ from kazma_core.safety.unasked import BY_TASK_GRANT, BY_TOOL_GRANT, BY_YOLO
 from kazma_core.swarm.safety import SafetyMiddleware
 
 TOOLS = ("git_commit", "git_push", "git_pull", "git_merge", "git_checkout")
-ASK = (
+ASK = tuple(x+" git push" for x in (
+    "SHELL=/bin/bash", "sudo -u bob", "time -o file", "nice -n 1", "env -u X", "nohup", "timeout 5",
+    "xargs -n 1", "find . -exec", "find . -execdir", "then", "do", "else", "!", "{", "&",
+    "if", "while", "exec", "command", "call", "start", 'start "" /b', "if not exist x", 'if "a"=="b"')) + (
+    "git tag\nv1", "git branch\nnew", "git log\n--output=x", "git tag (v1)", "git tag \x60v1\x60", "echo \x60git push\x60",
+    "bash -ec 'git push'", "eval 'git push'", "iex 'git push'", "& {git push}", "@git push", "git status\0",
+    "sh -c "*8+"echo ok", "git --help log", "git log --help", "git show --textconv", "git log --exec=x",
+    "git log --show-signature", "git diff --recurse-submodules", "git remote -v x", "git reflog bad",
+    "git config --list x", "git worktree show", "git symbolic-ref HEAD new",
     "powershell git push", "sudo git commit", "env git push", "xargs git add", "git diff --out=x",
     "git cat-file --filters HEAD:x", "git grep --open-files foo", "GIT log '",
     'echo "$(git push)"', "git log $(git push)", "git --paginate status", "git -C . stash push",
@@ -30,13 +38,19 @@ ASK = (
     'cmd /c "git pull"', 'powershell -Command "git merge x"', "sh -c 'git push'",
     "git.exe restore .", "/usr/bin/git clean", r"C:\bin\git.exe commit", 'git status "',
     "git --unknown status", "git branch --list -D x", "git tag -l --delete v1",
-    """python -c "import subprocess; subprocess.run(['git', 'push'])\"""", "git log --output x", "git stash show --output=x", "git config --global --edit",
+    "git log --output x", "git stash show --output=x", "git config --global --edit",
 )
-READ = (
+READ = tuple(f"{cmd} {word} -q" for cmd in ("echo", "ls", "pytest", "grep", "cat", "dir", "type", "rg", "find")
+             for word in ("git", "tests/git", "git.exe")) + (
+    'grep -rn "git" docs', "pytest -k git -q", "ls git -la", "echo git push", "git branch --merged main",
+    "git branch --contains X", "git branch --no-merged main", "git tag --points-at HEAD", "git tag -n",
+    "git tag -n3", "git tag --contains HEAD", "git reflog -10", "git reflog show main", "git submodule status",
+    "git symbolic-ref HEAD", "git notes show", "git bisect log", "git lfs ls-files",
     "git diff --text", "git log --format='%h %s' -5", "git rev-list --filter=blob:none HEAD", "git branch --format=%(refname)",
     r"cd C:\git && dir", r"dir C:\git", "type a.txt | findstr git", "echo it's fine",
     "cat <<EOF\nit's fine\nEOF", "bash ./git-status.sh", "bash build.sh", "powershell git status",
-    """python -c "print('git push')\"""", "sh -c 'git status'", "echo $(git log)", "git status\ngit diff", "git branch --list topic",
+    "sh -c 'git status'", "echo $(git log)", "git status\ngit diff", "git branch --list topic",
+    "if git status; then ls; fi", "if exist git dir", "if grep -q git x; then ls; fi", "command -v git", "start notepad",
     "git status", "git log --oneline", "git diff HEAD", "git show HEAD", "git blame x",
     "git grep foo", "git ls-files", "git rev-parse HEAD", "git describe", "git branch -a",
     "git tag --list", "git remote -v", "git stash list", "git worktree list",
@@ -82,42 +96,33 @@ def test_one_decision_per_git_call(monkeypatch, tool, by):
     assert cards[0]["always_ask"] and not cards[0]["yolo_allowed"]
 
 
-@pytest.mark.parametrize("name", ("exec", "shell_exec", "run_command", "code_exec", "python_exec"))
+@pytest.mark.parametrize("name", ("exec", "shell_exec", "run_command"))
 def test_command_tools_under_yolo(monkeypatch, name):
     monkeypatch.setattr(hitl, "standing_approval", lambda tid, tool: BY_YOLO)
     mw = SafetyMiddleware()
     for command in ASK + READ:
-        args = ({"code": f"os.system({command!r})"} if name in ("python_exec", "code_exec")
-                else {"command": command})
+        args = {"command": command}
         assert _tc_is_git_write({"name": name, "arguments": args}) is (command in ASK)
         assert mw._allowed_without_asking(name, json.dumps(args), "", "git-test", True) is (command in READ)
 
 
-def test_python_program_calls(monkeypatch):
-    monkeypatch.setattr(hitl, "standing_approval", lambda tid, tool: BY_YOLO)
-    writes = (
-        "os.spawnve(0, 'git', ['git', 'commit'], env)", "os.execle('git','git','push',env)",
-        "subprocess.run(['git','commit','-m','x'])", "os.system('git push')",
-        "from subprocess import Popen as start; start(['git', action])",
-        "import os as o; o.execvp('git', ['git', 'commit'])",
-        "from os import spawnlp; spawnlp(0, 'git', 'git', 'add', '.')",
-        "import subprocess as s; s.call(args=['git', 'status', option])",
-        "from os import popen; popen('git push')", "subprocess.getoutput('git add .')",
-        "subprocess.check_call(['git', 'merge'])", "subprocess.check_output(('git', 'pull'))",
-        "subprocess.getstatusoutput('git commit')",
-    )
-    ordinary = (
-        "# don't stop", "git = 'git commit'", "print('git push')", "git push", "run('git push')",
-        "subprocess.run(['git', 'log', '--format=%h %s'])", "os.system('git diff')",
-        "from os import spawnv; spawnv(0, 'git', ['git', 'status'])", "os.execl('git','git','log')",
-        "subprocess.run(['echo', 'git', 'commit'])", "subprocess.run(['git','commit']) !!!",
-    )
-    wrong = set()
-    for code in writes + ordinary:
-        for tool in ("python_exec", "code_exec"):
-            args = {"code": code}
-            graph = _tc_is_git_write({"name": tool, "arguments": args})
-            allowed = SafetyMiddleware()._allowed_without_asking(tool, json.dumps(args), "", "git-test", True)
-            if graph is not (code in writes) or allowed is not (code in ordinary):
-                wrong.add(code)
-    assert not wrong, repr(wrong)
+def test_shell_limits(monkeypatch):
+    from kazma_core.safety import side_effects as se
+    mw = SafetyMiddleware(allow_headless_danger=True)
+    monkeypatch.setattr(mw, "is_danger_tool", lambda name: False)
+    assert not mw._allowed_without_asking("shell_exec", "git push", "", "", False)
+    assert not asyncio.run(mw.check("shell_exec", "git push"))
+    for arg in ([], {"command": 1}, '{"command":', "x"*20001):
+        assert se.git_write_call("shell_exec", arg)
+    for error in (MemoryError, RecursionError):
+        monkeypatch.setattr(se, "command_segments", lambda *a, **kw: (_ for _ in ()).throw(error()))
+        assert se.git_write_call("shell_exec", "echo hi")
+
+
+def test_git_without_operator():
+    from kazma_core.cli.ask import ask_help_text
+    state = {"thread_id": "git-test", "messages": [], "tool_calls_done": [], "tool_results": {},
+             "tool_calls_pending": [{"name": "git_commit", "arguments": {}, "id": "c1"}]}
+    result = asyncio.run(tool_worker_node(state, tool_executor=AsyncMock(), tracer=AsyncMock(), hitl_config=None))
+    assert "nobody can answer here" in str(result["tool_calls_done"])
+    assert "Git changes" in ask_help_text()

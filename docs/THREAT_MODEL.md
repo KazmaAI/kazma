@@ -119,7 +119,7 @@ widens what the file tools may read or write, the vault's `vault_retrieve`,
 every memory holding some words, for good, and the Git tools `git_commit`,
 `git_push`, `git_pull`, `git_merge` and `git_checkout`). Git changes, aliases
 and unknown Git commands require a fresh approval even under YOLO or a task
-or tool grant. The same rule applies when Python runs Git.
+or tool grant. With approvals off, Kazma refuses Git changes through both Git tools and shell commands.
 Known reads such as `git log` follow the usual tool rules.
 But for everything else, YOLO means the
 boundary above is not in place.

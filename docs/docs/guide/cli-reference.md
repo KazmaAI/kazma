@@ -133,7 +133,7 @@ Runs the LangGraph supervisor **in-process** (`kazma_core.cli.ask`). Does
 | Flag | Meaning |
 |------|---------|
 | `--workspace, -w PATH` | Workspace root (default: cwd) |
-| `--yolo` | Allow danger tools without HITL |
+| `--yolo` | Skip prompts in `kazma ask` and `kazma acp`. Git changes are refused because nobody can answer the card. |
 | `--plan` | Enter plan mode (read-only until the model plans) |
 | `--json` | NDJSON events on stdout (`token` / `tool_*` / `hitl` / `done`) |
 | `--no-stream` | Wait for the full reply (with `--json`, a single object) |

@@ -182,7 +182,7 @@ def _always_ask() -> list[str]:
     from kazma_core.safety.call_preflight import OWN_MEMORY_ASKS
     from kazma_core.safety.hitl import ALWAYS_HITL_TOOLS
 
-    return sorted({*ALWAYS_HITL_TOOLS, "request_path_access"} - OWN_MEMORY_ASKS)
+    return sorted({*ALWAYS_HITL_TOOLS, "request_path_access"} - OWN_MEMORY_ASKS - {"git_commit", "git_push", "git_pull", "git_checkout", "git_merge"})
 
 
 def test_the_admins_cards_cover_every_always_ask_tool() -> None:
@@ -293,7 +293,8 @@ def test_the_admin_answers_only_for_a_non_admin_holder_in_a_project_space(spaces
                            (spaces["dev"], WRITER),            # no Development: their own cards (N4)
                            (spaces["plain"], CODER)):          # a plain space: no Development there
         assert approvals._answerers(space, account, ["x_post"]).accounts == {account}, (space, account)
-    assert approvals._answerers(spaces["dev"], CODER, ["git_push"]).accounts == {OWNER_ACCOUNT_ID}
+    for name in ("git_commit", "git_push", "git_pull", "git_checkout", "git_merge"):
+        assert approvals._answerers(spaces["dev"], CODER, [name]).accounts == {CODER}
     assert approvals._answerers(spaces["dev"], CODER, ["file_write"]).accounts == {CODER}
 
 

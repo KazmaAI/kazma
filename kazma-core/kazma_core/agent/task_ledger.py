@@ -1732,6 +1732,13 @@ def resolve_continuation(
 
 # ── Blast radius: git-write commands ──────────────────────────────────
 
+_LISTS = {"stash": {"list", "show"}, "worktree": {"list"}, "reflog": {"list", "show"},
+          "submodule": {"status", "summary"}, "notes": {"show", "list"}, "bisect": {"log"},
+          "lfs": {"ls-files", "status", "env"}, "remote": {"get-url"}}
+_EMPTY = {"remote": ([], ["-v"], ["--verbose"]), "reflog": ([],), "submodule": ([],)}
+_FILTERS = {"--contains", "--no-contains", "--merged", "--no-merged", "--points-at"}
+
+
 def _git_read(args: list[str]) -> bool:
     from kazma_core.safety.shell_arguments import matches_blocked, split_subcommand
     from kazma_core.safety.shell_paths import GIT_READ_SUBCOMMANDS
@@ -1760,13 +1767,22 @@ def _git_read(args: list[str]) -> bool:
         if sub == "branch":
             listing.update({"-a", "-r", "-v", "-vv", "-av", "-avv", "-rv", "--all", "--remotes",
                             "--verbose", "--show-current", "--contains", "--merged", "--no-merged"})
+        filtered = False
         patterns = "--list" in words or "-l" in words
-        return all(w.partition("=")[0] in listing or (patterns and not w.startswith("-")) for w in words)
-    if sub == "remote":
-        return words in ([], ["-v"], ["--verbose"]) or words[:1] == ["get-url"]
-    if sub in {"stash", "worktree", "reflog"}:
-        return (not words and sub == "reflog") or words[:1] == ["list"] or (
-            sub != "worktree" and words[:1] == ["show"])
+        for word in words:
+            flag, sep, _ = word.partition("=")
+            if flag not in listing | _FILTERS and not (sub == "tag" and flag.startswith("-n") and
+                                                       (flag == "-n" or flag[2:].isdigit())):
+                if word.startswith("-") or not (filtered or patterns):
+                    return False
+            filtered = flag in _FILTERS and not sep
+        return True
+    if sub in _LISTS:
+        return words in _EMPTY.get(sub, ()) or bool(words and (
+            words[0] in _LISTS[sub] or sub == "reflog" and words[0].startswith("-") and words[0][1:].isdigit()))
+    if sub == "symbolic-ref":
+        return len([w for w in words if w not in {"--short", "-q", "--quiet"}]) == 1 and not any(
+            w.startswith(("-d", "--delete")) for w in words)
     if sub == "config":
         rest = [w for w in words if w not in {
             "--global", "--local", "--system", "--worktree", "--show-origin", "--show-scope", "--includes",
@@ -1782,56 +1798,74 @@ def _program(word: str) -> str:
     return word.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
 
 
+_STARTERS = {"then", "do", "else", "!", "{", "sudo", "env", "time", "nice", "nohup", "timeout", "xargs",
+             "if", "elif", "while", "until", "call", "exec", "command", "start", ""}
+_CMD_IF = {"/i": 1, "not": 1, "exist": 2, "errorlevel": 2, "defined": 2}  # the words of cmd's `if` before its command
+_VALUES = {"sudo": "-u -g -h -p -C -D -T --user --group --host", "env": "-u -C --unset --chdir",
+           "time": "-o -f --output --format", "nice": "-n --adjustment", "timeout": "-s -k --signal --kill-after",
+           "xargs": "-n -I -P -L -s -d -a --max-args --max-procs --delimiter"}
+
+
 def _git_in_line(command: str, depth: int) -> bool:
-    from kazma_core.safety.side_effects import command_segments, git_write_call
+    from kazma_core.safety.side_effects import command_segments
 
     if depth > 6 or "\x00" in command:
         return True
-    for segment in command_segments(command, strict=True):
-        # Quoted substitutions are still executable inside a command argument.
-        for word in segment:
-            if "$(" in word or "\x60" in word:
-                if _git_in_line(word, depth + 1):
-                    return True
-        for i, word in enumerate(segment):
-            program = _program(word)
-            if program == "git" and (i == 0 or i + 1 < len(segment)):
-                if not _git_read(segment[i + 1:]):
-                    return True
-                break
-            if program in {"python", "python3", "py"}:
-                code = segment[segment.index("-c", i) + 1:][:1] if "-c" in segment[i:] else []
-                if code and git_write_call("python_exec", code[0]):
-                    return True
-                break
-            if program in {"cmd", "powershell", "pwsh", "sh", "bash", "zsh", "dash"}:
-                for j in range(i + 1, len(segment)):
-                    if segment[j].lower() in {"/c", "/k", "-command", "-c", "-lc"}:
-                        if _git_in_line(" ".join(segment[j + 1:]), depth + 1):
-                            return True
+    for words in command_segments(command, strict=True):
+        if any(_git_in_line(w, depth + 1) for w in words if "$(" in w or "\x60" in w):
+            return True
+        i = 0
+        while i < len(words):
+            raw = words[i].lstrip("{@") or words[i]
+            program = _program(raw)
+            i += 1
+            if "=" in raw and raw.partition("=")[0].isidentifier():
+                continue
+            if program == "command" and words[i:i + 1] in (["-v"], ["-V"]):
+                break  # only looks the program up
+            if program in _STARTERS:
+                while i < len(words) and words[i].startswith("-"):
+                    i += 2 if words[i] in _VALUES.get(program, "").split() else 1
+                i += int(program == "timeout")
+                while program in {"if", "start", ""} and i < len(words):
+                    skip = _CMD_IF.get(words[i].lower(), int("==" in words[i])) if program == "if" else int(words[i][:1] == "/")
+                    if not skip:
+                        break
+                    i += skip
+                continue
+            if program == "find":
+                starts = [j for j in range(i, len(words)) if words[j] in {"-exec", "-execdir"}]
+                for start, end in zip(starts, starts[1:] + [len(words)]):
+                    if _git_in_line(" ".join(words[start + 1:end]), depth + 1):
+                        return True
+            if program == "git" and not _git_read(words[i:]):
+                return True
+            if program in {"cmd", "powershell", "pwsh", "sh", "bash", "zsh", "dash", "eval", "iex"}:
+                for j in range(i, len(words)):
+                    opt = words[j].lower()
+                    if opt in {"/c", "/k", "-command"} or opt.startswith("-") and opt.endswith("c"):
+                        i = j + 1
                         break
                 else:
-                    if program in {"powershell", "pwsh"} and _git_in_line(" ".join(segment[i + 1:]), depth + 1):
-                        return True
-                break
+                    if program not in {"powershell", "pwsh", "eval", "iex"}:
+                        break
+                if _git_in_line(" ".join(words[i:]), depth + 1):
+                    return True
+            break
     return False
 
 
-def is_git_write_command(command: str | list[str | None]) -> bool:
-    """Only known Git reads may use a standing approval."""
-    if isinstance(command, list):
-        if not command or not command[0]:
-            return False
-        program = _program(command[0])
-        if program == "git":
-            try:
-                return None in command or not _git_read([w for w in command[1:] if w is not None])
-            except ValueError:
-                return True
-        if program not in {"powershell", "pwsh", "cmd", "sh", "bash", "zsh", "dash", "sudo", "env", "time", "xargs"}:
-            return False
-        command = " ".join(w or "" for w in command)
+def is_git_write_command(command: str) -> bool:
+    from kazma_core.safety.shell_arguments import split_command_line
+
+    if len(command) > 20_000:
+        return True
     try:
-        return _git_in_line(command, 0)
+        if _git_in_line(command, 0):
+            return True
+        words = split_command_line(command)
+        return bool(words and _program(words[0]) == "git" and not _git_read(words[1:]))
+    except (MemoryError, RecursionError):
+        return True
     except ValueError:
         return "git" in command.lower()

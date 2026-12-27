@@ -287,7 +287,7 @@ Default (`kazma.yaml` `safety.hitl.require_approval_for`, must match `CANONICAL_
 **Git changes ask every time.** Commit, push, pull, merge and checkout each
 require a one-time approval, even under YOLO or a task or tool grant. The same
 rule covers shell commands that change a repository, aliases, unknown Git
-commands and options that write a file or run a program. The same rule applies when Python runs Git.
+commands and options that write a file or run a program. With approvals off, Kazma refuses Git changes through both Git tools and shell commands.
 Known reads such as
 `git status`, `git log` and `git diff` follow the usual tool rules.
 

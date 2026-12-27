@@ -408,7 +408,7 @@ the behavior that matters in chat:
 Skips the approval card for danger tools **in this chat only**, for an hour
 (`KAZMA_YOLO_TTL_SECONDS`) or until `/yolo off`; turning it on and off is
 logged. X posts and Git changes still ask. Neither YOLO nor a task or tool
-grant skips a Git change, alias or unknown Git command. The same rule applies when Python runs Git.
+grant skips a Git change, alias or unknown Git command. With approvals off, Kazma refuses Git changes through both Git tools and shell commands.
 Known reads such as
 `git status` follow the usual tool rules. The exec denylist still
 refuses catastrophic commands. It does not raise the tool-round budget —

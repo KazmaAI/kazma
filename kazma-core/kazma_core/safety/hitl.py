@@ -488,8 +488,9 @@ CANONICAL_DANGER_TOOLS: tuple[str, ...] = (
 # review): final, and every memory holding the words goes -- a YOLO window,
 # a task grant, the card's own "allow for this chat" or HITL turned off ran
 # it with no card.
+GIT_CHANGES = frozenset({"git_commit", "git_push", "git_pull", "git_merge", "git_checkout"})
 ALWAYS_HITL_TOOLS: frozenset[str] = frozenset({
-    "git_commit", "git_push", "git_pull", "git_merge", "git_checkout",
+    *GIT_CHANGES,
     "x_post",
     "x_delete_post",
     "x_schedule_post",
