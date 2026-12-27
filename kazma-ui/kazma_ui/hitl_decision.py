@@ -167,6 +167,7 @@ async def record_gate_decision(
     session_id: str = "",
     turn_id: str = "",
     require_durable: bool = False,
+    named_gate: str = "",
 ) -> str:
     """Write one gate decision everywhere it is read; returns the gate id used.
 
@@ -192,7 +193,11 @@ async def record_gate_decision(
         # who may no longer act in its space (2026-12). The watchdog's
         # timeout and Kazma's close of a departed person's card are nobody's
         # answer.
+        from kazma_core.safety.card_notes import text_missing
         from kazma_ui.hitl_answerers import refusal_for_card
+
+        if decision == "approved" and text_missing(body):
+            raise GateDecisionUnavailable("Incomplete approval card")
 
         refused, _whose = await asyncio.to_thread(refusal_for_card, thread_id, iid, body)
         if refused:
@@ -241,7 +246,7 @@ async def record_gate_decision(
         if iid:
             if require_durable:
                 await gate_claimed(thread_id, iid, registry_decision, actor,
-                                   tool=tool, payload=body or None, strict=True)
+                                   tool=tool, payload=body or None, strict=True, named_gate=named_gate)
                 await gate_resuming(iid, strict=True)
             else:
                 await gate_claimed(thread_id, iid, registry_decision, actor,

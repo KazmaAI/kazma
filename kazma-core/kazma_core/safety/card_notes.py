@@ -356,6 +356,14 @@ def _budgets(lang: str) -> list[tuple[str, int]]:
     return [("ar", _FORGET_BUDGET // 2), ("en", _FORGET_BUDGET // 2)]
 
 
+def text_missing(card: Any) -> bool:
+    """A card missing any of its text can only be denied."""
+    return isinstance(card, dict) and any(
+        isinstance(note, dict) and note.get("code") == "text_missing"
+        for note in card.get("card_notes") or ()
+    )
+
+
 def card_fields(card: Any) -> dict[str, Any]:
     """What every surface that carries an approval card carries of it beside
     its tool and arguments: its notes (a forget by text's forms above all),
