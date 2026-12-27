@@ -3,7 +3,7 @@
 Fail-open when no division is configured (default single-operator).
 When ``KAZMA_DIVISION`` / ``agent.division`` is set, MCP servers listed
 in ``kazma-permissions.yaml`` ``divisions.<name>.denied_mcp_servers``
-are blocked and an :class:`AuthorizationFlow` request is minted.
+are blocked. Calls request authorization, listings only report omissions.
 """
 
 from __future__ import annotations
@@ -128,11 +128,24 @@ def division_enforcement_on() -> bool:
     return current_division_context() is not None
 
 
+def prime_division() -> None:
+    """Remember the install setting when the built-in tools start."""
+    if _known_division is not None:
+        return
+    from kazma_core.db.pg_helpers import store_errors
+    from kazma_core.eventloop import run_where_no_loop
+
+    try:
+        run_where_no_loop(current_division_context)
+    except store_errors() as exc:
+        logger.warning("Division setting unavailable at startup (%s)", type(exc).__name__)
+
+
 def current_division_context() -> tuple[str, str] | None:
     """``(user_id, division)`` or ``None`` when enforcement is off.
 
-    While the settings can't be read, the last answer counts: an outage
-    neither drops a division nor stops the tools of an install without one."""
+    During a settings outage use the last successful read, including an
+    empty division. With no such read and no environment value, raise."""
     global _known_division
     div = (os.environ.get("KAZMA_DIVISION") or "").strip()
     if not div:

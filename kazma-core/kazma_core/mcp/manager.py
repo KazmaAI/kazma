@@ -1063,7 +1063,9 @@ class AsyncMCPManager:
 
     # ── Spec surfaces (resources / prompts / sampling / roots) ──────
 
-    async def list_resources(self, server_name: str | None = None) -> list[dict[str, Any]]:
+    async def list_resources(
+        self, server_name: str | None = None, *, omissions: list[str] | None = None
+    ) -> list[dict[str, Any]]:
         """``resources/list`` on one or all connected servers. Best-effort."""
         out: list[dict[str, Any]] = []
         names = [server_name] if server_name else list(self._servers)
@@ -1073,7 +1075,10 @@ class AsyncMCPManager:
             handle = self._servers.get(name)
             if handle is None or not handle.connected:
                 continue
-            if await _division_refusal(handle.name, "resources/list", ask=False):
+            refusal = await _division_refusal(handle.name, "resources/list", ask=False)
+            if refusal:
+                if omissions is not None:
+                    omissions.append(f"Skipped MCP server {handle.name!r}. {refusal['content']}")
                 continue
             routed, scope_err = await self._route_workspace_scope(name, handle)
             if scope_err is not None:
@@ -1138,7 +1143,9 @@ class AsyncMCPManager:
             "is_error": False,
         }
 
-    async def list_prompts(self, server_name: str | None = None) -> list[dict[str, Any]]:
+    async def list_prompts(
+        self, server_name: str | None = None, *, omissions: list[str] | None = None
+    ) -> list[dict[str, Any]]:
         """``prompts/list`` on one or all connected servers. Best-effort."""
         out: list[dict[str, Any]] = []
         names = [server_name] if server_name else list(self._servers)
@@ -1148,7 +1155,10 @@ class AsyncMCPManager:
             handle = self._servers.get(name)
             if handle is None or not handle.connected:
                 continue
-            if await _division_refusal(handle.name, "prompts/list", ask=False):
+            refusal = await _division_refusal(handle.name, "prompts/list", ask=False)
+            if refusal:
+                if omissions is not None:
+                    omissions.append(f"Skipped MCP server {handle.name!r}. {refusal['content']}")
                 continue
             routed, scope_err = await self._route_workspace_scope(name, handle)
             if scope_err is not None:
@@ -2522,17 +2532,17 @@ class UnifiedToolExecutor:
 
         # ── Try MCP ────────────────────────────────────────────────
         if self._mcp is not None:
-            server_name = self._mcp.get_server_for_tool(tool_name)
             # An MCP server's tool is a host tool (Spaces S1-20): the server
             # is a command Kazma runs as itself, for every space.
             from kazma_core.spaces.scope import spaces_enforced
 
-            if server_name and spaces_enforced():
+            if spaces_enforced() and self._mcp.is_mcp_tool(tool_name):
                 from kazma_core.spaces.tools import tool_refusal
 
                 refusal = await asyncio.to_thread(tool_refusal, tool_name)
                 if refusal is not None:
                     return {"content": refusal, "is_error": True, "refused": True}
+            server_name = self._mcp.get_server_for_tool(tool_name)
             if server_name:
                 refusal = await _division_refusal(server_name, tool_name)
                 if refusal:
