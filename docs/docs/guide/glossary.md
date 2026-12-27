@@ -161,7 +161,7 @@ The EN/AR translation system in `kazma-ui/kazma_ui/i18n/`: one catalog module pe
 LangGraph's suspension primitive, called in `tool_worker_node` for danger tools. Resumed via `Command(resume=...)`.
 
 **InProcessWorker**
-The worker implementation for both `in_process` and `telegram_bot` worker types (`worker_factory.py:17`).
+The worker implementation for both `in_process` and `telegram_bot` worker types (`worker_factory.py`).
 
 ---
 
@@ -217,7 +217,7 @@ Reciprocal Rank Fusion — a rank-blending algorithm. The V1 `UnifiedMemoryAdapt
 `swarm/reliability_registry.py` — a config holder for per-worker breakers, retries, timeouts, validators, concurrency. The state machines live in `reliability.py`.
 
 **RetryPolicy**
-`reliability.py` — exponential backoff (default 3 retries, 1–60 s). Does not retry 4xx.
+`reliability.py` — exponential backoff (no retries by default, waits of 1–60 s when they are set). Refused keys, missing resources and spent quotas are not tried again; a rate limit (429) is.
 
 ---
 
@@ -248,7 +248,7 @@ Postgres extension for vector search. When Kazma already has a Postgres DSN, V2 
 A SQLite extension for vector search. In V2 it backs `memory/vector_engine.py` (native sqlite-vec with a guarded NumPy fallback) for episode dense-vector recall on a single node. Declared in the `[rag]` optional extra (`sqlite-vec>=0.1.6`).
 
 **SwarmEngine**
-`swarm/engine.py:103` — the central async orchestrator for swarm workers.
+`swarm/engine.py` — the central async orchestrator for swarm workers.
 
 ---
 
@@ -267,7 +267,7 @@ PreToolUse / PostToolUse callbacks (`agent/tool_hooks.py`). Deny or rewrite befo
 `agent/tool_registry.py` — the registry the supervisor consults each turn. `execute()` is the single execution path and the swarm bus HITL gate.
 
 **TUI**
-The Textual terminal dashboard (`kazma-tui`), a read-mostly consumer of the core singletons.
+The Textual terminal dashboard (`kazma-tui`), a client of the running Kazma server.
 
 ---
 
