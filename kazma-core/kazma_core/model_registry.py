@@ -387,7 +387,7 @@ class ModelRegistry:
             return active or model
         url = str(store.get("llm.base_url") or "").rstrip("/")
         owner = self._address_owner(url, rows)
-        if model and not (os.getenv(env_key_for(name)) or os.getenv("KAZMA_API_KEY")) and (
+        if model and not (os.getenv(env_key_for("vertex" if is_vertex_key(name) else name)) or os.getenv("KAZMA_API_KEY")) and (
             owner == name.lower() or (row and url and url == row["base_url"].rstrip("/")) or not (owner or row)
         ):
             return model
@@ -417,17 +417,19 @@ class ModelRegistry:
         if pinned and not entry and name != "custom" and (preset := PROVIDER_PRESETS.get(name)):
             url = str(self._config_store.get("llm.base_url") or "").rstrip("/")
             rows = self.list_providers()
-            if url and preset["base_url"] and preset["auth"] in ("bearer", "none") and self._address_owner(url, rows) in ("", name) and (
-                preset["local"] or self._url_is_local(url) or not os.getenv(env_key_for(name))
-            ):
+            own = coerce_api_key(os.getenv(env_key_for(name)))
+            general = coerce_api_key(os.getenv("KAZMA_API_KEY"))
+            if url and preset["base_url"] and preset["auth"] in ("bearer", "none") and (
+                preset["local"] or not (own or general)
+            ) and (url == preset["base_url"] or self._address_owner(url, rows) in ("", name)):
                 key = coerce_api_key(self._config_store.get("llm.api_key"))
-                others = (PROVIDER_PRESETS.keys() | {"vertex"} | {r["name"] for r in rows}) - {name}
+                others = (PROVIDER_PRESETS.keys() | {"vertex", "azure_openai"} | {r["name"] for r in rows}) - {name}
                 if key and (any(key == coerce_api_key(os.getenv(env_key_for(p))) for p in others)
                             or any(key == k for r in rows for _, k in keys_of(r.get("api_key"), r))):
                     key = ""
-                return provider_name, url, key or coerce_api_key(os.getenv("KAZMA_API_KEY")), model
+                return provider_name, url, own or key or general, model
             if preset["auth"] not in ("bearer", GOOGLE_API_KEY_HEADER):
-                return provider_name, preset["base_url"], coerce_api_key(os.getenv(env_key_for(provider_name))), model
+                return provider_name, preset["base_url"], own, model
             entry = {"name": provider_name, "base_url": preset["base_url"]}
         if entry:
             url, key = self._row_credentials(entry)
