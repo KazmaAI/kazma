@@ -38,6 +38,24 @@ def _run(coro):
     return asyncio.run(coro)
 
 
+async def _stopped_at_once(world):
+    """A council stopped before a seat has answered. The seats wait for the
+    stop: on a slow machine they could finish the whole council before it."""
+    asked = asyncio.Event()
+
+    async def hold(client, kind, round_no):
+        await asked.wait()
+
+    world.before_answer = hold
+    x = await engine.start(subject=SUBJECT, seats=seats_of(world, 2), max_rounds=3)
+    await asyncio.sleep(0)
+    await engine.stop(x)
+    asked.set()
+    await wait_for(x, ("paused",))
+    world.before_answer = None
+    return x
+
+
 def _hold_full(world, gate):
     async def hold(client, kind, round_no):
         if kind == "full":
@@ -117,10 +135,7 @@ def _direct_while_full(monkeypatch):
 
     async def go():
         gate = asyncio.Event()
-        x = await engine.start(subject=SUBJECT, seats=seats_of(world, 2), max_rounds=3)
-        await asyncio.sleep(0)
-        await engine.stop(x)
-        await wait_for(x, ("paused",))
+        x = await _stopped_at_once(world)
         _hold_full(world, gate)
         a = await engine.start(subject=SUBJECT, seats=seats_of(world, 2), max_rounds=3)
         b = await engine.start(subject=SUBJECT, seats=seats_of(world, 2), max_rounds=3)
@@ -161,10 +176,7 @@ def _continue_racing_a_direct_answer(monkeypatch, resume=None):
     async def go():
         loop = asyncio.get_running_loop()
         gate = asyncio.Event()
-        x = await engine.start(subject=SUBJECT, seats=seats_of(world, 2), max_rounds=3)
-        await asyncio.sleep(0)
-        await engine.stop(x)
-        await wait_for(x, ("paused",))
+        x = await _stopped_at_once(world)
 
         async def hold_direct(client, kind, round_no):
             if kind == "direct":
@@ -230,10 +242,7 @@ def test_the_next_press_after_busy_succeeds(monkeypatch, presses):
     world = make_world(monkeypatch, 2)
 
     async def go():
-        x = await engine.start(subject=SUBJECT, seats=seats_of(world, 2), max_rounds=3)
-        await asyncio.sleep(0)
-        await engine.stop(x)
-        await wait_for(x, ("paused",))
+        x = await _stopped_at_once(world)
         for _ in range(presses):
             try:
                 await engine.continue_council(x)
@@ -268,10 +277,7 @@ def test_lanes_that_end_while_the_driver_reads_are_seen_at_once(monkeypatch):
         return real_load(tenant, asker, council_id, **kw)
 
     async def go():
-        x = await engine.start(subject=SUBJECT, seats=seats_of(world, 2), max_rounds=3)
-        await asyncio.sleep(0)
-        await engine.stop(x)
-        await wait_for(x, ("paused",))
+        x = await _stopped_at_once(world)
         # A direct question left waiting (no free place), so that Continue
         # runs two lanes at once: the direct answer and the round.
         engine._install_held.update({"held-1", "held-2"})
