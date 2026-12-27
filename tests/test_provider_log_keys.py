@@ -21,7 +21,7 @@ FIRST, NEXT = "fakeFirstWord", "fakeNextWord"
 @pytest.mark.parametrize("provider,case", [
     (kind, case) for kind in (LLMProvider, AnthropicProvider, AzureProvider, GeminiProvider)
     for case in "fallback body connect read encode unexpected stream stream_read switch switch_error quota protocol filter credit".split()
-] + [(LLMProvider, case) for case in ("unread", "html", "empty", "recovery", "field", "charset", "timeout", "refused")] + [(BedrockProvider, "credentials")])
+] + [(LLMProvider, case) for case in ("unread", "html", "empty", "recovery", "field", "charset", "timeout", "refused", "own")] + [(BedrockProvider, "credentials")])
 async def test_echo(provider, case, monkeypatch, caplog):
     if case == "fallback" and provider is AnthropicProvider:
         case = "stream_unexpected"
@@ -45,7 +45,7 @@ async def test_echo(provider, case, monkeypatch, caplog):
     def reply(request):
         seen.append(client.config.api_key)
         if case == "charset":
-            return httpx.Response(500, headers={"content-type": "text/plain; charset=idna"}, content=b"bad")
+            return httpx.Response(500, headers={"content-type": "text/plain; charset=hex"}, content=b"bad")
         if case == "body":
             return httpx.Response(503, text=echo + "x" * 450 + " insufficient balance " + "x" * 40000)
         if case == "stream" or (case == "switch" and len(seen) == 2):
@@ -72,7 +72,7 @@ async def test_echo(provider, case, monkeypatch, caplog):
             raise httpx.HTTPStatusError(echo, request=request, response=response)
         if case == "encode":
             raise UnicodeEncodeError("ascii", "é", 0, 1, echo)
-        return httpx.Response(401 if case.startswith("switch") else 503,
+        return httpx.Response(401 if case.startswith("switch") else 402 if case == "own" else 503,
                               text=echo + (f" {NEXT}" if case == "switch" and len(seen) > 1 else ""))
 
     async with httpx.AsyncClient(base_url="https://fake.example", transport=httpx.MockTransport(reply)) as http:
@@ -80,6 +80,7 @@ async def test_echo(provider, case, monkeypatch, caplog):
                                     fallback_model=FIRST if case == "fallback" else ""))
         monkeypatch.setattr(client, "_get_client", AsyncMock(return_value=http))
         monkeypatch.setattr("asyncio.sleep", AsyncMock())
+        client._carries_own_key = "own" if case == "own" else ""
         monkeypatch.setattr(client, "_egress_target", lambda: None)
         monkeypatch.setattr("kazma_core.llm_stream.stream_enabled", lambda: True)
         with pytest.raises(LLMError) as caught:
@@ -94,9 +95,9 @@ async def test_echo(provider, case, monkeypatch, caplog):
     cause = caught.value.__cause__
     assert caught.value.__context__ in (None, cause) and never_connected(caught.value) == (case in ("connect", "refused"))
     if case in ("timeout", "refused"):
-        assert isinstance(cause, TimeoutError if case == "timeout" else httpx.ConnectError)
-    if case == "field":
-        assert cause.response.status_code == 503 and "refused" in cause.response.text
+        assert isinstance(cause, TimeoutError if case == "timeout" else ConnectionRefusedError)
+    if case in ("field", "own"):
+        assert cause.response.status_code == (402 if case == "own" else 503) and "refused" in cause.response.text
     if case == "body":
         assert not key_failure(caught.value)[0] and len(cause.response.text) <= 4000
     assert not getattr(client, "_call_keys", {})

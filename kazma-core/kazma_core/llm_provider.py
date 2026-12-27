@@ -1023,10 +1023,8 @@ class LLMProvider:
             from kazma_core.provider_keys import key_failure
 
             exc._key_failure = key_failure(exc)
-            clean = self._safe_cause(exc.__cause__)
-            exc.__cause__ = clean if isinstance(clean, BaseException) else None
             exc.__context__ = None
-            raise
+            raise exc from self._safe_cause(exc.__cause__)
         finally:
             del active[slot]
 
@@ -1042,9 +1040,10 @@ class LLMProvider:
             cause.args = (self._log_text(cause),)
             cause.__cause__ = cause.__context__ = None
             return cause
-        if never_connected(cause):
-            return httpx.ConnectError(self._log_text(cause))
-        return type(cause)(self._log_text(cause)) if isinstance(cause, (TimeoutError, ConnectionError)) else None
+        for kind in (ConnectionRefusedError, ConnectionError, TimeoutError):
+            if isinstance(cause, kind):
+                return kind(self._log_text(cause))
+        return httpx.ConnectError(self._log_text(cause)) if never_connected(cause) else None
 
     def _trace(self) -> str:
         exc = sys.exc_info()[1]
@@ -2895,7 +2894,7 @@ _NOT_JSON = object()
 def _body_text(resp: httpx.Response) -> str:
     try:
         return resp.text
-    except (LookupError, UnicodeError):
+    except (AssertionError, LookupError, UnicodeError):  # an odd charset
         return resp.content.decode("utf-8", errors="replace")
     except httpx.StreamError:  # the body was never read
         return ""
