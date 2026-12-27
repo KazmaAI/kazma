@@ -13,7 +13,7 @@ from time import perf_counter
 from typing import Any
 
 from kazma_core.swarm.aggregator import ResultAggregator
-from kazma_core.swarm.registry import get_worker_registry, worker_refusal
+from kazma_core.swarm.registry import saved_workers, worker_refusal
 from kazma_core.swarm.blackboard import BlackboardStore, SwarmDispatchContext
 from kazma_core.swarm.checkpoint import HITLCheckpoint, HITLCheckpointHandler
 from kazma_core.swarm.checkpoint_manager import CheckpointManager
@@ -1189,7 +1189,7 @@ class SwarmEngine:
         async with self._task_clock(task):
             token = deadline_findings.set(DeadlineFindings(asyncio.current_task()) if task.type == TaskType.DISPATCH else None)
             try:
-                await asyncio.to_thread(get_worker_registry)
+                await asyncio.to_thread(saved_workers)
                 if task.type == TaskType.BROADCAST:
                     return await self._broadcast_task(task)
                 if task.type == TaskType.DISPATCH:
@@ -3044,10 +3044,10 @@ class SwarmEngine:
         hold is summoned from the WorkerRegistry and registered first."""
         from kazma_core.swarm.phonebook import memory_context
 
-        await asyncio.to_thread(get_worker_registry)
+        book = await asyncio.to_thread(saved_workers)
         if refused := worker_refusal(worker_name, task, self):
             return {"worker": worker_name, "task_id": "", "status": "failed", "output": "", "error": refused}
-        if self.get_worker(worker_name) is None:
+        if book is not None and self.get_worker(worker_name) is None:
             summoned = await asyncio.to_thread(self._phonebook.summon, worker_name)
             if summoned is not None:
                 self._workers.setdefault(worker_name, summoned)

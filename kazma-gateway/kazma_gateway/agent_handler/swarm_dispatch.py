@@ -85,6 +85,10 @@ async def _dispatch_auto_route(
         })
 
     if not available:
+        from kazma_core.swarm.registry import worker_refusal
+        if reason := worker_refusal("generalist", task, engine):
+            await _send_swarm_reply(msg, store, manager, thread_id, reason)
+            return True
         # Auto-create a default worker from the active model so the swarm
         # works out-of-the-box with zero pre-registered workers.
         try:
@@ -579,6 +583,10 @@ async def _dispatch_swarm_from_chat(
             reply = partial_message(swarm_task, result)
         elif result and result.aggregated_output and not timed_out:
             reply = result.aggregated_output
+            from kazma_core.swarm.registry import worker_refusal
+            for name in workers or ():
+                if refused := worker_refusal(name, task, engine):
+                    reply += "\n\n" + refused
         elif result and result.worker_results:
             lines = []
             for wr in result.worker_results:

@@ -526,7 +526,12 @@
       <div data-col-panel="swarm-workers">
         <h3 class="card-title swarm-card-title"><span class="ki" data-icon="bot" aria-hidden="true"></span> {{ t('swarm.registered_workers') }}</h3>
         <div id="worker-cards-container" class="worker-list-body">
-          {% if workers %}
+          {% for name in off %}
+          <div class="card"><bdi translate="no">{{ name }}</bdi> <span class="badge">{{ t('swarm.switched_off') }}</span>
+            <button class="btn btn-sm btn-danger" data-worker="{{ name }}" data-action="remove">{{ t('swarm.remove_worker') }}</button>
+          </div>
+          {% endfor %}
+          {% if workers or off %}
           {% for w in workers %}
           <div class="card" style="margin-bottom:12px;" id="worker-card-{{ w.name }}">
             <div style="display:flex;align-items:flex-start;justify-content:space-between;">

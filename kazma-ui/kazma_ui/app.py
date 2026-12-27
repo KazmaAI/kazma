@@ -1131,7 +1131,7 @@ class KazmaAppBuilder:
                         _total - _yaml_count,
                     )
             except Exception as e:
-                logger.warning("[Swarm] Failed to load persisted workers: %s", e)
+                logger.warning("[Swarm] Failed to load persisted workers: %s", type(e).__name__)
 
             try:
                 self.swarm_manager.engine.restore_paused_tasks()

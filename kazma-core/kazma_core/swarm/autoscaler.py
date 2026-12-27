@@ -375,7 +375,7 @@ class AutoScaler:
         claimed until its dispatch begins. Caller holds ``_lock``."""
         from kazma_core.swarm.registry import worker_refusal
 
-        if worker_refusal(template.name):
+        if worker_refusal(template.name, engine=self._engine):
             return None
         worker = self._idle_instance(template.name)
         reused = worker is not None

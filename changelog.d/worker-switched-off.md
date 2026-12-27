@@ -1,5 +1,5 @@
 ## Switched-off workers stay off (2026-12-27)
 
-**Swarm** · Naming a switched-off worker now tells you how to turn it back on.
+**Swarm** · The Swarm page lists switched-off workers and lets you remove them.
 
-Running tasks finish normally. New tasks cannot start a replacement under the same name.
+Switching a worker off leaves its current task alone. A new dispatch to its exact name explains how to switch it back on.

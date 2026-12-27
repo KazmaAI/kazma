@@ -13,7 +13,7 @@ from kazma_core.swarm.phonebook import WorkerPhonebook
 from tests._as_request import as_owner
 from tests.test_swarm_owned_lifecycle import _engine, _inert as _inert, _ok
 
-OFF = "Worker 'quiet' is switched off — set enabled to true in swarm_registry.json."
+OFF = "Worker 'quiet' is switched off — stop Kazma, set enabled to true in swarm_registry.json, then start Kazma again."
 
 
 @pytest.fixture
@@ -102,6 +102,8 @@ def test_page(saved, path):
     reply = _build_client().post(f"/api/swarm/{path}", json={"name": "quiet", "workers": ["quiet"], "task": "work"})
     assert not saved.get("quiet").enabled
     assert reply.json()["message"] == OFF
+    if path == "dispatch":
+        assert reply.json()["code"] == "workers_switched_off"
 
 
 async def test_agent_tool(saved, monkeypatch):
@@ -128,4 +130,94 @@ async def test_chat(saved, monkeypatch, command):
     commands._dispatch_auto_route.assert_not_awaited()
     commands._dispatch_swarm_from_chat.assert_not_awaited()
     assert commands._send_swarm_reply.await_args.args[-1] == (
-        "عامل السرب «quiet» متوقف، ولتشغيله اضبط enabled على true في swarm_registry.json.")
+        "عامل السرب «quiet» مغلق، أوقف كاظمه واضبط enabled على true في swarm_registry.json ثم شغّل كاظمه من جديد.")
+
+
+async def test_bad_file(saved, monkeypatch, caplog):
+    from kazma_gateway.agent_handler import commands
+    monkeypatch.setattr(registry, "_REGISTRY_SINGLETON", None)
+    monkeypatch.setattr(registry, "WorkerRegistry", Mock(side_effect=PermissionError("private details")))
+    engine = _engine(None, "awake")
+    engine.get_worker("awake").dispatch = AsyncMock(return_value=_ok("awake"))
+    monkeypatch.setattr("kazma_core.swarm.engine.get_swarm_engine", lambda: engine)
+    monkeypatch.setattr(commands, "_command_claimed", AsyncMock(return_value=None))
+    monkeypatch.setattr(commands, "_send_swarm_reply", AsyncMock())
+    assert await commands._try_swarm_command(SimpleNamespace(text="/swarm status"), {}, None, None, "t")
+    assert (await engine.dispatch(SwarmTask(prompt="work", workers=["awake"]))).status == "success"
+    assert "PermissionError" in caplog.text and "private details" not in caplog.text
+
+
+async def test_broadcast_and_backup(saved, monkeypatch):
+    engine = _engine(None, "quiet", "awake")
+    assert engine.worker_names == ["awake"]
+    quiet = engine.get_worker("quiet")
+    quiet.start = AsyncMock()
+    await engine.start_all()
+    assert not await engine.start_worker("quiet")
+    quiet.start.assert_not_awaited()
+    engine.get_worker("awake").dispatch = AsyncMock(return_value=_ok("awake"))
+    result = await engine.broadcast(SwarmTask(prompt="work", workers=[]))
+    assert [r.worker for r in result.worker_results] == ["awake"]
+    monkeypatch.setattr(engine, "_dispatch_worker", AsyncMock(side_effect=AssertionError("ran")))
+    result.worker_results[0].status = "error"
+    _, attempts = await engine._execute_fallback_chain(result.worker_results[0], ["quiet"], prompt="work", context="")
+    assert attempts[-1].error.endswith(OFF)
+
+
+def test_registry_card(saved):
+    from tests.test_swarm_ui_panel import _build_client
+    client = _build_client()
+    html = client.get("/swarm").text
+    assert 'data-worker="quiet" data-action="remove"' in html and "Switched off" in html
+    assert client.delete("/api/swarm/workers/quiet").is_success and saved.get("quiet") is None
+
+
+@pytest.mark.parametrize("pattern", ["pipeline", "consult"])
+async def test_aggregate(saved, monkeypatch, pattern):
+    from kazma_gateway.agent_handler import swarm_dispatch as chat
+    reply = AsyncMock(return_value=True)
+    monkeypatch.setattr(chat, "_send_swarm_reply", reply)
+    monkeypatch.setattr(chat, "_maybe_send_to_output_target", AsyncMock())
+    result = SimpleNamespace(status="partial", aggregated_output="done", worker_results=[SimpleNamespace(error="private error")])
+    monkeypatch.setattr(chat, "_wait_for_dispatch", AsyncMock(return_value=result))
+    msg = SimpleNamespace(platform="discord", context_metadata={"chat_id": "42"})
+    await chat._dispatch_swarm_from_chat(msg, None, None, "t", _engine(None), ["awake", "quiet"], "work", pattern)
+    assert reply.await_args.args[4] == f"done\n\n{OFF}"
+
+
+def test_yaml(saved):
+    engine = swarm.SwarmEngine(swarm.SwarmConfig(enabled=True, workers=[WorkerConfig("quiet", "in_process")]))
+    scaler = engine.get_autoscaler()
+    scaler.register_template(WorkerTemplate(name="quiet"))
+    assert scaler.spawn_by_name("quiet")
+    saved.update("quiet", metadata={"edited_yaml_worker": True})
+    assert engine._resolve_worker("quiet") is None
+
+
+async def test_special_names(saved, monkeypatch):
+    from kazma_gateway.agent_handler import commands, swarm_dispatch as chat
+    engine = _engine(None)
+    monkeypatch.setattr(swarm.UnifiedRouter, "route", AsyncMock(return_value=["generalist"]))
+    for name in ("config", "generalist"):
+        saved.register(registry.WorkerEntry(name=name, enabled=False))
+    monkeypatch.setattr("kazma_core.swarm.engine.get_swarm_engine", lambda: engine)
+    monkeypatch.setattr(commands, "_command_claimed", AsyncMock(return_value=None))
+    monkeypatch.setattr(commands, "_handle_swarm_config_command", AsyncMock())
+    monkeypatch.setattr(commands, "_send_swarm_reply", AsyncMock())
+    monkeypatch.setattr(chat, "_send_swarm_reply", AsyncMock())
+    monkeypatch.setattr(chat, "_dispatch_swarm_from_chat", AsyncMock())
+    await chat._dispatch_auto_route(None, None, None, "t", engine, "work")
+    await commands._try_swarm_command(SimpleNamespace(text="/swarm config"), {}, None, None, "t")
+    assert (commands._handle_swarm_config_command.await_count, engine.get_worker("generalist")) == (1, None)
+
+
+def test_partial_page(saved):
+    from kazma_ui.services import get_swarm_service
+    from tests.test_swarm_ui_panel import _build_client
+    client = _build_client()
+    engine = get_swarm_service().resolve_engine()
+    engine.add_worker(WorkerConfig("awake", "in_process")).dispatch = AsyncMock(return_value=_ok("awake"))
+    data = client.post("/api/swarm/dispatch", json={"workers": ["awake", "quiet"], "task": "work"}).json()
+    assert data["dispatched"] == ["awake"] and data["message"] == OFF and data["off"] == ["quiet"]
+    engine.add_worker(WorkerConfig("quiet", "in_process"))._running = True
+    assert get_swarm_service().is_started()
