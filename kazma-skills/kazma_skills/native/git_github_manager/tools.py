@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import json
 import logging
 import os
@@ -556,7 +557,7 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
     target_branch = branch
     if action == "push":
         # Resolve active branch if not explicitly given
-        if not target_branch:
+        if not target_branch or target_branch == "HEAD":
             try:
                 b_res = await run_off_loop(["git", "branch", "--show-current"], cwd=cwd, env=env, capture_output=True, text=True, timeout=5)
                 target_branch = b_res.stdout.strip()
@@ -585,6 +586,18 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
         _refuse_unknown_remote(remote, url or await read("remote", "get-url", "--push", "--all", remote))
         if not target_branch:
             raise RefusedBeforeEffect("Error: not currently on a branch. Name a branch to push.")
+        # A bare source inherits the force flag of remote.<name>.push.
+        ref = target_branch if target_branch.startswith("refs/") else f"refs/heads/{target_branch}"
+        tag = f"refs/tags/{target_branch}"
+        if ref != target_branch and not await read("show-ref", "--verify", ref) and await read("show-ref", "--verify", tag):
+            ref = tag
+        # A review server's setting (refs/heads/*:refs/for/*) must not become a direct push.
+        for spec in (await read("config", "--get-all", f"remote.{remote}.push")).splitlines():
+            source, _, target = spec.lstrip("+").partition(":")
+            if target and target != source and (source == "HEAD" or any(
+                    fnmatch.fnmatchcase(ref, name) for name in (source, f"refs/heads/{source}"))):
+                raise RefusedBeforeEffect(f"Error: Nothing pushed. remote.{remote}.push sends this branch to another "
+                                          "name. Push it with git yourself.")
         cmd.extend(["-c", f"remote.{remote}.mirror=false"])
     else:
         remotes = (await read("remote")).splitlines()
@@ -594,7 +607,8 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
             current = await read("branch", "--show-current")
             tracked = await read("config", "--get", f"branch.{current}.remote") if current else ""
             if remote != "origin" and tracked and tracked != remote:
-                raise RefusedBeforeEffect(f"Error: Nothing fetched. This branch follows {_masked(tracked)}, not {remote}.")
+                raise RefusedBeforeEffect(f"Error: Nothing fetched. This branch follows "
+                                          f"{'a local branch' if tracked == '.' else _masked(tracked)}, not {remote}.")
             if remote == "origin" and not tracked:
                 raise RefusedBeforeEffect("Error: Nothing fetched. Name a remote: " + _masked(", ".join(remotes)))
 
@@ -618,8 +632,6 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
 
         if not has_upstream:
             cmd.append("--set-upstream")
-        # A bare source inherits the force flag of remote.<name>.push.
-        ref = target_branch if target_branch.startswith("refs/") else f"refs/heads/{target_branch}"
         cmd.extend(["--", remote, f"{ref}:{ref}"])
     elif remote != "origin":
         cmd.extend(["--", remote])
@@ -671,7 +683,7 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
         r = await run_off_loop(
             cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=30
         )
-        err = "\n".join(line for line in r.stderr.split("\n") if not line.startswith("remote:"))
+        err = "\n".join(line for line in re.split(r"[\r\n]", r.stderr) if not line.startswith("remote:"))
         known = action == "pull" or _push_known(r.returncode, r.stdout, err)
         if refresh and known and 0 < r.returncode <= 128 and _looks_like_auth_failure(err):
             fresh = await _owners_app_token(fresh=True)
@@ -758,9 +770,10 @@ async def git_push(branch: str | None = None, remote: str = "origin") -> str:
 
     Use this to publish local commits to GitHub. Uploads the current branch's
     commits to the named remote (default origin). If the branch has no upstream
-    tracking, ``--set-upstream`` is added automatically.
+    tracking, ``--set-upstream`` is added automatically. The branch keeps its
+    name on the remote. A tag is pushed by its name too.
 
-    :param branch: Branch to push (e.g. 'main'). Auto-detected from the current
+    :param branch: Branch or tag to push (e.g. 'main'). Auto-detected from the current
         branch if omitted.
     :param remote: Remote name (default 'origin').
     """

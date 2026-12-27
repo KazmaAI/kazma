@@ -194,7 +194,7 @@ def test_refusal(known, words):
 def test_flags(flag, summary):
     assert git._push_known(1, f"{flag}\tmain:main\t[{summary}]", "not found") == (flag == "=" or "rejected" in summary)
 
-@pytest.mark.parametrize("first", ["auth", "rebase", "500", "lost", "remote", "separator", "timeout"])
+@pytest.mark.parametrize("first", ["auth", "rebase", "500", "lost", "remote", "separator", "return", "timeout"])
 def test_push(monkeypatch, tmp_path, first, caplog):
     monkeypatch.setattr(git, "_get_workspace", lambda: tmp_path)
     monkeypatch.setattr(git, "_git_token", AsyncMock(return_value="fake"))
@@ -217,6 +217,7 @@ def test_push(monkeypatch, tmp_path, first, caplog):
         word = {
             "auth": "authentication failed", "rebase": "remote: non-fast-forward",
             "500": "RPC failed; HTTP 500", "lost": "RPC failed", "remote": "remote: not found", "separator": "remote: hook\u2028error: RPC failed; HTTP 413",
+            "return": "remote: hook\rfatal: the remote end hung up unexpectedly\nnot found",
         }[first]
         if first in ("lost", "500"):
             word += "\nAuthentication failed\nremote: Authentication failed\nerror: failed to push some refs"
@@ -381,6 +382,28 @@ def test_push_settings(local_git, mode, monkeypatch):
     asyncio.run(git.git_push(remote="backup"))
     assert run("--git-dir=../backup", "rev-parse", "main") == run("rev-parse", "HEAD")
     assert run("config", "branch.main.remote").strip() == (b"backup" if mode.endswith("-new") else b"team")
+
+
+@pytest.mark.parametrize("mode", ["tag", "tag-new", "HEAD", "refs/heads/*", "HEAD:"])
+def test_push_names(local_git, mode):
+    run = local_git
+    run("-c", "user.email=test@example.invalid", "-c", "user.name=Test", "commit", "--allow-empty", "-m", "next")
+    run("tag", "v1")
+    if mode == "tag-new":
+        run("branch", "--unset-upstream")
+    if mode in ("refs/heads/*", "HEAD:"):
+        run("config", "remote.team.push", mode.rstrip(":") + ":refs/for/main")
+        check(git.git_push, "remote.team.push", remote="team")
+        assert run("--git-dir=../bare", "rev-parse", "main") == run("rev-parse", "HEAD^")
+        return
+    asyncio.run(git.git_push(branch="HEAD" if mode == "HEAD" else "v1", remote="team"))
+    assert run("--git-dir=../bare", "rev-parse", "main" if mode == "HEAD" else "refs/tags/v1") == run("rev-parse", "HEAD")
+
+
+def test_a_branch_that_follows_a_local_one_is_said(local_git):
+    local_git("remote", "add", "fork", "../bare")
+    local_git("checkout", "-b", "work", "--track", "main")
+    check(git.git_pull, "follows a local branch", remote="fork")
 
 
 @pytest.mark.parametrize("mode", ["missing", "fork", "untracked", "named"])
