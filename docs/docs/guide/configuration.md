@@ -37,7 +37,7 @@ flowchart LR
 - `ConfigStore.transaction()` is a `@contextmanager` yielding the raw SQLite connection for caller-driven multi-op transactions. It raises when the settings are in PostgreSQL; use `batch_set` there.
 - `reconcile_from_yaml()` seeds missing DB keys from shipped YAML merged with `kazma.local.yaml`, using the same precedence as fallback reads. Local provider/model choices remain stored when startup aligns the active workspace. A local-only file can seed settings even without shipped YAML. Existing saved settings continue to win; later YAML edits do not replace them.
 - Declared one-time migrations in `config_defaults.RETIRED_DEFAULTS` update pre-existing copies of retired shipped defaults before new keys are seeded. They use the shipped baseline, not local overrides. A fresh local choice that equals an old default is preserved. Retirement is deferred when no valid shipped mapping is available.
-- `export_yaml()` / `import_yaml()` round-trip every DB row merged into YAML; `kazma migrate` carries settings this way. The Settings page's backup is a different file, below.
+- `export_yaml()` / `import_yaml()` round-trip every DB row merged into YAML. `kazma migrate` carries the settings rows themselves, without sessions and runtime state (with PostgreSQL, in the database dump); it reads YAML only from an older bundle. The Settings page's backup is a different file, below.
 - `reset_all()` deletes all DB rows → reverts to YAML defaults. No page offers it: it would also delete keys and sign-in.
 
 > **Singleton rule:** Always use `get_config_store()`, never construct `ConfigStore()` directly for shared settings. If SQLite or PostgreSQL initialization fails, Kazma does not start normally, and no writable memory fallback is used. See [Settings durability and outage recovery](#settings-durability-and-outage-recovery).
@@ -177,7 +177,7 @@ Configurable via Settings UI (**Settings → Agent → Non-Stop & Self-Healing**
 | `mcp.servers` | list | see below | MCP server definitions. |
 | `mcp.servers[].name` | string | — | Server identifier. |
 | `mcp.servers[].transport` | string | `stdio` | `stdio`, `sse`, or `streamable_http` (alias `http`). SSE and streamable_http support an `auth` field (bearer/custom header); streamable_http also tracks `Mcp-Session-Id` for resumable sessions (MCP 2025-03-26 spec). |
-| `mcp.servers[].trust` | string | `approval_required` | `trusted` lets the server's tools run without the MCP gate's own approval card, except tools named like credentials. A chat still asks for every MCP tool not named in `KAZMA_MCP_SAFE_ALLOWLIST`. Under `KAZMA_PRODUCTION=1`, `trusted` counts only with `KAZMA_MCP_TRUSTED_IN_PROD=1`. |
+| `mcp.servers[].trust` | string | `approval_required` | `trusted` lets the server's tools run without the MCP gate's own approval card, except tools named like credentials. A chat still asks for each MCP tool, unless `KAZMA_MCP_SAFE_ALLOWLIST` names it or YOLO or an approval you gave for the chat covers it. Under `KAZMA_PRODUCTION=1`, `trusted` counts only with `KAZMA_MCP_TRUSTED_IN_PROD=1`. |
 | `mcp.servers[].command` | list | — | argv for stdio spawn. |
 
 The IDE server is a separate program, `python -m kazma_gateway.mcp_server`. It takes `--root` (default `.`) and `--max-file-size` (default `1048576` bytes), and `KAZMA_MCP_IDE_ENABLED=false` makes it refuse tool calls. Nothing reads `mcp.ide_server.*` keys.
@@ -220,7 +220,7 @@ Multi-line string. The default is Arabic-aware: "You are Kazma (كاظمه), an 
 | `memory.consolidation.enabled` | bool | `true` | Post-turn librarian (facts + graph triples). |
 | `memory.consolidation.use_llm` | bool | `true` | LLM extract; heuristic fallback if fail/off. |
 | `memory.consolidation.every_n_turns` | int | `1` | Run the model pass every N turns. If `memory.v2.extraction_every_n_turns` also limits calls, the turn must satisfy both intervals. |
-| `memory.consolidation.skip_llm_in_demo` | bool | `true` | No effect. Under `KAZMA_DEMO_MODE` memory never uses the model, whatever this says. |
+| `memory.consolidation.skip_llm_in_demo` | bool | `true` | Shown in the memory health report only. Under `KAZMA_DEMO_MODE` the librarian takes facts from a chat without the model, whatever this says. |
 | `memory.embedding.provider` | str | `local` | `local`, or `openai-compatible` for a remote embed API (`openai`, `nim`, `remote` and `voyage` are accepted too). |
 | `memory.embedding.model` | str | `BAAI/bge-m3` | Embedding model id (multilingual, 1024-dim). |
 | `memory.embedding.revision` | str | unset | Hugging Face revision of the local model named beside it in `kazma.yaml`; it never reaches a model chosen in Settings or by `KAZMA_EMBED_MODEL`. Unset, the two models Kazma ships (`BAAI/bge-m3`, and the Light profile's `ibm-granite/granite-embedding-97m-multilingual-r2`) load at Kazma's pinned commits and any other model follows its main branch. |
@@ -293,7 +293,7 @@ safety:
     auto_deny_on_timeout: true
 ```
 
-> The **swarm bus** uses `_EXTENDED_DANGER`, a copy of the canonical list (`CANONICAL_DANGER_TOOLS`) with the same contents, not a broader one. The canonical list is always added to the list above (unless `KAZMA_HITL_CANONICAL_FLOOR=0`), so this file cannot narrow it. An **MCP** tool asks unless its name is in `KAZMA_MCP_SAFE_ALLOWLIST` (`mcp.servers[].trust` above says what a trusted server skips). See [Security & Safety → danger-tool lists](security-and-safety#danger-tool-lists-three-of-them).
+> The **swarm bus** uses `_EXTENDED_DANGER`, a copy of the canonical list (`CANONICAL_DANGER_TOOLS`) with the same contents, not a broader one. The canonical list is always added to the list above (unless `KAZMA_HITL_CANONICAL_FLOOR=0`), so this file cannot narrow it. For an **MCP** tool, see `mcp.servers[].trust` above. See [Security & Safety → danger-tool lists](security-and-safety#danger-tool-lists-three-of-them).
 
 ### `notifications.lifecycle`
 
@@ -503,19 +503,19 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 | `OPENAI_API_KEY` | OpenAI or the generic `llm.base_url` you configure. | empty |
 | `DEEPSEEK_API_KEY` | Key for the `deepseek` provider. | empty |
 | `ANTHROPIC_API_KEY` | Key for the `anthropic` provider. | empty |
-| `<PROVIDER>_API_KEY` | The same for every other provider: `GROQ_API_KEY`, `XAI_API_KEY` and so on. On a new install, a provider whose key is found here starts switched on. See [API keys](#api-keys). | not listed |
+| `<PROVIDER>_API_KEY` | The same for every other provider: `GROQ_API_KEY`, `XAI_API_KEY` and so on. On a new install, a provider in Kazma's first list starts switched on when its key is found here. The others (Moonshot, Cerebras and more) you add in Settings first. See [API keys](#api-keys). | not listed |
 | `GOOGLE_CLOUD_PROJECT` | GCP project for Vertex AI (if ADC lacks a default). | commented out |
 | `SWARM_CHAT_ID` | Swarm group chat id (feeds `swarm.group_chat_id`). | empty |
-| `KAZMA_SECRET` | The sign-in and API secret, approvals included. Kazma makes one when none is set: set your own before you let other machines reach Kazma (`KAZMA_HOST`). It does not change the address itself. Also signs Hub skills (`kazma hub sign`). | commented out |
+| `KAZMA_SECRET` | Owner sign-in, API authentication, approvals and skill signing. Required off loopback. `KAZMA_HOST` selects the address. | generated on loopback |
 | `KAZMA_VECTOR_PATH` | Vector memory dir. | `vector_memory` in the data folder (`kazma-data`) |
 | `KAZMA_VECTOR_COLLECTION` | No effect: no code reads it. | commented out |
 | `KAZMA_VECTOR_MODEL` | Embedding model (legacy alias — prefer `KAZMA_EMBED_MODEL`). | `BAAI/bge-m3` |
 
-### 3.2 More variables the code reads {#32-read-in-code-not-in-envexample}
+### 3.2 Sign-in and other environment variables
 
 | Variable | Purpose | Location |
 |---|---|---|
-| `KAZMA_AUTH_DISABLED` | Leave it unset. It is meant to switch sign-in off on one machine, but at a normal start Kazma makes a `KAZMA_SECRET` when none is set, that secret wins, and sign-in stays on. Kazma refuses to start with it when other machines can reach it (`KAZMA_HOST`, a declared proxy) or once a second person has an account. With `KAZMA_PRODUCTION=1` the API answers 503. | `security/boot_guard.py` |
+| `KAZMA_AUTH_DISABLED` | A configured or generated `KAZMA_SECRET` takes priority. Refused off loopback or behind a declared proxy. | `config_store.py`, `security/boot_guard.py` |
 | `KAZMA_DISCLOSURE_KEY` | Disclosure HMAC key; auto-generated if unset. | `config_store.py` |
 | `KAZMA_API_KEY` | General fallback for Bearer authentication. | `model_registry.py`, `llm_provider.py` |
 | `KAZMA_MAX_COST` | Cost breaker ceiling in USD (default `$5.00`). It stops the agent only when you have also been silent for the silence window. `0` switches the whole breaker off, the hard ceiling too. | `cost_breaker.py` |
@@ -593,9 +593,9 @@ From `kazma-core/kazma_core/providers.py`. Most presets speak the OpenAI Chat Co
 | `lm-studio` | LM Studio (Local) | `http://localhost:1234/v1` | *(none)* | no |
 | `custom` | Custom Endpoint | *(blank)* | `Bearer` | no |
 
-Settings' Add dialog offers more presets, among them `vertex_key` (Google Agent Platform, API key), `zai`, `moonshot`, `cerebras` and `vllm`; `PROVIDER_PRESETS` in `providers.py` is the whole list. Hardcoded `GEMINI_MODELS`, for Application Default Credentials (Vertex AI has no static `/models` endpoint, and no region serves a 3.x model): `gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-2.5-flash-lite`. An AI Studio key lists its own models; until it has, `AI_STUDIO_MODELS`.
+`zai` (Z.AI) is in the first list too. Settings' Add dialog offers more presets, among them `vertex_key` (Google Agent Platform, API key), `moonshot`, `cerebras` and `vllm`; `PROVIDER_PRESETS` in `providers.py` is the whole list. Hardcoded `GEMINI_MODELS`, for Application Default Credentials (Vertex AI has no static `/models` endpoint, and no region serves a 3.x model): `gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-2.5-flash-lite`. An AI Studio key lists its own models; until it has, `AI_STUDIO_MODELS`.
 
-> **Default-enabled provider:** None. On a new install a provider starts switched on only when its key is in the environment, and `google` also when a Google Cloud project is found on the machine (`default_provider_entries` in `model_registry_store.py`). All others must be configured before use. `custom` is excluded from preset seeding.
+> **Default-enabled provider:** None. On a new install a provider in the first list starts switched on only when its key is in the environment, and `google` also when a Google Cloud project is found on the machine (`default_provider_entries` in `model_registry_store.py`). All others must be configured before use. `custom` is excluded from preset seeding.
 
 ### 5.3 Model discovery
 
@@ -639,8 +639,8 @@ approvals. Restart Kazma after a change: a file that was read once stays in memo
 list, or when `KAZMA_PERMISSIONS_ENFORCE=1`. Use lists of tool names. An
 explicit denial overrides `allowed: ["*"]`. With only `denied`, every local
 tool is refused; add `allowed: ["*"]` to allow the rest. An empty key means
-nothing is set. Without that variable, a missing or empty file leaves this
-check off.
+nothing is set. With `KAZMA_PERMISSIONS_ENFORCE=1`, a missing or empty file
+means every local tool is refused.
 
 **`divisions:`** limits MCP servers when `KAZMA_DIVISION` (or the setting
 `agent.division`) names a division: a server in its `denied_mcp_servers`, or
@@ -652,7 +652,7 @@ error. Invalid user rules block local tools; invalid division rules block MCP
 calls in that division. Fix the file and try again: a failed read is retried
 on the next call.
 
-`cross_division_rules` is read by nothing. The shipped file:
+Kazma uses these two parts. The shipped file:
 
 ```yaml
 divisions:

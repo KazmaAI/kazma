@@ -101,15 +101,15 @@ no question; `--include-interrupted` also deletes stopped crawls you could resum
 
 ### 2.3 `kazma serve [port]`
 
-Launches the Web UI (`kazma_ui.app:create_app` under uvicorn). The port is the argument, else Kazma's own: `KAZMA_PORT` from the shell or the install's `.env`, else `9090` (`kazma_core/server_port.py`; `kazma setup port` shows and changes it). It binds `KAZMA_HOST`, `127.0.0.1` when unset (`kazma_cli/main.py`, `_run_serve`). When `KAZMA_SECRET` is not set, Kazma makes one.
+Launches the Web UI (`kazma_ui.app:create_app` under uvicorn). The port is the argument, else Kazma's own: `KAZMA_PORT` from the shell or the install's `.env`, else `9090` (`kazma_core/server_port.py`; `kazma setup port` shows and changes it). It binds `KAZMA_HOST`, `127.0.0.1` when unset (`kazma_cli/main.py`, `_run_serve`). On loopback Kazma makes a missing `KAZMA_SECRET`; for any other address set your own first, or it refuses to start.
 
 ```bash
 kazma serve            # 127.0.0.1:9090 (or the install's KAZMA_PORT)
 kazma serve 8080       # 127.0.0.1:8080
-KAZMA_HOST=0.0.0.0 kazma serve   # every network interface; set a strong KAZMA_SECRET in .env first
+KAZMA_HOST=0.0.0.0 kazma serve   # Set KAZMA_SECRET in the installation's .env first
 ```
 
-> **Security:** Never open Kazma to a network (`0.0.0.0`) without a strong `KAZMA_SECRET`: it is what keeps everyone else out, the approval endpoints included. Without one `kazma serve` makes its own, so sign-in stays on. Set your own long random value: the security report fails one shorter than 20 characters.
+> **Security:** On localhost, if prompted, use the generated `KAZMA_SECRET` in the installation’s `.env` file to sign in. Keep the value out of shell history.
 
 ### `kazma open` {#kazma-open}
 
@@ -149,7 +149,8 @@ Runs the LangGraph supervisor **in-process** (`kazma_core.cli.ask`). Does
 | `--space ID` | Select one of the admin’s own spaces when Spaces is enabled. Defaults to the personal space. Also applies to ACP. |
 | `--acp` | Agent Client Protocol stdio server (same as `kazma acp`) |
 
-On a TTY, danger tools prompt `y/N` (or `a` = allow that one tool for this chat).
+On a TTY, danger tools prompt `y/N` (or `a` = allow that one tool for this chat,
+for 30 minutes unless `KAZMA_HITL_GRANT_TTL_SECONDS` says otherwise).
 Piped stdin / `kazma ask -` fail closed unless `--yolo`.
 The exit code is 1 when the turn failed, for example a refused API key.
 
@@ -307,9 +308,9 @@ list shows the result of that check:
 | State | Meaning |
 |---|---|
 | `verified` | Signed by this install's key and unchanged since. Loads. |
-| `unsigned` | Never signed. Loads, with a warning in the log. |
+| `unsigned` | Never signed. Read it, then sign it before you use it (`kazma agent-skills sign`). |
 | `refused` | Its content changed since it was signed, or another key signed it: `KAZMA_SECRET` changed, another Kazma install signed it (the user-level folder is shared), or someone re-signed it. Not loaded, and left out of the skill list the model sees. |
-| `unchecked` | The check did not finish. The skill still loads, with the unsigned warning. |
+| `unchecked` | The check did not finish. Run `kazma agent-skills verify <folder>` and settle what it says before you use the skill. |
 
 | Subcommand | Description |
 |---|---|
@@ -718,8 +719,9 @@ Auto-detects install type:
   [SUPPLY_CHAIN.md](https://github.com/KazmaAI/kazma/blob/main/docs/SUPPLY_CHAIN.md).
 - **release install** (made by the Windows installer) → downloads the newest
   release's source archive, checked the same way, replaces the files the
-  release ships and keeps the old ones as a backup. Your `.env`, data and
-  added files are not touched. See
+  release ships and keeps the old ones as a backup. Your `.env` and data are
+  not touched. A file you added stays, unless the new release has one at the
+  same path: then yours goes into the backup. See
   [release install](../ops/kazma-update#release-install).
 - **git / monorepo** → preflight (main-only) → named stash → hard-reset
   `origin/main` → restore stash → reinstall extras → postflight (HEAD +

@@ -115,7 +115,7 @@ There is **no** `create_supervisor_graph()` factory. Do not pin `app.py` line nu
 4. On approval, the graph binds the approval to that one call (tool, arguments, call id) through a context variable, so `execute()` does not re-prompt the bus. A changed call loses it. The registry **claims** then **settles**.
 5. On denial, a `ToolResult` with `is_error=True` is returned. An approval nobody answers within `approval_timeout_seconds` expires: the tool is not run, the model is told the card is closed and nobody decided, and the turn ends with an answer saying so.
 
-If `hitl_config` is falsy, ordinary danger tools skip this gate. That is why every resumable build site must pass it. The always-ask tools, git writes and calls after memory that quotes outside text cannot be asked about then, so they are refused, not run.
+Every resumable build site must pass `hitl_config`. Where it is missing, the always-ask tools, git writes and calls after memory that quotes outside text are refused, not run: nobody can be asked.
 
 **A fetch after outside text asks, narrowly.** `read_url`, `crawl_site` and
 `web_search` need no approval. Once a turn has read outside text (a web page,
@@ -179,13 +179,12 @@ reads this row: it reads the checkpoint.
 
 ### Auth: `KAZMA_SECRET` vs opaque sessions
 
-`kazma serve` does not print the generated secret. A local operator can open
-the loopback UI; configure a strong `KAZMA_SECRET` in the installation's `.env`
-for a stable machine credential.
+A browser on this computer normally signs in automatically. If prompted, use
+`KAZMA_SECRET` in the installation's `.env` file.
 
-**Never rely on cookie-based `KAZMA_SECRET` for multi-user safety.** With `KAZMA_OPAQUE_SESSIONS=0` (sessions are opaque by default), the browser holds a `kazma-secret=<KAZMA_SECRET>` cookie. It is the raw shared secret: theft = admin until rotation; no revocation table; no per-user identity.
+**Never rely on cookie-based `KAZMA_SECRET` for multi-user safety.** Leave `KAZMA_OPAQUE_SESSIONS` on, as it is by default: each browser then holds a session of its own, never the shared secret, and one session can be ended without the others.
 
-**Use** opaque server-side sessions (`kazma-session` random ID → hashed row + expiry). Keep `KAZMA_SECRET` for machine-to-machine header auth. If unset, Kazma generates one, sign-in stays on, and `kazma serve` keeps it in the install's env file when it can; `serve.py` makes a new one at every start. Always set your own off localhost. `KAZMA_AUTH_DISABLED` and `KAZMA_DEMO_MODE` are the switches meant to turn sign-in off: leave both unset (see the warning in section 7).
+**Use** opaque server-side sessions (`kazma-session` random ID → hashed row + expiry). Keep `KAZMA_SECRET` for machine-to-machine header auth. The server generates a missing local secret at startup.
 
 Behind a reverse proxy, **peer address is not a credential**. Set `KAZMA_TRUSTED_PROXIES`. Honour `X-Forwarded-*` only from those addresses. An undeclared proxy latches `undeclared_proxy_detected()` and **revokes peer trust** for the process (AGENTS.md §26A). Rate limit / login throttle must use `auth.client_address(request)`, never `request.client.host`.
 
@@ -320,9 +319,8 @@ Code fallback if unset: `DEFAULT_DANGER_TOOLS`, the whole canonical list (`safet
 > **Narrowing guard:** the canonical danger tools are always part of the
 > effective list — the floor has been on by default since audit 2026-09-16
 > F-5 — so Settings/YAML cannot narrow below them.
-> `KAZMA_HITL_CANONICAL_FLOOR=0` opts out, with one warning. After that only
-> an information line in the log, at most every 15 minutes, names the tools
-> left out of the list.
+> `KAZMA_HITL_CANONICAL_FLOOR=0` opts out; the log then names the tools left
+> out of the list.
 
 ### 5.2 Path B (swarm bus) — `_EXTENDED_DANGER`
 
@@ -349,7 +347,7 @@ Plus `_SENSITIVE_READS = ["sqlite_query", "file_search"]` — allowed but **logg
 Verified in [Skills, MCP & Tools → Cryptographic signing](skills-mcp-and-tools#cryptographic-signing). Summary:
 
 - `kazma hub sign` writes `checksum` (SHA-256) + `signature` (HMAC-SHA256 over checksum, keyed by `KAZMA_SECRET`) into `skill_manifest.yaml`.
-- What Kazma checks when it loads a skill is an Agent Skill's `SKILL.md`: a wrong checksum or signature is refused. **One with no `checksum` still loads**, with a warning in the log: a skill that loads is not proof that it was signed.
+- When the model activates an Agent Skill, Kazma checks its `SKILL.md`: a wrong checksum or signature is refused, and so is a bundled skill that is not in the list shipped with Kazma. Sign the skills you add (`kazma agent-skills sign <dir>`); `kazma agent-skills list` shows the state of each.
 
 ### 6.2 No signed delegation between agents
 
@@ -365,7 +363,7 @@ the code.
 
 ### 6.3 HITL endpoint secret
 
-`POST /api/approve/{thread_id}` is protected by session / `KAZMA_SECRET` (`secrets.compare_digest`). `get_kazma_secret()` resolves env → `KAZMA_AUTH_DISABLED` → pytest skip → DB `security.secret` → auto-generate. Off localhost, always set `KAZMA_SECRET`. `KAZMA_AUTH_DISABLED` is for one machine: the boot guard refuses it on a non-loopback bind or behind a declared proxy (`KAZMA_TRUSTED_PROXIES`: a tunnel on the same machine makes a loopback bind public), and while it is set a request that came through a proxy is answered 503. A request from this machine is answered 421 when its `Host` is not a name of this machine: `localhost`, an IP address, this machine's own name (with or without its domain, never with `.local` or `.lan`: the network can answer those for another machine), a name ending in `.localhost`, the host of `KAZMA_PUBLIC_URL` / `KAZMA_CORS_ORIGINS`, or a name listed in `KAZMA_AUTOLOGIN_HOSTS`. A page on another site that makes its own name point at 127.0.0.1 (DNS rebinding) is refused that way; a name without a dot is accepted only when it is one of those, since the network's search suffix or another machine on the LAN can answer for any such name.
+`POST /api/approve/{thread_id}` requires a session or credential. A configured or generated `KAZMA_SECRET` takes priority over `KAZMA_AUTH_DISABLED`. The boot guard refuses that switch on a network bind or behind a declared proxy. With the switch and a secret, an unauthenticated request to a protected API through a proxy or with a foreign `Host` receives 401. In open mode, a request from this machine is answered 421 when its `Host` is not a name of this machine: `localhost`, an IP address, this machine's own name (with or without its domain, never with `.local` or `.lan`: the network can answer those for another machine), a name ending in `.localhost`, the host of `KAZMA_PUBLIC_URL` / `KAZMA_CORS_ORIGINS`, or a name listed in `KAZMA_AUTOLOGIN_HOSTS`. A page on another site that makes its own name point at 127.0.0.1 (DNS rebinding) is refused that way; a name without a dot is accepted only when it is one of those, since the network's search suffix or another machine on the LAN can answer for any such name.
 
 ---
 
@@ -376,17 +374,18 @@ the code.
 | `SafetyMiddleware.check_sync` | Blocks danger tools: the sync path cannot wait for an answer (3.2). |
 | `LocalToolRegistry.execute` | Any safety-check exception → "blocked — SafetyMiddleware unavailable". |
 | `classify_mcp_tool` | `unknown` → requires approval. |
-| Agent Skills loader | A `SKILL.md` that does not match its checksum or signature → no load. One with no checksum loads with a warning (6.1). |
-| HITL approval endpoint | Another person's approval → 403; a thread that is not yours → 404; no `KAZMA_SECRET` → see warning below. |
+| Agent Skills loader | A `SKILL.md` that does not match its checksum or signature, or a bundled skill missing from the shipped list → no load. |
+| HITL approval endpoint | Another person's approval → 403; a thread that is not yours → 404. |
 | Kazma's own install | Every tool that writes, deletes, moves or runs refuses the install's code (what its repository tracks at the top level, `.git`, `.venv`, run caches, each package's folder), before acting and before any card; a program that walks up (git, uv, pytest, ruff, npm) is judged by what it reaches. Reading stays open; the owner's files in the install folder, the data dir and `.kazma` are not code. **Settings → Agent → Safety (HITL) → Let Kazma change its own install** (off by default, admin only) lets a change through only for a call approved on its own card in a chat; YOLO, a grant, approvals off, or the IDE, the swarm board and `kazma mcp` never do. |
 
-> **⚠ Production warning:** always set `KAZMA_SECRET` for any non-localhost deployment. `serve.py` and `kazma-web` refuse a network bind such as `0.0.0.0` without it. `kazma serve` and the Docker image start with a generated one, so set your own first. If it is **unset** on this machine, Kazma generates one and sign-in stays on. `KAZMA_DEMO_MODE` opens the API, except what only an admin may do, to **everyone who can reach it**, and `KAZMA_AUTH_DISABLED` is meant to switch sign-in off: never set either on an install with real data.
+> Set `KAZMA_SECRET` before starting `kazma serve` on a non-loopback address. The launcher refuses that bind without it.
+> `KAZMA_DEMO_MODE` is for a throwaway demo: never set it on an install with real data.
 
 ---
 
 ## 8. Security config files
 
-The security program itself (how to report, the response targets, no paid bounty) is stated in root [`SECURITY.md`](https://github.com/KazmaAI/kazma/blob/main/SECURITY.md) and on [Security policy](../security/security-policy). The YAML file that used to declare it was read by no code, and nothing below ran because of it; it was removed on 2026-11-27 ([Configuration → security config](configuration#7-security-config-files)). `kazma-permissions.yaml` defines division-based MCP allow/deny lists (the ALMuhalab divisions) with cross-division rules (`require_explicit_approval`, `max_approval_duration_hours: 24`, `audit_all_access`).
+The security program itself (how to report, the response targets, no paid bounty) is stated in root [`SECURITY.md`](https://github.com/KazmaAI/kazma/blob/main/SECURITY.md) and on [Security policy](../security/security-policy). The YAML file that used to declare it was read by no code, and nothing below ran because of it; it was removed on 2026-11-27 ([Configuration → security config](configuration#7-security-config-files)). `kazma-permissions.yaml` limits Kazma's own tools per user and MCP servers per division ([Configuration → 7.1](configuration#71-kazma-permissionsyaml)).
 
 ### 8.1 Hardening report (`security/hardening.py`) {#hardening-report}
 
@@ -398,7 +397,7 @@ Each check measures the property it names, using the same answer the rest of Kaz
 |---|---|---|
 | `check_no_hardcoded_secrets` | The install's product files, as its git repository lists them. Tests, docs, generated folders and `.env` are left out. The values are judged by `security/secret_scan.py`: issuer formats (private key blocks, AWS, GitHub, Slack, Google, Stripe, OpenAI, Anthropic, Telegram, JWT), random-looking values assigned to credential names, and URL passwords. Placeholders, templates, vault pointers and environment-variable names are not counted. Findings name the file and line, never the value. | critical |
 | `check_mcp_sandboxing` | MCP servers that keep a secret as typed rather than as a vault pointer (`mcp_servers_store.servers_with_plaintext_secrets`), and the per-task workspace guard (`KAZMA_MCP_SCOPE_GUARD`). | high |
-| `check_rbac_enforcement` | Who reaches the API: the boot guard's answer (bind, declared proxy, `KAZMA_AUTH_DISABLED` / `KAZMA_DEV_WS_BYPASS` / `KAZMA_DEMO_MODE`), plus a hand-set `KAZMA_SECRET` shorter than 20 characters. | critical (sign-in off while exposed), high (demo mode), medium (short secret) |
+| `check_rbac_enforcement` | Who reaches the API: the boot guard's answer (bind, declared proxy, `KAZMA_AUTH_DISABLED` / `KAZMA_DEV_WS_BYPASS` / `KAZMA_DEMO_MODE`), plus a hand-set `KAZMA_SECRET` shorter than 20 characters. | critical (a switch Kazma refuses while other machines can reach it), high (demo mode, `KAZMA_DEV_WS_BYPASS`, a switch production answers with 503), medium (short secret) |
 | `check_dependency_vulnerabilities` | OSV advisories for the versions actually installed (8.2). An OSV failure fails the check; it is never reported as clean. | critical (an open advisory), high (a package below its minimum), medium (OSV not reached) |
 | `check_skill_manifest_validity` | Built-in skills, checked the way the loader loads them: the manifest parses and every tool it names exists. Agent skills, checked the way activation does: a usable `SKILL.md`, and the integrity check activation applies (a tampered skill fails; an unsigned one is counted). | medium |
 | `check_encrypted_communications` | Whether the declared public address uses TLS. Reachable only locally passes. If Kazma is exposed (a non-loopback bind, or a declared proxy), `KAZMA_PUBLIC_URL` must be an `https://` address. It reads the setting and opens no connection: test the certificate and the proxy yourself. | high (non-loopback bind), medium (proxy only) |
@@ -411,7 +410,7 @@ Each check measures the property it names, using the same answer the rest of Kaz
 | `check_cloudflare_pass` | Whether Cloudflare Access's signed pass is checked on members' requests, and whether its keys can be read. | high (info while it is off) |
 | `check_windows_file_check` | Smart App Control's setting and Kazma's native parts. Information only: it always passes. | info |
 
-A check that cannot run is reported as failed, with its reason; the other checks still run. `check_service_exposure` and `check_searxng_secret` can pass after looking at only a part, for example when Docker does not answer. They then say `ran: false` and name what was not checked: read `ran`, not `passed` alone. Until 2026-10-02, four checks passed on a keyword found anywhere, and four failed on findings that were not true (a package cache inside the install, requirement minimums sent to OSV, the wrong manifest file name). `fix_issues`, which wrote a `.env` into the install and was never called, was removed.
+A check that cannot run is reported as failed, with its reason; the other checks still run. `check_service_exposure` and `check_searxng_secret` say `ran: false`, and what is left to check, when a part could not run, for example because Docker does not answer: read `ran` beside `passed`. Until 2026-10-02, four checks passed on a keyword found anywhere, and four failed on findings that were not true (a package cache inside the install, requirement minimums sent to OSV, the wrong manifest file name). `fix_issues`, which wrote a `.env` into the install and was never called, was removed.
 
 ### 8.2 Dependency scanning (`security/dependency_scanner.py`)
 
@@ -447,7 +446,7 @@ The reporting channels (GitHub's private form first, `admin@kazma.ai` as the bac
 ## 9. Hardening recommendations
 
 1. **Always set `KAZMA_SECRET`** for non-localhost deployments. Generate with `openssl rand -hex 32`.
-2. **Run stdio MCP servers in a sandbox.** The stdio transport has no auth; a server gets the allowlisted basics plus its own `env` (audit H-4), any secret you put there included, and runs with the Kazma process's rights. Kazma's other secrets are not passed, unless you set `KAZMA_MCP_INHERIT_ENV=1`: that hands every server Kazma's whole environment, so leave it off.
+2. **Run stdio MCP servers in a sandbox.** A server gets the allowlisted basics plus its own `env` (audit H-4): put only the secrets it needs there. Leave `KAZMA_MCP_INHERIT_ENV` off, so Kazma's other secrets are not passed on.
 3. **Prefer SSE MCP with bearer auth** for any remote MCP server.
 4. **Sign your Agent Skills** (`kazma agent-skills sign <dir>` for a folder with a `SKILL.md`) and keep `KAZMA_SECRET` consistent across load — signature verification fails otherwise.
 5. **Keep all three HITL execution paths + the registry active.** Do not pass `hitl_config=None` on a resumable production graph. Do not mint a second web gate from `execute()`.
@@ -458,7 +457,7 @@ The reporting channels (GitHub's private form first, `admin@kazma.ai` as the bac
 10. **Leave `KAZMA_HITL_CANONICAL_FLOOR` unset** — the floor is on by default, and `0` would let the danger-tool approval list be narrowed below the canonical set.
 11. **Set `KAZMA_TRUSTED_PROXIES`** when behind nginx/Caddy/Docker. Peer `127.0.0.1` is not a credential.
 12. **A scraping proxy is asked for the address Kazma checked, never for a page's name.** Direct fetches pin the socket to that address (`PinHostAsyncTransport`); through a proxy the tunnel goes to it (`web_acquire/endpoint_transport.py`), so a name that resolves differently inside the proxy's network is never used. The proxy must allow tunnels (`CONNECT`) to ports 443 and 80. Web search is the one thing asked by name: its services are fixed (Bing, Wikipedia) or the SearXNG address you set, never an address from a page.
-13. **If you connect MCP servers, approve each call or name the tool in `KAZMA_MCP_SAFE_ALLOWLIST`.** The server supplies the tool name. `get_file`, `read_env`, `get_ssh_key` and `list_env_vars` still classify `safe`, and that label does not skip the gate. `read_env` is the one to think about: `env` is deliberately absent from the `shell_exec` allowlist precisely so a single approval cannot become a credential dump. `KAZMA_PRODUCTION=1` does not allow these names. With Spaces on, the list counts only in the admin's own space.
+13. **If you connect MCP servers, approve each call or name the tool in `KAZMA_MCP_SAFE_ALLOWLIST`.** The server chooses its tools' names, so a `safe` label never stands in for your approval, in production or elsewhere. Name a tool only after you have read what it does: `read_env`, for one, may hand the model every secret in its server's environment. With Spaces on, the list counts only in the admin's own space.
 
 ---
 
@@ -473,7 +472,7 @@ These sit **beside** HITL, not inside it.
 | Secret masking recurses | `settings.mask_deep()` — lists and JSON strings too |
 | A password inside a URL is a secret | masked by value on every way out (`security/url_credentials.py`), whatever the setting is called; memory-backend URLs with a password go to the vault |
 | A credential phrase is masked by the value's shape | English and Arabic, on error text, an approval, the log and a weekly summary. A plain word after "is", with no separator, stays. See [What Kazma masks](../security/safety-design.md#what-kazma-masks) |
-| CSRF | `csrf.py`: non-GET `/api/*` whose Origin/Referer does not match in scheme, host and port → 403. It must be the origin Kazma is served on, or one in `KAZMA_PUBLIC_URL` / `KAZMA_CORS_ORIGINS`: set `KAZMA_PUBLIC_URL` behind a TLS proxy. A request with neither header, or with an `Authorization` header, is not checked |
+| CSRF | `csrf.py`: non-GET `/api/*` whose Origin/Referer does not match in scheme, host and port → 403. It must be the origin Kazma is served on, or one in `KAZMA_PUBLIC_URL` / `KAZMA_CORS_ORIGINS`: set `KAZMA_PUBLIC_URL` behind a TLS proxy |
 | `/health/details` is sensitive | L-1; `/health/live` and `/health/ready` stay public |
 | SSRF pin-IP | `validate_url` returns public IPs; `PinHostAsyncTransport` when no proxy; `assert_peer_public` after each hop |
 | Errors | API `safe_error` / `validation_error`; no internals in 4xx/5xx bodies |
@@ -535,11 +534,8 @@ to discover it.
   — what each boundary stops and, stated plainly, what it does not. Approval is
   consent, not containment.
 - [Known gaps](https://github.com/KazmaAI/kazma/blob/main/docs/KNOWN_GAPS.md)
-  — open weaknesses, dated. Including one that affects **this** page's
-  defaults: an MCP server's own tool name still classifies `read_env` as
-  safe, and that label is not an approval. The call runs when you approve
-  it, or when that name is on `KAZMA_MCP_SAFE_ALLOWLIST`. Production mode
-  does not close it.
+  — open entries, dated. Read them before you connect an MCP server or let
+  other people reach Kazma.
 
 The fence reduces attack success. It does not eliminate it, and no honest number
 here will ever be 0%.
@@ -554,5 +550,5 @@ here will ever be 0%.
 - **FanOut, not Telegram-only.** Multiple platforms → `FanOutBusAdapter`; the first human decision on any of them settles the request.
 - **`_EXTENDED_DANGER` is CANONICAL**, not a longer private list. MCP `classify_mcp_tool` remains pattern-based (unknown → danger).
 - **"Trust tiers" do not exist** as a product feature — the hub's boolean `certified` flag, and an MCP server's `trust: trusted`. That skips the card only on the swarm bus gate, never for a credential-like name such as `read_env`, never outside the admin's own space, and not in production unless `KAZMA_MCP_TRUSTED_IN_PROD=1`. In a chat turn an MCP tool still asks unless it is on `KAZMA_MCP_SAFE_ALLOWLIST` or covered by YOLO or a grant.
-- **MCP stdio has no auth.** Sandbox accordingly.
+- **Stdio MCP servers:** run them in a sandbox ([recommendation 2](#9-hardening-recommendations)).
 - Binding audit: [`AUDIT_DEEP_2026-09-01_EXEC.md`](https://github.com/KazmaAI/kazma/blob/main/docs/audits/AUDIT_DEEP_2026-09-01_EXEC.md).
