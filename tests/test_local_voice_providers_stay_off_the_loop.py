@@ -150,3 +150,32 @@ def test_negative_control_the_old_coqui_import_fails_on_the_real_layout():
     with stub_modules(_coqui_package([], [])):
         with pytest.raises(ImportError):
             exec("import TTS.api.TTS as coqui_tts", {})  # noqa: S102 - the old import line
+
+
+@pytest.mark.parametrize("module, make", [
+    (stt_mod, "_openai_stt"), (stt_mod, "_groq_stt"), (stt_mod, "_cohere_stt"), (stt_mod, "_nvidia_stt"),
+    (tts_mod, "_openai_tts_provider"), (tts_mod, "_nvidia_tts_provider"),
+])
+def test_a_saved_key_is_read_off_the_loop(monkeypatch, module, make):
+    """The key's read is a settings read: while it waited, every other chat did."""
+    class Read(Exception):
+        """Ends the call right after the read, before any request."""
+
+    threads: list[int] = []
+
+    def saved(name):
+        threads.append(threading.get_ident())
+        raise Read
+
+    for name in ("OPENAI_API_KEY", "GROQ_API_KEY", "COHERE_API_KEY", "NVIDIA_API_KEY", "NGC_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(module, "_get_provider_api_key_from_db", saved)
+    monkeypatch.setattr(tts_mod, "_openai_tts_stopped", lambda: False)
+
+    async def run():
+        with pytest.raises(Read):
+            await getattr(module, make)()(b"ogg" if module is stt_mod else "hello")
+        return threading.get_ident()
+
+    loop_thread = asyncio.run(run())
+    assert len(threads) == 1 and loop_thread not in threads

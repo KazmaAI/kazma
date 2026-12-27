@@ -1302,6 +1302,11 @@ _LOOP_STALL_HELPERS = frozenset({
     # cannot tell -- and tests/test_loops_from_sync_code.py refuses an async
     # body that calls them.
     "arm_at_start",
+    # The speech services' key, address, model and voices (2026-12-27): the
+    # settings and the vault. Six provider calls read their key on the loop.
+    "_get_provider_api_key_from_db", "_get_provider_base_url_from_db",
+    "_get_configured_stt_model", "_openai_stt_model", "_nvidia_asr_base_url",
+    "list_nvidia_stt_models", "tts_provider_instead", "_voices_by_script",
 })
 
 

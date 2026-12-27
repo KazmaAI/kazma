@@ -421,7 +421,7 @@ async def list_stt_models(provider: str = "openai") -> list[dict[str, str]]:
         return [{"id": i, "label": labels.get(i, i)} for i in ids if i]
 
     if p_lower == "openai":
-        return _pack([_openai_stt_model()])
+        return _pack([await asyncio.to_thread(_openai_stt_model)])
     if p_lower == "groq":
         models = await _discover_groq_stt_models()
         if not models:
