@@ -3,11 +3,11 @@
 Resolution order (each step continues on **empty results**, not only errors):
     1. SearXNG — multi-base discovery (``KAZMA_SEARXNG_URL``, ConfigStore
        ``search.searxng_url``, localhost:8088/8080, Docker service names)
-    2. DuckDuckGo (``duckduckgo_search`` / DDGS)
+    2. Tavily, when it is configured and allowed
     3. Bing HTML scrape
-    4. Wikipedia OpenSearch (last-resort for brand/entity queries)
+    4. Wikipedia full-text search (last resort for brand/entity queries)
 
-Not a paid search API (Tavily/Brave/Serper). For production reliability, run
+For production reliability, run
 SearXNG: ``docker compose --profile search up -d searxng`` and set
 ``KAZMA_SEARXNG_URL=http://127.0.0.1:8088``.
 

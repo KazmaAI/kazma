@@ -22,7 +22,7 @@ def test_shipped_searxng_engines():
 
 
 @pytest.mark.parametrize("query", ["Kuwait history", "تاريخ الكويت"])
-@pytest.mark.parametrize("first", ["ok", "timeout", "http"])
+@pytest.mark.parametrize("first", ["ok", "timeout", "http", "error"])
 def test_empty_goes_straight_to_next_service(monkeypatch, query, first):
     bases = ["http://localhost:1", "http://localhost:2", "http://localhost:3"]
     calls = []

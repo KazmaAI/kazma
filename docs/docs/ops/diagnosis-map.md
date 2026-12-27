@@ -377,7 +377,7 @@ Audit: [`AUDIT_MEMORY_SYSTEM_2026-08-24.md`](https://github.com/KazmaAI/kazma/bl
 
 | Element | Cascade / order | Config |
 |---------|-----------------|--------|
-| `web_search` | SearXNG → DDG → Bing → Wikipedia | `KAZMA_SEARXNG_URL`, ConfigStore `search.searxng_url`, compose profile `search` :8088 |
+| `web_search` | SearXNG → Tavily (when configured) → Bing → Wikipedia | `KAZMA_SEARXNG_URL`, ConfigStore `search.searxng_url`, compose profile `search` :8088 |
 | `read_url` / KB ingest | SSRF-validate → local httpx (pin-IP) → local Chromium → permitted hosted fallback | `KAZMA_ACQUISITION_MODE` + `KAZMA_ACQUISITION_REMOTE_PROVIDERS`; credentials are separate; never pin through permitted `proxy=` |
 
 KB ingest and research use **`kazma_core.web_acquire`** (`fetch_text` / `search` / `crawl` profiles) over the shared recovery ladder in `read_url` — one I/O stack, product sinks stay separate.

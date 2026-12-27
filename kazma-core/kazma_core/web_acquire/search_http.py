@@ -292,7 +292,9 @@ def _rows(backend, raw, count, data):
     if backend == 'wikipedia':
         return _wikipedia(json.loads(raw), count)
     payload = json.loads(raw)
-    if not isinstance(payload, dict) or not isinstance(payload.get('results', []), list):
+    # Another program at this address may answer JSON too: only SearXNG's own list means "nothing found".
+    missing = None if backend == 'searxng' else []
+    if not isinstance(payload, dict) or not isinstance(payload.get('results', missing), list):
         raise ValueError(f'Invalid {backend} shape')
     if backend == 'tavily':
         return [{'title': row.get('title') or 'Untitled', 'href': row.get('url', ''), 'body': row.get('content', '')}

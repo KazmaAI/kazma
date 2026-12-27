@@ -291,9 +291,9 @@ recovery with their original scope; see the durable pipeline recovery section.
 query to Google CSE, DuckDuckGo, Bing and Yahoo. SearXNG reads changes to
 `deploy/searxng/settings.yml` when its container restarts.
 
-Kazma puts matching pages first. If SearXNG returns nothing or fewer than
-half the displayed results contain a query word in the title, snippet or
-address, Kazma moves to the next service without retrying other addresses.
+Of SearXNG's results, Kazma puts those that hold a query word in the title,
+snippet or address first. If SearXNG answers with no results, or fewer than
+half of the shown results hold such a word, Kazma moves to the next service.
 The next services are Tavily when it is configured and allowed, then Bing's own
 page, and last a full-text search of English Wikipedia.
 

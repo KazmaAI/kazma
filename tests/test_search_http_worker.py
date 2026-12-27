@@ -74,6 +74,10 @@ def test_searxng_candidates_before_cut(child_http, monkeypatch, count):
     assert not ws._answers_the_query(query, [{"title": "Install Chrome"}])
 
 
+def test_only_searxng_reads_more_rows_than_asked_for():
+    assert [search_http._candidate_limit(name, 4) for name in ("searxng", "tavily", "bing", "wikipedia")] == [12, 4, 4, 4]
+
+
 def test_searxng_arabic_candidates_fit_output(child_http, monkeypatch):
     ws = importlib.import_module("kazma_core.tools.web_search")
     monkeypatch.setattr(ws, "_searxng_cache", {})
@@ -114,6 +118,9 @@ def test_actual_child_extracts_each_backend_without_ambient_secrets(child_http, 
     ('  return httpx.Response(200,headers={"content-encoding":"gzip"},stream=httpx.ByteStream(b"invalid"))', 'encoding'),
     ('  return httpx.Response(200,json={"results":[]})', 'ok'),
     ('  return httpx.Response(200,content=b"not json")', 'error'),
+    ('  return httpx.Response(200,text="<html>Another program</html>")', 'error'),
+    ('  return httpx.Response(200,json={"status":"ok"})', 'error'),
+    ('  return httpx.Response(200,json={"error":"غير موجود"})', 'error'),
     ('  return httpx.Response(302,headers={"location":"https://foreign.example/"})', 'error'),
 ])
 def test_empty_status_and_redirect_refusals_are_explicit(child_http, body, status):
