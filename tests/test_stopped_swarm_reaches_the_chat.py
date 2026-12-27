@@ -165,6 +165,21 @@ def test_reason(reason):
         assert "السبب:" not in text
 
 
+@pytest.mark.parametrize("prompt", ["Read this", "اقرأ التقرير"])
+def test_only_one_worker_has_text(prompt):
+    late = "Worker '{}' timed out after 120s. Tools that change things had already run (x): not retried; inspect their effects."
+    rows = [WorkerResult("alice", "id", "success", "Paris: 100")] + [
+        WorkerResult(name, "id", "timeout", "", error=late.format(name)) for name in ("bob", "carol")]
+    result = TaskResult("id", "partial", rows, error="; ".join(r.error for r in rows if r.error))
+    text, _ = delivery._delivery_message(SwarmTask(prompt=prompt), result)
+    assert "✅ **alice**: Paris: 100" in text and "0.00" not in text and "Tokens" not in text
+    assert text.count("bob") == text.count("carol") == 2 and "⏱️ **bob**" in text
+    assert (text.count("دقيقتين") == 2 and "retried" not in text) if prompt != "Read this" else "2 minutes" in text
+    rows[1].error, rows[2].error, result.error = "rate limit", RAW, None
+    text, _ = delivery._delivery_message(SwarmTask(prompt=prompt), result)
+    assert "**bob**: rate limit" in text and "**carol**: denied" in text and "madeup42" not in text
+
+
 @pytest.mark.parametrize("n", [1, 5])
 def test_long_reason(n):
     rows = [WorkerResult(str(i), "id", "error", "", error="offline") for i in range(n)]

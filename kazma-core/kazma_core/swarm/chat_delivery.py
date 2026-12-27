@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import sqlite3
 import threading
 from collections import OrderedDict
@@ -131,6 +132,18 @@ def stopped_findings(result: Any, prompt: str = "Read") -> str:
                 return text[len(why):].lstrip("\r\n")
         return text if text.strip() else ""
 
+    icons = {"success": "✅", "partial": "⚠️", "timeout": "⏱️", "cancelled": "🚫"}
+    several = len({r.error for r in workers if r.error}) > 1
+
+    def line(row: Any, text: str) -> str:
+        said = f"{icons.get(row.status, '❌')} **{worker_label(row.worker)}**: {text}"
+        seconds, tokens = row.duration_seconds, row.tokens_used
+        if seconds or tokens:  # a worker cut off may have recorded neither
+            said += "\n" + language_lock.in_their_language(
+                prompt, " · ".join([f"{seconds:.2f}s"] * bool(seconds) + [f"Tokens: {tokens}"] * bool(tokens)),
+                " · ".join([f"{seconds:.2f} ث"] * bool(seconds) + [f"الرموز: {tokens}"] * bool(tokens)))
+        return said
+
     rows = [(r, t) for r in workers
             if (t := body(r.output or "", getattr(r, "error", "") or ""))]
     report = body(getattr(result, "synthesized_output", None) or getattr(result, "aggregated_output", None) or "")
@@ -143,19 +156,12 @@ def stopped_findings(result: Any, prompt: str = "Read") -> str:
     parts = []
     if report and report.strip() not in copies:
         parts.append(language_lock.in_their_language(prompt, "Summary", "الملخص") + ": " + report)
-    for row, text in rows:
-        icon = {"success": "✅", "partial": "⚠️", "timeout": "⏱️", "cancelled": "🚫"}.get(row.status, "❌")
-        parts.append(f"{icon} **{worker_label(row.worker)}**: {text}" if len(rows) > 1 or parts else text)
-        if len(workers) > 1 and (row.duration_seconds or row.tokens_used):
-            parts[-1] += "\n" + language_lock.in_their_language(
-                prompt, f"{row.duration_seconds:.2f}s · Tokens: {row.tokens_used}",
-                f"{row.duration_seconds:.2f} ث · الرموز: {row.tokens_used}")
+    parts += [line(row, text) if len(workers) > 1 or parts else text for row, text in rows]
     for row in workers:
         if len(workers) > 1 and not row.output and (row.error or row.tokens_used or row.duration_seconds):
-            detail = language_lock.in_their_language(
-                prompt, f"No output · {row.duration_seconds:.2f}s · Tokens: {row.tokens_used}",
-                f"دون نص · {row.duration_seconds:.2f} ث · الرموز: {row.tokens_used}")
-            parts.append(f"❌ **{worker_label(row.worker)}**: {detail}")
+            own = several and row.error and row.worker not in row.error  # the reason line doesn't say whose it is
+            words = _diagnostic(tool_error_reason(row.error)) if own else ("No output", "دون نص")
+            parts.append(line(row, language_lock.in_their_language(prompt, *words)))
     return "\n\n".join(parts)
 
 
@@ -197,13 +203,13 @@ _PARTIAL_MESSAGES = {
 }
 
 
-def _wait_words(seconds: float) -> tuple[str, str]:
+def _wait_words(seconds: float, exact: bool = False) -> tuple[str, str]:
     from kazma_core.agent.capacity_commands import _yolo_window_words
     from kazma_core.english_count import count_noun
 
-    if seconds < 90:
+    if seconds < 90 or (exact and seconds < 600 and round(seconds) % 60):
         n = round(seconds)
-        arabic = {1: "ثانية واحدة", 2: "ثانيتان"}.get(n, f"{n} ثوانٍ" if n <= 10 else f"{n} ثانية")
+        arabic = {1: "ثانية واحدة", 2: "ثانيتان"}.get(n, f"{n} ثوانٍ" if 3 <= n % 100 <= 10 else f"{n} ثانية")
         return count_noun(n, "second"), arabic
     minutes = int(seconds / 60 + 0.5)
     if seconds < 7200:
@@ -240,18 +246,18 @@ def partial_message(task: Any, result: Any, *, output: str = "", attach: bool = 
 
 
 def gateway_timeout(prompt: str, seconds: float, broadcast: bool) -> str:
-    en, ar = _wait_words(seconds)
+    en, ar = _wait_words(seconds, exact=True)
     if broadcast:
         en = f"{round(seconds)} seconds"
     words = _PARTIAL_MESSAGES["gateway"]
-    return language_lock.in_their_language(prompt, words["en"].format(duration=en), words["ar"].format(duration=ar))
+    return language_lock.in_their_language(prompt, words["en"].format(duration=en), words["ar"].format(duration=ar.replace("تان", "تين")))
 
 
 def _diagnostic(error: str) -> tuple[str, str]:
     arabic = error.replace(" Tools that change things had already run (", " سبق تشغيل أدوات تُجري تغييرات (")
     arabic = arabic.replace("inspect their effects before running it again.", "تحقق من آثارها قبل إعادة المحاولة.")
     arabic = arabic.replace(" It had run tools that change things (", " شغّل أدوات تُجري تغييرات (")
-    arabic = arabic.replace("not retried", "لم تُعد المحاولة").replace("inspect their effects.", "تحقق من آثارها.")
+    arabic = arabic.replace("not retried; inspect their effects.", "لم تُعد المحاولة؛ تحقق من آثارها.")
     if error.startswith("Cancelled by user"):
         return error, arabic.replace("Cancelled by user", "ألغى المستخدم المهمة", 1)
     if error.startswith("Stopped: Kazma shut down."):
@@ -264,9 +270,9 @@ def _diagnostic(error: str) -> tuple[str, str]:
             number, sep, rest = tail[7:].partition("s")
             if sep and number.count(".") <= 1 and len(number) < 12 and number.replace(".", "", 1).isdecimal():
                 arabic_tail = arabic.partition(" timed out after ")[2].replace("(reaped by watchdog)", "(أوقفها المراقب)")
-                duration, arabic = _wait_words(float(number))
+                duration, arabic = _wait_words(float(number), exact=True)
                 extra = arabic_tail.partition("s")[2]
-                return f"{en} timed out after {duration}{rest}", f"انتهت مهلة {ar} بعد {arabic}{extra}"
+                return f"{en} timed out after {duration}{rest}", f"انتهت مهلة {ar} بعد {arabic.replace('تان', 'تين')}{extra}"
         if tail in ("", "."):
             return f"{en} timed out{tail}", f"انتهت مهلة {ar}."
     return error, arabic.replace("(reaped by watchdog)", "(أوقفها المراقب)")
@@ -275,9 +281,9 @@ def _diagnostic(error: str) -> tuple[str, str]:
 def _reason_line(task: Any, result: Any) -> str:
     workers = getattr(result, "worker_results", ()) or ()
     raw = getattr(result, "error", "") or ""
-    reasons = raw.split("; ") if raw else []
+    reasons = [raw] if raw else []
     for row in workers:
-        if row.error and row.error != raw and row.error not in reasons:
+        if row.error and row.error not in "; ".join(reasons):
             reasons.append(row.error)
     error = tool_error_reason("; ".join(reasons)).strip()
     redundant = {"timeout": {"task timed out", "timeout", "timed out", "the task reached its time limit"},
@@ -285,7 +291,7 @@ def _reason_line(task: Any, result: Any) -> str:
     if not error or error.lower().rstrip(".") in redundant.get(result.status, set()):
         return ""
     count = sum(r.status in ("failed", "error", "timeout", "cancelled") for r in workers)
-    messages = [_diagnostic(piece) for piece in error.split("; ")]
+    messages = [_diagnostic(piece) for piece in re.split(r"(?<!not retried); ", error)]
 
     def line(lang: str, index: int, label: str) -> str:
         reason = "; ".join(pair[index] for pair in messages)
