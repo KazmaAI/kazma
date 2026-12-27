@@ -140,6 +140,7 @@ def one_time_reason(tool: str, raw: str | None, always_ask: bool) -> str:
     try:
         from kazma_core.safety.hitl import ALWAYS_HITL_TOOLS
     except Exception:  # degraded import
+        logger.warning("[Safety] the always-ask list cannot be read: the built-in list decides")
         ALWAYS_HITL_TOOLS = _ALWAYS_HITL_FALLBACK
     if tool in ALWAYS_HITL_TOOLS:
         return "always_ask"
@@ -148,6 +149,7 @@ def one_time_reason(tool: str, raw: str | None, always_ask: bool) -> str:
             from kazma_core.agent.task_ledger import is_git_write_command
             return "git_write" if is_git_write_command(str(raw)) else ""
         except Exception:
+            logger.warning("[Safety] a command could not be checked for a git write")
             return "unreadable"
     return ""
 
