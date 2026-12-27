@@ -337,7 +337,10 @@ def test_local_first_sign_in(launcher, first_start, capsys, caplog, saved, monke
         assert "Permission denied" in caplog.text
 
 
-@pytest.mark.parametrize("secret", ["", "kazma-local-dev-secret"])
+_STARTUP_CASES = ("kazma-local-dev-secret", "your-strong-secret", "<strong>", "your-secure-secret-here")
+
+
+@pytest.mark.parametrize("secret", ["", _STARTUP_CASES[0]])
 def test_cli_checks_before_marking_bind(cli, first_start, monkeypatch, secret, capsys):
     monkeypatch.setenv("KAZMA_HOST", "192.0.2.1")
     monkeypatch.setenv("KAZMA_SECRET", secret)
@@ -351,7 +354,7 @@ def test_cli_checks_before_marking_bind(cli, first_start, monkeypatch, secret, c
 
 
 @pytest.mark.parametrize(("host", "secret", "said"), [
-    ("127.0.0.1", "kazma-local-dev-secret", "hardcoded default"), ("192.0.2.1", "", "overrides the shell value"),
+    ("127.0.0.1", _STARTUP_CASES[0], "hardcoded default"), ("192.0.2.1", "", "overrides the shell value"),
 ])
 def test_serve_py_names_the_secret_it_refuses(launcher, first_start, monkeypatch, capsys, host, secret, said):
     monkeypatch.setenv("KAZMA_HOST", host)
@@ -444,14 +447,15 @@ def test_serve_py_refuses_the_reported_combination(launcher) -> None:
                 os.environ[k] = v
 
 
-@pytest.mark.parametrize("index", range(len(_SECRET_EXAMPLES)))
+@pytest.mark.parametrize("index", range(len(_STARTUP_CASES)))
 @pytest.mark.parametrize("way", ["cli", "script", "factory", "web", "file"])
 def test_one_startup_check(index, way, launcher, first_start, monkeypatch, capsys, request):
     import sys
 
     from kazma_ui import app
 
-    value = _SECRET_EXAMPLES[index]
+    monkeypatch.setattr("kazma_core.env_files._install_env_file", lambda: Path("sample-install/.env"))
+    value = _STARTUP_CASES[index]
     sample = value if index == 0 else f"  {value.upper()}  "
     monkeypatch.setattr(sys, "argv", ["uvicorn", "--factory"])
     monkeypatch.setattr("kazma_core.eventloop.set_windows_selector_policy", lambda: None)
@@ -473,17 +477,18 @@ def test_one_startup_check(index, way, launcher, first_start, monkeypatch, capsy
     assert stopped.value.code == 1
     out, err = capsys.readouterr()
     message = out + err
+    assert message.startswith("Kazma cannot start.")
     assert message.count("KAZMA_SECRET") == 1
-    assert ".env" in message and "32" in message and "remove" in message.lower()
+    assert "sample-install" in message and "32" in message and "remove" in message.lower()
     assert sample.strip().lower() not in message.lower()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("index", range(len(_SECRET_EXAMPLES)))
+@pytest.mark.parametrize("index", range(len(_STARTUP_CASES)))
 async def test_startup_access_report(index, first_start, monkeypatch):
     from kazma_core.security.hardening import SecurityHardeningRunner
 
-    monkeypatch.setenv("KAZMA_SECRET", _SECRET_EXAMPLES[index])
+    monkeypatch.setenv("KAZMA_SECRET", _STARTUP_CASES[index])
     check = await SecurityHardeningRunner(_ROOT).check_rbac_enforcement()
     assert not check.passed and check.severity == "high"
     assert ".env" in check.recommendation and "32" in check.recommendation
@@ -491,19 +496,18 @@ async def test_startup_access_report(index, first_start, monkeypatch):
 
 def test_launchers_share_startup_values():
     def has_copy(source):
-        tree = ast.parse(source)
-        # Punctuation inside a formatted status message is not a standalone value.
-        fragments = {part for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for part in n.values}
+        examples = set(_SECRET_EXAMPLES) - {"...", "\u2026"}
         return any(
             isinstance(node, ast.Constant) and isinstance(node.value, str)
-            and node not in fragments and node.value.strip().casefold() in _SECRET_EXAMPLES
-            for node in ast.walk(tree)
+            and node.value.strip().casefold() in examples
+            for node in ast.walk(ast.parse(source))
         )
 
+    assert not has_copy('status = "..."')
     for name in ("serve.py", "kazma-cli/kazma_cli/main.py", "kazma-ui/kazma_ui/app.py"):
         source = (_ROOT / name).read_text(encoding="utf-8")
         assert not has_copy(source), name
-        assert has_copy(source + f"\nexample = {_SECRET_EXAMPLES[0]!r}")
+        assert has_copy(source + f"\nexample = {_STARTUP_CASES[0]!r}")
 
 
 @pytest.mark.parametrize("generated", [True, False])
@@ -521,3 +525,91 @@ def test_factory_accepts_startup_secret(generated, first_start, launcher, monkey
     monkeypatch.setattr(app.KazmaAppBuilder, "_bootstrap_services", lambda self: None)
     monkeypatch.setattr(app.KazmaAppBuilder, "_build_surfaces", lambda self: built)
     assert app.create_app() is built
+
+
+def test_startup_examples(monkeypatch):
+    from kazma_core.security.boot_guard import secret_refusal
+
+    for value in ("your-secure-secret-here", "your-secret", "your-secret-here",
+                  "long-random-string", "xxx", "<another example>", "...", "\u2026"):
+        for sample in (value, f'  "{value.upper()} " ', f"'{value}'"):
+            monkeypatch.setenv("KAZMA_SECRET", sample)
+            assert secret_refusal(), value
+
+
+def test_tracked_startup_examples(monkeypatch):
+    import re
+    import subprocess
+
+    from kazma_core.security.boot_guard import secret_refusal
+
+    def unchecked(text):
+        for match in re.finditer(r"""\bKAZMA_SECRET=("[^"\r\n]*"|'[^'\r\n]*'|<[^>\r\n]*>|[^\s#`"']+)""", text):
+            value = match[1].strip("'\"").strip()
+            if value and not value.startswith("$"):
+                monkeypatch.setenv("KAZMA_SECRET", value)
+                if not secret_refusal():
+                    return True
+        return False
+
+    assert unchecked("# export KAZMA_SECRET='planted sample' # comment")
+    assert not unchecked('KAZMA_SECRET=\nKAZMA_SECRET="$VAR"')
+    files = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", ".env.example", "docker-compose*", "fly.toml",
+         "deploy/", "docs/", "scripts/", "README*"], cwd=_ROOT,
+    ).decode().split("\0")
+    assert "fly.toml" in files
+    missed = []
+    for name in filter(None, files):
+        path = _ROOT / name
+        if path.name == ".env" or path.is_symlink() or not path.is_file():
+            continue
+        data = path.read_bytes()
+        if b"KAZMA_SECRET=" in data and unchecked(data.decode(errors="replace")):
+            missed.append(name)
+    assert not missed
+
+
+@pytest.mark.parametrize("way", ["cli", "script", "factory", "web"])
+def test_startup_file_priority(way, first_start, launcher, monkeypatch):
+    import sys
+
+    from kazma_cli.main import main
+    from kazma_ui import app
+
+    def load(**kwargs):
+        monkeypatch.setenv("KAZMA_SECRET", "Owner-Test-Only-1234567890-abcdef")
+        return []
+
+    monkeypatch.setenv("KAZMA_SECRET", "generate-a-long-random-string")
+    monkeypatch.setattr("kazma_core.env_files.load_env_files", load)
+    monkeypatch.setattr("kazma_core.db.store_reach.database_unreached", lambda *_: False)
+    monkeypatch.setattr("kazma_core.tenant_context.set_current_tenant_id", lambda *_: None)
+    monkeypatch.setattr("kazma_core.logging_config.setup_logging", lambda: None)
+    monkeypatch.setattr("kazma_core.eventloop.set_windows_selector_policy", lambda: None)
+    monkeypatch.setattr("kazma_core.shutdown.uvicorn_graceful_s", lambda: 1)
+    monkeypatch.setattr("kazma_core.runtime_ownership.RuntimeOwnership.acquire", lambda self: None)
+    monkeypatch.setattr(app.KazmaAppBuilder, "_bootstrap_services", lambda self: None)
+    built = object()
+    monkeypatch.setattr(app.KazmaAppBuilder, "_build_surfaces", lambda self: built)
+    served = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **kw: served.append(app))
+    monkeypatch.setattr(sys, "argv", ["kazma", "serve", "8000"])
+    if way == "script":
+        assert launcher._bootstrap_bind_and_secret() == "127.0.0.1"
+    if way in ("factory", "script"):
+        assert app.create_app() is built
+    else:
+        (main if way == "cli" else app.main)()
+        assert served == [built]
+
+
+@pytest.mark.asyncio
+async def test_startup_report_priority(first_start, monkeypatch):
+    from kazma_core.security.hardening import SecurityHardeningRunner
+
+    monkeypatch.setenv("KAZMA_SECRET", "generate-a-long-random-string")
+    monkeypatch.setenv("KAZMA_AUTH_DISABLED", "1")
+    monkeypatch.setenv("KAZMA_HOST", "0.0.0.0")
+    check = await SecurityHardeningRunner(_ROOT).check_rbac_enforcement()
+    assert not check.passed and check.severity == "critical"

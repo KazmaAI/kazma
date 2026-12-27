@@ -3417,7 +3417,7 @@ def create_app(config_path: str | None = None) -> FastAPI:
     # Docker image) skipped the exposure check serve.py and the CLI run: a
     # sign-in switch on a network bind served every /api route (security
     # audit 2026-11-10). A no-op unless such a switch is on.
-    refusal = secret_refusal() or factory_exposure_refusal()
+    refusal = factory_exposure_refusal()
     if not refusal:
         # Spaces S4-08: an install declared public (KAZMA_CLOUD_PROFILE)
         # refuses to start without what the environment must give it -- TLS,

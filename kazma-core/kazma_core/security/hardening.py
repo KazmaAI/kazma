@@ -10,7 +10,7 @@ from the answer the rest of Kazma uses for that property:
 * ``check_mcp_sandboxing`` -- MCP servers keeping a secret as typed instead
   of in the vault, and the per-task workspace guard.
 * ``check_rbac_enforcement`` -- who reaches the API: the boot guard's answer
-  (bind, declared proxy, the sign-in switches) and the secret's length.
+  (bind, declared proxy, the sign-in switches) and whether the secret is an example or too short.
 * ``check_dependency_vulnerabilities`` -- OSV advisories for the versions
   installed (:mod:`kazma_core.security.dependency_scanner`).
 * ``check_skill_manifest_validity`` -- built-in skills as the loader loads
@@ -486,15 +486,6 @@ class SecurityHardeningRunner:
             secret_refusal,
         )
 
-        if refusal := secret_refusal():
-            return HardeningCheck(
-                name="check_rbac_enforcement",
-                passed=False,
-                severity="high",
-                message="KAZMA_SECRET needs to be changed before startup",
-                recommendation=refusal,
-            )
-
         host = os.environ.get("KAZMA_HOST", "127.0.0.1").strip() or "127.0.0.1"
         reached = exposure(host)
         ok, warning = check_exposure_posture(host)
@@ -507,6 +498,15 @@ class SecurityHardeningRunner:
                 message=f"Kazma refuses {switch} when reachable through {reached}",
                 recommendation=f"Unset {switch}: Kazma refuses to start this way, and the next restart will fail.",
             )
+        if refusal := secret_refusal():
+            return HardeningCheck(
+                name="check_rbac_enforcement",
+                passed=False,
+                severity="high",
+                message="KAZMA_SECRET needs to be changed before startup",
+                recommendation=refusal,
+            )
+
         demo = env_flag("KAZMA_DEMO_MODE")
         disabled = env_flag("KAZMA_AUTH_DISABLED")
         if env_flag("KAZMA_PRODUCTION") and (disabled or demo):

@@ -1,5 +1,5 @@
 ## One start-up check for every launcher (2026-12-27)
 
-**Security** · Every launcher gives the same guidance when the sign-in secret needs attention.
+**Security** · Kazma will not start if `KAZMA_SECRET` contains an example value.
 
-The security report uses the same check. Local installations can still let Kazma generate a secret.
+Set at least 32 random characters in the installation's `.env` and update any environment override. For local startup, remove the line and unset the variable to let Kazma generate a secret. The security report uses the same check.

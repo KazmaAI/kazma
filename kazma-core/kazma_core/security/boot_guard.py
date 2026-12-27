@@ -53,8 +53,11 @@ _SECRET_EXAMPLES = (
     "generate-a-long-random-string",
     "your-strong-secret-here",
     "your-strong-secret",
-    "<strong random>",
-    "<strong-random>",
+    "your-secure-secret-here",
+    "your-secret",
+    "your-secret-here",
+    "long-random-string",
+    "xxx",
     "...",
     "…",
 )
@@ -62,11 +65,21 @@ _SECRET_EXAMPLES = (
 
 def secret_refusal() -> str:
     """Return the start-up guidance for a configured example, otherwise nothing."""
-    if os.environ.get("KAZMA_SECRET", "").strip().casefold() not in _SECRET_EXAMPLES:
+    value = os.environ.get("KAZMA_SECRET", "").strip()
+    if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0]:
+        value = value[1:-1].strip()
+    if value.casefold() not in _SECRET_EXAMPLES and not (value.startswith("<") and value.endswith(">")):
         return ""
+
+    from kazma_core.env_files import _install_env_file
+
+    try:
+        where = str(_install_env_file())
+    except (OSError, RuntimeError):
+        where = "the installation's .env"
     return (
-        "[SECURITY] KAZMA_SECRET matches a hardcoded default or example. "
-        "In the installation's .env, remove the line to let Kazma generate one "
+        "Kazma cannot start. KAZMA_SECRET matches a hardcoded default or example. "
+        f"In {where}, remove the line to let Kazma generate one "
         "on local startup, or set at least 32 random characters. "
         "Update the environment too if set there."
     )
