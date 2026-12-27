@@ -163,7 +163,7 @@ You can still point a single provider's `base_url` at the proxy instead.
 
 ### When does Kazma use `DEEPSEEK_API_KEY` or `ANTHROPIC_API_KEY`? {#why-doesnt-deepseek_api_key--anthropic_api_key-work}
 
-DeepSeek and Anthropic each use their saved key first, then their own environment variable.
+Save keys in Settings → Providers. DeepSeek and Anthropic use their own environment variable when the saved key is blank.
 
 ### How do I switch models safely?
 

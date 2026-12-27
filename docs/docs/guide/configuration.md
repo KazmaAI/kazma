@@ -159,7 +159,7 @@ Configurable via Settings UI (**Settings → Agent → Non-Stop & Self-Healing**
 |---|---|---|---|
 | `llm.base_url` | string | `https://api.openai.com/v1` | OpenAI-compatible endpoint. `/v1` is auto-appended if missing (except Ollama :11434 and LiteLLM :4000). |
 | `llm.api_key` | string | `''` | Key for the generic `llm.base_url`. See [API keys](#api-keys) for environment defaults. |
-| `llm.model` | string | `gpt-6.1-terra` | Model id of the `custom` profile: an install set up by environment variables alone. An install that already stored one keeps it. |
+| `llm.model` | string | `gpt-6.1-terra` | Model or deployment name for the generic profile and providers without a default model. |
 | `llm.max_tokens` | int | `4096` | Completion token cap. |
 | `llm.temperature` | float | `0.7` | Sampling temperature. |
 | `llm.timeout` | float | `60.0` | Per-request timeout (seconds). |
@@ -535,8 +535,8 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 
 ## 4. API keys {#api-keys}
 
-Saved rows use their saved key, then the uppercase row name with punctuation replaced by `_` and `_API_KEY` appended (`Z.AI` uses `Z_AI_API_KEY`). On the preset's HTTPS host, its variable comes next. Agent Platform uses `VERTEX_API_KEY`.
-A pinned Bearer preset without a row uses its own variable first. Otherwise it can use `llm.base_url` with `llm.api_key` or `KAZMA_API_KEY` if the address belongs to that provider or is outside the catalog.
+Saved rows use their saved key, then the uppercase row name with punctuation replaced by `_` and `_API_KEY` appended (`Z.AI` uses `Z_AI_API_KEY`). On the preset's HTTPS host, its variable comes next. Agent Platform uses `VERTEX_API_KEY`. For saved Bearer rows, `KAZMA_API_KEY` comes last.
+With `KAZMA_PROVIDER` and a key variable, Kazma uses the provider's default model unless a saved selection applies, and `KAZMA_MODEL` chooses another. Self-hosted servers can use `llm.api_key` with `llm.base_url`.
 The generic remote profile checks `llm.api_key`, `CUSTOM_API_KEY`, `OPENAI_API_KEY` and `KAZMA_API_KEY` in order. Local servers can run without a key.
 
 Provider-specific **dummy keys** for local servers (`url_utils.py:138-172`):

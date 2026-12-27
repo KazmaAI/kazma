@@ -33,11 +33,13 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from kazma_core.http_tls import shared_ssl_context
-from kazma_core.llm_provider import LLMConfig, LLMProvider
+from kazma_core.llm_provider import LLMConfig, LLMProvider, provider_key_env
 from kazma_core.model_details import from_listing
 from kazma_core.provider_adapters import build_client
+from kazma_core.model_registry_store import parse_providers_raw
 from kazma_core.provider_endpoints import vendor_of
-from kazma_core.providers import GOOGLE_API_KEY_HEADER, PROVIDER_PRESETS, default_model_for, default_model_for_row, env_key_for, get_base_url
+from kazma_core.provider_keys import current_key, keys_of
+from kazma_core.providers import GOOGLE_API_KEY_HEADER, PROVIDER_PRESETS, default_model_for, default_model_for_row, env_key_for, get_base_url, is_vertex_key, vertex_key_call
 from kazma_core.runtime.live_llm import coerce_api_key
 
 __all__ = ["ModelRegistry", "get_model_registry", "initialize_model_registry", "lookup_context_window", "peek_model_registry", "reset_model_registry"]
@@ -50,7 +52,6 @@ logger = logging.getLogger(__name__)
 # Recognized task kinds for per-task default-model overrides. Extended beyond
 # the legacy 4 to cover the swarm's TaskProfile kinds (research/vision/general/fast).
 _DEFAULT_TASKS = ("chat", "code", "summarize", "translate", "research", "vision", "general", "fast")
-_SHIPPED_MODELS = {"gpt-4o-mini", default_model_for("openai")}  # YAML reconciliation stores these without an owner choice.
 _PROFILE_FIELDS = ("base_url", "api_key", "model", "provider")
 #: Between a provider's name and what else keeps its cached client apart
 #: (``ModelRegistry._client_slot``). A provider name never holds it.
@@ -369,13 +370,36 @@ class ModelRegistry:
         """
         return bool(os.getenv("KAZMA_MODEL", "").strip() or os.getenv("KAZMA_PROVIDER", "").strip())
 
+    def _pinned_model(self, name: str) -> str:
+        if override := os.getenv("KAZMA_MODEL", "").strip():
+            return override
+        store = self._config_store
+        raw = getattr(store, "_stored_raw", store.get)
+        rows = self._merged_providers(parse_providers_raw(raw("providers.list")))
+        row = self._match_provider(name, rows)
+        saved = str(store.get("registry.active_provider") or "")
+        active = str(store.get("registry.active_model") or "")
+        if active and (name.casefold() == saved.casefold() or row and row == self._match_provider(saved, rows)):
+            return active
+        model = str(store.get("llm.model") or "")
+        default = self._row_default(row, name)
+        if not default:
+            return active or model
+        url = str(store.get("llm.base_url") or "").rstrip("/")
+        owner = self._address_owner(url, rows)
+        if model and not (os.getenv(env_key_for(name)) or os.getenv("KAZMA_API_KEY")) and (
+            owner == name.lower() or (row and url and url == row["base_url"].rstrip("/")) or not (owner or row)
+        ):
+            return model
+        return default
+
     @staticmethod
-    def _pin_address(name: str, url: str) -> str:
+    def _address_owner(url, rows):
+        for row in rows:
+            if url and url == str(row.get("base_url") or "").rstrip("/"):
+                return row["name"].lower()
         vendor = vendor_of("", "", url)
-        auth = PROVIDER_PRESETS.get(name.lower(), {}).get("auth")
-        if auth not in ("bearer", "none") or (vendor in PROVIDER_PRESETS and vendor != name.lower()):
-            return ""
-        return url if get_base_url(name.lower()) and not coerce_api_key(os.getenv(env_key_for(name))) else ""
+        return vendor if vendor in PROVIDER_PRESETS else next((p for p in PROVIDER_PRESETS if url and get_base_url(p) == url), "")
 
     @staticmethod
     def _row_default(row: dict[str, Any] | None, name: str) -> str:
@@ -386,14 +410,22 @@ class ModelRegistry:
     ) -> tuple[str, str, str, str]:
         """Resolve the selected row or the owner's generic llm profile."""
         entry = self.get_provider(provider_name) if provider_name else None
-        preset = PROVIDER_PRESETS.get(provider_name.lower())
-        if not entry and preset and provider_name.lower() != "custom" and provider_name == os.getenv("KAZMA_PROVIDER", "").strip():
-            url = self._pin_address(provider_name, str(self._config_store.get("llm.base_url") or ""))
-            if url and preset["local"]:
-                return provider_name, url, "", model
-            if url and preset["auth"] == "bearer":
-                key = coerce_api_key(self._config_store.get("llm.api_key")) or coerce_api_key(os.getenv("KAZMA_API_KEY"))
-                return provider_name, url, key, model
+        name = provider_name.lower()
+        pinned = provider_name and provider_name == os.getenv("KAZMA_PROVIDER", "").strip()
+        if pinned and not model:
+            model = self._pinned_model(provider_name)
+        if pinned and not entry and name != "custom" and (preset := PROVIDER_PRESETS.get(name)):
+            url = str(self._config_store.get("llm.base_url") or "").rstrip("/")
+            rows = self.list_providers()
+            if url and preset["base_url"] and preset["auth"] in ("bearer", "none") and self._address_owner(url, rows) in ("", name) and (
+                preset["local"] or self._url_is_local(url) or not os.getenv(env_key_for(name))
+            ):
+                key = coerce_api_key(self._config_store.get("llm.api_key"))
+                others = (PROVIDER_PRESETS.keys() | {"vertex"} | {r["name"] for r in rows}) - {name}
+                if key and (any(key == coerce_api_key(os.getenv(env_key_for(p))) for p in others)
+                            or any(key == k for r in rows for _, k in keys_of(r.get("api_key"), r))):
+                    key = ""
+                return provider_name, url, key or coerce_api_key(os.getenv("KAZMA_API_KEY")), model
             if preset["auth"] not in ("bearer", GOOGLE_API_KEY_HEADER):
                 return provider_name, preset["base_url"], coerce_api_key(os.getenv(env_key_for(provider_name))), model
             entry = {"name": provider_name, "base_url": preset["base_url"]}
@@ -415,15 +447,11 @@ class ModelRegistry:
 
     def _row_credentials(self, entry: dict[str, Any]) -> tuple[str, str]:
         """Resolve the address and key together from one provider row."""
-        from kazma_core.llm_provider import provider_key_env
-        from kazma_core.providers import is_vertex_key, vertex_key_call
-
         name = str(entry["name"])
         preset_id = str(entry.get("preset") or name).strip().lower()
         base_url = str(entry.get("base_url") or "")
         key = coerce_api_key(entry.get("api_key"))
         if entry.get("api_keys"):
-            from kazma_core.provider_keys import current_key
             key = current_key(self._config_store, name, key, entry)
         if is_vertex_key(preset_id):
             call = vertex_key_call(entry, api_key=key)
@@ -1059,12 +1087,11 @@ class ModelRegistry:
             logger.warning("discover_models: provider %r not found", clean_name)
             return failed("not_found", f"There is no provider named {clean_name!r}.")
 
+        base_url = str(provider_entry.get("base_url", ""))
+        api_key = coerce_api_key(provider_entry.get("api_key"))
         if candidate is None:
             base_url, api_key = await asyncio.to_thread(self._row_credentials, provider_entry)
             provider_entry = {**provider_entry, "api_key": api_key}
-        else:
-            base_url = str(provider_entry.get("base_url", ""))
-            api_key = coerce_api_key(provider_entry.get("api_key"))
 
         # Agent Platform has no /models endpoint. The built-in list, prefixed
         # once, is the answer — even when the row already has an address.
@@ -1481,11 +1508,10 @@ class ModelRegistry:
                 if isinstance(v, list)
             }
 
-        saved = self._active_provider
         # Legacy fallback: if no active provider, check llm.* keys
         if not self._active_provider:
             legacy_url = str(self._config_store.get("llm.base_url", "") or "")
-            if legacy_url or os.getenv("KAZMA_PROVIDER", "").strip():
+            if legacy_url:
                 self._active_provider = "custom"
                 if not self._active_model:
                     self._active_model = str(self._config_store.get("llm.model", "") or "")
@@ -1497,24 +1523,12 @@ class ModelRegistry:
         env_provider = os.getenv("KAZMA_PROVIDER", "").strip()
         env_model = os.getenv("KAZMA_MODEL", "").strip()
         if env_provider:
-            if self._active_model and not env_model and env_provider.casefold() != saved.casefold():
-                try:
-                    from kazma_core.model_registry_store import parse_providers_raw
-                    raw = getattr(self._config_store, "_stored_raw", self._config_store.get)
-                    rows = self._merged_providers(parse_providers_raw(raw("providers.list")))
-                    row = self._match_provider(env_provider, rows)
-                    if saved:
-                        keep = row and row == self._match_provider(saved, rows)
-                    else:
-                        url = legacy_url.rstrip("/")
-                        target = row.get("base_url") if row else self._pin_address(env_provider, url) or get_base_url(env_provider.lower())
-                        keep = not url or url in (get_base_url("openai"), str(target).rstrip("/"))
-                    if (not saved and self._active_model in _SHIPPED_MODELS) or (not keep and self._row_default(row, env_provider)):
-                        self._active_model = ""
-                except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError):
-                    logger.debug("Keeping the saved model while provider settings are unavailable")
             self._active_provider = env_provider
-        if env_model:
+            try:
+                self._active_model = self._pinned_model(env_provider)
+            except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError):
+                logger.debug("Keeping the saved model while provider settings are unavailable")
+        elif env_model:
             self._active_model = env_model
 
     def serialize(self) -> None:
