@@ -341,6 +341,7 @@ kazma setup postgres --check
 kazma setup system -y
 kazma setup engine --check
 kazma setup engine --upgrade --check
+kazma setup engine --upgrade
 kazma setup port
 kazma setup port 9191 --check
 kazma setup engine --move-from-desktop --dry-run
@@ -352,8 +353,15 @@ On Windows, `kazma setup engine --upgrade --check` compares installed versions
 with Docker's signed releases for Docker Engine, its CLI, containerd, Buildx
 and Compose. It shows whether each package is held against unattended upgrades
 and suggests repairs for missing holds or incomplete installations. It never
-installs updates. Only the check is available. It connects directly, without a
-proxy from the engine's own apt settings.
+installs updates. Both commands connect directly, without a proxy from the
+engine's own apt settings.
+
+Run `kazma setup engine --upgrade` during maintenance. After confirmation it
+downloads only newer versions, waits for idle work and installs from that
+download. Docker restarts unless only Buildx or Compose changes. Allow about
+a minute without databases and search. Check the named containers if they
+do not return. `--yes` accepts the prompt. `--force` allows interrupting work.
+After an interruption, run the check again and follow any repair commands.
 
 ### 2.13 `kazma restore` {#kazma-restore}
 

@@ -17,11 +17,11 @@ def test_upgrade_alone(monkeypatch, capsys):
     original = setup._setup_engine
     monkeypatch.setattr(setup, "_setup_engine", lambda opts: original(opts, platform=SimpleNamespace(os="linux")))
     assert setup.run(["engine", "--upgrade"]) == 2
-    assert "Only --upgrade --check is available" in capsys.readouterr().out
+    assert "system package manager" in capsys.readouterr().out
     with pytest.raises(SystemExit) as help_exit:
         setup.run(["engine", "--help"])
     assert help_exit.value.code == 0
-    assert "only --upgrade --check is available" in " ".join(capsys.readouterr().out.split())
+    assert "update Docker in Kazma's engine" in " ".join(capsys.readouterr().out.split())
 
 
 @pytest.mark.parametrize("case,code,words", [
@@ -83,21 +83,34 @@ apt-get() {
   echo "get $*" >&2
   bash -c 'cat "$APT_CONFIG"' >&2  # only an exported name reaches the real apt
   cat "$tmp/docker.list" >&2
+  if [[ " $* " == *" -s "* ]]; then
+    echo "Inst ${!#%%=*} [1] (2 Docker)"
+    if [[ $scenario == extra ]]; then echo "Inst dependency (1 Docker)"; fi
+  elif [[ " $* " == *" --no-download "* ]]; then
+    [[ $scenario != failed ]] || return 1
+    touch installed
+  fi
 }
 apt-cache() {
   apt_input
   echo "cache $*" >&2
   [[ $scenario != empty ]] || return 0
-  if [[ $scenario == odd ]]; then echo 'pkg | odd | repo'; else echo 'pkg | 2 | repo'; fi
+  source=https://download.docker.com/linux/ubuntu
+  if [[ $scenario == wrong ]]; then source=https://other.invalid; fi
+  if [[ $scenario == odd ]]; then echo "pkg | odd | $source noble/stable amd64 Packages"; else echo "pkg | 2 | $source noble/stable amd64 Packages" ; fi
   echo 'pkg | 1 | repo'
 }
 apt-mark() {
   apt_input
-  [[ $1 == showhold ]] || exit 13
+  if [[ $1 != showhold ]]; then echo "mark $*" >&2; return; fi
   echo docker-ce-cli; echo containerd.io; echo docker-buildx-plugin; echo docker-compose-plugin
   if [[ $scenario != lost ]]; then echo docker-ce; fi
 }
 dpkg-query() {
+  if [[ $2 == *Package* ]]; then echo "docker-ce hold ok installed 2"; return; fi
+  if [[ $scenario == plugin && $3 == docker-compose-plugin && ! -f installed ]]; then
+    echo "hold ok installed=1"; return
+  fi
   [[ $2 == '-f=${Status}=${Version}' ]] || exit 14
   if [[ $scenario == unpacked ]]; then echo "hold ok unpacked=2"; return; fi
   if [[ $3 == docker-ce ]]; then
@@ -108,12 +121,13 @@ dpkg-query() {
       missing) return 1;;
       half) echo "hold ok half-configured=2"; return;;
       lost) echo "install ok installed=2"; return;;
-      newer) echo "hold ok installed=1"; return;;
+      newer|extra|failed) if [[ -f installed ]]; then echo "hold ok installed=2"; return; fi; echo "hold ok installed=1"; return;;
       ahead) echo "hold ok installed=3"; return;;
     esac
   fi
   echo "hold ok installed=2"
 }
+systemctl() { echo "service $*" >&2; }
 dpkg() {
   [[ $1 == --compare-versions && $2 != odd ]] || return 2
   if [[ $3 == gt ]]; then [[ $2 -gt $4 ]]; else [[ $3 == le && $2 -le $4 ]]; fi
@@ -193,3 +207,101 @@ def test_setup_and_look_share_lock():
     look = ces._asset("upgrade-engine.sh")
     assert all("</dev/null" in line for line in look.splitlines() if any(
         cmd in line for cmd in ("apt-get ", "apt-mark ", "apt-cache ")) and "+=(" not in line)
+
+
+@pytest.mark.parametrize("case,words", [
+    ("newer", "previously running containers back"), ("plugin", "will not restart"),
+    ("wrong", "Wrong Docker source"), ("badkey", "signing key"), ("locked", "maintenance is running"),
+    ("lost", "apt-mark hold docker-ce"), ("half", "dpkg --configure -a"), ("extra", "compatible Docker release"),
+    ("failed", "Installation interrupted"), ("decline", "Nothing was done"), ("moving", "Finish the engine move"),
+    ("paused", "paused for maintenance"), ("busy", "Kazma is busy"), ("forced", "previously running"),
+    ("timeout", "maintenance is running"), ("lostwsl", "docker-ce hold ok installed 2"), ("interrupt", "docker-ce hold ok installed 2"),
+    ("switched", "Docker Desktop"), ("gone", "Not stably running: search"), ("rules", "Egress rules lost"), ("changed", "Running containers changed"),
+])
+def test_upgrade(case, words, monkeypatch, tmp_path, capsys):
+    events = []
+    logs = []
+    scenario = case if case in ("plugin", "wrong", "badkey", "locked", "lost", "half", "extra", "failed") else "newer"
+
+    def run(argv, **kw):
+        assert argv[:9] == ["wsl.exe", "-d", docker_cli.KAZMA_DISTRO, "-u", "root", "--", "bash", "-s", "--"]
+        mode = argv[9]
+        events.append(mode)
+        if mode == "install":
+            if case == "lostwsl":
+                (tmp_path / ("kazma-" + argv[10]) / "unheld").touch()
+            if case in ("timeout", "lostwsl"):
+                raise subprocess.TimeoutExpired(argv, 1800)
+            if case == "interrupt":
+                raise KeyboardInterrupt
+        if case == "lostwsl" and mode == "recover" and events.count(mode) == 1:
+            raise OSError("WSL stopped")
+        fake = "locked" if case == "timeout" and mode in ("recover", "discard") else scenario
+        body = kw["input"].decode().replace("exec 9</etc/apt", "exec 9</dev/null").replace("/var/cache/", "./")
+        script = f"scenario={fake}\nexport TMPDIR=.\n" + _STUBS + body
+        result = subprocess.run([_bash(), "-s", "--", *argv[9:]], input=script.encode(), capture_output=True,
+                                cwd=tmp_path, timeout=10, check=False)
+        logs.append(result.stderr.decode())
+        return result
+
+    def idle(url, seconds, log, **kw):
+        events.append("idle")
+        assert seconds >= 15
+        return case not in ("busy", "forced")
+
+    def ask(question):
+        events.append("ask")
+        return "no" if case == "decline" else "yes"
+
+    def docker(*args, **kw):
+        events.append("ps")
+        count = events.count("ps")
+        if (case == "gone" and count > 2) or (case == "changed" and count == 2):
+            return 0, ""
+        return 0, "search Up (health: starting)" if count == 3 else "search Up"
+
+    guard = SimpleNamespace(read_pause=lambda: case == "paused", health_url=lambda **kw: "fake", _wait_until_idle=idle)
+    monkeypatch.setattr(update, "_find_git_root", lambda: "fake")
+    monkeypatch.setattr(update, "_load_guard", lambda root: guard)
+    monkeypatch.setattr(engine_move, "Journal", lambda: SimpleNamespace(unfinished=lambda: case == "moving"))
+    monkeypatch.setattr(container_engine, "apply_engine_setting", lambda: None)
+    monkeypatch.setattr(container_engine, "_recorded_engine", lambda: "kazma")
+    monkeypatch.setattr(docker_cli, "engine_in_force",
+                        lambda: "desktop" if case == "switched" and "download" in events else "kazma")
+    monkeypatch.setattr(ces, "_docker", docker)
+    monkeypatch.setattr(ces, "_stop_helpers_current", lambda: False)
+    monkeypatch.setattr(ces, "egress_rules_in_effect", lambda run: case == "rules" and "install" not in events)
+    monkeypatch.setattr(ces, "time", SimpleNamespace(sleep=lambda n: events.append(n), monotonic=lambda: len(events) * 10))
+    opts = SimpleNamespace(upgrade=True, check=False, dry_run=False, remove=False, move_from_desktop=False,
+                           yes=False, force=case == "forced")
+    result = setup._setup_engine(opts, platform=SimpleNamespace(os="windows"), ask=ask, run=run)
+    out = capsys.readouterr().out
+    log = "".join(logs)
+    assert words in out, (events, out, log[-500:])
+    assert result == (0 if case in ("newer", "plugin", "forced") else 1)
+    if case in ("timeout", "interrupt", "failed"):
+        assert events[events.index("install") + 1] == "recover"
+    if case == "timeout":
+        assert "lock -w 60 9" in log and "still be running" in out
+    if case == "lostwsl":
+        assert events.count("recover") == 2 and "versions" in events and "mark hold docker-ce" in log
+    if case == "failed":
+        assert log.index("mark unhold") < log.index("--no-download") < log.index("mark hold")
+    if case == "decline":
+        assert "1 running" in out and "Docker restarts. Kazma's databases and search are away for about a minute" in out
+        assert "download" not in events
+    if case in ("moving", "paused", "lost", "half", "wrong", "badkey", "locked"):
+        assert "ask" not in events
+    if case == "extra":
+        assert "Nothing was changed" in out and "--download-only" not in log
+    if case in ("busy", "newer"):
+        assert events[:6] == ["preview", "ps", "ask", "download", "ps", "idle"]
+    if not result:
+        assert events[-5:] == ["ps", 3, "ps", 3, "ps"] and "already missing" in out
+        assert ("service restart docker.service" in log) == (case != "plugin")
+        assert log.index("--download-only") < log.index("mark unhold") < log.index("--no-download")
+        target = "docker-compose-plugin" if case == "plugin" else "docker-ce"
+        assert f"mark unhold {target}\n" in log and f"--no-download {target}=2\n" in log
+        assert "--force-confold" in log and "--no-remove" in log and "--only-upgrade" in log
+    elif case not in ("failed", "gone", "rules"):
+        assert "mark unhold" not in log
