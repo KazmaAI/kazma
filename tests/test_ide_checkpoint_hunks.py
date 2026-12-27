@@ -126,3 +126,49 @@ def test_the_old_review_flagged_an_unchanged_crlf_file(tmp_path: Path) -> None:
     f.write_bytes(CRLF)
     before = CRLF.decode("utf-8")
     assert f.read_text(encoding="utf-8") != before
+
+
+def test_review_after_a_thousand_changed_lines(ide) -> None:
+    ws, store, client, _ = ide
+    path = ws / "long.txt"
+    rows = [f"{i}\n" for i in range(1100)]
+    path.write_bytes("".join(rows).encode())
+    cid = store.create([str(path)])
+    rows[9:1009] = [f"new {i}\n" for i in range(1000)]
+    first_only = "".join(rows).encode()
+    rows[1050] = "last\n"
+    path.write_bytes("".join(rows).encode())
+    hunks = store.review(cid)["files"][0]["hunks"]
+    assert [h["index"] for h in hunks] == [0, 1]
+    assert "+new 999" in hunks[0]["diff"]
+    assert "+last" in hunks[1]["diff"]
+    assert _hunk(client, cid, path, hunks[1]["index"])["ok"]
+    assert path.read_bytes() == first_only
+
+
+def test_review_counts_only_whole_omitted_hunks(ide) -> None:
+    ws, store, _, _ = ide
+    a, b = ws / "a", ws / "b"
+    cid = store.create([str(a), str(b)])
+    a.write_bytes(b"x\n" * 9998)
+    b.write_bytes(b"y\r\nz\r\n")
+    first, second = store.review(cid)["files"]
+    assert first["omitted_lines"] == first["omitted_hunks"] == 0
+    assert second["hunks"] == []
+    assert second["omitted_hunks"] == 1
+    assert second["omitted_lines"] == 3  # header and two additions
+
+
+def test_review_skips_an_oversized_change_without_renumbering(ide) -> None:
+    ws, store, _, _ = ide
+    path = ws / "wide"
+    original = b"start\n" + b"middle\n" * 10 + b"end\n"
+    path.write_bytes(original)
+    cid = store.create([str(path)])
+    wide = original.replace(b"start", b"x" * 500_001)
+    path.write_bytes(wide.replace(b"end", b"last"))
+    file = store.review(cid)["files"][0]
+    assert (file["omitted_hunks"], file["omitted_lines"]) == (1, 6)
+    assert [h["index"] for h in file["hunks"]] == [1]
+    assert "xxx" not in file["diff"]
+    assert store.plan(cid, str(path), 1)[0].data == wide

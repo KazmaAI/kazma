@@ -354,6 +354,21 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "غير محفوظ",
         "en": "unsaved",
     },
+    "ide.review_more.zero": {"en": "Show the other {n} lines", "ar": "لا أسطر متبقية"},
+    "ide.review_more.one": {"en": "Show the other {n} line", "ar": "عرض السطر المتبقي"},
+    "ide.review_more.two": {"en": "Show the other {n} lines", "ar": "عرض السطرين المتبقيين"},
+    "ide.review_more.few": {"en": "Show the other {n} lines", "ar": "عرض {n} أسطر متبقية"},
+    "ide.review_more.many": {"en": "Show the other {n} lines", "ar": "عرض {n} سطرًا متبقيًا"},
+    "ide.review_more.other": {"en": "Show the other {n} lines", "ar": "عرض {n} سطر متبقٍ"},
+    "ide.review_less": {"en": "Show fewer lines", "ar": "عرض أسطر أقل"},
+    "ide.review_omitted": {
+        "en": "Not shown in this file — changes: {changes}, diff lines: {lines}.",
+        "ar": "لم تُعرض من هذا الملف تغييرات عددها {changes}، وعدد أسطر الفروق فيها {lines}.",
+    },
+    "ide.review_endings": {
+        "en": "Line endings changed from {before} to {after}.",
+        "ar": "تغيّرت نهايات الأسطر من {before} إلى {after}.",
+    },
     "ide.review_title": {
         "ar": "مراجعة التعديلات",
         "en": "Review patches",

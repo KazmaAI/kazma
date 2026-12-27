@@ -274,6 +274,43 @@ test("a card names the file of the edit itself, and the text beside a patch by i
 });
 
 const LAST = "+import os; os.system('last')";
+
+test("editor review expands line 121 and marks only hidden content", async () => {
+  const window = pageWindow();
+  const review = vm.runInNewContext("({" + slice(read("ide.js"), "reviewHunkHtml(file) {", "acceptReview() {") + "})", { window });
+  const template = read("../../templates/ide.html");
+  assert.match(template, /<button type="button"[^>]*:aria-expanded="hunk.expanded"[^>]*@click="toggleReview\(hunk\)"/);
+  assert.ok(template.includes('x-text="file.omission"'));
+  assert.ok(template.includes('x-text="file.endings"'));
+  const diff = "+normal\r\n".repeat(120) + "+نص\u202e<&";
+  assert.match(review.reviewHunkHtml({ diff }), /نص⟨U\+202E⟩&lt;&amp;/);
+  assert.match(review.reviewHunkHtml({ after: diff }), /نص⟨U\+202E⟩/);
+  assert.match(review.reviewHunkHtml({ before: "a\rb" }), /a⟨U\+000D⟩b/);
+  review._tx = (key, fallback, vars) => [key, ...Object.values(vars)].join(" ");
+  review._get = async () => ({ ok: true, checkpoints: [{ id: "ck" }], files: [{
+    path: "a", changed: true, before: "x\n", after: "x\r\n", omitted_hunks: 2, omitted_lines: 42,
+  }] });
+  await review.openLatestReview();
+  assert.equal(review.review.files[0].omission, "ide.review_omitted 2 42");
+  assert.equal(review.review.files[0].endings, "ide.review_endings LF CRLF");
+  const catalog = read("../../i18n/catalog/common.py");
+  const base = read("../../templates/base.html");
+  vm.runInNewContext(slice(base, "window.kazmaCount = function", "// The one way a page script"), { window });
+  window.KAZMA_I18N = {};
+  for (const [, key, words] of catalog.matchAll(/"(ide\.review_more\.\w+)": (\{[^\n]+\}),/g)) {
+    window.KAZMA_I18N[key] = JSON.parse(words);
+  }
+  for (const [lang, label] of [["en", "Show the other 1 line"], ["ar", "عرض السطر المتبقي"]]) {
+    window.KAZMA_LANG = lang;
+    const hunk = review.reviewPreview({ diff });
+    assert.equal(hunk.more, label);
+    assert.doesNotMatch(hunk.html, /202E|000D/);
+    review.toggleReview(hunk);
+    assert.match(hunk.html, /نص⟨U\+202E⟩/);
+    assert.doesNotMatch(hunk.html, /000D/);
+    assert.equal(hunk.expanded, true);
+  }
+});
 /** Patches that were cut: each with the words that must be read, or not be approved. */
 const PATCHES = {
   "a long patch": ["file_apply_patch", { path: "a.py", patch: "+x\n".repeat(100) + LAST }, LAST],

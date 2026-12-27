@@ -229,6 +229,9 @@ class FileCheckpointStore:
             return None
         files: list[dict[str, Any]] = []
         not_shown = 0
+        # Bound both DOM rows and long lines across all files. Keep the
+        # original snapshots for API callers, never a partial restore target.
+        rows_left, chars_left = 10_000, 500_000
         for item in rec.get("files") or []:
             path = str(item.get("path") or "")
             if not check_path_access(path, "read").allowed:
@@ -242,14 +245,30 @@ class FileCheckpointStore:
                     after = read_exact(p)
             except (OSError, UnicodeDecodeError):
                 after = ""
-            lines = file_diff(before, after, Path(path).name).splitlines()
-            diff_text = "\n".join(lines[:400])
+            diff_text = file_diff(before, after, Path(path).name)
+            shown = []
+            omitted_hunks = omitted_lines = 0
+            for hunk in split_hunks(diff_text):
+                body = hunk["diff"]
+                rows = body.count("\n") + 1
+                if rows > rows_left or len(body) > chars_left:
+                    omitted_hunks += 1
+                    omitted_lines += rows
+                    continue
+                shown.append(hunk)
+                rows_left -= rows
+                chars_left -= len(body)
+            if omitted_hunks:
+                headers = diff_text.split("\n", 2)[:2]
+                diff_text = "\n".join(headers + [h["diff"] for h in shown]) if shown else ""
             files.append({
                 "path": path,
                 "before": before,
                 "after": after,
                 "diff": diff_text,
-                "hunks": split_hunks(diff_text),
+                "hunks": shown,
+                "omitted_hunks": omitted_hunks,
+                "omitted_lines": omitted_lines,
                 "changed": before != after,
             })
         if not_shown:
