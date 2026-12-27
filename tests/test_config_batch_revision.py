@@ -86,3 +86,24 @@ def test_real_postgres_first_revision_has_one_winner(tmp_path):
     finally:
         for store in stores:
             store.close()
+
+
+@pytest.mark.parametrize("backend", ["file", "memory"])
+def test_several_revisions_are_checked_together(tmp_path, backend):
+    """Rows that are replaced together: one that moved meanwhile stops them all."""
+    store = ConfigStore(db_path=str(tmp_path / "settings.db")) if backend == "file" else _InMemoryStore(writable=True)
+    try:
+        store.batch_set([("list.rev", 1, "test"), ("a.rev", 4, "test"), ("a", "old", "test")])
+        both = {"list.rev": 1, "a.rev": 4}
+        write = [("list.rev", 2, "test"), ("a.rev", 104, "test"), ("a", "new", "test")]
+        store.batch_set([("a.rev", 5, "test"), ("a", "finished", "test")], expected=("a.rev", 4))
+        with pytest.raises(ConfigRevisionConflict):
+            store.batch_set(write, expected=both)
+        assert (store.get("list.rev"), store.get("a.rev"), store.get("a")) == (1, 5, "finished")
+        store.batch_set(write, expected={**both, "a.rev": 5})
+        assert (store.get("list.rev"), store.get("a.rev"), store.get("a")) == (2, 104, "new")
+        for stuck in ([("list.rev", 3, "test")], [("list.rev", 3, "test"), ("a.rev", 104, "test")]):
+            with pytest.raises(ValueError, match="must advance"):
+                store.batch_set(stuck, expected={"list.rev": 2, "a.rev": 104})
+    finally:
+        store.close()
