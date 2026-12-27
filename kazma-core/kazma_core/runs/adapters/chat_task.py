@@ -130,6 +130,7 @@ class _ChatTaskAdapter:
             title=short_title(led.goal or led.thread_id, 90),
             state=state,
             native_state=native,
+            waiting_approval=isinstance(led.waiting_on, dict) and led.waiting_on.get("kind") == "approval",
             started_at=created,
             progress_at=updated,
             progress_note=_format_progress_note(led),

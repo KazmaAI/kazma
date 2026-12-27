@@ -362,8 +362,8 @@ saved as its reply.
 Running work: every chat turn, swarm task, scheduled job, document job,
 research session, crawl, X post, memory task and maintenance sweep Kazma is
 running or ran in the last day. What needs attention comes first: work that
-stalled (no progress past its budget), got stuck (nothing is running it
-anymore) or failed. See [Running work](../guide/running-work.md).
+waits for an answer or approval, stalls (no progress past its budget), gets stuck (nothing is running it
+anymore) or fails. See [Running work](../guide/running-work.md).
 
 | Command | What it does |
 |:---|:---|
