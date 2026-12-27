@@ -1439,8 +1439,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "⚠️ No API key configured for {url}. Please go to Settings > Models, enter your API key, and click Save before chatting.",
     },
     "chat.budget_used_up": {
-        "ar": "استُهلكت ميزانية هذه الجلسة. أعد تشغيل كاظمه.",
-        "en": "Session budget exceeded. Please restart.",
+        "ar": "استُهلكت ميزانية هذه الجلسة. أرسل رسالتك مرة أخرى للمتابعة.",
+        "en": "The budget of this session is used up. Send your message again to go on.",
     },
     # Spaces S2-03: a model the person may not use is refused before the
     # turn runs.

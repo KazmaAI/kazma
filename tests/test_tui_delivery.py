@@ -138,19 +138,21 @@ async def test_visible_draft_pause_and_resume():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("lang", ["en", "ar"])
 @pytest.mark.parametrize("case", [
     "large", "empty", "deleted", "yolo", "reset", "compact", "model", "waiting",
     "answering", "key", "budget", "steer", "deleted_at_write", "attach",
 ])
-async def test_route_refusal(monkeypatch, case):
+async def test_route_refusal(monkeypatch, case, lang):
     from contextlib import ExitStack
     from unittest.mock import AsyncMock, Mock
 
     from fastapi import FastAPI
     from kazma_core import config_store
     from kazma_core.spaces import scope
-    from kazma_ui import session_manager, sse_chat
+    from kazma_ui import i18n, session_manager, sse_chat
 
+    monkeypatch.setattr(i18n, "_install_lang", lang)
     sid = new_session_id()
     store = Mock()
     store.get.return_value = Mock(session_id=sid, thread_id=sid, messages=[])
@@ -195,6 +197,12 @@ async def test_route_refusal(monkeypatch, case):
         assert event["data"]["code"] == "chat_deleted" and "taken" not in event["data"]
         return
     assert event["event"] == "error" and event["data"]["taken"] is False
+    reason = {"large": "chat.message_too_large", "empty": "chat.message_empty",
+              "key": "chat.no_api_key", "budget": "chat.budget_used_up"}.get(case)
+    if reason:
+        said = event["data"]["content"]
+        assert said == i18n.t(reason, lang, url="https://example.invalid") and "{" not in said
+        assert any("\u0600" <= letter <= "\u06ff" for letter in said) is (lang == "ar")
     turn = Turn(sid)
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: stream(response.text)),
                                  base_url="http://test") as http:
@@ -232,6 +240,7 @@ async def test_error_reason_and_history(monkeypatch, case):
     from unittest.mock import Mock
 
     from kazma_tui.chat import ChatPanel
+    from kazma_tui.i18n import word
     from kazma_ui import session_manager, sse_chat
     from textual.app import App
     from textual.widgets import Input, RichLog
@@ -285,4 +294,5 @@ async def test_error_reason_and_history(monkeypatch, case):
             elif case != "http":
                 assert "[bold]رفض[/bold]" in shown and "hidden123" not in shown
                 assert len(chat._turn.reason) <= 600 and chat._turn.reason.isprintable()
-                assert ("Your message is back" in shown) is returned
+                words = " ".join(" ".join(line.text for line in chat.query_one("#chat-log", RichLog).lines).split())
+                assert (word("turn.message_back_in_front") in words) is returned
