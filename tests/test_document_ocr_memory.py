@@ -55,16 +55,19 @@ def machine(tmp_path, monkeypatch):
 
 
 def result(code, timeout=False, overflow=False):
-    return SandboxResult((), code, b"", b"", 0, timeout, overflow, True, None)
+    return SandboxResult((), code, b"", b"x" * 600 + b"last line", 0, timeout, overflow, True, None)
 
 
 @pytest.mark.parametrize("data,pages,expected", [
     (PDF, "s", [1]), (PDF, "ts", [2]), (PNG, "s", [1]), (PDF, "t", []), (DOCX, "s", []),
+    (PDF, "disabled", []), (PDF, "upload:s", []), (PDF, "upload:ts", []), (PNG, "upload:s", []),
     (PDF, "off", []), (PNG, "tesseract", [1]), (PNG, "container", [1]),
 ])
 def test_parse(machine, tmp_path, monkeypatch, data, pages, expected):
     source = tmp_path / "input.blob"
     source.write_bytes(data)
+    upload = pages.startswith("upload:")
+    pages = pages.removeprefix("upload:")
     container = pages == "container"
     tesseract = pages == "tesseract"
     if tesseract:
@@ -78,7 +81,7 @@ def test_parse(machine, tmp_path, monkeypatch, data, pages, expected):
     ir = DocumentIR(document_id=new_document_id(), version_id=new_version_id(),
                     provenance=Provenance(source="fixture", parser="fixture"),
                     pages=tuple(DocumentPage(page_number=n, blocks=(native,) if p == "t" else ())
-                                for n, p in enumerate(pages, 1)), metadata={"source_mime": mime})
+                                for n, p in enumerate(pages, 1)), metadata={"source_mime": mime, "source_sha256": service.sha256_path(source)})
     monkeypatch.setattr(parser_worker, "sniff_document", lambda *a: SimpleNamespace(mime_type=mime, extension=".bin"))
     plugin = SimpleNamespace(factory=lambda: SimpleNamespace(parse=lambda *a: ir), parser_id="test", parser_version="1")
     monkeypatch.setattr(parser_worker, "ParserRegistry", lambda: SimpleNamespace(resolve=lambda **kw: (plugin, None)))
@@ -111,10 +114,21 @@ def test_parse(machine, tmp_path, monkeypatch, data, pages, expected):
         monkeypatch.setattr(service, "worker_isolation_mode", lambda: service.CONTAINER)
         monkeypatch.setattr(service, "run_container_worker", broker)
     monkeypatch.setattr(service, "run_isolated_subprocess", run)
-    config = DocumentConfig(storage_root=tmp_path, ocr_enabled=pages != "off", ocr_tables=False,
+    config = DocumentConfig(storage_root=tmp_path, ocr_enabled=not upload and pages != "off", ocr_tables=False,
                             ocr_engine="tesseract" if tesseract else "auto", security_local_salvage=False)
-    response, _ = service.DocumentService(config=config)._run_parser_worker(
-        source, operation="parse", force_ocr=pages == "off")
+    svc = service.DocumentService(config=config)
+    if upload:
+        from kazma_core.documents.read_gaps import read_gaps, unreadable_scan
+
+        for force in (True, False):
+            parsed = svc.parse_ingested_blob(source, force_ocr=force)
+            gaps = read_gaps(parsed)
+            assert not gaps["complete"] and gaps["unread_pages"] == [len(pages)]
+            assert "OCR is turned off" in str(gaps["warnings"])
+            assert bool(unreadable_scan(parsed)) == (pages == "s")
+        return
+    response, _ = svc._run_parser_worker(
+        source, operation="parse", force_ocr=pages in ("off", "disabled"), allow_ocr=pages != "disabled")
     assert response["ok"], response
     assert machine.runs == ([1024, 2048] if expected and not (container or tesseract) else [1024])
     assert machine.reads == expected
@@ -125,9 +139,9 @@ def test_parse(machine, tmp_path, monkeypatch, data, pages, expected):
 
 @pytest.mark.parametrize("case", [
     "pdf-name", "image-name", "off", "disabled", "tesseract", "missing", "damaged", "other",
-    "crash", "timeout", "overflow", "large", "equal", "win32", "darwin", "again", "inspect", "expired",
+    "crash", "timeout", "overflow", "large", "equal", "win32", "darwin", "again", "full", "inspect", "expired",
 ])
-def test_exit(machine, tmp_path, monkeypatch, case):
+def test_exit(caplog, machine, tmp_path, monkeypatch, case):
     source = tmp_path / ("fake.png" if case == "image-name" else "fake.pdf")
     source.write_bytes(DOCX if case.endswith("-name") else PDF)
     if case in ("missing", "damaged"):
@@ -158,7 +172,9 @@ def test_exit(machine, tmp_path, monkeypatch, case):
                 (req.work_dir / "scratch").mkdir()
         else:
             assert [p.name for p in req.work_dir.iterdir()] == ["request.json"]
-            assert req.timeout_seconds == config.worker_timeout_seconds - 2
+            expected = config.worker_timeout_seconds - (0 if case == "full" else 2)
+            assert req.timeout_seconds == expected
+            assert json.loads((req.work_dir / "request.json").read_text())["config"]["worker_timeout_seconds"] == expected
             (req.work_dir / "result.json").write_text("{}")
         return result({"other": 1, "crash": -9}.get(case, 86), case == "timeout", case == "overflow")
 
@@ -166,10 +182,13 @@ def test_exit(machine, tmp_path, monkeypatch, case):
     with pytest.raises(DocumentSandboxError) as error:
         service.DocumentService(config=config)._run_parser_worker(
             source, operation="inspect" if case == "inspect" else "parse",
+            timeout_seconds=config.worker_timeout_seconds if case in ("expired", "again") else None,
             force_ocr=True, allow_ocr=case != "disabled")
     assert error.value.code == {"expired": "parser_timeout", "timeout": "parser_timeout",
                                 "overflow": "parser_output_limit"}.get(case, "parser_result_missing")
-    assert machine.runs == [config.worker_memory_mb] + ([2048] if case == "again" else [])
+    assert machine.runs == [config.worker_memory_mb] + ([2048] if case in ("again", "full") else [])
+    if case not in ("other", "crash"):
+        assert "returncode=86" in caplog.text and "last line" in caplog.text
     assert len(probes) <= 1
     assert not list((tmp_path / "parser-runs").iterdir())
 
@@ -182,3 +201,30 @@ def test_worker_keeps_reading(machine, monkeypatch, platform, first, limit):
     monkeypatch.setattr(sys, "platform", platform)
     machine.limit = limit
     pipeline._check_neural_memory(first)
+
+@pytest.mark.parametrize("suffix", [".pdf", ".png"])
+@pytest.mark.parametrize("lang", ["en", "ar"])
+def test_chat_off(tmp_path, monkeypatch, suffix, lang):
+    import asyncio
+    from kazma_ui import i18n
+    from kazma_gateway.agent_handler import attachments
+    from kazma_skills.native.document_processor import tools
+
+    monkeypatch.setattr(i18n, "current_language", lambda: lang)
+    source = tmp_path / ("scan" + suffix)
+    source.write_bytes(PDF if suffix == ".pdf" else PNG)
+    svc = service.DocumentService(config=DocumentConfig(storage_root=tmp_path, ocr_enabled=False))
+    monkeypatch.setattr(attachments, "DocumentService", lambda: svc)
+    monkeypatch.setattr(tools, "DocumentService", lambda: svc)
+    monkeypatch.setattr(tools, "_resolve_input", lambda *a: (source, None))
+    monkeypatch.setattr(svc, "text_layer_sync", lambda *a, **kw: SimpleNamespace(pages=[1]))
+    monkeypatch.setattr(svc, "pages_needing_ocr", lambda doc: (1,))
+    monkeypatch.setattr(svc, "ocr_in_batches", lambda *a, **kw: pytest.fail("ran OCR"))
+    note = attachments._try_parse_attachment(str(source))
+    for answer in (note, asyncio.run(tools.ocr_document(str(source)))):
+        assert i18n.t("documents.ocr_off", lang) in answer
+        if lang == "en":
+            assert "OCR is turned off in Settings" in answer and "Documents" in answer
+        else:
+            assert "المستندات" in answer
+        assert "ocr_document" not in answer and "time limit" not in answer

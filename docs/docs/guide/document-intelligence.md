@@ -1159,7 +1159,7 @@ More ops detail: [Document processing](../ops/document-processing.md).
 | Max archive members | 10,000 | `documents.limits.max_archive_members` |
 | OCR DPI | 200 | `documents.ocr.dpi` |
 | Worker timeout | 300 s | `documents.workers.timeout_seconds` |
-| Worker memory | 1 GiB | `documents.workers.memory_mb` |
+| Worker memory | 1 GiB (Linux process parsers can restart once at 2 GiB for neural OCR when the configured limit is lower) | `documents.workers.memory_mb` |
 | Tenant quota | 10 GiB | `documents.quotas.tenant_bytes` |
 | Audit retention | 365 days | `documents.retention.audit_days` |
 | Storage free floor | 512 MiB | `documents.capacity.storage_free_floor_bytes` |

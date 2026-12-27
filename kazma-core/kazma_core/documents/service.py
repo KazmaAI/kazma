@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -39,7 +40,7 @@ from .policy import DocumentPolicy, policy_operation
 from .registry import ParserRegistry, get_parser_registry
 from .renderers import RendererRegistry, get_renderer_registry
 from .repository import DocumentAccessError, DocumentRepository
-from .sandbox import SandboxRequest, run_isolated_subprocess
+from .sandbox import SandboxRequest, SandboxResult, run_isolated_subprocess
 from .sniff import SniffResult, ocr_signature
 from .storage import ContentAddressedStorage
 from .worker_container import (
@@ -211,6 +212,12 @@ class DocumentReadResult:
             f"[Document continuation: next_offset={self.continuation['next_offset']}, "
             f"total_chars={self.continuation['total_chars']}]"
         )
+
+
+def _log_retry_refusal(result: SandboxResult) -> None:
+    logger.error("Parser retry refused returncode=%s timed_out=%s output_limit=%s stderr=%r stdout=%r",
+                 result.returncode, result.timed_out, result.output_limit_exceeded,
+                 result.stderr[-500:], result.stdout[-500:])
 
 
 def _neural_input(source: Path, config: DocumentConfig, models: Path) -> bool:
@@ -718,6 +725,13 @@ class DocumentService:
             ocr_pages=pages,
         )
 
+    def ocr_off_note(self) -> str:
+        if self.config.ocr_enabled:
+            return ""
+        from kazma_ui.i18n import current_language, t
+
+        return t("documents.ocr_off", current_language())
+
     def pages_needing_ocr(self, document: DocumentIR) -> tuple[int, ...]:
         """Pages whose text layer is too thin to read: OCR's own rule.
 
@@ -815,7 +829,9 @@ class DocumentService:
         (2026-10-22: every chat OCR of a 54-page scan past page 2 did).
         """
 
-        source = self._validate_approved_path(path, approved_path)
+        source = await asyncio.to_thread(self._validate_approved_path, path, approved_path)
+        if note := self.ocr_off_note():
+            raise DocumentOcrUnavailableError(note)
         return await run_cancellable(
             self.ocr_in_batches, source, force=force, language=language,
             pages=pages, budget_seconds=budget_seconds,
@@ -968,8 +984,15 @@ class DocumentService:
         (:meth:`ocr_in_batches`), *on_progress* told as pages are read.
         """
 
-        if not self.config.ocr_enabled:
-            return self._parse_isolated(Path(source))
+        if note := self.ocr_off_note():
+            document = self._parse_isolated(Path(source))
+            unread = self.pages_needing_ocr(document)
+            if not unread:
+                return document
+            return replace(document, metadata={
+                **document.metadata, "warnings": [note, *(document.metadata.get("warnings") or ())],
+                "ocr": {"status": "unavailable", "reason": note, "failed_pages": list(unread)},
+            })
         return self.ocr_in_batches(
             Path(source), force=force_ocr, language=ocr_language, pages=ocr_pages,
             on_progress=on_progress, check_cancelled=check_cancelled,
@@ -1668,8 +1691,9 @@ class DocumentService:
                 deadline = time.monotonic() + sandbox_request.timeout_seconds
                 for first in (True, False):
                     if not first:
-                        remaining = deadline - time.monotonic()
+                        remaining = config.worker_timeout_seconds if timeout_seconds is None else deadline - time.monotonic()
                         if remaining <= 0:
+                            _log_retry_refusal(result)
                             raise DocumentSandboxError("Document parser exceeded its time limit", code="parser_timeout")
                         request["retry"] = True
                         request["config"]["worker_timeout_seconds"] = max(1, int(remaining))
@@ -1678,12 +1702,16 @@ class DocumentService:
                         )
                     request_path.write_text(json.dumps(request, ensure_ascii=False, sort_keys=True), encoding="utf-8")
                     result = run_isolated_subprocess(sandbox_request)
-                    if result.timed_out or result.output_limit_exceeded or result.returncode != NEURAL_MEMORY_EXIT:
+                    if result.returncode != NEURAL_MEMORY_EXIT:
+                        break
+                    if result.timed_out or result.output_limit_exceeded:
+                        _log_retry_refusal(result)
                         break
                     if (not first or sys.platform != "linux" or operation != "parse"
                             or not config.ocr_enabled or not allow_ocr
                             or config.worker_memory_mb * 1024 * 1024 >= NEURAL_MEMORY_BYTES
                             or not _neural_input(source_abs, config, models)):
+                        _log_retry_refusal(result)
                         raise DocumentSandboxError("Document parser produced no result", code="parser_result_missing")
                     # Rebuild from the parent's request, including the original digest.
                     shutil.rmtree(run_dir)

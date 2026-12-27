@@ -277,11 +277,12 @@ def _try_parse_attachment(path: str, *, max_chars: int = 2000) -> str:
         document = service.text_layer_sync(p, approved_path=p)
         scanned = service.pages_needing_ocr(document)
         total = len(document.pages)
+        note = (service.ocr_off_note() or _scanned_note(total, scanned)) if scanned else ""
         if scanned and len(scanned) == total:
-            return _scanned_note(total, scanned)
+            return note
         excerpt = service.read_ir(document, max_chars=max_chars, fence=False).as_tool_output()
         if scanned:
-            excerpt += "\n" + _scanned_note(total, scanned)
+            excerpt += "\n" + note
         return excerpt
     except DocumentParseError as exc:
         return f"Error: {exc.safe_message}"

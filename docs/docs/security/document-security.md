@@ -147,7 +147,8 @@ dependencies or an unreadable structure cannot authorize a file.
   process-count limiting is not yet implemented there.
   On Linux, a process parser that reaches a PDF page or image ready for
   neural OCR with less than 2,048 MiB of address space can restart once
-  at 2,048 MiB within the original deadline. The parent checks the file
+  at 2,048 MiB. Both attempts share any caller-supplied budget. Otherwise
+  each gets the configured timeout. The parent checks the file
   signature and neural model availability first. Container limits stay
   separate. Turning off OCR also disables forced OCR.
 - Configurable timeout — process killed, not leaked.
