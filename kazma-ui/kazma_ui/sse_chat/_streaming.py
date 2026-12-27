@@ -513,7 +513,7 @@ class DurablePresentation:
             return True
         return bool(text) and (now - self._last_at) >= DURABLE_TEXT_INTERVAL_S
 
-    async def commit(self, text: str = "", *, force: bool = False) -> bool:
+    async def commit(self, text: str = "", *, force: bool = False, settled: bool = False) -> bool:
         """Write queued parts (and optionally *text*) durably.
 
         Returns True when something was written. Off the event loop: the
@@ -547,6 +547,8 @@ class DurablePresentation:
         parts = [dict(p) for p in flow]
         if open_text:
             parts.append({"type": "text", "text": open_text, "stretch": self._next_stretch(parts)})
+            if settled:
+                parts[-1]["settled"] = True
         if not parts:
             return False
         try:
@@ -1981,7 +1983,7 @@ async def _stream_langgraph_events(
             # the HITL payload only, so a tool row that never made it to a
             # checkpoint would be dropped on the last step of the turn it
             # survived all of.
-            await _durable.commit(content_acc, force=True)
+            await _durable.commit(content_acc, force=True, settled=not interrupted and not _run_cut)
             if interrupted:
                 # The checkpoint holds the stretches. Merge the gate into
                 # them; a stretch-0 copy of the whole accumulator duplicates

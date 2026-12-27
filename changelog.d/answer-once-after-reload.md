@@ -1,5 +1,5 @@
 ## Replies keep their place after a reload (2026-12-27)
 
-**Chat** · A finished reply appears once after an approval.
+**Chat** · Reloading a chat keeps the final answer separate from earlier tool steps.
 
-When the answer saves before the tool steps, reloading keeps each step’s words beside the right tool.
+This fixes repeated answers after approved or denied requests and removes superseded drafts from the answer. A delayed history snapshot no longer reopens a finished reply.

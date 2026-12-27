@@ -146,3 +146,18 @@ def test_only_the_stopped_turn_is_marked(session):
     from kazma_ui.session_manager import get_session_manager
 
     assert [bool(m.get("stopped")) for m in get_session_manager().get(sid).messages] == [False, True]
+
+
+def test_final_stretch_replaces_checkpoint(session):
+    from kazma_ui.sse_chat._streaming import DurablePresentation
+
+    async def run() -> None:
+        saved = DurablePresentation(*session)
+        saved.note({"type": "tool", "name": "file_list", "call_id": "a", "state": "running"})
+        assert await saved.commit()
+        assert await saved.commit("All done. " * 80)
+        assert await saved.commit("One file remains.", force=True, settled=True)
+
+    asyncio.run(run())
+    assert _texts(session) == ["One file remains."]
+    assert _row(session)["parts"][-1]["settled"] is True

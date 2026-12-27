@@ -906,6 +906,11 @@ def _merge_ordered(
             kind = part.get("type")
             if kind == "text":
                 held = out[at]
+                if part.get("settled"):
+                    out[at] = dict(part)
+                    return
+                if held.get("settled"):
+                    return
                 if bool(held.get("placed")) != bool(part.get("placed")) and not _same_stretch(
                         held.get("text"), part.get("text")):
                     if part.get("placed"):
@@ -939,16 +944,23 @@ def _merge_ordered(
         # The tool closes the narration immediately before a provisional
         # final. Keep an answer already separated by a gate in its place.
         if (part.get("type") == "tool" and len(out) >= 2 and out[-1].get("placed")
-                and _stretch_of(out[-2]) is not None):
+                and (_stretch_of(out[-2]) is not None or out[-2].get("type") == "tool")):
             out.insert(-1, dict(part))
             return
         out.append(dict(part))
 
+    # The run knows the final number. Discard any provisional position
+    # the closer guessed for this answer while the steps were arriving.
+    final = next((_stretch_of(p) for p in reversed(incoming) if p.get("settled")), None)
     for part in existing:
+        if final is not None and part.get("placed") and (_stretch_of(part) or 0) >= final:
+            continue
         _add(part, replace=False)
     for part in incoming:
         _add(part, replace=True)
 
+    if final is not None:
+        return out
     bare = _unkeyed_text(incoming) or _unkeyed_text(existing) or moved.strip()
     if not bare:
         return out
@@ -1002,7 +1014,7 @@ def _merge_ordered(
         nxt = use
     elif use.startswith(current) or current.startswith(use):
         nxt = _longer_text(current, use)
-    elif len(stretches) > 1 or any(p.get("type") == "tool" for p in out):
+    elif len(stretches) > 1 or any(p.get("type") in ("tool", "hitl") for p in out):
         # After a silent approval even stretch zero can be a step. Its
         # first checkpoint can arrive before the tool that closes it.
         # A different sentence on a stepped turn is the next stretch.

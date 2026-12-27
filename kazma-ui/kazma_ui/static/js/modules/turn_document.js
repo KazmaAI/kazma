@@ -701,6 +701,8 @@
       if (at >= 0) {
         if (!replace) return;
         if (part.type === 'text') {
+          if (part.settled) { out[at] = part; return; }
+          if (out[at].settled) return;
           if (!!out[at].placed !== !!part.placed && !sameStretchText(out[at].text, part.text)) {
             if (part.placed) { moved = String(part.text || ''); return; }
             moved = String(out[at].text || '');
@@ -735,15 +737,24 @@
       seen[key] = 1;
       // A late tool closes the narration just before a provisional final.
       if (part.type === 'tool' && out.length >= 2 && out[out.length - 1].placed
-          && stretchOf(out[out.length - 2]) != null) {
+          && (stretchOf(out[out.length - 2]) != null || out[out.length - 2].type === 'tool')) {
         out.splice(out.length - 1, 0, part);
         return;
       }
       out.push(part);
     }
     var i;
-    for (i = 0; i < existing.length; i++) add(existing[i], false);
+    // A settled stretch supersedes the closer's provisional position.
+    var finalNumber = null;
+    for (i = incoming.length - 1; i >= 0; i--) {
+      if (incoming[i] && incoming[i].settled) { finalNumber = stretchOf(incoming[i]); break; }
+    }
+    for (i = 0; i < existing.length; i++) {
+      if (finalNumber != null && existing[i] && existing[i].placed && stretchOf(existing[i]) >= finalNumber) continue;
+      add(existing[i], false);
+    }
     for (i = 0; i < incoming.length; i++) add(incoming[i], true);
+    if (finalNumber != null) return out;
     var bare = unkeyedText(incoming) || unkeyedText(existing) || moved.trim();
     if (!bare) return out;
     var stretches = [];
@@ -800,7 +811,7 @@
       && cur.length > use.length && cur.slice(0, cur.length - use.length).trim() === use;
     var sameStretch = use.indexOf(cur) === 0 || cur.indexOf(use) === 0;
     // After a silent approval even stretch zero can be a step.
-    if (!doubled && !sameStretch && (stretches.length > 1 || turnIsStepped({ parts: out }))) {
+    if (!doubled && !sameStretch && (stretches.length > 1 || turnIsStepped({ parts: out }) || hitlPartOf(out))) {
       var more = 0;
       for (i = 0; i < out.length; i++) {
         var gotMore = stretchOf(out[i]);
@@ -1398,6 +1409,7 @@
     // stopped before its first word has the same (empty) text in both.
     var ends = ev.type === 'hydrate' && doc.status !== 'done' && !ev.open && !ev.pending;
     // A newer row can fill in steps without changing the answer in the key.
+    if (ev.type === 'hydrate' && doc.status === 'done' && (ev.open || ev.pending)) return doc;
     var newer = ev.type === 'hydrate' && Number(ev.rev) > Number(doc.rev || 0);
     if (doc.seen && doc.seen[key] && !ends && !newer) return doc;
     var next = {
