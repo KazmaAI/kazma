@@ -240,64 +240,71 @@ async def test_a_mail_copied_to_trash_and_not_deleted_is_not_called_untouched(bo
 
 
 @pytest.fixture
-def pop_box(monkeypatch):
+def pop(monkeypatch):
     for key in [k for k in os.environ if k.startswith("EMAIL_")]:
         monkeypatch.delenv(key)
     for module in ("credentials", "router"):
         monkeypatch.setattr(f"kazma_skills.native.email_manager.{module}.vault_retrieve", lambda name: "")
     for key, value in {"ADDRESS": "me@example.com", "PASSWORD": "fake", "POP_HOST": "pop.example.com"}.items():
         monkeypatch.setenv(f"EMAIL_{key}", value)
-    mails = [(b"old", "Old"), (b'|/%<"' + b"x" * 65, "Chosen"), (b"3", "Neighbour")]
     pop = MagicMock()
+    mails = pop.mails = [(b"old", "Old"), (b'|/%<"' + b"x" * 65, "Chosen"), (b"3", "Neighbour")]
     pop.stat.side_effect = lambda: (len(mails), 100)
-    pop.uidl.side_effect = lambda: (b"+OK", [str(i).encode() + b" " + row[0]
-                                             for i, row in enumerate(mails, 1)], 100)
-    pop.top.side_effect = pop.retr.side_effect = lambda n, *_: (
-        b"+OK", _mail(mails[n - 1][1], "a@example.com").split(b"\r\n"), 100)
+    def uidl(n=None):
+        rows = [str(i).encode() + b" " + row[0] for i, row in enumerate(mails, 1)]
+        return b"+OK " + rows[n-1] if n else (b"+OK", rows, 100)
+    pop.uidl.side_effect = uidl
+    pop.top.side_effect = pop.retr.side_effect = lambda n, *_: (b"+OK", _mail(mails[n-1][1], "a@b.co").splitlines(), 100)
     pop.dele.side_effect = lambda n: mails.pop(n - 1)
     monkeypatch.setattr("kazma_skills.native.email_manager.backends.pop_smtp.CheckedPOP3_SSL", lambda *a, **kw: pop)
-    return mails, pop
+    monkeypatch.setattr("kazma_skills.native.email_manager.backends.pop_smtp.CheckedSMTP", pop.smtp)
+    return pop
 
 
 class TestPop:
-    @pytest.fixture
-    def smtp(self, monkeypatch):
-        smtp = MagicMock()
-        monkeypatch.setattr("kazma_skills.native.email_manager.backends.pop_smtp.CheckedSMTP", smtp)
-        return smtp
-
-    async def test_pop_long_row(self, pop_box) -> None:
+    @pytest.mark.parametrize("bad,changed", [(9, False), (3, False), (3, True)])
+    async def test_pop_long_row(self, pop, bad, changed):
         from io import BytesIO
-        mails, pop = pop_box
-        mails[:] = [(str(i).encode(), f"Mail {i}") for i in range(1, 11)]
+        count = 10 if bad == 9 else 3
+        pop.mails[:] = [(str(i).encode(), f"Mail {i}") for i in range(1, count+1)]
         reader = object.__new__(poplib.POP3)
         reader._debugging = 0
-        reader.file = BytesIO(b"+OK\r\n" + b"x" * 5000 + b"\r\n+OK\r\nFrom: a@example.com\r\nSubject: Wrong\r\n.\r\n")
-        normal = pop.top.side_effect
-        pop.top.side_effect = lambda n, k: reader._getlongresp() if n == 9 or (
-            n < 9 and not pop.close.called and reader.file.tell() < len(reader.file.getvalue())) else normal(n, k)
+        long, extra = b"x"*5000+b"\r\n", b"+OK 3 100\r\nFrom: a@example.com\r\nSubject: Wrong\r\n.\r\n"
+        reader.file = BytesIO(b"+OK\r\n" + (long+extra if bad == 9 else b".\n"+extra+long))
+        top, uidl = pop.top.side_effect, pop.uidl.side_effect
+        pop.top.side_effect = lambda n,k: reader._getlongresp() if n <= bad and not pop.close.called else top(n,k)
+        pop.uidl.side_effect = lambda n=None: reader._getresp() if n == bad and not pop.close.called else uidl(n)
+        if changed:
+            pop.close.side_effect = pop.mails.pop
+            assert "changed" in await tools.email_list(provider="pop")
+            return
         rows = await _listed(provider="pop")
-        assert len(rows) == 10 and "unreadable" in rows.pop("preview-9")
-        for i, (mid, row) in zip([10, *range(8, 0, -1)], rows.items(), strict=True):
+        assert len(rows) == count and "unreadable" in rows.pop(f"preview-{bad}")
+        for i, (mid, row) in zip((i for i in range(count,0,-1) if i != bad), rows.items(), strict=True):
             assert f"Mail {i}" in row and mid.endswith(str(i).encode().hex())
-        await _call(tools.email_delete, provider="pop", message_id=list(rows)[1], permanent=True)
-        pop.dele.assert_called_once_with(8)
+        await _call(tools.email_delete, provider="pop", message_id=list(rows)[count-bad], permanent=True)
+        pop.dele.assert_called_once_with(bad-1)
 
     @pytest.mark.parametrize("end", [(2, 100), (3, 99), poplib.error_proto("-ERR EOF")])
-    async def test_pop_final_stat(self, pop_box, end):
-        pop_box[1].stat.side_effect = [(3, 100), end]
+    async def test_pop_final_stat(self, pop, end):
+        pop.uidl.side_effect = poplib.error_proto(b"-ERR unsupported")
+        pop.stat.side_effect = [(3, 100), end, end]
         said = await tools.email_list(provider="pop")
         assert "changed" in said and "Chosen" not in said
 
-    async def test_pop_preview_limit(self, pop_box):
-        mails, pop = pop_box
-        mails *= 4
-        pop.uidl.side_effect = poplib.error_proto(b"-ERR unsupported")
+    @pytest.mark.parametrize("unique", [True, False])
+    async def test_pop_preview_limit(self, pop, unique):
+        pop.mails[:] = pop.mails + [(b"d", "D"), (b"e", "E")] if unique else pop.mails * 4
+        if not unique:
+            pop.uidl.side_effect = poplib.error_proto(b"-ERR unsupported")
         pop.top.side_effect = poplib.error_proto("line too long")
-        assert len(await _listed(provider="pop")) == len(mails)
+        rows = await _listed(provider="pop")
+        assert len(rows) == len(pop.mails) and sum("unreadable" in r for r in rows.values()) == 4
         assert pop.user.call_count == 4
+        if unique:
+            assert "not loaded" in rows["pop-3-6f6c64"] and "Old" in await tools.email_get("pop-3-6f6c64", provider="pop")
 
-    async def test_pop_busy(self, pop_box):
+    async def test_pop_busy(self, pop):
         backend = await asyncio.to_thread(get_backend, "pop")
         lock = backend._lock = MagicMock()
         lock.acquire.return_value = False
@@ -314,85 +321,80 @@ class TestPop:
             await call
         resume.set()
         assert await asyncio.to_thread(done.wait, 5)
-        pop_box[1].dele.assert_not_called()
+        pop.dele.assert_not_called()
 
-    async def test_pop_cut(self, pop_box) -> None:
-        _, pop = pop_box
+    async def test_pop_cut(self, pop) -> None:
         pop.top.side_effect = poplib.error_proto("-ERR EOF")
         assert "changed" in await tools.email_list(provider="pop", limit=1) and pop.uidl.call_count == 1
         pop.uidl.side_effect = poplib.error_proto("-ERR EOF")
-        assert "connection" in (await tools.email_list(provider="pop")).lower()
+        assert "changed" in await tools.email_list(provider="pop")
         pop.uidl.side_effect = [(b"+OK", [b"1 a", b"2 b", b"3 c"], 0), (b"+OK", [b"1 b", b"2 c"], 0)]
         pop.top.side_effect = poplib.error_proto("line too long")
         assert "changed" in await tools.email_list(provider="pop")
 
     @pytest.mark.parametrize("odd", [[b"1 bad\xff"], [b"1 a", b"1 b"]])
-    async def test_pop_odd(self, pop_box, odd) -> None:
-        _, pop = pop_box
-        pop.uidl.side_effect = lambda: (b"+OK", [*odd, b"2 12", b"3 123"], 0)
+    async def test_pop_odd(self, pop, odd) -> None:
+        pop.uidl.side_effect = lambda n=None: (b"+OK %d " % n + (b"12" if n == 2 else b"123") if n
+                                                else (b"+OK", [*odd, b"2 12", b"3 123"], 0))
         long, short, bad = await _listed(provider="pop")
         assert bad.startswith("preview-") and short.startswith("pop-")
         assert long[:-2] != short
         await tools.email_get(provider="pop", message_id=long[:-2])
         pop.retr.assert_not_called()
 
-    async def test_pop_read_error(self, pop_box, smtp) -> None:
-        pop, mid = pop_box[1], next(iter(await _listed(provider="pop")))
+    async def test_pop_read_error(self, pop) -> None:
+        mid = next(iter(await _listed(provider="pop")))
         pop.retr.side_effect = poplib.error_proto("line too long")
         backend = await asyncio.to_thread(get_backend, "pop")
         with pytest.raises(KeyError, match="line too long"):
             await backend.get_message(mid)
         reply = await _call(tools.email_send, provider="pop", message_id=mid, action="reply", to="a@example.com")
         _nothing_happened(reply)
-        assert "line too long" in reply["content"]
-        smtp.assert_not_called()
+        assert "line too long" in reply["content"] and pop.close.call_count == 2 and pop.quit.call_count == 1
+        pop.smtp.assert_not_called()
+        pop.dele.side_effect = poplib.error_proto("-ERR EOF")
+        assert "connection was cut" in (await _call(tools.email_delete, provider="pop", message_id=mid, permanent=True))["content"]
         pop.pass_.side_effect = poplib.error_proto(b"-ERR invalid password https://me:fake@host")
         for tool, args in [(tools.email_get, {}), (tools.email_delete, {"permanent": True})]:
             said = (await _call(tool, provider="pop", message_id=mid, **args))["content"]
             assert "sign-in" in said and "ref:" in said and "fake" not in said
 
-    async def test_pop_delete_after_renumbering(self, pop_box) -> None:
-        mails, pop = pop_box
+    @pytest.mark.parametrize("delete", [True, False])
+    async def test_pop_after_renumbering(self, pop, delete):
         mid = list(await _listed(provider="pop"))[1]
-        mails.pop(0)
-        await _call(tools.email_delete, provider="pop", message_id=mid, permanent=True)
-        assert [subject for _, subject in mails] == ["Neighbour"]
-        assert pop.uidl.call_count == 2
-
-    async def test_pop_read_and_reply_after_renumbering(self, pop_box, smtp) -> None:
-        mails, pop = pop_box
-        mid = list(await _listed(provider="pop"))[1]
-        assert mid == "pop-70-" + mails[1][0].hex()
+        assert mid == "pop-70-" + pop.mails[1][0].hex()
         mail = {"provider": "pop", "message_id": mid}
-        mails.pop(0)
+        pop.mails.pop(0)
+        if delete:
+            await _call(tools.email_delete, **mail, permanent=True)
+            assert [subject for _, subject in pop.mails] == ["Neighbour"] and pop.uidl.call_count == 5
+            return
         assert "Chosen" in (await _call(tools.email_get, **mail))["content"]
         reply = {**mail, "action": "reply", "to": "a@example.com", "body": "Yes"}
         assert "Sent successfully" in (await _call(tools.email_send, **reply))["content"]
-        sent = smtp.return_value.__enter__.return_value.send_message
+        sent = pop.smtp.return_value.__enter__.return_value.send_message
         assert sent.call_args.args[0]["Subject"] == "Re: Chosen"
-        mails.pop(0)
+        pop.mails.pop(0)
         for tool, args in [(tools.email_get, mail), (tools.email_send, reply),
                            (tools.email_delete, {**mail, "permanent": True})]:
             assert "no longer in the mailbox" in (await _call(tool, **args))["content"]
         assert pop.retr.call_count == 2 and sent.call_count == 1
         pop.dele.assert_not_called()
 
-    async def test_pop_refuses_unsafe_ids(self, pop_box) -> None:
-        mails, pop = pop_box
+    async def test_pop_refuses_unsafe_ids(self, pop) -> None:
         mid = list(await _listed(provider="pop"))[1]
-        mails.append((mails[1][0], "Copy"))
+        pop.mails.append((pop.mails[1][0], "Copy"))
         ambiguous = list(await _listed(provider="pop"))
-        assert len(ambiguous) == 4
-        copy = mails.pop()
+        copy = pop.mails.pop()
         refused = await _call(tools.email_delete, provider="pop", message_id=ambiguous[0], permanent=True)
         _nothing_happened(refused)
-        assert "same" in refused["content"]
-        mails.append(copy)
+        assert len(ambiguous) == 4 and "same" in refused["content"]
+        pop.mails.append(copy)
         for key, reason in [("2", "list again"), (mid, "same"), (mid, "UIDL")]:
             if reason == "UIDL":
                 pop.uidl.side_effect = poplib.error_proto(b"-ERR unsupported")
                 rows = await _listed(provider="pop")
-                assert len(rows) == len(mails)
+                assert len(rows) == len(pop.mails)
                 assert "UIDL" in (await _call(tools.email_get, provider="pop", message_id=next(iter(rows))))["content"]
             args = {"message_id": key, "provider": "pop"}
             assert reason in (await _call(tools.email_get, **args))["content"]
@@ -404,11 +406,12 @@ class TestPop:
 
     @pytest.mark.parametrize("error, hint", [(None, ""), (socket.gaierror(), "Check its name"),
         (ssl.SSLError(), "Check the port"), (ConnectionRefusedError(), "and port"), (TimeoutError(), "45 seconds"),
-        (poplib.error_proto(b"-ERR fake"), "refused the address and password")])
-    async def test_pop_account_trial_keeps_uidl_private(self, pop_box, monkeypatch, error, hint, caplog) -> None:
+        (poplib.error_proto(b"-ERR [aUth] fake"), "refused the address and password"),
+        (poplib.error_proto(b"-ERR fake"), "login refused"),
+        *((poplib.error_proto(f"-ERR [{c.lower()}] fake".encode()), c) for c in ("IN-USE", "LOGIN-DELAY", "SYS/TEMP"))])
+    async def test_pop_account_trial_keeps_uidl_private(self, pop, monkeypatch, error, hint, caplog) -> None:
         from kazma_ui import email_api
-        mails, pop = pop_box
-        mails.pop()
+        pop.mails.pop()
         monkeypatch.setattr(accounts, "alias_problem", lambda *a, **kw: "")
         monkeypatch.setattr(accounts, "add_password_account", lambda *a, **kw: {"alias": "work"})
         monkeypatch.setattr(email_api, "_mail_hosts_refusal", lambda backend: None)
@@ -419,15 +422,16 @@ class TestPop:
         response = await email_api.email_account_add(body)
         if error:
             pop.close.assert_called_once()
-            assert hint in response.body.decode() and "fake" not in response.body.decode() + caplog.text
+            text = response.body.decode()
+            assert hint in text and "('TLS" not in text and "fake" not in text + caplog.text
             return
         assert json.loads(response.body)["ok"] and b"xxxxx" not in response.body
         pop.uidl.assert_called_once_with()
         pop.top.assert_called_once_with(2, 20)
         assert pop.user.call_count == 1
 
-    async def test_pop_waits_off_loop(self, pop_box) -> None:
-        pop, loop, released = pop_box[1], asyncio.get_running_loop(), []
+    async def test_pop_waits_off_loop(self, pop) -> None:
+        loop, released = asyncio.get_running_loop(), []
         def slow_login(_):
             ready = threading.Event()
             loop.call_soon_threadsafe(ready.set)

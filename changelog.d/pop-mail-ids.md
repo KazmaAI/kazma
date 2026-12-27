@@ -1,6 +1,5 @@
 ## POP mail keeps its identity across sign-ins (2026-12-27)
 
-**Chat** · Reading, replying to and deleting POP mail now follow the selected message even when the inbox changes.
+**Chat** · Kazma checks each POP preview before showing it and uses the server's unique ID to find the mail again for reads, replies and deletions.
 
-List mail again before using an old message number. Servers without unique IDs (UIDL) offer previews only.
-Unreadable previews are marked in the list. Kazma checks for mailbox changes and asks you to try again if the mailbox is busy.
+List again if you have an old message number. Messages without a usable unique ID (UIDL) are preview-only. After three extra sign-ins, Kazma marks remaining previews as "Preview not loaded". You can still open those messages if they have a unique ID.

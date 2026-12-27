@@ -49,44 +49,26 @@ class _LoginRefused(poplib.error_proto):
     """A safe authentication failure for the account page and chat."""
 
 
-def _ids(server: poplib.POP3_SSL) -> dict[int, str] | None:
-    """Encode UIDLs for tables, cards and URLs."""
+def _ids(server: poplib.POP3_SSL) -> dict[int, bytes]:
     try:
         _, rows, _ = server.uidl()
     except poplib.error_proto as exc:
         if _refused(exc):
-            return None
+            return {}
         raise
     ids = {}
     for row in rows:
         number, _, uid = row.partition(b" ")
-        if not number.isdigit():
-            continue
-        n = int(number)
-        if n in ids or not uid or not all(33 <= c <= 126 for c in uid):
-            ids[n] = f"preview-{n}"
-        else:
-            ids[n] = f"pop-{len(uid)}-{uid.hex()}"
+        if number.isdigit():
+            n = int(number)
+            ids[n] = uid if n not in ids and all(33 <= c <= 126 for c in uid) else b""
     return ids
 
 
-def _number(server: poplib.POP3_SSL, message_id: str) -> int:
-    mid = str(message_id).strip()
-    if mid.startswith("duplicate-"):
-        raise KeyError(_DUPLICATE)
-    if mid.startswith("preview-"):
-        raise KeyError("This mail has no usable UIDL. Only a preview is available.")
-    if not mid.startswith("pop-"):
-        raise KeyError("Old or invalid POP id. Please list again.")
-    ids = _ids(server)
-    if ids is None:
-        raise KeyError("The POP server refused UIDL. Only previews are available.")
-    matches = [n for n, key in ids.items() if key == mid]
-    if not matches:
-        raise KeyError("This mail is no longer in the mailbox. Please list again.")
-    if len(matches) > 1:
-        raise KeyError(_DUPLICATE)
-    return matches[0]
+def _id(n: int, uid: bytes | None, duplicates) -> str:
+    if not uid:
+        return f"preview-{n}"
+    return f"duplicate-{n}" if uid in duplicates else f"pop-{len(uid)}-{uid.hex()}"
 
 
 class PopSmtpBackend:
@@ -128,14 +110,18 @@ class PopSmtpBackend:
                 M.close()
             logger.warning("POP sign-in: %s", type(exc).__name__)
             if M is not None and _refused(exc):
-                raise _LoginRefused(described_error("POP sign-in failed: invalid credentials", OSError())) from None
+                code = exc.args[0][4:].strip().split(b" ", 1)[0].upper()
+                why = "invalid credentials" if code == b"[AUTH]" else "login refused"
+                if code in (b"[IN-USE]", b"[LOGIN-DELAY]", b"[SYS/TEMP]"):
+                    why = f"{code.decode()} busy, try later"
+                raise _LoginRefused(described_error(f"POP sign-in: {why}", OSError())) from None
             if isinstance(exc, poplib.error_proto):
                 raise KeyError(_CHANGED) from None
             if isinstance(exc, OSError):
                 hints = {socket.gaierror: "Server name not found", TimeoutError: "Connection timed out",
                          ssl.SSLError: "TLS failed", ssl.SSLCertVerificationError: "Certificate verification failed",
                          ConnectionRefusedError: "Connection refused. Check the port"}
-                raise type(exc)(hints.get(type(exc), "POP connection interrupted")) from None
+                raise type(exc)(1, hints.get(type(exc), "POP connection interrupted")) from None
             if isinstance(exc, MailHostRefused):
                 raise
             raise KeyError("Invalid POP sign-in details") from None
@@ -163,7 +149,7 @@ class PopSmtpBackend:
         M = self._pop()
         try:
             _count, _size = M.stat()
-            ids = _ids(M) or {}
+            ids = _ids(M)
             duplicates = {key for key, count in Counter(ids.values()).items() if count > 1}
             # POP message numbers 1..n (oldest first typically)
             nums = list(range(1, int(_count) + 1))
@@ -172,15 +158,18 @@ class PopSmtpBackend:
             out: list[EmailMessage] = []
             q = (query.query or "").strip().lower()
             for n in page:
+                uid, checking = ids.get(n), False
+                mid = _id(n, uid, duplicates)
                 if M is None:
-                    out.append(EmailMessage(f"preview-{n}", "Preview unreadable", ""))
+                    out.append(EmailMessage(mid, "Preview not loaded", ""))
                     continue
                 try:
                     # TOP: headers + few body lines for snippet
                     _resp, lines, _octets = M.top(n, 20)
-                    mid = ids.get(n, f"preview-{n}")
-                    if mid in duplicates:
-                        mid = f"duplicate-{n}"
+                    checking = True
+                    if (M.uidl(n).split() != [b"+OK", b"%d" % n, uid] if uid else M.stat() != (_count, _size)):
+                        raise poplib.error_proto("out of step")
+                    checking = False
                     m = self._parse_msg(lines, mid)
                     if q:
                         hay = f"{m.subject} {m.from_addr} {m.snippet}".lower()
@@ -189,18 +178,17 @@ class PopSmtpBackend:
                     out.append(m)
                 except Exception as exc:
                     out.append(EmailMessage(f"preview-{n}", "Preview unreadable", ""))
-                    if isinstance(exc, (poplib.error_proto, OSError)) and not _refused(exc):
+                    if checking or (isinstance(exc, (poplib.error_proto, OSError)) and not _refused(exc)):
                         M.close()
                         M = None
-                        if str(exc) != "line too long":
+                        if not checking and str(exc) != "line too long":
                             raise KeyError(_CHANGED) from None
-                        if retries < 3 and n != page[-1]:
+                        if retries < 3 and (checking or n != page[-1]):
                             retries += 1
                             M = self._pop()
-                            if (_ids(M) or {}) != ids:
+                            if (not ids.items() <= _ids(M).items() or
+                                    (sum(map(bool, ids.values())) < _count and M.stat() != (_count, _size))):
                                 raise KeyError(_CHANGED)
-            if M and M.stat() != (_count, _size):
-                raise KeyError(_CHANGED)
             return out
         except (poplib.error_proto, OSError, ValueError, IndexError):
             if M is None:
@@ -214,22 +202,40 @@ class PopSmtpBackend:
                     M.quit()
 
     async def get_message(self, message_id: str) -> EmailMessage:
-        return await asyncio.to_thread(self._locked, self._get, message_id)
+        return await asyncio.to_thread(self._locked, self._message, message_id)
 
-    def _get(self, message_id: str) -> EmailMessage:
-        M = self._pop()
-        complete = False
+    def _message(self, mid, delete=False):
+        if mid.startswith("duplicate-"):
+            raise KeyError(_DUPLICATE)
+        if not mid.startswith("pop-"):
+            raise KeyError("No usable UIDL. Please list again.")
         try:
-            n = _number(M, message_id)
-            _resp, lines, _octets = M.retr(n)
-            complete = True
-            return self._parse_msg(lines, message_id)
-        except (poplib.error_proto, OSError, ValueError) as exc:
-            reason = "POP line too long to read" if str(exc) == "line too long" else "Could not read POP mail"
-            raise KeyError(described_error(reason, OSError())) from None
-        finally:
-            with suppress(poplib.error_proto, OSError):
-                M.quit() if complete else M.close()
+            M = self._pop()
+        except OSError as exc:
+            raise KeyError(str(exc)) from None
+        try:
+            ids = _ids(M)
+            matches = [n for n, uid in ids.items() if _id(n, uid, ()) == mid]
+            if not matches:
+                raise KeyError("This mail is no longer in the mailbox or has no UIDL. Please list again.")
+            if len(matches) > 1:
+                raise KeyError(_DUPLICATE)
+            result = M.dele(matches[0]) if delete else self._parse_msg(M.retr(matches[0])[1], mid)
+        except Exception as exc:
+            with suppress(OSError):
+                M.close()
+            if isinstance(exc, KeyError):
+                raise
+            reason = "POP request refused" if _refused(exc) else "POP connection was cut"
+            raise KeyError("POP line too long to read" if str(exc) == "line too long" else reason) from None
+        try:
+            M.quit()
+        except (poplib.error_proto, OSError):
+            with suppress(OSError):
+                M.close()
+            if delete:
+                raise OSError("POP deletion unconfirmed") from None
+        return None if delete else result
 
     async def _original(self, mid: str) -> EmailMessage:
         try:
@@ -257,28 +263,11 @@ class PopSmtpBackend:
             raise ProviderRefused("POP has no Trash: the mail can only be deleted for good")
         stopped = threading.Event()
         try:
-            await asyncio.to_thread(self._locked, self._delete, message_id, stopped)
+            await asyncio.to_thread(self._locked, lambda mid: self._message(mid, True), message_id, stopped)
+        except (_LoginRefused, MailHostRefused) as exc:
+            raise ProviderRefused(str(exc)) from None
         finally:
             stopped.set()
-
-    def _delete(self, message_id: str) -> None:
-        M = None
-        try:
-            M = self._pop()
-            M.dele(_number(M, message_id))
-        except Exception as exc:
-            if M is not None:
-                with suppress(OSError):
-                    M.close()  # Never commit a DELE whose answer was lost.
-            if isinstance(exc, KeyError) or (M is None and isinstance(exc, (_LoginRefused, OSError, ValueError))):
-                raise ProviderRefused(str(exc)) from None
-            raise ProviderRefused(described_error("POP deletion refused", OSError())) from None
-        try:
-            M.quit()
-        except (poplib.error_proto, OSError):
-            with suppress(OSError):
-                M.close()
-            raise OSError("POP deletion unconfirmed") from None
 
     async def categorize(self, req: CategorizeRequest) -> None:
         raise ProviderRefused("POP has no read marks, stars, labels or folders")

@@ -169,8 +169,8 @@ async def test_pop_backend_list_send_delete() -> None:
     ]
 
     class FakePop:
-        def uidl(self):
-            return b"+OK", [b"1 unique"], 8
+        def uidl(self, n=None):
+            return b"+OK 1 unique" if n else (b"+OK", [b"1 unique"], 8)
 
         def stat(self):
             return (1, 100)
