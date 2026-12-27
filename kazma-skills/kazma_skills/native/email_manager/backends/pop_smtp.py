@@ -111,7 +111,7 @@ class PopSmtpBackend:
             logger.warning("POP sign-in: %s", type(exc).__name__)
             if M is not None and _refused(exc):
                 code = exc.args[0][4:].strip().split(b" ", 1)[0].upper()
-                why = "invalid credentials" if code == b"[AUTH]" else "login refused"
+                why = "invalid credentials" if code == b"[AUTH]" else "login refused, check the sign-in details"
                 if code in (b"[IN-USE]", b"[LOGIN-DELAY]", b"[SYS/TEMP]"):
                     why = f"{code.decode()} busy, try later"
                 raise _LoginRefused(described_error(f"POP sign-in: {why}", OSError())) from None
@@ -121,7 +121,8 @@ class PopSmtpBackend:
                 hints = {socket.gaierror: "Server name not found", TimeoutError: "Connection timed out",
                          ssl.SSLError: "TLS failed", ssl.SSLCertVerificationError: "Certificate verification failed",
                          ConnectionRefusedError: "Connection refused. Check the port"}
-                raise type(exc)(1, hints.get(type(exc), "POP connection interrupted")) from None
+                code = (1,) if isinstance(exc, ssl.SSLError) else ()  # its text is the second value
+                raise type(exc)(*code, hints.get(type(exc), "POP connection interrupted")) from None
             if isinstance(exc, MailHostRefused):
                 raise
             raise KeyError("Invalid POP sign-in details") from None
@@ -177,7 +178,7 @@ class PopSmtpBackend:
                             continue
                     out.append(m)
                 except Exception as exc:
-                    out.append(EmailMessage(f"preview-{n}", "Preview unreadable", ""))
+                    out.append(EmailMessage(mid, "Preview unreadable", ""))
                     if checking or (isinstance(exc, (poplib.error_proto, OSError)) and not _refused(exc)):
                         M.close()
                         M = None
@@ -205,6 +206,7 @@ class PopSmtpBackend:
         return await asyncio.to_thread(self._locked, self._message, message_id)
 
     def _message(self, mid, delete=False):
+        mid = str(mid).strip()
         if mid.startswith("duplicate-"):
             raise KeyError(_DUPLICATE)
         if not mid.startswith("pop-"):

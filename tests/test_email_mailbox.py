@@ -279,7 +279,7 @@ class TestPop:
             assert "changed" in await tools.email_list(provider="pop")
             return
         rows = await _listed(provider="pop")
-        assert len(rows) == count and "unreadable" in rows.pop(f"preview-{bad}")
+        assert len(rows) == count and "unreadable" in rows.pop(f"pop-1-3{bad}")
         for i, (mid, row) in zip((i for i in range(count,0,-1) if i != bad), rows.items(), strict=True):
             assert f"Mail {i}" in row and mid.endswith(str(i).encode().hex())
         await _call(tools.email_delete, provider="pop", message_id=list(rows)[count-bad], permanent=True)
@@ -390,7 +390,7 @@ class TestPop:
         _nothing_happened(refused)
         assert len(ambiguous) == 4 and "same" in refused["content"]
         pop.mails.append(copy)
-        for key, reason in [("2", "list again"), (mid, "same"), (mid, "UIDL")]:
+        for key, reason in [(2, "list again"), (f" {mid} ", "same"), (mid, "UIDL")]:
             if reason == "UIDL":
                 pop.uidl.side_effect = poplib.error_proto(b"-ERR unsupported")
                 rows = await _listed(provider="pop")
@@ -407,7 +407,7 @@ class TestPop:
     @pytest.mark.parametrize("error, hint", [(None, ""), (socket.gaierror(), "Check its name"),
         (ssl.SSLError(), "Check the port"), (ConnectionRefusedError(), "and port"), (TimeoutError(), "45 seconds"),
         (poplib.error_proto(b"-ERR [aUth] fake"), "refused the address and password"),
-        (poplib.error_proto(b"-ERR fake"), "login refused"),
+        (poplib.error_proto(b"-ERR fake"), "check the sign-in details"),
         *((poplib.error_proto(f"-ERR [{c.lower()}] fake".encode()), c) for c in ("IN-USE", "LOGIN-DELAY", "SYS/TEMP"))])
     async def test_pop_account_trial_keeps_uidl_private(self, pop, monkeypatch, error, hint, caplog) -> None:
         from kazma_ui import email_api
@@ -423,7 +423,7 @@ class TestPop:
         if error:
             pop.close.assert_called_once()
             text = response.body.decode()
-            assert hint in text and "('TLS" not in text and "fake" not in text + caplog.text
+            assert hint in text and "('TLS" not in text and "Errno" not in text and "fake" not in text + caplog.text
             return
         assert json.loads(response.body)["ok"] and b"xxxxx" not in response.body
         pop.uidl.assert_called_once_with()
