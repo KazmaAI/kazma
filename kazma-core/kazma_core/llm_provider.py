@@ -1024,26 +1024,26 @@ class LLMProvider:
 
             exc._key_failure = key_failure(exc)
             exc.__context__ = None
+            if exc.__cause__ is None:
+                raise
             raise exc from self._safe_cause(exc.__cause__)
         finally:
             del active[slot]
 
-    def _safe_cause(self, cause: BaseException | None):  # an exception or None; SonarCloud misreads the union
+    def _safe_cause(self, cause: BaseException) -> BaseException:
         """Keep transport evidence for never_connected without exporting the request."""
-        if isinstance(cause, LLMError):
-            cause = cause.__cause__
+        cause = (cause.__cause__ or cause) if isinstance(cause, LLMError) else cause
         if isinstance(cause, httpx.HTTPStatusError) and cause.response is not None:
-            status = cause.response.status_code
-            reply = httpx.Response(status, content=self._log_text(_body_text(cause.response), 4000).encode(errors="replace"))
-            return httpx.HTTPStatusError(f"HTTP {status}", request=httpx.Request("POST", "/"), response=reply)
+            text = self._log_text(_body_text(cause.response), 4000).encode(errors="replace")
+            reply = httpx.Response(cause.response.status_code, content=text)
+            return httpx.HTTPStatusError(f"HTTP {reply.status_code}", request=httpx.Request("POST", "/"), response=reply)
         if isinstance(cause, httpx.TransportError):
             cause.args = (self._log_text(cause),)
             cause.__cause__ = cause.__context__ = None
             return cause
-        for kind in (ConnectionRefusedError, ConnectionError, TimeoutError):
-            if isinstance(cause, kind):
-                return kind(self._log_text(cause))
-        return httpx.ConnectError(self._log_text(cause)) if never_connected(cause) else None
+        other = httpx.ConnectError if never_connected(cause) else RuntimeError
+        known = (ConnectionRefusedError, ConnectionError, TimeoutError)
+        return next((k for k in known if isinstance(cause, k)), other)(f"{type(cause).__name__}: {self._log_text(cause)}")
 
     def _trace(self) -> str:
         exc = sys.exc_info()[1]
