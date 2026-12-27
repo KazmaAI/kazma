@@ -274,3 +274,33 @@ jobs:
         if: always()
         with:
           flag: durable
+
+  report:
+    # No test turns this run red: a job is cut off at its time limit, or its setup or upload fails.
+    # Nobody saw that every night from 26 November to 25 December 2026.
+    needs: [coverage, postgres, browser, drills, container, durable]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Keep the one issue that says a coverage night was cut off
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ contains(needs.*.result, 'failure') && 'failure' || contains(needs.*.result, 'cancelled') && 'cancelled' || contains(needs.*.result, 'skipped') && 'skipped' || 'success' }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: The nightly coverage jobs do not finish
+        run: |
+          set -euo pipefail
+          number="$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq '[.[] | select(.title == env.TITLE)][0].number // empty')"
+          body="The newest run ended \`$RESULT\`: $RUN. This issue closes itself when a run passes."
+          if [ "$RESULT" = success ]; then
+            if [ -n "$number" ]; then gh issue close "$number" --comment "They pass again: $RUN"; fi
+          elif [ -n "$number" ]; then
+            gh issue edit "$number" --body "$body"
+          else
+            gh issue create --title "$TITLE" --body "$body"
+          fi
