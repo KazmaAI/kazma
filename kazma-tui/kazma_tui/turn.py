@@ -52,12 +52,12 @@ class Turn:
     thread: str = ""
     draft: str = ""
     answer: str = ""
+    error: str = ""
     state: str = "open"
     tokens: int = 0
     gate: str = ""
     #: Why an "unsent" message was not sent (a word key).
     why: str = "turn.unsent"
-    reason: str = ""
 
     def apply(self, kind: str, data: dict[str, Any]) -> None:
         if kind == "resumed":
@@ -81,7 +81,7 @@ class Turn:
             self.draft += content
         elif kind == "error":
             clean = "".join(c if c.isprintable() else " " for c in redact_secrets(content))
-            self.reason = clean.strip()[:600]
+            self.error = clean.strip()[:600]
             self.state = "failed"
         elif kind in ("approval_required", "hitl") and not data.get("replay"):
             self.state = "wait" if data.get("state", "pending") == "pending" else "open"

@@ -125,15 +125,36 @@ def friendly_llm_error(
     five rounds of debugging on 2026-09-11 — the key was fine, the provider
     behind the chosen model was not.
     """
-    status_code = _extract_http_status_code(exc)
-    if status_code in (401, 403):
-        where = " / ".join(p for p in (model.strip(), base_url.strip()) if p)
-        target = f" by {where}" if where else ""
-        return (
-            f"⚠️ The model request was rejected{target} due to an invalid or "
-            "missing API key. Go to Settings > Providers & Connectors and update the "
-            "credentials for that provider."
-        )
+    variable = getattr(exc, "missing_key_env", "")
+    if variable or _extract_http_status_code(exc) in (401, 403):
+        from urllib.parse import urlsplit
+
+        from kazma_core.language_lock import in_their_language
+
+        try:
+            from kazma_ui.i18n import current_language, t
+        except ImportError:
+            # A standalone core install has no interface catalog.
+            if variable:
+                return f"⚠️ This model's provider has no API key. Add it in Settings > Providers & Connectors, or set {variable}."
+            return "⚠️ The provider rejected the API key."
+
+        if variable:
+            en = t("settings.provider_check.missing_key", "en", variable=variable)
+            ar = t("settings.provider_check.missing_key", "ar", variable=variable)
+        else:
+            try:
+                host = urlsplit(base_url.strip()).hostname
+            except ValueError:
+                host = None
+            from kazma_core.errors import redact_secrets
+
+            where = redact_secrets(" / ".join(p for p in (model.strip(), host) if p))
+            en = t("settings.provider_check.rejected_key", "en", target=f" by {where}" if where else "")
+            ar = t("settings.provider_check.rejected_key", "ar", target=f" ({where})" if where else "")
+        if user_text is None:
+            return "⚠️ " + (ar if current_language() == "ar" else en)
+        return "⚠️ " + in_their_language(user_text, en, ar)
 
     if getattr(exc, "kind", "") == "rate_limit_exhausted":
         # Said from what was tried (FA-214): "lost the connection" sent the

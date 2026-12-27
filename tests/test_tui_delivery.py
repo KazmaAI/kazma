@@ -180,7 +180,7 @@ async def test_route_refusal(monkeypatch, case, lang):
         cost_breaker=breaker, provider_profile={"base_url": "https://example.invalid"} if case == "key" else {},
     ))
     msg = {"large": "x" * 512001, "empty": "", "yolo": "/yolo", "reset": "/reset",
-           "compact": "/compact"}.get(case, "hi")
+           "compact": "/compact", "key": "hi" if lang == "en" else "مرحبا"}.get(case, "hi")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http:
         body = {"last_event_id": 1, "session_id": sid} if case == "attach" else {
             "message": msg, "session_id": sid, "model": "blocked" if case == "model" else "",
@@ -198,16 +198,16 @@ async def test_route_refusal(monkeypatch, case, lang):
         return
     assert event["event"] == "error" and event["data"]["taken"] is False
     reason = {"large": "chat.message_too_large", "empty": "chat.message_empty",
-              "key": "chat.no_api_key", "budget": "chat.budget_used_up"}.get(case)
-    if reason:
+              "budget": "chat.budget_used_up"}.get(case)
+    if reason or case == "key":  # the missing key's sentence follows the message's language
         said = event["data"]["content"]
-        assert said == i18n.t(reason, lang, url="https://example.invalid") and "{" not in said
+        assert "{" not in said and (case == "key" or said == i18n.t(reason, lang))
         assert any("\u0600" <= letter <= "\u06ff" for letter in said) is (lang == "ar")
     turn = Turn(sid)
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: stream(response.text)),
                                  base_url="http://test") as http:
         await turn._read(http, {"message": msg}, lambda: None)
-    assert turn.state == "unsent" and turn.reason == event["data"]["content"]
+    assert turn.state == "unsent" and turn.error == event["data"]["content"]
 
 
 @pytest.mark.asyncio
@@ -276,7 +276,7 @@ async def test_error_reason_and_history(monkeypatch, case):
         if case == "resume":
             turn = Turn(sid)
             await turn._read(http, {"last_event_id": 1}, lambda: None)
-            assert turn.state == "failed" and turn.reason
+            assert turn.state == "failed" and turn.error
             return
         async with app.run_test(size=(120, 40)):
             chat = app.query_one(ChatPanel)
@@ -293,6 +293,21 @@ async def test_error_reason_and_history(monkeypatch, case):
                 assert next(sse_frames(stream(raw)))["data"]["content"] in shown
             elif case != "http":
                 assert "[bold]رفض[/bold]" in shown and "hidden123" not in shown
-                assert len(chat._turn.reason) <= 600 and chat._turn.reason.isprintable()
+                assert len(chat._turn.error) <= 600 and chat._turn.error.isprintable()
                 words = " ".join(" ".join(line.text for line in chat.query_one("#chat-log", RichLog).lines).split())
                 assert (word("turn.message_back_in_front") in words) is returned
+
+
+def test_server_error_is_bounded_plain_text():
+    from unittest.mock import Mock
+    from kazma_tui.chat import ChatPanel
+
+    turn = Turn("s")
+    turn.apply("error", {})
+    assert not turn.error
+    turn.apply("error", {"content": "[bold]literal[/bold] " + "x" * 5000})
+    assert len(turn.error) <= 1000
+    panel = Mock()
+    ChatPanel.write(panel, "error", turn.error)
+    shown = panel.query_one.return_value.write.call_args.args[0]
+    assert "[bold]literal[/bold]" in shown.plain

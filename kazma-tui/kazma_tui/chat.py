@@ -397,8 +397,8 @@ class ChatPanel(Vertical):
                 self._messages[:] = [row for row in self._messages if row is not pending]
                 box = self.query_one("#chat-input", Input)
                 since = box.value  # typed while this one was on its way
-                note = "turn.message_back" if turn.reason else "turn.back"  # the server's reason may not name it
-                self.write("error", (turn.reason or word(turn.why)) + " " + word(note + ("_in_front" if since else "")))
+                note = "turn.message_back" if turn.error else "turn.back"  # the server's reason may not name it
+                self.write("error", (turn.error or word(turn.why)) + " " + word(note + ("_in_front" if since else "")))
                 back = (typed or prompt) + (" " if since else "")
                 cursor = box.cursor_position + len(back)
                 box.value = back + since
@@ -408,7 +408,7 @@ class ChatPanel(Vertical):
                     self.write("system", word("turn.partial") + " · " + turn.draft)
                 self.write("system", handoff("turn.wait" if turn.state == "wait" else "turn.recover"))
                 if turn.state in ("failed", "empty"):
-                    self.write("error", turn.reason or word("turn." + turn.state))
+                    self.write("error", turn.error or word("turn." + turn.state))
         except Exception as exc:
             logger.warning("Terminal turn unavailable (%s)", type(exc).__name__)
             self.write("error", handoff("turn.recover"))
