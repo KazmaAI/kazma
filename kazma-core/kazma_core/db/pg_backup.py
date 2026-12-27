@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import time
 from pathlib import Path
 from typing import Any
@@ -416,18 +417,27 @@ def _is_valid_dump(path: Path) -> bool:
         return False
 
 
-def _scan_dumps(folder: Path) -> tuple[list[tuple[int, Path]], list[tuple[int, Path]]]:
+def _scan_dumps(
+    folder: Path, unreadable: list[tuple[int, Path]] | None = None,
+) -> tuple[list[tuple[int, Path]], list[tuple[int, Path]]]:
+    """The valid dumps, newest first, and the damaged ones. The clean-up deletes
+    from the second list, so a file that can't be opened goes to *unreadable*."""
     good, damaged = [], []
     for path in folder.glob("pg_shared_*.dump"):
+        stamp = time.time_ns()  # a file whose age can't be read counts as new
         try:
-            if not path.is_file() or path.is_symlink():
+            found = path.lstat()  # Python 3.14's is_file() hides that it wasn't allowed to look
+            if not stat.S_ISREG(found.st_mode):
                 continue
+            stamp = found.st_mtime_ns
             valid = _is_valid_dump(path)
-            stamp = path.stat().st_mtime_ns
+            stamp = path.stat().st_mtime_ns  # a dump removed meanwhile is none
         except FileNotFoundError:
             continue
         except OSError:
             logger.warning("[pg_backup] Cannot inspect a dump, leaving it alone")
+            if unreadable is not None:
+                unreadable.append((stamp, path))
             continue
         (good if valid else damaged).append((stamp, path))
     good.sort(reverse=True)
@@ -508,10 +518,16 @@ def _sweep_orphaned_tmp(out_dir: Path) -> int:
     return removed
 
 
-def latest_pg_backup() -> Path | None:
-    """Path of the most-recent valid PG dump, or None if none exists yet."""
-    files = valid_pg_backups()
-    return files[0] if files else None
+def latest_pg_backup(*, damaged: list[Path] | None = None) -> Path | None:
+    """Newest valid dump. *damaged* gets the damaged and unreadable dumps newer
+    than it, or all of them if none is valid."""
+    unreadable: list[tuple[int, Path]] = []
+    good, bad = _scan_dumps(pg_backup_dir(), unreadable)
+    bad = bad + unreadable
+    if damaged is not None:
+        damaged.extend(path for stamp, path in sorted(bad, reverse=True)
+                       if not good or stamp > good[0][0])
+    return good[0][1] if good else None
 
 
 @install_statements("which of Kazma's tables the database has")

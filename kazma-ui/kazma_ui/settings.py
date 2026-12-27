@@ -225,6 +225,7 @@ class SettingsRouterBuilder:
                     "temperature": config_store.get("llm.temperature", llm_cfg["temperature"]),
                     "timeout": config_store.get("llm.timeout", llm_cfg["timeout"]),
                 }
+            from kazma_core.update_watch import MODE, last_check
             agent_settings = {
                 "name": config_store.get("agent.name", agent.config.name),
                 "language": config_store.get("agent.language", agent.config.language),
@@ -243,6 +244,8 @@ class SettingsRouterBuilder:
                 request,
                 "settings.html",
                 {
+                    "update_mode": config_store.get(MODE, "all"),
+                    "update_check": last_check(config_store),
                     "model": model_settings,
                     "agent": agent_settings,
                     "connectors": connector_settings,
@@ -890,7 +893,7 @@ class SettingsRouterBuilder:
                 try:
                     proc = await _aio.to_thread(
                         _sp.run, [rclone, "lsd", "--max-depth", "1", "--", remote],
-                        capture_output=True, text=True, timeout=15,
+                        env=rclone_policy.remote_env(), capture_output=True, text=True, timeout=15,
                     )
                     if proc.returncode == 0:
                         return {"ok": True, "message": "Connection successful"}

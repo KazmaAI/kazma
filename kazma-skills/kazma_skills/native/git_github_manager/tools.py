@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import json
 import logging
 import os
@@ -178,7 +179,7 @@ def _checked_ref(
 
 
 def _refuse_unknown_remote(remote: str, remote_url: str) -> None:
-    """Refuse a remote the repository does not have (no ``remote.<x>.url``):
+    """Refuse a remote the repository does not have:
     git would take any other word, a URL among them, as where to push or
     pull (2026-11-10 audit)."""
     if not remote_url:
@@ -352,16 +353,40 @@ def _streams(result: Any, mask=_masked) -> str:
 
 
 def _push_known(code: int, stdout: str, err: str) -> bool:
-    refs = [line.split("\t", 2) for line in stdout.splitlines() if line[1:2] == "\t" and line.count("\t") >= 2]
+    # A later destination can lose its reply after an earlier one printed refs.
+    # A 413 refuses the pack, but Git also reports that request's lost sideband.
+    text = err.lower()
+    too_large = False
+    sideband = "send-pack: unexpected disconnect while reading sideband packet"
+    hangup = "fatal: the remote end hung up unexpectedly"
+    expected = ""
+    for line in text.split("\n"):
+        if line.startswith(("error: rpc failed; http 413", "rpc failed; http 413")):
+            if code != 1:
+                return False
+            too_large = True
+            expected = sideband
+        elif expected and line == expected:
+            expected = hangup if expected == sideband else ""
+        elif any(word in line for word in ("fatal: read error", "rpc failed", "unexpected disconnect", "hung up unexpectedly")):
+            return False
+        else:
+            expected = ""
+
+    refs = [line.split("\t", 2) for line in stdout.split("\n") if line[1:2] == "\t" and line.count("\t") >= 2]
     if refs:
         return all(flag == "=" or flag == "!" and reason.startswith(("[rejected]", "[remote rejected]"))
                    for flag, _, reason in refs)
-    text = err.lower()
-    if any(w in text for w in ("rpc failed", "unexpected disconnect", "send-pack:", "unpack-objects", "bad line length")):
+    if too_large:
+        return True
+    if any(w in text for w in ("send-pack:", "unpack-objects", "bad line length")):
         return False
-    if "hung up unexpectedly" in text and "upon initial contact" not in text:
-        return False
+    if any(line.startswith("fatal: transport '") and line.endswith("' not allowed") for line in text.split("\n")):
+        return True
+    if any(line.startswith("git: 'remote-") and "' is not a git command" in line for line in text.split("\n")):
+        return True
     return (code == 1 and "failed to push some refs" in text) or any(w in text for w in (
+        "hung up upon initial contact", "fatal: unable to connect to ", "fatal: unable to look up ",
         "unable to access '", "could not read from remote repository", "authentication failed", "could not read username",
         "could not read password", "not found", "not currently on a branch", "src refspec"))
 
@@ -532,7 +557,7 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
     target_branch = branch
     if action == "push":
         # Resolve active branch if not explicitly given
-        if not target_branch:
+        if not target_branch or target_branch == "HEAD":
             try:
                 b_res = await run_off_loop(["git", "branch", "--show-current"], cwd=cwd, env=env, capture_output=True, text=True, timeout=5)
                 target_branch = b_res.stdout.strip()
@@ -547,14 +572,45 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
         except Exception:
             has_upstream = False
 
-    # Retrieve the remote URL (used to push the URL directly so the auth
-    # http.extraheader applies to exactly this target — see auth note below).
-    try:
-        remote_res = await run_off_loop(["git", "config", "--get", f"remote.{remote}.url"], cwd=cwd, env=env, capture_output=True, text=True, timeout=5)
-        remote_url = remote_res.stdout.strip()
-    except Exception:
-        remote_url = ""
-    _refuse_unknown_remote(remote, remote_url)
+    # Fetch without a name follows the current branch, even without origin.
+    # Keep push destinations out of argv and let Git use every push URL.
+    async def read(*args: str) -> str:
+        try:
+            result = await run_off_loop(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, timeout=5)
+        except Exception as exc:
+            raise RefusedBeforeEffect("Error: Could not check the Git remote.") from exc
+        return result.stdout.strip() if result.returncode == 0 else ""
+
+    if action == "push":
+        url = "" if has_upstream else await read("config", "--get", f"remote.{remote}.url")
+        _refuse_unknown_remote(remote, url or await read("remote", "get-url", "--push", "--all", remote))
+        if not target_branch:
+            raise RefusedBeforeEffect("Error: not currently on a branch. Name a branch to push.")
+        # A bare source inherits the force flag of remote.<name>.push.
+        ref = target_branch if target_branch.startswith("refs/") else f"refs/heads/{target_branch}"
+        tag = f"refs/tags/{target_branch}"
+        if ref != target_branch and not await read("show-ref", "--verify", ref) and await read("show-ref", "--verify", tag):
+            ref = tag
+        # A review server's setting (refs/heads/*:refs/for/*) must not become a direct push.
+        for spec in (await read("config", "--get-all", f"remote.{remote}.push")).splitlines():
+            source, _, target = spec.lstrip("+").partition(":")
+            if target and target != source and (source == "HEAD" or any(
+                    fnmatch.fnmatchcase(ref, name) for name in (source, f"refs/heads/{source}"))):
+                raise RefusedBeforeEffect(f"Error: Nothing pushed. remote.{remote}.push sends this branch to another "
+                                          "name. Push it with git yourself.")
+        cmd.extend(["-c", f"remote.{remote}.mirror=false"])
+    else:
+        remotes = (await read("remote")).splitlines()
+        if not remotes or (remote != "origin" and remote not in remotes):
+            _refuse_unknown_remote(remote, "")
+        if remote != "origin" or ("origin" not in remotes and len(remotes) > 1):
+            current = await read("branch", "--show-current")
+            tracked = await read("config", "--get", f"branch.{current}.remote") if current else ""
+            if remote != "origin" and tracked and tracked != remote:
+                raise RefusedBeforeEffect(f"Error: Nothing fetched. This branch follows "
+                                          f"{'a local branch' if tracked == '.' else _masked(tracked)}, not {remote}.")
+            if remote == "origin" and not tracked:
+                raise RefusedBeforeEffect("Error: Nothing fetched. Name a remote: " + _masked(", ".join(remotes)))
 
     # ── Auth: Authorization: Basic via http.extraheader ──
     # The App installation token (ghs_*) authenticates git HTTPS as
@@ -574,16 +630,11 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
     if action == "push":
         cmd.extend(["--porcelain", *git_auth.no_verify(env)])
 
-    if action == "push":
-        # Push the URL directly when resolved (extraheader auth applies to it).
-        push_target = remote_url if remote_url else remote
-        if not has_upstream and target_branch:
-            # --set-upstream needs the named remote, not a URL; use remote name
-            # (extraheader still authenticates the underlying request).
-            # "--": what follows is a remote and a refspec, never an option.
-            cmd.extend(["--set-upstream", "--", remote, target_branch])
-        elif target_branch:
-            cmd.extend(["--", push_target, target_branch])
+        if not has_upstream:
+            cmd.append("--set-upstream")
+        cmd.extend(["--", remote, f"{ref}:{ref}"])
+    elif remote != "origin":
+        cmd.extend(["--", remote])
 
     # The server's environment without its secrets (above): a push or pull
     # runs the repository's hooks, which have no business with the vault key.
@@ -632,7 +683,7 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
         r = await run_off_loop(
             cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=30
         )
-        err = "\n".join(line for line in r.stderr.splitlines() if not line.startswith("remote:"))
+        err = "\n".join(line for line in re.split(r"[\r\n]", r.stderr) if not line.startswith("remote:"))
         known = action == "pull" or _push_known(r.returncode, r.stdout, err)
         if refresh and known and 0 < r.returncode <= 128 and _looks_like_auth_failure(err):
             fresh = await _owners_app_token(fresh=True)
@@ -640,24 +691,19 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
                 token = fresh
                 git_auth.set_token_header(env, token)
                 return await _run()
-        return r.returncode, _git_result(r.returncode, _streams(r, _safe_output), known=known, note=" Nothing merged." if fetching else "")
+        output = _streams(r, _safe_output)
+        if not fetching and r.returncode and any(
+            reason in err for reason in ("process for submodule", "failed to push all needed submodules")
+        ):
+            output += ("\nCheck push.recurseSubmodules. Verify the submodule's remote and branch, "
+                       "or push its commits separately before retrying.")
+        return r.returncode, _git_result(r.returncode, output, known=known, note=" Nothing merged." if fetching else "")
 
     fetching = action == "pull"
     try:
         returncode, output = await _run(action == "push")
         if returncode:
             return output
-
-        # Self-healing: if push rejected because remote is ahead, auto-rebase and retry push!
-        if action == "push" and ("fetch first" in output or "non-fast-forward" in output or "remote contains work" in output):
-            logger.info("[git_push_pull] Push rejected (remote ahead) — auto-rebasing and retrying push")
-
-            not_rebased = await _rebase_onto_remote(cwd, token, remote, target_branch or "main")
-            if not_rebased is not None:
-                return effect_unknown("Error: " + output + not_rebased)
-
-            # Retry push
-            return (await _run())[1]
 
         if action == "pull":
             fetching = False
@@ -670,57 +716,10 @@ async def _git_sync(action: str = "pull", branch: str | None = None, remote: str
         return _git_result(1 if fetching else -1, f"running git {action}: {err_msg}", note=" Nothing merged." if fetching else "")
 
 
-async def _rebase_onto_remote(cwd: str, token: str, remote: str, branch: str) -> str | None:
-    """Rebase the local branch onto *remote*'s *branch*, for a push the
-    remote refused as behind; None once rebased, else why not (to add to
-    the push's answer).
-
-    Fetched first, and rebased onto exactly the commit whose files were
-    checked: a rebase writes the remote's files and replays the local
-    commits (a branch tracking kazma.local.yaml must not land in an
-    install-folder workspace, ``safety.git_tree_writes``). It ran
-    ``git pull --rebase`` unchecked until 2026-11-16.
-    """
-    from kazma_core.safety.git_tree_writes import switch_refusal
-    from kazma_core.security import git_auth
-    from kazma_core.security.child_env import tool_child_env
-
-    remote = _checked_ref(remote, "remote")
-    branch = _checked_ref(branch, "branch")
-    # As the push's own: no secrets, the token as a header, no helper; the
-    # space's own environment (S2-12 review, findings 1 and 2).
-    env = await asyncio.to_thread(
-        git_auth.git_command_env, tool_child_env(git_auth.clone_auth_env(token)), cwd)
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GIT_CONFIG_GLOBAL"] = os.devnull
-    env["GIT_CONFIG_SYSTEM"] = os.devnull
-    fetch_cmd = ["git", "-c", "credential.helper=", "fetch", "--", remote, branch]
-    await run_off_loop(fetch_cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
-    fetched = await _fetched_commit(cwd)
-    if not fetched:
-        return ""
-    refused = await asyncio.to_thread(switch_refusal, cwd, fetched, tool="git_push", rebase=True)
-    if refused:
-        return "\n[Kazma] Did not rebase onto the remote: " + refused
-    await run_off_loop(["git", "rebase", *git_auth.no_verify(env), fetched],
-                       cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
-    return None
-
-
 def _git_verb(action: str) -> str:
     """The git subcommand an action runs first: a pull fetches, then merges
     after the files are checked (:func:`_merge_upstream`)."""
     return "fetch" if action == "pull" else action
-
-
-async def _fetched_commit(cwd: str) -> str:
-    """The commit the last fetch brought (``FETCH_HEAD``), or ``""``."""
-    from kazma_core.safety.git_read import run_read
-
-    code, out, _err = await asyncio.to_thread(
-        run_read, ["rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}"], cwd,
-    )
-    return out.strip() if code == 0 else ""
 
 
 async def _merge_upstream(cwd: str, fetch_output: str) -> str:
@@ -771,9 +770,10 @@ async def git_push(branch: str | None = None, remote: str = "origin") -> str:
 
     Use this to publish local commits to GitHub. Uploads the current branch's
     commits to the named remote (default origin). If the branch has no upstream
-    tracking, ``--set-upstream`` is added automatically.
+    tracking, ``--set-upstream`` is added automatically. The branch keeps its
+    name on the remote. A tag is pushed by its name too.
 
-    :param branch: Branch to push (e.g. 'main'). Auto-detected from the current
+    :param branch: Branch or tag to push (e.g. 'main'). Auto-detected from the current
         branch if omitted.
     :param remote: Remote name (default 'origin').
     """

@@ -2226,6 +2226,22 @@
             setTimeout(tick, 2500);
         },
 
+        updateMode: 'all', savedUpdateMode: 'all', savingUpdateMode: false,
+        async saveUpdateMode() {
+            this.savingUpdateMode = true;
+            try {
+                await window.kazmaSave('/api/settings/single', {
+                    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ key: 'notifications.update_watch', value: this.updateMode, category: 'notifications' }),
+                });
+                this.savedUpdateMode = this.updateMode;
+                showToast(_t('settings.hub.saved', 'Saved.'), 'success');
+            } catch (e) {
+                this.updateMode = this.savedUpdateMode;
+                showToast(e.message || _t('settings.save_failed', 'Save failed'), 'error');
+            } finally { this.savingUpdateMode = false; }
+        },
+
         async checkUpdates() {
             try {
                 this.updateInfo = await this._fetch('/api/settings/system/updates');

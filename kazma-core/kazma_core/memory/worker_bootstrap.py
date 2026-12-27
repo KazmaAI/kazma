@@ -1497,6 +1497,11 @@ def _malware_signatures() -> None:
     signature_alert_sweep()
 
 
+def _update_watch() -> None:
+    from kazma_core import update_watch
+    update_watch.update_sweep()
+
+
 def _dependency_advisories() -> None:
     # Roadmap theme 11 (after FA-258): once a day, OSV asked about every
     # installed version; a new advisory is told in one ops alert.
@@ -1652,6 +1657,7 @@ _MAINTENANCE_SWEEPS: tuple[tuple[str, Callable[[], None]], ...] = (
     ("document worker broker", _document_broker),
     ("guard dependencies", _guard_dependencies),
     ("malware signatures", _malware_signatures),
+    ("update watch", _update_watch),
     ("dependency advisories", _dependency_advisories),
     ("model failover drill", _model_failover_drill),
     ("provider health", _provider_health),

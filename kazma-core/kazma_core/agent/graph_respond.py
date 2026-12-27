@@ -476,9 +476,10 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                     )})
             except Exception as exc:
                 logger.warning("[Respond] Could not synthesize final answer: %s", exc)
+                from kazma_core.agent.content_refusal import person_text
                 from kazma_core.retry import friendly_llm_error
 
-                failed = friendly_llm_error(exc).removeprefix("⚠️").strip()
+                failed = friendly_llm_error(exc, user_text=person_text(messages)).removeprefix("⚠️").strip()
                 messages.append({"role": "assistant", "task_notice": True, "content": _partial_notice(
                     state, messages, max_hit=_max_hit, junk_final=_junk_final,
                     summary=f"the final summary could not be written ({failed})",

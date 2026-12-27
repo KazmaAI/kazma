@@ -135,3 +135,18 @@ async def test_visible_draft_pause_and_resume():
             await worker.wait()
             assert chat._last_response == "answer" and "[preview]" not in str(preview.render())
             assert [m["content"] for m in chat._messages] == ["question", "answer"]
+
+
+def test_server_error_is_bounded_plain_text():
+    from unittest.mock import Mock
+    from kazma_tui.chat import ChatPanel
+
+    turn = Turn("s")
+    turn.apply("error", {})
+    assert not turn.error
+    turn.apply("error", {"content": "[bold]literal[/bold] " + "x" * 5000})
+    assert len(turn.error) <= 1000
+    panel = Mock()
+    ChatPanel.write(panel, "error", turn.error)
+    shown = panel.query_one.return_value.write.call_args.args[0]
+    assert "[bold]literal[/bold]" in shown.plain

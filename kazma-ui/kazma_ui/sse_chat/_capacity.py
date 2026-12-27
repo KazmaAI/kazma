@@ -43,7 +43,7 @@ def yolo_turn_open(thread_id: str) -> bool:
 
     try:
         return active_turns.is_turn_running(thread_id) or bool(status_rows(thread_id)[0])
-    except store_errors() as exc:  # The error's own words can hold a card's text.
+    except (*store_errors(), IndexError) as exc:  # The error's own words can hold a card's text.
         logger.warning("[Chat] approvals unreadable (%s); the YOLO reply stays live", type(exc).__name__)
         return True
 
@@ -136,8 +136,9 @@ def intercept_capacity_fast_path(
 
     if is_yolo_command(raw_msg):
         # Switch first: reading the approvals can wait for a locked store.
-        confirmation = _yolo_confirmation(thread_id, session_id, raw_msg)
-        running = yolo_turn_open(thread_id)  # Another tab may not know of the turn yet.
+        workers: list[dict[str, str]] = []
+        confirmation = _yolo_confirmation(thread_id, session_id, raw_msg, workers)
+        running = bool(workers) or yolo_turn_open(thread_id)  # Another tab may not know of the turn yet.
         private = live_yolo or running
         if not running:
             _persist_instant_turn(session, thread_id, raw_msg, confirmation, kind="capacity")
@@ -155,6 +156,8 @@ def intercept_capacity_fast_path(
                 # Capacity ack — see the /long generator note above.
                 "capacity": True,
             }
+            if workers:
+                done["yolo_workers"] = workers
             for event, payload in (("capacity", ack), ("done", done)):
                 if private:
                     yield _sse_frame(event, payload)
@@ -166,7 +169,8 @@ def intercept_capacity_fast_path(
     return None, None
 
 
-def _yolo_confirmation(thread_id: str, session_id: str, raw_msg: str) -> str:
+def _yolo_confirmation(thread_id: str, session_id: str, raw_msg: str,
+                       answered: list[dict[str, str]] | None = None) -> str:
     from kazma_core.safety.yolo import (
         YoloDisabledError,
         disable_yolo,
@@ -216,6 +220,13 @@ def _yolo_confirmation(thread_id: str, session_id: str, raw_msg: str) -> str:
         return "🛡️ YOLO deactivated. Safety gates and tool grants are cleared."
     try:
         st = enable_yolo(thread_id, actor=actor)
+        from kazma_ui.routes_direct.misc import answer_yolo_workers, yolo_note
+
+        if not st.get("active"):
+            return "🛡️ YOLO stays **OFF**: Kazma can't tell who is asking. Sign in and try again."
+        workers = answer_yolo_workers(thread_id)
+        if answered is not None:
+            answered.extend(workers)
         rem = st.get("remaining_seconds")
         ttl_note = (
             f"Auto-expires in ~{rem // 60} minutes "
@@ -227,7 +238,7 @@ def _yolo_confirmation(thread_id: str, session_id: str, raw_msg: str) -> str:
             "🚀 **YOLO ON** for this session only.\n"
             "All danger tools run **without** approval until you `/yolo off` "
             f"or TTL ends.\n{ttl_note}\n"
-            "⚠️ Use only when you fully trust this session."
+            f"⚠️ Use only when you fully trust this session. {yolo_note(workers)}".rstrip()
         )
     except YoloDisabledError as yde:
         from kazma_core.errors import validation_error

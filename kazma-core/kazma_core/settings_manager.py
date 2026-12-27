@@ -11,6 +11,7 @@ Usage:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -31,24 +32,6 @@ logger = logging.getLogger(__name__)
 # this package may not import); tests/test_no_pypi_kazma.py keeps them one.
 _RELEASE_REPO = "KazmaAI/kazma"
 _RELEASE_API = f"https://api.github.com/repos/{_RELEASE_REPO}/releases/latest"
-
-
-def _release_key(version: str) -> tuple[int, ...]:
-    """A version's numbers, pre-release and ``+local`` parts ignored.
-
-    ``0.11.0+g1a2b3c4`` -> ``(0, 11)``: trailing zeros go, so 0.11 == 0.11.0.
-    """
-    parts: list[int] = []
-    for part in version.split("+", 1)[0].split("."):
-        digits = ""
-        for ch in part:
-            if not ch.isdigit():
-                break
-            digits += ch
-        parts.append(int(digits) if digits else 0)
-    while parts and parts[-1] == 0:
-        parts.pop()
-    return tuple(parts)
 
 
 # ── Default shortcuts ─────────────────────────────────────────────────
@@ -1153,7 +1136,13 @@ class SettingsManager:
         """Full reset of all settings."""
         return self._cs.reset_all()
 
-    def check_updates(self) -> dict[str, Any]:
+    @staticmethod
+    def newer(current, latest):
+        from packaging.version import Version
+        return Version(Version(current).base_version) < Version(latest)
+
+    @staticmethod
+    def check_updates() -> dict[str, Any]:
         """Is a newer Kazma release out? Asks GitHub, the one channel Kazma ships through.
 
         Never PyPI: no Kazma package is published there, so ``kazma`` is
@@ -1165,7 +1154,8 @@ class SettingsManager:
         ``kazma_core.__version__`` that does not exist, so it said "0.5.0".
         A check that cannot read GitHub says so in ``error``.
         """
-        from kazma_core.version import get_base_version, get_version
+        from kazma_core.eventloop import run_coroutine_sync
+        from kazma_core.version import get_version
 
         result: dict[str, Any] = {
             "current_version": get_version(),
@@ -1175,31 +1165,40 @@ class SettingsManager:
         try:
             import httpx
 
-            resp = httpx.get(
-                _RELEASE_API,
+            client = httpx.AsyncClient(
                 timeout=10.0,
                 headers={"Accept": "application/vnd.github+json"},
                 follow_redirects=True,
                 verify=shared_ssl_context(),
             )
+            async def download():
+                async with asyncio.timeout(10), client, client.stream("GET", _RELEASE_API) as resp:
+                    if resp.status_code != 200:
+                        return f"GitHub answered {resp.status_code}"
+                    body = bytearray()
+                    async for chunk in resp.aiter_bytes():
+                        if len(body) + len(chunk) > 524288:
+                            return "GitHub release too large"
+                        body.extend(chunk)
+                    return body
+            body = run_coroutine_sync(download())
+            if isinstance(body, str):
+                return dict(result, error=body)
         except Exception as exc:
-            logger.warning("Update check could not reach GitHub: %s", exc)
             result["error"] = f"GitHub could not be reached ({type(exc).__name__})"
             return result
-        if resp.status_code != 200:
-            result["error"] = f"GitHub answered {resp.status_code}"
-            return result
         try:
-            data = resp.json()
-        except ValueError:
-            data = None
-        tag = str(data.get("tag_name") or "").strip() if isinstance(data, dict) else ""
-        latest = tag[1:] if tag.startswith("v") else tag
-        if not latest:
+            data = json.loads(body)
+            tag = data.get("tag_name") if isinstance(data, dict) else None
+            # The form `kazma update` installs (kazma_cli.release_signature.release_version).
+            if not isinstance(tag, str) or not re.fullmatch(r"v(0|[1-9][0-9]{0,5})(\.(0|[1-9][0-9]{0,5})){2}", tag):
+                raise ValueError
+            latest = tag[1:]
+        except (ValueError, RecursionError):
             result["error"] = "GitHub listed no release"
             return result
         result["latest_version"] = latest
-        result["update_available"] = _release_key(latest) > _release_key(get_base_version())
+        result["update_available"] = SettingsManager.newer(result["current_version"], latest)
         result["release_url"] = f"https://github.com/{_RELEASE_REPO}/releases/tag/{tag}"
         return result
 
