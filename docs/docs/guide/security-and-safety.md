@@ -108,7 +108,7 @@ There is **no** `create_supervisor_graph()` factory. Do not pin `app.py` line nu
 
 `tool_worker_node` lives in **`graph_tool_worker.py`**, not `graph_builder.py`. When `hitl_config` is supplied:
 
-0. A call the host will refuse anyway gets no card: a `shell_exec` the host-shell policy refuses, or an empty command or shell metacharacter; a browser tool or `computer_use` this host cannot launch (`safety/call_preflight.call_refusal`). The model gets an ordinary error and the turn goes on.
+0. A call the host will refuse anyway gets no card, for example a `shell_exec` the host-shell policy refuses, an empty command, or a browser tool or `computer_use` this host cannot launch (`safety/call_preflight.call_refusal`). The model gets an ordinary error and the turn goes on.
 1. Commitment `authorize_effect` runs **first** (may rewrite args or raise a semantic card).
 2. Each tool is tested with `requires_approval(name, hitl_config)` (`safety/hitl.py`). Unclassified tools are **gated** (`TOOL_TIERS`; default-deny F-04).
 3. Danger tools call LangGraph **`interrupt()`** — the graph suspends. A registry row is registered (`pending`).
@@ -122,7 +122,7 @@ Every resumable build site must pass `hitl_config`. Where it is missing, the alw
 search results, a mail, a document, an MCP resource: any tool output that
 reached the model inside a data fence, see [section 10](#10-the-prompt-fence--what-it-stops-measured)),
 a call that fetches a URL asks for approval only when its site was named
-neither in your message nor in a search result of the same turn, and is not
+neither in your messages nor in a search result the chat still holds, and is not
 Kazma's own address (`KAZMA_PUBLIC_URL`). The card says why, in your
 language. YOLO and a standing grant skip it like any other card. A swarm
 task is judged the same way against its own text (`safety/outside_text_fetch.py`).
@@ -145,22 +145,22 @@ integrity level. Then no hook runs, and you upload LFS files with
 
 **Every card says why it asked.** Each reason the tool worker cards a call
 for has a short line in English and Arabic (`safety/card_notes.py`,
-`REASON_CODES`): this chat recalled a memory that quotes outside text; an
+`REASON_CODES`), such as: this chat recalled a memory that quotes outside text; an
 address nobody named after outside text (with its host); a possible repeat of
 an earlier outside action, or one whose record could not be read; a tool that
 always asks; a git command that changes the repository; a tool on the list of
 tools that require approval, a risky tier, a tool with no tier, or an MCP
-tool off its allowlist or in a shared space (`hitl.approval_floor_reason`).
+tool off its allowlist or outside the admin's own space (`hitl.approval_floor_reason`).
 The reason is set where the decision is made: a call joins the card only
 through `graph_tool_worker._ask`, with its reasons, and
 `tests/test_approval_card_says_why.py` fails on any other path. The chat
 card, the Dashboard's approvals panel, the chat apps' messages and the
-terminal UI show it. A reason is its code and at most a host, never a
+terminal UI show it. A reason never carries a
 memory's words.
 
-**A one-time card takes no grant.** A card whose payload says `always_ask` (an
+**A one-time card takes no grant.** A card whose payload says `always_ask` (such as an
 always-ask tool, a call after memory that quotes outside text, a possible
-repeat, a git write) offers only Approve once and Deny on every surface, the
+repeat or a git write) offers only Approve once and Deny on every surface, the
 chat apps included. A task, tool or YOLO answer for it -- a stale button, a
 crafted request, a typed `/hitl approve_task` -- is refused before anything is
 recorded, and nothing is granted: `/api/approve`, the chat apps' press and
@@ -168,7 +168,7 @@ recorded, and nothing is granted: `/api/approve`, the chat apps' press and
 
 Web paints from `_serverGates` / TurnDocument (`chat.js`). `close_turn` keeps the turn **open** while a pending row exists. Absence of a row is an unregistered pending gate (backfill), never an inferred Approved stamp.
 
-The registry keeps no credential. A row holds the call's arguments as an
+The registry hides credentials. A row holds the call's arguments as an
 approval card shows them (secret-named arguments, a tool's own secret
 arguments and URL passwords hidden), the card's payload and message masked the
 same way, and `args_digest`: the hash of the real arguments, the one the
@@ -278,7 +278,7 @@ with a payload carrying a **question** and a list of **options** (each with a
 
 The payload's `type` is `hitl_approval` for all three.
 
-**Renders on every platform** — Web (chat + sidebar), Telegram, Discord,
+**Renders on** Web (chat + sidebar), Telegram, Discord,
 Slack and WhatsApp. Each semantic card renders **one button per option**; the existing
 Approve/Deny buttons map to *best-option* / *cancel* (`build_resume_value` in
 `commitment/resume.py`). On resume, the chosen option's `slots_patch` is applied
@@ -300,7 +300,7 @@ Canonical + YAML + Settings must stay one **set**. Swarm `_EXTENDED_DANGER` is a
 
 Default (`kazma.yaml` `safety.hitl.require_approval_for`, must match `CANONICAL_DANGER_TOOLS`): includes `file_write`, `file_apply_patch`, `file_delete`, `file_restore`, `shell_exec`, `code_exec`, `python_exec`, `computer_use`, git/GitHub mutators, vault, installers, email send/delete, `request_path_access`, `x_post`, `x_delete_post`, `x_schedule_post`, `x_cancel_scheduled_post`. Parity-tested.
 
-**Always-HITL (X ToU, folder access):** `ALWAYS_HITL_TOOLS` (`x_post`, `x_delete_post`, `x_schedule_post`, `x_schedule_repost`, `x_cancel_scheduled_post`, `x_api_act`, `github_follow`, `github_unfollow`, `request_path_access`, `vault_retrieve`, `vault_store`, `vault_delete`, and `memory_forget_mentions`, which forgets every memory holding some words) show their card even when YOLO or a standing grant would skip other danger tools; with approvals turned off in Settings they are refused, never run. Their card offers a one-time approval only (Approve once / Deny; on chat apps no "Approve for task"). An X write's card names the public action ("Publish to X — public, can't be undone", **Post now**); a folder request's card keeps the ordinary header and says it asks every time. A request for a folder inside Kazma's own folders (its data folder or its home, which hold its stores, backups and secrets) is refused before any card: no grant opens Kazma's files, and every file there but a person's own folders is refused to every tool. The approve route refuses a `tool` or `yolo` answer for one with 409 `one_time_only`, and the card stays pending. That is the **chat/agent** path. On the Web, X Agent (`/x`) and `/api/scheduled/x` treat the operator click as the approval (they call `publish_x_post` / `book_x_post` / `delete_x_post` directly — they do not invoke the chat tools). Official API only — see [X publisher](x-publisher).
+**Always-HITL (X ToU, folder access):** `ALWAYS_HITL_TOOLS` (`x_post`, `x_delete_post`, `x_schedule_post`, `x_schedule_repost`, `x_cancel_scheduled_post`, `x_api_act`, `github_follow`, `github_unfollow`, `request_path_access`, `vault_retrieve`, `vault_store`, `vault_delete`, and `memory_forget_mentions`, which forgets every memory holding some words) show their card even when YOLO or a standing grant would skip other danger tools; with approvals turned off in Settings they are refused, never run. Their card offers a one-time approval only (Approve once / Deny; on chat apps no "Approve for task"). An X write's card names the public action ("Publish to X — public, can't be undone", **Post now**); a folder request's card keeps the ordinary header and says it asks every time. A request for a folder inside Kazma's own folders (its data folder or its home, which hold its stores, backups and secrets) is refused before any card: no grant opens Kazma's files, and its stores, backups and secrets there stay closed to the tools. The approve route refuses a `tool` or `yolo` answer for one with 409 `one_time_only`, and the card stays pending. That is the **chat/agent** path. On the Web, X Agent (`/x`) and `/api/scheduled/x` treat the operator click as the approval (they call `publish_x_post` / `book_x_post` / `delete_x_post` directly — they do not invoke the chat tools). Official API only — see [X publisher](x-publisher).
 
 **Git-write always-gate (2026-08):** `git commit`, `push`, `merge`,
 `rebase`, `reset`, `checkout --`, `restore`, `clean`, `rm` and friends
@@ -389,7 +389,7 @@ The security program itself (how to report, the response targets, no paid bounty
 
 ### 8.1 Hardening report (`security/hardening.py`) {#hardening-report}
 
-`SecurityHardeningRunner` is an **on-demand operator report**, not a gate. `GET /api/security/hardening` runs it over the install (the folder Kazma runs from; a package install with no such folder uses the project found from the working directory) as a read-only diagnostic, and returns the findings. Each check runs in a worker thread, so the server keeps answering. A whole run takes about 10 seconds, most of it the OSV query. It does not run at startup, and no page calls it yet. `kazma self-check` calls this same runner. That command is read-only, it creates nothing, and it does not run at startup ([`kazma self-check`](cli-reference.md#kazma-self-check)).
+`SecurityHardeningRunner` is an **on-demand operator report**, not a gate. `GET /api/security/hardening` runs it over the install (the folder Kazma runs from; a package install with no such folder uses the project found from the working directory) as a read-only diagnostic, and returns the findings. Each check runs in a worker thread, so the server keeps answering. A whole run takes about 10 seconds, most of it the OSV query. It does not run at startup, and no page calls it yet. `kazma self-check` calls this same runner. That command is read-only: it changes no store, and it does not run at startup ([`kazma self-check`](cli-reference.md#kazma-self-check)).
 
 Each check measures the property it names, using the same answer the rest of Kazma uses:
 
@@ -402,15 +402,15 @@ Each check measures the property it names, using the same answer the rest of Kaz
 | `check_skill_manifest_validity` | Built-in skills, checked the way the loader loads them: the manifest parses and every tool it names exists. Agent skills, checked the way activation does: a usable `SKILL.md`, and the integrity check activation applies (a tampered skill fails; an unsigned one is counted). | medium |
 | `check_encrypted_communications` | Whether the declared public address uses TLS. Reachable only locally passes. If Kazma is exposed (a non-loopback bind, or a declared proxy), `KAZMA_PUBLIC_URL` must be an `https://` address. It reads the setting and opens no connection: test the certificate and the proxy yourself. | high (non-loopback bind), medium (proxy only) |
 | `check_audit_logging` | The approval registry (`hitl_gates.db`): it is on (`KAZMA_GATE_REGISTRY`) and readable. The message gives the number of decisions it holds. | high |
-| `check_permission_escalation` | Calls in product code that run a shell or evaluate code: `subprocess` with `shell=` true or decided at run time, `os.system`, `os.popen`, `subprocess.getoutput`, `create_subprocess_shell`, `eval`, `exec`. Import aliases are resolved. Each call is checked against `_REVIEWED_SITES`, which records why the site is safe. Today it is empty. | critical |
+| `check_permission_escalation` | Calls in product code that run a shell or evaluate code, such as `subprocess` with `shell=` true or decided at run time, `os.system`, `os.popen`, `subprocess.getoutput`, `create_subprocess_shell`, `eval`, `exec`. Import aliases are resolved. Each call is checked against `_REVIEWED_SITES`, which records why the site is safe. Today it is empty. | critical |
 | `check_searxng_secret` | Kazma's SearXNG container (`docker inspect`): its `SEARXNG_SECRET`, else the `secret_key` of the settings file it mounts, must not be the placeholder the shipped files carry. `kazma setup install --with private_search` writes a generated one and starts the container again. The value is compared, never shown. | medium |
 | `check_service_exposure` | Containers of Kazma's database, Neo4j and SearXNG publish no port beyond this machine, and Kazma's database role is not a superuser. | critical |
-| `check_secret_file_access` | Only Kazma's account can read `.env`, the vault, the broker token and the restic passphrase. | high |
+| `check_secret_file_access` | Only Kazma's account can read the install's secret files, such as `.env`, the vault, the broker token, the container engine's client key and the restic passphrase. | high |
 | `check_tool_integrity` | Kazma's tools at Windows' Low integrity level: the switch, the labelled folders, and a test write that must be refused. | high (info while it is off) |
 | `check_cloudflare_pass` | Whether Cloudflare Access's signed pass is checked on members' requests, and whether its keys can be read. | high (info while it is off) |
 | `check_windows_file_check` | Smart App Control's setting and Kazma's native parts. Information only: it always passes. | info |
 
-A check that cannot run is reported as failed, with its reason; the other checks still run. `check_service_exposure` and `check_searxng_secret` say `ran: false`, and what is left to check, when a part could not run, for example because Docker does not answer: read `ran` beside `passed`. Until 2026-10-02, four checks passed on a keyword found anywhere, and four failed on findings that were not true (a package cache inside the install, requirement minimums sent to OSV, the wrong manifest file name). `fix_issues`, which wrote a `.env` into the install and was never called, was removed.
+A check that cannot run is reported as failed, with its reason; the other checks still run. A check that did not run, or ran only in part, says `ran: false` and why, for example because Docker does not answer: read `ran` beside `passed`. Until 2026-10-02, four checks passed on a keyword found anywhere, and four failed on findings that were not true (a package cache inside the install, requirement minimums sent to OSV, the wrong manifest file name). `fix_issues`, which wrote a `.env` into the install and was never called, was removed.
 
 ### 8.2 Dependency scanning (`security/dependency_scanner.py`)
 
@@ -420,7 +420,7 @@ Some advisories have no fixed release and cannot be reached through Kazma's use 
 
 An advisory that no release fixes yet, and that no review covers, is said as such everywhere it shows: the Dashboard's open problems, Settings → Packages (its "Security advisories" list), the daily alert and digest, this report and the problem report. Each says "no fixed version released yet", the installed version, and what Kazma does meanwhile: the installed packages that bring it in, read from what is installed, or that Kazma uses it directly. The next daily check that finds a fixed version says so in its alert, and the advisory closes once that version is installed.
 
-**Minimums are security floors.** `pyproject.toml` raises a package's minimum to the release that fixes an advisory, including packages Kazma runs on without importing them by name (urllib3, anyio, pyasn1, and per extra aiohttp, oauthlib, torch, transformers, setuptools, virtualenv). `kazma update` installs additively (`uv pip install -e`) and, in a checkout, holds the packages to the versions in `uv.lock`. When it cannot use the lock it says so and goes by the minimums alone, so a minimum is what rules an affected version out in every case. A deploy by `git pull` installs nothing, so at boot the server compares the installed packages with what this build declares (`kazma_core/install_requirements.py`: a checkout's own `pyproject.toml`, because the installed metadata goes stale with every pull). When the install is behind, it logs a WARNING naming each package and raises the ops alert `install.requirements_unmet`. `kazma update --reinstall -y` installs the missing minimums; on a guarded install it stops Kazma through the guard once no chat turn is running, and starts it again after a good install. After a failed one Kazma stays stopped, and the command prints how to repair it ([Kazma update → when the server says its packages are behind](../ops/kazma-update#when-the-server-says-its-packages-are-behind)). The report's dependency check shows the same list, and it works without OSV.
+**Minimums are security floors.** `pyproject.toml` raises a package's minimum to the release that fixes an advisory, including packages Kazma runs on without importing them by name (urllib3, anyio, pyasn1, and per extra aiohttp, oauthlib, torch, transformers, setuptools, virtualenv). `kazma update` installs additively (`uv pip install -e`) and, in a checkout, holds the packages to the versions in `uv.lock`. When it cannot use the lock it says so and goes by the minimums alone, so the minimum is then what rules an affected version out. A deploy by `git pull` installs nothing, so at boot the server compares the installed packages with what this build declares (`kazma_core/install_requirements.py`: a checkout's own `pyproject.toml`, because the installed metadata goes stale with every pull). When the install is behind, it logs a WARNING naming each package and raises the ops alert `install.requirements_unmet`. `kazma update --reinstall -y` installs the missing minimums; on a guarded install it stops Kazma through the guard once no chat turn is running, and starts it again after a good install. After a failed one Kazma stays stopped, and the command prints how to repair it ([Kazma update → when the server says its packages are behind](../ops/kazma-update#when-the-server-says-its-packages-are-behind)). The report's dependency check shows the same list, and it works without OSV.
 
 `GET /api/security/deps` runs `scan_skill_manifests()` over the installed-skills folder. For each skill with a `manifest.yaml` or `manifest.yml` it reports:
 
@@ -486,8 +486,8 @@ CI: `tests/test_audit_2026_08_29_regressions.py`, `tests/test_audit_wave8.py`, `
 
 ## 10. The prompt fence — what it stops, measured
 
-Untrusted text — fetched web pages, search snippets, MCP tool results and
-resource bodies — is wrapped before a model sees it. The production entry point
+Untrusted text, such as fetched web pages, search snippets, MCP tool results
+and resource bodies, is wrapped before a model sees it. The production entry point
 is `fence_untrusted(content, *, source, is_error=False)` in
 `kazma_core/safety/prompt_fence.py`; `format_untrusted_block` is the inner
 function it calls.

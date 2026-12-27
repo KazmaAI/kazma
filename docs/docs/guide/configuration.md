@@ -23,7 +23,7 @@ flowchart LR
 
 | # | Layer | Wins? | Notes |
 |---|---|---|---|
-| 1 | **Env var** | Only in specific helpers (`get_kazma_secret`, `get_or_create_disclosure_key`) — **not** in the generic `get()`. | e.g. `KAZMA_SECRET` |
+| 1 | **Env var** | Only where the code that uses a setting reads one, for example `get_kazma_secret` — **not** in the generic `get()`. | e.g. `KAZMA_SECRET` |
 | 2 | **ConfigStore DB** (SQLite or PostgreSQL) | **Yes** for runtime reads via `get()`. | Saved settings override YAML. |
 | 3 | **`kazma.local.yaml`** | Overrides shipped YAML. | Optional machine-local file; its values seed missing settings on first boot. |
 | 4 | **`kazma.yaml`** | Shipped baseline. | Merged with local YAML before `reconcile_from_yaml()` seeds missing keys. |
@@ -37,7 +37,7 @@ flowchart LR
 - `ConfigStore.transaction()` is a `@contextmanager` yielding the raw SQLite connection for caller-driven multi-op transactions. It raises when the settings are in PostgreSQL; use `batch_set` there.
 - `reconcile_from_yaml()` seeds missing DB keys from shipped YAML merged with `kazma.local.yaml`, using the same precedence as fallback reads. Local provider/model choices remain stored when startup aligns the active workspace. A local-only file can seed settings even without shipped YAML. Existing saved settings continue to win; later YAML edits do not replace them.
 - Declared one-time migrations in `config_defaults.RETIRED_DEFAULTS` update pre-existing copies of retired shipped defaults before new keys are seeded. They use the shipped baseline, not local overrides. A fresh local choice that equals an old default is preserved. Retirement is deferred when no valid shipped mapping is available.
-- `export_yaml()` / `import_yaml()` round-trip every DB row merged into YAML. `kazma migrate` carries the settings rows themselves, without sessions and runtime state (with PostgreSQL, in the database dump); it reads YAML only from an older bundle. The Settings page's backup is a different file, below.
+- `export_yaml()` / `import_yaml()` round-trip every DB row merged into YAML. `kazma migrate` puts the settings rows themselves in its bundle. An import into SQLite leaves sessions and runtime state out; with PostgreSQL the settings come with the whole database dump. It reads YAML only from an older bundle. The Settings page's backup is a different file, below.
 - `reset_all()` deletes all DB rows → reverts to YAML defaults. No page offers it: it would also delete keys and sign-in.
 
 > **Singleton rule:** Always use `get_config_store()`, never construct `ConfigStore()` directly for shared settings. If SQLite or PostgreSQL initialization fails, Kazma does not start normally, and no writable memory fallback is used. See [Settings durability and outage recovery](#settings-durability-and-outage-recovery).
@@ -48,7 +48,7 @@ flowchart LR
 
 - every setting this install stores, one line each (`agent.language: ar`), not kazma.yaml's defaults, so a restore never pins an old default;
 - keys only by name, as references to this install's vault (`vault://cfg:providers.list.deepseek.api_key`), never the keys themselves. A key kept in plain text (no vault) and a password inside a URL are written as `****`;
-- nothing of Kazma's own state (approval grants, a chat's long-task record, boot stamps) and no credential (the sign-in secret, the password, signed-in browsers, who may use the install).
+- nothing of Kazma's own state (such as approval grants, a chat's long-task record, boot stamps and X's pause) and nothing that guards the install (such as the sign-in secret, the password, signed-in browsers, who may use the install, and the `security.*` settings). A restore leaves those as they are.
 
 **Restore settings backup…** (and **Import/Export → Import Configuration**, which can restore chosen sections) first shows what will change, and writes only after you confirm:
 
@@ -159,7 +159,7 @@ Configurable via Settings UI (**Settings → Agent → Non-Stop & Self-Healing**
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `llm.base_url` | string | `https://api.openai.com/v1` | OpenAI-compatible endpoint. `/v1` is auto-appended if the address has no version of its own (except Ollama :11434 and LiteLLM :4000). |
+| `llm.base_url` | string | `https://api.openai.com/v1` | OpenAI-compatible endpoint. `/v1` is added if the address has no version of its own. Used as they are: Ollama (port 11434, or `ollama` in the host name), LiteLLM (port 4000, or `litellm` in the host name), Google's API hosts, a built-in provider's own address, and an address you marked to be used as typed. |
 | `llm.api_key` | string | `''` | Key for the generic `llm.base_url`. See [API keys](#api-keys) for environment defaults. |
 | `llm.model` | string | `gpt-6.1-terra` | Model or deployment name for the generic profile and providers without a default model. |
 | `llm.max_tokens` | int | `4096` | Completion token cap. |
@@ -177,7 +177,7 @@ Configurable via Settings UI (**Settings → Agent → Non-Stop & Self-Healing**
 | `mcp.servers` | list | see below | MCP server definitions. |
 | `mcp.servers[].name` | string | — | Server identifier. |
 | `mcp.servers[].transport` | string | `stdio` | `stdio`, `sse`, or `streamable_http` (alias `http`). SSE and streamable_http support an `auth` field (bearer/custom header); streamable_http also tracks `Mcp-Session-Id` for resumable sessions (MCP 2025-03-26 spec). |
-| `mcp.servers[].trust` | string | `approval_required` | `trusted` lets the server's tools run without the MCP gate's own approval card, except tools named like credentials. A chat still asks for each MCP tool, unless `KAZMA_MCP_SAFE_ALLOWLIST` names it or YOLO or an approval you gave for the chat covers it. Under `KAZMA_PRODUCTION=1`, `trusted` counts only with `KAZMA_MCP_TRUSTED_IN_PROD=1`. |
+| `mcp.servers[].trust` | string | `approval_required` | `trusted` lets the server's tools run without the MCP gate's own approval card, except tools named like credentials. A chat still asks for each MCP tool, unless `KAZMA_MCP_SAFE_ALLOWLIST` names it or YOLO or an approval you gave for the chat covers it. With Spaces on, `trusted` counts only in the admin's own space. Under `KAZMA_PRODUCTION=1`, `trusted` counts only with `KAZMA_MCP_TRUSTED_IN_PROD=1`. |
 | `mcp.servers[].command` | list | — | argv for stdio spawn. |
 
 The IDE server is a separate program, `python -m kazma_gateway.mcp_server`. It takes `--root` (default `.`) and `--max-file-size` (default `1048576` bytes), and `KAZMA_MCP_IDE_ENABLED=false` makes it refuse tool calls. Nothing reads `mcp.ide_server.*` keys.
@@ -503,7 +503,7 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 | `OPENAI_API_KEY` | OpenAI or the generic `llm.base_url` you configure. | empty |
 | `DEEPSEEK_API_KEY` | Key for the `deepseek` provider. | empty |
 | `ANTHROPIC_API_KEY` | Key for the `anthropic` provider. | empty |
-| `<PROVIDER>_API_KEY` | The same for every other provider: `GROQ_API_KEY`, `XAI_API_KEY` and so on. On a new install, a provider in Kazma's first list starts switched on when its key is found here. The others (Moonshot, Cerebras and more) you add in Settings first. See [API keys](#api-keys). | not listed |
+| `<PROVIDER>_API_KEY` | The same for most other providers: `GROQ_API_KEY`, `XAI_API_KEY` and so on. On a new install, a provider in Kazma's first list starts switched on when its key is found here. The others (Moonshot, Cerebras and more) you add in Settings first. See [API keys](#api-keys). | not listed |
 | `GOOGLE_CLOUD_PROJECT` | GCP project for Vertex AI (if ADC lacks a default). | commented out |
 | `SWARM_CHAT_ID` | Swarm group chat id (feeds `swarm.group_chat_id`). | empty |
 | `KAZMA_SECRET` | Owner sign-in, API authentication, approvals and skill signing. Required off loopback. `KAZMA_HOST` selects the address. | generated on loopback |
@@ -529,7 +529,7 @@ It works only with [Spaces](spaces.md) on. What it checks and whom it refuses:
 | `KAZMA_TOOL_TIMEOUT_SECONDS` | Per-tool execution timeout in seconds (default `120`), when `agent.tool_timeout_seconds` is not set. | `agent/graph_helpers.py` |
 | `KAZMA_HUB_DB` | Hub SQLite registry path. | `hub/cli.py` |
 | `KAZMA_HUB_URL` | Hub API base (default `https://hub.kazma.ai`). | `hub/cli.py` |
-| `KAZMA_PORT` | The server's port (default `9090`): `serve.py` (what the guard runs), `kazma serve` and `kazma gateway`. | `serve.py`, `kazma_cli/gateway.py` |
+| `KAZMA_PORT` | The server's port (default `9090`), used by the server, its guard and the `kazma` commands that reach it. | `serve.py`, `kazma_cli/gateway.py` |
 | `HF_HUB_DISABLE_SYMLINKS_WARNING` / `HF_HUB_DISABLE_TELEMETRY` | Silence HuggingFace telemetry (set by CLI). | `main.py` |
 
 ---
@@ -551,7 +551,7 @@ Provider-specific **dummy keys** for local servers (`get_dummy_api_key` in `url_
 
 **Google** signs in one of three ways: with an API key through AI Studio (saved in Settings, or `GEMINI_API_KEY` / `GOOGLE_API_KEY`), with Application Default Credentials through Vertex AI, or with an API key through the separate **Google Agent Platform (API key)** preset. With Application Default Credentials no key is needed: `GeminiProvider` (`google_llm.py`) fetches a bearer token for each call. Project resolution: explicit `project_id=` > `GOOGLE_CLOUD_PROJECT` > `CLOUDSDK_CORE_PROJECT` > `google.auth.default()` > ADC `quota_project_id` > gcloud `config_default`.
 
-Keys are stored per-provider in ConfigStore `providers.list` (each entry has `api_key`, `base_url`, `models`, …). Masked placeholders (`***`) are rejected on upsert unless a real key already exists; keys are masked in all read-backs (`_mask_profile`).
+Keys are stored per-provider in ConfigStore `providers.list` (each entry has `api_key`, `base_url`, `models`, …). Masked placeholders (`***`) are rejected on upsert unless a real key already exists; keys are masked wherever Settings shows them.
 
 ---
 
@@ -623,7 +623,7 @@ The retry/backoff helpers read overrides from ConfigStore (`retry.py`):
 | `retry.min_wait` | `2` (s) | Min backoff. |
 | `retry.max_wait` | `10` (s) | Max backoff. |
 
-> A model call is retried when the failure can pass: a network or timeout error, a 429, or a 5xx answer. Other 4xx errors are not retried. A 429 is retried up to 3 times by the provider's client itself, which waits as long as `Retry-After` says (1 to 60 s, 30 s without it) and longer each time; the keys above do not change that. A 429 that says the account has no credit left is not retried.
+> A model call is retried when the failure can pass: a network or timeout error, a 429, or a 5xx answer. Other 4xx errors are not retried as they are; when the provider refuses one part of a request, such as a parameter, Kazma may ask again without it. A 429 is retried up to 3 times by the provider's client itself, which waits as long as `Retry-After` says (1 to 60 s, 30 s without it) and longer each time; the keys above do not change that. A 429 that says the account has no credit left is not retried.
 
 ---
 
