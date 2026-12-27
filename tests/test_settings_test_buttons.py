@@ -17,6 +17,7 @@ import httpx
 import pytest
 from kazma_core.agent.tool_registry import LocalToolRegistry
 from kazma_core.config_store import get_config_store
+from kazma_core.provider_check import failure_sentence
 from kazma_core.stores import knowledge_ingest
 from kazma_core.web_acquire import canary, crawl_jobs
 from kazma_core.web_acquire.endpoint_transport import EndpointAsyncTransport
@@ -41,7 +42,7 @@ async def page(monkeypatch):
             owner.asked.append(request)
             if isinstance(owner.answer, Exception):
                 raise owner.answer
-            return owner.answer(request) if callable(owner.answer) else owner.answer
+            return owner.answer
 
         monkeypatch.setattr(httpx, "AsyncClient", lambda **_options: real(transport=httpx.MockTransport(reply)))
         get_config_store().batch_set([("llm.base_url", MODELS, "llm"), ("llm.api_key", KEY, "llm")])
@@ -224,6 +225,15 @@ async def test_a_key_pasted_with_a_space_or_a_line_break_is_known_again(page) ->
     answer = (await page.post(TEST[0], json={**TEST[1], "api_key": pasted})).json()
     said = answer["error"]
     assert said.endswith("provided: <redacted>"), said
+
+
+@pytest.mark.parametrize(("address", "end"), [
+    (f"https://layla:{PLAIN[:8]}@93.184.216.34/v1?sig={KEY}", f"could not be reached: {MODELS}"),
+    ("http://[bad/v1", "could not be reached."),
+], ids=["with a password", "no address"])
+def test_an_address_out_of_reach_is_named_without_its_password_and_query(address, end) -> None:
+    said = failure_sentence(httpx.ConnectError("no way"), key=KEY, address=address)
+    assert said.endswith(end), said
 
 
 async def _asks_nothing(*_page, **_options):

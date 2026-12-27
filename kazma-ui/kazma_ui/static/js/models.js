@@ -1,5 +1,5 @@
 /**
- * Models Manager — Model registry, defaults, comparison, and usage tracking.
+ * Models Manager — Model registry, defaults, and usage tracking.
  * Used by the Models tab in Settings.
  */
 

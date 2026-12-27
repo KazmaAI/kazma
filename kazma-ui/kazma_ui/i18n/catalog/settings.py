@@ -2910,10 +2910,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "لا يوجد مزودون مُعدّون. انقر على \"إضافة مزود\" للبدء.",
         "en": "No providers configured. Click \"Add Provider\" to get started.",
     },
-    "settings.no_response": {
-        "ar": "لا توجد استجابة",
-        "en": "No response",
-    },
     "settings.no_saved_profiles": {
         "ar": "لا توجد ملفات محفوظة. أدخل اسم ملف أعلاه وانقر على \"حفظ الملف\".",
         "en": "No saved profiles. Enter a profile name above and click \"Save Profile\".",
@@ -3185,10 +3181,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.role": {
         "ar": "الدور",
         "en": "Role",
-    },
-    "settings.running": {
-        "ar": "جاري التشغيل…",
-        "en": "Running…",
     },
     "settings.running_latest": {
         "ar": "تعمل بأحدث إصدار",
@@ -4600,14 +4592,6 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "settings.test_connection": {
         "ar": "اختبار الاتصال",
         "en": "Test Connection",
-    },
-    "settings.test_prompt": {
-        "ar": "نص الاختبار",
-        "en": "Test Prompt",
-    },
-    "settings.test_prompt_placeholder": {
-        "ar": "أدخل نصاً لتجربته عبر النماذج…",
-        "en": "Enter a prompt to test across models…",
     },
     "settings.testing": {
         "ar": "جاري الاختبار…",
