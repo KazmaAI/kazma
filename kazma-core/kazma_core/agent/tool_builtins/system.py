@@ -1045,21 +1045,10 @@ def register_system_tools(registry: Any) -> None:
             return f"Error: {refusal}"
         engine = get_swarm_engine()
 
+        from kazma_core.swarm.task import TaskStatus, _fence_result, is_terminal, readable_task
+
         async def lookup() -> Any:
-            # In-memory active tasks first, then TaskStore (persisted) -- a
-            # database read, in a thread (this tool runs on the event loop).
-            from kazma_core.swarm.single_operator import task_of_this_space
-
-            found = engine.get_active_task(task_id) if engine else None
-            if found is None and engine and getattr(engine, "_task_store", None):
-                found = await _asyncio.to_thread(engine._task_store.get_task, task_id)
-            # Another space's task reads as an unknown one (Spaces S1-15).
-            return found if found is not None and task_of_this_space(found) else None
-
-        from kazma_core.swarm.task import TaskStatus, is_terminal, _fence_result
-
-        def unfinished(found: Any) -> bool:
-            return not is_terminal(found.status) and found.status != TaskStatus.PAUSED
+            return await _asyncio.to_thread(readable_task, engine, task_id)
 
         # Wait for the task here, not in the model's loop: a call that
         # returned at once had the model poll three times in two seconds,
@@ -1072,7 +1061,7 @@ def register_system_tools(registry: Any) -> None:
             wait = 60.0
         deadline = _time.monotonic() + wait
         task = await lookup()
-        while task is not None and unfinished(task) and _time.monotonic() < deadline:
+        while task is not None and not is_terminal(task.status) and _time.monotonic() < deadline:
             await _asyncio.sleep(min(1.0, max(0.0, deadline - _time.monotonic())))
             task = await lookup()
         if task is None:
@@ -1080,8 +1069,10 @@ def register_system_tools(registry: Any) -> None:
 
         status_str = str(task.status).lower().replace("taskstatus.", "")
         if status_str == TaskStatus.PAUSED:
-            return f"Task {task_id} is paused for human approval. End this turn and await the decision."
-        if unfinished(task):
+            from kazma_core.agent.tool_loop_breaker import STILL_RUNNING_PREFIX
+
+            return f"{STILL_RUNNING_PREFIX} Task {task_id} is paused for human approval."
+        if not is_terminal(status_str):
             elapsed_str = ""
             started_iso = getattr(task, "started_at", None)
             if started_iso:
@@ -1104,20 +1095,7 @@ def register_system_tools(registry: Any) -> None:
             )
 
         def format_answer() -> tuple[str, bool]:
-            fields = _fence_result(task)
-            summary = fields.get("summary", "")
-            if fields.get("error"):
-                failed = task.result and task.result.error
-                head = f"Task {task_id} failed" if failed else f"Task {task_id} status: {status_str}"
-                answer = f"{head}:\n{fields['error']}" + ("\n" + summary if summary else "")
-            else:
-                answer = (
-                    f"Task {task_id} completed.\n"
-                    f"Cost: ${task.result.total_cost:.4f}\n"
-                    f"Duration: {task.result.duration_seconds:.1f}s\n\n"
-                    + summary
-                )
-            return answer, bool(summary)
+            return _fence_result(task)
 
         answer, handed = await _asyncio.to_thread(format_answer)
         if handed:

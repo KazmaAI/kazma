@@ -136,21 +136,21 @@ def _query_crawl(child_id: str) -> tuple[bool, str, bool, dict[str, Any]]:
 def _query_swarm(child_id: str) -> tuple[bool, str, bool, dict[str, Any]]:
     """Return ``(found, state, is_terminal, details)`` for a swarm task."""
     from kazma_core.swarm import get_swarm_engine
-    from kazma_core.swarm.single_operator import swarm_refusal, task_of_this_space
-    from kazma_core.swarm.task import _fence_result, is_terminal
+    from kazma_core.swarm.single_operator import swarm_refusal
+    from kazma_core.swarm.task import _fence_result, is_terminal, readable_task
 
     refusal = swarm_refusal()
     if refusal:
         raise RefusedBeforeEffect(f"Error: {refusal}")
-    engine = get_swarm_engine()
-    found = engine.get_active_task(child_id) if engine else None
-    if found is None and engine and getattr(engine, "_task_store", None):
-        found = engine._task_store.get_task(child_id)
-    if found is None or not task_of_this_space(found):
+    found = readable_task(get_swarm_engine(), child_id)
+    if found is None:
         return False, "not_found", True, {}
     state = str(getattr(found, "status", "pending")).lower().replace("taskstatus.", "")
     is_term = is_terminal(state)
-    details = _fence_result(found) if is_term else {}
+    details = {}
+    if is_term:
+        prefix = f"swarm {child_id} state: {state}\n"
+        details["answer"], details["handed"] = _fence_result(found, prefix)
     return True, state, is_term, details
 
 
@@ -322,8 +322,11 @@ async def wait_for_child_run_impl(
                         ensure_ascii=False,
                     )
 
-            if norm_kind == "swarm" and state == "paused" and not reattaching:
-                return f"Swarm {child_id} is paused for human approval. End this turn and await the decision."
+            if norm_kind == "swarm" and state == "paused" and (reattaching or now >= deadline):
+                # Recovery consumes only the progress prefix. Release its turn
+                # at a human checkpoint, while a model wait still counts as progress.
+                prefix = "" if reattaching else STILL_RUNNING_PREFIX + " "
+                return f"{prefix}swarm {child_id} is paused for human approval."
             if now >= deadline:
                 return (
                     f"{STILL_RUNNING_PREFIX} {norm_kind} {child_id} is still {state}. "
@@ -355,10 +358,9 @@ async def wait_for_child_run_impl(
         if norm_kind == "swarm":
             from kazma_core.swarm.chat_delivery import note_result_handed
 
-            answer = json.dumps(dict(kind=norm_kind, id=child_id, state=state, **details), ensure_ascii=False)
-            if details.get("summary") and not reattaching:
+            if details.get("handed") and not reattaching:
                 note_result_handed(child_id)
-            return answer
+            return details.get("answer") or f"swarm {child_id} state: {state}"
 
         from kazma_core.safety.prompt_fence import fence_untrusted
 
@@ -369,16 +371,15 @@ async def wait_for_child_run_impl(
         }
         if details.get("report_path"):
             payload["report_path"] = details["report_path"]
-        if details.get("error"):
-            payload["error"] = fence_untrusted(details["error"], source=f"child_run:{norm_kind}")
-        body = details.get("summary") or details.get("output") or ""
-        if body:
-            payload["summary"] = fence_untrusted(body, source=f"child_run:{norm_kind}")
         if norm_kind == "crawl":
             payload["pages_stored"] = details.get("pages_stored", 0)
         elif norm_kind == "research":
             payload["sources"] = details.get("sources", 0)
-        return json.dumps(payload, ensure_ascii=False)
+        lines = [json.dumps(payload, ensure_ascii=False)]
+        for key in ("error", "summary"):
+            if details.get(key):
+                lines.extend((key + ":", fence_untrusted(details[key], source=f"child_run:{norm_kind}")))
+        return "\n".join(lines)
     finally:
         with _active_waiters_lock:
             _active_waiters.discard(key)

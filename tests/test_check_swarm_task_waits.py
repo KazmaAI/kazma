@@ -13,6 +13,8 @@ from __future__ import annotations
 import asyncio
 import time
 
+import pytest
+
 from kazma_core.swarm.config import SwarmConfig
 from kazma_core.swarm.engine import SwarmEngine
 from kazma_core.swarm.task import SwarmTask, TaskResult, TaskStatus
@@ -83,8 +85,11 @@ def test_the_default_waits():
     assert "min(float(wait_seconds or 0), 90.0)" in src
 
 
-def test_stored_swarm_answers(monkeypatch, tmp_path):
-    import json
+@pytest.mark.parametrize("case", [
+    "original", "finished", "failed", "markers", "cut", "pause", "restart", "race", "crawl",
+    "wait", "check", "withheld", "blank", "cancelled",
+])
+def test_stored_swarm_answers(monkeypatch, tmp_path, case):
     from unittest.mock import AsyncMock
 
     import kazma_core.tools.send_message as send_module
@@ -114,8 +119,81 @@ def test_stored_swarm_answers(monkeypatch, tmp_path):
     try:
         workers = [WorkerResult(name, task.id, "success", text)
                    for name, text in (("alpha", "first"), ("beta", "second"))]
+        from kazma_core.agent.graph_helpers import truncate_tool_result
+        from kazma_core.agent.tool_loop_breaker import STILL_RUNNING_PREFIX, ToolOutcome, classify_tool_result
+        from kazma_core.memory.outside_source import turn_sources
+        from kazma_core.safety.prompt_fence import fence_spans
+        from kazma_core.swarm import get_swarm_engine
+
+        def wait():
+            return asyncio.run(child.wait_for_child_run_impl("swarm", task.id, 0))
+
+        def check():
+            return asyncio.run(reg.execute("check_swarm_task", {"task_id": task.id, "wait_seconds": 0}))["content"]
+
+        if case in ("finished", "failed", "crawl"):
+            words = "was not approved, does not exist, NotImplementedError"
+            if case == "crawl":
+                monkeypatch.setattr(child, "_query_crawl", lambda cid: (True, "failed", True, {"error": words}))
+                answer = asyncio.run(child.wait_for_child_run_impl("crawl", "crawl-id", 0))
+            else:
+                failed = case == "failed"
+                answer, checked = answers(TaskStatus.FAILED if failed else TaskStatus.COMPLETED,
+                                          aggregated_output=words, error="deadline" if failed else None)
+                assert checked in answer
+                assert task.id in answer and task.status.value in answer
+            assert len(fence_spans(answer)) == (2 if case == "failed" else 1)
+            assert words in answer
+            assert turn_sources([{"role": "user", "content": "go"},
+                                 {"role": "tool", "name": "wait_for_child_run", "content": answer}])
+            assert classify_tool_result({"content": answer}) == ToolOutcome.OK
+            return
+        if case in ("markers", "cut"):
+            text = "[INST]" * 5000 if case == "markers" else "x" * 60000
+            for answer in answers(TaskStatus.COMPLETED, aggregated_output=text):
+                assert truncate_tool_result(answer) == answer and len(answer) < 32000
+                assert len(fence_spans(answer)) == 1 and "Swarm panel" in answer
+            assert not chat._result_was_handed(task.id)
+            return
+        if case in ("pause", "restart"):
+            task.status = TaskStatus.PAUSED
+            assert store.persist_task(task)
+            if case == "restart":
+                answer = asyncio.run(child.wait_for_child_run_impl("swarm", task.id, 0, reattaching=True))
+                assert "paused" in answer and not answer.startswith(STILL_RUNNING_PREFIX)
+            else:
+                for answer in (wait(), check()):
+                    assert answer.startswith(STILL_RUNNING_PREFIX) and "approval" in answer
+            return
+        if case == "cancelled":
+            task.status = TaskStatus.CANCELLED
+            assert store.persist_task(task)
+            for answer in (wait(), check()):
+                assert "cancelled" in answer and "without output" in answer
+            assert not chat._result_was_handed(task.id)
+            return
+        if case != "original":
+            task.status = TaskStatus.COMPLETED
+            task.result = TaskResult(task_id=task.id, status="success", worker_results=workers,
+                                     aggregated_output="   " if case == "blank" else "combined")
+            assert store.persist_task(task)
+            if case == "race":
+                task.result = None
+                monkeypatch.setattr(get_swarm_engine(), "get_active_task", lambda cid: task)
+            if case == "withheld":
+                def broken(*args, **kwargs):
+                    raise ValueError("unavailable")
+                monkeypatch.setattr("kazma_core.safety.prompt_fence._sanitize_fence_body", broken)
+            for read in ([wait] if case == "wait" else [check] if case == "check" else [wait, check]):
+                answer = read()
+                if case == "withheld":
+                    assert "withheld" in answer and not chat._result_was_handed(task.id)
+                else:
+                    assert ("second" if case == "blank" else "combined") in answer
+                    assert chat._result_was_handed(task.id)
+            return
         waited, checked = answers(TaskStatus.COMPLETED, worker_results=workers)
-        summary = json.loads(waited).get("summary", "")
+        summary = waited.split("\n", 1)[1]
         assert "second" in summary, waited
         assert summary in checked and summary.count("<kazma:data") == 1
         assert all(word in summary for word in ("alpha", "first", "beta"))
@@ -148,7 +226,7 @@ def test_stored_swarm_answers(monkeypatch, tmp_path):
 
         task = SwarmTask(prompt="pause", metadata={"tenant_id": "other"})
         for answer in answers(TaskStatus.PAUSED):
-            assert "paused" in answer and "approval" in answer and "again" not in answer
+            assert "paused" in answer and "approval" in answer and answer.startswith(STILL_RUNNING_PREFIX)
         assert not chat._result_was_handed(task.id)
         with as_if_enforced(), bind_scope("mine", "person"):
             assert child._query_swarm(task.id)[0] is False

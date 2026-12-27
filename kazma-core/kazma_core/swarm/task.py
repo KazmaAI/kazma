@@ -287,14 +287,32 @@ class TaskResult(_JsonSerializable):
         return cls.from_dict(json.loads(payload))
 
 
-def _fence_result(task: SwarmTask) -> dict[str, str]:
-    """Fenced fields for both swarm readers. Only a summary counts as delivered."""
+def readable_task(engine: Any, task_id: str) -> SwarmTask | None:
+    """Read a live task or its stored ending, including a race with finalization."""
+    from copy import copy
+
+    from kazma_core.swarm.single_operator import task_of_this_space
+
+    # Keep the status and result seen here stable through the caller's terminal check.
+    task = copy(engine.get_active_task(task_id)) if engine else None
+    if task is not None and not task_of_this_space(task):
+        return None
+    if task is None or (is_terminal(task.status) and task.result is None):
+        store = getattr(engine, "_task_store", None)
+        stored = store.get_task(task_id) if store else None
+        if stored is not None:
+            return stored if task_of_this_space(stored) else None
+    return task
+
+
+def _fence_result(task: SwarmTask, prefix: str = "") -> tuple[str, bool]:
+    """Return the complete model answer and whether all findings reached it."""
+    from kazma_core.agent.graph_helpers import truncate_tool_result
     from kazma_core.errors import redact_secrets
     from kazma_core.safety.prompt_fence import fence_spans, fence_untrusted
 
     result = task.result
     source = f"swarm_worker:{task.workers[0] if task.workers else 'swarm'}"
-    fields = {}
     output = ""
     error = ""
     if result:
@@ -306,17 +324,32 @@ def _fence_result(task: SwarmTask) -> dict[str, str]:
                                   for w in result.worker_results if w.output and w.output.strip())
     if not output or task.status != TaskStatus.COMPLETED:
         error = error or f"Task {task.status}" + (" without output." if not output else ".")
-    # Below the 32,000 characters any tool answer may have, so that cut never falls in the fence.
-    for key, text, limit in (("error", error, 500), ("summary", output, 24_000)):
-        if text:
-            fields[key] = fence_untrusted(text[:limit], source=source)
-            if len(text) > limit:
-                fields[key] += "\n[truncated: open this task in the Swarm panel for the full text.]"
-    if output and not fence_spans(fields["summary"]):
-        fields["error"] = (fields.get("error", "") + "\n" + fields.pop("summary")).strip()
-    elif output and error:
-        fields["summary"] = "Partial result:\n" + fields["summary"]
-    return fields
+    if error:
+        head = f"Task {task.id} failed" if result and result.error else f"Task {task.id} status: {task.status}"
+        prefix += head + ":"
+    elif result:
+        prefix += (f"Task {task.id} completed.\nCost: ${result.total_cost:.4f}\n"
+                   f"Duration: {result.duration_seconds:.1f}s\n")
+
+    # Sanitizing model delimiters can expand the body. Rebuild whole fences
+    # from shorter inputs until the final answer (including the notice) fits.
+    size, reason = 24_000, 500
+    notice = "\n[truncated: open this task in the Swarm panel for the full text.]"
+    while True:
+        answer = prefix
+        if error:
+            answer += "\n" + fence_untrusted(error[:reason], source=source)
+        summary = fence_untrusted(output[:size], source=source)
+        if summary:
+            answer += ("\nPartial result:\n" if error else "\n") + summary
+        cut = len(output) > size or len(error) > reason
+        if cut:
+            answer += notice
+        if len(answer) < 32_000 and truncate_tool_result(answer) == answer:
+            return answer, not cut and bool(fence_spans(summary))
+        if size == reason == 0:
+            return prefix + notice, False
+        size, reason = min(size, len(output)) // 2, min(reason, len(error)) // 2
 
 
 # ── Research comparison ─────────────────────────────────────────────
