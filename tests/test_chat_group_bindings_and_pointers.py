@@ -75,7 +75,7 @@ def test_unbound_help(world, platform, arabic):
     assert ("مساحة مشتركة" if arabic else "shared space") in reply
     assert "Garden" not in reply and "/space" in reply
     assert ("Slack" in reply) == (platform == "slack")
-    assert ('" /space' in reply) == (platform == "slack")
+    assert '"' not in reply and ("before the slash" in reply or "قبل الشرطة" in reply) == (platform == "slack")
     assert ("/kazma" in reply) == (platform == "discord")
     if platform != "whatsapp":
         assert not asyncio.run(_said(world, platform, "dana", question))

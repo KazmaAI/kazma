@@ -520,9 +520,9 @@ Once someone is linked:
   that space are answered there, and nobody else is.
   To set it up, a member sends `/space Name` in the group, replacing
   `Name` with the shared space's name. Everyone can read that message.
-  On Slack, put a space before the slash (" /space Name") so Slack
-  doesn't take it as its own command. On Discord, choose `/kazma` and
-  enter `space Name` in the **command** field.
+  On Discord, choose `/kazma` and enter `space Name` in the **command**
+  field. On Slack, here and in a direct message, type a blank before the
+  slash: Slack keeps a message that starts with a slash for its own commands.
 - **An approval card** is answered by the person it waits for. Anyone else's
   press changes nothing.
 - **Reminders and scheduled answers** go to the person's own linked chat. A

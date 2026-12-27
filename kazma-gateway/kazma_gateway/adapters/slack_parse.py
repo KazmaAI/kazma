@@ -21,13 +21,15 @@ def is_new_message(event: dict[str, Any]) -> bool:
     return (event.get("subtype") or "") in _NEW_MESSAGE_SUBTYPES
 
 
-def without_bot_mention(text: str, bot_user_id: str) -> str:
-    """Only our own leading mention addresses the bot, whichever event arrives first."""
-    if bot_user_id and text:
-        parts = text.split(maxsplit=1)
-        if parts and parts[0] == f"<@{bot_user_id}>":
-            return parts[1] if len(parts) > 1 else ""
-    return text
+def without_bot_mention(text: str, bot_user_id: str, *, addressed: bool = False) -> str:
+    """*text* without our own leading mention and the comma or colon after it.
+
+    *addressed*: Slack says the message names us (``app_mention``), so its
+    leading mention is ours also while our id is unknown."""
+    head, closed, rest = text.lstrip().partition(">")
+    named = head.partition("|")[0]
+    ours = named == f"<@{bot_user_id}" if bot_user_id else addressed and named.startswith("<@")
+    return rest.lstrip(" \t\r\n\u00a0,:;،؛") if closed and ours else text
 
 
 def parse_message_event(event: dict[str, Any] | None, *, bot_user_id: str = "") -> IncomingMessage | None:
@@ -63,10 +65,7 @@ def parse_message_event(event: dict[str, Any] | None, *, bot_user_id: str = "") 
     if not text and not raw_files:
         return None
 
-    # app_mention means us: while our own id is unknown, its leading mention goes too.
-    if event_type == "app_mention" and not bot_user_id and text.startswith("<@"):
-        text = text.partition(">")[2].lstrip()
-    text = without_bot_mention(text, bot_user_id)
+    text = without_bot_mention(text, bot_user_id, addressed=event_type == "app_mention") or ("" if raw_files else text)
 
     ts = event.get("ts", "")
     team_id = event.get("team", "")

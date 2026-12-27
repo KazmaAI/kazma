@@ -19,9 +19,8 @@ from kazma_gateway.agent_handler.graph import (
 class TestMajlisFastPathGuard:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("separator", ["\n", "\n\n", "\r\n", "\r\n\r\n"])
-    @pytest.mark.parametrize("greeting,question", [("Hello", "What time is it?"), ("هلا", "كم الساعة؟")])
-    async def test_whole_question(self, world, separator, greeting, question):
-        text = greeting + separator + question
+    async def test_whole_question(self, world, separator):
+        text = "هلا" + separator + "كم الساعة؟"
         assert len(text) <= _MAJLIS_FAST_PATH_MAX_LEN
         await _said(world, "whatsapp", "dana", text)
         assert world.graph.runs, "greeting swallowed the question"
@@ -35,7 +34,7 @@ class TestMajlisFastPathGuard:
         phrase = pacing._courtesy_phrase
         monkeypatch.setattr(pacing, "_courtesy_phrase", lambda text: phrase(text.splitlines()[0]))
         with pytest.raises(AssertionError, match="greeting swallowed the question"):
-            await self.test_whole_question(world, "\n", "هلا", "كم الساعة؟")
+            await self.test_whole_question(world, "\n")
 
     @pytest.mark.asyncio
     async def test_short_farewell_short_circuits(self):

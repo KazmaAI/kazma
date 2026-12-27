@@ -125,6 +125,7 @@ class SlackAdapter(SenderGate, BaseAdapter):
 
         self._bot_token = bot_token or env_credential("SLACK_BOT_TOKEN")
         self._bot_user_id = ""
+        self._identity_refused = False
         self._app_token = app_token or env_credential("SLACK_APP_TOKEN")
         self._allowed_teams: set[str] = set(allowed_teams or [])
         self._allowed_channels: set[str] = set(allowed_channels or [])
@@ -917,7 +918,6 @@ class SlackAdapter(SenderGate, BaseAdapter):
         self._queue = queue
         self._shutdown = shutdown_event
 
-        self._bot_user_id = ""
         if self._app_token:
             logger.info("[Slack] Socket Mode enabled — using real-time event delivery")
             await self._listen_socket_mode()
@@ -932,10 +932,15 @@ class SlackAdapter(SenderGate, BaseAdapter):
         if self._bot_user_id:
             return
         try:
-            response = await self._http.post(f"{_SLACK_API}/auth.test", headers=self._headers(), timeout=5.0)
+            response = await self._http.post(
+                f"{_SLACK_API}/auth.test", headers={"Authorization": f"Bearer {self._bot_token}"}, timeout=5.0)
             me = response.json()
             if isinstance(me, dict) and me.get("ok"):
                 self._bot_user_id = str(me.get("user_id") or "")
+            elif isinstance(me, dict) and not self._identity_refused:
+                self._identity_refused = True
+                logger.warning("[Slack] auth.test refused (%s): a command after a mention may not be read",
+                               me.get("error", "unknown"))
         except (httpx.HTTPError, ValueError):
             logger.debug("[Slack] auth.test unavailable")
 
@@ -1449,8 +1454,9 @@ class SlackAdapter(SenderGate, BaseAdapter):
             self._refuse(refusal, event, user_id, channel_id, msg.get("text"))
             return
 
-        text = without_bot_mention(msg.get("text", "").strip(), self._bot_user_id)
         raw_files = msg.get("files") or []
+        said = msg.get("text", "").strip()
+        text = without_bot_mention(said, self._bot_user_id) or ("" if raw_files else said)
         if not text and not raw_files:
             self._note_drop("no_text", event)
             return

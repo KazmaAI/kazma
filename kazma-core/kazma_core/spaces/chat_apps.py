@@ -297,18 +297,18 @@ def _group_help(platform: str, user_text: str | None) -> str:
     if platform == "discord":
         return _say(
             user_text,
-            en + "To set up this group, a member of a shared space chooses /kazma here and enters "
-            '"space Name" in the command field. In a direct message, use /space to list your spaces.',
-            ar + 'لتفعيل هذه المجموعة، يختار عضو في مساحة مشتركة /kazma هنا ويكتب "space اسم المساحة" '
-            "في خانة الأمر. أرسل /space في رسالة خاصة لترى مساحاتك.",
+            en + "To set up this group, a member of a shared space chooses /kazma here and types "
+            "space and the space's name in the command field. In a direct message, use /space to list your spaces.",
+            ar + "لتفعيل هذه المجموعة، يختار عضو في مساحة مشتركة /kazma هنا ويكتب في خانة الأمر "
+            "كلمة space ثم اسم المساحة. أرسل /space في رسالة خاصة لترى مساحاتك.",
         )
     en += "To set up this group, a member of a shared space sends /space followed by its name here. "
     ar += "لتفعيل هذه المجموعة، يرسل عضو في مساحة مشتركة هنا /space ثم اسم المساحة. "
     en += "Send /space in a direct message to list your spaces."
     ar += "أرسل /space في رسالة خاصة لترى مساحاتك."
     if platform == "slack":
-        en += ' Slack treats a leading slash as its own command, so put a space first: " /space Name".'
-        ar += ' يعتبر Slack الأمر الذي يبدأ بشرطة مائلة أمرًا له، فضع فراغًا قبله: " /space اسم المساحة".'
+        en += " Slack keeps a message that starts with a slash for its own commands, so type a blank before the slash."
+        ar += " يحتفظ Slack بالرسالة التي تبدأ بشرطة مائلة لأوامره، فاكتب فراغًا قبل الشرطة."
     return _say(user_text, en, ar)
 
 
