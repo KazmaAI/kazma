@@ -458,8 +458,8 @@ when it is on `KAZMA_MCP_SAFE_ALLOWLIST`, or when that specific call was
 approved. `KAZMA_PRODUCTION=1` does not add names to the allowlist, and the
 turn-wide "graph owns HITL" flag is not an approval of the call. A server
 marked `trust: trusted` is an explicit opt-in: its ordinary reads skip the
-executor gate, a credential-shaped name (`read_env`, `get_ssh_key`) does
-not, and once Spaces is on, every call outside the admin's own space asks.
+executor gate; a change, an unclear name and a credential-shaped name
+(`read_env`, `get_ssh_key`) do not, and once Spaces is on, every call outside the admin's own space asks.
 In production, a trusted mark counts only with an explicit switch:
 production ignores that mark unless `KAZMA_MCP_TRUSTED_IN_PROD=1`.
 

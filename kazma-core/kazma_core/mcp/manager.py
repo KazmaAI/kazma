@@ -567,7 +567,7 @@ class MCPServerHandle:
     connected: bool = False
     read_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     timeout: float = 60.0
-    # trust level: "trusted" (no HITL), "approval_required" (HITL for danger tools)
+    # trust level: "trusted" (its ordinary reads pass this gate), "approval_required"
     trust: str = "approval_required"
     # Verified only after a successful workspace-bound handshake.
     workspace_root: Path | None = None
@@ -2520,7 +2520,8 @@ class UnifiedToolExecutor:
                 # approved (``_hitl_approved_ctx``, YOLO, or a thread grant)
                 # or the operator allowlisted the name. The graph-authority
                 # flag is set for the whole turn and is not that approval.
-                # Skip if the server is explicitly trusted (trust: trusted).
+                # An explicitly trusted server (trust: trusted) skips it for its
+                # ordinary reads only: a change or an unclear name asks.
                 # We NEVER trust _hitl_approved from LLM args (prompt-injection
                 # risk); only the ContextVar set after interrupt() is honored.
                 arguments.pop("_hitl_approved", None)
@@ -2569,6 +2570,7 @@ class UnifiedToolExecutor:
                 _server_trusted = (
                     not _asks_here
                     and self._mcp.get_server_trust(server_name) == "trusted"
+                    and classify_mcp_tool(tool_name) == "safe"
                     and not mcp_leaf_is_credential_shaped(tool_name)
                 )
                 _allowlisted = not _asks_here and mcp_safe_allowlisted(tool_name)

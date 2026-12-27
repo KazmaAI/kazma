@@ -138,8 +138,10 @@ the gate. The call runs only when the operator listed that tool in
 A flag that only means "the graph is the HITL authority for this turn" is
 not an approval, and `KAZMA_PRODUCTION=1` does not allow the name either.
 A server the operator marked `trust: trusted` may run an ordinary read
-such as `list_directory` without a card. It may not run a credential-shaped
-name (`read_env`, `get_ssh_key`) unless that name is on the allowlist. In
+such as `list_directory` past the executor's gate. A change (`write_file`), an
+unclear name and a credential-shaped name (`read_env`, `get_ssh_key`) ask,
+unless that name is on the allowlist. The chat's own gate asks for every MCP
+tool off the allowlist, whatever the trust. In
 production the trust mark is ignored unless `KAZMA_MCP_TRUSTED_IN_PROD=1`.
 Tool *names* arrive over the same channel as MCP output.
 

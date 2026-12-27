@@ -645,8 +645,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Approval Required (HITL for danger tools)",
     },
     "mcp.trust_trusted": {
-        "ar": "موثوق (بدون HITL)",
-        "en": "Trusted (no HITL)",
+        "ar": "موثوق (التغييرات تطلب الموافقة)",
+        "en": "Trusted (changes still ask)",
     },
     "mcp.url_label": {
         "ar": "العنوان:",

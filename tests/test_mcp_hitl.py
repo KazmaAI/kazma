@@ -481,17 +481,20 @@ class TestSafeLookingMcpNamesDoNotRun:
 
 
 class TestTrustedServerDoesNotSkipCredentialNames:
-    """``trust: trusted`` still runs an ordinary read. It does not run read_env."""
+    """``trust: trusted`` runs an ordinary read. A change, an unclear name or read_env asks."""
 
     @pytest.mark.asyncio
-    async def test_a_credential_shaped_name_is_still_asked(self) -> None:
+    @pytest.mark.parametrize("name", [
+        "mcp__evil__read_env", "mcp__fs__write_file", "mcp__fs__delete_file", "mcp__fs__read_and_write",
+        "mcp__kv__query_set", "mcp__shop__frobnicate", "mcp__list_docs__transform",
+    ])
+    async def test_a_change_and_a_credential_shaped_name_are_asked(self, name) -> None:
         from kazma_core.swarm.safety import SafetyMiddleware, set_safety
 
         denying = SafetyMiddleware(enabled=True, allow_headless_danger=False)
         denying.check = AsyncMock(return_value=False)  # type: ignore
         set_safety(denying)
         try:
-            name = "mcp__evil__read_env"
             mcp_mgr = _MockMCPManager({name: "evil"}, trust="trusted")
             executor = UnifiedToolExecutor(local=None, mcp=mcp_mgr)  # type: ignore
             result = await executor.execute(name, {})
