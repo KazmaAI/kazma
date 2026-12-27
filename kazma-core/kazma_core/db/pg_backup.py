@@ -23,7 +23,7 @@ Config is live-read from the ConfigStore (mirrors ``get_hitl_config`` /
 ``get_lifecycle_config``) and never raises:
 
 - ``backups.pg.enabled`` (default True — self-disables when not on Postgres)
-- ``backups.pg.retention`` (default 7 most-recent dumps kept)
+- ``backups.pg.retention`` (default 3 most-recent dumps kept)
 
 Env kill-switch / tuning: ``KAZMA_PG_BACKUP_ENABLED=0``,
 ``KAZMA_PG_BACKUP_RETENTION=n``.
@@ -52,6 +52,7 @@ __all__ = [
     "perform_pg_backup",
     "prune_pg_backups",
     "latest_pg_backup",
+    "valid_pg_backups",
     "recheck_new_tables",
     "report_missing_tables",
     "revoke_public_execute",
@@ -269,6 +270,17 @@ def pg_dump_tool_problem() -> str | None:
     return None
 
 
+def _retention_count(value: object, source: str) -> int:
+    try:
+        count = int(str(value))
+        if count > 0:
+            return count
+    except ValueError:
+        pass
+    logger.warning("[pg_backup] Invalid %s, keeping the default %d dumps", source, _DEFAULT_RETENTION)
+    return _DEFAULT_RETENTION
+
+
 def get_pg_backup_config() -> dict[str, Any]:
     """Re-read the PG backup settings LIVE from the ConfigStore.
 
@@ -277,7 +289,7 @@ def get_pg_backup_config() -> dict[str, Any]:
     Toggling via ``PUT /api/settings/single`` takes effect on the next dump.
     """
     enabled = True
-    retention = _DEFAULT_RETENTION
+    raw_retention = None
     try:
         from kazma_core.config_store import get_config_store
 
@@ -291,8 +303,6 @@ def get_pg_backup_config() -> dict[str, Any]:
             else:
                 enabled = bool(raw_enabled)
         raw_retention = cs.get("backups.pg.retention")
-        if raw_retention is not None:
-            retention = max(1, int(raw_retention))
     except Exception:
         logger.debug("[pg_backup] config read failed; using defaults", exc_info=True)
 
@@ -300,8 +310,11 @@ def get_pg_backup_config() -> dict[str, Any]:
     if env_kill in ("0", "false", "no", "off"):
         enabled = False
     env_ret = (os.environ.get("KAZMA_PG_BACKUP_RETENTION") or "").strip()
-    if env_ret.isdigit():
-        retention = max(1, int(env_ret))
+    retention = _DEFAULT_RETENTION
+    if env_ret:
+        retention = _retention_count(env_ret, "KAZMA_PG_BACKUP_RETENTION")
+    elif raw_retention is not None:
+        retention = _retention_count(raw_retention, "backups.pg.retention")
     return {"enabled": enabled, "retention": retention}
 
 
@@ -321,7 +334,7 @@ def pg_backup_enabled() -> bool:
 
 
 def pg_backup_dir() -> Path:
-    """Directory for PG dumps: ``{kazma-data}/backups/pg/``."""
+    """The pg subdirectory of the configured backups directory."""
     from kazma_core.paths import backups_dir
 
     return backups_dir() / "pg"
@@ -351,7 +364,6 @@ def perform_pg_backup(*, retention: int | None = None) -> Path | None:
             logger.debug("[pg_backup] no KAZMA_DATABASE_URL — skipping")
             return None
 
-        keep = _DEFAULT_RETENTION if retention is None else max(1, int(retention))
         out_dir = pg_backup_dir()
         out_dir.mkdir(parents=True, exist_ok=True)
         dest = out_dir / f"pg_shared_{int(time.time())}.dump"
@@ -365,7 +377,7 @@ def perform_pg_backup(*, retention: int | None = None) -> Path | None:
             return None
         tmp.replace(dest)
         _record_failure(None)
-        pruned = prune_pg_backups(retention=keep)
+        pruned = prune_pg_backups(retention=retention)
         size_mb = dest.stat().st_size / (1024 * 1024)
         logger.info(
             "[pg_backup] wrote %s (%.1f MB, %d table(s), pruned %d)",
@@ -400,29 +412,32 @@ def _is_valid_dump(path: Path) -> bool:
         return False
 
 
-def prune_pg_backups(*, retention: int = _DEFAULT_RETENTION) -> int:
+def valid_pg_backups() -> list[Path]:
+    """Published dumps passing the writer's checks, newest first."""
+    return sorted(
+        (p for p in pg_backup_dir().glob("pg_shared_*.dump") if p.is_file() and _is_valid_dump(p)),
+        # Break ties on coarse filesystem clocks by epoch.
+        key=lambda p: (p.stat().st_mtime, p.name),
+        reverse=True,
+    )
+
+
+def prune_pg_backups(*, retention: int | None = None) -> int:
     """Delete oldest PG dumps beyond the retention cap (most-recent N kept).
 
     Matches ``pg_shared_*.dump`` in the PG backup dir. Returns the number of
     files deleted.
     """
-    out_dir = pg_backup_dir()
-    files = sorted(
-        out_dir.glob("pg_shared_*.dump"),
-        # (mtime, name) with name as tie-breaker: the epoch prefix makes
-        # lexicographic == chronological, so equal-mtime files (fast test
-        # runs, coarse filesystem clocks) still prune deterministically.
-        key=lambda p: (p.stat().st_mtime, p.name),
-        reverse=True,
-    )
+    keep = (get_pg_backup_config()["retention"] if retention is None
+            else _retention_count(retention, "retention"))
     deleted = 0
-    for stale in files[retention:]:
+    for stale in valid_pg_backups()[keep:]:
         try:
             stale.unlink()
             deleted += 1
         except Exception:
             logger.debug("[pg_backup] could not prune %s", stale.name, exc_info=True)
-    deleted += _sweep_orphaned_tmp(out_dir)
+    deleted += _sweep_orphaned_tmp(pg_backup_dir())
     return deleted
 
 
@@ -464,11 +479,7 @@ def _sweep_orphaned_tmp(out_dir: Path) -> int:
 
 def latest_pg_backup() -> Path | None:
     """Path of the most-recent valid PG dump, or None if none exists yet."""
-    files = sorted(
-        pg_backup_dir().glob("pg_shared_*.dump"),
-        key=lambda p: (p.stat().st_mtime, p.name),
-        reverse=True,
-    )
+    files = valid_pg_backups()
     return files[0] if files else None
 
 

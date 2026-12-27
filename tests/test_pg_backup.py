@@ -160,7 +160,7 @@ def test_get_pg_backup_config_env_kill_switch(monkeypatch: pytest.MonkeyPatch) -
 
 def test_get_pg_backup_config_retention_floor(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KAZMA_PG_BACKUP_RETENTION", "0")
-    assert pg_backup.get_pg_backup_config()["retention"] == 1
+    assert pg_backup.get_pg_backup_config()["retention"] == 3
 
 
 def test_pg_backup_enabled_false_on_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -272,13 +272,69 @@ def test_perform_pg_backup_passes_table_filter(
 # ── retention ──────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize(("env", "expected"), [(None, 2), (" ", 2), ("4", 4), ("0", 3), ("-2", 3), ("bad", 3)])
+def test_live_retention(_pg_env, monkeypatch, caplog, env, expected):
+    from kazma_core.migration import pg_bridge
+
+    monkeypatch.setattr("kazma_core.config_store.get_config_store", lambda: {"backups.pg.retention": 2})
+    monkeypatch.setattr(pg_bridge, "dump_database", _fake_dump_database)
+    if env is None:
+        monkeypatch.delenv("KAZMA_PG_BACKUP_RETENTION", raising=False)
+    else:
+        monkeypatch.setenv("KAZMA_PG_BACKUP_RETENTION", env)
+    for i in range(4):
+        _fake_dump_database("", _pg_env / f"pg_shared_100000000{i}.dump")
+    newest = pg_backup.perform_pg_backup()
+    assert newest is not None and newest.exists()
+    assert len(list(_pg_env.glob("pg_shared_*.dump"))) == expected
+    if expected == 3:
+        assert "KAZMA_PG_BACKUP_RETENTION" in caplog.text
+
+
+@pytest.mark.parametrize("override", [True, False])
+def test_dump_directory(tmp_path, monkeypatch, override):
+    from kazma_core.backup import restore_drill, universal
+
+    monkeypatch.setattr("kazma_core.paths.data_dir", lambda: tmp_path)
+    monkeypatch.setattr(universal, "_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(pg_backup, "pg_backup_enabled", lambda: True)
+    monkeypatch.delenv("KAZMA_BACKUPS_DIR", raising=False)
+    if override:
+        monkeypatch.setenv("KAZMA_BACKUPS_DIR", str(tmp_path / "custom"))
+    folder = tmp_path / ("custom" if override else "backups") / "pg"
+    assert pg_backup.pg_backup_dir() == folder
+    old = folder / "pg_shared_1000000000.dump"
+    new = folder / "pg_shared_1000000001.dump"
+    for path in (old, new):
+        _fake_dump_database("", path)
+    assert pg_backup.prune_pg_backups(retention=1) == 1
+    assert not old.exists()
+    assert pg_backup.latest_pg_backup() == restore_drill._latest_pg_dump() == new
+    state = universal._pg_dump_state()
+    assert state["ok"], state
+    assert state["dump"] == new.name and state["generations"] == 1
+
+
+@pytest.mark.parametrize(("keep", "expected"), [(1, 1), (0, 3), (-2, 3), ("bad", 3)])
+def test_prune_protects_good_dumps(_pg_env, keep, expected):
+    good = [_pg_env / f"pg_shared_{i}.dump" for i in range(4)]
+    for path in good:
+        _fake_dump_database("", path)
+    _fake_dump_database("", _pg_env / ".pg_shared_4.dump.tmp")
+    (_pg_env / "pg_shared_5.dump").write_bytes(b"PGDMP")
+    _fake_dump_database("", _pg_env / "pg_shared_6.dump", magic=b"ERROR")
+    pg_backup.prune_pg_backups(retention=keep)
+    assert [p for p in good if p.exists()] == good[-expected:]
+    assert pg_backup.latest_pg_backup() == good[-1]
+
+
 def test_prune_pg_backups_keeps_newest_n(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(pg_backup, "pg_backup_dir", lambda: tmp_path)
     for i in range(5):
         f = tmp_path / f"pg_shared_{1000 + i}.dump"
-        f.write_bytes(b"PGDMP" + b"\x00" * 128)
+        _fake_dump_database("", f)
         f.touch()  # ensure mtime ordering follows creation order
 
     deleted = pg_backup.prune_pg_backups(retention=2)
@@ -291,9 +347,9 @@ def test_latest_pg_backup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(pg_backup, "pg_backup_dir", lambda: tmp_path)
     assert pg_backup.latest_pg_backup() is None
     old = tmp_path / "pg_shared_1000.dump"
-    old.write_bytes(b"PGDMP" + b"\x00" * 128)
+    _fake_dump_database("", old)
     new = tmp_path / "pg_shared_2000.dump"
-    new.write_bytes(b"PGDMP" + b"\x00" * 128)
+    _fake_dump_database("", new)
     new.touch()
     assert pg_backup.latest_pg_backup() == new
 

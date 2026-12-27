@@ -35,7 +35,7 @@ def pg_dir(tmp_path, monkeypatch):
     """An isolated backups/pg directory with Postgres reported as in use."""
     d = tmp_path / "backups" / "pg"
     d.mkdir(parents=True)
-    monkeypatch.setattr(universal, "_data_dir", lambda: tmp_path)
+    monkeypatch.setattr("kazma_core.db.pg_backup.pg_backup_dir", lambda: d)
     monkeypatch.setattr(
         "kazma_core.db.pg_backup.pg_backup_enabled", lambda: True, raising=False
     )
@@ -44,7 +44,7 @@ def pg_dir(tmp_path, monkeypatch):
 
 def _dump(d, name: str, *, age_hours: float, size: int = 4096):
     f = d / name
-    f.write_bytes(b"x" * size)
+    f.write_bytes(b"PGDMP" + b"x" * (size - 5))
     when = time.time() - age_hours * 3600
     import os
 
@@ -101,7 +101,7 @@ def test_sqlite_installs_are_skipped_not_failed(tmp_path, monkeypatch):
 def test_the_state_is_never_raised_into_the_backup(pg_dir, monkeypatch):
     """A reporting failure must not take the whole backup down."""
     monkeypatch.setattr(
-        universal, "_data_dir", lambda: (_ for _ in ()).throw(OSError("disk gone"))
+        "kazma_core.db.pg_backup.pg_backup_dir", lambda: (_ for _ in ()).throw(OSError("disk gone"))
     )
     state = universal._pg_dump_state()
     assert state["ok"] is False
