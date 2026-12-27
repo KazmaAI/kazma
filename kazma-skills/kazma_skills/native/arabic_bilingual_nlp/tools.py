@@ -242,9 +242,6 @@ async def hijri_convert(date_str: str, to_hijri: bool = True) -> str:
                 return "Error: Hijri month must be between 1 and 12."
 
             cycles, remaining_years = divmod(h_year - 1, 30)
-            # Match the zero-based cycle positions in _gregorian_to_hijri_approx.
-            is_leap = remaining_years in _LEAP_YEARS
-            lengths = (30, 29) * 5 + (30, 30 if is_leap else 29)
             # The table can be a day off the official calendar, where any
             # month may have 30 days: day 30 is never refused.
             if not 1 <= h_day <= 30:
@@ -253,7 +250,7 @@ async def hijri_convert(date_str: str, to_hijri: bool = True) -> str:
             total_days = cycles * _CYCLE_DAYS
             for y in range(remaining_years):
                 total_days += 355 if y in _LEAP_YEARS else 354
-            total_days += sum(lengths[:h_month - 1])
+            total_days += sum(((30, 29) * 6)[:h_month - 1])
             total_days += h_day - 1
 
             # Convert to Gregorian date

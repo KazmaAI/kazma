@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date, timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -70,10 +70,23 @@ async def test_unconfirmed_file(file_tool, monkeypatch, partial):
 
 
 async def test_dispatch_exception(file_tool, monkeypatch):
-    send = AsyncMock(side_effect=TimeoutError("lost receipt"))
+    from kazma_core.agent.effect_journal import tool_safe_reason
+
+    send = AsyncMock(side_effect=TimeoutError("lost receipt from https://bot.invalid/send?token=hidden"))
     monkeypatch.setattr(sm, "send_file_message", send)
-    assert "could not confirm" in (await file_tool("notes.txt")).lower()
+    answer = await file_tool("notes.txt")
+    assert "could not confirm" in answer and "lost receipt" in answer and "hidden" not in answer
+    assert tool_safe_reason({"content": answer})  # the person reads it too
     send.assert_awaited_once()
+
+
+async def test_a_file_the_web_chat_cannot_copy(file_tool, monkeypatch):
+    monkeypatch.setattr(sm, "get_current_platform", lambda: "web")
+    monkeypatch.setattr("kazma_core.chat_files.web_chat_thread", lambda: "web-1")
+    monkeypatch.setattr("kazma_core.chat_files.share_file", Mock(side_effect=OSError("no space at G:/private/notes")))
+    with pytest.raises(RefusedBeforeEffect, match="could not share the file: no space") as refused:
+        await file_tool("notes.txt")
+    assert "private" not in str(refused.value)
 
 
 @pytest.mark.parametrize("value, reason", [

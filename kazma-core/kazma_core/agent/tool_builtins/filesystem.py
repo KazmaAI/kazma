@@ -787,8 +787,7 @@ def register_filesystem_tools(registry: Any) -> None:
         # model which files exist there.
         from kazma_core.safety.file_task import input_path
 
-        from kazma_core.agent.tool_refusal import KnownEffectError
-        from kazma_core.errors import described_error
+        from kazma_core.errors import ErrorInfo, described_error, validation_error
 
         verified = await asyncio.to_thread(input_path, file_path, send=True)
         p, scope_err = (verified, None) if verified else await resolve_in_scope(file_path, "file sends")
@@ -829,7 +828,7 @@ def register_filesystem_tools(registry: Any) -> None:
                 # disk limit -- share_file's ValueError): nothing was shared.
                 raise RefusedBeforeEffect(f"Error sharing file: {exc}") from exc
             except OSError as exc:
-                return f"Error: could not share the file: {exc}"
+                raise RefusedBeforeEffect(f"Error: could not share the file: {validation_error(exc)}") from exc
             return (
                 f"File shared in this chat: {shared.name} ({max(1, shared.size // 1024)} KB). "
                 "The user sees it only where your answer shows it: include this "
@@ -874,10 +873,11 @@ def register_filesystem_tools(registry: Any) -> None:
             if send_failed(result):
                 if result.unconfirmed:
                     return effect_unknown(str(result))
-                raise KnownEffectError(f"Error: {p.name} was not sent: {result}")
+                raise RefusedBeforeEffect(f"Error: {p.name} was not sent: {result}")
             return f"File sent: {p.name} ({size // 1024} KB) → {result}"
         except RefusedBeforeEffect:
             raise
         except Exception as exc:
-            logger.warning("[ToolRegistry] send_file failed: %s", exc)
-            return effect_unknown(f"Error: could not confirm that the file was sent: {exc}")
+            # The reason, without addresses, paths and keys: a person may read it.
+            info = described_error("Error: could not confirm that the file was sent", exc)
+            return effect_unknown(ErrorInfo(f"{info} {validation_error(exc)}", code=info.code, ref=info.ref))
