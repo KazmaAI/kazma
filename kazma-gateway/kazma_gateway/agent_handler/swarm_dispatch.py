@@ -7,6 +7,8 @@ import logging
 import re
 from typing import Any
 
+from kazma_core.background import spawn_background
+from kazma_core.bounded_cancel import cancel_and_wait
 from kazma_core.constants import (
     SWARM_DISPATCH_TIMEOUT_SECONDS,
     TELEGRAM_MIN_CHAT_ID,
@@ -442,6 +444,26 @@ def _output_target_is_origin(msg: IncomingMessage, override: dict[str, Any] | No
     return _target_is_origin_chat(cfg, msg)
 
 
+async def _wait_for_dispatch(engine: Any, task: Any, budget: float) -> Any:
+    """Observe the whole run so the gateway can bound its cancellation on 3.11."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + budget
+    run = spawn_background(engine.dispatch(task), name=f"chat-swarm:{task.id}")
+    try:
+        remaining = budget
+        while True:
+            await asyncio.wait({run}, timeout=remaining)
+            if run.done():
+                return run.result()
+            waited = getattr(engine, "approval_wait_seconds", None)
+            remaining = deadline + (waited(task.id) if waited else 0.0) - loop.time()
+            if remaining <= 0:
+                raise TimeoutError
+    finally:
+        if not run.done():
+            await cancel_and_wait(run, what="chat swarm dispatch")
+
+
 async def _dispatch_swarm_from_chat(
     msg: IncomingMessage,
     store: SessionStore,
@@ -529,10 +551,7 @@ async def _dispatch_swarm_from_chat(
 
     # Dispatch synchronously (the engine handles concurrency internally)
     try:
-        result = await asyncio.wait_for(
-            engine.dispatch(swarm_task),
-            timeout=wait_budget
-        )
+        result = await _wait_for_dispatch(engine, swarm_task, wait_budget)
 
         # Format result for chat
         if result and result.aggregated_output:
