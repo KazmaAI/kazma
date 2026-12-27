@@ -34,6 +34,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 import time
 from pathlib import Path
 from typing import Any
@@ -425,9 +426,10 @@ def _scan_dumps(
     for path in folder.glob("pg_shared_*.dump"):
         stamp = time.time_ns()  # a file whose age can't be read counts as new
         try:
-            if not path.is_file() or path.is_symlink():
+            found = path.lstat()  # Python 3.14's is_file() hides that it wasn't allowed to look
+            if not stat.S_ISREG(found.st_mode):
                 continue
-            stamp = path.stat().st_mtime_ns
+            stamp = found.st_mtime_ns
             valid = _is_valid_dump(path)
             stamp = path.stat().st_mtime_ns  # a dump removed meanwhile is none
         except FileNotFoundError:

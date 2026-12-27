@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -54,25 +55,26 @@ def test_an_old_damaged_dump_is_no_news(tmp_path, monkeypatch, dumps):
 
 
 @pytest.mark.parametrize("fallback", [True, False])
-def test_a_newest_dump_that_cannot_be_opened_is_said(tmp_path, monkeypatch, dumps, fallback):
+@pytest.mark.parametrize(("owner", "look"), [(pg_backup, "_is_valid_dump"), (Path, "lstat")])
+def test_a_dump_that_cannot_be_read_is_said_and_kept(tmp_path, monkeypatch, dumps, fallback, owner, look):
     if fallback:
         dumps(100, GOOD)
-    locked = dumps(200, GOOD)
-    real = pg_backup._is_valid_dump
+    older, locked = dumps(50, GOOD), dumps(200, GOOD)
+    real = getattr(owner, look)
 
     def opened(path):
-        if path == locked:
+        if path in (older, locked):
             raise PermissionError("in use")
         return real(path)
 
-    monkeypatch.setattr(pg_backup, "_is_valid_dump", opened)
+    monkeypatch.setattr(owner, look, opened)
     monkeypatch.setattr(pg_backup, "get_pg_backup_config", lambda: {"retention": 1})
     monkeypatch.setattr(restore_drill, "verify_backup", lambda f, pg_dump: restore_drill.DrillResult(str(f)))
     failures = restore_drill.run_drill(tmp_path).failures
     assert any(locked.name in c["detail"] and "can't be read" in c["detail"] for c in failures)
     assert not any("no dump" in c["detail"] for c in failures)
     pg_backup.prune_pg_backups()
-    assert locked.exists()
+    assert older.exists() and locked.exists()
 
 
 @pytest.mark.parametrize("fallback", [True, False])
@@ -93,6 +95,8 @@ def test_copy_window_ignores_damage(dumps):
     dumps(200, b"bad")
     assert not copy_window.pg_dump_copying(100, now=210)
     assert copy_window.pg_dump_copying(0, now=210)
+    os.utime(dumps(150, GOOD), (50, 50))  # copied with another file time: the name counts
+    assert copy_window.pg_dump_copying(100, now=210)
 
 
 def test_active_writer(tmp_path, monkeypatch, dumps):
@@ -104,9 +108,14 @@ def test_active_writer(tmp_path, monkeypatch, dumps):
     assert "running" in copy_window.pg_dump_copying(now=210)
 
 
-def test_latest_names_damaged_dumps(monkeypatch, capsys, dumps):
+@pytest.mark.parametrize("fallback", [True, False])
+def test_latest_names_damaged_dumps(monkeypatch, capsys, dumps, fallback):
+    from kazma_core.db import availability
     from scripts import pg_backup as cli
 
+    if fallback:
+        dumps(50, GOOD)
+    monkeypatch.setattr(availability, "kazma_database", lambda *a, **kw: False)
     bad = [dumps(100, b"bad"), dumps(200, b"PGDMP")]
     monkeypatch.setattr("dotenv.load_dotenv", lambda: None)
     monkeypatch.setattr("kazma_core.db.backend.get_database_url", lambda: "fake")
@@ -114,7 +123,7 @@ def test_latest_names_damaged_dumps(monkeypatch, capsys, dumps):
     monkeypatch.setattr(sys, "path", sys.path.copy())
     assert cli.main() == 1
     error = capsys.readouterr().err
-    assert "damaged" in error and all(p.name in error for p in bad)
+    assert ("WARNING" if fallback else "ERROR: All") in error and all(p.name in error for p in bad)
 
 
 @pytest.mark.parametrize(("key", "name"), [
