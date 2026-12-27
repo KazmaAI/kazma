@@ -634,11 +634,12 @@ def test_the_bounded_run_is_for_windows_only(monkeypatch, windows):
     assert used == ["bounded" if windows else "plain"]
 
 
-def test_a_docker_that_hangs_behind_another_process_ends_in_time(monkeypatch):
-    """wsl.exe starts a second wsl.exe that holds the output."""
+def test_a_docker_that_hangs_behind_another_process_ends_in_time(monkeypatch, tmp_path):
+    """wsl.exe starts a second wsl.exe that holds the output: it isn't waited for."""
     module, _, _, _ = _image_script(monkeypatch, built_now=True)
-    code = "import subprocess,sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)']).wait()"
-    started = time.monotonic()
+    ended = tmp_path / "ended"
+    second = f"import pathlib, time; time.sleep(20); pathlib.Path({str(ended)!r}).touch()"
+    code = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {second!r}]).wait()"
     with pytest.raises(subprocess.TimeoutExpired):
         module._real_run(lambda args: [sys.executable, "-c", code], "version", timeout=1)
-    assert time.monotonic() - started < 15
+    assert not ended.exists()
