@@ -462,7 +462,9 @@ on Windows):
    besides (an update you take back finds its image), the one the broker is
    serving, and any a running document job still uses. `--no-prune` keeps
    them all; `scripts\document_worker_image.py prune --keep N` removes them by
-   hand.
+   hand. On Kazma’s own engine only, a successful build and `prune` also ask
+   Docker to clear build cache unused for a week. `--no-prune` keeps the cache.
+   A cleanup failure warns you and leaves the build successful. Manual `prune` exits 1.
 
 2. **Choose the container profile**: Settings → Documents → *Use the container
    profile* (or the switch, then **Save**).
