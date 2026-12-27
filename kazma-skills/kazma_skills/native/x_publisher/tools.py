@@ -309,6 +309,20 @@ def _checked_quote_id(quote_tweet_id: object) -> str:
 _NOTHING_HAPPENED = frozenset({"not_sent", "rejected", "not_on_x"})
 
 
+class _PublicationRefusal(RefusedBeforeEffect):
+    """Keep the registry log separate from the JSON returned to the caller."""
+
+    def __init__(self, payload: dict) -> None:
+        code = payload.get("code")
+        if code not in ("identity_unavailable", "tool_off"):
+            code = "post_refused" if "posted" in payload else "delete_refused"
+        super().__init__(f"X {code} ({payload['outcome']})")
+        self._answer = _json(payload)
+
+    def content(self) -> str:
+        return self._answer
+
+
 def _published_answer(ok: bool, payload: dict, proposal_id: str = "") -> str:
     """The answer of a post or a delete. One that certainly did not happen is a
     refusal in its own words: returned as a plain failure it became "effects
@@ -316,7 +330,7 @@ def _published_answer(ok: bool, payload: dict, proposal_id: str = "") -> str:
     restore). An outcome nobody knows stays a failure, never called again."""
     payload = {**payload, "ok": ok, **({"proposal_id": proposal_id} if proposal_id else {})}
     if not ok and str(payload.get("outcome") or "") in _NOTHING_HAPPENED:
-        raise RefusedBeforeEffect(_json(payload))
+        raise _PublicationRefusal(payload)
     return _json(payload)
 
 
