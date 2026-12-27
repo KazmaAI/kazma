@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import difflib
+import io
 import re
 from typing import Any
 
 __all__ = ["apply_reverse_hunk", "file_diff", "split_hunks"]
+
+
+def _rows(text: str) -> list[str]:
+    """Keep LF terminators and all payload characters, including lone CR."""
+    return io.StringIO(text, newline="\n").readlines()
 
 
 def file_diff(before: str, after: str, name: str = "file") -> str:
@@ -17,12 +23,12 @@ def file_diff(before: str, after: str, name: str = "file") -> str:
     both. Mark an unterminated line explicitly so reversal is lossless.
     """
     lines = difflib.unified_diff(
-        before.splitlines(keepends=True), after.splitlines(keepends=True),
+        _rows(before), _rows(after),
         fromfile="a/" + name, tofile="b/" + name,
     )
     out: list[str] = []
     for line in lines:
-        out.append(line.removesuffix("\n").removesuffix("\r"))
+        out.append(line.removesuffix("\n"))
         if not line.endswith("\n"):
             out.append(r"\ No newline at end of file")
     return "\n".join(out)
@@ -55,10 +61,10 @@ def _payload(lines: list[str]) -> tuple[list[str], list[str]]:
 
 def apply_numbered_patch(original: str, patch: str) -> str:
     """Validate both ranges and all context against the original, in order."""
-    source = original.splitlines(keepends=True)
+    source = _rows(original)
     output: list[str] = []
     cursor = 0
-    lines = patch.splitlines()
+    lines = patch.removesuffix("\n").split("\n")
     headers = [i for i, line in enumerate(lines) if line.startswith("@@")]
     for i, end in zip(headers, [*headers[1:], len(lines)]):
         match = _HUNK_RE.match(lines[i])
@@ -85,7 +91,7 @@ def split_hunks(diff: str) -> list[dict[str, Any]]:
     current: dict[str, Any] | None = None
     old_rem: int | None = None
     new_rem: int | None = None
-    for line in str(diff or "").splitlines():
+    for line in str(diff or "").removesuffix("\n").split("\n"):
         if line.startswith("@@"):
             if current is not None:
                 hunks.append(current)
@@ -131,6 +137,6 @@ def apply_reverse_hunk(text: str, header: str, hunk_lines: list[str]) -> str:
     if not m:
         raise ValueError(f"bad hunk header: {header}")
     new_start, new_count = _range(m[3], m[4])
-    lines = text.splitlines(keepends=True)
+    lines = _rows(text)
     old_region, _ = _payload(hunk_lines)
     return "".join(lines[:new_start] + old_region + lines[new_start + new_count:])

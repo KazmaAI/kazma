@@ -277,22 +277,49 @@ const LAST = "+import os; os.system('last')";
 
 test("editor review expands line 121 and marks only hidden content", async () => {
   const window = pageWindow();
-  const review = vm.runInNewContext("({" + slice(read("ide.js"), "reviewHunkHtml(file) {", "acceptReview() {") + "})", { window });
+  const review = vm.runInNewContext("({" + slice(read("ide.js"), "reviewHunkHtml(file) {", "async rejectFile(path)") + "})", { window });
   const template = read("../../templates/ide.html");
   assert.match(template, /<button type="button"[^>]*:aria-expanded="hunk.expanded"[^>]*@click="toggleReview\(hunk\)"/);
   assert.ok(template.includes('x-text="file.omission"'));
   assert.ok(template.includes('x-text="file.endings"'));
+  assert.ok(template.includes('x-text="file.displayPath"'));
+  assert.ok(template.includes('rejectHunk(file.path, hunk.index, file.review_digest)'));
+  assert.ok(template.includes('x-show="hunk.more"'));
+  assert.ok(template.includes('translate="no" dir="ltr" x-html="hunk.html"'));
   const diff = "+normal\r\n".repeat(120) + "+نص\u202e<&";
   assert.match(review.reviewHunkHtml({ diff }), /نص⟨U\+202E⟩&lt;&amp;/);
   assert.match(review.reviewHunkHtml({ after: diff }), /نص⟨U\+202E⟩/);
   assert.match(review.reviewHunkHtml({ before: "a\rb" }), /a⟨U\+000D⟩b/);
-  review._tx = (key, fallback, vars) => [key, ...Object.values(vars)].join(" ");
-  review._get = async () => ({ ok: true, checkpoints: [{ id: "ck" }], files: [{
-    path: "a", changed: true, before: "x\n", after: "x\r\n", omitted_hunks: 2, omitted_lines: 42,
-  }] });
+  for (const code of ["000C", "000B", "0085", "2028", "2029", "001C", "001D", "001E", "000D"]) {
+    const control = String.fromCharCode(parseInt(code, 16));
+    assert.ok(review.reviewHunkHtml({ diff: "+a" + control + "b\n+last" }).includes("⟨U+" + code + "⟩"));
+  }
+  assert.ok(review.reviewHunkHtml({ diff: "+a\r\n\\ No newline at end of file" }).includes("⟨U+000D⟩"));
+  const boundary = review.reviewPreview({ diff: "+x\n".repeat(119) + "+a\r\n\\ No newline at end of file" });
+  assert.ok(boundary.html.includes("⟨U+000D⟩"));
+  review._tx = (key, fallback, vars = {}) => [key, ...Object.values(vars)].join(" ");
+  review._get = async () => ({ ok: true, id: "ck", checkpoints: [{ id: "ck" }], files: [
+    { path: "a\u202e", changed: true, before: "x\n", after: "x\r\n", omitted_hunks: 2, omitted_lines: 42 },
+    { path: "b", changed: true, before: "x\n", after: "x\r" },
+    { path: "c", changed: true, before: "x\ny\r\n", after: "x\r\ny\n" },
+    { path: "d", changed: true, before: "x\ny\r\n", after: "z\ny\r\n" },
+  ] });
   await review.openLatestReview();
   assert.equal(review.review.files[0].omission, "ide.review_omitted 2 42");
   assert.equal(review.review.files[0].endings, "ide.review_endings LF CRLF");
+  assert.equal(review.review.files[0].displayPath, "a⟨U+202E⟩");
+  assert.equal(review.review.files[1].endings, "ide.review_endings LF CR");
+  assert.equal(review.review.files[2].endings, "ide.review_mixed LF + CRLF");
+  assert.equal(review.review.files[3].endings, "");
+  const opened = review.review;
+  let sent, toast;
+  review._post = async (_, body) => { sent = body; return { ok: false, stale: true }; };
+  review.toast = message => { toast = message; };
+  await review.rejectHunk("a", 3, "digest");
+  assert.equal(sent.review_digest, "digest");
+  assert.equal(sent.hunk_index, 3);
+  assert.equal(toast, "ide.review_stale");
+  assert.notEqual(review.review, opened);
   const catalog = read("../../i18n/catalog/common.py");
   const base = read("../../templates/base.html");
   vm.runInNewContext(slice(base, "window.kazmaCount = function", "// The one way a page script"), { window });

@@ -239,10 +239,12 @@ class FileCheckpointStore:
                 continue
             before = str(item.get("content") or "")
             after = ""
+            review_digest = ""  # As in _digest, missing differs from empty.
             try:
                 p = Path(path)
                 if p.is_file():
                     after = read_exact(p)
+                    review_digest = hashlib.sha256(after.encode("utf-8")).hexdigest()
             except (OSError, UnicodeDecodeError):
                 after = ""
             diff_text = file_diff(before, after, Path(path).name)
@@ -265,6 +267,7 @@ class FileCheckpointStore:
                 "path": path,
                 "before": before,
                 "after": after,
+                "review_digest": review_digest,
                 "diff": diff_text,
                 "hunks": shown,
                 "omitted_hunks": omitted_hunks,
@@ -277,7 +280,8 @@ class FileCheckpointStore:
         return {"id": rec["id"], "reason": rec.get("reason") or "", "files": files,
                 "not_shown": not_shown}
 
-    def plan(self, checkpoint_id: str, path: str = "", hunk_index: int | None = None) -> list[RestoreStep]:
+    def plan(self, checkpoint_id: str, path: str = "", hunk_index: int | None = None,
+             review_digest: str | None = None) -> list[RestoreStep]:
         """What a restore would do to each file, with nothing done yet.
 
         Every file the checkpoint holds, or with *path* that one, or with
@@ -307,36 +311,38 @@ class FileCheckpointStore:
             held = Path(access.resolved)
             if want is not None and held.resolve() != want:
                 continue
-            steps.append(self._step(item, held, str(rec["workspace_root"]), hunk_index))
+            steps.append(self._step(item, held, str(rec["workspace_root"]), hunk_index, review_digest))
         if want is not None and not steps:
             raise ValueError(refused or f"path not in checkpoint: {path}")
         return steps
 
     @staticmethod
-    def _step(item: dict[str, Any], p: Path, root: str, hunk_index: int | None) -> RestoreStep:
+    def _step(item: dict[str, Any], p: Path, root: str, hunk_index: int | None,
+              review_digest: str | None = None) -> RestoreStep:
         try:
             name = p.relative_to(root).as_posix()
         except ValueError:
             name = str(p)
-        now = _digest(p)
         # The stored text is the file's exact text, its own line endings
         # included: it goes back as bytes, never through text mode.
         held = str(item.get("content") or "")
         if hunk_index is None:
-            return RestoreStep(p, name, now, None if item.get("missing") else held.encode("utf-8"))
+            return RestoreStep(p, name, _digest(p), None if item.get("missing") else held.encode("utf-8"))
 
         from kazma_core.ide.hunks import apply_reverse_hunk, file_diff, split_hunks
-        from kazma_core.tools.text_newlines import existing_newline, in_newline_style, newline_of, read_exact
-
-        after = read_exact(p) if p.is_file() else ""
+        # Bind the review and approval to the same bytes used for numbering.
+        data = p.read_bytes() if p.is_file() else None
+        now = hashlib.sha256(data).hexdigest() if data is not None else ""
+        if review_digest is not None and now != review_digest:
+            raise StaleRestore("ide.review_stale")
+        after = (data or b"").decode("utf-8")
         hunks = split_hunks(file_diff(held, after, p.name))
         if not 0 <= hunk_index < len(hunks):
             raise ValueError("hunk_index out of range")
         header = str(hunks[hunk_index].get("header") or "")
-        body = str(hunks[hunk_index].get("diff") or "").splitlines()[1:]
+        body = str(hunks[hunk_index].get("diff") or "").split("\n")[1:]
         rewritten = apply_reverse_hunk(after, header, body)
-        newline = existing_newline(p) or newline_of(held)
-        return RestoreStep(p, name, now, in_newline_style(rewritten, newline).encode("utf-8"), header)
+        return RestoreStep(p, name, now, rewritten.encode("utf-8"), header)
 
     def apply(self, steps: list[RestoreStep]) -> list[str]:
         """Do what :meth:`plan` said, or nothing: a file that is no longer as

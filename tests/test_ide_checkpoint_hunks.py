@@ -172,3 +172,74 @@ def test_review_skips_an_oversized_change_without_renumbering(ide) -> None:
     assert [h["index"] for h in file["hunks"]] == [1]
     assert "xxx" not in file["diff"]
     assert store.plan(cid, str(path), 1)[0].data == wide
+
+
+def test_review_only_lf_ends_a_row(ide) -> None:
+    from kazma_core.tools.file_apply_patch import apply_unified_diff
+
+    ws, store, _, _ = ide
+    path = ws / "controls"
+    controls = "q\f\v\u0085\u2028\u2029\x1c\x1d\x1e\rr"
+    before = controls + " old\n"
+    after = controls + " new\nsecond\nlast\n"
+    path.write_bytes(before.encode())
+    cid = store.create([str(path)])
+    path.write_bytes(after.encode())
+    hunk, = store.review(cid)["files"][0]["hunks"]
+    assert hunk["diff"].endswith("+" + controls + " new\n+second\n+last")
+    store.restore_hunk(cid, str(path), hunk["index"])
+    assert path.read_bytes() == before.encode()
+    assert apply_unified_diff(before, hunk["diff"]) == after
+
+
+def test_review_mixed_endings_survive_reject(ide) -> None:
+    ws, store, _, _ = ide
+    path = ws / "mixed"
+    old = b"a\r\nb\n" * 8 + b"old\r"
+    path.write_bytes(old)
+    cid = store.create([str(path)])
+    path.write_bytes(old.replace(b"old\r", b"new\n"))
+    store.restore_hunk(cid, str(path), 0)
+    assert path.read_bytes() == old
+
+
+def test_review_total_characters(ide) -> None:
+    ws, store, _, _ = ide
+    a, b = ws / "a", ws / "b"
+    cid = store.create([str(a), str(b)])
+    for path in (a, b):
+        path.write_bytes(b"x" * 250_000 + b"\n")
+    first, second = store.review(cid)["files"]
+    assert len(first["hunks"]) == 1
+    assert (second["omitted_hunks"], second["omitted_lines"]) == (1, 2)
+
+
+def test_review_stale_hunk_is_refused(ide, monkeypatch) -> None:
+    import hashlib
+
+    from kazma_ui import i18n
+
+    ws, store, client, _ = ide
+    path = ws / "edit"
+    path.write_bytes(LF)
+    cid = store.create([str(path)])
+    path.write_bytes(b"agent\n")
+    file = store.review(cid)["files"][0]
+    body = {"path": str(path), "hunk_index": 0, "review_digest": hashlib.sha256(b"agent\n").hexdigest()}
+    url = f"/api/ide/checkpoints/{cid}/restore-hunk"
+    path.write_bytes(b"owner\n")  # same header, different contents
+    for lang in ("en", "ar"):
+        monkeypatch.setattr(i18n, "current_language", lambda lang=lang: lang)
+        answer = client.post(url, json=body).json()
+        assert not answer["ok"] and answer["stale"]
+        assert answer["error"] == i18n.t("ide.review_stale", lang)
+    assert path.read_bytes() == b"owner\n"
+    assert file["review_digest"] == body["review_digest"]
+    path.write_bytes(b"agent\n")
+    assert client.post(url, json=body).json()["ok"]
+    assert path.read_bytes() == LF
+    path.unlink()
+    body["review_digest"] = store.review(cid)["files"][0]["review_digest"]
+    path.write_bytes(b"")
+    assert client.post(url, json=body).json()["stale"]
+    assert path.read_bytes() == b""

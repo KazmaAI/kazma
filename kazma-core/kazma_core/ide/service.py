@@ -503,6 +503,7 @@ class IdeService:
 
     async def restore_file_checkpoint(
         self, checkpoint_id: str, path: str = "", hunk_index: int = -1,
+        review_digest: str | None = None,
     ) -> dict[str, Any]:
         """Put a checkpoint's files back: all of them, one (*path*), or one
         change of it (*hunk_index*).
@@ -513,9 +514,13 @@ class IdeService:
         already as the checkpoint holds it. Raises ValueError (the checkpoint
         store's own words) for a checkpoint, file or change that is not there.
         """
+        from kazma_core.ide.file_checkpoints import StaleRestore
         from kazma_core.tools.file_restore import planned_changes
 
-        changes = await asyncio.to_thread(planned_changes, checkpoint_id, path, hunk_index)
+        try:
+            changes = await asyncio.to_thread(planned_changes, checkpoint_id, path, hunk_index, review_digest)
+        except StaleRestore:
+            return {"ok": False, "stale": True, "effect_uncertain": False, "error": _said("ide.review_stale")}
         answer = {"checkpoint_id": checkpoint_id, "changes": changes}
         if not changes:
             return {"ok": True, "effect_uncertain": False, **answer}

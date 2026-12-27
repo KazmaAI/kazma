@@ -365,6 +365,14 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "Not shown in this file — changes: {changes}, diff lines: {lines}.",
         "ar": "لم تُعرض من هذا الملف تغييرات عددها {changes}، وعدد أسطر الفروق فيها {lines}.",
     },
+    "ide.review_stale": {
+        "en": "The file changed since you opened the review. Nothing was undone. Review the changes again.",
+        "ar": "تغيّر الملف بعد فتح المراجعة. لم يُلغَ أي تغيير. راجع التغييرات من جديد.",
+    },
+    "ide.review_mixed": {
+        "en": "The sequence of line endings changed ({before}).",
+        "ar": "تغيّر ترتيب نهايات الأسطر ({before}).",
+    },
     "ide.review_endings": {
         "en": "Line endings changed from {before} to {after}.",
         "ar": "تغيّرت نهايات الأسطر من {before} إلى {after}.",
