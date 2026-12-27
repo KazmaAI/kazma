@@ -338,7 +338,8 @@ def _backup(plan: Plan) -> tuple[Path, dict[str, Any], dict[str, str]]:
         except FileExistsError:
             n += 1
     for src in (primary_memory_db(), memory_ops_db()):
-        if not backup_one(Path(src), folder / Path(src).name):
+        # Nothing to save where the store was never made: its copy is refused.
+        if os.path.lexists(src) and not backup_one(Path(src), folder / Path(src).name):
             raise SystemExit(f"ABORT: could not back up {src}; nothing was changed")
     _write_receipt(folder, plan)
     print(f"Backup and receipt: {folder}")
