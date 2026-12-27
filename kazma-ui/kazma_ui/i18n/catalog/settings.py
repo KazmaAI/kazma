@@ -6625,11 +6625,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     },
     "settings.xt.trusted_limits": {
         "en": "These people have no reply limits and use none of the places for others. Account post limits and safety checks still apply. Names are matched to X account IDs.",
-        "ar": "لا تسري حدود الردود على هؤلاء الأشخاص ولا تُحسب ردودهم من حصة الآخرين. تبقى حدود النشر وفحوص السلامة سارية. تُطابق الأسماء مع أرقام حسابات X.",
+        "ar": "لا تسري حدود الردود على هؤلاء الأشخاص ولا تُحسب ردودهم من حصة الآخرين. تبقى حدود النشر وفحوص السلامة سارية. تُطابق الأسماء مع أرقام حسابات إكس.",
     },
     "settings.xt.trusted_changed": {
         "en": "These names no longer match their X account IDs. They have no special access.",
-        "ar": "لم تعد هذه الأسماء تطابق أرقام حساباتها على X. لا تتمتع بأي امتياز.",
+        "ar": "لم تعد هذه الأسماء تطابق أرقام حساباتها على إكس، فلا يشملها الاستثناء.",
     },
     "settings.xt.trusted_hint": {
         "ar": "مفصولة بفواصل. الفراغ يعني لا أحد — خطأ في الإعداد يجب ألا يفتح الحساب للجميع.",

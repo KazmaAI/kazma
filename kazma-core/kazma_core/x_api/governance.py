@@ -262,7 +262,7 @@ _WORDS = {
     "different_reply": ("Enter a different reply.", "اكتب ردًا مختلفًا."),
     "duplicate_reply": ("Already used. Edit before approval.", "سبق استخدام الرد. عدّله قبل الموافقة."),
     "same_answer_limit": ("This answer reached its limit of five in the last 24 hours. Approve to send it again.",
-                          "بلغت هذه الإجابة حدّها البالغ خمس مرات خلال آخر 24 ساعة. وافق لإرسالها مرة أخرى."),
+                          "أُرسلت هذه الإجابة خمس مرات خلال آخر 24 ساعة، وهذا حدّها. وافق لإرسالها مرة أخرى."),
     "thread_limit": ("Reply limit for this person in this thread in the last 24 hours. Review before sending another.",
                      "بلغت حد الردود لهذا الشخص في هذا الحوار خلال آخر 24 ساعة. راجع الرد التالي قبل إرساله."),
     "safety_unavailable": ("Safety check unavailable.", "تعذّر فحص السلامة."),
