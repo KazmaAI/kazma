@@ -1197,15 +1197,12 @@ def create_sse_chat_router(
         _cur_url = (
             getattr(llm_provider, "config", None) and getattr(llm_provider.config, "base_url", "")
         ) or _active_profile.get("base_url", "")
-        from kazma_core.llm_provider import LLMConfig, LLMError, require_usable_key
+        from kazma_core.llm_provider import LLMError, require_chat_key
         from kazma_core.retry import friendly_llm_error
 
         try:
             if _is_cloud_url(_cur_url):
-                config = getattr(llm_provider, "config", None)
-                if not isinstance(config, LLMConfig):
-                    config = LLMConfig(base_url=_cur_url, api_key=_cur_key)
-                require_usable_key(llm_provider, config, cloud=True)
+                require_chat_key(llm_provider, _cur_url, _cur_key)
         except LLMError as exc:
             _help_msg = friendly_llm_error(exc, user_text=user_message)
             return StreamingResponse(

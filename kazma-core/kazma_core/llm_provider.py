@@ -913,6 +913,15 @@ def require_usable_key(provider: Any, config: LLMConfig, *, cloud: bool = False,
     )
 
 
+def require_chat_key(provider: Any, url: str, key: str) -> None:
+    """The web chat's check before a turn opens: the cloud client's own
+    settings, else the address and key of the active profile."""
+    config = getattr(provider, "config", None)
+    if not isinstance(config, LLMConfig):
+        config = LLMConfig(base_url=url, api_key=key)
+    require_usable_key(provider, config, cloud=True)
+
+
 class LLMProvider:
     """OpenAI-compatible LLM client using httpx.
 
