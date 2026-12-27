@@ -22,6 +22,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 from kazma_core.atomic_files import atomic_write_text
+from kazma_core.backup.data_files import copy_asset
 
 logger = logging.getLogger(__name__)
 
@@ -490,8 +491,8 @@ def _copy_root_artifacts(dest: Path) -> dict[str, Any]:
                 result["artifacts"].append(row)
             else:
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, target)
-                result["artifacts"].append({"path": name, "size": target.stat().st_size})
+                if copy_asset(src, target):
+                    result["artifacts"].append({"path": name, "size": target.stat().st_size})
         except Exception:
             logger.warning("[universal-backup] root artifact %r failed", name, exc_info=True)
             result["artifacts"].append({"path": name, "error": True})
@@ -981,8 +982,8 @@ def _robust_copytree(src: Path, dest: Path, failures: list[dict[str, str]] | Non
         target = dest / item.relative_to(src)
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(item, target)
-            count += 1
+            if copy_asset(item, target):
+                count += 1
         except FileNotFoundError as exc:
             logger.debug("[universal-backup] skipped ephemeral file %s: %s", item.name, exc)
         except OSError as exc:  # recorded, never swallowed
@@ -1100,8 +1101,7 @@ def _copy_assets(src: Path, dest: Path) -> list[dict[str, Any]]:
                     row["failed"] = len(failures)
                     row["failures"] = failures[:_FAILURES_LISTED]
                 copied.append(row)
-            else:
-                shutil.copy2(item, target)
+            elif copy_asset(item, target):
                 copied.append({"path": rel, "type": "file", "size": item.stat().st_size})
         except Exception as exc:
             logger.warning("[universal-backup] asset copy failed %s: %s", rel, exc)

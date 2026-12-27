@@ -1093,9 +1093,6 @@ _DB_SIDECARS = ("-wal", "-shm", "-journal")
 #: ``research_sessions.db.bak-<date>`` (an operator's copy).
 _DB_COPY_NAME = re.compile(r"\.(?:db|sqlite3?)[.\-_~]")
 
-#: The first 16 bytes of every SQLite database file.
-_SQLITE_HEADER = b"SQLite format 3\x00"
-
 
 # ── what reads what back ─────────────────────────────────────────────────
 
@@ -2776,19 +2773,11 @@ def _excluded_places(top: str | Path) -> list[str]:
 
 
 def _has_sqlite_header(path: Path) -> bool:
-    """True when *path* is an existing file that starts as a SQLite database.
+    """Recognize a store even when a copy has lost its database suffix or its end:
+    half a store still holds its rows (audit 2026-11)."""
+    from kazma_core.db.sqlite_snapshot import is_database
 
-    A copy of a store is the store whatever it is called: on the live install
-    ``memory_state.db.pre_relabel`` held the whole memory database, and the
-    suffix rule let file_read (read tier, no card) print it (audit 2026-11).
-    """
-    try:
-        if not path.is_file():
-            return False
-        with path.open("rb") as fh:
-            return fh.read(len(_SQLITE_HEADER)) == _SQLITE_HEADER
-    except OSError:
-        return False
+    return is_database(path, damaged=True)
 
 
 def store_name_for(path_or_name: str | Path) -> str | None:

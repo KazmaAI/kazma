@@ -16,10 +16,28 @@ from __future__ import annotations
 import errno
 import os
 import sqlite3
+import stat
 from contextlib import closing
 from pathlib import Path
 
-__all__ = ["snapshot_copy", "snapshot_into", "snapshot_to_new_file"]
+__all__ = ["is_database", "snapshot_copy", "snapshot_into", "snapshot_to_new_file"]
+
+
+def is_database(path: Path, *, damaged: bool = False) -> bool:
+    """A plain close can drop SQLite's POSIX locks even through a hard link.
+    Let SQLite identify the file without creating sidecars or reading live data.
+    ``damaged``: the answer for a database SQLite knows but can't read, such as half a copy."""
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size < 100:
+            return False
+        uri = path.resolve().as_uri() + "?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            return conn.execute("PRAGMA schema_version").fetchone() is not None
+    except sqlite3.DatabaseError as exc:
+        return damaged and getattr(exc, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_CORRUPT
+    except (OSError, sqlite3.Error):
+        return False
 
 
 def _open_source(src: str | Path, timeout_s: float, read_only: bool) -> sqlite3.Connection:

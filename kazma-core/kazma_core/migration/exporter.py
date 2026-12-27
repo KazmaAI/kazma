@@ -458,7 +458,9 @@ def _copy_file(src: Path, dest: Path, rel: str, failures: list[str], skip: Path)
         return
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dest)
+        from kazma_core.backup.data_files import copy_asset
+
+        copy_asset(src, dest)
     except OSError as exc:
         if src.exists():
             failures.append(f"{rel} ({exc.strerror or exc})")

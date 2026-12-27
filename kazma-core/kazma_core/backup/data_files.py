@@ -14,6 +14,8 @@ backup_kazma.py`` loads both by their path.
 from __future__ import annotations
 
 import os
+import shutil
+import sqlite3
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from types import ModuleType
@@ -23,6 +25,26 @@ __all__ = ["leads_out", "linked_files_at_top", "links_below", "named"]
 
 #: A manifest names at most this many links (its count is always whole).
 NAMED = 1000
+
+
+def copy_asset(src: Path, dest: Path) -> bool:
+    """Snapshot a database even among assets. Its log is already in the copy."""
+    from kazma_core.db.sqlite_snapshot import is_database, snapshot_copy
+    from kazma_core.store_registry import _DB_SIDECARS
+
+    # Check the main file first. Never probe shared memory with SQLite.
+    if src.name.lower().endswith(_DB_SIDECARS):
+        base = src.name.rsplit("-", 1)[0]
+        if base and is_database(src.with_name(base)):
+            return False
+    elif is_database(src):
+        try:
+            snapshot_copy(src, dest, read_only=True)
+        except sqlite3.Error as exc:
+            raise OSError(f"Database snapshot failed: {exc}") from exc
+        return True
+    shutil.copy2(src, dest)
+    return True
 
 
 def _links(real_paths: ModuleType | None) -> Any:
