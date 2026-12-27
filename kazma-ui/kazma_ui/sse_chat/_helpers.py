@@ -163,18 +163,26 @@ def _is_user_message(m: Any) -> bool:
     return m.__class__.__name__ == "HumanMessage" or role in ("human", "user")
 
 
-def _this_turn_assistant_text(messages: list[Any] | None) -> str:
+def _this_turn_assistant_text(messages: list[Any] | None, *, notice: bool = False) -> str:
     """The last assistant text of the running turn: after its last user
     message, never an earlier turn's. A turn cancelled before it said
     anything was saved with the PREVIOUS answer (live 2026-10-20: /abort on
     "Write a 2,000-word history of Kuwait" stored the swarm summary before
-    it as that turn's reply)."""
-    items = list(messages or [])
-    start = 0
+    it as that turn's reply). An answer a message was added to while it was
+    written stays above the next answer; a *notice* stands alone."""
+    from kazma_core.agent.plan_fence import is_graph_nudge
+    from kazma_core.agent.steer import is_steer_note, row_role_and_text
+    items, kept, start = list(messages or []), [], 0
     for i, m in enumerate(items):
         if _is_user_message(m):
+            text, before = row_role_and_text(m)[1], items[i - 1] if i else {}
+            if is_steer_note(text) and not (before.get if isinstance(before, dict) else vars(before).get)("tool_calls"):
+                kept.append(_message_text(before))
+            elif not is_steer_note(text) and not is_graph_nudge(text):
+                kept = []
             start = i + 1
-    return _last_assistant_text(items[start:])
+    last = _last_assistant_text(items[start:])
+    return "\n\n".join(filter(None, [*kept, last])) if last and not notice else last
 
 
 def _user_facing_reply(*parts: str) -> str:

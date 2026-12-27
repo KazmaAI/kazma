@@ -855,11 +855,6 @@ def _same_stretch(a: Any, b: Any) -> bool:
     return one.startswith(other) or other.startswith(one)
 
 
-def _finished_text(parts: list[dict[str, Any]]) -> bool:
-    last = next((p for p in reversed(parts) if p.get("type") == "text"), {})
-    return bool(last.get("settled") or last.get("notice"))
-
-
 def _merge_ordered(
     existing: list[dict[str, Any]],
     incoming: list[dict[str, Any]],
@@ -912,13 +907,9 @@ def _merge_ordered(
             if kind == "text":
                 held = out[at]
                 if part.get("settled"):
-                    # A provisional draft may precede tools from this run.
-                    # A replay of an already settled run keeps its position.
-                    if held.get("settled"):
-                        out[at] = dict(part)
-                    else:
-                        out.pop(at)
-                        out.append(dict(part))
+                    # A draft may stand above tools of its own run; a settled answer keeps its place.
+                    out.pop(at)
+                    out.insert(at if held.get("settled") else len(out), dict(part))
                     return
                 if held.get("settled"):
                     return
@@ -952,23 +943,20 @@ def _merge_ordered(
         if part.get("type") == "reasoning" and _reasoning_already_shown(part, out):
             return
         seen.add(key)
-        # The tool closes the narration immediately before a provisional
-        # final. Keep an answer already separated by a gate in its place.
         if (part.get("type") == "tool" and len(out) >= 2 and out[-1].get("placed")
                 and (_stretch_of(out[-2]) is not None or out[-2].get("type") == "tool")):
             out.insert(-1, dict(part))
             return
         out.append(dict(part))
 
-    # The run knows the final number. Discard any provisional position
-    # the closer guessed for this answer while the steps were arriving.
-    final = next((_stretch_of(p) for p in reversed(incoming) if p.get("settled") or p.get("notice")), None)
+    final = next((_stretch_of(p) for p in reversed(incoming) if any(map(p.get, ("settled", "notice")))), None)
     for part in existing:
         if final is not None and part.get("placed") and (_stretch_of(part) or 0) >= final:
             continue
         _add(part, replace=False)
     # An unnumbered closer can supply missing tools, not another answer.
-    if _finished_text(out) and _unkeyed_text(incoming) and not _any_stretch(incoming):
+    said = next((p for p in reversed(out) if p.get("type") == "text"), {})
+    if any(map(said.get, ("settled", "notice"))) and _unkeyed_text(incoming) and not _any_stretch(incoming):
         for part in incoming:
             if part.get("type") == "tool":
                 _add(part, replace=False)
@@ -1032,8 +1020,6 @@ def _merge_ordered(
     elif use.startswith(current) or current.startswith(use):
         nxt = _longer_text(current, use)
     elif len(stretches) > 1 or any(p.get("type") in ("tool", "hitl") for p in out):
-        # After a silent approval even stretch zero can be a step. Its
-        # first checkpoint can arrive before the tool that closes it.
         # A different sentence on a stepped turn is the next stretch.
         # Replacing the last narration with it hid that narration.
         out.append({"type": "text", "text": use, "stretch": next_stretch(out), "placed": True})

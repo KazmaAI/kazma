@@ -45,8 +45,7 @@ for (const c of fixture.cases) {
     });
     const final = rows[rows.length - 1];
     for (const row of rows) {
-      const loaded = TD.fromMessage(row);
-      const replay = TD.applyEvent(TD.applyEvent(loaded, final), final);
+      const replay = TD.applyEvent(TD.applyEvent(TD.fromMessage(row), final), final);
       ok("reload at revision " + row.rev, same(texts(replay.parts), c.texts)
         && same(replay.parts.map((p) => p.type), c.order), JSON.stringify(replay.parts));
     }
@@ -95,19 +94,16 @@ for (const stopped of [false, true]) {
   const closed = TD.fromMessage({ role: "assistant", turn_id: "late", rev: 1, stopped, content: "Done." });
   const late = TD.applyEvent(closed, { type: "hydrate", rev: 2, open: true, content: "Done." });
   ok("open snapshot cannot reopen " + (stopped ? "stopped" : "completed"), late.status === "done", late.status);
-  const continued = TD.applyEvent(closed, { type: "token", seq: 8, content: "More." });
-  ok("continue takes new output", continued.status === "streaming");
+  ok("continue takes new output", TD.applyEvent(closed, { type: "token", seq: 8, content: "More." }).status === "streaming");
 }
-const waiting = TD.fromMessage({ role: "assistant", open: true, rev: 1,
-  parts: [{ type: "hitl", tool: "file_write", interrupt_id: "g", state: "pending" }] });
-const resumed = TD.applyEvent(waiting, { type: "hydrate", rev: 2, open: true,
-  parts: [{ type: "hitl", tool: "file_write", interrupt_id: "g", state: "approved" }] });
+const card = (state) => [{ type: "hitl", tool: "file_write", interrupt_id: "g", state }];
+const waiting = TD.fromMessage({ role: "assistant", open: true, rev: 1, parts: card("pending") });
+const resumed = TD.applyEvent(waiting, { type: "hydrate", rev: 2, open: true, parts: card("approved") });
 ok("approval resumes a paused turn", waiting.status === "paused" && resumed.status === "streaming");
 for (const draft of ["All finished.\n\nI checked everything.", "One file remains. All done."]) {
   const tool = { type: "tool", name: "file_list", call_id: "a", state: "done" };
   const answer = { type: "text", stretch: 0, text: "One file remains.", settled: true };
-  const live = TD.fromMessage({ role: "assistant", open: true, parts: [tool,
-    { type: "text", stretch: 0, text: draft }] });
+  const live = TD.fromMessage({ role: "assistant", open: true, parts: [tool, { type: "text", stretch: 0, text: draft }] });
   const ended = TD.applyEvent(live, { type: "done", content: answer.text });
   ok("done replaces " + draft, same(texts(ended.parts), [answer.text]), texts(ended.parts));
   const read = TD.applyEvent(ended, { type: "hydrate", rev: 2, parts: [tool, answer], content: answer.text });
@@ -115,8 +111,7 @@ for (const draft of ["All finished.\n\nI checked everything.", "One file remains
 }
 for (const tool of [true, false]) {
   const words = "Still working. ".repeat(41).trim();
-  const steps = tool ? [{type:"tool", name:"file_list", call_id:"a"}] : [];
-  const parts = steps.concat({type:"text", stretch:0, text:words});
+  const parts = (tool ? [{type:"tool", name:"file_list", call_id:"a"}] : []).concat({type:"text", stretch:0, text:words});
   const saved = {role:"assistant", content:"Failed", rev:3,
     parts:parts.concat({type:"text", stretch:1, text:"Failed", notice:true})};
   let live = TD.fromMessage({role:"assistant", open:true, parts});
@@ -127,7 +122,6 @@ for (const tool of [true, false]) {
   for (const doc of [TD.applyEvent(live,{...saved,type:"hydrate"}), TD.fromMessage(saved)])
     ok("cut read", same(texts(doc.parts), [words,"Failed"]));
 }
-const gate = TD.fromMessage({role:"assistant",open:true,parts:[{type:"hitl",interrupt_id:"g",state:"denied"},
-  {type:"text",text:"Draft",stretch:0}]});
+const gate = TD.fromMessage({role:"assistant", open:true, parts:card("denied").concat({type:"text",text:"Draft",stretch:0})});
 ok("gate alone steps", TD.applyEvent(gate,{type:"done",content:"Answer"}).parts.every(p=>p.type!=="reasoning"));
 process.exit(fail ? 1 : 0);

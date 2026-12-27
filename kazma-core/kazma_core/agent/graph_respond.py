@@ -459,7 +459,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                         "[Respond] Synthesis still unusable (%d chars) — fallback notice",
                         len(_content),
                     )
-                    messages.append({"role": "assistant", "content": _partial_notice(
+                    messages.append({"role": "assistant", "task_notice": True, "content": _partial_notice(
                         state, messages, max_hit=_max_hit, junk_final=_junk_final,
                         summary="the final summary came back as tool markup instead of text",
                     )})
@@ -470,7 +470,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                         _last_role,
                         len(messages),
                     )
-                    messages.append({"role": "assistant", "content": _partial_notice(
+                    messages.append({"role": "assistant", "task_notice": True, "content": _partial_notice(
                         state, messages, max_hit=_max_hit, junk_final=_junk_final,
                         summary="asking for a final summary got an empty answer",
                     )})
@@ -479,7 +479,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                 from kazma_core.retry import friendly_llm_error
 
                 failed = friendly_llm_error(exc).removeprefix("⚠️").strip()
-                messages.append({"role": "assistant", "content": _partial_notice(
+                messages.append({"role": "assistant", "task_notice": True, "content": _partial_notice(
                     state, messages, max_hit=_max_hit, junk_final=_junk_final,
                     summary=f"the final summary could not be written ({failed})",
                 )})
@@ -489,7 +489,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
                 "(last_role=%s) — injecting recovery notice",
                 _last_role,
             )
-            messages.append({"role": "assistant", "content": _partial_notice(
+            messages.append({"role": "assistant", "task_notice": True, "content": _partial_notice(
                 state, messages, max_hit=_max_hit, junk_final=_junk_final, summary="",
             )})
 
@@ -507,7 +507,7 @@ async def respond_node(state: SupervisorState, llm: Any = None) -> dict[str, Any
             _last_role,
             _force_synth,
         )
-        messages.append({"role": "assistant", "content": _partial_notice(
+        messages.append({"role": "assistant", "task_notice": True, "content": _partial_notice(
             state, messages, max_hit=_max_hit, junk_final=_junk_final,
             summary="no clean final answer could be written",
         )})

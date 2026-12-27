@@ -411,7 +411,7 @@ async def close_turn(
                 if snap and getattr(snap, "values", None):
                     from kazma_ui.sse_chat._helpers import _this_turn_assistant_text
 
-                    asst = _this_turn_assistant_text(snap.values.get("messages") or [])
+                    asst = _this_turn_assistant_text(snap.values.get("messages") or [], notice=ends_with_notice(snap.values))
             except Exception:
                 logger.debug("[turn] close_turn aget_state failed", exc_info=True)
         paused = _snapshot_paused(snap)

@@ -1707,14 +1707,12 @@ async def _stream_langgraph_events(
                     if isinstance(_lm, str) and _lm.strip():
                         _answered_by = _lm.strip()
                     msgs = vals.get("messages") if isinstance(vals, dict) else None
-                    ckpt_text = _this_turn_assistant_text(msgs or [])
+                    ckpt_text = _this_turn_assistant_text(msgs or [], notice=failed)
                     if ckpt_text and not _snap_next:
                         chosen = _user_facing_reply(ckpt_text)
                     else:
                         chosen = _user_facing_reply(ckpt_text, content_acc)
                     if chosen and chosen != content_acc:
-                        # Retain the stream for pauses and the fallback
-                        # when numbered stretches cannot be saved.
                         _narration_acc = content_acc
                         # Do NOT re-yield as tokens when we already streamed —
                         # the client applies done.content as a replace paint.
@@ -2007,8 +2005,6 @@ async def _stream_langgraph_events(
                     content_acc,
                     interrupted,
                     _hitl_payload_saved,
-                    # The numbered stretches already preserve the steps.
-                    # The superseded draft is not model thinking.
                     streamed="" if (settled or notice) and written and _durable.holds_text else _narration_acc,
                 )
             # ── Durable write, BEFORE the client is told the turn is over ──
