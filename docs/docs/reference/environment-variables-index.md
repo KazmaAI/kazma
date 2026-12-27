@@ -222,7 +222,7 @@ the undocumented count is on a ratchet that may only go down.
 | `KAZMA_PRODUCTION` | (none) | `kazma_core.agent.tool_builtins.system`, `kazma_core.documents.config`, `kazma_core.mcp.manager` +10 | yes |
 | `KAZMA_PROJECT_ROOT` | (none) | `kazma_core.mcp.server`, `kazma_core.paths` | yes |
 | `KAZMA_PROMPT_CACHE` | (none) | `kazma_core.prompt_cache` | yes |
-| `KAZMA_PROVIDER` | `""` | `kazma_core.model_registry`, `kazma_core.web_acquire.research_pipeline_job`, `kazma_ui.app` | yes |
+| `KAZMA_PROVIDER` | `""` | `kazma_core.model_registry`, `kazma_core.settings_manager`, `kazma_core.web_acquire.research_pipeline_job` +1 | yes |
 | `KAZMA_PUBLIC_URL` | `""` | `kazma_cli.port_setup`, `kazma_core.ide.env_context`, `kazma_core.migration.exporter` +14 | yes |
 | `KAZMA_RATE_LIMIT_ENABLED` | `""` | `kazma_ui.rate_limit` | yes |
 | `KAZMA_READ_ONLY_START` | (none) | `kazma_ui.read_only_mode` | yes |
