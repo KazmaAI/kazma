@@ -909,7 +909,9 @@ def clear_oauth(server_name: str, *, store: Any = None) -> bool:
             key = _config_key(server_name)
             if store is None:
                 store = get_config_store()
-            vaulted = isinstance(store, ConfigStore) and is_vault_ref(store._stored_raw(key))
+            # The row as it stands: a value read here would first be moved into the vault.
+            stored = store._stored_raw if isinstance(store, ConfigStore) else store.get
+            vaulted = is_vault_ref(stored(key))
             failed = False
             try:
                 deleted = store.delete(key)
@@ -917,7 +919,7 @@ def clear_oauth(server_name: str, *, store: Any = None) -> bool:
                 logger.warning("[MCP-OAuth] sign-in deletion failed")
                 failed = True
                 deleted = False
-            if not deleted and (vaulted or store.get(key) is not None):
+            if not deleted and (vaulted or stored(key) is not None):
                 # If deletion was refused, try to make the leftover entry unusable.
                 store.set(key, "{}")
                 return False
