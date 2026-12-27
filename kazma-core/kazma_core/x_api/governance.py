@@ -457,7 +457,7 @@ def record_hold(reason: str, stage: str, operation_id: str = "") -> str:
     from kazma_core.x_api.shadow import shadow_transport_blocked
 
     if not shadow_transport_blocked():
-        code = next((key for key, message in REASONS.items() if reason == message), "other")
+        code = next((key for key, message in REASONS.items() if reason == message or reason.startswith(message + " (")), "other")
         log_policy_hold(code, stage, operation_id or current_operation_id())
     return reason
 

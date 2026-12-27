@@ -44,14 +44,18 @@ def normalize_fixed_rules(value: Any) -> dict:
 
 def _link(text, sites):
     allowed = {_clean(site) for site in sites}
-    # X misses punctuation boundaries and userinfo. Also check the separated names.
+
+    def held(token):
+        host = re.split(r"[:/?#]", re.sub(r"^https?://", "", token), maxsplit=1)[0]
+        return not any(host == site or host.endswith("." + site) for site in allowed)
+
+    links = extract_urls(text)
+    for token in links:
+        text = text if held(token) else text.replace(token, " ", 1)
+    # X misses punctuation boundaries and userinfo: check the separated names of what is left.
     separated = re.sub(r"(\.[a-z]{2,63})-(?=\w)", r"\1 ", re.sub(r"[_;@]", " ", text))
-    for token in extract_urls(text) + extract_urls(separated) + re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text):
-        host = token.partition("://")[2] or token
-        host = re.split(r"[:/?#]", host, 1)[0]
-        if not any(host == site or host.endswith("." + site) for site in allowed):
-            return token
-    return ""
+    links += extract_urls(separated) + re.findall(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", text)
+    return next((token for token in links if held(token)), "")
 
 
 def broken_rule(text, rules, *, recipient, own=""):
@@ -68,10 +72,12 @@ def broken_rule(text, rules, *, recipient, own=""):
     for item in rules.get("words", []):
         word = normalize_match(_clean(item))
         words.add(word.translate(_ALEF))
-        base = word.removeprefix("ال").translate(_ALEF)
+        base = (word if word == "الله" else word.removeprefix("ال")).translate(_ALEF)
         if base and "ء" <= base[0] <= "ي":
             words.add(base)
             words.update(prefix + base for prefix in ("ال", "وال", "فال", "بال", "كال", "لل", "ولل", "لال", "وبال", "وكال", "فبال", "فكال", "فلل"))
+            if len(base) > 3:  # a shorter one is inside other words: "كامل" holds "امل"
+                words.update(letter + base for letter in "وفبكل")
     for token in re.findall(r"\w+", plain):
         if token in words:
             return "words", token

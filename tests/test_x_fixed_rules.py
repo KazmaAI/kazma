@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 
 import pytest
-from kazma_core.x_api import consent, stance
+from kazma_core.x_api import consent, governance, stance
 from kazma_core.x_api.fixed_rules import broken_rule
 
 from tests._x_world import approve, at, poll
@@ -40,20 +40,27 @@ async def test_fixed(auto, monkeypatch, rule, answer):  # noqa: F811
 @pytest.mark.parametrize("text", [
     "Node.js", "e.g.", *["https://example.com" + c for c in "؟؛»\"'"],
     "secrets أسرار", "@Sam @KazmaAI", "https://a.example.com/news", "example.com/news.org",
+    "www.al-ahli.com", "https://www.al-ahli.com/news", "example.com/read_me.md", "example.com/?utm=x.com", "example.com/@sam.name", "كامل", "له",
 ])
 def test_allowed(text):
     rules = dict(no_links=True, no_other_accounts=True,
-                 words=["secret", "سر"], allowed_sites=["example.com"])
+                 words=["secret", "سر", "امل", "الله"], allowed_sites=["example.com", "al-ahli.com"])
     assert not broken_rule(text, rules, recipient="@sam", own="kazmaai")
 
 @pytest.mark.parametrize("text", [
-    "_bad.org_", "bad.org-now", "bad.org.Thanks", "example.com/a;bad.org", "example.com:80@bad.org",
+    "_bad.org_", "bad.org-now", "bad.org.Thanks", "bad.org/https://example.com", "example.com:80@bad.org", "web.archive.org/web/2024/https://example.com/news",
     "xn--bcher-kva.de", "ｂａｄ.org", "main.py", "README.md", "setup.sh",
-    "وَالْأَمْــل", "فالأمل", "بالامل", "كالأمل", "للأمل", "وللأمل", "وبالسر", "وكالسر", "192.0.2.1", "badexample.com", "https://example.com.evil.org", "http://example.com@bad.org",
+    "وَالْأَمْــل", "فالأمل", "بالامل", "كالأمل", "للأمل", "وللأمل", "وبالسر", "وكالسر", "بضمان", "والله", "192.0.2.1", "badexample.com", "https://example.com.evil.org", "http://example.com@bad.org",
 ])
 def test_blocked(text):
-    rules = dict(no_links=True, words=["امل", "سر"], allowed_sites=["example.com"])
+    rules = dict(no_links=True, words=["امل", "سر", "ضمان", "الله"], allowed_sites=["example.com"])
     assert broken_rule(text, rules, recipient="sam")
+
+def test_the_record_names_the_rule(monkeypatch):
+    seen = []
+    monkeypatch.setattr("kazma_core.x_api.audit.log_policy_hold", lambda code, *_: seen.append(code))
+    governance.record_hold(governance.REASONS["words"] + " (secret)", "transport")
+    assert seen == ["words"]
 
 async def test_unrestricted(opened):  # noqa: F811
     opened.cfg = replace(opened.cfg, fixed_rules={"words": ["Harbor"]})
@@ -112,8 +119,7 @@ def test_settings(store, monkeypatch):  # noqa: F811
     assert cards in restore(text.replace("ship", "two words"), store, dry_run=True)["plan"]["refused"]
     store.delete(key)
     store.delete(cards)
-    digest = restore(text, store, dry_run=True)["plan"]["digest"]
-    restore(text, store, expect=digest)
+    restore(text, store, expect=restore(text, store, dry_run=True)["plan"]["digest"])
     cfg = stance.get_reply_config()
     assert cfg.fixed_rules == rules and cfg.subjects[0].fixed_rules == card.fixed_rules
     with pytest.raises(SettingRejected, match="true or false"):
@@ -165,8 +171,7 @@ async def test_old_page():
     cards = [dict(id=i, match=[i], side="support") for i in ("tea", "milk")]
     initial = [dict(c, fixed_rules={"words": [c["id"]]}) for c in cards]
     assert (await x_reply_save(ReplyConfigBody(**form(0, subjects=initial, fixed_rules={"no_links": True})))).status_code == 200
-    old = form(1, subjects=cards)
-    old.pop("fixed_rules")
+    old = {name: value for name, value in form(1, subjects=cards).items() if name != "fixed_rules"}
     data = json.loads((await x_reply_save(ReplyConfigBody(**old))).body)
     assert data["fixed_rules"]["no_links"]
     assert [c["fixed_rules"] for c in data["subjects"]] == [c["fixed_rules"] for c in initial]
