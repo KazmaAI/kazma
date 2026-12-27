@@ -2,4 +2,4 @@
 
 **Chat** · Reloading a chat keeps the final answer separate from earlier tool steps.
 
-This fixes repeated answers after approved or denied requests and removes superseded drafts from the answer. A delayed history snapshot no longer reopens a finished reply.
+After a tool step, a corrected answer replaces its draft on the page and in saved history. The draft no longer appears as thoughts after a reload. Late tool steps stay before the answer, and a delayed history snapshot cannot reopen a finished reply.

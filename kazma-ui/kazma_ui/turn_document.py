@@ -907,7 +907,13 @@ def _merge_ordered(
             if kind == "text":
                 held = out[at]
                 if part.get("settled"):
-                    out[at] = dict(part)
+                    # A provisional draft may precede tools from this run.
+                    # A replay of an already settled run keeps its position.
+                    if held.get("settled"):
+                        out[at] = dict(part)
+                    else:
+                        out.pop(at)
+                        out.append(dict(part))
                     return
                 if held.get("settled"):
                     return

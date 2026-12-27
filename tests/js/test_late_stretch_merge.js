@@ -109,4 +109,15 @@ const resumed = TD.applyEvent(waiting, { type: "hydrate", rev: 2, open: true,
   parts: [{ type: "hitl", tool: "file_write", interrupt_id: "g", state: "approved" }] });
 ok("approval resumes a paused turn", waiting.status === "paused" && resumed.status === "streaming");
 
+for (const draft of ["All finished.\n\nI checked everything.", "One file remains. All done."]) {
+  const tool = { type: "tool", name: "file_list", call_id: "a", state: "done" };
+  const answer = { type: "text", stretch: 0, text: "One file remains.", settled: true };
+  const live = TD.fromMessage({ role: "assistant", open: true, parts: [tool,
+    { type: "text", stretch: 0, text: draft }] });
+  const ended = TD.applyEvent(live, { type: "done", content: answer.text });
+  ok("done replaces " + draft, same(texts(ended.parts), [answer.text]), texts(ended.parts));
+  const read = TD.applyEvent(ended, { type: "hydrate", rev: 2, parts: [tool, answer], content: answer.text });
+  ok("read after correction", same(texts(read.parts), [answer.text]), texts(read.parts));
+}
+
 process.exit(fail ? 1 : 0);

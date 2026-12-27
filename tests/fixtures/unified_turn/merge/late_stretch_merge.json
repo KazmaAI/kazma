@@ -2,6 +2,24 @@
  "_doc": "A turn's parts written in the order they really arrive, merged one write after another, in BOTH languages (turn_document.py:merge_parts and turn_document.js:mergeParts). Live 2026-12-16: a run resumed after an approval saves the finished answer before its own steps arrive; the answer took the next step's number, that step's words were lost and the answer was printed twice. `texts` is every text part in order; `order` is every part's type in order.",
  "cases": [
   {
+   "name": "marked answer follows tools that arrived after its draft",
+   "writes": [
+    [{"type":"text","stretch":0,"text":"Draft."},{"type":"tool","name":"file_list","call_id":"a"}],
+    [{"type":"text","stretch":0,"text":"Answer.","settled":true}]
+   ],
+   "texts": ["Answer."],
+   "order": ["tool","text"]
+  },
+  {
+   "name": "marked answer supersedes unnumbered early text",
+   "writes": [
+    [{"type":"tool","name":"file_list","call_id":"a"},{"type":"text","text":"Early draft."}],
+    [{"type":"text","stretch":0,"text":"Answer.","settled":true}]
+   ],
+   "texts": ["Answer."],
+   "order": ["tool","text"]
+  },
+  {
    "name": "repair withdrawn thinking",
    "writes": [
     [{"type": "tool", "name": "file_list", "call_id": "a", "state": "done"}, {"type": "text", "text": "I must consider every possible answer before replying.", "stretch": 0}],

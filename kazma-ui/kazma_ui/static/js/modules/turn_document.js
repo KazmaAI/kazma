@@ -701,7 +701,11 @@
       if (at >= 0) {
         if (!replace) return;
         if (part.type === 'text') {
-          if (part.settled) { out[at] = part; return; }
+          if (part.settled) {
+            if (out[at].settled) out[at] = part;
+            else { out.splice(at, 1); out.push(part); }
+            return;
+          }
           if (out[at].settled) return;
           if (!!out[at].placed !== !!part.placed && !sameStretchText(out[at].text, part.text)) {
             if (part.placed) { moved = String(part.text || ''); return; }
@@ -1352,7 +1356,8 @@
     // sentence, the stream was not the answer: keep it as reasoning, the
     // same rule partsFromStream has always used. A stepped turn does not
     // do this — its earlier stretches are already their own parts.
-    if (stretches.length === 1 && !turnIsStepped(next)) {
+    var stepped = turnIsStepped(next) || !!hitlPartOf(parts);
+    if (stretches.length === 1 && !stepped) {
       var only = String(parts[last].text || '').trim();
       if (only && only !== finalText && finalText.indexOf(only) !== 0 && only.indexOf(finalText) !== 0) {
         var kept = [];
@@ -1380,15 +1385,18 @@
     // a blank line, and read with it the final copy of the same answer
     // looked like another sentence and was drawn under it (2026-12-16).
     var cur = String(parts[last].text || '').trim();
-    if (!(use.indexOf(cur) === 0 || cur.indexOf(use) === 0)) {
-      // A different sentence is the next stretch, not a rewrite of the
-      // narration already on screen.
+    // Only a tool or approval closes the preceding narration. Otherwise
+    // the terminal answer replaces the open draft, even when shorter.
+    var closed = parts.slice(last + 1).some(function (p) {
+      return p && (p.type === 'tool' || p.type === 'hitl');
+    });
+    if (closed && use !== cur) {
       parts.push({ type: 'text', text: use, stretch: nextStretch(parts) });
       next.parts = parts;
       next.stream = use;
       return;
     }
-    var nextText = mergeLiveStretch(cur, 0, use).live;
+    var nextText = stepped ? use : mergeLiveStretch(cur, 0, use).live;
     var copy = {};
     var k;
     for (k in parts[last]) {

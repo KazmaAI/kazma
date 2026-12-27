@@ -1675,7 +1675,7 @@ async def _stream_langgraph_events(
                 # Cut by the turn's time limit (kazma_core.agent.turn_budget):
                 # the run is cancelled, nothing is paused, and the honest reply
                 # is the answer -- the checkpoint already ends with it, so the
-                # closer agrees. Streamed narration stays, as reasoning.
+                # closer agrees. Closed stretches preserve earlier steps.
                 if content_acc.strip() and content_acc.strip() != _timed_out_reply:
                     _narration_acc = content_acc
                 if not content_acc:
@@ -1709,8 +1709,8 @@ async def _stream_langgraph_events(
                     else:
                         chosen = _user_facing_reply(ckpt_text, content_acc)
                     if chosen and chosen != content_acc:
-                        # Superseded narration → reasoning part on the final
-                        # persist (audit trail, CoT accordion — not lost).
+                        # Retain the stream for pauses and the fallback
+                        # when numbered stretches cannot be saved.
                         _narration_acc = content_acc
                         # Do NOT re-yield as tokens when we already streamed —
                         # the client applies done.content as a replace paint.
@@ -1983,7 +1983,8 @@ async def _stream_langgraph_events(
             # the HITL payload only, so a tool row that never made it to a
             # checkpoint would be dropped on the last step of the turn it
             # survived all of.
-            await _durable.commit(content_acc, force=True, settled=not interrupted and not _run_cut)
+            settled = not interrupted and not _run_cut
+            written = await _durable.commit(content_acc, force=True, settled=settled)
             if interrupted:
                 # The checkpoint holds the stretches. Merge the gate into
                 # them; a stretch-0 copy of the whole accumulator duplicates
@@ -1996,7 +1997,9 @@ async def _stream_langgraph_events(
                     content_acc,
                     interrupted,
                     _hitl_payload_saved,
-                    streamed=_narration_acc,
+                    # The numbered stretches already preserve the steps.
+                    # The superseded draft is not model thinking.
+                    streamed="" if settled and written and _durable.holds_text else _narration_acc,
                 )
             # ── Durable write, BEFORE the client is told the turn is over ──
             # Ordering matters: a user who refreshes the instant the answer

@@ -46,7 +46,7 @@ Plus direct routes in `routes_direct/` and a conditional Telegram webhook at `/a
 | `GET` | `/api/chat/sessions` | List sessions. (line 547) |
 | `POST` | `/api/chat/sessions` | Bind an empty session shell to the authenticated caller before opening its telemetry socket. Requires CSRF protection. |
 | `DELETE` | `/api/chat/sessions/\{session_id\}` | Delete session. (line 555) |
-| `GET` | `/api/chat/sessions/\{session_id\}/messages` | Session history. A numbered text part with `settled: true` replaces the draft at that stretch, even if shorter. Older rows omit this flag. |
+| `GET` | `/api/chat/sessions/\{session_id\}/messages` | Session history. The web stream marks its final numbered answer with `settled: true`. It replaces the draft even if shorter and follows the run's tools. Waiting and stopped runs, chat-app replies and older rows can omit the flag. |
 
 > **Graph transport:** `POST /api/chat/stream`. `/ws/chat/{session_id}` is the telemetry / cursor bus: it runs no turn and takes no turn control (send, approve, stop, steer and abort are HTTP/SSE; the socket refuses them, naming the route).
 

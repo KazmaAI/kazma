@@ -170,6 +170,7 @@ def test_pause_then_approve_leaves_one_bubble_holding_the_final_answer(store):
         rows = _assistant_rows(store)
         assert len(rows) == 1, f"pause must not duplicate: {rows}"
         assert rows[0]["content"] == NARRATION
+        assert not any(p.get("settled") for p in rows[0]["parts"])
         assert rows[0]["open"] is True, "a paused turn stays open for its resume"
         hitl_parts = [
             p for p in (rows[0].get("parts") or [])
@@ -202,8 +203,32 @@ def test_pause_then_approve_leaves_one_bubble_holding_the_final_answer(store):
     rows = _assistant_rows(store)
     assert len(rows) == 1, f"one question must leave one bubble, got {len(rows)}"
     assert rows[0]["content"] == FINAL.strip(), "the reload must show the FINAL answer"
+    assert any(p.get("settled") and p.get("text") == FINAL.strip() for p in rows[0]["parts"])
     assert "open" not in rows[0], "a completed turn must not stay open"
     assert "pending" not in rows[0]
+
+
+@pytest.mark.parametrize("before", ["", "Checking the folder."])
+def test_replaced_claim_is_not_saved_as_thoughts(store, before):
+    answer = "One file remains."
+
+    class Corrected(_Graph):
+        async def astream_events(self, state, *args, **kwargs):
+            self.snap = _Snap(answer, paused=False)
+            self.snap.values["workspace_root"] = state["workspace_root"]
+            if before:
+                yield {"event": "on_chat_model_stream", "name": "llm", "data": {"chunk": {"content": before}}}
+            yield {"event": "on_tool_start", "name": "file_list", "run_id": "a", "data": {}}
+            yield {"event": "on_tool_end", "name": "file_list", "run_id": "a", "data": {"output": "ok"}}
+            yield {"event": "on_chat_model_stream", "name": "llm",
+                   "data": {"chunk": {"content": "All finished.\n\nI checked everything."}}}
+
+    asyncio.run(_drain(_stream_langgraph_events(
+        Corrected(), {"messages": []}, {"configurable": {"thread_id": "thread-1"}},
+        thread_id="thread-1", session_id="sess-1", reply_turn_id=reply_sink.open_reply_turn("thread-1"),
+    )))
+    parts = _assistant_rows(store)[0]["parts"]
+    assert [p["text"] for p in parts if p["type"] in ("text", "reasoning")] == ([before] if before else []) + [answer]
 
 
 def test_resume_without_a_session_is_loud_not_silent(store):
