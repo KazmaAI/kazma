@@ -20,8 +20,10 @@ import os
 import re
 import threading
 import time
+import traceback
 import uuid
 import weakref
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -384,7 +386,26 @@ def _is_content_refusal(status_code: int, detail: Any, *, _depth: int = 0) -> bo
                 and _is_content_refusal(status_code, raw, _depth=_depth + 1))
 
 
-def content_refusal(endpoint: str, status_code: int, detail: Any, *, context: bool = False) -> LLMError | None:
+def provider_text(text: object, *credentials: str) -> str:
+    """One bounded line for a provider diagnostic, even for an unprintable exception."""
+    try:
+        from kazma_core.errors import redact_provider_keys, redact_secrets
+        from kazma_core.logging_config import _one_line
+
+        keys = tuple(dict.fromkeys(filter(None, credentials)))
+        words = redact_provider_keys(str(text), *(keys[:2] or ("",)))
+        for value in keys[2:]:
+            words = redact_provider_keys(words, value)
+        for value in keys:
+            if len(value.strip()) == 1:
+                words = re.sub(rf"(?<![^\W_]){re.escape(value.strip())}(?![^\W_])", "<redacted>", words)
+        return _one_line(redact_secrets(words))
+    except Exception:
+        return "<redacted>"
+
+
+def content_refusal(endpoint: str, status_code: int, detail: Any, *, context: bool = False,
+                    client: LLMProvider | None = None) -> LLMError | None:
     """The error of a message *endpoint*'s content filter refused (0: said in
     the stream), or None when it is another failure. Every client asks it
     before it reads a refused request any other way."""
@@ -399,6 +420,8 @@ def content_refusal(endpoint: str, status_code: int, detail: Any, *, context: bo
                             transient=False, kind="context_overflow")
     if not _is_content_refusal(status_code, detail):
         return None
+    if client is not None:
+        detail = client._log_text(detail)
     where = f" (HTTP {status_code})" if status_code else ""
     return LLMError(
         f"The content filter of {endpoint} refused the message{where}: {str(detail or '')[:200]}",
@@ -763,7 +786,7 @@ async def _shared_ssl_context() -> Any:
 
             _SSL_CONTEXT = await asyncio.to_thread(ssl.create_default_context)
         except Exception:  # pragma: no cover - defensive
-            logger.debug("[LLM] shared SSL context unavailable", exc_info=True)
+            logger.debug("[LLM] shared SSL context unavailable")
             _SSL_CONTEXT = True
         return _SSL_CONTEXT
 
@@ -882,8 +905,7 @@ class LLMProvider:
         self._sync_gateway()
         logger.info(
             "LLMProvider initialized: base_url=%s model=%s",
-            self.config.base_url,
-            self.config.model,
+            self._log_text(self.config.base_url), self._log_text(self.config.model),
         )
 
     def _sync_gateway(self) -> None:
@@ -931,9 +953,7 @@ class LLMProvider:
             return
         logger.info(
             "LLMProvider: generic egress %s → %s (gateway=%s)",
-            self.config.base_url,
-            url,
-            via,
+            self._log_text(self.config.base_url), self._log_text(url, key=key), via,
         )
         # Egress rewrite only: `url`/`key` here are derived FROM the direct
         # values, so writing them back would overwrite the operator's config
@@ -996,6 +1016,23 @@ class LLMProvider:
     # it causes a 404 "model not found".
     _ROUTING_PREFIXES = ("ollama/", "lm-studio/")
 
+    @contextmanager
+    def _call_key(self):
+        """Keep each overlapping call's starting key until its retries finish."""
+        active = vars(self).setdefault("_call_keys", {})
+        slot = object()
+        active[slot] = self.config.api_key
+        try:
+            yield
+        finally:
+            del active[slot]
+
+    def _log_text(self, text: object, limit: int | None = 500, *, key: str = "") -> str:
+        """Remove secrets before escaping line breaks or cutting the message."""
+        return provider_text(text, self.config.api_key, key, getattr(self, "_adc_token", ""),
+                             *getattr(self, "_call_keys", {}).copy().values(),
+                             *getattr(self, "_credentials", {}).values())[:limit]
+
     def _describe_endpoint(self) -> str:
         """Host the request actually went to, for error messages.
 
@@ -1009,9 +1046,9 @@ class LLMProvider:
             from urllib.parse import urlparse
 
             parsed = urlparse(url)
-            return parsed.hostname or url
+            return self._log_text(parsed.hostname or url)
         except Exception:  # noqa: BLE001 — never fail while building an error
-            return url
+            return self._log_text(url)
 
     @staticmethod
     def _strip_routing_prefix(model: str, base_url: str = "") -> str:
@@ -1083,12 +1120,7 @@ class LLMProvider:
         if model in known:
             return model          # the prefixed id is the real one (Groq)
         if bare in known:
-            logger.info(
-                "[llm] model %r is not offered by %s but %r is — sending the "
-                "bare id. The prefixed spelling belongs to an aggregator "
-                "(e.g. OpenRouter); the direct API uses the bare one.",
-                model, LLMProvider._host_of(base_url), bare,
-            )
+            logger.info("[llm] sending the bare model id offered by the direct API")
             return bare
         return model
 
@@ -1161,7 +1193,7 @@ class LLMProvider:
         url = self.config.base_url or ""
         if url_is_cloud(url) and not key_is_usable(key):
             raise LLMError(
-                f"LLM call failed (HTTP 401): no usable API key for {url}",
+                f"LLM call failed (HTTP 401): no usable API key for {self._log_text(url)}",
                 transient=False,
                 kind="auth",
             )
@@ -1188,12 +1220,12 @@ class LLMProvider:
             base = normalize_provider_url(self.config.base_url)
             if base != self.config.base_url:
                 logger.warning(
-                    "LLMProvider: /v1 was missing — forced to %s", base
+                    "LLMProvider: /v1 was missing — forced to %s", self._log_text(base)
                 )
                 self.config.base_url = base
             base = base.rstrip("/")
 
-            logger.debug("Creating httpx client: base_url=%s", base)
+            logger.debug("Creating httpx client: base_url=%s", self._log_text(base))
             api_key = self._require_usable_key()
             safe_key = LLMProvider._strip_non_ascii(api_key)
             if safe_key != api_key:
@@ -1299,7 +1331,7 @@ class LLMProvider:
         try:
             found = await asyncio.to_thread(key_for_call, str(getattr(self, "provider_name", "") or ""))
         except OwnKeyUnreadable as exc:
-            raise LLMError(f"Not sent: {exc}", kind="own_key_unreadable", transient=True) from exc
+            raise LLMError(f"Not sent: {self._log_text(exc)}", kind="own_key_unreadable", transient=True) from exc
         if found is None:
             from kazma_core.spaces.daily_limits import own_keys_only
 
@@ -1422,7 +1454,7 @@ class LLMProvider:
             record_chat_response,
         )
 
-        with genai_chat_span(
+        with self._call_key(), genai_chat_span(
             system=_otel_system_for(self.config.base_url),
             model=str(model or self.config.model or "unknown"),
             max_tokens=max_tokens if max_tokens is not None else self.config.max_tokens,
@@ -1455,7 +1487,7 @@ class LLMProvider:
                         "rate_limited": "is being limited by the provider"}.get(why, "failed")
                 raise LLMError(
                     f"Your own key for {getattr(self, 'provider_name', '') or 'this provider'} {said} "
-                    f"({exc}). Change it in Settings, My account, or remove it to use the install's key.",
+                    f"({self._log_text(exc)}). Change it in Settings, My account, or remove it to use the install's key.",
                     kind=str(getattr(exc, "kind", "") or ""), transient=bool(getattr(exc, "transient", False)),
                 ) from exc
             return False
@@ -1472,7 +1504,7 @@ class LLMProvider:
         try:
             new_key = await asyncio.to_thread(switch, failed, exc)
         except store_errors():  # no switch: the call's own failure stands
-            logger.warning("[LLMProvider] could not switch keys", exc_info=True)
+            logger.warning("[LLMProvider] could not switch keys: %s", self._log_text(traceback.format_exc(limit=-1), None))
             return False
         if not new_key or new_key == failed:
             return False
@@ -1541,20 +1573,16 @@ class LLMProvider:
         except httpx.HTTPStatusError as e:
             # Capture the response body so the user can see WHY the API
             # rejected the request (e.g. invalid model, bad tool schema).
-            detail = ""
             try:
-                detail = e.response.text
-            except Exception as _e:
-                logger.debug("Failed to read error response body: %s", _e)
+                detail = e.response.text if e.response is not None else ""
+            except Exception as exc:
+                logger.debug("Failed to read error response body: %s", self._log_text(exc))
                 detail = ""
             status_code = e.response.status_code if e.response is not None else 0
 
             logger.error(
                 "LLM call failed: %s | status=%s | response_body=%s | model=%s | tools=%d",
-                e,
-                status_code,
-                detail[:500],
-                payload.get("model"),
+                self._log_text(e), status_code, self._log_text(detail), self._log_text(payload.get("model")),
                 len(tools) if tools else 0,
             )
 
@@ -1576,10 +1604,10 @@ class LLMProvider:
             if status_code == 429 and _is_balance_exhausted(detail):
                 raise LLMError(
                     f"The {self._describe_endpoint()} account has no credit left "
-                    f"(model {payload.get('model') or '<unset>'!r}). This will not "
+                    f"(model {self._log_text(payload.get('model') or '<unset>')!r}). This will not "
                     f"clear by retrying — top up that provider, or switch to "
                     f"another in Settings → Providers. Provider said: "
-                    f"{detail[:200]}",
+                    f"{self._log_text(detail, 200)}",
                     transient=False,
                 ) from e
 
@@ -1623,7 +1651,7 @@ class LLMProvider:
                     # amplify load against an already-rate-limited provider.
                     raise LLMError(
                         f"LLM rate-limited: {_RATE_LIMIT_RETRIES + 1} attempts over "
-                        f"{_waited:.0f}s: {detail[:300]}",
+                        f"{_waited:.0f}s: {self._log_text(detail)}",
                         transient=True,
                         kind="rate_limit_exhausted",
                         attempts=_RATE_LIMIT_RETRIES + 1,
@@ -1631,7 +1659,7 @@ class LLMProvider:
                     ) from e
 
             detail_lower = detail.lower()
-            problem = content_refusal(self._describe_endpoint(), status_code, detail, context=True)
+            problem = content_refusal(self._describe_endpoint(), status_code, detail, context=True, client=self)
             if problem is not None:
                 raise problem from e
 
@@ -1766,14 +1794,14 @@ class LLMProvider:
 
             # Try fallback model if configured
             if self.config.fallback_model:
-                logger.info("Retrying with fallback model: %s", self.config.fallback_model)
+                logger.info("Retrying with fallback model: %s", self._log_text(self.config.fallback_model))
                 payload["model"] = self.config.fallback_model
                 try:
                     resp = await client.post("/chat/completions", json=payload)
                     resp.raise_for_status()
                     data = self._json_answer(resp)
                 except Exception as fallback_error:
-                    logger.error("Fallback model also failed: %s", fallback_error)
+                    logger.error("Fallback model also failed: %s", self._log_text(fallback_error))
                     # Classify like the primary path: a transient outage on
                     # either side (network / 5xx / 429) must stay retryable —
                     # defaulting to permanent froze failover chains (audit).
@@ -1787,7 +1815,7 @@ class LLMProvider:
                         or _fb_code == 429
                     )
                     raise LLMError(
-                        f"Primary and fallback models failed: {e} / {fallback_error}",
+                        f"Primary and fallback models failed: {self._log_text(e)} / {self._log_text(fallback_error)}",
                         transient=_combo_transient,
                     ) from e
             else:
@@ -1806,8 +1834,8 @@ class LLMProvider:
                 # (audit 2026-10-26 AUD-014, §3).
                 raise LLMError(
                     f"LLM call failed (HTTP {status_code}) for model "
-                    f"{payload.get('model') or '<unset>'!r} at "
-                    f"{self._describe_endpoint()}: {detail[:300]}",
+                    f"{self._log_text(payload.get('model') or '<unset>')!r} at "
+                    f"{self._describe_endpoint()}: {self._log_text(detail)}",
                     transient=_http_status_is_transient(status_code),
                 ) from e
         except LLMError:
@@ -1818,27 +1846,27 @@ class LLMProvider:
             recovered = await self._retry_direct_after_gateway_fail(payload, e)
             if recovered is not None:
                 return recovered
-            logger.error("LLM call failed (network): %s", e)
+            logger.error("LLM call failed (network): %s", self._log_text(e))
             raise LLMError(
-                f"LLM call failed (network): {e}", transient=True
+                f"LLM call failed (network): {self._log_text(e)}", transient=True
             ) from e
         except httpx.ReadError as e:
             # Mid-stream response drop (connection reset while reading the
             # response body). Transient — retrying may succeed.
-            logger.error("LLM call failed (network read): %s", e)
+            logger.error("LLM call failed (network read): %s", self._log_text(e))
             raise LLMError(
-                f"LLM call failed (network): {e}", transient=True
+                f"LLM call failed (network): {self._log_text(e)}", transient=True
             ) from e
         except httpx.RemoteProtocolError as e:
             # Server closed the connection unexpectedly. Transient.
-            logger.error("LLM call failed (network): %s", e)
+            logger.error("LLM call failed (network): %s", self._log_text(e))
             raise LLMError(
-                f"LLM call failed (network): {e}", transient=True
+                f"LLM call failed (network): {self._log_text(e)}", transient=True
             ) from e
         except UnicodeEncodeError as e:
             # Non-ASCII in a header value (e.g. API key) — httpx fails to
             # encode the request. Surface a clear, actionable message.
-            logger.error("LLM request encoding failed (non-ASCII config?): %s", e)
+            logger.error("LLM request encoding failed (non-ASCII config?): %s", self._log_text(e))
             raise LLMError(
                 "The model request could not be encoded. Check that your API key "
                 "and model name contain only standard (ASCII) characters — "
@@ -1861,7 +1889,7 @@ class LLMProvider:
                 except httpx.HTTPStatusError as exc:
                     sc = exc.response.status_code
                     raise LLMError(
-                        f"LLM call failed (HTTP {sc}) after event-loop recovery: {exc.response.text[:300]}",
+                        f"LLM call failed (HTTP {sc}) after event-loop recovery: {self._log_text(_body_text(exc.response))}",
                         transient=(sc == 429 or sc >= 500),
                     ) from exc
                 except (
@@ -1871,22 +1899,22 @@ class LLMProvider:
                     httpx.RemoteProtocolError,
                 ) as exc:
                     raise LLMError(
-                        f"LLM call failed (network) after event-loop recovery: {exc}",
+                        f"LLM call failed (network) after event-loop recovery: {self._log_text(exc)}",
                         transient=True,
                     ) from exc
                 except LLMError:
                     raise
                 except Exception as exc:
                     raise LLMError(
-                        f"LLM call failed after event-loop recovery: {exc}",
+                        f"LLM call failed after event-loop recovery: {self._log_text(exc)}",
                         transient=False,
                     ) from exc
             else:
-                logger.error("LLM call failed: %s", e, exc_info=True)
-                raise LLMError(f"LLM call failed: {e}") from e
+                logger.error("LLM call failed: %s", self._log_text(traceback.format_exc(limit=-1), None))
+                raise LLMError(f"LLM call failed: {self._log_text(e)}") from e
         except Exception as e:
-            logger.error("LLM call failed: %s", e, exc_info=True)
-            raise LLMError(f"LLM call failed: {e}") from e
+            logger.error("LLM call failed: %s", self._log_text(traceback.format_exc(limit=-1), None))
+            raise LLMError(f"LLM call failed: {self._log_text(e)}") from e
 
         duration_ms = (time.monotonic() - start) * 1000
 
@@ -1910,7 +1938,7 @@ class LLMProvider:
             logger.warning(
                 "[LLMProvider] Response truncated at max_tokens=%d — retrying once "
                 "with max_tokens=%d (model=%s; %s)",
-                current_cap, retry_cap, payload.get("model"), response.output_detail(),
+                current_cap, retry_cap, self._log_text(payload.get("model")), self._log_text(response.output_detail()),
             )
             try:
                 retry_resp = await client.post(
@@ -1926,13 +1954,13 @@ class LLMProvider:
                     raise
                 logger.warning(
                     "[LLMProvider] Truncation retry failed (%s) — keeping truncated response",
-                    retry_exc,
+                    self._log_text(retry_exc),
                 )
             else:
                 if retry_response.finish_reason != "length":
                     logger.info(
                         "[LLMProvider] Truncation retry succeeded (finish_reason=%s)",
-                        retry_response.finish_reason,
+                        self._log_text(retry_response.finish_reason),
                     )
                     # The first (truncated) attempt was still billed — merge
                     # its usage/cost into the retry response so cost tracking
@@ -1947,7 +1975,7 @@ class LLMProvider:
                     logger.warning(
                         "[LLMProvider] Still truncated at max_tokens=%d — returning "
                         "truncated response; tool worker will guide chunked writes (%s)",
-                        retry_cap, retry_response.output_detail(),
+                        retry_cap, self._log_text(retry_response.output_detail()),
                     )
                     # Both attempts billed: fold the retry's usage into the
                     # truncated response we keep.
@@ -2193,26 +2221,27 @@ class LLMProvider:
             return
         from kazma_core.provider_keys import MAX_SWITCHES
 
-        thought = False  # thinking text was yielded by an earlier attempt
-        for attempt in range(MAX_SWITCHES + 1):
-            streamed, quiet = False, thought
-            try:
-                async for delta in self._chat_stream_once(
-                    messages, tools, max_tokens, temperature, model, response_format, reasoning,
-                ):
-                    if getattr(delta, "content", None):
-                        streamed = True
-                    if getattr(delta, "thinking", None):
-                        # A key's retry thinks again: what the page was sent
-                        # before stays, the retry's thinking is not sent twice.
-                        thought = True
-                        if quiet:
-                            continue
-                    yield delta
-                return
-            except LLMError as exc:
-                if streamed or attempt >= MAX_SWITCHES or not await self._switch_key_after(exc):
-                    raise
+        with self._call_key():
+            thought = False  # thinking text was yielded by an earlier attempt
+            for attempt in range(MAX_SWITCHES + 1):
+                streamed, quiet = False, thought
+                try:
+                    async for delta in self._chat_stream_once(
+                        messages, tools, max_tokens, temperature, model, response_format, reasoning,
+                    ):
+                        if getattr(delta, "content", None):
+                            streamed = True
+                        if getattr(delta, "thinking", None):
+                            # A key's retry thinks again: what the page was sent
+                            # before stays, the retry's thinking is not sent twice.
+                            thought = True
+                            if quiet:
+                                continue
+                        yield delta
+                    return
+                except LLMError as exc:
+                    if streamed or attempt >= MAX_SWITCHES or not await self._switch_key_after(exc):
+                        raise
 
     async def _chat_stream_once(
         self,
@@ -2294,11 +2323,11 @@ class LLMProvider:
                             (err or {}).get("message") or err
                         )
                         refused = content_refusal(
-                            self._describe_endpoint(), 0, err if isinstance(err, dict) else {"message": msg})
+                            self._describe_endpoint(), 0, err if isinstance(err, dict) else {"message": msg}, client=self)
                         if refused is not None:
                             raise refused
                         raise LLMError(
-                            f"LLM stream error: {msg[:300]}",
+                            f"LLM stream error: {self._log_text(msg)}",
                             transient=_inband_stream_error_is_transient(err, msg),
                         )
                     if obj.get("usage"):
@@ -2356,10 +2385,10 @@ class LLMProvider:
                         yield StreamDelta(content=response.content)
                     yield StreamDelta(response=response)
                     return
-                raise _unusable_answer(self._describe_endpoint(), _describe_body(text))
+                raise _unusable_answer(self, _describe_body(self._log_text(text)))
             if not answered and not tool_acc:
                 raise _unusable_answer(
-                    self._describe_endpoint(), "a stream with no choices in it (no answer)"
+                    self, "a stream with no choices in it (no answer)"
                 )
             if not ended and not finish_reason:
                 # Neither [DONE] nor a finish reason: the connection closed
@@ -2430,9 +2459,7 @@ class LLMProvider:
                     continue
                 detail_lower = detail.lower()
                 logger.warning(
-                    "[LLMProvider] stream HTTP %s: %s",
-                    status_code,
-                    detail[:300],
+                    "[LLMProvider] stream HTTP %s: %s", status_code, self._log_text(detail, 300),
                 )
 
                 # Unknown field `stream_options` — retry stream without it.
@@ -2449,10 +2476,10 @@ class LLMProvider:
                     except Exception as retry_exc:
                         logger.warning(
                             "[LLMProvider] stream retry without stream_options failed: %s",
-                            retry_exc,
+                            self._log_text(retry_exc),
                         )
 
-                refused = content_refusal(self._describe_endpoint(), status_code, detail, context=True)
+                refused = content_refusal(self._describe_endpoint(), status_code, detail, context=True, client=self)
                 if refused is not None:
                     raise refused from e
 
@@ -2479,24 +2506,24 @@ class LLMProvider:
                 if _is_balance_exhausted(detail):
                     raise LLMError(
                         f"The {self._describe_endpoint()} account has no credit left "
-                        f"(model {payload.get('model') or '<unset>'!r}). This will not "
+                        f"(model {self._log_text(payload.get('model') or '<unset>')!r}). This will not "
                         f"clear by retrying — top up that provider, or switch to "
                         f"another in Settings → Providers. Provider said: "
-                        f"{detail[:200]}",
+                        f"{self._log_text(detail, 200)}",
                         transient=False,
                     ) from e
 
                 if status_code == 429:
                     raise LLMError(
                         f"LLM rate-limited: {_rate_retries + 1} attempts over "
-                        f"{_rate_waited:.0f}s: {detail[:300]}",
+                        f"{_rate_waited:.0f}s: {self._log_text(detail)}",
                         transient=True,
                         kind="rate_limit_exhausted",
                         attempts=_rate_retries + 1,
                         waited_s=_rate_waited,
                     ) from e
                 raise LLMError(
-                    f"LLM stream failed (HTTP {status_code}): {detail[:300]}",
+                    f"LLM stream failed (HTTP {status_code}): {self._log_text(detail)}",
                     transient=True,
                 ) from e
             except LLMError:
@@ -2529,14 +2556,14 @@ class LLMProvider:
                     except LLMError:
                         raise
                     except Exception:
-                        logger.debug("LiteLLM stream direct fallback failed", exc_info=True)
+                        logger.debug("LiteLLM stream direct fallback failed: %s", self._log_text(traceback.format_exc(limit=-1), None))
                 raise LLMError(
-                    f"LLM stream failed (network): {e}",
+                    f"LLM stream failed (network): {self._log_text(e)}",
                     transient=True,
                 ) from e
             except Exception as e:
-                logger.error("[LLMProvider] stream failed: %s", e, exc_info=True)
-                raise LLMError(f"LLM stream failed: {e}", transient=False) from e
+                logger.error("[LLMProvider] stream failed: %s", self._log_text(traceback.format_exc(limit=-1), None))
+                raise LLMError(f"LLM stream failed: {self._log_text(e)}", transient=False) from e
 
     def _json_answer(self, resp: httpx.Response) -> Any:
         """The provider's answer body as JSON, or :class:`LLMError` naming what
@@ -2547,7 +2574,7 @@ class LLMProvider:
             return resp.json()
         except ValueError as exc:  # json.JSONDecodeError, and a body not UTF-8
             raise _unusable_answer(
-                self._describe_endpoint(), _describe_body(_body_text(resp))
+                self, _describe_body(self._log_text(_body_text(resp)))
             ) from exc
 
     def _parse_response(self, data: Any, duration_ms: float) -> LLMResponse:
@@ -2557,9 +2584,9 @@ class LLMProvider:
         ``choices`` -- raises :class:`LLMError` ``unusable_answer``: read as an
         empty answer, it became "hit the tool-round limit" (FA-211).
         """
-        problem = _answer_problem(data)
+        problem = _answer_problem(self, data)
         if problem:
-            raise _unusable_answer(self._describe_endpoint(), problem)
+            raise _unusable_answer(self, problem)
         choice = data["choices"][0]
         message = choice.get("message") or {}
         finish_reason = "refusal" if message.get("refusal") else choice.get("finish_reason", "")
@@ -2586,7 +2613,7 @@ class LLMProvider:
                     # visible so validation can produce a corrective error.
                     logger.warning(
                         "[LLMProvider] Tool call '%s' arguments are not a JSON object: %r",
-                        func.get("name", "?"), str(args)[:200],
+                        self._log_text(func.get("name", "?")), self._log_text(args, 200),
                     )
                     args = {"_malformed": args}
             except json.JSONDecodeError:
@@ -2595,7 +2622,7 @@ class LLMProvider:
                 # registry will reject it with a corrective message.
                 logger.warning(
                     "[LLMProvider] Tool call '%s' has unparseable arguments JSON: %r",
-                    func.get("name", "?"), str(args_raw)[:500],
+                    self._log_text(func.get("name", "?")), self._log_text(args_raw),
                 )
                 args = {"raw": args_raw}
 
@@ -2652,7 +2679,7 @@ class LLMProvider:
             _remember_param_fix(str(self.config.base_url or ""), model, fix)
             logger.warning(
                 "[LLMProvider] %s refused a request field for model %s (%s): asking again without it",
-                self._describe_endpoint(), model, fix,
+                self._describe_endpoint(), self._log_text(model), fix,
             )
             _apply_param_fixes(payload, {fix})
             try:
@@ -2660,15 +2687,12 @@ class LLMProvider:
                 resp.raise_for_status()
             except httpx.HTTPStatusError as again:
                 status_code = again.response.status_code
-                try:
-                    detail = again.response.text
-                except Exception:  # noqa: BLE001 - a body that cannot be read is no detail
-                    detail = ""
+                detail = _body_text(again.response)
                 continue
             except httpx.TransportError as e:
                 # Raised inside chat()'s HTTPStatusError handler, so its own
                 # network handlers never see it: classified here (§3).
-                raise LLMError(f"LLM call failed (network): {e}", transient=True) from e
+                raise LLMError(f"LLM call failed (network): {self._log_text(e)}", transient=True) from e
             data = self._json_answer(resp)
             return self._parse_response(data, (time.monotonic() - start) * 1000)
 
@@ -2676,8 +2700,8 @@ class LLMProvider:
         # A request asked again without a refused field may be refused by the
         # content filter this time (found by the widened gate, the review of
         # d3ae5b2c8, N5).
-        raise content_refusal(self._describe_endpoint(), status_code, detail, context=True) or LLMError(
-            f"LLM call failed (HTTP {status_code}): {str(detail or '')[:300]}",
+        raise content_refusal(self._describe_endpoint(), status_code, detail, context=True, client=self) or LLMError(
+            f"LLM call failed (HTTP {status_code}): {self._log_text(detail)}",
             transient=_http_status_is_transient(status_code),
         )
 
@@ -2713,7 +2737,7 @@ class LLMProvider:
         logger.warning(
             "LiteLLM proxy unreachable (%s) — retrying direct %s",
             type(exc).__name__,
-            self._direct_base_url,
+            self._log_text(self._direct_base_url),
         )
         self.reconfigure(
             base_url=self._direct_base_url, api_key=self._direct_api_key
@@ -2728,7 +2752,7 @@ class LLMProvider:
             duration_ms = (time.monotonic() - start) * 1000
             return self._parse_response(data, duration_ms)
         except Exception as retry_exc:
-            logger.error("LiteLLM direct fallback also failed: %s", retry_exc)
+            logger.error("LiteLLM direct fallback also failed: %s", self._log_text(retry_exc))
             return None
 
     async def close(self) -> None:
@@ -2766,7 +2790,7 @@ class LLMProvider:
         changed = False
         if base_url is not None:
             normalized = normalize_provider_url(base_url)
-            logger.info("reconfigure: raw=%s normalized=%s", base_url, normalized)
+            logger.info("reconfigure: raw=%s normalized=%s", self._log_text(base_url, key=api_key), self._log_text(normalized, key=api_key))
             self.config.base_url = normalized
             if not _egress_only:
                 self._direct_base_url = normalized
@@ -2808,11 +2832,10 @@ class LLMProvider:
                         except Exception:
                             pass
                 except Exception as exc:
-                    logger.debug("LLMProvider reconfigure aclose failed: %s", exc)
+                    logger.debug("LLMProvider reconfigure aclose failed: %s", self._log_text(exc))
             logger.info(
                 "LLMProvider reconfigured: base_url=%s model=%s api_key=%s",
-                self.config.base_url,
-                self.config.model,
+                self._log_text(self.config.base_url), self._log_text(self.config.model),
                 "(set)" if self.config.api_key else "(empty)",
             )
 
@@ -2833,7 +2856,7 @@ def _body_text(resp: httpx.Response) -> str:
     try:
         return resp.text
     except LookupError:  # a charset Python does not know: describe the bytes
-        return repr(resp.content[:120])
+        return resp.content.decode("utf-8", errors="replace")
     except httpx.StreamError:  # the body was never read
         return ""
 
@@ -2852,25 +2875,26 @@ def _describe_body(text: str) -> str:
     return f"text that is not JSON (it began: {sample!r})"
 
 
-def _answer_problem(data: Any) -> str:
+def _answer_problem(client: LLMProvider, data: Any) -> str:
     """Why *data* holds no answer, or ``""`` when it holds one."""
     if not isinstance(data, dict):
         return f"JSON that is not an answer ({type(data).__name__})"
     err = data.get("error")
     if err:
         msg = err if isinstance(err, str) else (err.get("message") if isinstance(err, dict) else None) or err
-        return f"an error instead of an answer: {str(msg)[:200]}"
+        return f"an error instead of an answer: {client._log_text(msg, 200)}"
     choices = data.get("choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         return "an answer with no choices in it"
     return ""
 
 
-def _unusable_answer(endpoint: str, answer: str) -> "LLMError":
+def _unusable_answer(client: LLMProvider, answer: str) -> "LLMError":
     """The provider answered, but not with a model answer. Transient: a proxy
     error page or an overloaded server passes, and another model may answer
     (failover)."""
-    logger.warning("[LLMProvider] %s sent %s", endpoint, answer)
+    endpoint = client._describe_endpoint()
+    logger.warning("[LLMProvider] %s sent %s", client._log_text(endpoint), client._log_text(answer))
     return LLMError(
         f"The provider at {endpoint} sent {answer}",
         transient=True,

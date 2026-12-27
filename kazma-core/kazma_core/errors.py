@@ -31,12 +31,14 @@ import re
 import sqlite3
 import uuid
 from typing import Any
+from urllib.parse import quote
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "ErrorInfo",
     "redact_secrets",
+    "redact_provider_keys",
     "safe_error",
     "described_error",
     "validation_error",
@@ -273,6 +275,30 @@ class _Redactor:
 
 
 _REDACT = _Redactor()
+
+
+def redact_provider_keys(words: str, key: str, first_key: str = "") -> str:
+    """Mask literal and URL-quoted keys, preserving longer words around short keys."""
+    from kazma_core.runtime.live_llm import header_key
+
+    forms = {value for k in (key, first_key) for value in ((k or "").strip(), header_key(k)) if len(value) >= 2}
+    forms |= {v for k in forms for v in (quote(k, safe=""), k.replace("/", r"\/"))}
+    end = _MAX_VERBOSE_CHARS
+    words = words[:end + max(map(len, forms), default=0)]
+    def canonical(value: str) -> str:
+        return re.sub(r"%[0-9a-fA-F]{2}", lambda m: m[0].upper(), value)
+    words, forms = canonical(words), {canonical(form) for form in forms}
+    for form in forms:
+        at = words.find(form, max(0, end - len(form) + 1))
+        if 0 <= at < end:
+            end = at
+    words = words[:end]
+    for form in sorted(forms, key=len, reverse=True):
+        if len(form) >= 8:
+            words = words.replace(form, "<redacted>")
+        else:  # A letter or digit beside a short key makes it part of a word.
+            words = re.sub(rf"(?<![^\W_]){re.escape(form)}(?![^\W_])", "<redacted>", words)
+    return words
 
 
 def redact_secrets(text: str) -> str:
