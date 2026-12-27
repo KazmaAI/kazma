@@ -113,6 +113,14 @@ async def test_native_header_only(monkeypatch, name, field):
     assert "api-key" not in sent
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", ["http://192.168.1.50:8080", "http://localhost:8080", "http://gateway.internal"])
+async def test_an_own_azure_gateway_may_need_no_key(monkeypatch, url):
+    monkeypatch.delenv("AZURE_OPENAI_API_KEY", raising=False)
+    client = build_client("azure", LLMConfig(base_url=url, extra_headers={"Ocp-Apim-Subscription-Key": "demo"}))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: httpx.Headers(kw["headers"]))
+    assert (await client.get_client())["Ocp-Apim-Subscription-Key"] == "demo"
+
 
 def test_standalone_core_explains_the_missing_key(monkeypatch):
     import sys

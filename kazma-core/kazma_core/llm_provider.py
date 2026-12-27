@@ -890,7 +890,7 @@ def require_usable_key(provider: Any, config: LLMConfig, *, cloud: bool = False,
     scheme = native or config.auth_header or "Bearer"
     vertex = scheme == GOOGLE_API_KEY_HEADER
     url = config.base_url or ""
-    if not (cloud or native_env or vertex or url_is_cloud(url)):
+    if not (cloud or vertex or url_is_cloud(url)):  # an own gateway may need no key
         return coerce_api_key(config.api_key)
 
     key = header_key(config.api_key)
