@@ -567,6 +567,16 @@ def test_chat_menu_blues(tables):
         assert paint(selector, "background") == "var(--menu-chat)"
         assert paint(selector, "color") == "var(--menu-on-chat)"
     assert paint(row, "border-color") == "var(--menu-chat-ink)"
+    for selector in (".sidebar .shell-views [data-view=chats]", ".sidebar .session-section-label",
+                     ".sidebar .sessions-heading", ".sidebar .session-item.pinned .session-title"):
+        assert paint(selector, "color") == "var(--menu-chat-ink)", selector
+    assert paint(".session-info .session-title mark", "color") == "var(--text-primary)"
+    # No bar on one side of the open chat: it moves the row, and the Arabic page had it twice.
+    sides = ("border-left", "border-right", "border-inline-start", "border-left-width", "border-right-width", "padding-left")
+    for sheet in (KAZMA_CSS, V5_CSS):
+        assert not [s for r in parse_css(_read(sheet)) if any(map(r.get, sides))
+                    for s in r.selectors if s.endswith(".session-item.active")]
+    assert "--menu-on-chat" in paint(f"{row} .session-platform-dot", "box-shadow")
     archive = '[data-theme="light"] .sidebar .sessions-archive-btn'
     assert paint(archive, "background") == "var(--surface-card)"
     assert colour(light, "--surface-card") != colour(light, "--menu-chat")
