@@ -434,7 +434,7 @@ async def test_a_resumed_run_that_fails_keeps_each_text_once(chat_of):
     chat, tasks = chat_of(_fails_after)
     tasks.append(chat.ask())
     await asyncio.gather(await chat.approve(), return_exceptions=True)
-    assert chat.texts() == ["I will write it.", "Now I look at the folder.", "The folder holds one"]
+    assert chat.texts() == ["I will write it.", "Now I look at the folder.", "The folder holds one", "⚠️ An error occurred. Please try again later."]
 
 
 async def test_the_row_still_says_what_the_turn_ran_with(chat_of):
