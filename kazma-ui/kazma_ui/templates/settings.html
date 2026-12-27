@@ -5281,7 +5281,7 @@
                               x-text="'☁ ' + (b.cloud_remote ? b.cloud_remote.split(':')[0] : t('settings.bk.cloud_label'))" x-cloak></span>
                         <span x-show="b.cloud_encrypted" class="badge badge-success" style="margin-inline-start:4px"
                               title="{{ t('settings.bkc.badge_title') }}" x-cloak>☁ {{ t('settings.bkc.badge') }}</span>
-                        <span x-show="b.cloud_error" class="badge badge-warning" dir="auto" x-cloak
+                        <span x-show="b.cloud_error" style="white-space:normal;overflow-wrap:anywhere;max-width:100%" class="badge badge-warning" dir="auto" x-cloak
                               x-text="t('settings.bk.not_synced') + ' · ' + b.cloud_error"></span>
                         <span x-show="!b.cloud_synced && b.cloud_skipped_reason" class="badge badge-warning" style="margin-inline-start:4px"
                               title="{{ t('settings.bk.not_synced') }}"

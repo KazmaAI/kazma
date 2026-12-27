@@ -83,13 +83,13 @@ def offsite_message(message: str) -> str:
         return t("settings.bk.unknown_provider", lang=lang, name=message.partition(": ")[2])
     if message == "rclone not found on PATH":
         return t("settings.bk.missing_rclone", lang=lang)
-    if message == "WebDAV URL not configured":
+    if message in ("WebDAV URL not configured", "WebDAV address not usable"):
         return t("settings.bk.webdav_address", lang=lang)
-    if message == "FTP host not configured":
+    if message in ("FTP host not configured", "FTP host not usable"):
         return t("settings.bk.ftp_address", lang=lang)
     if message == "Invalid FTP port":
         return t("settings.bk.invalid_port", lang=lang)
-    if message.startswith("S3 not configured"):
+    if message.startswith(("S3 not configured", "S3 bucket, endpoint or key not usable")):
         return t("settings.bk.s3_incomplete", lang=lang)
     return message
 
@@ -705,13 +705,10 @@ class SettingsRouterBuilder:
         @router.get("/api/settings/backup/offsite")
         def api_get_offsite_config() -> dict[str, Any]:
             """Get the current offsite backup configuration + provider statuses."""
-            from kazma_core.backup.cloud_sync import provider_label
             from kazma_core.backup.universal import OFFSITE_KEEP_KEY, offsite_keep
             from kazma_core.config_store import get_config_store as _gcs
-            from kazma_core.security.url_credentials import mask_url_credentials_deep
-
             store = _gcs()
-            provider = provider_label(str(store.get("backups.offsite.provider") or ""))
+            provider = str(store.get("backups.offsite.provider") or "")
             remote = str(store.get("backups.offsite.rclone_remote") or "")
             enabled = store.get("backups.offsite.enabled")
             if enabled is None:
@@ -759,7 +756,7 @@ class SettingsRouterBuilder:
                 except Exception:
                     return False
 
-            return mask_url_credentials_deep({
+            return {
                 "provider": provider,
                 "enabled": bool(enabled),
                 # Offsite copies kept, the newest first (0 = every copy).
@@ -788,7 +785,7 @@ class SettingsRouterBuilder:
                 },
                 # Legacy rclone fields kept for backward compat
                 "rclone_remote": remote,
-            })
+            }
 
         def _store_vault_global(key: str, value: str, category: str = "backups") -> None:
             """Store a NAS password in the vault's GLOBAL scope.
@@ -919,9 +916,9 @@ class SettingsRouterBuilder:
                     )
                     if proc.returncode == 0:
                         return {"ok": True, "message": "Connection successful"}
-                    from kazma_core.security.url_credentials import mask_urls_in_text
+                    from kazma_core.backup.universal import _copy_message
 
-                    return {"ok": False, "error": f"rclone: {mask_urls_in_text(proc.stderr or '')[:200]}"}
+                    return {"ok": False, "error": f"rclone: {_copy_message(proc.stderr)}"}
                 except Exception as exc:
                     return {"ok": False, "error": safe_error(exc)}
 

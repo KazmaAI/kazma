@@ -1,5 +1,5 @@
-## Backups report an unusable offsite destination (2026-12-27)
+## Backup history shows offsite copy failures (2026-12-27)
 
-**Install** · A backup whose copy to another place cannot be made now raises an alert and says why.
+**Install** · An enabled copy with an unknown provider or missing rclone program raises a backup alert.
 
-Before, a copy to a destination Kazma does not know, or through a missing rclone program, was left out without a word. Settings, a settings restore and a YAML import refuse an unknown destination. One that was saved earlier stays as it is, and each backup reports it as a failed copy.
+Settings saves, restores and YAML imports check provider names. Existing destinations stay in place.

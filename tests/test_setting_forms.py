@@ -348,7 +348,9 @@ def test_one_changed_value_of_the_log_is_kept(owner, field) -> None:
 
 
 @pytest.mark.parametrize("provider,field,bad", [
-    ("ftp", "ftp.port", "abc"), ("ftp", "ftp.port", "70000"),
+    ("webdav", "webdav.url", "https://nas:0"), ("webdav", "webdav.url", "https://nas?q"),
+    ("webdav", "webdav.url", "https://nas#frag"), ("s3", "s3.endpoint", "bad"),
+    ("s3", "s3.secret_key", ""), ("ftp", "ftp.port", "abc"), ("ftp", "ftp.port", "70000"),
     ("webdav", "webdav.url", "nas/backup?key=private"),
     ("s3", "s3.bucket", "   "), ("s3", "s3.bucket", "bad/bucket"),
     ("ftp", "ftp.host", "ftp://user:private@example.org"),
@@ -357,9 +359,9 @@ def test_offsite_incomplete(monkeypatch, tmp_path, provider, field, bad):
     import asyncio
 
     values = {"backups.offsite.ftp.host": "nas", "backups.offsite.s3.access_key": "example",
-              "backups.offsite." + field: bad}
+              "backups.offsite.s3.bucket": "valid", "backups.offsite." + field: bad}
     monkeypatch.setattr(cloud_sync, "_read_config", values.get)
-    monkeypatch.setattr(cloud_sync, "_read_vault", lambda key: "example")
+    monkeypatch.setattr(cloud_sync, "_read_vault", lambda key: values.get(key, "example"))
     monkeypatch.setattr(cloud_sync.FTPSync, "_connect", lambda *a: pytest.fail("invalid port reached FTP"))
     monkeypatch.setattr(cloud_sync.httpx, "AsyncClient", lambda **kw: pytest.fail("invalid address reached HTTP"))
     archive = tmp_path / "backup.zip"
@@ -390,19 +392,21 @@ def test_offsite_failure_masks_credentials(monkeypatch, tmp_path, caplog):
 
 
 def test_offsite_messages(owner, tmp_path, monkeypatch):
-    import json
-
     monkeypatch.setattr(universal, "_universal_dir", lambda: tmp_path)
     dest = tmp_path / "123"
     dest.mkdir()
-    result = {"ok": False, "error": "Unknown provider: dropbox"}
+    result = {"ok": False, "error": "Unknown provider: dropbox https://user:private@nas"}
     (dest / "manifest.json").write_text(json.dumps({"offsite": result}))
     for lang, words in (("en", "Unknown provider"), ("ar", "غير معروف")):
         owner.cookies.set("kazma-lang", lang)
         response = owner.put(OFFSITE, json={"provider": "dropbox"})
         assert response.status_code == 400 and words in response.json()["detail"]
         reason = owner.get("/api/backup/list").json()["backups"][0]["cloud_error"]
-        assert words in reason and "dropbox" in reason
+        assert words in reason and "dropbox" in reason and "private" not in reason
+        row = {"key": "backups.offsite.provider", "value": "dropbox"}
+        assert words in owner.put("/api/settings/single", json=row).json()["detail"]
+        assert words in owner.put("/api/settings", json=[row]).json()["detail"]
+        assert words in owner.post(OFFSITE + "/test", json={"provider": "dropbox"}).json()["error"]
     for value in ("https://user:private@example.org", "sk-" + "x" * 42):
         for answer in (owner.put(OFFSITE, json={"provider": value}),
                        owner.post(OFFSITE + "/test", json={"provider": value})):
@@ -477,8 +481,6 @@ def test_offsite_provider_save(owner, route):
     ("", True, "rclone"), ("webdav", True, "WebDAV"),
 ])
 def test_offsite_provider_status(monkeypatch, tmp_path, name, enabled, reason, caplog):
-    import json
-
     calls = []
     monkeypatch.setattr("kazma_core.observability.ops_alerts.alert", lambda *a, **kw: calls.append(a))
     monkeypatch.setattr(universal, "_universal_dir", lambda: tmp_path)
@@ -501,3 +503,71 @@ def test_offsite_provider_status(monkeypatch, tmp_path, name, enabled, reason, c
         assert reason in calls[0][2] and reason in row["cloud_error"]
     assert "private@" not in str((calls, row, result, caplog.text))
     assert store.get("backups.offsite.provider") == name
+
+
+@pytest.mark.parametrize("key,value", [("backups", {"offsite": {"provider": "bad"}}),
+                                       ("backups.offsite", {"provider": "bad"}), ("backups.offsite.provider", 7)])
+def test_copy_rule(key, value):
+    from kazma_core.settings_validation import SettingRejected, validate_setting
+    with pytest.raises(SettingRejected):
+        validate_setting(key, value)
+
+
+@pytest.mark.parametrize("bucket", ["my-bucket/kazma", "my-bucket/"])
+def test_copy_prefix(monkeypatch, tmp_path, bucket):
+    import asyncio
+    from tests.test_cloud_sync import _install_mock_transport
+    values = {"provider": " s3 ", "s3.bucket": bucket, "s3.endpoint": "https://nas", "s3.access_key": "test"}
+    monkeypatch.setattr(cloud_sync, "_read_config", lambda k, d="": values.get(k.removeprefix("backups.offsite."), d))
+    monkeypatch.setattr(cloud_sync, "_read_vault", lambda k: "fake")
+    requests = []
+    _install_mock_transport(monkeypatch, lambda req: cloud_sync.httpx.Response(200), requests)
+    local = tmp_path / "copy"
+    local.write_bytes(b"x")
+    for name in ("backup.zip", "pgwal-segment"):
+        assert asyncio.run(cloud_sync.get_sync_provider().upload_file(local, name))["ok"]
+        assert requests[-1].url.path == f"/{bucket}/kazma-backups/{name}"
+
+
+@pytest.mark.parametrize("port", ["", "  ", " 21 ", "abc"])
+def test_copy_port(monkeypatch, port):
+    import ftplib  # nosec B402 - connection replaced below
+    values = {"port": port, "host": "nas", "username": "user"}
+    monkeypatch.setattr(cloud_sync, "_read_config", lambda k, d="": values.get(k.split(".")[-1], d))
+    monkeypatch.setattr(cloud_sync, "_read_vault", lambda k: "")
+    ftp = cloud_sync.FTPSync()
+    if port != "abc":
+        assert ftp._get_config()["port"] == 21
+        return
+    assert not ftp.status()["connected"]
+    monkeypatch.setattr(ftplib, "FTP_TLS", lambda: pytest.fail("invalid port reached FTP"))
+    with pytest.raises(ValueError, match="port"):
+        ftp._connect(ftp._get_config())
+
+
+@pytest.mark.parametrize("provider,field,value,en,ar", [
+    ("ftp", "ftp_port", "abc", "port", "منفذ"), ("s3", "s3_bucket", "bad bucket", "bucket", "حاوية"),
+    ("webdav", "webdav_url", "bad", "address", "عنوان"), ("ftp", "ftp_host", "bad host", "host", "عنوان")])
+def test_copy_words(owner, provider, field, value, en, ar):
+    for lang, word in (("en", en), ("ar", ar)):
+        owner.cookies.set("kazma-lang", lang)
+        data = {"provider": provider, "ftp_host": "nas", field: value}
+        assert word in owner.post(OFFSITE + "/test", json=data).json()["error"]
+
+
+def test_copy_reason(tmp_path, monkeypatch, caplog):
+    from pathlib import Path
+    calls = []
+    error = "notice\nhttps://user:private@nas\ncritical " + "x" * 300
+    monkeypatch.setattr("kazma_core.observability.ops_alerts.alert", lambda *a, **kw: calls.append(a))
+    monkeypatch.setattr(universal, "_plain_copy_refused", lambda: "")
+    monkeypatch.setattr(universal, "_offsite_config", lambda: {"enabled": True, "provider": "", "rclone_remote": "nas:x"})
+    monkeypatch.setattr(universal, "_rclone_exe", lambda: "rclone")
+    monkeypatch.setattr("subprocess.run", lambda *a, **kw: SimpleNamespace(returncode=1, stderr=error))
+    result = universal._offsite_sync(tmp_path)
+    universal._alert_on_backup_gaps(result, 0)
+    reason = result["error"]
+    assert reason in calls[0][2] and reason in caplog.text
+    assert "critical" in reason and "private" not in reason and len(reason) == 300
+    html = (Path(__file__).parents[1] / "kazma-ui/kazma_ui/templates/settings.html").read_text(encoding="utf8")
+    assert "overflow-wrap:anywhere" in html.split('x-show="b.cloud_error"')[1].split(">")[0]

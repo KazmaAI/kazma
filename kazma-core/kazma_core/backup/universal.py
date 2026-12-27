@@ -230,9 +230,8 @@ async def _prune_offsite(
     try:
         return await _prune_offsite_steps(list_names, delete_one, pattern, current, keep)
     except _prune_errors() as exc:  # a prune must never fail the backup
-        reason = _copy_message(exc)
-        logger.warning("[universal-backup] offsite prune failed: %s", reason)
-        return {"prune_error": f"offsite prune failed: {reason[:200]}"}
+        logger.warning("[universal-backup] offsite prune failed: %s", exc)
+        return {"prune_error": f"offsite prune failed: {str(exc)[:200]}"}
 
 
 async def _prune_offsite_steps(
@@ -245,7 +244,7 @@ async def _prune_offsite_steps(
     if not isinstance(listing, dict):
         listing = {"ok": False, "error": "not an answer"}
     if not listing.get("ok"):
-        err = f"could not list the offsite copies: {_copy_message(listing.get('error') or 'no answer')[:200]}"
+        err = f"could not list the offsite copies: {str(listing.get('error') or 'no answer')[:200]}"
         logger.warning("[universal-backup] %s; none deleted", err)
         return {"prune_error": err}
     try:
@@ -267,7 +266,7 @@ async def _prune_offsite_steps(
             pruned.append(name)
         else:
             why = answer.get("error") if isinstance(answer, dict) else None
-            failed.append(f"{name}: {_copy_message(why or 'refused')[:120]}")
+            failed.append(f"{name}: {str(why or 'refused')[:120]}")
     out: dict[str, Any] = {"pruned": pruned}
     if pruned:
         logger.info(
@@ -655,7 +654,7 @@ def _copy_message(value: Any) -> str:
     from kazma_core.security.url_credentials import mask_url_userinfo
 
     lines = str(value or "").splitlines()
-    message = lines[0].strip() if lines else ""
+    message = " ".join(lines).strip()
     return redact_secrets(mask_url_userinfo(message or "Offsite copy failed"))[:300]
 
 
@@ -730,7 +729,7 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
             return {"ok": False, "remote": remote, "via": "rclone",
                     "error": f"{reason} | rclone: {err}" if reason else err}
         if proc.returncode == 0:
-            logger.info("[universal-backup] offsite sync complete via rclone: %s", _copy_message(remote))
+            logger.info("[universal-backup] offsite sync complete via rclone: %s", remote)
             out: dict[str, Any] = {"ok": True, "remote": remote, "via": "rclone"}
             if reason:
                 out["fallback_used"] = True
@@ -759,9 +758,8 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
                 try:
                     zip_path = await asyncio.to_thread(_zip_backup_dir, dest)
                 except Exception as exc:
-                    reason = _copy_message(exc)
-                    logger.warning("[universal-backup] zipping backup failed: %s", reason)
-                    return {"ok": False, "error": f"zip failed: {reason}"}
+                    logger.warning("[universal-backup] zipping backup failed: %s", exc)
+                    return {"ok": False, "error": f"zip failed: {exc}"}
                 try:
                     result = await provider.upload_file(zip_path, zip_path.name)
                 finally:
@@ -774,7 +772,7 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
                 if result.get("ok"):
                     logger.info(
                         "[universal-backup] offsite sync complete: %s",
-                        _copy_message(result.get("remote")),
+                        result.get("remote"),
                     )
                     result.setdefault("via", cfg["provider"])
                     result.update(await _prune_offsite(
@@ -805,9 +803,8 @@ def _offsite_sync(dest: Path) -> dict[str, Any]:
     try:
         return run_coroutine_sync(_run(), name="kazma-offsite-sync")
     except Exception as exc:
-        reason = _copy_message(str(exc) or type(exc).__name__)
-        logger.warning("[universal-backup] offsite sync error: %s", reason)
-        return {"ok": False, "error": reason}
+        logger.warning("[universal-backup] offsite sync error: %s", exc)
+        return {"ok": False, "error": str(exc)}
 
 
 def _should_exclude(name: str, is_dir: bool = False) -> bool:
@@ -1586,7 +1583,7 @@ def _alert_on_backup_gaps(
             alert(
                 "backup.offsite_prune_failed",
                 "Old offsite backup copies could not be deleted.",
-                f"{_copy_message(offsite.get('prune_error'))} "
+                f"{str(offsite.get('prune_error'))[:300]} "
                 "This run's copy was uploaded. The copies past "
                 "backups.offsite.keep stay on the remote until a later run "
                 "deletes them, so it keeps growing until this is fixed.",
@@ -1601,7 +1598,7 @@ def _alert_on_backup_gaps(
                 "backup.offsite_degraded",
                 "Offsite backups are running on the FALLBACK path only.",
                 f"The primary provider failed: "
-                f"{_copy_message(offsite.get('primary_error'))[:200]} "
+                f"{str(offsite.get('primary_error') or '')[:200]} "
                 f"rclone succeeded, so backups are still going offsite. "
                 "Fix the primary before the fallback is the only thing left.",
                 severity="warn",
@@ -1933,13 +1930,13 @@ def list_universal_backups() -> list[dict[str, Any]]:
                 entry["cloud_synced"] = bool(offsite.get("ok"))
                 if offsite.get("ok") is False:
                     entry["cloud_error"] = _copy_message(offsite.get("error"))
-                entry["cloud_remote"] = _copy_message(offsite["remote"]) if offsite.get("remote") else ""
+                entry["cloud_remote"] = offsite.get("remote", "")
                 # The encrypted cloud copy (restic's "cloud" repository): a
                 # backup whose zip is off is not "local only" when it went.
                 cloud = (m.get("restic") or {}).get("cloud")
                 entry["cloud_encrypted"] = bool(isinstance(cloud, dict) and cloud.get("ok"))
                 if not entry["cloud_synced"] and not entry["cloud_encrypted"] and offsite.get("skipped"):
-                    entry["cloud_skipped_reason"] = _copy_message(offsite["skipped"])[:80]
+                    entry["cloud_skipped_reason"] = str(offsite.get("skipped", ""))[:80]
             except Exception:
                 pass
         backups.append(entry)

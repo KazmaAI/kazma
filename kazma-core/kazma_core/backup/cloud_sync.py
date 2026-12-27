@@ -75,7 +75,7 @@ def provider_label(name: str) -> str:
 
 def get_sync_provider(name: str = "") -> "CloudSyncProvider | None":
     """The provider called *name*, else the one Settings keeps; None when there is none."""
-    provider_name = name or _read_config("backups.offsite.provider", "")
+    provider_name = (name or _read_config("backups.offsite.provider", "")).strip()
     if not provider_name:
         return None
     providers: dict[str, type] = {
@@ -916,16 +916,16 @@ class WebDAVSync:
 
     _ROOT_FOLDER = "kazma-backups"
 
-    def _get_config(self) -> tuple[str, str, str]:
+    def _get_config(self) -> tuple[str | None, str, str]:
         url = _read_config("backups.offsite.webdav.url", "").rstrip("/")
         username = _read_config("backups.offsite.webdav.username", "")
         password = _read_vault("backups.offsite.webdav.password")
-        return url if _usable_address(url) else "", username, password
+        return url if not url or _usable_address(url) else None, username, password
 
     async def upload_file(self, local: Path, remote_name: str) -> dict[str, Any]:
         url, username, password = await asyncio.to_thread(self._get_config)
         if not url:
-            return {"ok": False, "remote": "webdav", "error": "WebDAV URL not configured"}
+            return {"ok": False, "remote": "webdav", "error": "WebDAV address not usable" if url is None else "WebDAV URL not configured"}
         auth = (username, password) if username else None
         host = url.split("//")[1] if "//" in url else url
         display = f"webdav:{host}/{self._ROOT_FOLDER}/{remote_name}"
@@ -950,7 +950,7 @@ class WebDAVSync:
     async def list_backups(self) -> dict[str, Any]:
         url, username, password = await asyncio.to_thread(self._get_config)
         if not url:
-            return {"ok": False, "error": "WebDAV URL not configured"}
+            return {"ok": False, "error": "WebDAV address not usable" if url is None else "WebDAV URL not configured"}
         auth = (username, password) if username else None
         folder = f"{url}/{self._ROOT_FOLDER}/"
         try:
@@ -972,7 +972,7 @@ class WebDAVSync:
             return _refuse_name(name)
         url, username, password = await asyncio.to_thread(self._get_config)
         if not url:
-            return {"ok": False, "error": "WebDAV URL not configured"}
+            return {"ok": False, "error": "WebDAV address not usable" if url is None else "WebDAV URL not configured"}
         auth = (username, password) if username else None
         try:
             async with httpx.AsyncClient(timeout=60, verify=await asyncio.to_thread(_webdav_tls_verify)) as client:
@@ -986,7 +986,7 @@ class WebDAVSync:
     async def test_connection(self) -> dict[str, Any]:
         url, username, password = await asyncio.to_thread(self._get_config)
         if not url:
-            return {"ok": False, "error": "WebDAV URL not configured"}
+            return {"ok": False, "error": "WebDAV address not usable" if url is None else "WebDAV URL not configured"}
         auth = (username, password) if username else None
         try:
             async with httpx.AsyncClient(timeout=10, verify=await asyncio.to_thread(_webdav_tls_verify)) as client:
@@ -1027,13 +1027,13 @@ class FTPSync:
 
     def _get_config(self) -> dict[str, Any]:
         try:
-            port = int(_read_config("backups.offsite.ftp.port", "21")) or 21
+            port = int(_read_config("backups.offsite.ftp.port", "21").strip() or 21) or 21
         except (TypeError, ValueError):
             port = 0
         path = _read_config("backups.offsite.ftp.path", "").strip("/")
         host = _read_config("backups.offsite.ftp.host", "").strip()
         if any(ch.isspace() or ch in "/@?#" for ch in host):
-            host = ""
+            host = None
         return {
             "host": host,
             "port": port if 1 <= port <= 65535 else 0,
@@ -1118,7 +1118,7 @@ class FTPSync:
     async def upload_file(self, local: Path, remote_name: str) -> dict[str, Any]:
         cfg = await asyncio.to_thread(self._get_config)
         if not cfg["host"]:
-            return {"ok": False, "remote": "ftp", "error": "FTP host not configured"}
+            return {"ok": False, "remote": "ftp", "error": "FTP host not usable" if cfg["host"] is None else "FTP host not configured"}
         if not cfg["port"]:
             return {"ok": False, "remote": "ftp", "error": "Invalid FTP port"}
         display = f"ftp:{cfg['host']}/{self._ROOT_FOLDER}/{remote_name}"
@@ -1155,7 +1155,7 @@ class FTPSync:
     async def list_backups(self) -> dict[str, Any]:
         cfg = await asyncio.to_thread(self._get_config)
         if not cfg["host"]:
-            return {"ok": False, "error": "FTP host not configured"}
+            return {"ok": False, "error": "FTP host not usable" if cfg["host"] is None else "FTP host not configured"}
 
         def _run() -> list[str]:
             import ftplib  # nosec B402 - FTPS preferred in _connect; plaintext is a warned fallback
@@ -1188,7 +1188,7 @@ class FTPSync:
             return _refuse_name(name)
         cfg = await asyncio.to_thread(self._get_config)
         if not cfg["host"]:
-            return {"ok": False, "error": "FTP host not configured"}
+            return {"ok": False, "error": "FTP host not usable" if cfg["host"] is None else "FTP host not configured"}
 
         def _run() -> None:
             import ftplib  # nosec B402 - FTPS preferred in _connect; plaintext is a warned fallback
@@ -1221,7 +1221,10 @@ class FTPSync:
     async def test_connection(self) -> dict[str, Any]:
         cfg = await asyncio.to_thread(self._get_config)
         if not cfg["host"]:
-            return {"ok": False, "error": "FTP host not configured"}
+            return {"ok": False, "error": "FTP host not usable" if cfg["host"] is None else "FTP host not configured"}
+
+        if not cfg["port"]:
+            return {"ok": False, "error": "Invalid FTP port"}
 
         def _run() -> str:
             ftp = self._connect(cfg)
@@ -1364,7 +1367,8 @@ class S3Sync:
         from kazma_core.backup.encrypted_cloud import _BUCKET
 
         config = s3_settings()
-        if not _BUCKET.fullmatch(config["bucket"]) or (
+        bucket = config["bucket"].partition("/")[0] if config["endpoint"] else config["bucket"]
+        if not _BUCKET.fullmatch(bucket) or (
             config["endpoint"] and not _usable_address(config["endpoint"])
         ):
             config["bucket"] = ""
@@ -1448,7 +1452,7 @@ class S3Sync:
     async def upload_file(self, local: Path, remote_name: str) -> dict[str, Any]:
         config = await asyncio.to_thread(self._get_config)
         if not all(config[key].strip() for key in ("access_key", "secret_key", "bucket")):
-            return {"ok": False, "remote": "s3", "error": "S3 not configured: check the bucket, endpoint and keys"}
+            return {"ok": False, "remote": "s3", "error": "S3 bucket, endpoint or key not usable" if config["access_key"] else "S3 not configured: missing key"}
         key = f"{self._ROOT_FOLDER}/{remote_name}"
         url = self._build_url(config, key)
         display = f"s3:{config['bucket']}/{key}"
@@ -1626,8 +1630,8 @@ class S3Sync:
 
     async def test_connection(self) -> dict[str, Any]:
         config = await asyncio.to_thread(self._get_config)
-        if not config["access_key"] or not config["bucket"]:
-            return {"ok": False, "error": "S3 access key and bucket are required"}
+        if not all(config[key].strip() for key in ("access_key", "secret_key", "bucket")):
+            return {"ok": False, "error": "S3 bucket, endpoint or key not usable"}
         url = self._build_url(config, "")
         try:
             signed = self._sign_request("HEAD", url, {}, None, config)
