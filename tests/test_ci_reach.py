@@ -1,6 +1,7 @@
 """scripts/ci_reach.py: the tests that skip themselves in the unit shards run in a job that has what they need."""
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -100,12 +101,19 @@ def test_a_daily_test_is_found_by_the_variable_its_job_sets_and_no_other():
     ("temporal", "tests/test_swarm_chaos.py::test_each_fault_x", "def test_each_fault_x(out):  # temporal\n    if out.skipped:\n        pytest.skip('x')\n"),
     ("bandit", "tests/test_x.py::test_a", "def test_a():\n    pytest.importorskip('bandit.plugins')\n"),
     ("sandbox-image", "tests/test_x.py::test_a", "def test_a():\n    if not _docker_with_image():\n        pytest.skip('x')\n"),
-    ("neural-ocr", "tests/test_x.py::test_a", "def test_a():  # neural\n    status = f()\n    if not status.ready:\n        pytest.skip('x')\n"),
+    ("neural-ocr", "tests/test_x.py::test_a", "def test_a():\n    pytest.importorskip('cv2')\n"),
+    ("neural-ocr", "tests/test_x.py::test_a",
+     "def test_a():\n    if not (s := neural_models.verify_model_directory(f())).ready:\n        pytest.skip(s.reason)\n"),
 ])
 def test_a_daily_test_is_found_by_its_condition_or_its_id(group, name, source):
     file, _, test = name.partition("::")
     assert ci_reach.of_group(group, _IN + source, file) == [name]
-    assert ci_reach.of_group(group, _IN + f"def {test}(): pass  # skip playwright chromium temporal bandit _docker_with_image neural\n", "tests/test_x.py") == []
+    assert ci_reach.of_group(group, _IN + f"def {test}(): pass  # skip playwright chromium temporal bandit _docker_with_image neural_models cv2\n", "tests/test_x.py") == []
+
+
+def test_another_engines_readiness_is_not_the_neural_ocrs():
+    source = "import neural_models\ndef test_a():\n    status = f()\n    if not status.ready:\n        pytest.skip('x')\n"
+    assert ci_reach.of_group("neural-ocr", _IN + source, "tests/test_x.py") == []
 
 
 def _seen(**calls: str) -> SimpleNamespace:
@@ -129,6 +137,25 @@ def test_once_a_day_no_case_of_a_test_skips():
     assert ci_reach.not_run([test], [first], True) == [f"{test}[2]"]
     assert ci_reach.not_run([test], [first, None, again], True) == [], "it ran in another process of the run"
     assert ci_reach.not_run([test], [SimpleNamespace(calls={}, skipped={test: []})], True) == [test], "named once"
+
+
+@pytest.mark.parametrize("group", ["temporal", "psycopg"])
+def test_a_skipped_case_fails_the_daily_groups_alone(monkeypatch, capsys, group):
+    """The other jobs have cases that skip there: one that needs Windows too, or a server."""
+    test = "tests/test_x.py::test_a"
+
+    def run(command, **_):
+        lines = [{"process": 1}, {"call": f"{test}[1]", "outcome": "passed"}, {"skipped": f"{test}[2]", "marks": []}]
+        folder = Path(command[command.index("--results-dir") + 1])
+        folder.mkdir()
+        (folder / "one.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="ascii", newline="\n")
+        return 0
+
+    monkeypatch.setattr(ci_reach, "tests_of", lambda _: [test])
+    monkeypatch.setattr(ci_reach.subprocess, "call", run)
+    daily = group in ci_reach.DAILY
+    assert ci_reach.main([group]) == int(daily)
+    assert (f"{test}[2] did not run" in capsys.readouterr().out) == daily
 
 
 @pytest.mark.parametrize(("code", "silent", "expected"), [(0, [], 0), (0, ["tests/test_x.py::test_a"], 1), (3, [], 3)])

@@ -476,8 +476,7 @@ def _installed() -> Path:
     if problem:
         pytest.skip(problem)
     directory = neural_models.model_directory()
-    status = neural_models.verify_model_directory(directory)
-    if not status.ready:
+    if not (status := neural_models.verify_model_directory(directory)).ready:
         pytest.skip(status.reason)
     return directory
 
@@ -520,6 +519,17 @@ def test_the_neural_engine_reads_the_arabic_indic_number_tesseract_misses(tmp_pa
     control = tesseract.recognize(image, page_number=1, language="ara", dpi=300, max_pixels=50_000_000,
                                   timeout_seconds=60, output_limit_bytes=1 << 20, work_dir=tmp_path)
     assert number not in " ".join(b.text for b in control.blocks)
+
+
+def test_a_unix_worker_has_room_for_the_models_only_where_the_engine_may_read(tmp_path):
+    from kazma_core.documents.service import _NEURAL_ADDRESS_ROOM, _worker_memory
+
+    neural_, tesseract = (_config(tmp_path, ocr_engine=engine) for engine in ("neural", "tesseract"))
+    setting = neural_.worker_memory_mb * 1024 * 1024
+    assert _worker_memory(neural_, tmp_path, posix=True) == setting + _NEURAL_ADDRESS_ROOM
+    assert _worker_memory(neural_, tmp_path, posix=False) == setting
+    assert _worker_memory(neural_, tmp_path / "none", posix=True) == setting
+    assert _worker_memory(tesseract, tmp_path, posix=True) == setting
 
 
 def test_the_worker_reads_with_the_engine_the_setting_names(tmp_path):

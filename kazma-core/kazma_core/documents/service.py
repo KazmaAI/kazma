@@ -68,6 +68,18 @@ _WORKER_RESPONSE_KEYS = frozenset(
 )
 
 
+#: Unix bounds a worker's address space (``setrlimit``), which counts every library and model it
+#: maps. Neural OCR uses about 800 of the 1,024 MB on Windows, whose Job Object counts memory in
+#: use; on Linux it did not load under the same number (first daily run, 2026-12-27).
+_NEURAL_ADDRESS_ROOM = 1024 * 1024 * 1024
+
+
+def _worker_memory(config: DocumentConfig, models: Path, *, posix: bool = os.name != "nt") -> int:
+    """The parser worker's memory limit in bytes; more on Unix only where the neural engine may read."""
+    room = posix and config.ocr_engine != "tesseract" and models.is_dir()
+    return config.worker_memory_mb * 1024 * 1024 + (_NEURAL_ADDRESS_ROOM if room else 0)
+
+
 def _resolve_python_executable(repo_root: Path) -> str:
     """Return the best Python executable for parser subprocess bootstrapping.
 
@@ -1630,7 +1642,7 @@ class DocumentService:
             timeout_seconds=config.worker_timeout_seconds,
             stdout_limit_bytes=4_096,
             stderr_limit_bytes=65_536,
-            memory_limit_bytes=self.config.worker_memory_mb * 1024 * 1024,
+            memory_limit_bytes=_worker_memory(self.config, model_directory()),
             cpu_limit_seconds=config.worker_timeout_seconds,
                 cpu_cores=1 if os.name == "nt" else None,
                 process_limit=32 if os.name == "nt" else None,

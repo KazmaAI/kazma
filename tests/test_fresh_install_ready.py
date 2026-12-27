@@ -63,7 +63,10 @@ def test_a_real_failure_fails_the_gate(ready_except_the_provider, monkeypatch, t
 
 def test_setup_beside_another_failure_fails():
     verdict = _module().verdict
-    assert verdict(200, {}) is None
+    assert verdict(200, {"unavailable_capabilities": []}) is None
+    assert verdict(200, {}) and verdict(200, {"unavailable_capabilities": ["database"]})
+    assert verdict(503, {"needs_setup": ["temporal"], "unavailable_capabilities": ["temporal"]})
+    assert verdict(503, {"needs_setup": ["llm_provider", "temporal"], "unavailable_capabilities": ["llm_provider"]})
     assert verdict(503, {"needs_setup": ["llm_provider"],
                          "unavailable_capabilities": ["llm_provider", "database"]})
 

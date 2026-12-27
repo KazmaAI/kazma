@@ -92,8 +92,9 @@ DAILY: dict[str, Group] = {
                       beside=("temporal-recovery-drill", "runtime-compatibility")),
     "bandit": Group("daily", re.compile("bandit"), re.compile(r"importorskip\('bandit")),
     "sandbox-image": Group("daily", re.compile("_docker_with_image"), re.compile(r"\b_docker_with_image\(")),
-    "neural-ocr": Group("daily", re.compile("neural|OCR_ENGINES"),
-                        re.compile(r"\bnot status\.ready =>|importorskip\('cv2'|^tests/test_document_fidelity\.py::test_case_holds_its_floor_")),
+    "neural-ocr": Group("daily", re.compile("neural_models|OCR_ENGINES|cv2"),
+                        re.compile(r"\bneural_models\.verify_model_directory\(|importorskip\('cv2'"
+                                   r"|^tests/test_document_fidelity\.py::test_case_holds_its_floor_")),
 }
 EVERY = {**GROUPS, **DAILY}
 

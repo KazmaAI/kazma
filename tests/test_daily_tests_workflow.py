@@ -19,10 +19,21 @@ COVERAGE = WORKFLOW.with_name("coverage.yml")
 SETS = {"neo4j": {"KAZMA_TEST_NEO4J_URL", "KAZMA_TEST_NEO4J_PASSWORD", "KAZMA_TEST_NEO4J_THROWAWAY"},
         "postgres-upgrade": {"KAZMA_TEST_PG_COMPOSE_UPGRADE", "KAZMA_TEST_PG_UPGRADE_BIN"},
         "chromium": {"KAZMA_BROWSER_CGROUP_ROOT"}, "neural-ocr": {"KAZMA_OCR_MODEL_DIR"}}
+#: What the install must name for a group's package to be there.
+INSTALLS = {"chromadb": "--group daily", "neo4j": "--extra neo4j", "pywebpush": "--extra push", "postgres-upgrade": "--extra postgres",
+            "bandit": "--group scan", "temporal": "--extra durable", "chromium": "--extra web", "neural-ocr": "--extra ocr",
+            "sandbox-image": ""}
 
 
 def _jobs(text: str | None = None) -> dict:
     return yaml.safe_load(text or WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+
+
+def _quiet(step: dict) -> bool:
+    """Whether a command of *step* can fail and the step still pass."""
+    run = re.sub(r"^\s*#.*$", "", str(step.get("run") or ""), flags=re.M).strip()
+    unheard = ("\n" in run or "|" in run) and not run.startswith("set -euo pipefail\n")
+    return bool(step.get("continue-on-error") or unheard or re.search(r"\|\||;|&$|\bset \+|\bexit 0\b", run, re.M))
 
 
 def _problems(jobs: dict) -> list[str]:
@@ -31,8 +42,10 @@ def _problems(jobs: dict) -> list[str]:
     steps = {match[1]: step for step in jobs["daily"]["steps"]
              if (match := re.search(r"scripts/ci_reach\.py (\S+)", str(step.get("run"))))}
     found += [f"{group} has no step" for group in ci_reach.DAILY.keys() - steps.keys()]
+    install = next(step["run"] for step in jobs["daily"]["steps"] if "uv sync " in str(step.get("run"))) + " "
+    found += [f"{group}'s package is not installed" for group in ci_reach.DAILY if f"{INSTALLS[group]} " not in install]
     for group, step in steps.items():
-        if step.get("continue-on-error") or "||" in step["run"]:
+        if _quiet(step):
             found.append(f"{group} can fail quietly")
         if not first and step.get("if") != "${{ !cancelled() }}":
             found.append(f"{group} waits for the groups before it to pass")
@@ -46,8 +59,8 @@ def _unreported(jobs: dict) -> list[str]:
     """What would let a job of the workflow fail, or be cut off, with no issue."""
     report = jobs["report"]
     found = [f"{job} is not reported" for job in jobs.keys() - {"report", *report["needs"]}]
-    if not report["if"].startswith("always()"):
-        found.append("the report does not follow every run")
+    if report["if"] != "always() && github.ref == 'refs/heads/main'":
+        found.append("the report does not follow every run of main, and only main's")
     says = report["steps"][0]["env"]["RESULT"]
     return found + [f"a {end} job reads as success" for end in ("failure", "cancelled", "skipped")
                     if f"contains(needs.*.result, '{end}') && '{end}'" not in says]
@@ -64,8 +77,9 @@ def _image_problems(job: dict) -> list[str]:
         found.append("the container can stay")
     if re.search(r"secrets\.|docker (?:push|login)| (?:-e|--env|--env-file) ", yaml.safe_dump(job, width=10**6)):
         found.append("the image is pushed, or started with something of ours")
-    if "--retry 60" not in whole or not job.get("timeout-minutes"):
+    if "--max-time 10 --retry 200 --retry-delay 5 --retry-max-time 585 " not in whole or not job.get("timeout-minutes"):
         found.append("the wait has no limit")
+    found += [f"{step['name']} can fail quietly" for step in job["steps"] if _quiet(step)]
     return found
 
 
@@ -77,7 +91,10 @@ def test_every_group_has_a_step_that_can_fail():
 def test_a_coverage_night_that_is_cut_off_is_seen():
     text = COVERAGE.read_text(encoding="utf-8")
     assert _unreported(_jobs(text)) == []
-    for old, new in ((", container, durable]", ", container]"), ("    if: always()\n    runs-on", "    if: success()\n    runs-on"),
+    upload = yaml.safe_load((ROOT / ".github/actions/coverage-upload/action.yml").read_text(encoding="utf-8"))["runs"]["steps"][-1]
+    assert upload["with"]["fail_ci_if_error"] is True, "a lost upload would read as success"
+    for old, new in ((", container, durable]", ", container]"), ("if: always() && github", "if: github"),
+                     ("    if: always() && github.ref == 'refs/heads/main'\n", "    if: always()\n"),
                      ("'cancelled') && 'cancelled'", "'cancelled') && 'success'")):
         assert old in text
         assert _unreported(_jobs(text.replace(old, new))) != [], new
@@ -94,7 +111,11 @@ def test_a_coverage_night_that_is_cut_off_is_seen():
     ("docker run -d --name kazma-daily ", "docker run -d --name kazma-daily -e KAZMA_SECRET=x "),
     ("        if: always()\n        run: docker rm", "        run: docker rm"),
     ("docker build -t kazma:daily .", "docker pull kazma:daily"),
-    ("--retry 60 ", ""),
+    ("--retry-max-time 585 ", ""),
+    ("--extra web ", ""),
+    ("--group scan ", ""),
+    ('"$RUNNER_TEMP/ready.json"\n      - name: What', '"$RUNNER_TEMP/ready.json" || true\n      - name: What'),
+    ("run: docker build -t kazma:daily .", "run: docker build -t kazma:daily . | tail"),
 ])
 def test_control_a_group_left_out_or_quiet_is_found(old, new):
     text = WORKFLOW.read_text(encoding="utf-8")
@@ -115,11 +136,32 @@ def test_one_issue_says_that_they_fail_and_closes_when_they_pass(tmp_path, workf
     bash = find_bash()
     if bash is None:
         pytest.skip("no bash on this machine (CI has one)")
-    asked, step = tmp_path / "asked", _jobs(workflow.read_text(encoding="utf-8"))["report"]["steps"][0]
-    stub = 'gh() { if [ "$1" = api ]; then printf %s "$KNOWN"; else echo "$*" >> "$ASKED"; fi; }\n'
-    done = subprocess.run([bash, "-c", stub + step["run"]], capture_output=True, text=True, timeout=60,
-                          env={"PATH": "/usr/bin:/bin", "KNOWN": known, "ASKED": asked.as_posix(), "RESULT": result,
-                               "GH_REPO": "o/r", "RUN": "https://run", "TITLE": step["env"]["TITLE"]})
-    assert done.returncode == 0, done.stderr
-    said = asked.read_text(encoding="utf-8").splitlines() if asked.exists() else []
+    step = _jobs(workflow.read_text(encoding="utf-8"))["report"]["steps"][0]
+    said = _report(bash, tmp_path / "asked", step["run"], result, known, step["env"]["TITLE"])
     assert [line[:len(want)] for line, want in zip(said, does, strict=True)] == does
+
+
+#: The open issue of this workflow's own title that GitHub's bot wrote, and no other.
+_LOOKUP = ("api repos/o/r/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100 "
+           "--jq [.[] | select(.title == env.TITLE)][0].number // empty")
+
+
+def _report(bash: str, asked: Path, script: str, result: str, known: str, title: str) -> list[str]:
+    """What the report asks ``gh`` to do, where the right question finds the issue *known*."""
+    stub = 'gh() { if [ "$1" != api ]; then echo "$*" >> "$ASKED"; elif [ "$*" = "$LOOKUP" ]; then printf %s "$KNOWN"; fi; }\n'
+    done = subprocess.run([bash, "-c", stub + script], capture_output=True, text=True, timeout=60,
+                          env={"PATH": "/usr/bin:/bin", "KNOWN": known, "ASKED": asked.as_posix(), "RESULT": result,
+                               "LOOKUP": _LOOKUP, "GH_REPO": "o/r", "RUN": "https://run", "TITLE": title})
+    assert done.returncode == 0, done.stderr
+    return asked.read_text(encoding="utf-8").splitlines() if asked.exists() else []
+
+
+@pytest.mark.parametrize("old,new", [("state=open", "state=all"), ("&creator=github-actions%5Bbot%5D", ""),
+                                     ("select(.title == env.TITLE)", "select(true)")])
+def test_control_another_question_finds_no_issue(tmp_path, old, new):
+    bash = find_bash()
+    if bash is None:
+        pytest.skip("no bash on this machine (CI has one)")
+    script = _jobs()["report"]["steps"][0]["run"]
+    assert old in script
+    assert _report(bash, tmp_path / "asked", script.replace(old, new), "failure", "7", "T")[0].startswith("issue create")

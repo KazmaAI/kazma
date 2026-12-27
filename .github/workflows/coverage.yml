@@ -279,7 +279,7 @@ jobs:
     # No test turns this run red: a job is cut off at its time limit, or its setup or upload fails.
     # Nobody saw that every night from 26 November to 25 December 2026.
     needs: [coverage, postgres, browser, drills, container, durable]
-    if: always()
+    if: always() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

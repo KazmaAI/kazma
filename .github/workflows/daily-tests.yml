@@ -134,8 +134,8 @@ jobs:
         run: |
           set -euo pipefail
           docker run -d --name kazma-daily -p 127.0.0.1:8000:8000 kazma:daily
-          # At most ten minutes: a first start took up to 212 seconds (docker-compose.yml).
-          curl -fsS --max-time 10 --retry 60 --retry-delay 10 --retry-all-errors http://127.0.0.1:8000/health/live
+          # At most ten minutes, the last wait and try too: a first start took up to 212 seconds (docker-compose.yml).
+          curl -fsS --max-time 10 --retry 200 --retry-delay 5 --retry-max-time 585 --retry-all-errors http://127.0.0.1:8000/health/live
           # From inside: only there the answer names what is missing. Ready, or only waiting for its owner to set up a model.
           code="$(docker exec kazma-daily curl -s --max-time 60 -o /tmp/ready.json -w '%{http_code}' http://127.0.0.1:8000/health/ready)"
           docker exec kazma-daily cat /tmp/ready.json | tee "$RUNNER_TEMP/ready.json"
@@ -150,7 +150,7 @@ jobs:
   report:
     # A red nightly run is mailed to one person at most: an issue is seen.
     needs: [daily, image]
-    if: always() && github.event_name != 'pull_request'
+    if: always() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
