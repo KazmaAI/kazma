@@ -247,6 +247,7 @@ async def test_no_adapter_logs_a_help_question(platform, lead, caplog) -> None:
     elif platform == "slack":
         await slack.SlackAdapter._finalize_event(a, msg, event)
     elif platform == "slack_poll":
+        a._bot_user_id = "KAZMA"
         await slack.SlackAdapter._handle_message(a, "C", event)
     else:
         whatsapp.WhatsAppAdapter._enqueue(a, msg, SimpleNamespace(message_id="m", name="sam", from_id="12"))

@@ -58,9 +58,30 @@ def test_a_group_bound_by_a_member_who_left_works_in_no_space(world) -> None:
         people.leave_space(world.garden["id"], by=world.who["rami"])
         said = await _said(world, "telegram", "dana", "and the roses?")
         assert not world.graph.runs, "the group Rami bound still works in Garden after he left"
-        assert "works in no space" in said, said
+        assert "direct message" in said and "Garden" not in said, said
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("platform", ["discord", "slack", "telegram", "whatsapp"])
+@pytest.mark.parametrize("arabic", [False, True])
+def test_unbound_help(world, platform, arabic):
+    question = "أين أكتب سؤالي؟" if arabic else "Where can I ask my question?"
+    if platform == "whatsapp":  # The adapter currently has direct chats only.
+        reply = chat_apps._unbound_reply(platform, world.group, question)
+    else:
+        reply = asyncio.run(_said(world, platform, "dana", question))
+    assert ("رسالة خاصة" if arabic else "direct message") in reply.split(".")[0]
+    assert ("مساحة مشتركة" if arabic else "shared space") in reply
+    assert "Garden" not in reply and "/space" in reply
+    assert ("Slack" in reply) == (platform == "slack")
+    assert ('" /space' in reply) == (platform == "slack")
+    assert ("/kazma" in reply) == (platform == "discord")
+    if platform != "whatsapp":
+        assert not asyncio.run(_said(world, platform, "dana", question))
+        explicit = asyncio.run(_said(world, platform, "dana", "/space"))
+        assert "direct message" in explicit and "Garden" not in explicit
+        assert ("Slack" in explicit) == (platform == "slack")
 
 
 def test_negative_control_the_binding_without_its_binder(world, monkeypatch) -> None:

@@ -8,6 +8,7 @@ canned reply — it must fall through to the graph. The decision lives in
 from __future__ import annotations
 
 import pytest
+from tests.test_chat_turn_control_per_person import _said, world  # noqa: F401
 
 from kazma_gateway.agent_handler.graph import (
     _MAJLIS_FAST_PATH_MAX_LEN,
@@ -16,6 +17,26 @@ from kazma_gateway.agent_handler.graph import (
 
 
 class TestMajlisFastPathGuard:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("separator", ["\n", "\n\n", "\r\n", "\r\n\r\n"])
+    @pytest.mark.parametrize("greeting,question", [("Hello", "What time is it?"), ("هلا", "كم الساعة؟")])
+    async def test_whole_question(self, world, separator, greeting, question):
+        text = greeting + separator + question
+        assert len(text) <= _MAJLIS_FAST_PATH_MAX_LEN
+        await _said(world, "whatsapp", "dana", text)
+        assert world.graph.runs, "greeting swallowed the question"
+        _, thread = world.graph.runs[0]
+        assert world.graph.values[thread]["messages"][-2]["content"] == text
+
+    @pytest.mark.asyncio
+    async def test_first_line_only_loses_the_question(self, world, monkeypatch):
+        from kazma_core import pacing
+
+        phrase = pacing._courtesy_phrase
+        monkeypatch.setattr(pacing, "_courtesy_phrase", lambda text: phrase(text.splitlines()[0]))
+        with pytest.raises(AssertionError, match="greeting swallowed the question"):
+            await self.test_whole_question(world, "\n", "هلا", "كم الساعة؟")
+
     @pytest.mark.asyncio
     async def test_short_farewell_short_circuits(self):
         """A short pure farewell gets the canned reply."""
