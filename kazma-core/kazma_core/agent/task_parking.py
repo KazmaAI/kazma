@@ -448,8 +448,8 @@ def _apply_effect_uncertain_answer(ledger: TaskLedger, user_text: str, *,
         answers = ledger.counters.setdefault("effect_answers", [])
         if effect_ref not in answers:
             answers.append(effect_ref)
-    choices = ledger.waiting_on.setdefault("choices", {})
-    choices[effect_ref] = [target_step_id, tool_name, decision]
+    choices = {**ledger.waiting_on.get("choices", {}), effect_ref: [target_step_id, tool_name, decision]}
+    ledger.waiting_on |= {"choices": choices}  # in place: the caller keeps this record
     retry = any(sid == target_step_id and act == "retry" for sid, _, act in choices.values())
     if target_step is not None and (decision == "retry" or (not retry and target_step.status not in ("done", "blocked"))):
         if decision == "done":
