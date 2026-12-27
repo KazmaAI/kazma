@@ -46,6 +46,7 @@ class DeadlineFindings:
     worker: str = ""
     task_id: str = ""
     started: float = 0.0
+    step: bool = False
 
     def results(self) -> list[WorkerResult]:
         if not self.texts:
@@ -483,7 +484,8 @@ class InProcessWorker(SwarmWorker):
                 progress.tokens += tokens
                 progress.cost += cost
                 if reply.content and reply.content.strip():
-                    progress.texts[reply.content] = None
+                    text = f"[{self.name}]\n{reply.content}" if progress.step else reply.content
+                    progress.texts[text] = None
 
         try:
             from kazma_core.model_registry import get_model_registry

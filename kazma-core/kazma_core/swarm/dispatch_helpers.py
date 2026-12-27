@@ -219,7 +219,7 @@ def step_findings() -> Iterator[DeadlineFindings]:
     """Keep one collector across handoffs, isolated from sibling steps."""
     owner = asyncio.current_task()
     assert owner is not None
-    findings = DeadlineFindings(owner)
+    findings = DeadlineFindings(owner, step=True)
     token = deadline_findings.set(findings)
     try:
         yield findings
@@ -228,19 +228,12 @@ def step_findings() -> Iterator[DeadlineFindings]:
 
 
 def step_timeout_result(
-    task: SwarmTask, worker_name: str, effects: Any, findings: DeadlineFindings, *, label: str = "Worker",
+    task: SwarmTask, worker_name: str, effects: Any, *, label: str = "Worker",
 ) -> WorkerResult:
     """A pattern step that ran out of time. Safe to retry only when it had
     invoked no tool that changes things (Swarm audit SW-E04: it was always
     labelled safe, so a write that ran before the deadline could be repeated).
     *effects* is the step's ``DispatchEffects``."""
-    output = ""
-    if findings.texts:
-        # Which step is unfinished; the message to the chat has its own heading.
-        heading = language_lock.in_their_language(
-            task.prompt, f"[{worker_name}] Partial result, out of time:", f"[{worker_name}] نتيجة جزئية، انتهى الوقت:")
-        output = "\n\n".join((heading, *findings.texts))
-
     error = f"{label} '{worker_name}' timed out after {task.timeout:g}s."
     if effects.invoked:
         error += (f" It had run tools that change things ({', '.join(effects.tools)}): "
@@ -249,10 +242,20 @@ def step_timeout_result(
         worker=worker_name,
         task_id=task.id,
         status="timeout",
-        output=output,
-        tokens_used=findings.tokens,
-        cost=findings.cost,
+        output="",
         error=error,
         retry_safe=not effects.invoked,
     )
 
+
+def keep_findings(task: SwarmTask, result: WorkerResult, findings: DeadlineFindings) -> WorkerResult:
+    """Only enrich a terminal timeout, after retries and fallback have settled."""
+    if result.status == "timeout":
+        partial = findings.results()
+        if partial:
+            heading = language_lock.in_their_language(
+                task.prompt, "Partial result, out of time:", "نتيجة جزئية، انتهى الوقت:")
+            result.output = f"{heading}\n\n{partial[0].output}"
+        if findings.started or findings.tokens or findings.cost or partial:
+            result.tokens_used, result.cost = findings.tokens, findings.cost
+    return result

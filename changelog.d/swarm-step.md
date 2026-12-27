@@ -1,5 +1,7 @@
 ## Swarm steps keep findings when time runs out (2026-12-27)
 
-**Swarm** · A timed-out step keeps the worker’s partial findings and counts its tokens and cost.
+**Swarm** · A timed-out step keeps partial replies under each worker’s name and counts the recorded tokens and cost.
 
-If one worker handed the step to another, the partial result includes replies from both. A step that ran a tool that changes things stays unsafe to retry.
+Workers can still retry or use a backup within the step’s time limit. This covers pipelines, conditional routes, fan-out, consultations and broadcasts. Recent results prefer a finished worker answer over a partial one when there is no combined answer.
+
+Cancellation, watchdog stops and chat delivery are unchanged.

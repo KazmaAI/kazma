@@ -84,6 +84,11 @@ function answer(body, ok = true, status = 200) {
   assert.strictEqual(p.byId["task-results-empty"].style.display, "none", "the empty state shows over stored tasks");
   assert.strictEqual(p.byId["task-results-status"].style.display, "none");
 
+  const partial = { status: "timeout", output: "unfinished" };
+  const done = { status: "success", output: "answer" };
+  assert.strictEqual(p.context.recentResultOutput({ worker_results: [partial, done] }), "answer");
+  assert.strictEqual(p.context.recentResultOutput({ worker_results: [partial] }), "unfinished");
+
   // A second read adds nothing twice.
   await p.context.loadRecentResults();
   assert.strictEqual(p.byId["task-results-list"].children.length, 2, "a second read duplicated the cards");
