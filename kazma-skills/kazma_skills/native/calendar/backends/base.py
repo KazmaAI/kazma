@@ -82,7 +82,7 @@ def _event_time(value: str, zone: tzinfo) -> datetime | None:
     return parsed
 
 
-def asked_times(times: dict[str, Any], zone: tzinfo) -> dict[str, str]:
+def asked_times(times: dict[str, Any], zone: tzinfo, *, window: bool = False) -> dict[str, str]:
     """The ``start`` and ``end`` a person asked for, each as one instant every
     calendar reads alike: UTC, written with its ``Z``.
 
@@ -93,18 +93,33 @@ def asked_times(times: dict[str, Any], zone: tzinfo) -> dict[str, str]:
     not be changed. ``ValueError`` says what cannot be.
     """
     asked: dict[str, datetime] = {}
-    for name, text in times.items():
+    result: dict[str, str] = {}
+    whole_day = not window and all(len(str(t).strip()) == 10 for t in times.values())
+    for name, value in times.items():
+        text = str(value).strip()
         try:
-            moment = datetime.fromisoformat(str(text).strip())
-        except ValueError:
+            moment = datetime.fromisoformat(text)
+            # Search includes the last named day, up to its next local midnight.
+            if window and name == "end" and len(text) == 10:
+                moment += timedelta(days=1)
+            instant = (moment if moment.tzinfo else moment.replace(tzinfo=zone)).astimezone(timezone.utc)
+        except (ValueError, OverflowError):
             raise ValueError(f"{name} {text!r} is not an ISO 8601 time, for example 2027-01-05T15:00") from None
-        asked[name] = (moment if moment.tzinfo else moment.replace(tzinfo=zone)).astimezone(timezone.utc)
-    whole_day = all(len(str(text).strip()) == 10 for text in times.values())
-    if len(asked) == 2 and (asked["end"] < asked["start"] or (whole_day and asked["end"] == asked["start"])):
+        # A day still begins where the clocks skip its midnight (Cairo): at its first moment.
+        if len(text) != 10 and not moment.tzinfo and instant.astimezone(zone).replace(tzinfo=None) != moment:
+            raise ValueError(f"{name} {text!r} does not exist in {zone}: the clocks skip that hour. "
+                             "Give another time, for example 2027-01-05T15:00")
+        asked[name] = instant
+        if whole_day:
+            result[name] = moment.date().isoformat()
+        elif window and moment.tzinfo:
+            result[name] = text
+        else:
+            result[name] = instant.isoformat().replace("+00:00", "Z")
+    if len(asked) == 2 and (asked["end"] < asked["start"]
+                            or (asked["end"] == asked["start"] and (whole_day or window))):
         raise ValueError("the end must be after the start (for a whole day, the end is the next day)")
-    if whole_day:
-        return {name: moment.astimezone(zone).date().isoformat() for name, moment in asked.items()}
-    return {name: f"{moment:%Y-%m-%dT%H:%M:%S}Z" for name, moment in asked.items()}
+    return result
 
 
 def workday(day: str, zone: tzinfo) -> tuple[datetime, datetime]:

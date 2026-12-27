@@ -1,6 +1,28 @@
 """Named rclone remote targets, without command-option or backend confusion."""
 from __future__ import annotations
 
+import os
+
+from kazma_core.security.child_env import tool_child_env
+
+
+_AZURE = ("AZURE_ACCOUNT_", "AZURE_STORAGE_", "AZURE_CLIENT_", "AZURE_TENANT_ID", "AZURE_USERNAME", "AZURE_PASSWORD")
+_GOOGLE = ("GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_ACCESS_TOKEN")
+#: What a remote may sign in with, by the kind of repository. The names of the model
+#: providers (``AZURE_OPENAI_*``, ``GOOGLE_API_KEY``) are none of them.
+_SIGN_IN = {
+    "s3": ("AWS_",), "b2": ("B2_",), "azure": _AZURE, "gs": _GOOGLE, "swift": ("OS_", "ST_"), "rest": ("RESTIC_REST_",),
+    "rclone": ("RCLONE_", "AWS_", "B2_", "OS_", "ST_", *_AZURE, *_GOOGLE),
+}
+_PROXIES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+
+
+def remote_env(repo: str = "rclone:") -> dict[str, str]:
+    """The cleaned child environment with what this remote signs in with, and the
+    way out: a proxy's address may hold a password, which the cleaning takes out."""
+    keep = _SIGN_IN.get(repo.partition(":")[0], ()) + _PROXIES
+    return tool_child_env({k: v for k, v in os.environ.items() if k.upper().startswith(keep)})
+
 
 class RemoteRefused(ValueError):
     """A remote :func:`validate_remote` refuses. Keeps its sentence in
