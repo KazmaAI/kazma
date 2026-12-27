@@ -1,9 +1,9 @@
 """SSE slash fast-path: /long /mission /unrestricted /plan /yolo.
 
 Extracted from ``sse_chat/__init__.py`` so the stream handler stays a
-router, not a command catalog. Behaviour is unchanged: journal a
-``capacity`` frame + persist an instant turn; ``/plan go`` rewrites the
-user text and falls through to the graph.
+router, not a command catalog. Live YOLO replies go only to the caller.
+Other confirmations journal a ``capacity`` frame and persist an instant
+turn. ``/plan go`` rewrites the user text and falls through to the graph.
 """
 
 from __future__ import annotations
@@ -13,10 +13,12 @@ from typing import Any
 
 from fastapi.responses import StreamingResponse
 
+from kazma_ui import active_turns
 from kazma_ui.sse_chat._persistence import _persist_instant_turn
 from kazma_ui.sse_chat._streaming import _journal_fast_path
+from kazma_ui.sse_utils import sse_frame as _sse_frame
 
-__all__ = ["intercept_capacity_fast_path"]
+__all__ = ["intercept_capacity_fast_path", "is_yolo_command"]
 
 _SSE_HEADERS = {
     "Cache-Control": "no-cache",
@@ -32,12 +34,17 @@ def _stream(gen: AsyncGenerator[str, None]) -> StreamingResponse:
     )
 
 
+def is_yolo_command(raw_msg: str) -> bool:
+    return raw_msg.lower() in ("/yolo", "/yolo on", "/yolo off", "/yolo status")
+
+
 def intercept_capacity_fast_path(
     *,
     session: Any,
     thread_id: str,
     session_id: str,
     raw_msg: str,
+    live_yolo: bool = False,
 ) -> tuple[StreamingResponse | None, str | None]:
     """Handle capacity/plan/yolo slashes without the graph.
 
@@ -113,24 +120,31 @@ def intercept_capacity_fast_path(
 
             return _stream(_plan_generator()), None
 
-    if raw_msg.lower() in ("/yolo", "/yolo on", "/yolo off", "/yolo status"):
+    if is_yolo_command(raw_msg):
+        # A second tab may not yet know about the pump. Conversely the
+        # pump may finish while the requesting tab's command is in flight.
+        private = live_yolo or active_turns.is_turn_running(thread_id)
         confirmation = _yolo_confirmation(thread_id, session_id, raw_msg)
-        _persist_instant_turn(
-            session, thread_id, raw_msg, confirmation, kind="capacity"
-        )
+        if not private:
+            _persist_instant_turn(
+                session, thread_id, raw_msg, confirmation, kind="capacity"
+            )
 
         async def _yolo_generator() -> AsyncGenerator[str, None]:
-            yield await _journal_fast_path(
-                thread_id, "capacity", {"action": "yolo", "reply": confirmation}
-            )
-            yield await _journal_fast_path(thread_id, "done", {
+            ack = {"action": "yolo", "reply": confirmation}
+            done = {
                 "tokens": 0,
                 "cost": 0.0,
                 "duration_ms": 0,
                 "content": confirmation,
                 # Capacity ack — see the /long generator note above.
                 "capacity": True,
-            })
+            }
+            for event, payload in (("capacity", ack), ("done", done)):
+                if private:
+                    yield _sse_frame(event, payload)
+                else:
+                    yield await _journal_fast_path(thread_id, event, payload)
 
         return _stream(_yolo_generator()), None
 

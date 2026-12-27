@@ -786,6 +786,11 @@ def create_sse_chat_router(
         raw_msg = (body.get("message") or "").strip()
         from kazma_ui.i18n import current_language
         from kazma_ui.sse_chat._command_discovery import discovery_reply
+        from kazma_ui.sse_chat._capacity import intercept_capacity_fast_path, is_yolo_command
+
+        live_yolo = is_yolo_command(raw_msg) and (
+            body.get("live_yolo") is True or is_turn_running(thread_id)
+        )
 
         # A command of a feature that is off for the person refuses at once
         # (Spaces S2-11): only where Spaces is enforced and a person is bound.
@@ -797,6 +802,11 @@ def create_sse_chat_router(
             _refused = await asyncio.to_thread(command_refusal, raw_msg, current_language())
             if _refused:
                 _refused = "⛔ " + _refused
+                if live_yolo:
+                    return StreamingResponse(
+                        iter([_sse_frame("error", {"content": _refused})]),
+                        media_type="text/event-stream",
+                    )
                 await asyncio.to_thread(_persist_instant_turn, session, thread_id, raw_msg, _refused)
 
                 async def _refused_gen() -> AsyncGenerator[str, None]:
@@ -903,8 +913,6 @@ def create_sse_chat_router(
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
 
-        from kazma_ui.sse_chat._capacity import intercept_capacity_fast_path
-
         # /long, /plan and /yolo write the chat's settings and its instant
         # row: off the loop (audit 2026-10-26 AUD-111).
         _cap_resp, _cap_rewrite = await asyncio.to_thread(
@@ -913,6 +921,7 @@ def create_sse_chat_router(
             thread_id=thread_id,
             session_id=session_id,
             raw_msg=raw_msg,
+            live_yolo=live_yolo,
         )
         if _cap_resp is not None:
             return _cap_resp

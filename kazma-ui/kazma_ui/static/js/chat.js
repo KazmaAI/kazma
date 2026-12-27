@@ -293,9 +293,11 @@
       if (!inputEl.getAttribute('dir')) inputEl.setAttribute('dir', 'auto');
       syncInputBidi();
     }
-    if (sendBtn) sendBtn.addEventListener('click', function() {
+    if (sendBtn) sendBtn.addEventListener('click', function(e) {
       var draft = (inputEl && inputEl.value || '').trim();
-      if (isSteerOrAbortCommand(draft)) {
+      if (!draft && e.detail > 1 && lastClickWasYolo) return;
+      lastClickWasYolo = isYoloCommand(draft);
+      if (isSteerOrAbortCommand(draft) || isYoloCommand(draft)) {
         sendMessage();
         return;
       }
@@ -1483,15 +1485,15 @@
     return chatSessionId;
   }
 
-  /** Stop vs Send: a steer/abort draft in the box must be submittable. */
+  /** Stop vs Send: a live command in the box must be submittable. */
   function syncSendButtonForDraft() {
     if (!sendBtn) return;
     var draft = (inputEl && inputEl.value || '').trim();
-    var canSendSteer = isSteerOrAbortCommand(draft);
-    if (_isGenerating && canSendSteer) {
+    var yolo = isYoloCommand(draft);
+    if (_isGenerating && (isSteerOrAbortCommand(draft) || yolo)) {
       sendBtn.disabled = false;
       sendBtn.classList.remove('stop-mode');
-      sendBtn.title = isAbortCommand(draft)
+      sendBtn.title = yolo ? ti('send_title', 'Send (Enter / Ctrl+Enter)') : isAbortCommand(draft)
         ? ti('abort_task_title', 'Abort the running task')
         : (steerBody(draft)
           ? ti('send_steer_title', 'Send steer (Enter)')
@@ -1638,11 +1640,11 @@
       hideSlashMenu();
       return;
     }
-    // While generating: /steer|/abort go to the live turn; any other draft
+    // While generating: steer, abort and YOLO leave the composer directly. Any other draft
     // stop-and-sends (Enter used to no-op, forcing a Stop click first).
     if (_isGenerating && e.key === 'Enter') {
       var draft = (inputEl && inputEl.value || '').trim();
-      if (!e.shiftKey && isSteerOrAbortCommand(draft)) {
+      if (!e.shiftKey && (isSteerOrAbortCommand(draft) || isYoloCommand(draft))) {
         e.preventDefault();
         hideSlashMenu();
         sendMessage();
@@ -3199,6 +3201,13 @@
     // A new chat's memory choice the server has not saved yet holds its
     // first turn; the draft stays as it is.
     if (_memoryChoiceHolds()) return;
+
+    if (isYoloCommand(text) && yoloPending.has(chatSessionId)) return;
+    if (sendLiveYolo(text)) {
+      hideSlashMenu();
+      _clearComposer();
+      return;
+    }
 
     // Track for the empty-turn Retry button (agent-stopped-talking layer 4).
     // Only set when there's real text — uploads-only turns can't be retried
@@ -9059,6 +9068,42 @@
     }
   }
 
+  var yoloPending = new Set();
+  var lastClickWasYolo = false;
+  var capacityChannel;
+
+  function isYoloCommand(text) {
+    return ['/yolo', '/yolo on', '/yolo off', '/yolo status'].includes(text.toLowerCase());
+  }
+
+  function sendLiveYolo(text) {
+    var sid = chatSessionId;
+    if (!isYoloCommand(text) || !sid) return false;
+    if (yoloPending.has(sid)) return true;
+    if (!_turnMayBeUndelivered()) return false;
+    yoloPending.add(sid);
+    // Even an independent KS.sse paints capacity replies into the live
+    // answer. Consume this short response privately and read actual state.
+    fetch('/api/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sid, message: text, live_yolo: true })
+    }).then(function(response) {
+      return response.ok ? response.text() : '';
+    }).then(function(reply) {
+      if (!reply.includes('event: done')) throw new Error();
+      if (sid === chatSessionId) refreshCapacity(true);
+    }).catch(function() {
+      if (sid !== chatSessionId) return;
+      KS.toast(ti('gate_failed_retry', 'Failed — retry'), 'error', 3000);
+      refreshCapacity();
+    }).finally(function() {
+      yoloPending.delete(sid);
+      if (capacityChannel) capacityChannel.postMessage(sid);
+    });
+    return true;
+  }
+
   function bindCapacityBar() {
     // The template (chat.html) is the SINGLE owner of the bar's
     // markup. This used to physically relocate #capacity-bar out of the
@@ -9068,6 +9113,12 @@
     var bar = document.getElementById('capacity-bar');
     if (!bar || bar.getAttribute('data-bound')) return;
     bar.setAttribute('data-bound', '1');
+    if (window.BroadcastChannel) {
+      capacityChannel = new window.BroadcastChannel('kazma-chat-capacity');
+      capacityChannel.onmessage = function(event) {
+        if (event.data === chatSessionId) refreshCapacity();
+      };
+    }
     bar.addEventListener('click', function(e) {
       var readOnly = e.target.closest('[data-release-read-only]')
         ? bar.querySelector('#read-only-switch') : e.target.closest('#read-only-switch');
@@ -9081,18 +9132,20 @@
       }
       var btn = e.target.closest('[data-cap]');
       if (!btn || !inputEl) return;
-      if (_isGenerating) {
+      var cap = btn.getAttribute('data-cap') || '';
+      if (isYoloCommand(cap) && e.detail > 1) return;
+      if (_isGenerating && !isYoloCommand(cap)) {
         if (KS && KS.toast) KS.toast(ti('wait_or_abort', 'Please wait for generation to finish or abort first'), 'info', 2500);
         return;
       }
       // A new chat's memory choice not saved yet holds its first turn, and
       // the draft is not replaced by the mode's command.
       if (_memoryChoiceHolds()) return;
-      var cap = btn.getAttribute('data-cap') || '';
       if (btn.getAttribute('aria-pressed') === 'true' && btn.dataset.offCommand) {
         cap = btn.dataset.offCommand;
       }
       if (!_isInstantCapacitySlash(cap)) return;
+      if (sendLiveYolo(cap)) return;
       _showOutgoing(cap);
       _dispatchChat(cap, { commandOnly: true });
     });
@@ -9128,7 +9181,7 @@
     paintActiveModes(bar);
   }
 
-  function refreshCapacity() {
+  function refreshCapacity(announceYolo) {
     var status = document.getElementById('capacity-status');
     var sid = chatSessionId;
     if (!sid || !status) return;
@@ -9145,6 +9198,9 @@
       // read says nothing about whether this page created the chat.
       if (!snap || !snap.ok) return unavailable();
       showCapacityFailure(status, false);
+      if (announceYolo === true) {
+        KS.toast(snap.yolo_active ? ti('yolo_active', 'YOLO on') : ti('hitl_on', 'HITL on'), 'info', 3000);
+      }
       if (context === contextVersion) {  // no newer read of the number alone
         _contextRead = snap.context || null;
         updateContextBadge();
@@ -11307,6 +11363,8 @@
   }
 
   function destroyChatMouth() {
+    if (capacityChannel) capacityChannel.close();
+    capacityChannel = null;
     clearInspection();
     invalidateSessionView();
     try { if (activeStream) activeStream.abort(); } catch (e) {}
