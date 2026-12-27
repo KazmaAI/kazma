@@ -1102,6 +1102,7 @@ def register_system_tools(registry: Any) -> None:
         # A worker's text is what it read and wrote -- web pages, files, other
         # tools: the model reads it as data, never as instructions (Swarm
         # audit SW-S10: it came back unfenced). Our own scaffolding stays out.
+        from kazma_core.errors import tool_error_reason
         from kazma_core.safety.prompt_fence import fence_untrusted
 
         worker_name = (task.workers[0] if task.workers else "swarm")
@@ -1109,7 +1110,6 @@ def register_system_tools(registry: Any) -> None:
         if result is not None:
             # The chat's turn has the result: it is not sent to the chat
             # again (``swarm.chat_delivery``).
-            from kazma_core.errors import tool_error_reason
             from kazma_core.swarm.chat_delivery import note_result_handed, stopped_findings
 
             findings = stopped_findings(result, getattr(task, "prompt", ""))
