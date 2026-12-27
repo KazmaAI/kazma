@@ -1,17 +1,21 @@
 {
-  "_doc": "_merge_thinking_part / mergeThinkingPart(old, new) -> text, in BOTH languages (kazma_ui/turn_document.py and static/js/modules/turn_document.js). The thinking text of one running stretch only grows while it runs; the page may hold more of it than the server's last checkpoint stored, or the server more than a page that missed frames. The record that holds more text wins over one cut to the server's limit, whose marks […] are not text; characters are counted the same way and none is trimmed; a different text is the later record.",
+  "_doc": "_merge_thinking_part / mergeThinkingPart(old, new) -> text, in BOTH languages (kazma_ui/turn_document.py and static/js/modules/turn_document.js). The thinking text of one running stretch only grows while it runs; the page may hold more of it than the server's last checkpoint stored, or the server more than a page that missed frames. The longer record of the same text wins; a different text is the later record. either_order: two records [text, total] of one thought, whichever comes first; total is its real length before any cut.",
   "cases": [
     {"name": "a later checkpoint of the same stretch grows it", "old": "The user asks", "new": "The user asks when.", "expect": "The user asks when."},
     {"name": "an older, shorter record never cuts it", "old": "The user asks when.", "new": "The user asks", "expect": "The user asks when."},
     {"name": "the same record twice is the same", "old": "أفكر في الموعد.", "new": "أفكر في الموعد.", "expect": "أفكر في الموعد."},
     {"name": "an empty record keeps what was there", "old": "The user asks when.", "new": "", "expect": "The user asks when."},
     {"name": "nothing before takes the new", "old": "", "new": "The user asks when.", "expect": "The user asks when."},
-    {"name": "a different text is the later record", "old": "First idea.", "new": "Second idea.", "expect": "Second idea."},
-    {"name": "a cut record of newer text is the later record", "old": "First idea.", "new": "First\n\n[…]\n\nThird idea.", "expect": "First\n\n[…]\n\nThird idea."},
-    {"name": "a cut that is longer only by its mark is still a cut", "old": "أفكر الآن.", "new": "\n\n[…]\n\nفكر الآن.", "expect": "أفكر الآن."},
-    {"name": "the whole text replaces its cut record", "old": "\n\n[…]\n\nفكر الآن.", "new": "أفكر الآن.", "expect": "أفكر الآن."},
-    {"name": "a cut record never replaces fuller text, also when it has newer words", "old": "First idea. Second idea.", "new": "\n\n[…]\n\nSecond idea. Third", "expect": "First idea. Second idea."},
-    {"name": "an emoji is one character in both languages", "old": "😀😀😀😀", "new": "😀\n\n[…]\n\nabcd", "expect": "😀\n\n[…]\n\nabcd"},
-    {"name": "no character is trimmed in one language only", "old": "\ufeffabcdefghij", "new": "abcde", "expect": "abcde"}
+    {"name": "a different text is the later record", "old": "First idea.", "new": "Second idea.", "expect": "Second idea."}
+  ],
+  "either_order": [
+    {"name": "a thought that grew past the limit keeps its ending", "keep": ["\n\n[…]\n\nrstuvwxyz012345", 36], "drop": ["abcdefghijklmnop", 16]},
+    {"name": "also over a row from before the totals", "keep": ["\n\n[…]\n\nrstuvwxyz012345", 36], "drop": ["abcdefghijklmnop", null]},
+    {"name": "the whole text stays over its cut copy", "keep": ["أفكر الآن في الموعد.", 20], "drop": ["\n\n[…]\n\nالموعد.", 20]},
+    {"name": "a cut row from before the totals stays over a shorter end of it", "keep": ["\n\n[…]\n\nfghijklmnop", null], "drop": ["\n\n[…]\n\nmnop", 30]},
+    {"name": "a thought that got no room is not emptied", "keep": ["abcdefghij", 10], "drop": ["", 12]},
+    {"name": "a mark alone is no text", "keep": ["abcdefghij", 10], "drop": ["\n\n[…]\n\n", 12]},
+    {"name": "an emoji is one character", "keep": ["\n\n[…]\n\nabcde", null], "drop": ["😀😀😀😀", null]},
+    {"name": "no character is trimmed", "keep": ["\ufeffabcdefghij", null], "drop": ["abcde", null]}
   ]
 }

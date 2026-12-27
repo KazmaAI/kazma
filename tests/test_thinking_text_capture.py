@@ -583,9 +583,8 @@ def test_two_model_calls_think_in_two_blocks(tmp_path, monkeypatch):
     for frame in _frames_of(frames, "thinking"):
         sent[frame["segment"]] = sent.get(frame["segment"], "") + frame["content"]
     assert list(sent.values()) == [THINKING["deepseek reasoning_content"], THINKING["openrouter reasoning"]], sent
-    parts = row.get("parts") or []
-    assert [(p["segment"], p["text"]) for p in parts if p["type"] == "thinking"] == list(sent.items())
-    assert [p["type"] for p in parts] == ["thinking", "text", "tool", "thinking", "text"], parts
+    assert [(p["segment"], p["text"], p["total"]) for p in row["parts"] if p["type"] == "thinking"] == [(*one, len(one[1])) for one in sent.items()]
+    assert [p["type"] for p in row["parts"]] == ["thinking", "text", "tool", "thinking", "text"], row["parts"]
 
 
 def test_a_crashed_turn_keeps_its_thinking(tmp_path, monkeypatch):

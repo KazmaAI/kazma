@@ -10783,27 +10783,8 @@
       // The reader's own choice: no event opens or closes this block again.
       el._kzOpen = !el.classList.contains('is-open');
       _foldThinking(el, el._kzOpen);
-      body._kzAway = false;
-      _toNewestLine(body);
     });
-    body.addEventListener('scroll', function () { _noteReader(body); }, { passive: true });
-    // Drawn for the first time, or in a new width (a turned phone).
-    if (window.ResizeObserver) new ResizeObserver(function () { _toNewestLine(body); }).observe(body);
     return el;
-  }
-
-  /** A block follows its newest line until the reader scrolls up in it, and
-   *  again once they scroll down to its end. A new size is neither. */
-  function _noteReader(body) {
-    var top = body.scrollTop, was = body._kzTop || 0, end = body.scrollHeight - top - body.clientHeight <= 2;
-    if (end ? top > was : top < was) body._kzAway = !end;
-    body._kzTop = top;
-  }
-
-  function _toNewestLine(body) {
-    if (body._kzAway) return;
-    body.scrollTop = body.scrollHeight;
-    body._kzTop = body.scrollTop;
   }
 
   /** Open while the turn runs or waits for an approval, closed once it has
@@ -10834,16 +10815,13 @@
     if (titleEl && titleEl.textContent !== title) titleEl.textContent = title;
     var body = el.querySelector('.turn-flow-think-body');
     el.classList.toggle('is-live', live);
-    el.classList.toggle('is-whole', _turnEnded(doc));
     var open = el._kzOpen == null ? !_turnEnded(doc) : el._kzOpen;
     if (open !== el.classList.contains('is-open')) _foldThinking(el, open);
     var was = body.textContent;
     if (was === text) return;
-    _noteReader(body);  // a scroll event comes after its scroll
     // New words join the text node: what the reader marked stays marked.
     if (was && text.startsWith(was)) body.firstChild.appendData(text.slice(was.length));
     else body.textContent = text;
-    _toNewestLine(body);
   }
 
   /** Paints a turn's end with the answer's words kept where they are on the

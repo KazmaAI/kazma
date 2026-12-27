@@ -604,7 +604,8 @@ def _part_key(part: dict[str, Any]) -> tuple[Any, ...]:
         # One plan card per turn. A later frame replaces it.
         return ("plan",)
     if kind == "thinking":
-        # A new one after a tool or an approval: the model's thinking text
+        # One per running stretch of the turn (a turn that pauses for
+        # approval thinks again after it): the model's thinking text
         # (``agent/show_thinking.py``). Mirrors turn_document.js:partKey.
         return ("thinking", str(part.get("segment") or ""))
     if kind == "hitl":
@@ -733,30 +734,35 @@ def _closed_seconds(part: dict[str, Any] | None) -> int | None:
     return n if n > 0 else None
 
 
-#: The most thinking text a turn keeps, in characters and with its marks (§56),
-#: and the mark where some was left out. The page shows all of it live.
+#: The most thinking text a turn keeps, its marks included (§56), and the mark where some was left out.
 THINKING_KEEP_CHARS = 16_000
 THINKING_CUT = "\n\n[…]\n\n"
 
 
 def bounded_turn_thinking(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """*parts* with one limit for all the turn's thinking, the newest first: the
-    text the limit falls in keeps its end behind a mark, and older ones none
-    (the page draws no block for them)."""
+    text it falls in keeps its end behind a mark, older ones none (no block)."""
     out, room = [dict(part) for part in parts], THINKING_KEEP_CHARS
     for part in reversed(out):
         text = str(part.get("text") or "") if part.get("type") == "thinking" else ""
         if len(text) > room:
-            # Without what is left of an older mark the limit fell in.
-            text, room = text[len(text) + len(THINKING_CUT) - room:].lstrip(THINKING_CUT), 0
+            start = len(text) + len(THINKING_CUT) - room
+            # An older mark that begins before the cut and ends after it goes whole.
+            mark = text.find(THINKING_CUT, start - len(THINKING_CUT) + 1, start + len(THINKING_CUT))
+            text, room = text[start if mark < 0 else mark + len(THINKING_CUT):], 0
             part["text"] = THINKING_CUT + text if text else ""
         room = max(0, room - len(text))
     return out
 
 
-def _is_cut_copy(new: str, old: str) -> bool:
-    """Whether *new* was cut to the limit and holds less text than *old*."""
-    return THINKING_CUT in new and len(new.replace(THINKING_CUT, "")) < len(old.replace(THINKING_CUT, ""))
+def _thought_rank(part: dict[str, Any], other: dict[str, Any]) -> tuple[bool, bool, int, int]:
+    """How much of a thought *part* holds: any words, all of *other*'s (also a row
+    without ``total`` cut less), the length before any cut, and its own words."""
+    text, theirs = str(part.get("text") or ""), str(other.get("text") or "")
+    words, total = text.replace(THINKING_CUT, ""), int(part.get("total") or 0)
+    holds = text.startswith(theirs) or (
+        not total and words != text and words.endswith(theirs.replace(THINKING_CUT, "")))
+    return bool(words), holds, total or len(words), len(words)
 
 
 def _merge_thinking_part(
@@ -773,16 +779,15 @@ def _merge_thinking_part(
     """
     if not isinstance(incoming, dict):
         return dict(existing) if isinstance(existing, dict) else {}
-    old = str((existing or {}).get("text") or "") if isinstance(existing, dict) else ""
-    new = str(incoming.get("text") or "")
-    text = new
-    if old.startswith(new) or _is_cut_copy(new, old):
-        text = old
+    old = existing if isinstance(existing, dict) else {}
+    kept = old if _thought_rank(old, incoming) > _thought_rank(incoming, old) else incoming
     out: dict[str, Any] = {
         "type": "thinking",
         "segment": str(incoming.get("segment") or ""),
-        "text": text,
+        "text": str(kept.get("text") or ""),
     }
+    if kept.get("total"):
+        out["total"] = kept["total"]
     # The closed duration ("Thought for N s") survives a later text-only
     # checkpoint. A reload paints it; the live page no longer has the clock.
     secs = _closed_seconds(incoming)

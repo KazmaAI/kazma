@@ -11,8 +11,7 @@ languages:
   the answer, holds the thinking text as plain text (an HTML tag in it is
   text, not markup) in its own direction, with the catalog's label; the
   answer holds none of it; a reload draws the same block from the stored
-  turn; it is closed once the answer is finished, and a click opens it;
-- while the turn runs every block is open and whole, and its end closes them;
+  turn; it is open while the turn runs, closed by its end, and a click opens it;
 - with the setting off (the negative control), no block and the same
   answer.
 """
@@ -173,7 +172,6 @@ def test_the_thinking_block_in_each_language(harness: Harness, lang: str) -> Non
             assert live["boldTags"] == 0 and "&lt;b&gt;" in live["bodyHtml"], live
             assert live["dir"] == "auto" and live["shownDir"] == ("rtl" if lang == "ar" else "ltr"), live
             # In the flow, immediately above the answer, and never inside it.
-            # Open while the turn ran, closed now that the answer is finished.
             kids = live["kids"]
             assert kids.index("turn-flow-think") < kids.index("message-text"), kids
             assert live["answer"].strip() == ANSWER and "<b>" not in live["answer"], live
@@ -215,40 +213,36 @@ def test_negative_control_the_setting_off_shows_no_block(harness: Harness, lang:
             browser.close()
 
 
-# ── steady while the turn runs, closed at its end (owner, 2026-12-27) ────
-
+# Steady while the turn runs, closed at its end (owner, 2026-12-27).
 CALLS = {lang: [" ".join([said] * 120) for said in calls] for lang, calls in {
     "en": ["First I check the date.", "Now I read the calendar.", "It is Tuesday, so I answer."],
     "ar": ["أتحقق أولاً من التاريخ.", "الآن أقرأ التقويم.", "اليوم الثلاثاء، إذن أجيب."],
 }.items()}
 SIZES = {"phone": (390, 800), "desktop": (1280, 800)}
-WAYS = pytest.mark.parametrize(("lang", "size"), [(lang, size) for lang in CALLS for size in SIZES])
 
 _STEADY_JS = r"""(calls) => {
-  let seq = 0; const problems = [], chat = document.getElementById('chat-messages');
-  const bubble = () => [...chat.querySelectorAll('.message-assistant')].pop();
-  const toggles = () => (bubble() ? [...bubble().querySelectorAll('.turn-flow-think-toggle')] : []);
+  let seq = 0, turn = 'steady'; const problems = [], chat = document.getElementById('chat-messages');
+  const last = (what) => [...chat.querySelectorAll('.message-assistant')].pop()?.querySelectorAll(what) || [];
+  const toggles = () => [...last('.turn-flow-think-toggle')];
   const box = (i) => toggles()[i].parentNode.querySelector('.turn-flow-think-body');
-  const below = (el) => el.scrollHeight - el.scrollTop - el.clientHeight, hidden = () => below(box(0));
-  const whole = (i) => box(i).scrollHeight <= box(i).clientHeight + 1;
   const shown = () => toggles().map((b, i) => (box(i).checkVisibility() ? box(i).textContent.trim() : ''));  // '' while closed
-  const send = (type, more) => window.KazmaChat.applyTurnEvent({ turn_id: 'steady', seq: ++seq, type, ...more });
+  const send = (type, more) => window.KazmaChat.applyTurnEvent({ turn_id: turn, seq: ++seq, type, ...more });
+  const next = (id) => { turn = id; window.KazmaChat.beginVoiceTurn('And today?'); };
   const step = (type, more) => {  // while the turn runs, a block's text only grows
     const was = shown(); send(type, more); const now = shown();
     was.forEach((text, i) => { if (!(now[i] || '').startsWith(text)) problems.push([type, text.slice(-24), now[i]]); });
   };
   const think = (call) => calls[call].match(/.{1,60}/g).forEach((content) => step('thinking', { segment: 's#' + call, content }));
-  const tool = (call, row = { tool_name: 'current_datetime', tool_call_id: 'c' + call }) => {
-    step('token', { content: `Step ${call}. ` }); step('tool_start', row); step('tool_result', { ...row, result: 'ok' });
-  };
-  const more = () => { send('thinking', { segment: 's', content: calls.join(' ') }); return hidden(); };
+  const tool = (call, row = { tool_name: 'current_datetime', tool_call_id: 'c' + call }) => [['token', { content: `Step ${call}. ` }],
+    ['tool_start', row], ['tool_result', { ...row, result: 'ok' }]].forEach((one) => step(...one));
   const run = () => { think(0); tool(0); think(1); tool(1); think(2); step('token', { content: 'Tuesday.' }); };
   const now = () => {  // of the answer, its last line: narration until the end
     const range = document.createRange(), room = parseFloat(chat.firstElementChild.style.marginTop) || 0;
-    range.selectNodeContents([...bubble().querySelectorAll('.message-text, .turn-narration')].pop());
-    return { words: range.getBoundingClientRect().bottom, shown: shown(), below: below(chat), top: chat.scrollTop, room };
+    range.selectNodeContents([...last('.message-text, .turn-narration')].pop());
+    const below = chat.scrollHeight - chat.scrollTop - chat.clientHeight;
+    return { words: range.getBoundingClientRect().bottom, shown: shown(), below, top: chat.scrollTop, room };
   };
-  window.steady = { send, step, think, tool, run, more, now, shown, toggles, box, whole, hidden, problems, chat };
+  window.steady = { send, next, step, think, tool, run, now, shown, toggles, box, problems, chat };
 }"""
 
 
@@ -265,66 +259,25 @@ def _steady(harness: Harness, lang: str, size: str = "phone") -> Iterator[Any]:
 
 @pytest.mark.parametrize("lang", ["en", "ar"])
 def test_steady_thoughts_by_events(harness: Harness, lang: str) -> None:
-    """Whole and open through text, tools and an approval; closed by the end;
-    then one click opens the whole text, and nothing late closes or cuts it."""
-    calls = CALLS[lang]
+    """Whole and open through text, tools and an approval, closed by the end; one click opens
+    the whole text, and nothing late closes or cuts it. The reader's click while it runs holds."""
+    one, two, three = calls = CALLS[lang]
+    stored = bounded_turn_thinking([{"type": "thinking", "segment": f"s#{n}", "text": text} for n, text in enumerate([one, two, "x" * 15_000])])
     with _steady(harness, lang) as page:
-        got = page.evaluate("""(cut) => { const s = window.steady, out = { problems: s.problems };
-            s.run();
-            s.step('hitl', { state: 'pending', interrupt_id: 'i1', tool: 'shell_exec', payload: { interrupt_id: 'i1' } });
-            out.paused = s.shown(); s.send('hitl', { state: 'approved', interrupt_id: 'i1', tool: 'shell_exec' });
-            s.send('done', { content: 'Tuesday.' }); out.ended = s.shown();
-            s.toggles()[0].click(); out.opened = s.shown(); out.whole = s.whole(0);
-            s.send('thinking', { segment: 's#2', content: 'late' });
-            s.send('hydrate', { rev: 9, content: 'Tuesday.', parts: cut });
-            out.late = s.shown(); window.KazmaChat.beginVoiceTurn('Again?');
-            s.send('hydrate', { turn_id: 'stored', rev: 1, content: 'Tuesday.', parts: cut }); out.blocks = s.toggles().length;
-            return out; }""", bounded_turn_thinking([{"type": "thinking", "segment": f"s#{n}", "text": text}
-                                                     for n, text in enumerate([calls[0], calls[1], "x" * 15_000])]))
-        assert not got["problems"], (len(got["problems"]), got["problems"][:6])
-        assert got["paused"] == calls, "a block is not whole while the turn waits for an approval"
-        assert got["ended"] == ["", "", ""], "the end did not close every block"
-        assert got["opened"] == [calls[0], "", ""] and got["whole"], got["opened"]
-        assert got["late"] == got["opened"], "a late event changed what the reader opened"
-        assert got["blocks"] == 2, "a thought with no text left has a block"
-
-
-@WAYS
-def test_a_long_thought_stays_on_its_newest_line(harness: Harness, lang: str, size: str) -> None:
-    """From its first frame, and at once when the phone is turned, until the
-    reader scrolls up in it, and again from its end. What is marked stays marked."""
-    with _steady(harness, lang, size) as page:
-        def turned(width: int) -> float:
-            page.set_viewport_size({"width": width, "height": 800})
-            at_rest(page)
-            return page.evaluate("window.steady.hidden()")
-        page.evaluate("window.steady.more()")
-        assert turned(SIZES[size][0]) <= 2 and not page.evaluate("window.steady.whole(0)")
-        page.evaluate("(([text]) => getSelection().setBaseAndExtent(text, 2, text, 12))(window.steady.box(0).childNodes)")
-        assert turned(340) <= 2, "the turned phone lost the newest line"
-        page.locator(".turn-flow-think-body").hover()
-        page.mouse.wheel(0, -90)
-        away = eventually(page, lambda page: page.evaluate("window.steady.hidden()"), lambda px: px >= 80)
-        assert page.evaluate("window.steady.more()") > away, "the next words pulled the reader back"
-        assert turned(380) > 80, "the turned phone pulled the reader back"
-        page.mouse.wheel(0, 20_000)
-        eventually(page, lambda page: page.evaluate("window.steady.hidden()"), lambda px: px <= 2)
-        assert page.evaluate("window.steady.more()") <= 2, "back at the end, the block does not follow"
-        assert page.evaluate("getSelection().toString().length") == 10
-
-
-@WAYS
-def test_the_readers_own_click_wins(harness: Harness, lang: str, size: str) -> None:
-    """Folded while the turn runs, a block stays folded; opened by a click, it
-    stays open at the end, whole, which closes only the blocks nobody touched."""
-    calls = CALLS[lang]
-    with _steady(harness, lang, size) as page:
-        got = page.evaluate("""() => { const s = window.steady, out = {};
-            s.think(0); s.toggles()[0].click(); s.tool(0);
-            s.think(1); s.toggles()[1].click(); s.toggles()[1].click(); s.tool(1); s.think(2);
-            out.running = s.shown(); out.limited = !s.whole(1);
-            s.send('stopped'); out.ended = s.shown(); out.whole = s.whole(1); return out; }""")
-        assert got == {"running": ["", calls[1], calls[2]], "ended": ["", calls[1], ""], "limited": True, "whole": True}
+        got = page.evaluate("""(parts) => { const s = window.steady, out = { problems: s.problems };
+            const card = { interrupt_id: 'i1', tool: 'shell_exec', payload: { interrupt_id: 'i1' } };
+            s.run(); s.step('hitl', { state: 'pending', ...card }); out.paused = s.shown();
+            s.send('hitl', { state: 'approved', ...card }); s.send('done', { content: 'Tuesday.' }); out.ended = s.shown();
+            s.toggles()[0].click(); out.opened = s.shown(); s.send('thinking', { segment: 's#2', content: 'late' });
+            s.send('hydrate', { rev: 9, content: 'Tuesday.', parts }); out.late = s.shown();
+            s.next('stored'); s.send('hydrate', { rev: 1, content: 'Tuesday.', parts }); out.stored = s.toggles().length;
+            s.next('clicks'); s.think(0); s.toggles()[0].click(); s.tool(0);
+            s.think(1); s.toggles()[1].click(); s.toggles()[1].click(); s.tool(1); s.think(2); out.running = s.shown();
+            const text = s.box(2).firstChild; getSelection().setBaseAndExtent(text, 2, text, 12);
+            s.step('thinking', { segment: 's#2', content: ' More.' }); out.marked = getSelection().toString().length;
+            s.send('stopped'); out.stopped = s.shown(); return out; }""", stored)
+        assert got == {"problems": [], "paused": calls, "ended": ["", "", ""], "opened": [one, "", ""], "late": [one, "", ""], "stored": 2,
+                       "running": ["", two, three], "marked": 10, "stopped": ["", two, ""]}
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -339,23 +292,19 @@ def test_the_end_does_not_move_the_answer(harness: Harness, size: str, earlier: 
             at_rest(page)
             return page.evaluate("() => window.steady.now()")
         page.evaluate("""(n) => { const s = window.steady;
-            if (n) { s.send('token', { turn_id: 'before', content: 'An older line.\\n\\n'.repeat(n) });
-              s.send('done', { turn_id: 'before' }); window.KazmaChat.beginVoiceTurn('And today?'); }
+            if (n) { s.next('before'); s.send('token', { content: 'An older line.\\n\\n'.repeat(n) }); s.send('done'); s.next('steady'); }
             s.run(); }""", earlier)
         before = seen()
         page.evaluate("(end) => window.steady.send(end, { content: 'Tuesday.' })", end)
         after = seen()
-        assert (before["shown"], after["shown"]) == (CALLS[lang], ["", "", ""]), (before, after)
+        assert (before["shown"], before["below"] <= 2, after["shown"]) == (CALLS[lang], True, ["", "", ""]), (before, after)
         assert abs(after["words"] - before["words"]) <= 2, (before, after)
         lower = seen(480)
         assert lower["below"] <= 2 and lower["room"] <= max(0, after["room"] - 300), (after, lower)
         if earlier:  # A reader further up is not moved.
             page.evaluate("() => { window.steady.chat.scrollTop = 300; }")
             assert seen()["top"] == seen(400)["top"] == 300
-        # An answer that comes only with the end is followed, as ever.
-        page.evaluate("""() => { const s = window.steady; window.KazmaChat.beginVoiceTurn('More?');
-            s.send('token', { turn_id: 'next', content: 'Step.' });
-            s.send('tool_start', { turn_id: 'next', tool_name: 'current_datetime', tool_call_id: 'n' }); }""")
+        page.evaluate("() => { const s = window.steady; s.next('late'); s.tool(0); }")
         at_rest(page)
-        page.evaluate("() => window.steady.send('done', { turn_id: 'next', content: 'A new line.\\n\\n'.repeat(60) })")
-        assert seen()["below"] <= 2, "the new answer ends below the screen"
+        page.evaluate("() => window.steady.send('done', { content: 'A new line.\\n\\n'.repeat(60) })")
+        assert seen()["below"] <= 2, "an answer that comes only with the end is followed, as ever"

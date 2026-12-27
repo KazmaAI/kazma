@@ -279,7 +279,8 @@
     if (kind === 'memory') return 'memory';
     // One plan card per turn. A later task_plan frame replaces it.
     if (kind === 'plan') return 'plan';
-    // A new one after a tool or an approval: the model's thinking text, apart from
+    // One per running stretch of the turn (a turn that pauses for approval
+    // thinks again after it): the model's thinking text, shown apart from
     // the answer when the owner asks (agent.show_thinking). Mirrors
     // turn_document.py::_part_key.
     if (kind === 'thinking') return 'thinking:' + String(part.segment || '');
@@ -390,10 +391,12 @@
     return found;
   }
 
-  /** Mirrors turn_document.py:_is_cut_copy; characters, not UTF-16 units. */
-  function isCutCopy(newT, oldT) {
-    var cut = '\n\n[\u2026]\n\n', size = function(text) { return Array.from(text.split(cut).join('')).length; };
-    return newT.indexOf(cut) >= 0 && size(newT) < size(oldT);
+  /** Mirrors turn_document.py:_thought_rank; characters, not UTF-16 units. */
+  function thoughtRank(part, other) {
+    var words = function(p) { return String(p.text || '').split('\n\n[\u2026]\n\n').join(''); };
+    var text = String(part.text || ''), mine = words(part), size = Array.from(mine).length;
+    var holds = text.startsWith(String(other.text || '')) || (!part.total && mine !== text && mine.endsWith(words(other)));
+    return [mine ? 1 : 0, holds ? 1 : 0, Number(part.total) || size, size];
   }
 
   /**
@@ -408,11 +411,11 @@
     if (!incoming || typeof incoming !== 'object') {
       return existing && typeof existing === 'object' ? existing : {};
     }
-    var oldT = String((existing && existing.text) || '');
-    var newT = String(incoming.text || '');
-    var text = newT;
-    if (oldT.lastIndexOf(newT, 0) === 0 || isCutCopy(newT, oldT)) text = oldT;
-    var out = { type: 'thinking', segment: String(incoming.segment || ''), text: text };
+    var a = thoughtRank(existing || {}, incoming), b = thoughtRank(incoming, existing || {});
+    var differs = [0, 1, 2, 3].find(function(n) { return a[n] !== b[n]; });
+    var kept = a[differs] > b[differs] ? existing : incoming;
+    var out = { type: 'thinking', segment: String(incoming.segment || ''), text: String(kept.text || '') };
+    if (kept.total) out.total = kept.total;
     // The closed duration survives a later checkpoint that only grew the text.
     var secs = Number(incoming.seconds);
     if (!(secs > 0) && existing) secs = Number(existing.seconds);
@@ -1597,14 +1600,15 @@
       var thought = String(ev.content || '');
       if (!thought) return doc;
       var segment = String(ev.segment || '');
-      var sofar = '';
+      var sofar = '', total = 0;
       for (var ti = 0; ti < next.parts.length; ti++) {
         var tp = next.parts[ti];
         if (tp && tp.type === 'thinking' && String(tp.segment || '') === segment) {
           sofar = String(tp.text || '');
+          total = thoughtRank(tp, tp)[2];  // never what the page holds of a cut one
         }
       }
-      next.parts = mergeParts(next.parts, [{ type: 'thinking', segment: segment, text: sofar + thought }]);
+      next.parts = mergeParts(next.parts, [{ type: 'thinking', segment: segment, text: sofar + thought, total: total + Array.from(thought).length }]);
       return next;
     }
     if (type === 'turn_heartbeat') {

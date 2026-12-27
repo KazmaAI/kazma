@@ -36,6 +36,13 @@ def test_thinking_merge(case):
     assert got == {"type": "thinking", "segment": "s1", "text": case["expect"]}
 
 
+@pytest.mark.parametrize("case", DATA["either_order"], ids=lambda c: c["name"])
+def test_the_fuller_record_wins_in_either_order(case):
+    keep, drop = ({"type": "thinking", "segment": "s1", "text": text, **({"total": total} if total else {})}
+                  for text, total in (case["keep"], case["drop"]))
+    assert merge_thinking_part(keep, drop) == merge_thinking_part(drop, keep) == keep
+
+
 def test_the_persisted_path_keeps_one_part_per_stretch():
     """Through merge_parts, as reply_sink writes a turn: checkpoints of one
     stretch merge into one part; a second stretch is its own."""
@@ -112,6 +119,7 @@ def test_a_failed_checkpoint_keeps_the_thinking_for_the_next(monkeypatch):
     assert asyncio.run(durable.commit("")) is False
     sink = _Sink()
     monkeypatch.setattr(_streaming._turn_runtime, "persist_reply", sink)
+    durable._last_at -= _streaming.DURABLE_TEXT_INTERVAL_S  # the next try is due
     assert asyncio.run(durable.commit("")) is True
     assert sink.writes[-1] == [{"type": "thinking", "segment": "s1", "text": "kept"}]
 
