@@ -554,11 +554,10 @@ class DurablePresentation:
             return False
         # In place before the save: what comes after a failed one stands after it, and the next try writes it all.
         self._flow, self._pending, self._thinking, self._closed, self._unsaved = flow, [], None, closed, True
-        self._speaking = self._speaking and not self._arm_close
-        self._arm_close = False
+        self._speaking, self._arm_close = self._speaking and not self._arm_close, False
         try:
             text_out = body if wants_text else ""
-            await asyncio.to_thread(
+            self._unsaved = await asyncio.to_thread(
                 _turn_runtime.persist_reply,
                 self.session_id,
                 self.reply_turn_id,
@@ -577,9 +576,8 @@ class DurablePresentation:
                 pending=not text_out.strip(),
                 thread_id=self.thread_id,
                 parts=parts,
-            )
-            self._written = parts
-            self._unsaved = False
+            ) is False  # refused or failed: persist_reply has logged why
+            self._written = self._written if self._unsaved else parts
             if thinking is not None:
                 self._thinking_at = now
                 self._thinking_len = len(str(thinking.get("text") or ""))
@@ -587,7 +585,7 @@ class DurablePresentation:
             if wants_text:
                 self._last_at = now
                 self._last_len = len(body)
-            return True
+            return not self._unsaved
         except Exception:
             self.failures += 1
             logger.warning(
@@ -602,8 +600,7 @@ class DurablePresentation:
 def _bounded_thinking(text: str, keep: int = THINKING_KEEP_CHARS) -> str:
     """One segment's *text* in at most *keep* characters: its first and last
     halves around :data:`THINKING_CUT`. Stable under appending: bounding
-    ``_bounded_thinking(a) + b`` keeps the same head and the newest tail.
-    The whole turn's limit is ``turn_document.bounded_turn_thinking``."""
+    ``_bounded_thinking(a) + b`` keeps the same head and the newest tail."""
     if len(text) <= keep:
         return text
     half = (keep - len(THINKING_CUT)) // 2

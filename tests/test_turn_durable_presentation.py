@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from kazma_ui.turn_document import THINKING_CUT, THINKING_KEEP_CHARS, _merge_thinking_part, bounded_turn_thinking
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -180,41 +181,57 @@ def test_a_closed_thinking_stretch_stores_its_seconds(session) -> None:
 def test_a_turn_keeps_a_bounded_amount_of_thinking(session) -> None:
     """The limit is the turn's, marks included, however many calls think and
     however many runs an approval cuts it into: the oldest text goes first."""
-    from kazma_ui.sse_chat._streaming import THINKING_KEEP_CHARS, DurablePresentation
+    from kazma_ui.sse_chat._streaming import DurablePresentation
 
     sid, turn = session
     said = [f"{n:02} " + "كلمة 😀 " * 140 for n in range(20)]
     for n, text in enumerate(said):
-        if n in (0, 10):
-            dp = DurablePresentation(sid, turn, sid)
+        dp = dp if n % 10 else DurablePresentation(sid, turn, sid)
         dp.note_thinking(f"{n // 10}#{n}", text, time.monotonic())
         assert asyncio.run(dp.commit("", force=True))
     kept = [p["text"] for p in _row(sid, turn)["parts"]]
-    cut = next(n for n in range(20) if kept[n] != "[…]")
-    assert cut > 0 and kept[cut + 1:] == said[cut + 1:], [len(t) for t in kept]
-    assert kept[cut].startswith("[…]\n\n") and said[cut].endswith(kept[cut].removeprefix("[…]\n\n")), kept[cut][:20]
-    assert sum(map(len, kept)) == THINKING_KEEP_CHARS
+    cut = next(n for n in range(20) if kept[n])
+    assert kept[cut].startswith(THINKING_CUT) and said[cut].endswith(kept[cut].removeprefix(THINKING_CUT)), kept[cut][:20]
+    assert cut > 0 and kept[cut + 1:] == said[cut + 1:] and sum(map(len, kept)) == THINKING_KEEP_CHARS, list(map(len, kept))
 
 
-def test_a_failed_save_keeps_the_order(session, monkeypatch) -> None:
+def test_the_newest_thinking_has_the_first_right_to_the_room() -> None:
+    """Wherever the limit falls in an older text, also in its mark: the total
+    is strict, no mark is split or doubled, and the page's fuller text wins."""
+    from kazma_ui.sse_chat._streaming import _bounded_thinking
+
+    def kept(*texts: str) -> list[str]:
+        return [p["text"] for p in bounded_turn_thinking([{"type": "thinking", "text": text} for text in texts])]
+    whole = "".join(f"{n} فكرة " for n in range(100))
+    for room in range(420):
+        older, twice, newest = kept("OK", _bounded_thinking(whole, 400), "x" * (THINKING_KEEP_CHARS - room))
+        assert older == ("OK" if room >= 402 else "") and len(older + twice) <= room == THINKING_KEEP_CHARS - len(newest)
+        assert all(piece in whole for piece in twice.split(THINKING_CUT)), (room, twice)
+        assert _merge_thinking_part({"text": whole}, {"text": twice})["text"] == whole, room
+    assert kept("OK", _bounded_thinking("y" * 17_005))[0] == ""
+    assert sum(map(len, kept(*["abc"] * 5_334))) <= THINKING_KEEP_CHARS
+
+
+@pytest.mark.parametrize("fail", [lambda *a, **kw: 1 / 0, lambda *a, **kw: False], ids=["raises", "refused"])
+def test_a_failed_save_keeps_the_order(session, monkeypatch, fail) -> None:
     """The next try saves it all in place, also when nothing new came."""
     import kazma_ui.turn_runtime as _tr
     from kazma_ui.sse_chat._streaming import DurablePresentation
 
     sid, turn = session
-    down, save = [True], _tr.persist_reply
-    monkeypatch.setattr(_tr, "persist_reply", lambda *a, **kw: 1 / 0 if down[0] else save(*a, **kw))
+    save = _tr.persist_reply
+    monkeypatch.setattr(_tr, "persist_reply", fail)
     dp, said = DurablePresentation(sid, turn, sid), ""
     for call, state in (("c1", "running"), ("c1", "done"), ("c2", "running")):
         if state == "running":
             dp.note_thinking(call, f"Why {call}.", time.monotonic())
             said += f"Now {call}. "
         dp.note({"type": "tool", "tool_call_id": call, "name": "current_datetime", "state": state})
-        assert asyncio.run(dp.commit(said)) is False
-    down[0] = False
+        assert asyncio.run(dp.commit(said)) is False and not dp.holds_text
+    monkeypatch.setattr(_tr, "persist_reply", save)
     assert asyncio.run(dp.commit(said)) is True
-    stored = [p.get("text") or p["state"] for p in _row(sid, turn)["parts"]]
-    assert stored == ["Why c1.", "Now c1.", "done", "Why c2.", "Now c2.", "running"]
+    assert [p.get("text") or p["state"] for p in _row(sid, turn)["parts"]] == [
+        "Why c1.", "Now c1.", "done", "Why c2.", "Now c2.", "running"]
 
 
 def test_a_tool_row_advances_rather_than_duplicating(session) -> None:

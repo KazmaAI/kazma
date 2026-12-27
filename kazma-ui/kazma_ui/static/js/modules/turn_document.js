@@ -390,22 +390,17 @@
     return found;
   }
 
-  /** Mirrors turn_document.py:_is_cut_from. */
-  function isCutFrom(newT, oldT) {
-    var at = 0;
-    oldT = oldT.trim();
-    return newT.split('[\u2026]').every(function(piece, i) {
-      var found = oldT.indexOf(piece.trim(), at);
-      at = found + piece.trim().length;
-      return i ? found >= 0 : found === 0;
-    });
+  /** Mirrors turn_document.py:_is_cut_copy; characters, not UTF-16 units. */
+  function isCutCopy(newT, oldT) {
+    var cut = '\n\n[\u2026]\n\n', size = function(text) { return Array.from(text.split(cut).join('')).length; };
+    return newT.indexOf(cut) >= 0 && size(newT) < size(oldT);
   }
 
   /**
    * Merge two records of the SAME stretch's thinking text. It only grows
    * while the stretch runs, and the page may hold more of it than the last
-   * checkpoint stored (or the other way round): the record that holds more of
-   * the same text wins, and otherwise the later one. Mirrors
+   * checkpoint stored (or the other way round): the longer record of the
+   * same text wins, and otherwise the later one. Mirrors
    * turn_document.py::_merge_thinking_part; shared cases in
    * tests/fixtures/unified_turn/merge/thinking_merge.json.
    */
@@ -416,7 +411,7 @@
     var oldT = String((existing && existing.text) || '');
     var newT = String(incoming.text || '');
     var text = newT;
-    if (newT.lastIndexOf(oldT, 0) !== 0 && isCutFrom(newT, oldT)) text = oldT;
+    if (oldT.lastIndexOf(newT, 0) === 0 || isCutCopy(newT, oldT)) text = oldT;
     var out = { type: 'thinking', segment: String(incoming.segment || ''), text: text };
     // The closed duration survives a later checkpoint that only grew the text.
     var secs = Number(incoming.seconds);

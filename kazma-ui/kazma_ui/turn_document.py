@@ -734,36 +734,29 @@ def _closed_seconds(part: dict[str, Any] | None) -> int | None:
 
 
 #: The most thinking text a turn keeps, in characters and with its marks (§56),
-#: and the mark where some was left out. The page shows all of it live, a
-#: reload shows this much.
+#: and the mark where some was left out. The page shows all of it live.
 THINKING_KEEP_CHARS = 16_000
 THINKING_CUT = "\n\n[…]\n\n"
 
 
 def bounded_turn_thinking(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """*parts* with one limit for the thinking of all the turn's calls and
-    runs: the oldest text goes first, and its block says so."""
-    mark, out = THINKING_CUT.strip(), [dict(part) for part in parts]
-    blocks = [part for part in out if part.get("type") == "thinking" and part.get("text")]
-    left = THINKING_KEEP_CHARS - sum(len(block["text"][:len(mark)]) for block in blocks)
-    for block in reversed(blocks):
-        text = block["text"]
-        room = max(0, left) + len(text[:len(mark)])  # its own mark always fits
+    """*parts* with one limit for all the turn's thinking, the newest first: the
+    text the limit falls in keeps its end behind a mark, and older ones none
+    (the page draws no block for them)."""
+    out, room = [dict(part) for part in parts], THINKING_KEEP_CHARS
+    for part in reversed(out):
+        text = str(part.get("text") or "") if part.get("type") == "thinking" else ""
         if len(text) > room:
-            block["text"] = f"{mark}\n\n{text[len(mark) + 2 - room:]}" if room > len(mark) + 2 else mark
-        left = room - len(block["text"])
+            # Without what is left of an older mark the limit fell in.
+            text, room = text[len(text) + len(THINKING_CUT) - room:].lstrip(THINKING_CUT), 0
+            part["text"] = THINKING_CUT + text if text else ""
+        room = max(0, room - len(text))
     return out
 
 
-def _is_cut_from(new: str, old: str) -> bool:
-    """Whether *new* is the beginning of *old*, or *old* with some of it left out."""
-    old, at = old.strip(), 0
-    for n, piece in enumerate(new.split(THINKING_CUT.strip())):
-        found = old.find(piece.strip(), at)
-        if found < 0 or (n == 0 and found):
-            return False
-        at = found + len(piece.strip())
-    return True
+def _is_cut_copy(new: str, old: str) -> bool:
+    """Whether *new* was cut to the limit and holds less text than *old*."""
+    return THINKING_CUT in new and len(new.replace(THINKING_CUT, "")) < len(old.replace(THINKING_CUT, ""))
 
 
 def _merge_thinking_part(
@@ -773,9 +766,8 @@ def _merge_thinking_part(
     """Merge two records of the SAME stretch's thinking text.
 
     It only grows while the stretch runs, and the page may hold more of it
-    than the last checkpoint stored (or the other way round): the record that
-    holds more of the same text wins, also over one cut to the turn's limit,
-    and otherwise the later one. Mirrors
+    than the last checkpoint stored (or the other way round): the longer
+    record of the same text wins, and otherwise the later one. Mirrors
     ``turn_document.js:mergeThinkingPart``; shared cases in
     ``tests/fixtures/unified_turn/merge/thinking_merge.json``.
     """
@@ -784,7 +776,7 @@ def _merge_thinking_part(
     old = str((existing or {}).get("text") or "") if isinstance(existing, dict) else ""
     new = str(incoming.get("text") or "")
     text = new
-    if not new.startswith(old) and _is_cut_from(new, old):
+    if old.startswith(new) or _is_cut_copy(new, old):
         text = old
     out: dict[str, Any] = {
         "type": "thinking",

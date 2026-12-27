@@ -10783,14 +10783,27 @@
       // The reader's own choice: no event opens or closes this block again.
       el._kzOpen = !el.classList.contains('is-open');
       _foldThinking(el, el._kzOpen);
-      _toNewestLine(el, body);
+      body._kzAway = false;
+      _toNewestLine(body);
     });
+    body.addEventListener('scroll', function () { _noteReader(body); }, { passive: true });
+    // Drawn for the first time, or in a new width (a turned phone).
+    if (window.ResizeObserver) new ResizeObserver(function () { _toNewestLine(body); }).observe(body);
     return el;
   }
 
-  function _toNewestLine(el, body) {
+  /** A block follows its newest line until the reader scrolls up in it, and
+   *  again once they scroll down to its end. A new size is neither. */
+  function _noteReader(body) {
+    var top = body.scrollTop, was = body._kzTop || 0, end = body.scrollHeight - top - body.clientHeight <= 2;
+    if (end ? top > was : top < was) body._kzAway = !end;
+    body._kzTop = top;
+  }
+
+  function _toNewestLine(body) {
+    if (body._kzAway) return;
     body.scrollTop = body.scrollHeight;
-    el._kzNewest = body.scrollTop;
+    body._kzTop = body.scrollTop;
   }
 
   /** Open while the turn runs or waits for an approval, closed once it has
@@ -10820,21 +10833,17 @@
     var titleEl = el.querySelector('.turn-flow-think-title');
     if (titleEl && titleEl.textContent !== title) titleEl.textContent = title;
     var body = el.querySelector('.turn-flow-think-body');
-    var ended = _turnEnded(doc);
     el.classList.toggle('is-live', live);
-    el.classList.toggle('is-whole', ended);
-    var open = el._kzOpen == null ? !ended : el._kzOpen;
+    el.classList.toggle('is-whole', _turnEnded(doc));
+    var open = el._kzOpen == null ? !_turnEnded(doc) : el._kzOpen;
     if (open !== el.classList.contains('is-open')) _foldThinking(el, open);
     var was = body.textContent;
     if (was === text) return;
-    // Follows the newest line until the reader (not a turned phone) leaves it.
-    var follow = body.scrollTop > (el._kzNewest || 0) - 2 || body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+    _noteReader(body);  // a scroll event comes after its scroll
     // New words join the text node: what the reader marked stays marked.
     if (was && text.startsWith(was)) body.firstChild.appendData(text.slice(was.length));
     else body.textContent = text;
-    if (follow) _toNewestLine(el, body);
-    // A new block has no height before it is on the page.
-    if (!el.isConnected) requestAnimationFrame(function() { _toNewestLine(el, body); });
+    _toNewestLine(body);
   }
 
   /** Paints a turn's end with the answer's words kept where they are on the
@@ -10842,8 +10851,7 @@
    *  scroll becomes room above its first message, until the next is sent. */
   function _paintTurnEnd(turnId, paint) {
     var bubble = messagesEl && _bubbleForTurn(turnId, false);
-    var texts = bubble ? bubble.querySelectorAll('.message-content > .message-text, .message-content > .turn-narration') : [];
-    var answer = texts[texts.length - 1];
+    var answer = bubble && Array.from(bubble.querySelectorAll('.message-content > .message-text, .message-content > .turn-narration')).pop();
     if (!answer) return paint();
     var words = document.createRange();
     var place = function() { words.selectNodeContents(answer); return words.getBoundingClientRect(); };

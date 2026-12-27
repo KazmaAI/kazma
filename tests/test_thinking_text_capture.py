@@ -576,8 +576,7 @@ def test_the_thinking_rule_keeps_real_thinking():
 
 
 def test_two_model_calls_think_in_two_blocks(tmp_path, monkeypatch):
-    """A tool between two model calls: what each of them thought is a block of
-    its own, on the page and in the stored turn, where it was thought."""
+    """A tool between two model calls: two blocks, sent and stored where they were thought."""
     frames, row = _turn(tmp_path, monkeypatch, shown=True,
                         calls=("deepseek reasoning_content", "openrouter reasoning"))
     sent: dict[str, str] = {}

@@ -8557,8 +8557,7 @@ html.kazma-soft-nav #main-content {
   cursor: pointer;
   text-align: start;
 }
-/* While the turn runs: a small window on the newest lines, so a long thought never pushes the answer away. */
-.turn-flow-think:not(.is-whole) > .turn-flow-think-body { max-height: 16em; overflow-y: auto; }
+.turn-flow-think:not(.is-whole) > .turn-flow-think-body { max-height: 16em; overflow-y: auto; }  /* a window on the newest lines while the turn runs */
 .turn-flow-think-body {
   padding-inline-start: 18px;
   color: var(--text-muted);

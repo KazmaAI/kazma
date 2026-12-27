@@ -12,8 +12,7 @@ languages:
   text, not markup) in its own direction, with the catalog's label; the
   answer holds none of it; a reload draws the same block from the stored
   turn; it is closed once the answer is finished, and a click opens it;
-- while the turn runs every block is open and whole, and its end closes them
-  without moving the answer (owner, 2026-12-27);
+- while the turn runs every block is open and whole, and its end closes them;
 - with the setting off (the negative control), no block and the same
   answer.
 """
@@ -37,6 +36,7 @@ from tests.e2e._unified_turn_harness import (  # noqa: E402
     unified_turn_server,
 )
 
+from kazma_ui.turn_document import bounded_turn_thinking  # noqa: E402
 from tests.e2e._waits import at_rest, eventually  # noqa: E402
 
 pytestmark = [pytest.mark.e2e, pytest.mark.slow]
@@ -216,7 +216,6 @@ def test_negative_control_the_setting_off_shows_no_block(harness: Harness, lang:
 
 
 # ── steady while the turn runs, closed at its end (owner, 2026-12-27) ────
-# ``applyTurnEvent`` paints before it returns: a block is read right after its event.
 
 CALLS = {lang: [" ".join([said] * 120) for said in calls] for lang, calls in {
     "en": ["First I check the date.", "Now I read the calendar.", "It is Tuesday, so I answer."],
@@ -230,29 +229,26 @@ _STEADY_JS = r"""(calls) => {
   const bubble = () => [...chat.querySelectorAll('.message-assistant')].pop();
   const toggles = () => (bubble() ? [...bubble().querySelectorAll('.turn-flow-think-toggle')] : []);
   const box = (i) => toggles()[i].parentNode.querySelector('.turn-flow-think-body');
+  const below = (el) => el.scrollHeight - el.scrollTop - el.clientHeight, hidden = () => below(box(0));
   const whole = (i) => box(i).scrollHeight <= box(i).clientHeight + 1;
-  const below = (el) => el.scrollHeight - el.scrollTop - el.clientHeight;
-  // What a reader sees of each block: its text, or '' while it is closed.
-  const shown = () => toggles().map((b, i) => (box(i).checkVisibility() ? box(i).textContent.trim() : ''));
+  const shown = () => toggles().map((b, i) => (box(i).checkVisibility() ? box(i).textContent.trim() : ''));  // '' while closed
   const send = (type, more) => window.KazmaChat.applyTurnEvent({ turn_id: 'steady', seq: ++seq, type, ...more });
-  // While the turn runs a block's text may only grow.
-  const step = (type, more) => {
+  const step = (type, more) => {  // while the turn runs, a block's text only grows
     const was = shown(); send(type, more); const now = shown();
     was.forEach((text, i) => { if (!(now[i] || '').startsWith(text)) problems.push([type, text.slice(-24), now[i]]); });
   };
   const think = (call) => calls[call].match(/.{1,60}/g).forEach((content) => step('thinking', { segment: 's#' + call, content }));
-  const tool = (call) => {
-    const row = { tool_name: 'current_datetime', tool_call_id: 'c' + call };
+  const tool = (call, row = { tool_name: 'current_datetime', tool_call_id: 'c' + call }) => {
     step('token', { content: `Step ${call}. ` }); step('tool_start', row); step('tool_result', { ...row, result: 'ok' });
   };
+  const more = () => { send('thinking', { segment: 's', content: calls.join(' ') }); return hidden(); };
   const run = () => { think(0); tool(0); think(1); tool(1); think(2); step('token', { content: 'Tuesday.' }); };
-  const now = () => {
-    // The answer's last line: narration until the end makes it the answer.
+  const now = () => {  // of the answer, its last line: narration until the end
     const range = document.createRange(), room = parseFloat(chat.firstElementChild.style.marginTop) || 0;
     range.selectNodeContents([...bubble().querySelectorAll('.message-text, .turn-narration')].pop());
     return { words: range.getBoundingClientRect().bottom, shown: shown(), below: below(chat), top: chat.scrollTop, room };
   };
-  window.steady = { send, step, think, tool, run, now, shown, toggles, box, whole, below, problems, calls, chat };
+  window.steady = { send, step, think, tool, run, more, now, shown, toggles, box, whole, hidden, problems, chat };
 }"""
 
 
@@ -276,38 +272,45 @@ def test_steady_thoughts_by_events(harness: Harness, lang: str) -> None:
         got = page.evaluate("""(cut) => { const s = window.steady, out = { problems: s.problems };
             s.run();
             s.step('hitl', { state: 'pending', interrupt_id: 'i1', tool: 'shell_exec', payload: { interrupt_id: 'i1' } });
-            out.paused = s.shown();
-            s.send('hitl', { state: 'approved', interrupt_id: 'i1', tool: 'shell_exec' });
+            out.paused = s.shown(); s.send('hitl', { state: 'approved', interrupt_id: 'i1', tool: 'shell_exec' });
             s.send('done', { content: 'Tuesday.' }); out.ended = s.shown();
             s.toggles()[0].click(); out.opened = s.shown(); out.whole = s.whole(0);
             s.send('thinking', { segment: 's#2', content: 'late' });
-            s.send('hydrate', { rev: 9, content: 'Tuesday.', parts: [{ type: 'thinking', segment: 's#0', text: cut }] });
-            out.late = s.shown(); return out; }""", "[…]\n\n" + calls[0][-50:])
+            s.send('hydrate', { rev: 9, content: 'Tuesday.', parts: cut });
+            out.late = s.shown(); window.KazmaChat.beginVoiceTurn('Again?');
+            s.send('hydrate', { turn_id: 'stored', rev: 1, content: 'Tuesday.', parts: cut }); out.blocks = s.toggles().length;
+            return out; }""", bounded_turn_thinking([{"type": "thinking", "segment": f"s#{n}", "text": text}
+                                                     for n, text in enumerate([calls[0], calls[1], "x" * 15_000])]))
         assert not got["problems"], (len(got["problems"]), got["problems"][:6])
         assert got["paused"] == calls, "a block is not whole while the turn waits for an approval"
         assert got["ended"] == ["", "", ""], "the end did not close every block"
         assert got["opened"] == [calls[0], "", ""] and got["whole"], got["opened"]
         assert got["late"] == got["opened"], "a late event changed what the reader opened"
+        assert got["blocks"] == 2, "a thought with no text left has a block"
 
 
 @WAYS
 def test_a_long_thought_stays_on_its_newest_line(harness: Harness, lang: str, size: str) -> None:
-    """From its first frame, also when the phone is turned, until the reader
-    scrolls up in it. What the reader has marked stays marked."""
+    """From its first frame, and at once when the phone is turned, until the
+    reader scrolls up in it, and again from its end. What is marked stays marked."""
     with _steady(harness, lang, size) as page:
-        page.evaluate("() => { const s = window.steady; s.send('thinking', { segment: 's', content: s.calls.join(' ') }); }")
-        at_rest(page)
-        first = page.evaluate("""() => { const s = window.steady, box = s.box(0);
-            getSelection().setBaseAndExtent(box.firstChild, 2, box.firstChild, 12);
-            return [s.whole(0), s.below(box)]; }""")
-        assert first[0] is False and first[1] <= 2, first
-        page.set_viewport_size({"width": 340, "height": 800})
-        at_rest(page)
-        below, marked, reader = page.evaluate("""() => { const s = window.steady, box = s.box(0), got = [];
-            const more = () => s.send('thinking', { segment: 's', content: s.calls[1] });
-            more(); got.push(s.below(box), getSelection().toString().length);
-            box.scrollTop = 40; more(); return [...got, box.scrollTop]; }""")
-        assert below <= 2 and marked == 10 and reader == 40, (below, marked, reader)
+        def turned(width: int) -> float:
+            page.set_viewport_size({"width": width, "height": 800})
+            at_rest(page)
+            return page.evaluate("window.steady.hidden()")
+        page.evaluate("window.steady.more()")
+        assert turned(SIZES[size][0]) <= 2 and not page.evaluate("window.steady.whole(0)")
+        page.evaluate("(([text]) => getSelection().setBaseAndExtent(text, 2, text, 12))(window.steady.box(0).childNodes)")
+        assert turned(340) <= 2, "the turned phone lost the newest line"
+        page.locator(".turn-flow-think-body").hover()
+        page.mouse.wheel(0, -90)
+        away = eventually(page, lambda page: page.evaluate("window.steady.hidden()"), lambda px: px >= 80)
+        assert page.evaluate("window.steady.more()") > away, "the next words pulled the reader back"
+        assert turned(380) > 80, "the turned phone pulled the reader back"
+        page.mouse.wheel(0, 20_000)
+        eventually(page, lambda page: page.evaluate("window.steady.hidden()"), lambda px: px <= 2)
+        assert page.evaluate("window.steady.more()") <= 2, "back at the end, the block does not follow"
+        assert page.evaluate("getSelection().toString().length") == 10
 
 
 @WAYS
@@ -320,10 +323,8 @@ def test_the_readers_own_click_wins(harness: Harness, lang: str, size: str) -> N
             s.think(0); s.toggles()[0].click(); s.tool(0);
             s.think(1); s.toggles()[1].click(); s.toggles()[1].click(); s.tool(1); s.think(2);
             out.running = s.shown(); out.limited = !s.whole(1);
-            s.send('stopped'); out.ended = s.shown(); out.whole = s.whole(1);
-            return out; }""")
-        assert got["running"] == ["", calls[1], calls[2]] and got["ended"] == ["", calls[1], ""], got
-        assert (got["limited"], got["whole"]) == (True, True)
+            s.send('stopped'); out.ended = s.shown(); out.whole = s.whole(1); return out; }""")
+        assert got == {"running": ["", calls[1], calls[2]], "ended": ["", calls[1], ""], "limited": True, "whole": True}
 
 
 @pytest.mark.parametrize("size", SIZES)
@@ -333,9 +334,8 @@ def test_the_end_does_not_move_the_answer(harness: Harness, size: str, earlier: 
     """The blocks close above the answer; its lines stay where they are, and
     on the screen when the view gets lower (a turned phone, the keyboard)."""
     with _steady(harness, lang, size) as page:
-        def seen(height: int = 0) -> dict[str, Any]:
-            if height:
-                page.set_viewport_size({"width": SIZES[size][0], "height": height})
+        def seen(height: int = 800) -> dict[str, Any]:
+            page.set_viewport_size({"width": SIZES[size][0], "height": height})
             at_rest(page)
             return page.evaluate("() => window.steady.now()")
         page.evaluate("""(n) => { const s = window.steady;
@@ -343,10 +343,10 @@ def test_the_end_does_not_move_the_answer(harness: Harness, size: str, earlier: 
               s.send('done', { turn_id: 'before' }); window.KazmaChat.beginVoiceTurn('And today?'); }
             s.run(); }""", earlier)
         before = seen()
-        assert before["shown"] == CALLS[lang], before
         page.evaluate("(end) => window.steady.send(end, { content: 'Tuesday.' })", end)
         after = seen()
-        assert after["shown"] == ["", "", ""] and abs(after["words"] - before["words"]) <= 2, (before, after)
+        assert (before["shown"], after["shown"]) == (CALLS[lang], ["", "", ""]), (before, after)
+        assert abs(after["words"] - before["words"]) <= 2, (before, after)
         lower = seen(480)
         assert lower["below"] <= 2 and lower["room"] <= max(0, after["room"] - 300), (after, lower)
         if earlier:  # A reader further up is not moved.
