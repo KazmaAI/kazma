@@ -135,10 +135,12 @@ def ended_word(reason: str, lang: str = "en", gate: str = "", tool: str = "", ta
 
 
 def attention(run: Run) -> bool:
-    """Whether the run needs the owner: stalled, stuck, failed or unknown,
+    """Whether the run needs the owner: waiting, stalled, failed or unknown,
     and not already decided about (a retried or dismissed failure stays
     listed under ``/runs all``)."""
-    return run.state in (RunState.STALLED, RunState.FAILED, RunState.UNKNOWN) and not run.handled
+    return not run.handled and run.state in (
+        RunState.WAITING_HUMAN, RunState.STALLED, RunState.FAILED, RunState.UNKNOWN,
+    )
 
 
 def _line(run: Run, now: float, lang: str) -> str:

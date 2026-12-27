@@ -95,6 +95,12 @@ def _bell(source: str, row: Any) -> Problem | None:
     data = row.to_dict() if hasattr(row, "to_dict") else row
     if not isinstance(data, dict):
         return None
+    # Activation and informational notices belong only in the bell.
+    if data.get("status") in {"ACTIVE", "OK"} or data.get("severity") == "SUCCESS":
+        return None
+    # Cancellation is also INFO, but a stopped run still belongs here.
+    if source == "acquisition" and data.get("status") == "resumed":
+        return None
     callback = str(data.get("callback_id") or "")
     severity = "critical" if str(data.get("severity") or "").upper() in ("ERROR", "CRITICAL") else "warn"
     return Problem(
