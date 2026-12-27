@@ -902,9 +902,6 @@ class LocalToolRegistry:
                 # Preserve the uncertainty through output hooks. A returned
                 # failure does not prove that a mutator made no changes.
                 payload["effect_uncertain"] = True
-            elif _invoked and not _read_only:
-                # Swarm passes raw registry results to the loop breaker.
-                payload["tool_name"] = tool_name
             # What a swarm task has read: its next fetch is judged by it (a
             # call that fetched an address read outside text, receipt or not).
             from kazma_core.safety.outside_text_fetch import record_registry_result
@@ -1012,7 +1009,10 @@ class LocalToolRegistry:
                 else:
                     logger.info("Tool '%s' refused before running: %s", tool.name, preview)
                 await asyncio.to_thread(_record_procedural_outcome, tool_name, arguments, success=False)
-                return await _with_post({"content": exc.content(), "is_error": True, "refused": True})
+                payload = {"content": exc.content(), "is_error": True, "refused": True}
+                if isinstance(exc, KnownEffectError):
+                    payload["known_effect_error"] = True
+                return await _with_post(payload)
 
             except TypeError as exc:
                 # Argument-shape mismatch (e.g. wrong types from the model).

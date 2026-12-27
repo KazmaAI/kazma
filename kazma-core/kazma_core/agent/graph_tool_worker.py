@@ -1792,14 +1792,11 @@ async def tool_worker_node(
                 is_error=result.get("is_error", False),
                 duration_ms=duration_ms,
             )
-            # Refused before anything ran (the registry says so): the loop
-            # breaker counts it apart from tool failures (plan D1). Never
-            # for a call whose effects are unknown.
-            if result.get("refused") and not result.get("effect_uncertain"):
-                final["refused"] = True
+            for flag in ("refused", "known_effect_error", "effect_uncertain", "not_run"):
+                if result.get(flag):
+                    final[flag] = True
             if result.get("not_run"):
-                # Held by its receipts (effect_journal): it did nothing, so it
-                # proves no plan step.
+                # Held by its receipts, so it proves no plan step.
                 final["outcome"] = "policy"
             return final
 

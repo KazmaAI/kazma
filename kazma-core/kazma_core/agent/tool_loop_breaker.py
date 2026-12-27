@@ -45,7 +45,7 @@ HARD_FAILURE_THRESHOLD = 3
 # rounds of refusals with no successful call in between -- instead of the
 # three hard rounds that ended a turn after three honest typos (resilience
 # plan D1, live 2026-11-04). The SAME call refused again with the same
-# arguments stops at once unless a successful change intervened.
+# arguments stops at once. Only known program failures allow a retry after a change.
 REFUSAL_ALLOWANCE = 6
 _REFUSED_SIGNATURES_KEPT = 48
 
@@ -282,6 +282,9 @@ def classify_tool_result(result: dict[str, Any]) -> ToolOutcome:
 
         words = outside_fences(content)
 
+    if result.get("known_effect_error") and result.get("refused") and not result.get("effect_uncertain"):
+        return ToolOutcome.REFUSED
+
     if _USER_DENY_PATTERNS.search(words) or "denied by user" in words.lower():
         return ToolOutcome.USER_DENY
 
@@ -501,6 +504,18 @@ _REFUSAL_STOP = (
 )
 
 
+def _successful_change(result: dict[str, Any]) -> bool:
+    from kazma_core.safety.side_effects import (
+        EffectKind, get_effect_profile, is_plain_read, writes_only_working_state,
+    )
+
+    name = result.get("name") or result.get("tool_name")
+    if not name or any(result.get(k) for k in ("is_error", "refused", "effect_uncertain", "not_run")):
+        return False
+    return (not is_plain_read(name) and not writes_only_working_state(name)
+            and get_effect_profile(name).effect != EffectKind.WRITE_MEMORY)
+
+
 def update_breaker(
     previous_consecutive: int,
     results: list[dict[str, Any]],
@@ -528,8 +543,8 @@ def update_breaker(
         own count, which trips at ``refusal_allowance``; an OK resets it. A
         call refused again with the same arguments (``signatures_by_id``:
         tool_call_id -> ``tool_signature``, kept across the turn in
-        ``previous_refused_signatures``) trips at once unless a successful
-        non-read-only call intervened.
+        ``previous_refused_signatures``) trips immediately. Known program
+        failures can recur after a change, up to five times in total.
     """
     stamped: list[dict[str, Any]] = []
     outcomes: list[ToolOutcome] = []
@@ -561,36 +576,30 @@ def update_breaker(
         consecutive = 0
 
     refusals = 0 if has_ok else previous_refusals + (1 if has_refused else 0)
-    known = list(previous_refused_signatures or ())
-    if known and has_ok:
-        from kazma_core.safety.side_effects import is_read_only
-
-        # Parallel results have no reliable order. Expire only older rounds,
-        # then remember every refusal from this batch.
-        for result in stamped:
-            name = result.get("name") or result.get("tool_name")
-            if (
-                result["outcome"] == ToolOutcome.OK
-                and name
-                and not result.get("is_error")
-                and not result.get("effect_uncertain")
-                and not result.get("not_run")
-                and not result.get("refused")
-                and not is_read_only(name)
-            ):
-                known.clear()
-                break
+    # Bare hashes (including old checkpoints) are permanent refusals.
+    # +N:hash is a known failure, -N:hash allows one retry after a change.
+    history = {}
+    for entry in previous_refused_signatures or ():
+        mark, _, sig = entry.rpartition(":")
+        if len(mark) == 2 and mark[0] in "+-" and mark[1] in "1234":
+            history[sig] = int(mark)
+        else:
+            history[entry] = 0
     repeated: list[str] = []
-    for tr2, outcome in zip(stamped, outcomes, strict=True):
-        if outcome != ToolOutcome.REFUSED:
+    for result in stamped:
+        if result["outcome"] != ToolOutcome.REFUSED:
+            if history and _successful_change(result):
+                history = {sig: -abs(n) for sig, n in history.items()}
             continue
-        sig = (signatures_by_id or {}).get(str(tr2.get("tool_call_id") or ""))
+        sig = (signatures_by_id or {}).get(str(result.get("tool_call_id") or ""))
         if not sig:
             continue
-        if sig in known:
-            repeated.append(str(tr2.get("name") or "a tool"))
-        else:
-            known.append(sig)
+        previous = history.get(sig)
+        count = 1 + abs(previous or 0) if result.get("known_effect_error") else 0
+        if (previous is not None and previous >= 0) or count >= 5:
+            repeated.append(str(result.get("name") or "a tool"))
+        history[sig] = count
+    known = [f"{n:+}:{sig}" if n else sig for sig, n in history.items()]
     known = known[-_REFUSED_SIGNATURES_KEPT:]
 
     tripped_by = ""
