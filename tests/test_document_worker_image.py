@@ -20,6 +20,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 import textwrap
 from pathlib import Path
 from types import SimpleNamespace
@@ -426,6 +427,7 @@ def _image_script(monkeypatch, *, built_now: bool):
     broker serves, and every ``image rm`` it sends."""
     import importlib.util
 
+    monkeypatch.delenv("BUILDX_BUILDER", raising=False)
     monkeypatch.setattr(docker_cli, "engine_in_force", lambda: "desktop")
     spec = importlib.util.spec_from_file_location("_dwi_prune", REPO / "scripts" / "document_worker_image.py")
     module = importlib.util.module_from_spec(spec)
@@ -461,6 +463,7 @@ def _image_script(monkeypatch, *, built_now: bool):
     monkeypatch.setattr(module, "docker_argv", lambda args, context=None: ["docker", *args])
     monkeypatch.setattr(module, "_image", image)
     monkeypatch.setattr(module, "_built", lambda docker: list(images))
+    module._real_run = module._run
     monkeypatch.setattr(module, "_run", run)
     monkeypatch.setattr(module, "_guard_broker", lambda: {"image": "kazma-document-worker:src-0000000000000004"})
     monkeypatch.setattr(module.subprocess, "call", call)
@@ -514,7 +517,7 @@ def test_cache_cleanup_result(monkeypatch, capsys, command, result):
 
     def run(docker, *args, timeout):
         if result == "timeout":
-            raise subprocess.TimeoutExpired(args, timeout, stderr=b"busy\n")
+            raise subprocess.TimeoutExpired(args, timeout)
         return SimpleNamespace(returncode=int(result == "refused"), stderr="denied\n" + "x" * 250,
                                stdout="Total reclaimed space: 0B\n")
 
@@ -527,7 +530,7 @@ def test_cache_cleanup_result(monkeypatch, capsys, command, result):
     else:
         assert len(err.splitlines()) == 1 and len(err.strip()) <= 200
         if result == "timeout":
-            assert "timed out" in err and "busy" in err
+            assert "timed out after 300 s" in err
         else:
             assert "denied" in err
 
@@ -544,7 +547,7 @@ def test_cache_untouched(monkeypatch, capsys, engine, argv, code):
         monkeypatch.setattr(module.subprocess, "call", lambda *a, **kw: 1)
     assert module.main(argv) == code
     out, err = capsys.readouterr()
-    assert "cache" not in (out + err).lower()
+    assert "build cache" not in (out + err).lower()  # a path may hold the word
 
 
 @pytest.mark.parametrize("built_now", [False, True], ids=["a new build", "already built"])
@@ -594,4 +597,35 @@ def test_image_timeout_still_allows_cache_cleanup(monkeypatch, capsys, command):
     monkeypatch.setattr(module, "_run", run)
     assert module.main([command]) == int(command == "prune")
     out, err = capsys.readouterr()
-    assert "1GB" in out and "timed out" in err
+    assert "1GB" in out and "timed out after 120 s" in err
+
+
+@pytest.mark.parametrize("case", ["switched", "gone", "builder"])
+def test_only_kazmas_own_engine_is_cleared(monkeypatch, capsys, case):
+    """The context may change after the check: the command still names Kazma's."""
+    module, _, _, _ = _image_script(monkeypatch, built_now=True)
+    sent = []
+    monkeypatch.setattr(module, "_run", module._real_run)
+    monkeypatch.setattr(module, "run_bounded", lambda argv, **kw: sent.append(argv) or SimpleNamespace(
+        returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(module, "docker_argv", docker_cli.docker_argv)
+    monkeypatch.setattr(docker_cli, "engine_in_force", lambda: "kazma")
+    monkeypatch.setattr(docker_cli, "_on_windows", lambda: False)
+    monkeypatch.setattr(docker_cli, "_context_in_force", lambda: docker_cli.DESKTOP_CONTEXT)
+    monkeypatch.setattr(docker_cli, "find_docker_cli", lambda: None if case == "gone" else "docker")
+    if case == "builder":
+        monkeypatch.setenv("BUILDX_BUILDER", "other")
+    failed = module._prune_cache(module.docker_argv, None)
+    assert sent == ([["docker", "--context", docker_cli.KAZMA_CONTEXT, "builder", "prune", "--force",
+                      "--filter", "until=168h"]] if case == "switched" else [])
+    assert failed == int(case == "gone") and ("unavailable" in capsys.readouterr().err) == (case == "gone")
+
+
+def test_a_docker_that_hangs_behind_another_process_ends_in_time(monkeypatch):
+    """wsl.exe starts a second wsl.exe that holds the output."""
+    module, _, _, _ = _image_script(monkeypatch, built_now=True)
+    code = "import subprocess,sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)']).wait()"
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        module._real_run(lambda args: [sys.executable, "-c", code], "version", timeout=1)
+    assert time.monotonic() - started < 15

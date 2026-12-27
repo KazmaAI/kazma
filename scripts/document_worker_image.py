@@ -8,9 +8,10 @@ fingerprint of everything the build reads
 (``kazma_core/documents/worker_image.py``)::
 
     python scripts/document_worker_image.py build     # build (or say it is built),
-                                                      # then remove older builds
+                                                      # then remove older builds and
+                                                      # build files unused for a week
     python scripts/document_worker_image.py status    # what is built, what serves
-    python scripts/document_worker_image.py prune     # remove older builds
+    python scripts/document_worker_image.py prune     # remove both
 
 Run it in the install folder with the install's Python. A build takes a few
 minutes the first time (the engines) and seconds after that (only the code
@@ -40,6 +41,7 @@ from kazma_core.container_services import docker_call  # noqa: E402
 from kazma_core.docker_cli import docker_argv  # noqa: E402
 from kazma_core.documents import worker_image  # noqa: E402
 from kazma_core.documents.worker_bundle import code_fingerprint  # noqa: E402
+from kazma_core.security.process_budget import run_bounded  # noqa: E402
 
 DOCKERFILE = Path("deploy") / "document-worker" / "Dockerfile"
 
@@ -55,10 +57,15 @@ def _docker():
 
 
 def _run(docker, *args: str, timeout: float = 60.0) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(  # nosec B603 - fixed argv, docker by docker_cli's route, no shell
-        docker_call(docker, list(args)), capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=timeout, check=False,
-    )
+    # run_bounded ends the whole tree: wsl.exe starts a second wsl.exe, and
+    # subprocess.run waits past its limit for the output that one holds.
+    return run_bounded(docker_call(docker, list(args)), env=dict(os.environ), text=True, timeout=timeout,
+                       output_bytes=8 * 1024 * 1024)
+
+
+def _why(exc: Exception) -> str:
+    """The reason first: a timeout's own words begin with the whole command."""
+    return f"timed out after {exc.timeout:g} s" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
 
 
 def _image(docker, ref: str) -> dict | None:
@@ -199,19 +206,15 @@ def _prune_cache(docker, deadline: float | None) -> int:
         return argv
 
     try:
-        if docker_cli.engine_in_force() != "kazma":
+        # BUILDX_BUILDER sends the command to that builder, whatever the engine.
+        if docker_cli.engine_in_force() != "kazma" or os.environ.get("BUILDX_BUILDER"):
             return 0
         timeout = 300 if deadline is None else min(300, deadline - time.monotonic())
         if timeout <= 0:
             raise subprocess.TimeoutExpired("builder prune", 0)
         result = _run(own_engine, "builder", "prune", "--force", "--filter", "until=168h", timeout=timeout)
-    except subprocess.TimeoutExpired as exc:
-        detail = exc.stderr or exc.stdout or b""
-        if isinstance(detail, bytes):
-            detail = detail.decode("utf-8", errors="replace")
-        reason = f"timed out after {exc.timeout:g}s {detail}"
     except (OSError, subprocess.SubprocessError) as exc:
-        reason = str(exc)
+        reason = _why(exc)
     else:
         if result.returncode == 0:
             last = result.stdout.rstrip().rpartition("\n")[2]
@@ -240,14 +243,14 @@ def _prune_older(docker, tag: str, *, keep_older: int, deadline: float | None = 
     try:
         older = [ref for ref in _built(docker) if ref not in keep][max(0, keep_older):]
     except (OSError, subprocess.SubprocessError) as exc:
-        print(f"Could not list older builds: {exc}"[:200], file=sys.stderr)
+        print(f"Could not list older builds: {_why(exc)}"[:200], file=sys.stderr)
         return 1 + _prune_cache(docker, deadline)
     failed = 0
     for ref in older:
         try:
             result = _run(docker, "image", "rm", ref, timeout=120)
         except (OSError, subprocess.SubprocessError) as exc:
-            print(f"Could not remove {ref}: {exc}"[:200], file=sys.stderr)
+            print(f"Could not remove {ref}: {_why(exc)}"[:200], file=sys.stderr)
             failed += 1
             break
         if result.returncode == 0:
