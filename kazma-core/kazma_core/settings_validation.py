@@ -334,6 +334,12 @@ def _telegram_chat(value: Any) -> Any:
                           "or a public @name.")
 
 
+def _update_mode(value: Any) -> str:
+    if value not in ("all", "off"):
+        raise SettingRejected("Choose all or off.")
+    return value
+
+
 def _alerts_bot_choice(value: Any) -> Any:
     # Which bot sends Kazma's alerts (ops_alerts.ALERTS_BOT_KEY).
     from kazma_core.observability.ops_alerts import ALERTS_BOT_CHOICES
@@ -790,6 +796,7 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
         ENGINE_KEY: (_container_engine, "containers"),
         EVENTS_KEY: (_lifecycle_events, "notifications"),
         # Settings -> Alerts (the unified alerts plan, Stage 3).
+        "notifications.update_watch": (_update_mode, "notifications"),
         "notifications.ops.channels": (_alert_routes, "notifications"),
         NOTICES_TO_CHATS_KEY: (_strict_bool, "notifications"),
         EMAIL_TO_KEY: (_email_address, "notifications"),

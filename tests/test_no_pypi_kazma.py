@@ -608,13 +608,15 @@ def settings_github(monkeypatch):
     seen: list[str] = []
 
     def install(answer: Any) -> list[str]:
-        def fake_get(url: str, **_kw: Any) -> _Resp:
-            seen.append(url)
+        def fake_get(request):
+            assert request.method == "GET"
+            seen.append(str(request.url))
             if isinstance(answer, Exception):
                 raise answer
-            return answer
+            return httpx.Response(answer.status_code, json=answer._body)
 
-        monkeypatch.setattr(httpx, "get", fake_get)
+        client = httpx.AsyncClient
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(fake_get), **kw))
         return seen
 
     return install
@@ -667,11 +669,11 @@ def test_settings_says_when_github_is_unreachable(settings_github):
 
 
 def test_release_versions_compare_by_number():
-    from kazma_core.settings_manager import _release_key
+    from kazma_cli.update import is_newer
 
-    assert _release_key("0.11.0+g1a2b3c4") == _release_key("0.11") == (0, 11)
-    assert _release_key("0.12.0") > _release_key("0.11.9")
-    assert _release_key("1.0.0rc1") == _release_key("1.0.0")
+    assert not is_newer("0.11.0+g1a2b3c4", "0.11.0")
+    assert is_newer("0.11.9", "0.12.0")
+    assert not is_newer("1.0.0rc1", "1.0.0")
 
 
 # ── the swarm page: an import error, not a package ──────────────────────────
