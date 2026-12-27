@@ -241,6 +241,22 @@ def _persist_attachment(attachment: Attachment) -> str:
     return str(dest.resolve())
 
 
+def _scanned_note(total: int, scanned: tuple[int, ...]) -> str:
+    """What the model is told about pages that have no text layer."""
+
+    from kazma_core.english_count import count_noun
+
+    which = "This is a scanned document" if len(scanned) == total else "Some pages are scanned"
+    pages = count_noun(total, "page")
+    count = f"{len(scanned)} of {pages}" if len(scanned) != total else f"all {pages}"
+    return (
+        f"{which}: {count} have no text layer, so their text needs OCR "
+        f"(about 15-45 s a page). ocr_document reads a few pages per call; "
+        f"document_import reads the whole file in the background, and "
+        f"document_status shows how many pages are done."
+    )
+
+
 def _try_parse_attachment(path: str, *, max_chars: int = 2000) -> str:
     """Best-effort synchronous parse of a document attachment for prompt injection.
 
@@ -261,12 +277,14 @@ def _try_parse_attachment(path: str, *, max_chars: int = 2000) -> str:
         document = service.text_layer_sync(p, approved_path=p)
         scanned = service.pages_needing_ocr(document)
         total = len(document.pages)
-        note, scans = service.scan_note(document, scanned) if scanned else ("", [])
-        if scans and len(scans) == total:
-            return note
+        if scanned and not service.config.ocr_enabled:
+            excerpt = service.read_ir(document, max_chars=max_chars, fence=False).as_tool_output()
+            return f"{excerpt}\n\n[{service.scan_note(total, scanned)}]"
+        if scanned and len(scanned) == total:
+            return _scanned_note(total, scanned)
         excerpt = service.read_ir(document, max_chars=max_chars, fence=False).as_tool_output()
-        if note:
-            excerpt += "\n" + note
+        if scanned:
+            excerpt += "\n" + _scanned_note(total, scanned)
         return excerpt
     except DocumentParseError as exc:
         return f"Error: {exc.safe_message}"

@@ -20,14 +20,12 @@ from kazma_core.documents.ocr.base import OcrPageResult, OcrReadiness
 from kazma_core.documents.ocr.neural_models import ModelStatus
 from kazma_core.documents.sandbox import SandboxResult
 
-PDF = b"%PDF-1.7"
-PNG = b"\x89PNG\r\n\x1a\n"
-DOCX = b"PK\x03\x04"
+PDF, PNG, DOCX = b"%PDF-1.7", b"\x89PNG\r\n\x1a\n", b"PK\x03\x04"
 MIB = 1024**2
 
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
-    state = NS(runs=[], reads=[], limit=1024, problem=None)
+    state = NS(runs=[], reads=[], limit=1024, problem=None, now=0)
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setitem(sys.modules, "resource", NS(
         RLIMIT_AS=9, RLIM_INFINITY=-1, getrlimit=lambda kind: (state.limit * MIB, 0)))
@@ -106,12 +104,9 @@ def test_parse(machine, tmp_path, monkeypatch, data, pages, expected):
         for force in (True, False):
             parsed = svc.parse_ingested_blob(source, force_ocr=force)
             gaps = read_gaps(parsed)
-            if pages in ("u", "cb"):
-                assert not gaps["unread_pages"] and (gaps["complete"] if pages=="cb" else "Pages without text" in str(gaps["warnings"]))
-                continue
-            assert not gaps["complete"] and gaps["unread_pages"] == [len(pages)]
+            assert not gaps["complete"] and gaps["unread_pages"] == ([1, 2] if pages=="cb" else [len(pages)])
             assert "OCR is turned off" in str(gaps["warnings"])
-            assert unreadable_scan(parsed) == (svc.ocr_off_note() if pages == "s" else None)
+            assert unreadable_scan(parsed) == (svc.ocr_off_note() if pages in ("u","s") else None)
         return
     response, _ = svc._run_parser_worker(
         source, operation="parse", force_ocr=pages in ("off", "disabled"), allow_ocr=pages != "disabled")
@@ -136,13 +131,12 @@ def test_exit(caplog, machine, tmp_path, monkeypatch, case):
                             ocr_engine="tesseract" if case == "tesseract" else "auto")
     probe = Mock(wraps=service.select_ocr_provider)
     monkeypatch.setattr(service, "select_ocr_provider", probe)
-    clock = [0]
-    monkeypatch.setattr(service, "time", NS(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(service, "time", NS(monotonic=lambda: machine.now))
     def run(req):
         machine.runs.append(req.memory_limit_bytes // MIB)
         assert len(machine.runs) <= 2
         if len(machine.runs) == 1:
-            clock[0] += config.worker_timeout_seconds if case == "expired" else 2
+            machine.now += config.worker_timeout_seconds if case == "expired" else 2
             if case == "again":
                 (req.work_dir / "result.json").write_text("{}")
                 (req.work_dir / "scratch").mkdir()
@@ -162,8 +156,7 @@ def test_exit(caplog, machine, tmp_path, monkeypatch, case):
     assert error.value.code == {"expired": "parser_timeout", "timeout": "parser_timeout",
                                 "overflow": "parser_output_limit"}.get(case, "parser_result_missing")
     assert machine.runs == [config.worker_memory_mb] + ([2048] if case in ("again", "full") else [])
-    if case not in ("other", "crash"):
-        assert "returncode=86" in caplog.text and "last line" in caplog.text
+    assert case in ("other", "crash") or ("returncode=86" in caplog.text and "last line" in caplog.text)
     assert probe.call_count <= 1
     assert not list((tmp_path / "parser-runs").iterdir())
 
@@ -176,37 +169,57 @@ def test_worker_keeps_reading(machine, monkeypatch, platform, first, limit):
     machine.limit = limit
     pipeline._check_neural_memory(first)
 
-@pytest.mark.parametrize("kind", ["mixed", "scan", "picture"])
-@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("kinds", ["t", "tblscd" + "p"*6, "ss", "sss", "p"*12, "i", "on"])
 @pytest.mark.parametrize("lang", ["en", "ar"])
-def test_chat(tmp_path, monkeypatch, kind, enabled, lang):
+def test_chat(tmp_path, monkeypatch, kinds, lang):
     import asyncio
     from kazma_ui import i18n
     from kazma_gateway.gateway import Attachment
     from kazma_gateway.agent_handler import attachments
     from kazma_skills.native.document_processor import tools
+    from tests import test_document_read_gaps as jobs
+    from contextlib import closing
     monkeypatch.setattr(i18n, "current_language", lambda: lang)
-    source, mime, data = (tmp_path/"a.png", "image/png", PNG) if kind=="picture" else (tmp_path/"a.pdf", "application/pdf", PDF)
+    enabled, kinds = kinds == "on", "p"*12 if kinds == "on" else kinds
+    source, mime, data = (tmp_path/"a.png", "image/png", PNG) if kinds=="i" else (tmp_path/"a.pdf", "application/pdf", PDF)
     source.write_bytes(data)
-    native = (DocumentBlock("x", BlockType.TEXT, "Native text " * 20),) if kind == "mixed" else ()
-    pages = (DocumentPage(1, native, metadata={"image_count": 1}), DocumentPage(2, (), metadata={"image_count": 1}))
-    doc = DocumentIR(new_document_id(), new_version_id(), pages[:1] if kind=="picture" else pages, Provenance("test","test"), metadata={"source_mime":mime})
+    texts = dict(t="Full text "*20, l="Annual report 2026", p="Scanned with CamScanner", c="(cid:12)(cid:7)")
+    pages = tuple(DocumentPage(n, (DocumentBlock(str(n), BlockType.TEXT, texts[k]),) if k in texts else (),
+                  metadata={"image_count": int(k in "lspi")}) for n,k in enumerate(kinds, 1))
+    doc = DocumentIR(new_document_id(), new_version_id(), pages, Provenance("test","test"), metadata={"source_mime":mime})
     svc = service.DocumentService(config=DocumentConfig(storage_root=tmp_path, ocr_enabled=enabled))
     for module in (attachments, tools):
         monkeypatch.setattr(module, "DocumentService", lambda: svc)
     monkeypatch.setattr(attachments, "_persist_attachment", lambda a: str(source))
     monkeypatch.setattr(tools, "_resolve_input", lambda *a: (source, None))
     monkeypatch.setattr(svc, "_parse_isolated", lambda *a, **kw: doc)
-    batch = Mock(return_value=NS(document=doc, remaining=(1,) if kind=="picture" else (2,) if native else (1, 2), read=()))
-    monkeypatch.setattr(svc, "ocr_in_batches", batch)
-    att = Attachment(kind="file", mime=mime, filename=source.name, data=source.read_bytes())
+    monkeypatch.setattr(svc, "ocr_in_batches", Mock(return_value=NS(document=doc, remaining=tuple(range(2,13)), read=(1,))))
+    att = Attachment(kind="file", mime=mime, filename=source.name, data=data)
     content, read = str(attachments.build_user_content("read", [att])), asyncio.run(tools.read_document(str(source)))
-    for answer in (content, read):
-        assert ("one page" if kind=="picture" else "1 of 2 pages" if native else "all 2 pages") in answer if lang=="en" else "ممسوح" in answer
-        assert ("(1)" if kind=="picture" else "(2)" if native else "(1, 2)") in answer
-        assert ("ocr_document" in answer) == enabled
-    if not enabled:
-        for answer in (content, read, asyncio.run(tools.ocr_document(str(source)))):
-            assert ("OCR is turned off in Settings" if lang=="en" else "المستندات") in answer
-            assert "ocr_document" not in answer and "time limit" not in answer
-        batch.assert_not_called()
+    if enabled:
+        assert attachments._scanned_note(12, tuple(range(1,13))) in content and "CamScanner" not in content
+        assert read.endswith(service.ocr_continuation_note(read=(1,), remaining=tuple(range(2,13)), total_pages=12))
+        return
+    gaps = jobs.read_gaps(svc.parse_ingested_blob(source))
+    assert gaps["unread_pages"] == [n for n,k in enumerate(kinds,1) if k!="t"]
+    reason = svc.ocr_off_note()
+    assert ("OCR is turned off in Settings" if lang=="en" else "المستندات") in reason
+    if kinds == "t":
+        assert gaps["complete"] and reason not in content + read
+        return
+    note = gaps["warnings"][0]
+    assert note in content and read.endswith(note) and note.endswith(reason)
+    assert ("little or no text" if lang=="en" else "نص") in note
+    if lang == "ar":
+        assert {1:"هذه الصفحة", 2:"الصفحتين", 3:"3 صفحات", 12:"12 صفحة"}[len(kinds)] in note
+    if kinds.startswith("t"):
+        assert ("11 of 12 pages" if lang=="en" else "11 صفحة") in note and "2-12" in note
+    for answer in (content, read, asyncio.run(tools.ocr_document(str(source)))):
+        assert reason in answer and "ocr_document" not in answer and "time limit" not in answer
+    svc.ocr_in_batches.assert_not_called()
+    if kinds == "ss":
+        with closing(jobs.seeded_service(tmp_path/"store")) as job_service:
+            monkeypatch.setattr(job_service.service, "_parse_isolated", lambda *a, **kw: doc)
+            _, job = jobs._queued(job_service, data, source.name, mime)
+            jobs._drain(job_service)
+            assert job_service.jobs.get(tenant_id=jobs.TENANT, job_id=job.id).error_message == reason

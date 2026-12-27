@@ -231,23 +231,13 @@ def _neural_input(source: Path, config: DocumentConfig, models: Path) -> bool:
 
 
 _OCR_WORDS = {
-    "en": {"off": "OCR is turned off in Settings → Documents.",
-           "one": "This is a scanned document: its one page has no text layer",
-           "all": "This is a scanned document: all {total} pages have no text layer",
-           "some": "Some pages are scanned: {n} of {total} pages have no text layer",
-           "unknown": "Pages without text: {n} of {total}",
-           "tools": "ocr_document reads a few pages per call. document_import reads the file in the background. Check document_status for progress."},
-    "ar": {"off": "التعرف الضوئي على النصوص معطل في الإعدادات ← المستندات.",
-           "all": "هذا مستند ممسوح ضوئيًا. عدد الصفحات بلا طبقة نصية {total}",
-           "some": "بعض الصفحات ممسوحة ضوئيًا. عدد الصفحات بلا طبقة نصية {n} من {total}",
-           "unknown": "صفحات بلا نص: {n} من {total}",
-           "tools": "يقرأ ocr_document بضع صفحات في كل مرة. يقرأ document_import الملف في الخلفية. تابع التقدم عبر document_status."},
+    "en": ("OCR is turned off in Settings → Documents.", "This page has little or no text, so it may be a scan.",
+           "All {total} pages have little or no text, so this may be a scan.",
+           "{n} of {total} pages have little or no text ({pages}), so they may be scans."),
+    "ar": ("التعرف الضوئي على النصوص معطل في الإعدادات ← المستندات.", "النص في هذه الصفحة قليل أو معدوم، فقد تكون ممسوحة ضوئيًا.",
+           "النص قليل أو معدوم في {total}، فقد يكون المستند ممسوحًا ضوئيًا.",
+           "النص قليل أو معدوم في {n} من أصل {total} ({pages})، فقد تكون هذه الصفحات ممسوحة ضوئيًا."),
 }
-
-
-def _ocr_words() -> dict[str, str]:
-    language = getattr(sys.modules.get("kazma_ui.i18n"), "current_language", lambda: "en")
-    return _OCR_WORDS.get(language(), _OCR_WORDS["en"])
 
 
 class DocumentService:
@@ -746,21 +736,21 @@ class DocumentService:
         )
 
     def ocr_off_note(self) -> str:
-        return "" if self.config.ocr_enabled else _ocr_words()["off"]
+        return "" if self.config.ocr_enabled else self.scan_note(0, ())
 
-    def scan_note(self, document: DocumentIR, numbers: tuple[int, ...]) -> tuple[str, list[int]]:
-        selected = set(numbers)
-        pages = [p for p in document.pages if p.page_number in selected and not any(b.text.strip() for b in p.blocks)
-                 and (p.metadata.get("image_count") != 0 or p.metadata.get("extractor") == "pypdfium2")]
-        scans = [p.page_number for p in pages if p.metadata.get("image_count") or p.metadata.get("image_only")]
-        if not pages:
-            return "", []
-        words = _ocr_words()
-        key = "all" if len(pages) == len(document.pages) else "some"
-        key = "one" if len(document.pages) == 1 and "one" in words else key
-        which = words[key if len(scans) == len(pages) else "unknown"].format(n=len(pages), total=len(document.pages))
-        label = ", ".join(str(p.page_number) for p in pages)
-        return f"{which} ({label}). " + (self.ocr_off_note() or words["tools"]), scans
+    def scan_note(self, total: int, numbers: tuple[int, ...]) -> str:
+        ar = getattr(sys.modules.get("kazma_ui.i18n"), "current_language", lambda: "en")() == "ar"
+        off, one, all_pages, some = _OCR_WORDS["ar" if ar else "en"]
+        if not numbers:
+            return off
+        def count(n: int) -> str:
+            if not ar:
+                return str(n)
+            return {1: "صفحة واحدة", 2: "صفحتين"}.get(n, f"{n} صفحات" if n <= 10 else f"{n} صفحة")
+        pages = _page_ranges(numbers)
+        template = one if total == 1 else all_pages if total == len(numbers) else some
+        whole = ("كلتا الصفحتين" if total == 2 else "جميع الصفحات البالغ عددها " + count(total)) if ar else count(total)
+        return template.format(n=count(len(numbers)), total=whole if total == len(numbers) else count(total), pages=f"\u2066{pages}\u2069" if ar else pages) + " " + off
 
     def pages_needing_ocr(self, document: DocumentIR) -> tuple[int, ...]:
         """Pages whose text layer is too thin to read: OCR's own rule.
@@ -833,9 +823,11 @@ class DocumentService:
                     pages=scanned, budget_seconds=left,
                 )
                 document = result.document
-                scanned = result.remaining
-            if scanned:
-                note = "\n" + (await asyncio.to_thread(self.scan_note, document, scanned))[0]
+                note = ocr_continuation_note(
+                    read=result.read, remaining=result.remaining,
+                    total_pages=len(document.pages))
+            elif scanned:
+                note = "\n\n" + self.scan_note(len(document.pages), scanned)
         return self.read_ir(
             document, page=page, page_start=page_start, page_end=page_end,
             block=block, offset=offset, max_chars=max_chars, fence=fence,
@@ -1016,12 +1008,12 @@ class DocumentService:
 
         if note := self.ocr_off_note():
             document = self._parse_isolated(Path(source))
-            warning, unread = self.scan_note(document, self.pages_needing_ocr(document))
-            if not warning:
+            unread = self.pages_needing_ocr(document)
+            if not unread:
                 return document
             return replace(document, metadata={
-                **document.metadata, "warnings": [warning, *(document.metadata.get("warnings") or ())],
-                "ocr": {"status": "disabled", "reason": note, "failed_pages": unread},
+                **document.metadata, "warnings": [self.scan_note(len(document.pages), unread), *(document.metadata.get("warnings") or ())],
+                "ocr": {"status": "disabled", "reason": note, "failed_pages": list(unread)},
             })
         return self.ocr_in_batches(
             Path(source), force=force_ocr, language=ocr_language, pages=ocr_pages,
