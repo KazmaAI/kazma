@@ -1164,7 +1164,8 @@ class SwarmEngine:
                 try:
                     yield
                 finally:
-                    self._card_waits.pop(task.id, None)
+                    if self._card_waits.get(task.id) is clock:
+                        del self._card_waits[task.id]
 
     async def _run_admitted(self, task: SwarmTask, started: float, task_span: Any) -> TaskResult:
         """An admitted task's work under the engine's own deadline; every

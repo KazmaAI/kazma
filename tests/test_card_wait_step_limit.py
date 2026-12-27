@@ -70,20 +70,13 @@ async def test_parallel_sibling_still_times_out(time_at, kind):
 
     async def dispatch(name, *args, **kwargs):
         clocks.append(current_clock())
-        if name == "card":
-            with waiting_for_card():
+        with nullcontext() if name == "busy" else waiting_for_card():
+            for tick in range({"card": 5, "second": 5, "busy": 3}[name]):
                 await asyncio.sleep(0)
-                time_at[0] += 30
-                for _ in range(4):
-                    await asyncio.sleep(0)
-        elif name == "second":
-            with waiting_for_card():
-                for _ in range(5):
-                    await asyncio.sleep(0)
+                if (name, tick) == ("card", 0):
+                    time_at[0] += 30
+            if name == "second":
                 time_at[0] += 5
-        else:
-            for _ in range(3):
-                await asyncio.sleep(0)
         return WorkerResult(name, task.id, "success", "ok")
 
     kwargs = dict(dispatch_worker_by_name=dispatch, aggregator=aggregator, max_concurrent=3)
@@ -190,3 +183,12 @@ async def test_engine_watchdog_counts_work(time_at, monkeypatch, kind):
         assert reaped == [0] and result.status == "success"
         assert [r.output for r in result.worker_results] == ["go", "done"]
         assert result.metadata["approval_wait_seconds"] == 100
+
+
+@pytest.mark.asyncio
+async def test_task_clock_preserves_new_owner():
+    engine = module.SwarmEngine(SwarmConfig(enabled=True, workers=[]))
+    task = SwarmTask(prompt="test")
+    async with engine._task_clock(task):
+        engine._card_waits[task.id] = replacement = module.WaitClock(asyncio.current_task())
+    assert engine._card_waits.get(task.id) is replacement
