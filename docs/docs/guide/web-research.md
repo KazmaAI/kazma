@@ -323,8 +323,9 @@ blocked; a visible failure is preferable to undisclosed hosted fallback.
 A page that answers HTTP 403 is asked once, then Kazma tries its own browser once.
 If that is refused too, or can't run, Kazma remembers the address for 30 minutes,
 for this space and until a restart. Two different refused pages close the whole site
-for that time; a page that opens before that ends the count. A hosted reader that you
-allow is still asked each time. Knowledge imports and crawls keep their own rules.
+for that time; a page that opens before that ends the count. A refusal counts only for
+the name that got it: KazmaBot in saves and research, a browser's name in the chat. A
+hosted reader that you allow is still asked. Knowledge imports and crawls keep their own rules.
 
 Hosted extraction requires both the remote mode and a named provider allowlist:
 

@@ -352,11 +352,12 @@ def _read_key(url):
     from urllib.parse import urlsplit
     from kazma_core.spaces.scope import require_space_id
     from kazma_core.web_acquire.origins import _origin
-    url = url if url.startswith(("http://", "https://")) else "https://" + url
-    parts = urlsplit(url)
+    from kazma_core.web_acquire.robots import active_robots
+    bot = bool((context := active_robots.get()) and context.enforce())  # named KazmaBot, as saves are: a site may refuse only that name
+    parts = urlsplit(url := url if url.startswith(("http://", "https://")) else "https://" + url)
     address = hashlib.sha256(((parts.path or "/") + "?" + parts.query).encode()).digest()
     query = "&".join(q for q in parts.query.split("&") if not q.lower().startswith("utm_"))
-    return (require_space_id(), _origin(url)), address, (hash(parts.path.rstrip("/")), hash(query) if query else None)
+    return (require_space_id(), _origin(url), bot), address, (hash(parts.path.rstrip("/")), hash(query) if query else None)
 
 
 def _refusal(key, *, message=None, success=False, alias=False, expires=None):
@@ -405,10 +406,8 @@ async def _refusal_result(status, url):
     elif missing or (unavailable and not remember):
         detail = ("Kazma's browser could not run. Check Chromium installation "
                   f"(the web extra: {extra_install_hint('web')}; then `playwright install chromium`).")
-    elif unavailable:
-        detail = "Kazma's browser may not run here."
     else:
-        detail = "Kazma's browser could not read the page."
+        detail = "Kazma's browser " + ("may not run here." if unavailable else "could not read the page.")
     site = httpx.URL(url).host if remember else "This site"
     result = _failed(FetchErrorCode.CHALLENGE, f"{site} refuses automated readers (HTTP {status}). {detail} "
                      "Do not ask this site again for now. Use another source or the search result snippet.")
@@ -424,8 +423,7 @@ async def _refusal_result(status, url):
 
 async def _remembered(url, *, dispatch=False):
     trace = active_trace.get()
-    hit = trace.remember and url and _refusal(_read_key(url))
-    if hit:
+    if hit := trace.remember and url and _refusal(_read_key(url)):
         expires, message = hit
         if dispatch and url != trace.url:
             asked = _read_key(trace.url)
@@ -1077,8 +1075,7 @@ async def _bounded_fetch_result(
                         text = await _fetch_full_text_impl(url)
                     if scope is not None and scope.violation:
                         return _failed(FetchErrorCode.SCOPE, scope.violation)
-                    if (active_trace.get().remember and text.page_ok and text.backend in ("httpx", "chromium")
-                            and text.final_url and text.final_url.startswith(("http://", "https://"))):
+                    if active_trace.get().remember and text.page_ok and text.backend in ("httpx", "chromium") and str(text.final_url).startswith("http"):
                         _refusal(_read_key(text.final_url), success=True)
                     return text
         except AcquisitionScopeError as exc:
@@ -1392,9 +1389,8 @@ async def _fetch_full_text_impl(url: str) -> FetchResult:
             recovered = await _recover_hard_page(final_url, why="empty_extract")
             if recovered:
                 return _succeeded(recovered, recovery=True)
-        _, _, missing = _browser_outcome()
         hint = (f" Check the web extra ({extra_install_hint('web')}) and run `playwright install chromium`."
-                if missing else "")
+                if _browser_outcome()[2] else "")
         return _failed(FetchErrorCode.EMPTY, f"Error: Could not extract readable content from {final_url}. "
             "The page may be empty, require JavaScript, or block automated access. "
             "Local recovery did not yield readable content. "

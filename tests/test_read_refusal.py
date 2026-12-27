@@ -42,8 +42,7 @@ read = ru.fetch_result
     (200, "<html><body>Checking your browser cloudflare</body></html>"), (429, "cloudflare"), (503, "cloudflare")])
 async def test_ladder(ladder, monkeypatch, status, body):
     ladder[0].return_value = page(status, body)
-    sleep = AsyncMock()
-    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr(asyncio, "sleep", sleep := AsyncMock())
     result = await read(SITE, purpose="chat")
     if status in (429, 503):
         assert (ladder[0].await_count, sleep.await_count, len(ru._refusals)) == (4, 3, 0)
@@ -57,9 +56,8 @@ async def test_addresses_and_expiry(ladder, monkeypatch):
     now = 100
     monkeypatch.setattr(ru, "time", SimpleNamespace(**{**vars(ru.time), "monotonic": lambda: now}))
     await ru.read_url(SITE + "a")
-    hit = await read(SITE + "a#top", purpose="research_save")
-    assert not hit.attempts and "Earlier refusal" in hit.error and "UTC" in hit.error
-    assert "Earlier refusal" in await ru.read_url_to_file(SITE + "a") and ladder[0].await_count == 1
+    hit = await read(SITE + "a#top", purpose="chat")
+    assert not hit.attempts and "Earlier refusal" in hit.error and "UTC" in hit.error and ladder[0].await_count == 1
     now += 1800
     assert (await read(SITE+"b")).attempts and (await read(SITE+"a")).attempts
     now += 1800
@@ -159,7 +157,13 @@ async def test_hosted(ladder, monkeypatch, outcome, save):
             result = await read(SITE+path)
             assert result.ok if outcome=="ok" else "shop.example" in result.error
             ru._full_text_cache.clear()
-    assert len(calls)==(0 if outcome=="denied" else 6) and ladder[0].await_count==ladder[1].await_count==2
+    assert len(calls)==(0 if outcome=="denied" else 6) and ladder[0].await_count==ladder[1].await_count==2 + 2*save
+
+@pytest.mark.parametrize("respect", [1, 0])  # 1: a save says KazmaBot, a read in the chat a browser's name
+async def test_a_refused_save_leaves_the_page_to_the_chat(ladder, monkeypatch, respect):
+    monkeypatch.setenv("KAZMA_CRAWL_RESPECT_ROBOTS", str(respect))
+    assert ["Earlier refusal" in await ru.read_url_to_file(SITE+p) for p in "aabc"] == [False, True, False, True]
+    assert [bool((await read(SITE+p, purpose="chat")).attempts) for p in "abc"] == [respect, respect, False]
 
 async def test_json(ladder):
     ladder[0].return_value = page(403, '{"reason":"denied"}', **{"content-type":"application/json"})

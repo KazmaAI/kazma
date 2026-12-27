@@ -119,9 +119,8 @@ def start(origin, token, delay):
         if row['cooldown'] is None or row['cooldown'] > now:
             remaining = ('with no scheduled end' if row['cooldown'] is None else
                          f"for another {math.ceil(row['cooldown'] - now)} seconds")
-            raise AcquisitionError(FetchErrorCode.THROTTLED,
-                                   f"{origin[1]} asked Kazma to wait {remaining}. Use another source for now.",
-                                   transient=True)
+            raise AcquisitionError(FetchErrorCode.THROTTLED, transient=True,
+                                   message=f"{origin[1]} asked Kazma to wait {remaining}. Use another source for now.")
         if len(row['active']) >= 2:
             return _waited(before, row, now, .05)
         if delay:
