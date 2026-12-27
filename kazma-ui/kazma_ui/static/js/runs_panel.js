@@ -173,7 +173,7 @@
 
     var summary = document.getElementById('runs-summary');
     if (summary && window.kazmaCount) {
-      summary.textContent = window.kazmaCount('runs.count_attention', attention.length) + ' · ' +
+      summary.textContent = window.kazmaCount('runs.count_attention', data.attention_count) + ' · ' +
         window.kazmaCount('runs.count_active', active.length);
     }
 

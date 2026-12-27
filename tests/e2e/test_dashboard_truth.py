@@ -35,7 +35,7 @@ window.kazmaCount = (key,n) => t(key + (['.zero', '.one'][n] || '.other'));
 def test_dashboard_arrival(lang, sidebar):
     from kazma_core.runs.contract import Run, RunState
     from kazma_ui.i18n import TRANSLATIONS
-    from kazma_ui.runs_api import _run_view
+    from kazma_ui.runs_api import _run_view, _runs_view
     from playwright.sync_api import sync_playwright
 
     ui = Path(__file__).resolve().parents[2] / "kazma-ui/kazma_ui"
@@ -45,11 +45,12 @@ def test_dashboard_arrival(lang, sidebar):
     pages = {url: env.get_template(name).render(
         words=words, t=lambda key, **kw: words.get(key, key), t_plural=lambda *args: "", plural_forms=lambda key: {},
         js_version=lambda: "1", metrics={}, traces=[]) for url, name in [("/memory", "base.html"), ("/dashboard", "dashboard.html")]}
-    run = Run("id", "chat_task", "task", "title", RunState.WAITING_HUMAN, "waiting")
+    run = Run("id", "chat_task", "task", "title", RunState.WAITING_HUMAN, "waiting", waiting_approval=True)
+    turn = Run("turn", "chat_turn", "task", "turn", RunState.WAITING_HUMAN, "awaiting_approval")
     assets = {"/static/js/" + name: (ui / "static/js" / name).read_text("utf-8")
               for name in ("modules/nav.js", "space_scope.js", "dashboard.js", "dash_lists.js", "runs_panel.js")}
     assets["/nav-init.js"] = "import {initSoftNav} from '/static/js/modules/nav.js'; initSoftNav();"
-    failed = False
+    failed = partial = False
 
     def reply(route):
         path = urlsplit(route.request.url).path
@@ -60,9 +61,11 @@ def test_dashboard_arrival(lang, sidebar):
         if path == "/api/memory/v2/admin/summary":
             if failed or route.request.headers.get("x-kazma-space") != "demo":
                 return route.fulfill(status=400, json={"ok": False})
+            if partial:
+                return route.fulfill(json=dict(ok=True, beliefs_live=8, entities=None, entities_empty=0))
             return route.fulfill(json=dict(ok=True, beliefs_live=7, entities=3, entities_empty=0, entities_isolated=1))
         if path == "/api/runs":
-            return route.fulfill(json={"ok": True, "runs": [_run_view(run, lang)]})
+            return route.fulfill(json={"ok": True, **_runs_view([run, turn], lang)})
         return route.fulfill(json={"ok": False})
 
     with sync_playwright() as p:
@@ -79,14 +82,18 @@ def test_dashboard_arrival(lang, sidebar):
                 expect(page.locator("body")).to_have_attribute("data-original", "yes")
             expect(page.locator("#runs-summary")).to_have_text(
                 words["runs.count_attention.one"] + " · " + words["runs.count_active.zero"], timeout=4000)
-            expect(page.locator("#runs-list .runs-row-state")).to_have_text(_run_view(run, lang)["state_label"])
+            expect(page.locator("#runs-list .runs-row-state")).to_have_text([_run_view(run, lang)["state_label"]] * 2)
             expect(page.locator("#memory-hub-error")).to_be_hidden()
+            expect(page).to_have_url("https://demo.invalid/dashboard")
+            partial = True
+            page.locator("#dash-refresh").click()
+            expect(page.locator("#memory-hub-kpis .dash-kpi-val")).to_have_text(["8", "–", "0", "–"], timeout=4000)
             failed = True
             page.reload()
             error = page.locator("#memory-hub-error")
             expect(error).to_be_visible(timeout=4000)
             expect(error).to_have_text(words["load_failed"])
-            failed = False
+            failed = partial = False
             page.reload()
             expect(page.locator("#hub-beliefs")).to_have_text("7", timeout=4000)
             expect(error).to_be_hidden()

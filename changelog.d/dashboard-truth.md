@@ -1,5 +1,5 @@
 ## The Dashboard shows what still needs attention (2026-12-27)
 
-**Web UI** · The Dashboard counts work that waits for your answer or approval, and its open problems no longer list research that ended well.
+**Web UI** · The Dashboard counts a shared chat approval once and drops an old interruption when the monitor sees research resume.
 
-The memory counts also appear after a reload. A warning about full memory (RAM) or about recall closes when the reading is well again, and a new rise is told again.
+Memory counts load on arrival and refresh. RAM and recall warnings clear when a check confirms recovery.

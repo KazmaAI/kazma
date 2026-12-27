@@ -27,10 +27,10 @@
       var data = response.ok && await response.json();
       if (!data || !data.ok) throw new Error('unavailable');
       if (!error.isConnected) return;
-      $('hub-beliefs').textContent = data.beliefs_live;
-      $('hub-entities').textContent = data.entities;
-      $('hub-empty').textContent = data.entities_empty;
-      $('hub-isolated').textContent = data.entities_isolated;
+      $('hub-beliefs').textContent = data.beliefs_live ?? '–';
+      $('hub-entities').textContent = data.entities ?? '–';
+      $('hub-empty').textContent = data.entities_empty ?? '–';
+      $('hub-isolated').textContent = data.entities_isolated ?? '–';
       error.hidden = true;
     } catch (_) {
       error.hidden = false;
