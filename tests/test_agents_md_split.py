@@ -103,7 +103,8 @@ def _matches(path: str, files: list[str]) -> bool:
 
 
 def test_every_path_the_index_names_exists():
-    files = _tracked()
+    # Git keeps no empty folder: changelog.d/ holds no file right after a refresh.
+    files = [*_tracked(), "changelog.d/<short-slug>.md"]
     paths = _index_paths(agents_md.load().core)
     assert len(paths) > 200
     assert [p for p in sorted(paths) if not _matches(p, files)] == []

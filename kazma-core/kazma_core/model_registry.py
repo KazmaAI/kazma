@@ -33,10 +33,13 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from kazma_core.http_tls import shared_ssl_context
-from kazma_core.llm_provider import LLMConfig, LLMProvider
+from kazma_core.llm_provider import LLMConfig, LLMProvider, provider_key_env
 from kazma_core.model_details import from_listing
 from kazma_core.provider_adapters import build_client
-from kazma_core.providers import PROVIDER_PRESETS
+from kazma_core.model_registry_store import parse_providers_raw
+from kazma_core.provider_endpoints import vendor_of
+from kazma_core.provider_keys import current_key, keys_of
+from kazma_core.providers import GOOGLE_API_KEY_HEADER, PROVIDER_PRESETS, default_model_for, default_model_for_row, env_key_for, get_base_url, is_vertex_key, vertex_key_call
 from kazma_core.runtime.live_llm import coerce_api_key
 
 __all__ = ["ModelRegistry", "get_model_registry", "initialize_model_registry", "lookup_context_window", "peek_model_registry", "reset_model_registry"]
@@ -367,81 +370,106 @@ class ModelRegistry:
         """
         return bool(os.getenv("KAZMA_MODEL", "").strip() or os.getenv("KAZMA_PROVIDER", "").strip())
 
+    def _pinned_model(self, name: str) -> str:
+        if override := os.getenv("KAZMA_MODEL", "").strip():
+            return override
+        store = self._config_store
+        raw = getattr(store, "_stored_raw", store.get)
+        rows = self._merged_providers(parse_providers_raw(raw("providers.list")))
+        row = self._match_provider(name, rows)
+        saved = str(store.get("registry.active_provider") or "")
+        active = str(store.get("registry.active_model") or "")
+        if active and (name.casefold() == saved.casefold() or row and row == self._match_provider(saved, rows)):
+            return active
+        model = str(store.get("llm.model") or "")
+        default = self._row_default(row, name)
+        if not default:
+            return active or model
+        url = str(store.get("llm.base_url") or "").rstrip("/")
+        owner = self._address_owner(url, rows)
+        if model and not (os.getenv(env_key_for("vertex" if is_vertex_key(name) else name)) or os.getenv("KAZMA_API_KEY")) and (
+            owner == name.lower() or (row and url and url == row["base_url"].rstrip("/")) or not (owner or row)
+        ):
+            return model
+        return default
+
+    @staticmethod
+    def _address_owner(url, rows):
+        for row in rows:
+            if url and url == str(row.get("base_url") or "").rstrip("/"):
+                return row["name"].lower()
+        vendor = vendor_of("", "", url)
+        return vendor if vendor in PROVIDER_PRESETS else next((p for p in PROVIDER_PRESETS if url and get_base_url(p) == url), "")
+
+    @staticmethod
+    def _row_default(row: dict[str, Any] | None, name: str) -> str:
+        return default_model_for_row(row, (row or {}).get("preset") or name) or default_model_for(name)
+
     def _resolve_provider_config(
         self, provider_name: str, model: str = "",
     ) -> tuple[str, str, str, str]:
-        """Resolve provider config from stored providers or legacy llm.* keys.
-
-        Returns (provider_name, base_url, api_key, model).
-        Falls back to legacy ``llm.*`` keys when no stored provider entry
-        exists.
-        """
-        provider_entry = self.get_provider(provider_name) if provider_name else None
-        base_url = ""
-        api_key = ""
-        effective_model = model
-
-        if provider_entry:
-            base_url = str(provider_entry.get("base_url", "") or "")
-            api_key = coerce_api_key(provider_entry.get("api_key", ""))
-            if provider_entry.get("api_keys"):
-                # Several keys (providers stage 4): the first not resting.
-                from kazma_core.provider_keys import current_key
-
-                api_key = current_key(self._config_store, provider_name, api_key, provider_entry)
-        else:
-            # Fallback: legacy llm.* keys
-            base_url = str(self._config_store.get("llm.base_url", "") or "")
-            api_key = coerce_api_key(self._config_store.get("llm.api_key", "") or "")
-            if not effective_model:
-                effective_model = str(self._config_store.get("llm.model", "") or "")
-            # ALWAYS pin to "custom": a named provider with no provider entry
-            # would hit get_client's cross-provider auto-correction, which
-            # silently REPLACES the legacy base_url/model with the active
-            # provider's — the exact model/provider desync the legacy path
-            # must avoid (audit finding). The env fallback below then reads
-            # CUSTOM_API_KEY / KAZMA_API_KEY, which is the correct generic
-            # behavior for a custom endpoint.
-            provider_name = "custom"
-
-        # Env-var fallback: when no key was resolved from ConfigStore, try the
-        # conventional <PROVIDER>_API_KEY env var (e.g. GROQ_API_KEY). This
-        # lets deployments (incl. the public demo) configure keys via env
-        # without saving them in the UI.
-        # The Agent Platform key is not ``<NAME>_API_KEY`` and not
-        # ``KAZMA_API_KEY``: VERTEX_* fills the row's blanks, read now, in the
-        # owner's space alone (``providers.vertex_key_call``; another space, or
-        # work bound to none, reads nothing and is not refused for it).
-        preset_id = str(
-            (provider_entry or {}).get("preset") or provider_name or ""
-        ).strip().lower()
-        from kazma_core.providers import is_vertex_key
-
-        if is_vertex_key(preset_id):
-            from kazma_core.providers import vertex_key_call
-
-            call = vertex_key_call(provider_entry or {}, api_key=api_key)
-            base_url, api_key = call.base_url, call.api_key
-        elif not api_key and provider_name:
-            # env_key_for, not a local spelling: replacing only hyphens left a
-            # dot in place and produced `Z.AI_API_KEY`, a name no shell can
-            # export, so this fallback was unreachable for that provider in
-            # both chat and the Test button.
-            from kazma_core.providers import env_key_for
-
-            api_key = os.getenv(env_key_for(provider_name), "")
-            # KAZMA_API_KEY is a generic operator key — only reuse it for
-            # Bearer/OpenAI-compatible providers. Sending it to a native
-            # provider (Anthropic x-api-key, Azure api-key) sends one
-            # vendor's credential to another vendor's endpoint (audit H-10).
+        """Resolve the selected row or the owner's generic llm profile."""
+        entry = self.get_provider(provider_name) if provider_name else None
+        name = provider_name.lower()
+        pinned = provider_name and provider_name == os.getenv("KAZMA_PROVIDER", "").strip()
+        if pinned and not model:
+            model = self._pinned_model(provider_name)
+        if pinned and not entry and name != "custom" and (preset := PROVIDER_PRESETS.get(name)):
+            url = str(self._config_store.get("llm.base_url") or "").rstrip("/")
+            rows = self.list_providers()
+            own = coerce_api_key(os.getenv(env_key_for(name)))
+            general = coerce_api_key(os.getenv("KAZMA_API_KEY"))
+            if url and preset["base_url"] and preset["auth"] in ("bearer", "none") and (
+                preset["local"] or not (own or general)
+            ) and (url == preset["base_url"] or self._address_owner(url, rows) in ("", name)):
+                key = coerce_api_key(self._config_store.get("llm.api_key"))
+                others = (PROVIDER_PRESETS.keys() | {"vertex", "azure_openai"} | {r["name"] for r in rows}) - {name}
+                if key and (any(key == coerce_api_key(os.getenv(env_key_for(p))) for p in others)
+                            or any(key == k for r in rows for _, k in keys_of(r.get("api_key"), r))):
+                    key = ""
+                return provider_name, url, own or key or general, model
+            if preset["auth"] not in ("bearer", GOOGLE_API_KEY_HEADER):
+                return provider_name, preset["base_url"], own, model
+            entry = {"name": provider_name, "base_url": preset["base_url"]}
+        if entry:
+            url, key = self._row_credentials(entry)
+            return provider_name, url, key, model
+        base_url = str(self._config_store.get("llm.base_url", "") or "")
+        api_key = coerce_api_key(self._config_store.get("llm.api_key", ""))
+        model = model or str(self._config_store.get("llm.model", "") or "")
+        if not api_key:
+            api_key = coerce_api_key(os.getenv(env_key_for("custom"), ""))
+            if not api_key and not self._url_is_local(base_url):
+                api_key = coerce_api_key(os.getenv("OPENAI_API_KEY", ""))
+                if api_key and not base_url:
+                    return "openai", get_base_url("openai"), api_key, model or default_model_for("openai")
             if not api_key:
-                _preset_auth = PROVIDER_PRESETS.get(
-                    (provider_name or "").strip().lower(), {}
-                ).get("auth_header", "Bearer")
-                if _preset_auth == "Bearer":
-                    api_key = os.getenv("KAZMA_API_KEY", "")
+                api_key = coerce_api_key(os.getenv("KAZMA_API_KEY", ""))
+        return "custom", base_url, api_key, model
 
-        return provider_name, base_url, api_key, effective_model
+    def _row_credentials(self, entry: dict[str, Any]) -> tuple[str, str]:
+        """Resolve the address and key together from one provider row."""
+        name = str(entry["name"])
+        preset_id = str(entry.get("preset") or name).strip().lower()
+        base_url = str(entry.get("base_url") or "")
+        key = coerce_api_key(entry.get("api_key"))
+        if entry.get("api_keys"):
+            key = current_key(self._config_store, name, key, entry)
+        if is_vertex_key(preset_id):
+            call = vertex_key_call(entry, api_key=key)
+            return call.base_url, call.api_key
+        if not key:
+            key = coerce_api_key(os.getenv(provider_key_env(name, base_url), ""))
+            preset_id = vendor_of(preset_id, name, base_url)
+            preset = PROVIDER_PRESETS.get(preset_id, {})
+            address = preset.get("base_url", "")
+            if not key and address and base_url.lower().startswith("https://") and (
+                preset_id == "openai" or LLMProvider._host_of(base_url) == LLMProvider._host_of(address)
+            ):
+                key = coerce_api_key(os.getenv(provider_key_env(preset_id, base_url), ""))
+            if not key and preset.get("auth_header", "Bearer") == "Bearer":
+                key = coerce_api_key(os.getenv("KAZMA_API_KEY", ""))
+        return base_url, key
 
     @staticmethod
     def _key_is_usable(key: str) -> bool:
@@ -498,8 +526,6 @@ class ModelRegistry:
             # One map, in providers.py. This copy had drifted: it was missing
             # xai, openrouter and mistral, which model_switch's copy had.
             # The row's default: an Agent Platform row's location's.
-            from kazma_core.providers import default_model_for_row
-
             model = default_model_for_row(chosen, name)
         return name, base_url, api_key, model
 
@@ -813,9 +839,7 @@ class ModelRegistry:
             entry = self.get_provider(provider_name)
             if not effective_model:
                 # The row's default: an Agent Platform row's location's.
-                from kazma_core.providers import default_model_for_row
-
-                effective_model = default_model_for_row(entry, provider_name)
+                effective_model = self._row_default(entry, provider_name)
 
             config = self._client_config(provider_name, base_url, api_key, effective_model, entry)
 
@@ -852,11 +876,9 @@ class ModelRegistry:
         # Search providers for one that lists this model (manual + discovered)
         owner = self.find_provider_for_model(clean_id)
         if owner:
-            owner_name = str(owner.get("name", "")).lower()
-            config = self._client_config(
-                owner_name, str(owner.get("base_url", "")),
-                coerce_api_key(owner.get("api_key", "")), clean_id, owner,
-            )
+            owner_name = str(owner["name"])
+            base_url, api_key = self._row_credentials(owner)
+            config = self._client_config(owner_name, base_url, api_key, clean_id, owner)
             return self._track(build_client(owner_name, config, owner), owner_name)
 
         # Fallback: use active profile with overridden model
@@ -884,17 +906,15 @@ class ModelRegistry:
             # so the old `self._active_model or ...` sent whatever model was
             # active -- deepseek-chat to Anthropic for an Anthropic-pinned
             # swarm worker, a 404 classed permanent (audit 2026-10-26 AUD-015).
-            from kazma_core.providers import default_model_for_row
-
             effective_model = (
                 self._active_model_if_owned_by(provider_name)
                 or self.probe_model_for(provider_name)
                 or default_model_for_row(entry, provider_name)
             )
-        return self._row_build_client(entry, effective_model, *self.resolve_provider_credentials(provider_name))
+        return self._row_build_client(entry, effective_model, *self._row_credentials(entry))
 
     def _row_build_client(self, entry: dict[str, Any], model: str, url: str, key: str) -> LLMProvider:
-        provider_name = entry["name"]
+        provider_name = str(entry["name"])
         config = self._client_config(provider_name, url, key, model, entry)
         return self._track(build_client(provider_name, config, entry), provider_name)
 
@@ -1060,7 +1080,10 @@ class ModelRegistry:
             return failed("not_found", f"There is no provider named {clean_name!r}.")
 
         base_url = str(provider_entry.get("base_url", ""))
-        api_key = str(provider_entry.get("api_key", ""))
+        api_key = coerce_api_key(provider_entry.get("api_key"))
+        if candidate is None:
+            base_url, api_key = await asyncio.to_thread(self._row_credentials, provider_entry)
+            provider_entry = {**provider_entry, "api_key": api_key}
 
         # Agent Platform has no /models endpoint. The built-in list, prefixed
         # once, is the answer — even when the row already has an address.
@@ -1198,7 +1221,7 @@ class ModelRegistry:
         preset_name = str(provider_entry.get("preset") or "").strip().lower() or clean_name.lower()
         own_preset = PROVIDER_PRESETS.get(preset_name) or {}
         if preset_name == "google":
-            if api_key:
+            if api_key and provider_entry.get("google_mode") != "vertex_ai":
                 try:
                     async with httpx.AsyncClient(timeout=10.0, verify=shared_ssl_context()) as client:
                         # Pass the key via header, not the URL query string —
@@ -1492,7 +1515,11 @@ class ModelRegistry:
         env_model = os.getenv("KAZMA_MODEL", "").strip()
         if env_provider:
             self._active_provider = env_provider
-        if env_model:
+            try:
+                self._active_model = self._pinned_model(env_provider)
+            except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError):
+                logger.debug("Keeping the saved model while provider settings are unavailable")
+        elif env_model:
             self._active_model = env_model
 
     def serialize(self) -> None:
@@ -1514,7 +1541,9 @@ class ModelRegistry:
         from their default entries.  Stored values always take priority
         (preserving user customisations like api_key, enabled status).
         """
-        stored = self._load_providers()
+        return self._merged_providers(self._load_providers())
+
+    def _merged_providers(self, stored: list[dict[str, Any]]) -> list[dict[str, Any]]:
         removed = self._removed_presets()
         defaults = [p for p in self._default_provider_entries() if p.get("name", "") not in removed]
 
@@ -1648,19 +1677,23 @@ class ModelRegistry:
         ``provider: xiaomi`` while the DB stores the provider as
         ``"Xiaomi MiMo"``.
         """
+        return self._match_provider(name, self.list_providers())
+
+    @staticmethod
+    def _match_provider(name: str, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
         clean_name = (name or "").strip().lower()
         if not clean_name:
             return None
         # Pass 1: exact case-insensitive match on name
-        for provider in self.list_providers():
+        for provider in rows:
             p_name = str(provider.get("name", "")).strip().lower()
             if p_name == clean_name:
                 return dict(provider)
-        for provider in self.list_providers():
+        for provider in rows:
             if clean_name in (str(a).strip().lower() for a in provider.get("aliases") or []):
                 return dict(provider)
         # Pass 2: exact match on display_name
-        for provider in self.list_providers():
+        for provider in rows:
             p_display = str(provider.get("display_name", "")).strip().lower()
             if p_display == clean_name:
                 return dict(provider)
@@ -1671,7 +1704,7 @@ class ModelRegistry:
         # substring match preserves the documented fuzzy tolerance (e.g.
         # `xiaomi` → `"Xiaomi MiMo"`) while eliminating ambiguity.
         matches = [
-            provider for provider in self.list_providers()
+            provider for provider in rows
             if clean_name in str(provider.get("name", "")).strip().lower()
         ]
         if len(matches) == 1:

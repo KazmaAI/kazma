@@ -554,6 +554,7 @@ ERASURE_HORIZON: tuple[tuple[str, str], ...] = (
     ("offsite restic snapshots", "up to 12 monthly"),
     ("nightly memory exports (exports/)", "replaced every 6 hours"),
     ("the copy kept before an embedding rebuild (memory_state.db.pre_reembed)", "until the next rebuild"),
+    ("uninstall archives (volume-*.tar, volume-*.tar.partial)", "until removed, incomplete files cleared on retry"),
     ("the copies the operator's repair scripts keep before changing the database "
      "(memory_state.db.pre_entity_key, memory_state.db.pre_relabel, memory_state.db.pre_reopen); "
      "never carried by a migration", "until the operator removes them"),
@@ -564,7 +565,7 @@ ERASURE_HORIZON: tuple[tuple[str, str], ...] = (
     ("a chat app's approval card of a forget by text (Telegram, Discord, Slack, WhatsApp): the forms of "
      "the words the memory holds and their counts, never an example", "as the chat app keeps the message"),
     ("Kazma's Postgres dumps (backups/pg), which hold the memory mirror's tables when memory has a "
-     "Postgres copy", "3 kept, one every 6 hours"),
+     "Postgres copy", "3 kept unless you change the count, one every 6 hours"),
     ("Postgres's archived write-ahead log and base backups, and their offsite copies",
      "until the base backup before them is pruned (two weekly base backups kept)"),
     ("Neo4j's own transaction logs, when Neo4j holds the memory graph", "as Neo4j keeps them (2 days by default)"),

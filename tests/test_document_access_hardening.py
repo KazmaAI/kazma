@@ -11,6 +11,7 @@ from kazma_core.documents.config import DocumentConfig
 from kazma_core.documents.ingestion import DocumentIngestionError, DocumentIngestionService
 from kazma_core.documents.jobs import JobNotFoundError
 from kazma_core.documents.repository import DocumentAccessError
+from tests._tool_answer import answer as tool_answer
 
 
 @pytest.fixture
@@ -128,7 +129,7 @@ async def test_native_status_keeps_resolved_actor(service, monkeypatch, by_docum
     monkeypatch.setattr(tools, '_document_scope', lambda _service: ('t', 'w', 'alice'))
     assert 'state:' in await tools.document_status(**args)
     monkeypatch.setattr(tools, '_document_scope', lambda _service: ('t', 'w', 'bob'))
-    refused = await tools.document_status(**args)
+    refused = await tool_answer(tools.document_status(**args))
     assert refused.startswith('Error') and str(first.job_id) not in refused
 
 

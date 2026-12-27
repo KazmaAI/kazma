@@ -166,6 +166,7 @@ class TestMultiPlatformSwarmDispatch:
             return None
         
         mock_swarm_engine.dispatch = slow_dispatch
+        mock_swarm_engine.approval_wait_seconds.return_value = 0.0  # no card waits
         
         msg = IncomingMessage(
             platform="telegram",

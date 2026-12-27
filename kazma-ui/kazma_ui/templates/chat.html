@@ -57,6 +57,7 @@
          it; nothing referenced it but a null variable. -->
 
     <!-- Chat Input Area -->
+    <div id="yolo-notice" role="status" dir="auto"></div>
     <div class="chat-input-area" id="chat-input-area">
       {# Pending attachments shown above the composer (not as placeholder text) #}
       <div id="chat-attachments" class="chat-attachments" hidden aria-live="polite"></div>
@@ -513,6 +514,7 @@ function setupWall() {
     mode_mission: {{ t('chat.mode_mission') | tojson }},
     cap_unrestricted: {{ t('chat.cap_unrestricted') | tojson }},
     yolo_active: {{ t('chat.yolo_active') | tojson }},
+    yolo_timeout: {{ t('chat.yolo_timeout') | tojson }},
     hitl_on: {{ t('chat.hitl_on') | tojson }},
     tok_unit: {{ t('chat.tok_unit') | tojson }},
     cost_unknown: {{ t('chat.cost_unknown') | tojson }},

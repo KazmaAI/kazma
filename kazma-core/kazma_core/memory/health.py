@@ -364,15 +364,17 @@ def build_memory_health() -> dict[str, Any]:
     ))
 
     # ── Embedder ──────────────────────────────────────────────────────
-    emb_cfg = (cfg.get("embedding") or {}) if isinstance(cfg.get("embedding"), dict) else {}
-    _emb_cfg: dict[str, Any] = {}
-    try:
-        from kazma_core.memory.embedder import get_embedding_config
+    from kazma_core.memory import embedder
 
-        _emb_cfg = get_embedding_config()
-        provider = str(_emb_cfg["provider"])
-        model = str(_emb_cfg["model"])
+    try:
+        resolved = embedder.get_embedding_config()
+        provider = str(resolved["provider"])
+        model = str(resolved["model"])
+        base_url = str(resolved.get("base_url") or "").strip()
+        api_key_env = str(resolved.get("api_key_env") or "")
+        has_key = bool(resolved.get("api_key_present"))
     except Exception:
+        emb_cfg = cfg["embedding"] if isinstance(cfg.get("embedding"), dict) else {}
         provider = str(
             os.environ.get("KAZMA_EMBED_PROVIDER", "") or emb_cfg.get("provider", "local")
         ).strip().lower()
@@ -380,17 +382,11 @@ def build_memory_health() -> dict[str, Any]:
             os.environ.get("KAZMA_EMBED_MODEL", "")
             or emb_cfg.get("model", "BAAI/bge-m3")
         )
-    _cfg = _emb_cfg if _emb_cfg else emb_cfg
-    api_key_env = str(_cfg.get("api_key_env") or "KAZMA_EMBED_API_KEY")
-    has_key = bool(
-        os.environ.get(api_key_env)
-        or os.environ.get("KAZMA_EMBED_API_KEY")
-        or os.environ.get("NVIDIA_API_KEY")
-        or os.environ.get("NGC_API_KEY")
-        or os.environ.get("OPENAI_API_KEY")
-    )
-    base_url = str(os.environ.get("KAZMA_EMBED_BASE_URL", "") or _cfg.get("base_url", "")).strip()
+        base_url = str(os.environ.get("KAZMA_EMBED_BASE_URL", "") or emb_cfg.get("base_url") or "").strip()
+        api_key_env = str(emb_cfg.get("api_key_env") or "KAZMA_EMBED_API_KEY")
+        has_key = bool(embedder._embedding_key(base_url, api_key_env))
 
+    remote = provider in embedder._REMOTE_PROVIDERS
     emb_ok = False
     emb_status = "error"
     emb_detail = "Embedder not initialized."
@@ -400,14 +396,12 @@ def build_memory_health() -> dict[str, Any]:
         # polls this, and building loads the model (2026-10-15). Not built
         # yet is a normal state -- the first search builds it, and a build
         # that fails then marks recall degraded.
-        from kazma_core.memory.embedder import held_embedder
-
-        emb = held_embedder()
+        emb = embedder.held_embedder()
         if emb is None:
             emb_ok = True
             emb_status = "ok"
             emb_detail = f"Not loaded yet: the first search loads it (model={model})."
-            if provider in ("openai-compatible", "openai", "nim", "remote") and not (has_key and base_url):
+            if remote and not (has_key and base_url):
                 # Read from the settings, no build needed: the first search
                 # will fall back to the local model.
                 emb_status = "warn"
@@ -456,26 +450,21 @@ def build_memory_health() -> dict[str, Any]:
     except Exception as exc:
         emb_detail = _failed("Embedder failed", exc)
 
-    if provider in ("openai-compatible", "openai", "nim", "remote") and not has_key:
+    if remote and not has_key:
         # Remote configured but no key — may still be OK if local fallback worked.
         if emb_ok and emb_meta.get("class") == "LocalSentenceTransformerEmbedder":
             emb_status = "warn"
-            emb_detail = (
-                f"Remote provider '{provider}' has no API key "
-                f"(set {api_key_env} or NVIDIA_API_KEY). "
-                f"Falling back to local {model} — working, but not using {model}."
-            )
+            emb_detail = f"Remote provider '{provider}' has no API key. Falling back to local."
         elif not emb_ok:
             emb_status = "error"
-            emb_detail = (
-                f"Remote embeddings need {api_key_env} (or NVIDIA_API_KEY). "
-                f"base_url={base_url or '(empty)'}."
-            )
-    if provider in ("openai-compatible", "openai", "nim", "remote") and not base_url and not emb_ok:
+            emb_detail = f"Remote provider '{provider}' has no API key."
+    if remote and not base_url and not emb_ok:
         emb_detail = (
             f"Remote provider '{provider}' has empty base_url and no working fallback. "
             "Set memory.embedding.base_url or switch provider to local."
         )
+    if remote and not has_key and emb_status in ("warn", "error"):
+        emb_detail += f" Set {embedder._embedding_key_hint(base_url, api_key_env)}."
 
     components.append(_comp(
         "embedder", "Embedder",

@@ -11,7 +11,7 @@ const fixedCancel = `          if (data.session) applyLiveSession(data.session);
           } else if (data.session && ['done', 'error', 'cancelled'].indexOf(data.session.status) !== -1) {
             closeLiveStream();
           }`;
-const originalCancel = `          toast(i18n('research_cancelled', 'Research cancelled'), 'info');
+const originalCancel = `          toast(i18n('research.cancelled', 'Research cancelled'), 'info');
           if (data.session) applyLiveSession(data.session);
           closeLiveStream();`;
 
@@ -31,7 +31,7 @@ function setup(lang, code = source, status = 'running') {
   const window = { KAZMA_LANG: lang, KAZMA_I18N: {
     'research.ui.state_cancelling': { en: 'cancelling', ar: 'جارٍ الإلغاء' },
     'research.ui.cancelling': { en: 'Cancelling; waiting for cleanup…', ar: 'جارٍ الإلغاء؛ بانتظار اكتمال التنظيف…' },
-    research_cancelled: lang === 'ar' ? 'أُلغي البحث' : 'Research cancelled',
+    'research.cancelled': lang === 'ar' ? 'أُلغي البحث' : 'Research cancelled',
   }, kazmaCount: (key, count) => String(count), KazmaStream: { toast: msg => toasts.push(msg) } };
   vm.runInNewContext(code, { window, KazmaStream: window.KazmaStream, EventSource,
     document: { readyState: 'loading', addEventListener() {}, getElementById: element },

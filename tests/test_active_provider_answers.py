@@ -149,7 +149,7 @@ async def test_compare_active_adapter(asked, tmp_path, name, base, model, header
         assert str(request.url) == "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 
 
-@pytest.mark.parametrize("key,echo", [("abc123", "abc123"), ("a/b", "a%2Fb"), ("a/b", "a/b"), ("key", "key"), ("test", "test"), ("a+", "a+")])
+@pytest.mark.parametrize("key,echo", [("abc123", "abc123"), ("a/b", "a%2Fb"), ("a/b", "a/b"), ("key", "key"), ("sesame", "sesame"), ("a+", "a+")])
 def test_failure_hides_standalone_keys(key, echo):
     message = f"Invalid API key ({echo}) _{echo}_ pre{echo} {echo}2"
     response = httpx.Response(401, request=httpx.Request("GET", "https://example.org"), json={"error": message})

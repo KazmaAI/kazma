@@ -27,6 +27,7 @@ import re
 import pytest
 
 from kazma_core.security import token_shapes
+from kazma_skills.native.git_github_manager.tools import _masked as _git_masked
 from tests.test_url_credentials import _decides_by_key_name, _product_sources
 
 _PAD = "Ab3x" * 6
@@ -299,6 +300,7 @@ def _p_self_check_mask(text):
 
 
 PROBES = {
+    "kazma-skills/kazma_skills/native/git_github_manager/tools.py::_masked": _git_masked,
     "kazma-core/kazma_core/memory/tidy_graph.py::masked": _p_tidy_masked,
     "kazma-core/kazma_core/errors.py::redact_secrets": _p_redact_secrets,
     "kazma-core/kazma_core/errors.py::_redact_secret_text": _p_redact_secret_text,

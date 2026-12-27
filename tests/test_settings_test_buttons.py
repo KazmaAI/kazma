@@ -229,6 +229,8 @@ async def test_no_shape_of_a_refusal_shows_the_key_or_hides_the_reason(page, cap
     said = (answer.json()[0] if path_and_body is COMPARE else answer.json())["error"]
     if path_and_body is COMPARE and isinstance(failure, httpx.Response) and failure.status_code == 200:
         why = "The provider answered, but not with a model answer."
+    if path_and_body is COMPARE and type(failure) is RuntimeError:
+        why = "RuntimeError"  # the chat client hands on the kind of a cause, not what is behind it
     assert answer.status_code == 200 and why in said and len(said) < 400, said
     for form in (PLAIN, quote(PLAIN, safe="")):
         assert form not in said and form not in caplog.text, "the key is on the page or in the log"

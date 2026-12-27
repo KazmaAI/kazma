@@ -2696,9 +2696,10 @@ def _operator_default_rung_allowed() -> bool:
     return allowed
 
 
-def retrieve_scoped(name: str, vault: Any | None = None) -> str | None:
+def retrieve_scoped(name: str, vault: Any | None = None, *, strict: bool = False) -> str | None:
     """Decrypt *name* walking current tenant → ``default`` → global.
 
+    With strict=True the first read error propagates without trying another scope.
     Returns the RAW value (no strip) or ``None``, so callers that store
     structured or whitespace-significant values are unaffected.
 
@@ -2727,6 +2728,8 @@ def retrieve_scoped(name: str, vault: Any | None = None) -> str | None:
         try:
             val = vault.retrieve(name, tid)
         except Exception:  # noqa: BLE001
+            if strict:
+                raise
             return None
         return val if (val is not None and str(val) != "") else None
 

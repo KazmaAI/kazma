@@ -77,6 +77,7 @@ class GitHubError(Exception):
         message: Human-readable detail.
         rate_limited: True if this was a primary rate-limit (403 + remaining 0).
         rate_limit_reset: Epoch seconds when the limit resets (or None).
+        location: Where GitHub says the address moved (3xx), or empty.
     """
 
     def __init__(
@@ -86,12 +87,14 @@ class GitHubError(Exception):
         *,
         rate_limited: bool = False,
         rate_limit_reset: int | None = None,
+        location: str = "",
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.message = message
         self.rate_limited = rate_limited
         self.rate_limit_reset = rate_limit_reset
+        self.location = location
 
 
 # ── Token + repo resolution (shared helpers) ──────────────────────────
@@ -351,8 +354,14 @@ class GitHubClient:
         return None
 
     def _raise_for_status(self, resp: httpx.Response, *, method: str, path: str) -> None:
-        if resp.status_code < 400:
+        if resp.status_code < 300:
             return
+        if resp.status_code < 400:
+            # The client follows no address: a moved repository's answer holds
+            # nothing of what was asked, and must not read as an empty one.
+            raise GitHubError(resp.status_code, f"{method} {path} → {resp.status_code}: GitHub named another address. "
+                              "A repository in the request may have moved.",
+                              location=resp.headers.get("Location", ""))
         rate_limited = self._is_rate_limited(resp)
         reset = self._rate_limit_reset(resp) if rate_limited else None
         try:

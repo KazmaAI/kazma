@@ -608,8 +608,7 @@ def failure_sentence(exc: BaseException, *, key: str, address: str, first_key: s
     password and query; the exception's text never is."""
     code, sentence = _check_error(exc)
     if code == "failed" and exc.__cause__ is not None:
-        # Chat wraps transport errors. Keep the original type without its message.
-        sentence = f"The check failed ({type(exc.__cause__).__name__})."
+        code, sentence = _check_error(exc.__cause__)  # chat wraps the client's own error
     sentence, words = sentence.removesuffix("."), _provider_words(exc, code)
     if code == "unreachable" and address:
         with contextlib.suppress(ValueError):  # one that is no address is not shown

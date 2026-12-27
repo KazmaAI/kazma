@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 
+from tests._tool_answer import answer as tool_answer
 from kazma_core.documents.config import DocumentConfig
 from kazma_core.documents.ingestion import (
     DocumentIngestionService,
@@ -62,7 +63,7 @@ async def test_document_import_rejects_outside_workspace(wired_service, tmp_path
     monkeypatch.setattr(
         "kazma_core.workspace.binding.resolve_active_root", lambda: ws
     )
-    out = await tools.document_import("../../etc/passwd")
+    out = await tool_answer(tools.document_import("../../etc/passwd"))
     assert out.startswith("Error")
     assert "outside" in out or "not found" in out
 
@@ -92,7 +93,7 @@ async def test_document_status_uses_tenant_context(wired_service, tmp_path, monk
     # A different tenant must NOT see it.
     token2 = set_current_tenant_id("tenant-y")
     try:
-        status2 = await tools.document_status(document_id=doc_id)
+        status2 = await tool_answer(tools.document_status(document_id=doc_id))
         assert status2.startswith("Error")
     finally:
         reset_current_tenant_id(token2)

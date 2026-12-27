@@ -100,7 +100,7 @@ class BedrockProvider(LLMProvider):
         # A call made in a background bound's own clients, by its read bound.
         self._bounded: dict[float, Any] = {}
         logger.info("BedrockProvider initialized: model=%s region=%s",
-                    self.config.model, self._region)
+                    self._log_text(self.config.model), self._log_text(self._region))
 
     def _get_client(self):
         """Lazily build a boto3 bedrock-runtime client. Returns None on error.
@@ -139,7 +139,7 @@ class BedrockProvider(LLMProvider):
                 **self._credentials,
             )
         except Exception as exc:  # noqa: BLE001
-            logger.error("[Bedrock] could not create boto3 client: %s", exc)
+            logger.error("[Bedrock] could not create boto3 client: %s", self._log_text(exc))
             return None
         self._bounded[bound.timeout_s] = client
         return client
@@ -255,7 +255,7 @@ class BedrockProvider(LLMProvider):
             try:
                 resp = client.converse(**request)
             except Exception as exc:
-                logger.error("[Bedrock] converse failed: %s", exc)
+                logger.error("[Bedrock] converse failed: %s", self._log_text(exc))
                 # Classify boto3 ClientError via duck typing (avoid hard-importing
                 # botocore, which is optional). 429 / 5xx / ThrottlingException
                 # are transient; everything else is permanent — mirrors the
@@ -275,7 +275,7 @@ class BedrockProvider(LLMProvider):
                     # Context overflow must carry kind="context_overflow" so
                     # the watchdog routes to compaction instead of failing the
                     # turn (mirrors the generic provider).
-                    refused = content_refusal("Bedrock", 400, {"message": err_msg}) if code == "ValidationException" else None
+                    refused = content_refusal("Bedrock", 400, {"message": err_msg}, client=self) if code == "ValidationException" else None
                     if refused is not None:
                         raise refused from exc
                     _err_l = (code + " " + err_msg).lower()
@@ -293,13 +293,14 @@ class BedrockProvider(LLMProvider):
                     ):
                         kind = "context_overflow"
                 raise LLMError(
-                    f"Bedrock converse failed: {exc}",
+                    f"Bedrock converse failed: {self._log_text(exc)}",
                     transient=transient,
                     kind=kind,
                 ) from exc
             return self._parse(resp, model_id, start)
 
-        return await asyncio.to_thread(_run)
+        with self._call_key():
+            return await asyncio.to_thread(_run)
 
     def _converse_request(
         self,
@@ -547,7 +548,7 @@ class BedrockProvider(LLMProvider):
                     break
                 if isinstance(item, Exception):
                     # Stream API missing / failed — one-chunk fallback.
-                    logger.warning("[Bedrock] converse_stream failed: %s", item)
+                    logger.warning("[Bedrock] converse_stream failed: %s", self._log_text(item))
                     resp = await self.chat(
                         messages, tools, max_tokens, temperature, model, response_format
                     )

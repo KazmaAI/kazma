@@ -39,6 +39,7 @@ __all__ = [
     "ErrorInfo",
     "redact_secrets",
     "redact_provider_keys",
+    "tool_error_reason",
     "safe_error",
     "described_error",
     "validation_error",
@@ -275,15 +276,19 @@ class _Redactor:
 
 
 _REDACT = _Redactor()
+_MAX_VERBOSE_CHARS = 300
 
 
-def redact_provider_keys(words: str, key: str, first_key: str = "") -> str:
+def redact_provider_keys(words: str, key: str = "", first_key: str = "", *extra: str,
+                         limit: int | None = _MAX_VERBOSE_CHARS) -> str:
     """Mask literal and URL-quoted keys, preserving longer words around short keys."""
-    from kazma_core.runtime.live_llm import header_key
+    from kazma_core.llm_gateway import _LOCAL_NAME_MARKERS
+    from kazma_core.runtime.live_llm import _PLACEHOLDERS, header_key
 
-    forms = {value for k in (key, first_key) for value in ((k or "").strip(), header_key(k)) if len(value) >= 2}
-    forms |= {v for k in forms for v in (quote(k, safe=""), k.replace("/", r"\/"))}
-    end = _MAX_VERBOSE_CHARS
+    forms = {value for k in (key, first_key, *extra) for value in ((k or "").strip(), header_key(k))
+             if value.lower() not in _PLACEHOLDERS.union(_LOCAL_NAME_MARKERS, ("empty", "test", "local", "localhost", "1"))}
+    forms |= {v for k in forms for v in (quote(k), quote(k, safe=""), repr(k)[1:-1], k.replace("/", r"\/"))}
+    end = len(words) if limit is None else limit
     words = words[:end + max(map(len, forms), default=0)]
     def canonical(value: str) -> str:
         return re.sub(r"%[0-9a-fA-F]{2}", lambda m: m[0].upper(), value)
@@ -332,7 +337,25 @@ def redact_secrets(text: str) -> str:
 
     return mask_tokens(_mask_labels(text, _REDACT_SECRETS, _REDACTED), _REDACTED)
 
-_MAX_VERBOSE_CHARS = 300
+
+# Each quoted run stops at the next quote, each bare run at whitespace.
+# A slash inside a word or a URL is not the start of a server path.
+_TOOL_PATH = re.compile(
+    r"""(?<![\w\\/])(?P<quote>['"])?(?P<path>(?:[a-zA-Z]:[\\/]|/(?=[^\s'"\\/])|\\\\)"""
+    r"""(?(quote)[^'"\r\n]*+|[^\s'"]*+))(?(quote)(?P=quote))"""
+)
+
+
+def tool_error_reason(message: str) -> str:
+    """Keep the diagnostic, hiding credentials and absolute directories."""
+    from kazma_core.security.url_credentials import mask_url_userinfo
+
+    def filename(match: re.Match[str]) -> str:
+        quote = match["quote"] or ""
+        name = match["path"].replace("\\", "/").rsplit("/", 1)[-1]
+        return quote + (name or "<path>") + quote
+
+    return _TOOL_PATH.sub(filename, redact_secrets(mask_url_userinfo(message)))
 
 
 def verbose_errors() -> bool:

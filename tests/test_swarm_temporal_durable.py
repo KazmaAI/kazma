@@ -52,6 +52,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from scripts.wt_pytest import temporal_server_dir
 from tests._no_models import finish_turn_memory, keep_models_out
 
 
@@ -98,7 +99,7 @@ async def server():
     from temporalio.testing import WorkflowEnvironment
 
     try:
-        env = await WorkflowEnvironment.start_time_skipping()
+        env = await WorkflowEnvironment.start_time_skipping(download_dest_dir=temporal_server_dir())
     except Exception as exc:  # no network for the first download, no binary for this platform
         if _REQUIRED:
             raise
@@ -258,7 +259,9 @@ async def test_a_pipeline_runs_each_step_once_and_journals_them(temporal, tmp_pa
         assert row["task_metadata"]["step_journal"]["step"] == 3
         assert row["task_metadata"]["step_journal"]["state"] == "committed"
         # Three steps and the Refiner, past the watchdog and its grace.
-        assert durable.activity_timeouts(task)["start_to_close"] == 30 * 4 + 30 + 10 + durable.BACKSTOP_AFTER_S
+        limits = durable.activity_timeouts(task)
+        assert limits["work"] == 30 * 4 + 30 + 10 + durable.BACKSTOP_AFTER_S
+        assert limits["start_to_close"] == durable.NO_DEADLINE_LIMIT_S
     finally:
         store.close()
 
@@ -677,7 +680,7 @@ async def test_temporal_going_away_mid_run_holds_no_ending_hostage(tmp_path, mon
         monkeypatch.setattr(durable, "_await_workflow", _old_wait)
         monkeypatch.setattr(durable, "_settle", _old_settle)
     try:
-        env = await WorkflowEnvironment.start_time_skipping()
+        env = await WorkflowEnvironment.start_time_skipping(download_dest_dir=temporal_server_dir())
     except Exception as exc:
         if _REQUIRED:
             raise

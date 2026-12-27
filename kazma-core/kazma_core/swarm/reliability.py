@@ -781,8 +781,14 @@ class TimeoutGuard:
             # In the caller's own task, never a task of wait_for's (Python
             # 3.11): a second cancel of the dispatch then reaches the worker
             # (tests/test_work_deadlines_stay_in_the_task.py).
-            async with asyncio.timeout(effective_timeout):
-                return await fn()
+            from kazma_core.swarm.wait_clock import bind_deadline, current_clock
+
+            async with asyncio.timeout(effective_timeout) as timer:
+                # Broadcast workers have independent wall deadlines.
+                if current_clock() is None:
+                    return await fn()
+                with bind_deadline(timer):
+                    return await fn()
         except TimeoutError:
             logger.warning(
                 "[TimeoutGuard] worker '%s' timed out after %.2fs (on_timeout=%s)",

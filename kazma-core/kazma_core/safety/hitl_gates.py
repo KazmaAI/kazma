@@ -1092,6 +1092,19 @@ def live_gates(thread_id: str) -> list[GateRow]:
         conn.close()
 
 
+def recent_worker_gates(thread_id: str) -> list[GateRow]:
+    """Chat status checks ownership through the caller's session store before reading this thread."""
+    ensure_gate_schema()
+    conn = _connect()
+    try:
+        return [_row_to_gate(r) for r in conn.execute(
+            "SELECT * FROM hitl_gates WHERE thread_id=? AND mechanism='swarm_bus' "
+            "AND state IN ('settled','timeout') AND settled_at>=? ORDER BY settled_at DESC LIMIT 100",
+            (thread_id, time.time() - 600))]
+    finally:
+        conn.close()
+
+
 def display_gates(thread_id: str) -> list[GateRow]:
     """Live questions plus failed resumes overriding stale transcript stamps.
 

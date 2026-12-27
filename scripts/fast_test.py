@@ -734,8 +734,13 @@ def _end_for_time(proc: subprocess.Popen, tree: _Tree, record: Path | None) -> t
             held = _hold(proc, results.process if results else None)
             seen = fast_test_results.read_results(record) if held else None
             if over or not _coming_to_an_end(seen):
-                stopped = OutOfTime(waited=waited if over else 0.0)
-                break
+                if proc.poll() is None:
+                    stopped = OutOfTime(waited=waited if over else 0.0)
+                    break
+                if held:  # the run's own process ended, not the held one
+                    with contextlib.suppress(Exception):
+                        held.resume()
+                continue  # it ended while we checked the record
             held.resume()
         try:
             out, err = proc.communicate(timeout=_LOOK_S)
@@ -743,7 +748,13 @@ def _end_for_time(proc: subprocess.Popen, tree: _Tree, record: Path | None) -> t
         except subprocess.TimeoutExpired:
             pass
     else:
-        held, stopped = None, OutOfTime(alive=False)
+        # The process ended between looks. Only a pipe still held open
+        # past a bounded read makes this a timeout.
+        try:
+            out, err = proc.communicate(timeout=_HOLD_S)
+            return proc.returncode, (out or "") + (err or "")
+        except subprocess.TimeoutExpired:
+            held, stopped = None, OutOfTime(alive=False)
     tree.kill()
     if held:  # were it no member of the tree, it would stand still for ever
         with contextlib.suppress(Exception):

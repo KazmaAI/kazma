@@ -225,7 +225,8 @@ after.
 
 | Variable | Default | Prod required? | Purpose |
 |----------|---------|----------------|---------|
-| `OPENAI_API_KEY` | unset | One provider key | OpenAI-compatible key; also used for the `dall-e` image-gen backend (OpenAI GPT Image). |
+| `OPENAI_API_KEY` | unset | For OpenAI | Enough on its own for OpenAI. Also applies to the generic remote `llm.base_url` you choose and OpenAI image generation. |
+| `DEEPSEEK_API_KEY` | unset | For DeepSeek | Key for the `deepseek` provider. |
 | `KAZMA_API_KEY` | unset | Fallback | Generic API key fallback. |
 | `KAZMA_PROVIDER` | unset | Optional boot | Provider id at startup. |
 | `KAZMA_MODEL` | unset | Optional boot | Model id at startup. |
@@ -509,7 +510,7 @@ build if the code reads one of these and it is missing from **both**
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `KAZMA_TURN_TIMEOUT_SECONDS` | the setting (no limit) | Wall-clock budget for one running stretch of a turn, in whole seconds, on every surface: the web chat, the chat apps, `kazma ask`, reminders and the agent runner (`kazma_core/agent/turn_budget.py`, since 2026-10-15; the web chat had none before, and the agent runner kept its own 600 s default). Wins over `agent.turn_timeout_seconds` (Settings → System); `0` is no limit, and a value that is not a whole number from 0 to 86400 is ignored, with one warning. A stretch runs from a new message, or the resume after an approval, until the turn answers or pauses: the wait for an approval is never counted. A turn past it is cancelled, ends with an honest `⚠️ Turn timed out` reply on every surface, and the `turn.timed_out` ops alert is sent. A chat with `/long` active has no limit. |
-| `KAZMA_TOOL_TIMEOUT_SECONDS` | `120` | Wall-clock limit for one tool call; `0` or less disables it. ConfigStore `agent.tool_timeout_seconds` wins. |
+| `KAZMA_TOOL_TIMEOUT_SECONDS` | `120` | Time limit for one tool call. For swarm workers, time spent awaiting approval, including sending and updating the card, does not count. `0` or less disables the limit. ConfigStore `agent.tool_timeout_seconds` wins. |
 | `KAZMA_TOOL_RESULT_FILE_MAX_CHARS` | `32000` | Cap for file tools (`file_read`, `file_search`, `codebase_search`, the filesystem MCP reads, …) — tighter than the research cap, so a file read cannot re-inflate a prompt that was just trimmed. |
 | `KAZMA_NO_TRUNCATE` | unset | `1` turns tool-result truncation off entirely; one large result can then fill the context window. |
 | `KAZMA_COMPACT_PRESERVE_TOOL_RESULTS` | `12` | Tool results kept when a conversation is compacted. Dropping them all made the agent repeat the same calls. |
@@ -555,7 +556,7 @@ whole.
 | `KAZMA_SKILLS_HOME` | the user's home folder | The folder whose skill folders Kazma reads and installs Agent Skills to: `.agents/skills` (shared with other agentskills.io clients), `.claude/skills`, `.cursor/skills` and the legacy `.kazma/agent-skills`. Set it when Kazma runs as a service account that should read another user's skills; the test suite sets it so a test run never reads or changes the real ones. |
 | `KAZMA_PROJECT_ROOT` | found by walking up to `pyproject.toml` | Install root, used only when that walk finds nothing (the working directory is the last resort). `kazma mcp` pins it when set. |
 | `KAZMA_LOG_FILE` | `<.kazma>/kazma.log` | Application log file. The agent's `read_system_logs`, Settings → System → Logs and the weekly resilience report all read this file. |
-| `KAZMA_BACKUPS_DIR` | `<data>/backups` | Universal backups. |
+| `KAZMA_BACKUPS_DIR` | `<data>/backups` | Native backup folder. Postgres dumps go in its `pg` subfolder. Universal backups stay under `<data>/backups/universal`. |
 | `KAZMA_EXPORTS_DIR` | `<data>/exports` | JSONL / GraphML memory exports. |
 | `KAZMA_FTS5_PATH` | `<data>/memory.db` | Full-text memory store. |
 | `KAZMA_VECTOR_PATH` | `<data>/vector_memory` | ChromaDB vector memory. |
@@ -575,7 +576,7 @@ whole.
 |----------|---------|---------|
 | `KAZMA_BACKUP_RETENTION` | `7` | Universal backups kept (at least 1). Wins over `backups.retention`. |
 | `KAZMA_PG_BACKUP_ENABLED` | on with Postgres | `0` stops the 6-hourly `pg_dump` of Kazma's Postgres tables, whatever `backups.pg.enabled` says. |
-| `KAZMA_PG_BACKUP_RETENTION` | `3` | Local Postgres dumps kept (restic keeps the history). Wins over `backups.pg.retention`. |
+| `KAZMA_PG_BACKUP_RETENTION` | `3` | Number of valid local Postgres dumps to keep. Overrides `backups.pg.retention`. Invalid counts trigger a warning and keep three. Restic keeps the history. |
 | `KAZMA_RESTIC_PASSWORD` | `<.kazma>/restic.pass` | Passphrase of the restic repository; wins over that file. A missing passphrase is reported as an error — Kazma does not invent one, since a key kept only on the disk the backup protects is no key. Keep a copy off this machine. |
 | `KAZMA_CHECKPOINT_RETENTION_DAYS` | the setting (30) | Days a chat's step history (its LangGraph checkpoints) is kept in full after the chat's last message; wins over `checkpoints.retention_days` (Settings → System). Every chat keeps its newest 200 checkpoints and a chat idle that long its newest 10, on SQLite and Postgres (since 2026-09-27; Postgres was never pruned before); `0` keeps every checkpoint. A value that is not a whole number from 0 to 3650 is ignored, with one warning. |
 

@@ -8,8 +8,8 @@ decision (``shared_approvals.resolve``, platform ``web``): the first human
 Approve or Deny on any platform decides it (owner decision D7), and every
 card shows that outcome.
 
-A swarm request is never on the dashboard's pending list: that list admits a
-gate whose chat session the caller owns, and a swarm task has none. Roles come
+The Dashboard lists worker requests for people who may answer them.
+Roles come
 from the one table (``route_roles``): reading for a signed-in user, deciding
 for the operator.
 """
