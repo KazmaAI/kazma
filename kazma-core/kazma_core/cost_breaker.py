@@ -122,7 +122,6 @@ class CostCircuitBreaker:
     current_cost: float = 0.0
     last_user_interaction: float = field(default_factory=time.time)
     _halted: bool = field(default=False, init=False, repr=False)
-
     _at_interaction: float = field(default=0, init=False, repr=False)
 
     def record_cost(self, amount: float) -> None:
@@ -160,16 +159,16 @@ class CostCircuitBreaker:
             logger.info("User interaction while halted — resetting cost breaker")
             self._halted = False
             self.current_cost = 0.0
-
         self._at_interaction = self.current_cost
 
     def hard_limit_reached(self) -> bool:
         return 0 < self.hard_max_cost <= self.current_cost
 
     def worker_should_halt(self) -> bool:
-        return self._halt(self.current_cost - self._at_interaction)
+        # Chat can latch a halt from spending before the last interaction.
+        return self.should_halt(worker=True)
 
-    def should_halt(self) -> bool:
+    def should_halt(self, *, worker: bool = False) -> bool:
         """Return True if cost exceeded AND no user interaction for silence window.
 
         The breaker trips only when BOTH conditions are met:
@@ -178,9 +177,6 @@ class CostCircuitBreaker:
 
         If max_cost <= 0 or KAZMA_DISABLE_COST_BREAKER=1, the cost breaker is disabled.
         """
-        return self._halt(self.current_cost)
-
-    def _halt(self, soft_spend: float) -> bool:
         # Precedence: the env kill switch wins, then the settings flag the
         # TUI writes (``cost.breaker_enabled``). An unset flag keeps the
         # historical breaker on. ``max_cost <= 0`` remains an off switch.
@@ -191,7 +187,7 @@ class CostCircuitBreaker:
         if self.max_cost <= 0:
             return False
 
-        if self._halted:
+        if self._halted and not worker:
             return True
 
         # Hard ceiling: absolute runaway protection — trips immediately,
@@ -206,7 +202,7 @@ class CostCircuitBreaker:
             )
             return True
 
-        if soft_spend < self.max_cost:
+        if self.current_cost - (self._at_interaction if worker else 0) < self.max_cost:
             return False
 
         silence_duration = time.time() - self.last_user_interaction
@@ -289,8 +285,12 @@ def create_cost_breaker(
     return CostCircuitBreaker(**kwargs)
 
 
-# A server has one runner. Detached swarm tasks need its breaker even
-# when they did not inherit a chat context (for example, /swarm).
+def note_person_acted() -> None:
+    """A person started, retried or approved work: swarm workers may spend again."""
+    worker_breaker().record_user_interaction()
+
+
+# One per server: a swarm started without a chat (/swarm) needs it too.
 _runner_breaker: CostCircuitBreaker | None = None
 _runner_lock = Lock()
 

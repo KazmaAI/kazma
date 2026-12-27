@@ -75,25 +75,19 @@ _task_costs: dict[str, tuple[str, float]] = {}
 
 
 class _Spending:
-    """Check each attempt. The daily limit counts replies through the ledger."""
-
     def __init__(self, task: str, context: Any) -> None:
-        self.task, self.task_id, self.own_cap = task, "", False
+        self.task, self.task_id = task, ""
         self.thread = str((getattr(context, "metadata", None) or {}).get("source_thread_id") or "")
 
     def _task_cap(self) -> tuple[float, float]:
-        """What the chat's own running task spent, and its cost limit (0: none)."""
         from kazma_core.agent.task_ledger import get_ledger_store
         from kazma_core.agent.task_runtime_config import task_runtime_enabled
-        from kazma_core.agent.turn_token_budget import _warn_once
         from kazma_core.db.pg_helpers import store_errors
 
-        self.task_id = ""
         try:
-            if not self.thread or not task_runtime_enabled():
-                return 0, 0
-            ledger = get_ledger_store().active_for(self.thread, strict=True)
+            ledger = get_ledger_store().active_for(self.thread, strict=True) if self.thread and task_runtime_enabled() else None
         except store_errors():
+            from kazma_core.agent.turn_token_budget import _warn_once
             _warn_once("worker-task", "Worker task cost could not be checked")
             return 0, 0
         with _task_lock:
@@ -104,17 +98,16 @@ class _Spending:
             if previous != ledger.task_id:
                 _task_costs[self.thread] = ledger.task_id, 0.0
                 spent = 0.0
-            if ledger.waits_for_information:
-                return 0, 0
-            self.task_id = ledger.task_id
-            return spent + float(ledger.spend.get("cost_usd") or 0), float(ledger.budget.get("max_cost_usd") or 0)
+            cap = 0 if ledger.waits_for_information else float(ledger.budget.get("max_cost_usd") or 0)
+            self.task_id = ledger.task_id if cap > 0 else ""
+            return spent + float(ledger.spend.get("cost_usd") or 0), cap
 
     @staticmethod
     def message(task: str, cap: float) -> str:
         from kazma_core.language_lock import in_their_language
         return in_their_language(task,
-            f"⚠️ Kazma's spending limit of ${cap:,.2f} stopped this worker (Settings → System).",
-            f"⚠️ بلغت كاظمه حد الإنفاق ({cap:,.2f}$)، فتوقف هذا العامل (الإعدادات ← النظام).")
+            f"⚠️ Kazma's spending limit of ${cap:,.2f} stopped this worker. Send a new message or start again.",
+            f"⚠️ بلغت كاظمه حد الإنفاق ({cap:,.2f}$)، فتوقف هذا العامل. أرسل رسالة جديدة أو ابدأ من جديد.")
 
     def _check(self) -> None:
         from kazma_core.agent.turn_token_budget import daily_limit_check, daily_refusal_text
@@ -124,31 +117,26 @@ class _Spending:
         if daily.get("over"):
             raise _SpendingStopped(daily_refusal_text(
                 self.task, float(daily.get("spent") or 0), float(daily.get("limit") or 0)))
+        self.task_id = ""
         used, cap = self._task_cap()
-        self.own_cap = cap > 0  # the breaker leaves such a task's calls out, in the chat too
-        if self.own_cap:
-            if used < cap:
-                return
-            en = f"⚠️ This task's cost limit of ${cap:,.2f} is reached, so this worker stopped."
-            ar = f"⚠️ بلغت هذه المهمة حد تكلفتها ({cap:,.2f}$)، فتوقف هذا العامل."
-        elif (breaker := worker_breaker()).worker_should_halt():
+        if self.task_id and used >= cap:
+            raise _SpendingStopped(in_their_language(self.task,
+                f"⚠️ This task's cost limit of ${cap:,.2f} is reached. Start a new task to continue.",
+                f"⚠️ بلغت هذه المهمة حد تكلفتها ({cap:,.2f}$)، فابدأ مهمة جديدة للمتابعة."))
+        if not self.task_id and (breaker := worker_breaker()).worker_should_halt():
             cap = breaker.hard_max_cost if breaker.hard_limit_reached() else breaker.max_cost
             raise _SpendingStopped(self.message(self.task, cap))
-        else:
-            return
-        raise _SpendingStopped(in_their_language(self.task, en, ar))
 
     async def ask(self) -> None:
         await asyncio.to_thread(self._check)  # settings, ledger and task reads
 
     def count(self, cost: float) -> None:
-        if not self.own_cap:
-            worker_breaker().record_cost(cost)
-        else:
-            with _task_lock:
-                key, spent = _task_costs.get(self.thread, ("", 0.0))
-                if key == self.task_id:
-                    _task_costs[self.thread] = key, spent + cost
+        if not self.task_id:
+            return worker_breaker().record_cost(cost)
+        with _task_lock:
+            key, spent = _task_costs.get(self.thread, ("", 0.0))
+            if key == self.task_id:
+                _task_costs[self.thread] = key, spent + cost
 
 
 #: A worker's tool rounds when its task came from a chat under
@@ -568,12 +556,13 @@ class InProcessWorker(SwarmWorker):
             total_tokens += tokens
             total_cost += cost
             spending.count(cost)
-            progress.worker, progress.task_id = self.name, task_id
-            progress.started = progress.started or dispatch_started
-            progress.tokens += tokens
-            progress.cost += cost
-            if reply.content and reply.content.strip():
-                progress.texts[reply.content] = None
+            if progress is not None and progress.owner is asyncio.current_task():
+                progress.worker, progress.task_id = self.name, task_id
+                progress.started = progress.started or dispatch_started
+                progress.tokens += tokens
+                progress.cost += cost
+                if reply.content and reply.content.strip():
+                    progress.texts[reply.content] = None
 
         try:
             from kazma_core.model_registry import get_model_registry
@@ -1069,9 +1058,8 @@ class InProcessWorker(SwarmWorker):
             }
         except _SpendingStopped as stop:
             return {
-                "worker": self.name, "task_id": task_id, "status": "partial",
-                "output": "\n\n".join([str(stop), *progress.texts]),
-                "error": str(stop), "retryable": False,
+                "worker": self.name, "task_id": task_id, "status": "partial", "retryable": False,
+                "output": "\n\n".join([str(stop), *progress.texts]), "error": str(stop),
                 "tokens_used": total_tokens, "cost": total_cost,
                 "duration_seconds": time.monotonic() - dispatch_started,
             }

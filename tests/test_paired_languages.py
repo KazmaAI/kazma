@@ -1134,7 +1134,7 @@ def _swarm_timeout(case: tuple[str, str]) -> bool:
 
 
 PAIRS: list[Pair] = [
-    Pair("swarm_cost", (M + "swarm/worker.py",), ("Read", "Settings"), ("اقرأ التقرير", "الإعدادات"), _swarm_cost, True),
+    Pair("swarm_cost", (M + "swarm/worker.py",), ("Read", "new message"), ("اقرأ التقرير", "رسالة جديدة"), _swarm_cost, True),
     Pair("swarm_timeout", (M + "swarm/chat_delivery.py",),
          ("Read the report", "reached its time limit"), ("اقرأ التقرير", "انتهت المهلة"),
          _swarm_timeout, True),
