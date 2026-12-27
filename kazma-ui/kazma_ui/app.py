@@ -21,7 +21,7 @@ import time
 
 logging.getLogger("huggingface_hub").setLevel(logging.ERROR)
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -102,9 +102,23 @@ def _ensure_generated_secrets() -> None:
         os.environ["KAZMA_SECRET"] = generated
         try:
             where = persist_generated_secret("KAZMA_SECRET", generated)
-            logger.info("[Auth] Auto-generated KAZMA_SECRET and kept it in %s", where)
+            logger.info("[Auth] Saved the sign-in secret in %s", where)
         except Exception as exc:  # noqa: BLE001 -- boot goes on; sessions end at a restart
-            logger.warning("[Auth] Could not keep the auto-generated KAZMA_SECRET: %s", exc)
+            from kazma_core.env_files import _install_env_file
+
+            reason = os.strerror(exc.errno) if isinstance(exc, OSError) and exc.errno else type(exc).__name__
+            logger.warning("[Auth] Could not save the sign-in secret. Reason: %s", reason)
+            try:
+                where = _install_env_file()
+            except OSError:
+                where = "the installation's .env"
+            told = (f"Could not save the secret. You cannot sign in with it. Set KAZMA_SECRET in {where} "
+                    "and restart Kazma. تعذّر حفظ السر ولا يمكن الدخول به. اضبطه في الملف وأعد تشغيل كاظمه.")
+        else:
+            told = (f"If Kazma asks you to sign in, use KAZMA_SECRET from {where}. "
+                    "إذا طلبت كاظمه تسجيل الدخول، استخدم قيمة KAZMA_SECRET من هذا الملف.")
+        with suppress(OSError, ValueError):  # a closed terminal must not stop the start
+            print(told)
 
     if os.environ.get("KAZMA_VAULT_KEY", "").strip():
         return
