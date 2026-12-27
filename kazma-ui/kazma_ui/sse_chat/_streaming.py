@@ -1475,6 +1475,7 @@ async def _stream_langgraph_events(
 
                         # ── on_tool_start: tool execution beginning ────────────
                         elif kind == "on_tool_start":
+                            _first_token_of_model_call = True
                             _thinking.new_call()
                             _hb["phase"] = "tool"
                             _hb["current"] = str(name)
@@ -2044,8 +2045,6 @@ async def _stream_langgraph_events(
                 # emit terminal done. Attached clients wait; approve JSON
                 # resumes into the same journal.
                 mark_thread_paused(thread_id)
-                if stream_error:
-                    yield await emit_j("error", {"content": stream_error})
                 # A reader can disconnect or approve at the first frame. Finish
                 # the pause write before either can race the pending row.
                 if _hitl_payload_saved:

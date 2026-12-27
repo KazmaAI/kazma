@@ -299,11 +299,11 @@ def test_cut_keeps_words(store, monkeypatch, tool, failure):
 
 @pytest.mark.parametrize("failure", ["stop", "error"])
 def test_unfinished_stream(store, monkeypatch, failure):
-    _run_stream(store, monkeypatch, failure=failure)
+    _run_stream(store, monkeypatch, failure=failure, before="Checking the folder.")
     parts = _assistant_rows(store)[0]["parts"]
     assert not any(p.get("settled") for p in parts)
     words = [p["text"] for p in parts if p["type"] == "text"]
-    assert words[0] == PARTIAL.strip() and len(words) == (2 if failure == "error" else 1)
+    assert words[:2] == ["Checking the folder.", PARTIAL.strip()] and len(words) == (3 if failure == "error" else 2)
 
 
 def test_missing_checkpoint_keeps_fallback(store, monkeypatch):
