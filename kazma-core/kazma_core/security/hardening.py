@@ -507,7 +507,7 @@ class SecurityHardeningRunner:
                 name="check_rbac_enforcement",
                 passed=False,
                 severity="high",
-                message=f"Production rejects {switches} with HTTP 503. يرفض وضع الإنتاج هذه الخيارات.",
+                message=f"Production rejects {switches} with HTTP 503",
                 recommendation=f"Unset {switches}.",
             )
         if env_flag("KAZMA_DEV_WS_BYPASS"):
@@ -515,8 +515,7 @@ class SecurityHardeningRunner:
                 name="check_rbac_enforcement",
                 passed=False,
                 severity="high",
-                message="KAZMA_DEV_WS_BYPASS allows WebSockets without sign-in outside production. "
-                        "يسمح باتصالات WebSocket دون تسجيل الدخول خارج وضع الإنتاج.",
+                message="KAZMA_DEV_WS_BYPASS allows WebSockets without sign-in outside production",
                 recommendation="Unset KAZMA_DEV_WS_BYPASS.",
             )
         if warning or demo:
@@ -524,8 +523,7 @@ class SecurityHardeningRunner:
                 name="check_rbac_enforcement",
                 passed=False,
                 severity="high",
-                message="KAZMA_DEMO_MODE allows demo visitors without sign-in. "
-                        "يسمح الوضع التجريبي للزوار بالدخول دون تسجيل.",
+                message="KAZMA_DEMO_MODE allows demo visitors without sign-in",
                 recommendation="Demo mode is for a throwaway instance with no real data, keys or vault.",
             )
         secret = os.environ.get("KAZMA_SECRET", "").strip()
@@ -545,7 +543,7 @@ class SecurityHardeningRunner:
                 message = "Sign-in is on: KAZMA_SECRET takes priority over KAZMA_AUTH_DISABLED"
             else:
                 message = ("Sign-in is on at startup. Kazma generates a missing secret even with "
-                           "KAZMA_AUTH_DISABLED. ينشئ كاظمه سرًا عند التشغيل ويبقى تسجيل الدخول مفعّلًا.")
+                           "KAZMA_AUTH_DISABLED.")
         elif reached:
             message = f"Every API request from another machine needs a credential (reached through {reached})"
         else:

@@ -21,7 +21,7 @@ import time
 
 logging.getLogger("huggingface_hub").setLevel(logging.ERROR)
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -112,11 +112,13 @@ def _ensure_generated_secrets() -> None:
                 where = _install_env_file()
             except OSError:
                 where = "the installation's .env"
-            print(f"Could not save the secret. You cannot sign in with it. Set KAZMA_SECRET in {where} "
-                  "and restart Kazma. تعذّر حفظ السر ولا يمكن الدخول به. اضبطه في الملف وأعد تشغيل كاظمه.")
+            told = (f"Could not save the secret. You cannot sign in with it. Set KAZMA_SECRET in {where} "
+                    "and restart Kazma. تعذّر حفظ السر ولا يمكن الدخول به. اضبطه في الملف وأعد تشغيل كاظمه.")
         else:
-            print(f"If Kazma asks you to sign in, use KAZMA_SECRET from {where}. "
-                  "إذا طلب كاظمه تسجيل الدخول، استخدم قيمة KAZMA_SECRET من هذا الملف.")
+            told = (f"If Kazma asks you to sign in, use KAZMA_SECRET from {where}. "
+                    "إذا طلبت كاظمه تسجيل الدخول، استخدم قيمة KAZMA_SECRET من هذا الملف.")
+        with suppress(OSError, ValueError):  # a closed terminal must not stop the start
+            print(told)
 
     if os.environ.get("KAZMA_VAULT_KEY", "").strip():
         return

@@ -350,6 +350,38 @@ def test_cli_checks_before_marking_bind(cli, first_start, monkeypatch, secret, c
         assert "shell" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(("host", "secret", "said"), [
+    ("127.0.0.1", "kazma-local-dev-secret", "hardcoded default"), ("192.0.2.1", "", "overrides the shell value"),
+])
+def test_serve_py_names_the_secret_it_refuses(launcher, first_start, monkeypatch, capsys, host, secret, said):
+    monkeypatch.setenv("KAZMA_HOST", host)
+    monkeypatch.setenv("KAZMA_SECRET", secret)
+    with pytest.raises(SystemExit) as stop:
+        launcher._bootstrap_bind_and_secret()
+    assert stop.value.code == 1 and said in capsys.readouterr().err
+
+
+def test_first_start_without_an_env_file_or_a_terminal(first_start, monkeypatch, capsys):
+    import sys
+
+    from kazma_ui.app import _ensure_generated_secrets
+
+    def refuse(*_):
+        raise PermissionError(13, "Access denied")
+
+    monkeypatch.setattr("kazma_core.env_files.persist_generated_secret", refuse)
+    monkeypatch.setattr("kazma_core.env_files._install_env_file", refuse)
+    _ensure_generated_secrets()
+    assert "Set KAZMA_SECRET in the installation's .env" in capsys.readouterr().out
+    # The reader of the output has gone: the start still saves both secrets.
+    monkeypatch.setattr("kazma_core.env_files.persist_generated_secret", first_start.__setitem__)
+    monkeypatch.setattr(sys, "stdout", types.SimpleNamespace(write=refuse, flush=refuse))
+    for name in ("KAZMA_SECRET", "KAZMA_VAULT_KEY"):
+        monkeypatch.setenv(name, "")
+    _ensure_generated_secrets()
+    assert set(first_start) == {"KAZMA_SECRET", "KAZMA_VAULT_KEY"}
+
+
 def test_busy_writer_exits_two(cli, first_start):
     import sys
 
@@ -379,6 +411,7 @@ def test_report_switches(flags, detail, first_start, monkeypatch, tmp_path):
         monkeypatch.setenv("KAZMA_SECRET", "test-owner-credential-for-launcher")
     check = SecurityHardeningRunner(tmp_path)._access()
     assert detail in check.message and "(local)" not in check.message
+    assert "PRODUCTION" not in flags or "KAZMA_DEMO_MODE" not in check.message
     assert check.passed == (flags == "KAZMA_AUTH_DISABLED")
     assert check.severity == "high"
 
