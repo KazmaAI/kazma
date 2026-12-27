@@ -870,7 +870,7 @@ def _upgrade(run, say, confirm, refusal, plan, force):
     if not confirm():
         say("Nothing was done.")
         return 1
-    token, updated = uuid.uuid4().hex, False
+    token, updated, look = uuid.uuid4().hex, False, []
     try:
         try:
             say("Downloading Docker packages.")
@@ -907,7 +907,7 @@ def _upgrade(run, say, confirm, refusal, plan, force):
                 if code:
                     say("Installation may still be running. Retry kazma setup engine --upgrade --check when WSL answers.")
                     return 1
-                check_engine_versions(run, say)
+                check_engine_versions(run, lambda line: (look.append(line), say(line)))
         finally:
             if _packages(run, "discard", token)[0]:
                 say("Could not clear the download cache. Check WSL and engine maintenance.")
@@ -916,7 +916,9 @@ def _upgrade(run, say, confirm, refusal, plan, force):
             say("Docker updated and answering. All five packages held and previously running containers back.")
             return 0
         say("Docker was updated, but not everything is back. See the lines above." if updated else
-            "The containers are back. " * back + "To finish an update named above, run kazma setup engine --upgrade.")
+            "The containers are back. " * bool(back and before) + (
+                "To finish an update named above, run kazma setup engine --upgrade." if "Updates are available." in look
+                else "The lines above name the next step, if there is one."))
     except KeyboardInterrupt:
         say(("Docker was updated, the containers were not checked. Run kazma setup engine --check." if updated else
              "Interrupted. Check package state with kazma setup engine --upgrade --check."))
