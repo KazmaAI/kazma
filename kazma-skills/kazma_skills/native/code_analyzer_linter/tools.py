@@ -89,7 +89,9 @@ def _why(exc: BaseException) -> str:
 def _stopped(message: str, exc: BaseException) -> str:
     """An unknown outcome whose sentence the person reads (ErrorInfo), too."""
     info = safe_error(exc, log=False)
-    logger.warning("[error] ref=%s %s", info.ref, message)
+    # A time limit's own words hold the whole command.
+    reason = "" if isinstance(exc, subprocess.TimeoutExpired) else redact_secrets(mask_url_userinfo(str(exc)))
+    logger.warning("[error] ref=%s %s %s", info.ref, message, reason)
     return effect_unknown(ErrorInfo(f"{message} (ref: {info.ref})", code=info.code, ref=info.ref))
 
 
@@ -219,10 +221,10 @@ async def run_unit_tests(test_path: str) -> str:
         if len(combined) > 12000:
             combined = combined[:6000] + "\n\n[... TRUNCATED MIDDLE CONTENT ...]\n\n" + combined[-6000:]
         report = f"Test results (Exit code {res.returncode}):\n{combined}"
-        if res.returncode in (2, 3, 4, 5, 125, 126):  # collection, a fault around the tests, usage, no tests, launcher refusal
-            raise KnownEffectError(f"Error: {report}")
+        # The run ended and its output was read: known, whatever the code. A
+        # project chooses its own codes, so a list of them always misses one.
         if res.returncode not in (0, 1):
-            return effect_unknown(f"Error: {report}")
+            raise KnownEffectError(f"Error: {report}")
         return report
     finally:
         if scratch is not None:

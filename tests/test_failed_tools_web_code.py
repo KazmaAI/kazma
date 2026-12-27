@@ -147,13 +147,13 @@ def test_guarded(tmp_path, monkeypatch, status, source):
         assert "Traceback" in result["content"]
 
 
-@pytest.mark.parametrize("status", [2, 3, 4, 5, 125, 126, -9, 127, 255])
+@pytest.mark.parametrize("status", [2, 3, 4, 5, 6, 42, 125, 126, 127, 255, -9, 0xC0000005])
 def test_exit(tmp_path, monkeypatch, status):
     res = subprocess.CompletedProcess([], status, "", "diagnostic")
     monkeypatch.setattr(code, "run_off_loop", AsyncMock(return_value=res))
     result = _run(tmp_path, code.run_unit_tests, ".")
     assert "diagnostic" in result["content"] and result["is_error"]
-    assert result.get("refused" if status in (2, 3, 4, 5, 125, 126) else "effect_uncertain")
+    assert result.get("refused") and not result.get("effect_uncertain")
 
 
 @pytest.mark.parametrize("empty", [False, True])
@@ -227,6 +227,17 @@ def test_process_failure(tmp_path, monkeypatch, tool, started):
     assert "cannot contain" in text and "private" not in text and "zzz" not in text
     monkeypatch.setattr(code, "run_off_loop", AsyncMock(side_effect=RefusedBeforeEffect("Error: too many programs")))
     assert "too many programs" in _run(tmp_path, tool, ".")["content"]
+
+
+@pytest.mark.parametrize("tool", [code.format_code, code.run_unit_tests])
+def test_a_lost_run_leaves_its_reason_in_the_log(tmp_path, monkeypatch, caplog, tool):
+    async def lost(*args, on_started=None, **kwargs):
+        if on_started:
+            on_started(None, None, ())
+        raise OSError("child job lost https://hidden@host npm_" + "z" * 36)
+    monkeypatch.setattr(code, "run_off_loop", lost)
+    _run(tmp_path, tool, ".")
+    assert "child job lost" in caplog.text and "hidden" not in caplog.text and "zzz" not in caplog.text
 
 
 @pytest.mark.parametrize("source", ["", "def main(args): raise RuntimeError()", "raise SystemExit(1)",

@@ -96,7 +96,8 @@ def test_each_shape_is_masked(name):
     assert token_shapes.has_token(text)
 
 
-@pytest.mark.parametrize("suffix,left", [("_", "_"), ("\u0639", "\u0639"), ("7", ""), ("x", ""), (TOKENS["npm"][1], "")])
+@pytest.mark.parametrize("suffix,left", [("_", "_"), ("\u0639", "\u0639"), ("7", ""), ("x", ""), (TOKENS["npm"][1], ""),
+                                         ("_" + TOKENS["npm"][1], "_****"), ("\u0639" + TOKENS["npm"][1], "\u0639****")])
 def test_npm_edge(suffix, left):
     assert token_shapes.mask_tokens(TOKENS["npm"][1] + suffix) == "****" + left
 
