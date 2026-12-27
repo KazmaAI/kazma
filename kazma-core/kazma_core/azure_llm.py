@@ -70,7 +70,7 @@ class AzureProvider(LLMProvider):
         self._http: httpx.AsyncClient | None = None
         logger.info(
             "AzureProvider initialized: endpoint=%s deployment=%s api_version=%s",
-            self._endpoint, self._deployment, self._api_version,
+            self._log_text(self._endpoint), self._log_text(self._deployment), self._log_text(self._api_version),
         )
 
     async def _get_client(self) -> httpx.AsyncClient:

@@ -518,8 +518,9 @@ shared database):
 - **Every 6 hours, automatic:** the backup/export loop dumps exactly the
   tables in `kazma_core.db.pg_backup.KAZMA_PG_TABLES` to
   `{kazma-data}/backups/pg/pg_shared_<epoch>.dump` (custom `-Fc` format,
-  atomic write, magic-validated; 3 local dumps kept, restic keeps the
-  history → `backups.pg.retention` / `KAZMA_PG_BACKUP_RETENTION`). First dump
+  atomic write, magic-validated). Kazma keeps 3 local dumps unless you
+  change the count. Restic keeps the
+  history. Set `backups.pg.retention` or override it with `KAZMA_PG_BACKUP_RETENTION`. First dump
   ~2 min after boot. The weekly deep drill restores the newest one into a
   scratch database, checks it and drops it (on by default since 2026-09-27;
   [Disaster recovery](disaster-recovery)).

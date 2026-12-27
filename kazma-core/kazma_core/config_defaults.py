@@ -67,6 +67,10 @@ class RetiredDefault:
 
 RETIRED_DEFAULTS: tuple[RetiredDefault, ...] = (
     RetiredDefault(
+        key="backups.pg.retention", old=(7,), since="2026-12-27",
+        why="keep the three local Postgres dumps previously retained by the writer",
+    ),
+    RetiredDefault(
         key="skills.path", removed=True, old=("kazma-skills/manifests/",), since="2026-12-18",
         why="native skills load from the bundled native package at startup",
     ),

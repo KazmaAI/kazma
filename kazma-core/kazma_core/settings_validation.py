@@ -808,6 +808,7 @@ def _rules() -> dict[str, tuple[Callable[[Any], Any], str | None]]:
         RETIRED_PRICES_KEY: (_retired_model_prices, "models"),
         MODEL_DETAILS_KEY: (_model_details, "models"),
         "backups.retention": (_backups_kept, "backups"),
+        "backups.pg.retention": (_backups_kept, "backups"),
         OFFSITE_KEEP_KEY: (_offsite_keep, "backups"),
         # The backup folder on this computer (backup.folder_copy).
         FOLDER_ENABLED_KEY: (_strict_bool, "backups"),

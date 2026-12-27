@@ -683,7 +683,7 @@ A fork starts a new chat and leaves the original's memory as it is.
 they are replaced: the memory backups (ten, one every six hours), Kazma's
 full backups (seven), the offsite backups (up to twelve monthly), the backup
 copy in a folder you chose (Settings, Backup: the newest copies kept there),
-the memory export written every six hours, Kazma's Postgres dumps (three,
+the memory export written every six hours, Kazma's Postgres dumps (three unless you change the count,
 which hold the memory mirror's tables when memory has a Postgres copy),
 Postgres's archived write-ahead log and base backups and their offsite
 copies, Neo4j's own transaction logs when Neo4j holds the memory graph (two

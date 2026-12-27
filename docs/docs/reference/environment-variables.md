@@ -443,7 +443,7 @@ Opt-in hardening from the deep-structure audit
 | `KAZMA_GATEWAY_OPEN_TO_EVERYONE` | unset (private) | `1` lets a Telegram/Discord/Slack bot with an empty allowlist answer anyone who can reach it (the default before 2026-11-11). Unset, such a bot answers only its owner's own account Kazma already knows -- a private Telegram chat in `guard.telegram.chat_id` or `connectors.telegram.swarm_chat_id`, or a `platform:id` entry of `KAZMA_GATEWAY_ADMINS` -- and tells a refused sender in a direct message, once a day, that it is private and what their id is. Warned at every boot while on. |
 | `KAZMA_MCP_SCOPE_GUARD` | `1` (on) | Fail-close MCP tool calls when a per-task `workspace_scope` targets a different root than the process-bound MCP root (prevents silent wrong-repo operations). Set `0` only if the guard blocks a legitimate flow. |
 | `KAZMA_EMBED_ALLOW_DOWNLOAD` | unset (contextual) | Force-allow the local embedder to download its model from HuggingFace. Fallback embedders (unknown provider / broken remote config) never download — they check the local HF cache and degrade to no embeddings with an actionable warning instead of stalling on a ~2GB download. Deliberate `local` configs keep first-run download rights. |
-| `KAZMA_PERMISSIONS_ENFORCE` | unset | `1` enforces the per-user tool allowlists in `kazma-permissions.yaml` even before any `users:` entry exists, and denies every tool if the file cannot be read. Without it, enforcement starts once a user has an allow or deny list. |
+| `KAZMA_PERMISSIONS_ENFORCE` | unset | `1` enforces the per-user tool allowlists in `kazma-permissions.yaml` even before any `users:` entry exists: a missing or empty file then denies every local tool. Without it, enforcement starts once a user has an allow or deny list. A file that cannot be read denies them either way. |
 | `KAZMA_DIVISION` | unset (ConfigStore `agent.division`) | Runs this install as a division: MCP servers listed under `divisions.<name>.denied_mcp_servers` in `kazma-permissions.yaml` are blocked, and each blocked call files an access request. Unset = no division checks at all. |
 | `KAZMA_DIVISION_USER` | `default` | The user id division access requests are filed for. |
 | `KAZMA_SELF_IMPROVEMENT` | on | `0` stops the self-improvement engine on the chat and swarm paths: no new Soul deltas are learned or injected. Read live. |
@@ -556,7 +556,7 @@ whole.
 | `KAZMA_SKILLS_HOME` | the user's home folder | The folder whose skill folders Kazma reads and installs Agent Skills to: `.agents/skills` (shared with other agentskills.io clients), `.claude/skills`, `.cursor/skills` and the legacy `.kazma/agent-skills`. Set it when Kazma runs as a service account that should read another user's skills; the test suite sets it so a test run never reads or changes the real ones. |
 | `KAZMA_PROJECT_ROOT` | found by walking up to `pyproject.toml` | Install root, used only when that walk finds nothing (the working directory is the last resort). `kazma mcp` pins it when set. |
 | `KAZMA_LOG_FILE` | `<.kazma>/kazma.log` | Application log file. The agent's `read_system_logs`, Settings → System → Logs and the weekly resilience report all read this file. |
-| `KAZMA_BACKUPS_DIR` | `<data>/backups` | Universal backups. |
+| `KAZMA_BACKUPS_DIR` | `<data>/backups` | Native backup folder. Postgres dumps go in its `pg` subfolder. Universal backups stay under `<data>/backups/universal`. |
 | `KAZMA_EXPORTS_DIR` | `<data>/exports` | JSONL / GraphML memory exports. |
 | `KAZMA_FTS5_PATH` | `<data>/memory.db` | Full-text memory store. |
 | `KAZMA_VECTOR_PATH` | `<data>/vector_memory` | ChromaDB vector memory. |
@@ -576,7 +576,7 @@ whole.
 |----------|---------|---------|
 | `KAZMA_BACKUP_RETENTION` | `7` | Universal backups kept (at least 1). Wins over `backups.retention`. |
 | `KAZMA_PG_BACKUP_ENABLED` | on with Postgres | `0` stops the 6-hourly `pg_dump` of Kazma's Postgres tables, whatever `backups.pg.enabled` says. |
-| `KAZMA_PG_BACKUP_RETENTION` | `3` | Local Postgres dumps kept (restic keeps the history). Wins over `backups.pg.retention`. |
+| `KAZMA_PG_BACKUP_RETENTION` | `3` | Number of valid local Postgres dumps to keep. Overrides `backups.pg.retention`. Invalid counts trigger a warning and keep three. Restic keeps the history. |
 | `KAZMA_RESTIC_PASSWORD` | `<.kazma>/restic.pass` | Passphrase of the restic repository; wins over that file. A missing passphrase is reported as an error — Kazma does not invent one, since a key kept only on the disk the backup protects is no key. Keep a copy off this machine. |
 | `KAZMA_CHECKPOINT_RETENTION_DAYS` | the setting (30) | Days a chat's step history (its LangGraph checkpoints) is kept in full after the chat's last message; wins over `checkpoints.retention_days` (Settings → System). Every chat keeps its newest 200 checkpoints and a chat idle that long its newest 10, on SQLite and Postgres (since 2026-09-27; Postgres was never pruned before); `0` keeps every checkpoint. A value that is not a whole number from 0 to 3650 is ignored, with one warning. |
 

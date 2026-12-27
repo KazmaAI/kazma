@@ -12,7 +12,7 @@
  "backups.offsite.keep": 7,
  "backups.offsite.rclone_remote": "",
  "backups.pg.enabled": true,
- "backups.pg.retention": 7,
+ "backups.pg.retention": 3,
  "connectors.discord.enabled": false,
  "connectors.slack.enabled": false,
  "connectors.telegram.enabled": true,
