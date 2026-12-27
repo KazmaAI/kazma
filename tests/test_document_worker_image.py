@@ -462,7 +462,9 @@ def _image_script(monkeypatch, *, built_now: bool):
 
     monkeypatch.setattr(module, "docker_argv", lambda args, context=None: ["docker", *args])
     monkeypatch.setattr(module, "_image", image)
-    monkeypatch.setattr(module, "_built", lambda docker: list(images))
+    module.foreign = set()  # what another checkout built
+    monkeypatch.setattr(module, "_built", lambda docker, label=None: [
+        ref for ref in images if label != module._checkout_label() or ref not in module.foreign])
     module._real_run = module._run
     monkeypatch.setattr(module, "_run", run)
     monkeypatch.setattr(module, "_guard_broker", lambda: {
@@ -585,6 +587,27 @@ def test_without_a_guards_record_the_newest_older_build_stays(monkeypatch, comma
     assert images[:2] == [tag, "kazma-document-worker:src-0000000000000001"] and len(removed) == 3
     module.main(["prune", "--keep", "0"])
     assert "kazma-document-worker:src-0000000000000001" in removed
+
+
+def test_the_newest_build_of_another_checkout_stays(monkeypatch):
+    """Two installs with their own guards share one engine: neither can read
+    what the other serves."""
+    module, _tag, images, removed = _image_script(monkeypatch, built_now=True)
+    images[2:2] = [theirs := "kazma-document-worker:src-0000000000000006", "kazma-document-worker:src-0000000000000007"]
+    module.foreign |= set(images[2:4])
+    module.main(["build"])
+    assert theirs in images and [ref[-1] for ref in removed] == ["1", "7", "2"]
+
+
+def test_a_build_says_which_checkout_made_it(monkeypatch):
+    module, *_ = _image_script(monkeypatch, built_now=False)
+    seen = []
+    monkeypatch.setattr(module.subprocess, "call", lambda argv, cwd=None: seen.extend(argv) or 1)
+    module.main(["build"])
+    ours = module._checkout_label()
+    assert seen[seen.index(ours) - 1] == "--label" and seen.index(ours) < len(seen) - 1
+    monkeypatch.setattr(module, "REPO", REPO / "scripts")
+    assert module._checkout_label() != ours
 
 
 @pytest.mark.parametrize("command", ["build", "prune"])

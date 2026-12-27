@@ -25,6 +25,7 @@ is missing.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -90,9 +91,15 @@ def _image(docker, ref: str) -> dict | None:
     return {"id": str(data.get("Id") or ""), "created": str(data.get("Created") or ""), "labels": labels}
 
 
-def _built(docker) -> list[str]:
-    """Every image this script built, newest first, as ``repository:tag``."""
-    result = _run(docker, "image", "ls", "--filter", f"label={worker_image.SOURCE_LABEL}",
+def _checkout_label() -> str:
+    """Which checkout built an image: another install on this engine has its
+    own guard, whose record can't be read from here."""
+    return "io.kazma.document-worker-image.checkout=" + hashlib.sha256(str(REPO.resolve()).encode()).hexdigest()[:16]
+
+
+def _built(docker, label: str = worker_image.SOURCE_LABEL) -> list[str]:
+    """Every image this script built (with *label*), newest first, as ``repository:tag``."""
+    result = _run(docker, "image", "ls", "--filter", f"label={label}",
                   "--format", "{{.Repository}}:{{.Tag}}")
     return [line for line in result.stdout.split() if "<none>" not in line]
 
@@ -149,7 +156,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     # names them (G:\x -> /g/x, docker_cli.docker_command).
     build = ["build", "-f", str((REPO / DOCKERFILE).resolve()), "-t", tag,
              "--label", f"{worker_image.SOURCE_LABEL}={source}",
-             "--label", f"{worker_image.DOCUMENTS_LABEL}={documents}"]
+             "--label", f"{worker_image.DOCUMENTS_LABEL}={documents}", "--label", _checkout_label()]
     if args.no_cache:
         build.append("--no-cache")
     build.append(str(REPO.resolve()))
@@ -233,10 +240,10 @@ def _prune_cache(docker, deadline: float | None) -> int:
 
 def _prune_older(docker, tag: str, *, keep_older: int | None = None, deadline: float | None = None) -> int:
     """Remove the builds of other code, keeping this code's (*tag*), what the
-    guard's broker serves or asks for (a revert finds the one it needs), and
-    the *keep_older* newest others: none by default, but one where no guard of
-    this checkout has a record, since the newest may be what another install on
-    this engine serves. An image still in use (a job's container) is kept and
+    guard's broker serves or asks for, and the *keep_older* newest others. By
+    default that is the newest one that another checkout built (its guard may
+    serve it), or the newest of all where this checkout's guard has no record
+    of a served image. An image still in use (a job's container) is kept and
     said. Returns the number of removals that failed.
 
     Every build used to stay: one per deploy, 34 of them (about 7.7 GB) on
@@ -246,10 +253,12 @@ def _prune_older(docker, tag: str, *, keep_older: int | None = None, deadline: f
     for key in ("image", "image_requested"):
         if broker.get(key):
             keep.add(str(broker[key]))
-    if keep_older is None:
-        keep_older = 0 if broker.get("image") else 1
     try:
-        older = [ref for ref in _built(docker) if ref not in keep][max(0, keep_older):]
+        older = [ref for ref in _built(docker) if ref not in keep]
+        if keep_older is None:
+            ours = _built(docker, _checkout_label()) if broker.get("image") else []
+            keep.update([ref for ref in older if ref not in ours][:1])
+        older = [ref for ref in older if ref not in keep][max(0, keep_older or 0):]
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"Could not list older builds: {_why(exc)}"[:200], file=sys.stderr)
         return 1 + _prune_cache(docker, deadline)
@@ -291,7 +300,7 @@ def main(argv: list[str] | None = None) -> int:
     status.set_defaults(func=cmd_status)
     prune = sub.add_parser("prune", help="remove older builds and week-old unused cache on Kazma's engine")
     prune.add_argument("--keep", type=int, default=None,
-                       help="older builds to keep besides (default 0; 1 where no guard runs a broker)")
+                       help="older builds to keep besides (default: only the newest one this checkout can't judge)")
     prune.set_defaults(func=cmd_prune)
     args = parser.parse_args(argv)
     return int(args.func(args))
