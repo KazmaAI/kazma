@@ -99,6 +99,7 @@ VALIDATED = {
     "backups.folder.enabled": "a switch that is neither yes nor no",
     "backups.folder.keep": "a count below zero deletes every copy",
     "backups.folder.path": "a relative folder, or one inside the data folder it should outlive",
+    "backups.offsite.provider": "an unknown destination leaves every backup local",
     "backups.offsite.keep": "a count below zero deletes every copy",
     "backups.retention": "0 was read as 1, and the next backup deleted every older one",
     "backups.pg.retention": "0 was saved, and the dumps kept their three with only a line in the log",
@@ -256,6 +257,8 @@ def test_with_no_server_the_tui_writes_locally_through_the_same_check(monkeypatc
     assert writes == [("swarm.task_retention_days", 14, "swarm")]
     with pytest.raises(SettingRejected):
         panel._persist_setting("cron.timezone", "Mars/Olympus", "cron")
+    with pytest.raises(SettingRejected):
+        panel._persist_setting("backups.offsite.provider", "dropbox", "backups")
     assert len(writes) == 1
 
 

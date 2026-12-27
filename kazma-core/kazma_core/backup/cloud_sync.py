@@ -37,6 +37,7 @@ import hmac
 import html
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from collections.abc import Iterator
@@ -59,6 +60,17 @@ __all__ = [
 ]
 
 # ─── Provider selection ─────────────────────────────────────────────────
+
+
+def provider_label(name: str) -> str:
+    """Old rows can contain an address or credentials instead of a name."""
+    from kazma_core.errors import redact_secrets
+
+    if not name:
+        return ""
+    if len(name) <= 32 and re.fullmatch(r"[\w -]+", name) and redact_secrets(name) == name:
+        return name
+    return "***"
 
 
 def get_sync_provider(name: str = "") -> "CloudSyncProvider | None":
@@ -884,6 +896,17 @@ def _webdav_child_names(body: bytes, folder_url: str) -> list[str] | None:
     return sorted(names)
 
 
+def _usable_address(address: str) -> bool:
+    from urllib.parse import urlsplit
+
+    try:
+        url = urlsplit(address)
+        return bool(url.scheme in ("http", "https") and url.hostname and url.port != 0
+                    and not url.query and not url.fragment)
+    except ValueError:
+        return False
+
+
 class WebDAVSync:
     """WebDAV backup for WD MyCloud OS5 and any WebDAV server.
 
@@ -897,7 +920,7 @@ class WebDAVSync:
         url = _read_config("backups.offsite.webdav.url", "").rstrip("/")
         username = _read_config("backups.offsite.webdav.username", "")
         password = _read_vault("backups.offsite.webdav.password")
-        return url, username, password
+        return url if _usable_address(url) else "", username, password
 
     async def upload_file(self, local: Path, remote_name: str) -> dict[str, Any]:
         url, username, password = await asyncio.to_thread(self._get_config)
@@ -1004,13 +1027,16 @@ class FTPSync:
 
     def _get_config(self) -> dict[str, Any]:
         try:
-            port = int(_read_config("backups.offsite.ftp.port", "21") or 21)
+            port = int(_read_config("backups.offsite.ftp.port", "21")) or 21
         except (TypeError, ValueError):
-            port = 21
+            port = 0
         path = _read_config("backups.offsite.ftp.path", "").strip("/")
+        host = _read_config("backups.offsite.ftp.host", "").strip()
+        if any(ch.isspace() or ch in "/@?#" for ch in host):
+            host = ""
         return {
-            "host": _read_config("backups.offsite.ftp.host", "").strip(),
-            "port": port,
+            "host": host,
+            "port": port if 1 <= port <= 65535 else 0,
             "username": _read_config("backups.offsite.ftp.username", "").strip(),
             "password": _read_vault("backups.offsite.ftp.password"),
             "path": path,
@@ -1031,6 +1057,8 @@ class FTPSync:
         import ftplib  # nosec B402 - FTPS preferred in _connect; plaintext is a warned fallback
 
         host, port = cfg["host"], cfg["port"]
+        if not port:
+            raise ValueError("Invalid FTP port")
         user = cfg["username"] or "anonymous"
         password = cfg["password"] or "kazma@"
 
@@ -1091,6 +1119,8 @@ class FTPSync:
         cfg = await asyncio.to_thread(self._get_config)
         if not cfg["host"]:
             return {"ok": False, "remote": "ftp", "error": "FTP host not configured"}
+        if not cfg["port"]:
+            return {"ok": False, "remote": "ftp", "error": "Invalid FTP port"}
         display = f"ftp:{cfg['host']}/{self._ROOT_FOLDER}/{remote_name}"
         root = f"{cfg['path']}/{self._ROOT_FOLDER}" if cfg["path"] else self._ROOT_FOLDER
 
@@ -1211,7 +1241,7 @@ class FTPSync:
 
     def status(self) -> dict[str, Any]:
         cfg = self._get_config()
-        connected = bool(cfg["host"] and cfg["username"])
+        connected = bool(cfg["host"] and cfg["port"] and cfg["username"])
         return {
             "provider": "ftp",
             "connected": connected,
@@ -1331,7 +1361,14 @@ class S3Sync:
     _ROOT_FOLDER = "kazma-backups"
 
     def _get_config(self) -> dict[str, str]:
-        return s3_settings()
+        from kazma_core.backup.encrypted_cloud import _BUCKET
+
+        config = s3_settings()
+        if not _BUCKET.fullmatch(config["bucket"]) or (
+            config["endpoint"] and not _usable_address(config["endpoint"])
+        ):
+            config["bucket"] = ""
+        return config
 
     def _sign_request(
         self,
@@ -1410,8 +1447,8 @@ class S3Sync:
 
     async def upload_file(self, local: Path, remote_name: str) -> dict[str, Any]:
         config = await asyncio.to_thread(self._get_config)
-        if not config["access_key"] or not config["bucket"]:
-            return {"ok": False, "remote": "s3", "error": "S3 not configured"}
+        if not all(config[key].strip() for key in ("access_key", "secret_key", "bucket")):
+            return {"ok": False, "remote": "s3", "error": "S3 not configured: check the bucket, endpoint and keys"}
         key = f"{self._ROOT_FOLDER}/{remote_name}"
         url = self._build_url(config, key)
         display = f"s3:{config['bucket']}/{key}"

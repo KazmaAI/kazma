@@ -74,6 +74,26 @@ __all__ = [
     "MASK",
 ]
 
+def offsite_message(message: str) -> str:
+    """Translate configuration failures shared by Save, Test and backup history."""
+    from kazma_ui.i18n import current_language, t
+
+    lang = current_language()
+    if message.startswith("Unknown provider: "):
+        return t("settings.bk.unknown_provider", lang=lang, name=message.partition(": ")[2])
+    if message == "rclone not found on PATH":
+        return t("settings.bk.missing_rclone", lang=lang)
+    if message == "WebDAV URL not configured":
+        return t("settings.bk.webdav_address", lang=lang)
+    if message == "FTP host not configured":
+        return t("settings.bk.ftp_address", lang=lang)
+    if message == "Invalid FTP port":
+        return t("settings.bk.invalid_port", lang=lang)
+    if message.startswith("S3 not configured"):
+        return t("settings.bk.s3_incomplete", lang=lang)
+    return message
+
+
 def _mask_sensitive_values(data: dict[str, dict[str, Any]]) -> None:
     """Mask every secret-named value in *data*, in place, at any depth."""
     for category, settings_dict in data.items():
@@ -401,7 +421,7 @@ class SettingsRouterBuilder:
                 try:
                     value, category = validate_setting(u.key, u.value)
                 except SettingRejected as exc:
-                    raise HTTPException(status_code=400, detail=f"{u.key}: {refusal_message(exc)}") from None
+                    raise HTTPException(status_code=400, detail=f"{u.key}: {offsite_message(refusal_message(exc))}") from None
                 items.append((u.key, value, category or u.category))
             count = config_store.batch_set(items)
             return {"status": "ok", "updated": str(count)}
@@ -419,7 +439,7 @@ class SettingsRouterBuilder:
             try:
                 value, category = validate_setting(setting.key, setting.value)
             except SettingRejected as exc:
-                raise HTTPException(status_code=400, detail=refusal_message(exc)) from None
+                raise HTTPException(status_code=400, detail=offsite_message(refusal_message(exc))) from None
             config_store.set(setting.key, value, category=category or setting.category)
             return {"status": "ok"}
 
@@ -685,10 +705,13 @@ class SettingsRouterBuilder:
         @router.get("/api/settings/backup/offsite")
         def api_get_offsite_config() -> dict[str, Any]:
             """Get the current offsite backup configuration + provider statuses."""
+            from kazma_core.backup.cloud_sync import provider_label
             from kazma_core.backup.universal import OFFSITE_KEEP_KEY, offsite_keep
             from kazma_core.config_store import get_config_store as _gcs
+            from kazma_core.security.url_credentials import mask_url_credentials_deep
+
             store = _gcs()
-            provider = str(store.get("backups.offsite.provider") or "")
+            provider = provider_label(str(store.get("backups.offsite.provider") or ""))
             remote = str(store.get("backups.offsite.rclone_remote") or "")
             enabled = store.get("backups.offsite.enabled")
             if enabled is None:
@@ -736,7 +759,7 @@ class SettingsRouterBuilder:
                 except Exception:
                     return False
 
-            return {
+            return mask_url_credentials_deep({
                 "provider": provider,
                 "enabled": bool(enabled),
                 # Offsite copies kept, the newest first (0 = every copy).
@@ -765,7 +788,7 @@ class SettingsRouterBuilder:
                 },
                 # Legacy rclone fields kept for backward compat
                 "rclone_remote": remote,
-            }
+            })
 
         def _store_vault_global(key: str, value: str, category: str = "backups") -> None:
             """Store a NAS password in the vault's GLOBAL scope.
@@ -813,7 +836,6 @@ class SettingsRouterBuilder:
             copy is switched off: that always works). The passwords go to the vault, then the settings in one
             step; a refusal puts the old passwords back. A stop in between leaves a new password beside the
             old address: the copy fails until the form is saved again."""
-            from kazma_core.backup.cloud_sync import get_sync_provider
             from kazma_core.backup.universal import OFFSITE_KEEP_KEY
             from kazma_core.config_store import get_config_store as _gcs
             from kazma_core.config_store import is_masked_secret_placeholder
@@ -830,10 +852,13 @@ class SettingsRouterBuilder:
             if enabled is not None:
                 enabled = switch_is_on(enabled)
                 items.append(("backups.offsite.enabled", enabled, "backups"))
-            if not provider or get_sync_provider(provider):
+            try:
+                provider, _category = validate_setting("backups.offsite.provider", provider)
+            except SettingRejected:
+                if enabled is not False:
+                    raise
+            else:
                 items.append(("backups.offsite.provider", provider, "backups"))
-            elif enabled is not False:
-                raise SettingRejected(f"Unknown provider: {provider}")
 
             # A blank field keeps the old value, and so does the mask the page shows for the S3 key.
             for key, field in (
@@ -862,7 +887,7 @@ class SettingsRouterBuilder:
             try:
                 _apply_offsite_payload(req)
             except SettingRejected as exc:
-                raise HTTPException(status_code=400, detail=refusal_message(exc)) from None
+                raise HTTPException(status_code=400, detail=offsite_message(refusal_message(exc))) from None
             return {"status": "ok"}
 
         @router.post("/api/settings/backup/offsite/test")
@@ -894,14 +919,16 @@ class SettingsRouterBuilder:
                     )
                     if proc.returncode == 0:
                         return {"ok": True, "message": "Connection successful"}
-                    return {"ok": False, "error": f"rclone: {(proc.stderr or '')[:200]}"}
+                    from kazma_core.security.url_credentials import mask_urls_in_text
+
+                    return {"ok": False, "error": f"rclone: {mask_urls_in_text(proc.stderr or '')[:200]}"}
                 except Exception as exc:
                     return {"ok": False, "error": safe_error(exc)}
 
             # Native provider test — persist the form first so freshly-typed
             # credentials are what gets tested, then call test_connection().
             try:
-                from kazma_core.backup.cloud_sync import get_sync_provider
+                from kazma_core.backup.cloud_sync import get_sync_provider, provider_label
 
                 def _saved_provider() -> Any:
                     _apply_offsite_payload(req)
@@ -911,10 +938,13 @@ class SettingsRouterBuilder:
                 # vault reads (audit 2026-10-26 AUD-111).
                 provider = await asyncio.to_thread(_saved_provider)
                 if provider is None:
-                    return {"ok": False, "error": f"Unknown provider: {provider_name}"}
-                return await provider.test_connection()
+                    return {"ok": False, "error": offsite_message(f"Unknown provider: {provider_label(provider_name)}")}
+                result = await provider.test_connection()
+                if result.get("error"):
+                    result["error"] = offsite_message(result["error"])
+                return result
             except SettingRejected as exc:
-                return {"ok": False, "error": refusal_message(exc)}
+                return {"ok": False, "error": offsite_message(refusal_message(exc))}
             except Exception as exc:
                 return {"ok": False, "error": safe_error(exc)}
 
