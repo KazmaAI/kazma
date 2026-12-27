@@ -320,6 +320,11 @@ test("editor review expands line 121 and marks only hidden content", async () =>
   assert.equal(sent.hunk_index, 3);
   assert.equal(toast, "ide.review_stale");
   assert.notEqual(review.review, opened);
+  const again = review.review;
+  review._post = async () => ({ ok: false });  // Changed while the approval card waited.
+  await review.rejectHunk("a", 3, "digest");
+  assert.equal(toast, "ide.toast_hunk_failed");
+  assert.notEqual(review.review, again);
   const catalog = read("../../i18n/catalog/common.py");
   const base = read("../../templates/base.html");
   vm.runInNewContext(slice(base, "window.kazmaCount = function", "// The one way a page script"), { window });

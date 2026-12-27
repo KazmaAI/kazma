@@ -936,6 +936,7 @@ function ideApp() {
           await this.openLatestReview();
         } else {
           this.toast(this._tx('ide.toast_hunk_failed', 'Hunk restore failed'), false);
+          await this.openLatestReview();  // The file may have changed while the card waited.
         }
       } catch (err) {
         this.toast(this._tx('ide.toast_hunk_failed', 'Hunk restore failed'), false);

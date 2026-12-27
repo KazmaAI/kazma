@@ -243,3 +243,7 @@ def test_review_stale_hunk_is_refused(ide, monkeypatch) -> None:
     path.write_bytes(b"")
     assert client.post(url, json=body).json()["stale"]
     assert path.read_bytes() == b""
+    path.write_bytes(b"\xff\n")  # no longer text, and unchanged since the review
+    body["review_digest"] = store.review(cid)["files"][0]["review_digest"]
+    answer = client.post(url, json=body)
+    assert not answer.json().get("stale") and path.read_bytes() == b"\xff\n"

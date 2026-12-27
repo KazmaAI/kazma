@@ -222,8 +222,6 @@ class FileCheckpointStore:
         and an unchanged CRLF file was listed as changed.
         """
         from kazma_core.ide.hunks import file_diff, split_hunks
-        from kazma_core.tools.text_newlines import read_exact
-
         rec = self.get(checkpoint_id)
         if rec is None:
             return None
@@ -243,8 +241,9 @@ class FileCheckpointStore:
             try:
                 p = Path(path)
                 if p.is_file():
-                    after = read_exact(p)
-                    review_digest = hashlib.sha256(after.encode("utf-8")).hexdigest()
+                    raw = p.read_bytes()
+                    review_digest = hashlib.sha256(raw).hexdigest()
+                    after = raw.decode("utf-8")
             except (OSError, UnicodeDecodeError):
                 after = ""
             diff_text = file_diff(before, after, Path(path).name)
