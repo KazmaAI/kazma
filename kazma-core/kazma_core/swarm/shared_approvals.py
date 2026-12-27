@@ -231,15 +231,13 @@ def _transition(approval_id: str, mutate) -> tuple[dict[str, Any] | None, bool]:
 
 def _yolo_arguments(tool: str, raw: str | None) -> str:
     """Bind the complete, unmasked call while its task context still exists."""
-    from kazma_core.agent.task_ledger import is_git_write_command
+    from kazma_core.swarm.safety import one_time_reason
     from kazma_core.safety.outside_text_fetch import registry_memory_taint
     from kazma_core.security.approval_args import redacted_arguments_json
 
     try:
         args = json.loads(raw or "")
-        if not isinstance(args, dict) or registry_memory_taint(tool, args):
-            return ""
-        if tool in ("exec", "shell_exec", "run_command") and is_git_write_command(str(raw)):
+        if not isinstance(args, dict) or one_time_reason(tool, raw, registry_memory_taint(tool, args)):
             return ""
         shown = redacted_arguments_json(tool, raw)
         if shown and json.loads(shown) == args:

@@ -132,6 +132,26 @@ def _kept_in_its_space() -> bool:
         logger.warning("[Safety] whose request this is cannot be read: it stays in its space")
         return True
 
+
+def one_time_reason(tool: str, raw: str | None, always_ask: bool) -> str:
+    """The worker and a later YOLO switch must honor the same exceptions."""
+    if always_ask:
+        return "outside_memory"
+    try:
+        from kazma_core.safety.hitl import ALWAYS_HITL_TOOLS
+    except Exception:  # degraded import
+        ALWAYS_HITL_TOOLS = _ALWAYS_HITL_FALLBACK
+    if tool in ALWAYS_HITL_TOOLS:
+        return "always_ask"
+    if tool in ("exec", "shell_exec", "run_command") and raw:
+        try:
+            from kazma_core.agent.task_ledger import is_git_write_command
+            return "git_write" if is_git_write_command(str(raw)) else ""
+        except Exception:
+            return "unreadable"
+    return ""
+
+
 class SafetyViolationError(Exception):
     """Raised when a tool call is blocked by the safety middleware."""
 
@@ -406,37 +426,11 @@ class SafetyMiddleware:
         always_ask: bool = False,
     ) -> bool:
 
-        if always_ask:
-            # After outside-sourced memory: neither YOLO nor a grant skips it.
+        reason = one_time_reason(tool_name, tool_args, always_ask)
+        if reason and reason != "unreadable":  # Preserve the live worker fallback.
+            if reason == "always_ask":
+                logger.warning("[Safety] %s is an ALWAYS_HITL tool: YOLO cannot skip its card (task=%s)", tool_name, task_id)
             return False
-        # Classification BEFORE the YOLO shortcut (audit fix — HIGH): YOLO used
-        # to short-circuit ahead of danger/ALWAYS evaluation, so
-        # ALWAYS_HITL_TOOLS (X writes, folder access) auto-ran through
-        # LocalToolRegistry. Mirrors hitl.requires_approval(), which resolves
-        # ALWAYS first: YOLO may bypass CANONICAL-danger tools only.
-        try:
-            from kazma_core.safety.hitl import ALWAYS_HITL_TOOLS as _always_set
-        except Exception:  # pragma: no cover - degraded import
-            _always_set = _ALWAYS_HITL_FALLBACK
-
-        if tool_name in _always_set:
-            # Belt-and-braces: ALWAYS_HITL tools gate even if a narrowed
-            # require_approval_for list omits them.
-            force_danger = True
-
-        # Blast radius (2026-08-27 incident): git WRITE commands (commit/
-        # push/reset/…) always gate — YOLO must never auto-approve a repo
-        # mutation born from a misread intent. Read-only git is exempt.
-        _git_write = False
-        try:
-            if tool_name in ("exec", "shell_exec", "run_command") and tool_args:
-                from kazma_core.agent.task_ledger import is_git_write_command
-
-                _git_write = is_git_write_command(str(tool_args))
-        except Exception:
-            _git_write = False
-        if _git_write:
-            force_danger = True
 
         if not force_danger and self.is_sensitive_read(tool_name):
             logger.info("[Safety] A sensitive read was allowed")
@@ -445,7 +439,7 @@ class SafetyMiddleware:
         if not force_danger and not self.is_danger_tool(tool_name):
             return True  # safe tool
 
-        if tid and tool_name not in _always_set and not _git_write:
+        if tid:
             # The SAME standing approvals the chat graph honours, through the
             # one answer (`hitl.standing_approval`): YOLO, a task grant, a
             # tool grant -- each, for a person whose cards go to approvers,
@@ -469,14 +463,6 @@ class SafetyMiddleware:
             if _by:
                 note_ran_without_asking(tool_name, tid, _by)
                 return True
-
-        if tool_name in _always_set:
-            logger.warning(
-                "[Safety] %s is an ALWAYS_HITL tool — YOLO cannot bypass the "
-                "approval gate (task=%s)",
-                tool_name,
-                task_id,
-            )
 
         return False
 

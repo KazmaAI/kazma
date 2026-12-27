@@ -879,6 +879,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ar": "YOLO مفعّل ✓",
         "en": "YOLO on ✓",
     },
+    "chat.worker_yolo_tip": {
+        "en": "A swarm worker is waiting. Approve this request once, or type /yolo to approve everything YOLO covers.",
+        "ar": "عامل في السرب ينتظر موافقتك. وافق على هذا الطلب مرة واحدة، أو اكتب \u2068/yolo\u2069 للموافقة على كل ما يشمله YOLO.",
+    },
     "chat.yolo_answered.one": {
         "ar": "تمت الموافقة على طلب واحد كان ينتظر.",
         "en": "1 waiting request was approved.",

@@ -6475,6 +6475,7 @@
       tools: p.tools || [],
       message: p.message || g.message || '',
       yolo_allowed: p.yolo_allowed !== false,
+      worker_tip: p.worker_tip,
       always_ask: p.always_ask === true,
       interrupt_id: p.interrupt_id || g.gate_id || '',
       items: p.items || null,
@@ -6710,6 +6711,7 @@
             approval_deadline: hit.approval_deadline || 0,
             message: hit.message || '',
             yolo_allowed: hit.yolo_allowed !== false,
+            worker_tip: hit.worker_tip,
             always_ask: hit.always_ask === true,
             interrupt_id: hit.interrupt_id || '',
           }, window.kazmaCardFields(hit)),
@@ -7251,7 +7253,7 @@
             // "This tool always requires approval" stood on a card that asked
             // for this chat's memory, and on every card where YOLO is off.
             : alwaysAsk
-            ? ti('hitl_tip_always', 'This card takes a <strong>one-time approval</strong> only: YOLO and session grants cannot skip it.')
+            ? data.worker_tip ? escapeHtml(data.worker_tip) : ti('hitl_tip_always', 'This card takes a <strong>one-time approval</strong> only: YOLO and session grants cannot skip it.')
             : yoloOk
             ? ti('hitl_tip_yolo', 'Tip: <strong>Allow tool</strong> stops repeat prompts for this tool only. ' +
               '<strong>YOLO session</strong> skips every danger tool (native + MCP) until you <code>/yolo off</code> or TTL.')
@@ -9073,9 +9075,10 @@
 
   var yoloDecisions = new Set();
   function showYoloWorkers(ids) {
-    ids.forEach(function(id) {
+    ids.forEach(function(worker) {
+      var id = worker.gate_id;
       yoloDecisions.add(id);
-      var decision = { gate_id: id, interrupt_id: id, state: 'approved', interactive: false };
+      var decision = { gate_id: id, interrupt_id: id, tool: worker.tool, state: 'approved', interactive: false };
       _mergeGateView(decision);
       _noteGateDecided(decision, 'approved');
       _notifyHitlResolved(decision);

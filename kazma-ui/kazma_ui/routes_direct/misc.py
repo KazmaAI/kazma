@@ -503,15 +503,22 @@ def _live_hitl_interrupt(snapshot: Any) -> tuple[str, dict[str, Any] | None, int
     return found_id, found, count
 
 
-def _yolo_worker(row: Any, who: str) -> bool:
-    from kazma_core.safety.hitl import standing_approval
-    from kazma_core.safety.hitl_grants import one_time_only
-    from kazma_core.safety.unasked import BY_YOLO, note_ran_without_asking
-    from kazma_core.spaces.scope import spaces_enforced
+def worker_may_use_yolo(row: Any, person: str | None = None) -> bool:
+    from kazma_core.safety.hitl_gates import gate_registry_enabled
+    from kazma_core.spaces.scope import OWNER_ACCOUNT_ID, bound_asker, spaces_enforced
+    from kazma_core.swarm.single_operator import swarm_refusal
+    from kazma_core.swarm.safety import one_time_reason
+    from kazma_ui.auth import install_settings_here
     from kazma_core.swarm import shared_approvals as bus
     from kazma_ui.hitl_answerers import worker_refusal
 
-    if not row.tool or row.args_cut or one_time_only([], row.tool, card=row.payload()):
+    who = bound_asker() or ("" if spaces_enforced() else OWNER_ACCOUNT_ID)
+    if (not gate_registry_enabled() or not who or (person and who != person)
+            or not install_settings_here() or swarm_refusal()):
+        return False
+    if row.thread_id == "swarm" or not row.tool or row.args_cut:
+        return False
+    if one_time_reason(row.tool, row.args_json, bool(row.payload().get("always_ask"))):
         return False
     request = bus.get(row.gate_id)
     if not request or request.get("tool") != row.tool or worker_refusal(row.gate_id, row.tenant_id):
@@ -520,35 +527,37 @@ def _yolo_worker(row: Any, who: str) -> bool:
         return False
     if any(person and person != who for person in (row.asker, request.get("asker"))):
         return False
-    digest = bus.args_hash(row.tool, row.args_json)
-    if request.get("yolo_arguments") != digest or standing_approval(row.thread_id, row.tool) != BY_YOLO:
+    return request.get("yolo_arguments") == bus.args_hash(row.tool, row.args_json)
+
+
+def _yolo_worker(row: Any, person: str | None) -> bool:
+    from kazma_core.safety.hitl import standing_approval
+    from kazma_core.safety.unasked import BY_YOLO, note_ran_without_asking
+    from kazma_core.spaces.scope import OWNER_ACCOUNT_ID, bound_asker
+    from kazma_core.swarm import shared_approvals as bus
+
+    if not worker_may_use_yolo(row, person) or standing_approval(row.thread_id, row.tool) != BY_YOLO:
         return False
+    digest = bus.args_hash(row.tool, row.args_json)
+    who = bound_asker() or OWNER_ACCOUNT_ID
     won = bus.resolve(row.gate_id, True, actor=f"YOLO ({who})", platform="web", yolo_arguments=digest)
     if won:
         note_ran_without_asking(row.tool, row.thread_id, BY_YOLO)
     return won
 
 
-def answer_yolo_workers(thread_id: str, person: str | None = None) -> list[str]:
+def answer_yolo_workers(thread_id: str, person: str | None = None) -> list[dict[str, str]]:
     """One failed read or lost race must not undo the switch or stop other cards."""
     from kazma_core.db.pg_helpers import store_errors
-    from kazma_core.safety.hitl_gates import gate_registry_enabled, live_gates
-    from kazma_core.spaces.scope import OWNER_ACCOUNT_ID, bound_asker, spaces_enforced
-    from kazma_core.swarm.single_operator import swarm_refusal
-    from kazma_ui.auth import install_settings_here
+    from kazma_core.safety.hitl_gates import live_gates
 
     answered = []
     try:
-        who = bound_asker() or ("" if spaces_enforced() else OWNER_ACCOUNT_ID)
-        if not gate_registry_enabled():
-            return []
-        if not who or (person and who != person) or not install_settings_here() or swarm_refusal():
-            return []
         for row in live_gates(thread_id):
             try:
                 if (row.thread_id == thread_id and row.mechanism == "swarm_bus"
-                        and row.state == "pending" and _yolo_worker(row, who)):
-                    answered.append(row.gate_id)
+                        and row.state == "pending" and _yolo_worker(row, person)):
+                    answered.append({"gate_id": row.gate_id, "tool": row.tool})
             except (*store_errors(), LookupError, RecursionError) as exc:
                 logger.warning("YOLO worker decision failed (%s)", type(exc).__name__)
     except (*store_errors(), LookupError, RecursionError) as exc:
@@ -556,7 +565,7 @@ def answer_yolo_workers(thread_id: str, person: str | None = None) -> list[str]:
     return answered
 
 
-def yolo_note(workers: list[str]) -> str:
+def yolo_note(workers: list[dict[str, str]]) -> str:
     """How many waiting cards YOLO approved, in the reader's language."""
     from kazma_ui.i18n import current_language, t_plural
 
@@ -567,7 +576,7 @@ def _apply_scope_grants(
     thread_id: str, approved: bool, scope: str, actor: str,
     pending_tools: list[Any], pending_tool_name: str, requested_tool: str,
     person: str | None = None, approved_ids: Any = None,
-    answered: list[str] | None = None,
+    answered: list[dict[str, str]] | None = None,
 ) -> str:
     """Apply longer-lived grants only after a durable claim; run off the loop.
 
@@ -1690,7 +1699,7 @@ def register_misc_routes(self: Any) -> None:
                     turn_id=_resume_turn,
                     require_durable=True,
                 )
-                yolo_workers: list[str] = []
+                yolo_workers: list[dict[str, str]] = []
                 scope = await asyncio.to_thread(
                     _apply_scope_grants, thread_id, approved, scope, actor,
                     pending_tools, pending_tool_name, body.get("tool") or body.get("grant_tool") or "",

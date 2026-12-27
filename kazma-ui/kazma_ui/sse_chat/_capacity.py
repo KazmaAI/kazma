@@ -136,7 +136,7 @@ def intercept_capacity_fast_path(
 
     if is_yolo_command(raw_msg):
         # Switch first: reading the approvals can wait for a locked store.
-        workers: list[str] = []
+        workers: list[dict[str, str]] = []
         confirmation = _yolo_confirmation(thread_id, session_id, raw_msg, workers)
         running = bool(workers) or yolo_turn_open(thread_id)  # Another tab may not know of the turn yet.
         private = live_yolo or running
@@ -170,7 +170,7 @@ def intercept_capacity_fast_path(
 
 
 def _yolo_confirmation(thread_id: str, session_id: str, raw_msg: str,
-                       answered: list[str] | None = None) -> str:
+                       answered: list[dict[str, str]] | None = None) -> str:
     from kazma_core.safety.yolo import (
         YoloDisabledError,
         disable_yolo,

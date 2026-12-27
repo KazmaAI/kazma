@@ -398,7 +398,7 @@
         // keyed on the card's one-time mark, never on YOLO being off.
         (textMissing ? '' : (item.always_ask !== true || forgetCard ? '' :
         '  <div class="hitl-approval-message" dir="auto" style="font-size:0.75rem;">' +
-        escapeHtml(t('dashboard.hitl_always_note', 'This card takes a one-time approval only — YOLO cannot skip it.')) +
+        escapeHtml(item.worker_tip || t('dashboard.hitl_always_note', 'This card takes a one-time approval only — YOLO cannot skip it.')) +
         '</div>')) +
         (forgetCard
           ? '  <div class="hitl-approval-message hitl-forget-in-chat" dir="auto">' +
@@ -640,7 +640,7 @@
       // the chat, another tab) hears it now, not at its next poll (2026-12).
       announceAnswered(threadId, gateId, interruptId);
       if (body.yolo_workers) {
-        body.yolo_workers.forEach(function(id) { announceAnswered(threadId, id, id); });
+        body.yolo_workers.forEach(function(w) { announceAnswered(threadId, w.gate_id, w.gate_id); });
       }
       if (statusEl) {
         statusEl.textContent = approve
